@@ -4967,6 +4967,12 @@ class PosAbort(unittest.TestCase):
         prefix = 'Abort already committed: record' if i == 1 else 'committed Abort record'
         return subprocess.CompletedProcess(command, 0, f'{prefix} {self.record} ordered at round 12; committed root block xyz at round 13\n', '')
 
+    def stub_abort_exec(self, response):
+        def launch(command, **kwargs):
+            done = response(command)
+            return unittest.mock.Mock(returncode=done.returncode, communicate=unittest.mock.Mock(return_value=(done.stdout, done.stderr)))
+        return launch
+
     def test_abort_cli_needs_a_matching_weighted_quorum(self):
         def conflicting_response(command, **kwargs):
             done = self.abort_response(command, **kwargs)
@@ -4980,7 +4986,8 @@ class PosAbort(unittest.TestCase):
         args = ['handoff_ops.py', 'abort', str(self.gen), '--', '--old-epoch=1']
         for response, code in ((self.abort_response, 0), (conflicting_response, 1)):
             output = io.StringIO()
-            with self.subTest(code=code), patch.object(sys, 'argv', args), patch('subprocess.run', side_effect=response), redirect_stdout(output):
+            with self.subTest(code=code), patch.object(sys, 'argv', args), patch('subprocess.Popen', side_effect=self.stub_abort_exec(response)), \
+                    patch.object(handoff_ops, 'kill_abort_exec'), redirect_stdout(output):
                 with self.assertRaises(SystemExit) as stopped:
                     handoff_ops.main()
                 self.assertEqual(stopped.exception.code, code)
@@ -4988,6 +4995,23 @@ class PosAbort(unittest.TestCase):
                 self.commands.clear()
                 if code == 0:
                     self.assertIn('roots without a matching Abort confirmation: root4', output.getvalue())
+
+    def test_abort_takes_ready_results_before_a_straggler(self):
+        output = []
+        slow = [sys.executable, '-c', 'import time; time.sleep(20)']
+        ready = [sys.executable, '-c', f'print("committed Abort record {self.record} ordered at round 12;")']
+        with patch.object(handoff_ops, 'abort_commands', return_value={1: slow, 2: ready, 3: ready}):
+            record, roots = handoff_ops.run_abort(self.gen, [], {1: 1, 2: 2, 3: 2}, 4, output.append, exec_timeout=5)
+        self.assertEqual((record, roots), (self.record, [2, 3]))
+        self.assertIn('root1: stopped waiting for Abort confirmation', output)
+        self.assertFalse(any('timed out' in line for line in output))
+
+    def test_abort_exec_deadline_applies_without_a_quorum(self):
+        slow = [sys.executable, '-c', 'import time; time.sleep(20)']
+        output = []
+        with patch.object(handoff_ops, 'abort_commands', return_value={1: slow}):
+            self.assertEqual(handoff_ops.run_abort(self.gen, [], {1: 1}, 1, output.append, exec_timeout=0.1), (None, []))
+        self.assertIn('entity 1 (root1): Docker exec timed out after 0.1 s', output)
 
     def test_pos_abort_prepares_the_next_attempt_with_root_four_offline(self):
         import rehearse
@@ -5050,7 +5074,8 @@ class PosAbort(unittest.TestCase):
 
         run.build_assignment, run.host_ubft, run.exec_in = build_assignment, host_ubft, exec_in
         self.transport.post = post
-        with patch.object(handoff_ops, 'proposal_transport', return_value=self.transport), patch('subprocess.run', side_effect=self.abort_response), \
+        with patch.object(handoff_ops, 'proposal_transport', return_value=self.transport), \
+                patch('subprocess.Popen', side_effect=self.stub_abort_exec(self.abort_response)), patch.object(handoff_ops, 'kill_abort_exec'), \
                 patch.object(rehearse.time, 'sleep'), patch.object(rehearse.os, 'chown'):
             run.pos_abort()
         self.assertEqual(sorted(self.commands), [1, 2, 3, 4])

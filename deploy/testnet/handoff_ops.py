@@ -19,16 +19,19 @@ SHA-256 of the request and of the plan and of every attempt (`handoff/log.jsonl`
 
     handoff_ops.py propose <generation> --ubft UBFT --next-trust-base F [--next-evm-assignment F] [--readiness-receipts F,F] [--q3]
     handoff_ops.py hold    <generation> --ubft UBFT --next-trust-base F [--old-trust-base F] [...the propose options]   (rehearsal: plan, intents, ONE endorsement; prints the abort target)
-    handoff_ops.py abort   [--committee N,N] [--old-trust-base F] <generation> -- <the `ubft root handoff abort` flags except --root-rpc>
+    handoff_ops.py abort   [--exec-timeout SECONDS] [--committee N,N] [--old-trust-base F] <generation> -- <the `ubft root handoff abort` flags except --root-rpc>
 """
 import argparse
 import base64
 import concurrent.futures
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
+import math
+import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import time
 
@@ -321,28 +324,62 @@ def abort_commands(generation, entities, flags):
 
 
 ABORT_COMMITTED = re.compile(r'^(?:committed Abort record |Abort already committed: record )(0x[0-9a-f]{64}) ordered at round \d+;', re.M)
+ABORT_EXEC_TIMEOUT = 150.0  # the native default is 120 s, plus submission and Docker overhead
 
 
-def run_abort(generation, flags, weights, threshold, output=print):
-    """Submit in parallel and require a quorum to report the same committed record for this target."""
+def kill_abort_exec(process):
+    # Compose can spawn a child that holds the output pipes open after the parent dies.
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def wait_abort_exec(process, timeout):
+    try:
+        return process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_abort_exec(process)
+        process.communicate()
+        raise
+
+
+def run_abort(generation, flags, weights, threshold, output=print, *, exec_timeout=ABORT_EXEC_TIMEOUT):
+    """Return as soon as a quorum reports the same committed record for this target."""
     commands = abort_commands(generation, weights, flags)
+    records = {}
+    jobs = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(commands)) as pool:
-        results = pool.map(lambda command: subprocess.run(command, stdin=subprocess.DEVNULL, text=True, capture_output=True), commands.values())
-        records = {}
-        for i, done in zip(commands, results):
-            output(f'entity {i}: exit {done.returncode}\n{done.stdout}{done.stderr}')
-            matched = set(ABORT_COMMITTED.findall(done.stdout)) if done.returncode == 0 else set()
-            if len(matched) == 1:
-                records.setdefault(matched.pop(), []).append(i)
-    quorums = [(record, roots) for record, roots in records.items() if sum(weights[i] for i in roots) >= threshold]
-    if len(quorums) != 1:
-        output(f'Abort has no unique matching quorum (threshold {threshold})')
-        return None, []
-    record, roots = quorums[0]
-    output(f'Abort quorum confirmed record {record} with weight {sum(weights[i] for i in roots)} (threshold {threshold})')
-    if missing := sorted(weights.keys() - set(roots)):
-        output('roots without a matching Abort confirmation: ' + ', '.join(f'root{i}' for i in missing))
-    return record, roots
+        try:
+            for i, command in commands.items():
+                process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True, start_new_session=True)
+                jobs[pool.submit(wait_abort_exec, process, exec_timeout)] = (i, process)
+            for job in concurrent.futures.as_completed(tuple(jobs)):
+                i, process = jobs.pop(job)
+                try:
+                    stdout, stderr = job.result()
+                except subprocess.TimeoutExpired:
+                    output(f'entity {i} (root{i}): Docker exec timed out after {exec_timeout:g} s')
+                    continue
+                output(f'entity {i}: exit {process.returncode}\n{stdout}{stderr}')
+                matched = set(ABORT_COMMITTED.findall(stdout)) if process.returncode == 0 else set()
+                if len(matched) != 1:
+                    continue
+                record = matched.pop()
+                roots = records.setdefault(record, [])
+                roots.append(i)
+                weight = sum(weights[i] for i in roots)
+                if weight >= threshold:
+                    output(f'Abort quorum confirmed record {record} with weight {weight} (threshold {threshold})')
+                    if missing := sorted(weights.keys() - set(roots)):
+                        output('roots without a matching Abort confirmation: ' + ', '.join(f'root{i}' for i in missing))
+                    return record, sorted(roots)
+        finally:
+            for job, (i, process) in jobs.items():
+                if not job.done():
+                    kill_abort_exec(process)
+                    output(f'root{i}: stopped waiting for Abort confirmation')
+    output(f'Abort has no matching quorum (threshold {threshold})')
+    return None, []
 
 
 def abort_context(transport, entity):
@@ -455,10 +492,13 @@ def main():
     r = sub.add_parser('abort')
     r.add_argument('--committee', help='comma separated incumbent entities (default: all entities of the generation)')
     r.add_argument('--old-trust-base', type=Path, help='incumbent trust base (default: the generation’s trust base for --old-epoch)')
+    r.add_argument('--exec-timeout', type=float, default=ABORT_EXEC_TIMEOUT, help='host Docker exec deadline in seconds (default: %(default)g)')
     r.add_argument('generation', type=Path)
     r.add_argument('flags', nargs=argparse.REMAINDER)
     a = p.parse_args()
     if a.action == 'abort':
+        if not math.isfinite(a.exec_timeout) or a.exec_timeout <= 0:
+            r.error('--exec-timeout must be a positive finite number of seconds')
         transport = DockerTransport(a.generation)
         flags = a.flags[1:] if a.flags[:1] == ['--'] else a.flags
         if '--' in flags or utb_protocol.flag_values(flags, '--root-rpc'):
@@ -475,7 +515,7 @@ def main():
             weights, threshold = incumbent_quorum(transport, entities, incumbent)
         except (HandoffError, OSError, ValueError, KeyError) as error:
             r.error(str(error))
-        record, _ = run_abort(a.generation, flags, weights, threshold)
+        record, _ = run_abort(a.generation, flags, weights, threshold, exec_timeout=a.exec_timeout)
         raise SystemExit(0 if record else 1)
     committee = getattr(a, 'committee', None)
     transport = proposal_transport(a.generation, map(int, committee.split(',')) if committee else None)
