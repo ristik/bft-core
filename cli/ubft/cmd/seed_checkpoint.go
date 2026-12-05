@@ -96,10 +96,8 @@ func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.V
 			fmt.Fprintln(w, "warning: the certified snapshot is older than one day")
 		}
 	}
-	if p.confirmation != "" || p.maxPinAge > 0 {
-		if err := p.checkPinConfirmation(w, v, now); err != nil {
-			return err
-		}
+	if err := p.checkPinConfirmation(w, v, now); err != nil {
+		return err
 	}
 	if p.headRPC != "" {
 		if head, err := finalizedHeight(ctx, p.headRPC, 0); err == nil {
@@ -125,14 +123,17 @@ func (p checkpointFetchPolicy) checkPinConfirmation(w io.Writer, v *seed.Verifie
 		EntryID     string          `json:"entryId"`
 		ConfirmedAt int64           `json:"confirmedAt"`
 	}
-	raw, err := seed.ReadFileBounded(p.confirmation, 4096)
-	valid := err == nil && json.Unmarshal(raw, &record) == nil && record.Network == entry.NetworkID &&
-		record.Epoch == epoch && record.EntryID == entryID && record.ConfirmedAt > 0 && record.ConfirmedAt <= now.Unix()
+	valid := false
+	if p.confirmation != "" {
+		raw, err := seed.ReadFileBounded(p.confirmation, 4096)
+		valid = err == nil && json.Unmarshal(raw, &record) == nil && record.Network == entry.NetworkID &&
+			record.Epoch == epoch && record.EntryID == entryID && record.ConfirmedAt > 0 && record.ConfirmedAt <= now.Unix()
+	}
 	age := now.Sub(time.Unix(record.ConfirmedAt, 0))
 	if valid && age <= 7*24*time.Hour && (p.maxPinAge == 0 || age <= p.maxPinAge) {
 		return nil
 	}
-	message := fmt.Sprintf("checkpoint pin has no recent independent confirmation; confirm the independent EntryID with: ubft trust-base utb-compare --epoch %d --network %d --expect-id %s --source <independent-mirror-1> --source <independent-mirror-2> --confirmation-out %s", epoch, entry.NetworkID, entryID, p.confirmation)
+	message := fmt.Sprintf("checkpoint pin has no recent independent confirmation; compare the EntryID with independent sources using: ubft trust-base utb-compare --epoch %d --network %d --expect-id %s --source <independent-mirror-1> --source <independent-mirror-2>", epoch, entry.NetworkID, entryID)
 	if p.maxPinAge > 0 && (!valid || age > p.maxPinAge) {
 		return errors.New(message)
 	}

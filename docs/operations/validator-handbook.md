@@ -407,6 +407,8 @@ For other pre-VT-07 deployments, set `ROOT_EXEC_RPC` to the deployment's designa
 
 The following preflight is for an epoch-1 checkpoint. For a later checkpoint, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. See [Sync from a seed](sync-seed.md) for mirror agreement, history verification and retention.
 
+When you use `ubft seed fetch --checkpoint`, it warns if the pin's independent confirmation is unknown or more than seven days old. Supply the local confirmation record with `--pin-confirmation` and set `--max-pin-age` only when you want missing or stale confirmation to stop the fetch.
+
 ```bash
 ubft seed fetch --from "$SEED_URL" --utb-genesis-id "$GENESIS_PIN" \
   --full-shard-conf release/full-shard-conf.json --out downloaded-seed
