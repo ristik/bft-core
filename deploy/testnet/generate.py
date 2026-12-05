@@ -677,13 +677,13 @@ def main():
                 if not found: raise RuntimeError('the manifest tool printed no UTB genesis id:\n'+text)
                 utb_pin=found.group(1)
                 cli('trust-base','utb-manifest','--check',utb_dir/utb_protocol.MANIFEST)
+                root_genesis = json.loads((utb_dir/utb_protocol.MANIFEST).read_bytes())['derived']['rootGenesisId']
                 if a.final_handoff_endorsement:
                     protocol_pin = utb_protocol.manifest_pin(utb_dir/utb_protocol.MANIFEST, utb_pin)
                     if protocol_pin is None:
                         raise ValueError('the generated UTB manifest did not select final handoff endorsement')
                 else:
                     shutil.copy2(utb_dir/'utb-genesis.cbor',out/'network/utb-genesis.cbor')
-                    shutil.copy2(utb_dir/utb_protocol.MANIFEST,out/'network'/utb_protocol.MANIFEST)
                 (out/'network/utb-genesis.id').write_text(utb_pin+'\n')
                 if a.utb_aggregator == 'upstream':
                     # the one-entry release bundle (the genesis, tagged and verified against the pin) from the tool that owns the format; the aggregator's history is its MongoDB
@@ -821,7 +821,7 @@ def main():
                 write(home/'funded.json',pos.merge_alloc(funded,json.loads((genesis.dir/'genesis/alloc.json').read_text())))
             if a.vr_pos:
                 identity, flags, vr_info=vr_genesis.compose_pos_genesis(a,ubft=ubft,home=home,network=out/'network',
-                    generation=out.name,roots=roots,evms=evms,funded=funded,flags=flags,bridge=bridge)
+                    generation=out.name,roots=roots,evms=evms,root_genesis=root_genesis,funded=funded,flags=flags,bridge=bridge)
             else:
                 identity=cli('engine-api','genesis','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--b1-profile',home/'b1-profile.json',
                     '--alloc-source',home/'funded.json','--out',home/'genesis.json','--full-shard-conf',home/'full-shard-conf.json',
