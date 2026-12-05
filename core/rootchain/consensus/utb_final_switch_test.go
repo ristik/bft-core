@@ -380,6 +380,10 @@ func TestARootThatLeftVerifiesASuccessorsPackage(t *testing.T) {
 			b := r.bundle()
 			require.NoError(t, r.rt.Authenticate(b))
 			require.ErrorIs(t, r.rt.Authenticate(badCheckpoint(b)), handoffdelivery.ErrBundle, "a package that does not install")
+			bare, info := *f.Snapshot, slices.Clone(f.Snapshot.ShardInfo)
+			require.NotNil(t, info[0].UC)
+			info[0].TR, bare.ShardInfo = nil, info
+			require.ErrorIs(t, r.rt.Authenticate(q3active.Bundle{Envelope: b.Envelope, Snapshot: &bare, Candidate: b.Candidate}), handoffdelivery.ErrBundle, "a certificate without its technical record")
 			// a successor may have committed the handoff with the certificate of a later empty block; this root's own one is of the first
 			again := f.Proof
 			commit := *f.Proof.Endorsement
