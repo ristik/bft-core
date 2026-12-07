@@ -32,7 +32,7 @@ func vrStandingGenesis(v vrVerifyInput, state vrStorage) error {
 	if proof == nil {
 		return nil
 	}
-	cfg, err := q3format.ConfigOf(v.tb, q3format.Q3ConfigDerived)
+	cfg, err := q3format.ConfigOf(v.tb, q3format.Q3ConfigCheckpointConsent)
 	if err != nil {
 		return err
 	}

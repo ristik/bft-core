@@ -231,7 +231,7 @@ func checkUTBManifest(manifestPath string) error {
 func manifestTuple(final, derived bool) func(uint64, [32]byte) q3format.ProtocolConfig {
 	switch {
 	case derived:
-		return q3format.Q3ConfigDerived
+		return q3format.Q3ConfigCheckpointConsent
 	case final:
 		return q3format.Q3ConfigUTBFinal
 	}

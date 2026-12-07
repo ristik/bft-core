@@ -1551,7 +1551,7 @@ func enableVRServices(cm *consensus.ConsensusManager, orchestration *partitions.
 		return err
 	}
 	if dep.StandingConsent != standingRequired {
-		return fmt.Errorf("%w: the VR standing-consent deployment must match the pinned root protocol revision", ErrVRGenesis)
+		return fmt.Errorf("%w: the VR standing-consent deployment must match the pinned root protocol profile", ErrVRGenesis)
 	}
 	conf, err := coupledGenesisShard(shardConfs)
 	if err != nil {
