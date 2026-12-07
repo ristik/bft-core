@@ -496,6 +496,13 @@ func deriveActivatedConfigs(record handoffstate.OrderedHandoffRecord, body retai
 		}
 		confs = append(confs, registry...)
 	}
+	if body.derived {
+		for _, conf := range confs {
+			if err := ValidatePrepareFreezeCadence(conf); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+	}
 	return confs, provenance, changes, nil
 }
 

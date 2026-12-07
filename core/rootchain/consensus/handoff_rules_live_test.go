@@ -456,6 +456,28 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 	require.True(t, c.commits(2, 1, 15*time.Second), "the successor commits an ordinary block")
 }
 
+func TestRevision4StartupRejectsUnusablePrepareCadence(t *testing.T) {
+	for _, tc := range []struct {
+		interval, nominal, refusal string
+	}{
+		{"45s", "1s", "Prepare freeze window exceeds 120 rounds"},
+		{"10s", "invalid", storage.NominalRootRoundDurationParam},
+	} {
+		t.Run(tc.interval, func(t *testing.T) {
+			// Simulate an existing database, written before startup checked the cadence.
+			c := newRulesClusterWithCadence(t, q3format.Q3Config, map[string]string{
+				certification.MinCertifiedBlockIntervalParam: tc.interval,
+				storage.NominalRootRoundDurationParam:        tc.nominal,
+			})
+			cfg := q3format.Q3ConfigDerived(c.tuple.Network, c.tuple.Genesis)
+			q := startupQ3{cfg: cfg, freeze: q3active.FreezeRules{Config: cfg}}
+			err := configureHandoffAuthorities(c.roots[0].cm.blockStore(), c.old, nil, q, nil)
+			require.ErrorContains(t, err, tc.refusal)
+			require.False(t, c.roots[0].cm.blockStore().DerivedRules())
+		})
+	}
+}
+
 func TestPrepareWindowIgnoresLocalBlockRate(t *testing.T) {
 	for _, tc := range []struct {
 		cadence string

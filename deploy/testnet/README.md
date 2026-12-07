@@ -369,10 +369,11 @@ For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 [sixteen-seat measurement](measurements/README.md). The profile fixes four
 genesis seats, a target of five and a ceiling of sixteen. The public testnet uses
 `--block-interval-ms 1000`, a 1-second certified minimum and a 5-second shard T2.
-The generator default is a 10-second EVM block interval with a 20-second shard T2.
-The fast rehearsal jobs explicitly use
-`--block-interval-ms 0`. With a supporting pinned `ubft`, new EVM configurations
-also record `min_certified_block_interval=1s`. Shard signers wait from their
+The generator default commits a 10-second certified minimum alongside the
+10-second build target, with a 20-second shard T2. With nominal one-second root
+rounds, this gives a 30-round Prepare window under revision 4. The fast rehearsal
+jobs use `--block-interval-ms 0`; with a supporting pinned `ubft` and no build
+target, the certified minimum defaults to 1 second. Shard signers wait from their
 first local verification of the execution parent, with a 100 ppm fast-clock
 margin. A T2 repeat keeps the prior observation while the signing role is
 the same. Shard T2 must cover the longer of the signing wait and the remaining
@@ -404,7 +405,9 @@ the shard's certification quorum threshold in every active assignment. Each
 certification quorum then contains an honest enforcing signer whose monotonic
 clock meets the 100 ppm premise. A deployment that cannot establish this
 condition cannot use the one-second bound. Use
-`--min-certified-block-interval-ms 0` to disable the wait. The generator also
+`--min-certified-block-interval-ms` to override the minimum (0 disables the
+wait). Revision-4 generation and root startup reject cadences that require more
+than 120 rounds for a Prepare window. The generator also
 keeps it off by default with an older pin and rejects an explicit positive
 interval with that pin.
 

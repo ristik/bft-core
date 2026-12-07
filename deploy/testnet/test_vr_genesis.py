@@ -29,6 +29,21 @@ class CertifiedBlockInterval(unittest.TestCase):
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 1500), [flag, '1500ms'])
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 0), [])
 
+    def test_package_commits_the_build_target_by_default(self):
+        import generate
+
+        flag = '--min-certified-block-interval'
+        help_text = f'{flag} certified-block-interval-flag {vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL}'
+        with patch.object(vr_genesis, 'run', return_value=help_text):
+            self.assertEqual(generate.certified_pacing('ubft', generate.BLOCK_INTERVAL_MS, None), ([flag, '10000ms'], 20000))
+            self.assertEqual(generate.certified_pacing('ubft', 1000, None), ([flag, '1000ms'], 5000))
+            self.assertEqual(generate.certified_pacing('ubft', 0, None), ([flag, '1000ms'], 5000))
+            self.assertEqual(generate.certified_pacing('ubft', 500, None), ([flag, '1000ms'], 5000))
+            self.assertEqual(generate.certified_pacing('ubft', 10000, 0), ([], 20000))
+            flags, t2 = generate.certified_pacing('ubft', 1000, 40000)
+            self.assertEqual(flags, [flag, '40000ms'])
+            self.assertEqual(t2, generate.t2_for_block_interval(40000))
+
     def test_older_pin_keeps_the_interval_off_and_refuses_an_explicit_minimum(self):
         # Older binaries lack the launcher query even if they support the v1 run and restore flag.
         help_text = f'--min-certified-block-interval {vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL}'

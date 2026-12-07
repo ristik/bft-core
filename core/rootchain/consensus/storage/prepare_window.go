@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
@@ -43,6 +44,42 @@ func (parent *ExecutedBlock) prepareFreezeWindow(orchestration Orchestration) (u
 	if !bytes.Equal(hash, parent.ShardState.States[key].ShardConfHash) {
 		return 0, ErrShardConfMismatch
 	}
+	return ConfiguredPrepareFreezeWindow(conf)
+}
+
+// ValidatePrepareFreezeCadence checks the EVM cadence when admitting configurations for revision 4.
+func ValidatePrepareFreezeCadence(conf *types.PartitionDescriptionRecord) error {
+	if conf == nil || conf.PartitionTypeID != EVMPartitionTypeID {
+		return nil
+	}
+	if _, err := ConfiguredPrepareFreezeWindow(conf); err != nil {
+		return fmt.Errorf("EVM shard %s_%s cadence: %w", conf.PartitionID, conf.ShardID, err)
+	}
+	return nil
+}
+
+// ValidateInstalledPrepareFreezeCadence checks the active EVM configuration on startup or state import.
+func (s *BlockStore) ValidateInstalledPrepareFreezeCadence() error {
+	root := s.tree().Root()
+	round := root.GetRound()
+	if isEpochAnchorRoot(root) {
+		// The anchor is one slot before the successor's configurations take effect.
+		round++
+	}
+	configs, err := s.orchestration.ShardConfigs(round)
+	if err != nil {
+		return fmt.Errorf("loading installed shard configurations for Prepare: %w", err)
+	}
+	for _, conf := range configs {
+		if err := ValidatePrepareFreezeCadence(conf); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ConfiguredPrepareFreezeWindow computes the revision 4 window from an EVM configuration.
+func ConfiguredPrepareFreezeWindow(conf *types.PartitionDescriptionRecord) (uint64, error) {
 	interval, err := certification.ConfiguredBlockInterval(conf)
 	if err != nil {
 		return 0, err
