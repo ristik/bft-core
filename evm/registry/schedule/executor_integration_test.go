@@ -44,15 +44,26 @@ func newRegistryExecutorFixtureWithLimits(t *testing.T, limits *vrschema.Committ
 
 func newRegistryExecutorFixtureOf(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *registryExecutorFixture {
 	t.Helper()
-	return newRegistryExecutorFixtureWithCadence(t, limits, tuple, 0)
+	return newRegistryExecutorFixtureWith(t, limits, tuple, nil)
 }
 
 func newRegistryExecutorFixtureWithCadence(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig, cadence time.Duration) *registryExecutorFixture {
 	t.Helper()
+	return newRegistryExecutorFixtureWith(t, limits, tuple, func(f *vrhandofffix.Fixture) {
+		if cadence != 0 {
+			f.RC.Installed.PartitionParams[certification.MinCertifiedBlockIntervalParam] = cadence.String()
+			f.RC.Installed.T2Timeout = time.Minute
+		}
+	})
+}
+
+// newRegistryExecutorFixtureWith is newRegistryExecutorFixtureOf with setup run on the protocol fixture before the root stores are written.
+func newRegistryExecutorFixtureWith(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig,
+	setup func(*vrhandofffix.Fixture)) *registryExecutorFixture {
+	t.Helper()
 	f := vrhandofffix.New(t)
-	if cadence != 0 {
-		f.RC.Installed.PartitionParams[certification.MinCertifiedBlockIntervalParam] = cadence.String()
-		f.RC.Installed.T2Timeout = time.Minute
+	if setup != nil {
+		setup(f)
 	}
 	f.BC.Config = tuple(vrhandofffix.Network, f.RC.Genesis)
 	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,

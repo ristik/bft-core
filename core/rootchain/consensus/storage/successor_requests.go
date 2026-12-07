@@ -29,6 +29,7 @@ type ProjectedEpoch struct {
 	record                 handoffstate.OrderedHandoffRecord
 	preimage               []byte
 	rootOnly, derived      bool
+	standing               bool // the body's tuple is the standing-consent profile
 }
 
 var _ VerifiedContinuation = ProjectedEpoch{}
@@ -58,7 +59,8 @@ func ProjectEpoch(body q3format.BodyV3, record handoffstate.OrderedHandoffRecord
 		preimage = nil
 	}
 	return ProjectedEpoch{epoch: genesis.Epoch, start: record.ActivationRound, earliest: body.EarliestActivation, bodyID: id, commitID: [32]byte(record.ID()),
-		tb: tb, record: record, preimage: bytes.Clone(preimage), rootOnly: rootOnly, derived: body.Config.Derived()}, nil
+		tb: tb, record: record, preimage: bytes.Clone(preimage), rootOnly: rootOnly, derived: body.Config.Derived(),
+		standing: body.Config.StandingConsent()}, nil
 }
 
 // Handoff is the committed record alone: the commit evidence does not exist before H is certified, and no request derivation reads it.
@@ -78,6 +80,9 @@ func (e ProjectedEpoch) RootOnly() bool                     { return e.rootOnly 
 func (e ProjectedEpoch) Record() handoffstate.OrderedHandoffRecord { return e.record }
 func (e ProjectedEpoch) Preimage() []byte                          { return bytes.Clone(e.preimage) }
 func (e ProjectedEpoch) Derived() bool                             { return e.derived }
+
+// StandingConsent is whether the body's tuple is the standing-consent profile.
+func (e ProjectedEpoch) StandingConsent() bool { return e.standing }
 
 // SuccessorRequestHistory is the request history H is judged with: the root's verified history, read-only, with the successor epoch appended by
 // the same steps that derive an epoch of the verified history (q3active.RequestHistory).

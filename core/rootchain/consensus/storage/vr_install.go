@@ -39,11 +39,17 @@ type committedCandidate struct {
 func resolveCommittedCandidate(preimage []byte) (committedCandidate, error) {
 	c6, err := rootregistry.DecodeCandidateV6(preimage)
 	if err != nil {
-		return committedCandidate{view: preimage, digest: sha256.Sum256(preimage)}, nil
+		c6, err = rootregistry.DecodeCandidate(preimage, true)
+		if err != nil {
+			return committedCandidate{view: preimage, digest: sha256.Sum256(preimage)}, nil
+		}
 	}
-	view, err := rootregistry.V5Of(c6).Encode()
-	if err != nil {
-		return committedCandidate{}, errors.Join(ErrAssignmentHistory, err)
+	view := preimage
+	if c6.Version == rootregistry.CandidateV6Version {
+		view, err = rootregistry.V5Of(c6).Encode()
+		if err != nil {
+			return committedCandidate{}, errors.Join(ErrAssignmentHistory, err)
+		}
 	}
 	registry, err := rootregistry.CommittedChanges(c6)
 	if err != nil {
@@ -69,7 +75,7 @@ func decodeCommittedCandidate(preimage []byte) (assignment.Candidate, error) {
 	if err != nil {
 		return assignment.Candidate{}, err
 	}
-	return assignment.DecodeCandidate(cc.view)
+	return assignment.DecodeCommittedCandidate(cc.view)
 }
 
 // vrCandidateSource retains the canonical candidate v6 of an admitted Freeze v5 by its successor body id (BoltDB, the frontier store,

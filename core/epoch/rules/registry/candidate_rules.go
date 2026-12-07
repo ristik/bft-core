@@ -36,14 +36,28 @@ func VerifyCandidateRules(c CandidateV6, vc assignment.VerifyContext, lctx assig
 	// (5) the H3/#85 checks, unchanged: coupling, identities, quantization, continuity O->J and J->K, span and supersession, the
 	// root-context PoP of every successor key (readiness of every member is item 9)
 	v5 := V5Of(c)
-	raw, err := v5.Encode()
-	if err != nil {
-		return errors.Join(ErrH3, err)
-	}
-	d := sha256.Sum256(raw)
-	vc.Digest = d[:]
-	if _, _, err := assignment.Verify(raw, vc); err != nil {
-		return errors.Join(ErrH3, err)
+	if c.Version == assignment.StandingCandidateVersion {
+		succ, err := assignment.VerifyStandingCandidateBinding(c.standingCandidate(), vc.BindingContext)
+		if err != nil {
+			return errors.Join(ErrH3, err)
+		}
+		// The protocol pins the weighted EVM rules for this codec.
+		if err := assignment.VerifyInstalledWith(vc.Rules, v5, succ, vc.Current, vc.CurrentRoot); err != nil {
+			return errors.Join(ErrH3, err)
+		}
+		if err := assignment.CheckMemberCeiling(v5, vc.Current); err != nil {
+			return errors.Join(ErrH3, err)
+		}
+	} else {
+		raw, err := v5.Encode()
+		if err != nil {
+			return errors.Join(ErrH3, err)
+		}
+		d := sha256.Sum256(raw)
+		vc.Digest = d[:]
+		if _, _, err := assignment.Verify(raw, vc); err != nil {
+			return errors.Join(ErrH3, err)
+		}
 	}
 	if err := errors.Join(assignment.CheckQuantized(c.Identities), assignment.CheckQuantized(auth.K)); err != nil {
 		return errors.Join(ErrH3, err)

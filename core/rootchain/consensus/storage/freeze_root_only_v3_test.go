@@ -14,9 +14,12 @@ import (
 )
 
 // rootOnlyRules is a V3FreezeRules that reports a fixed committee for any body.
-type rootOnlyRules struct{ members []trust.RootMember }
+type rootOnlyRules struct {
+	members []trust.RootMember
+	derived bool
+}
 
-func (rootOnlyRules) Derived() bool { return false }
+func (r rootOnlyRules) Derived() bool { return r.derived }
 func (r rootOnlyRules) VerifyBody([]byte) (V3Body, error) {
 	return V3Body{Members: r.members, Operator: [32]byte(bytes.Repeat([]byte{5}, 32))}, nil // the companion's candidate below
 }
@@ -52,4 +55,10 @@ func TestARootOnlyV3FreezeIsJudgedOnItsV3BodyOnACouplingChain(t *testing.T) {
 
 	pending := &ShardInfo{IR: &types.InputRecord{Epoch: 3}, TR: certification.TechnicalRecord{Epoch: 4}}
 	require.ErrorIs(t, verify(pending, rootOnlyRules{members: committee}), ErrAssignmentAckPending, "an unacknowledged assignment still blocks it")
+
+	delete(installed.PartitionParams, trust.CouplingParam)
+	require.NoError(t, verify(steady, rootOnlyRules{members: changed}), "revision 3 allows an uncoupled change when coupling is optional")
+	require.NoError(t, verify(steady, rootOnlyRules{members: committee, derived: true}), "revision 4 allows the installed committee to continue")
+	require.ErrorIs(t, verify(steady, rootOnlyRules{members: changed, derived: true}), trust.ErrStandingConsent)
+	require.ErrorIs(t, verify(steady, rootOnlyRules{members: reweighted, derived: true}), trust.ErrStandingConsent)
 }

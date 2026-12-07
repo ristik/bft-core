@@ -149,14 +149,14 @@ func candidateActivatedPDR(preimage []byte, activation uint64) (assignment.Candi
 // the verified frozen parent so the possession proofs are checked in context.
 func DeriveActivatedPDR(record handoffstate.OrderedHandoffRecord, body trust.TrustBaseBodyV2, preimage, _ []byte) (*types.PartitionDescriptionRecord, []byte, error) {
 	id := body.Identity()
-	return deriveActivatedPDR(record, id[:], body.Epoch, body.EarliestActivation, body.ChangeRecordHash, preimage, weightvalidation.ModeUnit)
+	return deriveActivatedPDR(record, id[:], body.Epoch, body.EarliestActivation, body.ChangeRecordHash, preimage, weightvalidation.ModeUnit, false)
 }
 
 // deriveActivatedPDR is DeriveActivatedPDR over the facts of a body of either version: its identity, epoch, earliest activation and
 // change-record hash. mode selects the validator weight rules of the successor assignment; only a verified V3 activation passes
-// ModeWeighted.
+// ModeWeighted. standing is the body's standing-consent profile, which pins the candidate codec (assignment.VerifyCommittedKind).
 func deriveActivatedPDR(record handoffstate.OrderedHandoffRecord, bodyID []byte, bodyEpoch, earliest uint64, changeRecordHash, preimage []byte,
-	mode weightvalidation.Mode) (*types.PartitionDescriptionRecord, []byte, error) {
+	mode weightvalidation.Mode, standing bool) (*types.PartitionDescriptionRecord, []byte, error) {
 	// a VR handoff's body binds the candidate v6; its v5 view is what the rest of the derivation and the provenance index read
 	cc, err := resolveCommittedCandidate(preimage)
 	if err != nil {
@@ -180,7 +180,7 @@ func deriveActivatedPDR(record handoffstate.OrderedHandoffRecord, bodyID []byte,
 	if err := validateAssignment(succ, mode); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	if err := assignment.VerifyKind(c, succ); err != nil {
+	if err := assignment.VerifyCommittedKind(cc.view, c, succ, standing); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
 	digest := sha256.Sum256(cc.view)
@@ -273,7 +273,9 @@ func ActivationFromVerifiedV3(entry VerifiedActivation, record handoffstate.Orde
 		return nil, fmt.Errorf("%w: the record is not the one that activated epoch %d", ErrRecordNotCommitted, entry.Epoch())
 	}
 	body, projection := entry.BodyID(), entry.Projection()
-	pdr, _, err := deriveActivatedPDR(record, body[:], entry.Epoch(), entry.EarliestActivation(), projection.ChangeRecordHash, preimage, weightvalidation.ModeWeighted)
+	profile, hasProfile := entry.(interface{ StandingConsent() bool })
+	pdr, _, err := deriveActivatedPDR(record, body[:], entry.Epoch(), entry.EarliestActivation(), projection.ChangeRecordHash, preimage, weightvalidation.ModeWeighted,
+		hasProfile && profile.StandingConsent())
 	if err != nil {
 		return nil, err
 	}
@@ -411,8 +413,8 @@ type retainedBody struct {
 	changeRecordHash []byte
 	mode             weightvalidation.Mode
 	// derived says the body carries a tuple of protocol revision 4, which every body of its chain does (q3format.History): the rules of
-	// that revision apply to what it installs.
-	derived bool
+	// that revision apply to what it installs. standing says that tuple is the standing-consent profile, which pins the candidate codec.
+	derived, standing bool
 }
 
 const retainedV3Domain = "UNICITY_TRUSTBASE_V3"
@@ -437,11 +439,16 @@ func decodeRetainedBody(raw []byte) (retainedBody, error) {
 			}
 			id := sha256.Sum256(raw)
 			var revision uint64
+			var profile string
 			if config, ok := fields[9].([]any); ok && len(config) != 0 {
 				revision, _ = config[0].(uint64)
+				if len(config) > 5 { // the tuple's fields (q3format.ProtocolConfig): revision, network, genesis, scheme, vote codec, quorum profile, ...
+					profile, _ = config[5].(string)
+				}
 			}
+			derived := revision == q3format.ConfigRevisionDerived
 			return retainedBody{id: id[:], epoch: epoch, earliest: earliest, changeRecordHash: crh, mode: weightvalidation.ModeWeighted,
-				derived: revision == q3format.ConfigRevisionDerived}, nil
+				derived: derived, standing: derived && profile == q3format.QuorumProfileCheckpointConsent}, nil
 		}
 	}
 	body, err := DecodeHandoffBody(raw)
@@ -459,7 +466,7 @@ func decodeRetainedBody(raw []byte) (retainedBody, error) {
 // install.
 func deriveActivatedConfigs(record handoffstate.OrderedHandoffRecord, body retainedBody, preimage []byte, states map[types.PartitionShardID]*ShardInfo,
 	installed map[types.PartitionShardID]*types.PartitionDescriptionRecord) ([]*types.PartitionDescriptionRecord, []byte, []assignment.DecodedChange, error) {
-	evm, provenance, err := deriveActivatedPDR(record, body.id, body.epoch, body.earliest, body.changeRecordHash, preimage, body.mode)
+	evm, provenance, err := deriveActivatedPDR(record, body.id, body.epoch, body.earliest, body.changeRecordHash, preimage, body.mode, body.standing)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -467,7 +474,7 @@ func deriveActivatedConfigs(record handoffstate.OrderedHandoffRecord, body retai
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	c, err := assignment.DecodeCandidate(cc.view)
+	c, err := assignment.DecodeCommittedCandidate(cc.view)
 	if err != nil {
 		return nil, nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
@@ -682,7 +689,7 @@ func derivedChangeShards(candidates candidateSource, record handoffstate.Ordered
 	if err != nil {
 		return nil, err
 	}
-	c, err := assignment.DecodeCandidate(cc.view)
+	c, err := assignment.DecodeCommittedCandidate(cc.view)
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}

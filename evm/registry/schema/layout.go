@@ -12,8 +12,8 @@ import (
 )
 
 // VR storage lives under the ERC-7201 namespace V = Erc7201("unicity.vr.registry.v1"). Offsets 0..15 are scalar words, 32..37 are
-// mapping bases; 16..31 and 38..63 are reserved for VR-internal state that no root, node or ureth reads (VT-02 lays it out and may
-// not move anything frozen here). Packed words hold their fields from the low-order byte (Solidity struct packing); every other byte is
+// mapping bases. The standing-consent profile also proves slots in 59..61. Packed words hold their fields from the low-order byte
+// (Solidity struct packing); every other byte is
 // reserved and zero, and readers refuse nonzero reserved bytes.
 const (
 	SlotNetwork          = 0
@@ -38,6 +38,10 @@ const (
 	MapActivations       = 35
 	MapHolders           = 36
 	MapRetired           = 37
+	SlotStandingCustody  = 55
+	MapStandingOffers    = 59
+	MapOutputConsent     = 60
+	MapStandingRoster    = 61
 
 	OutputWords = 11
 	ChangeWords = 4
@@ -79,6 +83,20 @@ func VRSlot(k uint64) vrword.Word { return SlotAdd(VRNamespace, k) }
 // OutputSlot is word j of outputs[resultID].
 func OutputSlot(resultID vrword.Word, j uint64) vrword.Word {
 	return SlotAdd(MapSlot(resultID, VRSlot(MapOutputs)), j)
+}
+
+// StandingOfferSlot is word j of the immutable offers[id][version].
+func StandingOfferSlot(id, version, j uint64) vrword.Word {
+	base := MapSlot(vrword.U64(id), VRSlot(MapStandingOffers))
+	return SlotAdd(MapSlot(vrword.U64(version), base), j)
+}
+
+func OutputConsentSlot(resultID vrword.Word, id uint64) vrword.Word {
+	return MapSlot(vrword.U64(id), MapSlot(resultID, VRSlot(MapOutputConsent)))
+}
+
+func StandingRosterSlot(resultID vrword.Word) vrword.Word {
+	return MapSlot(resultID, VRSlot(MapStandingRoster))
 }
 
 // ChangeSlot is word j of changes[id].

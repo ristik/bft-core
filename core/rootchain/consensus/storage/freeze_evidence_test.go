@@ -123,6 +123,7 @@ func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
 	operator, err := handoffstate.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
 	f.candidate, f.body.Operator = operator[:], operator
+	f.body.Members = f.auth.CurrentRoot()
 	f.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predec, 0, f.candidate, f.body.EarliestActivation)
 	body := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: f.body.EarliestActivation, Members: members, RootThreshold: 3,
 		StateSummary: f.body.StateSummary, ChangeRecordHash: f.body.ChangeRecordHash, PredecessorHash: f.body.PredecessorHash,

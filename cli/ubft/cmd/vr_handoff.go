@@ -92,7 +92,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		authoritySocket = authority[0].Socket
 	}
 	member.ShardDuty = vrShardDuty(ctx, shardRPC, authoritySocket, shardReplayedOf(evm, evmConf, "", ""))
-	reader := vrschedule.RPC{Client: client, Pins: pins}
+	reader := vrschedule.RPC{Client: client, Pins: pins, StandingConsent: dep.StandingConsent}
 	var opener vrschedule.Opener
 	if host != nil {
 		opener = vrschedule.FromLibp2p(host)
@@ -104,11 +104,13 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		Witness: func(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error) {
 			return reader.OutputState(ctx, blockHash, stateRoot, result)
 		},
-		Signer:         signer,
-		Opener:         opener,
-		Member:         member,
-		ShardStaged:    shard,
-		ShardStampPath: filepath.Join(home, "vr-shard-stamp"),
+		StandingWitness: reader.StandingOutputState,
+		Signer:          signer,
+		Opener:          opener,
+		Member:          member,
+		HoldFreeze:      devFreezeHold(home),
+		ShardStaged:     shard,
+		ShardStampPath:  filepath.Join(home, "vr-shard-stamp"),
 	})
 	if err != nil {
 		return nil, err
