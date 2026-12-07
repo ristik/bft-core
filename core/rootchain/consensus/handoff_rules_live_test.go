@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"path/filepath"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -287,8 +289,8 @@ func (c *rulesCluster) commits(epoch, n uint64, within time.Duration) bool {
 	return false
 }
 
-// plan derives the successor (the same four keys, weights 6,1,1,1) on the first root, lets the caller change its body, and has every
-// successor member sign its readiness for exactly that body.
+// plan derives a successor on the first root, lets the caller change its body, and signs that body with every successor key.
+// Revision 4 retains the incumbent weights. Earlier revisions exercise a reweighting to 6,1,1,1.
 func (c *rulesCluster) plan(change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
 	return c.planWith(nil, "", change)
 }
@@ -301,8 +303,8 @@ func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change fun
 	next.Epoch, next.RootNodes = 2, nil
 	signers := map[string]abcrypto.Signer{}
 	for i, n := range c.old.RootNodes {
-		stake := uint64(1)
-		if i == 0 {
+		stake := n.Stake
+		if !c.tuple.Derived() && i == 0 {
 			stake = 6
 		}
 		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: n.NodeID, SigKey: n.SigKey, Stake: stake})
@@ -310,18 +312,40 @@ func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change fun
 	for _, r := range c.roots {
 		signers[r.node.PeerConf.ID.String()] = r.node.Signer
 	}
+	var extra *types.NodeInfo
 	if fifth != nil {
 		v, err := fifth.Signer.Verifier()
 		require.NoError(t, err)
 		key, err := v.MarshalPublicKey()
 		require.NoError(t, err)
-		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: id, SigKey: key, Stake: 1})
+		extra = &types.NodeInfo{NodeID: id, SigKey: key, Stake: 1}
+		if !c.tuple.Derived() {
+			next.RootNodes = append(next.RootNodes, extra)
+		}
 		signers[id] = fifth.Signer
 	}
 	state, err := c.roots[0].cm.blockStore().GetState()
 	require.NoError(t, err)
-	cand, err := c.roots[0].cm.v3CandidateFromState(&next, state, nil)
+	cm := c.roots[0].cm
+	cand, err := cm.v3CandidateFromState(&next, state, nil)
 	require.NoError(t, err)
+	if extra != nil && c.tuple.Derived() {
+		// Construct the invalid member cases after the production planner has
+		// returned the legal control. Bind and sign the invalid bodies as sent.
+		body := &cand.Body
+		body.Members = append(body.Members, trust.Member{StakingID: id, NodeID: id, ConsensusKey: extra.SigKey, Weight: extra.Stake})
+		sort.Slice(body.Members, func(i, j int) bool { return body.Members[i].NodeID < body.Members[j].NodeID })
+		var total uint64
+		for _, m := range body.Members {
+			total += m.Weight
+		}
+		body.RootThreshold = trust.RootQuorumThreshold(total)
+		cand.Candidate, err = handoffstate.D4OperatorCandidateDigest(body.Members)
+		require.NoError(t, err)
+		predecessor, err := cm.handoffPredecessor()
+		require.NoError(t, err)
+		body.ChangeRecordHash = handoffstate.D4CandidateContextHash(body.Network, predecessor, cand.Attempt, cand.Candidate[:], body.EarliestActivation)
+	}
 	if change != nil {
 		change(&cand.Body)
 	}
