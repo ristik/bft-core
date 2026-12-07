@@ -149,7 +149,7 @@ func newRegistryRoots(t *testing.T) *registryRoots {
 		services.Registry.Intents = intents
 		cm.SetPosServices(services)
 		require.NoError(t, cm.EnableVRHandoff(&handoffview.LeaderState{}, func(round uint64, parent *storage.ExecutedBlock, qc *rctypes.QuorumCert) ([][]byte, error) {
-			step, err := vrschedule.LeaderRecords(r.plan, parent, round, r.shard, func(_, _ [32]byte) ([]byte, error) { return witness, nil }, crypto.SHA256)
+			step, err := vrschedule.LeaderRecords(r.plan, parent, round, r.shard, func(_, _ [32]byte) ([]byte, error) { return witness, nil }, cm.VRStore().PrepareFreezeWindow, crypto.SHA256)
 			return step.Records, err
 		}))
 		require.NoError(t, rt.Attach(q3active.Participants{Root: cm, Safety: cm.SafetyModule(), Shard: rt.Trust(nil), Authority: rt.Trust(nil)}))

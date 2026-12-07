@@ -6,12 +6,14 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
@@ -42,7 +44,16 @@ func newRegistryExecutorFixtureWithLimits(t *testing.T, limits *vrschema.Committ
 
 func newRegistryExecutorFixtureOf(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *registryExecutorFixture {
 	t.Helper()
+	return newRegistryExecutorFixtureWithCadence(t, limits, tuple, 0)
+}
+
+func newRegistryExecutorFixtureWithCadence(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig, cadence time.Duration) *registryExecutorFixture {
+	t.Helper()
 	f := vrhandofffix.New(t)
+	if cadence != 0 {
+		f.RC.Installed.PartitionParams[certification.MinCertifiedBlockIntervalParam] = cadence.String()
+		f.RC.Installed.T2Timeout = time.Minute
+	}
 	f.BC.Config = tuple(vrhandofffix.Network, f.RC.Genesis)
 	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,
 		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak([]byte("seal code"))}
@@ -94,12 +105,13 @@ func (f *registryExecutorFixture) add(t *testing.T, b *rctypes.BlockData) *stora
 // The same plan runs under both kinds of rules. In protocol revision 4 its Prepare carries the whole successor with the registry's proof, and every
 // voter checks it before the EVM is paused.
 func TestRegistryPlannerOrdersARealWitnessThroughTheRootExecutor(t *testing.T) {
-	t.Run("revision 2", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3Config) })
-	t.Run("revision 4", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3ConfigDerived) })
+	t.Run("revision 2", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3Config, 0, 0) })
+	t.Run("revision 4 testnet cadence", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3ConfigDerived, time.Second, 24) })
+	t.Run("revision 4 mainnet cadence with missed turns", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3ConfigDerived, 10*time.Second, 30) })
 }
 
-func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) {
-	f := newRegistryExecutorFixtureOf(t, nil, tuple)
+func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, cadence time.Duration, window uint64) {
+	f := newRegistryExecutorFixtureWithCadence(t, nil, tuple, cadence)
 	derived := f.BC.Config.Derived()
 	g := f.parent
 	d := f.derive(t, g)
@@ -125,15 +137,23 @@ func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	}
 	other := plan
 	other.Attempt++
-	step, err := LeaderRecords(other, g, 11, f.shard, witness, crypto.SHA256)
+	step, err := LeaderRecords(other, g, 11, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Contains(t, step.Reason, "another attempt")
-	step, err = LeaderRecords(plan, g, 11, f.shard, witness, crypto.SHA256)
+	step, err = LeaderRecords(plan, g, 11, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "prepare", step.Kind)
 	bare := [][]byte{step.Records[0]}
 	if derived {
 		require.Len(t, step.Records, 2)
+		prepare, err := storage.DecodeOrderedHandoffRecord(step.Records[0])
+		require.NoError(t, err)
+		require.Equal(t, uint64(11)+window+storage.HandoffActivationMarginRounds, prepare.ActivationRound)
+		if window > storage.PrepareFreezeLapseRounds {
+			prepare.ActivationRound = 11 + storage.PrepareActivationFloorRounds
+			short := vrhandofffix.Child(g, 1_010, [][]byte{prepare.Bytes(), step.Records[1]})
+			require.ErrorIs(t, f.store.TrialExecute(short, nil), storage.ErrActivationRound)
+		}
 		require.ErrorIs(t, f.store.TrialExecute(vrhandofffix.Child(g, 1_010, bare), nil), storage.ErrPrepareCompanion, "the successor is mandatory")
 		change := func(edit func(*handoffview.FreezeV5)) [][]byte {
 			c, err := handoffview.DecodeFreezeV5(step.Records[1])
@@ -168,15 +188,33 @@ func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	require.Empty(t, rootStateOf(t, prepared).StagedBody, "a Prepare stages nothing")
 	wrong := plan
 	wrong.Body.EarliestActivation++
-	step, err = LeaderRecords(wrong, prepared, 12, f.shard, witness, crypto.SHA256)
+	step, err = LeaderRecords(wrong, prepared, 12, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Contains(t, step.Reason, "another attempt or body")
 	require.Zero(t, witnessCalls)
-	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, crypto.SHA256)
+	freezeRound := uint64(12)
+	if window > storage.PrepareFreezeLapseRounds {
+		// Missed turns leave the Prepare as the certified parent. The next
+		// leader can still order Freeze at the inclusive end of the window.
+		freezeRound = prepared.GetRound() + window
+		late, err := LeaderRecords(plan, prepared, freezeRound+1, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
+		require.NoError(t, err)
+		require.Empty(t, late.Records)
+	}
+	step, err = LeaderRecords(plan, prepared, freezeRound, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "freeze", step.Kind)
 	require.Equal(t, 1, witnessCalls)
 	freeze := vrhandofffix.Child(prepared, 1_020, step.Records)
+	freeze.Round = freezeRound
+	if window > storage.PrepareFreezeLapseRounds {
+		record, err := storage.DecodeOrderedHandoffRecord(step.Records[0])
+		require.NoError(t, err)
+		record.OrderedRound++
+		late := vrhandofffix.Child(prepared, 1_020, [][]byte{record.Bytes(), step.Records[1]})
+		late.Round = record.OrderedRound
+		require.ErrorIs(t, f.store.TrialExecute(late, nil), storage.ErrHandoffRecord)
+	}
 	endorsed := f.add(t, freeze)
 	require.Equal(t, "endorsed", endorsed.ShardState.Control.Phase)
 	id := plan.Body.Identity()
@@ -189,14 +227,20 @@ func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	reencoded, err := companion.Encode()
 	require.NoError(t, err)
 	forged := vrhandofffix.Child(prepared, 1_020, [][]byte{step.Records[0], reencoded})
+	forged.Round = freezeRound
 	require.Error(t, f.store.TrialExecute(forged, nil))
 
-	step, err = LeaderRecords(plan, endorsed, 13, f.shard, witness, crypto.SHA256)
+	step, err = LeaderRecords(plan, endorsed, freezeRound+1, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "commit", step.Kind)
 	h := f.add(t, vrhandofffix.Child(endorsed, 1_030, step.Records))
 	require.Equal(t, "committed", h.ShardState.Control.Phase)
-	step, err = LeaderRecords(plan, h, 14, f.shard, witness, crypto.SHA256)
+	if window > storage.PrepareFreezeLapseRounds {
+		commit, err := storage.DecodeOrderedHandoffRecord(h.ShardState.Control.RecordBytes)
+		require.NoError(t, err)
+		require.Equal(t, commit.OrderedRound+storage.HandoffActivationMarginRounds, commit.ActivationRound)
+	}
+	step, err = LeaderRecords(plan, h, freezeRound+2, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Empty(t, step.Kind)
 }
@@ -226,15 +270,15 @@ func TestTheFinalCheckRefusesAnHWhoseSuccessorCannotStart(t *testing.T) {
 		w, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
 		return w, err
 	}
-	step, err := LeaderRecords(plan, g, 11, f.shard, witness, crypto.SHA256)
+	step, err := LeaderRecords(plan, g, 11, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	prepared := f.add(t, vrhandofffix.Child(g, 1_010, step.Records))
-	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, crypto.SHA256)
+	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "freeze", step.Kind)
 	endorsed := f.add(t, vrhandofffix.Child(prepared, 1_020, step.Records))
 	require.Equal(t, "endorsed", endorsed.ShardState.Control.Phase)
-	step, err = LeaderRecords(plan, endorsed, 13, f.shard, witness, crypto.SHA256)
+	step, err = LeaderRecords(plan, endorsed, 13, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "commit", step.Kind)
 	h := vrhandofffix.Child(endorsed, 1_030, step.Records)
