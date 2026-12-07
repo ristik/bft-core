@@ -122,7 +122,7 @@ type vrGenesisInput struct {
 
 // vrInputPos is the PoS prototype's choices beyond the VR plan: the P85 stack's bond unit, treasury, the root consensus identity the
 // Evidence module verifies votes under, the genesis assignment id of the FULL shard configuration (the id the roots close), the reward
-// pool's funding and rate and the election cadence. Decimal strings for the amounts (forge parses them exactly).
+// pool's funding and rate, the election cadence, and the retirement report profile. Decimal strings for the amounts (forge parses them exactly).
 type vrInputPos struct {
 	BondUnit       string `json:"bondUnit"`
 	Treasury       string `json:"treasury"`
@@ -133,6 +133,7 @@ type vrInputPos struct {
 	RewardRate     string `json:"rewardRate"`
 	CadenceRounds  uint64 `json:"cadenceRounds"`
 	CadenceSeconds uint64 `json:"cadenceSeconds"`
+	ReportProfile  string `json:"reportProfile,omitempty"`
 }
 
 // vrOwner is one identity's owner and payee (the --owners file, in id order).
@@ -456,7 +457,8 @@ func vrCheckPos(p *vrInputPos, tb *types.RootTrustBaseV1) error {
 	if p.CadenceRounds == 0 || p.CadenceSeconds == 0 {
 		return fmt.Errorf("%w: the PoS election cadence must be positive", ErrVRGenesis)
 	}
-	return nil
+	_, _, err = p.retirementTerms()
+	return err
 }
 
 // vrDeploymentFile is what script/vr-genesis.sh writes next to the alloc.
@@ -1308,6 +1310,14 @@ func newVRGenesisPlanCmd() *cobra.Command {
 			"which must already pin both hooks on VR (engine-api b1-profile --vr-hook-measurement). The input goes to unicity-pos-contracts\n" +
 			"script/vr-genesis.sh; the identities are the roots' --genesis-identities.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("pos-report-profile") {
+				if !pos {
+					return fmt.Errorf("%w: --pos-report-profile requires --pos", ErrVRGenesis)
+				}
+				if posIn.ReportProfile == "" {
+					return fmt.Errorf("%w: --pos-report-profile requires testnet or production", ErrVRGenesis)
+				}
+			}
 			tb, err := readTrustBase(trustBaseFile)
 			if err != nil {
 				return err
@@ -1388,6 +1398,7 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	f.StringVar(&posIn.RewardRate, "pos-reward-rate", "1000000000000000000", "PoS: the genesis operator reward rate per 1,000 progress units")
 	f.Uint64Var(&posIn.CadenceRounds, "pos-cadence-rounds", 400, "PoS: ordinary progress rounds between elections")
 	f.Uint64Var(&posIn.CadenceSeconds, "pos-cadence-seconds", 300, "PoS: UC seconds between elections")
+	f.StringVar(&posIn.ReportProfile, "pos-report-profile", "", "PoS: retirement report profile (testnet by default, or production)")
 	f.StringVar(&outInput, "out-input", "", "the contracts genesis input to write")
 	f.StringVar(&outIDs, "out-identities", "", "the roots' genesis identities to write")
 	vrUTBFlags(f, &utbEntry, &utbID, "write")
