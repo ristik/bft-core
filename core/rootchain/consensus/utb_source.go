@@ -60,8 +60,13 @@ func (s UTBSuccessor) FinalEntry(block *drctypes.BlockData) ([]byte, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	// FinalHandoff has checked that the block's QC certifies the executed parent and that the seal keeps H's state: the parent holds that state
-	return s.entryOf(record, block.Qc.GetRound(), block.Qc.LedgerCommitInfo.Hash)
+	// FinalHandoff has checked that the block's QC certifies the executed parent and that the seal keeps H's state: the parent holds that state. A block
+	// without them gives no state, which a chain of the checkpoint profile refuses (entryOf); no other profile reads it.
+	var root []byte
+	if block.Qc != nil && block.Qc.LedgerCommitInfo != nil {
+		root = block.Qc.LedgerCommitInfo.Hash
+	}
+	return s.entryOf(record, block.Qc.GetRound(), root)
 }
 
 // checkpointSource is a handoff state that knows the chain's profile and can give the checkpoint state of an executed block (storage.BlockStore). A state
