@@ -21,6 +21,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -117,6 +118,11 @@ func newRulesCluster(t *testing.T) *rulesCluster {
 
 func newRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *rulesCluster {
 	t.Helper()
+	return newRulesClusterWithCadence(t, tuple, nil)
+}
+
+func newRulesClusterWithCadence(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, shardParams map[string]string) *rulesCluster {
+	t.Helper()
 	nodes, infos := testutils.CreateTestNodes(t, 4)
 	signers := make(map[string]abcrypto.Signer, len(nodes))
 	for _, n := range nodes {
@@ -143,7 +149,7 @@ func newRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3format.Proto
 		c.roots = append(c.roots, r)
 		c.open(r)
 		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: time.Hour, Validators: shardNodes}))
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: time.Hour, Validators: shardNodes, PartitionParams: shardParams}))
 	}
 	checkpoint, _ := liveCheckpoint(t, c.roots[0].cm, signers, 40, nil)
 	for _, r := range c.roots {
@@ -472,6 +478,64 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 	}
 	c.all(25*time.Second, "each root switches to the successor", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	require.True(t, c.commits(2, 1, 15*time.Second), "the successor commits an ordinary block")
+}
+
+func TestRevision4StartupRejectsUnusablePrepareCadence(t *testing.T) {
+	for _, tc := range []struct {
+		interval, nominal, refusal string
+	}{
+		{"45s", "1s", "Prepare freeze window exceeds 120 rounds"},
+		{"10s", "invalid", storage.NominalRootRoundDurationParam},
+	} {
+		t.Run(tc.interval, func(t *testing.T) {
+			// Simulate an existing database, written before startup checked the cadence.
+			c := newRulesClusterWithCadence(t, q3format.Q3Config, map[string]string{
+				certification.MinCertifiedBlockIntervalParam: tc.interval,
+				storage.NominalRootRoundDurationParam:        tc.nominal,
+			})
+			cfg := q3format.Q3ConfigDerived(c.tuple.Network, c.tuple.Genesis)
+			q := startupQ3{cfg: cfg, freeze: q3active.FreezeRules{Config: cfg}}
+			err := configureHandoffAuthorities(c.roots[0].cm.blockStore(), c.old, nil, q, nil)
+			require.ErrorContains(t, err, tc.refusal)
+			require.False(t, c.roots[0].cm.blockStore().DerivedRules())
+		})
+	}
+}
+
+func TestPrepareWindowIgnoresLocalBlockRate(t *testing.T) {
+	for _, tc := range []struct {
+		cadence string
+		window  uint64
+	}{{"1s", 24}, {"10s", 30}} {
+		t.Run(tc.cadence, func(t *testing.T) {
+			c := newRulesClusterWithCadence(t, q3format.Q3ConfigDerived, map[string]string{certification.MinCertifiedBlockIntervalParam: tc.cadence})
+			plan := c.plan(nil)
+			var first [][]byte
+			for i, root := range c.roots[:2] {
+				cm := root.cm
+				cm.params.BlockRate = time.Duration(i+1) * 750 * time.Millisecond
+				store := cm.blockStore()
+				qc := store.GetHighQc()
+				parent, err := store.Block(qc.GetRound())
+				require.NoError(t, err)
+				round := parent.GetRound() + 1
+				records, err := cm.prepareRecordFor(plan, parent, round)
+				require.NoError(t, err)
+				require.Len(t, records, 2)
+				prepare, err := storage.DecodeOrderedHandoffRecord(records[0])
+				require.NoError(t, err)
+				require.Equal(t, round+tc.window+storage.HandoffActivationMarginRounds, prepare.ActivationRound)
+				if i == 0 {
+					first = records
+				} else {
+					require.Equal(t, first, records)
+				}
+				block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 1, Timestamp: types.NewTimestamp(), Qc: qc,
+					Payload: &rctypes.Payload{Version: 3, HandoffRecords: records}}
+				require.NoError(t, store.TrialExecute(block, nil))
+			}
+		})
+	}
 }
 
 // The Prepare's successor is also checked against the state it would take over from. Here the EVM hasn't acknowledged its last assignment yet, so

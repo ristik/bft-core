@@ -143,8 +143,8 @@ def partition_params(chain_id, measurement, freeze_commit_release_digest=None, u
 REQUIRE_CERTIFIED_BLOCK_INTERVAL = '--require-certified-block-interval-v1'
 
 
-def certified_block_interval_flags(ubft, interval_ms):
-    """New EVM configurations default to 1 s with a signer binary that implements the wait."""
+def certified_block_interval_flags(ubft, interval_ms, *, default_ms=1000):
+    """Set the authenticated minimum with a signer binary that implements the wait."""
     flag = '--min-certified-block-interval'
     if interval_ms == 0:
         return []
@@ -159,7 +159,7 @@ def certified_block_interval_flags(ubft, interval_ms):
             raise VRGenesisError(f'this ubft cannot enforce the certified block interval v1. Use an updated binary')
         print(f'{ubft} lacks the certified block interval v1 startup check. Generating with the signing interval off', file=sys.stderr)
         return []
-    return [flag, f'{interval_ms if interval_ms is not None else 1000}ms']
+    return [flag, f'{interval_ms if interval_ms is not None else default_ms}ms']
 
 
 def funded_base_genesis(chain_id, max_gas, entropy):

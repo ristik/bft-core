@@ -29,6 +29,26 @@ class CertifiedBlockInterval(unittest.TestCase):
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 1500), [flag, '1500ms'])
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 0), [])
 
+    def test_package_defaults_the_certified_minimum_by_protocol(self):
+        import generate
+        import utb_protocol
+
+        flag = '--min-certified-block-interval'
+        help_text = f'{flag} certified-block-interval-flag {vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL}'
+        with patch.object(vr_genesis, 'run', return_value=help_text):
+            revision4 = utb_protocol.SUCCESSOR_DERIVATION
+            for rule, minimum in ((None, '1000ms'), (utb_protocol.FINAL_HANDOFF, '1000ms'), (revision4, '10000ms')):
+                with self.subTest(rule=rule):
+                    flags, t2 = generate.certified_pacing('ubft', generate.BLOCK_INTERVAL_MS, None, utb_rule=rule)
+                    self.assertEqual((flags, t2), ([flag, minimum], 20000))
+                    self.assertEqual(generate.nb2_spacing(None, flags), 11)
+            for target_ms in (0, 500, 1000):
+                self.assertEqual(generate.certified_pacing('ubft', target_ms, None, utb_rule=revision4), ([flag, '1000ms'], 5000))
+            self.assertEqual(generate.certified_pacing('ubft', 10000, 0, utb_rule=revision4), ([], 20000))
+            flags, t2 = generate.certified_pacing('ubft', 1000, 40000, utb_rule=revision4)
+            self.assertEqual(flags, [flag, '40000ms'])
+            self.assertEqual(t2, generate.t2_for_block_interval(40000))
+
     def test_older_pin_keeps_the_interval_off_and_refuses_an_explicit_minimum(self):
         # Older binaries lack the launcher query even if they support the v1 run and restore flag.
         help_text = f'--min-certified-block-interval {vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL}'

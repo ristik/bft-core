@@ -1424,7 +1424,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 	if phase == "idle" || phase == "aborted" {
 		// Prepare comes FIRST: it freezes the EVM and the root binds the frozen parent in the same record, so nothing the operator
 		// or the endorsers do afterwards can race the EVM. It is ordered for the operator's intent: unsigned (a Prepare carries no
-		// signatures; PrepareFreezeLapseRounds bounds what a faulty leader can do with one) and naming no parent. The
+		// signatures; the Prepare window bounds what a faulty leader can do with one) and naming no parent. The
 		// endorsements follow, after this validator's committed state shows the Prepare.
 		intent := x.proposableOperatorIntent(expectedAttempt)
 		if intent == nil {
@@ -1437,7 +1437,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 		if x.preferRejection(context.Background(), parentQC.GetRound(), round, parentQC) {
 			return nil, nil
 		}
-		return x.prepareRecordFor(*intent, control, round)
+		return x.prepareRecordFor(*intent, parent, round)
 	}
 	plan, err := x.readyHandoff(expectedAttempt)
 	if err != nil {
@@ -1599,9 +1599,10 @@ func parentHasFrozenShard(parent *storage.ExecutedBlock, frozenParent []byte) bo
 }
 
 // prepareRecordFor is the Prepare record for the held intent at the given round. Its activation round is the one every root requires
-// (storage.PrepareActivationRound) on a chain of protocol revision 4; a plan whose body may not activate by then is not ordered, as its Freeze
+// on a chain of protocol revision 4 from the parent's installed cadence; a plan whose body may not activate by then is not ordered, as its Freeze
 // would be refused. A chain of an older tuple keeps its proposer: the floor or the plan's activation round, whichever is later.
-func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, control *handoffstate.ControlState, round uint64) ([][]byte, error) {
+func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, parent *storage.ExecutedBlock, round uint64) ([][]byte, error) {
+	control := parent.ShardState.Control
 	body, err := x.decodePlanBody(intent.Body)
 	if err != nil || body.epoch != control.Epoch+1 {
 		return nil, nil
@@ -1610,8 +1611,18 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 	if err != nil {
 		return nil, nil
 	}
-	activation, ok := storage.PrepareActivationRound(round)
-	if ok && !x.blockStore().DerivedRules() {
+	store := x.blockStore()
+	derived := store.DerivedRules()
+	window := uint64(storage.PrepareFreezeLapseRounds)
+	if derived {
+		window, err = store.PrepareFreezeWindow(parent)
+		if err != nil {
+			x.log.Warn("handoff: the accepted plan is not ordered, the Prepare window cannot be determined", "round", round, "error", err)
+			return nil, nil
+		}
+	}
+	activation, ok := storage.PrepareActivationRoundForWindow(round, window)
+	if ok && !derived {
 		activation = max(activation, intent.ActivationRound) // an older chain's Prepare: at the floor or the plan's activation, as before (#1511 final review B1)
 	}
 	if !ok || body.earliest > activation {
@@ -1627,7 +1638,7 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 	record := handoffstate.OrderedHandoffRecord{Network: body.network, Epoch: control.Epoch, Attempt: intent.Attempt, OrderedRound: round,
 		ActivationRound: activation, PredecessorBodyID: predecessor, NextBodyID: id[:], Kind: "prepare",
 		FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
-	if !x.blockStore().DerivedRules() {
+	if !derived {
 		return [][]byte{record.Bytes()}, nil
 	}
 	companion, err := storage.PrepareCompanion(intent.Body, intent.Candidate, intent.CandidatePreimage, intent.Receipts)

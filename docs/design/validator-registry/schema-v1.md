@@ -90,7 +90,7 @@ rule) and *measured*.
 | `MaxCandidateBytes` | 262,144 (separate from the peer-message limit) | existing |
 | `T0` / `LMax` / saturation | 10 s / 9 / exponent ≥ 37 or `T > 2^40` s: `never` | rule |
 | `EarliestActivation` offset | `anchorRound + 16` | rule |
-| Prepare lapse / cooldown / activation floor | 24 / dead after > 48 / 24 + 8 | existing |
+| Prepare lapse / cooldown / activation floor | `L` / dead after `p+2L` / `p+L+8` | `L=24` before revision 4 and the [cadence-scaled window](../../adr/0006-epoch-handoff-state-machine.md) in revision 4 |
 | retained views / buffered ahead / intents | 4 / 2 / 2 | rule |
 | peer message / queue | 256 KiB / 64 per peer | rule |
 | verification queue | `(1 + n_s) × 4 × 2` | rule |

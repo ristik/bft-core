@@ -32,12 +32,12 @@ func TestThePrepareProposerFollowsItsChainsRevision(t *testing.T) {
 	} {
 		derived := tuple(5, [32]byte{2}).Derived()
 		early := plan(tuple, floor-5)
-		got, err := PrepareRecord(early, control, round)
+		got, err := PrepareRecord(early, control, round, storage.PrepareFreezeLapseRounds)
 		require.NoError(t, err, name)
 		require.Equal(t, record(early, floor), got, name)
 
 		late := plan(tuple, floor+7)
-		got, err = PrepareRecord(late, control, round)
+		got, err = PrepareRecord(late, control, round, storage.PrepareFreezeLapseRounds)
 		if derived {
 			require.ErrorIs(t, err, ErrRecord, "%s: not ordered before the floor reaches the body", name)
 			continue

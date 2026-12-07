@@ -209,7 +209,7 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 		require.Equal(t, f.world.Root(), root)
 		return raw, nil
 	}
-	step, err := LeaderRecords(plan, f.parent, 11, f.shard, witness, crypto.SHA256)
+	step, err := LeaderRecords(plan, f.parent, 11, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "prepare", step.Kind)
 	if native {
@@ -239,7 +239,7 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 		return
 	}
 	prepared := f.add(t, vrhandofffix.Child(f.parent, 1_010, step.Records))
-	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, crypto.SHA256)
+	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "freeze", step.Kind)
 	endorsed := f.add(t, vrhandofffix.Child(prepared, 1_020, step.Records))
@@ -249,7 +249,7 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 		// history of epoch 1, which this fixture installs as configuration and provenance only.
 		return
 	}
-	step, err = LeaderRecords(plan, endorsed, 13, f.shard, witness, crypto.SHA256)
+	step, err = LeaderRecords(plan, endorsed, 13, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "commit", step.Kind)
 	installed := f.add(t, vrhandofffix.Child(endorsed, 1_030, step.Records))
