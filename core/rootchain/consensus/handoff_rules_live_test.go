@@ -28,6 +28,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
+	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -397,7 +398,8 @@ func (c *rulesCluster) planV2() abdrc.HandoffApprovalMsg {
 
 // The control case: the epoch change with no fault.
 func TestLiveEpochChange(t *testing.T) {
-	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{"revision 2": q3format.Q3Config, "revision 4": q3format.Q3ConfigDerived} {
+	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{"revision 2": q3format.Q3Config, "revision 4": q3format.Q3ConfigDerived,
+		"revision 4 amended": q3format.Q3ConfigCheckpointConsent} {
 		t.Run(name, func(t *testing.T) {
 			c := newRulesClusterOf(t, tuple)
 			c.run()
@@ -409,12 +411,62 @@ func TestLiveEpochChange(t *testing.T) {
 			for _, r := range c.roots {
 				root, output, err := r.db.HandoffOutput(2)
 				require.NoError(t, err)
-				require.Equal(t, name == "revision 4", output != nil, r.node.PeerConf.ID.String())
+				require.Equal(t, name != "revision 2", output != nil, r.node.PeerConf.ID.String())
 				if output != nil {
 					require.Equal(t, []byte(r.cm.epochAnchor.StateRoot), root, "promoted with the H the root installed")
 				}
 			}
+			if c.tuple.UTBFinal() {
+				requireSuccessorEntries(t, c, c.tuple.Checkpoint())
+			}
 		})
+	}
+}
+
+// requireSuccessorEntries checks the signed successor entry every root installed: one entry for all, whose state field is the checkpoint descriptor's hash
+// of the H the roots installed on a chain of the checkpoint profile, and the body's state summary on any other.
+func requireSuccessorEntries(t *testing.T, c *rulesCluster, amended bool) {
+	t.Helper()
+	var id [32]byte
+	for i, r := range c.roots {
+		entry, err := r.cm.utbStore.Entry(2)
+		require.NoError(t, err)
+		got, err := entry.EntryID()
+		require.NoError(t, err)
+		if i == 0 {
+			id = got
+		}
+		require.Equal(t, id, got, "one successor entry for every root")
+		summary := r.cm.trustBase.Load().StateHash
+		if !amended {
+			require.Equal(t, []byte(summary), []byte(entry.StateHash), "the body's state summary")
+			continue
+		}
+		require.Len(t, entry.StateHash, 32)
+		require.NotEqual(t, []byte(summary), []byte(entry.StateHash), "never the projected state summary")
+		// opened against the H this root installed: the record from its verified history and the EVM leaf from the shard's certificate (a root-only
+		// handoff keeps its input record and configuration), not through the builder
+		hentry, err := r.rt.History().ForEpoch(2)
+		require.NoError(t, err)
+		verified, _, ok := hentry.Handoff()
+		require.True(t, ok)
+		cr, err := r.cm.blockStore().GetCertificate(8, types.ShardID{})
+		require.NoError(t, err)
+		evm := &storage.ShardInfo{ShardID: types.ShardID{}, ShardConfHash: cr.UC.ShardConfHash, IR: cr.UC.InputRecord}
+		prev, err := r.cm.utbStore.Entry(1)
+		require.NoError(t, err)
+		prevID, err := prev.EntryID()
+		require.NoError(t, err)
+		d, err := checkpoint.New(prevID, verified.Record, verified.Root, 8, evm.ShardID, evm.ShardConfHash, evm.IR)
+		require.NoError(t, err)
+		raw, err := d.Encode()
+		require.NoError(t, err)
+		opened, err := checkpoint.Open(checkpoint.Checkpoint, entry, raw)
+		require.NoError(t, err)
+		require.Equal(t, bytes.Repeat([]byte{5}, 32), opened.BlockHash[:], "N is the EVM block the Prepare froze (liveCheckpoint)")
+		require.Equal(t, []byte(r.cm.epochAnchor.StateRoot), opened.HandoffRoot[:])
+		proof := struct{ Record handoffstate.OrderedHandoffRecord }{verified.Record}
+		require.Equal(t, proof.Record.ActivationRound, entry.EpochStart)
 	}
 }
 

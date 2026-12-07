@@ -238,6 +238,15 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 		require.ErrorContains(t, err, "native reservation names a different acknowledged custody assignment")
 		return
 	}
+	if acked == ackedGenesis && !native {
+		// the checkpoint profile: a Prepare whose EVM input record no descriptor could name is refused before anything is frozen
+		evm := f.parent.ShardState.States[f.shard]
+		round := evm.IR.RoundNumber
+		evm.IR.RoundNumber = 0
+		err = f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, step.Records), nil)
+		evm.IR.RoundNumber = round
+		require.ErrorIs(t, err, storage.ErrCheckpointState)
+	}
 	prepared := f.add(t, vrhandofffix.Child(f.parent, 1_010, step.Records))
 	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
@@ -254,6 +263,12 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 	require.Equal(t, "commit", step.Kind)
 	installed := f.add(t, vrhandofffix.Child(endorsed, 1_030, step.Records))
 	require.Equal(t, "committed", installed.ShardState.Control.Phase)
+	// H of a handoff with a silent elected successor: its state names the checkpoint of the frozen EVM block
+	state, err := f.store.HandoffState(installed.GetRound(), installed.RootHash)
+	require.NoError(t, err)
+	require.NoError(t, state.Check())
+	require.Equal(t, []byte(f.Src.EVMBlockHash), []byte(state.IR.BlockHash))
+	require.Equal(t, []byte(installed.RootHash), state.Root)
 }
 
 // These are the holder's storage openings, independently keyed as in Solidity.

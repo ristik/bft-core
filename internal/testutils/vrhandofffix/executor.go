@@ -68,7 +68,9 @@ func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	si, err := storage.NewShardInfo(&pdr, crypto.SHA256)
 	require.NoError(t, err)
 	root := stateRoot
-	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:],
+	// a certified EVM block of shard round 1: a checkpoint descriptor (amended revision 4) names a positive round
+	si.TR.Round++
+	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:], SummaryValue: []byte{},
 		BlockHash: bytes.Clone(f.Src.EVMBlockHash), Timestamp: timestamp}
 	si.RootHash = root[:]
 	shard := types.PartitionShardID{PartitionID: pdr.PartitionID, ShardID: pdr.ShardID.Key()}
