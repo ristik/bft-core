@@ -502,6 +502,17 @@ class UtbProfile(unittest.TestCase):
             launch.assert_called_once_with(['docker', 'compose', '-f', str(path / 'compose.yaml'), '-f', str(stale),
                                             'config', '--format', 'json'], check=True, stdin=subprocess.DEVNULL, text=True, capture_output=True)
 
+    def test_revision4_refuses_standalone_pos_before_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'tn-standalone'
+            result = subprocess.run([sys.executable, '-B', generate.__file__,
+                                     '--out', str(out), '--pos', '--successor-derivation',
+                                     '--captcha-sitekey', 'fixture', '--captcha-secret-file', str(out / 'secret')],
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('revision 4 requires --vr-pos for standing consent', result.stderr)
+            self.assertFalse(out.exists())
+
     def test_reset_retains_revision4_and_refuses_an_older_binary_before_teardown(self):
         import os
 
