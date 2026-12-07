@@ -213,7 +213,7 @@ Every value in this table is **DEV-DEFAULT, not frozen**. Let one UCT mean 10^18
 | Reporter bounty | 10% of actual penalty, capped at 1 UCT per case | 0–20%, cap 0–10 UCT; treasury gets remainder |
 | Ordinary/suffix evidence window | 1,000 rounds | 200–10,000; relevant holds strictly exceed evidence windows. No W_cert: UC verification is any-age, independent of economic report deadlines |
 | Normal, suffix and retirement hold | 2,000 rounds each | 400–20,000; each relevant hold strictly greater than its evidence window |
-| UC time floor | 3,600 seconds after closure/retirement | 3,600–604,800 seconds, inherited maxima preserved |
+| UC time floor | 3,600 seconds on testnet and 1,296,000 seconds on production | 3,600–1,296,000 seconds after closure/retirement, subject to the combined report and settlement windows and inherited maxima |
 | Governance delay | 2,000 progress rounds AND 3,600 UC seconds | 2,000–100,000 rounds AND 3,600–604,800 seconds; no shortening a queued delay |
 | Rewards | 1 UCT per 1,000 ordinary progress rounds; genesis pool 10,000 UCT | Rate 0–10 UCT per 1,000 rounds; no minting or minimum funding guarantee |
 | Capacity | Package V_max=16, L_max=1, N_max=6, R_max=4; maxBatch=32, records hook H=2 | Immutable deployed ceilings; measure complete union/recovery work against reserved gas. Solidity supports larger V/L test bounds (below), not authorization to deploy those with package gas |

@@ -159,6 +159,10 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         release = base/'vr-public'
         release.mkdir()
         document = json.loads((generation/'manifest.json').read_text())
+        cadence = document['pos']
+        planned = json.loads((generation/'network/vr-input.json').read_text())['pos']
+        assert (cadence['cadence_rounds'], cadence['cadence_seconds']) == (1333, 1200)
+        assert (planned['cadenceRounds'], planned['cadenceSeconds']) == (1333, 1200)
         import bridge_receipts
         bridge = document['bridge_receipts']
         assert bridge['ruleId'] == bridge_receipts.rule_id(), 'VR-PoS enables the bridge-receipt rule by default'

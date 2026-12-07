@@ -89,6 +89,9 @@ BLOCK_INTERVAL_MS = 10000
 # The T2 of a shard without a block interval: what every lane and earlier generation used.
 BASE_T2_MS = 5000
 ROOT_BLOCK_RATE_MS = 900   # the roots' --block-rate default (consensus.BlockRate); the package does not change it
+# VR elections require both clocks. Round to the nearest nominal root round; certified time still supplies the exact 20-minute floor.
+VR_POS_CADENCE_SECONDS = 1200
+VR_POS_CADENCE_ROUNDS = (VR_POS_CADENCE_SECONDS * 1000 + ROOT_BLOCK_RATE_MS // 2) // ROOT_BLOCK_RATE_MS
 FOLLOWER_AWAIT_CAP_MS = 5000   # shardnode.DefaultAwaitTimeout, the cap of a follower's wait for its leader's block
 
 # The host loopback ports the package publishes. --port-offset adds to all of them; keep the offset a multiple of the lane slot stride (1000) so the
@@ -519,8 +522,10 @@ def main():
     p.add_argument('--pos-contracts',type=Path,help='a clean unicity-pos-contracts checkout at the pinned commit (needs forge on PATH)')
     p.add_argument('--rpc-bind',default=operator_rpc.DEFAULT_BIND,help='bind address of the root and shard operator RPC listeners; loopback only (default 127.0.0.1): they have no authentication')
     p.add_argument('--pos-weights',default=None,help='proof-of-stake genesis weights, comma separated, one per validator (default all 1; the genesis rules accept only 1, see pos.genesis_weights)')
-    p.add_argument('--pos-cadence-rounds',type=int,default=pos.CADENCE_ROUNDS,help='election cadence: ordinary root rounds after the last acknowledged rotation')
-    p.add_argument('--pos-cadence-seconds',type=int,default=pos.CADENCE_SECONDS,help='election cadence: UC seconds after the last acknowledged rotation')
+    p.add_argument('--pos-cadence-rounds',type=int,
+        help=f'election cadence in ordinary root rounds (default {VR_POS_CADENCE_ROUNDS} with --vr-pos, {pos.CADENCE_ROUNDS} with --pos)')
+    p.add_argument('--pos-cadence-seconds',type=int,
+        help=f'election cadence in certified UC seconds (default {VR_POS_CADENCE_SECONDS} with --vr-pos, {pos.CADENCE_SECONDS} with --pos)')
     p.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True,help='the signed trust-base entry (UTB) profile, ON by default: the roots produce and serve the signed history, shard nodes and the aggregator verify it from the genesis entry pinned in the manifest. --no-utb is the escape hatch for the package without it (old tests)')
     utb_protocol.add_rule_args(p)
     p.add_argument('--utb-aggregator',choices=UTB_AGGREGATORS,default='integration',help='with --utb: which aggregator the images carry (build-images.py --aggregator-variant): the integration aggregator (genesis entry file, own store) or the upstream-facing one (one-entry bundle, expected network, history in its MongoDB)')
@@ -553,6 +558,10 @@ def main():
                    'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); on by default for --vr-pos')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
     a=p.parse_args()
+    if a.pos_cadence_rounds is None:
+        a.pos_cadence_rounds = VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS
+    if a.pos_cadence_seconds is None:
+        a.pos_cadence_seconds = VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS
     if a.vr_freeze_commit_release_digest is not None and not a.vr_pos:
         p.error('--vr-freeze-commit-release-digest requires --vr-pos')
     if a.vr_freeze_commit_release_digest is not None:

@@ -191,6 +191,43 @@ func TestPosCustodyStorageIsBoundToThePlan(t *testing.T) {
 	}
 }
 
+func TestPosCustodyTimeFloorFollowsTheReportProfile(t *testing.T) {
+	in, d, alloc := posElectionFixture(t)
+	network, err := vrHex("network", in.Network, 32)
+	require.NoError(t, err)
+	custody := common.HexToAddress(d.Custody)
+	require.NoError(t, vrCheckPosCustody(in, d, network, alloc))
+	in.Pos.ReportProfile = "production"
+	require.ErrorIs(t, vrCheckPosCustody(in, d, network, alloc), ErrVRGenesis)
+
+	a := alloc[custody]
+	storage, err := storageOf(a)
+	require.NoError(t, err)
+	for i := range in.Identities {
+		lot := vrschema.MapSlot(vrword.U64(uint64(i+1)), vrword.U64(27))
+		slot := vrschema.SlotAdd(lot, 2)
+		storage[slot] = setPacked(storage[slot], 15, 8, 1_296_000)
+	}
+	a.Storage = make(map[string]string, len(storage))
+	for slot, word := range storage {
+		a.Storage[lowerHex(slot[:])] = lowerHex(word[:])
+	}
+	alloc[custody] = a
+	require.NoError(t, vrCheckPosCustody(in, d, network, alloc))
+	in.Pos.ReportProfile = "testnet"
+	require.ErrorIs(t, vrCheckPosCustody(in, d, network, alloc), ErrVRGenesis)
+	in.Pos.ReportProfile = "mainnet"
+	require.ErrorContains(t, vrCheckPosCustody(in, d, network, alloc), "unknown PoS retirement report profile")
+}
+
+func TestPosEvidenceReportWindowFollowsTheReportProfile(t *testing.T) {
+	slot := vrword.U64(7)
+	word := vrword.U64(1_252_800)
+	evidence := vrAllocAccount{Storage: map[string]string{lowerHex(slot[:]): lowerHex(word[:])}}
+	require.NoError(t, vrCheckPosReportWindow(vrInputPos{ReportProfile: "production"}, evidence))
+	require.ErrorIs(t, vrCheckPosReportWindow(vrInputPos{ReportProfile: "testnet"}, evidence), ErrVRGenesis)
+}
+
 func mustHex32(t *testing.T, s string) [32]byte {
 	b, err := vrHex("word", s, 32)
 	require.NoError(t, err)
