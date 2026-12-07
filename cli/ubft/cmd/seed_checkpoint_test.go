@@ -31,7 +31,7 @@ func TestCheckpointOptionsPinTheTupleOnlyWhenAsked(t *testing.T) {
 	opt, err := checkpointOptions(pins, tbPath, 0, "")
 	require.NoError(t, err)
 	require.Zero(t, opt.Protocol, "no pin: the history names the tuple")
-	derived, err := q3format.ConfigOf(f.Old, q3format.Q3ConfigDerived)
+	derived, err := q3format.ConfigOf(f.Old, q3format.Q3ConfigCheckpointConsent)
 	require.NoError(t, err)
 	id := derived.Identity()
 	opt, err = checkpointOptions(pins, tbPath, 0, fmt.Sprintf("0x%x", id))

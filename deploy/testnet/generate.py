@@ -558,6 +558,8 @@ def main():
                    'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); on by default for --vr-pos')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
     a=p.parse_args()
+    if a.pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION:
+        p.error('revision 4 requires --vr-pos for standing consent; standalone --pos is unsupported')
     if a.pos_cadence_rounds is None:
         a.pos_cadence_rounds = VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS
     if a.pos_cadence_seconds is None:

@@ -329,6 +329,7 @@ func (mi *memberIntent) view(v uint64) *memberView {
 // memberState is what a successor member reads of its service: the derived intent, whether this node is one of its successors, what the
 // service holds of its messages, and the committed current view's verified assembly.
 type memberState struct {
+	standing    bool
 	intent      vrhandoff.Intent
 	digest      [32]byte
 	rootEpoch   uint64
@@ -361,7 +362,7 @@ func (s *Service) memberState(self string) (memberState, bool) {
 	if st == nil {
 		return memberState{}, false
 	}
-	ms := memberState{intent: st.d.Intent, digest: st.digest, rootEpoch: st.d.RootEpoch, view: st.view, prepared: st.prepared, complete: st.iret != nil,
+	ms := memberState{standing: st.standing, intent: st.d.Intent, digest: st.digest, rootEpoch: st.d.RootEpoch, view: st.view, prepared: st.prepared, complete: st.iret != nil,
 		trustBase: st.trustBase, schedule: s.sch, table: s.tab, successors: st.successors, tok: s.tokenLocked()}
 	ms.self, ms.successor = st.byRoot[self]
 	if k, ok := st.supportByRoot[self]; ok {
@@ -471,7 +472,7 @@ func (m *Member) Step() error {
 		return nil
 	}
 	var errs []error
-	if st.successor {
+	if st.successor && !st.standing {
 		if err := m.stepPoP(st); err != nil {
 			errs = append(errs, err)
 		}

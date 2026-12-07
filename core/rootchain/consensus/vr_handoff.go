@@ -228,6 +228,9 @@ func (x *ConsensusManager) orderPoPRequestWith(ctx context.Context, block *rctyp
 		}
 	}
 	d := x.VRServices().Deployment
+	if d.StandingConsent {
+		return
+	}
 	c := rctypes.PosControl{Registry: true, Network: d.RootNetwork, ChainID: d.ChainID, Custody: d.Registry, OrderingEpoch: block.Epoch, OrderingRound: block.Round,
 		Op: rctypes.OpPoPRequest, Request: &rctypes.RequestContext{IntentDigest: intent}}
 	trial := *block
@@ -247,6 +250,9 @@ func (x *ConsensusManager) orderPoPRequestWith(ctx context.Context, block *rctyp
 // ordinary commit quorum by weight of the whole committee of the committed epoch. Nil when there are none.
 func (x *ConsensusManager) vrMissCertificates(resultID [32]byte, attempt uint64) []rctypes.MissCertificate {
 	if x.vr == nil || x.vr.LeaderState == nil {
+		return nil
+	}
+	if svc := x.VRServices(); svc != nil && svc.Deployment.StandingConsent {
 		return nil
 	}
 	o, on, err := x.vrOpening()

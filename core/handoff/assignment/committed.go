@@ -100,14 +100,17 @@ func DecodeCandidateV6View(data []byte) (Candidate, []byte, []RegistryChangeView
 	return view, c.SourceRef, c.RegistryChanges, nil
 }
 
-// DecodeCommittedCandidate is DecodeCandidate for committed candidate bytes of either generation: the canonical v5 encoding itself, or the
-// evmassign view of a canonical candidate v6. Anything else is ErrCandidate.
+// DecodeCommittedCandidate reads the assignment view of committed candidate bytes.
+// Callers admitting a new candidate select and verify its codec and authorization independently.
 func DecodeCommittedCandidate(data []byte) (Candidate, error) {
 	if c, err := DecodeCandidate(data); err == nil {
 		return c, nil
 	}
 	if c, _, _, err := DecodeCandidateV6View(data); err == nil {
 		return c, nil
+	}
+	if c, err := DecodeStandingCandidate(data); err == nil {
+		return c.Candidate, nil
 	}
 	return Candidate{}, ErrCandidate
 }

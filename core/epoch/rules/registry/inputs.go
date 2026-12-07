@@ -12,11 +12,12 @@ const PartitionCeiling = 64
 // Deployment names the VR generation the roots judge: the root network id, VR's network word and chain id word (the EVM-side
 // deployment domain), VR's address and code hash (pinned in the genesis EVM PDR).
 type Deployment struct {
-	RootNetwork  uint64
-	NetworkWord  vrword.Word
-	ChainID      vrword.Word
-	Registry     [20]byte
-	RegistryCode [32]byte
+	RootNetwork     uint64
+	NetworkWord     vrword.Word
+	ChainID         vrword.Word
+	Registry        [20]byte
+	RegistryCode    [32]byte
+	StandingConsent bool
 	// GenesisCadenceSeconds is the proposer policy input projected by genesis verification.
 	GenesisCadenceSeconds uint64
 }

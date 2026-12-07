@@ -20,6 +20,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -56,20 +57,21 @@ var (
 
 // VRFreezeFacts are the root facts for one candidate and certified parent.
 type VRFreezeFacts struct {
-	Deployment    rootregistry.Deployment
-	Acknowledged  vrword.Word
-	Resolved      bool
-	Verify        assignment.VerifyContext
-	Lifecycle     assignment.LifecycleContext
-	Fold          rootregistry.FoldInput
-	Acked         map[rootregistry.ShardKey]bool
-	EVMAcked      bool
-	PrepareUCTime uint64
-	Support       rulesupport.SupportTable
-	Intent        VRIntent
-	CommittedView uint64
-	Incumbents    map[string][]byte
-	Readiness     *q3format.ReadinessRoster
+	Deployment       rootregistry.Deployment
+	Acknowledged     vrword.Word
+	CustodyIncumbent func() (vrword.Word, error)
+	Resolved         bool
+	Verify           assignment.VerifyContext
+	Lifecycle        assignment.LifecycleContext
+	Fold             rootregistry.FoldInput
+	Acked            map[rootregistry.ShardKey]bool
+	EVMAcked         bool
+	PrepareUCTime    uint64
+	Support          rulesupport.SupportTable
+	Intent           VRIntent
+	CommittedView    uint64
+	Incumbents       map[string][]byte
+	Readiness        *q3format.ReadinessRoster
 }
 
 // VerifiedVRFreeze contains the stage and retention data the root applies after
@@ -484,6 +486,38 @@ func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 	return nil
 }
 
+// acknowledgedVRCustody opens the acknowledged shard epoch's committed
+// provenance. Custody keys a primary by result and genesis or recovery by hash.
+func acknowledgedVRCustody(orchestration Orchestration, frozen *ShardInfo, hash vrword.Word) (vrword.Word, error) {
+	history, ok := orchestration.(interface {
+		derivedHistory
+		DerivedProvenance(*types.PartitionDescriptionRecord) ([]byte, error)
+	})
+	if !ok {
+		return vrword.Word{}, ErrAssignmentHistory
+	}
+	conf, err := history.ShardConfigByEpoch(frozen.PartitionID, frozen.ShardID, frozen.IR.Epoch)
+	if err != nil || conf == nil {
+		return vrword.Word{}, errors.Join(ErrAssignmentHistory, err)
+	}
+	raw, err := history.DerivedProvenance(conf)
+	if err != nil || raw == nil {
+		return hash, err
+	}
+	p, err := assignment.DecodeProvenance(raw)
+	if err != nil {
+		return vrword.Word{}, err
+	}
+	c, err := assignment.DecodeCommittedCandidate(p.Preimage)
+	if err != nil {
+		return vrword.Word{}, err
+	}
+	if c.Kind == assignment.KindPrimary && c.Authorization != nil {
+		return possign.PrimaryAssignmentID(c.ResultID()), nil
+	}
+	return hash, nil
+}
+
 // judgeV5 judges a Freeze v5 companion over the block's state: VR proven at the frozen parent, the committed root state, and the certificate the
 // authority already matched to the derived intent. It returns the root state after the Freeze and changes nothing, so the Prepare (revision 4) runs
 // it too.
@@ -536,6 +570,9 @@ func (x *ExecutedBlock) judgeV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 		return VRFreezeFacts{
 			Deployment: svc.Deployment, Acknowledged: v.state.Acknowledged, Resolved: pos.state.IsResolved(result),
 			Verify: vc, Lifecycle: lctx,
+			CustodyIncumbent: func() (vrword.Word, error) {
+				return acknowledgedVRCustody(orchestration, frozen, lctx.IncumbentAssignment)
+			},
 			Fold: rootregistry.FoldContext{Network: r.Network, SuccessorRootEpoch: r.Epoch + 1, Installed: confs, EVMPartition: epochKey.PartitionID,
 				ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule}.Input(),
 			Acked: acked, EVMAcked: frozen.TR.Epoch == frozen.IR.Epoch, PrepareUCTime: v.state.PrepareUCTime,
@@ -594,6 +631,9 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 		return fmt.Errorf("%w: no parent control state or authority", ErrVRUnavailable)
 	}
 	cand, err := rootregistry.DecodeCandidateV6(candidate)
+	if err != nil && body.Config.Derived() {
+		cand, err = rootregistry.DecodeCandidate(candidate, true)
+	}
 	if err != nil {
 		return errors.Join(rootregistry.ErrH3, err)
 	}
@@ -668,7 +708,7 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 		if err != nil || len(preimage) == 0 {
 			return errors.Join(ErrPosSource, fmt.Errorf("candidate of pending handoff %d unavailable", i), err)
 		}
-		c, err := assignment.DecodeCandidate(preimage)
+		c, err := assignment.DecodeCommittedCandidate(preimage)
 		if err != nil {
 			return errors.Join(ErrPosSource, err)
 		}

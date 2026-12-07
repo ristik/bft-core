@@ -2200,6 +2200,102 @@
    }
   },
   {
+   "name": "standing service action 1",
+   "op": "digest.standingConsent",
+   "input": {
+    "action": 1,
+    "actionNonce": 0,
+    "chainId": "0x0000000000000000000000000000000000000000000000000000000000000003",
+    "custody": "0x0000000000000000000000000000000000000005",
+    "custodyGeneration": 1,
+    "election": "0x0000000000000000000000000000000000000006",
+    "evmKey": "0x028cf825cf60350ad68a2ba282430894554af6d4cf29103468249b511efaa6c27e",
+    "evmNodeId": "16Uiu2HAmSSz7P1tnnG83D5JXG7FpzUcGsAKSz3yCZgnaqESeBica",
+    "id": 11,
+    "network": "0x8332a08244e2ddbe9727f330c20751ab6e017032782d697db3041476d9a98638",
+    "nonce": 0,
+    "owner": "0xc000000000000000000000000000000000000003",
+    "payee": "0x0000000000000000000000000000000000000007",
+    "registry": "0xff00000000000000000000000000000000000003",
+    "rootGenesis": "0x19acf59eeb76800c2fba0ef624e0578a7837afe8bec5007d45161eca06bba760",
+    "rootKey": "0x02cf477e876401b5f0ac742f33a5b6f7ad3e157a651b1369f34e61774e3c3625b8",
+    "rootNetwork": 3,
+    "rootNodeId": "16Uiu2HAm1gzjR1kieAVvJLLSSakewN8UA7HARuPC4epYSQ7nxHLi",
+    "version": 1
+   },
+   "expect": {
+    "digest": "0x0f220ec49b6d16205a957c23707f5d09c328069e68d85590f5ccca666473d727",
+    "evm": "0x64a06cc2f690c23a9097723e08be8036db3b2784f605626e05bd801a3dfdeb0e41dec01b90b019d0c2d354677b011ae3a5c8e8532b7ae968a4987291cf360f9d1c",
+    "evmTransport": "0x46ef77cdaf9310e9ca8d3634bbf1aeea3001eec259425cd6bb7ae7da44a8735137316301a5cc0333a651c907d3b782f63a767fb40cd87e249b40e6d953e70c601b",
+    "root": "0x154b997272b5d2097026b8250252dee7335d326b0f18e2c63a74864441bc713d2b5a05a5ac6529ff15593fa8119bd495939dab06ae5b7eea7efd05d71665fae31c",
+    "rootTransport": "0x05269bfb3ff5e062946dd40e34201f8a178d438a463c4522c7be86f1a1cec41d49d10bb5b74aa627657ba3a99ff5975d6b21ee965e4369b6d82099e1ee81056b1c"
+   }
+  },
+  {
+   "name": "standing service action 2",
+   "op": "digest.standingConsent",
+   "input": {
+    "action": 2,
+    "actionNonce": 1,
+    "chainId": "0x0000000000000000000000000000000000000000000000000000000000000003",
+    "custody": "0x0000000000000000000000000000000000000005",
+    "custodyGeneration": 1,
+    "election": "0x0000000000000000000000000000000000000006",
+    "evmKey": "0x02f639d63188fcefd04b4a5cb562a9c130d1b10341ad635a7eed2afe256663edd6",
+    "evmNodeId": "16Uiu2HAmN3sz3RdHDPDw9gDDNgxpLJtfA1huYdfzWcSVekzpmrfK",
+    "id": 11,
+    "network": "0x8332a08244e2ddbe9727f330c20751ab6e017032782d697db3041476d9a98638",
+    "nonce": 0,
+    "owner": "0xc000000000000000000000000000000000000003",
+    "payee": "0x0000000000000000000000000000000000000007",
+    "registry": "0xff00000000000000000000000000000000000003",
+    "rootGenesis": "0x19acf59eeb76800c2fba0ef624e0578a7837afe8bec5007d45161eca06bba760",
+    "rootKey": "0x0357b377c36eead2d60412f8cdf82e6b2934e51f89f65664e0dd1a1a2294bd4a7d",
+    "rootNetwork": 3,
+    "rootNodeId": "16Uiu2HAm5jHzRGJGHHAVgxfNAKvdEuNGiyChf6m1JQoYHMqKWa5J",
+    "version": 2
+   },
+   "expect": {
+    "digest": "0x461e24b306367c1ca2eb7a05c5828a93be715404b3142922733102c95e823d5f",
+    "evm": "0xdb954e689be7ec1d935e0b2dcee22bacc37b8ff857951b3abaac073c8fe66e7440736d70e49333051a1c0df8ee7966ef0fa756b5dfd2885c94f9152139d0f8e61b",
+    "evmTransport": "0x4ee4f512b0acf844fad7e13e948ebc5ee61b63a515a19f8d32fe34310e6329d128835a71fd5d98e9821fad3467e96ccc924d3db68355ea590cc7811a2994a0811b",
+    "root": "0xc45eab8ea5e26e4ade151fe51fe441dffa16565eacad53868a205abe928dbf092afe6b17ecb37d0d8141d7640555ca115078415030f9c0250e886e6674739e4f1c",
+    "rootTransport": "0x018eae69138c4cce23365608153789dd9e7e3f2a38db40630c70c5cd60232902254967a62a57076f742ca23595d729b6981df12a6229a367946fe4938d9f77731c"
+   }
+  },
+  {
+   "name": "standing service action 3",
+   "op": "digest.standingConsent",
+   "input": {
+    "action": 3,
+    "actionNonce": 2,
+    "chainId": "0x0000000000000000000000000000000000000000000000000000000000000003",
+    "custody": "0x0000000000000000000000000000000000000005",
+    "custodyGeneration": 2,
+    "election": "0x0000000000000000000000000000000000000006",
+    "evmKey": "0x038c48a5cd39d16fc474beae664fbdab593f75e2cda330c7322698f3a7f7db8c2d",
+    "evmNodeId": "16Uiu2HAmEgkcXivYPRhJUgC59HP5XJbLB4XsPwxBqW9b6KQkELwN",
+    "id": 11,
+    "network": "0x8332a08244e2ddbe9727f330c20751ab6e017032782d697db3041476d9a98638",
+    "nonce": 0,
+    "owner": "0xc000000000000000000000000000000000000003",
+    "payee": "0x0000000000000000000000000000000000000007",
+    "registry": "0xff00000000000000000000000000000000000003",
+    "rootGenesis": "0x19acf59eeb76800c2fba0ef624e0578a7837afe8bec5007d45161eca06bba760",
+    "rootKey": "0x03b416defd2ec87aa64b7d3f687212924073a43cc0c70166aa52724e02d35e3bf7",
+    "rootNetwork": 3,
+    "rootNodeId": "16Uiu2HAm8k2EZw7HmBYBV7u18LZPsqZqiNkZ2wzgAyGN6fN6WvKM",
+    "version": 3
+   },
+   "expect": {
+    "digest": "0x6ee229391995d46b163b92eaae1ae6abcde231d61a6d6c9abb801ae6e2283c2a",
+    "evm": "0xfbf2fbcf49880043ce425c8b0e2d9611e62025a2fd6b1f74a34dbd667283ae1e39425fda4528a10b13f0f214c56752ab7098197fe4644be34b0b21c59e7bf8de1c",
+    "evmTransport": "0x33aa377bae062799a49101bb65300dd9b988799bcc1498a388e47f2e14de490a61c1550c3904abbacde170fc450de8d8c3f17bfc0d7dcd899aa8e4c6f5e657481c",
+    "root": "0x1778bfcb5e9dc037434996591bd1fbcc0da8377ecfc0d0a87f61b257fd8644cb404b7e0e450a97bf633c37d384981bad8235c7cfbf5a658c30178fb987ea45de1b",
+    "rootTransport": "0x0b9604fb5142d890ae282067579303c826cd96e5288395fbd244971079f547a16d6a1cc0d439ae64b9211c39333ceb44c4ee5a2649dd32c2777ec6f1c884982f1c"
+   }
+  },
+  {
    "name": "erc7201 example.main",
    "op": "domain.erc7201",
    "input": {

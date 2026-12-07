@@ -391,8 +391,37 @@ func continuityError(o, s []Identity, p continuity.Policy) error {
 // VerifyKind is everything about a candidate's kind that needs no installed state: the shape, the identity records against the root
 // members, validators and bindings, the authorization and, for a primary, the fresh possession proof of every successor key.
 func VerifyKind(c Candidate, succ *types.PartitionDescriptionRecord) error {
-	if err := c.Lifecycle().validShape(len(c.PoPs)); err != nil {
-		return err
+	return verifyKind(c, succ, false)
+}
+
+// VerifyCommittedKind checks the installed candidate whose bytes the handoff already authenticates, in the codec the chain's profile pins.
+// standing is the standing-consent profile (q3format.ProtocolConfig.StandingConsent), and it applies in both directions. A standing
+// candidate is refused on any other profile. On the standing profile a primary must be a standing candidate, whose keys were proven at
+// registration. The exact-K recovery is the one committed (evmassign) encoding that profile installs and replays: it re-installs the
+// acknowledged incumbent K that the committed primary's authorization names, under the consent that installed K, and carries no proofs
+// (validShape), so it has no standing encoding.
+func VerifyCommittedKind(raw []byte, c Candidate, succ *types.PartitionDescriptionRecord, standing bool) error {
+	if s, err := DecodeStandingCandidate(raw); err == nil {
+		if !standing {
+			return ErrStandingCandidate
+		}
+		return verifyKind(s.Candidate, succ, true)
+	}
+	if standing && c.Kind != KindRecovery {
+		return fmt.Errorf("%w: a primary of the standing-consent profile is a standing candidate", ErrStandingCandidate)
+	}
+	return VerifyKind(c, succ)
+}
+
+func verifyKind(c Candidate, succ *types.PartitionDescriptionRecord, standing bool) error {
+	if standing {
+		if c.Kind != KindPrimary || len(c.ReplacedAssignment) != 0 || len(c.PoPs) != 0 {
+			return ErrStandingCandidate
+		}
+	} else {
+		if err := c.Lifecycle().validShape(len(c.PoPs)); err != nil {
+			return err
+		}
 	}
 	if err := ValidateIdentities(c.Identities, c.RootMembers, succ, c.Bindings); err != nil {
 		return err
@@ -400,7 +429,7 @@ func VerifyKind(c Candidate, succ *types.PartitionDescriptionRecord) error {
 	if err := VerifyAuthorization(c); err != nil {
 		return err
 	}
-	if c.Kind == KindPrimary {
+	if c.Kind == KindPrimary && !standing {
 		return VerifyCandidatePoPs(c, succ)
 	}
 	return nil
