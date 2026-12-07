@@ -18,6 +18,11 @@ import (
 // answer, and no node request produces one. Every object is bounded before it is decoded (Limits), and a fetch session over such objects is bounded
 // again by a Budget (mirrors.go). The bytes carry no chain authority: only the pin, the entry and the proofs do, and the file digest is for transfer
 // only.
+//
+// What the object does not carry is the committee whose proofs are checked. The handoff record (the body) is here so the proof can be replayed, but the
+// predecessor entry, the successor entry and every earlier entry a proof depends on come from the auditor's verified history (audit.go, History), which
+// starts at the pinned genesis entry. A chain that is self-consistent but not that one is therefore not evidence of anything, however well its own
+// committee signed it.
 
 // EvidenceDomain is the first element of a sidecar.
 const EvidenceDomain = "UNICITY_UTB_CHECKPOINT_EVIDENCE"

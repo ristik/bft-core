@@ -38,20 +38,22 @@ func TestCatalogKeepsThreeDistinctBoundariesAndTheSuffix(t *testing.T) {
 	for n := uint64(100); n <= 1000; n += 100 {
 		catalog = append(catalog, boundary(n, true, true))
 	}
-	// the default policy: 3 distinct and a suffix of 250 blocks
+	// the policy: 3 distinct and a suffix of 250 blocks. The base at or before the cutoff (1000-250=750) is kept, so dropping the others does not
+	// shorten the span below the horizon.
 	plan, err := checkpoint.PlanCatalog(catalog, checkpoint.Retention{Distinct: 3, Horizon: 250})
 	require.NoError(t, err)
-	require.Equal(t, []uint64{800, 900, 1000}, entries(plan))
-	require.Equal(t, []uint64{100, 200, 300, 400, 500, 600, 700}, dropped(plan))
-	require.Equal(t, 3, plan.Distinct)
-	require.Equal(t, uint64(200), plan.Suffix)
-	require.NotEmpty(t, plan.Problems, "the kept suffix is shorter than the policy asks")
-	require.Contains(t, plan.Problems[0], "the kept suffix is 200 blocks, the policy asks for 250")
+	require.Equal(t, []uint64{700, 800, 900, 1000}, entries(plan))
+	require.Equal(t, []uint64{100, 200, 300, 400, 500, 600}, dropped(plan))
+	require.Equal(t, 4, plan.Distinct, "the three latest distinct recoverable blocks and the base")
+	require.Equal(t, uint64(300), plan.Suffix)
+	require.False(t, plan.SuffixChecked, "a block-number span is not a verified continuous suffix")
+	require.Empty(t, plan.Problems)
 
 	// a horizon of 700 keeps the base that serves it
 	plan, err = checkpoint.PlanCatalog(catalog, checkpoint.Retention{Distinct: 3, Horizon: 700})
 	require.NoError(t, err)
 	require.Equal(t, []uint64{300, 400, 500, 600, 700, 800, 900, 1000}, entries(plan), "everything inside the horizon is kept")
+	require.Equal(t, []uint64{100, 200}, dropped(plan))
 	require.Equal(t, uint64(700), plan.Suffix)
 	require.Empty(t, plan.Problems)
 
@@ -136,4 +138,42 @@ func TestCatalogBoundaryOfASidecar(t *testing.T) {
 	e.Header = headerWithParent(rep(0x71), rep(0x99), blockNumber+1, blockTime)
 	_, err = checkpoint.BoundaryOf(raw, e, "x", true, false)
 	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+}
+
+// A recovery catalog may drop an older base only against a newer boundary that is itself verified and restored. The entry being dropped being
+// restored says nothing about what remains; before this rule an operator could keep three unrestored copies and throw away the one base that
+// actually restores.
+func TestCatalogKeepsTheOnlyVerifiedCopyAndIsNotDisplacedByAnEmptyRepeatedHash(t *testing.T) {
+	base := boundary(100, true, true) // verified and restored: the only copy that restores
+	empty := boundary(200, false, false)
+	empty2 := boundary(300, false, false)
+	// a newer boundary has an export but was never restored, so it does not replace the older base that was
+	newerEmpty := boundary(400, true, false)
+	plan, err := checkpoint.PlanCatalog([]checkpoint.Boundary{base, empty, empty2, newerEmpty}, checkpoint.Retention{Distinct: 1})
+	require.NoError(t, err)
+	require.Contains(t, entries(plan), uint64(100), "the older base is kept: the newer copy was not restored")
+	require.NotContains(t, dropped(plan), uint64(100))
+	require.Equal(t, 2, plan.Distinct, "only the boundaries with a verified export are recoverable copies")
+
+	// a newer boundary that is restored and recoverable does displace it, when the policy has no other reason to keep the older base
+	newer := boundary(400, true, true)
+	plan, err = checkpoint.PlanCatalog([]checkpoint.Boundary{base, empty, empty2, newer}, checkpoint.Retention{Distinct: 1})
+	require.NoError(t, err)
+	require.Contains(t, dropped(plan), uint64(100))
+	for _, e := range plan.Drop {
+		if e.BlockNumber == 100 {
+			require.Contains(t, e.Reason, "verified, independently restored newer alternative")
+		}
+	}
+
+	// a repeated hash without an export must not take the recoverable copy's place: the block stays recoverable, is kept once, and counts once
+	thin := boundary(500, true, true)
+	without := boundary(500, false, false)
+	without.Epoch = 7
+	plan, err = checkpoint.PlanCatalog([]checkpoint.Boundary{thin, without}, checkpoint.Retention{Distinct: 1})
+	require.NoError(t, err)
+	require.Equal(t, []uint64{500}, entries(plan))
+	require.Len(t, plan.Keep, 1)
+	require.Equal(t, 1, plan.Distinct)
+	require.Empty(t, plan.Drop)
 }

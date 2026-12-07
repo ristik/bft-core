@@ -114,8 +114,10 @@ type options struct {
 	aggregator byte // changes another shard's state, and with it the root
 	activation uint64
 	scheme2    bool // the handoff out of epoch 2, whose certificates use signing scheme 2
-	weighted   bool // outgoing epoch 2 has weights 2, 1, 1, 1
-	sharded    bool // the frozen shard is the half 1 of its partition, so its shard path has a step. No handoff of today has such a shard.
+	// members replaces the committee, so a fixture can build a self-consistent chain of its own, disconnected from the pinned genesis.
+	members  []utbchain.Member
+	weighted bool // outgoing epoch 2 has weights 2, 1, 1, 1
+	sharded  bool // the frozen shard is the half 1 of its partition, so its shard path has a step. No handoff of today has such a shard.
 }
 
 // genesisTrustBase is a version 1 genesis trust base, signed by its own members as ubft does.
@@ -147,13 +149,21 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	if header == nil {
 		header = defaultHeader()
 	}
-	f := &fixture{members: utbchain.Committee(t)}
+	f := &fixture{members: o.members}
+	if f.members == nil {
+		f.members = utbchain.Committee(t)
+	}
 	f.trusted = genesisTrustBase(t, network, f.members)
 	f.genesis = build(t, nil, utb.FromProjection(f.trusted))
 	f.previous, f.epoch, f.ordered, f.active = f.genesis, 1, orderedRound, activation
 	f.signing = votesig.Config{Scheme: votesig.SchemeLegacy, Network: network, UTB: true, UTBFinal: true}
 	if o.scheme2 {
-		f.previous, f.epoch, f.ordered, f.active = newFixture(t).entry, 2, orderedRound+400, activation+400
+		if o.members == nil {
+			f.previous = newFixture(t).entry // the entry of epoch 2 of the standard committee
+		} else {
+			f.previous = sign(t, build(t, f.genesis, facts(f.members, 2, 200, rep(0x22))), f.members[:3]...)
+		}
+		f.epoch, f.ordered, f.active = 2, orderedRound+400, activation+400
 		f.signing.Scheme, f.signing.Genesis = votesig.SchemeDomainBound, rootGenesisOf(t, f.trusted)
 		if o.weighted {
 			old := facts(f.members, f.previous.Epoch, f.previous.EpochStart, f.previous.StateHash)

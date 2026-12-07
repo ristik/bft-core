@@ -48,14 +48,17 @@ type CatalogEntry struct {
 type Catalog struct {
 	Keep     []CatalogEntry
 	Drop     []CatalogEntry
-	Distinct int      // distinct block hashes kept
+	Distinct int      // distinct recoverable blocks kept: the copies that can serve recovery
 	Newest   uint64   // the newest boundary block number
-	Suffix   uint64   // blocks between the oldest kept base and the newest boundary
+	Suffix   uint64   // blocks between the oldest kept base and the newest boundary, when the policy's horizon is covered
 	Problems []string // a boundary that cannot serve recovery, or a policy that cannot be met
+	// SuffixChecked says the span was verified link by link. It is false here: this plan counts block numbers, and only an ancestry check over the
+	// headers can report *certified* continuity, so a span is reported as a span and never as a verified suffix.
+	SuffixChecked bool
 }
 
-// PlanCatalog orders the boundaries and applies the retention policy. It never drops the newest boundary, a boundary without a confirmed
-// independent copy, or the only recoverable copy of a block.
+// PlanCatalog orders the boundaries and applies the retention policy. It never drops the newest boundary, the only recoverable copy of a block, a
+// base the horizon needs, or an older base without a newer alternative that was itself verified recoverable and restored.
 func PlanCatalog(boundaries []Boundary, policy Retention) (Catalog, error) {
 	if policy.Distinct == 0 {
 		policy.Distinct = DefaultRetention().Distinct
@@ -66,74 +69,161 @@ func PlanCatalog(boundaries []Boundary, policy Retention) (Catalog, error) {
 	if len(boundaries) == 0 {
 		return Catalog{}, fmt.Errorf("%w: the catalog is empty", ErrSidecar)
 	}
-	sorted := make([]Boundary, len(boundaries))
-	copy(sorted, boundaries)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		if sorted[i].Epoch != sorted[j].Epoch {
-			return sorted[i].Epoch < sorted[j].Epoch
+	// one entry per block: repeated recoveries of the same boundary are one boundary, and a copy without an export never displaces one with an
+	// export (the block is recoverable if any copy of it is)
+	byBlock := map[[hashLen]byte]int{}
+	var distinct []Boundary
+	for _, b := range boundaries {
+		i, seen := byBlock[b.BlockHash]
+		if !seen {
+			byBlock[b.BlockHash] = len(distinct)
+			distinct = append(distinct, b)
+			continue
 		}
-		return sorted[i].BlockNumber < sorted[j].BlockNumber
+		prev := distinct[i]
+		// the newer recovery describes the copy that is kept, but the block's state is recoverable if any copy of it is
+		if b.Epoch > prev.Epoch {
+			prev.Epoch, prev.BlockNumber, prev.ReferenceTime, prev.Digest, prev.Storage = b.Epoch, b.BlockNumber, b.ReferenceTime, b.Digest, b.Storage
+		}
+		prev.Recoverable = prev.Recoverable || b.Recoverable
+		prev.Restored = prev.Restored || b.Restored
+		distinct[i] = prev
+	}
+	sort.Slice(distinct, func(i, j int) bool {
+		if distinct[i].BlockNumber != distinct[j].BlockNumber {
+			return distinct[i].BlockNumber < distinct[j].BlockNumber
+		}
+		return distinct[i].Epoch < distinct[j].Epoch
 	})
-	for i := 1; i < len(sorted); i++ {
-		if sorted[i].BlockNumber < sorted[i-1].BlockNumber || (sorted[i].BlockNumber == sorted[i-1].BlockNumber && sorted[i].BlockHash != sorted[i-1].BlockHash) {
-			return Catalog{}, fmt.Errorf("%w: boundaries out of order: block %d after %d", ErrSidecar, sorted[i].BlockNumber, sorted[i-1].BlockNumber)
+	// two different blocks at one height are a fork the plan cannot order, so it is refused rather than resolved by a tie-break
+	for i := 1; i < len(distinct); i++ {
+		if distinct[i].BlockNumber == distinct[i-1].BlockNumber {
+			return Catalog{}, fmt.Errorf("%w: block %d has two hashes: %x and %x", ErrSidecar, distinct[i].BlockNumber, distinct[i-1].BlockHash,
+				distinct[i].BlockHash)
 		}
 	}
 
-	c := Catalog{Newest: sorted[len(sorted)-1].BlockNumber}
-	keptBlocks := map[[hashLen]byte]bool{}
-	plan := make([]CatalogEntry, 0, len(sorted))
-	// newest first: the newest entry that names a block is the one that can serve it
-	for i := len(sorted) - 1; i >= 0; i-- {
-		b := sorted[i]
-		entry := CatalogEntry{Boundary: b}
-		switch {
-		case keptBlocks[b.BlockHash]:
-			entry.Reason = "the same block as a newer entry, which is kept"
-		case b.BlockNumber == c.Newest:
-			entry.Keep, entry.Reason = true, "the newest boundary"
-			if !b.Recoverable {
-				c.Problems = append(c.Problems, fmt.Sprintf("epoch %d block %d: the newest boundary has no verified state export", b.Epoch, b.BlockNumber))
+	c := Catalog{Newest: distinct[len(distinct)-1].BlockNumber}
+	// newest first, so that the first entries to be seen are the ones closest to the head
+	keep := map[[hashLen]byte]string{}
+	var recoverable []Boundary
+	for i := len(distinct) - 1; i >= 0; i-- {
+		if distinct[i].Recoverable {
+			recoverable = append(recoverable, distinct[i])
+		}
+	}
+	if len(distinct) > 0 {
+		newest := distinct[len(distinct)-1]
+		keep[newest.BlockHash] = "the newest boundary"
+		if !newest.Recoverable {
+			c.Problems = append(c.Problems, fmt.Sprintf("epoch %d block %d: the newest boundary has no verified state export", newest.Epoch, newest.BlockNumber))
+		}
+	}
+	// the latest distinct recoverable boundaries
+	for i, b := range recoverable {
+		if i >= policy.Distinct {
+			break
+		}
+		if _, ok := keep[b.BlockHash]; !ok {
+			keep[b.BlockHash] = fmt.Sprintf("among the latest %d recoverable boundary blocks", policy.Distinct)
+		}
+	}
+	// the continuous suffix: every boundary inside the horizon, and the newest base at or before the cutoff, so that dropping an entry never
+	// shortens the span below the advertised horizon
+	if policy.Horizon != 0 {
+		cutoff := uint64(0)
+		if c.Newest > policy.Horizon {
+			cutoff = c.Newest - policy.Horizon
+		}
+		for _, b := range distinct {
+			if b.BlockNumber > cutoff {
+				if _, ok := keep[b.BlockHash]; !ok {
+					keep[b.BlockHash] = fmt.Sprintf("inside the suffix of %d blocks", policy.Horizon)
+				}
 			}
+		}
+		for i := len(distinct) - 1; i >= 0; i-- {
+			if distinct[i].BlockNumber <= cutoff {
+				if _, ok := keep[distinct[i].BlockHash]; !ok {
+					keep[distinct[i].BlockHash] = fmt.Sprintf("the base that serves the suffix of %d blocks", policy.Horizon)
+				}
+				break
+			}
+		}
+	}
+	// an older base is dropped only against a newer boundary that is both recoverable and was restored from an independent copy: the copy that
+	// remains has to be verified, not merely present
+	replacement := func(b Boundary) (Boundary, bool) {
+		for i := len(distinct) - 1; i >= 0; i-- {
+			alt := distinct[i]
+			if alt.BlockNumber <= b.BlockNumber {
+				return Boundary{}, false
+			}
+			if _, kept := keep[alt.BlockHash]; kept && alt.Recoverable && alt.Restored {
+				return alt, true
+			}
+		}
+		return Boundary{}, false
+	}
+
+	var plan []CatalogEntry
+	for _, b := range distinct {
+		entry := CatalogEntry{Boundary: b}
+		reason, kept := keep[b.BlockHash]
+		switch {
+		case kept:
+			entry.Keep, entry.Reason = true, reason
 		case !b.Recoverable:
 			entry.Reason = "not recoverable: no verified state export, so it cannot serve as a base"
 			c.Problems = append(c.Problems, fmt.Sprintf("epoch %d block %d: %s", b.Epoch, b.BlockNumber, entry.Reason))
-		case len(keptBlocks) < policy.Distinct:
-			entry.Keep, entry.Reason = true, fmt.Sprintf("among the latest %d distinct recoverable boundaries", policy.Distinct)
-		case policy.Horizon != 0 && c.Newest-b.BlockNumber <= policy.Horizon:
-			entry.Keep, entry.Reason = true, fmt.Sprintf("inside the continuous suffix of %d blocks", policy.Horizon)
-		case !b.Restored:
-			entry.Keep, entry.Reason = true, "kept: no confirmed independent copy of a newer alternative"
 		default:
-			entry.Reason = "an older base with a confirmed independent copy and newer kept bases"
-		}
-		if entry.Keep {
-			keptBlocks[b.BlockHash] = true
+			if alt, ok := replacement(b); ok {
+				entry.Reason = fmt.Sprintf("an older base with a verified, independently restored newer alternative (epoch %d block %d)",
+					alt.Epoch, alt.BlockNumber)
+			} else {
+				entry.Keep, entry.Reason = true, "kept: no newer boundary has a verified, independently restored copy"
+			}
 		}
 		plan = append(plan, entry)
 	}
-	for i := len(plan) - 1; i >= 0; i-- { // oldest first, as an operator reads a catalog
-		if plan[i].Keep {
-			c.Keep = append(c.Keep, plan[i])
+	for _, entry := range plan {
+		if entry.Keep {
+			c.Keep = append(c.Keep, entry)
 		} else {
-			c.Drop = append(c.Drop, plan[i])
+			c.Drop = append(c.Drop, entry)
 		}
 	}
-	c.Distinct = len(keptBlocks)
-	if c.Distinct < policy.Distinct {
-		c.Problems = append(c.Problems, fmt.Sprintf("only %d distinct recoverable boundaries are kept, the policy keeps %d", c.Distinct, policy.Distinct))
-	}
-	lowest := c.Newest
 	for _, e := range c.Keep {
+		if e.Recoverable {
+			c.Distinct++
+		}
+	}
+	if c.Distinct < policy.Distinct {
+		c.Problems = append(c.Problems, fmt.Sprintf("only %d recoverable boundary blocks are kept, the policy keeps %d", c.Distinct, policy.Distinct))
+	}
+	span := uint64(0)
+	if len(c.Keep) > 0 {
+		span = c.Newest - lowestOf(c.Keep, c.Newest)
+	}
+	if policy.Horizon == 0 || span >= policy.Horizon {
+		c.Suffix = span
+	}
+	if policy.Horizon != 0 && span < policy.Horizon {
+		c.Problems = append(c.Problems, fmt.Sprintf("the kept boundaries span %d blocks, the policy asks for %d: export or keep a base at or before block %d",
+			span, policy.Horizon, c.Newest-policy.Horizon))
+	}
+	return c, nil
+}
+
+// lowestOf is the oldest kept block number, for the report.
+func lowestOf(entries []CatalogEntry, fallback uint64) uint64 {
+	lowest := fallback
+	for _, e := range entries {
 		if e.BlockNumber < lowest {
 			lowest = e.BlockNumber
 		}
 	}
-	c.Suffix = c.Newest - lowest
-	if policy.Horizon != 0 && c.Suffix < policy.Horizon {
-		c.Problems = append(c.Problems, fmt.Sprintf("the kept suffix is %d blocks, the policy asks for %d", c.Suffix, policy.Horizon))
-	}
-	return c, nil
+	return lowest
 }
 
 // BoundaryOf is the catalog's view of one exported (not necessarily opened) sidecar: its epoch, block, certified reference time and height, and

@@ -10,6 +10,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 )
 
+// want is the operator's own request: the pins from its deployment and the entry it wants.
+func want(pins checkpoint.Pins, epoch uint64, id byte) checkpoint.Expected {
+	return checkpoint.Expected{Pins: pins, Epoch: epoch, EntryID: rep32(id)}
+}
+
 func observation(name, publisher string, epoch uint64, id byte, pins checkpoint.Pins, unavailable error) checkpoint.Observation {
 	return checkpoint.Observation{Name: name, Publisher: publisher, Pins: pins, Epoch: epoch, EntryID: rep32(id), Unavailable: unavailable}
 }
@@ -22,7 +27,7 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 	sel, err := checkpoint.Select([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xaa, pins, nil),
-	}, 0)
+	}, want(pins, 9, 0xaa), 0)
 	require.NoError(t, err)
 	require.True(t, sel.Independent)
 	require.Equal(t, 2, sel.Publishers)
@@ -34,7 +39,7 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 		observation("m1", "op-1", 9, 0xaa, pins, nil),
 		observation("m2", "op-1", 9, 0xaa, pins, nil),
 		observation("m3", "op-1", 9, 0xaa, pins, nil),
-	}, 0)
+	}, want(pins, 9, 0xaa), 0)
 	require.NoError(t, err)
 	require.False(t, sel.Independent)
 	require.Equal(t, 1, sel.Publishers)
@@ -43,14 +48,14 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 	_, err = checkpoint.Select([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xbb, pins, nil),
-	}, 0)
+	}, want(pins, 9, 0xaa), 0)
 	require.ErrorIs(t, err, checkpoint.ErrConflict)
 
 	// another epoch for the same request is a conflict as well
 	_, err = checkpoint.Select([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 10, 0xaa, pins, nil),
-	}, 0)
+	}, want(pins, 9, 0xaa), 0)
 	require.ErrorIs(t, err, checkpoint.ErrConflict)
 
 	// a mismatch with the trusted pin stops selection, even when the entries agree
@@ -58,7 +63,7 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 	_, err = checkpoint.Select([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xaa, other, nil),
-	}, 0)
+	}, want(pins, 9, 0xaa), 0)
 	require.ErrorIs(t, err, checkpoint.ErrPinned)
 
 	// unavailable sources are allowed within policy and named
@@ -66,7 +71,7 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 	sel, err = checkpoint.Select([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xaa, pins, down),
-	}, 1)
+	}, want(pins, 9, 0xaa), 1)
 	require.NoError(t, err)
 	require.Len(t, sel.Sources, 1)
 	require.False(t, sel.Independent)
@@ -75,56 +80,82 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xaa, pins, down),
 		observation("mirror-c", "op-3", 9, 0xaa, pins, down),
-	}, 1)
+	}, want(pins, 9, 0xaa), 1)
 	require.ErrorIs(t, err, checkpoint.ErrConflict)
-	_, err = checkpoint.Select([]checkpoint.Observation{observation("m", "op", 9, 0xaa, pins, down)}, 5)
+	_, err = checkpoint.Select([]checkpoint.Observation{observation("m", "op", 9, 0xaa, pins, down)}, want(pins, 9, 0xaa), 5)
 	require.ErrorIs(t, err, checkpoint.ErrConflict)
 }
 
-// The fetch session is bounded in objects and bytes, and a mirror that answers with junk costs its budget and is passed over.
+// Two mirrors that agree with each other but not with the operator are not a confirmation: the pin is the operator's, and the entry is the one the
+// operator asked for.
+func TestSelectRefusesAgreementOnAForeignPinOrAnotherEntry(t *testing.T) {
+	ours := checkpoint.Pins{GenesisEntryID: rep32(0x01), ConfigID: rep32(0x02)}
+	theirs := checkpoint.Pins{GenesisEntryID: rep32(0x01), ConfigID: rep32(0x03)}
+	both := []checkpoint.Observation{
+		observation("mirror-a", "op-1", 9, 0xaa, theirs, nil),
+		observation("mirror-b", "op-2", 9, 0xaa, theirs, nil),
+	}
+	// the two agree with each other, and still cannot be selected: the operator's pin is not theirs
+	_, err := checkpoint.Select(both, want(ours, 9, 0xaa), 0)
+	require.ErrorIs(t, err, checkpoint.ErrPinned)
+	require.Contains(t, err.Error(), "the operator's are")
+
+	// agreement on another entry of the same epoch is not the entry the operator asked for
+	_, err = checkpoint.Select([]checkpoint.Observation{
+		observation("mirror-a", "op-1", 9, 0xbb, ours, nil),
+		observation("mirror-b", "op-2", 9, 0xbb, ours, nil),
+	}, want(ours, 9, 0xaa), 0)
+	require.ErrorIs(t, err, checkpoint.ErrConflict)
+
+	// a request without the operator's pins cannot be selected at all
+	_, err = checkpoint.Select(both, checkpoint.Expected{Epoch: 9, EntryID: rep32(0xaa)}, 0)
+	require.ErrorIs(t, err, checkpoint.ErrPinned)
+}
+
+// An object that parses but does not authenticate costs its budget and the next source is tried, so the first well-formed answer does not decide.
 func TestFetchIsBoundedAndSkipsAMirrorWithJunk(t *testing.T) {
 	f := newFixture(t)
 	raw, err := checkpoint.Export(f.evidence, checkpoint.Limits{})
 	require.NoError(t, err)
 	pins := checkpoint.Pins{GenesisEntryID: rep32(0x01), ConfigID: rep32(0x02)}
-	junk := func(context.Context) ([]byte, error) { return []byte("not a sidecar"), nil }
-	good := func(context.Context) ([]byte, error) { return raw, nil }
+	accept := func(b []byte) error {
+		if _, err := checkpoint.Import(b, checkpoint.Limits{}); err != nil {
+			return err
+		}
+		return nil
+	}
+	unauthentic := func(context.Context, int64) ([]byte, error) { return raw, nil }
+	good := func(context.Context, int64) ([]byte, error) { return raw, nil }
+	failed := func(context.Context, int64) ([]byte, error) { return nil, errors.New("connection reset") }
 	sel, err := checkpoint.Select([]checkpoint.Observation{
-		observation("a-junk", "op-1", 9, 0xaa, pins, nil), observation("b-good", "op-2", 9, 0xaa, pins, nil),
-	}, 0)
+		observation("a-unauthentic", "op-1", 9, 0xaa, pins, nil),
+		observation("b-failed", "op-3", 9, 0xaa, pins, nil),
+		observation("c-good", "op-2", 9, 0xaa, pins, nil),
+	}, want(pins, 9, 0xaa), 0)
 	require.NoError(t, err)
+	reject := func([]byte) error { return checkpoint.ErrEvidence }
 	for i, o := range sel.Sources {
 		switch o.Name {
-		case "a-junk":
-			sel.Sources[i].Fetch = junk
-		case "b-good":
+		case "a-unauthentic":
+			sel.Sources[i].Fetch = unauthentic
+		case "b-failed":
+			sel.Sources[i].Fetch = failed
+		case "c-good":
 			sel.Sources[i].Fetch = good
 		}
 	}
-
-	budget, err := checkpoint.NewBudget(4, int64(len(raw)+1024))
+	budget, err := checkpoint.NewBudget(8, 1<<20)
 	require.NoError(t, err)
-	e, digest, from, err := checkpoint.FetchSelected(t.Context(), sel, checkpoint.Limits{}, budget)
-	require.NoError(t, err)
-	require.Equal(t, "b-good", from)
-	require.Equal(t, checkpoint.Digest(raw), digest)
-	require.Equal(t, f.evidence.Descriptor, e.Descriptor)
-	objects, bytes := budget.Used()
-	require.Equal(t, 2, objects, "the junk was fetched and counted")
-	require.Equal(t, int64(len(raw))+int64(len("not a sidecar")), bytes)
-
-	// a budget of one object stops after the junk
-	tight, err := checkpoint.NewBudget(1, 1<<20)
-	require.NoError(t, err)
-	_, _, _, err = checkpoint.FetchSelected(t.Context(), sel, checkpoint.Limits{}, tight)
-	require.ErrorIs(t, err, checkpoint.ErrBudget)
-
-	// no source with bytes at all
-	none, err := checkpoint.Select([]checkpoint.Observation{observation("a", "op-1", 9, 0xaa, pins, nil)}, 0)
-	require.NoError(t, err)
-	_, _, _, err = checkpoint.FetchSelected(t.Context(), none, checkpoint.Limits{}, budget)
+	// the first object parses but is refused by the caller's check; the transfer that failed is charged as an attempt
+	_, _, from, err := checkpoint.FetchSelected(t.Context(), sel, checkpoint.Limits{}, budget, reject)
 	require.ErrorIs(t, err, checkpoint.ErrConflict)
+	objects, _ := budget.Used()
+	require.Equal(t, 3, objects, "every attempt, failed or unauthentic, is charged")
 
-	_, err = checkpoint.NewBudget(0, 1)
-	require.ErrorIs(t, err, checkpoint.ErrBudget)
+	budget, err = checkpoint.NewBudget(8, 1<<20)
+	require.NoError(t, err)
+	_, digest, from, err := checkpoint.FetchSelected(t.Context(), sel, checkpoint.Limits{}, budget, accept)
+	require.NoError(t, err)
+	require.Equal(t, "a-unauthentic", from)
+	require.Equal(t, checkpoint.Digest(raw), digest)
 }

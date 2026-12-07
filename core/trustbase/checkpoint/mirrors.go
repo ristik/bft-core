@@ -21,7 +21,8 @@ var (
 )
 
 // Observation is one source's claim about the successor entry it would serve: the request is by deployment, protocol and EntryID, and the claim is
-// what the source says before any evidence is fetched. Fetch is called only for a source that was selected.
+// what the source says before any evidence is fetched. Fetch is called only for a source that was selected, with the byte bound the session still
+// allows: a transport reads at most that much, so an endless stream costs the budget and not the auditor's memory.
 type Observation struct {
 	Name      string // an endpoint or file name, for the report
 	Publisher string // mirrors run by one publisher are one source
@@ -31,7 +32,15 @@ type Observation struct {
 	EntryID [hashLen]byte
 	// Unavailable is set when the source could not be reached or has no object for the request; such a source claims nothing.
 	Unavailable error
-	Fetch       func(ctx context.Context) ([]byte, error)
+	Fetch       func(ctx context.Context, limit int64) ([]byte, error)
+}
+
+// Expected is what the operator asks for: its own pins, and the entry it wants. A source that agrees with another source but not with the operator is
+// refused: agreement between mirrors is not authority.
+type Expected struct {
+	Pins    Pins
+	Epoch   uint64
+	EntryID [hashLen]byte
 }
 
 // Selection is the sources that agree, and whether they are independent of one publisher.
@@ -44,10 +53,14 @@ type Selection struct {
 	Unavailable []string
 }
 
-// Select picks the sources that agree on one entry for one epoch. allowUnavailable is how many sources may be unavailable before the selection
-// fails: an operator may accept that some mirrors are down, not that none answered.
-func Select(observations []Observation, allowUnavailable int) (Selection, error) {
+// Select picks the sources that agree on the entry the operator asked for. allowUnavailable is how many sources may be unavailable before the
+// selection fails: an operator may accept that some mirrors are down, not that none answered. Every selected source must confirm the operator's own
+// pins and entry, so two mirrors that agree on a foreign deployment cannot be selected at all.
+func Select(observations []Observation, want Expected, allowUnavailable int) (Selection, error) {
 	sel := Selection{}
+	if want.Pins.GenesisEntryID == [hashLen]byte{} || want.Pins.ConfigID == [hashLen]byte{} {
+		return Selection{}, fmt.Errorf("%w: the operator's expected pins are required", ErrPinned)
+	}
 	var available []Observation
 	for _, o := range observations {
 		if o.Publisher == "" {
@@ -66,13 +79,14 @@ func Select(observations []Observation, allowUnavailable int) (Selection, error)
 		return Selection{}, fmt.Errorf("%w: %d sources are unavailable, the policy allows %d: %v", ErrConflict, len(sel.Unavailable),
 			allowUnavailable, sel.Unavailable)
 	}
-	sel.Epoch, sel.EntryID = available[0].Epoch, available[0].EntryID
+	sel.Epoch, sel.EntryID = want.Epoch, want.EntryID
 	publishers := map[string]bool{}
 	for _, o := range available {
-		if o.Pins != available[0].Pins {
-			return Selection{}, fmt.Errorf("%w: %s advertises pins %x/%x", ErrPinned, o.Name, o.Pins.GenesisEntryID, o.Pins.ConfigID)
+		if o.Pins != want.Pins {
+			return Selection{}, fmt.Errorf("%w: %s advertises pins %x/%x, the operator's are %x/%x", ErrPinned, o.Name, o.Pins.GenesisEntryID,
+				o.Pins.ConfigID, want.Pins.GenesisEntryID, want.Pins.ConfigID)
 		}
-		if o.Epoch != sel.Epoch || o.EntryID != sel.EntryID {
+		if o.Epoch != want.Epoch || o.EntryID != want.EntryID {
 			return Selection{}, fmt.Errorf("%w: %s names epoch %d entry %x, %s names epoch %d entry %x", ErrConflict, available[0].Name,
 				available[0].Epoch, available[0].EntryID, o.Name, o.Epoch, o.EntryID)
 		}
@@ -119,10 +133,26 @@ func (b *Budget) Take(size int64) error {
 // Used is what the session has taken so far.
 func (b *Budget) Used() (objects int, bytes int64) { return b.objects, b.bytes }
 
-// FetchSelected fetches one sidecar from the selected sources, within the session budget and the object limits. It takes the first source whose
-// bytes import; a source that answers with malformed or oversized bytes costs its budget and is named, and the next one is tried. The selection's
-// agreement is on the claim, not on the bytes: the opened evidence must still be the entry the caller holds, which OpenEvidence checks.
-func FetchSelected(ctx context.Context, sel Selection, limits Limits, budget *Budget) (Evidence, [hashLen]byte, string, error) {
+// remainingBytes is the most one transport may read; it is never more than the object limit a caller may hand on.
+func (b *Budget) remainingBytes() int64 {
+	ceiling := int64(DefaultLimits().MaxTotal)
+	if b == nil {
+		return ceiling
+	}
+	if left := b.MaxBytes - b.bytes; left < ceiling {
+		return left
+	}
+	return ceiling
+}
+
+// FetchSelected fetches one sidecar from the selected sources, within the session budget and the object limits, and returns only an object the caller
+// accepted. accept is where the object is opened against the operator's pin and expected entry; a source whose bytes do not open costs its budget and
+// is named, and the next one is tried, so a mirror that answers first with a well-formed but unauthentic object does not end the session. Each attempt
+// is charged: an attempt is a fetched object whether it parsed or not.
+func FetchSelected(ctx context.Context, sel Selection, limits Limits, budget *Budget, accept func(raw []byte) error) (Evidence, [hashLen]byte, string, error) {
+	if accept == nil {
+		return Evidence{}, [hashLen]byte{}, "", fmt.Errorf("%w: the fetcher must be given the check that opens the object", ErrConflict)
+	}
 	var errs []error
 	for _, o := range sel.Sources {
 		if o.Fetch == nil {
@@ -131,10 +161,12 @@ func FetchSelected(ctx context.Context, sel Selection, limits Limits, budget *Bu
 		if err := ctx.Err(); err != nil {
 			return Evidence{}, [hashLen]byte{}, "", err
 		}
-		raw, err := o.Fetch(ctx)
+		raw, err := o.Fetch(ctx, budget.remainingBytes())
 		if err != nil {
-			// an optionalQC slot may be empty and a mirror may fail mid-stream: the next source is tried, and the failure is reported with the rest
 			errs = append(errs, fmt.Errorf("%s: %w", o.Name, err))
+			if err := budget.Take(1); err != nil { // an attempt is one object of the session
+				return Evidence{}, [hashLen]byte{}, "", err
+			}
 			continue
 		}
 		if err := budget.Take(int64(len(raw))); err != nil {
@@ -142,6 +174,10 @@ func FetchSelected(ctx context.Context, sel Selection, limits Limits, budget *Bu
 		}
 		e, err := Import(raw, limits)
 		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", o.Name, err))
+			continue
+		}
+		if err := accept(raw); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", o.Name, err))
 			continue
 		}

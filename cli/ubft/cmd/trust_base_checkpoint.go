@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -14,11 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	ethereum "github.com/ethereum/go-ethereum/core/types"
 	"github.com/spf13/cobra"
-
-	"github.com/unicitynetwork/bft-go-base/util"
 
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -30,6 +29,9 @@ import (
 // checkpointFileBudget bounds one evidence or entry file read from disk. The sidecar limits bound the object itself; this only keeps a wrong
 // path (a disk image, a log) from being read into memory.
 const checkpointFileBudget = 4 << 20
+
+// checkpointDirBudget bounds one sidecar-directory scan: the per-file bound stops one bad path, and this stops a directory of them.
+const checkpointDirBudget = 256 << 20
 
 // readBoundedFile reads at most max bytes and refuses a larger file instead of truncating it.
 func readBoundedFile(path string, max int64) ([]byte, error) {
@@ -75,13 +77,68 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(f.Name(), path)
 }
 
-// readRootTrustBase and readEntry are the two genesis/reference files, decoded with their own bounds.
+// readRootTrustBase and readEntry are the two genesis/reference files, decoded with their own bounds: a wrong path (a disk image, a log) is refused
+// before it is read into memory.
 func readRootTrustBase(path string) (*types.RootTrustBaseV1, error) {
-	tb, err := util.ReadJsonFile(path, &types.RootTrustBaseV1{})
+	raw, err := readBoundedFile(path, checkpointFileBudget)
 	if err != nil {
+		return nil, err
+	}
+	tb := &types.RootTrustBaseV1{}
+	if err := json.Unmarshal(raw, tb); err != nil {
 		return nil, fmt.Errorf("reading trust base %q: %w", path, err)
 	}
 	return tb, nil
+}
+
+// readHistory reads the entry files an operator has from its own store, oldest file first when a directory is given. It is bounded in files as well
+// as in bytes: an entry history is a handful of small CBOR files, and a wrong directory must not be walked into memory.
+func readHistory(list string) ([]*types.RootTrustBaseV2, error) {
+	const maxEntries = 1024
+	var out []*types.RootTrustBaseV2
+	add := func(path string) error {
+		if len(out) >= maxEntries {
+			return fmt.Errorf("the history has more than %d entries", maxEntries)
+		}
+		e, err := readEntry(path)
+		if err != nil {
+			return err
+		}
+		out = append(out, e)
+		return nil
+	}
+	for _, item := range strings.Split(list, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		info, err := os.Stat(item)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			if err := add(item); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		entries, err := os.ReadDir(item) // sorted by name, which is how an operator numbers its epochs
+		if err != nil {
+			return nil, err
+		}
+		for _, de := range entries {
+			if de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+				continue
+			}
+			if err := add(filepath.Join(item, de.Name())); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("the entry history is empty")
+	}
+	return out, nil
 }
 
 func readEntry(path string) (*types.RootTrustBaseV2, error) {
@@ -106,38 +163,107 @@ func parseCheckpointPin(name, value string) ([32]byte, error) {
 	return out, nil
 }
 
-// checkpointOpenCmd opens one evidence sidecar against the auditor's own deployment: the genesis files and the two pins it obtained itself.
+// openInput is the auditor's own inputs: the two pins and release files it obtained itself, and the entry history it verified from them. Neither the
+// sidecar nor its source contributes an entry, a signing rule or a pin.
+type openInput struct {
+	pins         checkpoint.Pins
+	genesis      string
+	genesisEntry string
+	history      string
+	entry        string
+	genesisID    string
+	configID     string
+}
+
+func (in *openInput) flags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&in.genesis, "genesis", "", "the chain's genesis trust base (JSON), from the operator's own release")
+	cmd.Flags().StringVar(&in.genesisEntry, "genesis-entry", "", "the genesis entry (CBOR) the genesis trust base gives")
+	cmd.Flags().StringVar(&in.history, "history", "", "the entry files from the genesis entry to the successor (files or a directory, comma separated)")
+	cmd.Flags().StringVar(&in.genesisID, "utb-genesis-id", "", "the pinned genesis EntryID (0x-prefixed SHA-256)")
+	cmd.Flags().StringVar(&in.configID, "config-id", "", "the pinned protocol tuple identity (0x-prefixed SHA-256)")
+}
+
+// required makes every input mandatory: opening an object with fewer of them would mean trusting the object for the rest.
+func (in *openInput) required(cmd *cobra.Command) error {
+	for _, flag := range []string{"genesis", "genesis-entry", "history", "utb-genesis-id", "config-id"} {
+		if err := cmd.MarkFlagRequired(flag); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// load derives the deployment and verifies the entry chain: the successor entry is the history's tip, and the history starts at the pinned genesis
+// entry. The signing scheme and the profile come from the pinned tuple (SigningConfig/ProfileOf), never from a flag.
+func (in *openInput) load() (checkpoint.Deployment, *checkpoint.History, *types.RootTrustBaseV2, error) {
+	var err error
+	if in.pins.GenesisEntryID, err = parseCheckpointPin("utb-genesis-id", in.genesisID); err != nil {
+		return checkpoint.Deployment{}, nil, nil, err
+	}
+	if in.pins.ConfigID, err = parseCheckpointPin("config-id", in.configID); err != nil {
+		return checkpoint.Deployment{}, nil, nil, err
+	}
+	genesis, err := readRootTrustBase(in.genesis)
+	if err != nil {
+		return checkpoint.Deployment{}, nil, nil, err
+	}
+	genesisEntry, err := readEntry(in.genesisEntry)
+	if err != nil {
+		return checkpoint.Deployment{}, nil, nil, err
+	}
+	d := checkpoint.Deployment{Pins: in.pins, Genesis: genesis, GenesisEntry: genesisEntry}
+	if _, err := checkpoint.ProfileOf(genesis, genesisEntry, in.pins); err != nil {
+		return checkpoint.Deployment{}, nil, nil, err
+	}
+	chain, err := readHistory(in.history)
+	if err != nil {
+		return checkpoint.Deployment{}, nil, nil, err
+	}
+	h, err := checkpoint.VerifyHistory(in.pins, chain)
+	if err != nil {
+		return checkpoint.Deployment{}, nil, nil, err
+	}
+	successor, ok := h.Entry(h.Tip())
+	if !ok {
+		return checkpoint.Deployment{}, nil, nil, fmt.Errorf("%w: the history has no entry", checkpoint.ErrEntry)
+	}
+	if in.entry != "" {
+		named, err := readEntry(in.entry)
+		if err != nil {
+			return checkpoint.Deployment{}, nil, nil, err
+		}
+		want, err := named.EntryID()
+		if err != nil {
+			return checkpoint.Deployment{}, nil, nil, err
+		}
+		got, err := successor.EntryID()
+		if err != nil {
+			return checkpoint.Deployment{}, nil, nil, err
+		}
+		if got != want {
+			return checkpoint.Deployment{}, nil, nil, fmt.Errorf("%w: --entry is 0x%x, the history ends at the entry 0x%x (epoch %d)",
+				checkpoint.ErrEntry, want, got, h.Tip())
+		}
+	}
+	return d, h, successor, nil
+}
+
+// checkpointOpenCmd opens one evidence sidecar against the auditor's own deployment: the genesis files, the two pins it obtained itself, and the entry
+// history it verified from that pin.
 func checkpointOpenCmd() *cobra.Command {
-	var sidecar, genesis, genesisEntry, genesisID, configID, entry, previous string
-	var scheme uint64
+	var sidecar string
+	var in openInput
 	var asJSON bool
 	cmd := &cobra.Command{Use: "checkpoint-open", Short: "Open one evidence sidecar offline against the operator's own pin",
 		Long: `Checks, offline and without asking the node that produced the object, that a sidecar is the evidence of one handoff: the descriptor is
 the one the successor entry names, the outgoing committee committed H and endorsed the entry, the state at H certifies the frozen block, and the
-RLP header is that block with the certified state root. The pins and the genesis files are the auditor's own; nothing from the sidecar is trusted
-beyond what the proofs cover.`,
+RLP header is that block with the certified state root.
+
+The entries whose proofs are checked are the operator's own verified history, not files handed over with the object: the history starts at the pinned
+genesis entry and every later entry is signed by the quorum of the epoch before it, so a self-consistent chain of another history is refused. The
+signing scheme and the profile are the pinned tuple's fields; there is no flag that could set them differently.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pins := checkpoint.Pins{}
-			var err error
-			if pins.GenesisEntryID, err = parseCheckpointPin("utb-genesis-id", genesisID); err != nil {
-				return err
-			}
-			if pins.ConfigID, err = parseCheckpointPin("config-id", configID); err != nil {
-				return err
-			}
-			tb, err := readRootTrustBase(genesis)
-			if err != nil {
-				return err
-			}
-			genesisEntryFile, err := readEntry(genesisEntry)
-			if err != nil {
-				return err
-			}
-			previousEntry, err := readEntry(previous)
-			if err != nil {
-				return err
-			}
-			successor, err := readEntry(entry)
+			d, h, successor, err := in.load()
 			if err != nil {
 				return err
 			}
@@ -145,10 +271,12 @@ beyond what the proofs cover.`,
 			if err != nil {
 				return err
 			}
-			opened, err := checkpoint.OpenEvidence(checkpoint.Deployment{Pins: pins, Genesis: tb, GenesisEntry: genesisEntryFile, Scheme: scheme},
-				previousEntry, successor, raw, checkpoint.Limits{})
+			opened, err := checkpoint.OpenEvidence(d, h, raw, checkpoint.Limits{})
 			if err != nil {
 				return err
+			}
+			if id, err := successor.EntryID(); err != nil || id != opened.EntryID {
+				return fmt.Errorf("%w: the sidecar is for the entry 0x%x, the history ends at 0x%x", checkpoint.ErrEntry, opened.EntryID, id)
 			}
 			w := cmd.OutOrStdout()
 			if asJSON {
@@ -179,16 +307,12 @@ beyond what the proofs cover.`,
 			return err
 		}}
 	cmd.Flags().StringVar(&sidecar, "sidecar", "", "the evidence object to open")
-	cmd.Flags().StringVar(&genesis, "genesis", "", "the chain's genesis trust base (JSON), from the operator's own release")
-	cmd.Flags().StringVar(&genesisEntry, "genesis-entry", "", "the genesis entry (CBOR) the genesis trust base gives")
-	cmd.Flags().StringVar(&genesisID, "utb-genesis-id", "", "the pinned genesis EntryID (0x-prefixed SHA-256)")
-	cmd.Flags().StringVar(&configID, "config-id", "", "the pinned protocol tuple identity (0x-prefixed SHA-256)")
-	cmd.Flags().StringVar(&entry, "entry", "", "the successor entry the sidecar is for (CBOR)")
-	cmd.Flags().StringVar(&previous, "previous-entry", "", "the entry of the outgoing epoch (CBOR)")
-	cmd.Flags().Uint64Var(&scheme, "scheme", 1, "signing scheme of the outgoing epoch's certificates: 1 (genesis era) or 2 (domain bound)")
+	in.flags(cmd)
+	cmd.Flags().StringVar(&in.entry, "entry", "", "the successor entry the sidecar is for (CBOR, optional: the history's tip is checked)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the opened checkpoint as JSON")
-	for _, flag := range []string{"sidecar", "genesis", "genesis-entry", "utb-genesis-id", "config-id", "entry", "previous-entry"} {
-		_ = cmd.MarkFlagRequired(flag)
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		_ = cmd.MarkFlagRequired("sidecar")
+		return in.required(cmd)
 	}
 	return cmd
 }
@@ -252,15 +376,20 @@ printed for the catalogue. Nothing is verified here: open the object with checkp
 			if err != nil {
 				return err
 			}
-			if err := writeAtomic(out, raw, 0o644); err != nil {
-				return err
-			}
+			// the entry names the descriptor: an entry that does not is refused before the output is replaced, so a failed export leaves the previous
+			// file rather than a new object of an unknown handoff
 			successor, err := readEntry(entry)
 			if err != nil {
 				return err
 			}
+			if _, err := checkpoint.Open(checkpoint.Checkpoint, successor, e.Descriptor); err != nil {
+				return fmt.Errorf("--entry does not name this descriptor: %w", err)
+			}
 			id, err := successor.EntryID()
 			if err != nil {
+				return err
+			}
+			if err := writeAtomic(out, raw, 0o644); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "wrote %s: %d bytes, digest 0x%x, of the entry 0x%x (epoch %d, frozen block %x).\n",
@@ -304,72 +433,104 @@ func parseHeaderEndpoint(name, value string) (checkpoint.Header, error) {
 	return checkpoint.Header{Hash: hash, Number: number}, nil
 }
 
-// rpcHeaders is the ancestry source: headers by height from the auditor's own execution endpoint. A missing block is ErrMissing, which the check
-// reports as missing bytes rather than as a fork.
+// rpcHeaders is the ancestry source: headers by height from the auditor's own execution endpoint. The hash and parent hash are computed from the
+// header's own fields, not read from the response's "hash" / "parentHash": an endpoint that answered with a self-consistent pair for another block
+// could otherwise make the walk link. A missing block is ErrMissing, which the check reports as missing bytes rather than as a fork.
 func rpcHeaders(rpc ethExecution) checkpoint.HeaderSource {
 	return checkpoint.HeaderSourceFunc(func(ctx context.Context, number uint64) (checkpoint.Header, error) {
-		var block struct {
-			Hash       common.Hash     `json:"hash"`
-			ParentHash common.Hash     `json:"parentHash"`
-			Number     *hexutil.Uint64 `json:"number"`
-		}
-		if err := rpc.call(ctx, "eth_getBlockByNumber", []any{hexutil.EncodeUint64(number), false}, &block); err != nil {
+		var raw json.RawMessage
+		if err := rpc.call(ctx, "eth_getBlockByNumber", []any{hexutil.EncodeUint64(number), false}, &raw); err != nil {
 			return checkpoint.Header{}, err
 		}
-		if block.Number == nil || block.Hash == (common.Hash{}) {
+		if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
 			return checkpoint.Header{}, fmt.Errorf("%w: height %d", checkpoint.ErrMissing, number)
 		}
-		if uint64(*block.Number) != number {
-			return checkpoint.Header{}, fmt.Errorf("the execution endpoint answered height %d for %d", uint64(*block.Number), number)
+		var header ethereum.Header
+		if err := json.Unmarshal(raw, &header); err != nil {
+			return checkpoint.Header{}, fmt.Errorf("the execution endpoint's block %d: %w", number, err)
 		}
-		return checkpoint.Header{Hash: block.Hash, Number: number, Parent: block.ParentHash}, nil
+		if header.Number == nil {
+			return checkpoint.Header{}, fmt.Errorf("%w: height %d", checkpoint.ErrMissing, number)
+		}
+		if header.Number.Uint64() != number {
+			return checkpoint.Header{}, fmt.Errorf("the execution endpoint answered height %d for %d", header.Number.Uint64(), number)
+		}
+		hash := header.Hash() // Keccak-256 of the canonical RLP header, the same hash the descriptor's BlockHash is
+		return checkpoint.Header{Hash: hash, Number: number, Parent: header.ParentHash}, nil
 	})
 }
 
 // checkpointAncestryCmd checks that a recent certified block descends from an opened boundary checkpoint.
 func checkpointAncestryCmd() *cobra.Command {
-	var boundary, sidecar, recent, execution string
+	var boundary, boundaryHeader, sidecar, recent, execution string
+	var in openInput
 	var maxHeaders uint64
 	var timeout time.Duration
 	var asJSON bool
 	cmd := &cobra.Command{Use: "checkpoint-ancestry", Short: "Check that a certified block M links back to an opened boundary N, header by header",
 		Long: `Reads the headers between M and N from the auditor's own execution endpoint and checks consecutive heights and parent hashes, never a
-number comparison. A same-height fork, a wrong branch or a gap fails; a pruned or sparse source ends the check as unverified because bytes are
-missing, which is reported as such and is not a fault of the chain. Two commitments to the same header count as one boundary.`,
+number comparison. Every header's hash is computed from the header itself, including M's, so an endpoint cannot make the walk link by naming a
+different block's parent.
+
+The boundary N is either a sidecar opened against the operator's pin (--sidecar and the open inputs), or an RLP header the operator supplies with
+--boundary-header; a header supplied that way is hashed here and is not certified by this command, which the report says. A same-height fork, a wrong
+branch or a gap fails; a pruned or sparse source ends the check as unverified because bytes are missing, which is reported as such and is not a fault
+of the chain.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
 			var n checkpoint.Header
-			var err error
+			var boundarySource string
 			switch {
-			case boundary != "" && sidecar != "":
-				return errors.New("give --boundary or --sidecar, not both")
-			case boundary != "":
-				if n, err = parseHeaderEndpoint("boundary", boundary); err != nil {
+			case sidecar != "" && boundaryHeader != "":
+				return errors.New("give --sidecar or --boundary-header, not both")
+			case sidecar != "":
+				d, h, _, err := in.load()
+				if err != nil {
 					return err
 				}
-			default:
 				raw, err := readBoundedFile(sidecar, int64(checkpoint.DefaultLimits().MaxTotal))
 				if err != nil {
 					return err
 				}
-				e, err := checkpoint.Import(raw, checkpoint.Limits{})
+				opened, err := checkpoint.OpenEvidence(d, h, raw, checkpoint.Limits{})
 				if err != nil {
 					return err
 				}
-				b, err := checkpoint.BoundaryOf(raw, e, sidecar, false, false)
+				n = checkpoint.Header{Hash: opened.Descriptor.BlockHash, Number: opened.BlockNumber}
+				boundarySource = "opened against the operator's pin"
+			case boundaryHeader != "":
+				if boundary == "" {
+					return errors.New("--boundary-header needs --boundary, so the header is checked against the block that was asked for")
+				}
+				want, err := parseHeaderEndpoint("boundary", boundary)
 				if err != nil {
 					return err
 				}
-				n = checkpoint.Header{Hash: b.BlockHash, Number: b.BlockNumber}
+				raw, err := readBoundedFile(boundaryHeader, int64(checkpoint.DefaultLimits().MaxHeader))
+				if err != nil {
+					return err
+				}
+				got, err := checkpoint.HeaderFromRLP(raw)
+				if err != nil {
+					return fmt.Errorf("--boundary-header: %w", err)
+				}
+				if got.Hash != want.Hash || got.Number != want.Number {
+					return fmt.Errorf("--boundary-header is block %d (0x%x), not the 0x%x:%d that was asked for", got.Number, got.Hash,
+						want.Hash, want.Number)
+				}
+				n = got
+				boundarySource = "hashed from the header the operator supplied; this command did not certify it"
+			default:
+				return errors.New("give --sidecar and its open inputs, or --boundary-header with --boundary")
 			}
 			m, err := parseHeaderEndpoint("recent", recent)
 			if err != nil {
 				return err
 			}
 			src := rpcHeaders(ethExecution{url: execution, client: &http.Client{Timeout: 10 * time.Second}})
-			// the segment's own upper header: read it from the same source and check that it is the block that was asked for, so the parent link the
-			// walk starts from is one the source answered rather than one the flags claim.
+			// the segment's own upper header: read it from the same source and check that its computed hash is the block that was asked for, so the
+			// parent link the walk starts from is one the source answered and hashed, not one the flags claim.
 			head, err := src.Header(ctx, m.Number)
 			if err != nil {
 				return fmt.Errorf("the recent block %d: %w", m.Number, err)
@@ -384,22 +545,25 @@ missing, which is reported as such and is not a fault of the chain. Two commitme
 			w := cmd.OutOrStdout()
 			if asJSON {
 				a := struct {
-					Linked     bool   `json:"linked"`
-					Incomplete bool   `json:"incomplete"`
-					Reason     string `json:"reason,omitempty"`
-					Scanned    uint64 `json:"headersRead"`
-					Boundary   string `json:"boundary"`
-					Recent     string `json:"recent"`
-				}{got.Linked, got.Incomplete, got.Reason, got.Scanned, fmt.Sprintf("0x%x:%d", n.Hash, n.Number), fmt.Sprintf("0x%x:%d", m.Hash, m.Number)}
+					Linked         bool   `json:"linked"`
+					Incomplete     bool   `json:"incomplete"`
+					Reason         string `json:"reason,omitempty"`
+					Scanned        uint64 `json:"headersRead"`
+					Boundary       string `json:"boundary"`
+					BoundarySource string `json:"boundarySource"`
+					Recent         string `json:"recent"`
+				}{got.Linked, got.Incomplete, got.Reason, got.Scanned, fmt.Sprintf("0x%x:%d", n.Hash, n.Number), boundarySource,
+					fmt.Sprintf("0x%x:%d", m.Hash, m.Number)}
 				if err := json.NewEncoder(w).Encode(a); err != nil {
 					return err
 				}
 			} else if got.Linked {
-				if _, err := fmt.Fprintf(w, "linked: block %d (0x%x) descends from the boundary block %d (0x%x) through %d headers.\n",
-					m.Number, m.Hash, n.Number, n.Hash, got.Scanned); err != nil {
+				if _, err := fmt.Fprintf(w, "linked: block %d (0x%x) descends from the boundary block %d (0x%x) through %d headers; the boundary was %s.\n",
+					m.Number, m.Hash, n.Number, n.Hash, got.Scanned, boundarySource); err != nil {
 					return err
 				}
-			} else if _, err := fmt.Fprintf(w, "not linked: %s (read %d headers between block %d and %d).\n", got.Reason, got.Scanned, m.Number, n.Number); err != nil {
+			} else if _, err := fmt.Fprintf(w, "not linked: %s (read %d headers between block %d and %d; the boundary was %s).\n", got.Reason,
+				got.Scanned, m.Number, n.Number, boundarySource); err != nil {
 				return err
 			}
 			if !got.Linked {
@@ -407,15 +571,28 @@ missing, which is reported as such and is not a fault of the chain. Two commitme
 			}
 			return nil
 		}}
-	cmd.Flags().StringVar(&boundary, "boundary", "", "the boundary block as \"<0xblockhash>:<height>\" (or use --sidecar)")
-	cmd.Flags().StringVar(&sidecar, "sidecar", "", "an opened-or-not evidence sidecar whose frozen block is the boundary")
+	cmd.Flags().StringVar(&sidecar, "sidecar", "", "an evidence sidecar whose frozen block is the boundary, opened against the operator's pin")
+	cmd.Flags().StringVar(&boundaryHeader, "boundary-header", "", "the boundary block's RLP header (used instead of --sidecar, hashed here)")
+	cmd.Flags().StringVar(&boundary, "boundary", "", "the boundary block as \"<0xblockhash>:<height>\", checked against --boundary-header")
 	cmd.Flags().StringVar(&recent, "recent", "", "the recent certified block as \"<0xblockhash>:<height>\"")
 	cmd.Flags().StringVar(&execution, "execution", "", "the auditor's own execution JSON-RPC endpoint, for the headers in between")
+	in.flags(cmd)
 	cmd.Flags().Uint64Var(&maxHeaders, "max-headers", 4096, "bound on the headers one check reads")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "bound on the whole check")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the answer as JSON")
-	for _, flag := range []string{"recent", "execution"} {
-		_ = cmd.MarkFlagRequired(flag)
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		for _, flag := range []string{"recent", "execution"} {
+			if err := cmd.MarkFlagRequired(flag); err != nil {
+				return err
+			}
+		}
+		if sidecar != "" && boundaryHeader != "" {
+			return errors.New("give --sidecar or --boundary-header, not both")
+		}
+		if sidecar != "" {
+			return in.required(cmd)
+		}
+		return nil
 	}
 	return cmd
 }
@@ -443,8 +620,10 @@ func checkpointCatalogCmd() *cobra.Command {
 	var recoverable, restored, asJSON bool
 	cmd := &cobra.Command{Use: "checkpoint-catalog", Short: "Report which boundary evidence the recovery policy keeps, and what may be pruned",
 		Long: `Reads the operator's catalogue (a JSON manifest of exported boundaries and, optionally, a directory of exported sidecars) and applies the
-retention policy: the latest distinct recoverable boundaries and the continuous suffix of the advertised horizon are kept, and an older base is
-dropped only when an independent copy of a newer alternative was restored. Nothing is deleted: the command reports a plan.`,
+retention policy: the latest distinct recoverable boundaries, everything inside the advertised horizon, and the base at or before its cutoff are
+kept. An older base is dropped only when a newer kept boundary is itself recoverable and was restored from an independent copy, so the plan never
+recommends dropping the only copy that restores. The span the plan reports is a block-number span, not a verified continuous suffix: only an
+ancestry check over the headers can report continuity. Nothing is deleted: the command reports a plan.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var boundaries []checkpoint.Boundary
 			if manifest != "" {
@@ -472,11 +651,20 @@ dropped only when an independent copy of a newer alternative was restored. Nothi
 				if err != nil {
 					return err
 				}
+				var scanned int64
 				for _, de := range entries {
 					if de.IsDir() || strings.HasPrefix(de.Name(), ".") {
 						continue
 					}
 					path := filepath.Join(dir, de.Name())
+					info, err := de.Info()
+					if err != nil {
+						return err
+					}
+					scanned += info.Size()
+					if scanned > checkpointDirBudget {
+						return fmt.Errorf("%s holds more than %d bytes of sidecars", dir, int64(checkpointDirBudget))
+					}
 					raw, err := readBoundedFile(path, int64(checkpoint.DefaultLimits().MaxTotal))
 					if err != nil {
 						return err
@@ -503,12 +691,13 @@ dropped only when an independent copy of a newer alternative was restored. Nothi
 			w := cmd.OutOrStdout()
 			if asJSON {
 				return json.NewEncoder(w).Encode(struct {
-					Keep     []catalogLine `json:"keep"`
-					Drop     []catalogLine `json:"drop"`
-					Distinct int           `json:"distinctBlocks"`
-					Suffix   uint64        `json:"suffixBlocks"`
-					Problems []string      `json:"problems,omitempty"`
-				}{catalogLines(plan.Keep), catalogLines(plan.Drop), plan.Distinct, plan.Suffix, plan.Problems})
+					Keep          []catalogLine `json:"keep"`
+					Drop          []catalogLine `json:"drop"`
+					Distinct      int           `json:"distinctBlocks"`
+					Suffix        uint64        `json:"spanBlocks"`
+					SuffixChecked bool          `json:"spanVerified"`
+					Problems      []string      `json:"problems,omitempty"`
+				}{catalogLines(plan.Keep), catalogLines(plan.Drop), plan.Distinct, plan.Suffix, plan.SuffixChecked, plan.Problems})
 			}
 			for _, e := range plan.Keep {
 				fmt.Fprintf(w, "KEEP epoch %d block %d %s: %s\n", e.Epoch, e.BlockNumber, e.Storage, e.Reason)
@@ -516,7 +705,8 @@ dropped only when an independent copy of a newer alternative was restored. Nothi
 			for _, e := range plan.Drop {
 				fmt.Fprintf(w, "DROP epoch %d block %d %s: %s\n", e.Epoch, e.BlockNumber, e.Storage, e.Reason)
 			}
-			fmt.Fprintf(w, "%d distinct boundaries kept, the continuous suffix is %d blocks.\n", plan.Distinct, plan.Suffix)
+			fmt.Fprintf(w, "%d recoverable boundaries kept; the kept boundaries span %d blocks, which this plan has not verified link by link "+
+				"(check the links with checkpoint-ancestry).\n", plan.Distinct, plan.Suffix)
 			for _, p := range plan.Problems {
 				fmt.Fprintf(w, "PROBLEM %s\n", p)
 			}

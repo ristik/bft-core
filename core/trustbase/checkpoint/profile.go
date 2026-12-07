@@ -60,8 +60,15 @@ type Pins struct {
 // ProfileOf is the profile that the pins name for the deployment of this genesis trust base and genesis entry, whose bytes may come from anywhere. The
 // tuple's identity commits to the root genesis identity, which is the hash of the trust base, and the trust base determines the genesis entry.
 func ProfileOf(genesis *types.RootTrustBaseV1, entry *types.RootTrustBaseV2, pins Pins) (Profile, error) {
-	refuse := func(format string, a ...any) (Profile, error) {
-		return 0, fmt.Errorf("%w: "+format, append([]any{ErrProfile}, a...)...)
+	_, profile, err := tupleOf(genesis, entry, pins)
+	return profile, err
+}
+
+// tupleOf is the protocol tuple the pins name, and the profile it implies: one resolution for the profile and for the signing rules, so a
+// verification setting can never be an argument that disagrees with the pinned configuration.
+func tupleOf(genesis *types.RootTrustBaseV1, entry *types.RootTrustBaseV2, pins Pins) (q3format.ProtocolConfig, Profile, error) {
+	refuse := func(format string, a ...any) (q3format.ProtocolConfig, Profile, error) {
+		return q3format.ProtocolConfig{}, 0, fmt.Errorf("%w: "+format, append([]any{ErrProfile}, a...)...)
 	}
 	switch {
 	case genesis == nil || entry == nil:
@@ -91,11 +98,17 @@ func ProfileOf(genesis *types.RootTrustBaseV1, entry *types.RootTrustBaseV2, pin
 		return refuse("genesis trust base: %w", err)
 	}
 	network, rootID := uint64(genesis.NetworkID), [hashLen]byte(root)
-	switch pins.ConfigID {
-	case q3format.Q3ConfigUTB(network, rootID).Identity(), q3format.Q3ConfigUTBFinal(network, rootID).Identity():
-		return IntentSummary, nil
-	case Config(network, rootID).Identity():
-		return Checkpoint, nil
+	for _, tuple := range []struct {
+		tuple   q3format.ProtocolConfig
+		profile Profile
+	}{
+		{q3format.Q3ConfigUTB(network, rootID), IntentSummary},
+		{q3format.Q3ConfigUTBFinal(network, rootID), IntentSummary},
+		{Config(network, rootID), Checkpoint},
+	} {
+		if pins.ConfigID == tuple.tuple.Identity() {
+			return tuple.tuple, tuple.profile, nil
+		}
 	}
 	return refuse("the pinned protocol tuple is none that this software knows for this genesis")
 }
