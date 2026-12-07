@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"crypto"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -309,12 +310,31 @@ func TestCPOpenAndExportRefuseWhatIsNotEvidence(t *testing.T) {
 		"--recent", commonHash(0xd3)+":13", "--execution", "http://127.0.0.1:1")
 	require.ErrorContains(t, err, "at most")
 
+	// a genesis file far larger than any trust base is refused before it is read, not parsed
+	hugeGenesis := filepath.Join(dir, "huge-genesis.json")
+	hf, err := os.Create(hugeGenesis)
+	require.NoError(t, err)
+	require.NoError(t, hf.Truncate(checkpointFileBudget+1))
+	require.NoError(t, hf.Close())
+	_, err = runCLI(t, "trust-base", "checkpoint-open", "--sidecar", junk, "--genesis", hugeGenesis, "--genesis-entry", junk,
+		"--utb-genesis-id", pin, "--config-id", pin, "--history", junk)
+	require.ErrorContains(t, err, "at most")
+
 	// a descriptor that is not the canonical encoding
 	desc := write("descriptor.cbor", []byte{0x01, 0x02})
 	_, err = runCLI(t, "trust-base", "checkpoint-export", "--descriptor", desc, "--commit-proof", junk, "--shard-conf", junk,
 		"--input-record", junk, "--tr-hash", pin, "--shard-path", junk, "--unicity-path", junk, "--header", junk, "--entry", junk,
 		"--out", filepath.Join(dir, "out.evidence"))
 	require.ErrorContains(t, err, "descriptor")
+
+	// a directory of sidecars is bounded in total, not only per file
+	bounded := filepath.Join(dir, "bounded")
+	require.NoError(t, os.MkdirAll(bounded, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bounded, "a.evidence"), []byte("not a sidecar, but its bytes are charged"), 0o644))
+	defer func(keep int64) { checkpointDirBudget = keep }(checkpointDirBudget)
+	checkpointDirBudget = 8
+	_, err = runCLI(t, "trust-base", "checkpoint-catalog", "--sidecar-dir", bounded)
+	require.ErrorContains(t, err, "holds more than 8 bytes of sidecars")
 
 	// the atomic write leaves the previous file in place when the object cannot be built
 	out := filepath.Join(dir, "out.evidence")
@@ -462,4 +482,78 @@ func TestCPOpenVerifiesTheEntryHistoryFromThePin(t *testing.T) {
 	_, err = runCLI(t, "trust-base", "checkpoint-open", "--sidecar", sidecar, "--genesis", tb, "--genesis-entry", genesisFile,
 		"--utb-genesis-id", pinsID, "--config-id", configID, "--history", history, "--entry", stale)
 	require.ErrorContains(t, err, "the history ends at")
+}
+
+// An export is only written once the successor entry is known to name its descriptor: a refused export leaves the previous output file in place, and the
+// design's own evidence object exports and re-opens. The parts come from the shared vectors, so this is real material and not a hand-built frame.
+func TestCPExportValidatesTheEntryBeforeItReplacesTheOutput(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "testvectors", "utb-checkpoint", "vectors.json"))
+	require.NoError(t, err)
+	var vectors struct {
+		Evidence []struct {
+			Name string `json:"name"`
+			// every part is the canonical CBOR (or RLP header) the object carries
+			Descriptor, CommitProof, ShardConf, InputRecord, TrHash, ShardTreeCertificate, UnicityTreeCertificate, Header string
+			Predecessor, Entry                                                                                            string
+		} `json:"evidence"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &vectors))
+	var v *struct {
+		Name                                                                                                          string `json:"name"`
+		Descriptor, CommitProof, ShardConf, InputRecord, TrHash, ShardTreeCertificate, UnicityTreeCertificate, Header string
+		Predecessor, Entry                                                                                            string
+	}
+	for i := range vectors.Evidence {
+		if strings.HasPrefix(vectors.Evidence[i].Name, "scheme 2: out of epoch 2") {
+			v = &vectors.Evidence[i]
+			break
+		}
+	}
+	require.NotNil(t, v, "the vectors carry the amended-tuple evidence object")
+
+	dir := t.TempDir()
+	writeHex := func(name, hexString string) string {
+		t.Helper()
+		b, err := hex.DecodeString(strings.TrimPrefix(hexString, "0x"))
+		require.NoError(t, err)
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, b, 0o644))
+		return p
+	}
+	descriptor := writeHex("descriptor.cbor", v.Descriptor)
+	commit := writeHex("commit.cbor", v.CommitProof)
+	conf := writeHex("conf.cbor", v.ShardConf)
+	ir := writeHex("ir.cbor", v.InputRecord)
+	shardPath := writeHex("shard-path.cbor", v.ShardTreeCertificate)
+	unicityPath := writeHex("unicity-path.cbor", v.UnicityTreeCertificate)
+	header := writeHex("header.rlp", v.Header)
+	itsEntry := writeHex("entry.cbor", v.Entry)
+	export := func(out, entry string) (string, error) {
+		return runCLI(t, "trust-base", "checkpoint-export", "--descriptor", descriptor, "--commit-proof", commit, "--shard-conf", conf,
+			"--input-record", ir, "--tr-hash", "0x"+v.TrHash, "--shard-path", shardPath, "--unicity-path", unicityPath, "--header", header,
+			"--entry", entry, "--out", out)
+	}
+
+	// another chain's entry does not name this descriptor: refused, and the existing output is untouched
+	out := filepath.Join(dir, "out.evidence")
+	require.NoError(t, os.WriteFile(out, []byte("previous"), 0o644))
+	foreign := cliChain(t)
+	foreignGenesis, err := foreign.genesis.MarshalCBOR()
+	require.NoError(t, err)
+	foreignEntry := writeHex("foreign-entry.cbor", hex.EncodeToString(foreignGenesis))
+	_, err = export(out, foreignEntry)
+	require.ErrorContains(t, err, "does not name this descriptor")
+	kept, err := os.ReadFile(out)
+	require.NoError(t, err)
+	require.Equal(t, "previous", string(kept), "a failed export does not replace the output")
+
+	// the entry the descriptor belongs to: written, and it opens again against the vector's own deployment
+	out2 := filepath.Join(dir, "out2.evidence")
+	msg, err := export(out2, itsEntry)
+	require.NoError(t, err)
+	require.Contains(t, msg, "wrote")
+	written, err := os.ReadFile(out2)
+	require.NoError(t, err)
+	_, err = checkpoint.Import(written, checkpoint.Limits{})
+	require.NoError(t, err, "the exported object is a sidecar")
 }

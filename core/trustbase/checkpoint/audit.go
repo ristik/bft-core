@@ -36,7 +36,9 @@ func SigningConfig(d Deployment) (votesig.Config, error) {
 }
 
 // History is the chain of signed entries an auditor obtained from its own deployment: its pinned entry store, or pages it verified from the pin. It is
-// the only place an entry may come from: an entry handed over with an evidence object, or a chain that is merely self-consistent, cannot enter.
+// the only place an entry may come from: an entry handed over with an evidence object, or a chain that is merely self-consistent, cannot enter. The
+// history keeps its own copies: a caller that changes an entry it passed in, or one it got back, changes neither the history nor the committee a later
+// open checks against.
 type History struct {
 	pins    Pins
 	entries map[uint64]*types.RootTrustBaseV2
@@ -58,15 +60,20 @@ func VerifyHistory(pins Pins, entries []*types.RootTrustBaseV2) (*History, error
 		if e == nil {
 			return refuse("an empty entry")
 		}
-		if prev, ok := h.entries[e.Epoch]; ok {
-			id, _ := e.EntryID()
+		// the history holds detached bytes: what the caller does to its own entry afterwards cannot change what was verified
+		copied, err := cloneEntry(e)
+		if err != nil {
+			return refuse("entry %d: %w", e.Epoch, err)
+		}
+		if prev, ok := h.entries[copied.Epoch]; ok {
+			id, _ := copied.EntryID()
 			prevID, _ := prev.EntryID()
 			if id != prevID {
-				return refuse("two different entries of epoch %d", e.Epoch)
+				return refuse("two different entries of epoch %d", copied.Epoch)
 			}
 			continue
 		}
-		h.entries[e.Epoch] = e
+		h.entries[copied.Epoch] = copied
 	}
 	if len(h.entries) == 0 {
 		return refuse("no entries")
@@ -103,13 +110,30 @@ func VerifyHistory(pins Pins, entries []*types.RootTrustBaseV2) (*History, error
 	return h, nil
 }
 
-// Entry is the authenticated entry of one epoch.
+// Entry is the authenticated entry of one epoch, as a fresh copy: a caller that changes it changes only its own object. The copy is re-encoded, which a
+// verified entry always survives, so a failure here can only mean the entry was corrupted after it was verified, and it is reported as absent.
 func (h *History) Entry(epoch uint64) (*types.RootTrustBaseV2, bool) {
 	if h == nil {
 		return nil, false
 	}
 	e, ok := h.entries[epoch]
-	return e, ok
+	if !ok {
+		return nil, false
+	}
+	copied, err := cloneEntry(e)
+	if err != nil {
+		return nil, false
+	}
+	return copied, true
+}
+
+// cloneEntry is a detached copy of one entry: the entry's own bytes, not its pointers.
+func cloneEntry(e *types.RootTrustBaseV2) (*types.RootTrustBaseV2, error) {
+	raw, err := e.MarshalCBOR()
+	if err != nil {
+		return nil, err
+	}
+	return types.DecodeRootTrustBaseV2(raw)
 }
 
 // Tip is the newest epoch the history reaches.

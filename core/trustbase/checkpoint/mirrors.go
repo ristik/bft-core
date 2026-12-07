@@ -116,16 +116,28 @@ func NewBudget(maxObjects int, maxBytes int64) (*Budget, error) {
 	return &Budget{MaxObjects: maxObjects, MaxBytes: maxBytes}, nil
 }
 
-// Take records one object of size bytes, refusing the object that would exceed the budget before it is decoded.
-func (b *Budget) Take(size int64) error {
+// Attempt reserves one object of the session before a transfer starts, so a spent object budget stops the next transport instead of being noticed
+// after it has been paid for. It is refused without touching the budget when the session has no object left.
+func (b *Budget) Attempt() error {
 	if b == nil {
 		return nil
 	}
-	if b.objects+1 > b.MaxObjects || b.bytes+size > b.MaxBytes {
-		return fmt.Errorf("%w: %d objects and %d bytes would exceed %d objects and %d bytes", ErrBudget, b.objects+1, b.bytes+size,
-			b.MaxObjects, b.MaxBytes)
+	if b.objects+1 > b.MaxObjects {
+		return fmt.Errorf("%w: %d objects would exceed %d objects", ErrBudget, b.objects+1, b.MaxObjects)
 	}
 	b.objects++
+	return nil
+}
+
+// Charge records bytes that a transfer actually read, including the bytes of a transfer that failed after reading part of an object. It refuses the
+// bytes that would exceed the session's byte bound.
+func (b *Budget) Charge(size int64) error {
+	if b == nil || size <= 0 {
+		return nil
+	}
+	if b.bytes+size > b.MaxBytes {
+		return fmt.Errorf("%w: %d bytes would exceed %d bytes", ErrBudget, b.bytes+size, b.MaxBytes)
+	}
 	b.bytes += size
 	return nil
 }
@@ -147,8 +159,9 @@ func (b *Budget) remainingBytes() int64 {
 
 // FetchSelected fetches one sidecar from the selected sources, within the session budget and the object limits, and returns only an object the caller
 // accepted. accept is where the object is opened against the operator's pin and expected entry; a source whose bytes do not open costs its budget and
-// is named, and the next one is tried, so a mirror that answers first with a well-formed but unauthentic object does not end the session. Each attempt
-// is charged: an attempt is a fetched object whether it parsed or not.
+// is named, and the next one is tried, so a mirror that answers first with a well-formed but unauthentic object does not end the session. An attempt is
+// reserved before its transport starts and the bytes it read are charged as it read them, so a spent budget stops the next fetch rather than being
+// noticed after it.
 func FetchSelected(ctx context.Context, sel Selection, limits Limits, budget *Budget, accept func(raw []byte) error) (Evidence, [hashLen]byte, string, error) {
 	if accept == nil {
 		return Evidence{}, [hashLen]byte{}, "", fmt.Errorf("%w: the fetcher must be given the check that opens the object", ErrConflict)
@@ -161,15 +174,19 @@ func FetchSelected(ctx context.Context, sel Selection, limits Limits, budget *Bu
 		if err := ctx.Err(); err != nil {
 			return Evidence{}, [hashLen]byte{}, "", err
 		}
+		if err := budget.Attempt(); err != nil {
+			return Evidence{}, [hashLen]byte{}, "", err
+		}
 		raw, err := o.Fetch(ctx, budget.remainingBytes())
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", o.Name, err))
-			if err := budget.Take(1); err != nil { // an attempt is one object of the session
+			// a transfer that failed after reading part of an object still costs what it read
+			if err := budget.Charge(int64(len(raw))); err != nil {
 				return Evidence{}, [hashLen]byte{}, "", err
 			}
+			errs = append(errs, fmt.Errorf("%s: %w", o.Name, err))
 			continue
 		}
-		if err := budget.Take(int64(len(raw))); err != nil {
+		if err := budget.Charge(int64(len(raw))); err != nil {
 			return Evidence{}, [hashLen]byte{}, "", err
 		}
 		e, err := Import(raw, limits)

@@ -68,7 +68,8 @@ func TestAncestryLinksTheSegmentOrNamesWhatIsWrong(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, got.Linked)
 	require.True(t, got.Incomplete)
-	require.Contains(t, got.Reason, "M is certified and imported, but its link to N is unverified because bytes are missing")
+	require.Contains(t, got.Reason, "the link to the boundary is unverified because bytes are missing")
+	require.Contains(t, got.Reason, "does not establish that M was certified or imported")
 
 	// a segment longer than the bound is incomplete, not linked
 	got, err = checkpoint.CheckSegment(ctx, from, to, src, checkpoint.SegmentLimits{MaxHeaders: 3})

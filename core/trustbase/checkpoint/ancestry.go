@@ -110,7 +110,8 @@ func CheckSegment(ctx context.Context, from, to Header, src HeaderSource, limits
 			if errors.Is(err, ErrMissing) {
 				a.Incomplete = true
 				at := number - 1
-				a.Reason = fmt.Sprintf("height %d is not available from the source: M is certified and imported, but its link to N is unverified because bytes are missing", at)
+				a.Reason = fmt.Sprintf("height %d is not available from the source: the link to the boundary is unverified because bytes are missing "+
+					"(this check does not establish that M was certified or imported)", at)
 				return a, nil
 			}
 			return a, err

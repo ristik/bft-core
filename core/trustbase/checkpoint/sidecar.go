@@ -19,10 +19,11 @@ import (
 // again by a Budget (mirrors.go). The bytes carry no chain authority: only the pin, the entry and the proofs do, and the file digest is for transfer
 // only.
 //
-// What the object does not carry is the committee whose proofs are checked. The handoff record (the body) is here so the proof can be replayed, but the
-// predecessor entry, the successor entry and every earlier entry a proof depends on come from the auditor's verified history (audit.go, History), which
-// starts at the pinned genesis entry. A chain that is self-consistent but not that one is therefore not evidence of anything, however well its own
-// committee signed it.
+// What the object does not carry is the committee whose proofs are checked. It carries the ordered handoff record so the commit proof can be replayed,
+// but a record carries only body identifiers and hashes, not the bodies themselves: the predecessor and successor entries, and every earlier entry a
+// proof depends on, come from the auditor's verified history (audit.go, History), which starts at the pinned genesis entry and checks each successor's
+// signatures. The handoff bodies and the authenticated activation material the design asks for therefore have a history source, not a sidecar field, and
+// an object whose own chain is self-consistent but is not that history is not evidence of anything, however well its committee signed it.
 
 // EvidenceDomain is the first element of a sidecar.
 const EvidenceDomain = "UNICITY_UTB_CHECKPOINT_EVIDENCE"

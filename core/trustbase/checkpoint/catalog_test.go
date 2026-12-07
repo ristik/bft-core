@@ -1,6 +1,7 @@
 package checkpoint_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -176,4 +177,47 @@ func TestCatalogKeepsTheOnlyVerifiedCopyAndIsNotDisplacedByAnEmptyRepeatedHash(t
 	require.Len(t, plan.Keep, 1)
 	require.Equal(t, 1, plan.Distinct)
 	require.Empty(t, plan.Drop)
+}
+
+// The plan names one file per boundary, so a repeated block's kept row must be one copy: its location, digest and verified flags together. Carrying a
+// verified flag over to another copy's file would tell an operator to keep a sidecar as "restored" and drop the copy that restores.
+func TestCatalogKeepsOneCopyPerBlockWithItsOwnLocation(t *testing.T) {
+	verified := boundary(500, true, true)
+	verified.Epoch, verified.Storage, verified.Digest = 5, "verified-copy", rep32(0x51)
+	sidecarOnly := boundary(500, false, false)
+	sidecarOnly.Epoch, sidecarOnly.Storage, sidecarOnly.Digest = 6, "sidecar-only", rep32(0x52) // newer, but no state export
+	plan, err := checkpoint.PlanCatalog([]checkpoint.Boundary{verified, sidecarOnly}, checkpoint.Retention{Distinct: 1})
+	require.NoError(t, err)
+	require.Len(t, plan.Keep, 1)
+	kept := plan.Keep[0]
+	require.Equal(t, "verified-copy", kept.Storage, "the kept row is the copy that is verified")
+	require.True(t, kept.Recoverable)
+	require.True(t, kept.Restored, "restored describes the verified copy, not the newer sidecar")
+	require.Equal(t, rep32(0x51), kept.Digest)
+	require.Empty(t, plan.Drop, "the bare copy of a kept block is not a separate file to drop")
+
+	// with no verified copy at all the newer copy is the one described, and it is not reported as restored
+	plan, err = checkpoint.PlanCatalog([]checkpoint.Boundary{sidecarOnly}, checkpoint.Retention{Distinct: 1})
+	require.NoError(t, err)
+	require.Len(t, plan.Keep, 1)
+	require.Equal(t, "sidecar-only", plan.Keep[0].Storage)
+	require.False(t, plan.Keep[0].Restored)
+}
+
+// The horizon is a recovery horizon: it is measured from a boundary that has a verified state export, and the base that serves it is kept. Counting a
+// sidecar without an export as the base would report a short span as covered while the only restorable base sat far below the cutoff.
+func TestCatalogMeasuresTheHorizonFromARecoverableBase(t *testing.T) {
+	base := boundary(100, true, true)      // the only base that restores
+	sidecar := boundary(750, false, false) // at the cutoff, but no state export
+	head := boundary(1000, true, true)
+	plan, err := checkpoint.PlanCatalog([]checkpoint.Boundary{base, sidecar, head}, checkpoint.Retention{Distinct: 3, Horizon: 250})
+	require.NoError(t, err)
+	require.Contains(t, entries(plan), uint64(100), "the restorable base is kept, not dropped against the newer copy")
+	require.NotContains(t, entries(plan), uint64(750), "a boundary without an export is not the horizon base")
+	require.Contains(t, dropped(plan), uint64(750))
+	require.Equal(t, uint64(900), plan.Suffix, "the span is measured from the recoverable base")
+	require.False(t, plan.SuffixChecked)
+	joined := strings.Join(plan.Problems, "; ")
+	require.NotContains(t, joined, "the policy asks for 250", "a 900-block span covers a 250-block horizon")
+	require.Contains(t, joined, "block 750: not recoverable")
 }

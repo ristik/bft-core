@@ -69,8 +69,9 @@ func PlanCatalog(boundaries []Boundary, policy Retention) (Catalog, error) {
 	if len(boundaries) == 0 {
 		return Catalog{}, fmt.Errorf("%w: the catalog is empty", ErrSidecar)
 	}
-	// one entry per block: repeated recoveries of the same boundary are one boundary, and a copy without an export never displaces one with an
-	// export (the block is recoverable if any copy of it is)
+	// one entry per block, and the entry describes one copy that really exists: its location, digest and recovery flags stay together, because the plan
+	// tells the operator which file to keep. A verified copy is preferred over a bare claim and never lends its `Restored` to another copy's file; among
+	// equally verified copies the newer recovery is the one kept.
 	byBlock := map[[hashLen]byte]int{}
 	var distinct []Boundary
 	for _, b := range boundaries {
@@ -80,14 +81,9 @@ func PlanCatalog(boundaries []Boundary, policy Retention) (Catalog, error) {
 			distinct = append(distinct, b)
 			continue
 		}
-		prev := distinct[i]
-		// the newer recovery describes the copy that is kept, but the block's state is recoverable if any copy of it is
-		if b.Epoch > prev.Epoch {
-			prev.Epoch, prev.BlockNumber, prev.ReferenceTime, prev.Digest, prev.Storage = b.Epoch, b.BlockNumber, b.ReferenceTime, b.Digest, b.Storage
+		if betterCopy(b, distinct[i]) {
+			distinct[i] = b
 		}
-		prev.Recoverable = prev.Recoverable || b.Recoverable
-		prev.Restored = prev.Restored || b.Restored
-		distinct[i] = prev
 	}
 	sort.Slice(distinct, func(i, j int) bool {
 		if distinct[i].BlockNumber != distinct[j].BlockNumber {
@@ -142,10 +138,11 @@ func PlanCatalog(boundaries []Boundary, policy Retention) (Catalog, error) {
 				}
 			}
 		}
+		// the base the horizon is measured from has to be able to restore: a sidecar without a verified state export is not a base, however close it is
 		for i := len(distinct) - 1; i >= 0; i-- {
-			if distinct[i].BlockNumber <= cutoff {
+			if distinct[i].BlockNumber <= cutoff && distinct[i].Recoverable {
 				if _, ok := keep[distinct[i].BlockHash]; !ok {
-					keep[distinct[i].BlockHash] = fmt.Sprintf("the base that serves the suffix of %d blocks", policy.Horizon)
+					keep[distinct[i].BlockHash] = fmt.Sprintf("the recoverable base that serves the suffix of %d blocks", policy.Horizon)
 				}
 				break
 			}
@@ -201,6 +198,7 @@ func PlanCatalog(boundaries []Boundary, policy Retention) (Catalog, error) {
 	if c.Distinct < policy.Distinct {
 		c.Problems = append(c.Problems, fmt.Sprintf("only %d recoverable boundary blocks are kept, the policy keeps %d", c.Distinct, policy.Distinct))
 	}
+	// the recovery horizon is measured from the oldest kept boundary that can restore, not from a bare sidecar
 	span := uint64(0)
 	if len(c.Keep) > 0 {
 		span = c.Newest - lowestOf(c.Keep, c.Newest)
@@ -215,15 +213,33 @@ func PlanCatalog(boundaries []Boundary, policy Retention) (Catalog, error) {
 	return c, nil
 }
 
-// lowestOf is the oldest kept block number, for the report.
+// lowestOf is the oldest kept recoverable block number, for the report; a boundary without an export is not the start of a recovery horizon.
 func lowestOf(entries []CatalogEntry, fallback uint64) uint64 {
 	lowest := fallback
 	for _, e := range entries {
-		if e.BlockNumber < lowest {
+		if e.Recoverable && e.BlockNumber < lowest {
 			lowest = e.BlockNumber
 		}
 	}
 	return lowest
+}
+
+// betterCopy says which of two recoveries of one block the catalogue describes: a verified copy, then a restored one, then the newer recovery.
+func betterCopy(a, b Boundary) bool {
+	rank := func(x Boundary) int {
+		r := 0
+		if x.Recoverable {
+			r += 2
+			if x.Restored {
+				r++
+			}
+		}
+		return r
+	}
+	if ra, rb := rank(a), rank(b); ra != rb {
+		return ra > rb
+	}
+	return a.Epoch > b.Epoch
 }
 
 // BoundaryOf is the catalog's view of one exported (not necessarily opened) sidecar: its epoch, block, certified reference time and height, and

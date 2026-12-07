@@ -243,3 +243,36 @@ func TestTheSigningRulesAreThePinnedTuples(t *testing.T) {
 		amended.evidence)
 	require.NoError(t, err)
 }
+
+// The verified history is the auditor's own: a caller cannot change the committee a later open checks against, either through the entry it handed in or
+// through one it got back. Before this the history kept the caller's pointers, so a change after verification silently became the committee of record.
+func TestTheVerifiedHistoryIsTheAuditorsOwnCopy(t *testing.T) {
+	f := newFixtureOf(t, options{scheme2: true})
+	d := deploymentOf(t, f)
+	h := historyOf(t, d, f.genesis, f.previous, f.entry)
+	epoch := f.entry.Epoch
+
+	kept, ok := h.Entry(epoch)
+	require.True(t, ok)
+	require.Equal(t, f.entry.RootNodes[0].NodeID, kept.RootNodes[0].NodeID)
+
+	// changing the entry that was handed in does not change the history
+	f.entry.RootNodes[0].NodeID = "another-node"
+	f.entry.RootNodes[0].Stake = 99
+	after, ok := h.Entry(epoch)
+	require.True(t, ok)
+	require.NotEqual(t, "another-node", after.RootNodes[0].NodeID)
+	require.NotEqual(t, uint64(99), after.RootNodes[0].Stake)
+
+	// and changing an entry that came back does not either
+	after.RootNodes[0].NodeID = "a-third-node"
+	again, ok := h.Entry(epoch)
+	require.True(t, ok)
+	require.NotEqual(t, "a-third-node", again.RootNodes[0].NodeID)
+
+	// the handoff still opens against the committee that was verified, not the one the caller changed afterwards
+	raw, err := checkpoint.Export(f.evidence, checkpoint.Limits{})
+	require.NoError(t, err)
+	_, err = checkpoint.OpenEvidence(d, h, raw, checkpoint.Limits{})
+	require.NoError(t, err)
+}

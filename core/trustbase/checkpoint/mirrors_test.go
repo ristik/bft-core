@@ -159,3 +159,32 @@ func TestFetchIsBoundedAndSkipsAMirrorWithJunk(t *testing.T) {
 	require.Equal(t, "a-unauthentic", from)
 	require.Equal(t, checkpoint.Digest(raw), digest)
 }
+
+// A session budget is spent as the session goes: an attempt is reserved before its transport starts, and bytes are charged as they are read. A spent
+// object budget therefore stops the next fetch instead of being noticed after it, and a transfer that failed halfway costs what it read.
+func TestTheSessionBudgetStopsBeforeTheNextFetch(t *testing.T) {
+	pins := checkpoint.Pins{GenesisEntryID: rep32(0x01), ConfigID: rep32(0x02)}
+	accept := func([]byte) error { return nil }
+	fetches := 0
+	partial := func(context.Context, int64) ([]byte, error) {
+		fetches++
+		return []byte("partial"), errors.New("connection reset mid-stream")
+	}
+	sel, err := checkpoint.Select([]checkpoint.Observation{observation("a", "op-1", 9, 0xaa, pins, nil)}, want(pins, 9, 0xaa), 1)
+	require.NoError(t, err)
+	sel.Sources[0].Fetch = partial
+
+	budget, err := checkpoint.NewBudget(1, 1<<20)
+	require.NoError(t, err)
+	_, _, _, err = checkpoint.FetchSelected(t.Context(), sel, checkpoint.Limits{}, budget, accept)
+	require.ErrorIs(t, err, checkpoint.ErrConflict, "the only source failed")
+	require.Equal(t, 1, fetches)
+	objects, bytes := budget.Used()
+	require.Equal(t, 1, objects, "the attempt was reserved before the transfer")
+	require.Equal(t, int64(len("partial")), bytes, "the bytes a failed transfer read are charged")
+
+	// the session has no object left: the next call stops before any transport starts
+	_, _, _, err = checkpoint.FetchSelected(t.Context(), sel, checkpoint.Limits{}, budget, accept)
+	require.ErrorIs(t, err, checkpoint.ErrBudget)
+	require.Equal(t, 1, fetches, "no transport was started after the budget was spent")
+}

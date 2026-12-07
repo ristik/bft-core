@@ -30,8 +30,9 @@ import (
 // path (a disk image, a log) from being read into memory.
 const checkpointFileBudget = 4 << 20
 
-// checkpointDirBudget bounds one sidecar-directory scan: the per-file bound stops one bad path, and this stops a directory of them.
-const checkpointDirBudget = 256 << 20
+// checkpointDirBudget bounds one sidecar-directory scan: the per-file bound stops one bad path, and this stops a directory of them. It is charged with
+// the bytes actually read, so a symlinked object counts for its target.
+var checkpointDirBudget int64 = 256 << 20
 
 // readBoundedFile reads at most max bytes and refuses a larger file instead of truncating it.
 func readBoundedFile(path string, max int64) ([]byte, error) {
@@ -657,17 +658,14 @@ ancestry check over the headers can report continuity. Nothing is deleted: the c
 						continue
 					}
 					path := filepath.Join(dir, de.Name())
-					info, err := de.Info()
-					if err != nil {
-						return err
-					}
-					scanned += info.Size()
-					if scanned > checkpointDirBudget {
-						return fmt.Errorf("%s holds more than %d bytes of sidecars", dir, int64(checkpointDirBudget))
-					}
+					// what is read is what is charged, so a symlink counts for its target's bytes and not for the link's length
 					raw, err := readBoundedFile(path, int64(checkpoint.DefaultLimits().MaxTotal))
 					if err != nil {
 						return err
+					}
+					scanned += int64(len(raw))
+					if scanned > checkpointDirBudget {
+						return fmt.Errorf("%s holds more than %d bytes of sidecars", dir, checkpointDirBudget)
 					}
 					e, err := checkpoint.Import(raw, checkpoint.Limits{})
 					if err != nil {
