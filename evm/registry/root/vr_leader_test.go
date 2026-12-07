@@ -112,7 +112,7 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 	var schedule []rules.Activation
 	rejecting := false
 	v := &Coordinator{svc: svc,
-		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
+		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), func(*storage.ExecutedBlock) (uint64, error), crypto.Hash) (vrschedule.LeaderStep, error) {
 			return vrschedule.LeaderStep{Kind: "prepare", Records: [][]byte{{1}}}, nil
 		},
 		queryAt: func(*storage.ExecutedBlock) (storage.VRIntentQuery, bool, error) {
@@ -163,7 +163,7 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 	require.Empty(t, recs, "a due rejection comes first")
 	rejecting = false
 
-	v.leader = func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
+	v.leader = func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), func(*storage.ExecutedBlock) (uint64, error), crypto.Hash) (vrschedule.LeaderStep, error) {
 		return vrschedule.LeaderStep{Reason: vrschedule.ReasonOtherBody}, nil
 	}
 	recs, _ = v.PlanVRRecordsForRound(10, parent, qc)
@@ -184,7 +184,7 @@ func TestVRRecordsForRoundReadsTheWitnessFromTheCache(t *testing.T) {
 		fetches++
 		return []byte("witness"), nil
 	}}}
-	v.leader = func(_ vrschedule.PreparePlan, _ *storage.ExecutedBlock, _ uint64, _ types.PartitionShardID, witness func(p, root [32]byte) ([]byte, error), _ crypto.Hash) (vrschedule.LeaderStep, error) {
+	v.leader = func(_ vrschedule.PreparePlan, _ *storage.ExecutedBlock, _ uint64, _ types.PartitionShardID, witness func(p, root [32]byte) ([]byte, error), _ func(*storage.ExecutedBlock) (uint64, error), _ crypto.Hash) (vrschedule.LeaderStep, error) {
 		wt, err := witness([32]byte{1}, [32]byte{2})
 		if err != nil {
 			return vrschedule.LeaderStep{}, err

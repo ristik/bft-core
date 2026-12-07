@@ -62,32 +62,30 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    an EVM certification pause that starts at the Prepare, before the endorsements
    are collected. Prepare carries no signatures, so a single
    faulty leader could order one for an unendorsed body: the Prepare-time
-   freeze therefore **lapses by itself** `PrepareFreezeLapseRounds` (24) root
-   rounds after the Prepare unless a Freeze for that attempt was ordered in
-   the window. The window now has to cover endorsement collection: the Prepare
-   commits two to three rounds after it is ordered, the operator polls once a
-   second (about one round) and the endorsements reach the leader within a
-   round, so an honest Freeze is ordered about 6 to 8 rounds after the Prepare,
-   and a faulty leader in the rotation adds at most one skipped round per
-   faulty leader before the next honest one; 24 keeps a margin of about three
-   times and no new constant was needed. The Prepare's activation round is
-   exactly `prepareRound + 24 + 8`, so a Freeze ordered at the very end of
-   the window still commits before activation. The Freeze repeats it and is
-   refused if the body's `A_min` is later, and the Commit's is exactly
-   `max(prepareRound + 24 + 8, commitRound + 8)`. Block validation enforces these
-   values (`ErrActivationRound`), not only the leader: the Prepare and the
-   Commit carry no signature besides the leader's, so a free value would let one
-   faulty leader start the next epoch at a round no chain reaches (#1495).
-   With the V3 rules a Freeze is also refused unless its body is a V3 body with
-   exactly the chain's own protocol tuple, from the first handoff on, because no
-   root installs another one and a committed handoff cannot be aborted. The lapse is a function of the
-   Prepare's ordered round and the
-   executing block's round, so every root agrees; the EVM certifies again, the
-   lapsed attempt is dead (a Freeze or an endorsement for it is refused) and the next Prepare
-   uses `attempt+1`, as after an abort, once `PrepareCooldownRounds` (24) more
-   rounds have passed. Residual: a faulty leader repeating the attack can still
-   freeze the EVM for at most 24 of every 48 rounds; removing that needs a
-   signed Prepare. A handoff left `prepared` with no endorsements therefore no
+   freeze **lapses by itself** unless a Freeze for that attempt is ordered
+   through round `p+L` inclusive, where `p` is the Prepare round. Before revision
+   4, `L` is 24. Revision 4 fixes `L` at Prepare as
+   `max(24, ceil(3 × EVM interval / nominal root-round duration))`. Both inputs
+   come from the EVM shard configuration installed at the Prepare's parent.
+   `min_certified_block_interval` absent or zero selects the 24-round minimum.
+   `nominal_root_round_duration` defaults to `1s` and must be positive when set.
+   The durations use Go duration syntax. A calculation above 120 rounds or one
+   whose activation round overflows makes Prepare inadmissible. With one-second
+   nominal root rounds, a one-second EVM interval gives `L=24` and a ten-second
+   interval gives `L=30`. The window covers the two or three rounds for Prepare
+   to commit, operator polling and endorsement delivery, and missed turns
+   before an honest leader can order Freeze.
+
+   Revision 4 sets Prepare activation to `p+L+8`. Freeze repeats it and is
+   refused if the body's `A_min` is later. Commit sets activation to
+   `max(p+L+8, h+8)`, where `h` is the Commit round. Block validation enforces
+   both activation rounds (`ErrActivationRound`), so a leader cannot choose an
+   arbitrary activation (#1495). With the V3 rules a Freeze also requires the
+   body to carry the chain's protocol tuple. If no Freeze is ordered in the
+   window, EVM certification resumes, the attempt is dead, and the next
+   Prepare uses `attempt+1` after another `L` rounds of cooldown. These bounds
+   apply to numbered rounds and repeated lapsed attempts. A handoff left
+   `prepared` with no endorsements therefore no
    longer needs an operator abort to unfreeze the EVM (root-handoff-abort.md
    still applies to `endorsed`). The plan a Prepare was ordered for is spent by
    that one Prepare: a lapse or an Abort leaves no plan for the leader to order

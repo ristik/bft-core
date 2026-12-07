@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -143,34 +144,13 @@ func DecodeOrderedHandoffRecord(data []byte) (handoffstate.OrderedHandoffRecord,
 	return decodeOrderedRecord(data)
 }
 
-// A Prepare record carries no signatures: any single leader can order one for a body no root endorsed. It freezes the EVM shard from
-// its round, so the freeze must end by itself when no Freeze for that attempt follows, or one faulty leader could pause the EVM
-// indefinitely. The lapse is a pure function of the Prepare's ordered round and the round of the block being executed, so every
-// root, on every branch, agrees on it.
-//
-// PrepareFreezeLapseRounds is how long a Prepare freezes the EVM without a Freeze. The Prepare comes FIRST: the operator's plan is
-// held by the validators as an unsigned intent, the Prepare is ordered for it, and only then (once the Prepare is committed) are the
-// endorsements collected and the Freeze ordered. An honest operator needs about 6 to 8 rounds for that (the Prepare commits 2-3
-// rounds after it is ordered, the operator polls about once a round, the endorsements reach the leader within a round); 24 leaves
-// roughly three times that for a faulty leader or two in the rotation. After the lapse the EVM certifies again and the attempt is
-// dead: a fresh Prepare, with the next attempt number (the lapse is treated like an abort for numbering), needs a new plan.
-//
-// HandoffActivationMarginRounds is the margin the protocol leaves between a record and the activation round it must still commit before.
-// It is one number used twice, so the two cannot drift apart: in PrepareActivationFloorRounds (the whole lapse window plus this margin,
-// so a Freeze ordered at the very end of the window still commits before activation) and in the leader's Commit adjustment
-// (CommitActivationRound: the activation is never nearer than this many rounds after the Commit is ordered).
-//
-// PrepareActivationFloorRounds is the distance from a Prepare to its activation round (PrepareActivationRound): the whole lapse window plus
-// HandoffActivationMarginRounds, so a Freeze ordered at the very end of the window still commits before activation. Only a Commit ordered
-// near or after that round moves the activation further (CommitActivationRound).
-//
-// PrepareCooldownRounds is the pause before that fresh Prepare may be ordered. It bounds what a faulty leader can do by repeating the
-// attack: the EVM is frozen at most PrepareFreezeLapseRounds in every PrepareFreezeLapseRounds+PrepareCooldownRounds (50%), where
-// without it the freeze could be renewed the moment it lapsed. That is a residual, deliberately kept simple: a faulty leader that
-// leads one round in n can still halve EVM availability; removing it needs a signed Prepare, which is a protocol change.
+// PrepareFreezeLapseRounds and PrepareCooldownRounds are the legacy windows and
+// the revision 4 minima. A revision 4 Prepare can set a longer window (and an
+// equal cooldown) from the installed EVM cadence. The activation margin is the
+// same after that window and after Commit, so either record can commit in time.
 const (
-	PrepareFreezeLapseRounds      = 24
-	PrepareCooldownRounds         = 24
+	PrepareFreezeLapseRounds      = backoff.PrepareLapse
+	PrepareCooldownRounds         = PrepareFreezeLapseRounds
 	HandoffActivationMarginRounds = 8
 	PrepareActivationFloorRounds  = PrepareFreezeLapseRounds + HandoffActivationMarginRounds
 )
@@ -196,19 +176,19 @@ func prepareBelowActivationFloor(r handoffstate.OrderedHandoffRecord, ruleSelect
 }
 
 // PrepareLapsed reports whether a prepared control state's freeze has lapsed at the given block round: no Freeze followed within
-// PrepareFreezeLapseRounds of the Prepare.
+// the window fixed at Prepare.
 //
-// A legacy attempt (no Freeze/Commit expiry rule selected at its Prepare, CommitDeadlineRounds 0) keeps the previous predicate exactly,
-// its uint64 wraparound near the maximum round included, so every root decides it as a root without the rule does (bft-core#1398, astra
-// r4). An attempt that selected the rule uses checked arithmetic. The selection is the authenticated control state's, so replay agrees.
+// A legacy attempt with no Freeze/Commit expiry budget keeps its original wrapping
+// predicate (bft-core#1398). The fixed revision 4 activation check rules out a
+// wrapping lapse for the default window. A scaled window uses checked subtraction.
 func PrepareLapsed(c *handoffstate.ControlState, round uint64) bool {
 	if c == nil || c.Phase != "prepared" {
 		return false
 	}
-	if c.CommitDeadlineRounds == 0 {
+	if c.CommitDeadlineRounds == 0 && c.PrepareFreezeRounds == 0 {
 		return round > c.OrderedRound+PrepareFreezeLapseRounds
 	}
-	return round > c.OrderedRound && round-c.OrderedRound > PrepareFreezeLapseRounds
+	return round > c.OrderedRound && round-c.OrderedRound > max(PrepareFreezeLapseRounds, c.PrepareFreezeRounds)
 }
 
 // PrepareMayFollowLapse reports whether a fresh Prepare (next attempt) may be ordered over a lapsed Prepare at this round.
@@ -220,22 +200,21 @@ func PrepareMayFollowLapse(c *handoffstate.ControlState, round uint64) bool {
 // condition under which a fresh Prepare, or a RejectResult, may follow it. The distance is taken by subtraction, so it cannot wrap. It
 // does not make a prepared state quiet for anything else.
 func PrepareDeadAfterCooldown(c *handoffstate.ControlState, round uint64) bool {
-	return c != nil && c.Phase == "prepared" && round > c.OrderedRound &&
-		round-c.OrderedRound > PrepareFreezeLapseRounds+PrepareCooldownRounds
+	return c != nil && c.Phase == "prepared" && backoff.PrepareDeadAfterCooldown(c.OrderedRound, round, c.PrepareFreezeRounds)
 }
 
-// applyHandoffRecord is the control transition of one ordered record. The unacknowledged root-only step (ControlState.UnackedParent) is not
+// applyHandoffRecordWithWindow is the control transition of one ordered record. The unacknowledged root-only step (ControlState.UnackedParent) is not
 // the record's to change: it is set when a root-only handoff commits and cleared when the EVM certifies, both by the block executor, and
 // every transition carries it.
-func applyHandoffRecord(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte) (*handoffstate.ControlState, error) {
-	next, err := applyHandoffRecordStep(previous, data, network, epoch, round, authority, companion)
+func applyHandoffRecordWithWindow(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte, prepareWindow func() (uint64, error)) (*handoffstate.ControlState, error) {
+	next, err := applyHandoffRecordStep(previous, data, network, epoch, round, authority, companion, prepareWindow)
 	if err == nil && next != nil && previous != nil && next != previous {
 		next.UnackedParent = bytes.Clone(previous.UnackedParent)
 	}
 	return next, err
 }
 
-func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte) (*handoffstate.ControlState, error) {
+func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte, prepareWindow func() (uint64, error)) (*handoffstate.ControlState, error) {
 	if previous == nil {
 		return nil, ErrNetworkProfile
 	}
@@ -292,8 +271,16 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		if bytes.Equal(r.NextBodyID, make([]byte, 32)) {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the Prepare names no next body")
 		}
+		var scaledWindow uint64
 		if derived {
-			want, ok := PrepareActivationRound(round)
+			window, err := prepareWindow()
+			if err != nil {
+				return nil, errors.Join(ErrHandoffRecord, err)
+			}
+			if window > PrepareFreezeLapseRounds {
+				scaledWindow = window
+			}
+			want, ok := PrepareActivationRoundForWindow(round, window)
 			if err := requireActivationRound(r, want, ok); err != nil {
 				return nil, err
 			}
@@ -311,7 +298,7 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		if !derived && prepareBelowActivationFloor(r, budget != 0) {
 			return nil, errors.Join(ErrHandoffRecord, ErrPrepareActivationFloor)
 		}
-		return &handoffstate.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: "prepared", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), CommitDeadlineRounds: budget}, nil
+		return &handoffstate.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: "prepared", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), CommitDeadlineRounds: budget, PrepareFreezeRounds: scaledWindow}, nil
 	}
 	if !bytes.Equal(r.PredecessorBodyID, previous.PredecessorBodyID) || r.Attempt != previous.Attempt {
 		return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the record is not of the open attempt")
@@ -387,10 +374,19 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 // executed, so it has no say here: its earliest activation is checked against this round at the Freeze. An honest plan's is always earlier,
 // because it is 16 rounds after a round that was committed before the Prepare. ok is false when the round is so large that it would overflow.
 func PrepareActivationRound(round uint64) (activation uint64, ok bool) {
-	if round > ^uint64(0)-PrepareActivationFloorRounds {
+	return PrepareActivationRoundForWindow(round, PrepareFreezeLapseRounds)
+}
+
+// PrepareActivationRoundForWindow is the revision 4 Prepare activation round for the installed window.
+func PrepareActivationRoundForWindow(round, window uint64) (activation uint64, ok bool) {
+	if window < PrepareFreezeLapseRounds || window > MaxPrepareFreezeRounds {
 		return 0, false
 	}
-	return round + PrepareActivationFloorRounds, true
+	floor := window + HandoffActivationMarginRounds
+	if round > ^uint64(0)-floor {
+		return 0, false
+	}
+	return round + floor, true
 }
 
 // CommitActivationRound is the activation round of a Commit ordered at `round` for a handoff whose Prepare named `previous`: the

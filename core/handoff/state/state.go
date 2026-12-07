@@ -76,12 +76,15 @@ type ControlState struct {
 	// FreezeCompanionHash authenticates the exact readiness and support witness
 	// of a quorum-profile Freeze. H retains it for old-epoch checkpoint recovery.
 	FreezeCompanionHash []byte `cbor:",omitempty"`
+	// PrepareFreezeRounds is the revision 4 window when greater than the default.
+	// It is authenticated from Prepare until the attempt leaves the prepared phase.
+	PrepareFreezeRounds uint64 `cbor:",omitempty"`
 }
 
 func (s ControlState) Bytes() []byte {
 	fields := canonicalcbor.Array{canonicalcbor.Text("UNICITY_ROOT_HANDOFF_STATE"), canonicalcbor.Uint(1), canonicalcbor.Uint(s.Network), canonicalcbor.Uint(s.Epoch), canonicalcbor.Bytes(s.PredecessorBodyID), canonicalcbor.Uint(s.Attempt), canonicalcbor.Text(s.Phase), canonicalcbor.Uint(s.OrderedRound), canonicalcbor.Bytes(s.RecordBytes), canonicalcbor.Bytes(s.PreviousDigest)}
 	switch {
-	case s.CommitDeadlineRounds != 0 || s.CommitExpiryRound != 0 || s.ProtectedBlocks != 0 || len(s.FreezeCompanionHash) != 0:
+	case s.CommitDeadlineRounds != 0 || s.CommitExpiryRound != 0 || s.ProtectedBlocks != 0 || len(s.FreezeCompanionHash) != 0 || s.PrepareFreezeRounds != 0:
 		fields = append(fields, canonicalcbor.Bytes(s.FrozenParent), canonicalcbor.Bytes(s.Pos), canonicalcbor.Bytes(s.UnackedParent), canonicalcbor.Bytes(s.VR), canonicalcbor.Bytes(s.PrimaryResult), canonicalcbor.Bytes(s.CandidateDigest),
 			canonicalcbor.Array{canonicalcbor.Uint(1), canonicalcbor.Uint(s.CommitDeadlineRounds), canonicalcbor.Uint(s.CommitExpiryRound), canonicalcbor.Uint(s.ProtectedBlocks)})
 	case len(s.CandidateDigest) != 0:
@@ -99,6 +102,9 @@ func (s ControlState) Bytes() []byte {
 	}
 	if len(s.FreezeCompanionHash) != 0 {
 		fields = append(fields, canonicalcbor.Bytes(s.FreezeCompanionHash))
+	}
+	if s.PrepareFreezeRounds != 0 {
+		fields = append(fields, canonicalcbor.Uint(s.PrepareFreezeRounds))
 	}
 	return canonicalcbor.Marshal(fields)
 }
