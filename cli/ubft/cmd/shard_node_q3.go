@@ -204,7 +204,7 @@ func (i *shardQ3Installer) check(ctx context.Context, entry q3format.Entry, proo
 	if i.History != nil {
 		hist = i.History()
 	}
-	if err := activationproof.CheckCheckpoint(hist, entry, proof, rec, endorsement, head); err != nil {
+	if err := activationproof.CheckCheckpoint(hist, entry, proof, rec, endorsement, head, i.Partition, i.Shard); err != nil {
 		return checkedShardEpoch{}, errors.Join(ErrQ3ShardEpoch, err)
 	}
 	if err := i.checkShardCertificate(ctx, target, oldEpoch); err != nil {

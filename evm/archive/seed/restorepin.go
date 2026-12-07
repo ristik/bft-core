@@ -65,7 +65,9 @@ func HistoryProtocol(genesis *types.RootTrustBaseV1, pinned q3format.ProtocolCon
 //     genesis entry was built from, if the pinned protocol tuple is one of a UTB deployment;
 //   - a later epoch: the activation bundles (the roots' q3/bundle encoding, untrusted bytes) are verified from the genesis trust base by the same
 //     lineage a signing authority builds, and the epoch's entry BodyID is that lineage's. The lineage's trust base for the epoch must also be the
-//     one the seed's UTB history names (same members and weights), so the two authenticated histories agree.
+//     one the seed's UTB history names (same members and weights), so the two authenticated histories agree. On a chain of the checkpoint profile
+//     every activation is opened against its verified state at H (activationproof.OpenCheckpoint), and the seed's entry of the epoch must be the
+//     opened history's, byte for byte.
 //
 // bundles must cover epochs 2..RootEpoch in order. protocol is the deployment's pinned tuple, or zero for the default (HistoryProtocol).
 func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig, bundles [][]byte, shardConf *types.PartitionDescriptionRecord) (*RestorePin, error) {
@@ -129,6 +131,10 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3f
 			return nil, refuse("activation bundle %d does not verify from the genesis: %v", i+1, err)
 		}
 		lin = next
+		// every amended handoff the restore relies on is opened, whether or not it changes the shard's configuration
+		if err := activationproof.OpenCheckpoint(prev, step, partition, shard); err != nil {
+			return nil, refuse("activation bundle %d: %v", i+1, err)
+		}
 		if !step.Replay && step.Epoch >= 2 {
 			steps = append(steps, func(active []byte) ([]byte, *types.PartitionDescriptionRecord, error) {
 				tr, err := activationproof.ShardTransition(prev, step, partition, shard, active)
@@ -172,6 +178,21 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3f
 	}
 	if err := sameCommittee(tb, entry); err != nil {
 		return nil, err
+	}
+	// on a chain of the checkpoint profile the seed's signed entry of the epoch must be exactly the one the opened history holds, commitment included
+	if protocol.Checkpoint() {
+		have, err := lin.History().UTBEntry(epoch)
+		if err != nil {
+			return nil, err
+		}
+		want, err := have.SigBytes()
+		if err != nil {
+			return nil, err
+		}
+		got, err := entry.SigBytes()
+		if err != nil || !bytes.Equal(want, got) {
+			return nil, refuse("the seed's trust-base entry of epoch %d is not the one the opened activation history holds", epoch)
+		}
 	}
 	return pin, nil
 }

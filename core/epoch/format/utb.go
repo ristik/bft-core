@@ -42,15 +42,36 @@ func (h *History) UTBUnsigned() ([]*types.RootTrustBaseV2, error) {
 	return out, nil
 }
 
-// UTBEntry is a copy of the unsigned trust-base entry of one epoch of this history (UTBUnsigned), or ErrUnknownEpoch.
+// UTBEntry is a copy of the unsigned trust-base entry of one epoch of this history, the one UTBUnsigned exports, or ErrUnknownEpoch. It reads only that
+// epoch: the entry the history checked and kept when it minted the epoch (a chain of the final-handoff rule), or the genesis entry built from its
+// projection. Only a chain that keeps no entries derives the chain up to it.
 func (h *History) UTBEntry(epoch uint64) (*types.RootTrustBaseV2, error) {
+	e, err := h.ForEpoch(epoch)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case e.utbEntry != nil:
+		return cloneUTBEntry(e.utbEntry), nil
+	case epoch == h.entries[0].epoch:
+		if e.tb.EpochStart != e.start {
+			return nil, fmt.Errorf("%w: epoch %d projection starts at %d, the history at %d", ErrHistory, e.epoch, e.tb.EpochStart, e.start)
+		}
+		u, err := utb.BuildUnsigned(nil, utb.FromProjection(e.tb))
+		if err != nil {
+			return nil, fmt.Errorf("%w: epoch %d: %v", ErrHistory, e.epoch, err)
+		}
+		return u, nil
+	case h.protocol.Checkpoint():
+		return nil, fmt.Errorf("%w: epoch %d holds no endorsed trust-base entry", ErrHistory, epoch)
+	}
 	chain, err := h.UTBUnsigned()
 	if err != nil {
 		return nil, err
 	}
-	for _, e := range chain {
-		if e.Epoch == epoch {
-			return e, nil
+	for _, u := range chain {
+		if u.Epoch == epoch {
+			return u, nil
 		}
 	}
 	return nil, fmt.Errorf("%w: epoch %d", ErrUnknownEpoch, epoch)

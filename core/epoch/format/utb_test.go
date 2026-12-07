@@ -383,3 +383,25 @@ func TestCheckpointHistoryExportsCopies(t *testing.T) {
 	_, err = one.VerifyEnvelope(second.Envelope)
 	require.NoError(t, err, "the next activation extends the entry the history verified")
 }
+
+// UTBEntry reads one epoch: the genesis entry built from its projection, or the entry the history kept when it minted the epoch. It is the entry
+// UTBUnsigned exports for that epoch, for a chain of the checkpoint profile and for one of the final-handoff rule alike, and an unknown epoch is
+// ErrUnknownEpoch.
+func TestUTBEntryIsTheExportedEntryOfOneEpoch(t *testing.T) {
+	for name, o := range map[string]q3fixture.Options{"amended revision 4": {Checkpoint: true}, "revision 3": {UTBFinal: true}} {
+		first := q3fixture.New(t, o)
+		second := q3fixture.New(t, q3fixture.Options{After: first})
+		h, err := first.NewHistory(t).VerifyEnvelope(second.Envelope)
+		require.NoError(t, err, name)
+		chain, err := h.UTBUnsigned()
+		require.NoError(t, err, name)
+		require.Len(t, chain, 3, name)
+		for _, want := range chain {
+			got, err := h.UTBEntry(want.Epoch)
+			require.NoError(t, err, name)
+			require.Equal(t, want, got, "%s: epoch %d", name, want.Epoch)
+		}
+		_, err = h.UTBEntry(4)
+		require.ErrorIs(t, err, q3format.ErrUnknownEpoch, name)
+	}
+}

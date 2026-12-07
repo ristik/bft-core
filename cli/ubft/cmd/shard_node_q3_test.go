@@ -273,9 +273,15 @@ func TestTheShardInstallerOpensTheCheckpointOfTheStateAtH(t *testing.T) {
 	require.NoError(t, x.apply(x.f.Candidate))
 	require.Equal(t, installerOrder, x.calls)
 
-	forged := newInstallerFixture(t, q3fixture.Options{Checkpoint: true, Commitment: bytes.Repeat([]byte{0x5a}, 32)})
-	require.ErrorIs(t, forged.apply(forged.f.Candidate), activationproof.ErrCheckpoint)
-	require.Empty(t, forged.calls, "no node-side step runs")
+	for name, o := range map[string]q3fixture.Options{
+		"another commitment": {Checkpoint: true, Commitment: bytes.Repeat([]byte{0x5a}, 32)},
+		"the descriptor of another partition's leaf presenting N": {Checkpoint: true, CommitLeaf: 1,
+			ExtraShards: []q3fixture.ExtraShard{{Partition: 9, Validators: 1, TypeID: 9, Presents: true}}},
+	} {
+		forged := newInstallerFixture(t, o)
+		require.ErrorIs(t, forged.apply(forged.f.Candidate), activationproof.ErrCheckpoint, name)
+		require.Empty(t, forged.calls, "%s: no node-side step runs", name)
+	}
 
 	x = newInstallerFixture(t, q3fixture.Options{Checkpoint: true})
 	x.in.History = nil

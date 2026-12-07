@@ -236,7 +236,7 @@ func ShardTransition(prev *Lineage, step Step, partition types.PartitionID, shar
 	if _, err := handoffdelivery.VerifySnapshot(step.Proof, rec, step.Bundle.Snapshot, partition, shard, activeConf); err != nil {
 		return Transition{}, errors.Join(ErrShard, err)
 	}
-	if err := CheckCheckpoint(prev.hist, step.Entry, step.Proof, rec, endorsement, step.Bundle.Snapshot); err != nil {
+	if err := CheckCheckpoint(prev.hist, step.Entry, step.Proof, rec, endorsement, step.Bundle.Snapshot, partition, shard); err != nil {
 		return Transition{}, err
 	}
 	if err := AuthenticateCandidate(step.Entry, step.Proof.Record, step.Bundle.Candidate); err != nil {
@@ -259,11 +259,12 @@ func ShardTransition(prev *Lineage, step Step, partition types.PartitionID, shar
 // state at H, and the whole unsigned entry is compared with the endorsed bytes, before anything is installed. On any other chain (by the activated
 // entry's tuple and hist's pin) it checks nothing.
 //
-// The descriptor's shard is the sole EVM shard of H, which the roots selected by its partition type before they voted for H. A shard does not hold the
-// other partitions' types: it takes the leaves whose input record certifies the frozen parent N, and the entry must be the one one of them gives (the
-// descriptor names its partition and shard, so no other leaf gives the endorsed bytes).
+// The descriptor's shard is the sole EVM shard of H, which the roots select by partition type at Prepare, Freeze and H. A shard holds no other
+// partition's type, so the leaf is bound to the caller's own shard (partition, shard), which its pinned configuration authenticates and which on this
+// profile is the EVM shard: the shard installer, the restore pins and the signing authority all serve it. Its leaf must certify the frozen parent; no
+// other leaf is tried, whatever the endorsement commits to.
 func CheckCheckpoint(hist *q3format.History, entry q3format.Entry, proof handoff.OldCommitProof, rec handoff.VerifiedRecord, endorsement *rctypes.UTBCertificate,
-	head *abdrc.CommittedBlock) error {
+	head *abdrc.CommittedBlock, partition types.PartitionID, shard types.ShardID) error {
 	cfg, ok := entry.Config()
 	if !(ok && cfg.Checkpoint()) && (hist == nil || !hist.Checkpoint()) {
 		return nil
@@ -274,31 +275,72 @@ func CheckCheckpoint(hist *q3format.History, entry q3format.Entry, proof handoff
 	if endorsement == nil || head == nil || head.Control == nil || entry.Epoch() == 0 {
 		return fmt.Errorf("%w: no endorsement or no state at H", ErrCheckpoint)
 	}
+	var leaf *abdrc.ShardInfo
+	for i := range head.ShardInfo {
+		if l := &head.ShardInfo[i]; l.Partition == partition && l.Shard.Equal(shard) {
+			leaf = l
+		}
+	}
+	if leaf == nil || leaf.IR == nil || !bytes.Equal(leaf.IR.BlockHash, head.Control.FrozenParent) {
+		return fmt.Errorf("%w: epoch %d: the EVM shard %d/%s does not certify the frozen parent at H", ErrCheckpoint, entry.Epoch(), partition, shard)
+	}
 	prev, err := hist.UTBEntry(entry.Epoch() - 1)
 	if err != nil {
 		return errors.Join(ErrCheckpoint, err)
 	}
-	facts := utb.FromProjection(entry.Projection())
-	var refused error
-	for _, leaf := range head.ShardInfo {
-		if leaf.IR == nil || !bytes.Equal(leaf.IR.BlockHash, head.Control.FrozenParent) {
-			continue
-		}
-		state := checkpoint.State{Record: proof.Record, FrozenParent: bytes.Clone(head.Control.FrozenParent), Root: bytes.Clone(rec.StateRoot[:]),
-			Partition: leaf.Partition, Shard: leaf.Shard, ConfHash: bytes.Clone(leaf.ShardConfHash), IR: leaf.IR}
-		built, err := checkpoint.Successor(checkpoint.Checkpoint, prev, facts, &state)
-		if err == nil {
-			err = handoff.CheckEndorsedEntry(endorsement, built)
-		}
-		if err == nil {
-			return nil
-		}
-		refused = errors.Join(refused, err)
+	state := checkpoint.State{Record: proof.Record, FrozenParent: bytes.Clone(head.Control.FrozenParent), Root: bytes.Clone(rec.StateRoot[:]),
+		Partition: leaf.Partition, Shard: leaf.Shard, ConfHash: bytes.Clone(leaf.ShardConfHash), IR: leaf.IR}
+	built, err := checkpoint.Successor(checkpoint.Checkpoint, prev, utb.FromProjection(entry.Projection()), &state)
+	if err == nil {
+		err = handoff.CheckEndorsedEntry(endorsement, built)
 	}
-	if refused == nil {
-		refused = errors.New("no shard of H certifies the frozen parent")
+	if err != nil {
+		return fmt.Errorf("%w: epoch %d: %w", ErrCheckpoint, entry.Epoch(), err)
 	}
-	return fmt.Errorf("%w: epoch %d: %w", ErrCheckpoint, entry.Epoch(), refused)
+	return nil
+}
+
+// OpenCheckpoint is CheckCheckpoint for a step of an Extend of prev, for a verifier that adopts the step whether or not it changes its shard's
+// configuration (a restore pin, a signing authority): the old committee's commit is verified once more under prev's keys, weights and scheme of the epoch
+// it ends, the snapshot against it (every leaf under its root), and the entry is opened against the leaf of (partition, shard). A replay, an epoch
+// before the first activation and a chain of any other profile open nothing.
+func OpenCheckpoint(prev *Lineage, step Step, partition types.PartitionID, shard types.ShardID) error {
+	if step.Replay || step.Epoch < 2 {
+		return nil
+	}
+	cfg, ok := step.Entry.Config()
+	if !(ok && cfg.Checkpoint()) && !prev.hist.Checkpoint() {
+		return nil
+	}
+	verified, _, ok := step.Entry.Handoff()
+	if !ok || prev.Tip()+1 != step.Epoch {
+		return fmt.Errorf("%w: epoch %d is not the activation that follows %d", ErrLineage, step.Epoch, prev.Tip())
+	}
+	old, err := prev.Trust(step.Epoch - 1)
+	if err != nil {
+		return err
+	}
+	oldSigning, err := prev.hist.Signing(step.Epoch - 1)
+	if err != nil {
+		return errors.Join(ErrLineage, err)
+	}
+	rec, endorsement, err := handoff.VerifyActivationProof(step.Proof, old, oldSigning)
+	if err != nil || !bytes.Equal(rec.RecordID[:], verified.RecordID) {
+		return fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrLineage, step.Epoch)
+	}
+	head := step.Bundle.Snapshot
+	var conf []byte
+	if head != nil {
+		for _, l := range head.ShardInfo {
+			if l.Partition == partition && l.Shard.Equal(shard) {
+				conf = l.ShardConfHash
+			}
+		}
+	}
+	if _, err := handoffdelivery.VerifySnapshot(step.Proof, rec, head, partition, shard, conf); err != nil {
+		return errors.Join(ErrCheckpoint, err)
+	}
+	return CheckCheckpoint(prev.hist, step.Entry, step.Proof, rec, endorsement, head, partition, shard)
 }
 
 // AuthenticateCandidate checks the delivered candidate preimage against the verified entry before anything is installed from it: its

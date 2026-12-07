@@ -61,7 +61,10 @@ type Options struct {
 	Checkpoint bool
 	// Commitment, on a Checkpoint chain, is the state commitment the old committee endorses in place of the descriptor's hash: a correctly endorsed
 	// entry that a history accepts unopened and that does not open to the state at H.
-	Commitment      []byte
+	Commitment []byte
+	// CommitLeaf, on a Checkpoint chain, is the 1-based index of the ExtraShards entry whose leaf the endorsed commitment opens to in place of the
+	// EVM shard's (a negative fixture; the shard must present the frozen parent).
+	CommitLeaf      int
 	Weights         []uint64 // successor weights in member order; four members or more
 	Age             uint64   // how long ago the old committee committed the handoff, in seconds
 	WeightsByNodeID bool     // assign Weights in canonical NodeID order instead of fixture order
@@ -141,6 +144,8 @@ type ExtraShard struct {
 	Params     map[string]string
 	// TypeID is the shard's partition type; zero keeps 8.
 	TypeID types.PartitionTypeID
+	// Presents gives the shard a certified input record of the frozen parent's block hash, as any partition's record may name the same 32 bytes.
+	Presents bool
 }
 
 // Fixture is one activation and everything that authenticates it.
@@ -514,9 +519,18 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	key := types.PartitionShardID{PartitionID: PartitionID, ShardID: types.ShardID{}.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control}
-	for _, conf := range f.ExtraConfs {
+	for i, conf := range f.ExtraConfs {
 		extra, err := storage.NewShardInfo(conf, crypto.SHA256)
 		require.NoError(t, err)
+		if o.ExtraShards[i].Presents {
+			extra.IR.BlockHash, extra.IR.Hash = bytes.Clone(o.Frozen), bytes.Repeat([]byte{0x38}, 32)
+			extra.IR.RoundNumber, extra.TR.Round = extra.TR.Round, extra.TR.Round+1
+			if extra.IR.SummaryValue == nil {
+				extra.IR.SummaryValue = []byte{}
+			}
+			extra.IR.Timestamp = types.NewTimestamp() - o.Age
+			extra.RootHash = bytes.Clone(extra.IR.Hash)
+		}
 		extraKey := types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}
 		states.States[extraKey] = extra
 		states.Changed[extraKey] = struct{}{}
@@ -535,6 +549,11 @@ func New(t *testing.T, o Options) *Fixture {
 		if f.Checkpoint {
 			profile, at = checkpoint.Checkpoint, &checkpoint.State{Record: record, FrozenParent: control.FrozenParent, Root: tree.RootHash(), Partition: PartitionID,
 				Shard: types.ShardID{}, ConfHash: state.ShardConfHash, IR: state.IR}
+			if o.CommitLeaf > 0 {
+				conf := f.ExtraConfs[o.CommitLeaf-1]
+				si := states.States[types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}]
+				at.Partition, at.Shard, at.ConfHash, at.IR = conf.PartitionID, conf.ShardID, si.ShardConfHash, si.IR
+			}
 		}
 		entry, err := checkpoint.Successor(profile, chain[len(chain)-1], utb.FromWeightSet(Network, bodyEpoch, activate, f.Members, body.RootThreshold, body.StateSummary, body.ChangeRecordHash), at)
 		require.NoError(t, err)

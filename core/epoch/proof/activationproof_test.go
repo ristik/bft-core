@@ -98,15 +98,22 @@ func TestARealUTBGenerationsFirstActivationExtendsOnlyAUTBLineage(t *testing.T) 
 	require.ErrorContains(t, err, "the body's tuple (revision 3, vote codec 3) is not the chain's", "the staging refusal, reproduced")
 }
 
-// On a chain of the amended revision 4 a shard's verifier (a restore pin, a signing authority) holds the snapshot of H, so ShardTransition opens the
-// endorsed entry against it: one the old committee endorsed correctly, which the lineage accepts unopened, is refused when its commitment is not the
-// descriptor of H.
+// On a chain of the amended revision 4 a shard's verifier (a restore pin, a signing authority) holds the snapshot of H, so ShardTransition and
+// OpenCheckpoint open the endorsed entry against it: one the old committee endorsed correctly, which the lineage accepts unopened, is refused when its
+// commitment is not the descriptor of the EVM shard's leaf at H: another commitment, or the descriptor of another partition's leaf that presents the
+// same block hash.
 func TestAShardTransitionOpensTheCheckpointOfTheStateAtH(t *testing.T) {
+	aggregator := []q3fixture.ExtraShard{{Partition: 9, Validators: 1, TypeID: 9, Presents: true}}
 	for name, tc := range map[string]struct {
-		commitment []byte
-		refused    bool
-	}{"the descriptor of H": {}, "another commitment": {commitment: bytes.Repeat([]byte{0x5a}, 32), refused: true}} {
-		f := q3fixture.New(t, q3fixture.Options{Checkpoint: true, Commitment: tc.commitment})
+		o       q3fixture.Options
+		refused bool
+	}{
+		"the descriptor of H":                 {o: q3fixture.Options{Checkpoint: true}},
+		"another leaf presenting N, unused":   {o: q3fixture.Options{Checkpoint: true, ExtraShards: aggregator}},
+		"another commitment":                  {o: q3fixture.Options{Checkpoint: true, Commitment: bytes.Repeat([]byte{0x5a}, 32)}, refused: true},
+		"the descriptor of another leaf at N": {o: q3fixture.Options{Checkpoint: true, ExtraShards: aggregator, CommitLeaf: 1}, refused: true},
+	} {
+		f := q3fixture.New(t, tc.o)
 		l, err := activationproof.NewPinnedLineage(f.Old, f.Protocol())
 		require.NoError(t, err)
 		raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
@@ -115,11 +122,23 @@ func TestAShardTransitionOpensTheCheckpointOfTheStateAtH(t *testing.T) {
 		require.NoError(t, err, "%s: the lineage alone keeps the commitment unopened", name)
 		conf, err := f.ShardConf.Hash(crypto.SHA256)
 		require.NoError(t, err)
-		_, err = activationproof.ShardTransition(l, step, q3fixture.PartitionID, types.ShardID{}, conf)
+		_, transitionErr := activationproof.ShardTransition(l, step, q3fixture.PartitionID, types.ShardID{}, conf)
+		openErr := activationproof.OpenCheckpoint(l, step, q3fixture.PartitionID, types.ShardID{})
 		if tc.refused {
-			require.ErrorIs(t, err, activationproof.ErrCheckpoint, name)
+			require.ErrorIs(t, transitionErr, activationproof.ErrCheckpoint, name)
+			require.ErrorIs(t, openErr, activationproof.ErrCheckpoint, name)
 		} else {
-			require.NoError(t, err, name)
+			require.NoError(t, transitionErr, name)
+			require.NoError(t, openErr, name)
 		}
 	}
+	// the leaf is the verifier's own shard, never one the endorsement chooses: a shard H does not hold opens nothing
+	f := q3fixture.New(t, q3fixture.Options{Checkpoint: true, ExtraShards: aggregator, CommitLeaf: 1})
+	l, err := activationproof.NewPinnedLineage(f.Old, f.Protocol())
+	require.NoError(t, err)
+	raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
+	require.NoError(t, err)
+	_, step, err := l.Extend(raw)
+	require.NoError(t, err)
+	require.ErrorIs(t, activationproof.OpenCheckpoint(l, step, 7, types.ShardID{}), activationproof.ErrCheckpoint, "a shard H does not hold")
 }
