@@ -40,6 +40,8 @@ func TestTheStopAnswerNamesWhatItWaitsFor(t *testing.T) {
 		"the shard configuration could not be read":        {me, stopEvidence{Left: left, UC: successor, ConfErr: errors.New("not served")}, stopReasonRead},
 		"the shard configuration is not the certified one": {me, stopEvidence{Left: left, UC: successor, Conf: conf, ConfHash: []byte{0xff}}, stopReasonRead},
 		"the shard node is unknown":                        {stopParticipant{}, stopEvidence{Left: left, UC: successor, Conf: conf, ConfHash: hash}, stopReasonShardNode},
+		"the shard node could not be read": {stopParticipant{ShardNodeErr: errors.New("identity 7: no RPC")},
+			stopEvidence{Left: left, UC: successor, Conf: conf, ConfHash: hash}, stopReasonShardNode},
 		"the certified shard configuration still lists the node": {me, stopEvidence{Left: left, UC: successor, Conf: member, ConfHash: hash},
 			stopReasonShardCommittee},
 	} {

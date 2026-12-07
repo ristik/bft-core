@@ -98,6 +98,8 @@ type stopVerdict struct {
 type stopParticipant struct {
 	RootNodeID  string
 	ShardNodeID string
+	// ShardNodeErr is why the shard node id is unknown; it is reported with the reason, never swallowed.
+	ShardNodeErr error
 }
 
 // stopEvidence is what the reads of one check produced, errors included, so that every "not yet" keeps its reason.
@@ -156,7 +158,11 @@ func evaluateStop(p stopParticipant, ev stopEvidence) stopVerdict {
 			ev.UC.ShardEpoch, ev.ConfHash, ev.UC.ShardConfHash)
 		return v
 	case p.ShardNodeID == "":
-		waiting(stopReasonShardNode, "this validator's shard node id: without it the certified shard configuration cannot be checked for it (pass --shard-node)")
+		if p.ShardNodeErr != nil {
+			waiting(stopReasonShardNode, "this validator's shard node id could not be read, so the certified shard configuration cannot be checked for it: %v", p.ShardNodeErr)
+		} else {
+			waiting(stopReasonShardNode, "this validator's shard node id: without it the certified shard configuration cannot be checked for it (pass --shard-node)")
+		}
 		return v
 	}
 	for _, validator := range ev.Conf.Validators {
@@ -279,32 +285,36 @@ type stopFlags struct {
 	ShardNode    string
 }
 
-// stopShardNode is this validator's shard node id: the flag, else the configured EVM key's node (or the signing authority's). Nothing is
-// guessed: an id that cannot be read leaves the shard-committee question open (evaluateStop reports it).
-func stopShardNode(f *validatorFlags, explicit string) (id, source string) {
+// stopShardNode is this validator's shard node id: the flag, else the EVM node id VR binds to the configured identity. VR is the binding the
+// installed committee is built from, so the key files are not used here: a staged (not yet installed) key would name a node the committee
+// does not list, and a wrong id cannot turn into a wrong "safe". Not reading it is reported (evaluateStop), never guessed.
+func stopShardNode(ctx context.Context, f *validatorFlags, explicit string) (string, error) {
 	if explicit != "" {
-		return explicit, "--shard-node"
+		return explicit, nil
 	}
 	v, err := f.load()
 	if err != nil {
-		return "", ""
+		return "", err
 	}
-	if a := v.cfg.EVMAuthority; a != nil {
-		authority, err := loadEVMAuthority(evmAuthorityConfig{Socket: v.abs(a.Socket), Credential: v.abs(a.Credential), NodeInfo: v.abs(a.NodeInfo)})
-		if err != nil {
-			return "", ""
-		}
-		return authority.Node(), "the configured signing authority's node info"
+	if v.cfg.ID == 0 {
+		return "", fmt.Errorf("no identity id is configured (set \"id\" in the config or pass --id, and --shard-node)")
 	}
-	keys, err := readKeyConf(v.abs(v.cfg.EVMKeys))
+	if v.cfg.RPC == "" {
+		return "", fmt.Errorf("no RPC endpoint is configured to read the identity's shard node (set \"rpc\" in the config, or pass --shard-node)")
+	}
+	ch, err := v.dialWith(ctx, false, true)
 	if err != nil {
-		return "", ""
+		return "", err
 	}
-	node, err := keys.NodeID()
+	defer ch.close()
+	idn, err := ch.vr.Identity(ctx, v.cfg.ID)
 	if err != nil {
-		return "", ""
+		return "", fmt.Errorf("reading identity %d: %w", v.cfg.ID, err)
 	}
-	return node.String(), "the configured EVM key"
+	if idn.Current.EvmNodeID == "" {
+		return "", fmt.Errorf("identity %d names no shard node", v.cfg.ID)
+	}
+	return idn.Current.EvmNodeID, nil
 }
 
 // stopEndpoints resolves the two endpoints from the flags, else the config's rootRpc and executionRpc.
@@ -337,9 +347,9 @@ func stopReport(cmd *cobra.Command, f *validatorFlags, flags stopFlags, wait tim
 	if err != nil {
 		return err
 	}
-	node, _ := stopShardNode(f, flags.ShardNode)
-	v, err := runStopCheck(cmd.Context(), httpStopSources(root, execution), stopParticipant{ShardNodeID: node}, wait, stopPollInterval,
-		cmd.ErrOrStderr())
+	node, nodeErr := stopShardNode(cmd.Context(), f, flags.ShardNode)
+	v, err := runStopCheck(cmd.Context(), httpStopSources(root, execution), stopParticipant{ShardNodeID: node, ShardNodeErr: nodeErr}, wait,
+		stopPollInterval, cmd.ErrOrStderr())
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrValidator, err)
 	}

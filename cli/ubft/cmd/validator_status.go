@@ -416,8 +416,8 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		if err != nil {
 			return nil, err
 		}
-		node, _ := stopShardNode(&f.validatorFlags, f.Stop.ShardNode)
-		v := checkStopOnce(ctx, httpStopSources(root, execution), stopParticipant{ShardNodeID: node})
+		node, nodeErr := stopShardNode(ctx, &f.validatorFlags, f.Stop.ShardNode)
+		v := checkStopOnce(ctx, httpStopSources(root, execution), stopParticipant{ShardNodeID: node, ShardNodeErr: nodeErr})
 		r.Stop = &v
 	}
 

@@ -85,8 +85,8 @@ including a run that timed out (`rc=timeout`) or was interrupted. After a succes
 the next committee no longer needs your node, and says that the node and
 authority containers can be stopped. If the check fails, the claim still
 stands: keep both containers running and repeat
-`docker exec unicity-node ubft-validator exit --check-stop` later. Keep the
-volume while you still want its keys and logs.
+`docker exec unicity-node ubft-validator exit --check-stop` later (or give it
+`--wait 30m` once). Keep the volume while you still want its keys and logs.
 
 The manual procedure below is the reference for incident recovery and
 for validating the resulting committee and certification evidence.
@@ -886,7 +886,28 @@ Before you stop the nodes, let the software check that the next committee no lon
 ubft validator exit --check-stop --root-rpc http://127.0.0.1:25852 --execution http://127.0.0.1:8545
 ```
 
-Both endpoints are your own validator's, and `validator exit` without `--check-stop` would send a transaction. The check fetches the installation package of the epoch that dropped your root from a root of the next committee, verifies it, and looks for a verified certificate of that epoch or a later one. It asks the roots of the next committees in random order, several at a time, so repeat it when many of them do not answer. It fails with the reason while your nodes have to keep running. Then repeat it later.
+Both endpoints are your own validator's (they can also be set once as `rootRpc` and `executionRpc` in `validator.json`), and `validator exit` without `--check-stop` would send a transaction. The check sends nothing and answers one of two things:
+
+```
+not safe to stop yet: the certified shard configuration of epoch 41 still lists this validator's shard node 12D3Koo…, so it owes its votes
+the nodes of root 12D3Koo… can be stopped: it left after root epoch 41, root round 3 of epoch 41 is certified, and the shard certified round 7 under the configuration of epoch 41 (hash 9ec8…), which no longer lists shard node 12D3Koo…; no duty of this validator is open.
+```
+
+It says "safe" only when all three hold, and every fact is one this node verified itself — never a field another endpoint merely claims:
+
+1. **It left the installed committees.** The root's own leave check walks the trust bases this root installed and names the first epoch that dropped it (and needs a successor root to serve that epoch's installation package). The shard committee comes from the certified shard configuration of the epoch the newest certificate is of; the certificate commits that configuration's hash, so a configuration the root served cannot be another one.
+2. **The successor epoch made progress.** A UnicityCertificate of the epoch that dropped this root or a later one, verified with the trust this validator derived (the successor committee's first root QC), and a certified shard round under the successor configuration (the shard's acknowledgement of the new committee).
+3. **No duty of this validator is open.** Its shard votes are owed while the certified configuration still lists its shard node. Its handoff endorsement is owed only for a Prepare that has not become an epoch ([ADR-0006](../adr/0006-epoch-handoff-state-machine.md)), and a post-handoff final signing falls to the committee that certified the round in item 2.
+
+Repeat it later, or let it repeat itself for a bounded time: `--wait 30m` keeps asking every ten seconds and ends with the answer or a timeout (`--wait 0`, and no `--wait`, ask once). On a testnet with 20-minute epochs one wait spans one or two epochs. When endpoints are configured, the same answer is a line in the status report:
+
+```bash
+ubft validator status --stop-check
+```
+
+A status that says `not safe to stop yet` names the reason code (`root-committee`, `shard-committee`, `successor-root-qc`, `successor-shard-ack`, `shard-node`, or `read` when a read failed or answered something untrusted). The `--shard-node` flag overrides the shard node id the check uses (default: the configured EVM key, or the signing authority's node). While any of them is reported, keep the nodes running. Stopping a process without this check is still possible, and still your decision.
+
+This answer is about the committee and its duties only. Stake custody is separate: the retirement, maturity and claim steps above stand under the custody time floor.
 
 Custody also refuses `mature` with `TermAnchorPending` while a closed term of your lots has no report anchors ([D5 §2.1](../design/d5-accountability-retirement-inbox.md#21-post-term-seal-offence-1297)). Anyone can capture them with `custody.anchorTerm(assignmentID, hRecordID, terminalRoot)`, using the words of the term's Closure record. There is no keeper. `validator claim` first sends one `anchorTerm` for each such term, then matures and claims. If the dry run shows `SuccessorNotInstalled`, the successor epoch is not installed yet: run the claim again later. The floors then count from the anchor.
 
