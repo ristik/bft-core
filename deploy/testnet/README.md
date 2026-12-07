@@ -369,11 +369,12 @@ For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 [sixteen-seat measurement](measurements/README.md). The profile fixes four
 genesis seats, a target of five and a ceiling of sixteen. The public testnet uses
 `--block-interval-ms 1000`, a 1-second certified minimum and a 5-second shard T2.
-The generator default commits a 10-second certified minimum alongside the
-10-second build target, with a 20-second shard T2. With nominal one-second root
-rounds, this gives a 30-round Prepare window under revision 4. The fast rehearsal
-jobs use `--block-interval-ms 0`; with a supporting pinned `ubft` and no build
-target, the certified minimum defaults to 1 second. Shard signers wait from their
+The default 10-second build target uses a 20-second shard T2. Revision 4 commits
+a 10-second certified minimum at that target, giving a 30-round Prepare window
+with nominal one-second root rounds. Earlier revisions default to a 1-second
+certified minimum even at the 10-second build target. The fast rehearsal jobs use
+`--block-interval-ms 0` and default to a 1-second certified minimum with a
+supporting pinned `ubft`. Shard signers wait from their
 first local verification of the execution parent, with a 100 ppm fast-clock
 margin. A T2 repeat keeps the prior observation while the signing role is
 the same. Shard T2 must cover the longer of the signing wait and the remaining

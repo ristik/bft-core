@@ -29,13 +29,15 @@ if (a.pos_contracts is None) != (a.vr_fresh_measurement is None):
 if a.utb_rule and (not a.pos_contracts or a.generation):
     p.error(f'{a.utb_rule} requires the offline VR fixture inputs')
 
-def paced(manifest, block):
-    """A new generation at a pinned ubft with the certified block interval v1 enforces 1 s and paces its NB2 vaults at 11 blocks."""
+def paced(generation, manifest, block, *, minimum_s):
+    """Check the fixture's certified minimum in the manifest and the committed shard configuration."""
     evm = dict(manifest['evm_block'])
     certification = evm.pop('certification')
     assert evm == block
-    assert certification == {'policy': 'v1', 'minimum_ms': 1000, 'ubft_revision': manifest['artifacts']['sources']['bft'],
+    assert certification == {'policy': 'v1', 'minimum_ms': minimum_s * 1000, 'ubft_revision': manifest['artifacts']['sources']['bft'],
                              'shard_image': manifest['artifacts']['images']['node']}
+    pdr = json.loads((generation/'network/full-shard-conf.json').read_text())
+    assert pdr['partitionParams']['min_certified_block_interval'] == f'{minimum_s}s'
     assert manifest['nb2'] == {'seal_spacing_blocks': 11}
 
 def flags_ok(generation):
@@ -93,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
                 'check','config','/etc/prometheus/prometheus.json'],check=True)
         manifest=json.loads((generation/'manifest.json').read_text())
         assert not manifest.get('bridge_receipts'), 'the bridge-receipt rule requires VR-PoS'
-        paced(manifest,{'interval_ms':0, 't2_ms':5000})
+        paced(generation, manifest, {'interval_ms': 0, 't2_ms': 5000}, minimum_s=1)
         network=json.loads((generation/'network/network.json').read_text())
         assert manifest['genesis_hash']==network['genesis_hash']
         assert network['funding_address']==manifest['faucet_address']
@@ -164,7 +166,8 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         entries = [(e['address'], e['role']) for e in bridge['emitters']]
         assert bridge_receipts.digest(entries) == bridge['pins']['digest']
         assert entries == bridge_receipts.emitters(bridge['native'], bridge['erc20'])
-        paced(document,{'interval_ms':10000, 't2_ms':20000})
+        minimum_s = 10 if a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION else 1
+        paced(generation, document, {'interval_ms': 10000, 't2_ms': 20000}, minimum_s=minimum_s)
         vr_release.stage_network_files(generation/'network', release, document)
         # A fresh generation pins the participant helper and the retired root key list (empty for --first-generation).
         expected = {*vr_release.NETWORK_FILES, vr_release.root_keys.FILE, 'vr-participant.py'}

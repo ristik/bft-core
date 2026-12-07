@@ -117,8 +117,9 @@ def t2_for_block_interval(interval_ms):
     need = min_t2_ms(interval_ms) * 5 // 4
     return max(BASE_T2_MS, -(-need // 1000) * 1000)
 
-def certified_pacing(ubft, target_ms, minimum_ms):
-    flags = vr_genesis.certified_block_interval_flags(ubft, minimum_ms, default_ms=max(target_ms, 1000))
+def certified_pacing(ubft, target_ms, minimum_ms, *, utb_rule):
+    default_ms = max(target_ms, 1000) if utb_rule == utb_protocol.SUCCESSOR_DERIVATION else 1000
+    flags = vr_genesis.certified_block_interval_flags(ubft, minimum_ms, default_ms=default_ms)
     certified_ms = int(flags[1].removesuffix('ms')) if flags else 0
     return flags, t2_for_block_interval(max(target_ms, certified_ms))
 
@@ -543,7 +544,7 @@ def main():
     p.add_argument('--faucet-per-ip-limit',action='store_true',help='also one claim per client IP per 24 hours (off by default: clients behind one NAT would share a claim)')
     p.add_argument('--faucet-subnet',default=DEFAULT_SUBNETS['faucet'],help=f'the faucet network (default {DEFAULT_SUBNETS["faucet"]}); its first address is the guard\'s trusted proxy')
     p.add_argument('--block-interval-ms',type=int,default=BLOCK_INTERVAL_MS,help=f'the EVM shard nodes\' target block interval in ms (default {BLOCK_INTERVAL_MS}; 0 for one block per certification round trip, as in the rehearsal lanes); the shard conf\'s T2 is derived from it')
-    p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (defaults to the larger of the target and 1000 ms; 0 disables the signing wait)')
+    p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (defaults to 1000 ms, or the target if larger on revision 4; 0 disables the signing wait)')
     p.add_argument('--nb2-seal-spacing', type=int, help='minimum execution blocks between NB2 vault seals, fixed in the native vault and the ERC20 factory at '
                    f'deployment (default {NB2_SEAL_SPACING} with the certified block interval enabled, otherwise 0; 0 disables it)')
     p.add_argument('--root-cpus',type=float,default=ROOT_CPUS,help=f'each root node\'s CPU quota (default {ROOT_CPUS}; 0.25..8)')
@@ -645,7 +646,8 @@ def main():
     if a.block_interval_ms and '--target-block-interval' not in subprocess.run([ubft,'shard-node','run','--help'],capture_output=True,text=True).stdout:
         p.error('the pinned ubft has no shard-node run --target-block-interval (bft-core#1167): bump pins.json past it, or pass --block-interval-ms 0')
     try:
-        certified_interval_flags, shard_t2_ms = certified_pacing(ubft, a.block_interval_ms, a.min_certified_block_interval_ms)
+        certified_interval_flags, shard_t2_ms = certified_pacing(
+            ubft, a.block_interval_ms, a.min_certified_block_interval_ms, utb_rule=a.utb_rule)
     except vr_genesis.VRGenesisError as e:
         p.error(str(e))
     shard_conf_protocol = [a.utb_rule] if a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION else []
