@@ -619,10 +619,11 @@ withdrawn instead. Other states cannot be left by the owner: an Admitted, Joinin
 		},
 	}
 	f.add(cmd)
-	cmd.Flags().BoolVar(&check, "check-stop", false, "send nothing: report whether this validator may stop, or what it is waiting for; needs --root-rpc and --execution (or the config's rootRpc and executionRpc). The answer is \"safe\" only when the validator has left the installed root and shard committees, the successor epoch is certified (its first root QC, and a shard round under the successor configuration), and no duty of this validator is open")
+	cmd.Flags().BoolVar(&check, "check-stop", false, "send nothing: report whether this validator may stop, or what it is waiting for; needs --root-rpc, --execution and --trust-base (or the config's rootRpc, executionRpc and trustBase). The answer is \"safe\" only when the validator has left the installed root and shard committees, the successor epoch is certified (its first root QC, and a shard round under the successor configuration), and no duty of this validator is open")
 	cmd.Flags().StringVar(&stop.RootRPC, "root-rpc", "", "with --check-stop: this validator's own root RPC (or the config's rootRpc)")
 	cmd.Flags().StringVar(&stop.ExecutionRPC, "execution", "", "with --check-stop: this validator's own execution RPC (or the config's executionRpc)")
-	cmd.Flags().StringVar(&stop.ShardNode, "shard-node", "", "with --check-stop: this validator's shard node id, to check that the certified shard configuration no longer lists it (default: the configured EVM key's node)")
+	cmd.Flags().StringVar(&stop.TrustBase, "trust-base", "", "with --check-stop: the trust base file this validator was installed with; every later epoch's trust base is derived from it and verified rung by rung, so no endpoint can substitute the certificate's trust (or the config's trustBase)")
+	cmd.Flags().StringVar(&stop.ShardNode, "shard-node", "", "with --check-stop: this validator's shard node id, only to confirm the configured EVM key's node (a different id is refused: the certified configuration is not asked about an id the validator does not own)")
 	return cmd
 }
 

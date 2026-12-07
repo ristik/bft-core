@@ -883,29 +883,34 @@ On PoS, exit requests custody retirement. Keep serving until the committee has e
 Before you stop the nodes, let the software check that the next committee no longer needs them:
 
 ```bash
-ubft validator exit --check-stop --root-rpc http://127.0.0.1:25852 --execution http://127.0.0.1:8545
+ubft validator exit --check-stop --root-rpc http://127.0.0.1:25852 --execution http://127.0.0.1:8545 \
+  --trust-base /srv/validator/release/trust-base.json
 ```
 
-Both endpoints are your own validator's (they can also be set once as `rootRpc` and `executionRpc` in `validator.json`), and `validator exit` without `--check-stop` would send a transaction. The check sends nothing and answers one of two things:
+The endpoints and the trust base file are your own validator's (they can also be set once as `rootRpc`, `executionRpc` and `trustBase` in `validator.json`), and `validator exit` without `--check-stop` would send a transaction. `--trust-base` is the trust base file this validator was installed with: every later epoch's trust base is derived from it, one rung at a time, and each rung is checked against the signatures of the committee before it. The check therefore never takes the certificate's trust, or the departure it confirms, from an endpoint — a substituted or confused one cannot produce "safe". Without the file the command refuses rather than guess.
+
+The check sends nothing and answers one of two things:
 
 ```
 not safe to stop yet: the certified shard configuration of epoch 41 still lists this validator's shard node 12D3Koo…, so it owes its votes
-the nodes of root 12D3Koo… can be stopped: it left after root epoch 41, root round 3 of epoch 41 is certified, and the shard certified round 7 under the configuration of epoch 41 (hash 9ec8…), which no longer lists shard node 12D3Koo…; no duty of this validator is open.
+the nodes of root 12D3Koo… can be stopped: the installed trust base chain drops it after root epoch 41, root round 3 of epoch 42 is certified, and the shard certified round 7 under the configuration of epoch 41 (hash 9ec8…) no longer lists shard node 12D3Koo…, which the configuration of epoch 40 still did; no duty of this validator is open.
 ```
 
-It says "safe" only when all three hold, and every fact is one this node verified itself — never a field another endpoint merely claims:
+It says "safe" only when all three hold, and every fact is one this node derived or verified itself — never a field another endpoint merely claims:
 
-1. **It left the installed committees.** The root's own leave check walks the trust bases this root installed and names the first epoch that dropped it (and needs a successor root to serve that epoch's installation package). The shard committee comes from the certified shard configuration of the epoch the newest certificate is of; the certificate commits that configuration's hash, so a configuration the root served cannot be another one.
-2. **The successor epoch made progress.** A UnicityCertificate of the epoch that dropped this root or a later one, verified with the trust this validator derived (the successor committee's first root QC), and a certified shard round under the successor configuration (the shard's acknowledgement of the new committee).
+1. **It left the installed committees.** The root's own leave check names an epoch, and the trust base chain this validator installed has to confirm it from both sides: the root is in the committee of the epoch before and not in that epoch's. A stale, mistyped or substituted answer therefore cannot shorten the wait. The shard committee comes from the certified shard configuration of the epoch the newest certificate is of; the certificate commits that configuration's hash, so a configuration the root served cannot be another one, and an earlier configuration has to list the same shard node id — so an id that is a typo, another node's, or of a form the configurations do not use is refused (`shard-node`) instead of read as "not a member".
+2. **The successor epoch made progress.** A UnicityCertificate of the epoch that dropped this root or a later one, verified with the chain derived from your installed trust base (the successor committee's first root QC), and a certified shard round under the successor configuration (the shard's acknowledgement of the new committee).
 3. **No duty of this validator is open.** Its shard votes are owed while the certified configuration still lists its shard node. Its handoff endorsement is owed only for a Prepare that has not become an epoch ([ADR-0006](../adr/0006-epoch-handoff-state-machine.md)), and a post-handoff final signing falls to the committee that certified the round in item 2.
 
-Repeat it later, or let it repeat itself for a bounded time: `--wait 30m` keeps asking every ten seconds and ends with the answer or a timeout (`--wait 0`, and no `--wait`, ask once). On a testnet with 20-minute epochs one wait spans one or two epochs. When endpoints are configured, the same answer is a line in the status report:
+Both node ids in the answer are read from your own key files (`rootKeys`, and `evmKeys` or the signing authority's node info), which is what the installed committees list: `--shard-node` only confirms the configured EVM key's node, and a different id is refused rather than answered.
+
+Repeat it later, or let it repeat itself for a bounded time: `--wait 30m` keeps asking every ten seconds and ends with the answer or a timeout (`--wait 0`, and no `--wait`, ask once), and the whole wait, including a check that is still in flight, ends at the deadline. On a testnet with 20-minute epochs one wait spans one or two epochs. When the endpoints, the trust base file and `--stop-check` are given, the same answer is a line in the status report:
 
 ```bash
-ubft validator status --stop-check
+ubft validator status --stop-check --trust-base /srv/validator/release/trust-base.json
 ```
 
-A status that says `not safe to stop yet` names the reason code (`root-committee`, `shard-committee`, `successor-root-qc`, `successor-shard-ack`, `shard-node`, or `read` when a read failed or answered something untrusted). The `--shard-node` flag overrides the shard node id the check uses (default: the configured EVM key, or the signing authority's node). While any of them is reported, keep the nodes running. Stopping a process without this check is still possible, and still your decision.
+A status that says `not safe to stop yet` names the reason code (`root-committee`, `shard-committee`, `successor-root-qc`, `successor-shard-ack`, `shard-node`, or `read` when a read failed or answered something untrusted). While any of them is reported, keep the nodes running. Stopping a process without this check is still possible, and still your decision.
 
 This answer is about the committee and its duties only. Stake custody is separate: the retirement, maturity and claim steps above stand under the custody time floor.
 

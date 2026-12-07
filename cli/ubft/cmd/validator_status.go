@@ -187,10 +187,11 @@ func validatorStatusCmd(base *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&f.ExitCode, "exit-code", false, "exit with the verdict: 0 ok, 1 warning, 2 critical, 3 unknown (a read failed); for scripts and alerting. Without it status exits 0 unless a read failed")
 	cmd.Flags().StringVar(&f.Custody, "custody", "", "PoS generation: the custody contract (holder 0) whose recordCursor is read with the other record counters")
 	cmd.Flags().StringVar(&f.RootMetrics, "root-metrics", "", "the root's metrics URL (http://host:port/api/v1/metrics): its projected-record count joins the record counters")
-	cmd.Flags().BoolVar(&f.StopCheck, "stop-check", false, "add the leaving answer: whether this validator's nodes may be stopped, or what it is waiting for (needs --root-rpc and --execution, or the config's rootRpc and executionRpc)")
+	cmd.Flags().BoolVar(&f.StopCheck, "stop-check", false, "add the leaving answer: whether this validator's nodes may be stopped, or what it is waiting for (needs --root-rpc, --execution and --trust-base, or the config's rootRpc, executionRpc and trustBase)")
 	cmd.Flags().StringVar(&f.Stop.RootRPC, "root-rpc", "", "with --stop-check: this validator's own root RPC (or the config's rootRpc)")
 	cmd.Flags().StringVar(&f.Stop.ExecutionRPC, "execution", "", "with --stop-check: this validator's own execution RPC (or the config's executionRpc)")
-	cmd.Flags().StringVar(&f.Stop.ShardNode, "shard-node", "", "with --stop-check: this validator's shard node id (default: the configured EVM key's node)")
+	cmd.Flags().StringVar(&f.Stop.TrustBase, "trust-base", "", "with --stop-check: the trust base file this validator was installed with (or the config's trustBase); the chain is verified from it")
+	cmd.Flags().StringVar(&f.Stop.ShardNode, "shard-node", "", "with --stop-check: this validator's shard node id, only to confirm the configured EVM key's node")
 	f.Thresholds.add(cmd)
 	return cmd
 }
@@ -412,12 +413,12 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 	r.readActivations(ctx, vr)
 
 	if f.StopCheck {
-		root, execution, err := stopEndpoints(&f.validatorFlags, f.Stop.RootRPC, f.Stop.ExecutionRPC)
+		root, execution, pin, err := stopEndpoints(&f.validatorFlags, f.Stop)
 		if err != nil {
 			return nil, err
 		}
-		node, nodeErr := stopShardNode(ctx, &f.validatorFlags, f.Stop.ShardNode)
-		v := checkStopOnce(ctx, httpStopSources(root, execution), stopParticipant{ShardNodeID: node, ShardNodeErr: nodeErr})
+		p := stopParticipantOf(&f.validatorFlags, f.Stop.ShardNode)
+		v := checkStopOnce(ctx, httpStopSources(root, execution, stopTrustFrom(pin, root), p), p)
 		r.Stop = &v
 	}
 
