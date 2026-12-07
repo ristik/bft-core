@@ -8,7 +8,7 @@ Run `make build` to build the application. Executable will be built to `build/ub
 
 ### Build dependencies
 
-* [`Go`](https://go.dev/doc/install) version 1.25.7 or newer.
+* [`Go`](https://go.dev/doc/install) 1.27.4 for builds and formatting. The module minimum for downstream consumers is 1.25.7.
 * `C` compiler, recent versions of [GCC](https://gcc.gnu.org/) are recommended. In Debian and Ubuntu repositories, GCC is part of the build-essential package. On macOS, GCC can be installed with [Homebrew](https://formulae.brew.sh/formula/gcc).
 
 ### Build targets

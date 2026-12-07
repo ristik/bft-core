@@ -16,7 +16,7 @@ reboot on a network you intend to keep. Design detail: [deploy/testnet/README.md
 - One Debian 12/bookworm server (the runtime glibc). It builds the images too: `images.json` records *local* image IDs.
   Plan 24 GiB RAM, 8 cores, 100 GiB SSD for N=4 (budgets; measured on a 12-core, 62 GiB server: all containers together 1.3-1.5 GiB idle and 1.9 GiB at 100 transfers/s, +0.6 GiB of disk per 9,000 transfers, see X-56) plus off-host backup space.
   **On a newer-glibc host (Ubuntu 24.04 was tried) build in the Debian 12 container of step 3b**: `build-images.py` run directly on the host links the binaries against the host's glibc, which the bookworm runtime image does not have.
-- Docker Engine with the Compose v2 plugin (not pinned: record versions), Go 1.27.1 (official tarball), Rust 1.97.1
+- Docker Engine with the Compose v2 plugin (not pinned: record versions), Go 1.27.4 (official tarball), Rust 1.97.1
   (rustup), clang/libclang, make, git, Python 3.11+, jq, curl, and Foundry's `cast` on PATH (v1.8.1 in CI: `generate.py` takes the registry's genesis commitment from the finalized genesis with `cast keccak`, the PoS profile checks code hashes with it, and the rehearsal signs its transactions with it). Work as a non-root user in the `docker` group who
   owns `/srv/src`; only the commands shown with `sudo` need root (they keep your PATH, so `go` is found). **`go` and `cast` must be on the host even when the images were built in a container**: `generate.py` runs `go version -m` on the built `ubft`/`b1genesis`, and `generate.py`, `rehearse.py` and `loadgen.py` run `cast`. `sudo` drops a `$HOME`-based PATH, so use `sudo env PATH="$PATH:$HOME/.foundry/bin" …`. The generation directory is owned by uid 10001 with mode 0700: every host tool that reads `manifest.json`, `faucet-secrets/` or the compose file (`observe.py`, `loadgen.py`, `du`) needs `sudo`.
 - Public: TCP 443 (and 80 only for certificate renewal), SSH for operators. Ports 8545 (RPC), 8088 (faucet) and
@@ -48,7 +48,7 @@ EOF
 ```
 Success: it prints the path of `deploy/testnet/artifacts/images.json` (pins, binary SHA-256, local image IDs).
 
-**3b. Building on a host that is not Debian 12.** Build the same step in a Debian 12 container (`deploy/testnet/Dockerfile.builder`: bookworm, Go 1.27.1, Rust 1.97.1, clang, the static Docker CLI), with the Docker socket and `/srv/src` mounted at the same paths. The binaries it produces run on the newer host and in the runtime image; on 12 cores the whole build took 9 minutes. Install `go` (official tarball) and Foundry v1.8.1 on the host as well (§2).
+**3b. Building on a host that is not Debian 12.** Build the same step in a Debian 12 container (`deploy/testnet/Dockerfile.builder`: bookworm, Go 1.27.4, Rust 1.97.1, clang, the static Docker CLI), with the Docker socket and `/srv/src` mounted at the same paths. The binaries it produces run on the newer host and in the runtime image; on 12 cores the whole build took 9 minutes. Install `go` (official tarball) and Foundry v1.8.1 on the host as well (§2).
 ```sh
 docker build -t tn1-builder:bookworm -f /srv/src/pkg/deploy/testnet/Dockerfile.builder /srv/src/pkg/deploy/testnet
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v /srv/src:/srv/src -w /srv/src/pkg tn1-builder:bookworm bash -eo pipefail -c '
@@ -314,7 +314,7 @@ block-zero hash and faucet address. The old pin must get 409 (checked before the
 | `Pool overlaps with other one on this address space` | 172.30.88/89.0/24 in use: free them (the subnets are fixed in generate.py). |
 | Handoff or archive-restore refusals | See the [H6 table](../h6/evidence.md#refusals-stop-at-the-first-unexplained-one). |
 | `400 invalid proxy address` from the gateway, `tester-check.py` exit 2 | The request did not come from the trusted proxy; see the note at the start of §5. |
-| `FileNotFoundError: ... 'go'` although the images were built in a container | The host needs `go` too (`generate.py` runs `go version -m`): install the Go 1.27.1 tarball and link it into `/usr/local/bin`. |
+| `FileNotFoundError: ... 'go'` although the images were built in a container | The host needs `go` too (`generate.py` runs `go version -m`): install the Go 1.27.4 tarball and link it into `/usr/local/bin`. |
 | `observe.py` alerts every minute `signer has no container` and `the faucet /healthz answered 503` | The rehearsal never starts the faucet signer (no hCaptcha key); start `observe.py` with `--no-faucet` for a package without it. |
 
 ### 8a. A shard's request is lost at every root, or certification does not progress (bft-core#976)

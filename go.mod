@@ -2,6 +2,8 @@ module github.com/unicitynetwork/bft-core
 
 go 1.25.7
 
+toolchain go1.27.4
+
 require (
 	github.com/ainvaltin/httpsrv v0.3.1
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1

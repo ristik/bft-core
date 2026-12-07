@@ -23,7 +23,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
   cancel-in-progress: true
 
-# setup-go caches both downloaded modules and Go build outputs, keyed by go.sum.
+# setup-go caches both downloaded modules and Go build outputs, keyed by toolchain and the module files.
 defaults:
   run:
     shell: bash
@@ -81,13 +81,15 @@ jobs:
       - uses: actions/setup-go@v5
         if: needs.changes.outputs.go == 'true'
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: Check formatting (including files behind build tags)
         if: needs.changes.outputs.go == 'true'
         run: |
-          git ls-files -z '*.go' | xargs -0 gofmt -l > gofmt.txt
+          git ls-files -z '*.go' | xargs -0 "$(go env GOROOT)/bin/gofmt" -l > gofmt.txt
           if [[ -s gofmt.txt ]]; then
             cat gofmt.txt
             echo 'Run gofmt on the files listed above.' >&2
@@ -115,9 +117,11 @@ jobs:
       - uses: actions/setup-go@v5
         if: needs.changes.outputs.go == 'true'
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: Build (without FFI)
         if: needs.changes.outputs.go == 'true'
         run: make build
@@ -135,9 +139,11 @@ jobs:
       - uses: actions/setup-go@v5
         if: needs.changes.outputs.go == 'true'
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: Vet all packages
         if: needs.changes.outputs.go == 'true'
         run: |
@@ -173,9 +179,11 @@ jobs:
       - uses: actions/setup-go@v5
         if: needs.changes.outputs.go == 'true'
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: Select packages
         if: needs.changes.outputs.go == 'true'
         run: |
@@ -225,9 +233,11 @@ jobs:
       - uses: actions/setup-go@v5
         if: needs.changes.outputs.go == 'true'
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: Select tests
         if: needs.changes.outputs.go == 'true'
         run: |
@@ -327,9 +337,11 @@ jobs:
       - uses: actions/setup-go@v5
         if: needs.changes.outputs.go == 'true'
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: Select race packages
         if: needs.changes.outputs.go == 'true'
         run: |
@@ -377,9 +389,11 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: kill-leader / kill-follower / cold-restart / corrupted-store scenarios
         # 7, not 4: a restarted validator is non-voting until #105 (see VALIDATOR COUNT in
         # scripts/chaos-evm.sh), so the three restart scenarios need a shard that can lose three
