@@ -56,10 +56,13 @@ func (p PreparePlan) PreparedWitnessAt(parent, root [32]byte) []byte {
 var ErrRecord = errors.New("vrschedule: no handoff record for this control state")
 
 // PrepareRecord is the Prepare of the plan at round: its body's identity and the activation round every root requires at that round, on a
-// chain of protocol revision 4. On a chain of an older tuple (the body carries the chain's tuple) it is the floor or the body's earliest
+// chain of protocol revision 4, using the supplied window. On a chain of an older tuple (the body carries the chain's tuple) it is the floor or the body's earliest
 // activation, whichever is later, as that chain's proposers have always made it (#1511 final review B1).
-func PrepareRecord(p PreparePlan, control *handoffstate.ControlState, round uint64) ([]byte, error) {
-	activation, ok := storage.PrepareActivationRound(round)
+func PrepareRecord(p PreparePlan, control *handoffstate.ControlState, round, window uint64) ([]byte, error) {
+	if !p.Body.Config.Derived() {
+		window = storage.PrepareFreezeLapseRounds
+	}
+	activation, ok := storage.PrepareActivationRoundForWindow(round, window)
 	if ok && !p.Body.Config.Derived() {
 		activation = max(activation, p.Body.EarliestActivation)
 	}
@@ -188,7 +191,7 @@ type LeaderStep struct {
 // died); a Prepare whose lapse has not cooled down orders nothing. The attempt and body are checked before the witness is read. A due
 // rejection's priority over a Prepare is the caller's.
 func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, round uint64, evm types.PartitionShardID, witness func(p, root [32]byte) ([]byte, error),
-	hash crypto.Hash) (LeaderStep, error) {
+	prepareWindow func(*storage.ExecutedBlock) (uint64, error), hash crypto.Hash) (LeaderStep, error) {
 	if parent == nil || parent.ShardState.Control == nil {
 		return LeaderStep{Reason: "no control state"}, nil
 	}
@@ -214,7 +217,14 @@ func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, round uint64, e
 		if s, err := rootregistry.DecodeRootState(control.VR); err != nil || s.Backoff.Epoch != control.Epoch || s.Backoff.Attempt != attempt {
 			return LeaderStep{Reason: "the attempt is not opened yet"}, nil
 		}
-		raw, err := PrepareRecord(p, control, round)
+		var window uint64
+		if p.Body.Config.Derived() {
+			window, err = prepareWindow(parent)
+			if err != nil {
+				return LeaderStep{}, err
+			}
+		}
+		raw, err := PrepareRecord(p, control, round, window)
 		if err != nil {
 			return LeaderStep{}, err
 		}

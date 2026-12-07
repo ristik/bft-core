@@ -103,22 +103,27 @@ class LivenessWatchTest(unittest.TestCase):
             self.assertEqual('ok', status['checks']['shard.7/80.uc']['state'])
 
     def test_rotation_overdue_while_the_chain_keeps_advancing(self):
-        cadence = 300
-        def rotation(snapshot, previous, elapsed, opened, reservation=None):
+        def rotation(snapshot, previous, elapsed, opened, reservation=None, *, cadence=300):
             for pod in snapshot.values():
                 pod['rotation'] = {'data': {'block': 50 + elapsed, 'open_result': '0x' + ('1' if opened else '0') * 64,
                                             'attempt_at': int(self.now) if reservation is None else reservation}}
             return watch.evaluate(snapshot, previous, self.now + elapsed, 4, STALL, 5, 75, EXPECTED,
                                   rotation_cadence=cadence)
 
-        first = rotation(self.snapshot, {}, 0, True)
-        early = rotation(self.advancing(899), first, 899, True)
-        late = rotation(self.advancing(900), early, 900, True)
-        self.assertEqual(early['checks']['vr.rotation']['state'], 'ok')
-        self.assertEqual(late['checks']['root.quorum']['state'], 'ok')
-        self.assertEqual(late['checks']['vr.rotation']['reason'], 'rotation overdue')
-        self.assertEqual(late['checks']['vr.rotation']['state'], 'stalled')
-        self.assertEqual(rotation(self.advancing(901), late, 901, False)['checks']['vr.rotation']['state'], 'ok')
+        for cadence in (300, 1200):
+            with self.subTest(cadence=cadence):
+                budget = 3 * cadence
+                first = rotation(self.snapshot, {}, 0, True, cadence=cadence)
+                early = rotation(self.advancing(budget - 1), first, budget - 1, True, cadence=cadence)
+                late = rotation(self.advancing(budget), early, budget, True, cadence=cadence)
+                self.assertEqual(early['checks']['vr.rotation']['state'], 'ok')
+                self.assertEqual(late['checks']['root.quorum']['state'], 'ok')
+                self.assertEqual(late['checks']['vr.rotation']['reason'], 'rotation overdue')
+                self.assertEqual(late['checks']['vr.rotation']['state'], 'stalled')
+                self.assertEqual(late['checks']['vr.rotation']['value']['budget_seconds'], budget)
+                closed = rotation(self.advancing(budget + 1), late, budget + 1, False, cadence=cadence)
+                self.assertEqual(closed['checks']['vr.rotation']['state'], 'ok')
+
         empty = rotation(self.snapshot, {}, 0, False)
         fresh = rotation(self.advancing(1_801), empty, 1_801, True, reservation=int(self.now) + 1_800)
         self.assertAlmostEqual(fresh['checks']['vr.rotation']['value']['age_seconds'], 1, delta=1)

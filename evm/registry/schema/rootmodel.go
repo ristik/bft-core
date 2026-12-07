@@ -35,14 +35,13 @@ var (
 )
 
 // Quiet is the control state at which a fresh Prepare or a RejectResult may be ordered: idle, aborted, or a Prepare dead after its
-// cooldown (round > OrderedRound + 48).
+// cooldown (two windows after the Prepare round).
 func (r *RootModel) Quiet(round uint64) bool {
 	switch r.Control.Kind {
 	case backoff.CtlIdle, backoff.CtlAborted:
 		return true
 	case backoff.CtlPrepared:
-		// overflow-checked: a Prepare ordered within 48 rounds of 2^64 - 1 never becomes dead
-		return r.Control.OrderedRound <= ^uint64(0)-backoff.PrepareCooldown && round > r.Control.OrderedRound+backoff.PrepareCooldown
+		return backoff.PrepareDeadAfterCooldown(r.Control.OrderedRound, round, r.Control.PrepareFreezeRounds)
 	}
 	return false
 }
@@ -71,12 +70,12 @@ func (r *RootModel) Prepare(res vrword.Word, round uint64) error {
 	return nil
 }
 
-// Freeze orders a Freeze for the live Prepare: in time (round <= OrderedRound + 24), R not resolved, and R Published and open at P.
+// Freeze orders a Freeze for the live Prepare: within its window, R unresolved, and R Published and open at P.
 func (r *RootModel) Freeze(round uint64, publishedAtP bool) error {
 	switch {
 	case r.Control.Kind != backoff.CtlPrepared:
 		return ErrNoPrepare
-	case !backoff.FreezeInTime(r.Control.OrderedRound, round):
+	case !r.Control.FreezeInTime(round):
 		return ErrLapsed
 	case r.Resolved[r.Prepared]:
 		return ErrResolved

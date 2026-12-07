@@ -89,6 +89,9 @@ BLOCK_INTERVAL_MS = 10000
 # The T2 of a shard without a block interval: what every lane and earlier generation used.
 BASE_T2_MS = 5000
 ROOT_BLOCK_RATE_MS = 900   # the roots' --block-rate default (consensus.BlockRate); the package does not change it
+# VR elections require both clocks. Round to the nearest nominal root round; certified time still supplies the exact 20-minute floor.
+VR_POS_CADENCE_SECONDS = 1200
+VR_POS_CADENCE_ROUNDS = (VR_POS_CADENCE_SECONDS * 1000 + ROOT_BLOCK_RATE_MS // 2) // ROOT_BLOCK_RATE_MS
 FOLLOWER_AWAIT_CAP_MS = 5000   # shardnode.DefaultAwaitTimeout, the cap of a follower's wait for its leader's block
 
 # The host loopback ports the package publishes. --port-offset adds to all of them; keep the offset a multiple of the lane slot stride (1000) so the
@@ -116,6 +119,13 @@ def t2_for_block_interval(interval_ms):
     if interval_ms < 0: raise ValueError(f'--block-interval-ms must not be negative, got {interval_ms}')
     need = min_t2_ms(interval_ms) * 5 // 4
     return max(BASE_T2_MS, -(-need // 1000) * 1000)
+
+def certified_pacing(ubft, target_ms, minimum_ms, *, utb_rule):
+    default_ms = max(target_ms, 1000) if utb_rule == utb_protocol.SUCCESSOR_DERIVATION else 1000
+    flags = vr_genesis.certified_block_interval_flags(ubft, minimum_ms, default_ms=default_ms)
+    certified_ms = int(flags[1].removesuffix('ms')) if flags else 0
+    return flags, t2_for_block_interval(max(target_ms, certified_ms))
+
 
 def block_interval_flags(interval_ms):
     """The shard node's `--target-block-interval` argument; none without an interval, so a fast package's command line is exactly the earlier one."""
@@ -512,8 +522,10 @@ def main():
     p.add_argument('--pos-contracts',type=Path,help='a clean unicity-pos-contracts checkout at the pinned commit (needs forge on PATH)')
     p.add_argument('--rpc-bind',default=operator_rpc.DEFAULT_BIND,help='bind address of the root and shard operator RPC listeners; loopback only (default 127.0.0.1): they have no authentication')
     p.add_argument('--pos-weights',default=None,help='proof-of-stake genesis weights, comma separated, one per validator (default all 1; the genesis rules accept only 1, see pos.genesis_weights)')
-    p.add_argument('--pos-cadence-rounds',type=int,default=pos.CADENCE_ROUNDS,help='election cadence: ordinary root rounds after the last acknowledged rotation')
-    p.add_argument('--pos-cadence-seconds',type=int,default=pos.CADENCE_SECONDS,help='election cadence: UC seconds after the last acknowledged rotation')
+    p.add_argument('--pos-cadence-rounds',type=int,
+        help=f'election cadence in ordinary root rounds (default {VR_POS_CADENCE_ROUNDS} with --vr-pos, {pos.CADENCE_ROUNDS} with --pos)')
+    p.add_argument('--pos-cadence-seconds',type=int,
+        help=f'election cadence in certified UC seconds (default {VR_POS_CADENCE_SECONDS} with --vr-pos, {pos.CADENCE_SECONDS} with --pos)')
     p.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True,help='the signed trust-base entry (UTB) profile, ON by default: the roots produce and serve the signed history, shard nodes and the aggregator verify it from the genesis entry pinned in the manifest. --no-utb is the escape hatch for the package without it (old tests)')
     utb_protocol.add_rule_args(p)
     p.add_argument('--utb-aggregator',choices=UTB_AGGREGATORS,default='integration',help='with --utb: which aggregator the images carry (build-images.py --aggregator-variant): the integration aggregator (genesis entry file, own store) or the upstream-facing one (one-entry bundle, expected network, history in its MongoDB)')
@@ -537,7 +549,7 @@ def main():
     p.add_argument('--faucet-per-ip-limit',action='store_true',help='also one claim per client IP per 24 hours (off by default: clients behind one NAT would share a claim)')
     p.add_argument('--faucet-subnet',default=DEFAULT_SUBNETS['faucet'],help=f'the faucet network (default {DEFAULT_SUBNETS["faucet"]}); its first address is the guard\'s trusted proxy')
     p.add_argument('--block-interval-ms',type=int,default=BLOCK_INTERVAL_MS,help=f'the EVM shard nodes\' target block interval in ms (default {BLOCK_INTERVAL_MS}; 0 for one block per certification round trip, as in the rehearsal lanes); the shard conf\'s T2 is derived from it')
-    p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (default 1000 with a supporting ubft, 0 to disable)')
+    p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (defaults to 1000 ms, or the target if larger on revision 4; 0 disables the signing wait)')
     p.add_argument('--nb2-seal-spacing', type=int, help='minimum execution blocks between NB2 vault seals, fixed in the native vault and the ERC20 factory at '
                    f'deployment (default {NB2_SEAL_SPACING} with the certified block interval enabled, otherwise 0; 0 disables it)')
     p.add_argument('--root-cpus',type=float,default=ROOT_CPUS,help=f'each root node\'s CPU quota (default {ROOT_CPUS}; 0.25..8)')
@@ -546,6 +558,10 @@ def main():
                    'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); on by default for --vr-pos')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
     a=p.parse_args()
+    if a.pos_cadence_rounds is None:
+        a.pos_cadence_rounds = VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS
+    if a.pos_cadence_seconds is None:
+        a.pos_cadence_seconds = VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS
     if a.vr_freeze_commit_release_digest is not None and not a.vr_pos:
         p.error('--vr-freeze-commit-release-digest requires --vr-pos')
     if a.vr_freeze_commit_release_digest is not None:
@@ -639,9 +655,11 @@ def main():
     if a.block_interval_ms and '--target-block-interval' not in subprocess.run([ubft,'shard-node','run','--help'],capture_output=True,text=True).stdout:
         p.error('the pinned ubft has no shard-node run --target-block-interval (bft-core#1167): bump pins.json past it, or pass --block-interval-ms 0')
     try:
-        certified_interval_flags=vr_genesis.certified_block_interval_flags(ubft,a.min_certified_block_interval_ms)
+        certified_interval_flags, shard_t2_ms = certified_pacing(
+            ubft, a.block_interval_ms, a.min_certified_block_interval_ms, utb_rule=a.utb_rule)
     except vr_genesis.VRGenesisError as e:
         p.error(str(e))
+    shard_conf_protocol = [a.utb_rule] if a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION else []
     try:
         nb2_seal_spacing=nb2_spacing(a.nb2_seal_spacing,certified_interval_flags)
     except ValueError as e:
@@ -790,8 +808,8 @@ def main():
                         'keys':'bridge-deployer-secrets','alloc':deployer_alloc}
                 partition_params=','.join([partition_params,*bridge_receipts.partition_params(pins)])
             cli('shard-conf','generate','--home',home,'--network-id','3','--partition-id','8','--partition-type-id','8',
-                '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(t2_for_block_interval(a.block_interval_ms)),'--partition-params',partition_params,
-                *certified_interval_flags,
+                '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(shard_t2_ms),'--partition-params',partition_params,
+                *certified_interval_flags, *shard_conf_protocol,
                 *sum((['--node-info',out/f'validator{i}/auth/node-info.json'] for i in range(1,a.validators+1)),[]))
             # One B1 profile, then a genesis allocated from it (permanent registry layout), funded with the package's random faucet and unique entropy.
             trust=home/'trust-base.json'
@@ -948,7 +966,7 @@ def main():
             'faucet_address':faucet_address, 'funder_address':funder_address, 'artifacts':records,
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
-            'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':t2_for_block_interval(a.block_interval_ms)},
+            'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':shard_t2_ms},
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
                     'aggregator':a.utb_aggregator,
                     **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0]}
