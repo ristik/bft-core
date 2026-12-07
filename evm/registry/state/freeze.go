@@ -17,7 +17,7 @@ import (
 // VerifyOutput authenticates VR and verifies the candidate against the root facts of the frozen parent.
 func (a Authority) VerifyOutput(fv handoffview.FreezeV5, stateRoot [32]byte, evmAcked bool, parent func(vrword.Word) (storage.VRFreezeFacts, error)) (storage.VerifiedVRFreeze, error) {
 	var out storage.VerifiedVRFreeze
-	cand, err := rootregistry.DecodeCandidateV6(fv.Candidate)
+	cand, err := rootregistry.DecodeCandidateView(fv.Candidate)
 	if err != nil {
 		return out, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
 	}
@@ -28,13 +28,22 @@ func (a Authority) VerifyOutput(fv handoffview.FreezeV5, stateRoot [32]byte, evm
 		return out, storage.ErrAssignmentAckPending
 	}
 	out.Result, out.Supersedes = vrword.Word(cand.SourceRef), cand.Supersedes
-	state, err := VerifyOutput(fv.Witness, stateRoot, a.Pins, out.Result)
-	if err != nil {
-		return out, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
-	}
 	facts, err := parent(out.Result)
 	if err != nil {
 		return out, err
+	}
+	var state vradmit.OutputState
+	if facts.Deployment.StandingConsent {
+		members, memberErr := vradmit.MembersOf(cand.Identities)
+		if memberErr != nil {
+			return out, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, memberErr)
+		}
+		state, err = VerifyStandingOutput(fv.Witness, stateRoot, a.Pins, out.Result, members)
+	} else {
+		state, err = VerifyOutput(fv.Witness, stateRoot, a.Pins, out.Result)
+	}
+	if err != nil {
+		return out, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
 	}
 	verified, err := vradmit.VerifyRegistryOutput(vradmit.Admission{
 		Deployment: facts.Deployment, Candidate: cand, State: state, Acknowledged: facts.Acknowledged, Resolved: facts.Resolved,
@@ -64,7 +73,11 @@ func (a Authority) VerifyOutput(fv handoffview.FreezeV5, stateRoot [32]byte, evm
 
 	out.Receipts, out.RetentionError = q3format.EncodeReceipts(verified.Readiness.Receipts)
 	if out.RetentionError == nil {
-		out.V5, out.RetentionError = verified.V5.Encode()
+		if facts.Deployment.StandingConsent {
+			out.V5 = fv.Candidate
+		} else {
+			out.V5, out.RetentionError = verified.V5.Encode()
+		}
 	}
 	return out, nil
 }

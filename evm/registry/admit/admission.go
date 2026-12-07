@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
@@ -35,6 +36,7 @@ type OutputState struct {
 	Limits      vrschema.CommitteeLimits
 	Status      vrschema.Status
 	Output      vrschema.OutputRecord
+	Standing    []assignment.StandingReference
 }
 
 // AuthorizationWord is the Authorization field a proven output digest maps to: the word itself, or REGISTRY_NATIVE for a zero word. A
@@ -88,15 +90,23 @@ func MemberOf(i assignment.Identity) (vrschema.Member, error) {
 
 // MembersDigestOf is VR's membersDigest of identity records in ascending StakingID (the ids then ascend too).
 func MembersDigestOf(ids []assignment.Identity) (vrword.Word, error) {
+	ms, err := MembersOf(ids)
+	if err != nil {
+		return vrword.Word{}, err
+	}
+	return vrschema.MembersDigest(ms)
+}
+
+func MembersOf(ids []assignment.Identity) ([]vrschema.Member, error) {
 	ms := make([]vrschema.Member, 0, len(ids))
 	for _, i := range ids {
 		m, err := MemberOf(i)
 		if err != nil {
-			return vrword.Word{}, err
+			return nil, err
 		}
 		ms = append(ms, m)
 	}
-	return vrschema.MembersDigest(ms)
+	return ms, nil
 }
 
 // VerifyMembers hash-verifies identity records served by an unproven view (the captured-binding preimages of FD-16) against a proven
@@ -174,6 +184,9 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	if c.Kind != assignment.KindPrimary || c.Authorization == nil || len(c.SourceRef) != 32 {
 		return out, fmt.Errorf("%w: not a primary registry candidate", rootregistry.ErrH3)
 	}
+	if a.Deployment.StandingConsent != (c.Version == assignment.StandingCandidateVersion) {
+		return out, fmt.Errorf("%w: candidate codec disagrees with the registry profile", ErrCommit)
+	}
 	r := vrword.Word(c.SourceRef)
 	if a.Resolved {
 		return out, ErrResolved
@@ -186,6 +199,11 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	if s.ResultID != r || s.OpenOutput != r || o.State != vrschema.OutPublished || o.Predecessor != s.LastAcked || s.LastAcked != a.Acknowledged ||
 		s.PendingPair != (vrword.Word{}) {
 		return out, ErrNotOpen
+	}
+	if c.Version == assignment.StandingCandidateVersion {
+		if !slices.Equal(c.Standing, s.Standing) || len(s.Standing) == 0 {
+			return out, fmt.Errorf("%w: captured standing consent differs from the candidate", ErrCommit)
+		}
 	}
 	// (3) the candidate's identities, K and registry changes recompute VR's digests; K is the acknowledged committee
 	auth := c.Authorization

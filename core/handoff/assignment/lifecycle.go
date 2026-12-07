@@ -391,8 +391,29 @@ func continuityError(o, s []Identity, p continuity.Policy) error {
 // VerifyKind is everything about a candidate's kind that needs no installed state: the shape, the identity records against the root
 // members, validators and bindings, the authorization and, for a primary, the fresh possession proof of every successor key.
 func VerifyKind(c Candidate, succ *types.PartitionDescriptionRecord) error {
-	if err := c.Lifecycle().validShape(len(c.PoPs)); err != nil {
-		return err
+	return verifyKind(c, succ, false)
+}
+
+// VerifyCommittedKind checks the installed candidate whose bytes the handoff already authenticates.
+func VerifyCommittedKind(raw []byte, c Candidate, succ *types.PartitionDescriptionRecord, derived bool) error {
+	if s, err := DecodeStandingCandidate(raw); err == nil {
+		if !derived {
+			return ErrStandingCandidate
+		}
+		return verifyKind(s.Candidate, succ, true)
+	}
+	return VerifyKind(c, succ)
+}
+
+func verifyKind(c Candidate, succ *types.PartitionDescriptionRecord, standing bool) error {
+	if standing {
+		if c.Kind != KindPrimary || len(c.ReplacedAssignment) != 0 || len(c.PoPs) != 0 {
+			return ErrStandingCandidate
+		}
+	} else {
+		if err := c.Lifecycle().validShape(len(c.PoPs)); err != nil {
+			return err
+		}
 	}
 	if err := ValidateIdentities(c.Identities, c.RootMembers, succ, c.Bindings); err != nil {
 		return err
@@ -400,7 +421,7 @@ func VerifyKind(c Candidate, succ *types.PartitionDescriptionRecord) error {
 	if err := VerifyAuthorization(c); err != nil {
 		return err
 	}
-	if c.Kind == KindPrimary {
+	if c.Kind == KindPrimary && !standing {
 		return VerifyCandidatePoPs(c, succ)
 	}
 	return nil

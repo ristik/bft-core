@@ -262,13 +262,18 @@ func genEncoding() ([]Vector, error) {
 			o.CustodyGeneration = 2
 		}
 		digest := vrregistration.StandingDigest(standing, o, r)
+		proofs := vrregistration.StandingProofs{Root: signDigest(root, digest), EVM: signDigest(evm, digest),
+			RootTransport: signDigest(rootTransport, digest), EVMTransport: signDigest(evmTransport, digest)}
+		if err := vrregistration.VerifyStandingService(digest, r, proofs); err != nil {
+			panic(err)
+		}
 		in := regJSON(r)
 		in["rootNetwork"], in["rootGenesis"], in["network"], in["chainId"] = standing.RootNetwork, Hexw(standing.RootGenesis), Hexw(standing.Network), Hexw(standing.ChainID)
 		in["registry"], in["custody"], in["election"], in["owner"] = hexa(standing.Registry), hexa(standing.Custody), hexa(standing.Election), hexa(o.Owner)
 		in["id"], in["custodyGeneration"], in["version"], in["actionNonce"], in["action"] = o.ID, o.CustodyGeneration, o.Version, o.Nonce, o.Action
 		b.add(fmt.Sprintf("standing service action %d", action), "digest.standingConsent", in, map[string]any{"digest": Hexw(digest),
-			"root": Hexb(signDigest(root, digest)), "evm": Hexb(signDigest(evm, digest)),
-			"rootTransport": Hexb(signDigest(rootTransport, digest)), "evmTransport": Hexb(signDigest(evmTransport, digest))})
+			"root": Hexb(proofs.Root), "evm": Hexb(proofs.EVM),
+			"rootTransport": Hexb(proofs.RootTransport), "evmTransport": Hexb(proofs.EVMTransport)})
 	}
 	for _, bad := range []struct {
 		name string

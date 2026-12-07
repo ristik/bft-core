@@ -91,7 +91,7 @@ func lifecycleOver(history identityHistory, partition types.PartitionID, shard t
 		}
 	}
 	if n := len(chain.Steps); n > 0 {
-		c, err := assignment.DecodeCandidate(chain.Steps[n-1].Preimage)
+		c, err := assignment.DecodeCommittedCandidate(chain.Steps[n-1].Preimage)
 		if err != nil {
 			return ctx, errors.Join(ErrLifecycle, err)
 		}

@@ -312,6 +312,20 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 // VerifyCandidateBinding is VerifyBinding for a candidate the caller has decoded and compared with the committed digest: the view of a committed
 // candidate of either generation (DecodeCommittedCandidate).
 func VerifyCandidateBinding(c Candidate, v BindingContext) (*types.PartitionDescriptionRecord, error) {
+	return verifyCandidateBinding(c, v, false)
+}
+
+// VerifyStandingCandidateBinding checks the installable bindings of a canonical standing candidate.
+// Admission must also verify the offer references under the pinned registry at the certified parent.
+func VerifyStandingCandidateBinding(s StandingCandidate, v BindingContext) (*types.PartitionDescriptionRecord, error) {
+	if !v.Derived || s.Candidate.Kind != KindPrimary || len(s.References) == 0 ||
+		len(s.References) != len(s.Candidate.Identities) || len(s.Candidate.PoPs) != 0 {
+		return nil, ErrStandingCandidate
+	}
+	return verifyCandidateBinding(s.Candidate, v, true)
+}
+
+func verifyCandidateBinding(c Candidate, v BindingContext, standing bool) (*types.PartitionDescriptionRecord, error) {
 	for _, check := range []struct {
 		ok   bool
 		what string
@@ -342,7 +356,7 @@ func VerifyCandidateBinding(c Candidate, v BindingContext) (*types.PartitionDesc
 	if err := epochtrust.ValidateCoupling(c.RootMembers, succ, c.Bindings); err != nil {
 		return nil, err
 	}
-	if err := VerifyKind(c, succ); err != nil {
+	if err := verifyKind(c, succ, standing); err != nil {
 		return nil, err
 	}
 	if _, err := ValidateChanges(c.Changes, c.SourceRef, v.PoPContext, v.ControlPartition); err != nil {
@@ -575,7 +589,7 @@ func (p Provenance) Bytes() ([]byte, error) {
 		return nil, handoffstate.ErrCandidateContext
 	}
 	digest := sha256.Sum256(p.Preimage)
-	c, err := DecodeCandidate(p.Preimage)
+	c, err := DecodeCommittedCandidate(p.Preimage)
 	if err != nil || !bytes.Equal(digest[:], p.CandidateDigest) || c.Kind != p.Kind {
 		return nil, fmt.Errorf("%w: provenance candidate", handoffstate.ErrCandidateContext)
 	}

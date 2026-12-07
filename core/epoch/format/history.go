@@ -107,6 +107,8 @@ func (e Entry) Config() (ProtocolConfig, bool) {
 	return *e.config, true
 }
 
+func (e Entry) Derived() bool { return e.config != nil && e.config.Derived() }
+
 // Anchor is the epoch-qualified coordinate the successor's first ordinary work is anchored at: (E, A*-1).
 func (e Entry) Anchor() (epoch, round uint64) {
 	if e.start == 0 {

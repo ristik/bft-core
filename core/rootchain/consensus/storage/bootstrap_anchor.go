@@ -515,7 +515,7 @@ func (x *BlockStore) authenticateSupersessionChain(chain assignment.Chain, key b
 		if err != nil {
 			return err
 		}
-		c, err := assignment.DecodeCandidate(cc.view)
+		c, err := assignment.DecodeCommittedCandidate(cc.view)
 		if err != nil {
 			return err
 		}

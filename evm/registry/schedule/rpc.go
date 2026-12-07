@@ -20,6 +20,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -117,9 +118,10 @@ type abiChange struct {
 // RPC reads VR through an execution client: eth_getProof for the output state (verified against the certified state root) and eth_call
 // for the served preimages, both at the certified block's hash.
 type RPC struct {
-	Client  *rpc.Client
-	Pins    vrstate.Pins
-	Timeout time.Duration
+	Client          *rpc.Client
+	Pins            vrstate.Pins
+	Timeout         time.Duration
+	StandingConsent bool
 }
 
 // ErrRead reports a VR read that failed.
@@ -169,7 +171,34 @@ func (r RPC) OpenOutput(ctx context.Context, blockHash, stateRoot [32]byte) (*vr
 	if err != nil {
 		return nil, err
 	}
+	if r.StandingConsent {
+		_, s, err = r.standingOutputState(ctx, blockHash, stateRoot, res, members)
+		if err != nil {
+			return nil, errors.Join(ErrRead, err)
+		}
+	}
 	return &vrhandoff.Output{State: s, Members: members, Changes: changes}, nil
+}
+
+func (r RPC) StandingOutputState(ctx context.Context, blockHash, root [32]byte, result vrword.Word, ids []assignment.Identity) ([]byte, error) {
+	raw, _, err := r.standingOutputState(ctx, blockHash, root, result, ids)
+	return raw, err
+}
+
+func (r RPC) standingOutputState(ctx context.Context, blockHash, root [32]byte, result vrword.Word, ids []assignment.Identity) ([]byte, vradmit.OutputState, error) {
+	members, err := vradmit.MembersOf(ids)
+	if err != nil {
+		return nil, vradmit.OutputState{}, errors.Join(ErrRead, err)
+	}
+	raw, err := vrstate.BuildStandingOutputWitness(ctx, evmstate.RPCProofSource{Client: r.Client, BlockHash: blockHash}, r.Pins, result, members)
+	if err != nil {
+		return nil, vradmit.OutputState{}, errors.Join(ErrRead, err)
+	}
+	state, err := vrstate.VerifyStandingOutput(raw, root, r.Pins, result, members)
+	if err != nil {
+		return nil, state, errors.Join(ErrRead, err)
+	}
+	return raw, state, nil
 }
 
 // Served reads R's served preimages at a block through VR's views: the captured members with their binding preimages and the bound

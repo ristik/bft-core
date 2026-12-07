@@ -594,6 +594,9 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 		return fmt.Errorf("%w: no parent control state or authority", ErrVRUnavailable)
 	}
 	cand, err := rootregistry.DecodeCandidateV6(candidate)
+	if err != nil && body.Config.Derived() {
+		cand, err = rootregistry.DecodeCandidate(candidate, true)
+	}
 	if err != nil {
 		return errors.Join(rootregistry.ErrH3, err)
 	}
@@ -668,7 +671,7 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 		if err != nil || len(preimage) == 0 {
 			return errors.Join(ErrPosSource, fmt.Errorf("candidate of pending handoff %d unavailable", i), err)
 		}
-		c, err := assignment.DecodeCandidate(preimage)
+		c, err := assignment.DecodeCommittedCandidate(preimage)
 		if err != nil {
 			return errors.Join(ErrPosSource, err)
 		}
