@@ -149,40 +149,40 @@ func TestRetainInstalledUTBForAV2Bundle(t *testing.T) {
 	facts := utb.FromBodyV2(f.Body, f.Proof.Record.ActivationRound)
 
 	x := open()
-	require.NoError(t, x.retainInstalledUTB(1, cfg, f.Proof, facts))
+	require.NoError(t, x.retainInstalledUTB(1, cfg, f.Proof, facts, nil))
 	stored, err := x.utbStore.Entry(2)
 	require.NoError(t, err)
 	want, _ := successor.EntryID()
 	got, _ := stored.EntryID()
 	require.Equal(t, want, got)
 	require.NoError(t, stored.VerifySuccessor(genesis))
-	require.NoError(t, x.retainInstalledUTB(1, cfg, f.Proof, facts), "idempotent")
+	require.NoError(t, x.retainInstalledUTB(1, cfg, f.Proof, facts, nil), "idempotent")
 
 	t.Run("not a UTB epoch: nothing to retain", func(t *testing.T) {
 		y := open()
-		require.NoError(t, y.retainInstalledUTB(1, votesig.Config{Scheme: votesig.SchemeLegacy}, f.Proof, facts))
+		require.NoError(t, y.retainInstalledUTB(1, votesig.Config{Scheme: votesig.SchemeLegacy}, f.Proof, facts, nil))
 		require.EqualValues(t, 1, y.utbStore.Tip().Epoch)
 	})
 	t.Run("another activation round than the record's", func(t *testing.T) {
 		bad := utb.FromBodyV2(f.Body, f.Proof.Record.ActivationRound+1)
 		y := open()
-		require.ErrorIs(t, y.retainInstalledUTB(1, cfg, f.Proof, bad), ErrUTBMismatch)
+		require.ErrorIs(t, y.retainInstalledUTB(1, cfg, f.Proof, bad, nil), ErrUTBMismatch)
 		require.EqualValues(t, 1, y.utbStore.Tip().Epoch)
 	})
 	t.Run("another body", func(t *testing.T) {
 		body := f.Body
 		body.StateSummary = bytes.Repeat([]byte{9}, 32)
 		y := open()
-		require.ErrorIs(t, y.retainInstalledUTB(1, cfg, f.Proof, utb.FromBodyV2(body, f.Proof.Record.ActivationRound)), ErrUTBMismatch)
+		require.ErrorIs(t, y.retainInstalledUTB(1, cfg, f.Proof, utb.FromBodyV2(body, f.Proof.Record.ActivationRound), nil), ErrUTBMismatch)
 	})
 	t.Run("no store", func(t *testing.T) {
-		require.ErrorIs(t, (&ConsensusManager{}).retainInstalledUTB(1, cfg, f.Proof, facts), ErrUTBStoreMissing)
+		require.ErrorIs(t, (&ConsensusManager{}).retainInstalledUTB(1, cfg, f.Proof, facts, nil), ErrUTBStoreMissing)
 	})
 	t.Run("a proof with no endorsement", func(t *testing.T) {
 		p := f.Proof
 		qc := *p.CommitQC
 		qc.UTB = nil
 		p.CommitQC = &qc
-		require.ErrorIs(t, open().retainInstalledUTB(1, cfg, p, facts), ErrUTBMismatch)
+		require.ErrorIs(t, open().retainInstalledUTB(1, cfg, p, facts, nil), ErrUTBMismatch)
 	})
 }

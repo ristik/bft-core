@@ -416,11 +416,37 @@ func (h *History) endorsed(prior Entry, tb *types.RootTrustBaseV1, endorsement *
 			return nil, fmt.Errorf("trust-base entry of epoch %d: %w", prior.epoch, err)
 		}
 	}
-	entry, err := utb.BuildUnsigned(prev, utb.FromProjection(tb))
+	facts := utb.FromProjection(tb)
+	if h.protocol.Checkpoint() {
+		commitment, err := endorsedCommitment(endorsement)
+		if err != nil {
+			return nil, fmt.Errorf("trust-base entry of epoch %d: %w", tb.Epoch, err)
+		}
+		facts.StateHash = commitment
+	}
+	entry, err := utb.BuildUnsigned(prev, facts)
 	if err != nil {
 		return nil, fmt.Errorf("trust-base entry of epoch %d: %w", tb.Epoch, err)
 	}
 	return entry, handoff.CheckEndorsedEntry(endorsement, entry)
+}
+
+// endorsedCommitment is the 32-byte state commitment of the strictly decoded endorsed entry, on a chain of the checkpoint profile (ProtocolConfig.Checkpoint).
+// A history holds the verified body and both proofs but no state at H, so it cannot derive the descriptor: it takes only this field from the signed bytes
+// and derives every other field itself, and the whole entry is then compared with the endorsement, predecessor link included. The entry it keeps is an
+// unopened commitment: it says that the old committee endorsed it, never what it commits to, and the body's state summary never stands in for it.
+func endorsedCommitment(endorsement *rctypes.UTBCertificate) ([]byte, error) {
+	if endorsement == nil {
+		return nil, fmt.Errorf("%w: no endorsement of the successor entry", ErrActivation)
+	}
+	signed, err := types.DecodeRootTrustBaseV2(endorsement.Unsigned)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the endorsed entry: %w", ErrActivation, err)
+	}
+	if len(signed.StateHash) != 32 {
+		return nil, fmt.Errorf("%w: the endorsed entry's state commitment is %d bytes", ErrActivation, len(signed.StateHash))
+	}
+	return bytes.Clone(signed.StateHash), nil
 }
 
 // WithV3 appends one V3 epoch. An activation is minted only from a record the previous epoch's committee committed: the

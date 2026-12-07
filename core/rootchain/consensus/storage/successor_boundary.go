@@ -80,6 +80,17 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
+	// the checkpoint profile: the descriptor of H's state, with H's actual rounds and the configurations for H's round, can be encoded. The predecessor
+	// link is not state: the voter derives the whole entry from its verified predecessor before it votes (consensus.checkSuccessorEntry).
+	if checkpointProfile(authority) {
+		state, err := checkpointStateOf(h, configs)
+		if err == nil {
+			err = state.Check()
+		}
+		if err != nil {
+			return nil, errors.Join(ErrCheckpointState, err)
+		}
+	}
 	preimage, err := retainedCommittedPreimage(candidates, record.NextBodyID)
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)

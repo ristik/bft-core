@@ -118,6 +118,11 @@ func (c ProtocolConfig) StandingConsent() bool {
 	return c.Derived() && c.QuorumProfile == QuorumProfileCheckpointConsent
 }
 
+// Checkpoint reports whether the pinned tuple is the amended revision 4, whose successor trust-base entries commit to the checkpoint descriptor of the
+// handoff (docs/design/utb-checkpoint-v2.md) and not to the body's state summary. It is the same tuple as StandingConsent: the two land as one release
+// profile.
+func (c ProtocolConfig) Checkpoint() bool { return c.StandingConsent() }
+
 // UTBFinal reports whether the tuple's epochs endorse the successor entry only once the handoff is final (votesig.Config.UTBFinal).
 func (c ProtocolConfig) UTBFinal() bool { return c.UTB() && c.VoteCodec == votesig.EnvelopeUTBFinal }
 

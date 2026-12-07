@@ -88,7 +88,7 @@ func (x *ConsensusManager) InstallEpochBundle(incoming handoffdelivery.Bundle) (
 			return nil, fmt.Errorf("successor lineage differs from installed body: %w", err)
 		}
 	}
-	if err := x.retainInstalledUTB(proof.Record.Epoch, oldSigning, proof, utb.FromBodyV2(body, g.Start)); err != nil {
+	if err := x.retainInstalledUTB(proof.Record.Epoch, oldSigning, proof, utb.FromBodyV2(body, g.Start), nil); err != nil {
 		return nil, fmt.Errorf("signed trust-base entry: %w", err)
 	}
 	newTrust, err := x.trustBaseStore.InstallV2Projection(projected)

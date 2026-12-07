@@ -2,7 +2,8 @@
 // strict codec, and the verification from an entry down to the EVM block and state root the handoff froze. The normative text is
 // docs/design/utb-checkpoint.md; the shared vectors are testvectors/utb-checkpoint.
 //
-// The package is pure: it reads no store, clock or network, and no node uses it yet.
+// The package is pure: it reads no store, clock or network. Successor is the one builder of a successor entry that consensus, the installers and
+// the history call.
 package checkpoint
 
 import (
@@ -107,6 +108,19 @@ func (d Descriptor) Validate() error {
 		return bad("epochs %d and %d", d.OldEpoch, d.NextEpoch)
 	case d.OrderedRound == 0 || d.ActivationRound < d.OrderedRound || d.ActivationRound-d.OrderedRound < handoffstate.PipelineDepth:
 		return bad("ordered round %d, activation round %d", d.OrderedRound, d.ActivationRound)
+	}
+	return d.validateShard()
+}
+
+// validateShard checks the fields read from the frozen shard's leaf, the part of Validate that a Prepare or Freeze can check before H exists.
+func (d Descriptor) validateShard() error {
+	bad := func(format string, a ...any) error {
+		return fmt.Errorf("%w: "+format, append([]any{ErrValue}, a...)...)
+	}
+	if n := len(d.ShardID); n == 0 || n > maxShardIDBytes {
+		return fmt.Errorf("%w: shard id is %d bytes", ErrLength, n)
+	}
+	switch {
 	case d.Partition == 0 || d.Partition > math.MaxUint32 || reserved(types.PartitionID(d.Partition)):
 		return bad("partition %d", d.Partition)
 	case d.ShardID[len(d.ShardID)-1] == 0:
