@@ -3,6 +3,7 @@ package vrhandofffix
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	"path/filepath"
 
 	"github.com/stretchr/testify/require"
@@ -42,6 +43,16 @@ func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	orch.EnableHandoffProfile()
 	require.NoError(t, orch.InitGenesisShardConfigs(&pdr))
 	require.NoError(t, orch.SetGenesisIdentities(pdr.PartitionID, pdr.ShardID, f.K))
+	if a := f.Acknowledged; a != nil {
+		c, err := assignment.DecodeCommittedCandidate(a.Preimage)
+		require.NoError(t, err)
+		digest := sha256.Sum256(a.Preimage)
+		provenance, err := assignment.Provenance{RecordID: bytes.Repeat([]byte{0x4c}, 32), CandidateDigest: digest[:], RootEpoch: 2, Kind: c.Kind,
+			Preimage: a.Preimage}.Bytes()
+		require.NoError(t, err)
+		require.NoError(t, orch.InstallDerivedShardConfig(a.Conf, provenance))
+		pdr = *a.Conf
+	}
 
 	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "blocks.db"), storage.WithNoSync())
 	require.NoError(t, err)

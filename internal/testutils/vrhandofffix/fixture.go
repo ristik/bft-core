@@ -80,6 +80,15 @@ type Fixture struct {
 	R       vrword.Word
 	// Orchestration is the configuration store of the last root Executor opened.
 	Orchestration *partitions.Orchestration
+	// Acknowledged, when set, is a committed handoff after genesis that the EVM shard's acknowledged epoch was derived by. Root installs
+	// it through the orchestration's derived-configuration path, as the executor does at activation, and certifies the shard at it.
+	Acknowledged *AcknowledgedHandoff
+}
+
+// AcknowledgedHandoff is the installed configuration and the committed candidate preimage of an acknowledged handoff.
+type AcknowledgedHandoff struct {
+	Conf     *types.PartitionDescriptionRecord
+	Preimage []byte
 }
 
 func StakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }

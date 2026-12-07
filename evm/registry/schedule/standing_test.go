@@ -1,14 +1,17 @@
 package vrschedule
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"maps"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -24,12 +27,96 @@ import (
 )
 
 func TestStandingRegistryPreparesAndFreezesWithASilentSuccessor(t *testing.T) {
-	t.Run("ordinary", func(t *testing.T) { testStandingPrepare(t, false) })
-	t.Run("native with reserved custody", func(t *testing.T) { testStandingPrepare(t, true) })
+	t.Run("ordinary", func(t *testing.T) { testStandingPrepare(t, false, ackedGenesis, false) })
+	t.Run("native with reserved custody", func(t *testing.T) { testStandingPrepare(t, true, ackedGenesis, false) })
 }
 
-func testStandingPrepare(t *testing.T, native bool) {
-	f := newRegistryExecutorFixtureOf(t, nil, q3format.Q3ConfigDerived)
+// A native repair whose acknowledged predecessor is not the genesis assignment: custody's session incumbent is the assignment custody last
+// acknowledged, and every root must name the same word from the committed provenance of the acknowledged shard epoch, whatever its kind.
+// The controls seed custody with the other projection (the result-keyed ID for a recovery, the assignment hash for a primary): every root
+// refuses that Prepare, so the comparison is live and keyed by kind.
+func TestStandingNativeRepairAfterANonGenesisAssignment(t *testing.T) {
+	t.Run("after a recovery assignment", func(t *testing.T) { testStandingPrepare(t, true, ackedRecovery, false) })
+	t.Run("after a standing primary", func(t *testing.T) { testStandingPrepare(t, true, ackedStandingPrimary, false) })
+	t.Run("after a recovery assignment, custody keyed by result", func(t *testing.T) { testStandingPrepare(t, true, ackedRecovery, true) })
+	t.Run("after a standing primary, custody keyed by hash", func(t *testing.T) { testStandingPrepare(t, true, ackedStandingPrimary, true) })
+}
+
+type ackedKind int
+
+const (
+	ackedGenesis ackedKind = iota
+	ackedRecovery
+	ackedStandingPrimary
+)
+
+// acknowledgedHandoff is a committed handoff of the incumbent committee K that installed shard epoch 1 and was acknowledged, with the
+// assignment ID custody's ordered record path stored as lastAckedAssignment for it: the Ack of a primary session advances custody to the
+// session's PrimaryAssignmentID(result); the RecoveryAck carries the root's ackVR projection, the candidate's AssignmentID. other is the
+// projection of the other kind.
+func acknowledgedHandoff(t *testing.T, f *vrhandofffix.Fixture, kind ackedKind) (_ *vrhandofffix.AcknowledgedHandoff, custody, other vrword.Word) {
+	conf := *f.RC.Installed
+	conf.PartitionParams = maps.Clone(conf.PartitionParams)
+	conf.PartitionParams[epochtrust.CouplingParam] = "true"
+	conf.Epoch, conf.EpochStart = 1, 5
+	succ := conf
+	succ.EpochStart = 0
+	raw, err := types.Cbor.Marshal(&succ)
+	require.NoError(t, err)
+	var roots []epochtrust.RootMember
+	var bindings []epochtrust.Binding
+	for _, k := range f.K {
+		roots = append(roots, epochtrust.RootMember{NodeID: k.RootNodeID, Key: k.RootKey, Weight: k.Weight})
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: k.RootNodeID, EVMNodeID: k.EVMNodeID})
+	}
+	previous := vrword.Keccak([]byte("previous result"))
+	c := assignment.Candidate{Version: assignment.CandidateVersion, Network: vrhandofffix.Network, Predecessor: bytes.Repeat([]byte{0x21}, 32),
+		RootMembers: roots, Assignment: raw, Bindings: bindings, Identities: slices.Clone(f.K),
+		Authorization: &assignment.Authorization{Network: vrhandofffix.Network, ResultID: previous[:], K: slices.Clone(f.K)}}
+	var preimage []byte
+	switch kind {
+	case ackedRecovery:
+		c.Kind, c.ReplacedAssignment = assignment.KindRecovery, bytes.Repeat([]byte{0x7e}, 32)
+		preimage, err = c.Encode()
+		require.NoError(t, err)
+		custody, err = c.AssignmentID()
+		require.NoError(t, err)
+		other = possign.PrimaryAssignmentID(previous)
+	case ackedStandingPrimary:
+		c.Kind = assignment.KindPrimary
+		refs := make([]assignment.StandingReference, len(c.Identities))
+		for i := range refs {
+			refs[i] = assignment.StandingReference{Version: 1, Digest: vrword.Keccak([]byte("offer"), []byte{byte(i)})}
+		}
+		preimage, err = assignment.StandingCandidate{Candidate: c, SourceRef: previous[:], References: refs}.Encode()
+		require.NoError(t, err)
+		custody = possign.PrimaryAssignmentID(previous)
+		other, err = c.AssignmentID()
+		require.NoError(t, err)
+	default:
+		t.Fatalf("no acknowledged handoff of kind %d", kind)
+	}
+	decoded, err := assignment.DecodeCommittedCandidate(preimage)
+	require.NoError(t, err)
+	require.Equal(t, c.Kind, decoded.Kind)
+	require.NotEqual(t, custody, other)
+	return &vrhandofffix.AcknowledgedHandoff{Conf: &conf, Preimage: preimage}, custody, other
+}
+
+func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bool) {
+	tuple := q3format.Q3ConfigDerived
+	var custodyIncumbent *vrword.Word
+	f := newRegistryExecutorFixtureWith(t, nil, tuple, func(f *vrhandofffix.Fixture) {
+		if acked == ackedGenesis {
+			return
+		}
+		var w, other vrword.Word
+		f.Acknowledged, w, other = acknowledgedHandoff(t, f, acked)
+		if mismatch {
+			w = other
+		}
+		custodyIncumbent = &w
+	})
 	f.Dep.StandingConsent = true
 	f.RC.Deployment = f.Dep
 	f.intents.Deployment = f.Dep
@@ -71,8 +158,14 @@ func testStandingPrepare(t *testing.T, native bool) {
 	}
 	registry.Storage[vrschema.StandingRosterSlot(f.R)] = roster
 	if native {
-		_, incumbent, err := f.Orchestration.AcknowledgedIdentities(f.RC.Installed.PartitionID, f.RC.Installed.ShardID, 0)
-		require.NoError(t, err)
+		var incumbent vrword.Word
+		if custodyIncumbent != nil {
+			incumbent = *custodyIncumbent
+		} else {
+			// the genesis assignment, which custody's genesis acknowledges under the root's assignment hash
+			_, incumbent, err = f.Orchestration.AcknowledgedIdentities(f.RC.Installed.PartitionID, f.RC.Installed.ShardID, 0)
+			require.NoError(t, err)
+		}
 		active := [20]byte{3}
 		registry.Storage[vrschema.VRSlot(vrschema.SlotActiveModule)] = vrword.AddrWord(active)
 		h, err := (vrschema.Holder{Holder: custody.Addr, CodeHash: custody.CodeHash, Module: active}).Words()
@@ -139,12 +232,23 @@ func testStandingPrepare(t *testing.T, native bool) {
 		require.ErrorIs(t, err, storage.ErrPrepareSuccessor)
 		require.NoError(t, f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, nil), nil), "ordinary certification can continue")
 	}
+	if mismatch {
+		err = f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, step.Records), nil)
+		require.ErrorIs(t, err, storage.ErrPrepareSuccessor)
+		require.ErrorContains(t, err, "native reservation names a different acknowledged custody assignment")
+		return
+	}
 	prepared := f.add(t, vrhandofffix.Child(f.parent, 1_010, step.Records))
 	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "freeze", step.Kind)
 	endorsed := f.add(t, vrhandofffix.Child(prepared, 1_020, step.Records))
 	require.Equal(t, "endorsed", endorsed.ShardState.Control.Phase)
+	if acked != ackedGenesis {
+		// The custody comparison runs at the Prepare and the Freeze. The commit's successor request authority needs the verified activation
+		// history of epoch 1, which this fixture installs as configuration and provenance only.
+		return
+	}
 	step, err = LeaderRecords(plan, endorsed, 13, f.shard, witness, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "commit", step.Kind)

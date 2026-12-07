@@ -42,7 +42,17 @@ func newRegistryExecutorFixtureWithLimits(t *testing.T, limits *vrschema.Committ
 
 func newRegistryExecutorFixtureOf(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *registryExecutorFixture {
 	t.Helper()
+	return newRegistryExecutorFixtureWith(t, limits, tuple, nil)
+}
+
+// newRegistryExecutorFixtureWith is newRegistryExecutorFixtureOf with setup run on the protocol fixture before the root stores are written.
+func newRegistryExecutorFixtureWith(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig,
+	setup func(*vrhandofffix.Fixture)) *registryExecutorFixture {
+	t.Helper()
 	f := vrhandofffix.New(t)
+	if setup != nil {
+		setup(f)
+	}
 	f.BC.Config = tuple(vrhandofffix.Network, f.RC.Genesis)
 	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,
 		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak([]byte("seal code"))}
