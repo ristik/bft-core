@@ -236,7 +236,9 @@ def join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, shard_epoc
         result = r.view_text(rec.deployment['election'], 'openResult()(bytes32)').strip()
         return result if int(result, 16) else None
 
-    missed_result = r.wait('an election reserved before the joiner bonds', reserved, 900, every=5)
+    # Budget one configured interval plus startup and progress slack. The short track keeps its 900 s budget.
+    reservation_budget = max(900, r.manifest['pos']['cadence_seconds'] + 600)
+    missed_result = r.wait('an election reserved before the joiner bonds', reserved, reservation_budget, every=5)
     r.expect(rec.root_view(live)['activeEpoch'] == epoch, 'the bond was held past reservation in the starting root epoch', missed_result)
 
     mounts = [(auth, '/home/authority')]
