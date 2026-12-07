@@ -108,6 +108,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		Signer:          signer,
 		Opener:          opener,
 		Member:          member,
+		HoldFreeze:      devFreezeHold(home),
 		ShardStaged:     shard,
 		ShardStampPath:  filepath.Join(home, "vr-shard-stamp"),
 	})

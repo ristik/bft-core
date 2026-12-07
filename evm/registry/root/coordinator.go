@@ -69,6 +69,8 @@ type VRHandoffConfig struct {
 	// Member, when set, makes this node do every successor-member step itself (VT-09, design 5.3.3): its sticky possession proof, its
 	// readiness over a verified assembly with the support commitments, the staging and the pre-connection; no host-side drive.
 	Member *VRMemberConfig
+	// HoldFreeze is a development rehearsal hook that suppresses only local Freeze proposals.
+	HoldFreeze func() bool
 }
 
 // VRMemberConfig is this node's member participation: its EVM key (the possession proof), the file its signed state persists in and the
@@ -872,6 +874,9 @@ func (v *Coordinator) PlanVRRecordsForRound(round uint64, parent *storage.Execut
 }
 
 func (v *Coordinator) allowVRProposal(round uint64, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert, step vrschedule.LeaderStep, plan vrschedule.PreparePlan) bool {
+	if step.Kind == "freeze" && v.cfg.HoldFreeze != nil && v.cfg.HoldFreeze() {
+		return false
+	}
 	control := parent.ShardState.Control
 	if step.Kind == "prepare" {
 		// the planned certificate's intent must still be the one derivable at this parent (it may have died for a reason the epoch and
