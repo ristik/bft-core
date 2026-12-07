@@ -465,8 +465,7 @@ func requireSuccessorEntries(t *testing.T, c *rulesCluster, amended bool) {
 		require.NoError(t, err)
 		require.Equal(t, bytes.Repeat([]byte{5}, 32), opened.BlockHash[:], "N is the EVM block the Prepare froze (liveCheckpoint)")
 		require.Equal(t, []byte(r.cm.epochAnchor.StateRoot), opened.HandoffRoot[:])
-		proof := struct{ Record handoffstate.OrderedHandoffRecord }{verified.Record}
-		require.Equal(t, proof.Record.ActivationRound, entry.EpochStart)
+		require.Equal(t, verified.Record.ActivationRound, entry.EpochStart)
 	}
 }
 
