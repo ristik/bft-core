@@ -28,15 +28,16 @@ import (
 
 // OutputState is what VR proves about one result R at a certified EVM state: V+0 to V+4, V+6 and outputs[R].
 type OutputState struct {
-	ResultID    vrword.Word
-	Network     vrword.Word
-	OpenOutput  vrword.Word
-	LastAcked   vrword.Word
-	PendingPair vrword.Word
-	Limits      vrschema.CommitteeLimits
-	Status      vrschema.Status
-	Output      vrschema.OutputRecord
-	Standing    []assignment.StandingReference
+	ResultID               vrword.Word
+	Network                vrword.Word
+	OpenOutput             vrword.Word
+	LastAcked              vrword.Word
+	PendingPair            vrword.Word
+	Limits                 vrschema.CommitteeLimits
+	Status                 vrschema.Status
+	Output                 vrschema.OutputRecord
+	Standing               []assignment.StandingReference
+	NativeCustodyIncumbent vrword.Word
 }
 
 // AuthorizationWord is the Authorization field a proven output digest maps to: the word itself, or REGISTRY_NATIVE for a zero word. A

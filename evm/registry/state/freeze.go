@@ -45,6 +45,18 @@ func (a Authority) VerifyOutput(fv handoffview.FreezeV5, stateRoot [32]byte, evm
 	if err != nil {
 		return out, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
 	}
+	if state.NativeCustodyIncumbent != (vrword.Word{}) {
+		if facts.CustodyIncumbent == nil {
+			return out, fmt.Errorf("%w: native custody incumbent unavailable", storage.ErrVRFreeze)
+		}
+		incumbent, err := facts.CustodyIncumbent()
+		if err != nil {
+			return out, errors.Join(storage.ErrVRFreeze, err)
+		}
+		if state.NativeCustodyIncumbent != incumbent {
+			return out, fmt.Errorf("%w: native reservation names a different acknowledged custody assignment", storage.ErrVRFreeze)
+		}
+	}
 	verified, err := vradmit.VerifyRegistryOutput(vradmit.Admission{
 		Deployment: facts.Deployment, Candidate: cand, State: state, Acknowledged: facts.Acknowledged, Resolved: facts.Resolved,
 		Verify: facts.Verify, Lifecycle: facts.Lifecycle, Fold: facts.Fold, Acked: facts.Acked, EVMAcked: facts.EVMAcked,
