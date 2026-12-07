@@ -22,6 +22,7 @@ def run(r, *, abort=False):
     transport = recovery.transport
     trust = r.previous_trust_base()
     weights, threshold = handoff_ops.incumbent_quorum(transport, transport.entities, trust)
+    election_wait = 600 + (r.manifest.get('pos') or {}).get('cadence_seconds', 0)
     silent = max(weights)
     live = {i: weight for i, weight in weights.items() if i != silent}
     observer = min(live)
@@ -49,15 +50,19 @@ def run(r, *, abort=False):
             created.append(marker)
         r.compose('stop', service)
         r.expect(r.q3_status(silent, transport) is None, 'the silent successor has stopped answering')
+        retry = None
         if abort:
-            aborted_attempt(r, transport, observer, context, root_epoch, live, threshold, word)
+            retry = aborted_attempt(r, transport, observer, context, root_epoch, live, threshold, word, election_wait)
             for marker in created:
                 marker.unlink()
             created.clear()
 
         target = root_epoch + 1
         activation = r.wait(f'the verified activation of epoch {target}',
-                            lambda: recovery.activation_record(observer, target), 600, every=1)
+                            lambda: recovery.activation_record(observer, target), election_wait)
+        if retry:
+            r.expect(activation['v3BodyId'].removeprefix('0x') == retry[1].removeprefix('0x'),
+                     'the verified activation installs the retried body')
         silent_id = transport.root_node_id(silent)
         r.expect(silent_id not in {signer['nodeId'] for signer in activation['commit']['signers']},
                  'the verified activation quorum excludes the silent root')
@@ -74,6 +79,8 @@ def run(r, *, abort=False):
                  'the new trust base keeps the full roster, including the silent successor')
         result = r.wait('VR acknowledges the result',
                         lambda: (rid := word(REGISTRY, 'lastAcked()')) and rid != previous_result and rid, 90)
+        if retry:
+            r.expect(result == retry[0], 'acknowledgement resolves the same result that was retried')
         assignment_domain = r.cast_run('keccak', 'unicity.p85.primary-assignment')
         assignment_id = r.cast_run('keccak', assignment_domain + result[2:])
         r.wait('custody acknowledges the same result',
@@ -89,7 +96,7 @@ def run(r, *, abort=False):
         r.compose('start', service)
 
 
-def aborted_attempt(r, transport, observer, context, epoch, weights, threshold, word):
+def aborted_attempt(r, transport, observer, context, epoch, weights, threshold, word, election_wait):
     def prepared(after=-1):
         staged = (r.q3_status(observer, transport) or {}).get('staged') or {}
         if staged.get('attempt') is None or staged['attempt'] <= after:
@@ -101,7 +108,7 @@ def aborted_attempt(r, transport, observer, context, epoch, weights, threshold, 
         status, body = transport.post(observer, '/api/v1/handoff/abort/status', json.dumps(wire).encode())
         return target if status == 200 and json.loads(body)['state'] == 'pending' else None
 
-    first = r.wait('the root certifies Prepare with the vrdev Freeze hold', prepared, 300, every=1)
+    first = r.wait('the root certifies Prepare with the vrdev Freeze hold', prepared, election_wait)
     result = word(REGISTRY, 'openOutput()')
     r.expect(result and result != ZERO, 'Prepare froze a published result')
     before_abort = int(r.ureth(observer, 'eth_blockNumber'), 16)
@@ -121,3 +128,4 @@ def aborted_attempt(r, transport, observer, context, epoch, weights, threshold, 
     (r.evh() / 'standing-abort.json').write_text(json.dumps({
         'record': record, 'aborted': first, 'retried': second, 'result': result,
     }, indent=2) + '\n')
+    return result, second['nextBodyId']
