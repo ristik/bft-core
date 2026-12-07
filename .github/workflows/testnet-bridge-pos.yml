@@ -51,8 +51,11 @@ jobs:
           E
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: true
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: The cache key of the node images' build (the same inputs, and so the same key, as testnet-rehearsal's image build)
         id: key
         run: python3 scripts/ci/rehearsal-bundle.py key | tee -a "$GITHUB_OUTPUT"

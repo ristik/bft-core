@@ -72,8 +72,11 @@ jobs:
           E
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: true
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: The cache key of this build (pins.json, the Dockerfiles and their inputs, the build scripts, the toolchains, the runner image)
         id: key
         run: python3 scripts/ci/rehearsal-bundle.py key | tee -a "$GITHUB_OUTPUT"
@@ -169,7 +172,7 @@ jobs:
           E
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: false   # nothing is built here; generate.py reads the tools' build info with go version -m
       - uses: ./.github/actions/foundry   # Foundry v1.8.1 (digest-pinned archive): cast, offline signing of the rehearsal's transactions
       - uses: actions/download-artifact@v4
@@ -240,7 +243,7 @@ jobs:
           E
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: false   # nothing is built here; generate.py reads the tools' build info with go version -m
       - uses: actions/checkout@v4
         with:
@@ -324,7 +327,7 @@ jobs:
           E
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: false   # nothing is built here; generate.py reads the tools' build info with go version -m
       - uses: actions/checkout@v4
         with:

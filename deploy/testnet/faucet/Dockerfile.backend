@@ -1,4 +1,4 @@
-FROM golang:1.24.13-alpine3.22@sha256:3641e0d9b931dc4f2f185dcd669c4679670e9277c8166a838ddb98a2d4389cb5 AS build
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 WORKDIR /src
 ADD https://codeload.github.com/chainflag/eth-faucet/tar.gz/e7572628addc86c634d8acc3a61d5899667f0e33 /tmp/upstream.tgz
 RUN echo 'd25a539edeaa61e29b26bdc3e45d9d23aec7601acbc0e4251e3c7285c9cd6af2  /tmp/upstream.tgz' | sha256sum -c - \

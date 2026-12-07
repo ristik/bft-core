@@ -73,7 +73,7 @@
   },
   "toolchains": {
     "rust": "1.97.1",
-    "go": "1.25.14",
+    "go": "1.27.4",
     "node": "22",
     "foundry": {
       "version": "1.8.1",
