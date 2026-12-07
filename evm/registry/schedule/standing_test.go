@@ -104,7 +104,7 @@ func acknowledgedHandoff(t *testing.T, f *vrhandofffix.Fixture, kind ackedKind) 
 }
 
 func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bool) {
-	tuple := q3format.Q3ConfigDerived
+	tuple := q3format.Q3ConfigCheckpointConsent
 	var custodyIncumbent *vrword.Word
 	f := newRegistryExecutorFixtureWith(t, nil, tuple, func(f *vrhandofffix.Fixture) {
 		if acked == ackedGenesis {
