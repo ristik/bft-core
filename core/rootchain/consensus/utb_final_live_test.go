@@ -117,12 +117,15 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 		weights []uint64
 		timeout uint64 // the old epoch has timed out through this round when the roots start
 		derived bool   // protocol revision 4
+		amended bool   // the amended revision 4: the entry commits to the checkpoint descriptor
 		age     uint64 // seconds since the final handoff
 	}{"weights 6,1,1,1": {}, "weights 3,2,2,2": {weights: []uint64{3, 2, 2, 2}}, "endorsed in rounds after the successor's start": {timeout: 40},
-		"revision 4": {derived: true}, "revision 4, three weeks after the handoff": {derived: true, age: 21 * 24 * 3600}, "revision 4, endorsed in rounds after the successor's start": {derived: true, timeout: 40}} {
+		"revision 4": {derived: true}, "revision 4, three weeks after the handoff": {derived: true, age: 21 * 24 * 3600}, "revision 4, endorsed in rounds after the successor's start": {derived: true, timeout: 40},
+		"amended revision 4": {amended: true}, "amended revision 4, weights 3,2,2,2": {amended: true, weights: []uint64{3, 2, 2, 2}},
+		"amended revision 4, endorsed in rounds after the successor's start": {amended: true, timeout: 40}} {
 		t.Run(name, func(t *testing.T) {
 			fetch := &peerFetch{replicas: map[peer.ID]*q3Replica{}}
-			c := newQ3LiveWith(t, q3fixture.Options{UTBFinal: true, Derived: tc.derived, Weights: tc.weights, Age: tc.age}, func(_ int, r *q3Replica) {
+			c := newQ3LiveWith(t, q3fixture.Options{UTBFinal: true, Derived: tc.derived, Checkpoint: tc.amended, Weights: tc.weights, Age: tc.age}, func(_ int, r *q3Replica) {
 				r.tune = func(p *Parameters) { p.LocalTimeout = time.Second }
 				r.switchFor = func(r *q3Replica) EpochSwitch {
 					return &Q3EpochSwitch{Runtime: r.rt, Bundle: liveEvidence(r), Fetch: fetch.fetch}

@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -184,5 +185,48 @@ func TestRetainInstalledUTBForAV2Bundle(t *testing.T) {
 		qc.UTB = nil
 		p.CommitQC = &qc
 		require.ErrorIs(t, open().retainInstalledUTB(1, cfg, p, facts, nil), ErrUTBMismatch)
+	})
+}
+
+// The amended revision 4: the installer derives the whole successor entry from the verified snapshot of H in the package and compares it with the
+// endorsement before anything is installed; a restart that finds the entry missing derives it again from the journal's package (RestoreVerifiedEpoch).
+func TestCheckpointInstallAndRestoreDeriveTheEntryFromTheSnapshot(t *testing.T) {
+	w := newUTBWorldOf(t, q3fixture.Options{UTBFinal: true, Checkpoint: true})
+	require.True(t, w.history.Protocol().Checkpoint())
+	open := func(t *testing.T) *q3Replica {
+		r := newQ3Replica(t, w.f, w.f.NewNodes[0])
+		r.mustOpen(true) // with its Q3 runtime, which a root of a final-handoff chain always has (bindSigningRule)
+		t.Cleanup(r.close)
+		r.manager.utbStore = w.store(t)
+		require.NotNil(t, r.manager.q3, "the installer knows its chain's profile from the pinned tuple")
+		return r
+	}
+	t.Run("install", func(t *testing.T) {
+		r := open(t)
+		ctx := context.Background()
+		require.NoError(t, r.rt.Recover(ctx))
+		require.NoError(t, r.rt.Activate(ctx, r.bundle()), "the runtime's activation runs the installer")
+		stored, err := r.manager.utbStore.Entry(2)
+		require.NoError(t, err)
+		require.Len(t, stored.StateHash, 32)
+		require.NotEqual(t, w.f.Body.StateSummary, []byte(stored.StateHash), "the descriptor's hash, not the summary")
+		unsigned, err := stored.SigBytes()
+		require.NoError(t, err)
+		require.Equal(t, []byte(w.f.Proof.Endorsement.UTB.Unsigned), unsigned)
+	})
+	t.Run("no snapshot of H", func(t *testing.T) {
+		r := open(t)
+		_, err := r.manager.InstallVerifiedEpoch(w.entry, w.f.Proof, nil, nil)
+		require.ErrorIs(t, err, ErrNoCheckpoint)
+		require.EqualValues(t, 1, r.manager.utbStore.Tip().Epoch, "nothing was retained")
+	})
+	t.Run("restore after a restart", func(t *testing.T) {
+		r := open(t)
+		require.NoError(t, r.manager.RestoreVerifiedEpoch(w.entry, w.f.Proof, w.f.Snapshot, nil))
+		require.EqualValues(t, 2, r.manager.utbStore.Tip().Epoch, "the missing entry is derived again from the package")
+		require.NoError(t, r.manager.RestoreVerifiedEpoch(w.entry, w.f.Proof, w.f.Snapshot, nil), "idempotent")
+		fresh := open(t)
+		require.ErrorIs(t, fresh.manager.RestoreVerifiedEpoch(w.entry, w.f.Proof, nil, nil), ErrNoCheckpoint, "the package's snapshot is needed")
+		require.EqualValues(t, 1, fresh.manager.utbStore.Tip().Epoch)
 	})
 }
