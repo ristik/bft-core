@@ -705,14 +705,17 @@ func verifySuccessorState(fc FreezeCompanion, si *ShardInfo, installed *types.Pa
 		if err := verifyOperatorCommitment(fc, v3); err != nil {
 			return errors.Join(ErrHandoffRecord, err)
 		}
-		// The legacy root-only companion carries no EVM binding: on a chain that requires coupling it must not change
-		// the committee (it could otherwise add a root entity without its delegated EVM key).
-		if trust.CouplingRequired(installed) {
+		// Root-only continuations carry no authenticated registry binding.
+		standingRequired := v3 != nil && v3.Derived()
+		if standingRequired || trust.CouplingRequired(installed) {
 			next, membersErr := rootOnlySuccessorMembers(fc, v3)
 			if membersErr != nil {
 				return errors.Join(ErrHandoffRecord, membersErr)
 			}
 			if !assignment.SameCommittee(next, currentRoot) {
+				if standingRequired {
+					return errors.Join(ErrHandoffRecord, trust.ErrStandingConsent)
+				}
 				return errors.Join(ErrHandoffRecord, trust.ErrCoupling)
 			}
 		}
@@ -724,6 +727,9 @@ func verifySuccessorState(fc FreezeCompanion, si *ShardInfo, installed *types.Pa
 	candidate, err := assignment.DecodeCandidate(fc.Preimage)
 	if err != nil {
 		return errors.Join(ErrHandoffRecord, err)
+	}
+	if v3 != nil && v3.Derived() && candidate.Kind != assignment.KindRecovery {
+		return errors.Join(ErrHandoffRecord, trust.ErrStandingConsent)
 	}
 	succ, err := candidate.Successor()
 	if err != nil {
