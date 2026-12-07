@@ -3,9 +3,9 @@ package vrregistration
 import (
 	"bytes"
 	"errors"
-	"math/big"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	dcrsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
+	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	"github.com/libp2p/go-libp2p/core/peer"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
@@ -96,8 +96,16 @@ func StandingPeerKey(s string) ([]byte, error) {
 }
 
 func verifyStandingKey(message vrword.Word, rawKey, sig []byte) bool {
-	pub, err := ethcrypto.DecompressPubkey(rawKey)
-	return err == nil && VerifyStandingOwner(message, ethcrypto.PubkeyToAddress(*pub), sig) == nil
+	if len(rawKey) != dcrsecp.PubKeyBytesLenCompressed {
+		return false
+	}
+	pub, err := dcrsecp.ParsePubKey(rawKey)
+	return err == nil && VerifyStandingOwner(message, standingAddress(pub), sig) == nil
+}
+
+func standingAddress(pub *dcrsecp.PublicKey) [20]byte {
+	hash := vrword.Keccak(pub.SerializeUncompressed()[1:])
+	return [20]byte(hash[12:])
 }
 
 // VerifyStandingOwner supplies the owner authorization for a genesis offer.
@@ -105,14 +113,16 @@ func VerifyStandingOwner(message vrword.Word, owner [20]byte, sig []byte) error 
 	if owner == ([20]byte{}) || len(sig) != 65 || (sig[64] != 27 && sig[64] != 28) {
 		return ErrStandingProof
 	}
-	sig = bytes.Clone(sig)
-	sig[64] -= 27
-	r, s := new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:64])
-	if !ethcrypto.ValidateSignatureValues(sig[64], r, s, true) {
+	var r, s dcrsecp.ModNScalar
+	if r.SetByteSlice(sig[:32]) || r.IsZero() || s.SetByteSlice(sig[32:64]) || s.IsZero() || s.IsOverHalfOrder() {
 		return ErrStandingProof
 	}
-	pub, err := ethcrypto.SigToPub(message[:], sig)
-	if err != nil || ethcrypto.PubkeyToAddress(*pub) != owner {
+	// The Ethereum v value is already the compact header for an uncompressed key.
+	var compact [65]byte
+	compact[0] = sig[64]
+	copy(compact[1:], sig[:64])
+	pub, _, err := dcrecdsa.RecoverCompact(compact[:], message[:])
+	if err != nil || standingAddress(pub) != owner {
 		return ErrStandingProof
 	}
 	return nil
