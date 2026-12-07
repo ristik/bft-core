@@ -213,14 +213,28 @@ The four hashes are 32 bytes, `frozenID`, `nextBodyID` and `successorTRHash` not
 
 ### 10.5 The control state
 
+The committed control leaf’s value at H in revision 4 is SHA-256 of these
+canonical CBOR bytes.
+
 ```text
-control = CBOR(["UNICITY_ROOT_HANDOFF_STATE", 1, network, oldEpoch, predecessorBodyID, attempt, "committed", orderedRound,
-                record, previousControlDigest, frozenParent, ...])
+control = CBOR(["UNICITY_ROOT_HANDOFF_STATE", 1, network, oldEpoch, predecessorBodyID, attempt,
+                "committed", orderedRound, record, previousControlDigest,
+                frozenParent, pos, unackedParent, vr, primaryResult, candidateDigest,
+                [1, commitDeadlineRounds, commitExpiryRound, protectedBlocks], freezeCompanionHash])
 ```
 
-- Element 8 is the record of 10.4 as a byte string, element 9 is 32 bytes. Network, epoch, predecessor, attempt and ordered round are the record's.
-- Element 10, `frozenParent`, is the block hash N that Prepare bound. It must be `IR.blockHash`.
-- The optional elements after it are defined in [D4](d4-epoch-handoff-state-machine.md), section 1. A verifier of the checkpoint hashes them and does not interpret them.
+Element 8 is the record of §10.4 as a byte string. Element 9 is a 32-byte
+digest. Network, epoch, predecessor, attempt and ordered round are the
+record's. Frozen parent is the block hash N that Prepare bound, equal to
+`IR.blockHash`.
+
+All six byte-string slots before the counters stay present. Encode an unset
+slot as the empty byte string. The counters array is mandatory even when
+all three counters are zero, in which case it is `[1, 0, 0, 0]`.
+`freezeCompanionHash` is the 32-byte SHA-256 of the companion bytes admitted
+at Freeze and carried forward unchanged into H. It commits the readiness and
+support witness. The opener authenticates this digest as part of H through
+the control path. Verifying the companion itself is a separate check.
 
 ### 10.6 The tree under handoffRoot
 
@@ -257,7 +271,21 @@ shardConf   = #39008[1, network, partition, shardIDBytes, partitionTypeID, ...] 
 
 ### 10.8 The block header
 
-`header` is the RLP encoding of the block header, a list of strings. Its Keccak-256 hash is `IR.blockHash`. Counted from 0, item 3 is the state root and must be `IR.hash`, item 8 is the number and item 11 the time. Both are at most 8 bytes without a leading zero.
+The supported layout is the paired Cancun header. Decode exactly one
+canonical RLP list of 20 byte strings, in the order below.
+
+| Index | Fields | Shape |
+| --- | --- | --- |
+| 0–6 | Parent hash, ommers hash, beneficiary, state root, transactions root, receipts root, logs bloom | 32, 32, 20, 32, 32, 32 and 256 bytes |
+| 7–11 | Difficulty, number, gas limit, gas used, timestamp | Difficulty is uint256. The others are uint64. |
+| 12–16 | Extra data, mix hash, nonce, base fee, withdrawals root | Extra data is at most 32 bytes. Mix hash is 32 bytes, nonce 8 bytes, base fee uint256 and withdrawals root 32 bytes. |
+| 17–19 | Blob gas used, excess blob gas, parent beacon block root | Two uint64 integers and a 32-byte root |
+
+Integers use minimal unsigned big-endian byte strings, with zero encoded
+as an empty string. Reject a missing field, an additional field or a
+different layout even if its hash is certified. Keccak-256 of the header
+bytes must equal `IR.blockHash` and field 3 must equal `IR.hash`. Report
+fields 8 and 11 as the height and header time.
 
 The ancestry vectors isolate the header-link check with independently
 authenticated endpoints N and M. The intervening headers are ordered
@@ -333,9 +361,13 @@ Both maps have text keys.
 | Map | Keys |
 | --- | --- |
 | recordMap | `Network`, `Epoch`, `Attempt`, `OrderedRound`, `ActivationRound`, `PredecessorBodyID`, `FrozenID`, `NextBodyID`, `SuccessorTRHash`, `Kind` |
-| controlMap | `Network`, `Epoch`, `Attempt`, `OrderedRound`, `PredecessorBodyID`, `Phase`, `RecordBytes`, `PreviousDigest`, `FrozenParent`, and only when not empty or zero: `Pos`, `UnackedParent`, `VR`, `PrimaryResult`, `CandidateDigest`, `CommitDeadlineRounds`, `CommitExpiryRound`, `ProtectedBlocks` |
+| controlMap | `Network`, `Epoch`, `Attempt`, `OrderedRound`, `PredecessorBodyID`, `Phase`, `RecordBytes`, `PreviousDigest`, `FrozenParent`, and only when not empty or zero: `Pos`, `UnackedParent`, `VR`, `PrimaryResult`, `CandidateDigest`, `CommitDeadlineRounds`, `CommitExpiryRound`, `ProtectedBlocks`, `FreezeCompanionHash` (required at revision-4 H) |
 
-`record` and `control` are built from the maps in the order of 10.4 and 10.5. The elements after element 9 of the control state are, in this order, `FrozenParent`, `Pos`, `UnackedParent`, `VR`, `PrimaryResult` and `CandidateDigest`, up to the last one that is not empty. An empty one before it is an empty byte string. If one of the three last integers is not zero, all six are there, followed by `[1, CommitDeadlineRounds, CommitExpiryRound, ProtectedBlocks]`.
+Build `record` and `control` from the maps as in §§10.4–10.5.
+For the historical control encoding, a nonzero counter also requires the
+full six-slot prefix and counters array. With neither counters nor a
+companion hash, the prefix ends at its last nonempty byte string. At
+revision-4 H, the companion hash always forces the full prefix and counters.
 
 The vectors set the optional QC slot to null. The native proof may include
 a QC of round `c` for the same outgoing epoch and root. If present, verify

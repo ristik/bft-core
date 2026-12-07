@@ -192,7 +192,7 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	f.record = handoffstate.OrderedHandoffRecord{Network: network, Epoch: f.epoch, Attempt: 2, OrderedRound: f.ordered, ActivationRound: f.active,
 		PredecessorBodyID: rep(0x61), FrozenID: rep(0x62), NextBodyID: rep(0x63), SuccessorTRHash: trHash, Kind: "commit"}
 	f.control = handoffstate.ControlState{Network: network, Epoch: f.epoch, Attempt: 2, OrderedRound: f.ordered, PredecessorBodyID: rep(0x61), Phase: "committed",
-		RecordBytes: f.record.Bytes(), PreviousDigest: rep(0x64), FrozenParent: bytes.Clone(frozen[:])}
+		RecordBytes: f.record.Bytes(), PreviousDigest: rep(0x64), FrozenParent: bytes.Clone(frozen[:]), FreezeCompanionHash: rep(0x65)}
 	if o.control != nil {
 		o.control(&f.control)
 	}
@@ -320,6 +320,10 @@ func header(stateRoot []byte, number, when uint64) []byte {
 }
 
 func headerWithParent(parent, stateRoot []byte, number, when uint64) []byte {
-	return rlpList(parent, rep(0x72), bytes.Repeat([]byte{0x73}, 20), stateRoot, rep(0x74), rep(0x75), make([]byte, 256), nil, rlpNumber(number),
-		rlpNumber(30_000_000), rlpNumber(21_000), rlpNumber(when), nil, rep(0x76), make([]byte, 8), rlpNumber(7), rep(0x77), nil, nil, rep(0x78))
+	return rlpList(headerFields(parent, stateRoot, number, when)...)
+}
+
+func headerFields(parent, stateRoot []byte, number, when uint64) [][]byte {
+	return [][]byte{parent, rep(0x72), bytes.Repeat([]byte{0x73}, 20), stateRoot, rep(0x74), rep(0x75), make([]byte, 256), nil, rlpNumber(number),
+		rlpNumber(30_000_000), rlpNumber(21_000), rlpNumber(when), nil, rep(0x76), make([]byte, 8), rlpNumber(7), rep(0x77), nil, nil, rep(0x78)}
 }

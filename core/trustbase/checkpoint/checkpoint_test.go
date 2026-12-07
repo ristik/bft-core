@@ -276,8 +276,9 @@ func TestVerifyRefusesACommittedStateThatIsNoCheckpoint(t *testing.T) {
 		"a header and a descriptor with another state root": {o: options{header: header(rep(0x38), blockNumber, blockTime)}, change: func(t *testing.T, f *fixture) {
 			f.resign(t, func(d *checkpoint.Descriptor) { d.StateRoot = rep32(0x38) })
 		}, want: "another input record"},
-		"a header whose number is wider than 64 bits": {o: options{header: rlpList(nil, nil, nil, rep(0x37), nil, nil, nil, nil, append([]byte{1}, make([]byte, 8)...), nil, nil, nil)}, want: "64-bit"},
-		"a header whose time has a leading zero":      {o: options{header: rlpList(nil, nil, nil, rep(0x37), nil, nil, nil, nil, nil, nil, nil, []byte{0, 1})}, want: "64-bit"},
+		"a header whose number is wider than 64 bits": {o: options{header: malformedHeader(8, append([]byte{1}, make([]byte, 8)...))}, want: "64-bit"},
+		"a header whose time has a leading zero":      {o: options{header: malformedHeader(11, []byte{0, 1})}, want: "64-bit"},
+		"a 20-field header without a beacon root":     {o: options{header: malformedHeader(19, nil)}, want: "fixed-width"},
 		"a frozen block other than the certified one": {o: options{control: func(c *handoffstate.ControlState) { h := word.Keccak(next); c.FrozenParent = h[:] }}, change: func(t *testing.T, f *fixture) {
 			f.evidence.Header = next
 			f.resign(t, func(d *checkpoint.Descriptor) { d.BlockHash = word.Keccak(next) })
@@ -348,6 +349,12 @@ func TestReservedPartitionsAreTheRootsOwn(t *testing.T) {
 	}
 }
 
+func malformedHeader(field int, value []byte) []byte {
+	fields := headerFields(rep(0x71), rep(0x37), blockNumber, blockTime)
+	fields[field] = value
+	return rlpList(fields...)
+}
+
 // The header reader refuses what is not a list of strings, whatever the hash says.
 func TestHeaderMustBeAnRLPList(t *testing.T) {
 	for name, raw := range map[string][]byte{
@@ -362,7 +369,7 @@ func TestHeaderMustBeAnRLPList(t *testing.T) {
 			f := newFixtureOf(t, options{header: raw}) // the whole chain of evidence names this block, so only the header is wrong
 			_, err := checkpoint.Verify(f.trust(), f.evidence)
 			require.ErrorIs(t, err, checkpoint.ErrEvidence)
-			require.ErrorContains(t, err, "not an RLP list of header fields")
+			require.ErrorContains(t, err, "not an RLP list of 20 Cancun header fields")
 		})
 	}
 }

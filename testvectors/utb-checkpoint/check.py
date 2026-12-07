@@ -378,10 +378,14 @@ def record_bytes(m):  # 10.4
 def control_bytes(m):  # 10.5 and 10.10
     tail = [m.get(k) or b"" for k in ("FrozenParent", "Pos", "UnackedParent", "VR", "PrimaryResult", "CandidateDigest")]
     counters = [m.get(k, 0) for k in ("CommitDeadlineRounds", "CommitExpiryRound", "ProtectedBlocks")]
-    if any(counters):
+    companion = m.get("FreezeCompanionHash") or b""
+    if any(counters) or companion:
         tail.append([1] + counters)
-    while tail and tail[-1] == b"":
-        tail.pop()
+    else:
+        while tail and tail[-1] == b"":
+            tail.pop()
+    if companion:
+        tail.append(companion)
     return enc(["UNICITY_ROOT_HANDOFF_STATE", 1, m["Network"], m["Epoch"], m["PredecessorBodyID"], m["Attempt"], m["Phase"], m["OrderedRound"],
                 m["RecordBytes"], m["PreviousDigest"]] + tail)
 
@@ -440,6 +444,7 @@ def check_evidence(c):
     proof = dec(raw["commitProof"])
     need(len(proof) == 7 and proof[0] == 2 and proof[5] is None, "activation proof")
     r, m = proof[1], proof[2]
+    need(len(m.get("FreezeCompanionHash") or b"") == 32, "revision 4 Freeze companion hash")
     record, control = record_bytes(r), control_bytes(m)
     assert (record, control, enc(proof[3])) == (raw["record"], raw["control"], raw["controlPath"]), "intermediate values"
     need(sha(record) == d["recordId"] and r["Kind"] == "commit", "record")
@@ -460,10 +465,20 @@ def check_evidence(c):
 
     # 10.8, the header of block N
     need(keccak(raw["header"]) == d["blockHash"], "header")
-    header = rlp_list(raw["header"])
-    need(len(header) > 11 and header[3] == d["stateRoot"], "header")
-    need(all(len(header[i]) <= 8 and header[i][:1] != b"\x00" for i in (8, 11)), "header integers")
+    header = cancun_header(raw["header"])
+    need(header[3] == d["stateRoot"], "header state root")
     return int.from_bytes(header[8], "big"), int.from_bytes(header[11], "big")
+
+
+def cancun_header(raw):  # 10.8
+    fields = rlp_list(raw)
+    need(len(fields) == 20, "Cancun header layout")
+    fixed_width = {0: 32, 1: 32, 2: 20, 3: 32, 4: 32, 5: 32, 6: 256, 13: 32, 14: 8, 16: 32, 19: 32}
+    need(all(len(fields[i]) == width for i, width in fixed_width.items()), "header fixed-width fields")
+    need(len(fields[12]) <= 32, "header extra data")
+    integers = {7: 32, 8: 8, 9: 8, 10: 8, 11: 8, 15: 32, 17: 8, 18: 8}
+    need(all(len(fields[i]) <= width and fields[i][:1] != b"\x00" for i, width in integers.items()), "header integers")
+    return fields
 
 
 # --- the vectors -------------------------------------------------------------------------------------------------------------------------------------
@@ -516,7 +531,7 @@ def main():
         boundary, recent = hx(c["boundary"]), hx(c["recent"])
         assert keccak(boundary) == hx(c["boundaryId"]) and keccak(recent) == hx(c["recentId"])
         chain = [boundary, *(hx(h) for h in c["between"] or []), recent]
-        headers = list(map(rlp_list, chain))
+        headers = list(map(cancun_header, chain))
         linked = all(child[0] == keccak(parent_wire) and int.from_bytes(child[8], "big") == int.from_bytes(parent[8], "big") + 1
                      for parent_wire, parent, child in zip(chain, headers, headers[1:]))
         assert linked == c["linked"], c["name"]

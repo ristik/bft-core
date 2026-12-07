@@ -72,6 +72,10 @@ func Verify(t Trust, e Evidence) (Verified, error) {
 		return Verified{}, err
 	}
 
+	if len(e.Commit.Control.FreezeCompanionHash) != hashLen {
+		return refuse("revision 4 control state must hold a 32-byte Freeze companion hash")
+	}
+
 	// The outgoing epoch certifies H and separately endorses the successor entry after finality.
 	old, err := utb.Projection(t.Previous)
 	if err != nil {
@@ -160,9 +164,10 @@ func verifyShard(d Descriptor, e Evidence) error {
 
 // The positions of the fields read from an EVM block header.
 const (
-	headerStateRoot = 3
-	headerNumber    = 8
-	headerTime      = 11
+	cancunHeaderFields = 20
+	headerStateRoot    = 3
+	headerNumber       = 8
+	headerTime         = 11
 )
 
 // verifyHeader checks that the header is the preimage of the frozen block hash and that its state root is the certified one.
@@ -174,8 +179,29 @@ func verifyHeader(d Descriptor, raw []byte) (number, when uint64, err error) {
 		return refuse("its hash is not the frozen block hash")
 	}
 	fields, ok := rlpStrings(raw)
-	if !ok || len(fields) <= headerTime {
-		return refuse("not an RLP list of header fields")
+	if !ok || len(fields) != cancunHeaderFields {
+		return refuse("not an RLP list of 20 Cancun header fields")
+	}
+	for _, field := range []struct{ index, width int }{
+		{0, 32}, {1, 32}, {2, 20}, {3, 32}, {4, 32}, {5, 32}, {6, 256},
+		{13, 32}, {14, 8}, {16, 32}, {19, 32},
+	} {
+		if len(fields[field.index]) != field.width {
+			return refuse("wrong width of a fixed-width Cancun field")
+		}
+	}
+	if len(fields[12]) > 32 {
+		return refuse("extra data exceeds 32 bytes")
+	}
+	for _, i := range []int{7, 15} {
+		if len(fields[i]) > 32 || (len(fields[i]) > 0 && fields[i][0] == 0) {
+			return refuse("difficulty or base fee is not a canonical 256-bit integer")
+		}
+	}
+	for _, i := range []int{9, 10, 17, 18} {
+		if _, ok := rlpUint(fields[i]); !ok {
+			return refuse("gas field is not a canonical 64-bit integer")
+		}
 	}
 	if !bytes.Equal(fields[headerStateRoot], d.StateRoot[:]) {
 		return refuse("its state root is not the certified one")

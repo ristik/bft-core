@@ -689,6 +689,9 @@ func evidenceVectors(t *testing.T) (accepted []vecEvidence, refused []vecRefusal
 	refuse(one, "another control state", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
 		e.Commit.Control.PreviousDigest = rep(9)
 	})
+	refuse(one, "a different Freeze companion hash under the same two proofs", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+		e.Commit.Control.FreezeCompanionHash = rep(9)
+	})
 	refuse(one, "another step in the control path", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
 		e.Commit.ControlPath.HashSteps[0].Hash = rep(9)
 	})
@@ -702,6 +705,15 @@ func evidenceVectors(t *testing.T) (accepted []vecEvidence, refused []vecRefusal
 	refuse(one, "another technical record", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.TRHash = rep(9) })
 	refuse(one, "the header of another block", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
 		e.Header = header(rep(0x37), blockNumber+1, blockTime)
+	})
+	refuse(one, "a truncated 12-field header whose hash is the certified block hash", func(_ *fixture, tr *checkpoint.Trust, e *checkpoint.Evidence) {
+		fields := headerFields(rep(0x71), rep(0x37), blockNumber, blockTime)
+		f := newFixtureOf(t, options{header: rlpList(fields[:12]...)})
+		*tr, *e = f.trust(), f.evidence
+		require.Equal(t, f.desc.BlockHash[:], []byte(f.evidence.InputRecord.BlockHash))
+		require.Equal(t, word.Keccak(e.Header), word.Word(f.desc.BlockHash))
+		_, err := checkpoint.Verify(*tr, *e)
+		require.ErrorContains(t, err, "not an RLP list of 20 Cancun header fields")
 	})
 	refuse(one, "an entry and descriptor of another time, signed by the quorum", func(f *fixture, tr *checkpoint.Trust, e *checkpoint.Evidence) {
 		*tr, *e = f.resign(t, func(d *checkpoint.Descriptor) { d.Timestamp++ })
