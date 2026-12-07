@@ -56,6 +56,10 @@ type validatorConfig struct {
 	RPC string `json:"rpc"`
 	// LocalRPC is this validator's own ureth (sync state only).
 	LocalRPC string `json:"localRpc,omitempty"`
+	// RootRPC and ExecutionRPC are this validator's own root and execution endpoints: `validator exit --check-stop` and `validator status
+	// --stop-check` read them when their flags are not given.
+	RootRPC      string `json:"rootRpc,omitempty"`
+	ExecutionRPC string `json:"executionRpc,omitempty"`
 	// ShardRPC is the status address of this validator's own shard node (its --rpc-server-address). The commands that enroll the validator ask
 	// it whether it can vote: a shard node that started from a certified base cannot.
 	ShardRPC string `json:"shardRpc,omitempty"`

@@ -64,6 +64,10 @@ type signedUCView struct {
 	ShardEpoch uint64      `json:"shardEpoch"`
 	ShardRound uint64      `json:"shardRound"`
 	Signer     string      `json:"signer"`
+	// ShardConfHash is the shard configuration hash the certificate commits: the configuration of the certificate's shard epoch, which
+	// the UC was verified with. `validator exit --check-stop` reads that configuration and binds it with this hash before it says the
+	// validator's shard node is not in it.
+	ShardConfHash []byte `json:"shardConfHash"`
 }
 
 type signedUCBlock struct {
@@ -148,7 +152,7 @@ func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, 
 		return nil, nil
 	}
 	return &signedUCView{Block: child.Parent, RootEpoch: uc.UnicitySeal.Epoch, RootRound: uc.UnicitySeal.RootChainRoundNumber,
-		ShardEpoch: uc.InputRecord.Epoch, ShardRound: uc.InputRecord.RoundNumber, Signer: signer}, nil
+		ShardEpoch: uc.InputRecord.Epoch, ShardRound: uc.InputRecord.RoundNumber, Signer: signer, ShardConfHash: h}, nil
 }
 
 func sealSignedBy(seal *types.UnicitySeal, trust types.RootTrustBase, signer string) bool {
