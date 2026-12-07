@@ -36,9 +36,9 @@ func validatorLastUCCmd() *cobra.Command {
 				if err := hash.UnmarshalText([]byte(blockHash)); err != nil || hash == (common.Hash{}) {
 					return fmt.Errorf("invalid execution block hash %q", blockHash)
 				}
-				observed, err = findSignedUCForBlock(ctx, rpc, root, signer, epoch, hash)
+				observed, err = findSignedUCForBlock(ctx, rpc, root, signer, epoch, hash, nil)
 			} else {
-				observed, err = findLastSignedUC(ctx, rpc, root, signer, epoch)
+				observed, err = findLastSignedUC(ctx, rpc, root, signer, epoch, nil)
 			}
 			if err != nil {
 				return err
@@ -64,6 +64,10 @@ type signedUCView struct {
 	ShardEpoch uint64      `json:"shardEpoch"`
 	ShardRound uint64      `json:"shardRound"`
 	Signer     string      `json:"signer"`
+	// ShardConfHash is the shard configuration hash the certificate commits: the configuration of the certificate's shard epoch, which
+	// the UC was verified with. `validator exit --check-stop` reads that configuration and binds it with this hash before it says the
+	// validator's shard node is not in it.
+	ShardConfHash []byte `json:"shardConfHash"`
 }
 
 type signedUCBlock struct {
@@ -72,7 +76,11 @@ type signedUCBlock struct {
 	Number hexutil.Uint64 `json:"number"`
 }
 
-func findLastSignedUC(ctx context.Context, rpc ethExecution, root, signer string, epoch uint64) (*signedUCView, error) {
+// trustAt is where a certificate's trust base comes from. `last-signed-uc` passes nil and takes the root's served one; the leaving check passes
+// the chain it derived from its installed file, so a substituted endpoint cannot mint a certificate for it.
+type trustAt func(ctx context.Context, epoch uint64) (*types.RootTrustBaseV1, error)
+
+func findLastSignedUC(ctx context.Context, rpc ethExecution, root, signer string, epoch uint64, trust trustAt) (*signedUCView, error) {
 	var latest signedUCBlock
 	if err := rpc.call(ctx, "eth_getBlockByNumber", []any{"latest", false}, &latest); err != nil {
 		return nil, err
@@ -82,7 +90,7 @@ func findLastSignedUC(ctx context.Context, rpc ethExecution, root, signer string
 		if err := rpc.call(ctx, "eth_getBlockByNumber", []any{hexutil.Uint64(n), false}, &child); err != nil || child.Hash == (common.Hash{}) {
 			continue
 		}
-		observed, err := verifyParentUC(ctx, rpc, root, signer, epoch, child)
+		observed, err := verifyParentUC(ctx, rpc, root, signer, epoch, child, trust)
 		if observed != nil || err != nil {
 			return observed, err
 		}
@@ -92,7 +100,7 @@ func findLastSignedUC(ctx context.Context, rpc ethExecution, root, signer string
 
 // The execution block following the requested block carries its UC in the
 // seal companion. Only use that witness if the canonical child names this hash.
-func findSignedUCForBlock(ctx context.Context, rpc ethExecution, root, signer string, epoch uint64, hash common.Hash) (*signedUCView, error) {
+func findSignedUCForBlock(ctx context.Context, rpc ethExecution, root, signer string, epoch uint64, hash common.Hash, trust trustAt) (*signedUCView, error) {
 	var block, child signedUCBlock
 	if err := rpc.call(ctx, "eth_getBlockByHash", []any{hash, false}, &block); err != nil {
 		return nil, err
@@ -106,10 +114,10 @@ func findSignedUCForBlock(ctx context.Context, rpc ethExecution, root, signer st
 	if child.Hash == (common.Hash{}) || child.Number != block.Number+1 || child.Parent != hash {
 		return nil, nil
 	}
-	return verifyParentUC(ctx, rpc, root, signer, epoch, child)
+	return verifyParentUC(ctx, rpc, root, signer, epoch, child, trust)
 }
 
-func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, epoch uint64, child signedUCBlock) (*signedUCView, error) {
+func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, epoch uint64, child signedUCBlock, trustAtFn trustAt) (*signedUCView, error) {
 	var result struct {
 		Companion struct {
 			Witnesses []hexutil.Bytes `json:"witnesses"`
@@ -129,7 +137,7 @@ func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, 
 	if (signer != "" && !signed) || !bytes.Equal(uc.InputRecord.BlockHash, child.Parent[:]) {
 		return nil, nil
 	}
-	trust, err := fetchTrustBase(ctx, root, uc.UnicitySeal.Epoch)
+	trust, err := certificateTrust(ctx, root, uc.UnicitySeal.Epoch, trustAtFn)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +156,15 @@ func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, 
 		return nil, nil
 	}
 	return &signedUCView{Block: child.Parent, RootEpoch: uc.UnicitySeal.Epoch, RootRound: uc.UnicitySeal.RootChainRoundNumber,
-		ShardEpoch: uc.InputRecord.Epoch, ShardRound: uc.InputRecord.RoundNumber, Signer: signer}, nil
+		ShardEpoch: uc.InputRecord.Epoch, ShardRound: uc.InputRecord.RoundNumber, Signer: signer, ShardConfHash: h}, nil
+}
+
+// certificateTrust is the trust base a certificate is verified with: the caller's derived one when it has one, else what the root serves.
+func certificateTrust(ctx context.Context, root string, epoch uint64, trustAtFn trustAt) (*types.RootTrustBaseV1, error) {
+	if trustAtFn != nil {
+		return trustAtFn(ctx, epoch)
+	}
+	return fetchTrustBase(ctx, root, epoch)
 }
 
 func sealSignedBy(seal *types.UnicitySeal, trust types.RootTrustBase, signer string) bool {

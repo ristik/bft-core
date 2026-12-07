@@ -1510,7 +1510,8 @@ class LeavingValidator(unittest.TestCase):
                     else:
                         validator.leave(a, {})
                     self.assertEqual(run.call_args.args[0], ['ubft', 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT,
-                                                             '--execution', validator.EXECUTION])
+                                                             '--execution', validator.EXECUTION, '--trust-base',
+                                                             str(validator.RELEASE/'trust-base.json')])
                     self.assertEqual(streamed.called, claim, 'the check alone sends no transaction')
                     stop = any(validator.STOP_CONTAINERS in str(c.args[0]) for c in printed.call_args_list if c.args)
                     self.assertEqual(stop, rc == 0)

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/spf13/cobra"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -130,28 +129,4 @@ func (c leaveCheck) register(mux *http.ServeMux) {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(leaveCheckTimeout + 5*time.Second))
 		check(w, r)
 	})
-}
-
-// checkStop says on cmd's output that this validator's nodes may be stopped, or returns why not.
-func checkStop(cmd *cobra.Command, root, execution string) error {
-	if root == "" || execution == "" {
-		return fmt.Errorf("%w: --check-stop needs --root-rpc and --execution, this validator's own endpoints", ErrValidator)
-	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), leaveCheckTimeout+20*time.Second)
-	defer cancel()
-	var left leaveResponse
-	if err := handoffPost(ctx, &http.Client{Timeout: leaveCheckTimeout + 5*time.Second}, root+leavePath, []byte("{}"), &left); err != nil {
-		return fmt.Errorf("%w: do not stop the nodes: %w", ErrValidator, err)
-	}
-	// a certificate of the successor committee, verified with the root trust this validator derived itself: the successors have installed and go on
-	uc, err := findLastSignedUC(ctx, ethExecution{url: execution, client: &http.Client{Timeout: 3 * time.Second}}, root, "", 0)
-	if err != nil {
-		return fmt.Errorf("%w: do not stop the nodes: no verified certificate of root epoch %d: %w", ErrValidator, left.Epoch, err)
-	}
-	if uc == nil || uc.RootEpoch < left.Epoch {
-		return fmt.Errorf("%w: do not stop the nodes: no certificate of root epoch %d or later was seen yet", ErrValidator, left.Epoch)
-	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "the nodes of root %s can be stopped: it left in epoch %d, root %s serves the verified package of that epoch, and root round %d of epoch %d is certified.\n",
-		left.NodeID, left.Epoch, left.Server, uc.RootRound, uc.RootEpoch)
-	return err
 }

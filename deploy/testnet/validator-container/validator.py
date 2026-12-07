@@ -1426,8 +1426,12 @@ STOP_CONTAINERS = ('This identity has left and the next committee no longer need
 
 
 def check_stop():
-    """Say that the containers can be stopped, when the next committee has installed and serves the package it installed from (#1493)."""
-    if subprocess.run(['ubft', 'validator', 'exit', '--check-stop', '--root-rpc', ROOT, '--execution', EXECUTION], cwd=HOME, stdin=subprocess.DEVNULL,
+    """Say that the containers can be stopped, when the next committee has installed and serves the package it installed from (#1493).
+
+    The answer is derived: `--trust-base` is the trust base this validator was installed with, and the tool verifies every later epoch's trust
+    base from it, rung by rung (#1505). Without it the tool refuses rather than reading the certificate's trust from our own root endpoint."""
+    if subprocess.run(['ubft', 'validator', 'exit', '--check-stop', '--root-rpc', ROOT, '--execution', EXECUTION,
+                       '--trust-base', str(RELEASE/'trust-base.json')], cwd=HOME, stdin=subprocess.DEVNULL,
                       timeout=120, check=False).returncode != 0:
         raise RuntimeError('keep the node and authority containers running, and repeat `ubft-validator exit --check-stop` later')
     print(STOP_CONTAINERS, flush=True)
