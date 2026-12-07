@@ -118,7 +118,7 @@ func TestVRStagedProtocolThroughTheExecutor(t *testing.T) {
 	}
 
 	// the leader's Prepare, Freeze v5 and H for it, judged by the real executor
-	prepRaw, err := PrepareRecord(plan, b1.ShardState.Control, 12)
+	prepRaw, err := PrepareRecord(plan, b1.ShardState.Control, 12, storage.PrepareFreezeLapseRounds)
 	require.NoError(t, err)
 	prep := f.add(t, vrhandofffix.Child(b1, 961, [][]byte{prepRaw}))
 	bus.update(t, prep)

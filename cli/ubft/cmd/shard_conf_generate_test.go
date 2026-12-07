@@ -10,6 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 )
@@ -86,6 +87,52 @@ func TestShardConf_Generate(t *testing.T) {
 			if tc.want == 0 {
 				require.NotContains(t, conf.PartitionParams, shardnode.MinCertifiedBlockIntervalParam)
 			}
+		})
+	}
+}
+
+func TestShardConfGenerateRevision4Cadence(t *testing.T) {
+	logF := testobserve.NewFactory(t)
+	nodeHome := t.TempDir()
+	cmd := New(logF)
+	cmd.baseCmd.SetArgs([]string{"shard-node", "init", "--home", nodeHome, "--generate"})
+	require.NoError(t, cmd.Execute(t.Context()))
+	for _, tc := range []struct {
+		interval, t2, nominal, refusal string
+		window                         uint64
+	}{
+		{interval: "10000ms", t2: "20000", window: 30},
+		{interval: "40000ms", t2: "58000", window: 120},
+		{interval: "45000ms", t2: "65000", refusal: "Prepare freeze window exceeds 120 rounds"},
+		{interval: "10000ms", t2: "20000", nominal: "invalid", refusal: storage.NominalRootRoundDurationParam},
+	} {
+		t.Run(tc.interval+tc.nominal, func(t *testing.T) {
+			home := t.TempDir()
+			args := []string{"shard-conf", "generate", "--successor-derivation", "--home", home,
+				"--node-info", filepath.Join(nodeHome, nodeInfoFileName), "--network-id", "5",
+				"--partition-id", "8", "--partition-type-id", "8", "--epoch-start", "1",
+				"--t2-timeout", tc.t2, "--min-certified-block-interval", tc.interval}
+			if tc.nominal != "" {
+				args = append(args, "--partition-params", storage.NominalRootRoundDurationParam+"="+tc.nominal)
+			}
+			cmd := New(logF)
+			cmd.baseCmd.SetArgs(args)
+			err := cmd.Execute(t.Context())
+			path := filepath.Join(home, "shard-conf-8_0.json")
+			if tc.refusal != "" {
+				require.ErrorContains(t, err, tc.refusal)
+				require.NoFileExists(t, path)
+				return
+			}
+			require.NoError(t, err)
+			conf, err := util.ReadJsonFile(path, &types.PartitionDescriptionRecord{})
+			require.NoError(t, err)
+			window, err := storage.ConfiguredPrepareFreezeWindow(conf)
+			require.NoError(t, err)
+			require.Equal(t, tc.window, window)
+			activation, ok := storage.PrepareActivationRoundForWindow(100, window)
+			require.True(t, ok)
+			require.Equal(t, 100+tc.window+8, activation)
 		})
 	}
 }

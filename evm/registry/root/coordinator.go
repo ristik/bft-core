@@ -155,7 +155,7 @@ type Coordinator struct {
 	opening func() (storage.VROpening, bool, error)
 	queryAt func(*storage.ExecutedBlock) (storage.VRIntentQuery, bool, error)
 	derive  func(storage.VRIntentQuery) (vrschedule.Derived, bool, error)
-	leader  func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error)
+	leader  func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), func(*storage.ExecutedBlock) (uint64, error), crypto.Hash) (vrschedule.LeaderStep, error)
 	reject  func(ctx context.Context, parentRound, round uint64, qc *rctypes.QuorumCert) bool
 	// resolved says whether the branch ending at the round has resolved (closed or acknowledged) the result (the block store's when nil; replaced in tests)
 	resolved func(parentRound uint64, result [32]byte) bool
@@ -847,7 +847,8 @@ func (v *Coordinator) SubmitVRCertificate(c handoffview.ViewCertificate) error {
 // PlanVRRecordsForRound supplies the current root view and proposal checks to the registry planner.
 func (v *Coordinator) PlanVRRecordsForRound(round uint64, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert) ([][]byte, error) {
 	build := func(plan vrschedule.PreparePlan) (vrschedule.LeaderStep, error) {
-		return v.leader(plan, parent, round, v.cfg.EVM, func(p, root [32]byte) ([]byte, error) { return v.witnessAt(p, root, plan) }, v.hashAlgorithm)
+		return v.leader(plan, parent, round, v.cfg.EVM, func(p, root [32]byte) ([]byte, error) { return v.witnessAt(p, root, plan) },
+			v.root.VRStore().PrepareFreezeWindow, v.hashAlgorithm)
 	}
 	return v.svc.ProposeRecords(round, parent, v.cfg.Log, build, func(step vrschedule.LeaderStep, plan vrschedule.PreparePlan) bool {
 		return v.allowVRProposal(round, parent, parentQC, step, plan)

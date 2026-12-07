@@ -84,7 +84,7 @@ func TestVRCoordinatorRecoversAColdCheckpointPastPrepare(t *testing.T) {
 	require.NoError(t, err)
 	shard := types.PartitionShardID{PartitionID: vrhandofffix.EVMPart, ShardID: f.RC.Installed.ShardID.Key()}
 	buildPrepare := func(p vrschedule.PreparePlan) [][]byte {
-		step, err := vrschedule.LeaderRecords(p, parent, 11, shard, func([32]byte, [32]byte) ([]byte, error) { return witness, nil }, crypto.SHA256)
+		step, err := vrschedule.LeaderRecords(p, parent, 11, shard, func([32]byte, [32]byte) ([]byte, error) { return witness, nil }, store.PrepareFreezeWindow, crypto.SHA256)
 		require.NoError(t, err)
 		require.Equal(t, "prepare", step.Kind)
 		return step.Records

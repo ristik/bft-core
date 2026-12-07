@@ -7,21 +7,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // MinCertifiedBlockIntervalParam is a Go duration in the shard configuration's partition parameters.
-const MinCertifiedBlockIntervalParam = "min_certified_block_interval"
+const MinCertifiedBlockIntervalParam = certification.MinCertifiedBlockIntervalParam
 
 // MinCertifiedBlockInterval reads the shard's signing policy. An absent parameter or zero is off.
 func MinCertifiedBlockInterval(conf *types.PartitionDescriptionRecord) (time.Duration, error) {
-	value, ok := conf.PartitionParams[MinCertifiedBlockIntervalParam]
-	if !ok {
-		return 0, nil
-	}
-	d, err := time.ParseDuration(value)
-	if err != nil {
-		return 0, fmt.Errorf("%s: %w", MinCertifiedBlockIntervalParam, err)
+	d, err := certification.ConfiguredBlockInterval(conf)
+	if err != nil || d == 0 {
+		return d, err
 	}
 	if _, err := certificationWait(d, conf.T2Timeout); err != nil {
 		return 0, err

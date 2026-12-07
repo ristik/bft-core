@@ -39,8 +39,9 @@ var (
 
 // custody storage appended by VT-04 (docs/p85/custody-storage-layout.txt): deploymentDomain and exposureMemberDigest.
 const (
-	vrCustodyDomainSlot       = 39
-	vrCustodyMemberDigestSlot = 40
+	vrCustodyDomainSlot        = 39
+	vrCustodyMemberDigestSlot  = 40
+	vrEvidenceReportWindowSlot = 7 // Evidence.reportWindow, after rootGenesis
 )
 
 func vrModuleTag(in vrGenesisInput) vrword.Word {
@@ -219,6 +220,11 @@ func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []assignm
 	if err := vrCheckPosCustody(in, d, network, alloc); err != nil {
 		return err
 	}
+	if in.Pos.ReportProfile != "" {
+		if err := vrCheckPosReportWindow(*in.Pos, alloc[common.HexToAddress(d.Evidence)]); err != nil {
+			return err
+		}
+	}
 	chainWord := vrword.U64(in.ChainID)
 	for i, id := range identities {
 		sid := uint64(i + 1)
@@ -384,11 +390,37 @@ func wb(w vrword.Word) []byte { return w[:] }
 const (
 	vrCustodyLifetimeCapBps   = 500
 	vrCustodyHoldRetirement   = 2_000
-	vrCustodyTimeFloor        = 3_600
 	vrCustodyPolicyID         = 1
 	vrCustodyCatEncumbered    = 2
 	vrCustodyStatusNotEntered = 1 // the reentrancy guard's rest value
 )
+
+// retirementTerms mirrors P85ReportProfile.sol. Older plans omit the testnet profile name.
+func (p vrInputPos) retirementTerms() (timeFloor, reportWindow uint64, err error) {
+	switch p.ReportProfile {
+	case "", "testnet":
+		return 3_600, 1_800, nil
+	case "production":
+		return 1_296_000, 1_252_800, nil
+	default:
+		return 0, 0, fmt.Errorf("%w: unknown PoS retirement report profile %q", ErrVRGenesis, p.ReportProfile)
+	}
+}
+
+func vrCheckPosReportWindow(p vrInputPos, evidence vrAllocAccount) error {
+	_, want, err := p.retirementTerms()
+	if err != nil {
+		return err
+	}
+	slots, err := storageOf(evidence)
+	if err != nil {
+		return err
+	}
+	if slots[vrword.U64(vrEvidenceReportWindowSlot)] != vrword.U64(want) {
+		return fmt.Errorf("%w: PoS evidence report window does not match the %q profile (%d UC seconds)", ErrVRGenesis, p.ReportProfile, want)
+	}
+	return nil
+}
 
 var (
 	vrGenesisLineage       = vrschema.Keccak([]byte("p85/lane/lineage"))
@@ -403,6 +435,10 @@ var (
 // namespace. Nothing else is stored at genesis, so the allocated storage must equal it slot for slot. The manifest hash is the factory's hash of the
 // whole manifest and is taken from the alloc (it must be present).
 func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte, manifestHash vrword.Word) (vrStorage, error) {
+	timeFloor, _, err := in.Pos.retirementTerms()
+	if err != nil {
+		return nil, err
+	}
 	e := vrStorage{}
 	addr := func(name, s string) (common.Address, error) { return vrAddress("PoS "+name, s) }
 	election, err1 := addr("election", d.Election)
@@ -486,7 +522,7 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 		e.set(lot, w0)
 		e.set(vrschema.SlotAdd(lot, 1), w1)
 		e.set(vrschema.SlotAdd(lot, 2), packed([3]uint64{0, 1, vrCustodyCatEncumbered}, [3]uint64{1, 2, vrCustodyLifetimeCapBps}, [3]uint64{3, 4, 1},
-			[3]uint64{7, 8, vrCustodyHoldRetirement}, [3]uint64{15, 8, vrCustodyTimeFloor}))
+			[3]uint64{7, 8, vrCustodyHoldRetirement}, [3]uint64{15, 8, timeFloor}))
 		// _generationLots[id][1] = [lot]
 		gl := vrschema.MapSlot(U(1), vrschema.MapSlot(U(sid), U(26)))
 		e.set(gl, U(1))

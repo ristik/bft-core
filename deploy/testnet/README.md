@@ -369,10 +369,12 @@ For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 [sixteen-seat measurement](measurements/README.md). The profile fixes four
 genesis seats, a target of five and a ceiling of sixteen. The public testnet uses
 `--block-interval-ms 1000`, a 1-second certified minimum and a 5-second shard T2.
-The generator default is a 10-second EVM block interval with a 20-second shard T2.
-The fast rehearsal jobs explicitly use
-`--block-interval-ms 0`. With a supporting pinned `ubft`, new EVM configurations
-also record `min_certified_block_interval=1s`. Shard signers wait from their
+The default 10-second build target uses a 20-second shard T2. Revision 4 commits
+a 10-second certified minimum at that target, giving a 30-round Prepare window
+with nominal one-second root rounds. Earlier revisions default to a 1-second
+certified minimum even at the 10-second build target. The fast rehearsal jobs use
+`--block-interval-ms 0` and default to a 1-second certified minimum with a
+supporting pinned `ubft`. Shard signers wait from their
 first local verification of the execution parent, with a 100 ppm fast-clock
 margin. A T2 repeat keeps the prior observation while the signing role is
 the same. Shard T2 must cover the longer of the signing wait and the remaining
@@ -404,13 +406,56 @@ the shard's certification quorum threshold in every active assignment. Each
 certification quorum then contains an honest enforcing signer whose monotonic
 clock meets the 100 ppm premise. A deployment that cannot establish this
 condition cannot use the one-second bound. Use
-`--min-certified-block-interval-ms 0` to disable the wait. The generator also
+`--min-certified-block-interval-ms` to override the minimum (0 disables the
+wait). Revision-4 generation and root startup reject cadences that require more
+than 120 rounds for a Prepare window. The generator also
 keeps it off by default with an older pin and rejects an explicit positive
 interval with that pin.
 
-Set `--pos-cadence-rounds 400 --pos-cadence-seconds 300`
-for the public stage and its private rehearsal. For a public generation pass
-the site's origin or `/rpc` URL as `--public-rpc-url`. The generator appends the
+**Election cadence for the next generation.** Use the `--vr-pos` defaults of
+1,333 ordinary root progress rounds and 1,200 certified UC seconds. The nominal
+root round is 900 ms, so 1,333 rounds take 1,199.7 s. Both thresholds must be
+met, and stalls can lengthen the interval. Keep the public generation's
+`--block-interval-ms 1000` and one-second certified minimum. The EVM pacing is
+independent of the election. For the private membership track, explicitly pass
+`--pos-cadence-rounds 400 --pos-cadence-seconds 300` to exercise several transitions
+in one run.
+
+Before opening a newly generated network, record `pos.cadence_rounds` and
+`pos.cadence_seconds` from `manifest.json`, and the corresponding
+`pos.cadenceRounds` and `pos.cadenceSeconds` from `network/vr-input.json`.
+Read back the deployed election from the private RPC at genesis and at a
+finalized block before the first election attempt.
+
+```sh
+election=$(jq -er .pos.election "$GEN/manifest.json")
+cast call --rpc-url "$RPC" --block 0 "$election" 'thresholds()(uint256,uint256)'
+```
+
+With the genesis anchors at zero, the results must be 1,333 and 1,200. At later
+blocks, each result is that cadence plus the greater of its acknowledgement and
+last-attempt anchors. Compare against `anchorProgress()` and `attemptProgress()`,
+and `anchorTime()` and `attemptTime()`, at the same block.
+
+- The open-result alert `vr.rotation` uses three configured cadence periods,
+  so it fires after 3,600 seconds at the new defaults. Root and shard stall
+  alerts still track their own progress.
+- The revision 4 proposer still uses the 10-second readiness grace for a
+  cadence below one day when only a sufficient quorum has reported ready.
+- [Checkpoint publication](../../docs/operations/sync-seed.md#publishing-execution-checkpoints)
+  runs on its own schedule. The default six-hour publishing interval spans
+  about 18 healthy epochs. Set the interval from the desired replay gap and
+  available storage. The default finality lag remains 128 blocks.
+- Check catch-up against the required block gap and available verified archive
+  history before the rehearsal. The follower's head catch-up stage has a
+  one-hour deadline. The VR late-joiner stage's initial wait for an election
+  reservation allows 30 minutes at the new cadence and still allows 15 minutes
+  on the short membership track. The custody time floor and evidence windows
+  have separate clocks. Keep actionable prior-epoch evidence and provision
+  disk for retained votes and history. See the [retention and storage guidance](../../docs/operations/validator-handbook.md#disk-space-for-long-epochs).
+
+For a public generation pass the site's origin or `/rpc` URL as `--public-rpc-url`.
+The generator appends the
 decimal chain ID and puts the wallet URL in the faucet's `/api/network`, the
 release `manifest.json` under `rpc_url` and `nb2-release.json` under
 `package.rpcUrl`. The generated nginx routes and the gateway both refuse the

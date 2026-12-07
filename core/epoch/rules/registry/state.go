@@ -449,14 +449,14 @@ func ControlOf(c *handoffstate.ControlState) backoff.ControlState {
 	case "aborted":
 		return backoff.ControlState{Kind: backoff.CtlAborted, Attempt: c.Attempt}
 	case "prepared":
-		return backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: c.Attempt, OrderedRound: c.OrderedRound}
+		return backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: c.Attempt, OrderedRound: c.OrderedRound, PrepareFreezeRounds: c.PrepareFreezeRounds}
 	}
 	return backoff.ControlState{Kind: backoff.CtlFrozen, Attempt: c.Attempt, OrderedRound: c.OrderedRound}
 }
 
 // PlannedAttempt is VR-mode planning aligned with the cooldown predicate (design section 5.5.2, "plannedAttempt alignment"): the
 // attempt identity, the intent's attemptOpenRound and control validation all read PlannableAttempt, so between a Prepare's lapse
-// (round > OrderedRound + 24) and the end of its cooldown (round > OrderedRound + 48) no next attempt exists. ok is false where it is
+// and the end of its cooldown no next attempt exists. ok is false where it is
 // undefined; k = 2^64 - 1 is ErrHandoffApproval. The legacy (pre-VR) planner keeps its lapse rule, which stages the next plan during
 // the cooldown.
 func PlannedAttempt(c *handoffstate.ControlState, round uint64) (uint64, bool, error) {

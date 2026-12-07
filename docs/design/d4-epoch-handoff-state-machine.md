@@ -130,7 +130,13 @@ subset and rule-support evidence committed on that branch. The finalized
 index and witness are stored atomically with the commit. Old-epoch
 checkpoint recovery can fetch the named witness by hash. A detached history
 link may carry another valid readiness subset for the same handoff.
-Legacy control states keep their previous encoding.
+Revision 4 includes an unsigned `prepareFreezeRounds` after the expiry array
+in a prepared state whose window exceeds the 24-round default. The same six
+byte-string slots and expiry array precede it, with zero expiry fields if the
+rule is disabled. Freeze and Abort clear the field. Its value is fixed from the
+installed EVM configuration at Prepare and stays in the digest through the
+lapse and cooldown while the phase is still `prepared`. Legacy control states
+keep their previous encoding.
 
 `unackedParent` is the frozen parent of a committed handoff that installed no
 EVM assignment (a root-only step), kept until the designated EVM shard has

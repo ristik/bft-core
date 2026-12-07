@@ -236,19 +236,17 @@ key rotation start no clock; a lot that returns to Free keeps its floors across
 reuse. The floor must outlast the window in which a timely post-term report can
 still land and settle ([#1298](https://github.com/ristik/bft-core/issues/1298)):
 
-- `reportWindow` = W (the wallet's trust-base staleness window: within W a
-  wallet accepts a known historical seal without a refresh; 7 days in
-  production) plus a
-  reporting/inclusion margin; `settlementMargin` covers settling a timely case.
+- `reportWindow` includes time for detecting and including a post-term report.
+  Production reserves two weeks plus 12 hours. `settlementMargin` covers settling a timely case.
   Both are deployment immutables.
 - Policy validation (genesis and governance updates) requires
   **`timeFloor ≥ reportWindow + settlementMargin`**, so a lot's captured floor
   always covers a report admitted at the last second of the window plus its
-  settlement. `MAX_FLOOR = 691,200 s`.
+  settlement. `MAX_FLOOR = 1,296,000 s`.
 
 | Profile | reportWindow | settlementMargin | timeFloor |
 |---|---|---|---|
-| production | 648,000 s (7 d W + 12 h) | 43,200 s (12 h) | 691,200 s (8 d) |
+| production | 1,252,800 s (14 d + 12 h) | 43,200 s (12 h) | 1,296,000 s (15 d) |
 | resettable testnet | 1,800 s (900 W + 900) | 1,800 s | 3,600 s |
 
 The floors are captured per lot when it is bonded and per assignment policy, so

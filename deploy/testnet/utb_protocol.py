@@ -27,7 +27,8 @@ def require_binary(ubft, rule):
                 (('shard-node', 'restore'), NODE_FLAG), (('seed', 'restore-pin'), NODE_FLAG),
                 (('signing-authority', 'run'), AUTHORITY_FLAG), (('validator', 'exit'), '--check-stop'))
     if rule == SUCCESSOR_DERIVATION:
-        commands += ((('seed', 'fetch'), NODE_FLAG), (('seed', 'publish'), NODE_FLAG))
+        commands += ((('seed', 'fetch'), NODE_FLAG), (('seed', 'publish'), NODE_FLAG),
+                     (('shard-conf', 'generate'), SUCCESSOR_DERIVATION))
     for path, required in commands:
         output = subprocess.check_output([ubft, *path, '--help'], text=True, timeout=30)
         if not re.search(r'^\s*' + re.escape(required) + r'(?:\s|$)', output, re.MULTILINE):
