@@ -343,6 +343,20 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if err != nil {
 		return fmt.Errorf("failed to load shard confs: %w", err)
 	}
+	if flags.Q3Lane && !flags.HandoffProfile {
+		return errors.New("q3-lane requires profile 3")
+	}
+	protocol, err := pinnedProtocol(trustBase, flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
+	if err != nil {
+		return err
+	}
+	if protocol.Derived() {
+		for _, conf := range shardConfs {
+			if err := storage.ValidatePrepareFreezeCadence(conf); err != nil {
+				return err
+			}
+		}
+	}
 	if err := loadShardConfs(orchestration, flags.HandoffProfile, shardConfs); err != nil {
 		return err
 	}
@@ -377,12 +391,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if flags.TargetBlockInterval != 0 {
 		options = append(options, consensus.WithTargetBlockInterval(flags.TargetBlockInterval))
 	}
-	if flags.Q3Lane && !flags.HandoffProfile {
-		return errors.New("q3-lane requires profile 3")
-	}
-	protocol, err := pinnedProtocol(trustBase, flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
-	if err != nil {
-		return err
+	if protocol.Derived() && flags.PosDeploymentFile != "" {
+		return fmt.Errorf("%w: revision 4 requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
 	}
 	if flags.UTBGenesisFile != "" { // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
 		trustBaseStore.EnableUTBProfile()
@@ -547,7 +557,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if !flags.HandoffProfile || flags.PosDeploymentFile != "" || flags.GenesisIdentitiesFile == "" {
 			return fmt.Errorf("%w: --vr-deployment needs --profile-3 and --genesis-identities, and excludes --pos-deployment", ErrVRGenesis)
 		}
-		if err = enableVRServices(cm, orchestration, trustBaseStore, trustBase, shardConfs, flags.VRDeploymentFile); err != nil {
+		if err = enableVRServices(cm, orchestration, trustBaseStore, trustBase, shardConfs, flags.VRDeploymentFile, protocol.StandingConsent()); err != nil {
 			return err
 		}
 	}

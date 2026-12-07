@@ -117,7 +117,8 @@ def build_inputs():
     the Dockerfiles and their COPY sources. Dockerfile.node uses artifacts built from the pins. The faucet images use faucet/ and evm_keys.py.
     Dockerfile.rpc's COPY sources are read from the Dockerfile (fail closed on a form this does not parse)."""
     files = ['deploy/testnet/pins.json', 'deploy/testnet/build-images.py', 'deploy/testnet/imagetag.py', 'deploy/testnet/Dockerfile.node',
-             'deploy/testnet/Dockerfile.rpc', 'deploy/testnet/evm_keys.py', 'scripts/ci/rehearsal-bundle.py']
+             'deploy/testnet/Dockerfile.rpc', 'deploy/testnet/evm_keys.py', 'scripts/ci/rehearsal-bundle.py',
+             'go.mod', 'scripts/ci/lane-pins.json']
     files += out('git', '-C', str(REPO), 'ls-files', 'deploy/testnet/faucet').splitlines()
     for line in (TESTNET / 'Dockerfile.rpc').read_text().splitlines():
         words = line.split()
@@ -148,7 +149,7 @@ def key():
     for f in IGNORE_FILES:
         path = REPO / f
         h.update(f.encode() + b'\0' + (hashlib.sha256(path.read_bytes()).digest() if path.is_file() else b'absent'))
-    # the toolchains the build uses from the runner: go (setup-go, from this checkout's go.mod) and the default rustc; the runner image
+    # the toolchains the build uses from the runner: Go (setup-go) and the default rustc; the runner image
     for tool in (['go', 'version'], ['rustc', '-V'], ['cargo', '-V']):
         h.update(out(*tool).encode() + b'\0')
     image = f"{os.environ.get('ImageOS', 'unknown')}-{os.environ.get('RUNNER_ARCH', 'unknown')}"

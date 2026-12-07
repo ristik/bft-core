@@ -250,6 +250,31 @@ func genEncoding() ([]Vector, error) {
 		}
 		b.add(op, op, in, map[string]any{"digest": Hexw(d), "rootPoP": Hexb(signDigest(genKey(ri), d)), "evmPoP": Hexb(signDigest(genKey(ei), d))})
 	}
+	standing := vrregistration.StandingDeployment{RootNetwork: fxRootNetwork, RootGenesis: w("standing root genesis"),
+		Network: fxNetwork, ChainID: fxChainID, Registry: ValidatorRegistry, Custody: [20]byte{19: 5}, Election: [20]byte{19: 6}}
+	for i, action := range []vrregistration.StandingAction{vrregistration.StandingEnroll, vrregistration.StandingReplace, vrregistration.StandingResume} {
+		root, evm := genKey(2+2*i), genKey(3+2*i)
+		rootTransport, evmTransport := genKey(10+2*i), genKey(11+2*i)
+		r := vrregistration.Registration{RootNodeID: peerIDOf(rootTransport), RootKey: pubOf(root),
+			EVMNodeID: peerIDOf(evmTransport), EVMKey: pubOf(evm), Payee: [20]byte{19: 7}}
+		o := vrregistration.StandingOffer{Owner: fxSender, ID: 11, CustodyGeneration: 1, Version: uint64(i + 1), Nonce: uint64(i), Action: action}
+		if action == vrregistration.StandingResume {
+			o.CustodyGeneration = 2
+		}
+		digest := vrregistration.StandingDigest(standing, o, r)
+		proofs := vrregistration.StandingProofs{Root: signDigest(root, digest), EVM: signDigest(evm, digest),
+			RootTransport: signDigest(rootTransport, digest), EVMTransport: signDigest(evmTransport, digest)}
+		if err := vrregistration.VerifyStandingService(digest, r, proofs); err != nil {
+			panic(err)
+		}
+		in := regJSON(r)
+		in["rootNetwork"], in["rootGenesis"], in["network"], in["chainId"] = standing.RootNetwork, Hexw(standing.RootGenesis), Hexw(standing.Network), Hexw(standing.ChainID)
+		in["registry"], in["custody"], in["election"], in["owner"] = hexa(standing.Registry), hexa(standing.Custody), hexa(standing.Election), hexa(o.Owner)
+		in["id"], in["custodyGeneration"], in["version"], in["actionNonce"], in["action"] = o.ID, o.CustodyGeneration, o.Version, o.Nonce, o.Action
+		b.add(fmt.Sprintf("standing service action %d", action), "digest.standingConsent", in, map[string]any{"digest": Hexw(digest),
+			"root": Hexb(proofs.Root), "evm": Hexb(proofs.EVM),
+			"rootTransport": Hexb(proofs.RootTransport), "evmTransport": Hexb(proofs.EVMTransport)})
+	}
 	for _, bad := range []struct {
 		name string
 		f    func(*vrregistration.Registration)

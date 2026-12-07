@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"path/filepath"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,9 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -115,6 +118,11 @@ func newRulesCluster(t *testing.T) *rulesCluster {
 
 func newRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *rulesCluster {
 	t.Helper()
+	return newRulesClusterWithCadence(t, tuple, nil)
+}
+
+func newRulesClusterWithCadence(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, shardParams map[string]string) *rulesCluster {
+	t.Helper()
 	nodes, infos := testutils.CreateTestNodes(t, 4)
 	signers := make(map[string]abcrypto.Signer, len(nodes))
 	for _, n := range nodes {
@@ -141,7 +149,7 @@ func newRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3format.Proto
 		c.roots = append(c.roots, r)
 		c.open(r)
 		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: time.Hour, Validators: shardNodes}))
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: time.Hour, Validators: shardNodes, PartitionParams: shardParams}))
 	}
 	checkpoint, _ := liveCheckpoint(t, c.roots[0].cm, signers, 40, nil)
 	for _, r := range c.roots {
@@ -287,8 +295,8 @@ func (c *rulesCluster) commits(epoch, n uint64, within time.Duration) bool {
 	return false
 }
 
-// plan derives the successor (the same four keys, weights 6,1,1,1) on the first root, lets the caller change its body, and has every
-// successor member sign its readiness for exactly that body.
+// plan derives a successor on the first root, lets the caller change its body, and signs that body with every successor key.
+// Revision 4 retains the incumbent weights. Earlier revisions exercise a reweighting to 6,1,1,1.
 func (c *rulesCluster) plan(change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
 	return c.planWith(nil, "", change)
 }
@@ -301,8 +309,8 @@ func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change fun
 	next.Epoch, next.RootNodes = 2, nil
 	signers := map[string]abcrypto.Signer{}
 	for i, n := range c.old.RootNodes {
-		stake := uint64(1)
-		if i == 0 {
+		stake := n.Stake
+		if !c.tuple.Derived() && i == 0 {
 			stake = 6
 		}
 		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: n.NodeID, SigKey: n.SigKey, Stake: stake})
@@ -310,18 +318,40 @@ func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change fun
 	for _, r := range c.roots {
 		signers[r.node.PeerConf.ID.String()] = r.node.Signer
 	}
+	var extra *types.NodeInfo
 	if fifth != nil {
 		v, err := fifth.Signer.Verifier()
 		require.NoError(t, err)
 		key, err := v.MarshalPublicKey()
 		require.NoError(t, err)
-		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: id, SigKey: key, Stake: 1})
+		extra = &types.NodeInfo{NodeID: id, SigKey: key, Stake: 1}
+		if !c.tuple.Derived() {
+			next.RootNodes = append(next.RootNodes, extra)
+		}
 		signers[id] = fifth.Signer
 	}
 	state, err := c.roots[0].cm.blockStore().GetState()
 	require.NoError(t, err)
-	cand, err := c.roots[0].cm.v3CandidateFromState(&next, state, nil)
+	cm := c.roots[0].cm
+	cand, err := cm.v3CandidateFromState(&next, state, nil)
 	require.NoError(t, err)
+	if extra != nil && c.tuple.Derived() {
+		// Construct the invalid member cases after the production planner has
+		// returned the legal control. Bind and sign the invalid bodies as sent.
+		body := &cand.Body
+		body.Members = append(body.Members, trust.Member{StakingID: id, NodeID: id, ConsensusKey: extra.SigKey, Weight: extra.Stake})
+		sort.Slice(body.Members, func(i, j int) bool { return body.Members[i].NodeID < body.Members[j].NodeID })
+		var total uint64
+		for _, m := range body.Members {
+			total += m.Weight
+		}
+		body.RootThreshold = trust.RootQuorumThreshold(total)
+		cand.Candidate, err = handoffstate.D4OperatorCandidateDigest(body.Members)
+		require.NoError(t, err)
+		predecessor, err := cm.handoffPredecessor()
+		require.NoError(t, err)
+		body.ChangeRecordHash = handoffstate.D4CandidateContextHash(body.Network, predecessor, cand.Attempt, cand.Candidate[:], body.EarliestActivation)
+	}
 	if change != nil {
 		change(&cand.Body)
 	}
@@ -448,6 +478,64 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 	}
 	c.all(25*time.Second, "each root switches to the successor", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	require.True(t, c.commits(2, 1, 15*time.Second), "the successor commits an ordinary block")
+}
+
+func TestRevision4StartupRejectsUnusablePrepareCadence(t *testing.T) {
+	for _, tc := range []struct {
+		interval, nominal, refusal string
+	}{
+		{"45s", "1s", "Prepare freeze window exceeds 120 rounds"},
+		{"10s", "invalid", storage.NominalRootRoundDurationParam},
+	} {
+		t.Run(tc.interval, func(t *testing.T) {
+			// Simulate an existing database, written before startup checked the cadence.
+			c := newRulesClusterWithCadence(t, q3format.Q3Config, map[string]string{
+				certification.MinCertifiedBlockIntervalParam: tc.interval,
+				storage.NominalRootRoundDurationParam:        tc.nominal,
+			})
+			cfg := q3format.Q3ConfigDerived(c.tuple.Network, c.tuple.Genesis)
+			q := startupQ3{cfg: cfg, freeze: q3active.FreezeRules{Config: cfg}}
+			err := configureHandoffAuthorities(c.roots[0].cm.blockStore(), c.old, nil, q, nil)
+			require.ErrorContains(t, err, tc.refusal)
+			require.False(t, c.roots[0].cm.blockStore().DerivedRules())
+		})
+	}
+}
+
+func TestPrepareWindowIgnoresLocalBlockRate(t *testing.T) {
+	for _, tc := range []struct {
+		cadence string
+		window  uint64
+	}{{"1s", 24}, {"10s", 30}} {
+		t.Run(tc.cadence, func(t *testing.T) {
+			c := newRulesClusterWithCadence(t, q3format.Q3ConfigDerived, map[string]string{certification.MinCertifiedBlockIntervalParam: tc.cadence})
+			plan := c.plan(nil)
+			var first [][]byte
+			for i, root := range c.roots[:2] {
+				cm := root.cm
+				cm.params.BlockRate = time.Duration(i+1) * 750 * time.Millisecond
+				store := cm.blockStore()
+				qc := store.GetHighQc()
+				parent, err := store.Block(qc.GetRound())
+				require.NoError(t, err)
+				round := parent.GetRound() + 1
+				records, err := cm.prepareRecordFor(plan, parent, round)
+				require.NoError(t, err)
+				require.Len(t, records, 2)
+				prepare, err := storage.DecodeOrderedHandoffRecord(records[0])
+				require.NoError(t, err)
+				require.Equal(t, round+tc.window+storage.HandoffActivationMarginRounds, prepare.ActivationRound)
+				if i == 0 {
+					first = records
+				} else {
+					require.Equal(t, first, records)
+				}
+				block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 1, Timestamp: types.NewTimestamp(), Qc: qc,
+					Payload: &rctypes.Payload{Version: 3, HandoffRecords: records}}
+				require.NoError(t, store.TrialExecute(block, nil))
+			}
+		})
+	}
 }
 
 // The Prepare's successor is also checked against the state it would take over from. Here the EVM hasn't acknowledged its last assignment yet, so

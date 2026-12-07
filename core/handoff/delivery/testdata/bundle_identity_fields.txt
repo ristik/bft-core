@@ -47,6 +47,7 @@ Bundle.Proof.Control.OrderedRound hashed
 Bundle.Proof.Control.Phase hashed
 Bundle.Proof.Control.Pos hashed
 Bundle.Proof.Control.PredecessorBodyID hashed
+Bundle.Proof.Control.PrepareFreezeRounds hashed
 Bundle.Proof.Control.PreviousDigest hashed
 Bundle.Proof.Control.PrimaryResult hashed
 Bundle.Proof.Control.ProtectedBlocks hashed
@@ -242,6 +243,7 @@ Bundle.Snapshot.Control.OrderedRound hashed
 Bundle.Snapshot.Control.Phase hashed
 Bundle.Snapshot.Control.Pos hashed
 Bundle.Snapshot.Control.PredecessorBodyID hashed
+Bundle.Snapshot.Control.PrepareFreezeRounds hashed
 Bundle.Snapshot.Control.PreviousDigest hashed
 Bundle.Snapshot.Control.PrimaryResult hashed
 Bundle.Snapshot.Control.ProtectedBlocks hashed

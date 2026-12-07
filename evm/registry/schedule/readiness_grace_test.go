@@ -58,7 +58,7 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 		raw, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
 		return raw, err
 	}
-	step, err := LeaderRecords(plan, f.parent, 11, f.shard, witness, crypto.SHA256)
+	step, err := LeaderRecords(plan, f.parent, 11, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "prepare", step.Kind)
 	require.Len(t, step.Records, 2)
@@ -97,7 +97,7 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 			require.True(t, ok)
 			require.Equal(t, committed.PreparedStage.Certificate, plan.Certificate)
 			require.Len(t, s.Evidence(), 1)
-			step, err := LeaderRecords(plan, prepared, 12, f.shard, witness, crypto.SHA256)
+			step, err := LeaderRecords(plan, prepared, 12, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
 			require.NoError(t, err)
 			require.Equal(t, "freeze", step.Kind)
 			require.NoError(t, f.store.TrialExecute(vrhandofffix.Child(prepared, 1_020, step.Records), nil))
@@ -164,7 +164,7 @@ func TestRegistryPrepareSurvivesLeaderRestartWithFreshKSupportAndNoWitnessRPC(t 
 	require.NotEmpty(t, outgoing.StakingID)
 	witness, _, err := vrstate.BuildOutputWitness(t.Context(), f.world, f.pins, f.R)
 	require.NoError(t, err)
-	step, err := LeaderRecords(plan, f.parent, 11, f.shard, func([32]byte, [32]byte) ([]byte, error) { return witness, nil }, crypto.SHA256)
+	step, err := LeaderRecords(plan, f.parent, 11, f.shard, func([32]byte, [32]byte) ([]byte, error) { return witness, nil }, f.store.PrepareFreezeWindow, crypto.SHA256)
 	require.NoError(t, err)
 	prepareBlock := func(step LeaderStep) *rctypes.BlockData { return vrhandofffix.Child(f.parent, 1_010, step.Records) }
 	require.ErrorIs(t, f.store.TrialExecute(prepareBlock(step), nil), vradmit.ErrSupportWait)
@@ -208,7 +208,7 @@ func TestRegistryPrepareSurvivesLeaderRestartWithFreshKSupportAndNoWitnessRPC(t 
 		require.Nil(t, p.PreparedWitnessAt(c.FrozenParent, [32]byte{0xff}))
 		step, err := LeaderRecords(p, prepared, 12, f.shard, func([32]byte, [32]byte) ([]byte, error) {
 			return nil, errors.New("execution RPC unavailable")
-		}, crypto.SHA256)
+		}, f.store.PrepareFreezeWindow, crypto.SHA256)
 		require.NoError(t, err)
 		require.Equal(t, "freeze", step.Kind)
 		require.NoError(t, f.store.TrialExecute(vrhandofffix.Child(prepared, 1_020, step.Records), nil))

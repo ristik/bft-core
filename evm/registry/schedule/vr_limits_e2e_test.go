@@ -35,7 +35,7 @@ func TestVRFreezeJudgesAModuleOutputByTheLimitsInForce(t *testing.T) {
 			keys, _ := f.Incumbents()
 			plan, err := VerifyPlan(d, keys, 0, cert)
 			require.NoError(t, err)
-			raw, err := PrepareRecord(plan, f.parent.ShardState.Control, 11)
+			raw, err := PrepareRecord(plan, f.parent.ShardState.Control, 11, storage.PrepareFreezeLapseRounds)
 			require.NoError(t, err)
 			prep := f.add(t, vrhandofffix.Child(f.parent, 1_010, [][]byte{raw}))
 			witness, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)

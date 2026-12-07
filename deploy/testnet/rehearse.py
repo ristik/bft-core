@@ -595,6 +595,14 @@ class Rehearsal:
         import vr_recover
         vr_recover.vr_pos_publish(self)
 
+    def vr_silent_successor(self):
+        import vr_standing_rehearsal
+        vr_standing_rehearsal.run(self)
+
+    def vr_post_abort(self):
+        import vr_standing_rehearsal
+        vr_standing_rehearsal.run(self, abort=True)
+
     def vr_late_joiner(self):
         """#1309: a joiner's shard node restored from an epoch-1 pin after two root handoffs, as the validator container starts it, then restarted (vr_late_joiner.py)."""
         import vr_late_joiner
@@ -2118,6 +2126,7 @@ Rehearsal.pos_reject = pos_reject.pos_reject   # the automatic RejectResult (#85
 POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-rewards', 'pos_rewards'), ('pos-joiner', 'pos_joiner'), ('pos-election', 'pos_election'), ('pos-reject', 'pos_reject'), ('pos-proposal', 'pos_proposal'), ('pos-abort', 'pos_abort'), ('pos-propose', 'pos_propose'), ('pos-too-late', 'pos_too_late'), ('pos-install', 'pos_install'), ('pos-advance', 'pos_advance'), ('pos-join-heavy', 'pos_join_heavy'), ('pos-restore-repeat', 'pos_restore_repeat'), ('pos-join-signs', 'pos_join_signs'), ('pos-restart', 'pos_restart'), ('pos-stale', 'pos_stale'), ('pos-handoff-2', 'pos_handoff_2'), ('pos-restart-2', 'pos_restart_2'), ('pos-recreate', 'pos_recreate'), *pos_crash.STAGES, ('pos-resources', 'pos_resources'), ('pos-owner', 'pos_owner'))
 POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
 # Stages of the package built with --utb (the signed trust-base history, either aggregator): not in the hosted-runner rehearsal, whose package is the one without it. They run after the PoS stages.
+VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))
 UTB_STAGES = (('utb-live', 'utb_live'),)
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
 VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'))
@@ -2149,9 +2158,9 @@ def main():
     r.recover_index = a.vr_recover_validator
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
-    # These stages drive specific proof submissions and finalizer timings themselves.
-    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES})
-    ordered = STAGES + POS_STAGES + VR_STAGES + UTB_STAGES
+    # These stages either drive publication themselves or exercise the standing-consent hook alone.
+    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
+    ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + UTB_STAGES
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
@@ -2159,6 +2168,8 @@ def main():
         unsupported = (set(wanted) & POS_STAGE_NAMES) - {'pos-smoke', 'pos-observe'}
         if unsupported:
             p.error(f'legacy PoS stages are unavailable for VR: {sorted(unsupported)}')
+    if {name for name, _ in VR_STANDING_STAGES} <= set(wanted):
+        p.error('run the two standing-consent stages on separate fresh generations')
     if 'vr-pos-advance' in wanted:
         r.target = a.vr_target_epoch
     code = 0

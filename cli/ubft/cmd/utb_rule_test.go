@@ -53,8 +53,13 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 	require.NoError(t, err)
 	finalTuple, err := q3format.ConfigOf(tb, q3format.Q3ConfigUTBFinal)
 	require.NoError(t, err)
-	derivedTuple, err := q3format.ConfigOf(tb, q3format.Q3ConfigDerived)
+	derivedTuple, err := q3format.ConfigOf(tb, q3format.Q3ConfigCheckpointConsent)
 	require.NoError(t, err)
+	oldDerived, err := q3format.ConfigOf(tb, q3format.Q3ConfigDerived)
+	require.NoError(t, err)
+	oldDerivedID := oldDerived.Identity()
+	require.False(t, oldDerived.StandingConsent())
+	require.True(t, derivedTuple.StandingConsent())
 	var none q3format.ProtocolConfig
 
 	for _, tc := range []struct {
@@ -66,7 +71,8 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 		{"no pin, no profile", "", false, false, plainTuple},
 		{"the committing-vote tuple", committing, true, false, utbTuple},
 		{"the final-handoff tuple", final, true, true, finalTuple},
-		{"the tuple of revision 4", derived, true, true, derivedTuple},
+		{"the combined tuple of revision 4", derived, true, true, derivedTuple},
+		{"the old revision-4 D3 pin", "0x" + string(bytesHex(oldDerivedID[:])), true, true, none},
 		{"the final-handoff tuple without the V3 rules", final, true, false, none},
 		{"the tuple of revision 4 without the V3 rules", derived, true, false, none},
 		{"a pin without the profile", final, false, true, none},

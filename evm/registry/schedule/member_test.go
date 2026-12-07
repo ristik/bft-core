@@ -1279,7 +1279,7 @@ func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 	require.NoError(t, err)
 	parent := &storage.ExecutedBlock{ShardState: storage.ShardStates{Control: &handoffstate.ControlState{
 		Network: w.in.Network, Epoch: w.RC.RootEpoch, Phase: "idle", PredecessorBodyID: w.in.PredecessorBodyID, VR: vr}}}
-	step, err := LeaderRecords(want, parent, w.in.AnchorRound+1, types.PartitionShardID{}, nil, crypto.SHA256)
+	step, err := LeaderRecords(want, parent, w.in.AnchorRound+1, types.PartitionShardID{}, nil, nil, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "prepare", step.Kind, step.Reason)
 	require.Len(t, step.Records, 1)

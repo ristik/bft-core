@@ -57,6 +57,9 @@ func (p *posStep) vrControl(i int, c rctypes.PosControl, block *rctypes.BlockDat
 	case rctypes.OpHandoffView:
 		return nil, p.handoffView(c, block, svc, env)
 	case rctypes.OpPoPRequest:
+		if d.StandingConsent {
+			return nil, fmt.Errorf("%w: PoP requests are retired under standing consent", ErrVRControlRefused)
+		}
 		return nil, p.popRequest(c, block, svc, env)
 	}
 	return nil, fmt.Errorf("%w: unknown op %d", ErrVRControlRefused, c.Op)
@@ -109,6 +112,9 @@ func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *
 	data, err := recordcodec.DecodeOutputRejected(c.Data)
 	if err != nil {
 		return nil, errors.Join(ErrVRControlRefused, err)
+	}
+	if svc.Registry.Deployment.StandingConsent && (data.ReadyBitmap != 0 || c.Reject.Misses != nil) {
+		return nil, fmt.Errorf("%w: standing-consent rejections reserve the bitmap and miss list", ErrVRControlRefused)
 	}
 	next, err := rejectNext(ctl, block.Round)
 	if err != nil {

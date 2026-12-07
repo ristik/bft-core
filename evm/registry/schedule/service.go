@@ -171,9 +171,10 @@ type ServiceConfig struct {
 	// ProjectReadiness is installed only for the authenticated quorum profile.
 	ProjectReadiness func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)
 	// VerifyPrepareWitness authenticates a retained VR proof against the committed frozen state.
-	VerifyPrepareWitness func([]byte, [32]byte, vrword.Word) error
-	ReadinessGrace       time.Duration
-	now                  func() time.Time
+	VerifyPrepareWitness         func([]byte, [32]byte, vrword.Word) error
+	VerifyStandingPrepareWitness func([]byte, [32]byte, vrword.Word, []byte) error
+	ReadinessGrace               time.Duration
+	now                          func() time.Time
 }
 
 type readinessKey struct {
@@ -201,6 +202,7 @@ type viewState struct {
 
 type intentState struct {
 	d             Derived
+	standing      bool
 	digest        [32]byte
 	order         []string
 	incumbents    map[string][]byte
@@ -531,7 +533,7 @@ func newIntentState(c Committed) (*intentState, error) {
 	if len(ids) == 0 {
 		return nil, errors.New("no incumbents")
 	}
-	st := &intentState{d: c.Derived, digest: c.Derived.Digest, order: vrhandoff.AssemblerOrder(c.Derived.Digest, ids), incumbents: c.Incumbents,
+	st := &intentState{d: c.Derived, standing: cand.Version == assignment.StandingCandidateVersion, digest: c.Derived.Digest, order: vrhandoff.AssemblerOrder(c.Derived.Digest, ids), incumbents: c.Incumbents,
 		successors: cand.Identities, byRoot: map[string]assignment.Identity{}, byEVM: map[string]assignment.Identity{}, trustBase: tb,
 		pops: map[string]vrhandoff.PoPOffer{}, popRefused: map[string]int{}, views: map[uint64]*viewState{}, assembled: map[uint64]bool{},
 		relayed: map[string]bool{}}
@@ -626,6 +628,10 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 	in := st.d.Intent
 	switch {
 	case m.PoP != nil:
+		if st.standing {
+			j.Outcome = Dropped
+			return j
+		}
 		p := *m.PoP
 		if _, ok := st.byEVM[p.EVMNodeID]; !ok {
 			j.Outcome, j.Err = Dropped, fmt.Errorf("vrschedule: %s is not a successor validator", p.EVMNodeID)
@@ -1058,7 +1064,7 @@ type assemblyTask struct {
 func (s *Service) assembleLocked() *assemblyTask {
 	st := s.cur
 	if st == nil || st.prepared || s.cfg.Signer == nil || st.assembled[st.view] || handoffview.Assembler(st.order, st.view) != s.cfg.Self ||
-		len(st.pops) != len(st.successors) {
+		(!st.standing && len(st.pops) != len(st.successors)) {
 		return nil
 	}
 	st.assembled[st.view] = true
@@ -1151,7 +1157,7 @@ func (s *Service) completeLocked() *certTask {
 		if err != nil {
 			continue
 		}
-		cand, err := rootregistry.DecodeCandidateV6(vs.assembly.Candidate)
+		cand, err := rootregistry.DecodeCandidate(vs.assembly.Candidate, st.standing)
 		if err != nil {
 			continue
 		}

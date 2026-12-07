@@ -84,9 +84,10 @@ const (
 
 // ControlState is the summary of the root control state after a committed block.
 type ControlState struct {
-	Kind         ControlKind `json:"kind"`
-	Attempt      uint64      `json:"attempt"`      // k
-	OrderedRound uint64      `json:"orderedRound"` // the Prepare's ordered round (Prepared, Frozen)
+	Kind                ControlKind `json:"kind"`
+	Attempt             uint64      `json:"attempt"`      // k
+	OrderedRound        uint64      `json:"orderedRound"` // the Prepare's ordered round (Prepared, Frozen)
+	PrepareFreezeRounds uint64      `json:"prepareFreezeRounds,omitempty"`
 }
 
 // ErrHandoffApproval is the checked refusal at k = 2^64 - 1: no next attempt exists.
@@ -103,7 +104,7 @@ func PlannableAttempt(c ControlState, round uint64) (uint64, bool, error) {
 		}
 		return c.Attempt + 1, true, nil
 	case CtlPrepared:
-		if c.OrderedRound > ^uint64(0)-PrepareCooldown || round <= c.OrderedRound+PrepareCooldown {
+		if !PrepareDeadAfterCooldown(c.OrderedRound, round, c.PrepareFreezeRounds) {
 			return 0, false, nil
 		}
 		if c.Attempt == ^uint64(0) {
@@ -114,9 +115,27 @@ func PlannableAttempt(c ControlState, round uint64) (uint64, bool, error) {
 	return 0, false, nil
 }
 
-// FreezeInTime is the lapse rule: a Freeze is valid only in a block whose round is at most OrderedRound + 24.
+// PrepareDeadAfterCooldown is the shared boundary for admitting another Prepare
+// or RejectResult and for opening the next VR attempt. The cooldown equals the
+// freeze window. Taking differences avoids overflowing the round number.
+func PrepareDeadAfterCooldown(orderedRound, round, window uint64) bool {
+	if round <= orderedRound {
+		return false
+	}
+	window = max(PrepareLapse, window)
+	elapsed := round - orderedRound
+	return elapsed > window && elapsed-window > window
+}
+
+// FreezeInTime is the lapse rule for a reference-model Prepare with the default window.
 func FreezeInTime(orderedRound, blockRound uint64) bool {
-	return orderedRound <= ^uint64(0)-PrepareLapse && blockRound <= orderedRound+PrepareLapse
+	return ControlState{OrderedRound: orderedRound}.FreezeInTime(blockRound)
+}
+
+// FreezeInTime checks the inclusive end of the Prepare's window.
+func (c ControlState) FreezeInTime(blockRound uint64) bool {
+	window := max(PrepareLapse, c.PrepareFreezeRounds)
+	return c.OrderedRound <= ^uint64(0)-window && blockRound <= c.OrderedRound+window
 }
 
 // HandoffBackoff is the per-shard backoff state committed in the control-state digest.
@@ -238,7 +257,7 @@ const (
 	SatExponent     = 37
 	SatSeconds      = uint64(1) << 40
 	PrepareLapse    = 24
-	PrepareCooldown = 48
+	PrepareCooldown = 2 * PrepareLapse // legacy distance from Prepare to the end of cooldown
 	PremiseRhoNum   = 1
 	PremiseRhoDen   = 10_000
 )

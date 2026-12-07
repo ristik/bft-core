@@ -39,7 +39,7 @@ func (o OrchestrationHistory) CustodyAssignmentID(partitionID types.PartitionID,
 	if err != nil {
 		return none, partitions.ErrDerivedConflict
 	}
-	c, err := assignment.DecodeCandidate(p.Preimage)
+	c, err := assignment.DecodeCommittedCandidate(p.Preimage)
 	if err != nil {
 		return none, partitions.ErrDerivedConflict
 	}

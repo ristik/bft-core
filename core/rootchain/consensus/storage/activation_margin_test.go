@@ -9,6 +9,13 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 )
 
+// Record-only fixtures use the default Prepare window; block execution resolves it from the parent.
+func applyHandoffRecord(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte) (*handoffstate.ControlState, error) {
+	return applyHandoffRecordWithWindow(previous, data, network, epoch, round, authority, companion, func() (uint64, error) {
+		return PrepareFreezeLapseRounds, nil
+	})
+}
+
 // The margin between a record and the activation round it must still commit before is one named number, used by the Prepare floor and by
 // the leader's Commit adjustment. It used to be the literal 8 in both places (audit note on handoff_operator.go), so editing one would have
 // silently broken the assumption that a Freeze ordered at the end of the lapse window still commits before the activation the Prepare chose.

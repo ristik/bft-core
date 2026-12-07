@@ -352,6 +352,11 @@ func configureHandoffAuthorities(bs *storage.BlockStore, tb *basetypes.RootTrust
 			return err
 		}
 	}
+	if cfg.Derived() {
+		if err := bs.ValidateInstalledPrepareFreezeCadence(); err != nil {
+			return err
+		}
+	}
 	switch {
 	case anchor == nil:
 		if err := bs.ConfigureHandoffAuthority(tb); err != nil {

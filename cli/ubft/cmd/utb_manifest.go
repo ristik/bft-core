@@ -44,6 +44,7 @@ type utbManifest struct {
 		UTBGenesisEntryID    string `json:"utbGenesisEntryId"`
 		ProtocolConfigID     string `json:"protocolConfigId"`
 		ProtocolRevision     uint64 `json:"protocolRevision"`
+		QuorumProfile        string `json:"quorumProfile,omitempty"`
 		VoteCodec            uint64 `json:"voteCodec"`
 		SigningScheme        uint64 `json:"signingScheme"`
 		LegacyProtocolConfig string `json:"legacyProtocolConfigId"`
@@ -161,6 +162,9 @@ func deriveUTBManifest(trustBasePath, outDir string, components map[string]strin
 	m.Derived.ProtocolConfigID = "0x" + hex.EncodeToString(cfgID[:])
 	m.Derived.LegacyProtocolConfig = "0x" + hex.EncodeToString(plainID[:])
 	m.Derived.ProtocolRevision, m.Derived.VoteCodec, m.Derived.SigningScheme = cfg.Revision, cfg.VoteCodec, cfg.SigningScheme
+	if cfg.Derived() {
+		m.Derived.QuorumProfile = cfg.QuorumProfile
+	}
 	m.Order = []string{"trust-base", "root-genesis-id", "utb-genesis", "utb-genesis-entry-id", "protocol-config"}
 	m.Build.BFTCoreRevision, m.Build.BFTCoreModified, m.Build.BFTGoBase, m.Build.Go = currentBuild()
 	return m, nil
@@ -207,6 +211,7 @@ func checkUTBManifest(manifestPath string) error {
 	cmp("utbGenesisSha256", m.Derived.UTBGenesisSHA256, again.Derived.UTBGenesisSHA256)
 	cmp("utbGenesisEntryId", m.Derived.UTBGenesisEntryID, again.Derived.UTBGenesisEntryID)
 	cmp("protocolRevision", fmt.Sprint(m.Derived.ProtocolRevision), fmt.Sprint(again.Derived.ProtocolRevision))
+	cmp("quorumProfile", m.Derived.QuorumProfile, again.Derived.QuorumProfile)
 	cmp("voteCodec", fmt.Sprint(m.Derived.VoteCodec), fmt.Sprint(again.Derived.VoteCodec))
 	cmp("signingScheme", fmt.Sprint(m.Derived.SigningScheme), fmt.Sprint(again.Derived.SigningScheme))
 	cmp("protocolConfigId", m.Derived.ProtocolConfigID, again.Derived.ProtocolConfigID)
@@ -226,7 +231,7 @@ func checkUTBManifest(manifestPath string) error {
 func manifestTuple(final, derived bool) func(uint64, [32]byte) q3format.ProtocolConfig {
 	switch {
 	case derived:
-		return q3format.Q3ConfigDerived
+		return q3format.Q3ConfigCheckpointConsent
 	case final:
 		return q3format.Q3ConfigUTBFinal
 	}

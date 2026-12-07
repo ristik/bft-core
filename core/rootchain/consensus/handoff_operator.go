@@ -675,13 +675,15 @@ func (x *ConsensusManager) refuseRootChangeWhileAckPending(state *abdrc.StateMsg
 }
 
 // refuseUncoupledCommitteeChange is the planner's early refusal of what block validation refuses authoritatively
-// (storage.verifyFreezeAssignment): a root-only handoff that changes the committee on a chain that requires coupling.
+// (storage.verifyFreezeAssignment): a root-only handoff without the required registry or coupling evidence.
 func (x *ConsensusManager) refuseUncoupledCommitteeChange(old, next *types.RootTrustBaseV1, state *abdrc.StateMsg, parent []byte) error {
-	_, installed, err := x.installedEVMFromState(state, parent, true)
-	if err != nil || !trust.CouplingRequired(installed) {
-		// An unavailable configuration is not a reason to refuse here: the planner is only the early refusal, and block
-		// validation (which always has the installed configuration) decides.
-		return nil
+	standingRequired := x.blockStore().DerivedRules()
+	if !standingRequired {
+		_, installed, err := x.installedEVMFromState(state, parent, true)
+		if err != nil || !trust.CouplingRequired(installed) {
+			// Block validation checks the certified configuration if it is unavailable here.
+			return nil
+		}
 	}
 	oldRoot, err := rootMembers(old.RootNodes)
 	if err != nil {
@@ -692,6 +694,9 @@ func (x *ConsensusManager) refuseUncoupledCommitteeChange(old, next *types.RootT
 		return err
 	}
 	if !assignment.SameCommittee(oldRoot, nextRoot) {
+		if standingRequired {
+			return errors.Join(ErrHandoffApproval, trust.ErrStandingConsent)
+		}
 		return errors.Join(ErrHandoffApproval, trust.ErrCoupling)
 	}
 	return nil
@@ -732,6 +737,10 @@ func (x *ConsensusManager) buildAssignmentCandidate(old, next *types.RootTrustBa
 func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, next *types.RootTrustBaseV1, predecessor []byte, attempt uint64,
 	state *abdrc.StateMsg, proposal *assignment.Proposal) ([]byte, [32]byte, error) {
 	var none [32]byte
+	derived := x.blockStore().DerivedRules()
+	if derived && proposal.Kind != assignment.KindRecovery {
+		return nil, none, errors.Join(ErrHandoffApproval, trust.ErrStandingConsent)
+	}
 	oldRoot, err := rootMembers(old.RootNodes)
 	if err != nil {
 		return nil, none, err
@@ -803,7 +812,7 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, 
 	if err := assignment.VerifyInstalledWith(rules, candidate, succ, installed, oldRoot); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
-	if x.blockStore().DerivedRules() {
+	if derived {
 		if err := assignment.CheckMemberCeiling(candidate, installed); err != nil {
 			return nil, none, errors.Join(ErrHandoffApproval, err)
 		}
@@ -1415,7 +1424,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 	if phase == "idle" || phase == "aborted" {
 		// Prepare comes FIRST: it freezes the EVM and the root binds the frozen parent in the same record, so nothing the operator
 		// or the endorsers do afterwards can race the EVM. It is ordered for the operator's intent: unsigned (a Prepare carries no
-		// signatures; PrepareFreezeLapseRounds bounds what a faulty leader can do with one) and naming no parent. The
+		// signatures; the Prepare window bounds what a faulty leader can do with one) and naming no parent. The
 		// endorsements follow, after this validator's committed state shows the Prepare.
 		intent := x.proposableOperatorIntent(expectedAttempt)
 		if intent == nil {
@@ -1428,7 +1437,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 		if x.preferRejection(context.Background(), parentQC.GetRound(), round, parentQC) {
 			return nil, nil
 		}
-		return x.prepareRecordFor(*intent, control, round)
+		return x.prepareRecordFor(*intent, parent, round)
 	}
 	plan, err := x.readyHandoff(expectedAttempt)
 	if err != nil {
@@ -1590,9 +1599,10 @@ func parentHasFrozenShard(parent *storage.ExecutedBlock, frozenParent []byte) bo
 }
 
 // prepareRecordFor is the Prepare record for the held intent at the given round. Its activation round is the one every root requires
-// (storage.PrepareActivationRound) on a chain of protocol revision 4; a plan whose body may not activate by then is not ordered, as its Freeze
+// on a chain of protocol revision 4 from the parent's installed cadence; a plan whose body may not activate by then is not ordered, as its Freeze
 // would be refused. A chain of an older tuple keeps its proposer: the floor or the plan's activation round, whichever is later.
-func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, control *handoffstate.ControlState, round uint64) ([][]byte, error) {
+func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, parent *storage.ExecutedBlock, round uint64) ([][]byte, error) {
+	control := parent.ShardState.Control
 	body, err := x.decodePlanBody(intent.Body)
 	if err != nil || body.epoch != control.Epoch+1 {
 		return nil, nil
@@ -1601,8 +1611,18 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 	if err != nil {
 		return nil, nil
 	}
-	activation, ok := storage.PrepareActivationRound(round)
-	if ok && !x.blockStore().DerivedRules() {
+	store := x.blockStore()
+	derived := store.DerivedRules()
+	window := uint64(storage.PrepareFreezeLapseRounds)
+	if derived {
+		window, err = store.PrepareFreezeWindow(parent)
+		if err != nil {
+			x.log.Warn("handoff: the accepted plan is not ordered, the Prepare window cannot be determined", "round", round, "error", err)
+			return nil, nil
+		}
+	}
+	activation, ok := storage.PrepareActivationRoundForWindow(round, window)
+	if ok && !derived {
 		activation = max(activation, intent.ActivationRound) // an older chain's Prepare: at the floor or the plan's activation, as before (#1511 final review B1)
 	}
 	if !ok || body.earliest > activation {
@@ -1618,7 +1638,7 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 	record := handoffstate.OrderedHandoffRecord{Network: body.network, Epoch: control.Epoch, Attempt: intent.Attempt, OrderedRound: round,
 		ActivationRound: activation, PredecessorBodyID: predecessor, NextBodyID: id[:], Kind: "prepare",
 		FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
-	if !x.blockStore().DerivedRules() {
+	if !derived {
 		return [][]byte{record.Bytes()}, nil
 	}
 	companion, err := storage.PrepareCompanion(intent.Body, intent.Candidate, intent.CandidatePreimage, intent.Receipts)

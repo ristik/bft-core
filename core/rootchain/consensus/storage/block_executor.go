@@ -351,7 +351,9 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 						LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
 						Root: vrRootFacts(nextShardState, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)}}
 			}
-			control, err := applyHandoffRecord(nextShardState.Control, newBlock.Payload.HandoffRecords[0], uint64(orchestration.NetworkID()), newBlock.Epoch, newBlock.Round, recordAuthority, companion)
+			control, err := applyHandoffRecordWithWindow(nextShardState.Control, newBlock.Payload.HandoffRecords[0], uint64(orchestration.NetworkID()), newBlock.Epoch, newBlock.Round, recordAuthority, companion, func() (uint64, error) {
+				return x.prepareFreezeWindow(orchestration)
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -705,14 +707,17 @@ func verifySuccessorState(fc FreezeCompanion, si *ShardInfo, installed *types.Pa
 		if err := verifyOperatorCommitment(fc, v3); err != nil {
 			return errors.Join(ErrHandoffRecord, err)
 		}
-		// The legacy root-only companion carries no EVM binding: on a chain that requires coupling it must not change
-		// the committee (it could otherwise add a root entity without its delegated EVM key).
-		if trust.CouplingRequired(installed) {
+		// Root-only continuations carry no authenticated registry binding.
+		standingRequired := v3 != nil && v3.Derived()
+		if standingRequired || trust.CouplingRequired(installed) {
 			next, membersErr := rootOnlySuccessorMembers(fc, v3)
 			if membersErr != nil {
 				return errors.Join(ErrHandoffRecord, membersErr)
 			}
 			if !assignment.SameCommittee(next, currentRoot) {
+				if standingRequired {
+					return errors.Join(ErrHandoffRecord, trust.ErrStandingConsent)
+				}
 				return errors.Join(ErrHandoffRecord, trust.ErrCoupling)
 			}
 		}
@@ -724,6 +729,9 @@ func verifySuccessorState(fc FreezeCompanion, si *ShardInfo, installed *types.Pa
 	candidate, err := assignment.DecodeCandidate(fc.Preimage)
 	if err != nil {
 		return errors.Join(ErrHandoffRecord, err)
+	}
+	if v3 != nil && v3.Derived() && candidate.Kind != assignment.KindRecovery {
+		return errors.Join(ErrHandoffRecord, trust.ErrStandingConsent)
 	}
 	succ, err := candidate.Successor()
 	if err != nil {
@@ -1000,7 +1008,7 @@ func frozenEVMShard(state ShardStates, configs map[types.PartitionShardID]*types
 // frozenShardOf is the shard whose certification the control state currently refuses: from Prepare the designated EVM shard,
 // from Freeze the shard the bound frozen parent identifies (the same shard; the EVM IR cannot move in between). Abort returns the
 // control to "aborted", which freezes nothing: one transition lifts the Prepare-time and the Freeze-time freeze alike. A Prepare-time
-// freeze also lapses by itself, PrepareFreezeLapseRounds after the Prepare.
+// freeze also lapses by itself at the end of the window fixed at Prepare.
 func frozenShardOf(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, control *handoffstate.ControlState, round uint64) (types.PartitionShardID, bool, error) {
 	var zero types.PartitionShardID
 	if control == nil {
@@ -1009,7 +1017,7 @@ func frozenShardOf(state ShardStates, configs map[types.PartitionShardID]*types.
 	switch control.Phase {
 	case "prepared":
 		if PrepareLapsed(control, round) {
-			return zero, false, nil // no Freeze followed: the Prepare-time freeze has lapsed (see PrepareFreezeLapseRounds)
+			return zero, false, nil // no Freeze followed within the Prepare window
 		}
 		return frozenEVMShard(state, configs)
 	case "endorsed", "committed":

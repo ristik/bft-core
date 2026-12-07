@@ -25,7 +25,8 @@ const (
 	// ConfigRevisionDerived is the revision of a chain whose old committee derives everything a successor epoch is installed with before it commits
 	// the handoff, and whose successor is admitted by a quorum of readiness receipts (#1511). It exists only with vote codec 4: the one value selects
 	// all these rules together, from the genesis on.
-	ConfigRevisionDerived = 4
+	ConfigRevisionDerived          = 4
+	QuorumProfileCheckpointConsent = "D3-checkpoint-consent-v1"
 )
 
 // LeaderPolicyLegacy is the leader selection of every epoch that has no Q3 tuple.
@@ -77,14 +78,22 @@ func Q3ConfigUTBFinal(network uint64, genesis [32]byte) ProtocolConfig {
 	return c
 }
 
-// Q3ConfigDerived is the tuple of ConfigRevisionDerived. It differs from Q3ConfigUTBFinal only in the revision.
+// Q3ConfigDerived is the original revision-4 tuple used by internal fixtures.
+// Generation manifest and pin resolution use Q3ConfigCheckpointConsent.
 func Q3ConfigDerived(network uint64, genesis [32]byte) ProtocolConfig {
 	c := Q3ConfigUTBFinal(network, genesis)
 	c.Revision = ConfigRevisionDerived
 	return c
 }
 
-// ConfigOf is the tuple (Q3Config, Q3ConfigUTB, Q3ConfigUTBFinal or Q3ConfigDerived) of the chain that starts at a genesis trust base.
+// Q3ConfigCheckpointConsent is the combined checkpoint and standing-consent profile.
+func Q3ConfigCheckpointConsent(network uint64, genesis [32]byte) ProtocolConfig {
+	c := Q3ConfigDerived(network, genesis)
+	c.QuorumProfile = QuorumProfileCheckpointConsent
+	return c
+}
+
+// ConfigOf binds a protocol tuple to a genesis trust base.
 func ConfigOf(genesis *types.RootTrustBaseV1, tuple func(network uint64, genesis [32]byte) ProtocolConfig) (ProtocolConfig, error) {
 	if genesis == nil {
 		return ProtocolConfig{}, fmt.Errorf("%w: no genesis trust base", ErrConfig)
@@ -104,6 +113,11 @@ func (c ProtocolConfig) UTB() bool {
 // Derived reports whether the chain runs the rules of ConfigRevisionDerived.
 func (c ProtocolConfig) Derived() bool { return c.Revision == ConfigRevisionDerived }
 
+// StandingConsent reports whether the pinned tuple selects registry standing consent.
+func (c ProtocolConfig) StandingConsent() bool {
+	return c.Derived() && c.QuorumProfile == QuorumProfileCheckpointConsent
+}
+
 // UTBFinal reports whether the tuple's epochs endorse the successor entry only once the handoff is final (votesig.Config.UTBFinal).
 func (c ProtocolConfig) UTBFinal() bool { return c.UTB() && c.VoteCodec == votesig.EnvelopeUTBFinal }
 
@@ -113,7 +127,7 @@ func (c ProtocolConfig) Signing() votesig.Config {
 }
 
 // Validate refuses a tuple that differs from Q3Config (revision 2) or, for revision 3, Q3ConfigUTB (vote codec 3) or Q3ConfigUTBFinal (vote
-// codec 4) or, for revision 4, Q3ConfigDerived in any field, naming the first field that differs; a mixture of them is invalid.
+// codec 4), or a recognized revision-4 tuple. It names the first field that differs.
 func (c ProtocolConfig) Validate() error {
 	if c.Network == 0 || c.Genesis == ([32]byte{}) {
 		return fmt.Errorf("%w: network and genesis are required", ErrConfig)
@@ -124,6 +138,8 @@ func (c ProtocolConfig) Validate() error {
 		w = Q3ConfigUTBFinal(c.Network, c.Genesis)
 	case c.Revision == ConfigRevisionUTB:
 		w = Q3ConfigUTB(c.Network, c.Genesis)
+	case c.StandingConsent():
+		w = Q3ConfigCheckpointConsent(c.Network, c.Genesis)
 	case c.Revision == ConfigRevisionDerived:
 		w = Q3ConfigDerived(c.Network, c.Genesis)
 	}
