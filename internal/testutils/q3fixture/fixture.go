@@ -58,7 +58,10 @@ type Options struct {
 	Derived bool
 	// Checkpoint is Derived with the amended revision-4 tuple (q3format.Q3ConfigCheckpointConsent): the successor entry commits to the checkpoint
 	// descriptor of the handoff's state.
-	Checkpoint      bool
+	Checkpoint bool
+	// Commitment, on a Checkpoint chain, is the state commitment the old committee endorses in place of the descriptor's hash: a correctly endorsed
+	// entry that a history accepts unopened and that does not open to the state at H.
+	Commitment      []byte
 	Weights         []uint64 // successor weights in member order; four members or more
 	Age             uint64   // how long ago the old committee committed the handoff, in seconds
 	WeightsByNodeID bool     // assign Weights in canonical NodeID order instead of fixture order
@@ -535,6 +538,9 @@ func New(t *testing.T, o Options) *Fixture {
 		}
 		entry, err := checkpoint.Successor(profile, chain[len(chain)-1], utb.FromWeightSet(Network, bodyEpoch, activate, f.Members, body.RootThreshold, body.StateSummary, body.ChangeRecordHash), at)
 		require.NoError(t, err)
+		if f.Checkpoint && o.Commitment != nil {
+			entry.StateHash = bytes.Clone(o.Commitment)
+		}
 		unsigned, err := entry.SigBytes()
 		require.NoError(t, err)
 		endorsed := qc

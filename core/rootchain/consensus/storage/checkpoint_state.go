@@ -44,6 +44,19 @@ func checkPrepareCheckpoint(states map[types.PartitionShardID]*ShardInfo, key ty
 	return nil
 }
 
+// checkFreezeCheckpoint is the Freeze's check on a chain of the checkpoint profile: frozen, the shard the bound parent identifies, is the sole EVM shard of
+// the configurations (frozenEVMShard, Prepare's selector, which refuses a second one), and its state fields can be encoded in a descriptor.
+func checkFreezeCheckpoint(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, frozen types.PartitionShardID) error {
+	sole, found, err := frozenEVMShard(state, configs)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: more than one EVM shard: %w", ErrCheckpointState, err)
+	case !found || sole != frozen:
+		return fmt.Errorf("%w: the frozen shard %s is not the sole EVM shard", ErrCheckpointState, frozen)
+	}
+	return checkPrepareCheckpoint(state.States, frozen)
+}
+
 // checkpointStateOf is the checkpoint state of an executed block that holds the committed handoff record: the record, the frozen parent and the root of
 // the block, and the sole EVM shard of the configurations for H's round. The blocks of H's state-preserving suffix give the same state.
 func checkpointStateOf(block *ExecutedBlock, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) (checkpoint.State, error) {

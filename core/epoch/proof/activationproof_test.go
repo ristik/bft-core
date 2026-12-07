@@ -1,6 +1,8 @@
 package activationproof_test
 
 import (
+	"bytes"
+	"crypto"
 	"os"
 	"testing"
 	"time"
@@ -94,4 +96,30 @@ func TestARealUTBGenerationsFirstActivationExtendsOnlyAUTBLineage(t *testing.T) 
 	_, _, err = plain.Extend(raw)
 	require.ErrorIs(t, err, activationproof.ErrLineage)
 	require.ErrorContains(t, err, "the body's tuple (revision 3, vote codec 3) is not the chain's", "the staging refusal, reproduced")
+}
+
+// On a chain of the amended revision 4 a shard's verifier (a restore pin, a signing authority) holds the snapshot of H, so ShardTransition opens the
+// endorsed entry against it: one the old committee endorsed correctly, which the lineage accepts unopened, is refused when its commitment is not the
+// descriptor of H.
+func TestAShardTransitionOpensTheCheckpointOfTheStateAtH(t *testing.T) {
+	for name, tc := range map[string]struct {
+		commitment []byte
+		refused    bool
+	}{"the descriptor of H": {}, "another commitment": {commitment: bytes.Repeat([]byte{0x5a}, 32), refused: true}} {
+		f := q3fixture.New(t, q3fixture.Options{Checkpoint: true, Commitment: tc.commitment})
+		l, err := activationproof.NewPinnedLineage(f.Old, f.Protocol())
+		require.NoError(t, err)
+		raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
+		require.NoError(t, err)
+		_, step, err := l.Extend(raw)
+		require.NoError(t, err, "%s: the lineage alone keeps the commitment unopened", name)
+		conf, err := f.ShardConf.Hash(crypto.SHA256)
+		require.NoError(t, err)
+		_, err = activationproof.ShardTransition(l, step, q3fixture.PartitionID, types.ShardID{}, conf)
+		if tc.refused {
+			require.ErrorIs(t, err, activationproof.ErrCheckpoint, name)
+		} else {
+			require.NoError(t, err, name)
+		}
+	}
 }

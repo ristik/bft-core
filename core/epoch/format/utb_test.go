@@ -352,3 +352,34 @@ func TestCheckpointHistoryKeepsTheEndorsedCommitment(t *testing.T) {
 		require.ErrorIs(t, err, q3format.ErrActivation, name)
 	}
 }
+
+// The entries UTBUnsigned returns are the caller's: changing the returned tip, its commitment bytes included, changes neither a later export nor the
+// predecessor a genuine next activation is compared with.
+func TestCheckpointHistoryExportsCopies(t *testing.T) {
+	first := q3fixture.New(t, q3fixture.Options{Checkpoint: true})
+	second := q3fixture.New(t, q3fixture.Options{After: first})
+	one, err := first.NewHistory(t).VerifyEnvelope(first.Envelope)
+	require.NoError(t, err)
+	chain, err := one.UTBUnsigned()
+	require.NoError(t, err)
+	tip := chain[len(chain)-1]
+	want, err := tip.SigBytes()
+	require.NoError(t, err)
+	tip.StateHash[0] ^= 0xff
+	tip.PreviousEntryID[0] ^= 0xff
+	tip.RootNodes[0].SigKey[0] ^= 0xff
+	tip.EpochStart++
+	again, err := one.UTBUnsigned()
+	require.NoError(t, err)
+	got, err := again[len(again)-1].SigBytes()
+	require.NoError(t, err)
+	require.Equal(t, want, got, "the history still exports the entry it verified")
+	entry, err := one.UTBEntry(tip.Epoch)
+	require.NoError(t, err)
+	got, err = entry.SigBytes()
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	entry.StateHash[0] ^= 0xff
+	_, err = one.VerifyEnvelope(second.Envelope)
+	require.NoError(t, err, "the next activation extends the entry the history verified")
+}

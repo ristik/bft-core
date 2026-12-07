@@ -409,9 +409,10 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 				if err != nil {
 					return nil, err
 				}
-				// the Freeze (every route: the receipt route and exact-K recovery) checks the shard's state fields again, before H can be ordered
+				// the Freeze (every route: the receipt route and exact-K recovery) checks the shard's state fields again, before H can be ordered, and
+				// that the shard the bound parent identifies is the sole EVM shard of the configurations, as at Prepare and H: the stage does not rely on them
 				if control.Phase == "endorsed" && checkpointProfile(authority) {
-					if err := checkPrepareCheckpoint(nextShardState.States, frozen); err != nil {
+					if err := checkFreezeCheckpoint(nextShardState, shardConfs, frozen); err != nil {
 						return nil, errors.Join(ErrHandoffRecord, err)
 					}
 				}
