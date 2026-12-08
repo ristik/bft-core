@@ -178,7 +178,7 @@ func (b VRBuild) CustodyRepairElect() uint64 {
 // The recognized builds. A VR core outside this set is refused: the caps are compile-time constants of the core and facets, and an
 // agreement among a PDR, an allocation and a measurement identifies the deployed bytes without establishing their callback ceilings.
 //
-// VRBuildPoA, VRBuildPos16 and VRBuildPos16Standing are the runtimes of unicity-pos-contracts #123 (40e84b1, on #122's merge; #124, head da355e8, only adds fixture scenarios): the
+// VRBuildPoA, VRBuildPos16 and VRBuildPos16Standing are the runtimes of unicity-pos-contracts #123 (40e84b1, on #122's merge; main e0a918fa5, the #124 merge, only adds fixture scenarios): the
 // keccak-256 of the accounts vr, governanceFacet, repairFacet, recordsFacet (and standingFacet) in test/vr/fixtures/vr-hook.json (PoA),
 // vr-hook-pos.json (PoS) and vr-hook-pos-standing.json (PoS with standing consent) at the commit xrepo/fixtures.json pins
 // (TestTheReviewedVRBuildsAreTheContractsFixtures derives them there). Their custody repair step runs on NATIVE_VR_GAS, 7.5 M. The legacy builds are the runtimes

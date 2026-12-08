@@ -21,8 +21,8 @@ func TestThePackageMeasurementsDeriveTheReviewedProfiles(t *testing.T) {
 		mh                          uint64
 		combined                    int
 	}{
-		{"poa", "vr-hook-measurement.json", "", b1state.VRBuildPoA, 15_765_148, 2_745_340, 0, 3},
-		{"pos16", "measurements/vr-hook-pos16.json", "measurements/vr-hook-pos16-independent.json", b1state.VRBuildPos16, 19_635_140, 4_966_878, 0, 3},
+		{"poa", "vr-hook-measurement.json", "", b1state.VRBuildPoA, 15_765_148, 2_745_340, 70_280_695, 3},
+		{"pos16", "measurements/vr-hook-pos16.json", "measurements/vr-hook-pos16-independent.json", b1state.VRBuildPos16, 19_635_140, 4_966_878, 63_576_038, 3},
 		{"pos16-standing", "measurements/vr-hook-pos16-standing.json", "measurements/vr-hook-pos16-standing-independent.json", b1state.VRBuildPos16Standing, 19_635_140, 7_865_310, 100_675_968, 7},
 	} {
 		t.Run(c.name, func(t *testing.T) {

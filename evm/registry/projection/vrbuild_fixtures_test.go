@@ -14,7 +14,7 @@ import (
 )
 
 // The contracts' VR hook fixtures the current builds are taken from (unicity-pos-contracts test/vr/fixtures at the commit xrepo/fixtures.json
-// pins: unicity-pos-contracts #124, head da355e8, test-only over #123 (whose runtimes are 40e84b1's)). ureth pins the same SHA-256 (tests/vr_hook.rs FIXTURE_SHA256_*).
+// pins: unicity-pos-contracts main e0a918fa5, the #124 merge: its tree is #124 head da355e8's, test-only over #123 whose runtimes are 40e84b1's). ureth pins the same SHA-256 (tests/vr_hook.rs FIXTURE_SHA256_*).
 var vrBuildFixtures = []struct {
 	file   string
 	sha256 string

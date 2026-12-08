@@ -265,6 +265,9 @@ class B1Layout(unittest.TestCase):
         self.assertIn('./scripts/b1genesis',workflow)
         self.assertIn('--pos-contracts pinned-contracts',workflow)
         self.assertIn('--vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-independent.json', workflow)
+        # the standing ceremony runs beside it on the standing build's own measurement
+        self.assertIn('--vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json', workflow)
+        self.assertRegex(workflow, r'--successor-derivation\s+--vr-fresh-measurement')
     def test_every_pins_workflow_builds_dnb_tool_from_the_node_pin(self):
         # #1075: the bridge image's dnb-tool comes from the same bft checkout as the nodes (an older one cannot read their archive layout)
         for name in ('testnet-bridge.yml','testnet-bridge-pos.yml'):
