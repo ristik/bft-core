@@ -4,7 +4,9 @@ import (
 	gocrypto "crypto"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	dcrsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
@@ -299,4 +301,81 @@ func TestStandingRecordThatIsNotARecordStopsTheAuthority(t *testing.T) {
 	_, err := New(p.f.enroll, trustStub{tb: p.f.tb}, WithFencePending(), WithLineage(p.f.tb, false), WithStandingRecord(p.record),
 		WithRegistrationPolicy(RegistrationPolicy{Deployment: p.reg, Standing: &p.depl}))
 	require.Error(t, err)
+}
+
+// #1554 review round 2: the record is decided on under a lock at the moment of signing, so lifetimes that share the directory and are alive
+// at the same time (a replacement started before the old one exits) cannot both sign: exactly one statement is signed.
+func TestPreFenceStandingRecordIsOneDecisionAcrossLiveLifetimes(t *testing.T) {
+	t.Run("racing lifetimes", func(t *testing.T) {
+		for round := 0; round < 20; round++ {
+			p := newPreGenesisStanding(t)
+			const n = 4
+			type lifetime struct {
+				a   *Authority
+				pub []byte
+			}
+			var ls []lifetime
+			for range n {
+				a, pub := p.start(t, p.genesis)
+				ls = append(ls, lifetime{a, pub})
+			}
+			errs := make(chan error, n)
+			var start sync.WaitGroup
+			start.Add(1)
+			for _, l := range ls {
+				go func() {
+					start.Wait()
+					_, err := l.a.SignStanding(p.request(p.genesis, l.pub)) // each lifetime's own key: a different statement
+					errs <- err
+				}()
+			}
+			start.Done()
+			signed := 0
+			for range n {
+				if err := <-errs; err == nil {
+					signed++
+				} else {
+					require.ErrorIs(t, err, ErrStandingGenesisRecorded)
+				}
+			}
+			require.Equal(t, 1, signed, "round %d", round)
+		}
+	})
+	t.Run("a replacement started while the old lifetime is alive", func(t *testing.T) {
+		p := newPreGenesisStanding(t)
+		old, oldPub := p.start(t, p.genesis)
+		replacement, newPub := p.start(t, p.genesis) // constructed before the old one records anything
+		_, err := old.SignStanding(p.request(p.genesis, oldPub))
+		require.NoError(t, err)
+		_, err = replacement.SignStanding(p.request(p.genesis, newPub))
+		require.ErrorIs(t, err, ErrStandingGenesisRecorded, "the replacement reads the record at signing, not at its start")
+		_, err = old.SignStanding(p.request(p.genesis, oldPub))
+		require.NoError(t, err, "the recorded statement is still the old lifetime's to retry")
+
+		// the old lifetime's fence closes the exception for the live replacement too
+		require.NoError(t, old.ProvisionFence(fenceGate(nil, nil)))
+		_, err = old.SignStanding(p.request(p.genesis, oldPub))
+		require.NoError(t, err, "fenced: the ordinary authorized path")
+		third, thirdPub := p.start(t, p.genesis)
+		_, err = third.SignStanding(p.request(p.genesis, thirdPub))
+		require.ErrorIs(t, err, ErrStandingGenesisRecorded)
+		raw, err := os.ReadFile(p.record)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), `"closed":true`)
+		require.Contains(t, string(raw), `"id":1`, "closing keeps the recorded statement")
+	})
+	t.Run("a held lock makes the decision wait, then fail closed", func(t *testing.T) {
+		p := newPreGenesisStanding(t)
+		a, pub := p.start(t, p.genesis)
+		unlock, err := lockStandingRecord(p.record)
+		require.NoError(t, err)
+		defer unlock()
+		was := standingRecordLockWait
+		standingRecordLockWait = 100 * time.Millisecond
+		t.Cleanup(func() { standingRecordLockWait = was })
+		_, err = a.SignStanding(p.request(p.genesis, pub))
+		require.ErrorContains(t, err, "locking the standing record")
+		_, statErr := os.Stat(p.record)
+		require.ErrorIs(t, statErr, os.ErrNotExist, "nothing was recorded or signed")
+	})
 }

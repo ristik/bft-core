@@ -90,7 +90,6 @@ type Authority struct {
 	// standingRecord is the durable record of the one genesis standing statement this authority's directory may sign before its fence
 	// (WithStandingRecord; empty path: no pre-fence standing signature at all). Guarded by mu.
 	standingRecordPath string
-	standingRecord     *standingGenesisRecord
 	// retired fences signing and sessions when an authenticated activation drops this node or changes its key.
 	// recovery remembers the primary exclusion only when its committed K still names this authority and key. Guarded by mu.
 	retired  bool

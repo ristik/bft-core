@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
@@ -158,9 +160,11 @@ func (a *Authority) SignStanding(req StandingRequest) ([]byte, error) {
 	}
 	digest := vrregistration.StandingDigest(*a.registration.Standing, o, r)
 	if preFence {
-		if err := a.recordStandingGenesisLocked(o.ID, digest); err != nil {
+		release, err := a.recordStandingGenesisLocked(o.ID, digest)
+		if err != nil {
 			return nil, err
 		}
+		defer release() // the record and the signature are one decision: another lifetime waits until both are done
 	}
 	return ethSign(hs, digest)
 }
@@ -181,67 +185,121 @@ type standingGenesisRecord struct {
 }
 
 // WithStandingRecord names the file in the authority's directory that records the one genesis standing statement it may sign before its
-// fence (SignStanding). A record from an earlier lifetime in the same directory is read and kept: its statement stays the only one, and a
-// closed record keeps the exception closed. Without this option no standing statement is signed before the fence.
+// fence (SignStanding). A record from an earlier (or a concurrent) lifetime in the same directory binds this one: its statement stays the
+// only one, and a closed record keeps the exception closed. The record is read, decided on and written under an exclusive lock on
+// <path>.lock, at the moment of signing or closing, never from a copy read earlier. Without this option no standing statement is signed
+// before the fence.
 func WithStandingRecord(path string) Option {
 	return func(a *Authority) error {
 		if path == "" {
 			return errors.New("no standing record path")
 		}
+		// an unreadable record stops the authority at start rather than at the ceremony; the decision itself re-reads it under the lock
+		if _, err := readStandingRecord(path); err != nil {
+			return err
+		}
 		a.standingRecordPath = path
-		raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied authority directory
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("reading the standing record %s: %w", path, err)
-		}
-		var rec standingGenesisRecord
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&rec); err != nil || rec.Format != standingGenesisRecordFormat {
-			return fmt.Errorf("the standing record %s is not a %s record", path, standingGenesisRecordFormat)
-		}
-		a.standingRecord = &rec
 		return nil
 	}
 }
 
-// recordStandingGenesisLocked admits a pre-fence standing signature of digest for identity id: the first one is written durably before it
-// is signed; afterwards only the same statement is admitted, and nothing once the record is closed.
-func (a *Authority) recordStandingGenesisLocked(id uint64, digest vrword.Word) error {
+// standingRecordLockWait bounds how long a lifetime waits for another one's record decision.
+var standingRecordLockWait = 10 * time.Second
+
+// lockStandingRecord takes the exclusive lock that serializes the record's read, decision and write across the lifetimes (processes) that
+// share the authority directory.
+func lockStandingRecord(path string) (func(), error) {
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- the record's own lock file
+	if err != nil {
+		return nil, fmt.Errorf("opening the standing record lock: %w", err)
+	}
+	deadline := time.Now().Add(standingRecordLockWait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil // closing releases the lock
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, fmt.Errorf("locking the standing record %s: %w", path, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// readStandingRecord reads the record (nil: none yet).
+func readStandingRecord(path string) (*standingGenesisRecord, error) {
+	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied authority directory
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the standing record %s: %w", path, err)
+	}
+	var rec standingGenesisRecord
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rec); err != nil || rec.Format != standingGenesisRecordFormat {
+		return nil, fmt.Errorf("the standing record %s is not a %s record", path, standingGenesisRecordFormat)
+	}
+	return &rec, nil
+}
+
+// recordStandingGenesisLocked admits a pre-fence standing signature of digest for identity id. Under the record lock it reads the record:
+// the first statement is written durably; afterwards only the same statement is admitted, and nothing once the record is closed. On
+// success the lock is still held and release frees it: the caller signs first.
+func (a *Authority) recordStandingGenesisLocked(id uint64, digest vrword.Word) (release func(), err error) {
 	if a.standingRecordPath == "" {
-		return fmt.Errorf("%w: this authority keeps no standing record, so it signs no standing statement before its fence", ErrFencePending)
+		return nil, fmt.Errorf("%w: this authority keeps no standing record, so it signs no standing statement before its fence", ErrFencePending)
+	}
+	unlock, err := lockStandingRecord(a.standingRecordPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			unlock()
+		}
+	}()
+	rec, err := readStandingRecord(a.standingRecordPath)
+	if err != nil {
+		return nil, err
 	}
 	want := fmt.Sprintf("%x", digest[:])
-	if rec := a.standingRecord; rec != nil && (rec.Closed || rec.Digest != "") {
+	if rec != nil && (rec.Closed || rec.Digest != "") {
 		if rec.Closed || rec.Digest != want || rec.ID != id {
-			return fmt.Errorf("%w: before its fence this authority signs only the genesis statement it recorded (identity %d)", ErrStandingGenesisRecorded, rec.ID)
+			return nil, fmt.Errorf("%w: before its fence this authority directory signs only the genesis statement it recorded (identity %d)", ErrStandingGenesisRecorded, rec.ID)
 		}
-		return nil
+		return unlock, nil
 	}
-	rec := standingGenesisRecord{Format: standingGenesisRecordFormat, ID: id, Digest: want}
-	if err := writeDurable(a.standingRecordPath, rec); err != nil {
-		return fmt.Errorf("recording the genesis standing statement: %w", err)
+	if err := writeDurable(a.standingRecordPath, standingGenesisRecord{Format: standingGenesisRecordFormat, ID: id, Digest: want}); err != nil {
+		return nil, fmt.Errorf("recording the genesis standing statement: %w", err)
 	}
-	a.standingRecord = &rec
-	return nil
+	return unlock, nil
 }
 
-// closeStandingGenesisLocked closes the pre-fence exception durably (ProvisionFence).
+// closeStandingGenesisLocked closes the pre-fence exception durably (ProvisionFence), under the record lock.
 func (a *Authority) closeStandingGenesisLocked() error {
-	if a.standingRecordPath == "" || (a.standingRecord != nil && a.standingRecord.Closed) {
+	if a.standingRecordPath == "" {
 		return nil
 	}
-	rec := standingGenesisRecord{Format: standingGenesisRecordFormat, Closed: true}
-	if a.standingRecord != nil {
-		rec.ID, rec.Digest = a.standingRecord.ID, a.standingRecord.Digest
-	}
-	if err := writeDurable(a.standingRecordPath, rec); err != nil {
+	unlock, err := lockStandingRecord(a.standingRecordPath)
+	if err != nil {
 		return err
 	}
-	a.standingRecord = &rec
-	return nil
+	defer unlock()
+	rec, err := readStandingRecord(a.standingRecordPath)
+	if err != nil {
+		return err
+	}
+	if rec != nil && rec.Closed {
+		return nil
+	}
+	closed := standingGenesisRecord{Format: standingGenesisRecordFormat, Closed: true}
+	if rec != nil {
+		closed.ID, closed.Digest = rec.ID, rec.Digest
+	}
+	return writeDurable(a.standingRecordPath, closed)
 }
 
 // writeDurable replaces path with v's JSON: a synced temporary file renamed over it, then the directory synced.

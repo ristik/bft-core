@@ -164,6 +164,17 @@ class ElectionParticipants(unittest.TestCase):
                 else:
                     self.assertNotIn('--registration-policy', entry)
 
+    def test_a_restore_points_every_authority_mount_at_the_surviving_tree(self):
+        import backup
+        live = Path('/srv/live')
+        for mount, want in (('./validator2/auth:/authority', '/srv/live/validator2/auth:/authority'),
+                            ('./validator2/auth/client:/authority/client:ro', '/srv/live/validator2/auth/client:/authority/client:ro'),
+                            ('./validator2/auth/pop:/pop:ro', '/srv/live/validator2/auth/pop:/pop:ro'),
+                            ('./validator2/auth:/participant/authority:ro', '/srv/live/validator2/auth:/participant/authority:ro'),
+                            ('./validator2/evm:/state', './validator2/evm:/state'),
+                            ('./validator2/authx:/x', './validator2/authx:/x')):
+            self.assertEqual(backup.surviving_mount(live, mount), want)
+
     def test_the_shard_container_sees_only_the_authority_client_endpoint(self):
         # #1554 review: the operator socket and credential authorize registrations and standing consent; the shard node must not reach them
         images = {name: 'sha256:' + 'a' * 64 for name in ('node', 'rpc', 'guard', 'signer')}
