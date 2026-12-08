@@ -381,3 +381,37 @@ func TestTheLegacyVRBuildsAreForTheirTestsOnly(t *testing.T) {
 		require.True(t, ok, b.Name)
 	}
 }
+
+// Every reviewed build's custody repair step fits the ElectGas its measurement pins, with the 5/4 margin, and CheckVRHookGas refuses an
+// ElectGas below it whatever the measurement says: with less, a standing custody's repair answers short and the election is Disabled in
+// every block while the module is Faulted. The figures are the #120 step, inner(CAP_ELECT) + ELECT_VR_GAS (2.6 M).
+func TestEveryBuildsCustodyRepairStepFitsItsElectGas(t *testing.T) {
+	require.EqualValues(t, 6_884_341, VRBuildPoA.CustodyRepairElect())
+	require.EqualValues(t, 9_980_334, VRBuildPos16.CustodyRepairElect())
+	for _, b := range VRBuilds {
+		require.NotZero(t, b.NativeVRGas, b.Name)
+	}
+	for _, b := range VRLegacyBuilds {
+		require.Zero(t, b.CustodyRepairElect(), b.Name)
+	}
+	for _, c := range []struct {
+		m    VRHookMeasurement
+		code [32]byte
+		mod  [32]byte
+		b    VRBuild
+	}{{reviewed(), testVRCode, testPoACode, VRBuildPoA}, {reviewedPos(), posRegistryCode, posModuleCode, VRBuildPos16}} {
+		repair, err := PinElectGas(c.b.CustodyRepairElect())
+		require.NoError(t, err)
+		elect, err := PinElectGas(c.m.Elect)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, elect, repair, c.b.Name)
+		_, per, err := VRRecordsAllowance(c.m)
+		require.NoError(t, err)
+		low := c.m
+		low.Elect = c.b.CustodyRepairElect() / 2 // a measurement that understates the step
+		lowElect, err := PinElectGas(low.Elect)
+		require.NoError(t, err)
+		require.ErrorIs(t, CheckVRHookGas(vrProfile(c.m.H, per, lowElect), c.code, c.mod, low), ErrVRHookGas, c.b.Name)
+		require.NoError(t, CheckVRHookGas(vrProfile(c.m.H, per, max(lowElect, repair)), c.code, c.mod, low), c.b.Name)
+	}
+}

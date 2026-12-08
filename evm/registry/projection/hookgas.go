@@ -140,6 +140,30 @@ type VRBuild struct {
 	GovernanceFacet  [32]byte
 	RepairFacet      [32]byte
 	RecordsFacet     [32]byte
+	// NativeVRGas is the build's NATIVE_VR_GAS (VRShared.sol): VR's own allowance in the custody repair step, the step a standing
+	// custody's native repair runs in. Zero for a build without that step (the legacy builds).
+	NativeVRGas uint64
+}
+
+// VRShared.sol's step-budget constants, and VR's own elect work before the custody repair step (48,907 gas measured in
+// test/vr/VRHookState.t.sol standing-native-full, rounded up).
+const (
+	vrInnerSlack      = 5_000
+	vrOuterReserve    = 60_000
+	vrElectBeforeStep = 50_000
+)
+
+// CustodyRepairElect is the elect hook gas the build's custody repair step needs to run: the step's budget
+// inner(CAP_ELECT) + NATIVE_VR_GAS, the 1/63 and OUTER_RESERVE `_contained` requires before it calls, and VR's work before the step.
+// With less, `_contained` answers short and the election is Disabled in every block, an epoch-change lockup while the module is
+// Faulted. It is a property of the build, whatever module and measurement a generation uses, so CheckVRHookGas requires ElectGas to cover
+// it with the 5/4 margin. Zero for a build without the step.
+func (b VRBuild) CustodyRepairElect() uint64 {
+	if b.NativeVRGas == 0 {
+		return 0
+	}
+	budget := b.Caps.Elect + b.Caps.Elect/63 + vrInnerSlack + b.NativeVRGas
+	return budget + budget/63 + vrOuterReserve + vrElectBeforeStep
 }
 
 // The recognized builds. A VR core outside this set is refused: the caps are compile-time constants of the core and facets, and an
@@ -157,6 +181,7 @@ var (
 		GovernanceFacet:  mustHash32("da2084a7b8c1e4b784e4df8ec349d7e7f85deb1a81170a90a5228f4761a604db"),
 		RepairFacet:      mustHash32("7bfe1e83b32aece631139c629eb585fdc9e57245c113ea795c2fc60ec270334d"),
 		RecordsFacet:     mustHash32("fa879457f8243730a10b11bf4fb87aa0bddea2c3ec0f1cfb686334a5bf051ef5"),
+		NativeVRGas:      2_600_000, // #120 runs the custody repair step on ELECT_VR_GAS
 	}
 	VRBuildPos16 = VRBuild{
 		Name: "pos16", Caps: VRCapsPos16, Pos: true,
@@ -164,6 +189,7 @@ var (
 		GovernanceFacet:  mustHash32("e5e855be2176842f0ae80e6e9a0a9e1b1af89e760a9035218e5b1401fc2f1cc3"),
 		RepairFacet:      mustHash32("728b97a85b2e81b709d05e74f86c8fbd4d45b3b714848f0838f35e9148edea70"),
 		RecordsFacet:     mustHash32("7b47e59df4bf831e22474b74f46b2220ac3b96f0bcb65c3c36e9e6f17899fb36"),
+		NativeVRGas:      2_600_000, // #120 runs the custody repair step on ELECT_VR_GAS
 	}
 	VRBuildPoALegacy = VRBuild{
 		Name: "poa-legacy", Caps: VRCaps,
@@ -381,6 +407,16 @@ func CheckVRHookGas(p Profile, registryCodeHash, moduleCodeHash [32]byte, m VRHo
 	}
 	if p.ElectGas < elect {
 		return errors.Join(ErrVRHookGas, fmt.Errorf("ElectGas %d is below ceil(5 x E / 4) = %d", p.ElectGas, elect))
+	}
+	if b, ok := VRBuildFor(registryCodeHash); ok && b.NativeVRGas != 0 {
+		repair, err := PinElectGas(b.CustodyRepairElect())
+		if err != nil {
+			return err
+		}
+		if p.ElectGas < repair {
+			return errors.Join(ErrVRHookGas, fmt.Errorf("ElectGas %d is below the %s build's custody repair step with the margin, ceil(5 x %d / 4) = %d",
+				p.ElectGas, b.Name, b.CustodyRepairElect(), repair))
+		}
 	}
 	return nil
 }
