@@ -19,6 +19,7 @@ import (
 	ethereum "github.com/ethereum/go-ethereum/core/types"
 	"github.com/spf13/cobra"
 
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -320,12 +321,13 @@ signing scheme and the profile are the pinned tuple's fields; there is no flag t
 
 // checkpointExportCmd frames native evidence into one bounded sidecar, for an archive or an operator to publish as an independent object.
 func checkpointExportCmd() *cobra.Command {
-	var descriptor, proof, conf, ir, trHash, shardPath, unicityPath, header, entry, out string
+	var descriptor, body, proof, conf, ir, trHash, shardPath, unicityPath, header, entry, out string
 	var limits checkpoint.Limits
 	cmd := &cobra.Command{Use: "checkpoint-export", Short: "Frame native handoff evidence into one bounded sidecar object",
-		Long: `Writes one canonical, size-bounded evidence object from the parts an archive already holds: the descriptor, the handoff record's commit proof,
-the frozen shard's configuration, input record and tree paths, and the RLP header. The successor entry names the descriptor, so its EntryID is
-printed for the catalogue. Nothing is verified here: open the object with checkpoint-open before you rely on it.`,
+		Long: `Writes one canonical, size-bounded evidence object from the parts an archive already holds: the descriptor, the successor body the handoff
+record commits, the record's commit proof, the frozen shard's configuration, input record and tree paths, and the RLP header. The successor entry
+names the descriptor and derives from the body, so its EntryID is printed for the catalogue. Nothing is verified here: open the object with
+checkpoint-open before you rely on it.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var e checkpoint.Evidence
 			var err error
@@ -335,6 +337,12 @@ printed for the catalogue. Nothing is verified here: open the object with checkp
 			d, err := checkpoint.Decode(e.Descriptor)
 			if err != nil {
 				return fmt.Errorf("descriptor: %w", err)
+			}
+			if e.Body, err = readBoundedFile(body, int64(checkpoint.DefaultLimits().MaxBody)); err != nil {
+				return err
+			}
+			if _, err := q3format.DecodeBodyUnchecked(e.Body); err != nil {
+				return fmt.Errorf("successor body: %w", err)
 			}
 			if raw, err := readBoundedFile(proof, int64(checkpoint.DefaultLimits().MaxCommitProof)); err != nil {
 				return err
@@ -398,6 +406,7 @@ printed for the catalogue. Nothing is verified here: open the object with checkp
 			return err
 		}}
 	cmd.Flags().StringVar(&descriptor, "descriptor", "", "the canonical descriptor bytes (CBOR)")
+	cmd.Flags().StringVar(&body, "body", "", "the canonical V3 successor body the handoff record commits (CBOR)")
 	cmd.Flags().StringVar(&proof, "commit-proof", "", "the handoff record's commit proof (CBOR): the finality QC and the entry's endorsement")
 	cmd.Flags().StringVar(&conf, "shard-conf", "", "the frozen shard's configuration (CBOR)")
 	cmd.Flags().StringVar(&ir, "input-record", "", "the frozen block's resulting input record (CBOR)")
@@ -408,7 +417,7 @@ printed for the catalogue. Nothing is verified here: open the object with checkp
 	cmd.Flags().StringVar(&entry, "entry", "", "the successor entry the descriptor belongs to (CBOR): its EntryID is printed")
 	cmd.Flags().StringVar(&out, "out", "", "where to write the sidecar (written atomically)")
 	cmd.Flags().IntVar(&limits.MaxTotal, "max-total", 0, "the object's size bound (default: the package's "+strconv.Itoa(checkpoint.DefaultLimits().MaxTotal)+")")
-	for _, flag := range []string{"descriptor", "commit-proof", "shard-conf", "input-record", "tr-hash", "shard-path", "unicity-path", "header",
+	for _, flag := range []string{"descriptor", "body", "commit-proof", "shard-conf", "input-record", "tr-hash", "shard-path", "unicity-path", "header",
 		"entry", "out"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
@@ -658,13 +667,22 @@ ancestry check over the headers can report continuity. Nothing is deleted: the c
 						continue
 					}
 					path := filepath.Join(dir, de.Name())
-					// what is read is what is charged, so a symlink counts for its target's bytes and not for the link's length
-					raw, err := readBoundedFile(path, int64(checkpoint.DefaultLimits().MaxTotal))
+					// what is read is what is charged, and the read is capped at what the allowance has left: a symlink counts for its target's bytes,
+					// and an object that cannot fit is refused before it is read
+					remaining := checkpointDirBudget - scanned
+					info, err := os.Stat(path) // follows a symlink: the target is the object
+					if err != nil {
+						return err
+					}
+					if info.Size() > remaining || info.Size() > int64(checkpoint.DefaultLimits().MaxTotal) {
+						return fmt.Errorf("%s holds more than %d bytes of sidecars", dir, checkpointDirBudget)
+					}
+					raw, err := readBoundedFile(path, min(remaining, int64(checkpoint.DefaultLimits().MaxTotal)))
 					if err != nil {
 						return err
 					}
 					scanned += int64(len(raw))
-					if scanned > checkpointDirBudget {
+					if scanned > checkpointDirBudget { // an object that grew between the check and the read
 						return fmt.Errorf("%s holds more than %d bytes of sidecars", dir, checkpointDirBudget)
 					}
 					e, err := checkpoint.Import(raw, checkpoint.Limits{})

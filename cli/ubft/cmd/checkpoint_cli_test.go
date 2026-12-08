@@ -322,19 +322,27 @@ func TestCPOpenAndExportRefuseWhatIsNotEvidence(t *testing.T) {
 
 	// a descriptor that is not the canonical encoding
 	desc := write("descriptor.cbor", []byte{0x01, 0x02})
-	_, err = runCLI(t, "trust-base", "checkpoint-export", "--descriptor", desc, "--commit-proof", junk, "--shard-conf", junk,
+	_, err = runCLI(t, "trust-base", "checkpoint-export", "--descriptor", desc, "--body", junk, "--commit-proof", junk, "--shard-conf", junk,
 		"--input-record", junk, "--tr-hash", pin, "--shard-path", junk, "--unicity-path", junk, "--header", junk, "--entry", junk,
 		"--out", filepath.Join(dir, "out.evidence"))
 	require.ErrorContains(t, err, "descriptor")
 
-	// a directory of sidecars is bounded in total, not only per file
+	// a directory of sidecars is bounded in total, not only per file, and the read is capped at what the allowance has left: a symlink counts for
+	// its target, and a short link to a large file is refused before the file is read
 	bounded := filepath.Join(dir, "bounded")
 	require.NoError(t, os.MkdirAll(bounded, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(bounded, "a.evidence"), []byte("not a sidecar, but its bytes are charged"), 0o644))
+	target := filepath.Join(dir, "target.bin")
+	require.NoError(t, os.WriteFile(target, make([]byte, 4096), 0o644))
+	require.NoError(t, os.Symlink(target, filepath.Join(bounded, "a.evidence")))
 	defer func(keep int64) { checkpointDirBudget = keep }(checkpointDirBudget)
-	checkpointDirBudget = 8
+	checkpointDirBudget = 1024 // the link is a few bytes and its target 4096
 	_, err = runCLI(t, "trust-base", "checkpoint-catalog", "--sidecar-dir", bounded)
-	require.ErrorContains(t, err, "holds more than 8 bytes of sidecars")
+	require.ErrorContains(t, err, "holds more than 1024 bytes of sidecars")
+
+	// the same directory within the allowance is read through the link to the end, and the object is then refused as an object
+	checkpointDirBudget = 1 << 20
+	_, err = runCLI(t, "trust-base", "checkpoint-catalog", "--sidecar-dir", bounded)
+	require.ErrorIs(t, err, checkpoint.ErrEncoding, "the symlinked object is read and refused as not a sidecar")
 
 	// the atomic write leaves the previous file in place when the object cannot be built
 	out := filepath.Join(dir, "out.evidence")
@@ -493,15 +501,15 @@ func TestCPExportValidatesTheEntryBeforeItReplacesTheOutput(t *testing.T) {
 		Evidence []struct {
 			Name string `json:"name"`
 			// every part is the canonical CBOR (or RLP header) the object carries
-			Descriptor, CommitProof, ShardConf, InputRecord, TrHash, ShardTreeCertificate, UnicityTreeCertificate, Header string
-			Predecessor, Entry                                                                                            string
+			Descriptor, Body, CommitProof, ShardConf, InputRecord, TrHash, ShardTreeCertificate, UnicityTreeCertificate, Header string
+			Predecessor, Entry                                                                                                  string
 		} `json:"evidence"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &vectors))
 	var v *struct {
-		Name                                                                                                          string `json:"name"`
-		Descriptor, CommitProof, ShardConf, InputRecord, TrHash, ShardTreeCertificate, UnicityTreeCertificate, Header string
-		Predecessor, Entry                                                                                            string
+		Name                                                                                                                string `json:"name"`
+		Descriptor, Body, CommitProof, ShardConf, InputRecord, TrHash, ShardTreeCertificate, UnicityTreeCertificate, Header string
+		Predecessor, Entry                                                                                                  string
 	}
 	for i := range vectors.Evidence {
 		if strings.HasPrefix(vectors.Evidence[i].Name, "scheme 2: out of epoch 2") {
@@ -521,6 +529,7 @@ func TestCPExportValidatesTheEntryBeforeItReplacesTheOutput(t *testing.T) {
 		return p
 	}
 	descriptor := writeHex("descriptor.cbor", v.Descriptor)
+	body := writeHex("body.cbor", v.Body)
 	commit := writeHex("commit.cbor", v.CommitProof)
 	conf := writeHex("conf.cbor", v.ShardConf)
 	ir := writeHex("ir.cbor", v.InputRecord)
@@ -529,7 +538,7 @@ func TestCPExportValidatesTheEntryBeforeItReplacesTheOutput(t *testing.T) {
 	header := writeHex("header.rlp", v.Header)
 	itsEntry := writeHex("entry.cbor", v.Entry)
 	export := func(out, entry string) (string, error) {
-		return runCLI(t, "trust-base", "checkpoint-export", "--descriptor", descriptor, "--commit-proof", commit, "--shard-conf", conf,
+		return runCLI(t, "trust-base", "checkpoint-export", "--descriptor", descriptor, "--body", body, "--commit-proof", commit, "--shard-conf", conf,
 			"--input-record", ir, "--tr-hash", "0x"+v.TrHash, "--shard-path", shardPath, "--unicity-path", unicityPath, "--header", header,
 			"--entry", entry, "--out", out)
 	}
