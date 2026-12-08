@@ -195,9 +195,31 @@ func checkStandingConsent(ctx context.Context, ch *validatorChain, id uint64, st
 	if len(found) == 0 {
 		found = append(found, "it has no current or staged offer")
 	}
-	return fmt.Errorf("%w: identity %d has no live standing consent for this configuration's binding at custody generation %d, the generation apply "+
-		"continues at (%s): keys or payee changed since the offer, or the binding needs a new offer for that generation", ErrValidator, id, generation,
-		strings.Join(found, "; "))
+	return fmt.Errorf("%w: %w for this configuration's binding at custody generation %d, the generation apply "+
+		"continues at (%s): keys or payee changed since the offer, or the binding needs a new offer for that generation", ErrValidator,
+		&noStandingConsentError{id: id}, generation, strings.Join(found, "; "))
+}
+
+// noStandingConsentError is checkStandingConsent's answer when VR holds no live consent (as opposed to a failed read).
+type noStandingConsentError struct{ id uint64 }
+
+func (e *noStandingConsentError) Error() string {
+	return fmt.Sprintf("identity %d has no live standing consent", e.id)
+}
+
+// standingConsentLive is checkStandingConsent as a decision: false when VR holds no live consent for want at generation, an error only
+// when the registry could not be read.
+func standingConsentLive(ctx context.Context, ch *validatorChain, id uint64, want vrclient.Registration, generation uint64) (bool, error) {
+	st, err := ch.vr.StandingState(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	err = checkStandingConsent(ctx, ch, id, st, want, generation)
+	var none *noStandingConsentError
+	if errors.As(err, &none) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // applyGeneration is the custody generation apply's next custody step is for: 1 before custody registration (a first enrollment), the next
@@ -273,8 +295,12 @@ func (k *validatorKeys) standingReady(ctx context.Context, d vrregistration.Stan
 // the registry derives (vrclient.NextStandingOffer: REPLACE, or RESUME after a cut eligibility or a new custody generation), r carries the
 // identity's action nonce, and the four service keys of r sign the statement (standingProofs). The owner's consent is the sender: no
 // signature of the old binding's keys is involved, so a recovery does not need the lost EVM key.
+//
+// Everything a signature needs is checked read-only first (standingReady: the authority's answer, the transport key file). Only sign asks
+// for the signatures; an authority's signature reloads its standing authorization, so a dry run against one passes sign false and gets the
+// calldata with empty proofs, for display only.
 func standingOfferData(ctx context.Context, ch *validatorChain, keys *validatorKeys, owner, custody, election common.Address, id, custodyGeneration uint64,
-	r vrclient.Registration) ([]byte, vrclient.StandingStatement, error) {
+	r vrclient.Registration, sign bool) ([]byte, vrclient.StandingStatement, error) {
 	var st vrclient.StandingStatement
 	d, err := ch.vr.StandingDeployment(ctx)
 	if err != nil {
@@ -305,6 +331,13 @@ func standingOfferData(ctx context.Context, ch *validatorChain, keys *validatorK
 	}
 	r.Nonce = state.Nonce
 	st = vrclient.StandingStatement{Deployment: d, Offer: offer, Registration: r}
+	if err := keys.standingReady(ctx, d, offer, r); err != nil {
+		return nil, st, err
+	}
+	if !sign {
+		data, err := vrclient.OfferStandingCalldata(st, vrclient.StandingProofs{})
+		return data, st, err
+	}
 	proofs, err := keys.standingProofs(ctx, st)
 	if err != nil {
 		return nil, st, err

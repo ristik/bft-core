@@ -211,7 +211,8 @@ func TestValidatorRecoverRefusals(t *testing.T) {
 	}
 }
 
-// A staged binding that is not the open result's frozen one may be replaced.
+// A staged binding that is not the open result's frozen one may be replaced, but only on purpose (--replace-staged): it is an unfinished
+// change, and a re-run with other keys must not silently replace it.
 func TestValidatorRecoverReplacesAnUnfrozenStagedBinding(t *testing.T) {
 	f := newRecoverFixture(t)
 	f.chain.With(func(c *vrfake.Chain) {
@@ -224,6 +225,9 @@ func TestValidatorRecoverReplacesAnUnfrozenStagedBinding(t *testing.T) {
 		c.Pos.Frozen = []vrclient.FrozenMember{{Id: f.id, Generation: 1, Weight: 1, Raw: 1, BindingHash: vrfake.BindingHash(f.id, 1, delegationOf(f.old))}}
 	})
 	out, err := f.recover(t)
+	require.ErrorContains(t, err, "an unfinished key change", out)
+	require.Zero(t, f.chain.Sends(), out)
+	out, err = f.recover(t, "--replace-staged")
 	require.NoError(t, err, out)
 	require.Equal(t, 2, f.chain.Sends(), out)
 	require.Equal(t, f.want.EvmKey, f.chain.Identity(f.id).Staged.EvmKey)
@@ -302,9 +306,9 @@ func TestPlanPosKeyChangeRefusesANewKeyUnderTheOldNodeID(t *testing.T) {
 	})
 	same := f.want
 	same.EvmNodeID = f.old.EvmNodeID
-	_, err := planPosKeyChange(st, st.Position.Owner, same, true)
+	_, err := planPosKeyChange(st, st.Position.Owner, same, true, true, false)
 	require.ErrorContains(t, err, "a new EVM key is a new EVM node identity")
-	p, err := planPosKeyChange(st, st.Position.Owner, f.want, true)
+	p, err := planPosKeyChange(st, st.Position.Owner, f.want, true, true, false)
 	require.NoError(t, err)
 	require.Equal(t, posKeyChange{Admit: true, Stage: true}, p)
 }

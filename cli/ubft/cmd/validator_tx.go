@@ -114,6 +114,8 @@ type txFlags struct {
 	RetiredRootKeys   string
 	NoRetiredRootKeys bool
 	enrollsRootKey    bool
+	// lostEVM (recover): the old EVM key, shard node key and authority files may be gone (see loadKeys)
+	lostEVM bool
 	// ShardRPC overrides the config's shardRpc (see checkEnrollment). takesShardDuty (apply, rejoin) makes openTx ask before anything is sent.
 	ShardRPC       string
 	takesShardDuty bool
@@ -227,7 +229,7 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 	if err := v.checkPaths(); err != nil {
 		return nil, nil, nil, vrclient.Sender{}, err
 	}
-	keys, err := v.keys()
+	keys, err := v.loadKeys(f.lostEVM)
 	if err != nil {
 		return nil, nil, nil, vrclient.Sender{}, err
 	}
@@ -338,9 +340,11 @@ func recoveredRegistration(s vrclient.Sender, registry common.Address, want vrcl
 	return tx, receipt, matchesRegistration(call.Args[0].Value, want)
 }
 
-func recoveredBindingProposal(s vrclient.Sender, registry common.Address, id uint64, want vrclient.Registration) (vrclient.Tx, bool) {
+// recoveredBindingProposal is the journaled operation that stages want for identity id: proposeBinding, or under standing consent
+// (#1511 Part C) offerStandingBinding at custody generation generation (an offer for another generation is not this change's).
+func recoveredBindingProposal(s vrclient.Sender, registry common.Address, id uint64, want vrclient.Registration, generation uint64) (vrclient.Tx, bool) {
 	if tx, _, call, ok := recoveredCall(s, registry, "ValidatorRegistry", "offerStandingBinding"); ok {
-		return tx, call.Args[0].Value == id && matchesRegistration(call.Args[2].Value, want) // a standing offer stages the binding (#1511 Part C)
+		return tx, call.Args[0].Value == id && call.Args[1].Value == generation && matchesRegistration(call.Args[2].Value, want)
 	}
 	tx, _, call, ok := recoveredCall(s, registry, "ValidatorRegistry", "proposeBinding")
 	return tx, ok && call.Args[0].Value == id && matchesRegistration(call.Args[1].Value, want)
@@ -662,6 +666,7 @@ type rotateFlags struct {
 	EVMAuthoritySocket, EVMAuthorityCredential, EVMNodeInfo string
 	PinPosPolicy                                            string
 	EVMTransportKeys                                        string
+	ReplaceStaged                                           bool
 }
 
 // viaAuthority notes that the EVM proof came from a signing authority.
@@ -691,6 +696,7 @@ froze is not replaced, and a root-key change is refused (exit path). After an au
 	cmd.Flags().StringVar(&f.RootKeys, "new-root-keys", "", "the root node's new key file")
 	cmd.Flags().StringVar(&f.EVMKeys, "new-evm-keys", "", "the EVM shard node's new key file")
 	cmd.Flags().StringVar(&f.EVMTransportKeys, "new-evm-transport-keys", "", newEVMTransportUsage)
+	cmd.Flags().BoolVar(&f.ReplaceStaged, "replace-staged", false, replaceStagedUsage)
 	cmd.Flags().StringVar(&f.EVMAuthoritySocket, "new-evm-authority-socket", "", "the new EVM key is held by a signing authority: its operator socket, relative to the validator home (instead of --new-evm-keys; needs --new-evm-authority-credential and --new-evm-node-info)")
 	cmd.Flags().StringVar(&f.EVMAuthorityCredential, "new-evm-authority-credential", "", "the operator credential of the new EVM key's authority")
 	cmd.Flags().StringVar(&f.EVMNodeInfo, "new-evm-node-info", "", "the node info of the new EVM key's authority (`signing-authority node-info`)")
@@ -784,7 +790,7 @@ func validatorRotate(cmd *cobra.Command, f *rotateFlags) error {
 	}
 	if ch.isPoS() {
 		// #1286, #1222: on PoS VR's binding and the delegation move together, VR's binding first, at custody's generation
-		return runPosKeyChange(ctx, w, &nv, &next, ch, s, f.DryRun, false, f.PinPosPolicy)
+		return runPosKeyChange(ctx, w, &nv, &next, ch, s, f.DryRun, false, f.PinPosPolicy, f.ReplaceStaged)
 	}
 	if f.PinPosPolicy != "" {
 		return fmt.Errorf("%w: --pin-pos-policy is for the PoS adapter", ErrValidator)
@@ -816,7 +822,7 @@ func validatorRotate(cmd *cobra.Command, f *rotateFlags) error {
 		return nil, err
 	}
 	var action step
-	if tx, ok := recoveredBindingProposal(s, ch.vr.Registry, id, r); ok {
+	if tx, ok := recoveredBindingProposal(s, ch.vr.Registry, id, r, 0); ok { // outside the PoS adapter (no custody generation; a standing registry was refused above)
 		action = step{what: fmt.Sprintf("confirm the binding proposal for identity %d", id), tx: tx}
 	} else {
 		if vrclient.BindingMatches(idn.Current, r) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -276,6 +277,37 @@ var posPinWait = time.Minute
 // PinPosPolicy pins the authority's P85 possession scope (the same pin again is a no-op; another is refused for the authority's lifetime).
 // The authority verifies the pin against its own execution client (#1222); a pin it cannot verify yet (signingauthority.ErrPosPending), or
 // one it did not take because it was verifying another (ErrPosBusy), is sent again until it is verified or posPinWait has passed.
+// PosPolicyStatus asks the authority read-only for its P85 pin and whether it requires one.
+func (a *evmAuthority) PosPolicyStatus(ctx context.Context) (st signingauthority.PosPolicyStatus, err error) {
+	err = a.withOperator(ctx, func(ctx context.Context, op *service.OperatorClient) error {
+		st, err = op.PosPolicyStatus(ctx)
+		return err
+	})
+	return st, err
+}
+
+// checkPosScopeBeforeStaging refuses, before anything is staged, a new key's authority that requires a P85 pin (--require-pos-policy) when
+// none will be pinned (no --pin-pos-policy) and its own pin does not already cover identity id at this election, network and chain: it
+// would refuse the delegation's possession only after the binding had claimed the new keys.
+func checkPosScopeBeforeStaging(ctx context.Context, a *evmAuthority, pinned bool, id uint64, network [32]byte, chain [32]byte, election common.Address) error {
+	if a == nil || pinned {
+		return nil
+	}
+	st, err := a.PosPolicyStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if !st.Required {
+		return nil
+	}
+	if st.State == "verified" && st.Scope != nil && st.Scope.Network == network && st.Scope.ChainID == chain &&
+		st.Scope.Election == [20]byte(election) && slices.Contains(st.Scope.IDs, id) {
+		return nil
+	}
+	return fmt.Errorf("%w: the new key's signing authority requires a P85 pin (--require-pos-policy) and holds none covering identity %d at this election: "+
+		"pass --pin-pos-policy, or nothing is staged", ErrValidator, id)
+}
+
 func (a *evmAuthority) PinPosPolicy(ctx context.Context, p signingauthority.PosPolicy) error {
 	deadline := time.Now().Add(posPinWait)
 	for {

@@ -70,6 +70,8 @@ type PosPolicy struct {
 type PosPolicyStatus struct {
 	State string     `cbor:"state"`
 	Scope *PosPolicy `cbor:"scope,omitempty"`
+	// Required: the authority runs with WithRequirePosPolicy, so it signs no P85 possession until a pin is verified
+	Required bool `cbor:"required,omitempty"`
 }
 
 // PosPolicyStatus reports the pin without starting verification or exposing mutable authority state.
@@ -79,12 +81,12 @@ func (a *Authority) PosPolicyStatus() PosPolicyStatus {
 	switch {
 	case a.pos != nil:
 		scope := a.pos.clone()
-		return PosPolicyStatus{State: "verified", Scope: &scope}
+		return PosPolicyStatus{State: "verified", Scope: &scope, Required: a.requirePos}
 	case a.posWant != nil:
 		scope := a.posWant.clone()
-		return PosPolicyStatus{State: "pending", Scope: &scope}
+		return PosPolicyStatus{State: "pending", Scope: &scope, Required: a.requirePos}
 	default:
-		return PosPolicyStatus{State: "none"}
+		return PosPolicyStatus{State: "none", Required: a.requirePos}
 	}
 }
 

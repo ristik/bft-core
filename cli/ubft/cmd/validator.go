@@ -438,6 +438,13 @@ func readOperatorKey(path string) (*ecdsa.PrivateKey, error) {
 }
 
 func (v *loadedValidator) keys() (*validatorKeys, error) {
+	return v.loadKeys(false)
+}
+
+// loadKeys reads the configured keys. lostEVM (recover) reads the EVM side as far as it survives: the old EVM key file or shard node key
+// file may have been lost with the shard home, and the old authority's node info only serves the fail-stop check; none of them signs
+// anything in a recovery, so a missing one is left out instead of refusing. The root and operator keys are always required.
+func (v *loadedValidator) loadKeys(lostEVM bool) (*validatorKeys, error) {
 	var k validatorKeys
 	var errs []error
 	var err error
@@ -447,17 +454,23 @@ func (v *loadedValidator) keys() (*validatorKeys, error) {
 	if a := v.cfg.EVMAuthority; a != nil {
 		ac := evmAuthorityConfig{Socket: v.abs(a.Socket), Credential: v.abs(a.Credential), NodeInfo: v.abs(a.NodeInfo)}
 		if k.EVMAuth, err = loadEVMAuthority(ac); err != nil {
-			errs = append(errs, err)
+			if lostEVM {
+				k.EVMAuth = nil
+			} else {
+				errs = append(errs, err)
+			}
 		}
-		if v.cfg.EVMTransportKeys != "" {
+		if v.cfg.EVMTransportKeys != "" && !lostEVM {
 			if k.EVMTransport, err = readTransportKeyConf(v.abs(v.cfg.EVMTransportKeys)); err != nil {
 				errs = append(errs, fmt.Errorf("EVM shard node transport key: %w", err))
 			} else if id, _ := k.EVMTransport.NodeID(); k.EVMAuth != nil && id.String() != k.EVMAuth.nodeID {
 				errs = append(errs, fmt.Errorf("the EVM transport key %s is node %s, the authority's node is %s", v.cfg.EVMTransportKeys, id, k.EVMAuth.nodeID))
 			}
 		}
-	} else if k.EVM, err = readKeyConf(v.abs(v.cfg.EVMKeys)); err != nil {
-		errs = append(errs, fmt.Errorf("EVM shard node keys: %w", err))
+	} else if !lostEVM {
+		if k.EVM, err = readKeyConf(v.abs(v.cfg.EVMKeys)); err != nil {
+			errs = append(errs, fmt.Errorf("EVM shard node keys: %w", err))
+		}
 	}
 	if k.Ureth, err = readUrethKey(v.abs(v.cfg.UrethKey)); err != nil {
 		errs = append(errs, fmt.Errorf("ureth devp2p key: %w", err))

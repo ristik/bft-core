@@ -67,8 +67,11 @@ func delegationBindingHash(id, generation uint64, d vrclient.Delegation) [32]byt
 }
 
 // planPosKeyChange checks a PoS key change of identity st.ID by operator to the words want and returns the transactions still to send.
-// evmOnly (recover) also refuses a payee change. Nothing to send is an empty plan, not an error.
-func planPosKeyChange(st posBindingState, operator common.Address, want vrclient.Registration, evmOnly bool) (posKeyChange, error) {
+// evmOnly (recover) also refuses a payee change. consent is false when the registry runs standing consent and holds no live consent for
+// want at custody's current generation: matching words in VR are then not enough, a new offer stages them for that generation. A staged
+// binding of other words is an unfinished change: it is replaced only when replaceStaged says so. Nothing to send is an empty plan, not
+// an error.
+func planPosKeyChange(st posBindingState, operator common.Address, want vrclient.Registration, evmOnly, consent, replaceStaged bool) (posKeyChange, error) {
 	var p posKeyChange
 	pos, idn := st.Position, st.Identity
 	switch {
@@ -92,7 +95,7 @@ func planPosKeyChange(st posBindingState, operator common.Address, want vrclient
 			ErrValidator, want.Payee.Hex(), st.ID, idn.Current.Payee.Hex())
 	}
 	installed := vrclient.BindingMatches(idn.Current, want)
-	if evmOnly && installed && sameDelegation(st.Delegation, delegationOf(want)) {
+	if evmOnly && installed && consent && sameDelegation(st.Delegation, delegationOf(want)) {
 		return p, nil // done: VR's current binding and the delegation are the new words
 	}
 	if evmOnly && bytes.Equal(want.EvmKey, idn.Current.EvmKey) && !installed {
@@ -106,8 +109,9 @@ func planPosKeyChange(st posBindingState, operator common.Address, want vrclient
 	}
 	staged := idn.StagedRef != ([32]byte{})
 	p.Admit = !sameDelegation(st.Delegation, delegationOf(want))
-	p.Stage = !installed && !(staged && vrclient.BindingMatches(idn.Staged, want))
-	if p.Stage && staged {
+	stagedMatches := staged && vrclient.BindingMatches(idn.Staged, want)
+	p.Stage = (!installed && !stagedMatches) || !consent
+	if p.Stage && staged && !stagedMatches {
 		// replacing a staged binding a live frozen result captured would leave that member unservable (the adapter serves the frozen hash)
 		if st.OpenResult != ([32]byte{}) {
 			sh := delegationBindingHash(st.ID, pos.Generation, delegationOfBinding(idn.Staged))
@@ -118,6 +122,10 @@ func planPosKeyChange(st posBindingState, operator common.Address, want vrclient
 				}
 			}
 		}
+	}
+	if p.Stage && staged && !stagedMatches && !replaceStaged {
+		return posKeyChange{}, fmt.Errorf("%w: identity %d has a staged binding of other words (%x), an unfinished key change: finish it with the keys it names, "+
+			"or pass --replace-staged to replace it with this configuration's", ErrValidator, st.ID, idn.StagedRef)
 	}
 	return p, nil
 }
@@ -212,6 +220,27 @@ type posKeyChangeRun struct {
 	pin *signingauthority.PosPolicy
 	// standing: the registry runs standing consent (#1511 Part C), so the binding is staged by a standing offer, not proposeBinding
 	standing bool
+	// replaceStaged: a staged binding of other words (an unfinished change) may be replaced by this one (--replace-staged)
+	replaceStaged bool
+}
+
+// consent reports whether VR holds a live standing consent for the new words at st's custody generation; always true off standing
+// consent. A matching binding without it is not done: the election skips a delegation whose consent is not live.
+func (r *posKeyChangeRun) consent(ctx context.Context, st posBindingState) (bool, error) {
+	if !r.standing {
+		return true, nil
+	}
+	return standingConsentLive(ctx, r.ch, r.id, r.want, st.Position.Generation)
+}
+
+// requireConsent is consent as a precondition: VR must hold the new words with a live consent at st's custody generation.
+func (r *posKeyChangeRun) requireConsent(ctx context.Context, st posBindingState, after string) error {
+	live, err := r.consent(ctx, st)
+	if err != nil || live {
+		return err
+	}
+	return fmt.Errorf("%w: %s VR holds no live standing consent for identity %d's new binding at custody generation %d: stop and re-run",
+		ErrValidator, after, r.id, st.Position.Generation)
 }
 
 // run plans from the certified state, then sends VR's binding (confirmed and re-read) before the delegation (confirmed and re-read). In
@@ -227,7 +256,11 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	operator := r.sender.From()
-	plan, err := planPosKeyChange(st, operator, r.want, r.evmOnly)
+	live, err := r.consent(ctx, st)
+	if err != nil {
+		return err
+	}
+	plan, err := planPosKeyChange(st, operator, r.want, r.evmOnly, live, r.replaceStaged)
 	if err != nil {
 		return err
 	}
@@ -239,10 +272,15 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if plan, err = planPosKeyChange(latest, operator, r.want, r.evmOnly); err != nil {
+	if live, err = r.consent(ctx, latest); err != nil {
 		return err
 	}
-	proposalTx, recoveredProposal := recoveredBindingProposal(r.sender, r.ch.vr.Registry, r.id, r.want)
+	if plan, err = planPosKeyChange(latest, operator, r.want, r.evmOnly, live, r.replaceStaged); err != nil {
+		return err
+	}
+	// a journaled standing offer is this change's only at custody's current generation; it is confirmed below only once the plan, which
+	// requires the live consent, says the binding is staged
+	proposalTx, recoveredProposal := recoveredBindingProposal(r.sender, r.ch.vr.Registry, r.id, r.want, latest.Position.Generation)
 	delegateTx, recoveredAdmit := recoveredDelegation(r.sender, r.election, r.id, latest.Position.Generation, delegationOf(r.want))
 	if !plan.Stage {
 		if recoveredProposal {
@@ -277,6 +315,9 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 		if !vrHolds(st) {
 			return false, fmt.Errorf("%w: VR's bindings of identity %d are not the new words: stop and re-run", ErrValidator, r.id)
 		}
+		if err := r.requireConsent(ctx, st, "before the delegation"); err != nil {
+			return false, err
+		}
 		return delegated(st), nil
 	}
 	// admit runs once VR's binding is in place: a fresh read that already holds the pair skips everything; otherwise it pins the new key's
@@ -307,13 +348,15 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 		if now, err = r.latestSnapshot(ctx); err != nil {
 			return nil, err
 		}
-		if _, err := planPosKeyChange(now, operator, r.want, r.evmOnly); err != nil {
-			return nil, err
-		}
+		// VR must still hold the new words with a live consent (pair) before the custody refusals are re-checked: a staged binding that
+		// changed meanwhile stops this run, it is never replaced from here
 		if done, err := pair(now); err != nil || done {
 			if done {
 				fmt.Fprintf(w, "already done: VR's binding and identity %d's delegation at generation %d are the new words\n", r.id, now.Position.Generation)
 			}
+			return nil, err
+		}
+		if _, err := planPosKeyChange(now, operator, r.want, r.evmOnly, true, r.replaceStaged); err != nil {
 			return nil, err
 		}
 		s, err := r.admitStep(ctx, now)
@@ -360,6 +403,9 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 			if !(vrclient.BindingMatches(now.Identity.Current, r.want) || (now.Identity.StagedRef != ([32]byte{}) && vrclient.BindingMatches(now.Identity.Staged, r.want))) {
 				return nil, fmt.Errorf("%w: after the confirmed proposeBinding VR's bindings of identity %d are not the new words: stop and re-run", ErrValidator, r.id)
 			}
+			if err := r.requireConsent(ctx, now, "after the confirmed offer"); err != nil {
+				return nil, err
+			}
 			fmt.Fprintf(w, "  confirmed: VR stages identity %d's new binding\n", r.id)
 			// decided from the state read now, never from the plan made before the binding was sent
 			return admit()
@@ -369,6 +415,9 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 		}
 		if !vrHolds(now) {
 			return nil, fmt.Errorf("%w: after the confirmed delegation VR's bindings of identity %d are not the new words: stop and re-run", ErrValidator, r.id)
+		}
+		if err := r.requireConsent(ctx, now, "after the confirmed delegation"); err != nil {
+			return nil, err
 		}
 		fmt.Fprintf(w, "  confirmed: identity %d's delegation at generation %d is the new words, equal to VR's binding (the old key is fenced from later snapshots)\n",
 			r.id, now.Position.Generation)
@@ -431,13 +480,19 @@ func signDelegation(ctx context.Context, ch *validatorChain, election common.Add
 // stageStep is VR.proposeBinding of the new words at VR's current binding nonce (read when the step is built).
 func (r *posKeyChangeRun) stageStep(ctx context.Context, generation uint64) (step, error) {
 	if r.standing {
-		data, st, err := standingOfferData(ctx, r.ch, r.next, r.sender.From(), r.custody, r.election, r.id, generation, r.want)
+		// a dry run signs with local key files only (and simulates the offer): an authority's signature reloads its standing authorization
+		sign := !r.dry || r.next.EVMAuth == nil
+		data, st, err := standingOfferData(ctx, r.ch, r.next, r.sender.From(), r.custody, r.election, r.id, generation, r.want, sign)
 		if err != nil {
 			return step{}, err
 		}
-		return step{what: fmt.Sprintf("stage the identical binding for identity %d in VR by a standing %s offer (version %d, nonce %d; root, EVM and transport keys of the new binding)",
+		s := step{what: fmt.Sprintf("stage the identical binding for identity %d in VR by a standing %s offer (version %d, nonce %d; root, EVM and transport keys of the new binding)",
 			r.id, standingActionName(st.Offer.Action), st.Offer.Version, st.Offer.Nonce),
-			tx: generationTx(r.ch.vr.Registry, data, r.custody, r.id, generation, false)}, nil
+			tx: generationTx(r.ch.vr.Registry, data, r.custody, r.id, generation, false)}
+		if !sign {
+			s.note = "a dry run checks read-only that every key would sign (the authority's readiness, the transport key file) and asks the authority for no signature: signing reloads its standing authorization"
+		}
+		return s, nil
 	}
 	idn, err := r.ch.vr.Identity(ctx, r.id)
 	if err != nil {
@@ -474,6 +529,7 @@ type recoverFlags struct {
 	OldAuthorityHome       string
 	PinPosPolicy           string
 	EVMTransportKeys       string
+	ReplaceStaged          bool
 }
 
 func validatorRecoverCmd(base *baseFlags) *cobra.Command {
@@ -502,10 +558,13 @@ Root-key loss is refused: take the exit path. Start the node on the new authorit
 	cmd.Flags().StringVar(&f.EVMAuthorityCredential, "new-evm-authority-credential", "", "the operator credential of the fresh authority")
 	cmd.Flags().StringVar(&f.EVMNodeInfo, "new-evm-node-info", "", "the node info of the fresh authority (`signing-authority node-info`)")
 	cmd.Flags().StringVar(&f.EVMTransportKeys, "new-evm-transport-keys", "", newEVMTransportUsage)
+	cmd.Flags().BoolVar(&f.ReplaceStaged, "replace-staged", false, replaceStagedUsage)
 	cmd.Flags().StringVar(&f.OldAuthorityHome, "old-authority-home", "", "the old authority's preserved volume, holding its fail-stop marker (required; relative to the validator home); it is never reused")
 	cmd.Flags().StringVar(&f.PinPosPolicy, "pin-pos-policy", "", pinPosPolicyKeyChangeUsage)
 	return cmd
 }
+
+const replaceStagedUsage = "replace a staged binding of other words (an unfinished key change) with this one; without it such a change is refused before anything is sent"
 
 const newEVMTransportUsage = "with --new-evm-authority-*: the new EVM shard node's key file, read for its transport key only (a registry with standing consent needs its signature on the new binding's statement); relative to the validator home"
 
@@ -564,6 +623,7 @@ func validatorRecover(cmd *cobra.Command, f *recoverFlags) error {
 	if err := f.checkEnrollment(ctx, cmd.ErrOrStderr(), lv, false); err != nil {
 		return err
 	}
+	f.lostEVM = true // nothing of the old EVM side signs in a recovery: its files may be gone
 	v, keys, ch, s, err := openTx(cmd, &f.txFlags)
 	if err != nil {
 		return err
@@ -600,12 +660,12 @@ func validatorRecover(cmd *cobra.Command, f *recoverFlags) error {
 	if err := next.distinct(); err != nil {
 		return err
 	}
-	return runPosKeyChange(ctx, w, v, &next, ch, s, f.DryRun, true, f.PinPosPolicy)
+	return runPosKeyChange(ctx, w, v, &next, ch, s, f.DryRun, true, f.PinPosPolicy, f.ReplaceStaged)
 }
 
 // runPosKeyChange finds the operator's identity and runs the two-transaction key change to the words of next.
 func runPosKeyChange(ctx context.Context, w io.Writer, v *loadedValidator, next *validatorKeys, ch *validatorChain, s vrclient.Sender, dry, evmOnly bool,
-	pinFile string) error {
+	pinFile string, replaceStaged bool) error {
 	custody, election, err := ch.posAddrs(ctx)
 	if err != nil {
 		return err
@@ -636,6 +696,15 @@ func runPosKeyChange(ctx context.Context, w io.Writer, v *loadedValidator, next 
 	if !have {
 		return fmt.Errorf("%w: the operator account owns no VR identity (run `ubft validator apply`)", ErrValidator)
 	}
+	if next.EVMAuth != nil && pin == nil {
+		var network [32]byte
+		if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "network", &network); err != nil {
+			return err
+		}
+		if err := checkPosScopeBeforeStaging(ctx, next.EVMAuth, false, id, network, vrword.U64(ch.chainID.Uint64()), election); err != nil {
+			return err
+		}
+	}
 	want, _, _, err := registration(v, next, 0)
 	if err != nil {
 		return err
@@ -645,7 +714,7 @@ func runPosKeyChange(ctx context.Context, w io.Writer, v *loadedValidator, next 
 		return err
 	}
 	r := &posKeyChangeRun{ch: ch, v: v, next: next, sender: s, custody: custody, election: election, id: id, want: want, evmOnly: evmOnly, dry: dry, pin: pin,
-		standing: standing}
+		standing: standing, replaceStaged: replaceStaged}
 	if err := r.run(ctx, w); err != nil {
 		return err
 	}
