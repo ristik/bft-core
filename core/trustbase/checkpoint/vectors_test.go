@@ -147,7 +147,7 @@ type (
 	vecSigning struct {
 		Scheme  string `json:"scheme"`
 		Network string `json:"network"`
-		Genesis string `json:"genesis,omitempty"` // scheme 2
+		Genesis string `json:"genesis"` // the pinned root genesis: scheme 2 signs against it, and the first handoff's predecessor is it
 	}
 	vecEvidence struct {
 		Name           string     `json:"name"`
@@ -155,6 +155,8 @@ type (
 		Predecessor    string     `json:"predecessor"`
 		Entry          string     `json:"entry"`
 		Descriptor     string     `json:"descriptor"`
+		Body           string     `json:"body"`
+		ConfigID       string     `json:"configId"`
 		Record         string     `json:"record"`
 		Control        string     `json:"control"`
 		ControlPath    string     `json:"controlPath"`
@@ -525,12 +527,10 @@ func vecOfEvidence(t *testing.T, name string, trust checkpoint.Trust, ev checkpo
 	t.Helper()
 	raw := must[[]byte](t)
 	cb := func(v any) string { return hx(raw(types.Cbor.Marshal(v))) }
-	signing := vecSigning{Scheme: dec(trust.Signing.Scheme), Network: dec(trust.Signing.Network)}
-	if trust.Signing.Scheme == votesig.SchemeDomainBound {
-		signing.Genesis = hx(trust.Signing.Genesis[:])
-	}
+	signing := vecSigning{Scheme: dec(trust.Signing.Scheme), Network: dec(trust.Signing.Network), Genesis: hx(trust.Signing.Genesis[:])}
 	return vecEvidence{Name: name, Signing: signing, Predecessor: hx(raw(trust.Previous.MarshalCBOR())), Entry: hx(raw(trust.Entry.MarshalCBOR())),
-		Descriptor: hx(ev.Descriptor), Record: hx(ev.Commit.Record.Bytes()), Control: hx(ev.Commit.Control.Bytes()), ControlPath: cb(ev.Commit.ControlPath),
+		Descriptor: hx(ev.Descriptor), Body: hx(ev.Body), ConfigID: hx(trust.Pins.ConfigID[:]), Record: hx(ev.Commit.Record.Bytes()),
+		Control: hx(ev.Commit.Control.Bytes()), ControlPath: cb(ev.Commit.ControlPath),
 		ShardConf: cb(ev.Config), InputRecord: cb(ev.InputRecord), TRHash: hx(ev.TRHash), ShardTree: cb(ev.ShardTree), UnicityTree: cb(ev.UnicityTree),
 		Header: hx(ev.Header), CommitProof: cb(ev.Commit), BlockNumber: dec(blockNumber), BlockTimestamp: dec(blockTime)}
 }
@@ -578,13 +578,13 @@ func evidenceVectors(t *testing.T) (accepted []vecEvidence, refused []vecRefusal
 	f.evidence.Commit.Endorsement = f.commitQC(t, f.entry, f.ordered+2, certifiedAt+20, f.members[1:]...)
 	accepted = append(accepted, vecOfEvidence(t, "scheme 2: a non-committing suffix certificate carries the endorsement", f.trust(), f.evidence))
 
-	refuse := func(of, name string, change func(*fixture, *checkpoint.Trust, *checkpoint.Evidence)) {
+	refuseAs := func(of, name, reason string, want error, change func(*fixture, *checkpoint.Trust, *checkpoint.Evidence)) {
 		t.Helper()
 		f := newFixtureOf(t, cases[of])
 		trust, ev := f.trust(), f.evidence
 		change(f, &trust, &ev)
 		_, err := checkpoint.Verify(trust, ev)
-		require.ErrorIs(t, err, checkpoint.ErrEvidence, name)
+		require.ErrorIs(t, err, want, name)
 		before, after := map[string]json.RawMessage{}, map[string]json.RawMessage{}
 		for to, v := range map[*map[string]json.RawMessage]vecEvidence{&before: base[of], &after: vecOfEvidence(t, of, trust, ev)} {
 			b, err := json.Marshal(v)
@@ -597,7 +597,48 @@ func evidenceVectors(t *testing.T) (accepted []vecEvidence, refused []vecRefusal
 			}
 		}
 		require.NotEmpty(t, after, name)
-		refused = append(refused, vecRefusal{name, of, after, "evidence"})
+		refused = append(refused, vecRefusal{name, of, after, reason})
+	}
+	refuse := func(of, name string, change func(*fixture, *checkpoint.Trust, *checkpoint.Evidence)) {
+		t.Helper()
+		refuseAs(of, name, "evidence", checkpoint.ErrEvidence, change)
+	}
+	// the deployment's pin itself: without its root genesis no first handoff can be bound, so the configuration is refused before any evidence is read
+	refuseAs(one, "no pinned root genesis in the verifier's configuration", "profile", checkpoint.ErrProfile,
+		func(_ *fixture, tr *checkpoint.Trust, _ *checkpoint.Evidence) { tr.Signing.Genesis = [32]byte{} })
+	// the body's predecessor form belongs to the epoch: the first handoff carries the V1-to-V3 transition hash of the genesis trust base, a later one
+	// the record's predecessor body id. A body that names the other form derives another identity, so the fixture commits it and only the form is wrong.
+	link, err := q3format.Prior{Network: network, Epoch: 1, BodyVersion: 1, Identity: rep(0x61)}.Hash()
+	require.NoError(t, err)
+	for _, c := range []struct {
+		name, of, why string
+		o             options
+	}{
+		{"scheme 1: a first body that names the genesis trust base's own id, not its V1-to-V3 transition", one, "successor body: its predecessor",
+			options{bodyPredecessor: rep(0x61)}},
+		{"scheme 2: a later body that carries a V1-to-V3 transition hash where the record names its predecessor directly", two, "successor body: its predecessor",
+			options{scheme2: true, bodyPredecessor: link}},
+		// the first record's predecessor id is the pin, not a value the handoff chooses: a record that names another genesis derives another chain's link
+		{"scheme 1: a first handoff whose record names another genesis than the deployment pinned", one, "the first handoff's record names predecessor body",
+			options{recordPredecessor: rep(0x77)}},
+	} {
+		f := newFixtureOf(t, c.o)
+		_, verr := checkpoint.Verify(f.trust(), f.evidence)
+		require.ErrorIs(t, verr, checkpoint.ErrEvidence, c.name)
+		require.Contains(t, verr.Error(), c.why, c.name)
+		before, after := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+		for to, v := range map[*map[string]json.RawMessage]vecEvidence{&before: base[c.of], &after: vecOfEvidence(t, c.of, f.trust(), f.evidence)} {
+			b, err := json.Marshal(v)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(b, to))
+		}
+		for k, v := range after {
+			if bytes.Equal(v, before[k]) {
+				delete(after, k)
+			}
+		}
+		require.NotEmpty(t, after, c.name)
+		refused = append(refused, vecRefusal{c.name, c.of, after, "evidence"})
 	}
 	type change = func(*fixture, *checkpoint.Trust, *checkpoint.Evidence)
 	for _, of := range []string{one, two} {
@@ -675,7 +716,7 @@ func evidenceVectors(t *testing.T) (accepted []vecEvidence, refused []vecRefusal
 		tr.Signing.Scheme, tr.Signing.Genesis = votesig.SchemeDomainBound, rootGenesisOf(t, f.trusted)
 	})
 	refuse(two, "a scheme 2 certificate of a scheme 1 epoch", func(_ *fixture, tr *checkpoint.Trust, _ *checkpoint.Evidence) {
-		tr.Signing.Scheme, tr.Signing.Genesis = votesig.SchemeLegacy, [32]byte{}
+		tr.Signing.Scheme = votesig.SchemeLegacy // the pin stays: the genesis identity is the deployment's, not the scheme's
 	})
 	refuse(two, "scheme 2: signed for another root genesis", func(_ *fixture, tr *checkpoint.Trust, _ *checkpoint.Evidence) { tr.Signing.Genesis = rep32(9) })
 	refuse(two, "scheme 2: no seal signatures", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Commit.CommitQC.SealSignatures = nil })
@@ -686,6 +727,16 @@ func evidenceVectors(t *testing.T) (accepted []vecEvidence, refused []vecRefusal
 	})
 
 	refuse(one, "another handoff record", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Commit.Record.Attempt++ })
+	// the successor body the object carries, and the activation proof under the outgoing committee: neither is in the signed entry
+	refuse(one, "no successor body", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Body = nil })
+	refuse(one, "the successor body of another committee", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+		e.Body = newFixtureOf(t, options{members: utbchain.Committee(t, 10, 11, 12, 13)}).body
+	})
+	refuse(one, "no endorsement certificate", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Commit.Endorsement = nil })
+	refuse(one, "an endorsement of another entry", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+		e.Commit.Endorsement.UTB.Unsigned = append([]byte(nil), e.Commit.Endorsement.UTB.Unsigned...)
+		e.Commit.Endorsement.UTB.Unsigned[len(e.Commit.Endorsement.UTB.Unsigned)-1] ^= 1
+	})
 	refuse(one, "another control state", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
 		e.Commit.Control.PreviousDigest = rep(9)
 	})
@@ -830,8 +881,11 @@ func TestVectorsReplay(t *testing.T) {
 		trust := checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: signedOf(c.Predecessor), Entry: signedOf(c.Entry),
 			Signing: votesig.Config{Scheme: num(c.Signing.Scheme), Network: num(c.Signing.Network), UTB: true, UTBFinal: true}}
 		copy(trust.Signing.Genesis[:], unhx(t, c.Signing.Genesis))
-		e := checkpoint.Evidence{Descriptor: unhx(t, c.Descriptor), TRHash: unhx(t, c.TRHash), Header: unhx(t, c.Header), ShardTree: types.NewShardTreeCertificate(),
-			UnicityTree: types.NewUnicityTreeCertificate()}
+		// the vector carries the tuple the body must name, as an auditor's pin would
+		require.Equal(t, len(trust.Pins.ConfigID), len(unhx(t, c.ConfigID)), c.Name)
+		copy(trust.Pins.ConfigID[:], unhx(t, c.ConfigID))
+		e := checkpoint.Evidence{Descriptor: unhx(t, c.Descriptor), Body: unhx(t, c.Body), TRHash: unhx(t, c.TRHash), Header: unhx(t, c.Header),
+			ShardTree: types.NewShardTreeCertificate(), UnicityTree: types.NewUnicityTreeCertificate()}
 		require.NoError(t, types.Cbor.Unmarshal(unhx(t, c.CommitProof), &e.Commit))
 		require.NoError(t, types.Cbor.Unmarshal(unhx(t, c.ShardConf), &e.Config))
 		require.NoError(t, types.Cbor.Unmarshal(unhx(t, c.InputRecord), &e.InputRecord))
