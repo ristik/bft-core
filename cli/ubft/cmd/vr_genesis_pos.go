@@ -153,7 +153,8 @@ func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []assignm
 			return fail("the PoS election does not pin its publication implementation and code")
 		}
 	}
-	if strings.EqualFold(d.RegistryCodeHash, lowerHex(b1state.VRBuildPos16.RegistryCodeHash[:])) ||
+	registryHash, _ := vrHex("registry code hash", d.RegistryCodeHash, 32)
+	if (len(registryHash) == 32 && b1state.IsVRBuildPos16([32]byte(registryHash))) ||
 		d.ElectionPublication != "" || in.Limits.VMax > vrPosLegacyPool || d.GenesisImplCodeHash != "" {
 		if err := vrCheckPosCustodyImplementation(d, alloc); err != nil {
 			return err

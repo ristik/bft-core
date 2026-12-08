@@ -325,7 +325,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		l.MaxBatch = in.profile.HRecords // the PoS-capable VR admits exactly the profile's H (a PoA generation keeps custody's ceiling)
 		l.VMax = vrPosLegacyPool
 		if l.NMax > 5 {
-			if registryHash != b1state.VRBuildPos16.RegistryCodeHash {
+			if !b1state.IsVRBuildPos16(registryHash) {
 				return out, nil, fmt.Errorf("%w: a PoS committee above five needs the measured sixteen-seat VR build", ErrVRGenesis)
 			}
 			l.VMax = vrPosMaxPool
@@ -993,7 +993,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		}
 	}
 	if in.Pos != nil && (in.Limits.NMax > 5 || in.Limits.VMax > vrPosLegacyPool) {
-		if hashes["registry"] != b1state.VRBuildPos16.RegistryCodeHash || in.Limits.NMax > vrPosMaxCommittee ||
+		if !b1state.IsVRBuildPos16(hashes["registry"]) || in.Limits.NMax > vrPosMaxCommittee ||
 			in.Limits.VMax != vrPosMaxPool || in.Limits.LMax != 1 || in.Limits.RMax != 4 {
 			return fail("the wide PoS generation needs the measured sixteen-seat VR build, V=20, one lifetime lot and rMax=4")
 		}
