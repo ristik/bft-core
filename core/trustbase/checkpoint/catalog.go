@@ -207,8 +207,13 @@ func PlanCatalog(boundaries []Boundary, policy Retention) (Catalog, error) {
 		c.Suffix = span
 	}
 	if policy.Horizon != 0 && span < policy.Horizon {
-		c.Problems = append(c.Problems, fmt.Sprintf("the kept boundaries span %d blocks, the policy asks for %d: export or keep a base at or before block %d",
-			span, policy.Horizon, c.Newest-policy.Horizon))
+		if c.Newest < policy.Horizon {
+			c.Problems = append(c.Problems, fmt.Sprintf("the chain is shorter than the %d-block horizon: its newest boundary is block %d",
+				policy.Horizon, c.Newest))
+		} else {
+			c.Problems = append(c.Problems, fmt.Sprintf("the kept boundaries span %d blocks, the policy asks for %d: export or keep a recoverable "+
+				"base at or before block %d", span, policy.Horizon, c.Newest-policy.Horizon))
+		}
 	}
 	return c, nil
 }

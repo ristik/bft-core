@@ -221,3 +221,15 @@ func TestCatalogMeasuresTheHorizonFromARecoverableBase(t *testing.T) {
 	require.NotContains(t, joined, "the policy asks for 250", "a 900-block span covers a 250-block horizon")
 	require.Contains(t, joined, "block 750: not recoverable")
 }
+
+// A chain shorter than the policy's horizon is reported as such. The diagnostic must not wrap: a 250-block horizon over a chain whose newest
+// boundary is block 100 has no cutoff, and printing one as a block number would be nonsense.
+func TestCatalogReportsAShortChainWithoutWrapping(t *testing.T) {
+	plan, err := checkpoint.PlanCatalog([]checkpoint.Boundary{boundary(50, true, true), boundary(100, true, true)},
+		checkpoint.Retention{Distinct: 1, Horizon: 250})
+	require.NoError(t, err)
+	joined := strings.Join(plan.Problems, "; ")
+	require.Contains(t, joined, "the chain is shorter than the 250-block horizon")
+	require.NotContains(t, joined, "18446744073709551", "no wrapped cutoff is printed")
+	require.NotContains(t, joined, "block 0:")
+}
