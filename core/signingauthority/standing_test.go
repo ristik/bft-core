@@ -2,6 +2,7 @@ package signingauthority
 
 import (
 	gocrypto "crypto"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -378,4 +379,39 @@ func TestPreFenceStandingRecordIsOneDecisionAcrossLiveLifetimes(t *testing.T) {
 		_, statErr := os.Stat(p.record)
 		require.ErrorIs(t, statErr, os.ErrNotExist, "nothing was recorded or signed")
 	})
+}
+
+// #1554 review round 3: a record whose rename is visible but whose directory sync failed is not relied on: the same-statement retry and the
+// fence retry sync it first, and a sync failure refuses (no signature, no fence).
+func TestStandingRecordIsDurableBeforeARetryReliesOnIt(t *testing.T) {
+	was := standingSyncDir
+	t.Cleanup(func() { standingSyncDir = was })
+	failing := errors.New("injected directory sync failure")
+	fail := func(string) error { return failing }
+
+	p := newPreGenesisStanding(t)
+	a, pub := p.start(t, p.genesis)
+	req := p.request(p.genesis, pub)
+	standingSyncDir = fail
+	_, err := a.SignStanding(req)
+	require.ErrorIs(t, err, failing, "the first signature waits for the durable record")
+	_, err = os.Stat(p.record)
+	require.NoError(t, err, "the renamed record is visible")
+	_, err = a.SignStanding(req)
+	require.ErrorIs(t, err, failing, "a retry does not rely on the visible, unsynced record")
+	standingSyncDir = was
+	sig, err := a.SignStanding(req)
+	require.NoError(t, err, "once the sync succeeds the retry signs")
+	require.Equal(t, pub, recoverStanding(t, vrregistration.StandingDigest(p.depl, req.Offer, req.Registration), sig))
+
+	standingSyncDir = fail
+	require.ErrorIs(t, a.ProvisionFence(fenceGate(nil, nil)), failing)
+	raw, err := os.ReadFile(p.record)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"closed":true`, "the closure is visible")
+	require.ErrorIs(t, a.ProvisionFence(fenceGate(nil, nil)), failing, "the fence retry does not rely on the unsynced closure")
+	_, err = a.SignHandoffPoP(HandoffPoPRequest{})
+	require.ErrorIs(t, err, ErrFencePending, "no fence while the closure is not durable")
+	standingSyncDir = was
+	require.NoError(t, a.ProvisionFence(fenceGate(nil, nil)))
 }

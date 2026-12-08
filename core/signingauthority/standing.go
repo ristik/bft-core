@@ -270,6 +270,10 @@ func (a *Authority) recordStandingGenesisLocked(id uint64, digest vrword.Word) (
 		if rec.Closed || rec.Digest != want || rec.ID != id {
 			return nil, fmt.Errorf("%w: before its fence this authority directory signs only the genesis statement it recorded (identity %d)", ErrStandingGenesisRecorded, rec.ID)
 		}
+		// a retry of the recorded statement: the record it relies on is made durable before the signature
+		if err := syncStandingRecord(a.standingRecordPath); err != nil {
+			return nil, fmt.Errorf("making the recorded genesis standing statement durable: %w", err)
+		}
 		return unlock, nil
 	}
 	if err := writeDurable(a.standingRecordPath, standingGenesisRecord{Format: standingGenesisRecordFormat, ID: id, Digest: want}); err != nil {
@@ -293,7 +297,7 @@ func (a *Authority) closeStandingGenesisLocked() error {
 		return err
 	}
 	if rec != nil && rec.Closed {
-		return nil
+		return syncStandingRecord(a.standingRecordPath) // a visible closure is relied on only once it is durable
 	}
 	closed := standingGenesisRecord{Format: standingGenesisRecordFormat, Closed: true}
 	if rec != nil {
@@ -328,12 +332,34 @@ func writeDurable(path string, v any) error {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return err
 	}
+	return standingSyncDir(dir)
+}
+
+// standingSyncDir syncs a directory (a variable so that a test can make it fail).
+var standingSyncDir = func(dir string) error {
 	d, err := os.Open(dir) // #nosec G304 -- the record's own directory
 	if err != nil {
 		return err
 	}
 	defer func() { _ = d.Close() }()
 	return d.Sync()
+}
+
+// syncStandingRecord makes a record that is already visible durable before anything relies on it: a rename whose directory sync failed
+// (in this lifetime or an earlier one) is visible but may not survive a crash. The file, then its directory.
+func syncStandingRecord(path string) error {
+	f, err := os.Open(path) // #nosec G304 -- operator supplied authority directory
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return standingSyncDir(filepath.Dir(path))
 }
 
 // checkStandingLineage requires a standing pin to name the authority's own pinned root lineage: its network and its genesis id.
