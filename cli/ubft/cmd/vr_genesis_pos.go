@@ -30,12 +30,39 @@ const (
 	vrPosLegacyPool   = 8
 )
 
-// Reviewed VRPosGenesis custody runtime and its GENESIS_IMPL and GENESIS_IMPL_CODE_HASH immutables.
+// The reviewed VRPosGenesis custody runtime (StakeCustody) and its GENESIS_IMPL and GENESIS_IMPL_CODE_HASH immutables (CustodyGenesis, the
+// authenticated writer), one pair per PoS-capable VR build: a genesis takes the pair of the build its VR core is, never another build's. The
+// writer's address is a CREATE address of the genesis script's fixed deployer and nonce, the same in both builds.
+//
+// Provenance: the code of the custody and genesisImpl accounts of a script/vr-pos-genesis.sh run (testdata/vr-genesis-pos16/README.md;
+// TestPosCustodyImplementationMismatchIsRefused hashes the committed runtimes). pos16: unicity-pos-contracts 98bd8b8 (the standing-consent
+// build of #120, whose src is its merge cc8766734). pos16-legacy: unicity-pos-contracts e5d6bb77 (#111), unchanged to e54a0225; only the
+// generations made with it (testdata/vr-genesis-pos) still use it.
+type vrPosCustodyPair struct{ runtime, writer common.Hash }
+
 var (
-	vrPosCustodyRuntimeHash   = common.HexToHash("0x0009cadd857d5a7dd4ba48d0cfd493692541864ef05ee226f6157748883cb5a5")
 	vrPosCustodyWriterAddress = common.HexToAddress("0xcD220EA34A9d650f58317411A2be2733e4F0c46f")
-	vrPosCustodyWriterHash    = common.HexToHash("0x4c1c4e7ee4f42ee13eb183bf30b5af80d7019ec37ba3c25939500ab4848e58ed")
+	vrPosCustodyBuilds        = map[string]vrPosCustodyPair{
+		b1state.VRBuildPos16.Name: {
+			runtime: common.HexToHash("0xebf7d9ab087fda008de25e56746b935b2d8322453fefaf8f3e49c1e9b1785384"),
+			writer:  common.HexToHash("0x55acc85cba8f505aeaa32c224eb6b6baa0cbfbb734f796ff8d63951e77ddbdbf"),
+		},
+		b1state.VRBuildPos16Legacy.Name: {
+			runtime: common.HexToHash("0x0009cadd857d5a7dd4ba48d0cfd493692541864ef05ee226f6157748883cb5a5"),
+			writer:  common.HexToHash("0x4c1c4e7ee4f42ee13eb183bf30b5af80d7019ec37ba3c25939500ab4848e58ed"),
+		},
+	}
 )
+
+// vrPosCustodyBuild is the reviewed custody pair of the VR core with this runtime hash; ok is false for a core that is not a reviewed PoS build.
+func vrPosCustodyBuild(registryCodeHash [32]byte) (vrPosCustodyPair, bool) {
+	b, ok := b1state.VRBuildFor(registryCodeHash)
+	if !ok || !b.Pos {
+		return vrPosCustodyPair{}, false
+	}
+	pair, ok := vrPosCustodyBuilds[b.Name]
+	return pair, ok
+}
 
 // custody storage appended by VT-04 (docs/p85/custody-storage-layout.txt): deploymentDomain and exposureMemberDigest.
 const (
@@ -156,7 +183,8 @@ func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []assignm
 	registryHash, _ := vrHex("registry code hash", d.RegistryCodeHash, 32)
 	if (len(registryHash) == 32 && b1state.IsVRBuildPos16([32]byte(registryHash))) ||
 		d.ElectionPublication != "" || in.Limits.VMax > vrPosLegacyPool || d.GenesisImplCodeHash != "" {
-		if err := vrCheckPosCustodyImplementation(d, alloc); err != nil {
+		core := ethcrypto.Keccak256Hash(common.FromHex(alloc[vrGenesisAddress(3)].Code))
+		if err := vrCheckPosCustodyImplementation(core, d, alloc); err != nil {
 			return err
 		}
 	}
@@ -242,9 +270,13 @@ func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []assignm
 	return nil
 }
 
-// The custody runtime checks this immutable address and code hash before delegating.
-func vrCheckPosCustodyImplementation(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) error {
-	if ethcrypto.Keccak256Hash(common.FromHex(alloc[common.HexToAddress(d.Custody)].Code)) != vrPosCustodyRuntimeHash {
+// The custody runtime checks this immutable address and code hash before delegating. The pair is the one of the allocated VR core's build.
+func vrCheckPosCustodyImplementation(core [32]byte, d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) error {
+	build, ok := vrPosCustodyBuild(core)
+	if !ok {
+		return fmt.Errorf("%w: the VR core is not a reviewed PoS build, so no custody runtime is reviewed for it", ErrVRGenesis)
+	}
+	if ethcrypto.Keccak256Hash(common.FromHex(alloc[common.HexToAddress(d.Custody)].Code)) != build.runtime {
 		return fmt.Errorf("%w: the PoS custody runtime is not the reviewed build with an authenticated writer", ErrVRGenesis)
 	}
 	impl, err := vrAddress("PoS custody implementation", d.GenesisImpl)
@@ -255,10 +287,10 @@ func vrCheckPosCustodyImplementation(d vrDeploymentFile, alloc map[common.Addres
 	if err != nil {
 		return err
 	}
-	if impl != vrPosCustodyWriterAddress || [32]byte(digest) != vrPosCustodyWriterHash {
+	if impl != vrPosCustodyWriterAddress || [32]byte(digest) != build.writer {
 		return fmt.Errorf("%w: reported PoS custody implementation address and runtime hash do not match the reviewed pair", ErrVRGenesis)
 	}
-	if ethcrypto.Keccak256Hash(common.FromHex(alloc[impl].Code)) != vrPosCustodyWriterHash {
+	if ethcrypto.Keccak256Hash(common.FromHex(alloc[impl].Code)) != build.writer {
 		return fmt.Errorf("%w: allocated PoS custody implementation does not match its runtime hash", ErrVRGenesis)
 	}
 	return nil

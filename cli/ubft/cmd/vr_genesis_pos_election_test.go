@@ -13,6 +13,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -38,8 +39,10 @@ func posElectionFixture(t *testing.T) (vrGenesisInput, vrDeploymentFile, map[com
 	return in, d, alloc
 }
 
-func TestPosCustodyImplementationMismatchIsRefused(t *testing.T) {
-	file, err := os.Open(filepath.Join("testdata", "vr-genesis-pos16", "custody-runtimes.json.gz"))
+// posCustodyRuntimes reads a committed custody and writer runtime pair (testdata/vr-genesis-pos16/README.md).
+func posCustodyRuntimes(t *testing.T, name string) (custody, writer string) {
+	t.Helper()
+	file, err := os.Open(filepath.Join("testdata", "vr-genesis-pos16", name))
 	require.NoError(t, err)
 	defer file.Close()
 	gz, err := gzip.NewReader(file)
@@ -47,31 +50,92 @@ func TestPosCustodyImplementationMismatchIsRefused(t *testing.T) {
 	defer gz.Close()
 	var code struct{ Custody, Writer string }
 	require.NoError(t, json.NewDecoder(gz).Decode(&code))
+	return code.Custody, code.Writer
+}
 
+var posCustodyRuntimeFiles = []struct {
+	file  string
+	build b1state.VRBuild
+}{
+	{"custody-runtimes-98bd8b8.json.gz", b1state.VRBuildPos16},
+	{"custody-runtimes.json.gz", b1state.VRBuildPos16Legacy},
+}
+
+func TestPosCustodyImplementationMismatchIsRefused(t *testing.T) {
 	custody := common.HexToAddress("0xc399A50Da6437b10e26AEf8DB67EB7f79f8f1D93")
 	impl := vrPosCustodyWriterAddress
-	d := vrDeploymentFile{Custody: custody.Hex(), GenesisImpl: impl.Hex(), GenesisImplCodeHash: vrPosCustodyWriterHash.Hex()}
-	alloc := map[common.Address]vrAllocAccount{custody: {Code: code.Custody}, impl: {Code: code.Writer}}
-	require.NoError(t, vrCheckPosCustodyImplementation(d, alloc))
+	for _, f := range posCustodyRuntimeFiles {
+		t.Run(f.build.Name, func(t *testing.T) {
+			custodyCode, writerCode := posCustodyRuntimes(t, f.file)
+			pair, ok := vrPosCustodyBuild(f.build.RegistryCodeHash)
+			require.True(t, ok)
+			require.Equal(t, pair.runtime, ethcrypto.Keccak256Hash(common.FromHex(custodyCode)), "the committed custody runtime is the pinned one")
+			require.Equal(t, pair.writer, ethcrypto.Keccak256Hash(common.FromHex(writerCode)), "the committed writer runtime is the pinned one")
+			core := f.build.RegistryCodeHash
+			d := vrDeploymentFile{Custody: custody.Hex(), GenesisImpl: impl.Hex(), GenesisImplCodeHash: pair.writer.Hex()}
+			alloc := map[common.Address]vrAllocAccount{custody: {Code: custodyCode}, impl: {Code: writerCode}}
+			require.NoError(t, vrCheckPosCustodyImplementation(core, d, alloc))
 
-	// Hashing this unrelated code produces a digest which occurs in the authentic custody runtime.
-	substitute := []byte("unicity.p85.exposure")
-	hash := ethcrypto.Keccak256Hash(substitute)
-	require.Contains(t, code.Custody, hex.EncodeToString(hash[:]))
-	addressWord := vrword.AddrWord(impl)
-	require.Contains(t, code.Custody, hex.EncodeToString(addressWord[:]))
-	alloc[impl] = vrAllocAccount{Code: "0x" + hex.EncodeToString(substitute)}
-	require.ErrorContains(t, vrCheckPosCustodyImplementation(d, alloc), "allocated PoS custody implementation does not match")
-	d.GenesisImplCodeHash = hash.Hex()
-	require.ErrorContains(t, vrCheckPosCustodyImplementation(d, alloc), "do not match the reviewed pair")
+			// Hashing this unrelated code produces a digest which occurs in the authentic custody runtime.
+			substitute := []byte("unicity.p85.exposure")
+			hash := ethcrypto.Keccak256Hash(substitute)
+			require.Contains(t, custodyCode, hex.EncodeToString(hash[:]))
+			addressWord := vrword.AddrWord(impl)
+			require.Contains(t, custodyCode, hex.EncodeToString(addressWord[:]))
+			alloc[impl] = vrAllocAccount{Code: "0x" + hex.EncodeToString(substitute)}
+			require.ErrorContains(t, vrCheckPosCustodyImplementation(core, d, alloc), "allocated PoS custody implementation does not match")
+			d.GenesisImplCodeHash = hash.Hex()
+			require.ErrorContains(t, vrCheckPosCustodyImplementation(core, d, alloc), "do not match the reviewed pair")
 
-	// The factory address is another immutable. Even the genuine writer code at that address is refused.
-	factory := common.HexToAddress("0x1e2F6dD5321bf5657C723f7b8BdF944B3D63f693")
-	factoryWord := vrword.AddrWord(factory)
-	require.Contains(t, code.Custody, hex.EncodeToString(factoryWord[:]))
-	alloc[factory] = vrAllocAccount{Code: code.Writer}
-	d.GenesisImpl, d.GenesisImplCodeHash = factory.Hex(), vrPosCustodyWriterHash.Hex()
-	require.ErrorContains(t, vrCheckPosCustodyImplementation(d, alloc), "do not match the reviewed pair")
+			// The factory address is another immutable. Even the genuine writer code at that address is refused.
+			factory := common.HexToAddress("0x1e2F6dD5321bf5657C723f7b8BdF944B3D63f693")
+			factoryWord := vrword.AddrWord(factory)
+			require.Contains(t, custodyCode, hex.EncodeToString(factoryWord[:]))
+			alloc[factory] = vrAllocAccount{Code: writerCode}
+			d.GenesisImpl, d.GenesisImplCodeHash = factory.Hex(), pair.writer.Hex()
+			require.ErrorContains(t, vrCheckPosCustodyImplementation(core, d, alloc), "do not match the reviewed pair")
+		})
+	}
+}
+
+// One build is one set: a VR core takes its own build's custody pair, never the other build's, and a core outside the reviewed PoS
+// builds has none.
+func TestPosCustodyIsTheVRBuildsOwn(t *testing.T) {
+	custody := common.HexToAddress("0xc399A50Da6437b10e26AEf8DB67EB7f79f8f1D93")
+	impl := vrPosCustodyWriterAddress
+	current, legacy := posCustodyRuntimeFiles[0], posCustodyRuntimeFiles[1]
+	cc, cw := posCustodyRuntimes(t, current.file)
+	lc, lw := posCustodyRuntimes(t, legacy.file)
+	set := func(custodyCode, writerCode string) (vrDeploymentFile, map[common.Address]vrAllocAccount) {
+		h := ethcrypto.Keccak256Hash(common.FromHex(writerCode))
+		return vrDeploymentFile{Custody: custody.Hex(), GenesisImpl: impl.Hex(), GenesisImplCodeHash: h.Hex()},
+			map[common.Address]vrAllocAccount{custody: {Code: custodyCode}, impl: {Code: writerCode}}
+	}
+	for _, c := range []struct {
+		name                string
+		core                [32]byte
+		custodyCode, writer string
+		want                string
+	}{
+		{"current core, current pair", current.build.RegistryCodeHash, cc, cw, ""},
+		{"legacy core, legacy pair", legacy.build.RegistryCodeHash, lc, lw, ""},
+		{"current core, legacy pair", current.build.RegistryCodeHash, lc, lw, "custody runtime is not the reviewed build"},
+		{"legacy core, current pair", legacy.build.RegistryCodeHash, cc, cw, "custody runtime is not the reviewed build"},
+		{"current core, legacy writer", current.build.RegistryCodeHash, cc, lw, "do not match the reviewed pair"},
+		{"legacy core, current writer", legacy.build.RegistryCodeHash, lc, cw, "do not match the reviewed pair"},
+		{"PoA core", b1state.VRBuildPoA.RegistryCodeHash, cc, cw, "not a reviewed PoS build"},
+		{"unknown core", [32]byte{1}, cc, cw, "not a reviewed PoS build"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, alloc := set(c.custodyCode, c.writer)
+			err := vrCheckPosCustodyImplementation(c.core, d, alloc)
+			if c.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, c.want)
+		})
+	}
 }
 
 func TestPosElectionInitializationIsBoundToThePlan(t *testing.T) {

@@ -14,22 +14,73 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // The reviewed runtimes VR's code hash does not cover: the composer engine (PoaElection commits to its address only) and the
 // FoundationMultisig (VR's governor, held in storage). The VR core and the module are bound by the measurement and the EVM PDR; the facets
-// by the hashes the pinned core carries as immutables.
+// by the hashes the pinned core carries as immutables. The composer is the PoA build's: a PoA genesis takes the composer of the build its VR
+// core is, never another build's.
 //
-// Provenance (astra, VT-14 r1 and r2, review-code-hashes.json): unicity-pos-contracts f922d04ccc421e88598c1ed76aa9fa5f3c044e32
-// (ristik/unicity-pos-contracts#91), forge 1.8.1, solc 0.8.37, via-IR, cancun, bytecode_hash none, no CBOR metadata:
-//   - out/PoaComposer.sol/PoaComposerEngine.json, deployed runtime 8,603 bytes (optimizer runs 200);
+// Provenance:
+//   - poa: PoaComposerEngine of the standing-consent contracts (unicity-pos-contracts #120, merge cc8766734; main 98bd8b8), 8,641 bytes:
+//     the code of the composer account (0xff..08) in test/vr/fixtures/vr-hook.json at the commit xrepo/fixtures.json pins
+//     (TestTheReviewedComposerIsTheContractsFixture derives it there), the same hash script/vr-genesis.sh reports as composerCodeHash.
+//   - poa-legacy and the governor (astra, VT-14 r1 and r2, review-code-hashes.json): unicity-pos-contracts f922d04ccc421e88598c1ed76aa9fa5f3c044e32
+//     (ristik/unicity-pos-contracts#91), forge 1.8.1, solc 0.8.37, via-IR, cancun, bytecode_hash none, no CBOR metadata:
+//   - out/PoaComposer.sol/PoaComposerEngine.json, deployed runtime 8,603 bytes (optimizer runs 200), unchanged to e54a0225; only the
+//     generations made with it (cli/ubft/cmd/testdata) still use it;
 //   - out/FoundationMultisig.sol/FoundationMultisig.p85.json, deployed runtime 3,643 bytes: the optimizer-runs-1 "p85" compiler profile
-//     variant that script/VRGenesis.s.sol deploys (the runs-200 variant hashes differently).
-const (
-	vrReviewedComposerCodeHash = "0x519fea7b1685ee52bfb93083b0436980ec0ebba6a2469d3e00dd30a3d2a83e40"
-	vrReviewedGovernorCodeHash = "0x189b2d0eb755de9007a6e944c4f753fd4b6a283075d08315ac50d872cf67ad07"
-)
+//     variant that script/VRGenesis.s.sol deploys (the runs-200 variant hashes differently). #120 leaves it unchanged.
+var vrReviewedComposerCodeHashes = map[string]string{
+	b1state.VRBuildPoA.Name:       "0xbbb6c2a805c4d05b44beebc6f520b083f2d168b0b4d6f493dc57ec4f7998da88",
+	b1state.VRBuildPoALegacy.Name: "0x519fea7b1685ee52bfb93083b0436980ec0ebba6a2469d3e00dd30a3d2a83e40",
+}
+
+const vrReviewedGovernorCodeHash = "0x189b2d0eb755de9007a6e944c4f753fd4b6a283075d08315ac50d872cf67ad07"
+
+// The builds whose genesis claims each identity's two node IDs for good (unicity-pos-contracts #120, VRShared._claim: keyOwner[keccak(root
+// node ID)] = id << 8 | 3 and keyOwner[keccak(EVM node ID)] = id << 8 | 4, beside the two keys' roles 1 and 2), with or without standing
+// consent. The legacy builds claim the keys only.
+var vrBuildClaimsNodeIDs = map[string]bool{b1state.VRBuildPoA.Name: true, b1state.VRBuildPos16.Name: true}
+
+// vrGenesisNodeClaims adds the node-ID claims of a build that makes them to the planned VR storage. Two identities naming one node are
+// refused, as the constructor refuses them (BadGenesis(9)).
+func vrGenesisNodeClaims(core [32]byte, in vrGenesisInput, state vrStorage) error {
+	build, ok := b1state.VRBuildFor(core)
+	if !ok || !vrBuildClaimsNodeIDs[build.Name] {
+		return nil
+	}
+	for i, p := range in.Identities {
+		id := uint64(i + 1)
+		for _, claim := range []struct {
+			word vrword.Word
+			role uint64
+		}{{vrword.Keccak([]byte(p.RootNodeID)), 3}, {vrword.Keccak([]byte(p.EVMNodeID)), 4}} {
+			slot := vrschema.MapSlot(claim.word, vrschema.VRSlot(39))
+			tag := vrword.U64(id<<8 | claim.role)
+			if have := state[slot]; have != (vrword.Word{}) && have != tag {
+				return fmt.Errorf("%w: genesis identity %d's node ID has another permanent claim", ErrVRGenesis, id)
+			}
+			state.set(slot, tag)
+		}
+	}
+	return nil
+}
+
+// vrCheckComposer: a PoA genesis's composer engine is the reviewed runtime of the build its VR core is, and inert.
+func vrCheckComposer(core, composerHash [32]byte, code []byte) error {
+	build, ok := b1state.VRBuildFor(core)
+	want := vrReviewedComposerCodeHashes[build.Name]
+	if !ok || want == "" {
+		return fmt.Errorf("%w: the VR core is not a reviewed PoA build, so no composer engine is reviewed for it", ErrVRGenesis)
+	}
+	if lowerHex(composerHash[:]) != want || !inertCode(code) {
+		return fmt.Errorf("%w: the composer engine is not the %s build's reviewed PoaComposerEngine runtime %s", ErrVRGenesis, build.Name, want)
+	}
+	return nil
+}
 
 // The PoA v1 module metadata VR caches at genesis (V+16 .. V+21): PoaElection's TAG, capabilities, maxElectionInterval and gasBounds
 // (src/vr/poa/PoaElection.sol). They are constants of the code the measurement pins.

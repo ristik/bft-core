@@ -1022,8 +1022,10 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		return fail("%v", err)
 	}
 	composerHash, governorHash := hashes["composer"], hashes["governor"]
-	if in.Pos == nil && (lowerHex(composerHash[:]) != vrReviewedComposerCodeHash || !inertCode(codes["composer"])) {
-		return fail("the composer engine is not the reviewed PoaComposerEngine runtime %s", vrReviewedComposerCodeHash)
+	if in.Pos == nil {
+		if err := vrCheckComposer(hashes["registry"], composerHash, codes["composer"]); err != nil {
+			return out, err
+		}
 	}
 	if lowerHex(governorHash[:]) != vrReviewedGovernorCodeHash {
 		return fail("the governor is not the reviewed FoundationMultisig runtime %s", vrReviewedGovernorCodeHash)
@@ -1095,6 +1097,9 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		}
 	}
 	if err != nil {
+		return out, err
+	}
+	if err := vrGenesisNodeClaims(hashes["registry"], in, wantVR); err != nil {
 		return out, err
 	}
 	if err := vrStandingGenesis(v, wantVR); err != nil {
