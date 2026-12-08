@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -71,6 +72,9 @@ func TestTheStopAnswerNamesWhatItWaitsFor(t *testing.T) {
 			Join: &stopJoin{ID: 7, Generation: 2, RootNodeID: "not-me", EVMNodeID: "shard-me"}}, stopReasonShardNode},
 		"the leave check answered for another root": {me, stopEvidence{Left: leaveResponse{NodeID: "not-me", Epoch: 5}, LeftAfter: 5, UC: successor,
 			Conf: conf, ConfHash: hash, Join: registered}, stopReasonRead},
+		// an unreadable root key is reported as itself, not as a leave check about another node
+		"the root node id could not be read": {stopParticipant{ShardNodeID: "shard-me", RootErr: errors.New("the root node keys: no such file")},
+			stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash, Join: registered}, stopReasonRead},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := evaluateStop(tc.p, tc.ev)
@@ -90,12 +94,17 @@ func TestTheStopAnswerNamesWhatItWaitsFor(t *testing.T) {
 	require.Equal(t, uint64(5), v.LeftAfterEpoch)
 	require.Equal(t, "root-me", v.RootNode)
 	require.Equal(t, &stopRootQC{Epoch: 5, Round: 7}, v.RootQC)
-	require.Equal(t, &stopShardAck{Epoch: 4, Round: 9, Conf: "1122"}, v.ShardAck)
+	require.Equal(t, &stopShardAck{Epoch: 4, Round: 9, Conf: "1122", Join: 7, Binding: stopBindingInstalled}, v.ShardAck)
 	var out bytes.Buffer
 	require.NoError(t, v.text(&out))
 	require.Contains(t, out.String(), "the nodes of root root-me can be stopped")
-	require.Contains(t, out.String(), "which this validator's own join record names as its EVM node")
+	require.Contains(t, out.String(), "which this validator's own join record (VR identity 7) names as its EVM node")
 	require.Contains(t, out.String(), "no duty of this validator is open")
+
+	// the unreadable root key keeps its own reason
+	unread := evaluateStop(stopParticipant{RootErr: errors.New("the root node keys: no such file")}, stopEvidence{Left: left})
+	require.Equal(t, stopReasonRead, unread.WaitingFor[0].Code)
+	require.Contains(t, unread.WaitingFor[0].Reason, "no such file")
 }
 
 // stopWorld is a check whose answers change on the nth read.
@@ -279,7 +288,7 @@ func TestStatusShowsTheStopAnswer(t *testing.T) {
 	require.Contains(t, out.String(), "stop: not safe to stop yet: a certified root round of root epoch 3 or later")
 
 	r.Stop = &stopVerdict{Safe: true, RootNode: "root-me", LeftAfterEpoch: 3, ShardNode: "shard-me",
-		RootQC: &stopRootQC{Epoch: 3, Round: 4}, ShardAck: &stopShardAck{Epoch: 3, Round: 5, Conf: "ab"}}
+		RootQC: &stopRootQC{Epoch: 3, Round: 4}, ShardAck: &stopShardAck{Epoch: 3, Round: 5, Conf: "ab", Join: 7, Binding: stopBindingInstalled}}
 	out.Reset()
 	r.text(&out)
 	require.Contains(t, out.String(), "stop: the nodes of root root-me can be stopped")
@@ -315,6 +324,23 @@ func TestTheEarlierListingIsTheValidatorsOwnJoinRecord(t *testing.T) {
 	v = checkStopOnce(t.Context(), src(absent, func(context.Context) (stopJoin, error) { return staged, nil }), p)
 	require.True(t, v.Safe)
 	require.Equal(t, "shard-me", v.ShardNode)
+	require.Equal(t, stopBindingStaged, v.ShardAck.Binding, "the answer says which binding it used")
+	require.Equal(t, uint64(7), v.ShardAck.Join)
+
+	// the local key is the staged one, but the certified configuration still lists the installed id: the committee still expects this validator, so the
+	// staged key has not taken over yet and the answer is not safe (#1550 review)
+	v = checkStopOnce(t.Context(), src(&types.PartitionDescriptionRecord{Epoch: 3, Validators: []*types.NodeInfo{{NodeID: "other"}}},
+		func(context.Context) (stopJoin, error) { return staged, nil }), p)
+	require.False(t, v.Safe)
+	require.Equal(t, stopReasonShardCommittee, v.WaitingFor[0].Code)
+	require.Contains(t, v.WaitingFor[0].Reason, "still lists this validator's installed EVM node other")
+
+	// and the mirror image: the local key is the installed id while the configuration lists the staged one, which this validator already holds
+	v = checkStopOnce(t.Context(), src(&types.PartitionDescriptionRecord{Epoch: 3, Validators: []*types.NodeInfo{{NodeID: "shard-me"}}},
+		func(context.Context) (stopJoin, error) { return staged, nil }), stopParticipant{RootNodeID: "root-me", ShardNodeID: "other"})
+	require.False(t, v.Safe)
+	require.Equal(t, stopReasonShardCommittee, v.WaitingFor[0].Code)
+	require.Contains(t, v.WaitingFor[0].Reason, "still lists this validator's staged EVM node shard-me (the binding installed at the next boundary)")
 
 	// an id the join record does not name is not this validator's, whatever configurations an endpoint claims it served
 	v = checkStopOnce(t.Context(), src(absent, func(context.Context) (stopJoin, error) {
@@ -369,16 +395,39 @@ func TestTheAnswerNamesTheNodeItDecidedAbout(t *testing.T) {
 	v = evaluateStop(me, ev("root-me"))
 	require.True(t, v.Safe)
 	require.Equal(t, "root-me", v.RootNode)
+	require.Equal(t, stopBindingInstalled, v.ShardAck.Binding)
 	out.Reset()
 	require.NoError(t, v.text(&out))
 	require.Contains(t, out.String(), "the nodes of root root-me can be stopped")
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"shardNode":"shard-me"`)
+	require.Contains(t, string(raw), `"joinIdentity":7`)
+	require.Contains(t, string(raw), `"joinBinding":"installed"`)
+
+	// a staged binding is this validator's own too, and the answer says which one it used: the id it decided about matches the staged key, not the
+	// installed one, so "safe" must not read as the installed id having left
+	j := *ev("root-me").Join
+	j.EVMNodeID, j.Staged = "other", "shard-me"
+	staged := ev("root-me")
+	staged.Join = &j
+	v = evaluateStop(me, staged)
+	require.True(t, v.Safe)
+	require.Equal(t, stopBindingStaged, v.ShardAck.Binding)
+	require.Equal(t, uint64(7), v.ShardAck.Join)
+	out.Reset()
+	require.NoError(t, v.text(&out))
+	require.Contains(t, out.String(), "names as its staged EVM node, the binding installed at the next boundary")
+	raw, err = json.Marshal(v)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"joinBinding":"staged"`)
 
 	// the join record's staged binding is this validator's own too, and the reason names the ids the record holds
-	j := stopJoinOf(9, vrclient.IdentityView{Generation: 3, Current: vrclient.Binding{RootNodeID: "root-me", EvmNodeID: "a"},
+	rec := stopJoinOf(9, vrclient.IdentityView{Generation: 3, Current: vrclient.Binding{RootNodeID: "root-me", EvmNodeID: "a"},
 		StagedRef: [32]byte{1}, Staged: vrclient.Binding{EvmNodeID: "b"}})
-	require.Equal(t, stopJoin{ID: 9, Generation: 3, RootNodeID: "root-me", EVMNodeID: "a", Staged: "b"}, j)
-	require.True(t, j.namesShardNode("a"))
-	require.True(t, j.namesShardNode("b"))
+	require.Equal(t, stopJoin{ID: 9, Generation: 3, RootNodeID: "root-me", EVMNodeID: "a", Staged: "b"}, rec)
+	require.True(t, rec.namesShardNode("a"))
+	require.True(t, rec.namesShardNode("b"))
 	require.False(t, j.namesShardNode(""))
 	require.False(t, stopJoinOf(9, vrclient.IdentityView{Generation: 3, Current: vrclient.Binding{EvmNodeID: "a"}}).namesShardNode("b"))
 }

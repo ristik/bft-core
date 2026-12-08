@@ -80,6 +80,11 @@ type stopShardAck struct {
 	Epoch uint64 `json:"shardEpoch"`
 	Round uint64 `json:"shardRound"`
 	Conf  string `json:"shardConfHash"` // the certified configuration's hash, as the certificate commits it
+	// Join is the VR identity whose join record bound the shard node id, and Binding which of its two bindings the decision used: "installed", or
+	// "staged" (the key the shard node runs with after the next boundary). The record is this validator's own registration, so an auditor can read
+	// back why the id is this validator's.
+	Join    uint64 `json:"joinIdentity"`
+	Binding string `json:"joinBinding"`
 }
 
 // stopVerdict is the operator's one answer: safe, with the facts behind it, or the reasons it is not.
@@ -159,6 +164,16 @@ func evaluateStop(p stopParticipant, ev stopEvidence) stopVerdict {
 	// The answer is about this validator's own root, and the leave check has to be about the same node: printing the endpoint's id, or comparing
 	// epochs across two different roots, would let a substituted answer describe another node than the one the decision used (#1550).
 	v.RootNode = p.RootNodeID
+	if p.RootNodeID == "" {
+		// reported as itself: with no id of its own the answer cannot be about this validator, and saying the leave check named another root would
+		// blame the endpoint for a local read
+		if p.RootErr != nil {
+			waiting(stopReasonRead, "this validator's own root node id could not be read, so the answer cannot be about this validator: %v", p.RootErr)
+		} else {
+			waiting(stopReasonRead, "this validator's own root node id is unknown, so the answer cannot be about this validator")
+		}
+		return v
+	}
 	if ev.Left.NodeID != p.RootNodeID {
 		waiting(stopReasonRead, "the root's leave check answered for root %q, but this validator's own root key names %q: the answer is not about this validator",
 			ev.Left.NodeID, p.RootNodeID)
@@ -220,6 +235,11 @@ func evaluateStop(p stopParticipant, ev stopEvidence) stopVerdict {
 	// The id is not in the certified configuration. That is only "it left" if the id is this validator's own: its join record (the VR registration
 	// it enrolled with) has to bind exactly this EVM node id, and this root. Otherwise the id may be a typo, another node's, or a key file the
 	// validator never joined with, and none of those may be answered with "safe".
+	//
+	// The record can bind two ids, and the configuration is checked for both: a validator whose key file already holds the staged binding is still a
+	// member while the certified configuration lists the installed one, because the committee owes its votes to the id it lists, not to the id the
+	// local key names (#1550 review).
+	bound, boundForm := ev.Join.stillListed(ev.Conf)
 	switch {
 	case ev.JoinErr != nil:
 		waiting(stopReasonRead, "this validator's own join record (its VR registration) could not be read, so its shard node id %s cannot be tied to it: %v",
@@ -236,8 +256,17 @@ func evaluateStop(p stopParticipant, ev stopEvidence) stopVerdict {
 		waiting(stopReasonShardNode, "the join record of this validator (VR identity %d) names the EVM node %s%s, not %s: the id is not this validator's own, "+
 			"so the certified configuration cannot be read as not listing it", ev.Join.ID, ev.Join.EVMNodeID, stagedNote(ev.Join.Staged), p.ShardNodeID)
 		return v
+	case bound != "":
+		waiting(stopReasonShardCommittee, "the certified shard configuration of epoch %d still lists this validator's %s EVM node %s%s, so it still owes its votes",
+			ev.Conf.Epoch, boundForm, bound, bindingNote(boundForm))
+		return v
 	}
-	v.ShardAck = &stopShardAck{Epoch: ev.UC.ShardEpoch, Round: ev.UC.ShardRound, Conf: fmt.Sprintf("%x", ev.ConfHash)}
+	v.ShardAck = &stopShardAck{Epoch: ev.UC.ShardEpoch, Round: ev.UC.ShardRound, Conf: fmt.Sprintf("%x", ev.ConfHash), Join: ev.Join.ID}
+	if p.ShardNodeID == ev.Join.Staged {
+		v.ShardAck.Binding = stopBindingStaged
+	} else {
+		v.ShardAck.Binding = stopBindingInstalled
+	}
 	v.Safe = len(v.WaitingFor) == 0
 	return v
 }
@@ -282,6 +311,24 @@ func stagedNote(staged string) string {
 		return ""
 	}
 	return fmt.Sprintf(" (staged %s)", staged)
+}
+
+// bindingText is the answer's words for the binding the decision used: a staged key is this validator's own, but it is not the one the committee that
+// dropped it listed.
+func (a *stopShardAck) bindingText() string {
+	if a.Binding == stopBindingStaged {
+		return "its staged EVM node, the binding installed at the next boundary"
+	}
+	return "its EVM node"
+}
+
+// bindingNote says what a listed binding means, so "still lists the installed EVM node" is not read as the validator's current key being a member
+// by accident.
+func bindingNote(form string) string {
+	if form == stopBindingStaged {
+		return " (the binding installed at the next boundary)"
+	}
+	return ""
 }
 
 // runStopCheck asks until the answer is safe, then once more never: wait bounds the whole wait (0 asks once) and interval the pause.
@@ -345,8 +392,9 @@ func (v stopVerdict) text(w io.Writer) error {
 	}
 	_, err := fmt.Fprintf(w, "the nodes of root %s can be stopped: the installed trust base chain drops it after root epoch %d, root round %d of epoch %d is certified, "+
 		"and the shard certified round %d under the configuration of epoch %d (hash %s) no longer lists shard node %s, which this validator's own join record "+
-		"names as its EVM node; no duty of this validator is open.\n",
-		v.RootNode, v.LeftAfterEpoch, v.RootQC.Round, v.RootQC.Epoch, v.ShardAck.Round, v.ShardAck.Epoch, v.ShardAck.Conf, v.ShardNode)
+		"(VR identity %d) names as %s; no duty of this validator is open.\n",
+		v.RootNode, v.LeftAfterEpoch, v.RootQC.Round, v.RootQC.Epoch, v.ShardAck.Round, v.ShardAck.Epoch, v.ShardAck.Conf, v.ShardNode,
+		v.ShardAck.Join, v.ShardAck.bindingText())
 	return err
 }
 

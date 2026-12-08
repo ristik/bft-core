@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // Whether this validator's shard node was ever a member's id is not something an endpoint should get to say (#1550). Walking back over the
@@ -32,6 +33,29 @@ type stopJoin struct {
 // namesShardNode reports whether the record binds this EVM node id to its identity, installed or staged.
 func (j stopJoin) namesShardNode(nodeID string) bool {
 	return nodeID != "" && (j.EVMNodeID == nodeID || j.Staged == nodeID)
+}
+
+// The two bindings a join record can hold. A staged binding is installed at the next boundary, so the validator may already run its key while the
+// committees still list the installed id.
+const (
+	stopBindingInstalled = "installed"
+	stopBindingStaged    = "staged"
+)
+
+// stillListed returns the EVM node id of this record that a configuration still lists, and which of the two bindings it is. A configuration that
+// lists either one still expects this validator: the staged key is the one the shard node runs with after the boundary, so holding it while the
+// committee lists the installed id is the state before that boundary, not a departure (#1550).
+func (j *stopJoin) stillListed(conf *types.PartitionDescriptionRecord) (id, form string) {
+	if j == nil {
+		return "", ""
+	}
+	if listsShardNode(conf, j.EVMNodeID) {
+		return j.EVMNodeID, stopBindingInstalled
+	}
+	if listsShardNode(conf, j.Staged) {
+		return j.Staged, stopBindingStaged
+	}
+	return "", ""
 }
 
 // stopJoinOf is the record of a VR identity view.
