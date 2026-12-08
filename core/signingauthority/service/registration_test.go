@@ -151,8 +151,12 @@ func TestTheOperatorChannelSignsAStandingStatement(t *testing.T) {
 	_, err = f.operator.SignStanding(ctx, req)
 	require.ErrorIs(t, err, signingauthority.ErrRegistrationUnauthorized, "the reload replaced the list")
 
+	// #1555 review: the read-only readiness check over the operator channel
+	require.NoError(t, f.operator.StandingReady(ctx, standing, bad))
+	require.ErrorIs(t, f.operator.StandingReady(ctx, other, bad), signingauthority.ErrRegistrationDeployment)
+
 	client := f.admit(t)
-	for _, o := range []op{opSignStanding, opReloadStandingPolicy} {
+	for _, o := range []op{opSignStanding, opReloadStandingPolicy, opStandingReady} {
 		answer, err := rawCall(t, f.clientDir, wireRequest{Version: protocolVersion, Op: uint64(o), Credential: client.ex.credential})
 		require.NoError(t, err)
 		require.Equal(t, errWrongEndpoint.Error(), answer.Refusal, o.String())

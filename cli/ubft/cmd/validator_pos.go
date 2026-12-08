@@ -153,6 +153,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			return err
 		}
 		// an earlier run's mined allocation or offer is settled in the journal first (its receipt names the id)
+		var journaledGeneration uint64
 		if tx, r, _, ok := recoveredCall(s, ch.vr.Registry, "ValidatorRegistry", "allocateStandingId"); ok {
 			if got, named := vrclient.AllocatedStandingID(r, ch.vr.Registry, owner); named && !have {
 				id, have = got, true
@@ -166,7 +167,8 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			// a mined offer settles only as the exact binding this apply enrolls: the configuration may have changed since it was sent
 			offered, _ := call.Args[0].Value.(uint64)
 			generation, _ := call.Args[1].Value.(uint64)
-			if (have && offered != id) || generation != 1 || !matchesRegistration(call.Args[2].Value, want) {
+			journaledGeneration = generation
+			if (have && offered != id) || !matchesRegistration(call.Args[2].Value, want) {
 				return fmt.Errorf("%w: the journaled standing offer (identity %d) is for another binding than this configuration enrolls: restore the "+
 					"configuration it was sent with, or check ubft validator tx status", ErrValidator, offered)
 			}
@@ -184,19 +186,44 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 				return err
 			}
 		}
+		var st vrclient.StandingState
+		generation := uint64(1) // a first enrollment: custody registration opens generation 1
 		if have {
-			if st, err := ch.vr.StandingState(ctx, id); err != nil {
-				return err
-			} else if st.Version == 0 {
-				fmt.Fprintf(w, "identity %d was allocated to this operator without a binding: offering it\n", id)
-			} else if err := checkStandingConsent(ctx, ch, id, st, want); err != nil {
-				// never register custody, admit or bond under consent for another binding than this configuration's
+			if st, err = ch.vr.StandingState(ctx, id); err != nil {
 				return err
 			}
+			if st.Version != 0 {
+				_, pos, _, err := readApplyPosition(ctx, ch, s, custody, id, 0)
+				if err != nil {
+					return err
+				}
+				if generation, err = applyGeneration(pos, owner); err != nil {
+					return err
+				}
+			}
 		}
-		// every signing precondition before anything is sent: nothing goes on-chain (not even the allocation) that the offer cannot finish
-		if err := keys.standingReady(ctx, standingDeployment, want); err != nil {
-			return err
+		if journaledGeneration != 0 && journaledGeneration != generation {
+			return fmt.Errorf("%w: the journaled standing offer for identity %d is for custody generation %d, apply continues at generation %d",
+				ErrValidator, id, journaledGeneration, generation)
+		}
+		if have && st.Version != 0 {
+			// never register custody, admit or bond under consent for another binding or another custody generation than this apply's
+			if err := checkStandingConsent(ctx, ch, id, st, want, generation); err != nil {
+				return err
+			}
+		} else {
+			if have {
+				fmt.Fprintf(w, "identity %d was allocated to this operator without a binding: offering it\n", id)
+			}
+			// every signing precondition before anything is sent: nothing goes on-chain (not even the allocation) that the offer cannot finish
+			offer := vrregistration.StandingOffer{Owner: owner, ID: id, CustodyGeneration: generation, Version: 1, Nonce: st.Nonce,
+				Action: vrregistration.StandingEnroll}
+			if !have {
+				offer.ID = 0 // allocated by the first transaction
+			}
+			if err := keys.standingReady(ctx, standingDeployment, offer, want); err != nil {
+				return err
+			}
 		}
 	}
 	if pin != nil {
@@ -225,7 +252,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		r := want
 		r.Nonce = st.Nonce
 		stmt := vrclient.StandingStatement{Deployment: standingDeployment, Registration: r, Offer: vrregistration.StandingOffer{Owner: owner, ID: id,
-			CustodyGeneration: 1, Version: 1, Nonce: st.Nonce, Action: vrregistration.StandingEnroll}}
+			CustodyGeneration: 1, Version: 1, Nonce: st.Nonce, Action: vrregistration.StandingEnroll}} // ENROLL: custody is not registered yet
 		proofs, err := keys.standingProofs(ctx, stmt)
 		if err != nil {
 			return nil, err

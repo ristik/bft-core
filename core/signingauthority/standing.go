@@ -169,6 +169,56 @@ func (a *Authority) SignStanding(req StandingRequest) ([]byte, error) {
 	return ethSign(hs, digest)
 }
 
+// StandingReady answers, without signing, recording or changing anything, whether SignStanding would sign offer o of binding r once the
+// offer is authorized: the standing pin is expect; the action is valid; the key is held, healthy and not retired (ethSigner); r names this
+// authority's enrolled EVM node and key; and the fence admits it: a fenced authority signs any offer; one waiting for its fence only the
+// genesis offer, and only while its standing record is open and either empty or holding this very statement. An offer whose identity is
+// not known yet (o.ID 0: before the allocation) passes the record only while it is empty. The policy entry is not checked: the operator
+// authorizes the exact offer right before it asks for the signature. Operator channel only.
+func (a *Authority) StandingReady(expect vrregistration.StandingDeployment, o vrregistration.StandingOffer, r vrregistration.Registration) error {
+	_, gateErr := a.fenceGate()
+	if gateErr != nil && (!errors.Is(gateErr, ErrFencePending) || !genesisStandingOffer(o)) {
+		return gateErr
+	}
+	a.mu.Lock()
+	preFence := a.fencePending
+	var pin *vrregistration.StandingDeployment
+	if a.registration != nil {
+		pin = a.registration.Standing
+	}
+	_, pub, err := a.ethSigner()
+	node, path := a.enroll.NodeID, a.standingRecordPath
+	a.mu.Unlock()
+	switch {
+	case pin == nil:
+		return fmt.Errorf("%w: this authority was started without a standing deployment pin", ErrRegistrationUnauthorized)
+	case expect != *pin:
+		return fmt.Errorf("%w: the standing deployment is not this authority's pin", ErrRegistrationDeployment)
+	case !validStandingAction(o.Action):
+		return fmt.Errorf("%w: standing action %d", ErrRegistrationDomain, o.Action)
+	case err != nil:
+		return err
+	case r.EVMNodeID != node || !bytes.Equal(r.EVMKey, pub):
+		return fmt.Errorf("%w: the standing offer names another EVM node or key than this authority's", ErrContextMismatch)
+	case !preFence:
+		return nil
+	case path == "":
+		return fmt.Errorf("%w: this authority keeps no standing record, so it signs no standing statement before its fence", ErrFencePending)
+	}
+	rec, err := readStandingRecord(path)
+	if err != nil {
+		return err
+	}
+	if rec == nil || (!rec.Closed && rec.Digest == "") {
+		return nil
+	}
+	digest := vrregistration.StandingDigest(*pin, o, r)
+	if rec.Closed || o.ID == 0 || rec.ID != o.ID || rec.Digest != fmt.Sprintf("%x", digest[:]) {
+		return fmt.Errorf("%w: before its fence this authority directory signs only the genesis statement it recorded (identity %d)", ErrStandingGenesisRecorded, rec.ID)
+	}
+	return nil
+}
+
 // ErrStandingGenesisRecorded refuses a pre-fence standing statement other than the one this authority directory already recorded, or any
 // once the record was closed by a provisioned fence.
 var ErrStandingGenesisRecorded = errors.New("signing-standing-genesis-recorded")

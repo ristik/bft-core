@@ -415,3 +415,83 @@ func TestStandingRecordIsDurableBeforeARetryReliesOnIt(t *testing.T) {
 	standingSyncDir = was
 	require.NoError(t, a.ProvisionFence(fenceGate(nil, nil)))
 }
+
+// #1555 review: StandingReady answers what SignStanding enforces apart from the per-offer authorization (pin, action, a healthy and
+// unretired key, the enrolled EVM node and key), signs and changes nothing, and refuses a faulted authority.
+func TestStandingReadyIsWhatSignStandingEnforces(t *testing.T) {
+	f := newStandingFixture(t, true)
+	require.NoError(t, f.a.StandingReady(f.depl, f.req.Offer, f.req.Registration))
+	unknownID := f.req.Offer
+	unknownID.ID = 0
+	require.NoError(t, f.a.StandingReady(f.depl, unknownID, f.req.Registration), "a fenced authority is ready before the id is known")
+	require.NoError(t, f.a.ReloadStandingAuthorizations(f.depl, nil))
+	require.NoError(t, f.a.StandingReady(f.depl, f.req.Offer, f.req.Registration), "the authorization is given right before signing")
+	require.NoError(t, f.a.ReloadStandingAuthorizations(f.depl, []StandingAuthorization{f.entry}))
+	require.NoError(t, f.a.StandingReady(f.depl, f.req.Offer, f.req.Registration))
+	_, err := f.a.SignStanding(f.req)
+	require.NoError(t, err, "a readiness check changes nothing: the authorization stays")
+
+	other := f.depl
+	other.RootGenesis = vrword.Keccak([]byte("another root genesis"))
+	require.ErrorIs(t, f.a.StandingReady(other, f.req.Offer, f.req.Registration), ErrRegistrationDeployment)
+	wrongKey := f.req.Registration
+	k, err := dcrsecp.GeneratePrivateKey()
+	require.NoError(t, err)
+	wrongKey.EVMKey = k.PubKey().SerializeCompressed()
+	require.ErrorIs(t, f.a.StandingReady(f.depl, f.req.Offer, wrongKey), ErrContextMismatch)
+	pause := f.req.Offer
+	pause.Action = vrregistration.StandingPause
+	require.ErrorIs(t, f.a.StandingReady(f.depl, pause, f.req.Registration), ErrRegistrationDomain)
+	g := newStandingFixture(t, false)
+	require.ErrorIs(t, g.a.StandingReady(f.depl, g.req.Offer, g.req.Registration), ErrRegistrationUnauthorized)
+
+	// a faulted authority keeps its key but signs nothing: not ready
+	f.a.mu.Lock()
+	f.a.state = healthFaulted
+	f.a.mu.Unlock()
+	require.ErrorIs(t, f.a.StandingReady(f.depl, f.req.Offer, f.req.Registration), ErrStateUntrusted)
+	_, err = f.a.SignStanding(f.req)
+	require.ErrorIs(t, err, ErrStateUntrusted)
+}
+
+// #1555 review: an authority waiting for its fence is ready only for a genesis-shaped offer while its standing record admits it: empty
+// (also for an offer whose id is not known yet), or holding this very statement; never once the record is spent on another statement or
+// closed, and never without a record.
+func TestStandingReadyBeforeTheFenceFollowsTheRecord(t *testing.T) {
+	p := newPreGenesisStanding(t)
+	a, pub := p.start(t, p.genesis)
+	req := p.request(p.genesis, pub)
+	unknown := req.Offer
+	unknown.ID = 0
+	require.NoError(t, a.StandingReady(p.depl, req.Offer, req.Registration))
+	require.NoError(t, a.StandingReady(p.depl, unknown, req.Registration))
+	later := p.request(p.later, pub)
+	require.ErrorIs(t, a.StandingReady(p.depl, later.Offer, later.Registration), ErrFencePending)
+	_, err := os.Stat(p.record)
+	require.True(t, os.IsNotExist(err), "a readiness check records nothing")
+
+	_, err = a.SignStanding(req)
+	require.NoError(t, err)
+	require.NoError(t, a.StandingReady(p.depl, req.Offer, req.Registration), "the recorded statement's retry is ready")
+	require.ErrorIs(t, a.StandingReady(p.depl, unknown, req.Registration), ErrStandingGenesisRecorded, "the exception is spent")
+	another := req.Offer
+	another.ID = 9
+	require.ErrorIs(t, a.StandingReady(p.depl, another, req.Registration), ErrStandingGenesisRecorded)
+
+	noRecord, err := New(p.f.enroll, trustStub{tb: p.f.tb}, WithFencePending(), WithLineage(p.f.tb, false),
+		WithRegistrationPolicy(RegistrationPolicy{Deployment: p.reg, Standing: &p.depl}))
+	require.NoError(t, err)
+	t.Cleanup(noRecord.Close)
+	nrPub, err := noRecord.SigningPublicKey()
+	require.NoError(t, err)
+	nr := p.request(p.genesis, nrPub)
+	require.ErrorIs(t, noRecord.StandingReady(p.depl, nr.Offer, nr.Registration), ErrFencePending)
+
+	// closed by a fence and back to waiting (a restore): nothing is ready
+	require.NoError(t, a.ProvisionFence(fenceGate(nil, nil)))
+	require.NoError(t, a.StandingReady(p.depl, later.Offer, later.Registration), "fenced: the ordinary path")
+	a.Close()
+	c, pubC := p.start(t)
+	rc := p.request(p.genesis, pubC)
+	require.ErrorIs(t, c.StandingReady(p.depl, rc.Offer, rc.Registration), ErrStandingGenesisRecorded)
+}

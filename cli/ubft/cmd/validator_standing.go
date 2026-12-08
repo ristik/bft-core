@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -156,43 +158,69 @@ func pendingStandingID(ctx context.Context, ch *validatorChain, owner common.Add
 	return id, st.Version == 0 && o == owner, nil
 }
 
-// checkStandingConsent requires the identity's live standing consent to be this configuration's binding: its latest offer is eligible, is
-// the current or staged binding, names exactly want, and is at custody generation 1 (a first enrollment's). Apply checks it before custody
-// registration, the delegation or a bond; the election skips a position whose delegation has no matching live consent.
-func checkStandingConsent(ctx context.Context, ch *validatorChain, id uint64, st vrclient.StandingState, want vrclient.Registration) error {
+// checkStandingConsent requires a live standing consent of identity id for exactly binding want at custody generation generation, the
+// generation apply registers, admits or bonds at (applyGeneration). It reads VR as the election's check does (VRShared._liveStanding): the
+// staged or the current offer, eligible (not before firstEligible), at that custody generation, naming that binding. Apply checks it before
+// custody registration, the delegation or a bond; the election skips a position whose delegation has no matching live consent.
+func checkStandingConsent(ctx context.Context, ch *validatorChain, id uint64, st vrclient.StandingState, want vrclient.Registration, generation uint64) error {
 	idn, err := ch.vr.Identity(ctx, id)
 	if err != nil {
 		return err
 	}
-	offer, err := ch.vr.StandingOffer(ctx, id, st.Version)
-	if err != nil {
-		return err
+	var found []string
+	for _, c := range []struct {
+		name    string
+		version uint64
+		ref     [32]byte
+		words   vrclient.Binding
+	}{{"staged", st.Staged, idn.StagedRef, idn.Staged}, {"current", st.Current, idn.CurrentRef, idn.Current}} {
+		if c.version == 0 || c.ref == ([32]byte{}) {
+			continue
+		}
+		offer, err := ch.vr.StandingOffer(ctx, id, c.version)
+		if err != nil {
+			return err
+		}
+		switch {
+		case offer.BindingRef != c.ref || !vrclient.BindingMatches(c.words, want):
+			found = append(found, fmt.Sprintf("the %s offer (version %d) is for another binding than this configuration's", c.name, c.version))
+		case c.version < st.FirstEligible:
+			found = append(found, fmt.Sprintf("the %s offer (version %d) is paused", c.name, c.version))
+		case offer.CustodyGeneration != generation:
+			found = append(found, fmt.Sprintf("the %s offer (version %d) is for custody generation %d", c.name, c.version, offer.CustodyGeneration))
+		default:
+			return nil
+		}
 	}
-	var words vrclient.Binding
-	switch {
-	case st.Version == st.Current:
-		words = idn.Current
-	case st.Version == st.Staged && idn.StagedRef != ([32]byte{}):
-		words = idn.Staged
-	default:
-		return fmt.Errorf("%w: identity %d's latest standing offer (version %d) is neither its current nor its staged binding", ErrValidator, id, st.Version)
+	if len(found) == 0 {
+		found = append(found, "it has no current or staged offer")
 	}
-	switch {
-	case st.Version < st.FirstEligible:
-		return fmt.Errorf("%w: identity %d's standing consent (version %d) is paused or not yet eligible", ErrValidator, id, st.Version)
-	case !vrclient.BindingMatches(words, want):
-		return fmt.Errorf("%w: identity %d's standing consent is for another binding than this configuration's (keys or payee changed since it was offered)",
-			ErrValidator, id)
-	case offer.CustodyGeneration != 1:
-		return fmt.Errorf("%w: identity %d's standing consent is for custody generation %d, apply enrolls generation 1", ErrValidator, id, offer.CustodyGeneration)
-	}
-	return nil
+	return fmt.Errorf("%w: identity %d has no live standing consent for this configuration's binding at custody generation %d, the generation apply "+
+		"continues at (%s): keys or payee changed since the offer, or the binding needs a new offer for that generation", ErrValidator, id, generation,
+		strings.Join(found, "; "))
 }
 
-// standingReady checks, before anything is sent, everything the statement of binding r needs to be signed: the root key and its transport
-// key are this validator's; the EVM key is the configured file's or the authority's (enrolled as this node and key, its standing pin the
-// registry's deployment); and the EVM node's transport key is at hand when it is not the EVM key.
-func (k *validatorKeys) standingReady(ctx context.Context, d vrregistration.StandingDeployment, r vrclient.Registration) error {
+// applyGeneration is the custody generation apply's next custody step is for: 1 before custody registration (a first enrollment), the next
+// generation when the position retired and holds no lot (the bond opens it), the position's generation otherwise. The same choice as
+// bondStep's.
+func applyGeneration(pos custodyPosition, owner common.Address) (uint64, error) {
+	switch {
+	case pos.Owner == (common.Address{}):
+		return 1, nil
+	case pos.Owner == owner && pos.OpenLots == 0 && pos.RetirementRequested:
+		if pos.Generation == math.MaxUint64 {
+			return 0, fmt.Errorf("%w: the custody generation is exhausted", ErrValidator)
+		}
+		return pos.Generation + 1, nil
+	}
+	return pos.Generation, nil
+}
+
+// standingReady checks, before anything is sent, everything the statement of offer o for binding r needs to be signed: the root key and
+// its transport key are this validator's; the EVM key is the configured file's, or the authority's, which answers read-only that it would
+// sign o once authorized (its standing pin is the registry's deployment, its key healthy, its fence or standing record admits o; o.ID is 0
+// before the allocation); and the EVM node's transport key is at hand when it is not the EVM key.
+func (k *validatorKeys) standingReady(ctx context.Context, d vrregistration.StandingDeployment, o vrregistration.StandingOffer, r vrclient.Registration) error {
 	root, err := nodeKeys(k.Root)
 	if err != nil {
 		return err
@@ -208,7 +236,7 @@ func (k *validatorKeys) standingReady(ctx context.Context, d vrregistration.Stan
 		if k.EVMAuth.nodeID != r.EvmNodeID || !bytes.Equal(k.EVMAuth.pub, r.EvmKey) {
 			return fmt.Errorf("%w: the binding names another EVM node or key than the signing authority's", ErrValidator)
 		}
-		if err := k.EVMAuth.CheckStandingPin(ctx, d); err != nil {
+		if err := k.EVMAuth.StandingReady(ctx, d, o, r); err != nil {
 			return err
 		}
 		transportKeys = k.EVMTransport

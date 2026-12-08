@@ -50,6 +50,8 @@ var refusalsByName = map[string]error{
 	signingauthority.ErrRecoveryOnly.Error():             signingauthority.ErrRecoveryOnly,
 	signingauthority.ErrLineageUnverified.Error():        signingauthority.ErrLineageUnverified,
 	signingauthority.ErrAdvanceBusy.Error():              signingauthority.ErrAdvanceBusy,
+	signingauthority.ErrFencePending.Error():             signingauthority.ErrFencePending,
+	signingauthority.ErrStandingGenesisRecorded.Error():  signingauthority.ErrStandingGenesisRecorded,
 	errFrameTooLarge.Error():                             errFrameTooLarge,
 	errWrongEndpoint.Error():                             errWrongEndpoint,
 	errOperatorUnauthenticated.Error():                   errOperatorUnauthenticated,

@@ -130,15 +130,17 @@ func (a *evmAuthority) signRegistration(ctx context.Context, op *service.Operato
 		RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce}})
 }
 
-// CheckStandingPin checks, without signing, that the authority is the configured node and key and that its standing pin is deployment d:
-// a standing reload of d with no offers (the authority refuses a deployment other than its start pin). Apply runs it before it sends
-// anything; the offer itself is authorized exactly when it is signed.
-func (a *evmAuthority) CheckStandingPin(ctx context.Context, d vrregistration.StandingDeployment) error {
+// StandingReady asks the authority, read-only, whether it would sign offer o of binding r once the offer is authorized (its standing pin is
+// d, its key healthy and unretired, its fence or standing record admits o). Apply asks it before it sends anything; nothing is signed,
+// recorded or reloaded, so it is safe in a dry run.
+func (a *evmAuthority) StandingReady(ctx context.Context, d vrregistration.StandingDeployment, o vrregistration.StandingOffer, r vrclient.Registration) error {
 	err := a.withOperator(ctx, func(ctx context.Context, op *service.OperatorClient) error {
-		return op.ReloadStandingPolicy(ctx, d, nil)
+		return op.StandingReady(ctx, d, signingauthority.StandingRequest{Offer: o, Registration: vrregistration.Registration{RootNodeID: r.RootNodeID,
+			RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce}})
 	})
 	if err != nil {
-		return fmt.Errorf("the signing authority cannot sign this registry's standing statements (it must be started with --registration-policy naming this standing deployment): %w", err)
+		return fmt.Errorf("the signing authority cannot sign this standing statement now (it must run with --registration-policy naming this "+
+			"standing deployment, be healthy, and be fenced or hold an open standing record): %w", err)
 	}
 	return nil
 }

@@ -5,6 +5,9 @@ import (
 	"crypto"
 	"fmt"
 	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -201,31 +204,59 @@ func TestApplyRefusesAStandingDeploymentForAnotherCustody(t *testing.T) {
 	require.Zero(t, chain.Sends())
 }
 
-// #1555 review: an authority that cannot sign this registry's statements (no standing pin) is found before anything is sent.
+// #1555 review: an authority that cannot sign the offer now is found before anything is sent, read-only (also in a dry run): one without
+// a standing pin, one latched faulted (its key intact), one waiting for its fence without a standing record, and one waiting for its fence
+// whose pre-fence exception is spent on another statement.
 func TestApplyChecksTheAuthorityBeforeTheAllocation(t *testing.T) {
-	chain, url := fakeNetwork(t)
-	home := initHome(t, url)
-	v, keys := loadHome(t, home)
-	chain.Fund(ethcrypto.PubkeyToAddress(keys.Operator.PublicKey), new(big.Int).Mul(big.NewInt(2), big.NewInt(1e18)))
-	chain.With(func(c *vrfake.Chain) {
-		c.Tag, c.Custody, c.Election, c.Evidence = vrclient.ModuleTagPoS, common.Address{0xc1}, common.Address{0xe1}, common.Address{0xe2}
-		c.Pos = vrfake.NewPos()
-	})
-	tb := newAuthorityTrustBase(t)
-	rootGenesis, err := tb.Hash(crypto.SHA256)
-	require.NoError(t, err)
-	chain.EnableStanding(uint64(tb.NetworkID), vrword.Word(rootGenesis))
-	evmNode, err := nodeKeys(keys.EVM)
-	require.NoError(t, err)
-	socket, cred, info := startAuthorityOn(t, tb, evmNode.NodeID, signingauthority.RegistrationPolicy{
-		Deployment: signingauthority.RegistrationDeployment{Network: chain.Network, ChainID: vrword.U64(3), Registry: chain.Registry},
-	}, signingauthority.WithLineage(tb, false))
-	v.cfg.EVMAuthority = &evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info}
-	v.cfg.EVMTransportKeys, v.cfg.EVMKeys = v.cfg.EVMKeys, ""
-	require.NoError(t, v.save())
-	out, err := runValidator(t, home, "apply")
-	require.ErrorContains(t, err, "cannot sign this registry's standing statements", out)
-	require.Zero(t, chain.Sends())
+	spent := filepath.Join(t.TempDir(), "standing-genesis.json")
+	require.NoError(t, os.WriteFile(spent, []byte(`{"format":"unicity.signing-authority.standing-genesis/v1","id":9,"digest":"`+
+		strings.Repeat("ab", 32)+`"}`), 0o600))
+	for name, c := range map[string]struct {
+		noPin bool
+		fault bool
+		opts  []signingauthority.Option
+		want  string
+	}{
+		"no standing pin":          {noPin: true, want: "signing-registration-unauthorized"},
+		"faulted":                  {fault: true, want: "signing-state-untrusted"},
+		"fence pending, no record": {opts: []signingauthority.Option{signingauthority.WithFencePending()}, want: "signing-fence-pending"},
+		"fence pending, spent":     {opts: []signingauthority.Option{signingauthority.WithFencePending(), signingauthority.WithStandingRecord(spent)}, want: "signing-standing-genesis-recorded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chain, url := fakeNetwork(t)
+			home := initHome(t, url)
+			v, keys := loadHome(t, home)
+			chain.Fund(ethcrypto.PubkeyToAddress(keys.Operator.PublicKey), new(big.Int).Mul(big.NewInt(2), big.NewInt(1e18)))
+			chain.With(func(c *vrfake.Chain) {
+				c.Tag, c.Custody, c.Election, c.Evidence = vrclient.ModuleTagPoS, common.Address{0xc1}, common.Address{0xe1}, common.Address{0xe2}
+				c.Pos = vrfake.NewPos()
+			})
+			tb := newAuthorityTrustBase(t)
+			rootGenesis, err := tb.Hash(crypto.SHA256)
+			require.NoError(t, err)
+			chain.EnableStanding(uint64(tb.NetworkID), vrword.Word(rootGenesis))
+			evmNode, err := nodeKeys(keys.EVM)
+			require.NoError(t, err)
+			policy := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: chain.Network, ChainID: vrword.U64(3),
+				Registry: chain.Registry}}
+			if !c.noPin {
+				chain.With(func(ch *vrfake.Chain) { d := *ch.Standing; policy.Standing = &d })
+			}
+			a, socket, cred, info := startAuthorityHandle(t, tb, evmNode.NodeID, policy, append([]signingauthority.Option{signingauthority.WithLineage(tb, false)}, c.opts...)...)
+			if c.fault {
+				a.MarkUntrusted("test")
+			}
+			v.cfg.EVMAuthority = &evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info}
+			v.cfg.EVMTransportKeys, v.cfg.EVMKeys = v.cfg.EVMKeys, ""
+			require.NoError(t, v.save())
+			for _, args := range [][]string{{"apply", "--dry-run"}, {"apply"}} {
+				out, err := runValidator(t, home, args...)
+				require.ErrorContains(t, err, "cannot sign this standing statement now", out)
+				require.ErrorContains(t, err, c.want, out)
+				require.Zero(t, chain.Sends(), args)
+			}
+		})
+	}
 }
 
 // #1555 review: a resumed apply never registers custody, delegates or bonds under consent for another binding than its configuration's:
@@ -238,7 +269,7 @@ func TestApplyRefusesToContinueUnderConsentForAnotherBinding(t *testing.T) {
 		want string
 	}{
 		"journaled": {func(c *vrfake.Chain) { c.HideReceipts = true }, []string{"--wait", "2s"}, "the journaled standing offer (identity 5) is for another binding"},
-		"settled":   {func(c *vrfake.Chain) { c.RejectSend = true }, nil, "identity 5's standing consent is for another binding"},
+		"settled":   {func(c *vrfake.Chain) { c.RejectSend = true }, nil, "identity 5 has no live standing consent for this configuration's binding at custody generation 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			chain, home, _ := standingNetwork(t)
@@ -285,5 +316,43 @@ func TestApplyStopsWhenTheAllocationLookupFails(t *testing.T) {
 	chain.With(func(c *vrfake.Chain) {
 		require.Equal(t, vrclient.StandingABI.Methods["offerStandingBinding"].ID[:4], selector(c.Sent[0]), "no second allocation")
 		require.Len(t, c.Identities, 5)
+	})
+}
+
+// #1555 review: apply requires consent for exactly the custody generation it continues at. After retirement the re-bond opens generation
+// 2: the identity's generation-1 consent does not cover it (the election would skip the position), so nothing is sent; with a live offer
+// of the same binding at generation 2 the bond and the delegation go through.
+func TestApplyAfterRetirementNeedsConsentForTheNewGeneration(t *testing.T) {
+	chain, home, _ := standingNetwork(t)
+	out, err := runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	id := readConfig(t, home).ID
+	chain.With(func(c *vrfake.Chain) {
+		p := c.Pos.Positions[id]
+		require.EqualValues(t, 1, p.Generation)
+		p.RetirementRequested, p.OpenLots = true, 0
+		require.EqualValues(t, 1, c.StandingOffers[id][1].CustodyGeneration)
+	})
+	sent := chain.Sends()
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, fmt.Sprintf("identity %d has no live standing consent for this configuration's binding at custody generation 2", id), out)
+	require.ErrorContains(t, err, "the current offer (version 1) is for custody generation 1")
+	require.Equal(t, sent, chain.Sends(), "no bond under consent for another generation")
+
+	// the same binding offered again for generation 2 (a RESUME, now current)
+	chain.With(func(c *vrfake.Chain) {
+		o := c.StandingOffers[id][1]
+		o.CustodyGeneration = 2
+		c.StandingOffers[id][2] = o
+		c.StandingStates[id].Version, c.StandingStates[id].Current, c.StandingStates[id].FirstEligible = 2, 2, 2
+		c.StandingStates[id].Nonce++
+	})
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	chain.With(func(c *vrfake.Chain) {
+		require.Equal(t, sent+2, len(c.Sent), out)
+		require.Equal(t, vrclient.CustodyABI.Methods["bond"].ID, selector(c.Sent[sent]))
+		require.Equal(t, vrclient.PosElectionABI.Methods["admitDelegation"].ID, selector(c.Sent[sent+1]))
+		require.EqualValues(t, 2, c.Pos.Positions[id].Generation)
 	})
 }

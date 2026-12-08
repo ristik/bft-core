@@ -408,7 +408,7 @@ func TestTheClientOffersSigningAndReadOnlyRestoreStatus(t *testing.T) {
 	for i := 0; i < reflect.TypeOf(&OperatorClient{}).NumMethod(); i++ {
 		operatorMethods = append(operatorMethods, reflect.TypeOf(&OperatorClient{}).Method(i).Name)
 	}
-	require.ElementsMatch(t, []string{"AdvanceEpoch", "AdvanceWithProof", "Close", "CompleteEnrollment", "Enrollment", "PosPolicyStatus", "PublishSession", "ReplaceSession", "ReplaceSessionFor", "SignDelegationPossession", "SignElectionPoP", "SignHandoffPoP", "SignRegistration", "SignPosPoP", "SetPosPolicy", "ReloadRegistrationPolicy", "SignStanding", "ReloadStandingPolicy", "Status"}, operatorMethods,
+	require.ElementsMatch(t, []string{"AdvanceEpoch", "AdvanceWithProof", "Close", "CompleteEnrollment", "Enrollment", "PosPolicyStatus", "PublishSession", "ReplaceSession", "ReplaceSessionFor", "SignDelegationPossession", "SignElectionPoP", "SignHandoffPoP", "SignRegistration", "SignPosPoP", "SetPosPolicy", "ReloadRegistrationPolicy", "SignStanding", "ReloadStandingPolicy", "StandingReady", "Status"}, operatorMethods,
 		"and the control plane signs nothing but the typed possession and consent messages (its own key, each recomputed from typed inputs), never a certification")
 }
 

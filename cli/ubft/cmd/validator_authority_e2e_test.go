@@ -49,10 +49,18 @@ func newAuthorityTrustBase(t *testing.T) *types.RootTrustBaseV1 {
 func startAuthorityOn(t *testing.T, tb *types.RootTrustBaseV1, node string, policy signingauthority.RegistrationPolicy,
 	opts ...signingauthority.Option) (socket, credFile, infoFile string) {
 	t.Helper()
+	_, socket, credFile, infoFile = startAuthorityHandle(t, tb, node, policy, opts...)
+	return socket, credFile, infoFile
+}
+
+// startAuthorityHandle is startAuthorityOn that also returns the authority.
+func startAuthorityHandle(t *testing.T, tb *types.RootTrustBaseV1, node string, policy signingauthority.RegistrationPolicy,
+	opts ...signingauthority.Option) (a *signingauthority.Authority, socket, credFile, infoFile string) {
+	t.Helper()
 	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8}
 	confHash, err := pdr.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	a, err := signingauthority.New(signingauthority.Enrollment{AuthorityID: "e2e", NodeID: node, NetworkID: 5, PartitionID: 8, ShardID: types.ShardID{},
+	a, err = signingauthority.New(signingauthority.Enrollment{AuthorityID: "e2e", NodeID: node, NetworkID: 5, PartitionID: 8, ShardID: types.ShardID{},
 		RootEpoch: signingauthority.PinRootEpoch(1), ShardConfHash: confHash, Profile: signingauthority.ProfileLegacyBCRv1},
 		staticTrustBases{tb}, append([]signingauthority.Option{signingauthority.WithRegistrationPolicy(policy)}, opts...)...)
 	require.NoError(t, err)
@@ -78,7 +86,7 @@ func startAuthorityOn(t *testing.T, tb *types.RootTrustBaseV1, node string, poli
 	b, err := json.Marshal(&types.NodeInfo{NodeID: node, SigKey: pub, Stake: 1})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(infoFile, b, 0o600))
-	return socket, credFile, infoFile
+	return a, socket, credFile, infoFile
 }
 
 func TestValidatorE2EAuthority(t *testing.T) {
