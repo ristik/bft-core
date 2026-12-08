@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 )
 
 // The records hook's per-record reservation is not a hand-typed number either. The largest record the hook applies is the RecoveryAck that
@@ -147,8 +148,8 @@ type VRBuild struct {
 // VRBuildPoA and VRBuildPos16 are the standing-consent runtimes of unicity-pos-contracts #120 (merge cc8766734): the keccak-256 of the
 // accounts vr, governanceFacet, repairFacet and recordsFacet in test/vr/fixtures/vr-hook.json (PoA) and vr-hook-pos.json (PoS) at the
 // commit xrepo/fixtures.json pins (TestTheReviewedVRBuildsAreTheContractsFixtures derives them there). The legacy builds are the runtimes
-// before #120 (contracts 85950b44 to e54a0225): only the generations made with them (cli/ubft/cmd/testdata) still use them; the package's
-// vr-contracts pin (deploy/testnet/pins.json) is a #120 build.
+// before #120 (contracts 85950b44 to e54a0225): only the generations made with them (cli/ubft/cmd/testdata) still use them, and only
+// their tests recognize them (VRLegacyBuilds); the package's vr-contracts pin (deploy/testnet/pins.json) is a #120 build.
 var (
 	VRBuildPoA = VRBuild{
 		Name: "poa", Caps: VRCaps,
@@ -178,9 +179,22 @@ var (
 		RepairFacet:      mustHash32("f6ca6bba00e97a6736334b0c3f77bb4515ab7a816cb93a5995964e261d532418"),
 		RecordsFacet:     mustHash32("d5cef299a9c6f678b8a992710a4942077fd3f0c6de9598278e258e75e1b90362"),
 	}
-	// VRBuilds enumerates every recognized build.
-	VRBuilds = []VRBuild{VRBuildPoA, VRBuildPos16, VRBuildPoALegacy, VRBuildPos16Legacy}
+	// VRBuilds enumerates the builds a new generation may select.
+	VRBuilds = []VRBuild{VRBuildPoA, VRBuildPos16}
+	// VRLegacyBuilds are the builds before #120. No command selects them: only the tests of the generations made with them
+	// (cli/ubft/cmd/testdata) recognize them, through AcceptLegacyVRBuildsForTests.
+	VRLegacyBuilds = []VRBuild{VRBuildPoALegacy, VRBuildPos16Legacy}
+
+	legacyVRBuilds atomic.Bool
 )
+
+// AcceptLegacyVRBuildsForTests sets whether VRBuildFor also recognizes the legacy builds, and returns the restore of the previous
+// setting. It exists for the tests of the committed legacy generations; no command calls it, so a new generation never selects a
+// legacy build.
+func AcceptLegacyVRBuildsForTests(accept bool) (restore func()) {
+	prev := legacyVRBuilds.Swap(accept)
+	return func() { legacyVRBuilds.Store(prev) }
+}
 
 func mustHash32(s string) (h [32]byte) {
 	b, err := hex.DecodeString(s)
@@ -196,6 +210,13 @@ func VRBuildFor(registryCodeHash [32]byte) (VRBuild, bool) {
 	for _, b := range VRBuilds {
 		if b.RegistryCodeHash == registryCodeHash {
 			return b, true
+		}
+	}
+	if legacyVRBuilds.Load() {
+		for _, b := range VRLegacyBuilds {
+			if b.RegistryCodeHash == registryCodeHash {
+				return b, true
+			}
 		}
 	}
 	return VRBuild{}, false

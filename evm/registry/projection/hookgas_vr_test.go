@@ -231,7 +231,9 @@ func TestThePoSEnvelopeIsWhatTheSystemGasAdds(t *testing.T) {
 // The cap tuple is bound to the build whose code enforces it: the PoS-capable runtime carries the PoS caps and only them, any other runtime
 // keeps the PoA mapping (the PoA build and its pins are unchanged).
 func TestTheCapTupleIsBoundToTheVRBuild(t *testing.T) {
-	require.Len(t, VRBuilds, 4)
+	defer AcceptLegacyVRBuildsForTests(true)()
+	require.Len(t, VRBuilds, 2)
+	require.Len(t, VRLegacyBuilds, 2)
 	pos, ok := VRBuildFor(posRegistryCode)
 	require.True(t, ok)
 	require.Equal(t, VRCapsPos16, pos.Caps)
@@ -248,7 +250,7 @@ func TestTheCapTupleIsBoundToTheVRBuild(t *testing.T) {
 	require.False(t, IsVRBuildPos16(poa.RegistryCodeHash) || IsVRBuildPos16(VRBuildPoALegacy.RegistryCodeHash) || IsVRBuildPos16([32]byte{0x51}))
 	// every runtime of the four builds is distinct, except the legacy repair facet the two legacy builds share
 	seen := map[[32]byte]string{}
-	for _, b := range VRBuilds {
+	for _, b := range append(append([]VRBuild{}, VRBuilds...), VRLegacyBuilds...) {
 		for i, h := range [][32]byte{b.RegistryCodeHash, b.GovernanceFacet, b.RepairFacet, b.RecordsFacet} {
 			if prev, dup := seen[h]; dup {
 				require.Equal(t, VRBuildPoALegacy.RepairFacet, h, "%s role %d repeats %s", b.Name, i, prev)
@@ -353,4 +355,29 @@ func TestSystemGasAndMaxGasAreChecked(t *testing.T) {
 	require.ErrorIs(t, err, ErrOverflow)
 	_, err = MaxGasFor(1, math.MaxUint64, 0)
 	require.ErrorIs(t, err, ErrOverflow)
+}
+
+// A new generation never selects a legacy build: only the tests of the committed legacy generations switch them on, and the switch
+// restores what it found.
+func TestTheLegacyVRBuildsAreForTheirTestsOnly(t *testing.T) {
+	defer AcceptLegacyVRBuildsForTests(false)()
+	for _, b := range VRLegacyBuilds {
+		_, ok := VRBuildFor(b.RegistryCodeHash)
+		require.False(t, ok, b.Name)
+		require.ErrorIs(t, CheckVRBuildRoles(b.RegistryCodeHash, b.GovernanceFacet, b.RepairFacet, b.RecordsFacet, b.Pos), ErrVRHookMeasurement, b.Name)
+	}
+	require.False(t, IsVRBuildPos16(VRBuildPos16Legacy.RegistryCodeHash))
+	restore := AcceptLegacyVRBuildsForTests(true)
+	for _, b := range VRLegacyBuilds {
+		got, ok := VRBuildFor(b.RegistryCodeHash)
+		require.True(t, ok, b.Name)
+		require.Equal(t, b.Name, got.Name)
+	}
+	restore()
+	_, ok := VRBuildFor(VRBuildPoALegacy.RegistryCodeHash)
+	require.False(t, ok, "the switch restores what it found")
+	for _, b := range VRBuilds {
+		_, ok := VRBuildFor(b.RegistryCodeHash)
+		require.True(t, ok, b.Name)
+	}
 }
