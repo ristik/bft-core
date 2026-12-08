@@ -60,9 +60,12 @@ lane_port() { echo $(($1 + LANE_PORT_OFFSET)); }
 lane_reth_eth_port() { echo $(( ${rethEthBase:-$(lane_port 18545)} + $1 - 1 )); }
 
 # The table: name, default port (slot 0), count, class. Classes: core (every paired lane), neg (the section-3 negative clients the default paired invocation
-# starts), f8, f6c, seed (one lane's each). A lane profile (below) is a set of classes. Everything a lane listens on; the lane scripts take their ports from here by value.
+# starts), f8, f6c, seed (one lane's each), testnet-package (the docker package's published ports, deploy/testnet/generate.py HOST_PORTS shifted by --port-offset). A lane profile (below) is a set of classes. Everything a lane listens on; the lane scripts take their ports from here by value.
 lane_port_table() {
   cat <<'EOF'
+package-faucet 8088 1 testnet-package
+package-rpc 8545 1 testnet-package
+package-prometheus 9090 1 testnet-package
 reth-eth-wide 18200 16
 reth-engine-wide 18220 16
 reth-eth 18545 6
@@ -114,12 +117,14 @@ EOF
 # lane_slot_ports [SLOT]: "name port" for every port of the slot (the signing-authority sockets are paths under the tree's test-nodes/, not ports)
 # lane_profile_classes PROFILE[,PROFILE...]: the classes of the listeners the lane profile(s) start
 #   paired-default (the default; reth-paired-devnet.sh with its section 3)  core neg      f6b  core      f6c  f6c      seed  core seed      f8  core neg f8
+#   testnet-package (the docker testnet package at --port-offset 1000*slot)  testnet-package
 lane_profile_classes() {
   local p out=
   for p in $(echo "$1" | tr ',' ' '); do
     case "$p" in
+      testnet-package) out="$out testnet-package" ;;
       paired-default) out="$out core neg" ;; f6b) out="$out core" ;; f6c) out="$out f6c" ;; seed) out="$out core seed" ;; f8) out="$out core neg f8" ;;
-      *) echo "unknown lane profile '$p' (paired-default, f6b, f6c, seed, f8)" >&2; return 2 ;;
+      *) echo "unknown lane profile '$p' (paired-default, f6b, f6c, seed, f8, testnet-package)" >&2; return 2 ;;
     esac
   done
   echo $out | tr ' ' '\n' | sort -u | tr '\n' ' '
@@ -149,11 +154,11 @@ lane_slot_ports() {
 # lane_slot_selftest: no port collides within a slot, across slots 0..3, or with the docker package's published ports
 lane_slot_selftest() {
   local s all dup docker="8545 8088 8090 9090"
-  all=$(for s in 0 1 2 3; do lane_slot_ports "$s" | awk -v s="$s" '{print $2, s, $1}'; done)
+  all=$(for s in 0 1 2 3; do lane_slot_ports "$s" | awk -v s="$s" '{print $2, s, $1, $3}'; done)
   dup=$(echo "$all" | awk '{c[$1]++; n[$1]=n[$1] " " $3 "@slot" $2} END{for(p in c) if(c[p]>1) print p ":" n[p]}')
   [ -z "$dup" ] || { echo "lane slot ports collide:" >&2; echo "$dup" >&2; return 1; }
   for p in $docker; do
-    echo "$all" | awk -v p="$p" '$1==p{f=1} END{exit f}' || { echo "lane port collides with docker port $p" >&2; return 1; }
+    echo "$all" | awk -v p="$p" '$1==p && $4!="testnet-package"{f=1} END{exit f}' || { echo "lane port collides with docker port $p" >&2; return 1; }
   done
   echo "lane slot ports: $(echo "$all" | wc -l | tr -d ' ') ports in slots 0..3, no collision, clear of docker $docker"
 }
