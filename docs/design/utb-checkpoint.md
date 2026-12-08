@@ -270,11 +270,12 @@ h is the value of the partition's leaf in 10.6
 The shard ID of an unsharded partition has no bits (`80`), and `h` is the leaf itself.
 
 `trHash` is the technical record of the leaf the handoff root commits, as
-the outgoing epoch's snapshot holds it. A UC sealed after the handoff for the
-same input record, such as an EVM node's seal companion of the child block,
-carries the successor's technical record (the record's `SuccessorTRHash`)
-instead, and the two differ on a live chain. With that hash the path misses
-`handoffRoot` and the evidence is refused (#1567).
+the outgoing epoch's snapshot holds it; that leaf is the source of truth. A UC
+sealed after the handoff for the same input record, such as an EVM node's seal
+companion of the child block, may carry a different technical record: the
+first successor's (the record's `SuccessorTRHash`), or a later one when a
+timeout recertifies the same block. On a live chain they differ. With such a
+hash the path misses `handoffRoot` and the evidence is refused (#1567).
 
 ```text
 inputRecord = #39002[1, roundNumber, epoch, previousHash, hash, summaryValue, timestamp, blockHash, sumOfEarnedFees, etHash]

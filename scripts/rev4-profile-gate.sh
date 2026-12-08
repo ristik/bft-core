@@ -7,15 +7,18 @@
 #
 # OLD_UBFT is a build of the intermediate state (e28bf3eaf, the last merge before #1551), NEW_UBFT a build of this tree. One fresh one-root
 # genesis trust base (throw-away keys) is generated with the new binary; each binary writes its own revision-4 manifest for it, and each pin is
-# offered to `root-node run` of both binaries on loopback. A refusal is an exit within the window with the "no tuple this binary knows" error; a
-# start is a process still running at the end of the window, which this script then stops by its own PID. Exit 0 only if every case is as
+# offered to `root-node run` of both binaries on loopback. A refusal is an exit within the window with the "no tuple this binary knows" error. A
+# start is a node that got past the pin and runs consensus: its log has the consensus manager's start line and at least READY_VOTES signed votes
+# (the one-root committee signs every round) while the process is still alive. A node that does neither within the window fails the case. The
+# script stops each node it started by its own PID (TERM, then KILL after 5 s), also on exit or interruption. Exit 0 only if every case is as
 # expected. Nothing listens beyond 127.0.0.1 and nothing outside WORKDIR is written.
 set -euo pipefail
 
 old=${1:?usage: rev4-profile-gate.sh OLD_UBFT NEW_UBFT [WORKDIR]}
 new=${2:?usage: rev4-profile-gate.sh OLD_UBFT NEW_UBFT [WORKDIR]}
 work=${3:-$(mktemp -d "${TMPDIR:-/tmp}/rev4-profile-gate.XXXXXX")}
-window=${REV4_GATE_WINDOW:-12}
+window=${REV4_GATE_WINDOW:-30}
+ready_votes=${REV4_GATE_READY_VOTES:-3}
 mkdir -p "$work"
 old=$(cd "$(dirname "$old")" && pwd)/$(basename "$old")
 new=$(cd "$(dirname "$new")" && pwd)/$(basename "$new")
@@ -45,19 +48,40 @@ cmp -s "$work/new/utb-genesis.cbor" "$work/old/utb-genesis.cbor" || { log "the t
 [ "$amended" != "$intermediate" ] || { log "the amended tuple has the intermediate tuple's identity"; exit 1; }
 
 failures=0
+child=
+# stop CHILD: TERM, then KILL after 5 s; only the PID this script started
+stop_child() {
+  [ -n "$child" ] || return 0
+  if kill -0 "$child" 2>/dev/null; then
+    kill -TERM "$child" 2>/dev/null || true
+    for _ in 1 2 3 4 5; do kill -0 "$child" 2>/dev/null || break; sleep 1; done
+    kill -0 "$child" 2>/dev/null && kill -KILL "$child" 2>/dev/null || true
+  fi
+  wait "$child" 2>/dev/null || true
+  child=
+}
+trap stop_child EXIT
+trap 'stop_child; exit 130' INT TERM
+ready() { grep -q 'CM starting' "$1" && [ "$(grep -c 'signed vote' "$1")" -ge "$ready_votes" ]; }
 # run NAME BINARY PIN EXPECT(start|refuse)
 run() {
-  local name=$1 bin=$2 pin=$3 expect=$4 home="$work/run-$1" out="$work/run-$1.log" pid rc got
+  local name=$1 bin=$2 pin=$3 expect=$4 home="$work/run-$1" out="$work/run-$1.log" rc got=
   rm -rf "$home" && cp -R "$work/root" "$home"
   "$bin" root-node run --home "$home" --address /ip4/127.0.0.1/tcp/0 --profile-3 --q3-lane \
     --trust-base "$work/trust-base.json" --utb-genesis "$work/new/utb-genesis.cbor" --utb-genesis-id "$gid" \
     --utb-protocol-config-id "$pin" --utb-entries-db "$home/utb.db" </dev/null >"$out" 2>&1 &
-  pid=$!
-  for _ in $(seq "$window"); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill "$pid"; wait "$pid" 2>/dev/null || true; got=start
+  child=$!
+  for _ in $(seq "$window"); do
+    kill -0 "$child" 2>/dev/null || break
+    if ready "$out"; then got=start; break; fi
+    sleep 1
+  done
+  if [ "$got" = start ]; then
+    stop_child
+  elif kill -0 "$child" 2>/dev/null; then
+    stop_child; got="no readiness within ${window}s"
   else
-    rc=0; wait "$pid" || rc=$?
+    rc=0; wait "$child" || rc=$?; child=
     if [ "$rc" -ne 0 ] && grep -q 'is of no tuple this binary knows' "$out"; then got=refuse; else got="exit $rc"; fi
   fi
   if [ "$got" = "$expect" ]; then log "PASS $name: $got"; else log "FAIL $name: expected $expect, got $got (log $out)"; failures=$((failures + 1)); fi

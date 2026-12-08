@@ -35,6 +35,16 @@ import pos_sample
 import pos_crash
 
 
+def utb_manifest(revision, codec, genesis_entry, profile=None, network=3, root='0x' + '12' * 32):
+    """A UTB manifest fixture whose protocolConfigId is the identity of the tuple it names (utb_protocol.manifest_pin checks the two together)."""
+    pin = utb_protocol.config_id(revision, network, root, 2, codec, profile)
+    derived = {'protocolRevision': revision, 'voteCodec': codec, 'signingScheme': 2, 'protocolConfigId': pin, 'utbGenesisEntryId': genesis_entry,
+               'rootGenesisId': root}
+    if profile:
+        derived['quorumProfile'] = profile
+    return pin, {'inputs': {'networkId': network}, 'derived': derived}
+
+
 def strip_follow(svc):
     """The joiner's shard service without its --follow-source pair (the one flag a joiner has and a genesis validator has not), and that pair's value."""
     import copy as _copy
@@ -460,14 +470,24 @@ class UtbProfile(unittest.TestCase):
             utb_protocol.check_compose(compose, None, 2)
 
     def test_final_handoff_pin_must_match_the_manifest_and_its_genesis(self):
-        pin = '0x' + 'ef' * 32
+        pin, doc = utb_manifest(3, 4, self.PIN)
         with tempfile.TemporaryDirectory() as tmp:
             network = Path(tmp)
             manifest = network / utb_protocol.MANIFEST
-            manifest.write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 4, 'signingScheme': 2,
-                'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+            manifest.write_text(json.dumps(doc))
             meta = {'genesis_id': self.PIN, 'protocol_config_id': pin}
             self.assertEqual(utb_protocol.generation_pin(network, meta), pin)
+            # a label and an identity of different tuples: the retired consent-only identity under the amended label (#1572)
+            retired, _ = utb_manifest(4, 4, self.PIN, 'D3-checkpoint-consent-v1')
+            amended, amended_doc = utb_manifest(4, 4, self.PIN, utb_protocol.PROFILES[utb_protocol.SUCCESSOR_DERIVATION])
+            r4 = {'genesis_id': self.PIN, 'protocol_config_id': amended, 'protocol_revision': 4}
+            manifest.write_text(json.dumps(amended_doc))
+            self.assertEqual(utb_protocol.generation_pin(network, r4), amended)
+            amended_doc['derived']['protocolConfigId'] = retired
+            manifest.write_text(json.dumps(amended_doc))
+            with self.assertRaisesRegex(ValueError, 'not the identity of the tuple it names'):
+                utb_protocol.generation_pin(network, {**r4, 'protocol_config_id': retired})
+            manifest.write_text(json.dumps(doc))
             with self.assertRaisesRegex(ValueError, 'this genesis'):
                 utb_protocol.generation_pin(network, {**meta, 'genesis_id': pin})
             with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
@@ -481,8 +501,7 @@ class UtbProfile(unittest.TestCase):
             network = Path(tmp)
             path = network / utb_protocol.MANIFEST
             utb = {'genesis_id': self.PIN}
-            path.write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 3, 'signingScheme': 2,
-                'protocolConfigId': '0x' + 'ef' * 32, 'utbGenesisEntryId': self.PIN}}))
+            path.write_text(json.dumps(utb_manifest(3, 3, self.PIN)[1]))
             digest = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
             self.assertIsNone(utb_protocol.generation_pin(network, utb, config_sha256=digest))
             with self.assertRaisesRegex(ValueError, 'differs from config_sha256'):
@@ -498,10 +517,9 @@ class UtbProfile(unittest.TestCase):
     def test_revision4_rehearsal_refuses_a_mixed_pin_before_compose(self):
         import rehearse
 
-        pin = '0x' + 'ef' * 32
+        pin, doc = utb_manifest(4, 4, self.PIN, 'D3-checkpoint-consent-v2')
         utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
-        derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v2',
-                   'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}
+        derived = doc['derived']
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'tn-fixture'
             network = path/'network'
@@ -509,7 +527,7 @@ class UtbProfile(unittest.TestCase):
             ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
             compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
             manifest = network/utb_protocol.MANIFEST
-            manifest.write_text(json.dumps({'derived': derived}))
+            manifest.write_text(json.dumps(doc))
             self.assertEqual(utb_protocol.generation_pin(network, utb), pin)
             utb_protocol.check_compose(compose, pin, 2)
 
@@ -518,10 +536,10 @@ class UtbProfile(unittest.TestCase):
             with patch.object(r, 'compose') as launch:
                 for key, wrong in [('protocolRevision', 3), ('voteCodec', 3), ('signingScheme', 1), ('quorumProfile', 'D3'), ('quorumProfile', None)]:
                     with self.subTest(field=key, value=wrong):
-                        manifest.write_text(json.dumps({'derived': {**derived, key: wrong}}))
+                        manifest.write_text(json.dumps({**doc, 'derived': {**derived, key: wrong}}))
                         with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
                             r.up()
-                manifest.write_text(json.dumps({'derived': derived}))
+                manifest.write_text(json.dumps(doc))
                 entry = compose['services']['authority2']['entrypoint']
                 index = entry.index(utb_protocol.AUTHORITY_FLAG) + 1
                 entry[index] = self.PIN
@@ -541,7 +559,7 @@ class UtbProfile(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'authority2: mixed or missing'):
                     r.up()
                 (path/'compose.recover.json').unlink()
-                manifest.write_text(json.dumps({'inputs': {'trustBaseFile': 'trust-base.json'},
+                manifest.write_text(json.dumps({'inputs': {'trustBaseFile': 'trust-base.json', 'networkId': 3},
                     'derived': {**derived, 'utbGenesisFile': 'utb-genesis.cbor'}}))
                 r.ubft = path/'ubft'
                 native = [str(r.ubft), 'trust-base', 'utb-manifest', '--check', str(manifest)]
@@ -559,10 +577,9 @@ class UtbProfile(unittest.TestCase):
             work = path / 'network' / 'handoff'
             work.mkdir(parents=True)
             (work / 'v3-body-id.txt').write_text('ab' * 32)
-            pin = '0x' + '7' * 64
+            pin, doc = utb_manifest(4, 4, self.PIN, 'D3-checkpoint-consent-v2')
             manifest = {'utb': {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}}
-            (path / 'network' / utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
-                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v2', 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+            (path / 'network' / utb_protocol.MANIFEST).write_text(json.dumps(doc))
             ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
             compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
             (path / 'compose.yaml').write_text(json.dumps(compose))
@@ -603,13 +620,11 @@ class UtbProfile(unittest.TestCase):
             old = base/'tn-old'
             network = old/'network'
             network.mkdir(parents=True)
-            pin = '0x' + 'ef' * 32
+            pin, doc = utb_manifest(4, 4, self.PIN, 'D3-checkpoint-consent-v2')
             old_utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
             (old/'manifest.json').write_text(json.dumps({'genesis_hash': '0x1', 'utb': old_utb}))
             (old/'compose.yaml').write_text('{}')
-            (network/utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
-                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v2',
-                'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+            (network/utb_protocol.MANIFEST).write_text(json.dumps(doc))
             ubft = base/'ubft'
             ubft.write_text('#!/bin/sh\nprintf "  --final-handoff-endorsement  legacy\n"\n')
             ubft.chmod(0o755)

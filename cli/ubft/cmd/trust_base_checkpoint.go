@@ -411,8 +411,9 @@ checkpoint-open before you rely on it.`,
 	cmd.Flags().StringVar(&conf, "shard-conf", "", "the frozen shard's configuration (CBOR)")
 	cmd.Flags().StringVar(&ir, "input-record", "", "the frozen block's resulting input record (CBOR)")
 	cmd.Flags().StringVar(&trHash, "tr-hash", "", "the hash of the technical record in the frozen shard's leaf that the handoff root commits (0x-prefixed 32 bytes): the leaf of the "+
-		"outgoing epoch's snapshot (the activation bundle). Not the TR hash of a UC sealed after the handoff, such as an EVM node's seal companion of the "+
-		"child block: that one carries the successor's technical record (the record's SuccessorTRHash), and the shard path then misses the handoff root")
+		"outgoing epoch's snapshot (the activation bundle), which is the source of truth. A UC sealed after the handoff, such as an EVM node's seal companion "+
+		"of the child block, may carry a different technical record (the first successor's, the record's SuccessorTRHash, or a later one when a timeout "+
+		"recertifies the same block), and with it the shard path misses the handoff root")
 	cmd.Flags().StringVar(&shardPath, "shard-path", "", "the shard leaf and its path (CBOR)")
 	cmd.Flags().StringVar(&unicityPath, "unicity-path", "", "the partition's Unicity tree path (CBOR)")
 	cmd.Flags().StringVar(&header, "header", "", "the frozen block's RLP header")

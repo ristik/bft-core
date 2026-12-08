@@ -38,8 +38,39 @@ def require_binary(ubft, rule):
             raise ValueError(f'the pinned ubft lacks {" ".join(path)} {required}')
 
 
+def _cbor(value):
+    """The canonical CBOR of the tuple's values (unsigned integers, byte and text strings, arrays): the encoding of q3format's config identity."""
+    def head(major, n):
+        if n < 24:
+            return bytes([major << 5 | n])
+        for extra, width in ((24, 1), (25, 2), (26, 4), (27, 8)):
+            if n < 1 << (8 * width):
+                return bytes([major << 5 | extra]) + n.to_bytes(width, 'big')
+        raise ValueError('CBOR length out of range')
+    if type(value) is int and value >= 0:
+        return head(0, value)
+    if isinstance(value, bytes):
+        return head(2, len(value)) + value
+    if isinstance(value, str):
+        return head(3, len(value.encode())) + value.encode()
+    if isinstance(value, list):
+        return head(4, len(value)) + b''.join(map(_cbor, value))
+    raise TypeError(type(value))
+
+
+def config_id(revision, network, root_genesis, signing_scheme, vote_codec, quorum_profile):
+    """The identity of the protocol tuple (q3format ProtocolConfig.Identity), so a manifest's label and its ID are checked as one tuple: a retired
+    identity under a current label is refused here and not only by the Go manifest check (#1572)."""
+    genesis = bytes.fromhex(root_genesis.removeprefix('0x'))
+    if len(genesis) != 32:
+        raise ValueError('UTB manifest root genesis id is not 32 bytes')
+    tuple_ = [revision, network, genesis, signing_scheme, vote_codec, quorum_profile or 'D3', 'root-reputation-v1', 'mirrored-root-v1', 'unit-v1']
+    return '0x' + hashlib.sha256(_cbor(['UNICITY_Q3_PROTOCOL_CONFIG', tuple_])).hexdigest()
+
+
 def manifest_pin(path, genesis_id, rule):
-    derived = json.loads(path.read_bytes())['derived']
+    manifest = json.loads(path.read_bytes())
+    derived = manifest['derived']
     got = tuple(derived.get(key) for key in ('protocolRevision', 'voteCodec', 'signingScheme'))
     pin = derived.get('protocolConfigId')
     if got != TUPLES[rule] or any(type(value) is not int for value in got):
@@ -49,6 +80,9 @@ def manifest_pin(path, genesis_id, rule):
     if (derived.get('utbGenesisEntryId') != genesis_id or not isinstance(pin, str) or
             not re.fullmatch(r'0x[0-9a-f]{64}', pin)):
         raise ValueError('invalid UTB manifest identity for this genesis')
+    network, root_genesis = manifest.get('inputs', {}).get('networkId'), derived.get('rootGenesisId')
+    if type(network) is not int or not isinstance(root_genesis, str) or pin != config_id(got[0], network, root_genesis, got[2], got[1], PROFILES[rule]):
+        raise ValueError('UTB manifest protocolConfigId is not the identity of the tuple it names')
     return pin if rule is not None else None
 
 
