@@ -120,6 +120,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     'fe30ad3b7ae52e72f90d04c1e301280fce6b8cee',
     '06434a3e0cd20d912c768dd52e55710717892f81',
     'c05f8082f2b0d31c9a1fe9226e3d5a647bad6b53',
+    '8758f1cb2a41424fdbb5b5e9f2d47148b04d9f89',  # ureth#139 on #137: test-only changes (hook fixtures), the execution sources are c05f8082f's
 })
 
 
@@ -199,7 +200,12 @@ def git_commit(path):
     return done.stdout.strip() + (' (modified)' if dirty else '')
 
 
-def fresh_measurement(a, out, module_hash=None):
+def hook_build(standing=False):
+    """ureth's VR_HOOK_BUILD of a PoS generation: `pos-standing` is the standing-consent build (its own core and standing facet), `pos` the plain one."""
+    return 'pos-standing' if standing else 'pos'
+
+
+def fresh_measurement(a, out, module_hash=None, standing=False):
     """The paired ureth's complete-path measurement, run now (cargo test of the ignored vr_hook_measurement), or an explicit external one."""
     if a.fresh_measurement:
         fresh = Path(a.fresh_measurement).resolve()
@@ -211,7 +217,7 @@ def fresh_measurement(a, out, module_hash=None):
                                                         'receivedUtc': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}
     target = out / 'vr-hook-measurement-fresh.json'
     # a PoS generation (a module hash is given) is measured on the PoS-capable build: its fixture, caps and H (ureth VR_HOOK_BUILD=pos)
-    env = dict(os.environ, VR_HOOK_MEASUREMENT=str(target), **({'VR_HOOK_MODULE_CODE_HASH': module_hash, 'VR_HOOK_BUILD': 'pos'} if module_hash else {}))
+    env = dict(os.environ, VR_HOOK_MEASUREMENT=str(target), **({'VR_HOOK_MODULE_CODE_HASH': module_hash, 'VR_HOOK_BUILD': hook_build(standing)} if module_hash else {}))
     command = ['cargo', 'test', '-p', 'reth-unicity-execution', '--features', 'test-utils', '--test', 'vr_hook', '--', '--ignored', '--exact',
                'vr_hook_measurement', '--nocapture']
     started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
@@ -223,10 +229,10 @@ def fresh_measurement(a, out, module_hash=None):
                     'host': socket.gethostname(), 'startedUtc': started, 'log': str(out / 'vr-hook-measurement-fresh.log')}
 
 
-def check_fixture_copies(contracts, ureth):
+def check_fixture_copies(contracts, ureth, standing=False):
     """ureth's testdata/vr-hook*.json are verbatim copies of the contracts checkout's test/vr/fixtures/vr-hook*.json: the measurement is taken over
     ureth's copy, so a copy that differs from the contracts the generation allocates measures other code (VT-04b: a stale copy pinned wrong numbers)."""
-    for name in ('vr-hook.json', 'vr-hook-pos.json'):
+    for name in ('vr-hook.json', 'vr-hook-pos.json') + (('vr-hook-pos-standing.json',) if standing else ()):
         c, u = contracts / 'test/vr/fixtures' / name, ureth / 'crates/unicity/execution/testdata' / name
         for f in (c, u):
             if not f.is_file():
@@ -243,7 +249,9 @@ def pos_module_hash(contracts, work):
 
 def pos_sample_deployment(contracts, work):
     """The contracts deployment report of a sample PoS plan: the custody, the election and the module are constants of the contracts build
-    (CREATE addresses of fixed deployers), so the sample names the addresses every generation of this build has."""
+    (CREATE addresses of fixed deployers), so the sample names the addresses every generation of this build has. A standing generation's
+    custody, election and PosElectionAdapter are the same: the standing consent changes the VR core and adds its facet only (its genesis
+    needs signed proofs, so no sample of it exists; `ubft vr-genesis verify` holds the real generation's module to the measurement)."""
     sample = json.loads((contracts / 'test/vr/fixtures/vr-genesis-input.json').read_text())
     sample['limits'].update(nMax=5, vMax=8, lMax=1, rMax=4)
     sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
@@ -272,13 +280,13 @@ def standing_authorizations(requests, evm_node):
             for o in requests['offers'] if o['evmNodeID'] == evm_node]
 
 
-def pos_measurement(a, out, module_hash, name):
+def pos_measurement(a, out, module_hash, name, standing=False):
     """ureth's complete-path measurement with the PoS module's code hash (VR_HOOK_MODULE_CODE_HASH; every module path of the measurement is the
     cap-bounded test module, so the numbers are the generation's; VR_HOOK_BUILD=pos selects the PoS-capable VR build's fixture, caps and H = 16).
     Taken twice: the recorded one the profile is pinned from, the fresh one verify holds
     the generation to."""
     target = out / name
-    env = dict(os.environ, VR_HOOK_MEASUREMENT=str(target), VR_HOOK_MODULE_CODE_HASH=module_hash, VR_HOOK_BUILD='pos')
+    env = dict(os.environ, VR_HOOK_MEASUREMENT=str(target), VR_HOOK_MODULE_CODE_HASH=module_hash, VR_HOOK_BUILD=hook_build(standing))
     log = run('cargo', 'test', '-p', 'reth-unicity-execution', '--features', 'test-utils', '--test', 'vr_hook', '--', '--ignored', '--exact',
               'vr_hook_measurement', '--nocapture', cwd=Path(a.ureth).resolve(), env=env)
     (out / (name + '.log')).write_text(log)

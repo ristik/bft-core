@@ -604,7 +604,8 @@ def main():
     if a.vr_pos:
         if a.pos or a.pos_weights is not None or a.validators != 4 or not a.utb or not a.pos_contracts or not a.fresh_measurement:
             p.error('--vr-pos needs four validators, UTB, --pos-contracts and --vr-fresh-measurement; it excludes --pos and --pos-weights')
-        a.measurement = HERE / 'measurements/vr-hook-pos16.json'
+        # a successor-derivation generation is a standing-consent one (revision 4): its VR core is the standing build, measured on its own
+        a.measurement = HERE / ('measurements/vr-hook-pos16-standing.json' if a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION else 'measurements/vr-hook-pos16.json')
         if vr_genesis.git_commit(a.pos_contracts) != PINS['vr-contracts']:
             p.error('--pos-contracts must be a clean checkout at the package pin')
         if a.fresh_measurement.resolve() == a.measurement or not a.fresh_measurement.is_file():

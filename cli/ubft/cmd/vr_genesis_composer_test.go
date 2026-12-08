@@ -28,7 +28,7 @@ func TestTheReviewedComposerIsTheContractsFixture(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(dir, "test/vr/fixtures/vr-hook.json"))
 	require.NoError(t, err)
 	sum := sha256.Sum256(raw)
-	require.Equal(t, "5232b1f0b6847cc4a1f111edb3cf418e6fd33744ea51311bbf6b13316fc79942", hex.EncodeToString(sum[:]), "vr-hook.json is not the reviewed fixture")
+	require.Equal(t, "4f652a0a1d9e7ed6c5dfe14687a132f335815d54c348b6286d7137de2891d4da", hex.EncodeToString(sum[:]), "vr-hook.json is not the reviewed fixture")
 	var fixture struct {
 		Accounts map[string]struct {
 			Address string `json:"address"`
@@ -87,7 +87,7 @@ func TestTheNodeIDClaimsFollowTheVRBuild(t *testing.T) {
 	slot := func(node string) vrword.Word {
 		return vrschema.MapSlot(vrword.Keccak([]byte(node)), vrschema.VRSlot(39))
 	}
-	for _, core := range [][32]byte{b1state.VRBuildPoA.RegistryCodeHash, b1state.VRBuildPos16.RegistryCodeHash} {
+	for _, core := range [][32]byte{b1state.VRBuildPoA.RegistryCodeHash, b1state.VRBuildPos16.RegistryCodeHash, b1state.VRBuildPos16Standing.RegistryCodeHash} {
 		state := vrStorage{}
 		require.NoError(t, vrGenesisNodeClaims(core, in, state))
 		require.Len(t, state, 4)

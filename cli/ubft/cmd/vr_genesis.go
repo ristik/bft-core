@@ -1018,7 +1018,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	}
 	// the reviewed builds are enumerated: the caps are compile-time constants of the core and the facets, so an unknown core is refused, and the
 	// allocated build must be the one the plan selects (PoS plan: the PoS-capable build; PoA plan: the PoA build)
-	if err := b1state.CheckVRBuildRoles(hashes["registry"], hashes["governanceFacet"], hashes["repairFacet"], hashes["recordsFacet"], in.Pos != nil); err != nil {
+	if err := b1state.CheckVRBuildRoles(hashes["registry"], hashes["governanceFacet"], hashes["repairFacet"], hashes["recordsFacet"], hashes["standingFacet"], in.Pos != nil); err != nil {
 		return fail("%v", err)
 	}
 	composerHash, governorHash := hashes["composer"], hashes["governor"]

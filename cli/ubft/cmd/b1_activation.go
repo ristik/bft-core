@@ -176,7 +176,7 @@ func readB1ProfileFile(path string) (b1state.Profile, b1ProfileFile, error) {
 // checkRecordedElectGas refuses an election price that is not exactly the recorded measurement pinned with the margin, and a recorded
 // measurement without an election hook to price: the price is derived from a measurement, never a hand-typed constant.
 // checkRecordedVRHookGas is the profile-file rule of a VR generation: no P85 measurement beside the VR one, both hooks on the measured
-// registry, and the two prices exactly the ones the measurement pins (derived, never typed).
+// registry, and the two prices exactly the ones the measurement pins (derived, never typed; ElectGas is b1state.VRElectGas: ceil(5 E/4), raised to the build's custody repair step).
 func checkRecordedVRHookGas(f b1ProfileFile, p b1state.Profile) error {
 	m := *f.VRHookMeasurement
 	if f.HookMeasurement != nil || f.HookCaps != nil || f.ElectMeasurement != nil || f.ElectCaps != nil {
@@ -186,7 +186,7 @@ func checkRecordedVRHookGas(f b1ProfileFile, p b1state.Profile) error {
 	if err != nil {
 		return err
 	}
-	elect, err := b1state.PinElectGas(m.Elect)
+	elect, err := b1state.VRElectGas(m)
 	if err != nil {
 		return err
 	}
@@ -311,7 +311,7 @@ func deriveB1Profile(tb *types.RootTrustBaseV1, conf *types.PartitionDescription
 		p.RecordsCustody, p.HRecords, p.HookRecordGas = h.RecordsCustody, h.HRecords, h.HookRecordGas
 		if h.VR != nil {
 			p.ElectionContract = h.ElectionContract
-			if p.ElectGas, err = b1state.PinElectGas(h.VR.Elect); err != nil {
+			if p.ElectGas, err = b1state.VRElectGas(*h.VR); err != nil {
 				return b1state.Profile{}, err
 			}
 			if err := b1state.CheckVRHookGas(p, h.VR.RegistryCodeHash, h.VR.ModuleCodeHash, *h.VR); err != nil {

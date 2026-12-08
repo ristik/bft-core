@@ -669,7 +669,8 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
             raise SystemExit('generation ureth is not a reviewed release with the bridge-receipt rule')
     # The reviewed #129 merge has the exact execution tree of the pre-merge release. The #137 merge keeps its execution
     # sources; its execution descriptor names its own Cargo.lock (bridge_receipts.RULE_URETH_RELEASES).
-    elif source not in (RELEASE_URETH, '06434a3e0cd20d912c768dd52e55710717892f81', 'c05f8082f2b0d31c9a1fe9226e3d5a647bad6b53'):
+    elif source not in (RELEASE_URETH, '06434a3e0cd20d912c768dd52e55710717892f81', 'c05f8082f2b0d31c9a1fe9226e3d5a647bad6b53',
+                        '8758f1cb2a41424fdbb5b5e9f2d47148b04d9f89'):
         raise SystemExit('generation ureth is outside the reviewed NB2 native descriptors')
     profile = json.loads((gen / 'network/b1-profile.json').read_bytes())
     if type(profile.get('executionRevision')) is not int or profile['executionRevision'] != 2:

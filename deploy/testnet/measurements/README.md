@@ -1,8 +1,15 @@
 # Sixteen-seat PoS hook measurement
 
-Use a private ureth worktree at the revision used for these measurements (`fadfe3a14`, the ureth #117 merge, which also carries #113 through #116). This revision includes the record kind 9 import, the SealRegistry runtime `0x93dae8b0…`, and the contracts' `85950b44` hook fixtures with registry genesis origin `0xe2985dec…`. Apply `ureth-pos16.patch` there and copy `test/vr/fixtures/vr-hook-pos.json` from the matching unicity-pos-contracts revision to `crates/unicity/execution/testdata/vr-hook-pos.json`.
+Use a private ureth worktree at the package's `ureth` pin (`8758f1cb2`, the ureth #139 merge). Its `crates/unicity/execution/testdata/vr-hook*.json`
+(`vr-hook.json`, `vr-hook-pos.json`, `vr-hook-pos-standing.json`) are byte-identical to `test/vr/fixtures/vr-hook*.json` at the `vr-contracts`
+pin `e0a918fa5` (unicity-pos-contracts main, the #124 merge; its tree is the #124 head `da355e84`'s, test-only over #123), and ureth's test refuses any other bytes (`FIXTURE_SHA256_*`). ureth carries the
+#1215 compact caps (`cap_elect` 7,000,000), the fixture label and the three builds itself: no patch is applied (`ureth-pos16.patch` is gone).
+If the pins move, copy the three fixtures from the matching contracts revision to ureth's `testdata` first.
 
-Run from the ureth worktree. Set `MODULE_CODE_HASH` to the compiled PoS adapter hash from the verified genesis deployment and use an absolute path for the fresh measurement.
+The build is `VR_HOOK_BUILD=poa`, `pos` or `pos-standing`; the last is the sixteen-seat build with standing consent (its own VR core and the
+standing facet), whose custody takes the records of every batch.
+
+Run from the ureth worktree. Set `MODULE_CODE_HASH` to the compiled PoS adapter hash from the verified genesis deployment (the same for `pos` and `pos-standing`: the standing consent changes the VR core only) and use an absolute path for the fresh measurement.
 
 ```sh
 VR_HOOK_BUILD=pos VR_HOOK_MODULE_CODE_HASH="$MODULE_CODE_HASH" \
@@ -21,6 +28,37 @@ four-member genesis and the pinned contracts build.
 bft-core#1303 re-measured both files twice: for the parking adapter (contracts#102, `0x307acec9…`) and then for contracts main `d86eb106` (the contracts#103 merge: the adapter emits `ParkSkipped` when a park fails), whose PosElectionAdapter is `0x64e35cd3…` (`script/vr-pos-genesis.sh` on the sample input). The ureth revision, the patch, the VR runtime (`0xbd919cb8…`) and `vr-hook-pos.json` (sha256 `0xe2273a50…`) are unchanged. Each time the two runs are byte-identical and every gas figure equals the #1286 measurement; only the module code hash moved.
 
 bft-core#1319 re-measured both files for contracts `85950b44` (record kind 9 `PoPMissed`: the VR records facet, the core `0xe1a8cc6b…`, the PosElectionAdapter `0xeca12529…` and `vr-hook-pos.json` sha256 `0xa7b8d74e…` all move) on the ureth #1319 branch with the refreshed `ureth-pos16.patch` (its `record_requirement` is now 19,926,739). The two runs are byte-identical. The boundary rises from 19,926,696 to 19,926,739, the records requirement from 43,606,278 to 43,607,048 and the combined reservations by 770 each; the elect figures are unchanged.
+
+The standing-consent re-measurement (unicity-pos-contracts #120; the package's `vr-contracts` pin `98bd8b8`, whose `src/` is #120's merge
+`cc87667`) took all four files at ureth `c05f8082f`, each twice on the dev host; both pairs are byte-identical. The VR core and all three
+facets move in both builds (the reviewed builds of `evm/registry/projection/hookgas.go`): the PoS16 core is `0x5f985e69…`, the PoA core
+`0x779e0f6a…`. The module code hashes are the contracts genesis' own (`vr_genesis.pos_module_hash` for the PosElectionAdapter, `0xb17984b4…`;
+`script/vr-genesis.sh` over `test/vr/fixtures/vr-genesis-input.json` for PoaElection, `0x78f5c739…`); the same derivation at `e54a0225`
+reproduces the previous files' `0xeca12529…` and `0xdc32fd06…`. PoS16: the boundary (the records requirement) rises from 19,926,739 to
+19,955,215, elect from 11,660,689 to 11,660,716, records from 43,607,048 to 43,620,609 and the combined reservations by about 32,000 each.
+PoA: the boundary rises from 17,977,775 to 17,998,448, elect from 7,981,487 to 7,981,514, records from 52,265,192 to 52,282,032.
+
+The #123/#124 re-measurement (the package's `vr-contracts` pin `e0a918fa5`, tree-identical to the #124 head `da355e84`; its runtimes are #123's merge) took all five files at ureth
+`a6ff634a2` (the #139 head), and again at its merge `8758f1cb2` (the same execution tree and `Cargo.lock`) with the same bytes, each twice on the dev host; every pair is byte-identical. The files' `source` strings name the contracts #124 head, whose tree is the pinned main commit's. The module code hashes did not move (PosElectionAdapter `0xb17984b4…`,
+PoaElection `0x78f5c739…`, derived as above at the new pin). The reviewed builds (`evm/registry/projection/hookgas.go`):
+
+| build | VR core | records facet | standing facet |
+|---|---|---|---|
+| poa | `0xcdfd891a…` | `0x3ff75479…` | none |
+| pos16 | `0x3bb095eb…` | `0x8e4631ff…` | none |
+| pos16-standing | `0xa1d193f6…` | `0x8e4631ff…` | `0xf8db9d73…` |
+
+| build | records R_H | boundary B | elect E | combined max | M_H | ElectGas | HookRecordGas | hook envelope |
+|---|---|---|---|---|---|---|---|---|
+| poa | 52,282,032 | 17,998,663 | 8,769,113 | 67,771,881 | 70,280,695 | 15,765,148 | 2,745,340 | 103,766,028 |
+| pos16 | 43,620,609 | 19,955,429 | 12,381,115 | 59,935,963 | 63,576,038 | 19,635,140 | 4,966,878 | 99,255,188 |
+| pos16-standing | 43,356,911 | 20,010,130 | 15,664,348 | 100,675,968 | 100,675,968 | 19,635,140 | 7,865,310 | 145,630,100 |
+
+M_H is the larger of R_H + B and the combined maximum (poa 70,280,695 and pos16 63,576,038 are R_H + B; pos16-standing's is its foreign-split fixture); the measured source strings name the #124 head `da355e84`, the same tree. `ElectGas` is the rule `b1state.VRElectGas` (it matches ureth's `elect_gas()`): the larger of ceil(5 E / 4) and the build's custody repair pin; that is, ceil(5 E / 4), raised to the build's custody repair step with the margin (`NATIVE_VR_GAS` 7.5 M, a pre-step
+allowance of 800,000: poa 12,612,118 need, pin 15,765,148; pos16 and pos16-standing 15,708,112, pin 19,635,140), because the measured E is the
+module path and does not include the step. The standing build carries the three mixed fixtures and the four standing-foreign ones; the largest
+of all sets M_H (standing-foreign-split, 100,675,968). The standing measurement is `measurements/vr-hook-pos16-standing.json` with its
+independent copy `vr-hook-pos16-standing-independent.json`; `generate.py` selects them for a successor-derivation (standing) generation.
 
 ## Four-validator PoA recovery
 

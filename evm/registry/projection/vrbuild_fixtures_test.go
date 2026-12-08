@@ -14,14 +14,15 @@ import (
 )
 
 // The contracts' VR hook fixtures the current builds are taken from (unicity-pos-contracts test/vr/fixtures at the commit xrepo/fixtures.json
-// pins; the same bytes as at #120's merge cc8766734 and at main 98bd8b8). ureth pins the same SHA-256 (tests/vr_hook.rs FIXTURE_SHA256_*).
+// pins: unicity-pos-contracts main e0a918fa5, the #124 merge: its tree is #124 head da355e8's, test-only over #123 whose runtimes are 40e84b1's). ureth pins the same SHA-256 (tests/vr_hook.rs FIXTURE_SHA256_*).
 var vrBuildFixtures = []struct {
 	file   string
 	sha256 string
 	build  *VRBuild
 }{
-	{"vr-hook.json", "5232b1f0b6847cc4a1f111edb3cf418e6fd33744ea51311bbf6b13316fc79942", &VRBuildPoA},
-	{"vr-hook-pos.json", "e481d0ec4a30b39243fcff90db41a350fa47d78da99645ee57d170482507e7b4", &VRBuildPos16},
+	{"vr-hook.json", "4f652a0a1d9e7ed6c5dfe14687a132f335815d54c348b6286d7137de2891d4da", &VRBuildPoA},
+	{"vr-hook-pos.json", "0bbd178e3329411de1162cd41a790362e3301b6c588f8391e70c4c2d78a45e0d", &VRBuildPos16},
+	{"vr-hook-pos-standing.json", "b29f12701785b282b67dd60eeb87313e3da5a5d8366e2004adf085af90f2bdb8", &VRBuildPos16Standing},
 }
 
 // TestTheReviewedVRBuildsAreTheContractsFixtures derives each current build from the runtime code in the contracts' fixtures: the keccak-256
@@ -61,6 +62,13 @@ func TestTheReviewedVRBuildsAreTheContractsFixtures(t *testing.T) {
 			code := common.FromHex(a.Code)
 			require.NotEmpty(t, code)
 			require.Equal(t, role.want, [32]byte(crypto.Keccak256(code)), "%s %s runtime is not the %s build's", f.file, role.name, f.build.Name)
+		}
+		// the standing facet at 0xff..0a: the standing build's own, and no other fixture has one
+		a, has := fixture.Accounts["standingFacet"]
+		require.Equal(t, f.build.StandingFacet != [32]byte{}, has, "%s: a standingFacet account only in the standing build's fixture", f.file)
+		if has {
+			require.Equal(t, common.Address{0xff, 19: 0x0a}, common.HexToAddress(a.Address))
+			require.Equal(t, f.build.StandingFacet, [32]byte(crypto.Keccak256(common.FromHex(a.Code))), "%s standingFacet runtime", f.file)
 		}
 	}
 }

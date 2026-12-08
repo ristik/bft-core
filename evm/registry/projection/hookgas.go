@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 )
 
 // The records hook's per-record reservation is not a hand-typed number either. The largest record the hook applies is the RecoveryAck that
@@ -139,30 +140,78 @@ type VRBuild struct {
 	GovernanceFacet  [32]byte
 	RepairFacet      [32]byte
 	RecordsFacet     [32]byte
+	// StandingFacet is the standing-consent facet at 0xff..0a, which only the standing build has (zero for every other build): a
+	// standing genesis allocates exactly this facet, and a plain build's genesis allocates none.
+	StandingFacet [32]byte
+	// NativeVRGas is the build's NATIVE_VR_GAS (VRShared.sol): VR's own allowance in the custody repair step, the step a standing
+	// custody's native repair runs in. Zero for a build without that step (the legacy builds).
+	NativeVRGas uint64
+}
+
+// VRShared.sol's step-budget constants, and VR's own elect work outside the custody repair step. That work is the FIRST-STALL path's worst
+// case: a Healthy module's `watch` scans the full 32-change queue, tests all four overdue ForceRemoves (MAX_PENDING_FORCE) against 16
+// members, stalls, and runs the custody repair in the same elect call. Forge measures it at 778,182 gas before the step (the elect of
+// 12,041,270 less the step frame of 11,263,088; the PoA build with a custody measures 778,172), plus an explicit margin of 21,818: 800,000.
+// (An already-Faulted module spends only 48,907 there, which is not the bound.) ureth's vr_hook.rs uses the same allowance, so both
+// derive the same pins.
+const (
+	vrInnerSlack              = 5_000
+	vrOuterReserve            = 60_000
+	vrElectBeforeStepMeasured = 778_182
+	vrElectBeforeStepMargin   = 21_818
+	vrElectBeforeStep         = vrElectBeforeStepMeasured + vrElectBeforeStepMargin
+)
+
+// CustodyRepairElect is the elect hook gas the build's custody repair step needs to run: the step's budget
+// inner(CAP_ELECT) + NATIVE_VR_GAS, the 1/63 and OUTER_RESERVE `_contained` requires before it calls, and VR's work before the step.
+// With less, `_contained` answers short and the election is Disabled in every block, an epoch-change lockup while the module is
+// Faulted. It is a property of the build, whatever module and measurement a generation uses, so CheckVRHookGas requires ElectGas to cover
+// it with the 5/4 margin. Zero for a build without the step.
+func (b VRBuild) CustodyRepairElect() uint64 {
+	if b.NativeVRGas == 0 {
+		return 0
+	}
+	budget := b.Caps.Elect + b.Caps.Elect/63 + vrInnerSlack + b.NativeVRGas
+	return budget + budget/63 + vrOuterReserve + vrElectBeforeStep
 }
 
 // The recognized builds. A VR core outside this set is refused: the caps are compile-time constants of the core and facets, and an
 // agreement among a PDR, an allocation and a measurement identifies the deployed bytes without establishing their callback ceilings.
 //
-// VRBuildPoA and VRBuildPos16 are the standing-consent runtimes of unicity-pos-contracts #120 (merge cc8766734): the keccak-256 of the
-// accounts vr, governanceFacet, repairFacet and recordsFacet in test/vr/fixtures/vr-hook.json (PoA) and vr-hook-pos.json (PoS) at the
-// commit xrepo/fixtures.json pins (TestTheReviewedVRBuildsAreTheContractsFixtures derives them there). The legacy builds are the runtimes
-// before #120 (contracts 85950b44 to e54a0225): only the generations made with them (cli/ubft/cmd/testdata) and the package until its
-// vr-contracts pin moves still use them.
+// VRBuildPoA, VRBuildPos16 and VRBuildPos16Standing are the runtimes of unicity-pos-contracts #123 (40e84b1, on #122's merge; main e0a918fa5, the #124 merge, only adds fixture scenarios): the
+// keccak-256 of the accounts vr, governanceFacet, repairFacet, recordsFacet (and standingFacet) in test/vr/fixtures/vr-hook.json (PoA),
+// vr-hook-pos.json (PoS) and vr-hook-pos-standing.json (PoS with standing consent) at the commit xrepo/fixtures.json pins
+// (TestTheReviewedVRBuildsAreTheContractsFixtures derives them there). Their custody repair step runs on NATIVE_VR_GAS, 7.5 M. The legacy builds are the runtimes
+// before #120 (contracts 85950b44 to e54a0225): only the generations made with them (cli/ubft/cmd/testdata) still use them, and only
+// their tests recognize them (VRLegacyBuilds); the package's vr-contracts pin (deploy/testnet/pins.json) is the commit the builds are taken from.
 var (
 	VRBuildPoA = VRBuild{
 		Name: "poa", Caps: VRCaps,
-		RegistryCodeHash: mustHash32("779e0f6adcdc09bd9e7cfa3d54d895d4a006584e25506be13aaf0a19c34403e1"),
+		RegistryCodeHash: mustHash32("cdfd891a77ddc51ef88efc4f251d9991f6ecae88b919932f9be1f3971a896480"),
 		GovernanceFacet:  mustHash32("da2084a7b8c1e4b784e4df8ec349d7e7f85deb1a81170a90a5228f4761a604db"),
 		RepairFacet:      mustHash32("7bfe1e83b32aece631139c629eb585fdc9e57245c113ea795c2fc60ec270334d"),
-		RecordsFacet:     mustHash32("fa879457f8243730a10b11bf4fb87aa0bddea2c3ec0f1cfb686334a5bf051ef5"),
+		RecordsFacet:     mustHash32("3ff75479bb7d1a33bfa13155e7d6fb3255124f4d08b6bbcef73dadc09e1042eb"),
+		NativeVRGas:      7_500_000,
 	}
 	VRBuildPos16 = VRBuild{
 		Name: "pos16", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("5f985e69f4449a0ca0e4c9d1ce26f336af7022c8ec6a7eaed9c26c81e9fd8ecb"),
+		RegistryCodeHash: mustHash32("3bb095eb3daaf65e3ebe1f733a24b2343d9c7c591d0dd4f6f9053e6bf65fe9dd"),
 		GovernanceFacet:  mustHash32("e5e855be2176842f0ae80e6e9a0a9e1b1af89e760a9035218e5b1401fc2f1cc3"),
 		RepairFacet:      mustHash32("728b97a85b2e81b709d05e74f86c8fbd4d45b3b714848f0838f35e9148edea70"),
-		RecordsFacet:     mustHash32("7b47e59df4bf831e22474b74f46b2220ac3b96f0bcb65c3c36e9e6f17899fb36"),
+		RecordsFacet:     mustHash32("8e4631ff17636a760a9d4f9b25cd2391b6ab575f2c69b6c23fb2b822391aa263"),
+		NativeVRGas:      7_500_000,
+	}
+	// VRBuildPos16Standing is the sixteen-seat PoS build with standing consent: its own core (the standing facet's address is an immutable
+	// of it) and the standing facet at 0xff..0a, with the PoS16 governance, repair and records facets. Its custody takes every records
+	// batch at CAP_RECORD, so its measured hook envelope is far larger than the plain build's.
+	VRBuildPos16Standing = VRBuild{
+		Name: "pos16-standing", Caps: VRCapsPos16, Pos: true,
+		RegistryCodeHash: mustHash32("a1d193f645ca58ac372dbf2461337fa4db97a13cbc66c2bd1826067f88ad10d6"),
+		GovernanceFacet:  mustHash32("e5e855be2176842f0ae80e6e9a0a9e1b1af89e760a9035218e5b1401fc2f1cc3"),
+		RepairFacet:      mustHash32("728b97a85b2e81b709d05e74f86c8fbd4d45b3b714848f0838f35e9148edea70"),
+		RecordsFacet:     mustHash32("8e4631ff17636a760a9d4f9b25cd2391b6ab575f2c69b6c23fb2b822391aa263"),
+		StandingFacet:    mustHash32("f8db9d73277160109ffd169759e0eec4d9a22fa28452a1770f373ac4f9a3b46d"),
+		NativeVRGas:      7_500_000,
 	}
 	VRBuildPoALegacy = VRBuild{
 		Name: "poa-legacy", Caps: VRCaps,
@@ -178,9 +227,22 @@ var (
 		RepairFacet:      mustHash32("f6ca6bba00e97a6736334b0c3f77bb4515ab7a816cb93a5995964e261d532418"),
 		RecordsFacet:     mustHash32("d5cef299a9c6f678b8a992710a4942077fd3f0c6de9598278e258e75e1b90362"),
 	}
-	// VRBuilds enumerates every recognized build.
-	VRBuilds = []VRBuild{VRBuildPoA, VRBuildPos16, VRBuildPoALegacy, VRBuildPos16Legacy}
+	// VRBuilds enumerates the builds a new generation may select.
+	VRBuilds = []VRBuild{VRBuildPoA, VRBuildPos16, VRBuildPos16Standing}
+	// VRLegacyBuilds are the builds before #120. No command selects them: only the tests of the generations made with them
+	// (cli/ubft/cmd/testdata) recognize them, through AcceptLegacyVRBuildsForTests.
+	VRLegacyBuilds = []VRBuild{VRBuildPoALegacy, VRBuildPos16Legacy}
+
+	legacyVRBuilds atomic.Bool
 )
+
+// AcceptLegacyVRBuildsForTests sets whether VRBuildFor also recognizes the legacy builds, and returns the restore of the previous
+// setting. It exists for the tests of the committed legacy generations; no command calls it, so a new generation never selects a
+// legacy build.
+func AcceptLegacyVRBuildsForTests(accept bool) (restore func()) {
+	prev := legacyVRBuilds.Swap(accept)
+	return func() { legacyVRBuilds.Store(prev) }
+}
 
 func mustHash32(s string) (h [32]byte) {
 	b, err := hex.DecodeString(s)
@@ -198,6 +260,13 @@ func VRBuildFor(registryCodeHash [32]byte) (VRBuild, bool) {
 			return b, true
 		}
 	}
+	if legacyVRBuilds.Load() {
+		for _, b := range VRLegacyBuilds {
+			if b.RegistryCodeHash == registryCodeHash {
+				return b, true
+			}
+		}
+	}
 	return VRBuild{}, false
 }
 
@@ -209,7 +278,10 @@ func IsVRBuildPos16(registryCodeHash [32]byte) bool {
 
 // CheckVRBuildRoles is the allocation check: the three facets are exactly the reviewed build's (one build is one consistent set: a core never takes another build's facet), and the build is the one the plan selects
 // (pos true for a PoS-prototype plan).
-func CheckVRBuildRoles(registryCodeHash, governance, repair, records [32]byte, pos bool) error {
+//
+// standing is the facet the genesis allocates at 0xff..0a (zero when it allocates none): the standing build takes exactly its standing
+// facet, every other build none, so a standing genesis never runs on a plain core or the reverse.
+func CheckVRBuildRoles(registryCodeHash, governance, repair, records, standing [32]byte, pos bool) error {
 	b, ok := VRBuildFor(registryCodeHash)
 	if !ok {
 		return errors.Join(ErrVRHookMeasurement, errors.New("the VR core is not a reviewed build"))
@@ -217,7 +289,7 @@ func CheckVRBuildRoles(registryCodeHash, governance, repair, records [32]byte, p
 	if b.Pos != pos {
 		return errors.Join(ErrVRHookMeasurement, fmt.Errorf("the plan is %s but the allocated VR core is the %s build", map[bool]string{true: "a PoS plan", false: "a PoA plan"}[pos], b.Name))
 	}
-	if governance != b.GovernanceFacet || repair != b.RepairFacet || records != b.RecordsFacet {
+	if governance != b.GovernanceFacet || repair != b.RepairFacet || records != b.RecordsFacet || standing != b.StandingFacet {
 		return errors.Join(ErrVRHookMeasurement, fmt.Errorf("the allocated facets are not the %s build's", b.Name))
 	}
 	return nil
@@ -272,6 +344,18 @@ var (
 // VRCombinedFixtures are the combined fixtures every VR measurement must carry (permanent acceptance cases; astra urethhook r2).
 var VRCombinedFixtures = []string{"mixed-first", "mixed-middle", "mixed-last"}
 
+// VRStandingCombinedFixtures follow them in a standing build's measurement: a standing custody takes the records of a foreign module
+// switch too, at the switch's start, middle, end and split across two calls.
+var VRStandingCombinedFixtures = []string{"standing-foreign-first", "standing-foreign-middle", "standing-foreign-last", "standing-foreign-split"}
+
+// CombinedFixtures are the combined fixtures a measurement of this build carries, in order.
+func (b VRBuild) CombinedFixtures() []string {
+	if b.StandingFacet != ([32]byte{}) {
+		return append(append([]string(nil), VRCombinedFixtures...), VRStandingCombinedFixtures...)
+	}
+	return VRCombinedFixtures
+}
+
 // Valid checks the measurement is complete and taken at VR v1's caps, ceilings and invariant.
 func (m VRHookMeasurement) Valid() error {
 	switch {
@@ -290,12 +374,13 @@ func (m VRHookMeasurement) Valid() error {
 	case m.Records == 0 || m.Boundary == 0 || m.Elect == 0:
 		return errors.Join(ErrVRHookMeasurement, errors.New("a zero requirement"))
 	}
-	if len(m.Combined) != len(VRCombinedFixtures) {
-		return errors.Join(ErrVRHookMeasurement, errors.New("the combined fixtures are not exactly "+strings.Join(VRCombinedFixtures, ", ")))
+	want := mustBuild(m.RegistryCodeHash).CombinedFixtures()
+	if len(m.Combined) != len(want) {
+		return errors.Join(ErrVRHookMeasurement, errors.New("the combined fixtures are not exactly "+strings.Join(want, ", ")))
 	}
 	for i, c := range m.Combined {
-		if c.Name != VRCombinedFixtures[i] || c.Records != m.H || c.Reservation == 0 {
-			return errors.Join(ErrVRHookMeasurement, fmt.Errorf("combined fixture %d is not %s over H records with a reservation", i, VRCombinedFixtures[i]))
+		if c.Name != want[i] || c.Records != m.H || c.Reservation == 0 {
+			return errors.Join(ErrVRHookMeasurement, fmt.Errorf("combined fixture %d is not %s over H records with a reservation", i, want[i]))
 		}
 	}
 	return nil
@@ -330,6 +415,27 @@ func VRRecordsAllowance(m VRHookMeasurement) (allowance, perRecord uint64, err e
 	return allowance, allowance/h + min(allowance%h, 1), nil
 }
 
+// VRElectGas is the ElectGas a VR profile derives from a measurement: the larger of ceil(5 E / 4) and, for a build whose custody repair
+// step needs more, that step's need with the margin (CustodyRepairElect, a property of the build whatever the measurement says; the
+// measured E is the module path and does not include it). CheckVRHookGas requires at least this; a profile pins exactly this.
+func VRElectGas(m VRHookMeasurement) (uint64, error) {
+	if err := m.Valid(); err != nil {
+		return 0, err
+	}
+	elect, err := PinElectGas(m.Elect)
+	if err != nil {
+		return 0, err
+	}
+	if b, ok := VRBuildFor(m.RegistryCodeHash); ok && b.NativeVRGas != 0 {
+		repair, err := PinElectGas(b.CustodyRepairElect())
+		if err != nil {
+			return 0, err
+		}
+		elect = max(elect, repair)
+	}
+	return elect, nil
+}
+
 // CheckVRHookGas is the VR profile check: both hooks are on VR at the measured address, H is the measured H, the measurement is of the
 // pinned VR code and the module the generation activates, H*HookRecordGas covers ceil(5*M_H/4) (checked without overflow), and
 // ElectGas covers ceil(5*E/4). The P85 per-record rule (CheckHookRecordGas) is not applied to a VR profile and stays unchanged for P85.
@@ -360,6 +466,16 @@ func CheckVRHookGas(p Profile, registryCodeHash, moduleCodeHash [32]byte, m VRHo
 	}
 	if p.ElectGas < elect {
 		return errors.Join(ErrVRHookGas, fmt.Errorf("ElectGas %d is below ceil(5 x E / 4) = %d", p.ElectGas, elect))
+	}
+	if b, ok := VRBuildFor(registryCodeHash); ok && b.NativeVRGas != 0 {
+		repair, err := PinElectGas(b.CustodyRepairElect())
+		if err != nil {
+			return err
+		}
+		if p.ElectGas < repair {
+			return errors.Join(ErrVRHookGas, fmt.Errorf("ElectGas %d is below the %s build's custody repair step with the margin, ceil(5 x %d / 4) = %d",
+				p.ElectGas, b.Name, b.CustodyRepairElect(), repair))
+		}
 	}
 	return nil
 }
