@@ -123,3 +123,71 @@ func TestLastSignedUCRequiresNamedValidatorsSignature(t *testing.T) {
 	require.True(t, sealSignedBy(seal, trust, ""))
 	require.False(t, sealSignedBy(seal, trust, "absent"))
 }
+
+// The companion certificate of a handoff block is sealed in the new root epoch and commits the successor shard epoch's configuration.
+func TestLastSignedUCOnAHandoffBlockUsesTheCommittedSuccessorConf(t *testing.T) {
+	signer, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	tb := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
+	confAt := func(epoch uint64) *types.PartitionDescriptionRecord {
+		return &types.PartitionDescriptionRecord{Version: 1, NetworkID: tb.NetworkID, PartitionID: 8, T2Timeout: 2500 * time.Millisecond, Epoch: epoch}
+	}
+	trust, err := types.Cbor.Marshal(TrustBasesResponse{TrustBases: []*types.RootTrustBaseV1{tb}})
+	require.NoError(t, err)
+	root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/trustbases":
+			_, _ = w.Write(trust)
+		case "/api/v1/q3/shard-conf":
+			var req q3ShardConfRequest
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Epoch > 3 {
+				http.Error(w, "no such configuration", http.StatusUnprocessableEntity)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(confAt(req.Epoch))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer root.Close()
+
+	frozen, carrier := common.Hash{1}, common.Hash{2}
+	// committed is the configuration epoch the certificate carries; the input record is of shard epoch 2 in both cases.
+	run := func(committed uint64) (string, error) {
+		zero := make([]byte, 32)
+		state := [32]byte{0x55}
+		uc := testcertificates.CreateUnicityCertificate(t, signer,
+			&types.InputRecord{Version: 1, RoundNumber: 9, Epoch: 2, Hash: state[:], BlockHash: frozen[:], PreviousHash: zero,
+				SummaryValue: []byte{}, Timestamp: types.GenesisTime},
+			confAt(committed), 100, zero, zero)
+		raw, err := types.Cbor.Marshal(uc)
+		require.NoError(t, err)
+		srv := rpcServer(t, map[string]func(json.RawMessage) rpcResult{
+			"eth_getBlockByHash": func(json.RawMessage) rpcResult { return rpcResult{result: signedUCBlock{Hash: frozen, Number: 17}} },
+			"eth_getBlockByNumber": func(json.RawMessage) rpcResult {
+				return rpcResult{result: signedUCBlock{Hash: carrier, Parent: frozen, Number: 18}}
+			},
+			"unicity_getSealCompanionV1": func(json.RawMessage) rpcResult {
+				return rpcResult{result: map[string]any{"companion": map[string]any{"witnesses": []hexutil.Bytes{raw}}}}
+			},
+		})
+		return runCLI(t, "validator", "last-signed-uc", "--execution", srv.URL, "--root-rpc", root.URL, "--block-hash", frozen.Hex())
+	}
+
+	out, err := run(3)
+	require.NoError(t, err)
+	var view signedUCView
+	require.NoError(t, json.Unmarshal([]byte(out), &view))
+	want, err := confAt(3).Hash(crypto.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, frozen, view.Block)
+	require.EqualValues(t, 2, view.ShardEpoch)
+	require.Equal(t, want, view.ShardConfHash)
+
+	// An ordinary block still commits its own epoch's configuration.
+	_, err = run(2)
+	require.NoError(t, err)
+	// A certificate committing any other configuration is still refused.
+	_, err = run(1)
+	require.ErrorContains(t, err, "invalid shard configuration hash")
+}

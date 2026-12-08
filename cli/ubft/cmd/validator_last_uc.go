@@ -141,11 +141,7 @@ func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, 
 	if err != nil {
 		return nil, err
 	}
-	var conf types.PartitionDescriptionRecord
-	if err := firstPost(ctx, []string{root}, "/api/v1/q3/shard-conf", q3ShardConfRequest{Partition: 8, Epoch: uc.InputRecord.Epoch}, &conf); err != nil {
-		return nil, err
-	}
-	h, err := conf.Hash(crypto.SHA256)
+	conf, h, err := certificateShardConf(ctx, root, &uc)
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +153,29 @@ func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, 
 	}
 	return &signedUCView{Block: child.Parent, RootEpoch: uc.UnicitySeal.Epoch, RootRound: uc.UnicitySeal.RootChainRoundNumber,
 		ShardEpoch: uc.InputRecord.Epoch, ShardRound: uc.InputRecord.RoundNumber, Signer: signer, ShardConfHash: h}, nil
+}
+
+// certificateShardConf fetches the shard configuration the certificate commits. An ordinary certificate commits the configuration of its
+// own shard epoch. The companion certificate of a handoff block is sealed in the new root epoch and commits the successor epoch's
+// configuration, so when the own epoch's configuration does not hash to the committed value the next epoch's is tried. Nothing is relaxed:
+// the caller still verifies the certificate against the hash of the returned configuration, and a configuration that matches neither is an error.
+func certificateShardConf(ctx context.Context, root string, uc *types.UnicityCertificate) (*types.PartitionDescriptionRecord, []byte, error) {
+	fetch := func(epoch uint64) (*types.PartitionDescriptionRecord, []byte, error) {
+		var conf types.PartitionDescriptionRecord
+		if err := firstPost(ctx, []string{root}, "/api/v1/q3/shard-conf", q3ShardConfRequest{Partition: 8, Epoch: epoch}, &conf); err != nil {
+			return nil, nil, err
+		}
+		h, err := conf.Hash(crypto.SHA256)
+		return &conf, h, err
+	}
+	conf, h, err := fetch(uc.InputRecord.Epoch)
+	if err != nil || bytes.Equal(h, uc.ShardConfHash) || uc.InputRecord.Epoch == math.MaxUint64 {
+		return conf, h, err
+	}
+	if next, nh, err := fetch(uc.InputRecord.Epoch + 1); err == nil && bytes.Equal(nh, uc.ShardConfHash) {
+		return next, nh, nil
+	}
+	return conf, h, nil
 }
 
 // certificateTrust is the trust base a certificate is verified with: the caller's derived one when it has one, else what the root serves.
