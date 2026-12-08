@@ -23,6 +23,9 @@ import (
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -36,6 +39,9 @@ var (
 	// ErrShard is a checkpoint that does not certify this shard at the configuration the verifier holds, or an activated configuration
 	// that is not this shard's.
 	ErrShard = errors.New("activationproof: the activation does not carry this shard's configuration")
+	// ErrCheckpoint is an activation of a chain of the checkpoint profile whose endorsed successor trust-base entry is not the one the verified
+	// state at H gives.
+	ErrCheckpoint = errors.New("activationproof: the endorsed successor trust-base entry does not open to the verified state at H")
 )
 
 // MaxBundleBytes bounds one bundle here: the envelope's own bound. A transport bounds it further (the signing authority's operator frame
@@ -223,12 +229,15 @@ func ShardTransition(prev *Lineage, step Step, partition types.PartitionID, shar
 	if err != nil {
 		return Transition{}, errors.Join(ErrLineage, err)
 	}
-	rec, _, err := handoff.VerifyActivationProof(step.Proof, old, oldSigning)
+	rec, endorsement, err := handoff.VerifyActivationProof(step.Proof, old, oldSigning)
 	if err != nil || !bytes.Equal(rec.RecordID[:], verified.RecordID) {
 		return Transition{}, fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrLineage, step.Epoch)
 	}
 	if _, err := handoffdelivery.VerifySnapshot(step.Proof, rec, step.Bundle.Snapshot, partition, shard, activeConf); err != nil {
 		return Transition{}, errors.Join(ErrShard, err)
+	}
+	if err := CheckCheckpoint(prev.hist, step.Entry, step.Proof, rec, endorsement, step.Bundle.Snapshot, partition, shard); err != nil {
+		return Transition{}, err
 	}
 	if err := AuthenticateCandidate(step.Entry, step.Proof.Record, step.Bundle.Candidate); err != nil {
 		return Transition{}, err
@@ -241,6 +250,97 @@ func ShardTransition(prev *Lineage, step Step, partition types.PartitionID, shar
 		return Transition{}, fmt.Errorf("%w: the activated configuration is for network %d partition %d shard %s", ErrShard, conf.NetworkID, conf.PartitionID, conf.ShardID)
 	}
 	return Transition{NextConfHash: next, Conf: conf}, nil
+}
+
+// CheckCheckpoint opens the endorsed successor trust-base entry of an activation on a chain of the checkpoint profile (q3format.History.Checkpoint)
+// where a shard holds the verified state at H: the old committee's commit rec and its endorsement, verified by handoff.VerifyActivationProof, and the
+// snapshot of H, verified against rec by handoffdelivery.VerifySnapshot (its every leaf is under rec's root). hist holds the activation's predecessor
+// epoch. The entry is built with the one builder (checkpoint.Successor) from the predecessor's entry in hist, the activated entry's projection and the
+// state at H, and the whole unsigned entry is compared with the endorsed bytes, before anything is installed. On any other chain (by the activated
+// entry's tuple and hist's pin) it checks nothing.
+//
+// The descriptor's shard is the sole EVM shard of H, which the roots select by partition type at Prepare, Freeze and H. A shard holds no other
+// partition's type, so the leaf is bound to the caller's own shard (partition, shard), which its pinned configuration authenticates and which on this
+// profile is the EVM shard: the shard installer, the restore pins and the signing authority all serve it. Its leaf must certify the frozen parent; no
+// other leaf is tried, whatever the endorsement commits to.
+func CheckCheckpoint(hist *q3format.History, entry q3format.Entry, proof handoff.OldCommitProof, rec handoff.VerifiedRecord, endorsement *rctypes.UTBCertificate,
+	head *abdrc.CommittedBlock, partition types.PartitionID, shard types.ShardID) error {
+	cfg, ok := entry.Config()
+	if !(ok && cfg.Checkpoint()) && (hist == nil || !hist.Checkpoint()) {
+		return nil
+	}
+	if hist == nil {
+		return fmt.Errorf("%w: no verified history holds the predecessor entry", ErrCheckpoint)
+	}
+	if endorsement == nil || head == nil || head.Control == nil || entry.Epoch() == 0 {
+		return fmt.Errorf("%w: no endorsement or no state at H", ErrCheckpoint)
+	}
+	var leaf *abdrc.ShardInfo
+	for i := range head.ShardInfo {
+		if l := &head.ShardInfo[i]; l.Partition == partition && l.Shard.Equal(shard) {
+			leaf = l
+		}
+	}
+	if leaf == nil || leaf.IR == nil || !bytes.Equal(leaf.IR.BlockHash, head.Control.FrozenParent) {
+		return fmt.Errorf("%w: epoch %d: the EVM shard %d/%s does not certify the frozen parent at H", ErrCheckpoint, entry.Epoch(), partition, shard)
+	}
+	prev, err := hist.UTBEntry(entry.Epoch() - 1)
+	if err != nil {
+		return errors.Join(ErrCheckpoint, err)
+	}
+	state := checkpoint.State{Record: proof.Record, FrozenParent: bytes.Clone(head.Control.FrozenParent), Root: bytes.Clone(rec.StateRoot[:]),
+		Partition: leaf.Partition, Shard: leaf.Shard, ConfHash: bytes.Clone(leaf.ShardConfHash), IR: leaf.IR}
+	built, err := checkpoint.Successor(checkpoint.Checkpoint, prev, utb.FromProjection(entry.Projection()), &state)
+	if err == nil {
+		err = handoff.CheckEndorsedEntry(endorsement, built)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: epoch %d: %w", ErrCheckpoint, entry.Epoch(), err)
+	}
+	return nil
+}
+
+// OpenCheckpoint is CheckCheckpoint for a step of an Extend of prev, for a verifier that adopts the step whether or not it changes its shard's
+// configuration (a restore pin, a signing authority): the old committee's commit is verified once more under prev's keys, weights and scheme of the epoch
+// it ends, the snapshot against it (every leaf under its root), and the entry is opened against the leaf of (partition, shard). A replay, an epoch
+// before the first activation and a chain of any other profile open nothing.
+func OpenCheckpoint(prev *Lineage, step Step, partition types.PartitionID, shard types.ShardID) error {
+	if step.Replay || step.Epoch < 2 {
+		return nil
+	}
+	cfg, ok := step.Entry.Config()
+	if !(ok && cfg.Checkpoint()) && !prev.hist.Checkpoint() {
+		return nil
+	}
+	verified, _, ok := step.Entry.Handoff()
+	if !ok || prev.Tip()+1 != step.Epoch {
+		return fmt.Errorf("%w: epoch %d is not the activation that follows %d", ErrLineage, step.Epoch, prev.Tip())
+	}
+	old, err := prev.Trust(step.Epoch - 1)
+	if err != nil {
+		return err
+	}
+	oldSigning, err := prev.hist.Signing(step.Epoch - 1)
+	if err != nil {
+		return errors.Join(ErrLineage, err)
+	}
+	rec, endorsement, err := handoff.VerifyActivationProof(step.Proof, old, oldSigning)
+	if err != nil || !bytes.Equal(rec.RecordID[:], verified.RecordID) {
+		return fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrLineage, step.Epoch)
+	}
+	head := step.Bundle.Snapshot
+	var conf []byte
+	if head != nil {
+		for _, l := range head.ShardInfo {
+			if l.Partition == partition && l.Shard.Equal(shard) {
+				conf = l.ShardConfHash
+			}
+		}
+	}
+	if _, err := handoffdelivery.VerifySnapshot(step.Proof, rec, head, partition, shard, conf); err != nil {
+		return errors.Join(ErrCheckpoint, err)
+	}
+	return CheckCheckpoint(prev.hist, step.Entry, step.Proof, rec, endorsement, head, partition, shard)
 }
 
 // AuthenticateCandidate checks the delivered candidate preimage against the verified entry before anything is installed from it: its

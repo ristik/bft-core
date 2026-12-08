@@ -380,6 +380,12 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 					return nil, fmt.Errorf("%w: the previous root-only handoff has no EVM block after its frozen parent yet", ErrAssignmentAckPending)
 				}
 				control.FrozenParent = bytes.Clone(nextShardState.States[key].IR.BlockHash)
+				// the checkpoint profile: the parent the Prepare binds must be one a descriptor can name, checked before anything is frozen
+				if checkpointProfile(authority) {
+					if err := checkPrepareCheckpoint(nextShardState.States, key); err != nil {
+						return nil, errors.Join(ErrHandoffRecord, err)
+					}
+				}
 				if derivedRules(authority) {
 					if err := x.admitPrepare(&vr, &pos, services, newBlock, companion, key, nextShardState.States, shardConfs, orchestration, authority); err != nil {
 						return nil, errors.Join(ErrHandoffRecord, ErrPrepareSuccessor, err)
@@ -402,6 +408,13 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 				frozen, err := frozenShard(nextShardState, shardConfs, control.FrozenParent)
 				if err != nil {
 					return nil, err
+				}
+				// the Freeze (every route: the receipt route and exact-K recovery) checks the shard's state fields again, before H can be ordered, and
+				// that the shard the bound parent identifies is the sole EVM shard of the configurations, as at Prepare and H: the stage does not rely on them
+				if control.Phase == "endorsed" && checkpointProfile(authority) {
+					if err := checkFreezeCheckpoint(nextShardState, shardConfs, frozen); err != nil {
+						return nil, errors.Join(ErrHandoffRecord, err)
+					}
 				}
 				if len(companion) != 0 && control.Phase == "endorsed" && vr.fv5 != nil {
 					// a primary Freeze v5: registry-mode admission, the FZ transition and the staged Boundary

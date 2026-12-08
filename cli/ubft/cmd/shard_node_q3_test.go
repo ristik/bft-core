@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -116,9 +117,7 @@ type installerFixture struct {
 func newInstallerFixture(t *testing.T, o q3fixture.Options) *installerFixture {
 	t.Helper()
 	f := q3fixture.New(t, o)
-	h, err := q3format.NewHistory(f.Old)
-	require.NoError(t, err)
-	h, err = h.VerifyEnvelope(f.Envelope)
+	h, err := f.NewHistory(t).VerifyEnvelope(f.Envelope)
 	require.NoError(t, err)
 	entry, err := h.ForEpoch(f.Claim.Epoch)
 	require.NoError(t, err)
@@ -142,7 +141,8 @@ func newInstallerFixture(t *testing.T, o q3fixture.Options) *installerFixture {
 			require.EqualValues(t, 1, epoch)
 			return f.Old, nil
 		},
-		Signing:       func(epoch uint64) (votesig.Config, error) { return votesig.Config{Scheme: votesig.SchemeLegacy}, nil },
+		Signing:       h.Signing,
+		History:       func() *q3format.History { return h },
 		CheckTerminal: func(context.Context, handoffdelivery.Verified) error { return x.terminal },
 		Terminal: func(_ context.Context, v handoffdelivery.Verified) error {
 			require.NotNil(t, v.Shard.UC)
@@ -262,6 +262,31 @@ func TestTheShardInstallerRefusesWhatTheOldCommitteesCommitDoesNotAuthenticate(t
 	x.in.Signing = func(uint64) (votesig.Config, error) { return votesig.Config{}, noScheme }
 	require.ErrorIs(t, x.apply(x.f.Candidate), noScheme)
 	noneCalled(t, x)
+}
+
+// On a chain of the amended revision 4 the installer holds the verified state at H, so it opens the endorsed entry: one the old committee endorsed
+// correctly, which the history accepts unopened, is refused when its commitment is not the descriptor of H, before any node-side step runs. Without
+// its verified history the installer opens nothing and is refused too.
+// (Root-only: q3fixture builds no standing-consent primary, and the opening does not depend on the candidate kind.)
+func TestTheShardInstallerOpensTheCheckpointOfTheStateAtH(t *testing.T) {
+	x := newInstallerFixture(t, q3fixture.Options{Checkpoint: true})
+	require.NoError(t, x.apply(x.f.Candidate))
+	require.Equal(t, installerOrder, x.calls)
+
+	for name, o := range map[string]q3fixture.Options{
+		"another commitment": {Checkpoint: true, Commitment: bytes.Repeat([]byte{0x5a}, 32)},
+		"the descriptor of another partition's leaf presenting N": {Checkpoint: true, CommitLeaf: 1,
+			ExtraShards: []q3fixture.ExtraShard{{Partition: 9, Validators: 1, TypeID: 9, Presents: true}}},
+	} {
+		forged := newInstallerFixture(t, o)
+		require.ErrorIs(t, forged.apply(forged.f.Candidate), activationproof.ErrCheckpoint, name)
+		require.Empty(t, forged.calls, "%s: no node-side step runs", name)
+	}
+
+	x = newInstallerFixture(t, q3fixture.Options{Checkpoint: true})
+	x.in.History = nil
+	require.ErrorIs(t, x.apply(x.f.Candidate), activationproof.ErrCheckpoint)
+	require.Empty(t, x.calls)
 }
 
 // A restart applies every finished activation again: the same epoch twice is the same install, and an epoch re-applied with another

@@ -23,6 +23,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
@@ -88,7 +89,7 @@ func (x *ConsensusManager) InstallEpochBundle(incoming handoffdelivery.Bundle) (
 			return nil, fmt.Errorf("successor lineage differs from installed body: %w", err)
 		}
 	}
-	if err := x.retainInstalledUTB(proof.Record.Epoch, oldSigning, proof, utb.FromBodyV2(body, g.Start)); err != nil {
+	if err := x.retainInstalledUTB(proof.Record.Epoch, oldSigning, proof, utb.FromBodyV2(body, g.Start), nil); err != nil {
 		return nil, fmt.Errorf("signed trust-base entry: %w", err)
 	}
 	newTrust, err := x.trustBaseStore.InstallV2Projection(projected)
@@ -155,6 +156,9 @@ type checkedEpochBundle struct {
 // trust lineage and its own epoch's scheme, the derived epoch genesis, the successor committee and the bundle's snapshot. The checks of
 // this root's own durable state (the retained bundle archive, the epoch-anchor safety record) stay in the install. An install that fetches its bundle from a root peer runs it on each answer, so a peer serving an invalid bundle is passed over
 // for the next one instead of failing the install. It does not need a stopped manager; the install still re-runs every check.
+// ErrLegacyBundleRoute refuses a V2 handoff bundle on a chain of the checkpoint profile (the amended revision 4).
+var ErrLegacyBundleRoute = errors.New("the V2 handoff bundle route cannot install an epoch of the checkpoint profile")
+
 func (x *ConsensusManager) CheckEpochBundle(incoming handoffdelivery.Bundle) error {
 	if x.params.NetworkProfileVersion != storage.ProfileHandoff {
 		return errors.New("epoch genesis requires profile-2 consensus")
@@ -165,6 +169,11 @@ func (x *ConsensusManager) CheckEpochBundle(incoming handoffdelivery.Bundle) err
 
 func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (checkedEpochBundle, error) {
 	proof, head, body, candidate := incoming.Proof, incoming.Snapshot, incoming.Body, incoming.Candidate
+	// the V2 bundle route derives no checkpoint state: a chain of the checkpoint profile (Q3 from its genesis) installs only through the verified
+	// history (InstallVerifiedEpoch), and is refused here by name rather than by a failed derivation
+	if profile, err := x.utbProfile(); err != nil || profile == checkpoint.Checkpoint {
+		return checkedEpochBundle{}, errors.Join(ErrLegacyBundleRoute, err)
+	}
 	if !x.recoveryProfile2 || x.recoveryHistory == nil {
 		return checkedEpochBundle{}, fmt.Errorf("epoch genesis requires profile 2 recovery: %w", abdrc.ErrRecoveryEpoch)
 	}

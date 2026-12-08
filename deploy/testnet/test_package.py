@@ -418,7 +418,7 @@ class UtbProfile(unittest.TestCase):
 
         pin = '0x' + 'ef' * 32
         utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
-        derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+        derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v1',
                    'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'tn-fixture'
@@ -434,8 +434,8 @@ class UtbProfile(unittest.TestCase):
             r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
             r.gen, r.manifest, r.n = path, {'utb': utb}, 2
             with patch.object(r, 'compose') as launch:
-                for key, wrong in [('protocolRevision', 3), ('voteCodec', 3), ('signingScheme', 1)]:
-                    with self.subTest(field=key):
+                for key, wrong in [('protocolRevision', 3), ('voteCodec', 3), ('signingScheme', 1), ('quorumProfile', 'D3'), ('quorumProfile', None)]:
+                    with self.subTest(field=key, value=wrong):
                         manifest.write_text(json.dumps({'derived': {**derived, key: wrong}}))
                         with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
                             r.up()
@@ -480,7 +480,7 @@ class UtbProfile(unittest.TestCase):
             pin = '0x' + '7' * 64
             manifest = {'utb': {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}}
             (path / 'network' / utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
-                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v1', 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
             ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
             compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
             (path / 'compose.yaml').write_text(json.dumps(compose))
@@ -526,7 +526,7 @@ class UtbProfile(unittest.TestCase):
             (old/'manifest.json').write_text(json.dumps({'genesis_hash': '0x1', 'utb': old_utb}))
             (old/'compose.yaml').write_text('{}')
             (network/utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
-                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v1',
                 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
             ubft = base/'ubft'
             ubft.write_text('#!/bin/sh\nprintf "  --final-handoff-endorsement  legacy\n"\n')

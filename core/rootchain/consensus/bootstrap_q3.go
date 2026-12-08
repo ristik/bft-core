@@ -16,6 +16,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
@@ -45,6 +46,7 @@ type checkedQ3Epoch struct {
 	cfg        q3format.ProtocolConfig
 	oldID      []byte
 	oldSigning votesig.Config
+	state      *checkpoint.State // the verified state at H, on a chain of the checkpoint profile
 }
 
 // CheckVerifiedEpoch runs InstallVerifiedEpoch's checks of the bundle itself, and writes nothing: the candidate against the committed
@@ -102,17 +104,22 @@ func (x *ConsensusManager) checkVerifiedEpoch(entry q3format.Entry, proof handof
 	if !bytes.Equal(verified.RecordID[:], v.RecordID) { // the record commits to its body, boundary and control state, and the proof's QC to its root
 		return checkedQ3Epoch{}, fmt.Errorf("%w: the proof is not the one that activated the epoch", ErrNotVerifiedEpoch)
 	}
-	if oldSigning.UTBFinal {
-		if err := x.checkInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(entry.Projection())); err != nil {
-			return checkedQ3Epoch{}, fmt.Errorf("signed trust-base entry: %w", err)
-		}
-	}
 	first := head.ShardInfo[0]
 	if _, err := handoffdelivery.VerifySnapshot(proof, verified, head, first.Partition, first.Shard, first.ShardConfHash); err != nil {
 		return checkedQ3Epoch{}, err
 	}
 	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration, x.trustBaseStore.GetByEpoch); err != nil {
 		return checkedQ3Epoch{}, err
+	}
+	// the whole unsigned successor entry, from the verified snapshot of H on a chain of the checkpoint profile, before anything is installed or stopped
+	state, err := x.installedCheckpointState(proof, verified, head)
+	if err != nil {
+		return checkedQ3Epoch{}, fmt.Errorf("signed trust-base entry: %w", err)
+	}
+	if oldSigning.UTBFinal {
+		if err := x.checkInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(entry.Projection()), state); err != nil {
+			return checkedQ3Epoch{}, fmt.Errorf("signed trust-base entry: %w", err)
+		}
 	}
 	if len(candidate) != 0 {
 		if err := x.blockStore().ValidateCommittedAssignment(head, v.Record, entry.BodyEncoding(), candidate,
@@ -125,7 +132,7 @@ func (x *ConsensusManager) checkVerifiedEpoch(entry q3format.Entry, proof handof
 			return checkedQ3Epoch{}, errors.Join(ErrQ3Candidate, err)
 		}
 	}
-	return checkedQ3Epoch{v: v, g: g, cfg: cfg, oldID: oldID, oldSigning: oldSigning}, nil
+	return checkedQ3Epoch{v: v, g: g, cfg: cfg, oldID: oldID, oldSigning: oldSigning, state: state}, nil
 }
 
 // InstallVerifiedEpoch installs the first epoch of a Q3 activation. Every fact it installs (the epoch, its weights and threshold,
@@ -166,7 +173,7 @@ func (x *ConsensusManager) InstallVerifiedEpoch(entry q3format.Entry, proof hand
 	} else if existing != nil && existing.Epoch >= g.Epoch && (existing.Epoch != g.Epoch || !bytes.Equal(existing.GenesisID, g.ID())) {
 		return nil, rctypes.ErrEpochAnchor
 	}
-	if err := x.retainInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(projected)); err != nil {
+	if err := x.retainInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(projected), c.state); err != nil {
 		return nil, fmt.Errorf("signed trust-base entry: %w", err)
 	}
 	newTrust, err := x.trustBaseStore.InstallVerified(projected, signing)
@@ -227,7 +234,7 @@ func (x *ConsensusManager) InstallVerifiedEpoch(entry q3format.Entry, proof hand
 // entry is in the package the journal keeps, and is verified like at the installation. The journal restores the epochs in order at a start, so a database
 // restored from an older copy gets every missing entry from its own predecessor. Nothing else of a root is volatile, and a chain without the final-handoff
 // rule has nothing to restore here.
-func (x *ConsensusManager) RestoreVerifiedEpoch(entry q3format.Entry, proof handoff.OldCommitProof, _ *abdrc.CommittedBlock, _ []byte) error {
+func (x *ConsensusManager) RestoreVerifiedEpoch(entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, _ []byte) error {
 	v, _, ok := entry.Handoff()
 	if !ok {
 		return ErrNotVerifiedEpoch
@@ -240,10 +247,16 @@ func (x *ConsensusManager) RestoreVerifiedEpoch(entry q3format.Entry, proof hand
 	if err != nil {
 		return err
 	}
-	if _, _, err := handoff.VerifyActivationProof(proof, old, oldSigning); err != nil {
+	verified, _, err := handoff.VerifyActivationProof(proof, old, oldSigning)
+	if err != nil {
 		return err
 	}
-	if err := x.retainInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(entry.Projection())); err != nil {
+	// the journal keeps the package's snapshot of H with the proof, so a restart derives the checkpoint entry from it again
+	state, err := x.installedCheckpointState(proof, verified, head)
+	if err != nil {
+		return fmt.Errorf("signed trust-base entry of epoch %d: %w", entry.Epoch(), err)
+	}
+	if err := x.retainInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(entry.Projection()), state); err != nil {
 		return fmt.Errorf("signed trust-base entry of epoch %d: %w", entry.Epoch(), err)
 	}
 	return nil

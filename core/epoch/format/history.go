@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"github.com/fxamacker/cbor/v2"
+
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
@@ -416,11 +418,63 @@ func (h *History) endorsed(prior Entry, tb *types.RootTrustBaseV1, endorsement *
 			return nil, fmt.Errorf("trust-base entry of epoch %d: %w", prior.epoch, err)
 		}
 	}
-	entry, err := utb.BuildUnsigned(prev, utb.FromProjection(tb))
+	facts := utb.FromProjection(tb)
+	if h.protocol.Checkpoint() {
+		commitment, err := endorsedCommitment(endorsement)
+		if err != nil {
+			return nil, fmt.Errorf("trust-base entry of epoch %d: %w", tb.Epoch, err)
+		}
+		facts.StateHash = commitment
+	}
+	entry, err := utb.BuildUnsigned(prev, facts)
 	if err != nil {
 		return nil, fmt.Errorf("trust-base entry of epoch %d: %w", tb.Epoch, err)
 	}
 	return entry, handoff.CheckEndorsedEntry(endorsement, entry)
+}
+
+// endorsedCommitment is the 32-byte state commitment of the strictly decoded endorsed entry, on a chain of the checkpoint profile (ProtocolConfig.Checkpoint).
+// A history holds the verified body and both proofs but no state at H, so it cannot derive the descriptor: it takes only this field from the signed bytes
+// and derives every other field itself, and the whole entry is then compared with the endorsement, predecessor link included. The entry it keeps is an
+// unopened commitment: it says that the old committee endorsed it, never what it commits to, and the body's state summary never stands in for it.
+func endorsedCommitment(endorsement *rctypes.UTBCertificate) ([]byte, error) {
+	if endorsement == nil {
+		return nil, fmt.Errorf("%w: no endorsement of the successor entry", ErrActivation)
+	}
+	signed, err := decodeUnsignedEntry(endorsement.Unsigned)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the endorsed entry: %w", ErrActivation, err)
+	}
+	if len(signed.StateHash) != 32 {
+		return nil, fmt.Errorf("%w: the endorsed entry's state commitment is %d bytes", ErrActivation, len(signed.StateHash))
+	}
+	return bytes.Clone(signed.StateHash), nil
+}
+
+// decodeUnsignedEntry decodes the unsigned bytes of an endorsed entry (types.RootTrustBaseV2.SigBytes: the signatures encoded as null). The strict decoder
+// of a signed entry refuses a successor without signatures, so the tagged content is decoded as it is, and only the one byte form SigBytes gives is
+// accepted. The caller compares the whole entry it derives with these bytes; this only reads the field it cannot derive.
+func decodeUnsignedEntry(raw []byte) (*types.RootTrustBaseV2, error) {
+	var tagged cbor.RawTag
+	if err := cbor.Unmarshal(raw, &tagged); err != nil {
+		return nil, err
+	}
+	if tagged.Number != types.UnicityTrustBaseTag {
+		return nil, fmt.Errorf("%w: tag %d", ErrFormat, tagged.Number)
+	}
+	type plain types.RootTrustBaseV2
+	var out types.RootTrustBaseV2
+	if err := cbor.Unmarshal(tagged.Content, (*plain)(&out)); err != nil {
+		return nil, err
+	}
+	again, err := out.SigBytes()
+	if err != nil {
+		return nil, err
+	}
+	if len(out.Signatures) != 0 || !bytes.Equal(again, raw) {
+		return nil, fmt.Errorf("%w: not the unsigned form of an entry", ErrFormat)
+	}
+	return &out, nil
 }
 
 // WithV3 appends one V3 epoch. An activation is minted only from a record the previous epoch's committee committed: the

@@ -8,12 +8,15 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -33,6 +36,9 @@ type UTBHandoffState interface {
 type UTBSuccessor struct {
 	State    UTBHandoffState
 	Previous func(epoch uint64) (*types.RootTrustBaseV2, error)
+	// Profile is the chain's profile by its pinned tuple (ConsensusManager.utbProfile), the one the installers use too. On the checkpoint profile the
+	// state must give the checkpoint state at H (checkpointSource), or nothing is derived. Nil is a chain without the checkpoint profile.
+	Profile func() (checkpoint.Profile, error)
 }
 
 var ErrUTBSuccessor = errors.New("successor trust-base entry cannot be derived")
@@ -46,7 +52,7 @@ func (s UTBSuccessor) Entry(committed *drctypes.RoundInfo, epoch uint64) ([]byte
 	if !ok || record.Epoch != epoch {
 		return nil, nil
 	}
-	return s.entryOf(record)
+	return s.entryOf(record, committed.RoundNumber, committed.CurrentRootHash)
 }
 
 // FinalEntry is the entry a vote for block endorses in an epoch configured with Config.UTBFinal: the same derivation, once the block's own justification
@@ -57,12 +63,24 @@ func (s UTBSuccessor) FinalEntry(block *drctypes.BlockData) ([]byte, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	return s.entryOf(record)
+	// FinalHandoff has checked that the block's QC certifies the executed parent and that the seal keeps H's state: the parent holds that state. A block
+	// without them gives no state, which a chain of the checkpoint profile refuses (entryOf); no other profile reads it.
+	var root []byte
+	if block.Qc != nil && block.Qc.LedgerCommitInfo != nil {
+		root = block.Qc.LedgerCommitInfo.Hash
+	}
+	return s.entryOf(record, block.Qc.GetRound(), root)
 }
 
-// entryOf derives the unsigned entry from the ordered handoff record alone: nothing of the round, the certificate or the signers that commit or endorse
-// it is in the entry.
-func (s UTBSuccessor) entryOf(record handoffstate.OrderedHandoffRecord) ([]byte, error) {
+// checkpointSource is a handoff state that can give the checkpoint state of an executed block (storage.BlockStore).
+type checkpointSource interface {
+	HandoffState(round uint64, rootHash []byte) (checkpoint.State, error)
+}
+
+// entryOf derives the unsigned entry from the ordered handoff record and, on a chain of the checkpoint profile, the executed state at H, which the block of
+// round with state root rootHash holds (H itself or a block of its state-preserving suffix: a later seal gives the same bytes). Nothing of the certificate
+// or the signers that commit or endorse it is in the entry.
+func (s UTBSuccessor) entryOf(record handoffstate.OrderedHandoffRecord, round uint64, rootHash []byte) ([]byte, error) {
 	raw, err := s.State.HandoffBody(record.NextBodyID)
 	if err != nil || len(raw) == 0 {
 		return nil, fmt.Errorf("%w: successor body of the committed record: %w", ErrUTBSuccessor, errors.Join(err, errors.New("not retained")))
@@ -85,7 +103,27 @@ func (s UTBSuccessor) entryOf(record handoffstate.OrderedHandoffRecord) ([]byte,
 	if err != nil {
 		return nil, fmt.Errorf("%w: finalized entry of epoch %d: %w", ErrUTBSuccessor, record.Epoch, err)
 	}
-	entry, err := utb.BuildUnsigned(prev, facts)
+	profile, state := checkpoint.IntentSummary, (*checkpoint.State)(nil)
+	if s.Profile != nil {
+		if profile, err = s.Profile(); err != nil {
+			return nil, fmt.Errorf("%w: the chain's profile: %w", ErrUTBSuccessor, err)
+		}
+	}
+	if profile == checkpoint.Checkpoint {
+		src, ok := s.State.(checkpointSource)
+		if !ok {
+			return nil, fmt.Errorf("%w: the handoff state cannot give the state at H", ErrUTBSuccessor)
+		}
+		at, err := src.HandoffState(round, rootHash)
+		if err != nil {
+			return nil, fmt.Errorf("%w: the state at H: %w", ErrUTBSuccessor, err)
+		}
+		if !bytes.Equal(at.Record.ID(), record.ID()) {
+			return nil, fmt.Errorf("%w: the state at round %d holds another handoff record", ErrUTBSuccessor, round)
+		}
+		state = &at
+	}
+	entry, err := checkpoint.Successor(profile, prev, facts, state)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUTBSuccessor, err)
 	}
@@ -95,8 +133,9 @@ func (s UTBSuccessor) entryOf(record handoffstate.OrderedHandoffRecord) ([]byte,
 // utbBindingFor is the contextual check of a block store's certificates: in a UTB epoch the certificate that must carry the endorsement (by the epoch's rule,
 // the one that commits the handoff or one of a block whose justification proves it final) carries exactly the entry the store's own executed state implies,
 // derived like the endorsement a vote makes.
-func utbBindingFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.BlockStore, previous func(uint64) (*types.RootTrustBaseV2, error)) storage.UTBBinding {
-	source := UTBSuccessor{State: blocks, Previous: previous}
+func utbBindingFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.BlockStore, previous func(uint64) (*types.RootTrustBaseV2, error),
+	profile func() (checkpoint.Profile, error)) storage.UTBBinding {
+	source := UTBSuccessor{State: blocks, Previous: previous, Profile: profile}
 	committing, final := storage.NewUTBBinding(cfgOf, source.Entry), storage.NewUTBFinalBinding(blocks.Block, source.FinalEntry)
 	return func(qc *drctypes.QuorumCert) error {
 		if qc != nil && qc.VoteInfo != nil {
@@ -243,14 +282,15 @@ var (
 )
 
 // retainInstalledUTB is the installer's side of the endorsement: when the old epoch is a UTB epoch, the verified old commit proof must carry the old
-// committee's endorsement of exactly the entry the installed epoch implies (derived from the verified body or history entry and the finalized entry of
-// the old epoch), and that entry is made durable in the permanent store before the epoch is installed. The proof was already verified, strictly, by
-// handoff.VerifyActivationProof; the store verifies the entry again from its own predecessor.
-func (x *ConsensusManager) retainInstalledUTB(oldEpoch uint64, oldSigning votesig.Config, proof handoff.OldCommitProof, facts utb.SuccessorFacts) error {
+// committee's endorsement of exactly the entry the installed epoch implies (derived from the verified body or history entry, the finalized entry of
+// the old epoch and, on a chain of the checkpoint profile, the verified state at H), and that entry is made durable in the permanent store before the
+// epoch is installed. The proof was already verified, strictly, by handoff.VerifyActivationProof; the store verifies the entry again from its own
+// predecessor.
+func (x *ConsensusManager) retainInstalledUTB(oldEpoch uint64, oldSigning votesig.Config, proof handoff.OldCommitProof, facts utb.SuccessorFacts, state *checkpoint.State) error {
 	if !oldSigning.UTB {
 		return nil
 	}
-	if err := x.checkInstalledUTB(oldEpoch, oldSigning, proof, facts); err != nil {
+	if err := x.checkInstalledUTB(oldEpoch, oldSigning, proof, facts, state); err != nil {
 		return err
 	}
 	return appendUTB(x.utbStore, endorsementOf(oldSigning, proof))
@@ -268,9 +308,47 @@ func endorsementOf(oldSigning votesig.Config, proof handoff.OldCommitProof) *drc
 	return qc.UTB
 }
 
-// checkInstalledUTB is the read-only half of retainInstalledUTB: the endorsement is of the entry the handoff implies. An epoch that endorses final handoffs
-// runs it in the check of a package too, before anything of the old epoch stops.
-func (x *ConsensusManager) checkInstalledUTB(oldEpoch uint64, oldSigning votesig.Config, proof handoff.OldCommitProof, facts utb.SuccessorFacts) error {
+// utbProfile is the profile of this root's chain by its pinned tuple: the checkpoint profile only for the amended revision 4.
+func (x *ConsensusManager) utbProfile() (checkpoint.Profile, error) {
+	if x.q3 == nil {
+		return checkpoint.IntentSummary, nil
+	}
+	cfg, err := x.q3.ProtocolConfig()
+	if err != nil {
+		return 0, err
+	}
+	return checkpoint.ProfileOfConfig(cfg), nil
+}
+
+// installedCheckpointState is the state at H an installer derives the successor entry from on a chain of the checkpoint profile, nil on any other: the
+// snapshot of the activation package, verified against the old committee's verified commit (the complete tree under its root and its control leaf), and
+// this root's configurations for H's round. Nothing of it is taken from the peer that served the package unverified.
+func (x *ConsensusManager) installedCheckpointState(proof handoff.OldCommitProof, verified handoff.VerifiedRecord, head *abdrc.CommittedBlock) (*checkpoint.State, error) {
+	profile, err := x.utbProfile()
+	if err != nil || profile != checkpoint.Checkpoint {
+		return nil, err
+	}
+	if head == nil || len(head.ShardInfo) == 0 {
+		return nil, fmt.Errorf("%w: the package holds no snapshot of the state at H", ErrNoCheckpoint)
+	}
+	first := head.ShardInfo[0]
+	if _, err := handoffdelivery.VerifySnapshot(proof, verified, head, first.Partition, first.Shard, first.ShardConfHash); err != nil {
+		return nil, err
+	}
+	configs, err := x.orchestration.ShardConfigs(proof.Record.OrderedRound)
+	if err != nil {
+		return nil, err
+	}
+	state, err := storage.SnapshotCheckpointState(head, proof.Record, verified.StateRoot[:], configs)
+	if err != nil {
+		return nil, err
+	}
+	return &state, nil
+}
+
+// checkInstalledUTB is the read-only half of retainInstalledUTB: the endorsement is of the entry the handoff implies, the whole unsigned entry compared.
+// An epoch that endorses final handoffs runs it in the check of a package too, before anything of the old epoch stops.
+func (x *ConsensusManager) checkInstalledUTB(oldEpoch uint64, oldSigning votesig.Config, proof handoff.OldCommitProof, facts utb.SuccessorFacts, state *checkpoint.State) error {
 	if x.utbStore == nil {
 		return ErrUTBStoreMissing
 	}
@@ -282,7 +360,11 @@ func (x *ConsensusManager) checkInstalledUTB(oldEpoch uint64, oldSigning votesig
 	if err != nil {
 		return fmt.Errorf("%w: finalized entry of epoch %d: %w", ErrUTBSuccessor, oldEpoch, err)
 	}
-	built, err := utb.BuildUnsigned(prev, facts)
+	profile, err := x.utbProfile()
+	if err != nil {
+		return err
+	}
+	built, err := checkpoint.Successor(profile, prev, facts, state)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrUTBSuccessor, err)
 	}
@@ -313,6 +395,6 @@ func (x *ConsensusManager) checkSuccessorEntry(block *drctypes.BlockData, rootHa
 	if x.utbStore == nil {
 		return ErrUTBStoreMissing
 	}
-	_, err = UTBSuccessor{State: store, Previous: x.utbStore.Entry}.entryOf(record)
+	_, err = UTBSuccessor{State: store, Previous: x.utbStore.Entry, Profile: x.utbProfile}.entryOf(record, block.Round, rootHash)
 	return err
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
@@ -54,7 +55,16 @@ type Options struct {
 	// UTBFinal is UTB with the final-handoff endorsement rule (q3format.Q3ConfigUTBFinal): the proof carries the endorsement in a second certificate.
 	UTBFinal bool
 	// Derived is UTBFinal with protocol revision 4 (q3format.Q3ConfigDerived).
-	Derived         bool
+	Derived bool
+	// Checkpoint is Derived with the amended revision-4 tuple (q3format.Q3ConfigCheckpointConsent): the successor entry commits to the checkpoint
+	// descriptor of the handoff's state.
+	Checkpoint bool
+	// Commitment, on a Checkpoint chain, is the state commitment the old committee endorses in place of the descriptor's hash: a correctly endorsed
+	// entry that a history accepts unopened and that does not open to the state at H.
+	Commitment []byte
+	// CommitLeaf, on a Checkpoint chain, is the 1-based index of the ExtraShards entry whose leaf the endorsed commitment opens to in place of the
+	// EVM shard's (a negative fixture; the shard must present the frozen parent).
+	CommitLeaf      int
 	Weights         []uint64 // successor weights in member order; four members or more
 	Age             uint64   // how long ago the old committee committed the handoff, in seconds
 	WeightsByNodeID bool     // assign Weights in canonical NodeID order instead of fixture order
@@ -134,6 +144,8 @@ type ExtraShard struct {
 	Params     map[string]string
 	// TypeID is the shard's partition type; zero keeps 8.
 	TypeID types.PartitionTypeID
+	// Presents gives the shard a certified input record of the frozen parent's block hash, as any partition's record may name the same 32 bytes.
+	Presents bool
 }
 
 // Fixture is one activation and everything that authenticates it.
@@ -143,7 +155,9 @@ type Fixture struct {
 	// UTBFinal says it is a chain of the final-handoff endorsement rule (with UTB).
 	UTBFinal bool
 	// Derived is UTBFinal with protocol revision 4 (q3format.Q3ConfigDerived).
-	Derived         bool
+	Derived bool
+	// Checkpoint is Derived with the amended revision-4 tuple (q3format.Q3ConfigCheckpointConsent).
+	Checkpoint      bool
 	Old             *types.RootTrustBaseV1
 	Genesis         [32]byte
 	OldNodes        []*testutils.TestNode
@@ -200,6 +214,8 @@ func (f *Fixture) NewHistory(t *testing.T) *q3format.History {
 // Protocol is the chain's pinned protocol tuple.
 func (f *Fixture) Protocol() q3format.ProtocolConfig {
 	switch {
+	case f.Checkpoint:
+		return q3format.Q3ConfigCheckpointConsent(Network, f.Genesis)
 	case f.Derived:
 		return q3format.Q3ConfigDerived(Network, f.Genesis)
 	case f.UTBFinal:
@@ -278,7 +294,8 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	require.GreaterOrEqual(t, len(o.Weights), 4)
 	f := &Fixture{FrozenParent: bytes.Clone(o.Frozen), CommitSealRound: o.CommitSealRound}
-	f.Derived = o.Derived || (o.After != nil && o.After.Derived) || (o.Chain != nil && o.Chain.Derived)
+	f.Checkpoint = o.Checkpoint || (o.After != nil && o.After.Checkpoint) || (o.Chain != nil && o.Chain.Checkpoint)
+	f.Derived = f.Checkpoint || o.Derived || (o.After != nil && o.After.Derived) || (o.Chain != nil && o.Chain.Derived)
 	f.UTBFinal = f.Derived || o.UTBFinal || (o.After != nil && o.After.UTBFinal) || (o.Chain != nil && o.Chain.UTBFinal)
 	f.UTB = f.UTBFinal || o.UTB || (o.After != nil && o.After.UTB) || (o.Chain != nil && o.Chain.UTB)
 	o.UTB = f.UTB
@@ -438,6 +455,15 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	state.IR.BlockHash = bytes.Clone(o.Frozen)
 	state.IR.Hash = bytes.Repeat([]byte{0x37}, 32)
+	if f.Checkpoint && state.IR.RoundNumber == 0 { // a certified EVM block of a positive shard round, which a descriptor names
+		state.IR.RoundNumber, state.TR.Round = state.TR.Round, state.TR.Round+1
+		if state.IR.SummaryValue == nil {
+			state.IR.SummaryValue = []byte{}
+		}
+		if state.IR.Timestamp == 0 {
+			state.IR.Timestamp = types.NewTimestamp() - o.Age
+		}
+	}
 	state.RootHash = bytes.Clone(state.IR.Hash) // the last certified root hash is the state hash of the input record
 	trHash, err := state.TR.Hash()
 	require.NoError(t, err)
@@ -493,9 +519,18 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	key := types.PartitionShardID{PartitionID: PartitionID, ShardID: types.ShardID{}.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control}
-	for _, conf := range f.ExtraConfs {
+	for i, conf := range f.ExtraConfs {
 		extra, err := storage.NewShardInfo(conf, crypto.SHA256)
 		require.NoError(t, err)
+		if o.ExtraShards[i].Presents {
+			extra.IR.BlockHash, extra.IR.Hash = bytes.Clone(o.Frozen), bytes.Repeat([]byte{0x38}, 32)
+			extra.IR.RoundNumber, extra.TR.Round = extra.TR.Round, extra.TR.Round+1
+			if extra.IR.SummaryValue == nil {
+				extra.IR.SummaryValue = []byte{}
+			}
+			extra.IR.Timestamp = types.NewTimestamp() - o.Age
+			extra.RootHash = bytes.Clone(extra.IR.Hash)
+		}
 		extraKey := types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}
 		states.States[extraKey] = extra
 		states.Changed[extraKey] = struct{}{}
@@ -510,8 +545,21 @@ func New(t *testing.T, o Options) *Fixture {
 	if f.UTB { // the old committee endorses the successor entry the committed handoff implies, with the same signers as the certificate
 		chain, err := hOld.UTBUnsigned()
 		require.NoError(t, err)
-		entry, err := utb.BuildUnsigned(chain[len(chain)-1], utb.FromWeightSet(Network, bodyEpoch, activate, f.Members, body.RootThreshold, body.StateSummary, body.ChangeRecordHash))
+		profile, at := checkpoint.IntentSummary, (*checkpoint.State)(nil)
+		if f.Checkpoint {
+			profile, at = checkpoint.Checkpoint, &checkpoint.State{Record: record, FrozenParent: control.FrozenParent, Root: tree.RootHash(), Partition: PartitionID,
+				Shard: types.ShardID{}, ConfHash: state.ShardConfHash, IR: state.IR}
+			if o.CommitLeaf > 0 {
+				conf := f.ExtraConfs[o.CommitLeaf-1]
+				si := states.States[types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}]
+				at.Partition, at.Shard, at.ConfHash, at.IR = conf.PartitionID, conf.ShardID, si.ShardConfHash, si.IR
+			}
+		}
+		entry, err := checkpoint.Successor(profile, chain[len(chain)-1], utb.FromWeightSet(Network, bodyEpoch, activate, f.Members, body.RootThreshold, body.StateSummary, body.ChangeRecordHash), at)
 		require.NoError(t, err)
+		if f.Checkpoint && o.Commitment != nil {
+			entry.StateHash = bytes.Clone(o.Commitment)
+		}
 		unsigned, err := entry.SigBytes()
 		require.NoError(t, err)
 		endorsed := qc

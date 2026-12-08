@@ -339,7 +339,7 @@ class ValidatorContainer(unittest.TestCase):
             (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config,
                 'protocol_revision': 4}}))
             manifest = release/utb_protocol.MANIFEST
-            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v1',
                        'protocolConfigId': config, 'utbGenesisEntryId': genesis}
             manifest.write_text(json.dumps({'derived': derived}))
             pins = {'utb_genesis_id': genesis, 'utb_protocol_config_id': config}
