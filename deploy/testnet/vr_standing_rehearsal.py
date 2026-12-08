@@ -8,7 +8,7 @@ from vr_recover import Recovery, assert_ack_child, certified_freeze_parent
 
 REGISTRY = '0xff00000000000000000000000000000000000003'
 ZERO = '0x' + '00' * 32
-PROFILE = 'D3-checkpoint-consent-v1'
+PROFILE = 'D3-checkpoint-consent-v2'
 
 
 def run(r, *, abort=False):

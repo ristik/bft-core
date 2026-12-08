@@ -242,6 +242,8 @@ func buildVectors(t *testing.T) vectors {
 	wrongRevision, wrongCodec := without, checkpointed
 	wrongRevision.QuorumProfile = checkpoint.QuorumProfile
 	wrongCodec.VoteCodec = votesig.EnvelopeUTB
+	consentOnly := checkpointed
+	consentOnly.QuorumProfile = q3format.QuorumProfileConsentOnly
 	for _, c := range []struct {
 		name             string
 		c                q3format.ProtocolConfig
@@ -249,7 +251,7 @@ func buildVectors(t *testing.T) vectors {
 	}{{"revision 2", legacy, true, true}, {"revision 3, codec 3", without, true, true},
 		{"revision 3, codec 4", final, true, true}, {"pre-amendment revision 4", derived, true, false},
 		{"amended revision 4", checkpointed, true, true}, {"amended selector on revision 3", wrongRevision, false, false},
-		{"amended revision 4 with codec 3", wrongCodec, false, false}} {
+		{"amended revision 4 with codec 3", wrongCodec, false, false}, {"intermediate revision 4 (consent only)", consentOnly, false, false}} {
 		preimage := raw(types.Cbor.Marshal([]any{"UNICITY_Q3_PROTOCOL_CONFIG", []any{c.c.Revision, c.c.Network, c.c.Genesis[:], c.c.SigningScheme, c.c.VoteCodec, c.c.QuorumProfile,
 			c.c.LeaderPolicy, c.c.EVMRequestPolicy, c.c.AggregatorPolicy}}))
 		id := c.c.Identity()
@@ -282,6 +284,7 @@ func buildVectors(t *testing.T) vectors {
 	deployment("pre-amendment revision 4", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(derived))
 	deployment("amended revision 4 with codec 3", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(wrongCodec))
 	deployment("amended selector on revision 3", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(wrongRevision))
+	deployment("intermediate revision 4 (consent only)", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(consentOnly))
 	deployment("no tuple pin", "", "profile", f.trusted, f.genesis, genesisID[:], nil)
 	deployment("no genesis entry pin", "", "profile", f.trusted, f.genesis, nil, tuple(checkpointed))
 	deployment("a tuple without signed entries", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(q3format.Q3Config(network, root)))
