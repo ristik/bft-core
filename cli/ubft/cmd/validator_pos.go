@@ -23,7 +23,9 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/spf13/cobra"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
@@ -136,6 +138,97 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		return err
 	}
 	chainID := ch.chainID
+	// #1511 Part C: a registry with standing consent refuses VR.register and custody.register; the identity is allocated, its binding
+	// offered with the standing statement of its four service keys, and custody registers against the allocated id
+	standing, err := ch.vr.StandingEnabled(ctx)
+	if err != nil {
+		return err
+	}
+	var standingDeployment vrregistration.StandingDeployment
+	if standing {
+		if standingDeployment, err = ch.vr.StandingDeployment(ctx); err != nil {
+			return err
+		}
+		if err := checkStandingDeployment(standingDeployment, custody, election, network, vrword.U64(chainID.Uint64())); err != nil {
+			return err
+		}
+		// an earlier run's mined allocation or offer is settled in the journal first (its receipt names the id)
+		var journaledGeneration uint64
+		var journaledOffer *vrclient.Tx // settled only once its generation and the live consent check out (kept for the next run otherwise)
+		if tx, r, _, ok := recoveredCall(s, ch.vr.Registry, "ValidatorRegistry", "allocateStandingId"); ok {
+			if got, named := vrclient.AllocatedStandingID(r, ch.vr.Registry, owner); named && !have {
+				id, have = got, true
+			}
+			if !f.DryRun {
+				if err := s.Confirm(ctx, tx); err != nil {
+					return err
+				}
+			}
+		} else if tx, _, call, ok := recoveredCall(s, ch.vr.Registry, "ValidatorRegistry", "offerStandingBinding"); ok {
+			// a mined offer settles only as the exact binding this apply enrolls: the configuration may have changed since it was sent
+			offered, _ := call.Args[0].Value.(uint64)
+			generation, _ := call.Args[1].Value.(uint64)
+			journaledGeneration = generation
+			if (have && offered != id) || !matchesRegistration(call.Args[2].Value, want) {
+				return fmt.Errorf("%w: the journaled standing offer (identity %d) is for another binding than this configuration enrolls: restore the "+
+					"configuration it was sent with, or check ubft validator tx status", ErrValidator, offered)
+			}
+			if !have {
+				id, have = offered, true
+			}
+			journaledOffer = &tx
+		}
+		if !have {
+			if id, have, err = pendingStandingID(ctx, ch, owner); err != nil {
+				return err
+			}
+		}
+		var st vrclient.StandingState
+		generation := uint64(1) // a first enrollment: custody registration opens generation 1
+		if have {
+			if st, err = ch.vr.StandingState(ctx, id); err != nil {
+				return err
+			}
+			if st.Version != 0 {
+				_, pos, _, err := readApplyPosition(ctx, ch, s, custody, id, 0)
+				if err != nil {
+					return err
+				}
+				if generation, err = applyGeneration(pos, owner); err != nil {
+					return err
+				}
+			}
+		}
+		if journaledGeneration != 0 && journaledGeneration != generation {
+			return fmt.Errorf("%w: the journaled standing offer for identity %d is for custody generation %d, apply continues at generation %d",
+				ErrValidator, id, journaledGeneration, generation)
+		}
+		if have && st.Version != 0 {
+			// never register custody, admit or bond under consent for another binding or another custody generation than this apply's
+			if err := checkStandingConsent(ctx, ch, id, st, want, generation); err != nil {
+				return err
+			}
+		}
+		if journaledOffer != nil && !f.DryRun {
+			if err := s.Confirm(ctx, *journaledOffer); err != nil {
+				return err
+			}
+		}
+		if !have || st.Version == 0 {
+			if have {
+				fmt.Fprintf(w, "identity %d was allocated to this operator without a binding: offering it\n", id)
+			}
+			// every signing precondition before anything is sent: nothing goes on-chain (not even the allocation) that the offer cannot finish
+			offer := vrregistration.StandingOffer{Owner: owner, ID: id, CustodyGeneration: generation, Version: 1, Nonce: st.Nonce,
+				Action: vrregistration.StandingEnroll}
+			if !have {
+				offer.ID = 0 // allocated by the first transaction
+			}
+			if err := keys.standingReady(ctx, standingDeployment, offer, want); err != nil {
+				return err
+			}
+		}
+	}
 	if pin != nil {
 		// before anything is sent: the pin is fixed for the authority's lifetime
 		if err := checkPosPolicyTemplate(*pin, network, chainID, election); err != nil {
@@ -151,7 +244,41 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			return err
 		}
 	}
+	offerStep := func(id uint64) ([]step, error) {
+		st, err := ch.vr.StandingState(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if st.Version != 0 {
+			return nil, nil
+		}
+		r := want
+		r.Nonce = st.Nonce
+		stmt := vrclient.StandingStatement{Deployment: standingDeployment, Registration: r, Offer: vrregistration.StandingOffer{Owner: owner, ID: id,
+			CustodyGeneration: 1, Version: 1, Nonce: st.Nonce, Action: vrregistration.StandingEnroll}} // ENROLL: custody is not registered yet
+		proofs, err := keys.standingProofs(ctx, stmt)
+		if err != nil {
+			return nil, err
+		}
+		data, err := vrclient.OfferStandingCalldata(stmt, proofs)
+		if err != nil {
+			return nil, err
+		}
+		return []step{{what: fmt.Sprintf("offer identity %d's binding with its standing consent (owner, root, EVM and transport keys)", id),
+			tx: vrclient.Tx{To: ch.vr.Registry, Data: data}}}, nil
+	}
 	registerVR := func() ([]step, error) {
+		if standing {
+			nonce, err := ch.vr.RegistrationNonce(ctx, owner)
+			if err != nil {
+				return nil, err
+			}
+			data, err := vrclient.StandingABI.Pack("allocateStandingId", nonce)
+			if err != nil {
+				return nil, err
+			}
+			return []step{{what: "allocate a VR identity id for this operator (standing consent)", tx: vrclient.Tx{To: ch.vr.Registry, Data: data}}}, nil
+		}
 		if registered {
 			return []step{{what: "register the validator's keys and payee in VR", tx: regTx}}, nil
 		}
@@ -175,7 +302,22 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	}
 	custodyTx, custodyReceipt, custodyCall, custodyRegistered := recoveredCall(s, custody, "StakeCustody", "register")
 	custodyRegistered = custodyRegistered && bytes.Equal(custodyCall.Args[0].Value.([]byte), root.Public()) && custodyCall.Args[2].Value == withdrawal
+	if standing {
+		var call vrclient.Call
+		custodyTx, custodyReceipt, call, custodyRegistered = recoveredCall(s, custody, "StakeCustody", "registerStanding")
+		custodyRegistered = custodyRegistered && bytes.Equal(call.Args[1].Value.([]byte), root.Public()) && call.Args[2].Value == withdrawal
+	}
 	custodyRegister := func() ([]step, error) {
+		if standing {
+			if custodyRegistered {
+				return []step{{what: "open custody for the allocated identity (registerStanding)", tx: custodyTx}}, nil
+			}
+			data, err := vrclient.PosCalldata(vrclient.CustodyStandingABI, "registerStanding", id, root.Public(), withdrawal)
+			if err != nil {
+				return nil, err
+			}
+			return []step{{what: fmt.Sprintf("open custody for identity %d with its root key (registerStanding)", id), tx: vrclient.Tx{To: custody, Data: data}}}, nil
+		}
 		if custodyRegistered {
 			return []step{{what: "register the root key in custody (VR id = custody StakingID)", tx: custodyTx}}, nil
 		}
@@ -313,7 +455,8 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	// passes over it, and its handoff moves the shard epoch the joiner's authority was started for). A retired identity's new bond opens
 	// a new generation, so there the delegation still follows the bond.
 	const (
-		doVRRegister = iota
+		doVRRegister    = iota
+		doStandingOffer // standing consent: the allocated id's binding offer
 		doCustodyRegister
 		doAdmitThenBond // fresh: the delegation, then the first bond
 		doBondLast
@@ -322,7 +465,25 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	)
 	var steps []step
 	stage := doVRRegister
+	pendingOffer := false
+	if have && standing {
+		st, err := ch.vr.StandingState(ctx, id)
+		if err != nil {
+			return err
+		}
+		pendingOffer = st.Version == 0
+	}
 	switch {
+	case pendingOffer:
+		stage = doStandingOffer
+		if !f.DryRun {
+			if err := v.rememberID(id); err != nil {
+				return err
+			}
+		}
+		if steps, err = offerStep(id); err != nil {
+			return err
+		}
 	case have:
 		// already registered in VR: continue from custody (the id must be free there, or already ours)
 		if !f.DryRun {
@@ -393,6 +554,20 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	after := func(i int, r *vrclient.Receipt) ([]step, error) {
 		switch stage {
 		case doVRRegister:
+			if standing {
+				newID, ok := vrclient.AllocatedStandingID(r, ch.vr.Registry, owner)
+				if !ok {
+					return nil, fmt.Errorf("%w: the allocateStandingId receipt has no StandingIdAllocated log for this operator", ErrValidator)
+				}
+				id = newID
+				v.cfg.ID = id
+				if err := v.save(); err != nil {
+					return nil, err
+				}
+				fmt.Fprintf(w, "  allocated identity %d in VR (saved to %s)\n", id, v.path)
+				stage = doStandingOffer
+				return offerStep(id)
+			}
 			stage = doCustodyRegister
 			newID, ok := vrclient.RegisteredID(r, ch.vr.Registry)
 			if !ok {
@@ -404,6 +579,13 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 				return nil, err
 			}
 			fmt.Fprintf(w, "  registered identity %d in VR (saved to %s)\n", id, v.path)
+			return custodyRegister()
+		case doStandingOffer:
+			if got, ok := vrclient.RegisteredID(r, ch.vr.Registry); !ok || got != id {
+				return nil, fmt.Errorf("%w: the standing offer's receipt does not register identity %d", ErrValidator, id)
+			}
+			fmt.Fprintf(w, "  identity %d's binding is registered with its standing consent\n", id)
+			stage = doCustodyRegister
 			return custodyRegister()
 		case doCustodyRegister:
 			cid, ok := vrclient.CustodyRegisteredID(r, custody)

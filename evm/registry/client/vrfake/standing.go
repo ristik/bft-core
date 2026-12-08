@@ -1,0 +1,208 @@
+package vrfake
+
+// Standing consent (#1511 Part C, VRStandingFacet): when Standing is set the registry allocates identity ids, takes first binding offers
+// with the four service-key signatures of their standing statement, refuses register and proposeBinding, and custody opens a position
+// only for an id VR admits (StakeCustody.registerStanding). Only the first offer of an id (enroll, version 1) is modelled.
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+
+	"github.com/ethereum/go-ethereum/accounts/abi"
+	ethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+)
+
+// EnableStanding turns standing consent on for the deployment the chain's own fields name, with the given root network and genesis.
+func (c *Chain) EnableStanding(rootNetwork uint64, rootGenesis vrword.Word) {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	c.Standing = &vrregistration.StandingDeployment{RootNetwork: rootNetwork, RootGenesis: rootGenesis, Network: vrword.Word(c.Network),
+		ChainID: vrword.U64(c.ChainID.Uint64()), Registry: c.Registry, Custody: c.Custody, Election: c.Election}
+	c.StandingStates = map[uint64]*vrclient.StandingState{}
+	c.StandingAllocated = map[ethcommon.Address]map[uint64]uint64{}
+	c.StandingOffers = map[uint64]map[uint64]vrclient.StandingOfferView{}
+}
+
+func reverted(name string) *rpcError {
+	return &rpcError{Code: 3, Message: "execution reverted: " + name}
+}
+
+// storageAt serves eth_getStorageAt of the registry's standing deployment words (zero elsewhere, or with standing off).
+func (c *Chain) storageAt(params []json.RawMessage) (any, *rpcError) {
+	var to ethcommon.Address
+	var slot ethcommon.Hash
+	if len(params) < 2 || json.Unmarshal(params[0], &to) != nil || json.Unmarshal(params[1], &slot) != nil {
+		return nil, &rpcError{Code: -32602, Message: "bad eth_getStorageAt params"}
+	}
+	if to != c.Registry || c.Standing == nil {
+		return ethcommon.Hash{}, nil
+	}
+	d := c.Standing
+	words := []vrword.Word{vrword.U64(d.RootNetwork), d.RootGenesis, d.Network, d.ChainID, vrword.AddrWord(d.Registry), vrword.AddrWord(d.Custody),
+		vrword.AddrWord(d.Election)}
+	for i, w := range words {
+		if s := vrschema.VRSlot(vrschema.SlotStandingCustody - 5 + uint64(i)); ethcommon.Hash(s) == slot {
+			return ethcommon.Hash(w), nil
+		}
+	}
+	return ethcommon.Hash{}, nil
+}
+
+// standing serves VRStandingFacet; ok is false for a selector that is not the facet's.
+func (c *Chain) standing(from ethcommon.Address, data []byte, write bool) (out []byte, rerr *rpcError, ok bool) {
+	a := vrclient.StandingABI
+	m, err := a.MethodById(data[:4])
+	if err != nil {
+		return nil, nil, false
+	}
+	in, err := m.Inputs.Unpack(data[4:])
+	if err != nil {
+		return nil, &rpcError{Code: 3, Message: "execution reverted"}, true
+	}
+	if c.Standing == nil {
+		return nil, reverted("StandingDisabled"), true
+	}
+	switch m.Name {
+	case "standingEnabled":
+		return pack(a, m.Name, true), nil, true
+	case "standingState":
+		st := vrclient.StandingState{}
+		if s := c.StandingStates[in[0].(uint64)]; s != nil {
+			st = *s
+		}
+		return pack(a, m.Name, st), nil, true
+	case "standingOffer":
+		return pack(a, m.Name, c.StandingOffers[in[0].(uint64)][in[1].(uint64)]), nil, true
+	case "allocateStandingId":
+		if c.FailAllocationLookup && !write {
+			return nil, &rpcError{Code: -32603, Message: "vrfake: the allocation lookup is unavailable"}, true
+		}
+		n := in[0].(uint64)
+		if id := c.StandingAllocated[from][n]; id != 0 {
+			return pack(a, m.Name, id), nil, true
+		}
+		if n != c.RegNonce[from] {
+			return nil, revert(vrclient.VRABI, "RegistrationRefused", uint8(5)), true
+		}
+		id := uint64(len(c.Identities) + 1)
+		if write {
+			c.RegNonce[from] = n + 1
+			c.Identities[id] = &Identity{Owner: from}
+			c.StandingStates[id] = &vrclient.StandingState{}
+			if c.StandingAllocated[from] == nil {
+				c.StandingAllocated[from] = map[uint64]uint64{}
+			}
+			c.StandingAllocated[from][n] = id
+			ev := a.Events["StandingIdAllocated"]
+			c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{ev.ID, ethcommon.BytesToHash(from.Bytes()),
+				idTopic(n), idTopic(id)}, "data": hexutil.Bytes{}})
+		}
+		return pack(a, m.Name, id), nil, true
+	case "offerStandingBinding":
+		return c.offerStanding(from, in, write)
+	}
+	return nil, reverted("vrfake: " + m.Name + " not modelled"), true
+}
+
+func (c *Chain) offerStanding(from ethcommon.Address, in []any, write bool) ([]byte, *rpcError, bool) {
+	id, generation, r := in[0].(uint64), in[1].(uint64), toReg(in[2])
+	p := *abi.ConvertType(in[3], new(vrclient.StandingProofs)).(*vrclient.StandingProofs)
+	idn, st := c.Identities[id], c.StandingStates[id]
+	if idn == nil || st == nil || idn.Owner != from {
+		return nil, revert(vrclient.VRABI, "NotOwner"), true
+	}
+	if (generation == 0) != (c.Standing.Custody == ethcommon.Address{}) {
+		return nil, reverted("WrongCustodyGeneration"), true
+	}
+	if r.Nonce != st.Nonce {
+		return nil, revert(vrclient.VRABI, "RegistrationRefused", uint8(5)), true
+	}
+	if st.Version != 0 {
+		return nil, reverted("vrfake: only the first standing offer is modelled"), true
+	}
+	stmt := vrclient.StandingStatement{Deployment: *c.Standing, Registration: r, Offer: vrregistration.StandingOffer{Owner: from, ID: id,
+		CustodyGeneration: generation, Version: 1, Nonce: r.Nonce, Action: vrregistration.StandingEnroll}}
+	if e := shape(r); e != 0 {
+		return nil, revert(vrclient.VRABI, "RegistrationRefused", e), true
+	}
+	if stmt.Verify(p) != nil {
+		return nil, revert(vrclient.VRABI, "RegistrationRefused", uint8(7)), true
+	}
+	if o := c.KeyOwner[ethcrypto.Keccak256Hash(r.RootKey)]; o != 0 && o != id {
+		return nil, revert(vrclient.VRABI, "RegistrationRefused", uint8(6)), true
+	}
+	if o := c.KeyOwner[ethcrypto.Keccak256Hash(r.EvmKey)]; o != 0 && o != id {
+		return nil, revert(vrclient.VRABI, "RegistrationRefused", uint8(6)), true
+	}
+	if !c.nodesFree(id, r) {
+		return nil, revert(vrclient.VRABI, "RegistrationRefused", uint8(9)), true
+	}
+	if write {
+		idn.Generation, idn.Current = 1, r
+		st.Version, st.Current, st.FirstEligible, st.Nonce = 1, 1, 1, r.Nonce+1
+		c.KeyOwner[ethcrypto.Keccak256Hash(r.RootKey)] = id
+		c.KeyOwner[ethcrypto.Keccak256Hash(r.EvmKey)] = id
+		c.claimNodes(id, r)
+		rf := ref(r)
+		c.log("Registered", []ethcommon.Hash{idTopic(id), ethcommon.BytesToHash(from.Bytes())}, rf[:])
+		ev := vrclient.StandingABI.Events["StandingBindingOffered"]
+		d := stmt.Digest()
+		if c.StandingOffers[id] == nil {
+			c.StandingOffers[id] = map[uint64]vrclient.StandingOfferView{}
+		}
+		c.StandingOffers[id][1] = vrclient.StandingOfferView{BindingRef: rf, Digest: d, CustodyGeneration: generation}
+		c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{ev.ID, idTopic(id), idTopic(1)}, "data": hexutil.Bytes(d[:])})
+	}
+	return nil, nil, true
+}
+
+// registerStandingCustody is StakeCustody.registerStanding: VR must admit the id for this owner and root key.
+func (c *Chain) registerStandingCustody(from ethcommon.Address, data []byte, write bool) ([]byte, *rpcError) {
+	in, err := vrclient.CustodyStandingABI.Methods["registerStanding"].Inputs.Unpack(data[4:])
+	if err != nil {
+		return nil, &rpcError{Code: 3, Message: "execution reverted"}
+	}
+	id, rootKey, withdrawal := in[0].(uint64), in[1].([]byte), in[2].(ethcommon.Address)
+	idn := c.Identities[id]
+	switch {
+	case c.Standing == nil || c.Pos == nil:
+		return nil, reverted("StandingRegistrationRequired")
+	case withdrawal == (ethcommon.Address{}):
+		return nil, reverted("ZeroAddress")
+	case id == 0 || c.Pos.Positions[id] != nil:
+		return nil, reverted("UnknownIdentity")
+	case idn == nil || idn.Owner != from || idn.Generation == 0 || !bytes.Equal(idn.Current.RootKey, rootKey):
+		return nil, reverted("StandingRegistrationRequired")
+	}
+	if write {
+		hash := ethcrypto.Keccak256Hash(rootKey)
+		c.Pos.Positions[id] = &Position{Owner: from, Withdrawal: withdrawal, RootKeyHash: hash, Generation: 1}
+		event := vrclient.CustodyABI.Events["Registered"]
+		ev, err := event.Inputs.NonIndexed().Pack([32]byte(hash), withdrawal)
+		if err != nil {
+			panic(err)
+		}
+		c.Logs = append(c.Logs, map[string]any{"address": c.Custody,
+			"topics": []ethcommon.Hash{event.ID, idTopic(id), ethcommon.BytesToHash(from.Bytes())}, "data": hexutil.Bytes(ev)})
+	}
+	return nil, nil
+}
+
+// Simulate runs data from `from` against `to` as eth_call does, without changing anything; a revert is the error.
+func (c *Chain) Simulate(from, to ethcommon.Address, data []byte) ([]byte, error) {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	out, rerr := c.exec(from, to, data, false)
+	if rerr != nil {
+		return nil, fmt.Errorf("%s (%v)", rerr.Message, rerr.Data)
+	}
+	return out, nil
+}

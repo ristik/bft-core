@@ -88,6 +88,8 @@ const (
 	// authorized standing offers. Operator channel only.
 	opSignStanding         op = 116
 	opReloadStandingPolicy op = 117
+	// opStandingReady asks, read-only, whether the authority would sign a standing offer once it is authorized (StandingReady).
+	opStandingReady op = 118
 )
 
 // MaxAdvanceProofBytes is the largest activation bundle one opAdvanceWithProof can carry: the frame less an allowance for the request's
@@ -111,7 +113,7 @@ func (o op) servedToOperator() bool {
 	switch o {
 	case opReplaceSession, opStatus, opEnrollment, opCompleteEnrollment, opAdvanceEpoch, opSignHandoffPoP, opSignElectionPoP, opSignDelegationPossession,
 		opAdvanceWithProof, opSignRegistration, opReloadRegistrationPolicy, opSignPosPoP, opSetPosPolicy, opPublishSession, opPosPolicyStatus,
-		opSignStanding, opReloadStandingPolicy:
+		opSignStanding, opReloadStandingPolicy, opStandingReady:
 		return true
 	}
 	return false
@@ -163,6 +165,8 @@ func (o op) String() string {
 		return "sign-standing"
 	case opReloadStandingPolicy:
 		return "reload-standing-policy"
+	case opStandingReady:
+		return "standing-ready"
 	}
 	return fmt.Sprintf("unknown(%d)", uint64(o))
 }
@@ -394,6 +398,16 @@ type standingPolicyPayload struct {
 	RootGenesis, Network, ChainID []byte
 	Registry, Custody, Election   []byte
 	Authorized                    []authorizedStanding
+}
+
+// standingReadyPayload is the request of opStandingReady: the standing deployment the operator expects (the authority's pin) and the offer
+// in opSignStanding's form.
+type standingReadyPayload struct {
+	_                             struct{} `cbor:",toarray"`
+	RootNetwork                   uint64
+	RootGenesis, Network, ChainID []byte
+	Registry, Custody, Election   []byte
+	Offer                         standingPayload
 }
 
 type authorizedStanding struct {
