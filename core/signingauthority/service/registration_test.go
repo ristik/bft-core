@@ -92,3 +92,64 @@ func TestTheOperatorReloadsTheRegistrationPolicyOverTheWire(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, errWrongEndpoint.Error(), answer.Refusal)
 }
+
+// The operator channel signs the standing statement the authority derived from its pinned standing deployment, reloads the standing
+// offers, and keeps the refusals' names; the client channel serves neither op.
+func TestTheOperatorChannelSignsAStandingStatement(t *testing.T) {
+	rk, err := dcrsecp.GeneratePrivateKey()
+	require.NoError(t, err)
+	rootKey := rk.PubKey().SerializeCompressed()
+	owner, payee := [20]byte{0xaa}, [20]byte{0xbb}
+	root := "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ"
+	depl := signingauthority.RegistrationDeployment{Network: vrword.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: [20]byte{0: 0xff, 19: 3}}
+	standing := vrregistration.StandingDeployment{RootNetwork: 3, RootGenesis: vrword.Keccak([]byte("g")), Network: vrword.Word(depl.Network),
+		ChainID: vrword.Word(depl.ChainID), Registry: depl.Registry, Custody: [20]byte{0xc1}, Election: [20]byte{0xe1}}
+	entry := signingauthority.StandingAuthorization{Owner: owner, ID: 2, CustodyGeneration: 1, Version: 1, Action: vrregistration.StandingEnroll,
+		RootNodeID: root, RootKey: rootKey, Payee: payee}
+	f := newFixtureWith(t, nil, func(*types.RootTrustBaseV1) []signingauthority.Option {
+		return []signingauthority.Option{signingauthority.WithRegistrationPolicy(signingauthority.RegistrationPolicy{Deployment: depl, Standing: &standing,
+			StandingAuthorized: []signingauthority.StandingAuthorization{entry}})}
+	})
+	ctx := context.Background()
+	enrolled, pub, err := f.operator.Enrollment(ctx)
+	require.NoError(t, err)
+	req := signingauthority.StandingRequest{
+		Offer:        vrregistration.StandingOffer{Owner: owner, ID: 2, CustodyGeneration: 1, Version: 1, Action: vrregistration.StandingEnroll},
+		Registration: vrregistration.Registration{RootNodeID: root, RootKey: rootKey, EVMNodeID: enrolled.NodeID, EVMKey: pub, Payee: payee},
+	}
+	sig, err := f.operator.SignStanding(ctx, req)
+	require.NoError(t, err)
+	d := vrregistration.StandingDigest(standing, req.Offer, req.Registration)
+	got, err := signingfixture.RecoverPublicKey(d[:], append(append([]byte(nil), sig[:64]...), sig[64]-27))
+	require.NoError(t, err)
+	require.Equal(t, pub, got)
+
+	bad := req
+	bad.Offer.Nonce = 1
+	_, err = f.operator.SignStanding(ctx, bad)
+	require.ErrorIs(t, err, signingauthority.ErrRegistrationUnauthorized)
+	bad = req
+	bad.Registration.EVMNodeID = "16Uiu2HAkuu73o5uUd4euEixc7rfcx7ZvRwxcEGyF47xNKpAdwjJv"
+	_, err = f.operator.SignStanding(ctx, bad)
+	require.ErrorIs(t, err, signingauthority.ErrContextMismatch)
+
+	next := entry
+	next.Nonce = 1
+	other := standing
+	other.Election[0] ^= 1
+	require.ErrorIs(t, f.operator.ReloadStandingPolicy(ctx, other, nil), signingauthority.ErrRegistrationDeployment)
+	require.NoError(t, f.operator.ReloadStandingPolicy(ctx, standing, []signingauthority.StandingAuthorization{next}))
+	bad = req
+	bad.Offer.Nonce = 1
+	_, err = f.operator.SignStanding(ctx, bad)
+	require.NoError(t, err)
+	_, err = f.operator.SignStanding(ctx, req)
+	require.ErrorIs(t, err, signingauthority.ErrRegistrationUnauthorized, "the reload replaced the list")
+
+	client := f.admit(t)
+	for _, o := range []op{opSignStanding, opReloadStandingPolicy} {
+		answer, err := rawCall(t, f.clientDir, wireRequest{Version: protocolVersion, Op: uint64(o), Credential: client.ex.credential})
+		require.NoError(t, err)
+		require.Equal(t, errWrongEndpoint.Error(), answer.Refusal, o.String())
+	}
+}

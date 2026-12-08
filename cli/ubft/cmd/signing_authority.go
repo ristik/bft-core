@@ -72,6 +72,7 @@ Deployment order:
 	cmd.AddCommand(signingAuthorityReplaceSessionCmd(baseFlags))
 	cmd.AddCommand(signingAuthorityStatusCmd(baseFlags))
 	cmd.AddCommand(signingAuthorityRegistrationPolicyCmd(baseFlags))
+	cmd.AddCommand(signingAuthoritySignStandingCmd(baseFlags))
 	cmd.AddCommand(signingAuthorityPosPolicyCmd(baseFlags))
 	return cmd
 }
@@ -1061,6 +1062,12 @@ must equal the authority's pin (a policy for another deployment is refused), and
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "registration policy reloaded: %d authorized\n", len(policy.Authorized))
+			if policy.Standing != nil {
+				if err := operator.ReloadStandingPolicy(ctx, *policy.Standing, policy.StandingAuthorized); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "standing policy reloaded: %d authorized\n", len(policy.StandingAuthorized))
+			}
 			return nil
 		},
 	}

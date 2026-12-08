@@ -346,7 +346,7 @@ def check_shipped_ureth_flags(compose, path, n):
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
-             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None):
+             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
@@ -387,6 +387,9 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             if vr_authority_follow:
                 authority_flags += ['--follow-root-activations', vr_authority_follow,
                                     '--follow-client-credential', '/authority/client.cred']
+            if vr_standing:
+                # revision 4: the standing deployment the EVM key signs genesis standing consent under, pinned for the authority's lifetime
+                authority_flags += ['--registration-policy', '/authority/registration-policy.json']
         # One network namespace per validator ENTITY for its root and its shard node: the operator endpoints of both accept loopback peers only, so the existing
         # q3-readiness (which needs both) runs inside the entity's namespace. The holder owns the namespace and the DNS names, so recreating a root (the install
         # restart) or restarting the shard does not take the namespace down. Different entities stay in different namespaces; the authority (unix sockets), the
@@ -744,11 +747,20 @@ def main():
                     # the fail-stop marker (as the validator container writes it): this directory never runs a second authority lifetime;
                     # `ubft validator recover` requires it in the lost authority's preserved directory (#1286)
                     (auth/'lifetime').write_text('fail-stop\n')
+            vr_standing = a.vr_pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION
+            standing_sample = None
+            if vr_standing:
+                # #1511 Part C: every genesis seat's EVM key signs its standing statement inside its authority, under a standing deployment the
+                # authority pins at start; the custody and election it names are constants of the contracts build, read from a sample deployment
+                standing_sample = vr_genesis.pos_sample_deployment(a.pos_contracts.resolve(), home / 'standing-sample')
+                for i in range(1, a.validators+1):
+                    write(out/f'validator{i}/auth/registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, 3, root_genesis,
+                        standing_sample['custody'], standing_sample['election']))
             # the authorities are started from THIS compose and never recreated (their keys exist only in their memory): every argument their
             # entrypoint takes, the UTB lineage pin included, must be known here already (bft-core#1091: started without --lineage-utb-genesis,
             # every authority of a --utb generation refused the first activation); main() checks the final compose names the same entrypoints
             topology_options=dict(utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
-                utb_protocol_pin=protocol_pin,
+                utb_protocol_pin=protocol_pin,vr_standing=vr_standing,
                 require_certified_block_interval=bool(certified_interval_flags),
                 root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),block_interval_ms=a.block_interval_ms,
                 vr_pos=a.vr_pos,vr_authority_follow=vr_authority_follow,vr_paired_activation=vr_paired_activation,captcha_secret_file=secret,public_p2p_ip=a.public_p2p_ip)
@@ -777,6 +789,8 @@ def main():
                         '--lineage-utb-genesis','--vr-generation','--require-pos-policy'] if a.vr_pos else []
                     if protocol_pin is not None and not a.vr_pos:
                         vr_flags += ['--lineage-genesis-trust-base', str(home/'trust-base.json'), '--lineage-utb-genesis']
+                    if vr_standing:
+                        vr_flags += ['--registration-policy', str(auth/'registration-policy.json')]
                     proc=subprocess.Popen([ubft,'signing-authority','run','--home',str(auth),
                         '--client-socket',str(auth/'client.sock'),'--operator-socket',str(auth/'operator.sock'),
                         '--operator-credential',str(auth/'operator.cred'),'--authority-id',f'paired-evm-{i}',
@@ -858,9 +872,27 @@ def main():
                 genesis.reconcile(genesis.dir/'reconcile-full-shard-conf.json')
                 funded=json.loads((home/'funded.json').read_text())
                 write(home/'funded.json',pos.merge_alloc(funded,json.loads((genesis.dir/'genesis/alloc.json').read_text())))
+            def standing_evm(requests):
+                """Each authority's EVM key signs the genesis statement of its own seat: the operator authorizes exactly that offer (a policy
+                reload), then asks for the signature with the typed request; the proof files are the authorities' answers."""
+                offers=json.loads(Path(requests).read_text())
+                proofs=[]
+                for i in range(1,a.validators+1):
+                    auth=out/f'validator{i}/auth'
+                    write(auth/'registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, 3, root_genesis,
+                        standing_sample['custody'], standing_sample['election'], vr_genesis.standing_authorizations(offers, evms[i-1])))
+                    shutil.copy2(requests, auth/'standing-requests.json')
+                    if not a.offline_validation:
+                        for path in (auth/'registration-policy.json', auth/'standing-requests.json'): os.chown(path,10001,10001)
+                    operator=['--operator-socket',auth/'operator.sock','--operator-credential',auth/'operator.cred']
+                    authority(i,'registration-policy',*operator,'--policy',auth/'registration-policy.json')
+                    authority(i,'sign-standing',*operator,'--requests',auth/'standing-requests.json','--out',auth/'standing-proof.json')
+                    proofs.append(auth/'standing-proof.json')
+                return proofs
             if a.vr_pos:
                 identity, flags, vr_info=vr_genesis.compose_pos_genesis(a,ubft=ubft,home=home,network=out/'network',
-                    generation=out.name,roots=roots,evms=evms,root_genesis=root_genesis,funded=funded,flags=flags,bridge=bridge)
+                    generation=out.name,roots=roots,evms=evms,root_genesis=root_genesis,funded=funded,flags=flags,bridge=bridge,
+                    standing={'deployment': home/'standing-sample/out/deployment.json', 'sign_evm': standing_evm} if vr_standing else None)
             else:
                 identity=cli('engine-api','genesis','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--b1-profile',home/'b1-profile.json',
                     '--alloc-source',home/'funded.json','--out',home/'genesis.json','--full-shard-conf',home/'full-shard-conf.json',

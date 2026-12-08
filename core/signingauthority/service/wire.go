@@ -84,6 +84,10 @@ const (
 	opSetPosPolicy    op = 113
 	opPublishSession  op = 114
 	opPosPolicyStatus op = 115
+	// opSignStanding asks for the EVM key's signature of a standing-consent statement (#1511 Part C); opReloadStandingPolicy replaces the
+	// authorized standing offers. Operator channel only.
+	opSignStanding         op = 116
+	opReloadStandingPolicy op = 117
 )
 
 // MaxAdvanceProofBytes is the largest activation bundle one opAdvanceWithProof can carry: the frame less an allowance for the request's
@@ -106,7 +110,8 @@ func (o op) servedToPoP() bool { return o == opSignHandoffPoP }
 func (o op) servedToOperator() bool {
 	switch o {
 	case opReplaceSession, opStatus, opEnrollment, opCompleteEnrollment, opAdvanceEpoch, opSignHandoffPoP, opSignElectionPoP, opSignDelegationPossession,
-		opAdvanceWithProof, opSignRegistration, opReloadRegistrationPolicy, opSignPosPoP, opSetPosPolicy, opPublishSession, opPosPolicyStatus:
+		opAdvanceWithProof, opSignRegistration, opReloadRegistrationPolicy, opSignPosPoP, opSetPosPolicy, opPublishSession, opPosPolicyStatus,
+		opSignStanding, opReloadStandingPolicy:
 		return true
 	}
 	return false
@@ -154,6 +159,10 @@ func (o op) String() string {
 		return "sign-pos-pop"
 	case opSetPosPolicy:
 		return "set-pos-policy"
+	case opSignStanding:
+		return "sign-standing"
+	case opReloadStandingPolicy:
+		return "reload-standing-policy"
 	}
 	return fmt.Sprintf("unknown(%d)", uint64(o))
 }
@@ -358,6 +367,46 @@ type authorizedRegistration struct {
 	RootNodeID string
 	RootKey    []byte
 	Payee      []byte
+}
+
+// standingPayload is the structured request of opSignStanding: the offer and the registration it authorizes. The digest is computed by
+// the authority; the standing deployment is pinned there.
+type standingPayload struct {
+	_                 struct{} `cbor:",toarray"`
+	Owner             []byte
+	ID                uint64
+	CustodyGeneration uint64
+	Version           uint64
+	Nonce             uint64
+	Action            uint8
+	RootNodeID        string
+	RootKey           []byte
+	EVMNodeID         string
+	EVMKey            []byte
+	Payee             []byte
+}
+
+// standingPolicyPayload is the structured request of opReloadStandingPolicy: the standing deployment the list is for (expected to equal
+// the authority's pin) and the authorized offers.
+type standingPolicyPayload struct {
+	_                             struct{} `cbor:",toarray"`
+	RootNetwork                   uint64
+	RootGenesis, Network, ChainID []byte
+	Registry, Custody, Election   []byte
+	Authorized                    []authorizedStanding
+}
+
+type authorizedStanding struct {
+	_                 struct{} `cbor:",toarray"`
+	Owner             []byte
+	ID                uint64
+	CustodyGeneration uint64
+	Version           uint64
+	Nonce             uint64
+	Action            uint8
+	RootNodeID        string
+	RootKey           []byte
+	Payee             []byte
 }
 
 // delegationPayload is the structured request of opSignDelegationPossession: the admitDelegation payload and the election it is for.

@@ -47,6 +47,37 @@ func TestRegistrationPolicyFile(t *testing.T) {
 	require.Error(t, read(strings.Replace(policyJSON(""), `0x`+strings.Repeat("11", 32), `0x11`, 1)), "short network")
 }
 
+// The optional standing section pins the standing deployment of the same VR deployment and lists the standing offers.
+func TestRegistrationPolicyFileStandingSection(t *testing.T) {
+	standing := `,"standing":{"rootNetwork":3,"rootGenesis":"0x` + strings.Repeat("22", 32) + `","custody":"0x00000000000000000000000000000000000000c1",` +
+		`"election":"0x00000000000000000000000000000000000000e1","authorized":[{"action":"enroll","owner":"0x00000000000000000000000000000000000000aa",` +
+		`"id":4,"custodyGeneration":1,"version":1,"nonce":0,"rootNodeId":"r","rootKey":"` + policyKey + `","payee":"0x00000000000000000000000000000000000000bb"}]}}`
+	write := func(content string) string {
+		p := filepath.Join(t.TempDir(), "policy.json")
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+		return p
+	}
+	body := strings.TrimSuffix(policyJSON(""), "}") + standing
+	got, err := readRegistrationPolicy(write(body))
+	require.NoError(t, err)
+	require.NotNil(t, got.Standing)
+	require.Equal(t, uint64(3), got.Standing.RootNetwork)
+	require.Equal(t, vrword.Word(got.Deployment.Network), got.Standing.Network)
+	require.Equal(t, got.Deployment.Registry, got.Standing.Registry)
+	require.Equal(t, [20]byte{19: 0xe1}, [20]byte(got.Standing.Election))
+	require.Len(t, got.StandingAuthorized, 1)
+	require.Equal(t, vrregistration.StandingEnroll, got.StandingAuthorized[0].Action)
+	require.EqualValues(t, 4, got.StandingAuthorized[0].ID)
+
+	_, err = readRegistrationPolicy(write(strings.Replace(body, `"action":"enroll"`, `"action":"pause"`, 1)))
+	require.Error(t, err, "pause is the owner's own transaction, not a service-key statement")
+	_, err = readRegistrationPolicy(write(strings.Replace(body, `"rootGenesis":"0x`+strings.Repeat("22", 32), `"rootGenesis":"0x22`, 1)))
+	require.Error(t, err, "short root genesis")
+	nopolicy, err := readRegistrationPolicy(write(policyJSON("")))
+	require.NoError(t, err)
+	require.Nil(t, nopolicy.Standing)
+}
+
 // A config naming both holders of the EVM key is refused.
 func TestValidatorConfigRefusesBothEVMHolders(t *testing.T) {
 	home := t.TempDir()
