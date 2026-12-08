@@ -152,7 +152,8 @@ func (f *txFlags) checkEnrollment(ctx context.Context, w io.Writer, v *loadedVal
 
 func (f *txFlags) add(cmd *cobra.Command) {
 	f.validatorFlags.add(cmd)
-	cmd.Flags().BoolVar(&f.DryRun, "dry-run", false, "build, decode and simulate the transactions, send nothing")
+	cmd.Flags().BoolVar(&f.DryRun, "dry-run", false, "build, decode and simulate the transactions, send nothing (a step that would ask a signing authority for a signature "+
+		"that can change its policy is shown without a simulation)")
 	cmd.Flags().DurationVar(&f.Wait, "wait", 2*time.Minute, "how long to wait for each receipt (with `exit --check-stop`: keep asking for this long; the flag is not passed, one check)")
 	cmd.Flags().StringVar(&f.RetiredRootKeys, "retired-root-keys", "", "the release's published retired-root-keys.json: refuse a root signing key of an earlier root history (a root key signs one root history only, #1297); apply and rotate default to "+releaseRetiredRootKeys+" under the validator home when it exists")
 	cmd.Flags().BoolVar(&f.NoRetiredRootKeys, "no-retired-root-keys", false, "apply and rotate: do not read the release's shipped retired-root-keys list (an explicit --retired-root-keys is still checked)")
@@ -164,6 +165,9 @@ type step struct {
 	tx   vrclient.Tx
 	// note explains a step that cannot be simulated yet (it depends on an earlier step).
 	note string
+	// guard, when set, is checked once more right before the step is sent: a rule that a contract does not enforce itself (a frozen result the
+	// replacement must not overwrite) is read again at the latest state the CLI can see, not only when the plan was made.
+	guard func(context.Context) error
 }
 
 // runSteps previews each step and, unless dry, sends it. after is called with each receipt (apply reads the new id from it) and may
@@ -196,6 +200,11 @@ func runStepsAs(ctx context.Context, base error, w io.Writer, s vrclient.Sender,
 		}
 		if dry {
 			continue
+		}
+		if st.guard != nil {
+			if err := st.guard(ctx); err != nil {
+				return fmt.Errorf("%w: %s: %w", base, st.what, err)
+			}
 		}
 		h, r, err := s.Send(ctx, p)
 		if err != nil {

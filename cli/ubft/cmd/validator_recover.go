@@ -29,7 +29,7 @@ const authorityLifetimeMarker = "lifetime"
 type custodyPosition = vrclient.CustodyPosition
 
 // posBindingState is what a PoS key change decides from: custody's position and exclusion, the election's delegation at custody's
-// generation and its open result, and VR's identity (current and staged bindings).
+// generation and its open result, and VR's identity (current and staged bindings) and standing state, all read at one block.
 type posBindingState struct {
 	ID              uint64
 	Position        custodyPosition
@@ -39,6 +39,11 @@ type posBindingState struct {
 	Identity        vrclient.IdentityView
 	OpenResult      [32]byte
 	Frozen          []vrclient.FrozenMember
+	// Standing is VR's standing state at the same block and StandingGeneration the custody generation of the offer it counts as previous.
+	// A new offer is bound to them (#1558 review): a stage that lands between this read and the send leaves the offer stale, so the registry
+	// refuses it instead of replacing the binding that stage wrote.
+	Standing           vrclient.StandingState
+	StandingGeneration uint64
 }
 
 // posKeyChange is the plan: which of the two transactions are still to send.
@@ -111,16 +116,11 @@ func planPosKeyChange(st posBindingState, operator common.Address, want vrclient
 	p.Admit = !sameDelegation(st.Delegation, delegationOf(want))
 	stagedMatches := staged && vrclient.BindingMatches(idn.Staged, want)
 	p.Stage = (!installed && !stagedMatches) || !consent
-	if p.Stage && staged && !stagedMatches {
-		// replacing a staged binding a live frozen result captured would leave that member unservable (the adapter serves the frozen hash)
-		if st.OpenResult != ([32]byte{}) {
-			sh := delegationBindingHash(st.ID, pos.Generation, delegationOfBinding(idn.Staged))
-			for _, f := range st.Frozen {
-				if f.Id == st.ID && f.BindingHash == sh {
-					return posKeyChange{}, fmt.Errorf("%w: the open result %x froze identity %d's staged binding %x: replacing it would make that member unservable; wait until the result is published and acknowledged, rejected or recovered",
-						ErrValidator, st.OpenResult, st.ID, idn.StagedRef)
-				}
-			}
+	// any offer that supersedes a staged binding must not overwrite one a live frozen result captured (the adapter serves the frozen hash), also when
+	// the offer only re-states the same words for a new custody generation
+	if p.Stage {
+		if err := frozenStagedError(st); err != nil {
+			return posKeyChange{}, err
 		}
 	}
 	if p.Stage && staged && !stagedMatches && !replaceStaged {
@@ -128,6 +128,23 @@ func planPosKeyChange(st posBindingState, operator common.Address, want vrclient
 			"or pass --replace-staged to replace it with this configuration's", ErrValidator, st.ID, idn.StagedRef)
 	}
 	return p, nil
+}
+
+// frozenStagedError refuses replacing a staged binding that a live frozen result captured: the adapter serves the frozen binding hash, so the
+// member would become unservable. The check runs when the plan is made and again right before the replacement is sent (step.guard): the registry
+// checks the owner of the flag but not the frozen result when it writes stagedRef, so a freeze that lands after the plan must still stop the send.
+func frozenStagedError(st posBindingState) error {
+	if st.OpenResult == ([32]byte{}) || st.Identity.StagedRef == ([32]byte{}) {
+		return nil
+	}
+	sh := delegationBindingHash(st.ID, st.Position.Generation, delegationOfBinding(st.Identity.Staged))
+	for _, f := range st.Frozen {
+		if f.Id == st.ID && f.BindingHash == sh {
+			return fmt.Errorf("%w: the open result %x froze identity %d's staged binding %x: replacing it would make that member unservable; "+
+				"wait until the result is published and acknowledged, rejected or recovered", ErrValidator, st.OpenResult, st.ID, st.Identity.StagedRef)
+		}
+	}
+	return nil
 }
 
 // certifiedClient reads at the RPC's finalized block (the certified state), pinned by hash.
@@ -162,11 +179,13 @@ func (r *posKeyChangeRun) latestSnapshot(ctx context.Context) (posBindingState, 
 	}
 	c := *r.ch.vr
 	c.Block, c.BlockHash, c.Canonical = "", b.Hash.Hex(), true
-	return readPosBindingState(ctx, &c, r.custody, r.election, r.id)
+	return readPosBindingState(ctx, &c, r.custody, r.election, r.id, r.standing)
 }
 
-// readPosBindingState reads the state a key change decides from, through c (certified, or latest after a confirmed transaction).
-func readPosBindingState(ctx context.Context, c *vrclient.Client, custody, election common.Address, id uint64) (posBindingState, error) {
+// readPosBindingState reads the state a key change decides from, through c (certified, or latest after a confirmed transaction). standing
+// also reads VR's standing state and the generation of the offer it counts as previous, at the same pinned block, because the offer a key
+// change builds must be bound to them.
+func readPosBindingState(ctx context.Context, c *vrclient.Client, custody, election common.Address, id uint64, standing bool) (posBindingState, error) {
 	st := posBindingState{ID: id}
 	if err := c.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &st.Position, id); err != nil {
 		return st, err
@@ -193,6 +212,18 @@ func readPosBindingState(ctx context.Context, c *vrclient.Client, custody, elect
 	var err error
 	if st.Identity, err = c.Identity(ctx, id); err != nil {
 		return st, err
+	}
+	if standing {
+		if st.Standing, err = c.StandingState(ctx, id); err != nil {
+			return st, err
+		}
+		if st.Standing.Version != 0 {
+			prev, err := c.StandingOffer(ctx, id, st.Standing.Version)
+			if err != nil {
+				return st, err
+			}
+			st.StandingGeneration = prev.CustodyGeneration
+		}
 	}
 	if st.OpenResult, err = c.OpenResult(ctx, election); err != nil {
 		return st, err
@@ -251,7 +282,7 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := readPosBindingState(ctx, cert, r.custody, r.election, r.id)
+	st, err := readPosBindingState(ctx, cert, r.custody, r.election, r.id, r.standing)
 	if err != nil {
 		return err
 	}
@@ -323,6 +354,9 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	// admit runs once VR's binding is in place: a fresh read that already holds the pair skips everything; otherwise it pins the new key's
 	// authority (when asked; the pin may wait for the authority's verification), reads both contracts again, skips a pair that landed
 	// meanwhile, and builds the delegation from that read: signed (op 108) for custody's current generation and nonces only
+	// signsPos says whether admitStep asks the new key for its signature: a dry run asks a signing authority for none (that request can verify and
+	// install its pending P85 pin, and reloads its authorization), while a plain key file signs locally; the preview says it was not simulated
+	signsPos := !r.dry || r.next.EVMAuth == nil
 	admit := func() ([]step, error) {
 		now, err := r.latestSnapshot(ctx)
 		if err != nil {
@@ -359,7 +393,7 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 		if _, err := planPosKeyChange(now, operator, r.want, r.evmOnly, true, r.replaceStaged); err != nil {
 			return nil, err
 		}
-		s, err := r.admitStep(ctx, now)
+		s, err := r.admitStep(ctx, now, signsPos)
 		if err != nil {
 			return nil, err
 		}
@@ -371,7 +405,7 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 		if recoveredProposal {
 			steps = append(steps, step{what: fmt.Sprintf("confirm the binding proposal for identity %d", r.id), tx: proposalTx})
 		} else {
-			s, err := r.stageStep(ctx, latest.Position.Generation)
+			s, err := r.stageStep(ctx, latest)
 			if err != nil {
 				return err
 			}
@@ -429,8 +463,10 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	return runSteps(ctx, w, r.sender, r.dry, steps, after)
 }
 
-// admitStep is ElectionPolicy.admitDelegation of the new words at custody's generation, signed by the operator and the new EVM key.
-func (r *posKeyChangeRun) admitStep(ctx context.Context, st posBindingState) (step, error) {
+// admitStep is ElectionPolicy.admitDelegation of the new words at custody's generation, signed by the operator and the new EVM key. sign false is
+// a dry run: the digest is read and the operator's local signature made, but the new EVM key is asked for nothing, and the step is displayed
+// without a simulation (empty possession signature).
+func (r *posKeyChangeRun) admitStep(ctx context.Context, st posBindingState, sign bool) (step, error) {
 	var network [32]byte
 	if err := r.ch.vr.CallPos(ctx, r.custody, vrclient.CustodyABI, "network", &network); err != nil {
 		return step{}, err
@@ -441,7 +477,7 @@ func (r *posKeyChangeRun) admitStep(ctx context.Context, st posBindingState) (st
 	if err := r.ch.vr.CallPos(ctx, r.election, vrclient.PosElectionABI, "delegationDigest", &digest, req); err != nil {
 		return step{}, err
 	}
-	ownerSig, evmSig, err := signDelegation(ctx, r.ch, r.election, network, r.next, req, digest)
+	ownerSig, evmSig, err := signDelegation(ctx, r.ch, r.election, network, r.next, req, digest, sign)
 	if err != nil {
 		return step{}, err
 	}
@@ -449,15 +485,23 @@ func (r *posKeyChangeRun) admitStep(ctx context.Context, st posBindingState) (st
 	if err != nil {
 		return step{}, err
 	}
-	return step{what: fmt.Sprintf("admit identity %d's delegation to the new EVM key at custody generation %d (it fences the old key)", r.id, req.Generation),
-		tx: generationTx(r.election, data, r.custody, r.id, req.Generation, false)}, nil
+	s := step{what: fmt.Sprintf("admit identity %d's delegation to the new EVM key at custody generation %d (it fences the old key)", r.id, req.Generation),
+		tx: generationTx(r.election, data, r.custody, r.id, req.Generation, false)}
+	if !sign {
+		s.note = "a dry run asks the new signing authority for no possession signature: that request can verify and install its pending P85 pin, " +
+			"so the delegation is read and the operator key signs, and the transaction is not simulated"
+	}
+	return s, nil
 }
 
 // signDelegation signs an admitDelegation request: the operator key, and the EVM key (the authority recomputes the digest and must agree).
 func signDelegation(ctx context.Context, ch *validatorChain, election common.Address, network [32]byte, keys *validatorKeys, req vrclient.DelegationRequest,
-	digest [32]byte) (ownerSig, evmSig []byte, err error) {
+	digest [32]byte, sign bool) (ownerSig, evmSig []byte, err error) {
 	if ownerSig, err = vrclient.SignDigest(keys.Operator, digest); err != nil {
 		return nil, nil, err
+	}
+	if !sign {
+		return ownerSig, nil, nil // a dry run asks the new key for nothing
 	}
 	if keys.EVMAuth != nil {
 		var chainWord [32]byte
@@ -477,12 +521,15 @@ func signDelegation(ctx context.Context, ch *validatorChain, election common.Add
 	return ownerSig, evmSig, err
 }
 
-// stageStep is VR.proposeBinding of the new words at VR's current binding nonce (read when the step is built).
-func (r *posKeyChangeRun) stageStep(ctx context.Context, generation uint64) (step, error) {
+// stageStep is VR.proposeBinding of the new words: a standing offer bound to the standing state of the snapshot the plan was made from, or the
+// binding proposal at VR's binding nonce read when the step is built (its nonce makes a concurrent proposal refuse the transaction).
+func (r *posKeyChangeRun) stageStep(ctx context.Context, snapshot posBindingState) (step, error) {
+	generation := snapshot.Position.Generation
 	if r.standing {
 		// a dry run signs with local key files only (and simulates the offer): an authority's signature reloads its standing authorization
 		sign := !r.dry || r.next.EVMAuth == nil
-		data, st, err := standingOfferData(ctx, r.ch, r.next, r.sender.From(), r.custody, r.election, r.id, generation, r.want, sign)
+		data, st, err := standingOfferData(ctx, r.ch, r.next, r.sender.From(), r.custody, r.election, r.id, generation,
+			snapshot.Standing, snapshot.StandingGeneration, r.want, sign)
 		if err != nil {
 			return step{}, err
 		}
@@ -491,6 +538,11 @@ func (r *posKeyChangeRun) stageStep(ctx context.Context, generation uint64) (ste
 			tx: generationTx(r.ch.vr.Registry, data, r.custody, r.id, generation, false)}
 		if !sign {
 			s.note = "a dry run checks read-only that every key would sign (the authority's readiness, the transport key file) and asks the authority for no signature: signing reloads its standing authorization"
+		}
+		// the registry checks no frozen result when it writes stagedRef, so an offer that supersedes a staged binding is guarded again at the send
+		// (#1558 review)
+		if snapshot.Identity.StagedRef != ([32]byte{}) {
+			s.guard = r.replaceGuard(snapshot)
 		}
 		return s, nil
 	}
@@ -514,8 +566,33 @@ func (r *posKeyChangeRun) stageStep(ctx context.Context, generation uint64) (ste
 	if err != nil {
 		return step{}, err
 	}
-	return step{what: fmt.Sprintf("stage the identical binding for identity %d in VR (binding nonce %d)", r.id, idn.BindingNonce),
-		tx: generationTx(r.ch.vr.Registry, data, r.custody, r.id, generation, false)}, nil
+	s := step{what: fmt.Sprintf("stage the identical binding for identity %d in VR (binding nonce %d)", r.id, idn.BindingNonce),
+		tx: generationTx(r.ch.vr.Registry, data, r.custody, r.id, generation, false)}
+	if snapshot.Identity.StagedRef != ([32]byte{}) {
+		s.guard = r.replaceGuard(snapshot)
+	}
+	return s, nil
+}
+
+// replaceGuard is the execution-time half of the replacement rules: immediately before the replacement is sent it reads the latest state again and
+// refuses if the staged binding is frozen now, or (under standing consent) if another offer landed since the snapshot the offer was built from.
+// Nothing else is guarded: every other offer is already bound to the snapshot's standing state, and a stage landing after it leaves the offer stale,
+// which the registry refuses.
+// A freeze that lands after this read can still precede the transaction's inclusion: the registry does not consult the frozen result when it writes
+// stagedRef, so this is the latest check the CLI can make on its side of the boundary.
+func (r *posKeyChangeRun) replaceGuard(snapshot posBindingState) func(context.Context) error {
+	return func(ctx context.Context) error {
+		now, err := r.latestSnapshot(ctx)
+		if err != nil {
+			return err
+		}
+		if r.standing && (now.Standing.Version != snapshot.Standing.Version || now.Standing.Nonce != snapshot.Standing.Nonce) {
+			return fmt.Errorf("%w: VR's standing state changed after this offer was built (version %d, nonce %d; the offer is for version %d, nonce %d): "+
+				"another offer landed meanwhile, so stop and re-run", ErrValidator, now.Standing.Version, now.Standing.Nonce,
+				snapshot.Standing.Version, snapshot.Standing.Nonce)
+		}
+		return frozenStagedError(now)
+	}
 }
 
 // ---- recover -----------------------------------------------------------------------------------------------------------------------------
@@ -547,7 +624,10 @@ holds its key is refused. These checks do not prove the key is lost: confirm the
 Then VR.proposeBinding stages the new words for the next election; after it confirms, --pin-pos-policy pins the fresh authority to the
 identity (the authority verifies that VR's binding names its node and key), and ElectionPolicy.admitDelegation of the identical words,
 confirmed, fences the old key from later snapshots. Until then an election can still freeze the old key: keep the old authority stopped.
-A re-run re-reads both contracts and skips what is confirmed. A staged binding that an open result froze is not replaced.
+The fresh authority must accept the pin: one running with a configured P85 source needs --pin-pos-policy exactly as --require-pos-policy
+does, and one whose existing pin names another deployment or identity is refused before anything is sent (its first pin is final).
+A re-run re-reads both contracts and skips what is confirmed. A staged binding that an open result froze is not replaced, also when the
+freeze lands after the plan: the replacement is checked again just before it is sent.
 Root-key loss is refused: take the exit path. Start the node on the new authority, then follow the election and the boundary.`,
 		RunE: func(cmd *cobra.Command, _ []string) error { return validatorRecover(cmd, f) },
 	}
@@ -590,12 +670,14 @@ func checkFailStop(oldHome, newSocket string) error {
 	return nil
 }
 
-// checkOldAuthorityGone refuses when the configured (old) authority still answers and holds its key: that is a live authority, use rotate.
-func checkOldAuthorityGone(ctx context.Context, old *evmAuthority) error {
+// checkOldAuthorityGone refuses when the configured (old) authority still answers and holds its key: that is a live authority, use rotate. It asks
+// the endpoint with the surviving credential and needs no node info for it, so a broken volume whose node info was lost is still probed: the
+// fail-stop marker is written before the authority starts, so a missing node info says nothing about the key being gone.
+func checkOldAuthorityGone(ctx context.Context, old *evmAuthorityConfig) error {
 	if old == nil {
 		return nil
 	}
-	op, err := openOperator(old.cfg.Socket, old.cfg.Credential)
+	op, err := openOperator(old.Socket, old.Credential)
 	if err != nil {
 		return nil // unreachable: the marker decides
 	}
@@ -606,7 +688,7 @@ func checkOldAuthorityGone(ctx context.Context, old *evmAuthority) error {
 	if err != nil || st.KeyLost || st.Faulted {
 		return nil
 	}
-	return fmt.Errorf("%w: the configured authority at %s still answers and holds its key: this is not an authority loss (use `validator rotate`)", ErrValidator, old.cfg.Socket)
+	return fmt.Errorf("%w: the configured authority at %s still answers and holds its key: this is not an authority loss (use `validator rotate`)", ErrValidator, old.Socket)
 }
 
 func validatorRecover(cmd *cobra.Command, f *recoverFlags) error {
@@ -639,7 +721,7 @@ func validatorRecover(cmd *cobra.Command, f *recoverFlags) error {
 	if err := checkFailStop(v.abs(f.OldAuthorityHome), socket); err != nil {
 		return err
 	}
-	if err := checkOldAuthorityGone(ctx, keys.EVMAuth); err != nil {
+	if err := checkOldAuthorityGone(ctx, keys.OldAuthority); err != nil {
 		return err
 	}
 	next := *keys
@@ -696,12 +778,14 @@ func runPosKeyChange(ctx context.Context, w io.Writer, v *loadedValidator, next 
 	if !have {
 		return fmt.Errorf("%w: the operator account owns no VR identity (run `ubft validator apply`)", ErrValidator)
 	}
-	if next.EVMAuth != nil && pin == nil {
+	// the authority's P85 scope is checked before anything is staged, with and without a pin template: a pin its own (final) pin conflicts with, or a
+	// required pin it does not hold, would only surface at the delegation's possession, after the binding had claimed the new keys
+	if next.EVMAuth != nil {
 		var network [32]byte
 		if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "network", &network); err != nil {
 			return err
 		}
-		if err := checkPosScopeBeforeStaging(ctx, next.EVMAuth, false, id, network, vrword.U64(ch.chainID.Uint64()), election); err != nil {
+		if err := checkPosScopeBeforeStaging(ctx, next.EVMAuth, pin, id, network, vrword.U64(ch.chainID.Uint64()), election); err != nil {
 			return err
 		}
 	}

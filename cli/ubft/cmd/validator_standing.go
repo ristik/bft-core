@@ -299,8 +299,12 @@ func (k *validatorKeys) standingReady(ctx context.Context, d vrregistration.Stan
 // Everything a signature needs is checked read-only first (standingReady: the authority's answer, the transport key file). Only sign asks
 // for the signatures; an authority's signature reloads its standing authorization, so a dry run against one passes sign false and gets the
 // calldata with empty proofs, for display only.
+//
+// state and previous are VR's standing state and the generation of the offer it counts as previous, read by the caller at the same block as the
+// decision to replace a staged binding: the offer is derived from exactly that state, so a stage that lands after it makes the offer stale and
+// the registry refuses it, instead of replacing the binding that stage wrote (#1558 review).
 func standingOfferData(ctx context.Context, ch *validatorChain, keys *validatorKeys, owner, custody, election common.Address, id, custodyGeneration uint64,
-	r vrclient.Registration, sign bool) ([]byte, vrclient.StandingStatement, error) {
+	state vrclient.StandingState, previous uint64, r vrclient.Registration, sign bool) ([]byte, vrclient.StandingStatement, error) {
 	var st vrclient.StandingStatement
 	d, err := ch.vr.StandingDeployment(ctx)
 	if err != nil {
@@ -312,18 +316,6 @@ func standingOfferData(ctx context.Context, ch *validatorChain, keys *validatorK
 	}
 	if err := checkStandingDeployment(d, custody, election, network, vrword.U64(ch.chainID.Uint64())); err != nil {
 		return nil, st, err
-	}
-	state, err := ch.vr.StandingState(ctx, id)
-	if err != nil {
-		return nil, st, err
-	}
-	var previous uint64
-	if state.Version != 0 {
-		prev, err := ch.vr.StandingOffer(ctx, id, state.Version)
-		if err != nil {
-			return nil, st, err
-		}
-		previous = prev.CustodyGeneration
 	}
 	offer, err := vrclient.NextStandingOffer(owner, id, custodyGeneration, state, previous)
 	if err != nil {

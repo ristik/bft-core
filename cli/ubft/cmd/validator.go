@@ -373,6 +373,9 @@ type validatorKeys struct {
 	EVMAuth *evmAuthority
 	// EVMTransport is the EVM shard node's transport key when EVMAuth holds the signing key (nil when not configured).
 	EVMTransport *KeyConf
+	// OldAuthority is the configured authority endpoint as far as a recovery needs it (socket and credential), also when its node info is gone:
+	// the probe asks that endpoint whether it answers and holds its key, and needs no node info to do it.
+	OldAuthority *evmAuthorityConfig
 	Ureth        *ecdsa.PrivateKey
 	Operator     *ecdsa.PrivateKey
 }
@@ -453,6 +456,10 @@ func (v *loadedValidator) loadKeys(lostEVM bool) (*validatorKeys, error) {
 	}
 	if a := v.cfg.EVMAuthority; a != nil {
 		ac := evmAuthorityConfig{Socket: v.abs(a.Socket), Credential: v.abs(a.Credential), NodeInfo: v.abs(a.NodeInfo)}
+		// the endpoint survives its node info (and the node info is the file most likely lost with a broken volume): a recovery still probes it
+		if ac.Socket != "" && ac.Credential != "" {
+			k.OldAuthority = &ac
+		}
 		if k.EVMAuth, err = loadEVMAuthority(ac); err != nil {
 			if lostEVM {
 				k.EVMAuth = nil

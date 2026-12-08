@@ -72,6 +72,9 @@ type PosPolicyStatus struct {
 	Scope *PosPolicy `cbor:"scope,omitempty"`
 	// Required: the authority runs with WithRequirePosPolicy, so it signs no P85 possession until a pin is verified
 	Required bool `cbor:"required,omitempty"`
+	// Source: a P85 deployment source is configured, which requires a verified pin just as WithRequirePosPolicy does (checkPosScope): an
+	// operator that only looks at Required would stage a key whose possession the authority then refuses
+	Source bool `cbor:"source,omitempty"`
 }
 
 // PosPolicyStatus reports the pin without starting verification or exposing mutable authority state.
@@ -81,12 +84,12 @@ func (a *Authority) PosPolicyStatus() PosPolicyStatus {
 	switch {
 	case a.pos != nil:
 		scope := a.pos.clone()
-		return PosPolicyStatus{State: "verified", Scope: &scope, Required: a.requirePos}
+		return PosPolicyStatus{State: "verified", Scope: &scope, Required: a.requirePos, Source: a.posSource != nil}
 	case a.posWant != nil:
 		scope := a.posWant.clone()
-		return PosPolicyStatus{State: "pending", Scope: &scope, Required: a.requirePos}
+		return PosPolicyStatus{State: "pending", Scope: &scope, Required: a.requirePos, Source: a.posSource != nil}
 	default:
-		return PosPolicyStatus{State: "none", Required: a.requirePos}
+		return PosPolicyStatus{State: "none", Required: a.requirePos, Source: a.posSource != nil}
 	}
 }
 
@@ -135,12 +138,16 @@ func sameIDs(a, b []uint64) bool {
 
 // compatible reports whether two pins can name the same scope: the same ids, and no field both state differently (a zero field is
 // one to derive).
-func (p PosPolicy) compatible(q PosPolicy) bool {
+// Compatible reports whether two pins name the same deployment and identity set, treating an empty field as not yet derived. It is the rule the
+// authority's first pin is final under: a second pin that is not Compatible with the verified or pending one is ErrPosPolicyConflict.
+func (p PosPolicy) Compatible(q PosPolicy) bool {
 	return sameIDs(p.IDs, q.IDs) &&
 		(p.Network == [32]byte{} || q.Network == [32]byte{} || p.Network == q.Network) &&
 		(p.ChainID == [32]byte{} || q.ChainID == [32]byte{} || p.ChainID == q.ChainID) &&
 		(p.Election == [20]byte{} || q.Election == [20]byte{} || p.Election == q.Election)
 }
+
+func (p PosPolicy) compatible(q PosPolicy) bool { return p.Compatible(q) }
 
 func (p PosPolicy) clone() PosPolicy {
 	p.IDs = slices.Clone(p.IDs)

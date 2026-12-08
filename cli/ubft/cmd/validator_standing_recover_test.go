@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"crypto"
 	"fmt"
 	"os"
@@ -155,7 +156,7 @@ type freshStandingAuthority struct {
 	info   string
 }
 
-func newFreshStandingAuthority(t *testing.T) *freshStandingAuthority {
+func newFreshStandingAuthority(t *testing.T, extra ...signingauthority.Option) *freshStandingAuthority {
 	t.Helper()
 	f := newRecoverFixture(t)
 	tb := newAuthorityTrustBase(t)
@@ -174,7 +175,7 @@ func newFreshStandingAuthority(t *testing.T) *freshStandingAuthority {
 	src := &chainPosSource{chain: f.chain, view: signingauthority.PosDeploymentView{Network: network, ChainID: vrword.U64(3), Election: [20]byte(election)}}
 	a, socket, cred, info := startAuthorityHandle(t, tb, nk.NodeID, signingauthority.RegistrationPolicy{
 		Deployment: signingauthority.RegistrationDeployment{Network: network, ChainID: vrword.U64(3), Registry: vrclient.DefaultRegistry}, Standing: &depl,
-	}, signingauthority.WithLineage(tb, false), signingauthority.WithPosSource(src, 3), signingauthority.WithRequirePosPolicy())
+	}, append([]signingauthority.Option{signingauthority.WithLineage(tb, false), signingauthority.WithPosSource(src, 3)}, extra...)...)
 	pin := writePin(t, fmt.Sprintf(`{"network":"0x%x","chainId":3,"election":"%s"}`, network, election.Hex()))
 	args := []string{"recover", "--id", fmt.Sprint(f.id), "--old-authority-home", f.marker, "--new-evm-authority-socket", socket,
 		"--new-evm-authority-credential", cred, "--new-evm-node-info", info}
@@ -184,7 +185,7 @@ func newFreshStandingAuthority(t *testing.T) *freshStandingAuthority {
 // Recover onto a fresh signing authority under standing consent: the authority's EVM signature (an exact per-offer standing reload within
 // its pinned deployment) and the new shard node's transport key from --new-evm-transport-keys; without that file nothing is sent.
 func TestValidatorRecoverOntoAFreshAuthorityUnderStandingConsent(t *testing.T) {
-	g := newFreshStandingAuthority(t)
+	g := newFreshStandingAuthority(t, signingauthority.WithRequirePosPolicy())
 	f, nk := g.recoverFixture, struct{ NodeID string }{g.nodeID}
 	socket, cred, info := g.socket, g.cred, g.info
 	args := append(g.args, "--pin-pos-policy", g.pin)
@@ -228,7 +229,7 @@ func TestValidatorRotateUnderStandingConsent(t *testing.T) {
 // #1558 review: a new key's authority that requires a P85 pin (--require-pos-policy) refuses the delegation's possession without one; recover
 // finds that out before the offer stages anything (the offer would claim the new keys for good).
 func TestValidatorRecoverRefusesAMissingRequiredPinBeforeStaging(t *testing.T) {
-	g := newFreshStandingAuthority(t)
+	g := newFreshStandingAuthority(t, signingauthority.WithRequirePosPolicy())
 	out, err := runValidator(t, g.home, append(g.args, "--new-evm-transport-keys", g.newEVM)...)
 	require.ErrorContains(t, err, "requires a P85 pin (--require-pos-policy)", out)
 	require.Zero(t, g.chain.Sends())
@@ -237,7 +238,7 @@ func TestValidatorRecoverRefusesAMissingRequiredPinBeforeStaging(t *testing.T) {
 // #1558 review, P3: a dry run against a signing authority asks it for no standing signature, so it reloads no standing authorization: an
 // authorization loaded beforehand still signs afterwards. A missing transport key is found read-only, before the authority is asked.
 func TestValidatorRecoverDryRunLeavesTheAuthorityPolicy(t *testing.T) {
-	g := newFreshStandingAuthority(t)
+	g := newFreshStandingAuthority(t, signingauthority.WithRequirePosPolicy())
 	sa, err := loadEVMAuthority(evmAuthorityConfig{Socket: g.socket, Credential: g.cred, NodeInfo: g.info})
 	require.NoError(t, err)
 	r := vrregistration.Registration{RootNodeID: g.want.RootNodeID, RootKey: g.want.RootKey, EVMNodeID: g.nodeID, EVMKey: sa.Public(), Payee: g.want.Payee}
@@ -334,4 +335,90 @@ func TestValidatorRecoverWithoutTheOldEVMKeyFile(t *testing.T) {
 	require.Equal(t, 2, f.chain.Sends(), out)
 	out, err = runValidator(t, f.home, "rotate", "--id", fmt.Sprint(f.id), "--new-evm-keys", f.newEVM)
 	require.ErrorContains(t, err, "EVM shard node keys", out, "outside recovery the configured keys are still required")
+}
+
+// #1558 review, P2: the offer is bound to the standing state of the snapshot the replacement guard checked. Another workflow's offer mining after that
+// read leaves this offer stale, and the registry refuses it; an offer built from a fresh nonce would replace the binding that other offer wrote.
+func TestValidatorRecoverBindsTheOfferToTheCheckedSnapshot(t *testing.T) {
+	f := standingRecoverFixture(t)
+	var snapshots int
+	f.chain.With(func(c *vrfake.Chain) {
+		c.AfterCall = func(c *vrfake.Chain, to ethcommon.Address, data []byte, _ ethcommon.Hash) {
+			if to != c.Election || !bytes.HasPrefix(data, vrclient.PosPublishABI.Methods["openResult"].ID) {
+				return
+			}
+			// the certified preflight's snapshot reads first, the plan's latest snapshot second; the concurrent offer lands right after the plan
+			// has read the standing state it will build the offer from
+			if snapshots++; snapshots != 2 {
+				return
+			}
+			c.MoveHeadLocked(func(c *vrfake.Chain) {
+				c.StandingStates[f.id] = &vrclient.StandingState{Version: 2, Nonce: 2, Current: 1, Staged: 2, FirstEligible: 1}
+				c.StandingOffers[f.id][2] = vrclient.StandingOfferView{CustodyGeneration: 1}
+			})
+		}
+	})
+	out, err := f.recover(t)
+	require.ErrorContains(t, err, "would be refused", out)
+	require.Zero(t, f.chain.Sends(), "the stale offer was not sent")
+}
+
+// #1558 review, P2: the registry does not consult the frozen result when it writes stagedRef, so the exclusion is enforced again at the send. A freeze
+// of exactly the staged binding that lands after the plan stops the replacement before it is sent, so the frozen member stays servable.
+func TestValidatorRecoverRechecksTheFrozenStagedBindingBeforeTheSend(t *testing.T) {
+	f := standingRecoverFixture(t)
+	other := filepath.Join(t.TempDir(), "keys.json")
+	_, _, err := ensureKeyConf(other)
+	require.NoError(t, err)
+	// an interrupted run leaves a staged binding of other words: its offer mined, its delegation not
+	f.chain.With(func(c *vrfake.Chain) {
+		c.AfterSend = func(c *vrfake.Chain, data []byte) {
+			if string(selector(data)) == string(vrclient.StandingABI.Methods["offerStandingBinding"].ID[:4]) {
+				c.Pos.PositionView = func(_ uint64, p vrfake.Position) vrfake.Position { p.RoleNonce++; return p }
+			}
+		}
+	})
+	out, err := runValidator(t, f.home, "recover", "--id", fmt.Sprint(f.id), "--new-evm-keys", other, "--old-authority-home", f.marker)
+	require.ErrorContains(t, err, "would be refused", out)
+	require.Equal(t, 1, f.chain.Sends(), out)
+	f.chain.With(func(c *vrfake.Chain) { c.Pos.PositionView, c.AfterSend = nil, nil })
+
+	// the plan sees no open result; a freeze of the staged binding lands after it, before the replacement is sent
+	var openResults int
+	f.chain.With(func(c *vrfake.Chain) {
+		c.AfterCall = func(c *vrfake.Chain, to ethcommon.Address, data []byte, _ ethcommon.Hash) {
+			if to != c.Election || !bytes.HasPrefix(data, vrclient.PosPublishABI.Methods["openResult"].ID) {
+				return
+			}
+			if openResults++; openResults != 2 { // the certified preflight, then the plan
+				return
+			}
+			c.MoveHeadLocked(func(c *vrfake.Chain) {
+				staged := *c.Identities[f.id].Staged
+				c.Pos.OpenResult = [32]byte{0x9}
+				c.Pos.Frozen = []vrclient.FrozenMember{{Id: f.id, BindingHash: delegationBindingHash(f.id, 1, delegationOf(staged))}}
+			})
+		}
+	})
+	out, err = f.recover(t, "--replace-staged")
+	require.ErrorContains(t, err, "froze identity", out)
+	require.Equal(t, 1, f.chain.Sends(), "the replacement was refused at the send, not after it")
+}
+
+// #1558 review, P2: a configured P85 source requires a verified pin exactly as --require-pos-policy does, so recover refuses before the offer instead of
+// claiming the new keys and then failing the delegation's possession.
+func TestValidatorRecoverRefusesAMissingPinForAConfiguredSource(t *testing.T) {
+	g := newFreshStandingAuthority(t) // a P85 source, no WithRequirePosPolicy
+	out, err := runValidator(t, g.home, append(g.args, "--new-evm-transport-keys", g.newEVM)...)
+	require.ErrorContains(t, err, "a configured P85 source", out)
+	require.Zero(t, g.chain.Sends())
+}
+
+// #1558 review, P2: an authority's first pin is final for its lifetime, so a conflicting existing pin is refused before anything is staged, also when
+// this run supplies a template: otherwise the pin is only refused after the offer had claimed the new keys.
+func TestValidatorRecoverRefusesAConflictingPinBeforeStaging(t *testing.T) {
+	g := newFreshStandingAuthority(t, signingauthority.WithPosPolicy(signingauthority.PosPolicy{Election: [20]byte{0xee}, IDs: []uint64{999}}))
+	out, err := runValidator(t, g.home, append(g.args, "--pin-pos-policy", g.pin, "--new-evm-transport-keys", g.newEVM)...)
+	require.ErrorContains(t, err, "already holds the P85 pin", out)
+	require.Zero(t, g.chain.Sends())
 }

@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -286,26 +286,56 @@ func (a *evmAuthority) PosPolicyStatus(ctx context.Context) (st signingauthority
 	return st, err
 }
 
-// checkPosScopeBeforeStaging refuses, before anything is staged, a new key's authority that requires a P85 pin (--require-pos-policy) when
-// none will be pinned (no --pin-pos-policy) and its own pin does not already cover identity id at this election, network and chain: it
-// would refuse the delegation's possession only after the binding had claimed the new keys.
-func checkPosScopeBeforeStaging(ctx context.Context, a *evmAuthority, pinned bool, id uint64, network [32]byte, chain [32]byte, election common.Address) error {
-	if a == nil || pinned {
+// checkPosScopeBeforeStaging refuses, before anything is staged, a new key's authority whose P85 signing will be refused later: the binding would
+// claim the new keys, the offer would land, and only the delegation's possession would fail.
+//
+// Two rules, both read from the authority's own status:
+//
+//   - An existing pin (verified, or pending and kept) is final for the authority's lifetime: it must already be compatible with the pin this run
+//     intends (pin, with identity id; or this deployment and id when no template is given). Otherwise the later pin is ErrPosPolicyConflict,
+//     also when a template is supplied.
+//   - A signer that requires a verified pin signs no P85 possession without one. That is --require-pos-policy, and also a configured P85 source,
+//     which requires it exactly as checkPosScope does. Without a template the authority must already hold a verified pin covering id; with one,
+//     the pin is installed after the binding confirms, so nothing more is required here.
+func checkPosScopeBeforeStaging(ctx context.Context, a *evmAuthority, pin *signingauthority.PosPolicy, id uint64, network [32]byte, chain [32]byte,
+	election common.Address) error {
+	if a == nil {
 		return nil
 	}
 	st, err := a.PosPolicyStatus(ctx)
 	if err != nil {
 		return err
 	}
-	if !st.Required {
+	intended := signingauthority.PosPolicy{Network: network, ChainID: chain, Election: [20]byte(election), IDs: []uint64{id}}
+	if pin != nil {
+		intended = *pin
+		intended.IDs = []uint64{id}
+	}
+	if st.Scope != nil && !st.Scope.Compatible(intended) {
+		return fmt.Errorf("%w: the new key's signing authority already holds the P85 pin %s for identities %v, which is not this run's: an authority's first "+
+			"pin is final for its lifetime, so it would refuse this pin and the delegation's possession after the binding had claimed the new keys; "+
+			"use an authority volume with no pin, or one pinned to this deployment and identity", ErrValidator, describePosPin(*st.Scope), st.Scope.IDs)
+	}
+	if pin != nil {
+		return nil // pinned after VR's binding confirms
+	}
+	if !st.Required && !st.Source {
+		return nil // signs P85 possession without a pin
+	}
+	if st.State == "verified" && st.Scope != nil && st.Scope.Compatible(intended) {
 		return nil
 	}
-	if st.State == "verified" && st.Scope != nil && st.Scope.Network == network && st.Scope.ChainID == chain &&
-		st.Scope.Election == [20]byte(election) && slices.Contains(st.Scope.IDs, id) {
-		return nil
+	why := "--require-pos-policy"
+	if st.Source && !st.Required {
+		why = "a configured P85 source"
 	}
-	return fmt.Errorf("%w: the new key's signing authority requires a P85 pin (--require-pos-policy) and holds none covering identity %d at this election: "+
-		"pass --pin-pos-policy, or nothing is staged", ErrValidator, id)
+	return fmt.Errorf("%w: the new key's signing authority requires a P85 pin (%s) and holds none covering identity %d at this election: "+
+		"pass --pin-pos-policy, or nothing is staged", ErrValidator, why, id)
+}
+
+// describePosPin renders a pin's deployment for a refusal, without its ids.
+func describePosPin(p signingauthority.PosPolicy) string {
+	return fmt.Sprintf("network %x, chain %s, election %s", p.Network, new(big.Int).SetBytes(p.ChainID[:]), common.Address(p.Election).Hex())
 }
 
 func (a *evmAuthority) PinPosPolicy(ctx context.Context, p signingauthority.PosPolicy) error {

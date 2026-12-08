@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"os"
@@ -19,6 +20,7 @@ import (
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // recoverFixture is a bonded PoS identity owned by the home's operator, registered and delegated with the home's keys at custody
@@ -367,9 +369,17 @@ type freshAuthorityRecover struct {
 	src  *chainPosSource
 	a    *evmAuthority
 	args []string
+	info string
 }
 
 func newFreshAuthorityRecover(t *testing.T) *freshAuthorityRecover {
+	t.Helper()
+	return newFreshAuthorityRecoverWith(t, false)
+}
+
+// newFreshAuthorityRecoverWith is newFreshAuthorityRecover with the authority already holding the pending P85 pin the release template names (withPin).
+func newFreshAuthorityRecoverWith(t *testing.T, withPin bool) *freshAuthorityRecover {
+	t.Helper()
 	f := newRecoverFixture(t)
 	v, keys := loadHome(t, f.home)
 	operator := ethcrypto.PubkeyToAddress(keys.Operator.PublicKey)
@@ -384,11 +394,16 @@ func newFreshAuthorityRecover(t *testing.T) *freshAuthorityRecover {
 	src := &chainPosSource{chain: f.chain, view: signingauthority.PosDeploymentView{Network: network, ChainID: vrword.U64(chainID.Uint64()), Election: [20]byte(election)}}
 	policy := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: network, ChainID: vrword.U64(chainID.Uint64()), Registry: vrclient.DefaultRegistry},
 		Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrregistration.BindingDomainText, Owner: operator, ID: f.id, RootNodeID: root.NodeID, RootKey: root.Public(), Payee: payee}}}
-	socket, cred, info := startAuthority(t, policy, signingauthority.WithPosSource(src, chainID.Uint64()), signingauthority.WithRequirePosPolicy())
+	pending := []signingauthority.Option{signingauthority.WithPosSource(src, chainID.Uint64()), signingauthority.WithRequirePosPolicy()}
+	if withPin {
+		pending = append(pending, signingauthority.WithPosPolicy(signingauthority.PosPolicy{Network: network, ChainID: vrword.U64(chainID.Uint64()),
+			Election: [20]byte(election), IDs: []uint64{f.id}}))
+	}
+	socket, cred, info := startAuthority(t, policy, pending...)
 	a, err := loadEVMAuthority(evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info})
 	require.NoError(t, err)
 	pin := writePin(t, fmt.Sprintf(`{"network":"0x%x","chainId":%d,"election":"%s"}`, network, chainID.Uint64(), election.Hex()))
-	return &freshAuthorityRecover{recoverFixture: f, src: src, a: a, args: []string{"recover", "--id", fmt.Sprint(f.id), "--old-authority-home", f.marker,
+	return &freshAuthorityRecover{recoverFixture: f, src: src, a: a, info: info, args: []string{"recover", "--id", fmt.Sprint(f.id), "--old-authority-home", f.marker,
 		"--new-evm-authority-socket", socket, "--new-evm-authority-credential", cred, "--new-evm-node-info", info, "--pin-pos-policy", pin}}
 }
 
@@ -611,4 +626,54 @@ func TestValidatorRecoverUsesCanonicalSnapshots(t *testing.T) {
 	})
 	require.Equal(t, 2, f.chain.Sends(), out)
 	require.Contains(t, out, "equal to VR's binding", out)
+}
+
+// #1558 review, P3: a dry run of a run whose only remaining work is the delegation previews it without asking the authority for a possession
+// signature: that request verifies and can install a pending P85 pin, which a preview must not change.
+func TestValidatorRecoverDryRunAsksForNoPossession(t *testing.T) {
+	f := newFreshAuthorityRecoverWith(t, true)
+	// VR already stages the authority's words (an earlier run interrupted before the delegation): this run has only the delegation left
+	raw, err := os.ReadFile(f.info)
+	require.NoError(t, err)
+	var ni types.NodeInfo
+	require.NoError(t, json.Unmarshal(raw, &ni))
+	f.chain.With(func(c *vrfake.Chain) {
+		w := vrclient.Registration{RootNodeID: f.want.RootNodeID, RootKey: f.want.RootKey, EvmNodeID: ni.NodeID, EvmKey: ni.SigKey, Payee: f.want.Payee}
+		c.Identities[f.id].Staged = &w
+		c.KeyOwner[ethcrypto.Keccak256Hash(w.EvmKey)] = f.id
+	})
+	pinned, err := f.a.PosPolicyStatus(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "pending", pinned.State, "the pin the template names is pending")
+	out, err := runValidator(t, f.home, append(f.args, "--dry-run")...)
+	require.NoError(t, err, out)
+	require.Zero(t, f.chain.Sends(), out)
+	require.Contains(t, out, "simulation: not run: a dry run asks the new signing authority for no possession signature", out)
+	pinned, err = f.a.PosPolicyStatus(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "pending", pinned.State, "the preview asked the authority for nothing, so its pin stays pending")
+	require.Empty(t, f.src.seen, "the pin was not verified either")
+}
+
+// #1558 review, P2: a lost node info proves nothing about the old authority, which is written before it launches, so the endpoint is still probed with
+// the surviving credential before the loss is declared.
+func TestValidatorRecoverProbesTheOldAuthorityWithoutItsNodeInfo(t *testing.T) {
+	f := newRecoverFixture(t)
+	// an old authority that answers and holds its key: this is not a loss
+	tb := newAuthorityTrustBase(t)
+	var network [32]byte
+	var chainID *big.Int
+	f.chain.With(func(c *vrfake.Chain) { network, chainID = c.Network, c.ChainID })
+	policy := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: network, ChainID: vrword.U64(chainID.Uint64()),
+		Registry: vrclient.DefaultRegistry}}
+	_, socket, cred, info := startAuthorityHandle(t, tb, "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", policy)
+	require.NoError(t, os.Remove(info))
+	c := readConfig(t, f.home)
+	c.EVMAuthority, c.EVMKeys = &evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info}, ""
+	b, err := configBytes(c)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(f.home, validatorConfigFile), b, 0o600))
+	out, err := f.recover(t)
+	require.ErrorContains(t, err, "still answers and holds its key", out)
+	require.Zero(t, f.chain.Sends())
 }
