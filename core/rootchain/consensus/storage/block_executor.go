@@ -397,12 +397,8 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 					if control.Phase == "endorsed" {
 						digest := sha256.Sum256(companion)
 						control.FreezeCompanionHash = digest[:]
-					} else {
-						previous := nextShardState.Control.FreezeCompanionHash
-						if len(previous) != sha256.Size {
-							return nil, ErrHandoffRecord
-						}
-						control.FreezeCompanionHash = bytes.Clone(previous)
+					} else if err := commitCarry(nextShardState.Control, control, true); err != nil {
+						return nil, err
 					}
 				}
 				frozen, err := frozenShard(nextShardState, shardConfs, control.FrozenParent)

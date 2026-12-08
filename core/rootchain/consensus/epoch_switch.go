@@ -313,8 +313,14 @@ func (x *ConsensusManager) checkEpochSwitch(ctx context.Context) error {
 	}
 	if err != nil {
 		if x.acquirer() != nil {
-			x.log.WarnContext(ctx, "the epoch's handoff is committed but this root holds no evidence of its own: acquiring the activation from a root peer",
-				"epoch", installed, "target", target, logger.Error(err))
+			if errors.Is(err, ErrOwnActivationRefused) {
+				// not a lagging root: its own evidence of the committed handoff is refused by its own history. A peer's is authenticated the same way.
+				x.log.ErrorContext(ctx, "the epoch's handoff is committed but this root's own activation evidence does not authenticate: acquiring the activation from a root peer",
+					"epoch", installed, "target", target, logger.Error(err))
+			} else {
+				x.log.WarnContext(ctx, "the epoch's handoff is committed but this root holds no evidence of its own: acquiring the activation from a root peer",
+					"epoch", installed, "target", target, logger.Error(err))
+			}
 			x.acq.committed = target
 			return nil
 		}
