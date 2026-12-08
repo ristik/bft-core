@@ -1,0 +1,199 @@
+{
+ "format": "UNICITY_XREPO_GO_NATIVE_CLOSURE/v1",
+ "note": "Produced by bft-core (XREPO_UPDATE=1 go test ./xrepo -run NativeClosure). A validator-registry native repair output after a removal that changes the retained identities' quantized weights: the ids are the root's Orchestration store's (poshistory) and both closure digests are the ClosureProposer's over verified V3 witnesses. Custody must apply the records verbatim (unicity-pos-contracts test/p85/XRepoNativeClosure.t.sol). Do not edit by hand.",
+ "deployment": {
+  "networkWord": "0x712300891afc6d5aef90edc9d8e0b787fe5a6a2ce66db37ed6029415f013a8cc",
+  "chainId": 31337,
+  "registry": "0x00000000000000000000000000000000000000b0"
+ },
+ "genesisAssignmentId": "0xe515fd961ed712254baabc80dbedf9617b5bcded31aebc10d8eb8658f39b51b7",
+ "primary": {
+  "name": "primary",
+  "resultId": "0x099f0b8b72facc043da508d7818663b804e68bfd9d0339055e126f1db94d7156",
+  "assignmentId": "0xafca0c6b4f9ee309c2931d2ccb240e5c76c3a88eb57f62de932dd801485cb44d",
+  "rootEpoch": 2,
+  "evmEpoch": 2,
+  "identities": [
+   {
+    "id": 1,
+    "generation": 1,
+    "rootNodeId": "16Uiu2HAmEWQnHq2jLKJypwVnVoQeFCULuyop6atvq2eWjYSUjzNi",
+    "rootKey": "0x031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+    "evmNodeId": "16Uiu2HAm4wrwh5Y8br5gzT2hNyCHLJsevDSYsTw9bfrD2uAuEmnn",
+    "evmKey": "0x028d7500dd4c12685d1f568b4c2b5048e8534b873319f3a8daa612b469132ec7f7",
+    "operatorPayee": "0x9a00000000000000000000000000000000000001",
+    "weight": 10000,
+    "rawWeight": 20000,
+    "lotIds": [
+     1
+    ],
+    "exposureDigest": "0x1e7c5c1c118b439a090ebf565465179476e94bae5ba6a5ae0f146ec3866c8795"
+   },
+   {
+    "id": 2,
+    "generation": 1,
+    "rootNodeId": "16Uiu2HAkzdQ5Y9SYT91K1ue5SxXwgmajXntfScGnLYeip5hHyWmT",
+    "rootKey": "0x024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+    "evmNodeId": "16Uiu2HAkzAbMrvCbnbeGML8nXZ1XCbVjyphcMGMGQL4vwpUHbxVc",
+    "evmKey": "0x02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+    "operatorPayee": "0x9a00000000000000000000000000000000000002",
+    "weight": 10000,
+    "rawWeight": 20000,
+    "lotIds": [
+     2
+    ],
+    "exposureDigest": "0x5e2dca994856e21ebdb4b10e9f85c6b6c9649b8cbde5017b5465ef6a65537e7c"
+   },
+   {
+    "id": 3,
+    "generation": 1,
+    "rootNodeId": "16Uiu2HAm12A2heuphsgWqFjE3jcHVXNBfte9HU1fuQYRSKh6JSpN",
+    "rootKey": "0x02531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe337",
+    "evmNodeId": "16Uiu2HAmTomisFM8hXx2nVDkGWhrdp4gCuR7KzCVBzeUijXpx99H",
+    "evmKey": "0x03e11f40af6b41f494bfbc27c47a178ce572e8b8ca687cc67e1298514861ac5e48",
+    "operatorPayee": "0x9a00000000000000000000000000000000000003",
+    "weight": 10000,
+    "rawWeight": 20000,
+    "lotIds": [
+     3
+    ],
+    "exposureDigest": "0x1f9c8d488ac8a2c0753c1685d4365be708189d1fbf494a02a02593973f6644a3"
+   },
+   {
+    "id": 4,
+    "generation": 1,
+    "rootNodeId": "16Uiu2HAmHNqoSvjy1LSi5cMFrgZy87n43okaH9MD9Q4wP1oEzf6S",
+    "rootKey": "0x03462779ad4aad39514614751a71085f2f10e1c7a593e4e030efb5b8721ce55b0b",
+    "evmNodeId": "16Uiu2HAkwAQdGU36UAZDyG9xaBxyVh31kgd19TGzEheKtBP6toNc",
+    "evmKey": "0x0219ce4d0ef6710afaf62a5edd8e739bd05198823e7e66f05df41cd8f410bcb665",
+    "operatorPayee": "0x9a00000000000000000000000000000000000004",
+    "weight": 10000,
+    "rawWeight": 20000,
+    "lotIds": [
+     4
+    ],
+    "exposureDigest": "0xa515c8ac9eefe03bc6823e6aeea2764b744bf28a500abfc944ee111678151631"
+   }
+  ]
+ },
+ "native": {
+  "name": "native",
+  "resultId": "0x0b9cb61715be6734b900b70e802bfd0954ee4a438e2282ea3d078e832bf09016",
+  "assignmentId": "0x5c06ef14d58d91fb54520c3b1c3c1cc437c6927cf0107098a93298ca79d4d3bc",
+  "rootEpoch": 3,
+  "evmEpoch": 3,
+  "attempt": 7,
+  "origin": "0x5b47cca90838a027dbcdc1a36d982b87bfcb3e7517df7321777ba51e6fce79d5",
+  "identities": [
+   {
+    "id": 1,
+    "generation": 1,
+    "rootNodeId": "16Uiu2HAmEWQnHq2jLKJypwVnVoQeFCULuyop6atvq2eWjYSUjzNi",
+    "rootKey": "0x031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+    "evmNodeId": "16Uiu2HAm4wrwh5Y8br5gzT2hNyCHLJsevDSYsTw9bfrD2uAuEmnn",
+    "evmKey": "0x028d7500dd4c12685d1f568b4c2b5048e8534b873319f3a8daa612b469132ec7f7",
+    "operatorPayee": "0x9a00000000000000000000000000000000000001",
+    "weight": 20000,
+    "rawWeight": 20000,
+    "lotIds": [
+     1
+    ],
+    "exposureDigest": "0x1e7c5c1c118b439a090ebf565465179476e94bae5ba6a5ae0f146ec3866c8795"
+   },
+   {
+    "id": 2,
+    "generation": 1,
+    "rootNodeId": "16Uiu2HAkzdQ5Y9SYT91K1ue5SxXwgmajXntfScGnLYeip5hHyWmT",
+    "rootKey": "0x024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+    "evmNodeId": "16Uiu2HAkzAbMrvCbnbeGML8nXZ1XCbVjyphcMGMGQL4vwpUHbxVc",
+    "evmKey": "0x02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+    "operatorPayee": "0x9a00000000000000000000000000000000000002",
+    "weight": 20000,
+    "rawWeight": 20000,
+    "lotIds": [
+     2
+    ],
+    "exposureDigest": "0x5e2dca994856e21ebdb4b10e9f85c6b6c9649b8cbde5017b5465ef6a65537e7c"
+   },
+   {
+    "id": 3,
+    "generation": 1,
+    "rootNodeId": "16Uiu2HAm12A2heuphsgWqFjE3jcHVXNBfte9HU1fuQYRSKh6JSpN",
+    "rootKey": "0x02531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe337",
+    "evmNodeId": "16Uiu2HAmTomisFM8hXx2nVDkGWhrdp4gCuR7KzCVBzeUijXpx99H",
+    "evmKey": "0x03e11f40af6b41f494bfbc27c47a178ce572e8b8ca687cc67e1298514861ac5e48",
+    "operatorPayee": "0x9a00000000000000000000000000000000000003",
+    "weight": 20000,
+    "rawWeight": 20000,
+    "lotIds": [
+     3
+    ],
+    "exposureDigest": "0x1f9c8d488ac8a2c0753c1685d4365be708189d1fbf494a02a02593973f6644a3"
+   }
+  ]
+ },
+ "closure": {
+  "assignmentId": "0x5c06ef14d58d91fb54520c3b1c3c1cc437c6927cf0107098a93298ca79d4d3bc",
+  "hRound": 20,
+  "hRecordId": "0x5a825cf0d5502a15acf3dd3ff2943dfd7100232c89858e85e37e4d41429a1c2f",
+  "terminalRoot": "0x16634823207d3bb796dd972599acbd721c491099ea83331b5ab8fc17425cbb89",
+  "exposureDigest": "0xe46f1d50c58a52cfe4363894432a2a716701a1f091a71b5cef4aa57d1e7001f4",
+  "keyDigest": "0x3ff873b82fce7a6cb1b37e91d87ee12ef9621f4659ab3cfa64ffc58c03eda399"
+ },
+ "next": {
+  "resultId": "0xbf6021e0b62185e16f04f3c0b688b26e9c88c524961268b4e00c14e114ab8c02",
+  "attempt": 8
+ },
+ "records": [
+  {
+   "index": 0,
+   "recordId": "0xd8a2a878d2126be17aaf88448775e475eb3e6291e6d8ceed0f7327018790a421",
+   "predecessor": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "kind": 4,
+   "kindName": "Closure",
+   "progress": 4,
+   "ucTime": 604900,
+   "data": "0xe515fd961ed712254baabc80dbedf9617b5bcded31aebc10d8eb8658f39b51b700000000000000000000000000000000000000000000000000000000000000049256f89f6b95fc3de11295b769b05e5b358fafefb409f86796577e6dda9930a9495802fff11f4c0cd2865769cbd94b16fe06ef96ca59bde8f5602717d0b35ef459009d14c1017aac5a76ac145772a876a5e10f90111eebcffd9e938b8bb58578af44ddc17207cc15ddee863de7b819e02a6593f104de56695bd49bbec6440404"
+  },
+  {
+   "index": 1,
+   "recordId": "0x38596b8e98b1c7f9f87f052ed82f732d95ad225bbdf3ed5298c372346df5a2b5",
+   "predecessor": "0xd8a2a878d2126be17aaf88448775e475eb3e6291e6d8ceed0f7327018790a421",
+   "kind": 2,
+   "kindName": "Ack",
+   "progress": 5,
+   "ucTime": 604901,
+   "data": "0x099f0b8b72facc043da508d7818663b804e68bfd9d0339055e126f1db94d7156000000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000007"
+  },
+  {
+   "index": 2,
+   "recordId": "0x9ead44397eefb6eb3016840113aa9c63bd81e5d1c553315fee91ed47d35f322a",
+   "predecessor": "0x38596b8e98b1c7f9f87f052ed82f732d95ad225bbdf3ed5298c372346df5a2b5",
+   "kind": 4,
+   "kindName": "Closure",
+   "progress": 10,
+   "ucTime": 604902,
+   "data": "0xafca0c6b4f9ee309c2931d2ccb240e5c76c3a88eb57f62de932dd801485cb44d000000000000000000000000000000000000000000000000000000000000000c5698e7815a8eab2b14f153ad91a318572df167d01740112c4bb6598470e9dd2033ad397a8199745147b5ee6bfa34f89c6a57946bb61fb2ee2359974b98d16d068e47f3ea42eeda3b1927f0a4faf3f7a3a4d3a7e8a3d341b1a686f94dd1d38fa9af44ddc17207cc15ddee863de7b819e02a6593f104de56695bd49bbec6440404"
+  },
+  {
+   "index": 3,
+   "recordId": "0xdc17601ac04434c96724ad6cdff2678072e76e8a11b451416e8697fe23199313",
+   "predecessor": "0x9ead44397eefb6eb3016840113aa9c63bd81e5d1c553315fee91ed47d35f322a",
+   "kind": 2,
+   "kindName": "Ack",
+   "progress": 11,
+   "ucTime": 604903,
+   "data": "0x0b9cb61715be6734b900b70e802bfd0954ee4a438e2282ea3d078e832bf09016000000000000000000000000000000000000000000000000000000000000000c000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000f"
+  },
+  {
+   "index": 4,
+   "recordId": "0x72157b28d8ff0a7fe1b242b4405c2afa98f3a47cf141dbf32691c2cf685f1c38",
+   "predecessor": "0xdc17601ac04434c96724ad6cdff2678072e76e8a11b451416e8697fe23199313",
+   "kind": 4,
+   "kindName": "Closure",
+   "progress": 16,
+   "ucTime": 604904,
+   "data": "0x5c06ef14d58d91fb54520c3b1c3c1cc437c6927cf0107098a93298ca79d4d3bc00000000000000000000000000000000000000000000000000000000000000145a825cf0d5502a15acf3dd3ff2943dfd7100232c89858e85e37e4d41429a1c2f16634823207d3bb796dd972599acbd721c491099ea83331b5ab8fc17425cbb89e46f1d50c58a52cfe4363894432a2a716701a1f091a71b5cef4aa57d1e7001f43ff873b82fce7a6cb1b37e91d87ee12ef9621f4659ab3cfa64ffc58c03eda399"
+  }
+ ]
+}
