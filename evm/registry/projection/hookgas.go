@@ -150,15 +150,15 @@ type VRBuild struct {
 
 // VRShared.sol's step-budget constants, and VR's own elect work outside the custody repair step. That work is the FIRST-STALL path's worst
 // case: a Healthy module's `watch` scans the full 32-change queue, tests all four overdue ForceRemoves (MAX_PENDING_FORCE) against 16
-// members, stalls, and runs the custody repair in the same elect call. Forge measures it at 778,182 gas before the step (the elect of
-// 12,041,270 less the step frame of 11,263,088; the PoA build with a custody measures 778,172), plus an explicit margin of 21,818: 800,000.
+// members, stalls, and runs the custody repair in the same elect call. Forge measures it at 861,682 gas before the step (contracts #126's
+// native-stall tail: ForceRemoves last in pending order; it was 778,182 at the first-stall fixture), plus an explicit margin of 38,318: 900,000.
 // (An already-Faulted module spends only 48,907 there, which is not the bound.) ureth's vr_hook.rs uses the same allowance, so both
 // derive the same pins.
 const (
 	vrInnerSlack              = 5_000
 	vrOuterReserve            = 60_000
-	vrElectBeforeStepMeasured = 778_182
-	vrElectBeforeStepMargin   = 21_818
+	vrElectBeforeStepMeasured = 861_682
+	vrElectBeforeStepMargin   = 38_318
 	vrElectBeforeStep         = vrElectBeforeStepMeasured + vrElectBeforeStepMargin
 )
 
@@ -178,7 +178,7 @@ func (b VRBuild) CustodyRepairElect() uint64 {
 // The recognized builds. A VR core outside this set is refused: the caps are compile-time constants of the core and facets, and an
 // agreement among a PDR, an allocation and a measurement identifies the deployed bytes without establishing their callback ceilings.
 //
-// VRBuildPoA, VRBuildPos16 and VRBuildPos16Standing are the runtimes of unicity-pos-contracts #123 (40e84b1, on #122's merge; main e0a918fa5, the #124 merge, only adds fixture scenarios): the
+// VRBuildPoA, VRBuildPos16 and VRBuildPos16Standing are the runtimes of unicity-pos-contracts #123 (40e84b1, on #122's merge; main 40897069d, the #126 merge, and e0a918fa5, the #124 merge, only add fixture scenarios): the
 // keccak-256 of the accounts vr, governanceFacet, repairFacet, recordsFacet (and standingFacet) in test/vr/fixtures/vr-hook.json (PoA),
 // vr-hook-pos.json (PoS) and vr-hook-pos-standing.json (PoS with standing consent) at the commit xrepo/fixtures.json pins
 // (TestTheReviewedVRBuildsAreTheContractsFixtures derives them there). Their custody repair step runs on NATIVE_VR_GAS, 7.5 M. The legacy builds are the runtimes
@@ -345,8 +345,8 @@ var (
 var VRCombinedFixtures = []string{"mixed-first", "mixed-middle", "mixed-last"}
 
 // VRStandingCombinedFixtures follow them in a standing build's measurement: a standing custody takes the records of a foreign module
-// switch too, at the switch's start, middle, end and split across two calls.
-var VRStandingCombinedFixtures = []string{"standing-foreign-first", "standing-foreign-middle", "standing-foreign-last", "standing-foreign-split"}
+// switch too, at the switch's start, middle, end and split across two calls (the last with 16 staged consent clears).
+var VRStandingCombinedFixtures = []string{"standing-foreign-first", "standing-foreign-middle", "standing-foreign-last", "standing-foreign-split", "standing-foreign-split-staged"}
 
 // CombinedFixtures are the combined fixtures a measurement of this build carries, in order.
 func (b VRBuild) CombinedFixtures() []string {

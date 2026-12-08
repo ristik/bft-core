@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"os"
@@ -13,12 +14,14 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // recoverFixture is a bonded PoS identity owned by the home's operator, registered and delegated with the home's keys at custody
@@ -211,7 +214,8 @@ func TestValidatorRecoverRefusals(t *testing.T) {
 	}
 }
 
-// A staged binding that is not the open result's frozen one may be replaced.
+// A staged binding that is not the open result's frozen one may be replaced, but only on purpose (--replace-staged): it is an unfinished
+// change, and a re-run with other keys must not silently replace it.
 func TestValidatorRecoverReplacesAnUnfrozenStagedBinding(t *testing.T) {
 	f := newRecoverFixture(t)
 	f.chain.With(func(c *vrfake.Chain) {
@@ -224,6 +228,9 @@ func TestValidatorRecoverReplacesAnUnfrozenStagedBinding(t *testing.T) {
 		c.Pos.Frozen = []vrclient.FrozenMember{{Id: f.id, Generation: 1, Weight: 1, Raw: 1, BindingHash: vrfake.BindingHash(f.id, 1, delegationOf(f.old))}}
 	})
 	out, err := f.recover(t)
+	require.ErrorContains(t, err, "an unfinished key change", out)
+	require.Zero(t, f.chain.Sends(), out)
+	out, err = f.recover(t, "--replace-staged")
 	require.NoError(t, err, out)
 	require.Equal(t, 2, f.chain.Sends(), out)
 	require.Equal(t, f.want.EvmKey, f.chain.Identity(f.id).Staged.EvmKey)
@@ -302,9 +309,9 @@ func TestPlanPosKeyChangeRefusesANewKeyUnderTheOldNodeID(t *testing.T) {
 	})
 	same := f.want
 	same.EvmNodeID = f.old.EvmNodeID
-	_, err := planPosKeyChange(st, st.Position.Owner, same, true)
+	_, err := planPosKeyChange(st, st.Position.Owner, same, true, true, false)
 	require.ErrorContains(t, err, "a new EVM key is a new EVM node identity")
-	p, err := planPosKeyChange(st, st.Position.Owner, f.want, true)
+	p, err := planPosKeyChange(st, st.Position.Owner, f.want, true, true, false)
 	require.NoError(t, err)
 	require.Equal(t, posKeyChange{Admit: true, Stage: true}, p)
 }
@@ -363,9 +370,17 @@ type freshAuthorityRecover struct {
 	src  *chainPosSource
 	a    *evmAuthority
 	args []string
+	info string
 }
 
 func newFreshAuthorityRecover(t *testing.T) *freshAuthorityRecover {
+	t.Helper()
+	return newFreshAuthorityRecoverWith(t, false)
+}
+
+// newFreshAuthorityRecoverWith is newFreshAuthorityRecover with the authority already holding the pending P85 pin the release template names (withPin).
+func newFreshAuthorityRecoverWith(t *testing.T, withPin bool) *freshAuthorityRecover {
+	t.Helper()
 	f := newRecoverFixture(t)
 	v, keys := loadHome(t, f.home)
 	operator := ethcrypto.PubkeyToAddress(keys.Operator.PublicKey)
@@ -380,11 +395,16 @@ func newFreshAuthorityRecover(t *testing.T) *freshAuthorityRecover {
 	src := &chainPosSource{chain: f.chain, view: signingauthority.PosDeploymentView{Network: network, ChainID: vrword.U64(chainID.Uint64()), Election: [20]byte(election)}}
 	policy := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: network, ChainID: vrword.U64(chainID.Uint64()), Registry: vrclient.DefaultRegistry},
 		Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrregistration.BindingDomainText, Owner: operator, ID: f.id, RootNodeID: root.NodeID, RootKey: root.Public(), Payee: payee}}}
-	socket, cred, info := startAuthority(t, policy, signingauthority.WithPosSource(src, chainID.Uint64()), signingauthority.WithRequirePosPolicy())
+	pending := []signingauthority.Option{signingauthority.WithPosSource(src, chainID.Uint64()), signingauthority.WithRequirePosPolicy()}
+	if withPin {
+		pending = append(pending, signingauthority.WithPosPolicy(signingauthority.PosPolicy{Network: network, ChainID: vrword.U64(chainID.Uint64()),
+			Election: [20]byte(election), IDs: []uint64{f.id}}))
+	}
+	socket, cred, info := startAuthority(t, policy, pending...)
 	a, err := loadEVMAuthority(evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info})
 	require.NoError(t, err)
 	pin := writePin(t, fmt.Sprintf(`{"network":"0x%x","chainId":%d,"election":"%s"}`, network, chainID.Uint64(), election.Hex()))
-	return &freshAuthorityRecover{recoverFixture: f, src: src, a: a, args: []string{"recover", "--id", fmt.Sprint(f.id), "--old-authority-home", f.marker,
+	return &freshAuthorityRecover{recoverFixture: f, src: src, a: a, info: info, args: []string{"recover", "--id", fmt.Sprint(f.id), "--old-authority-home", f.marker,
 		"--new-evm-authority-socket", socket, "--new-evm-authority-credential", cred, "--new-evm-node-info", info, "--pin-pos-policy", pin}}
 }
 
@@ -602,9 +622,156 @@ func TestValidatorRecoverUsesCanonicalSnapshots(t *testing.T) {
 	out, err := f.recover(t)
 	require.NoError(t, err, out)
 	f.chain.With(func(*vrfake.Chain) {
-		require.Equal(t, 6, snapshots, "finalized preflight and five latest snapshots")
+		// the send guard of the stage step reads once more, as the standing offer's does
+		require.Equal(t, 7, snapshots, "finalized preflight, five latest snapshots and the stage's send guard")
 		require.False(t, inSnapshot)
 	})
 	require.Equal(t, 2, f.chain.Sends(), out)
 	require.Contains(t, out, "equal to VR's binding", out)
+}
+
+// #1558 review, P3: a dry run of a run whose only remaining work is the delegation previews it without asking the authority for a possession
+// signature: that request verifies and can install a pending P85 pin, which a preview must not change.
+func TestValidatorRecoverDryRunAsksForNoPossession(t *testing.T) {
+	f := newFreshAuthorityRecoverWith(t, true)
+	// VR already stages the authority's words (an earlier run interrupted before the delegation): this run has only the delegation left
+	raw, err := os.ReadFile(f.info)
+	require.NoError(t, err)
+	var ni types.NodeInfo
+	require.NoError(t, json.Unmarshal(raw, &ni))
+	f.chain.With(func(c *vrfake.Chain) {
+		w := vrclient.Registration{RootNodeID: f.want.RootNodeID, RootKey: f.want.RootKey, EvmNodeID: ni.NodeID, EvmKey: ni.SigKey, Payee: f.want.Payee}
+		c.Identities[f.id].Staged = &w
+		c.KeyOwner[ethcrypto.Keccak256Hash(w.EvmKey)] = f.id
+	})
+	pinned, err := f.a.PosPolicyStatus(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "pending", pinned.State, "the pin the template names is pending")
+	out, err := runValidator(t, f.home, append(f.args, "--dry-run")...)
+	require.NoError(t, err, out)
+	require.Zero(t, f.chain.Sends(), out)
+	require.Contains(t, out, "simulation: not run: a dry run asks the new signing authority for no possession signature", out)
+	pinned, err = f.a.PosPolicyStatus(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "pending", pinned.State, "the preview asked the authority for nothing, so its pin stays pending")
+	require.Empty(t, f.src.seen, "the pin was not verified either")
+}
+
+// #1558 review, P2: a lost node info proves nothing about the old authority, which is written before it launches, so the endpoint is still probed with
+// the surviving credential before the loss is declared.
+func TestValidatorRecoverProbesTheOldAuthorityWithoutItsNodeInfo(t *testing.T) {
+	f := newRecoverFixture(t)
+	// an old authority that answers and holds its key: this is not a loss
+	tb := newAuthorityTrustBase(t)
+	var network [32]byte
+	var chainID *big.Int
+	f.chain.With(func(c *vrfake.Chain) { network, chainID = c.Network, c.ChainID })
+	policy := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: network, ChainID: vrword.U64(chainID.Uint64()),
+		Registry: vrclient.DefaultRegistry}}
+	_, socket, cred, info := startAuthorityHandle(t, tb, "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", policy)
+	require.NoError(t, os.Remove(info))
+	c := readConfig(t, f.home)
+	c.EVMAuthority, c.EVMKeys = &evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info}, ""
+	b, err := configBytes(c)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(f.home, validatorConfigFile), b, 0o600))
+	out, err := f.recover(t)
+	require.ErrorContains(t, err, "still answers and holds its key", out)
+	require.Zero(t, f.chain.Sends())
+}
+
+// #1558 review, P2: the legacy proposal is signed for the binding nonce of the state it was planned from. A proposal another workflow lands
+// after that snapshot makes this one stale, so it is refused; a fresh nonce read here would instead overwrite that proposal's binding without
+// --replace-staged.
+func TestValidatorRecoverLegacyProposalUsesTheSnapshotNonce(t *testing.T) {
+	f := newRecoverFixture(t)
+	identities := 0
+	f.chain.With(func(c *vrfake.Chain) {
+		c.AfterCall = func(c *vrfake.Chain, to ethcommon.Address, data []byte, _ ethcommon.Hash) {
+			if to != c.Registry || !bytes.HasPrefix(data, vrclient.VRABI.Methods["identity"].ID) {
+				return
+			}
+			if identities++; identities != 2 { // the certified preflight, then the plan's latest snapshot
+				return
+			}
+			c.MoveHeadLocked(func(c *vrfake.Chain) {
+				// another proposal by the same owner lands after the plan read the nonce this proposal is signed for
+				other := otherWords(t, f.want, "concurrent")
+				c.Identities[f.id].Staged = &other
+				c.Identities[f.id].BindingNonce++
+				c.KeyOwner[ethcrypto.Keccak256Hash(other.RootKey)] = f.id
+				c.KeyOwner[ethcrypto.Keccak256Hash(other.EvmKey)] = f.id
+			})
+		}
+	})
+	out, err := f.recover(t)
+	require.Error(t, err, out)
+	require.Zero(t, f.chain.Sends(), "the stale proposal was not sent over the other one: %s", out)
+	require.NotEqual(t, f.want.EvmKey, f.chain.Identity(f.id).Staged.EvmKey, "the concurrent proposal's words survive")
+}
+
+// #1558 review, P2: the legacy proposal carries the same send guard as the standing offer: its own check runs again before the send, and a
+// proposal that landed after the snapshot is refused there (the registry would refuse its nonce, the guard says why before sending).
+func TestReplaceGuardRefusesALegacyProposalRacedAfterTheSnapshot(t *testing.T) {
+	f := newRecoverFixture(t)
+	srv := f.chain.Serve()
+	t.Cleanup(srv.Close)
+	cl, err := rpc.DialContext(t.Context(), srv.URL)
+	require.NoError(t, err)
+	t.Cleanup(cl.Close)
+	var custody, election ethcommon.Address
+	f.chain.With(func(c *vrfake.Chain) { custody, election = c.Custody, c.Election })
+	r := &posKeyChangeRun{ch: &validatorChain{rpc: cl, vr: vrclient.New(cl, f.chain.Registry)}, custody: custody, election: election, id: f.id}
+	snapshot, err := r.latestSnapshot(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, r.replaceGuard(snapshot)(t.Context()), "nothing moved: the proposal may be sent")
+	// another proposal by the same owner lands after the snapshot
+	f.chain.With(func(c *vrfake.Chain) {
+		other := otherWords(t, f.want, "raced")
+		c.Identities[f.id].Staged = &other
+		c.Identities[f.id].BindingNonce++
+		c.KeyOwner[ethcrypto.Keccak256Hash(other.RootKey)] = f.id
+		c.KeyOwner[ethcrypto.Keccak256Hash(other.EvmKey)] = f.id
+	})
+	require.ErrorContains(t, r.replaceGuard(snapshot)(t.Context()), "another proposal landed meanwhile")
+	// the frozen check comes first: an open result that froze that proposal is reported as the freeze
+	f.chain.With(func(c *vrfake.Chain) {
+		c.Pos.OpenResult = [32]byte{0x9}
+		c.Pos.Frozen = []vrclient.FrozenMember{{Id: f.id, BindingHash: delegationBindingHash(f.id, 1, delegationOf(*c.Identities[f.id].Staged))}}
+	})
+	require.ErrorContains(t, r.replaceGuard(snapshot)(t.Context()), "froze identity")
+}
+
+// #1558 review: the frozen check is a pre-send check on the legacy path too. A freeze of the staged binding that lands while the replacement
+// is simulated stops the replacement before it is sent, so the frozen member stays servable.
+func TestValidatorRecoverLegacyReplacementRefusesAFrozenStagedBindingAtTheSend(t *testing.T) {
+	f := newRecoverFixture(t)
+	// an interrupted run leaves a staged binding of other words: its proposal mined, its delegation not
+	f.chain.With(func(c *vrfake.Chain) {
+		other := otherWords(t, f.old, "interrupted")
+		c.Identities[f.id].Staged = &other
+		c.Identities[f.id].BindingNonce++
+		c.KeyOwner[ethcrypto.Keccak256Hash(other.RootKey)] = f.id
+		c.KeyOwner[ethcrypto.Keccak256Hash(other.EvmKey)] = f.id
+	})
+	var openResults int
+	f.chain.With(func(c *vrfake.Chain) {
+		c.AfterCall = func(c *vrfake.Chain, to ethcommon.Address, data []byte, _ ethcommon.Hash) {
+			if to != c.Election || !bytes.HasPrefix(data, vrclient.PosPublishABI.Methods["openResult"].ID) {
+				return
+			}
+			if openResults++; openResults != 2 { // the certified preflight, then the plan
+				return
+			}
+			c.AfterCall = nil
+			c.MoveHeadLocked(func(c *vrfake.Chain) {
+				staged := *c.Identities[f.id].Staged
+				c.Pos.OpenResult = [32]byte{0x9}
+				c.Pos.Frozen = []vrclient.FrozenMember{{Id: f.id, BindingHash: delegationBindingHash(f.id, 1, delegationOf(staged))}}
+			})
+		}
+	})
+	out, err := f.recover(t, "--replace-staged")
+	require.ErrorContains(t, err, "froze identity", out)
+	require.Zero(t, f.chain.Sends(), "the replacement was refused at the send, not after it: %s", out)
 }
