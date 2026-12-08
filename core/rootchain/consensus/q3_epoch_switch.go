@@ -29,8 +29,13 @@ type Q3EpochSwitch struct {
 	After func(ctx context.Context, epoch uint64) error
 }
 
-// ErrNoOwnActivation is returned when this root holds no authenticated activation of its own for the epoch.
+// ErrNoOwnActivation is returned when this root holds no activation evidence of its own for the epoch.
 var ErrNoOwnActivation = errors.New("consensus: no own authenticated activation to switch into")
+
+// ErrOwnActivationRefused is returned when this root holds its own evidence of the activation and it does not authenticate against this root's
+// own history. The evidence is not used, as a missing one is not, but it is not missing: the root's own store or its rules disagree with the
+// committed handoff, and every root that committed the same handoff holds the same evidence.
+var ErrOwnActivationRefused = errors.New("consensus: this root's own activation evidence does not authenticate")
 
 // ErrNoPeerActivation is returned when a bundle a root peer served does not authenticate, or no peer served one.
 var ErrNoPeerActivation = errors.New("consensus: no authenticated activation from a root peer")
@@ -45,7 +50,7 @@ func (s *Q3EpochSwitch) Capture(ctx context.Context, epoch uint64) (CapturedActi
 	}
 	c, err := s.authenticate(b, epoch)
 	if err != nil {
-		return nil, errors.Join(ErrNoOwnActivation, err)
+		return nil, errors.Join(ErrOwnActivationRefused, err)
 	}
 	return c, nil
 }

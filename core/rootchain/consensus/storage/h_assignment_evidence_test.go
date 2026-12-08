@@ -124,6 +124,12 @@ func TestHAfterRecoveryNeedsTheBoundCandidate(t *testing.T) {
 	require.Len(t, posOfBlock(t, wb).Pending, 1, "the warm root records the pending assignment")
 	require.Empty(t, wb.ShardState.Control.UnackedParent)
 	require.Empty(t, wb.ShardState.Control.CandidateDigest, "the committed state carries no digest")
+	// the seam test fixtures build committed checkpoints with is this executor's Commit transition, up to the fields every block writes
+	seam, err := CommittedHandoffControl(h.parent.ShardState.Control, h.block.Payload.HandoffRecords[0], h.f.store.DerivedRules())
+	require.NoError(t, err)
+	require.Empty(t, seam.CandidateDigest)
+	seam.Pos, seam.VR, seam.UnackedParent = wb.ShardState.Control.Pos, wb.ShardState.Control.VR, wb.ShardState.Control.UnackedParent
+	require.Equal(t, wb.ShardState.Control, seam)
 
 	// the cold root defers H: no vote, no block
 	_, err = h.recovered.Add(h.block, nil)
