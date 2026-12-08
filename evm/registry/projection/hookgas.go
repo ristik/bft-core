@@ -145,12 +145,15 @@ type VRBuild struct {
 	NativeVRGas uint64
 }
 
-// VRShared.sol's step-budget constants, and VR's own elect work before the custody repair step (48,907 gas measured in
-// test/vr/VRHookState.t.sol standing-native-full, rounded up).
+// VRShared.sol's step-budget constants, and VR's own elect work outside the custody repair step: 48,907 gas measured (the elect hook
+// less the step frame in test/vr/VRHookState.t.sol standing-native-full at the full queue, the larger of the two builds) plus an
+// explicit margin of 1,093. ureth's vr_hook.rs uses the same allowance, so both derive the same pins.
 const (
-	vrInnerSlack      = 5_000
-	vrOuterReserve    = 60_000
-	vrElectBeforeStep = 50_000
+	vrInnerSlack              = 5_000
+	vrOuterReserve            = 60_000
+	vrElectBeforeStepMeasured = 48_907
+	vrElectBeforeStepMargin   = 1_093
+	vrElectBeforeStep         = vrElectBeforeStepMeasured + vrElectBeforeStepMargin
 )
 
 // CustodyRepairElect is the elect hook gas the build's custody repair step needs to run: the step's budget
