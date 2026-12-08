@@ -19,9 +19,10 @@ trap cleanup EXIT
 # 1. the table
 lane_slot_selftest || fails=$((fails + 1))
 
+# (the testnet-package rows are the docker package's own published ports, 8545/8088/9090: they are literals by nature and not lane-script ports)
 # 2. no raw historical port literal in a lane script: every port goes through the slot offset (lane_port / LANE_PORT_OFFSET). A line that needs one
 # (a fixture, data that is never dialed) says why with "lane-port-ok".
-ports=$(lane_slot_ports 0 | awk '{print $2}' | sort -u | paste -sd'|' -)
+ports=$(lane_slot_ports 0 | awk '$3!="testnet-package"{print $2}' | sort -u | paste -sd'|' -)
 lit=$(cd "$repo" && grep -rnwE "$ports" helper.sh scripts deploy/local/*.sh start-evm.sh stop-evm.sh setup-evm-nodes.sh \
   --include='*.sh' --include='*.py' 2>/dev/null | grep -v 'scripts/lib/lane-slot.sh' | grep -vE 'LANE_PORT_OFFSET|lane_port|lane-port-ok' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 if [ -z "$lit" ]; then pass "no raw historical port literal in the lane scripts"; else fail "raw historical port literals (route them through LANE_PORT_OFFSET):"; echo "$lit" >&2; fi
@@ -96,6 +97,15 @@ r0=$(LANE_PORT_RANGE_FILE="$tmp/range" lane_slot_ephemeral_conflicts 0 "$(lane_p
 s0=$(LANE_PORT_RANGE_FILE="$tmp/range" acq --slot 0 --profile f6c --token e0)
 [ -n "$r0" ] && [ "${s0%% *}" = 0 ] && pass "slot 0 is exempt from the hard check (its historical ports): accepted with a note" || fail "slot 0 f6c: conflicts='$r0' acquire='$s0'"
 rel 0 --token e0
+# the testnet-package profile: accepted on every slot, its table matches what deploy/testnet/generate.py publishes (HOST_PORTS + --port-offset 1000*slot)
+gen=$(sed -n "s/^HOST_PORTS = {\(.*\)}.*/\1/p" "$repo/deploy/testnet/generate.py" | tr -d "' ," | sed 's/:/ /g; s/\([a-z]*\) \([0-9]*\)/\1=\2 /g')
+for sl in 0 1 2 3; do
+  want=$(for kv in $gen; do echo "package-${kv%%=*} $(( ${kv##*=} + sl * 1000 ))"; done | sort | paste -sd' ' -)
+  got=$(lane_slot_ports "$sl" | awk '$3=="testnet-package"{print $1, $2}' | sort | paste -sd' ' -)
+  [ -n "$want" ] && [ "$want" = "$got" ] && pass "slot $sl testnet-package ports match generate.py HOST_PORTS + ${sl}000" || fail "slot $sl testnet-package ports '$got' differ from generate.py '$want'"
+  a=$(LANE_PORT_RANGE_FILE="$tmp/range" acq --slot "$sl" --profile testnet-package --token "pk$sl") && [ "${a%% *}" = "$sl" ] && pass "slot $sl accepts --profile testnet-package" || fail "slot $sl refused --profile testnet-package"
+  rel "$sl" --token "pk$sl"
+done
 
 # 6. the documented launcher (the fenced block of docs/lane-slots.md, run as written with the lane and the mongo calls replaced): the slot is released, after the lane
 # has exited and after the mongo teardown, on a normal exit, on a failing lane (set -e), and when only the launcher is terminated; a failed acquire aborts before the
