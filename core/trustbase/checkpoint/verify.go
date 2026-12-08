@@ -145,6 +145,10 @@ func checkBody(raw []byte, d Descriptor, record handoffstate.OrderedHandoffRecor
 	if err := ValidateConfig(b.Config); err != nil {
 		return refuse("protocol tuple: %w", err)
 	}
+	// the amended tuple's rules are the caller's, the body's own are not: the members, their ids and weights and the threshold are checked here too
+	if err := b.ValidateWithoutTuple(); err != nil {
+		return refuse("body: %w", err)
+	}
 	if pins.ConfigID == [hashLen]byte{} {
 		return refuse("the deployment's protocol pin is required")
 	}
@@ -157,8 +161,12 @@ func checkBody(raw []byte, d Descriptor, record handoffstate.OrderedHandoffRecor
 	if b.Network != record.Network || b.Epoch != record.Epoch+1 {
 		return refuse("it is of network %d epoch %d, the record is of %d epoch %d", b.Network, b.Epoch, record.Network, record.Epoch)
 	}
-	if len(b.PredecessorHash) != hashLen {
-		return refuse("a 32-byte predecessor hash is required")
+	predecessor, err := bodyPredecessor(record, previous)
+	if err != nil {
+		return refuse("%w", err)
+	}
+	if !bytes.Equal(b.PredecessorHash, predecessor) {
+		return refuse("its predecessor is %x, the record's predecessor body is %x with this body's version", b.PredecessorHash, predecessor)
 	}
 	if b.EarliestActivation == 0 || b.EarliestActivation > record.ActivationRound {
 		return refuse("its earliest activation %d is not a bound the record's activation %d meets", b.EarliestActivation, record.ActivationRound)
@@ -187,6 +195,24 @@ func checkBody(raw []byte, d Descriptor, record handoffstate.OrderedHandoffRecor
 		return refuse("it derives another successor entry than the one the committee endorsed")
 	}
 	return nil
+}
+
+// bodyPredecessor is the predecessor hash this body must carry, derived from the record rather than believed: the record's predecessor body identity
+// for a handoff out of a V3 epoch, and its V1-to-V3 transition hash in the genesis epoch, whose predecessor is the V1 root genesis - the record's own
+// predecessor id is the genesis trust base's hash including signatures there, and no V1 bytes are reinterpreted as V3. The record is signed by the
+// outgoing quorum, so both forms are authenticated; a body that names the other form is refused.
+func bodyPredecessor(record handoffstate.OrderedHandoffRecord, previous *types.RootTrustBaseV2) ([]byte, error) {
+	if len(record.PredecessorBodyID) != hashLen {
+		return nil, fmt.Errorf("%w: the record's predecessor body id is %d bytes", ErrEvidence, len(record.PredecessorBodyID))
+	}
+	if previous.Epoch >= 2 {
+		return bytes.Clone(record.PredecessorBodyID), nil
+	}
+	link, err := q3format.Prior{Network: record.Network, Epoch: previous.Epoch, BodyVersion: 1, Identity: record.PredecessorBodyID}.Hash()
+	if err != nil {
+		return nil, fmt.Errorf("%w: first predecessor: %w", ErrEvidence, err)
+	}
+	return link, nil
 }
 
 // verifyShard checks that the state under the handoff root holds exactly the input record the descriptor names, for the EVM shard it names.

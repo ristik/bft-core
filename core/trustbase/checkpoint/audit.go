@@ -35,6 +35,23 @@ func SigningConfig(d Deployment) (votesig.Config, error) {
 	return c, nil
 }
 
+// SigningAt is the signing configuration of the outgoing epoch a handoff was sealed in. Consensus signs the genesis epoch's messages with scheme 1 and
+// takes the pinned tuple's scheme from the second epoch on, so one setting for every epoch would refuse the first handoff's genuine commit proof. The
+// endorsement rules stay the tuple's: only the scheme and the domain it implies follow the epoch.
+func SigningAt(d Deployment, epoch uint64) (votesig.Config, error) {
+	c, err := SigningConfig(d)
+	if err != nil {
+		return votesig.Config{}, err
+	}
+	if epoch < 2 {
+		c.Scheme, c.Genesis = votesig.SchemeLegacy, [32]byte{}
+	}
+	if err := c.Validate(); err != nil {
+		return votesig.Config{}, fmt.Errorf("%w: %w", ErrProfile, err)
+	}
+	return c, nil
+}
+
 // History is the chain of signed entries an auditor obtained from its own deployment: its pinned entry store, or pages it verified from the pin. It is
 // the only place an entry may come from: an entry handed over with an evidence object, or a chain that is merely self-consistent, cannot enter. The
 // history keeps its own copies: a caller that changes an entry it passed in, or one it got back, changes neither the history nor the committee a later
@@ -179,10 +196,6 @@ func OpenEvidence(d Deployment, h *History, raw []byte, limits Limits) (Audited,
 	if err != nil {
 		return Audited{}, err
 	}
-	signing, err := SigningConfig(d)
-	if err != nil {
-		return Audited{}, err
-	}
 	e, err := Import(raw, limits)
 	if err != nil {
 		return Audited{}, err
@@ -198,6 +211,11 @@ func OpenEvidence(d Deployment, h *History, raw []byte, limits Limits) (Audited,
 	previous, ok := h.Entry(dsc.NextEpoch - 1)
 	if !ok || dsc.NextEpoch == 0 {
 		return Audited{}, fmt.Errorf("%w: the authenticated history does not hold the outgoing entry (epoch %d)", ErrEntry, dsc.NextEpoch-1)
+	}
+	// the commit proof is a message of the outgoing epoch, so its signing scheme is that epoch's (#1549 round 4)
+	signing, err := SigningAt(d, previous.Epoch)
+	if err != nil {
+		return Audited{}, err
 	}
 	v, err := Verify(Trust{Profile: profile, Previous: previous, Entry: entry, Signing: signing, Pins: d.Pins}, e)
 	if err != nil {

@@ -72,11 +72,19 @@ func (b BodyV3) Identity() [32]byte { return sha256.Sum256(b.Encode()) }
 // Validate checks the tuple (which requires a network), that its network is the body's, the bounded weights and member identities (through
 // weightvalidation, root role, weighted mode), and that the recorded threshold is exactly the weighted one.
 func (b BodyV3) Validate() error {
+	if err := b.ValidateWithoutTuple(); err != nil {
+		return err
+	}
+	return b.Config.Validate()
+}
+
+// ValidateWithoutTuple is every body check except the protocol tuple's own rules: the required fields and the 32-byte predecessor, the network the
+// tuple must share, the bounded members and their unique staking and node ids, and the recorded threshold. A reader whose profile admits a tuple this
+// package does not validate (the amended checkpoint profile, `checkpoint.ValidateConfig`) applies those tuple rules itself and must still run these:
+// the tuple's rules must not displace the body's.
+func (b BodyV3) ValidateWithoutTuple() error {
 	if b.Epoch < 2 || b.EarliestActivation == 0 || len(b.PredecessorHash) != 32 {
 		return fmt.Errorf("%w: network, epoch, earliest activation and a 32-byte predecessor are required", ErrBody)
-	}
-	if err := b.Config.Validate(); err != nil {
-		return err
 	}
 	if b.Config.Network != b.Network {
 		return fmt.Errorf("%w: tuple network %d is not the body's %d", ErrBody, b.Config.Network, b.Network)
@@ -107,7 +115,8 @@ func DecodeBody(raw []byte) (BodyV3, error) { return decodeBody(raw, true) }
 
 // DecodeBodyUnchecked parses a canonical V3 body with the same bounds, arity, canonical-encoding and version checks, but leaves the protocol tuple to the
 // caller's own profile rules. A reader of the amended checkpoint profile uses it with checkpoint.ValidateConfig, because the amended revision-4 tuple is
-// not one ProtocolConfig.Validate admits; ordinary consensus validation keeps DecodeBody.
+// not one ProtocolConfig.Validate admits, and then runs BodyV3.ValidateWithoutTuple so the tuple's own rules do not displace the body's. Ordinary
+// consensus validation keeps DecodeBody.
 func DecodeBodyUnchecked(raw []byte) (BodyV3, error) { return decodeBody(raw, false) }
 
 func decodeBody(raw []byte, validate bool) (BodyV3, error) {

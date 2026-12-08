@@ -57,9 +57,11 @@ type fixture struct {
 	pins     checkpoint.Pins
 	body     []byte
 	bodyHash [32]byte
-	evidence checkpoint.Evidence
-	desc     checkpoint.Descriptor
-	tweak    func(*rctypes.RoundInfo, *types.UnicitySeal) // changes the statement commitQC signs
+	// bodyPredecessor replaces the predecessor hash the body derives, so a fixture can present the other version's form.
+	bodyPredecessor []byte
+	evidence        checkpoint.Evidence
+	desc            checkpoint.Descriptor
+	tweak           func(*rctypes.RoundInfo, *types.UnicitySeal) // changes the statement commitQC signs
 }
 
 func (f *fixture) trust() checkpoint.Trust {
@@ -112,7 +114,9 @@ func newFixture(t *testing.T) *fixture {
 }
 
 // bodyOf builds the canonical V3 successor body the fixture's entry is derived from: the committee's members, weights and threshold, the pre-Freeze state
-// summary, the change record hash and the pinned amended tuple. Its identity is the record's NextBodyID.
+// summary, the change record hash and the pinned amended tuple. Its identity is the record's NextBodyID. Its predecessor is the record's predecessor body
+// id, except in the genesis epoch, where the body carries the V1-to-V3 transition hash of the V1 root genesis the record's id is: the two fields differ
+// there, and every fixture keeps the distinction so a check that confuses them shows.
 func (f *fixture) bodyOf(t *testing.T) {
 	t.Helper()
 	members := make(trust.WeightSet, len(f.members))
@@ -123,8 +127,17 @@ func (f *fixture) bodyOf(t *testing.T) {
 	for _, m := range members {
 		total += m.Weight
 	}
+	predecessor := rep(0x61)
+	if f.epoch < 2 {
+		link, err := q3format.Prior{Network: network, Epoch: f.epoch, BodyVersion: 1, Identity: predecessor}.Hash()
+		require.NoError(t, err)
+		predecessor = link
+	}
+	if f.bodyPredecessor != nil {
+		predecessor = bytes.Clone(f.bodyPredecessor)
+	}
 	b := q3format.BodyV3{Network: network, Epoch: f.epoch + 1, EarliestActivation: 1, Members: members, RootThreshold: total*2/3 + 1,
-		StateSummary: rep(0x22), ChangeRecordHash: rep(0x33), PredecessorHash: rep(0x61),
+		StateSummary: rep(0x22), ChangeRecordHash: rep(0x33), PredecessorHash: predecessor,
 		Config: checkpoint.Config(uint64(network), rootGenesisOf(t, f.trusted))}
 	f.body, f.bodyHash = b.Encode(), b.Identity()
 }
@@ -148,6 +161,9 @@ type options struct {
 	scheme2    bool // the handoff out of epoch 2, whose certificates use signing scheme 2
 	// body changes the successor body, or the entry that is supposed to derive from it, after it is built: for the opener's body checks.
 	body func(*fixture)
+	// bodyPredecessor replaces the predecessor hash the body derives, so a fixture can present the other version's form: a test of the binding
+	// between the body and the record's predecessor.
+	bodyPredecessor []byte
 	// members replaces the committee, so a fixture can build a self-consistent chain of its own, disconnected from the pinned genesis.
 	members  []utbchain.Member
 	weighted bool // outgoing epoch 2 has weights 2, 1, 1, 1
@@ -183,7 +199,7 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	if header == nil {
 		header = defaultHeader()
 	}
-	f := &fixture{members: o.members}
+	f := &fixture{members: o.members, bodyPredecessor: o.bodyPredecessor}
 	if f.members == nil {
 		f.members = utbchain.Committee(t)
 	}

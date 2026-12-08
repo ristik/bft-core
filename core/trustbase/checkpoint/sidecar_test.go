@@ -363,3 +363,67 @@ func TestTheVerifiedHistoryIsTheAuditorsOwnCopy(t *testing.T) {
 	_, err = checkpoint.OpenEvidence(d, h, raw, checkpoint.Limits{})
 	require.NoError(t, err)
 }
+
+// The opener takes the commit proof's signing rules from the outgoing epoch: consensus signs the genesis epoch with scheme 1 and the tuple's scheme from
+// epoch 2 on, so one setting for both refuses one of the two genuine handoffs (#1549 round 4).
+func TestTheOpenerUsesTheOutgoingEpochsSigningRules(t *testing.T) {
+	genesis := newFixture(t) // the handoff out of epoch 1
+	d := deploymentOf(t, genesis)
+
+	signing, err := checkpoint.SigningAt(d, 1)
+	require.NoError(t, err)
+	require.Equal(t, votesig.SchemeLegacy, signing.Scheme, "the genesis epoch signs with scheme 1")
+	require.True(t, signing.UTB && signing.UTBFinal, "the endorsement rules stay the pinned tuple's")
+
+	raw, err := checkpoint.Export(genesis.evidence, checkpoint.Limits{})
+	require.NoError(t, err)
+	opened, err := checkpoint.OpenEvidence(d, historyOf(t, d, genesis.genesis, genesis.previous, genesis.entry), raw, checkpoint.Limits{})
+	require.NoError(t, err, "the first handoff's scheme-1 commit proof opens")
+	require.Equal(t, uint64(1), opened.PreviousEpoch)
+
+	// from epoch 2 on it is the tuple's scheme 2, bound to the pinned genesis identity
+	signing, err = checkpoint.SigningAt(d, 2)
+	require.NoError(t, err)
+	require.Equal(t, votesig.SchemeDomainBound, signing.Scheme)
+	require.Equal(t, rootGenesisOf(t, genesis.trusted), signing.Genesis)
+	later := newFixtureOf(t, options{scheme2: true})
+	raw, err = checkpoint.Export(later.evidence, checkpoint.Limits{})
+	require.NoError(t, err)
+	opened, err = checkpoint.OpenEvidence(d, historyOf(t, d, later.genesis, later.previous, later.entry), raw, checkpoint.Limits{})
+	require.NoError(t, err, "the epoch-2 handoff's scheme-2 commit proof opens")
+	require.Equal(t, uint64(2), opened.PreviousEpoch)
+}
+
+// The successor body's predecessor is bound to the record's, and the two forms are not interchangeable: the record's predecessor body id after a V3
+// epoch, its V1-to-V3 transition hash out of the genesis epoch (#1549 round 4).
+func TestTheBodyIsBoundToTheRecordsPredecessor(t *testing.T) {
+	// the genesis epoch: the record's predecessor id is the V1 root genesis, and the body carries its transition hash
+	genesis := newFixture(t)
+	link, err := q3format.Prior{Network: network, Epoch: 1, BodyVersion: 1, Identity: rep(0x61)}.Hash()
+	require.NoError(t, err)
+	b, err := q3format.DecodeBodyUnchecked(genesis.body)
+	require.NoError(t, err)
+	require.Equal(t, link, b.PredecessorHash, "the first body carries the V1-to-V3 transition, not the genesis id")
+	require.Equal(t, rep(0x61), genesis.record.PredecessorBodyID, "and the record names the genesis trust base itself")
+	_, err = checkpoint.Verify(genesis.trust(), genesis.evidence)
+	require.NoError(t, err)
+	// a first body that names the genesis id directly is refused
+	wrong := newFixtureOf(t, options{bodyPredecessor: rep(0x61)})
+	_, err = checkpoint.Verify(wrong.trust(), wrong.evidence)
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "successor body: its predecessor")
+
+	// out of epoch 2 the record's predecessor id is a V3 body identity and is carried directly
+	later := newFixtureOf(t, options{scheme2: true})
+	b, err = q3format.DecodeBodyUnchecked(later.body)
+	require.NoError(t, err)
+	require.Equal(t, later.record.PredecessorBodyID, b.PredecessorHash)
+	require.NotEqual(t, link, b.PredecessorHash)
+	_, err = checkpoint.Verify(later.trust(), later.evidence)
+	require.NoError(t, err)
+	// and a later body that carries a V1-to-V3 transition hash is refused
+	mistaken := newFixtureOf(t, options{scheme2: true, bodyPredecessor: link})
+	_, err = checkpoint.Verify(mistaken.trust(), mistaken.evidence)
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "successor body: its predecessor")
+}
