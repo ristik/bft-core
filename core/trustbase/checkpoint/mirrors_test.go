@@ -24,7 +24,7 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 	pins := checkpoint.Pins{GenesisEntryID: rep32(0x01), ConfigID: rep32(0x02)}
 
 	// two publishers agree: independent
-	sel, err := checkpoint.Select([]checkpoint.Observation{
+	sel, err := checkpoint.SelectMirrors([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xaa, pins, nil),
 	}, want(pins, 9, 0xaa), 0)
@@ -35,7 +35,7 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 	require.Equal(t, rep32(0xaa), sel.EntryID)
 
 	// three mirrors of one publisher: one source, and the report says so
-	sel, err = checkpoint.Select([]checkpoint.Observation{
+	sel, err = checkpoint.SelectMirrors([]checkpoint.Observation{
 		observation("m1", "op-1", 9, 0xaa, pins, nil),
 		observation("m2", "op-1", 9, 0xaa, pins, nil),
 		observation("m3", "op-1", 9, 0xaa, pins, nil),
@@ -45,14 +45,14 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 	require.Equal(t, 1, sel.Publishers)
 
 	// a same-epoch conflict: refused, never resolved by majority
-	_, err = checkpoint.Select([]checkpoint.Observation{
+	_, err = checkpoint.SelectMirrors([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xbb, pins, nil),
 	}, want(pins, 9, 0xaa), 0)
 	require.ErrorIs(t, err, checkpoint.ErrConflict)
 
 	// another epoch for the same request is a conflict as well
-	_, err = checkpoint.Select([]checkpoint.Observation{
+	_, err = checkpoint.SelectMirrors([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 10, 0xaa, pins, nil),
 	}, want(pins, 9, 0xaa), 0)
@@ -60,7 +60,7 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 
 	// a mismatch with the trusted pin stops selection, even when the entries agree
 	other := checkpoint.Pins{GenesisEntryID: rep32(0x01), ConfigID: rep32(0x03)}
-	_, err = checkpoint.Select([]checkpoint.Observation{
+	_, err = checkpoint.SelectMirrors([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xaa, other, nil),
 	}, want(pins, 9, 0xaa), 0)
@@ -68,7 +68,7 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 
 	// unavailable sources are allowed within policy and named
 	down := errors.New("503")
-	sel, err = checkpoint.Select([]checkpoint.Observation{
+	sel, err = checkpoint.SelectMirrors([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xaa, pins, down),
 	}, want(pins, 9, 0xaa), 1)
@@ -76,13 +76,13 @@ func TestSelectRefusesConflictsAndAPublisherIsOneSource(t *testing.T) {
 	require.Len(t, sel.Sources, 1)
 	require.False(t, sel.Independent)
 	require.Len(t, sel.Unavailable, 1)
-	_, err = checkpoint.Select([]checkpoint.Observation{
+	_, err = checkpoint.SelectMirrors([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xaa, pins, nil),
 		observation("mirror-b", "op-2", 9, 0xaa, pins, down),
 		observation("mirror-c", "op-3", 9, 0xaa, pins, down),
 	}, want(pins, 9, 0xaa), 1)
 	require.ErrorIs(t, err, checkpoint.ErrConflict)
-	_, err = checkpoint.Select([]checkpoint.Observation{observation("m", "op", 9, 0xaa, pins, down)}, want(pins, 9, 0xaa), 5)
+	_, err = checkpoint.SelectMirrors([]checkpoint.Observation{observation("m", "op", 9, 0xaa, pins, down)}, want(pins, 9, 0xaa), 5)
 	require.ErrorIs(t, err, checkpoint.ErrConflict)
 }
 
@@ -96,19 +96,19 @@ func TestSelectRefusesAgreementOnAForeignPinOrAnotherEntry(t *testing.T) {
 		observation("mirror-b", "op-2", 9, 0xaa, theirs, nil),
 	}
 	// the two agree with each other, and still cannot be selected: the operator's pin is not theirs
-	_, err := checkpoint.Select(both, want(ours, 9, 0xaa), 0)
+	_, err := checkpoint.SelectMirrors(both, want(ours, 9, 0xaa), 0)
 	require.ErrorIs(t, err, checkpoint.ErrPinned)
 	require.Contains(t, err.Error(), "the operator's are")
 
 	// agreement on another entry of the same epoch is not the entry the operator asked for
-	_, err = checkpoint.Select([]checkpoint.Observation{
+	_, err = checkpoint.SelectMirrors([]checkpoint.Observation{
 		observation("mirror-a", "op-1", 9, 0xbb, ours, nil),
 		observation("mirror-b", "op-2", 9, 0xbb, ours, nil),
 	}, want(ours, 9, 0xaa), 0)
 	require.ErrorIs(t, err, checkpoint.ErrConflict)
 
 	// a request without the operator's pins cannot be selected at all
-	_, err = checkpoint.Select(both, checkpoint.Expected{Epoch: 9, EntryID: rep32(0xaa)}, 0)
+	_, err = checkpoint.SelectMirrors(both, checkpoint.Expected{Epoch: 9, EntryID: rep32(0xaa)}, 0)
 	require.ErrorIs(t, err, checkpoint.ErrPinned)
 }
 
@@ -127,7 +127,7 @@ func TestFetchIsBoundedAndSkipsAMirrorWithJunk(t *testing.T) {
 	unauthentic := func(context.Context, int64) ([]byte, error) { return raw, nil }
 	good := func(context.Context, int64) ([]byte, error) { return raw, nil }
 	failed := func(context.Context, int64) ([]byte, error) { return nil, errors.New("connection reset") }
-	sel, err := checkpoint.Select([]checkpoint.Observation{
+	sel, err := checkpoint.SelectMirrors([]checkpoint.Observation{
 		observation("a-unauthentic", "op-1", 9, 0xaa, pins, nil),
 		observation("b-failed", "op-3", 9, 0xaa, pins, nil),
 		observation("c-good", "op-2", 9, 0xaa, pins, nil),
@@ -170,7 +170,7 @@ func TestTheSessionBudgetStopsBeforeTheNextFetch(t *testing.T) {
 		fetches++
 		return []byte("partial"), errors.New("connection reset mid-stream")
 	}
-	sel, err := checkpoint.Select([]checkpoint.Observation{observation("a", "op-1", 9, 0xaa, pins, nil)}, want(pins, 9, 0xaa), 1)
+	sel, err := checkpoint.SelectMirrors([]checkpoint.Observation{observation("a", "op-1", 9, 0xaa, pins, nil)}, want(pins, 9, 0xaa), 1)
 	require.NoError(t, err)
 	sel.Sources[0].Fetch = partial
 

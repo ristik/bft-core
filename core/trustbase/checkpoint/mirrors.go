@@ -53,10 +53,10 @@ type Selection struct {
 	Unavailable []string
 }
 
-// Select picks the sources that agree on the entry the operator asked for. allowUnavailable is how many sources may be unavailable before the
+// SelectMirrors picks the sources that agree on the entry the operator asked for. allowUnavailable is how many sources may be unavailable before the
 // selection fails: an operator may accept that some mirrors are down, not that none answered. Every selected source must confirm the operator's own
 // pins and entry, so two mirrors that agree on a foreign deployment cannot be selected at all.
-func Select(observations []Observation, want Expected, allowUnavailable int) (Selection, error) {
+func SelectMirrors(observations []Observation, want Expected, allowUnavailable int) (Selection, error) {
 	sel := Selection{}
 	if want.Pins.GenesisEntryID == [hashLen]byte{} || want.Pins.ConfigID == [hashLen]byte{} {
 		return Selection{}, fmt.Errorf("%w: the operator's expected pins are required", ErrPinned)
