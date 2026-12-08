@@ -47,6 +47,12 @@ var (
 			runtime: common.HexToHash("0xebf7d9ab087fda008de25e56746b935b2d8322453fefaf8f3e49c1e9b1785384"),
 			writer:  common.HexToHash("0x55acc85cba8f505aeaa32c224eb6b6baa0cbfbb734f796ff8d63951e77ddbdbf"),
 		},
+		// the standing build runs the plain build's custody and writer: contracts #122 and #123 change the VR core and facets only
+		// (git diff 98bd8b8 40e84b1 -- src touches src/vr alone), and the e2e verify of a plain and a standing genesis confirms it
+		b1state.VRBuildPos16Standing.Name: {
+			runtime: common.HexToHash("0xebf7d9ab087fda008de25e56746b935b2d8322453fefaf8f3e49c1e9b1785384"),
+			writer:  common.HexToHash("0x55acc85cba8f505aeaa32c224eb6b6baa0cbfbb734f796ff8d63951e77ddbdbf"),
+		},
 		b1state.VRBuildPos16Legacy.Name: {
 			runtime: common.HexToHash("0x0009cadd857d5a7dd4ba48d0cfd493692541864ef05ee226f6157748883cb5a5"),
 			writer:  common.HexToHash("0x4c1c4e7ee4f42ee13eb183bf30b5af80d7019ec37ba3c25939500ab4848e58ed"),

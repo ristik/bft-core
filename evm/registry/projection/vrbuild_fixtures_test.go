@@ -14,14 +14,15 @@ import (
 )
 
 // The contracts' VR hook fixtures the current builds are taken from (unicity-pos-contracts test/vr/fixtures at the commit xrepo/fixtures.json
-// pins; the same bytes as at #120's merge cc8766734 and at main 98bd8b8). ureth pins the same SHA-256 (tests/vr_hook.rs FIXTURE_SHA256_*).
+// pins: #123's head 40e84b1, on #122's merge 7904cbf). ureth pins the same SHA-256 (tests/vr_hook.rs FIXTURE_SHA256_*).
 var vrBuildFixtures = []struct {
 	file   string
 	sha256 string
 	build  *VRBuild
 }{
-	{"vr-hook.json", "5232b1f0b6847cc4a1f111edb3cf418e6fd33744ea51311bbf6b13316fc79942", &VRBuildPoA},
-	{"vr-hook-pos.json", "e481d0ec4a30b39243fcff90db41a350fa47d78da99645ee57d170482507e7b4", &VRBuildPos16},
+	{"vr-hook.json", "74c6811bad53682ca5cc63af1c4fca33b8f9e73f48bd74203faf171c87abf7b4", &VRBuildPoA},
+	{"vr-hook-pos.json", "0839fb6181547d94aaffd3ed28257bbce1a0b47397343cef73428a6196926112", &VRBuildPos16},
+	{"vr-hook-pos-standing.json", "5934aaa9ed18d26591353a36639fcdf3dfb0b1cfacbc82c9ae9f11fdaeb56f5e", &VRBuildPos16Standing},
 }
 
 // TestTheReviewedVRBuildsAreTheContractsFixtures derives each current build from the runtime code in the contracts' fixtures: the keccak-256
@@ -61,6 +62,13 @@ func TestTheReviewedVRBuildsAreTheContractsFixtures(t *testing.T) {
 			code := common.FromHex(a.Code)
 			require.NotEmpty(t, code)
 			require.Equal(t, role.want, [32]byte(crypto.Keccak256(code)), "%s %s runtime is not the %s build's", f.file, role.name, f.build.Name)
+		}
+		// the standing facet at 0xff..0a: the standing build's own, and no other fixture has one
+		a, has := fixture.Accounts["standingFacet"]
+		require.Equal(t, f.build.StandingFacet != [32]byte{}, has, "%s: a standingFacet account only in the standing build's fixture", f.file)
+		if has {
+			require.Equal(t, common.Address{0xff, 19: 0x0a}, common.HexToAddress(a.Address))
+			require.Equal(t, f.build.StandingFacet, [32]byte(crypto.Keccak256(common.FromHex(a.Code))), "%s standingFacet runtime", f.file)
 		}
 	}
 }

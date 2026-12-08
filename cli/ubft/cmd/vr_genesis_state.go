@@ -43,7 +43,7 @@ const vrReviewedGovernorCodeHash = "0x189b2d0eb755de9007a6e944c4f753fd4b6a283075
 // The builds whose genesis claims each identity's two node IDs for good (unicity-pos-contracts #120, VRShared._claim: keyOwner[keccak(root
 // node ID)] = id << 8 | 3 and keyOwner[keccak(EVM node ID)] = id << 8 | 4, beside the two keys' roles 1 and 2), with or without standing
 // consent. The legacy builds claim the keys only.
-var vrBuildClaimsNodeIDs = map[string]bool{b1state.VRBuildPoA.Name: true, b1state.VRBuildPos16.Name: true}
+var vrBuildClaimsNodeIDs = map[string]bool{b1state.VRBuildPoA.Name: true, b1state.VRBuildPos16.Name: true, b1state.VRBuildPos16Standing.Name: true}
 
 // vrGenesisNodeClaims adds the node-ID claims of a build that makes them to the planned VR storage. Two identities naming one node are
 // refused, as the constructor refuses them (BadGenesis(9)).
