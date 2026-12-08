@@ -69,6 +69,10 @@ func newTrustBaseCmd(baseConfig *baseFlags) *cobra.Command {
 	cmd.AddCommand(trustBaseUTBVerifyCmd())
 	cmd.AddCommand(trustBaseUTBCompareCmd())
 	cmd.AddCommand(trustBaseUTBSyncCmd(baseConfig))
+	cmd.AddCommand(checkpointOpenCmd())
+	cmd.AddCommand(checkpointExportCmd())
+	cmd.AddCommand(checkpointAncestryCmd())
+	cmd.AddCommand(checkpointCatalogCmd())
 	return cmd
 }
 

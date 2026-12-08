@@ -7,7 +7,9 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/encoding/word"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -27,12 +29,17 @@ type Trust struct {
 	Previous, Entry *types.RootTrustBaseV2
 	// Signing is the signing configuration of the outgoing epoch. It names the genesis identity and is never taken from the evidence.
 	Signing votesig.Config
+	// Pins are the deployment's own: the protocol tuple the successor body must carry and the genesis entry the chain starts at. A zero pin is refused.
+	Pins Pins
 }
 
 // Evidence is untrusted. Two valid evidences of one entry may differ in their commit proof: the round that sealed H and the signers.
 type Evidence struct {
 	Descriptor []byte
-	Commit     handoff.OldCommitProof
+	// Body is the canonical successor UTB body the old committee's endorsement named: the committed next-body identity and, with the predecessor entry,
+	// the successor entry itself are derived from it (checkBody), which is why the opener needs neither a body from its own store nor a body-less entry.
+	Body   []byte
+	Commit handoff.OldCommitProof
 	// The frozen shard's leaf of the state at H and its paths to the handoff root.
 	Config      *types.PartitionDescriptionRecord
 	InputRecord *types.InputRecord
@@ -60,6 +67,11 @@ func Verify(t Trust, e Evidence) (Verified, error) {
 	}
 	if t.Profile != Checkpoint || !t.Signing.UTB || !t.Signing.UTBFinal {
 		return Verified{}, ErrProfile
+	}
+	// the chain's root genesis is the deployment's pin, never a value the evidence supplies: the first handoff's predecessor is that trust base, and a
+	// record that names another one would have its V1-to-V3 link derived from bytes the handoff chose. Scheme 2 signs against the same identity.
+	if t.Signing.Genesis == ([32]byte{}) {
+		return Verified{}, fmt.Errorf("%w: the pinned root genesis is required", ErrProfile)
 	}
 	if t.Entry == nil || t.Previous == nil {
 		return refuse("the entry and its predecessor are required")
@@ -99,6 +111,11 @@ func Verify(t Trust, e Evidence) (Verified, error) {
 	case !bytes.Equal(e.Commit.Control.FrozenParent, d.BlockHash[:]):
 		return refuse("the handoff froze another block")
 	}
+	// the endorsement names an entry; the body the sidecar carries must be the one that entry was derived from, or the object is evidence of another
+	// handoff that happens to fit the same record
+	if err := checkBody(e.Body, d, record, t.Previous, t.Entry, t.Pins, t.Signing.Genesis); err != nil {
+		return refuse("%w", err)
+	}
 
 	if err := verifyShard(d, e); err != nil {
 		return Verified{}, err
@@ -112,6 +129,100 @@ func Verify(t Trust, e Evidence) (Verified, error) {
 		return refuse("entry: %w", err)
 	}
 	return Verified{Descriptor: d, EntryID: id, CommitSealRound: commit.CommitSealRound, BlockNumber: number, BlockTime: when}, nil
+}
+
+// checkBody is the chain-pinned body check of the amended profile (design §3, step 2: the sidecar includes the body). The canonical V3 body hashes to the
+// record's committed NextBodyID, extends the predecessor body the record names, carries the pinned protocol tuple, and together with the predecessor
+// entry and the descriptor derives exactly the successor entry the outgoing committee endorsed: the body is the source of the entry's members,
+// threshold and change record, and a body that derives another entry is refused rather than trusted. A revision-4 chain refuses a V2 body, so only the
+// V3 decoder is used.
+func checkBody(raw []byte, d Descriptor, record handoffstate.OrderedHandoffRecord, previous, entry *types.RootTrustBaseV2, pins Pins, genesis [32]byte) error {
+	refuse := func(format string, a ...any) error {
+		return fmt.Errorf("%w: successor body: "+format, append([]any{ErrEvidence}, a...)...)
+	}
+	if len(raw) == 0 {
+		return refuse("the sidecar carries none")
+	}
+	b, err := q3format.DecodeBodyUnchecked(raw)
+	if err != nil {
+		return refuse("not a V3 body: %w", err)
+	}
+	if err := ValidateConfig(b.Config); err != nil {
+		return refuse("protocol tuple: %w", err)
+	}
+	// the amended tuple's rules are the caller's, the body's own are not: the members, their ids and weights and the threshold are checked here too
+	if err := b.ValidateWithoutTuple(); err != nil {
+		return refuse("body: %w", err)
+	}
+	if pins.ConfigID == [hashLen]byte{} {
+		return refuse("the deployment's protocol pin is required")
+	}
+	if id := b.Config.Identity(); id != pins.ConfigID {
+		return refuse("the body carries the tuple 0x%x, the deployment pinned 0x%x", id, pins.ConfigID)
+	}
+	if id := b.Identity(); !bytes.Equal(id[:], record.NextBodyID) {
+		return refuse("it is not the body the handoff record committed")
+	}
+	if b.Network != record.Network || b.Epoch != record.Epoch+1 {
+		return refuse("it is of network %d epoch %d, the record is of %d epoch %d", b.Network, b.Epoch, record.Network, record.Epoch)
+	}
+	predecessor, err := bodyPredecessor(record, previous, genesis)
+	if err != nil {
+		return refuse("%w", err)
+	}
+	if !bytes.Equal(b.PredecessorHash, predecessor) {
+		return refuse("its predecessor is %x, the record's predecessor body is %x with this body's version", b.PredecessorHash, predecessor)
+	}
+	if b.EarliestActivation == 0 || b.EarliestActivation > record.ActivationRound {
+		return refuse("its earliest activation %d is not a bound the record's activation %d meets", b.EarliestActivation, record.ActivationRound)
+	}
+	facts := utb.FromWeightSet(b.Network, b.Epoch, record.ActivationRound, b.Members, b.RootThreshold, b.StateSummary, b.ChangeRecordHash)
+	// the body keeps its pre-Freeze state summary; only the signed entry's state commitment is the descriptor's hash, so that is what the derivation
+	// puts in the entry (design §1, signed bytes)
+	sum, err := d.Hash()
+	if err != nil {
+		return refuse("descriptor: %w", err)
+	}
+	facts.StateHash = sum[:]
+	derived, err := utb.BuildUnsigned(previous, facts)
+	if err != nil {
+		return refuse("it does not derive an entry: %w", err)
+	}
+	want, err := derived.SigBytes()
+	if err != nil {
+		return refuse("derived entry: %w", err)
+	}
+	got, err := entry.SigBytes()
+	if err != nil {
+		return refuse("entry: %w", err)
+	}
+	if !bytes.Equal(want, got) {
+		return refuse("it derives another successor entry than the one the committee endorsed")
+	}
+	return nil
+}
+
+// bodyPredecessor is the predecessor hash this body must carry, derived from the deployment's pin rather than believed. Out of a V3 epoch it is the
+// record's predecessor body identity, which the outgoing quorum signed and the body must name exactly. In the genesis epoch it is the V1-to-V3 transition
+// hash of the chain's root genesis: the record's predecessor id there must be that pinned identity itself - the V1 trust base's hash including signatures,
+// not the genesis entry and not a value the record chooses - so the link is derived from the pin, and no V1 bytes are ever reinterpreted as V3. A body or a
+// record that names the other form is refused.
+func bodyPredecessor(record handoffstate.OrderedHandoffRecord, previous *types.RootTrustBaseV2, genesis [32]byte) ([]byte, error) {
+	if len(record.PredecessorBodyID) != hashLen {
+		return nil, fmt.Errorf("%w: the record's predecessor body id is %d bytes", ErrEvidence, len(record.PredecessorBodyID))
+	}
+	if previous.Epoch >= 2 {
+		return bytes.Clone(record.PredecessorBodyID), nil
+	}
+	if [hashLen]byte(record.PredecessorBodyID) != genesis {
+		return nil, fmt.Errorf("%w: the first handoff's record names predecessor body %x, which is not the pinned root genesis %x: its V1-to-V3 link is of another chain",
+			ErrEvidence, record.PredecessorBodyID, genesis[:])
+	}
+	link, err := q3format.Prior{Network: record.Network, Epoch: previous.Epoch, BodyVersion: 1, Identity: genesis[:]}.Hash()
+	if err != nil {
+		return nil, fmt.Errorf("%w: first predecessor: %w", ErrEvidence, err)
+	}
+	return link, nil
 }
 
 // verifyShard checks that the state under the handoff root holds exactly the input record the descriptor names, for the EVM shard it names.

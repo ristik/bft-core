@@ -25,6 +25,10 @@ The JSON names of the descriptor's fields are the names in the specification, wi
 
 In `evidence`, `commitProof` is the value of section 10.10. `record`, `control` and `controlPath` are contained in it and are there to compare intermediate results.
 
+`body` is the canonical V3 successor body the record commits: its SHA-256 is the record's `NextBodyID`, its members and threshold are the endorsed entry's, its change record is the entry's, and the descriptor's hash is the entry's state commitment — the body keeps its pre-Freeze `StateSummary`, which the entry does not carry. Its predecessor is the record's `PredecessorBodyID` from epoch 2 on, and in the genesis epoch the V1-to-V3 transition hash of the pinned root genesis, which the record's `PredecessorBodyID` must itself be (a record that names another genesis is refused, and the transition hash is computed from the pin, not from the record), so the two fields differ for the first handoff. `configId` is the identity of the pinned tuple that body must name. In `evidenceRejections`, `body` and `commitProof` are the parts a substituted successor body or a missing or foreign endorsement changes.
+
+`signing` is the signing configuration of the outgoing epoch, which the verifier has authenticated itself: scheme 1 in the genesis epoch and the pinned tuple's scheme 2 from epoch 2 on, with the deployment's root genesis identity in both (scheme 2 signs against it; in the genesis epoch it is the root genesis the first handoff's predecessor must be). A `signing` without that pin is refused as a configuration, not as evidence. The endorsement rules are the tuple's in both.
+
 The seven-item `commitProof` has the vote codec 4 finality QC and the separate post-finality endorsement QC. The intervening optional-QC slot is null. The vectors authenticate the shard leaf at H and open N's header. They do not model execution-state import or the registration, readiness and exact-K transition predicates.
 
 ```sh

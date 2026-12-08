@@ -436,6 +436,8 @@ def check_certificate(certificate, signing, prev, e, d, *, endorsement=False):  
 def check_evidence(c):
     raw = {k: bytes.fromhex(v) for k, v in c.items() if k not in ("name", "signing", "blockNumber", "blockTimestamp")}
     signing = {"scheme": int(c["signing"]["scheme"]), "network": int(c["signing"]["network"]), "genesis": bytes.fromhex(c["signing"].get("genesis", ""))}
+    # the pin is the deployment's own: scheme 2 signs against it and the first handoff's predecessor must be it
+    need(len(signing["genesis"]) == 32 and signing["genesis"] != ZERO, "the pinned root genesis", reason="profile")
     prev, e = decode_entry(raw["predecessor"]), decode_entry(raw["entry"])
     check_successor(prev, e)
     d = open_descriptor("checkpoint", e, raw["descriptor"])
@@ -455,6 +457,8 @@ def check_evidence(c):
     need(partition_root(proof[3], 0xffffffff, sha(control)) == d["handoffRoot"], "control path")
     check_certificate(proof[4], signing, prev, e, d)
     check_certificate(proof[6], signing, prev, e, d, endorsement=True)
+    need(int(signing["scheme"]) == (1 if int(r["Epoch"]) < 2 else 2), "the signing scheme of the outgoing epoch")
+    check_body(raw["body"], r, e, d, raw["descriptor"], raw["configId"], signing)
 
     # the frozen EVM shard's leaf under the same root
     conf, ir = tagged(raw["shardConf"], 39008, 5), tagged(raw["inputRecord"], 39002, 10)
@@ -468,6 +472,47 @@ def check_evidence(c):
     header = cancun_header(raw["header"])
     need(header[3] == d["stateRoot"], "header state root")
     return int.from_bytes(header[8], "big"), int.from_bytes(header[11], "big")
+
+
+# --- the successor body, section 3 step 2 -----------------------------------------------------------------------------------------------------------
+
+BODY_DOMAIN = "UNICITY_TRUSTBASE_V3"
+CONFIG_DOMAIN = "UNICITY_Q3_PROTOCOL_CONFIG"
+TO_V3_DOMAIN = "UNICITY_TRUSTBASE_TO_V3"
+
+
+def body_predecessor(record, signing):
+    """The predecessor hash a successor body must carry. Out of a V3 epoch it is the record's predecessor body id, the identity of a V3 body. In the
+    genesis epoch the record's predecessor id must be the deployment's pinned root genesis (its hash including signatures) - not a value the handoff
+    chooses - and the body carries that genesis's V1-to-V3 transition hash, so no V1 bytes are ever reinterpreted as V3."""
+    identity = record["PredecessorBodyID"]
+    if int(record["Epoch"]) >= 2:
+        return identity
+    need(identity == signing["genesis"], "the record's predecessor is the pinned root genesis")
+    return sha(enc([TO_V3_DOMAIN, int(record["Network"]), int(record["Epoch"]), 1, identity]))
+
+
+def check_body(raw, record, e, d, descriptor, config_id, signing):
+    need(len(raw) > 0, "body")
+    need(enc(dec(raw)) == raw, "body encoding")
+    a = dec(raw)
+    need(isinstance(a, list) and len(a) == 2 and a[0] == BODY_DOMAIN and isinstance(a[1], list) and len(a[1]) == 10, "body")
+    version, network, epoch, earliest, members, threshold, _summary, change, predecessor, config = a[1]
+    need(version == 3, "body version")
+    need(sha(raw) == record["NextBodyID"], "body identity")
+    need(predecessor == body_predecessor(record, signing), "body predecessor")
+    need(1 <= earliest <= record["ActivationRound"], "body activation floor")
+    need((network, epoch) == (d["networkId"], d["nextEpoch"]) == (e["network"], e["epoch"]), "body network and epoch")
+    need(isinstance(members, list) and 0 < len(members) <= 256
+         and all(isinstance(m, list) and len(m) == 4 and isinstance(m[0], str) and isinstance(m[1], str) for m in members), "body members")
+    need(len({m[0] for m in members}) == len(members) == len({m[1] for m in members}), "body member ids are unique")
+    need(threshold == sum(m[3] for m in members) * 2 // 3 + 1, "body threshold")
+    # the body is the source of the endorsed entry's committee and change record, and the descriptor is its state commitment
+    ordered = sorted(members, key=lambda m: m[1].encode())
+    need([[m[1], m[2], m[3]] for m in ordered] == [[m[0], m[1], m[2]] for m in e["members"]] and threshold == e["threshold"], "body members")
+    need((change or None) == e["changeRecordHash"] and sha(descriptor) == e["stateHash"], "body change record and state commitment")
+    need(isinstance(config, list) and len(config) == 9 and config[0] == 4 and config[1] == network and config[5] == CHECKPOINT_PROFILE, "body tuple")
+    need(sha(enc([CONFIG_DOMAIN, config])) == config_id, "body tuple identity")
 
 
 def cancun_header(raw):  # 10.8
