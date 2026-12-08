@@ -150,6 +150,15 @@ def next_slot(gen, i):
     return k
 
 
+def standing_pin(gen):
+    """The standing deployment the genesis authorities pinned (validator1's --registration-policy), or None outside revision 4."""
+    path = gen / 'validator1' / 'auth' / 'registration-policy.json'
+    if not path.is_file():
+        return None
+    standing = json.loads(path.read_text()).get('standing')
+    return None if standing is None else {k: v for k, v in standing.items() if k != 'authorized'}
+
+
 def replace_volume(volumes, target, source):
     out, done = [], False
     for volume in volumes:
@@ -397,9 +406,15 @@ class Recovery:
             trust = '/authority/current-trust.json'
         root_info = json.loads((gen / f'validator{i}/root/node-info.json').read_text())
         vr = json.loads((gen / 'network/vr-deployment.json').read_text())
-        (auth / 'registration.json').write_text(json.dumps({'network': vr['networkWord'], 'chainId': self.manifest['chain_id'],
-            'registry': self.deployment['registry'], 'authorized': [{'action': 'binding', 'owner': payee, 'id': ident, 'payee': payee,
-                                                                       'rootNodeId': root_info['nodeId'], 'rootKey': root_info['sigKey']}]}) + '\n')
+        policy = {'network': vr['networkWord'], 'chainId': self.manifest['chain_id'], 'registry': self.deployment['registry'],
+                  'authorized': [{'action': 'binding', 'owner': payee, 'id': ident, 'payee': payee, 'rootNodeId': root_info['nodeId'],
+                                  'rootKey': root_info['sigKey']}]}
+        standing = standing_pin(gen)
+        if standing is not None:
+            # revision 4: proposeBinding is refused; recover stages the binding by a standing REPLACE offer, which it authorizes in the fresh
+            # authority itself (an exact per-offer reload within this pinned deployment, the genesis authorities' own)
+            policy = {**policy, 'authorized': [], 'standing': {**standing, 'authorized': []}}
+        (auth / 'registration.json').write_text(json.dumps(policy) + '\n')
         # the P85 pin template (no ids): recover pins the fresh authority to the identity once VR's binding names its key (#1222)
         (auth / 'pos-policy-template.json').write_text(json.dumps({'network': vr['networkWord'], 'chainId': self.manifest['chain_id'],
                                                                   'election': self.deployment['election']}) + '\n')
@@ -421,6 +436,11 @@ class Recovery:
         r.expect(new_status['signingKeyFingerprint'] != old_status['signingKeyFingerprint'], 'the fresh authority holds a new key',
                  new_status['signingKeyFingerprint'])
         mounts = [(old_auth, '/home/authority:ro'), (auth, '/home/authority-new')]
+        transport = []
+        if standing is not None:
+            # the new shard node's transport key signs the standing statement: its key file, mounted read-only where it is (not copied)
+            mounts.append((slot / 'evm', '/home/evm-new:ro'))
+            transport = ['--new-evm-transport-keys', 'evm-new/keys.json']
         refused = self.cli(live, home, 'validator', 'recover', '--old-authority-home', 'authority-new', '--new-evm-authority-socket',
                            'authority-new/operator.sock', '--new-evm-authority-credential', 'authority-new/operator.cred',
                            '--new-evm-node-info', 'authority-new/node-info.json', mounts=mounts, check=False)
@@ -429,7 +449,7 @@ class Recovery:
         def rotate():
             return self.cli(live, home, 'validator', 'recover', '--old-authority-home', 'authority', '--new-evm-authority-socket',
                             'authority-new/operator.sock', '--new-evm-authority-credential', 'authority-new/operator.cred',
-                            '--new-evm-node-info', 'authority-new/node-info.json', '--pin-pos-policy', PIN_TEMPLATE, '--wait', '10m',
+                            '--new-evm-node-info', 'authority-new/node-info.json', '--pin-pos-policy', PIN_TEMPLATE, '--wait', '10m', *transport,
                             mounts=mounts, check=False)
 
         done = recovery_election.recover_when_clear(lambda: blocking_result(info['sigKey']), rotate, r.wait, r.say)
@@ -442,7 +462,7 @@ class Recovery:
                  r.scrub(done.stdout.strip()[-400:]))
         again = self.cli(live, home, 'validator', 'recover', '--old-authority-home', 'authority', '--new-evm-authority-socket',
                          'authority-new/operator.sock', '--new-evm-authority-credential', 'authority-new/operator.cred',
-                         '--new-evm-node-info', 'authority-new/node-info.json', '--pin-pos-policy', PIN_TEMPLATE, mounts=mounts)
+                         '--new-evm-node-info', 'authority-new/node-info.json', '--pin-pos-policy', PIN_TEMPLATE, *transport, mounts=mounts)
         r.expect('nothing to do' in again.stdout, 'a re-run of recover sends nothing', r.scrub(again.stdout.strip()[-200:]))
         recovery_election.wait_clear(lambda: blocking_result(info['sigKey'], confirmed=True), r.wait, r.say)
         scope = {'rootEpoch': epoch, 'shardEpoch': shard_epoch}
