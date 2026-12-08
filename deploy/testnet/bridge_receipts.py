@@ -49,6 +49,8 @@ RULE_URETH_RELEASES = {
     'c05f8082f2b0d31c9a1fe9226e3d5a647bad6b53': 'fb2ccd8941cd6c91d45508ae394f564c80a853094dd758b99df11c88f5a26af6',
     # ureth#139 (merge 8758f1cb2): hook fixtures and tests over #137; its Cargo.lock and execution sources are c05f8082f's
     '8758f1cb2a41424fdbb5b5e9f2d47148b04d9f89': 'fb2ccd8941cd6c91d45508ae394f564c80a853094dd758b99df11c88f5a26af6',
+    # ureth#141 (merge c810e615b): test-only measured pins in vr_hook.rs and the contracts #126 fixtures over #139; same Cargo.lock and execution sources
+    'c810e615ba0ca62d3ba42b4656ac69c93471af6b': 'fb2ccd8941cd6c91d45508ae394f564c80a853094dd758b99df11c88f5a26af6',
 }
 
 VR = '0xff00000000000000000000000000000000000003'
