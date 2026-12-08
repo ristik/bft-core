@@ -489,3 +489,31 @@ func TestStandingIsAcceptedOnlyOnTheMeasuredStandingBuild(t *testing.T) {
 	}
 	require.ErrorIs(t, CheckVRBuildRoles([32]byte{0x51}, st.GovernanceFacet, st.RepairFacet, st.RecordsFacet, st.StandingFacet, true), ErrVRHookMeasurement)
 }
+
+// The derived ElectGas is the measurement's ceil(5 E / 4) raised to the build's custody repair step with the margin: a module-path E far below
+// the step's need (the measured E does not include the step) still derives a profile that CheckVRHookGas accepts, and a profile below it fails.
+func TestTheElectGasIsRaisedToTheCustodyRepairStep(t *testing.T) {
+	for _, c := range []struct {
+		m    VRHookMeasurement
+		code [32]byte
+		mod  [32]byte
+		want uint64
+	}{{reviewed(), testVRCode, testPoACode, 15_765_148}, {reviewedPos(), posRegistryCode, posModuleCode, 19_635_140}} {
+		m := c.m
+		m.Elect = 8_769_113
+		got, err := VRElectGas(m)
+		require.NoError(t, err)
+		require.EqualValues(t, c.want, got)
+		_, per, err := VRRecordsAllowance(m)
+		require.NoError(t, err)
+		require.NoError(t, CheckVRHookGas(vrProfile(m.H, per, got), c.code, c.mod, m))
+		require.ErrorIs(t, CheckVRHookGas(vrProfile(m.H, per, got-1), c.code, c.mod, m), ErrVRHookGas)
+		pin, err := PinElectGas(m.Elect)
+		require.NoError(t, err)
+		require.Less(t, pin, got, "the measured E alone would be too low")
+		m.Elect = 20_000_000 // a larger measured E wins
+		got, err = VRElectGas(m)
+		require.NoError(t, err)
+		require.EqualValues(t, 25_000_000, got)
+	}
+}

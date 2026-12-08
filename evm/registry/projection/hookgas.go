@@ -415,6 +415,27 @@ func VRRecordsAllowance(m VRHookMeasurement) (allowance, perRecord uint64, err e
 	return allowance, allowance/h + min(allowance%h, 1), nil
 }
 
+// VRElectGas is the ElectGas a VR profile derives from a measurement: the larger of ceil(5 E / 4) and, for a build whose custody repair
+// step needs more, that step's need with the margin (CustodyRepairElect, a property of the build whatever the measurement says; the
+// measured E is the module path and does not include it). CheckVRHookGas requires at least this; a profile pins exactly this.
+func VRElectGas(m VRHookMeasurement) (uint64, error) {
+	if err := m.Valid(); err != nil {
+		return 0, err
+	}
+	elect, err := PinElectGas(m.Elect)
+	if err != nil {
+		return 0, err
+	}
+	if b, ok := VRBuildFor(m.RegistryCodeHash); ok && b.NativeVRGas != 0 {
+		repair, err := PinElectGas(b.CustodyRepairElect())
+		if err != nil {
+			return 0, err
+		}
+		elect = max(elect, repair)
+	}
+	return elect, nil
+}
+
 // CheckVRHookGas is the VR profile check: both hooks are on VR at the measured address, H is the measured H, the measurement is of the
 // pinned VR code and the module the generation activates, H*HookRecordGas covers ceil(5*M_H/4) (checked without overflow), and
 // ElectGas covers ceil(5*E/4). The P85 per-record rule (CheckHookRecordGas) is not applied to a VR profile and stays unchanged for P85.

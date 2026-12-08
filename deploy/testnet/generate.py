@@ -759,7 +759,7 @@ def main():
             if vr_standing:
                 # #1511 Part C: every genesis seat's EVM key signs its standing statement inside its authority, under a standing deployment the
                 # authority pins at start; the custody and election it names are constants of the contracts build, read from a sample deployment
-                standing_sample = vr_genesis.pos_sample_deployment(a.pos_contracts.resolve(), home / 'standing-sample', standing=True)
+                standing_sample = vr_genesis.pos_sample_deployment(a.pos_contracts.resolve(), home / 'standing-sample')
                 for i in range(1, a.validators+1):
                     write(out/f'validator{i}/auth/registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, 3, root_genesis,
                         standing_sample['custody'], standing_sample['election']))

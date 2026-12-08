@@ -241,24 +241,22 @@ def check_fixture_copies(contracts, ureth, standing=False):
             raise VRGenesisError(f'ureth {u} is not the contracts checkout\'s {c}: regenerate and copy the fixture before measuring')
 
 
-def pos_module_hash(contracts, work, standing=False):
+def pos_module_hash(contracts, work):
     """The PosElectionAdapter's runtime code hash at 0xff..07: its immutables (VR, the election and the custody, both CREATE addresses of fixed
     deployers) are constants of the contracts build, so the contracts genesis of the sample plan names the same module as every generation's."""
-    return pos_sample_deployment(contracts, work, standing)['moduleCodeHash']
+    return pos_sample_deployment(contracts, work)['moduleCodeHash']
 
 
-def pos_sample_deployment(contracts, work, standing=False):
+def pos_sample_deployment(contracts, work):
     """The contracts deployment report of a sample PoS plan: the custody, the election and the module are constants of the contracts build
-    (CREATE addresses of fixed deployers), so the sample names the addresses every generation of this build has. `standing` adds the genesis
-    standing consent: the genesis then deploys the standing build (its own core and the standing facet), whose PosElectionAdapter is the
-    module of a standing generation."""
+    (CREATE addresses of fixed deployers), so the sample names the addresses every generation of this build has. A standing generation's
+    custody, election and PosElectionAdapter are the same: the standing consent changes the VR core and adds its facet only (its genesis
+    needs signed proofs, so no sample of it exists; `ubft vr-genesis verify` holds the real generation's module to the measurement)."""
     sample = json.loads((contracts / 'test/vr/fixtures/vr-genesis-input.json').read_text())
     sample['limits'].update(nMax=5, vMax=8, lMax=1, rMax=4)
     sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
                      'assignmentId': '0x' + '22' * 32, 'rewardFunding': str(POS_REWARD_FUNDING), 'rewardRate': str(POS_REWARD_RATE),
                      'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1]}
-    if standing:
-        sample['standingConsent'] = {'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32}
     work.mkdir(parents=True)
     (work / 'sample-input.json').write_text(json.dumps(sample))
     run(contracts / 'script/vr-pos-genesis.sh', work / 'sample-input.json', work / 'out', cwd=contracts, env=pos_genesis_env())
