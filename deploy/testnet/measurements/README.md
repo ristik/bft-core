@@ -39,7 +39,7 @@ reproduces the previous files' `0xeca12529…` and `0xdc32fd06…`. PoS16: the b
 PoA: the boundary rises from 17,977,775 to 17,998,448, elect from 7,981,487 to 7,981,514, records from 52,265,192 to 52,282,032.
 
 The #123/#124 re-measurement (the package's `vr-contracts` pin `e0a918fa5`, tree-identical to the #124 head `da355e84`; its runtimes are #123's merge) took all five files at ureth
-`a6ff634a2` (the #139 head; the merge `8758f1cb2` has the same tree), each twice on the dev host; every pair is byte-identical. The module code hashes did not move (PosElectionAdapter `0xb17984b4…`,
+`a6ff634a2` (the #139 head), and again at its merge `8758f1cb2` (the same execution tree and `Cargo.lock`) with the same bytes, each twice on the dev host; every pair is byte-identical. The files' `source` strings name the contracts #124 head, whose tree is the pinned main commit's. The module code hashes did not move (PosElectionAdapter `0xb17984b4…`,
 PoaElection `0x78f5c739…`, derived as above at the new pin). The reviewed builds (`evm/registry/projection/hookgas.go`):
 
 | build | VR core | records facet | standing facet |
