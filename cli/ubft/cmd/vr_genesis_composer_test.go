@@ -84,7 +84,9 @@ func TestTheNodeIDClaimsFollowTheVRBuild(t *testing.T) {
 		{RootNodeID: "root-1", EVMNodeID: "evm-1"},
 		{RootNodeID: "root-2", EVMNodeID: "evm-2"},
 	}}
-	slot := func(node string) vrword.Word { return vrschema.MapSlot(vrword.Keccak([]byte(node)), vrschema.VRSlot(39)) }
+	slot := func(node string) vrword.Word {
+		return vrschema.MapSlot(vrword.Keccak([]byte(node)), vrschema.VRSlot(39))
+	}
 	for _, core := range [][32]byte{b1state.VRBuildPoA.RegistryCodeHash, b1state.VRBuildPos16.RegistryCodeHash} {
 		state := vrStorage{}
 		require.NoError(t, vrGenesisNodeClaims(core, in, state))
