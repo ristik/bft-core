@@ -168,7 +168,8 @@ class ElectionParticipants(unittest.TestCase):
         import backup
         live = Path('/srv/live')
         for mount, want in (('./validator2/auth:/authority', '/srv/live/validator2/auth:/authority'),
-                            ('./validator2/auth/client:/authority/client:ro', '/srv/live/validator2/auth/client:/authority/client:ro'),
+                            ('./validator2/auth/client:/authority/client', '/srv/live/validator2/auth/client:/authority/client'),
+                            ('./validator2/auth/pop:/authority/pop', '/srv/live/validator2/auth/pop:/authority/pop'),
                             ('./validator2/auth/pop:/pop:ro', '/srv/live/validator2/auth/pop:/pop:ro'),
                             ('./validator2/auth:/participant/authority:ro', '/srv/live/validator2/auth:/participant/authority:ro'),
                             ('./validator2/evm:/state', './validator2/evm:/state'),
@@ -184,9 +185,20 @@ class ElectionParticipants(unittest.TestCase):
             for i in range(1, 5):
                 shard, authority = services[f'shard{i}'], services[f'authority{i}']
                 into = {m.split(':')[1]: m for m in shard['volumes']}
-                self.assertEqual(into.get('/authority/client'), f'./validator{i}/auth/client:/authority/client:ro')
+                # the client directory is the shard's own (writable: it withdraws its note there), and in VR mode it leaves the note that it can
+                # vote in the possession-proof directory, the one the root reads (cli shardReplayedPaths: "pop" beside "client")
+                self.assertEqual(into.get('/authority/client'), f'./validator{i}/auth/client:/authority/client')
+                if vr_pos:
+                    self.assertEqual(into.get('/authority/pop'), f'./validator{i}/auth/pop:/authority/pop')
+                    root_pop = {m.split(':')[1]: m.split(':')[0] for m in services[f'root{i}']['volumes']}['/pop']
+                    self.assertEqual(root_pop, into['/authority/pop'].split(':')[0], 'the root reads the note where the shard writes it')
+                else:
+                    self.assertNotIn('/authority/pop', into)
+                self.assertFalse([m for m in shard['volumes'] if m.endswith(':ro') and m.split(':')[1].startswith('/authority')],
+                                 'the shard node can write its note')
                 self.assertNotIn('/authority', into, 'the authority directory itself is not mounted in the shard container')
-                self.assertFalse([m for m in shard['volumes'] if m.split(':')[0] in (f'./validator{i}/auth', f'./validator{i}/auth/pop')])
+                self.assertEqual({m.split(':')[0] for m in shard['volumes'] if m.split(':')[1].startswith('/authority')},
+                                 {f'./validator{i}/auth/client'} | ({f'./validator{i}/auth/pop'} if vr_pos else set()))
                 entry = shard['entrypoint']
                 self.assertEqual(entry[entry.index('--signing-authority-socket') + 1], '/authority/client/client.sock')
                 self.assertEqual(entry[entry.index('--signing-authority-credential') + 1], '/authority/client/client.cred')

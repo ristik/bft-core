@@ -368,8 +368,11 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
     for i in range(1, n+1):
         auth = './validator%d/auth:/authority' % i
         # the shard node reaches its authority's CLIENT endpoint only: the operator socket and credential (which authorize registrations and
-        # standing consent) and the PoP endpoint stay in the authority directory, which the shard container does not mount
-        client = './validator%d/auth/client:/authority/client:ro' % i
+        # standing consent) stay in the authority directory, which the shard container does not mount. It writes its own notes: the client
+        # directory is writable, and in VR mode it leaves the note that it can vote (shard-replayed.json) in the possession-proof directory,
+        # the one the root reads (cli shardReplayedPaths: "pop" beside "client")
+        client = './validator%d/auth/client:/authority/client' % i
+        shard_auth = [client] + (['./validator%d/auth/pop:/authority/pop' % i] if vr_pos else [])
         evm = './validator%d/evm:/state' % i
         common = ['--trust-base', '/network/trust-base.json']
         execution = '127.0.0.1' if vr_pos else f'ureth{i}'
@@ -460,7 +463,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             + (['--paired-activation-rpc', vr_paired_activation] if vr_pos and vr_paired_activation else [])
             + ([vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL] if require_certified_block_interval else [])
             + block_interval_flags(block_interval_ms) + utb_node_flags(utb, utb_protocol_pin) + common,   # no --archive-replica: the node derives its replicas from the shard's validators (the next three in peer-ID order, any two make a block durable)
-            [evm,client,network,'./validator%d/jwt:/jwt:ro'%i,'./validator%d/archive:/archive'%i],memory='2048m',cpu=1.5,pod='pod%d'%i)
+            [evm,*shard_auth,network,'./validator%d/jwt:/jwt:ro'%i,'./validator%d/archive:/archive'%i],memory='2048m',cpu=1.5,pod='pod%d'%i)
         if public_p2p_ip:
             published = []
             for role, (target, first) in P2P_PORTS.items():

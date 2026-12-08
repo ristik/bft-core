@@ -1215,7 +1215,8 @@ class VRRecoverStage(unittest.TestCase):
         self.assertIn('./validator4/recover-2/auth/pop:/pop:ro', services['root4']['volumes'])
         shard = services['shard4']
         self.assertEqual({v.split(':')[1]: v.split(':')[0] for v in shard['volumes']}['/state'], './validator4/recover-2/evm')
-        self.assertIn('./validator4/recover-2/auth/client:/authority/client:ro', shard['volumes'], 'the client endpoint only (#1554 review)')
+        self.assertIn('./validator4/recover-2/auth/client:/authority/client', shard['volumes'], 'the client endpoint only (#1554 review)')
+        self.assertIn('./validator4/recover-2/auth/pop:/authority/pop', shard['volumes'], 'the note that it can vote, where the root reads it')
         self.assertNotIn('/authority', [v.split(':')[1] for v in shard['volumes']])
         self.assertIn('./validator4/recover-2/archive:/archive', shard['volumes'])
         follow = shard['entrypoint'][shard['entrypoint'].index('--follow-source') + 1].split(',')

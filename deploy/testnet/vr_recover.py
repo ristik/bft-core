@@ -203,7 +203,7 @@ def recover_services(compose, i, slot, evm_node, root_epoch, shard_epoch, trust,
     root['volumes'] = replace_volume(root['volumes'], '/pop', f'{base}/auth/pop')
     shard = dict(svc[f'shard{i}'])
     volumes = shard['volumes']
-    for target, part in (('/state', 'evm'), ('/authority/client', 'auth/client'), ('/archive', 'archive')):
+    for target, part in (('/state', 'evm'), ('/authority/client', 'auth/client'), ('/authority/pop', 'auth/pop'), ('/archive', 'archive')):
         volumes = replace_volume(volumes, target, f'{base}/{part}')
     shard['volumes'] = volumes
     entry = list(shard['entrypoint'])
