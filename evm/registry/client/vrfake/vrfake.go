@@ -65,8 +65,13 @@ type Chain struct {
 	NextChangeID uint64
 
 	Identities map[uint64]*Identity
-	RegNonce   map[ethcommon.Address]uint64
-	KeyOwner   map[[32]byte]uint64
+	// Standing, when set (EnableStanding), is the standing-consent deployment: register and proposeBinding are refused, ids are allocated
+	// and first bindings offered with their standing statement (standing.go).
+	Standing          *vrregistration.StandingDeployment
+	StandingStates    map[uint64]*vrclient.StandingState
+	StandingAllocated map[ethcommon.Address]map[uint64]uint64
+	RegNonce          map[ethcommon.Address]uint64
+	KeyOwner          map[[32]byte]uint64
 	// NodeOwner holds VR's owners of node ids (id << 8 | role, root 3, EVM 4); see nodesFree.
 	NodeOwner map[[32]byte]uint64
 	Poa       map[uint64][2]uint64 // state, since
@@ -382,6 +387,8 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		}
 		return map[string]any{"number": hexutil.Uint64(height), "hash": c.blockHash(height), "transactions": hashes,
 			"timestamp": hexutil.Uint64(c.HeadTime), "baseFeePerGas": (*hexutil.Big)(c.BaseFee)}, nil
+	case "eth_getStorageAt":
+		return c.storageAt(req.Params)
 	case "eth_getCode":
 		return hexutil.Bytes{}, nil
 	case "eth_getBalance":
@@ -725,6 +732,11 @@ func (c *Chain) exec(from, to ethcommon.Address, data []byte, write bool) ([]byt
 	default:
 		return nil, nil // no code: an empty return
 	}
+	if to == c.Registry {
+		if out, rerr, ok := c.standing(from, data, write); ok {
+			return out, rerr
+		}
+	}
 	m, err := a.MethodById(data[:4])
 	if err != nil {
 		return nil, &rpcError{Code: 3, Message: "execution reverted"}
@@ -741,6 +753,12 @@ func (c *Chain) exec(from, to ethcommon.Address, data []byte, write bool) ([]byt
 
 func (c *Chain) custody(from ethcommon.Address, data []byte, write bool) ([]byte, *rpcError) {
 	a := vrclient.CustodyABI
+	if bytes.Equal(data[:4], vrclient.CustodyStandingABI.Methods["registerStanding"].ID) {
+		return c.registerStandingCustody(from, data, write)
+	}
+	if c.Standing != nil && bytes.Equal(data[:4], a.Methods["register"].ID) {
+		return nil, reverted("StandingRegistrationRequired")
+	}
 	m, err := a.MethodById(data[:4])
 	if err != nil {
 		return c.terms(from, data, write)
@@ -995,6 +1013,12 @@ func (c *Chain) vr(from ethcommon.Address, method string, in []any, write bool) 
 		return pack(a, method, c.RecordCursor), nil
 	case "queue", "execute", "cancel":
 		return c.governance(from, method, in, write)
+	case "register", "proposeBinding":
+		if c.Standing != nil {
+			return nil, reverted("StandingConsentRequired")
+		}
+	}
+	switch method {
 	case "register":
 		r := toReg(in[0])
 		if e := shape(r); e != 0 {

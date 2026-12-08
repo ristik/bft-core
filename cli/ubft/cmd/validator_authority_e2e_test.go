@@ -33,14 +33,26 @@ func (s staticTrustBases) GetByEpoch(context.Context, uint64) (*types.RootTrustB
 // socket, its operator credential file and its node info file.
 func startAuthority(t *testing.T, policy signingauthority.RegistrationPolicy, opts ...signingauthority.Option) (socket, credFile, infoFile string) {
 	t.Helper()
+	return startAuthorityOn(t, newAuthorityTrustBase(t), "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", policy, opts...)
+}
+
+func newAuthorityTrustBase(t *testing.T) *types.RootTrustBaseV1 {
+	t.Helper()
 	rootSigner, err := abcrypto.NewInMemorySecp256K1Signer()
 	require.NoError(t, err)
 	tb, ok := trustbase.NewTrustBase(t, rootSigner).(*types.RootTrustBaseV1)
 	require.True(t, ok)
+	return tb
+}
+
+// startAuthorityOn is startAuthority with the authority's trust base and enrolled node.
+func startAuthorityOn(t *testing.T, tb *types.RootTrustBaseV1, node string, policy signingauthority.RegistrationPolicy,
+	opts ...signingauthority.Option) (socket, credFile, infoFile string) {
+	t.Helper()
 	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8}
 	confHash, err := pdr.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	a, err := signingauthority.New(signingauthority.Enrollment{AuthorityID: "e2e", NodeID: "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", NetworkID: 5, PartitionID: 8, ShardID: types.ShardID{},
+	a, err := signingauthority.New(signingauthority.Enrollment{AuthorityID: "e2e", NodeID: node, NetworkID: 5, PartitionID: 8, ShardID: types.ShardID{},
 		RootEpoch: signingauthority.PinRootEpoch(1), ShardConfHash: confHash, Profile: signingauthority.ProfileLegacyBCRv1},
 		staticTrustBases{tb}, append([]signingauthority.Option{signingauthority.WithRegistrationPolicy(policy)}, opts...)...)
 	require.NoError(t, err)
@@ -63,7 +75,7 @@ func startAuthority(t *testing.T, policy signingauthority.RegistrationPolicy, op
 	pub, err := a.SigningPublicKey()
 	require.NoError(t, err)
 	infoFile = filepath.Join(dir, "node-info.json")
-	b, err := json.Marshal(&types.NodeInfo{NodeID: "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", SigKey: pub, Stake: 1})
+	b, err := json.Marshal(&types.NodeInfo{NodeID: node, SigKey: pub, Stake: 1})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(infoFile, b, 0o600))
 	return socket, credFile, infoFile
