@@ -289,7 +289,7 @@ func (a *evmAuthority) PosPolicyStatus(ctx context.Context) (st signingauthority
 // checkPosScopeBeforeStaging refuses, before anything is staged, a new key's authority whose P85 signing will be refused later: the binding would
 // claim the new keys, the offer would land, and only the delegation's possession would fail.
 //
-// Two rules, both read from the authority's own status:
+// Three rules, all read from the authority's own status:
 //
 //   - An existing pin (verified, or pending and kept) is final for the authority's lifetime: it must already be compatible with the pin this run
 //     intends (pin, with identity id; or this deployment and id when no template is given). Otherwise the later pin is ErrPosPolicyConflict,
@@ -297,6 +297,8 @@ func (a *evmAuthority) PosPolicyStatus(ctx context.Context) (st signingauthority
 //   - A signer that requires a verified pin signs no P85 possession without one. That is --require-pos-policy, and also a configured P85 source,
 //     which requires it exactly as checkPosScope does. Without a template the authority must already hold a verified pin covering id; with one,
 //     the pin is installed after the binding confirms, so nothing more is required here.
+//   - An authority built before the status reported its requirement cannot say whether it will require a pin: a verified pin covering id or a
+//     template is required then, since its silence is not "no pin needed".
 func checkPosScopeBeforeStaging(ctx context.Context, a *evmAuthority, pin *signingauthority.PosPolicy, id uint64, network [32]byte, chain [32]byte,
 	election common.Address) error {
 	if a == nil {
@@ -306,6 +308,13 @@ func checkPosScopeBeforeStaging(ctx context.Context, a *evmAuthority, pin *signi
 	if err != nil {
 		return err
 	}
+	return refusePosScopeBeforeStaging(st, pin, id, network, chain, election)
+}
+
+// refusePosScopeBeforeStaging is checkPosScopeBeforeStaging's decision over one status: the rules do not depend on how the status was read, which
+// is what lets the preflight for an authority that cannot report its requirement (an older build's status) be checked without one.
+func refusePosScopeBeforeStaging(st signingauthority.PosPolicyStatus, pin *signingauthority.PosPolicy, id uint64, network [32]byte, chain [32]byte,
+	election common.Address) error {
 	intended := signingauthority.PosPolicy{Network: network, ChainID: chain, Election: [20]byte(election), IDs: []uint64{id}}
 	if pin != nil {
 		intended = *pin
@@ -318,6 +327,16 @@ func checkPosScopeBeforeStaging(ctx context.Context, a *evmAuthority, pin *signi
 	}
 	if pin != nil {
 		return nil // pinned after VR's binding confirms
+	}
+	if !st.Effective {
+		// an authority built before the status reported Required and Source: its false booleans are "unknown", not "no pin needed"
+		if st.State == "verified" && st.Scope != nil && st.Scope.Compatible(intended) {
+			return nil // it holds a verified pin covering this identity: it signs the possession
+		}
+		return fmt.Errorf("%w: the new key's signing authority cannot report whether it requires a P85 pin (it predates the requirement fields of the "+
+			"status) and holds no verified pin covering identity %d: any pin it does require would be refused only at the delegation's possession, "+
+			"after VR's binding had claimed the new keys. Pass --pin-pos-policy (installed after the binding confirms, so the authority verifies it "+
+			"against the new binding), or pin the authority first; nothing is staged", ErrValidator, id)
 	}
 	if !st.Required && !st.Source {
 		return nil // signs P85 possession without a pin

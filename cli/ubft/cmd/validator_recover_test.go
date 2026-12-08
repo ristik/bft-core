@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
@@ -621,7 +622,8 @@ func TestValidatorRecoverUsesCanonicalSnapshots(t *testing.T) {
 	out, err := f.recover(t)
 	require.NoError(t, err, out)
 	f.chain.With(func(*vrfake.Chain) {
-		require.Equal(t, 6, snapshots, "finalized preflight and five latest snapshots")
+		// the send guard of the stage step reads once more, as the standing offer's does
+		require.Equal(t, 7, snapshots, "finalized preflight, five latest snapshots and the stage's send guard")
 		require.False(t, inSnapshot)
 	})
 	require.Equal(t, 2, f.chain.Sends(), out)
@@ -676,4 +678,100 @@ func TestValidatorRecoverProbesTheOldAuthorityWithoutItsNodeInfo(t *testing.T) {
 	out, err := f.recover(t)
 	require.ErrorContains(t, err, "still answers and holds its key", out)
 	require.Zero(t, f.chain.Sends())
+}
+
+// #1558 review, P2: the legacy proposal is signed for the binding nonce of the state it was planned from. A proposal another workflow lands
+// after that snapshot makes this one stale, so it is refused; a fresh nonce read here would instead overwrite that proposal's binding without
+// --replace-staged.
+func TestValidatorRecoverLegacyProposalUsesTheSnapshotNonce(t *testing.T) {
+	f := newRecoverFixture(t)
+	identities := 0
+	f.chain.With(func(c *vrfake.Chain) {
+		c.AfterCall = func(c *vrfake.Chain, to ethcommon.Address, data []byte, _ ethcommon.Hash) {
+			if to != c.Registry || !bytes.HasPrefix(data, vrclient.VRABI.Methods["identity"].ID) {
+				return
+			}
+			if identities++; identities != 2 { // the certified preflight, then the plan's latest snapshot
+				return
+			}
+			c.MoveHeadLocked(func(c *vrfake.Chain) {
+				// another proposal by the same owner lands after the plan read the nonce this proposal is signed for
+				other := otherWords(t, f.want, "concurrent")
+				c.Identities[f.id].Staged = &other
+				c.Identities[f.id].BindingNonce++
+				c.KeyOwner[ethcrypto.Keccak256Hash(other.RootKey)] = f.id
+				c.KeyOwner[ethcrypto.Keccak256Hash(other.EvmKey)] = f.id
+			})
+		}
+	})
+	out, err := f.recover(t)
+	require.Error(t, err, out)
+	require.Zero(t, f.chain.Sends(), "the stale proposal was not sent over the other one: %s", out)
+	require.NotEqual(t, f.want.EvmKey, f.chain.Identity(f.id).Staged.EvmKey, "the concurrent proposal's words survive")
+}
+
+// #1558 review, P2: the legacy proposal carries the same send guard as the standing offer: its own check runs again before the send, and a
+// proposal that landed after the snapshot is refused there (the registry would refuse its nonce, the guard says why before sending).
+func TestReplaceGuardRefusesALegacyProposalRacedAfterTheSnapshot(t *testing.T) {
+	f := newRecoverFixture(t)
+	srv := f.chain.Serve()
+	t.Cleanup(srv.Close)
+	cl, err := rpc.DialContext(t.Context(), srv.URL)
+	require.NoError(t, err)
+	t.Cleanup(cl.Close)
+	var custody, election ethcommon.Address
+	f.chain.With(func(c *vrfake.Chain) { custody, election = c.Custody, c.Election })
+	r := &posKeyChangeRun{ch: &validatorChain{rpc: cl, vr: vrclient.New(cl, f.chain.Registry)}, custody: custody, election: election, id: f.id}
+	snapshot, err := r.latestSnapshot(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, r.replaceGuard(snapshot)(t.Context()), "nothing moved: the proposal may be sent")
+	// another proposal by the same owner lands after the snapshot
+	f.chain.With(func(c *vrfake.Chain) {
+		other := otherWords(t, f.want, "raced")
+		c.Identities[f.id].Staged = &other
+		c.Identities[f.id].BindingNonce++
+		c.KeyOwner[ethcrypto.Keccak256Hash(other.RootKey)] = f.id
+		c.KeyOwner[ethcrypto.Keccak256Hash(other.EvmKey)] = f.id
+	})
+	require.ErrorContains(t, r.replaceGuard(snapshot)(t.Context()), "another proposal landed meanwhile")
+	// the frozen check comes first: an open result that froze that proposal is reported as the freeze
+	f.chain.With(func(c *vrfake.Chain) {
+		c.Pos.OpenResult = [32]byte{0x9}
+		c.Pos.Frozen = []vrclient.FrozenMember{{Id: f.id, BindingHash: delegationBindingHash(f.id, 1, delegationOf(*c.Identities[f.id].Staged))}}
+	})
+	require.ErrorContains(t, r.replaceGuard(snapshot)(t.Context()), "froze identity")
+}
+
+// #1558 review: the frozen check is a pre-send check on the legacy path too. A freeze of the staged binding that lands while the replacement
+// is simulated stops the replacement before it is sent, so the frozen member stays servable.
+func TestValidatorRecoverLegacyReplacementRefusesAFrozenStagedBindingAtTheSend(t *testing.T) {
+	f := newRecoverFixture(t)
+	// an interrupted run leaves a staged binding of other words: its proposal mined, its delegation not
+	f.chain.With(func(c *vrfake.Chain) {
+		other := otherWords(t, f.old, "interrupted")
+		c.Identities[f.id].Staged = &other
+		c.Identities[f.id].BindingNonce++
+		c.KeyOwner[ethcrypto.Keccak256Hash(other.RootKey)] = f.id
+		c.KeyOwner[ethcrypto.Keccak256Hash(other.EvmKey)] = f.id
+	})
+	var openResults int
+	f.chain.With(func(c *vrfake.Chain) {
+		c.AfterCall = func(c *vrfake.Chain, to ethcommon.Address, data []byte, _ ethcommon.Hash) {
+			if to != c.Election || !bytes.HasPrefix(data, vrclient.PosPublishABI.Methods["openResult"].ID) {
+				return
+			}
+			if openResults++; openResults != 2 { // the certified preflight, then the plan
+				return
+			}
+			c.AfterCall = nil
+			c.MoveHeadLocked(func(c *vrfake.Chain) {
+				staged := *c.Identities[f.id].Staged
+				c.Pos.OpenResult = [32]byte{0x9}
+				c.Pos.Frozen = []vrclient.FrozenMember{{Id: f.id, BindingHash: delegationBindingHash(f.id, 1, delegationOf(staged))}}
+			})
+		}
+	})
+	out, err := f.recover(t, "--replace-staged")
+	require.ErrorContains(t, err, "froze identity", out)
+	require.Zero(t, f.chain.Sends(), "the replacement was refused at the send, not after it: %s", out)
 }

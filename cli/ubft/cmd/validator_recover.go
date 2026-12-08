@@ -521,8 +521,9 @@ func signDelegation(ctx context.Context, ch *validatorChain, election common.Add
 	return ownerSig, evmSig, err
 }
 
-// stageStep is VR.proposeBinding of the new words: a standing offer bound to the standing state of the snapshot the plan was made from, or the
-// binding proposal at VR's binding nonce read when the step is built (its nonce makes a concurrent proposal refuse the transaction).
+// stageStep is VR.proposeBinding of the new words, bound to the binding nonce and the staged binding of the snapshot the plan was made from,
+// or (under standing consent) a standing offer bound to that snapshot's standing state. Either way the transaction is bound to a read the plan
+// made, so a proposal another workflow lands meanwhile makes it stale: the registry refuses it instead of this one overwriting that one.
 func (r *posKeyChangeRun) stageStep(ctx context.Context, snapshot posBindingState) (step, error) {
 	generation := snapshot.Position.Generation
 	if r.standing {
@@ -546,11 +547,9 @@ func (r *posKeyChangeRun) stageStep(ctx context.Context, snapshot posBindingStat
 		}
 		return s, nil
 	}
-	idn, err := r.ch.vr.Identity(ctx, r.id)
-	if err != nil {
-		return step{}, err
-	}
-	reg, root, evm, err := registration(r.v, r.next, idn.BindingNonce)
+	// the nonce is the planned snapshot's, never a fresh read: a proposal by the same owner that lands between the plan and the send would
+	// otherwise be overwritten by this one (the guard below refuses it before the send, and the registry refuses the stale nonce)
+	reg, root, evm, err := registration(r.v, r.next, snapshot.Identity.BindingNonce)
 	if err != nil {
 		return step{}, err
 	}
@@ -566,32 +565,43 @@ func (r *posKeyChangeRun) stageStep(ctx context.Context, snapshot posBindingStat
 	if err != nil {
 		return step{}, err
 	}
-	s := step{what: fmt.Sprintf("stage the identical binding for identity %d in VR (binding nonce %d)", r.id, idn.BindingNonce),
+	s := step{what: fmt.Sprintf("stage the identical binding for identity %d in VR (binding nonce %d)", r.id, snapshot.Identity.BindingNonce),
 		tx: generationTx(r.ch.vr.Registry, data, r.custody, r.id, generation, false)}
-	if snapshot.Identity.StagedRef != ([32]byte{}) {
-		s.guard = r.replaceGuard(snapshot)
-	}
+	// the same send guard as the standing offer: an open result that froze the staged binding after the plan stops the replacement, and a
+	// proposal that landed meanwhile (the nonce moved) stops this one before it is sent
+	s.guard = r.replaceGuard(snapshot)
 	return s, nil
 }
 
-// replaceGuard is the execution-time half of the replacement rules: immediately before the replacement is sent it reads the latest state again and
-// refuses if the staged binding is frozen now, or (under standing consent) if another offer landed since the snapshot the offer was built from.
-// Nothing else is guarded: every other offer is already bound to the snapshot's standing state, and a stage landing after it leaves the offer stale,
-// which the registry refuses.
-// A freeze that lands after this read can still precede the transaction's inclusion: the registry does not consult the frozen result when it writes
-// stagedRef, so this is the latest check the CLI can make on its side of the boundary.
+// replaceGuard is the execution-time half of the replacement and proposal rules: immediately before the transaction is sent it reads the latest state
+// again and refuses if the staged binding is frozen now, or if a proposal or offer landed since the snapshot the transaction was built from (the
+// nonce moved, or the standing state did). Nothing else is guarded: a proposal or offer that lands later leaves this one stale, which the registry
+// refuses.
+// The frozen check is the last one the CLI can make on its side of the boundary, on both paths: the registry does not consult the frozen result when
+// it writes stagedRef, so this is a pre-send check and a freeze mined between it and the transaction's inclusion is not excluded (no contract change
+// is made for it). A freeze already visible here stops the send.
 func (r *posKeyChangeRun) replaceGuard(snapshot posBindingState) func(context.Context) error {
 	return func(ctx context.Context) error {
 		now, err := r.latestSnapshot(ctx)
 		if err != nil {
 			return err
 		}
-		if r.standing && (now.Standing.Version != snapshot.Standing.Version || now.Standing.Nonce != snapshot.Standing.Nonce) {
-			return fmt.Errorf("%w: VR's standing state changed after this offer was built (version %d, nonce %d; the offer is for version %d, nonce %d): "+
-				"another offer landed meanwhile, so stop and re-run", ErrValidator, now.Standing.Version, now.Standing.Nonce,
-				snapshot.Standing.Version, snapshot.Standing.Nonce)
+		if r.standing {
+			if now.Standing.Version != snapshot.Standing.Version || now.Standing.Nonce != snapshot.Standing.Nonce {
+				return fmt.Errorf("%w: VR's standing state changed after this offer was built (version %d, nonce %d; the offer is for version %d, nonce %d): "+
+					"another offer landed meanwhile, so stop and re-run", ErrValidator, now.Standing.Version, now.Standing.Nonce,
+					snapshot.Standing.Version, snapshot.Standing.Nonce)
+			}
+			return frozenStagedError(now)
 		}
-		return frozenStagedError(now)
+		if err := frozenStagedError(now); err != nil {
+			return err
+		}
+		if now.Identity.BindingNonce != snapshot.Identity.BindingNonce {
+			return fmt.Errorf("%w: VR's binding nonce of identity %d moved from %d to %d after this proposal was built: another proposal landed "+
+				"meanwhile, so this one was not sent; stop and re-run", ErrValidator, r.id, snapshot.Identity.BindingNonce, now.Identity.BindingNonce)
+		}
+		return nil
 	}
 }
 
@@ -625,9 +635,14 @@ Then VR.proposeBinding stages the new words for the next election; after it conf
 identity (the authority verifies that VR's binding names its node and key), and ElectionPolicy.admitDelegation of the identical words,
 confirmed, fences the old key from later snapshots. Until then an election can still freeze the old key: keep the old authority stopped.
 The fresh authority must accept the pin: one running with a configured P85 source needs --pin-pos-policy exactly as --require-pos-policy
-does, and one whose existing pin names another deployment or identity is refused before anything is sent (its first pin is final).
+does, and one whose existing pin names another deployment or identity is refused before anything is sent (its first pin is final). An
+authority built before it reported whether it requires a pin needs --pin-pos-policy too, or a verified pin covering the identity: its
+silence is not "no pin needed".
 A re-run re-reads both contracts and skips what is confirmed. A staged binding that an open result froze is not replaced, also when the
-freeze lands after the plan: the replacement is checked again just before it is sent.
+freeze lands after the plan: the replacement is checked again just before it is sent. That is a pre-send check: the registry does not
+consult the frozen result when it writes stagedRef, so a freeze mined between the check and the transaction's inclusion is not excluded
+(no contract change is made for it). The proposal is signed for the binding nonce of the state it was planned from, so a proposal another
+workflow lands meanwhile makes this one stale: it is refused instead of overwriting that one, and the check before the send reports it.
 Root-key loss is refused: take the exit path. Start the node on the new authority, then follow the election and the boundary.`,
 		RunE: func(cmd *cobra.Command, _ []string) error { return validatorRecover(cmd, f) },
 	}

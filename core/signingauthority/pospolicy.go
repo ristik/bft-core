@@ -75,6 +75,11 @@ type PosPolicyStatus struct {
 	// Source: a P85 deployment source is configured, which requires a verified pin just as WithRequirePosPolicy does (checkPosScope): an
 	// operator that only looks at Required would stage a key whose possession the authority then refuses
 	Source bool `cbor:"source,omitempty"`
+	// Effective: this authority reports Required and Source. An authority built before those fields lists neither, so a false Required and
+	// Source there do not say "no pin is needed": a CLI that reads them alone can stage keys the older authority then refuses at the
+	// delegation's possession. When this is false the CLI requires a verified pin covering the identity (or a template, installed after VR's
+	// binding confirms) before it stages anything (#1558 review).
+	Effective bool `cbor:"effective,omitempty"`
 }
 
 // PosPolicyStatus reports the pin without starting verification or exposing mutable authority state.
@@ -84,12 +89,12 @@ func (a *Authority) PosPolicyStatus() PosPolicyStatus {
 	switch {
 	case a.pos != nil:
 		scope := a.pos.clone()
-		return PosPolicyStatus{State: "verified", Scope: &scope, Required: a.requirePos, Source: a.posSource != nil}
+		return PosPolicyStatus{State: "verified", Scope: &scope, Required: a.requirePos, Source: a.posSource != nil, Effective: true}
 	case a.posWant != nil:
 		scope := a.posWant.clone()
-		return PosPolicyStatus{State: "pending", Scope: &scope, Required: a.requirePos, Source: a.posSource != nil}
+		return PosPolicyStatus{State: "pending", Scope: &scope, Required: a.requirePos, Source: a.posSource != nil, Effective: true}
 	default:
-		return PosPolicyStatus{State: "none", Required: a.requirePos, Source: a.posSource != nil}
+		return PosPolicyStatus{State: "none", Required: a.requirePos, Source: a.posSource != nil, Effective: true}
 	}
 }
 

@@ -7,9 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -217,4 +219,55 @@ func TestValidatorInitRefusesATransportKeyFileSharedWithAnotherRole(t *testing.T
 	require.Equal(t, before, after, "the transport key file is not overwritten")
 	_, err = runValidator(t, home, append([]string{"init", "--rpc", "http://127.0.0.1:1", "--force", "--evm-transport-keys", transport, "--operator-key", transport}, auth...)...)
 	require.ErrorContains(t, err, "are the same file")
+}
+
+// #1558 review, P2: an authority built before the pin status reported Required and Source cannot say whether it requires a pin, so its
+// silence is not "no pin needed": staging needs a verified pin covering the identity, or a template installed after VR's binding confirms.
+// An existing pin stays final either way.
+func TestRefusePosScopeBeforeStagingOnAnAuthorityThatCannotReport(t *testing.T) {
+	network, chain, election := [32]byte{1}, [32]byte{2}, ethcommon.Address{3}
+	covering := &signingauthority.PosPolicy{Network: network, ChainID: chain, Election: [20]byte(election), IDs: []uint64{7}}
+	other := &signingauthority.PosPolicy{Network: network, ChainID: chain, Election: [20]byte{0xee}, IDs: []uint64{7}}
+	template := &signingauthority.PosPolicy{Network: network, ChainID: chain, Election: [20]byte(election)}
+	required := signingauthority.PosPolicyStatus{State: "none", Required: true, Effective: true}
+	sourced := signingauthority.PosPolicyStatus{State: "none", Source: true, Effective: true}
+	verified := signingauthority.PosPolicyStatus{State: "verified", Scope: covering, Effective: true}
+	for _, tc := range []struct {
+		name string
+		st   signingauthority.PosPolicyStatus
+		pin  *signingauthority.PosPolicy
+		want string
+	}{
+		{"an older authority that cannot report and holds no pin", signingauthority.PosPolicyStatus{State: "none"}, nil, "cannot report whether it requires a P85 pin"},
+		{"an older authority whose unreachable endpoint says unavailable", signingauthority.PosPolicyStatus{State: "unavailable"}, nil, "cannot report whether it requires a P85 pin"},
+		{"an older authority's pending pin is no verified pin", signingauthority.PosPolicyStatus{State: "pending", Scope: covering}, nil, "cannot report whether it requires a P85 pin"},
+		{"an older authority's verified pin covering the identity signs", signingauthority.PosPolicyStatus{State: "verified", Scope: covering}, nil, ""},
+		{"an older authority's verified pin for another election is refused", signingauthority.PosPolicyStatus{State: "verified", Scope: other}, nil, "already holds the P85 pin"},
+		{"an older authority takes a template that is installed after the binding", signingauthority.PosPolicyStatus{State: "none"}, template, ""},
+		{"a current authority that requires a pin and holds none is refused", required, nil, "requires a P85 pin (--require-pos-policy)"},
+		{"a current authority with a configured P85 source and no pin is refused", sourced, nil, "requires a P85 pin (a configured P85 source)"},
+		{"a current authority that requires none stages without a pin", signingauthority.PosPolicyStatus{State: "none", Effective: true}, nil, ""},
+		{"a current authority's verified pin covering the identity signs", verified, nil, ""},
+		{"a current authority takes the template", required, template, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refusePosScopeBeforeStaging(tc.st, tc.pin, 7, network, chain, election)
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+// A current authority reports whether it requires a pin, which is what makes the fallback above apply only to older builds.
+func TestACurrentAuthorityReportsWhetherItRequiresAPin(t *testing.T) {
+	g := newFreshStandingAuthority(t, signingauthority.WithRequirePosPolicy())
+	sa, err := loadEVMAuthority(evmAuthorityConfig{Socket: g.socket, Credential: g.cred, NodeInfo: g.info})
+	require.NoError(t, err)
+	st, err := sa.PosPolicyStatus(t.Context())
+	require.NoError(t, err)
+	require.True(t, st.Required)
+	require.True(t, st.Effective)
 }
