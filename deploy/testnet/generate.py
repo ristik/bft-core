@@ -346,7 +346,7 @@ def check_shipped_ureth_flags(compose, path, n):
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
-             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None):
+             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
@@ -367,6 +367,12 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
     root_boot = ','.join('/dns4/root%d/tcp/8000/p2p/%s' % (i, ids['root'][i-1]) for i in range(1,n+1))
     for i in range(1, n+1):
         auth = './validator%d/auth:/authority' % i
+        # the shard node reaches its authority's CLIENT endpoint only: the operator socket and credential (which authorize registrations and
+        # standing consent) stay in the authority directory, which the shard container does not mount. It writes its own notes: the client
+        # directory is writable, and in VR mode it leaves the note that it can vote (shard-replayed.json) in the possession-proof directory,
+        # the one the root reads (cli shardReplayedPaths: "pop" beside "client")
+        client = './validator%d/auth/client:/authority/client' % i
+        shard_auth = [client] + (['./validator%d/auth/pop:/authority/pop' % i] if vr_pos else [])
         evm = './validator%d/evm:/state' % i
         common = ['--trust-base', '/network/trust-base.json']
         execution = '127.0.0.1' if vr_pos else f'ureth{i}'
@@ -386,7 +392,10 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
                 '--fence-provision-file', '/authority/fence.json', '--vr-generation', '--require-pos-policy']
             if vr_authority_follow:
                 authority_flags += ['--follow-root-activations', vr_authority_follow,
-                                    '--follow-client-credential', '/authority/client.cred']
+                                    '--follow-client-credential', '/authority/client/client.cred']
+            if vr_standing:
+                # revision 4: the standing deployment the EVM key signs genesis standing consent under, pinned for the authority's lifetime
+                authority_flags += ['--registration-policy', '/authority/registration-policy.json']
         # One network namespace per validator ENTITY for its root and its shard node: the operator endpoints of both accept loopback peers only, so the existing
         # q3-readiness (which needs both) runs inside the entity's namespace. The holder owns the namespace and the DNS names, so recreating a root (the install
         # restart) or restarting the shard does not take the namespace down. Different entities stay in different namespaces; the authority (unix sockets), the
@@ -416,7 +425,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'--metrics','prometheus'] + utb_node_flags(utb, utb_protocol_pin) + common,
             root_mounts, memory='384m', cpu=root_cpus, pod='pod%d'%i)
         service('authority%d'%i, node, ['ubft','signing-authority','run','--home','/authority',
-            '--client-socket','/authority/client.sock','--operator-socket','/authority/operator.sock',
+            '--client-socket','/authority/client/client.sock','--operator-socket','/authority/operator.sock',
             '--operator-credential','/authority/operator.cred','--authority-id','paired-evm-%d'%i,
             '--node-id',ids['evm'][i-1],'--network-id','3','--partition-id','8','--shard-id','0x80',
             '--shard-epoch','0','--root-epoch','1'] + common
@@ -450,11 +459,11 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--jwt-secret','/jwt/jwt.hex','--engine-fee-collector',FEE,'--b1-profile','/network/b1-profile.json','--q3-lane',
             '--execution-journal','/state/execution-journal.db','--archive-store','/archive',
             '--archive-prune','--archive-public-reads','--journal-candidates','256','--trust-history-profile-2','--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.SHARD_PORT),'--metrics','prometheus',
-            '--signing-authority-socket','/authority/client.sock','--signing-authority-credential','/authority/client.cred']
+            '--signing-authority-socket','/authority/client/client.sock','--signing-authority-credential','/authority/client/client.cred']
             + (['--paired-activation-rpc', vr_paired_activation] if vr_pos and vr_paired_activation else [])
             + ([vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL] if require_certified_block_interval else [])
             + block_interval_flags(block_interval_ms) + utb_node_flags(utb, utb_protocol_pin) + common,   # no --archive-replica: the node derives its replicas from the shard's validators (the next three in peer-ID order, any two make a block durable)
-            [evm,auth,network,'./validator%d/jwt:/jwt:ro'%i,'./validator%d/archive:/archive'%i],memory='2048m',cpu=1.5,pod='pod%d'%i)
+            [evm,*shard_auth,network,'./validator%d/jwt:/jwt:ro'%i,'./validator%d/archive:/archive'%i],memory='2048m',cpu=1.5,pod='pod%d'%i)
         if public_p2p_ip:
             published = []
             for role, (target, first) in P2P_PORTS.items():
@@ -736,7 +745,7 @@ def main():
             cli('shard-node','init','--home',out/'aggregator','--generate')
             for i in range(1,a.validators+1):
                 (out/f'validator{i}').mkdir()
-                auth=out/f'validator{i}/auth'; auth.mkdir()
+                auth=out/f'validator{i}/auth'; auth.mkdir(); (auth/'client').mkdir()
                 cli('signing-authority','credential','--out',auth/'operator.cred')
                 if a.vr_pos:
                     (auth/'pop').mkdir()
@@ -744,11 +753,20 @@ def main():
                     # the fail-stop marker (as the validator container writes it): this directory never runs a second authority lifetime;
                     # `ubft validator recover` requires it in the lost authority's preserved directory (#1286)
                     (auth/'lifetime').write_text('fail-stop\n')
+            vr_standing = a.vr_pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION
+            standing_sample = None
+            if vr_standing:
+                # #1511 Part C: every genesis seat's EVM key signs its standing statement inside its authority, under a standing deployment the
+                # authority pins at start; the custody and election it names are constants of the contracts build, read from a sample deployment
+                standing_sample = vr_genesis.pos_sample_deployment(a.pos_contracts.resolve(), home / 'standing-sample')
+                for i in range(1, a.validators+1):
+                    write(out/f'validator{i}/auth/registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, 3, root_genesis,
+                        standing_sample['custody'], standing_sample['election']))
             # the authorities are started from THIS compose and never recreated (their keys exist only in their memory): every argument their
             # entrypoint takes, the UTB lineage pin included, must be known here already (bft-core#1091: started without --lineage-utb-genesis,
             # every authority of a --utb generation refused the first activation); main() checks the final compose names the same entrypoints
             topology_options=dict(utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
-                utb_protocol_pin=protocol_pin,
+                utb_protocol_pin=protocol_pin,vr_standing=vr_standing,
                 require_certified_block_interval=bool(certified_interval_flags),
                 root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),block_interval_ms=a.block_interval_ms,
                 vr_pos=a.vr_pos,vr_authority_follow=vr_authority_follow,vr_paired_activation=vr_paired_activation,captcha_secret_file=secret,public_p2p_ip=a.public_p2p_ip)
@@ -777,8 +795,10 @@ def main():
                         '--lineage-utb-genesis','--vr-generation','--require-pos-policy'] if a.vr_pos else []
                     if protocol_pin is not None and not a.vr_pos:
                         vr_flags += ['--lineage-genesis-trust-base', str(home/'trust-base.json'), '--lineage-utb-genesis']
+                    if vr_standing:
+                        vr_flags += ['--registration-policy', str(auth/'registration-policy.json')]
                     proc=subprocess.Popen([ubft,'signing-authority','run','--home',str(auth),
-                        '--client-socket',str(auth/'client.sock'),'--operator-socket',str(auth/'operator.sock'),
+                        '--client-socket',str(auth/'client' / 'client.sock'),'--operator-socket',str(auth/'operator.sock'),
                         '--operator-credential',str(auth/'operator.cred'),'--authority-id',f'paired-evm-{i}',
                         '--node-id',evms[i-1],'--network-id','3','--partition-id','8','--shard-id','0x80',
                         '--shard-epoch','0','--root-epoch','1','--trust-base',str(home/'trust-base.json'),*vr_flags,
@@ -858,9 +878,27 @@ def main():
                 genesis.reconcile(genesis.dir/'reconcile-full-shard-conf.json')
                 funded=json.loads((home/'funded.json').read_text())
                 write(home/'funded.json',pos.merge_alloc(funded,json.loads((genesis.dir/'genesis/alloc.json').read_text())))
+            def standing_evm(requests):
+                """Each authority's EVM key signs the genesis statement of its own seat: the operator authorizes exactly that offer (a policy
+                reload), then asks for the signature with the typed request; the proof files are the authorities' answers."""
+                offers=json.loads(Path(requests).read_text())
+                proofs=[]
+                for i in range(1,a.validators+1):
+                    auth=out/f'validator{i}/auth'
+                    write(auth/'registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, 3, root_genesis,
+                        standing_sample['custody'], standing_sample['election'], vr_genesis.standing_authorizations(offers, evms[i-1])))
+                    shutil.copy2(requests, auth/'standing-requests.json')
+                    if not a.offline_validation:
+                        for path in (auth/'registration-policy.json', auth/'standing-requests.json'): os.chown(path,10001,10001)
+                    operator=['--operator-socket',auth/'operator.sock','--operator-credential',auth/'operator.cred']
+                    authority(i,'registration-policy',*operator,'--policy',auth/'registration-policy.json')
+                    authority(i,'sign-standing',*operator,'--requests',auth/'standing-requests.json','--out',auth/'standing-proof.json')
+                    proofs.append(auth/'standing-proof.json')
+                return proofs
             if a.vr_pos:
                 identity, flags, vr_info=vr_genesis.compose_pos_genesis(a,ubft=ubft,home=home,network=out/'network',
-                    generation=out.name,roots=roots,evms=evms,root_genesis=root_genesis,funded=funded,flags=flags,bridge=bridge)
+                    generation=out.name,roots=roots,evms=evms,root_genesis=root_genesis,funded=funded,flags=flags,bridge=bridge,
+                    standing={'deployment': home/'standing-sample/out/deployment.json', 'sign_evm': standing_evm} if vr_standing else None)
             else:
                 identity=cli('engine-api','genesis','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--b1-profile',home/'b1-profile.json',
                     '--alloc-source',home/'funded.json','--out',home/'genesis.json','--full-shard-conf',home/'full-shard-conf.json',
@@ -892,7 +930,7 @@ def main():
             for i in range(1,a.validators+1):
                 auth=out/f'validator{i}/auth'
                 authority(i,'complete-enrollment','--operator-socket',auth/'operator.sock','--operator-credential',auth/'operator.cred','--shard-conf',home/'full-shard-conf.json')
-                authority(i,'replace-session','--operator-socket',auth/'operator.sock','--operator-credential',auth/'operator.cred','--out',auth/'client.cred')
+                authority(i,'replace-session','--operator-socket',auth/'operator.sock','--operator-credential',auth/'operator.cred','--out',auth/'client' / 'client.cred')
                 if a.vr_pos:
                     profile_path=home/'b1-profile.json' if a.offline_validation else '/network/b1-profile.json'
                     evm_url='http://127.0.0.1:8545' if not a.offline_validation else 'http://127.0.0.1:1'

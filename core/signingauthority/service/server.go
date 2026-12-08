@@ -663,6 +663,62 @@ func (s *Server) operatorOp(ctx context.Context, operation op, payload []byte) (
 		}
 		s.log.Info("registration policy reloaded", slog.Int("authorized", len(list)))
 		return nil, nil
+	case opSignStanding:
+		var wire standingPayload
+		if err := types.Cbor.Unmarshal(payload, &wire); err != nil {
+			return nil, fmt.Errorf("%w: standing request: %v", errMalformed, err)
+		}
+		if len(wire.Owner) != 20 || len(wire.Payee) != 20 {
+			return nil, fmt.Errorf("%w: the owner and the payee are 20-byte addresses", errMalformed)
+		}
+		request := signingauthority.StandingRequest{
+			Offer: vrregistration.StandingOffer{ID: wire.ID, CustodyGeneration: wire.CustodyGeneration, Version: wire.Version, Nonce: wire.Nonce,
+				Action: vrregistration.StandingAction(wire.Action)},
+			Registration: vrregistration.Registration{RootNodeID: wire.RootNodeID, RootKey: wire.RootKey, EVMNodeID: wire.EVMNodeID, EVMKey: wire.EVMKey},
+		}
+		copy(request.Offer.Owner[:], wire.Owner)
+		copy(request.Registration.Payee[:], wire.Payee)
+		sig, err := s.authority.SignStanding(request)
+		if err != nil {
+			s.log.Warn("refusing a standing-consent signature", slog.String("err", err.Error()))
+			return nil, err
+		}
+		s.log.Info("signed a standing-consent statement", slog.Uint64("id", wire.ID), slog.Uint64("version", wire.Version),
+			slog.Uint64("nonce", wire.Nonce), slog.String("owner", fmt.Sprintf("%x", wire.Owner)), slog.String("rootNode", wire.RootNodeID))
+		return sig, nil
+	case opReloadStandingPolicy:
+		var wire standingPolicyPayload
+		if err := types.Cbor.Unmarshal(payload, &wire); err != nil {
+			return nil, fmt.Errorf("%w: standing policy: %v", errMalformed, err)
+		}
+		if len(wire.RootGenesis) != 32 || len(wire.Network) != 32 || len(wire.ChainID) != 32 || len(wire.Registry) != 20 ||
+			len(wire.Custody) != 20 || len(wire.Election) != 20 {
+			return nil, fmt.Errorf("%w: the standing policy names its deployment: 32-byte root genesis, network word and chain id, 20-byte addresses", errMalformed)
+		}
+		expect := vrregistration.StandingDeployment{RootNetwork: wire.RootNetwork}
+		copy(expect.RootGenesis[:], wire.RootGenesis)
+		copy(expect.Network[:], wire.Network)
+		copy(expect.ChainID[:], wire.ChainID)
+		copy(expect.Registry[:], wire.Registry)
+		copy(expect.Custody[:], wire.Custody)
+		copy(expect.Election[:], wire.Election)
+		var list []signingauthority.StandingAuthorization
+		for _, x := range wire.Authorized {
+			if len(x.Owner) != 20 || len(x.Payee) != 20 {
+				return nil, fmt.Errorf("%w: the owner and the payee are 20-byte addresses", errMalformed)
+			}
+			a := signingauthority.StandingAuthorization{ID: x.ID, CustodyGeneration: x.CustodyGeneration, Version: x.Version, Nonce: x.Nonce,
+				Action: vrregistration.StandingAction(x.Action), RootNodeID: x.RootNodeID, RootKey: x.RootKey}
+			copy(a.Owner[:], x.Owner)
+			copy(a.Payee[:], x.Payee)
+			list = append(list, a)
+		}
+		if err := s.authority.ReloadStandingAuthorizations(expect, list); err != nil {
+			s.log.Warn("refusing a standing policy reload", slog.String("err", err.Error()))
+			return nil, err
+		}
+		s.log.Info("standing policy reloaded", slog.Int("authorized", len(list)))
+		return nil, nil
 	case opCompleteEnrollment:
 		var conf types.PartitionDescriptionRecord
 		if err := types.Cbor.Unmarshal(payload, &conf); err != nil {

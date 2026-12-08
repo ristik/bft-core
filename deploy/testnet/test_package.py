@@ -21,6 +21,7 @@ from unittest.mock import patch
 import gateway
 import operator_rpc
 import generate
+import vr_genesis
 import utb_protocol
 import pos
 import metrics_relay
@@ -150,6 +151,84 @@ class ElectionParticipants(unittest.TestCase):
             self.assertEqual(set(participant['depends_on']), {f'{role}{i}' for role in ('root', 'authority', 'ureth')})
         poa = generate.topology(Path('tn-fixture'), 4, ids, images, 'captcha')['services']
         self.assertFalse(any(name.startswith('participant') for name in poa))
+
+    def test_a_revision_4_authority_pins_its_standing_policy_at_start(self):
+        images = {name: 'sha256:' + 'a' * 64 for name in ('node', 'rpc', 'guard', 'signer')}
+        ids = {'root': [f'r{i}' for i in range(4)], 'evm': [f'e{i}' for i in range(4)]}
+        for standing in (False, True):
+            services = generate.topology(Path('tn-fixture'), 4, ids, images, 'captcha', vr_pos=True, vr_standing=standing)['services']
+            for i in range(1, 5):
+                entry = services[f'authority{i}']['entrypoint']
+                if standing:
+                    self.assertEqual(entry[entry.index('--registration-policy') + 1], '/authority/registration-policy.json')
+                else:
+                    self.assertNotIn('--registration-policy', entry)
+
+    def test_a_restore_points_every_authority_mount_at_the_surviving_tree(self):
+        import backup
+        live = Path('/srv/live')
+        for mount, want in (('./validator2/auth:/authority', '/srv/live/validator2/auth:/authority'),
+                            ('./validator2/auth/client:/authority/client', '/srv/live/validator2/auth/client:/authority/client'),
+                            ('./validator2/auth/pop:/authority/pop', '/srv/live/validator2/auth/pop:/authority/pop'),
+                            ('./validator2/auth/pop:/pop:ro', '/srv/live/validator2/auth/pop:/pop:ro'),
+                            ('./validator2/auth:/participant/authority:ro', '/srv/live/validator2/auth:/participant/authority:ro'),
+                            ('./validator2/evm:/state', './validator2/evm:/state'),
+                            ('./validator2/authx:/x', './validator2/authx:/x')):
+            self.assertEqual(backup.surviving_mount(live, mount), want)
+
+    def test_the_shard_container_sees_only_the_authority_client_endpoint(self):
+        # #1554 review: the operator socket and credential authorize registrations and standing consent; the shard node must not reach them
+        images = {name: 'sha256:' + 'a' * 64 for name in ('node', 'rpc', 'guard', 'signer')}
+        ids = {'root': [f'r{i}' for i in range(4)], 'evm': [f'e{i}' for i in range(4)]}
+        for vr_pos in (False, True):
+            services = generate.topology(Path('tn-fixture'), 4, ids, images, 'captcha', vr_pos=vr_pos, vr_standing=vr_pos)['services']
+            for i in range(1, 5):
+                shard, authority = services[f'shard{i}'], services[f'authority{i}']
+                into = {m.split(':')[1]: m for m in shard['volumes']}
+                # the client directory is the shard's own (writable: it withdraws its note there), and in VR mode it leaves the note that it can
+                # vote in the possession-proof directory, the one the root reads (cli shardReplayedPaths: "pop" beside "client")
+                self.assertEqual(into.get('/authority/client'), f'./validator{i}/auth/client:/authority/client')
+                if vr_pos:
+                    self.assertEqual(into.get('/authority/pop'), f'./validator{i}/auth/pop:/authority/pop')
+                    root_pop = {m.split(':')[1]: m.split(':')[0] for m in services[f'root{i}']['volumes']}['/pop']
+                    self.assertEqual(root_pop, into['/authority/pop'].split(':')[0], 'the root reads the note where the shard writes it')
+                else:
+                    self.assertNotIn('/authority/pop', into)
+                self.assertFalse([m for m in shard['volumes'] if m.endswith(':ro') and m.split(':')[1].startswith('/authority')],
+                                 'the shard node can write its note')
+                self.assertNotIn('/authority', into, 'the authority directory itself is not mounted in the shard container')
+                self.assertEqual({m.split(':')[0] for m in shard['volumes'] if m.split(':')[1].startswith('/authority')},
+                                 {f'./validator{i}/auth/client'} | ({f'./validator{i}/auth/pop'} if vr_pos else set()))
+                entry = shard['entrypoint']
+                self.assertEqual(entry[entry.index('--signing-authority-socket') + 1], '/authority/client/client.sock')
+                self.assertEqual(entry[entry.index('--signing-authority-credential') + 1], '/authority/client/client.cred')
+                self.assertFalse([a for a in entry if 'operator' in a])
+                # the authority keeps its operator endpoint and credential outside the directory the shard mounts
+                auth_entry = authority['entrypoint']
+                for flag in ('--operator-socket', '--operator-credential'):
+                    self.assertFalse(auth_entry[auth_entry.index(flag) + 1].startswith('/authority/client/'), flag)
+                self.assertEqual(auth_entry[auth_entry.index('--client-socket') + 1], '/authority/client/client.sock')
+                if vr_pos:
+                    self.assertFalse(auth_entry[auth_entry.index('--pop-socket') + 1].startswith('/authority/client/'))
+
+    def test_the_standing_policy_is_the_shape_the_authority_reads(self):
+        # cli/ubft/cmd/validator_authority.go registrationPolicyFile (strict JSON: an unknown or misspelled key is refused there)
+        requests = {'offers': [{'id': 2, 'owner': '0x' + 'aa' * 20, 'custodyGeneration': 1, 'version': 1, 'nonce': 0, 'action': 1,
+                                'rootNodeID': 'r2', 'rootKey': '0x02' + '11' * 32, 'evmNodeID': 'e2', 'evmKey': '0x03' + '22' * 32,
+                                'payee': '0x' + 'bb' * 20, 'digest': '0x' + '33' * 32},
+                               {'id': 3, 'owner': '0x' + 'cc' * 20, 'custodyGeneration': 1, 'version': 1, 'nonce': 0, 'action': 1,
+                                'rootNodeID': 'r3', 'rootKey': '0x02' + '44' * 32, 'evmNodeID': 'e3', 'evmKey': '0x03' + '55' * 32,
+                                'payee': '0x' + 'dd' * 20, 'digest': '0x' + '66' * 32}]}
+        mine = vr_genesis.standing_authorizations(requests, 'e3')
+        self.assertEqual(mine, [{'action': 'enroll', 'owner': '0x' + 'cc' * 20, 'id': 3, 'custodyGeneration': 1, 'version': 1, 'nonce': 0,
+                                 'rootNodeId': 'r3', 'rootKey': '0x02' + '44' * 32, 'payee': '0x' + 'dd' * 20}])
+        policy = vr_genesis.standing_policy('tn-x', 77, 3, '0x' + '77' * 32, '0x' + 'c1' * 20, '0x' + 'e1' * 20, mine)
+        self.assertEqual(set(policy), {'network', 'chainId', 'registry', 'authorized', 'standing'})
+        self.assertEqual(policy['network'], vr_genesis.dev_network_word('tn-x'))
+        self.assertEqual((policy['chainId'], policy['registry'], policy['authorized']), (77, vr_genesis.VR, []))
+        self.assertEqual(policy['standing'], {'rootNetwork': 3, 'rootGenesis': '0x' + '77' * 32, 'custody': '0x' + 'c1' * 20,
+                                              'election': '0x' + 'e1' * 20, 'authorized': mine})
+        self.assertEqual(vr_genesis.standing_authorizations(requests, 'e9'), [])
 
     def test_funders_are_distinct_and_private(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1314,7 +1393,7 @@ class ProofOfStake(unittest.TestCase):
         gen=Path(tempfile.mkdtemp())
         (gen/'faucet-secrets').mkdir(); (gen/'faucet-secrets'/'password').write_text('hunter2-faucet-password\n')
         (gen/'faucet-secrets'/'keystore.json').write_text(json.dumps({'address':'a'*40,'crypto':{'ciphertext':'c0ffee'*8,'kdf':'scrypt'}}))
-        (gen/'validator1'/'auth').mkdir(parents=True); (gen/'validator1'/'auth'/'client.cred').write_text('CREDENTIALBYTES0123456789abcdef\n')
+        (gen/'validator1'/'auth'/'client').mkdir(parents=True); (gen/'validator1'/'auth'/'client'/'client.cred').write_text('CREDENTIALBYTES0123456789abcdef\n')
         (gen/'validator1'/'root').mkdir(); (gen/'validator1'/'root'/'keys.json').write_text(json.dumps({'signingKey':{'privateKey':'deadbeef'*8,'publicKey':'pub'+'0'*30}}))
         (gen/'validator1'/'jwt').mkdir(); (gen/'validator1'/'jwt'/'jwt.hex').write_text('9f'*32+'\n')   # the Engine JWT: mounted by the root, the shard and ureth
         (gen/'validator1'/'jwt'/'engine-note.txt').write_text('ONLYTHEDIRECTORYRULECATCHESTHIS\n')   # a file in a secret directory is a secret whatever its name
@@ -4437,7 +4516,7 @@ class StagingKnobs(unittest.TestCase):
             self.assertNotIn('--dev-allow-late-pos-policy', authority['entrypoint'])
             auth = authority['entrypoint']
             self.assertEqual(auth[auth.index('--follow-root-activations') + 1], 'http://127.0.0.2:8002')
-            self.assertEqual(auth[auth.index('--follow-client-credential') + 1], '/authority/client.cred')
+            self.assertEqual(auth[auth.index('--follow-client-credential') + 1], '/authority/client/client.cred')
             self.assertEqual(authority['restart'], 'no')
             for flag in ('--http.addr', '--authrpc.addr'):
                 entry = ureth['entrypoint']

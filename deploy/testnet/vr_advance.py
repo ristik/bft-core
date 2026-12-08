@@ -52,7 +52,7 @@ def advance(generation, epoch, evidence, only=None):
                 proofs.extend(('--proof', f'/authority/{work.name}/{name}'))
             report = json.loads(exec_command(f'authority{i}', 'ubft', 'signing-authority', 'advance-with-proof',
                 '--operator-socket', '/authority/operator.sock', '--operator-credential', '/authority/operator.cred',
-                '--client-socket', '/authority/client.sock', '--out', '/authority/client.cred', *proofs))
+                '--client-socket', '/authority/client/client.sock', '--out', '/authority/client/client.cred', *proofs))
         (evidence / f'authority{i}-epoch{epoch}.json').write_text(json.dumps(report, indent=2) + '\n')
         if report['rootEpoch'] != epoch or report['retired']:
             raise RuntimeError(f'authority {i} cannot serve epoch {epoch}: {report}')

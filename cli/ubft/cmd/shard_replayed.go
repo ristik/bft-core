@@ -51,18 +51,27 @@ func shardReplayedOf(conf *types.PartitionDescriptionRecord, confHash []byte, no
 		ShardConf: confHash, Journal: journal}
 }
 
-// shardReplayedPaths are where the note can lie for the authority a shard node signs through: the directory of its sockets, or the one inside it
-// that holds only the possession-proof endpoint and is all of the authority that a root in a container sees.
-func shardReplayedPaths(authoritySocket string) (main, popOnly string) {
+// shardReplayedPaths are where the note can lie for the authority a shard node signs through: the directory of its sockets, or a directory that
+// holds only the possession-proof endpoint and is all of the authority that a root in a container sees. That one is "pop" inside the socket's
+// directory, or, when the shard node's endpoint lies in the authority's "client" directory (the shard container mounts only that one of the
+// authority's directories, so that the operator socket and credential stay out of it), "pop" beside it.
+func shardReplayedPaths(authoritySocket string) (main string, popOnly []string) {
 	dir := filepath.Dir(authoritySocket)
-	return filepath.Join(dir, shardReplayedFile), filepath.Join(dir, "pop", shardReplayedFile)
+	popOnly = []string{filepath.Join(dir, "pop", shardReplayedFile)}
+	if filepath.Base(dir) == "client" {
+		popOnly = append(popOnly, filepath.Join(filepath.Dir(dir), "pop", shardReplayedFile))
+	}
+	return filepath.Join(dir, shardReplayedFile), popOnly
 }
 
 // noteShardReplayed makes the note durable, beside the possession-proof endpoint.
 func noteShardReplayed(authoritySocket string, note shardReplayed) error {
-	path, popOnly := shardReplayedPaths(authoritySocket)
-	if fi, err := os.Stat(filepath.Dir(popOnly)); err == nil && fi.IsDir() {
-		path = popOnly
+	path, pops := shardReplayedPaths(authoritySocket)
+	for _, popOnly := range pops {
+		if fi, err := os.Stat(filepath.Dir(popOnly)); err == nil && fi.IsDir() {
+			path = popOnly
+			break
+		}
 	}
 	raw, err := json.MarshalIndent(note, "", "  ")
 	if err != nil {
@@ -115,7 +124,7 @@ func withdrawShardReplayed(authoritySocket string) error {
 		return nil
 	}
 	main, popOnly := shardReplayedPaths(authoritySocket)
-	for _, path := range []string{main, popOnly} {
+	for _, path := range append([]string{main}, popOnly...) {
 		removed := os.Remove(path)
 		if removed != nil && !errors.Is(removed, fs.ErrNotExist) {
 			return fmt.Errorf("withdrawing the note that this validator's shard node can vote: %w", removed)

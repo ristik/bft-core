@@ -145,6 +145,29 @@ type registrationPolicyFile struct {
 		RootKey    string `json:"rootKey"`
 		Payee      string `json:"payee"`
 	} `json:"authorized"`
+	// Standing pins the standing-consent deployment of the same VR deployment (#1511 Part C) and lists the standing offers the authority
+	// may sign; absent: it signs none.
+	Standing *struct {
+		RootNetwork uint64 `json:"rootNetwork"`
+		RootGenesis string `json:"rootGenesis"`
+		Custody     string `json:"custody"`
+		Election    string `json:"election"`
+		Authorized  []struct {
+			Action            string `json:"action"` // "enroll", "replace" or "resume"
+			Owner             string `json:"owner"`
+			ID                uint64 `json:"id"`
+			CustodyGeneration uint64 `json:"custodyGeneration"`
+			Version           uint64 `json:"version"`
+			Nonce             uint64 `json:"nonce"`
+			RootNodeID        string `json:"rootNodeId"`
+			RootKey           string `json:"rootKey"`
+			Payee             string `json:"payee"`
+		} `json:"authorized"`
+	} `json:"standing,omitempty"`
+}
+
+var standingActions = map[string]vrregistration.StandingAction{
+	"enroll": vrregistration.StandingEnroll, "replace": vrregistration.StandingReplace, "resume": vrregistration.StandingResume,
 }
 
 func readRegistrationPolicy(path string) (signingauthority.RegistrationPolicy, error) {
@@ -186,6 +209,25 @@ func readRegistrationPolicy(path string) (signingauthority.RegistrationPolicy, e
 		a.RootKey = rk
 		a.Owner, a.Payee = common.HexToAddress(x.Owner), common.HexToAddress(x.Payee)
 		p.Authorized = append(p.Authorized, a)
+	}
+	if st := f.Standing; st != nil {
+		g, err := hexutil.Decode(st.RootGenesis)
+		if err != nil || len(g) != 32 || !common.IsHexAddress(st.Custody) || !common.IsHexAddress(st.Election) {
+			return p, fmt.Errorf("registration policy %s: standing: rootGenesis is 32 bytes of 0x-hex, custody and election addresses (zero on PoA)", path)
+		}
+		d := vrregistration.StandingDeployment{RootNetwork: st.RootNetwork, RootGenesis: vrword.Word(g), Network: vrword.Word(p.Deployment.Network),
+			ChainID: vrword.Word(p.Deployment.ChainID), Registry: p.Deployment.Registry, Custody: common.HexToAddress(st.Custody), Election: common.HexToAddress(st.Election)}
+		p.Standing = &d
+		for i, x := range st.Authorized {
+			action, ok := standingActions[x.Action]
+			rk, err := hexutil.Decode(x.RootKey)
+			if !ok || err != nil || !common.IsHexAddress(x.Owner) || !common.IsHexAddress(x.Payee) {
+				return p, fmt.Errorf("registration policy %s: standing entry %d: action is enroll, replace or resume; owner and payee addresses; rootKey 0x-hex", path, i)
+			}
+			p.StandingAuthorized = append(p.StandingAuthorized, signingauthority.StandingAuthorization{Owner: common.HexToAddress(x.Owner), ID: x.ID,
+				CustodyGeneration: x.CustodyGeneration, Version: x.Version, Nonce: x.Nonce, Action: action, RootNodeID: x.RootNodeID, RootKey: rk,
+				Payee: common.HexToAddress(x.Payee)})
+		}
 	}
 	return p, nil
 }

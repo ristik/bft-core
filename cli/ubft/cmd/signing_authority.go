@@ -72,6 +72,7 @@ Deployment order:
 	cmd.AddCommand(signingAuthorityReplaceSessionCmd(baseFlags))
 	cmd.AddCommand(signingAuthorityStatusCmd(baseFlags))
 	cmd.AddCommand(signingAuthorityRegistrationPolicyCmd(baseFlags))
+	cmd.AddCommand(signingAuthoritySignStandingCmd(baseFlags))
 	cmd.AddCommand(signingAuthorityPosPolicyCmd(baseFlags))
 	return cmd
 }
@@ -236,6 +237,10 @@ func signingAuthorityRun(ctx context.Context, flags *signingAuthorityRunFlags) e
 			return err
 		}
 		opts = append(opts, signingauthority.WithRegistrationPolicy(policy))
+		if policy.Standing != nil {
+			// the one genesis standing statement this directory may sign before its fence, recorded durably (#1554 review)
+			opts = append(opts, signingauthority.WithStandingRecord(filepath.Join(flags.HomeDir, "standing-genesis.json")))
+		}
 		nw := [32]byte(policy.Deployment.Network)
 		policyNetwork = &nw
 	}
@@ -1061,6 +1066,12 @@ must equal the authority's pin (a policy for another deployment is refused), and
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "registration policy reloaded: %d authorized\n", len(policy.Authorized))
+			if policy.Standing != nil {
+				if err := operator.ReloadStandingPolicy(ctx, *policy.Standing, policy.StandingAuthorized); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "standing policy reloaded: %d authorized\n", len(policy.StandingAuthorized))
+			}
 			return nil
 		},
 	}

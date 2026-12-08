@@ -238,6 +238,12 @@ def check_fixture_copies(contracts, ureth):
 def pos_module_hash(contracts, work):
     """The PosElectionAdapter's runtime code hash at 0xff..07: its immutables (VR, the election and the custody, both CREATE addresses of fixed
     deployers) are constants of the contracts build, so the contracts genesis of the sample plan names the same module as every generation's."""
+    return pos_sample_deployment(contracts, work)['moduleCodeHash']
+
+
+def pos_sample_deployment(contracts, work):
+    """The contracts deployment report of a sample PoS plan: the custody, the election and the module are constants of the contracts build
+    (CREATE addresses of fixed deployers), so the sample names the addresses every generation of this build has."""
     sample = json.loads((contracts / 'test/vr/fixtures/vr-genesis-input.json').read_text())
     sample['limits'].update(nMax=5, vMax=8, lMax=1, rMax=4)
     sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
@@ -246,7 +252,24 @@ def pos_module_hash(contracts, work):
     work.mkdir(parents=True)
     (work / 'sample-input.json').write_text(json.dumps(sample))
     run(contracts / 'script/vr-pos-genesis.sh', work / 'sample-input.json', work / 'out', cwd=contracts, env=pos_genesis_env())
-    return json.loads((work / 'out/deployment.json').read_text())['moduleCodeHash']
+    return json.loads((work / 'out/deployment.json').read_text())
+
+
+def standing_policy(generation, chain_id, root_network, root_genesis, custody, election, authorized=()):
+    """An authority's --registration-policy of a revision-4 (standing-consent) generation: the VR deployment and the standing deployment
+    pinned at start, no registration, and the standing offers it may sign (empty at start; the genesis offer of its seat is authorized
+    by a reload once the plan has allocated the ids)."""
+    return {'network': dev_network_word(generation), 'chainId': chain_id, 'registry': VR, 'authorized': [],
+            'standing': {'rootNetwork': root_network, 'rootGenesis': root_genesis, 'custody': custody, 'election': election,
+                         'authorized': list(authorized)}}
+
+
+def standing_authorizations(requests, evm_node):
+    """The policy entries of the genesis offers in a standing-requests file (vr-genesis standing-request) that name this EVM node."""
+    actions = {1: 'enroll', 2: 'replace', 3: 'resume'}
+    return [{'action': actions[o['action']], 'owner': o['owner'], 'id': o['id'], 'custodyGeneration': o['custodyGeneration'],
+             'version': o['version'], 'nonce': o['nonce'], 'rootNodeId': o['rootNodeID'], 'rootKey': o['rootKey'], 'payee': o['payee']}
+            for o in requests['offers'] if o['evmNodeID'] == evm_node]
 
 
 def pos_measurement(a, out, module_hash, name):
@@ -264,7 +287,10 @@ def pos_measurement(a, out, module_hash, name):
 
 # The Compose ceremony already has a trust base and pending authorities. Use
 # those exact node keys in the same two-pass plan and verifier as the CLI.
-def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root_genesis, funded, flags, bridge=None):
+def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root_genesis, funded, flags, bridge=None, standing=None):
+    """`standing`: a revision-4 generation's genesis standing consent (#1511 Part C), {'deployment': the sample contracts deployment report
+    naming the build's custody and election, 'sign_evm': f(requests) -> the EVM key proof files its authorities wrote}. The owner, root and
+    transport keys sign here, with the keys this ceremony already holds; each EVM key signs inside its authority."""
     trust = home / 'trust-base.json'
     conf = home / f'shard-conf-{PARTITION}_0.json'
     profile = home / 'b1-profile.json'
@@ -280,8 +306,8 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     (network / 'genesis-bindings.json').write_text(json.dumps(bindings) + '\n')
     (network / 'funded-accounts.json').write_text(json.dumps(balances) + '\n')
 
-    def write_plan(assignment):
-        run(ubft, 'vr-genesis', 'plan', '--trust-base', trust, '--shard-conf', conf,
+    def write_plan(assignment, consent=None):
+        run(ubft, 'vr-genesis', 'plan', '--trust-base', trust, '--shard-conf', conf, *(['--standing-consent', consent] if consent else []),
             '--bindings', network / 'genesis-bindings.json', '--owners', home / 'dev-keys/owners.json',
             '--b1-profile', profile, '--network-word', dev_network_word(generation),
             '--governor-signers', (home / 'dev-keys/signers.txt').read_text().strip(), '--limits', '4,5,16',
@@ -307,6 +333,15 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     if assignment is None:
         raise VRGenesisError('vr-genesis assignment printed no id')
     write_plan(assignment[1])
+    if standing:
+        requests = home / 'standing-requests.json'
+        run(ubft, 'vr-genesis', 'standing-request', '--input', network / 'vr-input.json', '--trust-base', trust,
+            '--deployment', standing['deployment'], '--out', requests)
+        proofs = standing['sign_evm'](requests)
+        run(ubft, 'vr-genesis', 'standing-sign', '--requests', requests, '--owner-keys', home / 'dev-keys/keys.json',
+            *sum((['--home', home / f'{kind}{i}'] for i in range(1, len(roots) + 1) for kind in ('root', 'evm')), []),
+            *sum((['--evm-proof', p] for p in proofs), []), '--out', home / 'standing-consent.json')
+        write_plan(assignment[1], home / 'standing-consent.json')
     for actual, pinned in (('vr-utb.cbor', 'utb-genesis.cbor'), ('vr-utb.id', 'utb-genesis.id')):
         if (home / actual).read_bytes() != (network / pinned).read_bytes():
             raise VRGenesisError('the VR plan disagrees with the authority ceremony UTB genesis')
