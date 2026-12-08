@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -134,17 +136,18 @@ func TestLastSignedUCOnAHandoffBlockUsesTheCommittedSuccessorConf(t *testing.T) 
 	}
 	trust, err := types.Cbor.Marshal(TrustBasesResponse{TrustBases: []*types.RootTrustBaseV1{tb}})
 	require.NoError(t, err)
+	var served atomic.Pointer[func(uint64) *types.PartitionDescriptionRecord]
 	root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/trustbases":
 			_, _ = w.Write(trust)
 		case "/api/v1/q3/shard-conf":
 			var req q3ShardConfRequest
-			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Epoch > 3 {
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Epoch > 4 {
 				http.Error(w, "no such configuration", http.StatusUnprocessableEntity)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(confAt(req.Epoch))
+			_ = json.NewEncoder(w).Encode((*served.Load())(req.Epoch))
 		default:
 			http.NotFound(w, r)
 		}
@@ -152,42 +155,73 @@ func TestLastSignedUCOnAHandoffBlockUsesTheCommittedSuccessorConf(t *testing.T) 
 	defer root.Close()
 
 	frozen, carrier := common.Hash{1}, common.Hash{2}
-	// committed is the configuration epoch the certificate carries; the input record is of shard epoch 2 in both cases.
-	run := func(committed uint64) (string, error) {
+	// confEpoch is the configuration epoch the certificate commits, carried by the companion's technical record; the input record is of
+	// shard epoch 2 in every case. serve alters the root's reply for a requested epoch.
+	run := func(confEpoch uint64, serve func(uint64) *types.PartitionDescriptionRecord) (string, error) {
 		zero := make([]byte, 32)
 		state := [32]byte{0x55}
+		tr := certification.TechnicalRecord{Round: 10, Epoch: confEpoch, Leader: "n"}
+		trHash, err := tr.Hash()
+		require.NoError(t, err)
 		uc := testcertificates.CreateUnicityCertificate(t, signer,
 			&types.InputRecord{Version: 1, RoundNumber: 9, Epoch: 2, Hash: state[:], BlockHash: frozen[:], PreviousHash: zero,
 				SummaryValue: []byte{}, Timestamp: types.GenesisTime},
-			confAt(committed), 100, zero, zero)
+			confAt(confEpoch), 100, zero, trHash)
 		raw, err := types.Cbor.Marshal(uc)
 		require.NoError(t, err)
+		rawTR, err := types.Cbor.Marshal(tr)
+		require.NoError(t, err)
+		served.Store(&serve)
 		srv := rpcServer(t, map[string]func(json.RawMessage) rpcResult{
 			"eth_getBlockByHash": func(json.RawMessage) rpcResult { return rpcResult{result: signedUCBlock{Hash: frozen, Number: 17}} },
 			"eth_getBlockByNumber": func(json.RawMessage) rpcResult {
 				return rpcResult{result: signedUCBlock{Hash: carrier, Parent: frozen, Number: 18}}
 			},
 			"unicity_getSealCompanionV1": func(json.RawMessage) rpcResult {
-				return rpcResult{result: map[string]any{"companion": map[string]any{"witnesses": []hexutil.Bytes{raw}}}}
+				return rpcResult{result: map[string]any{"companion": map[string]any{"witnesses": []hexutil.Bytes{raw, rawTR}}}}
 			},
 		})
 		return runCLI(t, "validator", "last-signed-uc", "--execution", srv.URL, "--root-rpc", root.URL, "--block-hash", frozen.Hex())
 	}
+	honest := func(epoch uint64) *types.PartitionDescriptionRecord { return confAt(epoch) }
 
-	out, err := run(3)
+	out, err := run(3, honest)
 	require.NoError(t, err)
 	var view signedUCView
 	require.NoError(t, json.Unmarshal([]byte(out), &view))
 	want, err := confAt(3).Hash(crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, frozen, view.Block)
-	require.EqualValues(t, 2, view.ShardEpoch)
+	require.EqualValues(t, 2, view.ShardEpoch, "the input record's epoch is reported, distinct from the configuration epoch")
 	require.Equal(t, want, view.ShardConfHash)
 
-	// An ordinary block still commits its own epoch's configuration.
-	_, err = run(2)
+	// Recovery keeps the frozen parent's input record and installs the second successor configuration.
+	out, err = run(4, honest)
 	require.NoError(t, err)
-	// A certificate committing any other configuration is still refused.
-	_, err = run(1)
-	require.ErrorContains(t, err, "invalid shard configuration hash")
+	require.NoError(t, json.Unmarshal([]byte(out), &view))
+	require.EqualValues(t, 2, view.ShardEpoch)
+
+	// An ordinary block commits its own epoch's configuration.
+	_, err = run(2, honest)
+	require.NoError(t, err)
+
+	// A reply for another epoch, partition or shard is refused even though the certificate commits to the bytes it returned.
+	wrongEpoch := func(uint64) *types.PartitionDescriptionRecord { return confAt(2) }
+	_, err = run(3, wrongEpoch)
+	require.ErrorContains(t, err, "served")
+	wrongPartition := func(epoch uint64) *types.PartitionDescriptionRecord {
+		c := confAt(epoch)
+		c.PartitionID = 9
+		return c
+	}
+	_, err = run(3, wrongPartition)
+	require.ErrorContains(t, err, "served")
+	shardID, _ := types.ShardID{}.Split()
+	wrongShard := func(epoch uint64) *types.PartitionDescriptionRecord {
+		c := confAt(epoch)
+		c.ShardID = shardID
+		return c
+	}
+	_, err = run(3, wrongShard)
+	require.ErrorContains(t, err, "served")
 }

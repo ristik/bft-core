@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/spf13/cobra"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -141,11 +142,15 @@ func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, 
 	if err != nil {
 		return nil, err
 	}
-	conf, h, err := certificateShardConf(ctx, root, &uc)
+	confEpoch, err := certificateConfEpoch(&uc, result.Companion.Witnesses)
 	if err != nil {
 		return nil, err
 	}
-	if err := uc.Verify(quorumweight.Checked(trust), crypto.SHA256, conf.PartitionID, conf.ShardID, h); err != nil {
+	h, err := certificateShardConf(ctx, root, confEpoch)
+	if err != nil {
+		return nil, err
+	}
+	if err := uc.Verify(quorumweight.Checked(trust), crypto.SHA256, evmPartition, types.ShardID{}, h); err != nil {
 		return nil, fmt.Errorf("verify UC for %s: %w", child.Parent, err)
 	}
 	if !sealSignedBy(uc.UnicitySeal, trust, signer) {
@@ -155,27 +160,35 @@ func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, 
 		ShardEpoch: uc.InputRecord.Epoch, ShardRound: uc.InputRecord.RoundNumber, Signer: signer, ShardConfHash: h}, nil
 }
 
-// certificateShardConf fetches the shard configuration the certificate commits. An ordinary certificate commits the configuration of its
-// own shard epoch. The companion certificate of a handoff block is sealed in the new root epoch and commits the successor epoch's
-// configuration, so when the own epoch's configuration does not hash to the committed value the next epoch's is tried. Nothing is relaxed:
-// the caller still verifies the certificate against the hash of the returned configuration, and a configuration that matches neither is an error.
-func certificateShardConf(ctx context.Context, root string, uc *types.UnicityCertificate) (*types.PartitionDescriptionRecord, []byte, error) {
-	fetch := func(epoch uint64) (*types.PartitionDescriptionRecord, []byte, error) {
-		var conf types.PartitionDescriptionRecord
-		if err := firstPost(ctx, []string{root}, "/api/v1/q3/shard-conf", q3ShardConfRequest{Partition: 8, Epoch: epoch}, &conf); err != nil {
-			return nil, nil, err
-		}
-		h, err := conf.Hash(crypto.SHA256)
-		return &conf, h, err
+// certificateConfEpoch is the epoch of the shard configuration the certificate commits. An ordinary certificate commits the configuration of its
+// own shard epoch. The companion of a handoff or recovery block can commit a later one while keeping the frozen parent's input record, so the
+// epoch is the one in the companion's technical record, once that record hashes to the certificate's TRHash. Without a technical record the
+// input record's epoch stands.
+func certificateConfEpoch(uc *types.UnicityCertificate, witnesses []hexutil.Bytes) (uint64, error) {
+	if len(witnesses) < 2 {
+		return uc.InputRecord.Epoch, nil
 	}
-	conf, h, err := fetch(uc.InputRecord.Epoch)
-	if err != nil || bytes.Equal(h, uc.ShardConfHash) || uc.InputRecord.Epoch == math.MaxUint64 {
-		return conf, h, err
+	var tr certification.TechnicalRecord
+	if err := types.Cbor.Unmarshal(witnesses[1], &tr); err != nil {
+		return 0, err
 	}
-	if next, nh, err := fetch(uc.InputRecord.Epoch + 1); err == nil && bytes.Equal(nh, uc.ShardConfHash) {
-		return next, nh, nil
+	if err := tr.HashMatches(uc.TRHash); err != nil {
+		return 0, fmt.Errorf("verify the companion technical record: %w", err)
 	}
-	return conf, h, nil
+	return tr.Epoch, nil
+}
+
+// certificateShardConf fetches the configuration of that epoch for the fixed EVM partition and returns its hash. A reply for another epoch,
+// partition or shard is refused; the caller verifies the certificate against this hash.
+func certificateShardConf(ctx context.Context, root string, epoch uint64) ([]byte, error) {
+	var conf types.PartitionDescriptionRecord
+	if err := firstPost(ctx, []string{root}, "/api/v1/q3/shard-conf", q3ShardConfRequest{Partition: uint32(evmPartition), Epoch: epoch}, &conf); err != nil {
+		return nil, err
+	}
+	if conf.Epoch != epoch || conf.PartitionID != evmPartition || conf.ShardID.Key() != (types.ShardID{}).Key() {
+		return nil, fmt.Errorf("the root served partition %d shard %s epoch %d for the configuration of epoch %d", conf.PartitionID, conf.ShardID, conf.Epoch, epoch)
+	}
+	return conf.Hash(crypto.SHA256)
 }
 
 // certificateTrust is the trust base a certificate is verified with: the caller's derived one when it has one, else what the root serves.
