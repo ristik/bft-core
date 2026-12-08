@@ -455,6 +455,7 @@ def check_evidence(c):
     need(partition_root(proof[3], 0xffffffff, sha(control)) == d["handoffRoot"], "control path")
     check_certificate(proof[4], signing, prev, e, d)
     check_certificate(proof[6], signing, prev, e, d, endorsement=True)
+    need(int(signing["scheme"]) == (1 if int(r["Epoch"]) < 2 else 2), "the signing scheme of the outgoing epoch")
     check_body(raw["body"], r, e, d, raw["descriptor"], raw["configId"])
 
     # the frozen EVM shard's leaf under the same root
@@ -475,6 +476,17 @@ def check_evidence(c):
 
 BODY_DOMAIN = "UNICITY_TRUSTBASE_V3"
 CONFIG_DOMAIN = "UNICITY_Q3_PROTOCOL_CONFIG"
+TO_V3_DOMAIN = "UNICITY_TRUSTBASE_TO_V3"
+
+
+def body_predecessor(record):
+    """The predecessor hash a successor body must carry. Out of a V3 epoch it is the record's predecessor body id, the identity of a V3 body. In the
+    genesis epoch the record names the V1 root genesis (its hash including signatures), and the body carries the V1-to-V3 transition hash of it, so no
+    V1 bytes are ever reinterpreted as V3. The record is signed by the outgoing quorum, so both forms are authenticated."""
+    identity = record["PredecessorBodyID"]
+    if int(record["Epoch"]) >= 2:
+        return identity
+    return sha(enc([TO_V3_DOMAIN, int(record["Network"]), int(record["Epoch"]), 1, identity]))
 
 
 def check_body(raw, record, e, d, descriptor, config_id):
@@ -485,9 +497,12 @@ def check_body(raw, record, e, d, descriptor, config_id):
     version, network, epoch, earliest, members, threshold, _summary, change, predecessor, config = a[1]
     need(version == 3, "body version")
     need(sha(raw) == record["NextBodyID"], "body identity")
-    need(predecessor == record["PredecessorBodyID"] and 1 <= earliest <= record["ActivationRound"], "body predecessor and floor")
+    need(predecessor == body_predecessor(record), "body predecessor")
+    need(1 <= earliest <= record["ActivationRound"], "body activation floor")
     need((network, epoch) == (d["networkId"], d["nextEpoch"]) == (e["network"], e["epoch"]), "body network and epoch")
-    need(all(isinstance(m, list) and len(m) == 4 for m in members), "body members")
+    need(isinstance(members, list) and 0 < len(members) <= 256
+         and all(isinstance(m, list) and len(m) == 4 and isinstance(m[0], str) and isinstance(m[1], str) for m in members), "body members")
+    need(len({m[0] for m in members}) == len(members) == len({m[1] for m in members}), "body member ids are unique")
     need(threshold == sum(m[3] for m in members) * 2 // 3 + 1, "body threshold")
     # the body is the source of the endorsed entry's committee and change record, and the descriptor is its state commitment
     ordered = sorted(members, key=lambda m: m[1].encode())

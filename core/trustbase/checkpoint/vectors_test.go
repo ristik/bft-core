@@ -602,6 +602,36 @@ func evidenceVectors(t *testing.T) (accepted []vecEvidence, refused []vecRefusal
 		require.NotEmpty(t, after, name)
 		refused = append(refused, vecRefusal{name, of, after, "evidence"})
 	}
+	// the body's predecessor form belongs to the epoch: the first handoff carries the V1-to-V3 transition hash of the genesis trust base, a later one
+	// the record's predecessor body id. A body that names the other form derives another identity, so the fixture commits it and only the form is wrong.
+	link, err := q3format.Prior{Network: network, Epoch: 1, BodyVersion: 1, Identity: rep(0x61)}.Hash()
+	require.NoError(t, err)
+	for _, c := range []struct {
+		name, of string
+		o        options
+	}{
+		{"scheme 1: a first body that names the genesis trust base's own id, not its V1-to-V3 transition", one, options{bodyPredecessor: rep(0x61)}},
+		{"scheme 2: a later body that carries a V1-to-V3 transition hash where the record names its predecessor directly", two,
+			options{scheme2: true, bodyPredecessor: link}},
+	} {
+		f := newFixtureOf(t, c.o)
+		_, verr := checkpoint.Verify(f.trust(), f.evidence)
+		require.ErrorIs(t, verr, checkpoint.ErrEvidence, c.name)
+		require.Contains(t, verr.Error(), "successor body: its predecessor", c.name)
+		before, after := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+		for to, v := range map[*map[string]json.RawMessage]vecEvidence{&before: base[c.of], &after: vecOfEvidence(t, c.of, f.trust(), f.evidence)} {
+			b, err := json.Marshal(v)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(b, to))
+		}
+		for k, v := range after {
+			if bytes.Equal(v, before[k]) {
+				delete(after, k)
+			}
+		}
+		require.NotEmpty(t, after, c.name)
+		refused = append(refused, vecRefusal{c.name, c.of, after, "evidence"})
+	}
 	type change = func(*fixture, *checkpoint.Trust, *checkpoint.Evidence)
 	for _, of := range []string{one, two} {
 		scheme := of[:len("scheme 1")]
