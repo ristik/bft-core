@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
@@ -133,9 +134,9 @@ func TestSidecarRefusesOversizedPartsBeforeReadingThem(t *testing.T) {
 // sidecarClaiming is a well-formed sidecar prefix whose last part declares n bytes and carries none.
 func sidecarClaiming(n uint32) []byte {
 	prefix := canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Text(checkpoint.EvidenceDomain), canonicalcbor.Uint(checkpoint.EvidenceVersion),
-		canonicalcbor.Bytes([]byte{1}), canonicalcbor.Bytes([]byte{1}), canonicalcbor.Bytes([]byte{1}), canonicalcbor.Bytes([]byte{1}),
+		canonicalcbor.Bytes([]byte{1}), canonicalcbor.Bytes([]byte{1}), canonicalcbor.Bytes([]byte{1}), canonicalcbor.Bytes([]byte{1}), canonicalcbor.Bytes([]byte{1}),
 		canonicalcbor.Bytes(rep(0x01)), canonicalcbor.Bytes([]byte{1}), canonicalcbor.Bytes([]byte{1}), canonicalcbor.Bytes([]byte{1})})
-	// the tenth item is the one-byte placeholder 0x41 0x01 at the end: replace it with a head that declares n bytes (0x5a: 4-byte length)
+	// the eleventh item is the one-byte placeholder 0x41 0x01 at the end: replace it with a head that declares n bytes (0x5a: 4-byte length)
 	return append(prefix[:len(prefix)-2], 0x5a, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
 }
 
@@ -194,8 +195,8 @@ func TestAnOpenerRefusesAChainThatIsSelfConsistentButNotThePinnedOne(t *testing.
 	// the foreign evidence is internally sound: its own outgoing committee really did sign this handoff of its own successor
 	raw, err := checkpoint.Export(foreign.evidence, checkpoint.Limits{})
 	require.NoError(t, err)
-	_, err = checkpoint.Verify(checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: foreign.previous, Entry: foreign.entry, Signing: foreign.signing},
-		foreign.evidence)
+	_, err = checkpoint.Verify(checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: foreign.previous, Entry: foreign.entry, Signing: foreign.signing,
+		Pins: foreign.pins}, foreign.evidence)
 	require.NoError(t, err, "the proofs of a foreign chain are consistent: that is exactly why the entries must be authenticated")
 
 	// the auditor's deployment refuses it, whether the foreign history is verified against its own pin or offered as a bare chain
@@ -216,6 +217,92 @@ func TestAnOpenerRefusesAChainThatIsSelfConsistentButNotThePinnedOne(t *testing.
 	require.Contains(t, err.Error(), "gap")
 }
 
+// The sidecar carries the successor body and the activation proof of the handoff, and the opener trusts neither: the body must be the one the record
+// committed and must derive exactly the entry the outgoing committee endorsed, and the proof must carry that endorsement. Before this the opener
+// retrieved the two entries from its history and checked no body at all, so the object named no committee or state commitment of its own.
+func TestAnOpenerNeedsTheCommittedBodyAndTheActivationProof(t *testing.T) {
+	f := newFixtureOf(t, options{scheme2: true})
+	d := deploymentOf(t, f)
+	h := historyOf(t, d, f.genesis, f.previous, f.entry)
+	open := func(change func(*checkpoint.Evidence)) error {
+		e := f.evidence
+		change(&e)
+		raw, err := checkpoint.Export(e, checkpoint.Limits{})
+		if err != nil {
+			return err
+		}
+		_, err = checkpoint.OpenEvidence(d, h, raw, checkpoint.Limits{})
+		return err
+	}
+	require.NoError(t, open(func(*checkpoint.Evidence) {}))
+
+	// no body: the record's successor committee and state commitment have no source, and the object cannot even be written
+	missing := f.evidence
+	missing.Body = nil
+	_, err := checkpoint.Export(missing, checkpoint.Limits{})
+	require.ErrorIs(t, err, checkpoint.ErrSidecar)
+	require.Contains(t, err.Error(), "the successor body is empty")
+
+	// no body at all in a verified trust: the entry's committee and state commitment have no source
+	bodyless := f.evidence
+	bodyless.Body = nil
+	_, err = checkpoint.Verify(f.trust(), bodyless)
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "successor body: the sidecar carries none")
+
+	// a substituted body of the same chain: the same tuple, committee and predecessor, another pre-Freeze summary, so another identity than the
+	// one the record committed
+	err = open(func(e *checkpoint.Evidence) {
+		e.Body = f.bodyVariant(t, func(b *q3format.BodyV3) { b.StateSummary = rep(0x23) })
+	})
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "not the body the handoff record committed")
+
+	// another chain's body: the same network and epoch, another committee, and a tuple this deployment did not pin
+	foreign := newFixtureOf(t, options{scheme2: true, members: utbchain.Committee(t, 10, 11, 12, 13)})
+	err = open(func(e *checkpoint.Evidence) { e.Body = foreign.body })
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "successor body: the body carries the tuple")
+
+	// bytes that are no V3 body at all
+	err = open(func(e *checkpoint.Evidence) { e.Body = rep(1) })
+	require.ErrorContains(t, err, "not a V3 body")
+
+	// a body that derives another entry than the one the outgoing committee endorsed: the entry is re-derived with another change record and
+	// re-signed, and the object's body no longer explains it
+	hash, err := f.desc.Hash()
+	require.NoError(t, err)
+	changed := facts(f.members, f.epoch+1, f.desc.ActivationRound, hash[:])
+	changed.ChangeRecordHash = rep(0x44)
+	other := sign(t, build(t, f.previous, changed), f.members[:3]...)
+	trust := f.trust()
+	trust.Entry = other
+	withOther := f.evidence
+	withOther.Commit.Endorsement = f.commitQC(t, other, f.ordered+2, certifiedAt+20, f.members[1:]...)
+	_, err = checkpoint.Verify(trust, withOther)
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "derives another successor entry")
+
+	// no endorsement: a final handoff whose successor entry nobody endorsed installs nothing
+	err = open(func(e *checkpoint.Evidence) { e.Commit.Endorsement = nil })
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "not endorsed")
+
+	// an endorsement of other bytes, signed by the same quorum: the entry the body derives is not the one that was endorsed
+	endorsed := f.evidence
+	endorsed.Commit.Endorsement = f.commitQC(t, other, f.ordered+2, certifiedAt+20, f.members[1:]...)
+	_, err = checkpoint.Verify(f.trust(), endorsed)
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "endorsed another successor trust-base entry")
+
+	// the pin is the deployment's own: without a pinned tuple no body can be checked
+	unpinned := f.trust()
+	unpinned.Pins = checkpoint.Pins{}
+	_, err = checkpoint.Verify(unpinned, f.evidence)
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "protocol pin is required")
+}
+
 // The signing rules of a proof are the pinned tuple's, not a separate argument: the amended tuple pins scheme 2, so a scheme-1 proof is refused under it
 // and there is no setting a caller could pass to accept it.
 func TestTheSigningRulesAreThePinnedTuples(t *testing.T) {
@@ -234,13 +321,13 @@ func TestTheSigningRulesAreThePinnedTuples(t *testing.T) {
 
 	// a genuine scheme-1 handoff does not verify under the amended pin's rules
 	legacy := newFixtureOf(t, options{})
-	_, err = checkpoint.Verify(checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: legacy.previous, Entry: legacy.entry, Signing: signing},
-		legacy.evidence)
+	_, err = checkpoint.Verify(checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: legacy.previous, Entry: legacy.entry, Signing: signing,
+		Pins: legacy.pins}, legacy.evidence)
 	require.ErrorIs(t, err, checkpoint.ErrEvidence)
 
 	// and the amended handoff does, with the same derived rules
-	_, err = checkpoint.Verify(checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: amended.previous, Entry: amended.entry, Signing: signing},
-		amended.evidence)
+	_, err = checkpoint.Verify(checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: amended.previous, Entry: amended.entry, Signing: signing,
+		Pins: amended.pins}, amended.evidence)
 	require.NoError(t, err)
 }
 

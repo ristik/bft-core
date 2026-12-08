@@ -31,7 +31,7 @@ const EvidenceDomain = "UNICITY_UTB_CHECKPOINT_EVIDENCE"
 // EvidenceVersion is the only sidecar version.
 const EvidenceVersion = 1
 
-const evidenceFields = 10
+const evidenceFields = 11
 
 // ErrBounds: the object, or one of its parts, is larger than its bound. It is refused before the part is decoded.
 var ErrBounds = errors.New("utb checkpoint: evidence exceeds its bound")
@@ -45,6 +45,7 @@ var ErrSidecar = errors.New("utb checkpoint: not an evidence sidecar")
 type Limits struct {
 	MaxTotal       int // the whole sidecar
 	MaxDescriptor  int
+	MaxBody        int
 	MaxCommitProof int
 	MaxConfig      int
 	MaxInputRecord int
@@ -54,15 +55,16 @@ type Limits struct {
 
 // DefaultLimits bound one evidence sidecar and each part of it.
 func DefaultLimits() Limits {
-	return Limits{MaxTotal: 1 << 20, MaxDescriptor: MaxBytes, MaxCommitProof: 256 << 10, MaxConfig: 16 << 10, MaxInputRecord: 4 << 10,
-		MaxTree: 16 << 10, MaxHeader: 64 << 10}
+	return Limits{MaxTotal: 1 << 20, MaxDescriptor: MaxBytes, MaxBody: 64 << 10, MaxCommitProof: 256 << 10, MaxConfig: 16 << 10,
+		MaxInputRecord: 4 << 10, MaxTree: 16 << 10, MaxHeader: 64 << 10}
 }
 
 // withDefaults fills the parts a caller left zero.
 func (l Limits) withDefaults() Limits {
 	d := DefaultLimits()
 	for _, f := range []struct{ to, def *int }{
-		{&l.MaxTotal, &d.MaxTotal}, {&l.MaxDescriptor, &d.MaxDescriptor}, {&l.MaxCommitProof, &d.MaxCommitProof}, {&l.MaxConfig, &d.MaxConfig},
+		{&l.MaxTotal, &d.MaxTotal}, {&l.MaxDescriptor, &d.MaxDescriptor}, {&l.MaxBody, &d.MaxBody}, {&l.MaxCommitProof, &d.MaxCommitProof},
+		{&l.MaxConfig, &d.MaxConfig},
 		{&l.MaxInputRecord, &d.MaxInputRecord}, {&l.MaxTree, &d.MaxTree}, {&l.MaxHeader, &d.MaxHeader},
 	} {
 		if *f.to <= 0 {
@@ -106,7 +108,8 @@ func Export(e Evidence, limits Limits) ([]byte, error) {
 		raw  []byte
 		max  int
 	}{
-		{"descriptor", e.Descriptor, l.MaxDescriptor}, {"commit proof", proof, l.MaxCommitProof}, {"configuration", conf, l.MaxConfig},
+		{"descriptor", e.Descriptor, l.MaxDescriptor}, {"successor body", e.Body, l.MaxBody}, {"commit proof", proof, l.MaxCommitProof},
+		{"configuration", conf, l.MaxConfig},
 		{"input record", ir, l.MaxInputRecord}, {"shard path", shardTree, l.MaxTree}, {"Unicity path", unicityTree, l.MaxTree}, {"header", e.Header, l.MaxHeader},
 	} {
 		if len(part.raw) == 0 {
@@ -120,7 +123,8 @@ func Export(e Evidence, limits Limits) ([]byte, error) {
 		return nil, fmt.Errorf("%w: the technical-record hash is %d bytes", ErrSidecar, len(e.TRHash))
 	}
 	raw := canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Text(EvidenceDomain), canonicalcbor.Uint(EvidenceVersion),
-		canonicalcbor.Bytes(e.Descriptor), canonicalcbor.Bytes(proof), canonicalcbor.Bytes(conf), canonicalcbor.Bytes(ir), canonicalcbor.Bytes(e.TRHash),
+		canonicalcbor.Bytes(e.Descriptor), canonicalcbor.Bytes(e.Body), canonicalcbor.Bytes(proof), canonicalcbor.Bytes(conf), canonicalcbor.Bytes(ir),
+		canonicalcbor.Bytes(e.TRHash),
 		canonicalcbor.Bytes(shardTree), canonicalcbor.Bytes(unicityTree), canonicalcbor.Bytes(e.Header)})
 	if len(raw) > l.MaxTotal {
 		return nil, refuse("the sidecar is %d bytes, at most %d", len(raw), l.MaxTotal)
@@ -156,6 +160,7 @@ func Import(raw []byte, limits Limits) (Evidence, error) {
 		return bytes.Clone(r.take(n)) // take refuses a length beyond the remaining bytes before it copies
 	}
 	descriptor := capped(l.MaxDescriptor, "descriptor")
+	body := capped(l.MaxBody, "successor body")
 	proof := capped(l.MaxCommitProof, "commit proof")
 	conf := capped(l.MaxConfig, "configuration")
 	ir := capped(l.MaxInputRecord, "input record")
@@ -172,7 +177,7 @@ func Import(raw []byte, limits Limits) (Evidence, error) {
 	if _, err := Decode(descriptor); err != nil {
 		return Evidence{}, fmt.Errorf("%w: descriptor: %w", ErrSidecar, err)
 	}
-	e := Evidence{Descriptor: descriptor, TRHash: trHash, Header: header}
+	e := Evidence{Descriptor: descriptor, Body: body, TRHash: trHash, Header: header}
 	for _, part := range []struct {
 		name string
 		raw  []byte

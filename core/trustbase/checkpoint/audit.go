@@ -164,8 +164,10 @@ type Audited struct {
 
 // OpenEvidence opens one sidecar against the auditor's own deployment and its authenticated history. The handoff's two entries are looked up in that
 // history by the epoch the descriptor names, so neither the object nor its source can supply the committee whose proofs are checked: the predecessor
-// is authenticated against the pinned genesis entry, directly or through the entries that link it, before any proof is accepted. The sidecar's bytes,
-// not the source, decide what is proven: a mirror can withhold or corrupt the object, and the answer is a refusal.
+// is authenticated against the pinned genesis entry, directly or through the entries that link it, before any proof is accepted. The successor body
+// comes from the object and is checked against both: its identity must be the record's committed next-body identity and it must derive exactly the
+// entry the outgoing committee endorsed (Verify, checkBody), so the object is not trusted for the entry's members or state commitment either. The
+// sidecar's bytes, not the source, decide what is proven: a mirror can withhold or corrupt the object, and the answer is a refusal.
 func OpenEvidence(d Deployment, h *History, raw []byte, limits Limits) (Audited, error) {
 	if h == nil {
 		return Audited{}, fmt.Errorf("%w: the authenticated entry history is required", ErrEntry)
@@ -197,7 +199,7 @@ func OpenEvidence(d Deployment, h *History, raw []byte, limits Limits) (Audited,
 	if !ok || dsc.NextEpoch == 0 {
 		return Audited{}, fmt.Errorf("%w: the authenticated history does not hold the outgoing entry (epoch %d)", ErrEntry, dsc.NextEpoch-1)
 	}
-	v, err := Verify(Trust{Profile: profile, Previous: previous, Entry: entry, Signing: signing}, e)
+	v, err := Verify(Trust{Profile: profile, Previous: previous, Entry: entry, Signing: signing, Pins: d.Pins}, e)
 	if err != nil {
 		return Audited{}, err
 	}

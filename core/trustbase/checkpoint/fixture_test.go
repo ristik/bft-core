@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/encoding/word"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -52,13 +54,16 @@ type fixture struct {
 	control  handoffstate.ControlState
 	states   storage.ShardStates
 	root     []byte
+	pins     checkpoint.Pins
+	body     []byte
+	bodyHash [32]byte
 	evidence checkpoint.Evidence
 	desc     checkpoint.Descriptor
 	tweak    func(*rctypes.RoundInfo, *types.UnicitySeal) // changes the statement commitQC signs
 }
 
 func (f *fixture) trust() checkpoint.Trust {
-	return checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: f.previous, Entry: f.entry, Signing: f.signing}
+	return checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: f.previous, Entry: f.entry, Signing: f.signing, Pins: f.pins}
 }
 
 func facts(members []utbchain.Member, epoch, start uint64, stateHash []byte) utb.SuccessorFacts {
@@ -106,6 +111,33 @@ func newFixture(t *testing.T) *fixture {
 	return newFixtureOf(t, options{})
 }
 
+// bodyOf builds the canonical V3 successor body the fixture's entry is derived from: the committee's members, weights and threshold, the pre-Freeze state
+// summary, the change record hash and the pinned amended tuple. Its identity is the record's NextBodyID.
+func (f *fixture) bodyOf(t *testing.T) {
+	t.Helper()
+	members := make(trust.WeightSet, len(f.members))
+	for i, m := range f.members {
+		members[i] = trust.Member{StakingID: m.ID, NodeID: m.ID, ConsensusKey: m.Key, Weight: 1}
+	}
+	var total uint64 // the body's own threshold is the entry's: quorumweight over its members
+	for _, m := range members {
+		total += m.Weight
+	}
+	b := q3format.BodyV3{Network: network, Epoch: f.epoch + 1, EarliestActivation: 1, Members: members, RootThreshold: total*2/3 + 1,
+		StateSummary: rep(0x22), ChangeRecordHash: rep(0x33), PredecessorHash: rep(0x61),
+		Config: checkpoint.Config(uint64(network), rootGenesisOf(t, f.trusted))}
+	f.body, f.bodyHash = b.Encode(), b.Identity()
+}
+
+// bodyVariant is another well-formed body of the same chain: a change to the body of the fixture, encoded canonically.
+func (f *fixture) bodyVariant(t *testing.T, change func(*q3format.BodyV3)) []byte {
+	t.Helper()
+	b, err := q3format.DecodeBodyUnchecked(f.body)
+	require.NoError(t, err)
+	change(&b)
+	return b.Encode()
+}
+
 // options change the committed state itself, so that everything the quorum signed agrees with it.
 type options struct {
 	header     []byte                                  // of the frozen block, default one that fits the input record
@@ -114,6 +146,8 @@ type options struct {
 	aggregator byte // changes another shard's state, and with it the root
 	activation uint64
 	scheme2    bool // the handoff out of epoch 2, whose certificates use signing scheme 2
+	// body changes the successor body, or the entry that is supposed to derive from it, after it is built: for the opener's body checks.
+	body func(*fixture)
 	// members replaces the committee, so a fixture can build a self-consistent chain of its own, disconnected from the pinned genesis.
 	members  []utbchain.Member
 	weighted bool // outgoing epoch 2 has weights 2, 1, 1, 1
@@ -155,6 +189,7 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	}
 	f.trusted = genesisTrustBase(t, network, f.members)
 	f.genesis = build(t, nil, utb.FromProjection(f.trusted))
+	f.pins = checkpoint.Pins{GenesisEntryID: entryID(t, f.genesis), ConfigID: checkpoint.Config(uint64(network), rootGenesisOf(t, f.trusted)).Identity()}
 	f.previous, f.epoch, f.ordered, f.active = f.genesis, 1, orderedRound, activation
 	f.signing = votesig.Config{Scheme: votesig.SchemeLegacy, Network: network, UTB: true, UTBFinal: true}
 	if o.scheme2 {
@@ -184,6 +219,13 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 		confs = append(confs, shardConf(f.members, evmPartition, left, 7))
 	}
 
+	// the successor body the record commits: its identity is the record's NextBodyID, and its members, threshold, change record and predecessor are what
+	// the endorsed entry has to agree with. Its state summary stays the pre-Freeze one; only the signed entry's state commitment is the descriptor hash.
+	f.bodyOf(t)
+	if o.body != nil {
+		o.body(f)
+	}
+
 	f.states = storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{}, Changed: storage.ShardSet{}}
 	var evm *storage.ShardInfo
 	for i, c := range confs {
@@ -200,7 +242,7 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	trHash, err := evm.TR.Hash()
 	require.NoError(t, err)
 	f.record = handoffstate.OrderedHandoffRecord{Network: network, Epoch: f.epoch, Attempt: 2, OrderedRound: f.ordered, ActivationRound: f.active,
-		PredecessorBodyID: rep(0x61), FrozenID: rep(0x62), NextBodyID: rep(0x63), SuccessorTRHash: trHash, Kind: "commit"}
+		PredecessorBodyID: rep(0x61), FrozenID: rep(0x62), NextBodyID: f.bodyHash[:], SuccessorTRHash: trHash, Kind: "commit"}
 	f.control = handoffstate.ControlState{Network: network, Epoch: f.epoch, Attempt: 2, OrderedRound: f.ordered, PredecessorBodyID: rep(0x61), Phase: "committed",
 		RecordBytes: f.record.Bytes(), PreviousDigest: rep(0x64), FrozenParent: bytes.Clone(frozen[:]), FreezeCompanionHash: rep(0x65)}
 	if o.control != nil {
@@ -232,7 +274,8 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	if o.weighted {
 		endorsers = []utbchain.Member{f.members[0], f.members[2], f.members[3]}
 	}
-	f.evidence = checkpoint.Evidence{Descriptor: raw, Config: conf, InputRecord: evm.IR, TRHash: trHash, ShardTree: shardPath, UnicityTree: partitionPath, Header: header,
+	f.evidence = checkpoint.Evidence{Descriptor: raw, Body: f.body, Config: conf, InputRecord: evm.IR, TRHash: trHash, ShardTree: shardPath,
+		UnicityTree: partitionPath, Header: header,
 		Commit: handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: f.record, Control: f.control, ControlPath: controlPath,
 			CommitQC:    f.commitQC(t, nil, f.ordered, certifiedAt+7, f.members[:3]...),
 			Endorsement: f.commitQC(t, f.entry, f.ordered+2, certifiedAt+20, endorsers...)}}

@@ -103,7 +103,14 @@ func (b BodyV3) Validate() error {
 
 // DecodeBody parses a canonical V3 body and validates it. Another version is ErrVersion, a noncanonical or oversize encoding
 // ErrFormat or ErrTooLarge.
-func DecodeBody(raw []byte) (BodyV3, error) {
+func DecodeBody(raw []byte) (BodyV3, error) { return decodeBody(raw, true) }
+
+// DecodeBodyUnchecked parses a canonical V3 body with the same bounds, arity, canonical-encoding and version checks, but leaves the protocol tuple to the
+// caller's own profile rules. A reader of the amended checkpoint profile uses it with checkpoint.ValidateConfig, because the amended revision-4 tuple is
+// not one ProtocolConfig.Validate admits; ordinary consensus validation keeps DecodeBody.
+func DecodeBodyUnchecked(raw []byte) (BodyV3, error) { return decodeBody(raw, false) }
+
+func decodeBody(raw []byte, validate bool) (BodyV3, error) {
 	if v, err := Version(raw); err != nil {
 		return BodyV3{}, err
 	} else if v != BodyVersion {
@@ -146,6 +153,9 @@ func DecodeBody(raw []byte) (BodyV3, error) {
 	// members are sorted by Encode, so an unordered or noncanonical encoding differs here
 	if !bytes.Equal(b.Encode(), raw) {
 		return BodyV3{}, fmt.Errorf("%w: not the canonical encoding", ErrFormat)
+	}
+	if !validate {
+		return b, nil
 	}
 	return b, b.Validate()
 }
