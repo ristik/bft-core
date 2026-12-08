@@ -59,9 +59,11 @@ type fixture struct {
 	bodyHash [32]byte
 	// bodyPredecessor replaces the predecessor hash the body derives, so a fixture can present the other version's form.
 	bodyPredecessor []byte
-	evidence        checkpoint.Evidence
-	desc            checkpoint.Descriptor
-	tweak           func(*rctypes.RoundInfo, *types.UnicitySeal) // changes the statement commitQC signs
+	// recordPredecessor is the record's PredecessorBodyID: the pinned root genesis in the genesis epoch, another body id out of epoch 2.
+	recordPredecessor []byte
+	evidence          checkpoint.Evidence
+	desc              checkpoint.Descriptor
+	tweak             func(*rctypes.RoundInfo, *types.UnicitySeal) // changes the statement commitQC signs
 }
 
 func (f *fixture) trust() checkpoint.Trust {
@@ -127,7 +129,7 @@ func (f *fixture) bodyOf(t *testing.T) {
 	for _, m := range members {
 		total += m.Weight
 	}
-	predecessor := rep(0x61)
+	predecessor := bytes.Clone(f.recordPredecessor)
 	if f.epoch < 2 {
 		link, err := q3format.Prior{Network: network, Epoch: f.epoch, BodyVersion: 1, Identity: predecessor}.Hash()
 		require.NoError(t, err)
@@ -164,6 +166,9 @@ type options struct {
 	// bodyPredecessor replaces the predecessor hash the body derives, so a fixture can present the other version's form: a test of the binding
 	// between the body and the record's predecessor.
 	bodyPredecessor []byte
+	// recordPredecessor replaces the record's PredecessorBodyID before anything is committed, so a fixture can name a genesis the deployment did not
+	// pin (its body derives the link of that other genesis, and only the pin check refuses it).
+	recordPredecessor []byte
 	// members replaces the committee, so a fixture can build a self-consistent chain of its own, disconnected from the pinned genesis.
 	members  []utbchain.Member
 	weighted bool // outgoing epoch 2 has weights 2, 1, 1, 1
@@ -199,7 +204,7 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	if header == nil {
 		header = defaultHeader()
 	}
-	f := &fixture{members: o.members, bodyPredecessor: o.bodyPredecessor}
+	f := &fixture{members: o.members, bodyPredecessor: o.bodyPredecessor, recordPredecessor: o.recordPredecessor}
 	if f.members == nil {
 		f.members = utbchain.Committee(t)
 	}
@@ -207,7 +212,9 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	f.genesis = build(t, nil, utb.FromProjection(f.trusted))
 	f.pins = checkpoint.Pins{GenesisEntryID: entryID(t, f.genesis), ConfigID: checkpoint.Config(uint64(network), rootGenesisOf(t, f.trusted)).Identity()}
 	f.previous, f.epoch, f.ordered, f.active = f.genesis, 1, orderedRound, activation
-	f.signing = votesig.Config{Scheme: votesig.SchemeLegacy, Network: network, UTB: true, UTBFinal: true}
+	// the signing configuration of the outgoing epoch as checkStop and the opener resolve it: scheme 1 in genesis and the tuple's scheme from epoch 2,
+	// with the pinned root genesis in both (SigningAt), so a scheme-1 handoff still carries the pin the first predecessor must be.
+	f.signing = votesig.Config{Scheme: votesig.SchemeLegacy, Network: network, Genesis: rootGenesisOf(t, f.trusted), UTB: true, UTBFinal: true}
 	if o.scheme2 {
 		if o.members == nil {
 			f.previous = newFixture(t).entry // the entry of epoch 2 of the standard committee
@@ -215,11 +222,20 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 			f.previous = sign(t, build(t, f.genesis, facts(f.members, 2, 200, rep(0x22))), f.members[:3]...)
 		}
 		f.epoch, f.ordered, f.active = 2, orderedRound+400, activation+400
-		f.signing.Scheme, f.signing.Genesis = votesig.SchemeDomainBound, rootGenesisOf(t, f.trusted)
+		f.signing.Scheme = votesig.SchemeDomainBound
 		if o.weighted {
 			old := facts(f.members, f.previous.Epoch, f.previous.EpochStart, f.previous.StateHash)
 			old.Members[0].Weight, old.Threshold = 2, 4
 			f.previous = sign(t, build(t, f.genesis, old), f.members[:3]...)
+		}
+	}
+
+	if f.recordPredecessor == nil {
+		// the first handoff's predecessor is the chain's root genesis, which the deployment pinned; out of epoch 2 it is the V3 body before
+		if f.epoch < 2 {
+			f.recordPredecessor = f.signing.Genesis[:]
+		} else {
+			f.recordPredecessor = rep(0x61)
 		}
 	}
 
@@ -258,8 +274,8 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	trHash, err := evm.TR.Hash()
 	require.NoError(t, err)
 	f.record = handoffstate.OrderedHandoffRecord{Network: network, Epoch: f.epoch, Attempt: 2, OrderedRound: f.ordered, ActivationRound: f.active,
-		PredecessorBodyID: rep(0x61), FrozenID: rep(0x62), NextBodyID: f.bodyHash[:], SuccessorTRHash: trHash, Kind: "commit"}
-	f.control = handoffstate.ControlState{Network: network, Epoch: f.epoch, Attempt: 2, OrderedRound: f.ordered, PredecessorBodyID: rep(0x61), Phase: "committed",
+		PredecessorBodyID: f.recordPredecessor, FrozenID: rep(0x62), NextBodyID: f.bodyHash[:], SuccessorTRHash: trHash, Kind: "commit"}
+	f.control = handoffstate.ControlState{Network: network, Epoch: f.epoch, Attempt: 2, OrderedRound: f.ordered, PredecessorBodyID: f.recordPredecessor, Phase: "committed",
 		RecordBytes: f.record.Bytes(), PreviousDigest: rep(0x64), FrozenParent: bytes.Clone(frozen[:]), FreezeCompanionHash: rep(0x65)}
 	if o.control != nil {
 		o.control(&f.control)

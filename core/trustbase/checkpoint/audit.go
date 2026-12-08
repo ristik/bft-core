@@ -37,14 +37,16 @@ func SigningConfig(d Deployment) (votesig.Config, error) {
 
 // SigningAt is the signing configuration of the outgoing epoch a handoff was sealed in. Consensus signs the genesis epoch's messages with scheme 1 and
 // takes the pinned tuple's scheme from the second epoch on, so one setting for every epoch would refuse the first handoff's genuine commit proof. The
-// endorsement rules stay the tuple's: only the scheme and the domain it implies follow the epoch.
+// endorsement rules stay the tuple's: only the scheme follows the epoch. The genesis identity is always the pinned one, also in the genesis epoch, where
+// scheme 1 does not sign against it: it is the root genesis the first handoff's predecessor must be, so the verifier gets it from its own configuration
+// and never from the record.
 func SigningAt(d Deployment, epoch uint64) (votesig.Config, error) {
 	c, err := SigningConfig(d)
 	if err != nil {
 		return votesig.Config{}, err
 	}
 	if epoch < 2 {
-		c.Scheme, c.Genesis = votesig.SchemeLegacy, [32]byte{}
+		c.Scheme = votesig.SchemeLegacy
 	}
 	if err := c.Validate(); err != nil {
 		return votesig.Config{}, fmt.Errorf("%w: %w", ErrProfile, err)

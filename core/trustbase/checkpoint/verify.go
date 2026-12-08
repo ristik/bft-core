@@ -68,6 +68,11 @@ func Verify(t Trust, e Evidence) (Verified, error) {
 	if t.Profile != Checkpoint || !t.Signing.UTB || !t.Signing.UTBFinal {
 		return Verified{}, ErrProfile
 	}
+	// the chain's root genesis is the deployment's pin, never a value the evidence supplies: the first handoff's predecessor is that trust base, and a
+	// record that names another one would have its V1-to-V3 link derived from bytes the handoff chose. Scheme 2 signs against the same identity.
+	if t.Signing.Genesis == ([32]byte{}) {
+		return Verified{}, fmt.Errorf("%w: the pinned root genesis is required", ErrProfile)
+	}
 	if t.Entry == nil || t.Previous == nil {
 		return refuse("the entry and its predecessor are required")
 	}
@@ -108,7 +113,7 @@ func Verify(t Trust, e Evidence) (Verified, error) {
 	}
 	// the endorsement names an entry; the body the sidecar carries must be the one that entry was derived from, or the object is evidence of another
 	// handoff that happens to fit the same record
-	if err := checkBody(e.Body, d, record, t.Previous, t.Entry, t.Pins); err != nil {
+	if err := checkBody(e.Body, d, record, t.Previous, t.Entry, t.Pins, t.Signing.Genesis); err != nil {
 		return refuse("%w", err)
 	}
 
@@ -131,7 +136,7 @@ func Verify(t Trust, e Evidence) (Verified, error) {
 // entry and the descriptor derives exactly the successor entry the outgoing committee endorsed: the body is the source of the entry's members,
 // threshold and change record, and a body that derives another entry is refused rather than trusted. A revision-4 chain refuses a V2 body, so only the
 // V3 decoder is used.
-func checkBody(raw []byte, d Descriptor, record handoffstate.OrderedHandoffRecord, previous, entry *types.RootTrustBaseV2, pins Pins) error {
+func checkBody(raw []byte, d Descriptor, record handoffstate.OrderedHandoffRecord, previous, entry *types.RootTrustBaseV2, pins Pins, genesis [32]byte) error {
 	refuse := func(format string, a ...any) error {
 		return fmt.Errorf("%w: successor body: "+format, append([]any{ErrEvidence}, a...)...)
 	}
@@ -161,7 +166,7 @@ func checkBody(raw []byte, d Descriptor, record handoffstate.OrderedHandoffRecor
 	if b.Network != record.Network || b.Epoch != record.Epoch+1 {
 		return refuse("it is of network %d epoch %d, the record is of %d epoch %d", b.Network, b.Epoch, record.Network, record.Epoch)
 	}
-	predecessor, err := bodyPredecessor(record, previous)
+	predecessor, err := bodyPredecessor(record, previous, genesis)
 	if err != nil {
 		return refuse("%w", err)
 	}
@@ -197,18 +202,23 @@ func checkBody(raw []byte, d Descriptor, record handoffstate.OrderedHandoffRecor
 	return nil
 }
 
-// bodyPredecessor is the predecessor hash this body must carry, derived from the record rather than believed: the record's predecessor body identity
-// for a handoff out of a V3 epoch, and its V1-to-V3 transition hash in the genesis epoch, whose predecessor is the V1 root genesis - the record's own
-// predecessor id is the genesis trust base's hash including signatures there, and no V1 bytes are reinterpreted as V3. The record is signed by the
-// outgoing quorum, so both forms are authenticated; a body that names the other form is refused.
-func bodyPredecessor(record handoffstate.OrderedHandoffRecord, previous *types.RootTrustBaseV2) ([]byte, error) {
+// bodyPredecessor is the predecessor hash this body must carry, derived from the deployment's pin rather than believed. Out of a V3 epoch it is the
+// record's predecessor body identity, which the outgoing quorum signed and the body must name exactly. In the genesis epoch it is the V1-to-V3 transition
+// hash of the chain's root genesis: the record's predecessor id there must be that pinned identity itself - the V1 trust base's hash including signatures,
+// not the genesis entry and not a value the record chooses - so the link is derived from the pin, and no V1 bytes are ever reinterpreted as V3. A body or a
+// record that names the other form is refused.
+func bodyPredecessor(record handoffstate.OrderedHandoffRecord, previous *types.RootTrustBaseV2, genesis [32]byte) ([]byte, error) {
 	if len(record.PredecessorBodyID) != hashLen {
 		return nil, fmt.Errorf("%w: the record's predecessor body id is %d bytes", ErrEvidence, len(record.PredecessorBodyID))
 	}
 	if previous.Epoch >= 2 {
 		return bytes.Clone(record.PredecessorBodyID), nil
 	}
-	link, err := q3format.Prior{Network: record.Network, Epoch: previous.Epoch, BodyVersion: 1, Identity: record.PredecessorBodyID}.Hash()
+	if [hashLen]byte(record.PredecessorBodyID) != genesis {
+		return nil, fmt.Errorf("%w: the first handoff's record names predecessor body %x, which is not the pinned root genesis %x: its V1-to-V3 link is of another chain",
+			ErrEvidence, record.PredecessorBodyID, genesis[:])
+	}
+	link, err := q3format.Prior{Network: record.Network, Epoch: previous.Epoch, BodyVersion: 1, Identity: genesis[:]}.Hash()
 	if err != nil {
 		return nil, fmt.Errorf("%w: first predecessor: %w", ErrEvidence, err)
 	}

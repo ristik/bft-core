@@ -373,6 +373,7 @@ func TestTheOpenerUsesTheOutgoingEpochsSigningRules(t *testing.T) {
 	signing, err := checkpoint.SigningAt(d, 1)
 	require.NoError(t, err)
 	require.Equal(t, votesig.SchemeLegacy, signing.Scheme, "the genesis epoch signs with scheme 1")
+	require.Equal(t, rootGenesisOf(t, genesis.trusted), signing.Genesis, "and still carries the pinned root genesis the first predecessor must be")
 	require.True(t, signing.UTB && signing.UTBFinal, "the endorsement rules stay the pinned tuple's")
 
 	raw, err := checkpoint.Export(genesis.evidence, checkpoint.Limits{})
@@ -395,23 +396,35 @@ func TestTheOpenerUsesTheOutgoingEpochsSigningRules(t *testing.T) {
 }
 
 // The successor body's predecessor is bound to the record's, and the two forms are not interchangeable: the record's predecessor body id after a V3
-// epoch, its V1-to-V3 transition hash out of the genesis epoch (#1549 round 4).
+// epoch, its V1-to-V3 transition hash out of the genesis epoch (#1549 round 4). In the genesis epoch the record's id must itself be the deployment's
+// pinned root genesis, so the link is derived from the pin rather than from bytes the handoff chose (#1549 round 5).
 func TestTheBodyIsBoundToTheRecordsPredecessor(t *testing.T) {
-	// the genesis epoch: the record's predecessor id is the V1 root genesis, and the body carries its transition hash
+	// the genesis epoch: the record names the pinned V1 root genesis, and the body carries its V1-to-V3 transition hash
 	genesis := newFixture(t)
-	link, err := q3format.Prior{Network: network, Epoch: 1, BodyVersion: 1, Identity: rep(0x61)}.Hash()
+	pinned := rootGenesisOf(t, genesis.trusted)
+	link, err := q3format.Prior{Network: network, Epoch: 1, BodyVersion: 1, Identity: pinned[:]}.Hash()
 	require.NoError(t, err)
 	b, err := q3format.DecodeBodyUnchecked(genesis.body)
 	require.NoError(t, err)
-	require.Equal(t, link, b.PredecessorHash, "the first body carries the V1-to-V3 transition, not the genesis id")
-	require.Equal(t, rep(0x61), genesis.record.PredecessorBodyID, "and the record names the genesis trust base itself")
+	require.Equal(t, link, b.PredecessorHash, "the first body carries the V1-to-V3 transition of the pinned genesis, not the genesis id")
+	require.Equal(t, pinned[:], genesis.record.PredecessorBodyID, "and the record names the pinned genesis trust base itself")
 	_, err = checkpoint.Verify(genesis.trust(), genesis.evidence)
 	require.NoError(t, err)
 	// a first body that names the genesis id directly is refused
-	wrong := newFixtureOf(t, options{bodyPredecessor: rep(0x61)})
+	wrong := newFixtureOf(t, options{bodyPredecessor: pinned[:]})
 	_, err = checkpoint.Verify(wrong.trust(), wrong.evidence)
 	require.ErrorIs(t, err, checkpoint.ErrEvidence)
 	require.Contains(t, err.Error(), "successor body: its predecessor")
+	// and a record that names another genesis is refused even though its body carries that genesis's own link: the pin, not the record, is the chain
+	other := newFixtureOf(t, options{recordPredecessor: rep(0x77)})
+	b, err = q3format.DecodeBodyUnchecked(other.body)
+	require.NoError(t, err)
+	require.Equal(t, rep(0x77), other.record.PredecessorBodyID)
+	require.NotEqual(t, link, b.PredecessorHash, "the fixture's body is self-consistent with the record it names")
+	_, err = checkpoint.Verify(other.trust(), other.evidence)
+	require.ErrorIs(t, err, checkpoint.ErrEvidence)
+	require.Contains(t, err.Error(), "the first handoff's record names predecessor body")
+	require.Contains(t, err.Error(), "not the pinned root genesis")
 
 	// out of epoch 2 the record's predecessor id is a V3 body identity and is carried directly
 	later := newFixtureOf(t, options{scheme2: true})
