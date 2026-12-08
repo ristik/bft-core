@@ -62,8 +62,13 @@ func storedPackageAdvice(err error, journal string) error {
 
 // q3BundleProvider serves the activation bundle of a successor epoch from this node's own committed old tip, or as the journal staged it.
 type q3BundleProvider struct {
-	cm *consensus.ConsensusManager
+	cm q3EvidenceHolder
 	rt *q3active.Runtime
+}
+
+// q3EvidenceHolder is what the provider asks of the consensus manager: this node's own evidence of the activation into an epoch.
+type q3EvidenceHolder interface {
+	Q3ActivationEvidence(epoch uint64) (q3format.Link, *abdrc.CommittedBlock, []byte, error)
 }
 
 func (p q3BundleProvider) Q3Bundle(ctx context.Context, epoch uint64) (q3active.Bundle, error) {

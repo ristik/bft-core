@@ -15,6 +15,19 @@ import (
 // ErrBundle is returned for a staged bundle that is not one canonical encoding, or that does not carry the activation it is for.
 var ErrBundle = errors.New("q3active: invalid activation bundle")
 
+// ErrOwnEvidenceRefused is BundleFor's refusal of the evidence a validator assembled from its own committed checkpoint: its own verified
+// history does not authenticate the link. The validator holds the evidence, so this is not missing evidence; a history that still lacks the
+// previous epoch (q3format.ErrMissingHistory) is not this.
+var ErrOwnEvidenceRefused = errors.New("q3active: this validator's own activation evidence does not verify against its history")
+
+// ownRefused marks a history refusal of the validator's own link.
+func ownRefused(err error) error {
+	if errors.Is(err, q3format.ErrMissingHistory) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrOwnEvidenceRefused, err)
+}
+
 // Bundle is the unit the install journal stages and replays: the proof envelope that authenticates the activation (the old
 // committee's commit proof of the activating link), the native recovery checkpoint of the old epoch that the root installs its anchor
 // from, and the EVM assignment candidate when the handoff carries one. Nothing in it is trusted: the envelope is verified by the
@@ -127,7 +140,7 @@ func (r *Runtime) BundleFor(l q3format.Link, head *abdrc.CommittedBlock, candida
 	}
 	next, err := h.WithV3(l)
 	if err != nil {
-		return Bundle{}, err
+		return Bundle{}, ownRefused(err)
 	}
 	l.Claim = next.Tip().Claim()
 	p, err := activatingProof(q3format.Envelope{Links: []q3format.Link{l}})
@@ -141,7 +154,7 @@ func (r *Runtime) BundleFor(l q3format.Link, head *abdrc.CommittedBlock, candida
 		return Bundle{}, err
 	}
 	if _, err := h.VerifyEnvelope(env); err != nil {
-		return Bundle{}, err
+		return Bundle{}, ownRefused(err)
 	}
 	return Bundle{Envelope: raw, Snapshot: head, Candidate: bytes.Clone(candidate)}, nil
 }
