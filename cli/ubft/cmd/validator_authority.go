@@ -130,6 +130,43 @@ func (a *evmAuthority) signRegistration(ctx context.Context, op *service.Operato
 		RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce}})
 }
 
+// StandingReady asks the authority, read-only, whether it would sign offer o of binding r once the offer is authorized (its standing pin is
+// d, its key healthy and unretired, its fence or standing record admits o). Apply asks it before it sends anything; nothing is signed,
+// recorded or reloaded, so it is safe in a dry run.
+func (a *evmAuthority) StandingReady(ctx context.Context, d vrregistration.StandingDeployment, o vrregistration.StandingOffer, r vrclient.Registration) error {
+	err := a.withOperator(ctx, func(ctx context.Context, op *service.OperatorClient) error {
+		return op.StandingReady(ctx, d, signingauthority.StandingRequest{Offer: o, Registration: vrregistration.Registration{RootNodeID: r.RootNodeID,
+			RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce}})
+	})
+	if err != nil {
+		return fmt.Errorf("the signing authority cannot sign this standing statement now (it must run with --registration-policy naming this "+
+			"standing deployment, be healthy, and be fenced or hold an open standing record): %w", err)
+	}
+	return nil
+}
+
+// SignStanding asks the authority for its EVM key's signature of a standing statement (#1511 Part C). The operator authorizes exactly this
+// offer first (a standing policy reload naming the deployment the statement is for: the authority refuses one that is not its start pin,
+// so a statement for another deployment than the operator pinned is never signed), then asks with the typed request; the authority
+// recomputes the digest.
+func (a *evmAuthority) SignStanding(ctx context.Context, st vrclient.StandingStatement) (sig []byte, err error) {
+	r := st.Binding()
+	entry := signingauthority.StandingAuthorization{Owner: st.Offer.Owner, ID: st.Offer.ID, CustodyGeneration: st.Offer.CustodyGeneration,
+		Version: st.Offer.Version, Nonce: st.Offer.Nonce, Action: st.Offer.Action, RootNodeID: r.RootNodeID, RootKey: r.RootKey, Payee: r.Payee}
+	err = a.withOperator(ctx, func(ctx context.Context, op *service.OperatorClient) error {
+		if err := op.ReloadStandingPolicy(ctx, st.Deployment, []signingauthority.StandingAuthorization{entry}); err != nil {
+			return fmt.Errorf("authorizing the standing offer (the authority must be started with --registration-policy naming this standing deployment): %w", err)
+		}
+		var e error
+		sig, e = op.SignStanding(ctx, signingauthority.StandingRequest{Offer: st.Offer, Registration: r})
+		return e
+	})
+	if err != nil {
+		return nil, fmt.Errorf("the signing authority refused the standing statement: %w", err)
+	}
+	return sig, nil
+}
+
 var _ vrclient.Prover = (*evmAuthority)(nil)
 
 // registrationPolicyFile is the JSON of `signing-authority run --registration-policy`.

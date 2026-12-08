@@ -308,13 +308,30 @@ func (o *OperatorClient) ReloadRegistrationPolicy(ctx context.Context, expect si
 	return err
 }
 
+func standingWire(req signingauthority.StandingRequest) standingPayload {
+	off, r := req.Offer, req.Registration
+	return standingPayload{Owner: off.Owner[:], ID: off.ID, CustodyGeneration: off.CustodyGeneration, Version: off.Version,
+		Nonce: off.Nonce, Action: uint8(off.Action), RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EVMNodeID, EVMKey: r.EVMKey,
+		Payee: r.Payee[:]}
+}
+
+// StandingReady asks the authority, read-only, whether it would sign req once the offer is authorized (see
+// signingauthority.StandingReady): its pin is expect, its key healthy, and its fence or standing record admits the offer. Nothing is signed,
+// recorded or reloaded.
+func (o *OperatorClient) StandingReady(ctx context.Context, expect vrregistration.StandingDeployment, req signingauthority.StandingRequest) error {
+	payload, err := types.Cbor.Marshal(standingReadyPayload{RootNetwork: expect.RootNetwork, RootGenesis: expect.RootGenesis[:], Network: expect.Network[:],
+		ChainID: expect.ChainID[:], Registry: expect.Registry[:], Custody: expect.Custody[:], Election: expect.Election[:], Offer: standingWire(req)})
+	if err != nil {
+		return err
+	}
+	_, err = o.ex.call(ctx, opStandingReady, payload)
+	return err
+}
+
 // SignStanding asks the authority for its EVM key's signature of a standing-consent statement (see signingauthority.SignStanding). It
 // carries the typed fields, never a digest; the authority computes the digest from its pinned standing deployment.
 func (o *OperatorClient) SignStanding(ctx context.Context, req signingauthority.StandingRequest) ([]byte, error) {
-	off, r := req.Offer, req.Registration
-	payload, err := types.Cbor.Marshal(standingPayload{Owner: off.Owner[:], ID: off.ID, CustodyGeneration: off.CustodyGeneration, Version: off.Version,
-		Nonce: off.Nonce, Action: uint8(off.Action), RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EVMNodeID, EVMKey: r.EVMKey,
-		Payee: r.Payee[:]})
+	payload, err := types.Cbor.Marshal(standingWire(req))
 	if err != nil {
 		return nil, err
 	}
