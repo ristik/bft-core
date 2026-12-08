@@ -118,7 +118,7 @@ def vr_late_joiner(r):
     owner, owner_key = wallet['address'], wallet['private_key']
     policy = {'network': vr['networkWord'], 'chainId': r.manifest['chain_id'], 'registry': rec.deployment['registry'],
               'authorized': [{'action': 'register', 'owner': owner, 'payee': owner, 'rootNodeId': root_info['nodeId'], 'rootKey': root_info['sigKey']}]}
-    standing = standing_pin(gen)
+    standing = vr_recover.standing_pin(gen)
     if standing is not None:
         # a revision-4 (standing-consent) generation: VR.register is refused; the joiner's authority pins the same standing deployment as the
         # genesis authorities (its root lineage is the generation's), and `validator apply` authorizes exactly its allocated id's offer
@@ -203,15 +203,6 @@ def vr_late_joiner(r):
     join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, certified['shardEpoch'] + 1, override_path, info)
 
 
-def standing_pin(gen):
-    """The standing deployment the genesis authorities pinned (validator1's --registration-policy), or None outside revision 4."""
-    path = gen / 'validator1' / 'auth' / 'registration-policy.json'
-    if not path.is_file():
-        return None
-    standing = json.loads(path.read_text()).get('standing')
-    return None if standing is None else {k: v for k, v in standing.items() if k != 'authorized'}
-
-
 def join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, shard_epoch, override_path, info):
     gen = r.gen
     live = 1
@@ -227,7 +218,7 @@ def join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, shard_epoc
     (home / 'operator/owner.key').write_text(owner_key + '\n')
     (home / 'authority').mkdir(mode=0o700)
     config = vr_recover.operator_config(r.manifest, rec.deployment, owner, 0)
-    if standing_pin(gen) is not None:
+    if vr_recover.standing_pin(gen) is not None:
         # the standing statement needs the EVM shard node's transport signature: its key file is mounted read-only where it is, not copied
         config['evmTransportKeys'] = 'evm-node/keys.json'
     (home / 'validator.json').write_text(json.dumps(config) + '\n')
@@ -260,7 +251,7 @@ def join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, shard_epoc
     missed_result = r.wait('an election reserved before the joiner bonds', reserved, reservation_budget, every=5)
     r.expect(rec.root_view(live)['activeEpoch'] == epoch, 'the bond was held past reservation in the starting root epoch', missed_result)
 
-    mounts = [(auth, '/home/authority')] + ([(val / 'evm', '/home/evm-node:ro')] if standing_pin(gen) is not None else [])
+    mounts = [(auth, '/home/authority')] + ([(val / 'evm', '/home/evm-node:ro')] if vr_recover.standing_pin(gen) is not None else [])
     (auth / 'pos-policy-template.json').write_text(json.dumps({'network': json.loads((gen / 'network/vr-deployment.json').read_text())['networkWord'],
         'chainId': r.manifest['chain_id'], 'election': rec.deployment['election']}) + '\n')
     vr_recover.chown(auth)

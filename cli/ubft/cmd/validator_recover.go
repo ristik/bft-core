@@ -210,6 +210,8 @@ type posKeyChangeRun struct {
 	dry               bool
 	// pin, when set, is the P85 pin template (no ids) the new key's authority is pinned with for this identity, after VR's binding confirms
 	pin *signingauthority.PosPolicy
+	// standing: the registry runs standing consent (#1511 Part C), so the binding is staged by a standing offer, not proposeBinding
+	standing bool
 }
 
 // run plans from the certified state, then sends VR's binding (confirmed and re-read) before the delegation (confirmed and re-read). In
@@ -428,6 +430,15 @@ func signDelegation(ctx context.Context, ch *validatorChain, election common.Add
 
 // stageStep is VR.proposeBinding of the new words at VR's current binding nonce (read when the step is built).
 func (r *posKeyChangeRun) stageStep(ctx context.Context, generation uint64) (step, error) {
+	if r.standing {
+		data, st, err := standingOfferData(ctx, r.ch, r.next, r.sender.From(), r.custody, r.election, r.id, generation, r.want)
+		if err != nil {
+			return step{}, err
+		}
+		return step{what: fmt.Sprintf("stage the identical binding for identity %d in VR by a standing %s offer (version %d, nonce %d; root, EVM and transport keys of the new binding)",
+			r.id, standingActionName(st.Offer.Action), st.Offer.Version, st.Offer.Nonce),
+			tx: generationTx(r.ch.vr.Registry, data, r.custody, r.id, generation, false)}, nil
+	}
 	idn, err := r.ch.vr.Identity(ctx, r.id)
 	if err != nil {
 		return step{}, err
@@ -462,6 +473,7 @@ type recoverFlags struct {
 	EVMNodeInfo            string
 	OldAuthorityHome       string
 	PinPosPolicy           string
+	EVMTransportKeys       string
 }
 
 func validatorRecoverCmd(base *baseFlags) *cobra.Command {
@@ -489,10 +501,13 @@ Root-key loss is refused: take the exit path. Start the node on the new authorit
 	cmd.Flags().StringVar(&f.EVMAuthoritySocket, "new-evm-authority-socket", "", "the fresh signing authority holding the new EVM key: its operator socket, relative to the validator home (needs --new-evm-authority-credential and --new-evm-node-info)")
 	cmd.Flags().StringVar(&f.EVMAuthorityCredential, "new-evm-authority-credential", "", "the operator credential of the fresh authority")
 	cmd.Flags().StringVar(&f.EVMNodeInfo, "new-evm-node-info", "", "the node info of the fresh authority (`signing-authority node-info`)")
+	cmd.Flags().StringVar(&f.EVMTransportKeys, "new-evm-transport-keys", "", newEVMTransportUsage)
 	cmd.Flags().StringVar(&f.OldAuthorityHome, "old-authority-home", "", "the old authority's preserved volume, holding its fail-stop marker (required; relative to the validator home); it is never reused")
 	cmd.Flags().StringVar(&f.PinPosPolicy, "pin-pos-policy", "", pinPosPolicyKeyChangeUsage)
 	return cmd
 }
+
+const newEVMTransportUsage = "with --new-evm-authority-*: the new EVM shard node's key file, read for its transport key only (a registry with standing consent needs its signature on the new binding's statement); relative to the validator home"
 
 // checkFailStop requires the lost authority's fail-stop marker in its preserved volume, and refuses a new authority inside that volume.
 func checkFailStop(oldHome, newSocket string) error {
@@ -579,6 +594,9 @@ func validatorRecover(cmd *cobra.Command, f *recoverFlags) error {
 		}
 		next.EVM = nil
 	}
+	if err := newEVMTransport(v, keys, &next, f.EVMTransportKeys, newAuth); err != nil {
+		return err
+	}
 	if err := next.distinct(); err != nil {
 		return err
 	}
@@ -622,7 +640,12 @@ func runPosKeyChange(ctx context.Context, w io.Writer, v *loadedValidator, next 
 	if err != nil {
 		return err
 	}
-	r := &posKeyChangeRun{ch: ch, v: v, next: next, sender: s, custody: custody, election: election, id: id, want: want, evmOnly: evmOnly, dry: dry, pin: pin}
+	standing, err := ch.vr.StandingEnabled(ctx)
+	if err != nil {
+		return err
+	}
+	r := &posKeyChangeRun{ch: ch, v: v, next: next, sender: s, custody: custody, election: election, id: id, want: want, evmOnly: evmOnly, dry: dry, pin: pin,
+		standing: standing}
 	if err := r.run(ctx, w); err != nil {
 		return err
 	}

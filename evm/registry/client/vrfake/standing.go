@@ -1,8 +1,8 @@
 package vrfake
 
-// Standing consent (#1511 Part C, VRStandingFacet): when Standing is set the registry allocates identity ids, takes first binding offers
-// with the four service-key signatures of their standing statement, refuses register and proposeBinding, and custody opens a position
-// only for an id VR admits (StakeCustody.registerStanding). Only the first offer of an id (enroll, version 1) is modelled.
+// Standing consent (#1511 Part C, VRStandingFacet): when Standing is set the registry allocates identity ids, takes binding offers
+// (ENROLL, then REPLACE or RESUME, staged) with the four service-key signatures of their standing statement, refuses register and
+// proposeBinding, and custody opens a position only for an id VR admits (StakeCustody.registerStanding). Pause is not modelled.
 
 import (
 	"bytes"
@@ -29,6 +29,19 @@ func (c *Chain) EnableStanding(rootNetwork uint64, rootGenesis vrword.Word) {
 	c.StandingStates = map[uint64]*vrclient.StandingState{}
 	c.StandingAllocated = map[ethcommon.Address]map[uint64]uint64{}
 	c.StandingOffers = map[uint64]map[uint64]vrclient.StandingOfferView{}
+}
+
+// StandMember gives an existing (genesis) identity the standing state of a genesis seat: its ENROLL offer, version 1 at custody
+// generation 1 (0 without custody), consumed and current.
+func (c *Chain) StandMember(id uint64) {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	gen := uint64(1)
+	if c.Standing.Custody == (ethcommon.Address{}) {
+		gen = 0
+	}
+	c.StandingStates[id] = &vrclient.StandingState{Version: 1, Nonce: 1, Current: 1, FirstEligible: 1}
+	c.StandingOffers[id] = map[uint64]vrclient.StandingOfferView{1: {BindingRef: ref(c.Identities[id].Current), CustodyGeneration: gen}}
 }
 
 func reverted(name string) *rpcError {
@@ -125,11 +138,12 @@ func (c *Chain) offerStanding(from ethcommon.Address, in []any, write bool) ([]b
 	if r.Nonce != st.Nonce {
 		return nil, revert(vrclient.VRABI, "RegistrationRefused", uint8(5)), true
 	}
-	if st.Version != 0 {
-		return nil, reverted("vrfake: only the first standing offer is modelled"), true
+	// the action as offerStandingBinding derives it
+	offer, err := vrclient.NextStandingOffer(from, id, generation, *st, c.StandingOffers[id][st.Version].CustodyGeneration)
+	if err != nil {
+		return nil, reverted("WrongCustodyGeneration"), true
 	}
-	stmt := vrclient.StandingStatement{Deployment: *c.Standing, Registration: r, Offer: vrregistration.StandingOffer{Owner: from, ID: id,
-		CustodyGeneration: generation, Version: 1, Nonce: r.Nonce, Action: vrregistration.StandingEnroll}}
+	stmt := vrclient.StandingStatement{Deployment: *c.Standing, Registration: r, Offer: offer}
 	if e := shape(r); e != 0 {
 		return nil, revert(vrclient.VRABI, "RegistrationRefused", e), true
 	}
@@ -146,20 +160,32 @@ func (c *Chain) offerStanding(from ethcommon.Address, in []any, write bool) ([]b
 		return nil, revert(vrclient.VRABI, "RegistrationRefused", uint8(9)), true
 	}
 	if write {
-		idn.Generation, idn.Current = 1, r
-		st.Version, st.Current, st.FirstEligible, st.Nonce = 1, 1, 1, r.Nonce+1
+		version := offer.Version
+		rf := ref(r)
+		if idn.Generation == 0 {
+			idn.Generation, idn.Current = 1, r
+			st.Current, st.FirstEligible = version, version
+			c.log("Registered", []ethcommon.Hash{idTopic(id), ethcommon.BytesToHash(from.Bytes())}, rf[:])
+		} else {
+			staged := r
+			idn.Staged = &staged
+			st.Staged = version
+			if offer.Action == vrregistration.StandingResume {
+				st.FirstEligible = version
+			}
+			c.log("BindingProposed", []ethcommon.Hash{idTopic(id)}, nil)
+		}
+		st.Version, st.Nonce = version, r.Nonce+1
 		c.KeyOwner[ethcrypto.Keccak256Hash(r.RootKey)] = id
 		c.KeyOwner[ethcrypto.Keccak256Hash(r.EvmKey)] = id
 		c.claimNodes(id, r)
-		rf := ref(r)
-		c.log("Registered", []ethcommon.Hash{idTopic(id), ethcommon.BytesToHash(from.Bytes())}, rf[:])
-		ev := vrclient.StandingABI.Events["StandingBindingOffered"]
 		d := stmt.Digest()
 		if c.StandingOffers[id] == nil {
 			c.StandingOffers[id] = map[uint64]vrclient.StandingOfferView{}
 		}
-		c.StandingOffers[id][1] = vrclient.StandingOfferView{BindingRef: rf, Digest: d, CustodyGeneration: generation}
-		c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{ev.ID, idTopic(id), idTopic(1)}, "data": hexutil.Bytes(d[:])})
+		c.StandingOffers[id][version] = vrclient.StandingOfferView{BindingRef: rf, Digest: d, CustodyGeneration: generation}
+		ev := vrclient.StandingABI.Events["StandingBindingOffered"]
+		c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{ev.ID, idTopic(id), idTopic(version)}, "data": hexutil.Bytes(d[:])})
 	}
 	return nil, nil, true
 }

@@ -268,3 +268,86 @@ func (k *validatorKeys) standingReady(ctx context.Context, d vrregistration.Stan
 	}
 	return nil
 }
+
+// standingOfferData builds offerStandingBinding for identity id's next binding r at custodyGeneration (#1511 Part C): the offer is the one
+// the registry derives (vrclient.NextStandingOffer: REPLACE, or RESUME after a cut eligibility or a new custody generation), r carries the
+// identity's action nonce, and the four service keys of r sign the statement (standingProofs). The owner's consent is the sender: no
+// signature of the old binding's keys is involved, so a recovery does not need the lost EVM key.
+func standingOfferData(ctx context.Context, ch *validatorChain, keys *validatorKeys, owner, custody, election common.Address, id, custodyGeneration uint64,
+	r vrclient.Registration) ([]byte, vrclient.StandingStatement, error) {
+	var st vrclient.StandingStatement
+	d, err := ch.vr.StandingDeployment(ctx)
+	if err != nil {
+		return nil, st, err
+	}
+	var network [32]byte
+	if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "network", &network); err != nil {
+		return nil, st, err
+	}
+	if err := checkStandingDeployment(d, custody, election, network, vrword.U64(ch.chainID.Uint64())); err != nil {
+		return nil, st, err
+	}
+	state, err := ch.vr.StandingState(ctx, id)
+	if err != nil {
+		return nil, st, err
+	}
+	var previous uint64
+	if state.Version != 0 {
+		prev, err := ch.vr.StandingOffer(ctx, id, state.Version)
+		if err != nil {
+			return nil, st, err
+		}
+		previous = prev.CustodyGeneration
+	}
+	offer, err := vrclient.NextStandingOffer(owner, id, custodyGeneration, state, previous)
+	if err != nil {
+		return nil, st, err
+	}
+	r.Nonce = state.Nonce
+	st = vrclient.StandingStatement{Deployment: d, Offer: offer, Registration: r}
+	proofs, err := keys.standingProofs(ctx, st)
+	if err != nil {
+		return nil, st, err
+	}
+	data, err := vrclient.OfferStandingCalldata(st, proofs)
+	return data, st, err
+}
+
+// standingActionName names an offer's action for the operator.
+func standingActionName(a vrregistration.StandingAction) string {
+	switch a {
+	case vrregistration.StandingEnroll:
+		return "enroll"
+	case vrregistration.StandingReplace:
+		return "replace"
+	case vrregistration.StandingResume:
+		return "resume"
+	}
+	return fmt.Sprint(uint8(a))
+}
+
+// newEVMTransport is the transport key file of a key change's new EVM node: with a new EVM key file the file holds it; with a new authority
+// it is --new-evm-transport-keys (none: a standing registry refuses the change when the statement needs it); with the EVM key unchanged,
+// the configured one.
+func newEVMTransport(v *loadedValidator, keys *validatorKeys, next *validatorKeys, path string, newAuth bool) error {
+	switch {
+	case path != "" && !newAuth:
+		return fmt.Errorf("%w: --new-evm-transport-keys goes with --new-evm-authority-*: a new EVM key file holds its transport key", ErrValidator)
+	case newAuth:
+		next.EVMTransport = nil
+		if path == "" {
+			return nil
+		}
+		kc, err := readTransportKeyConf(v.abs(path))
+		if err != nil {
+			return fmt.Errorf("%w: new EVM shard node transport key: %w", ErrValidator, err)
+		}
+		if id, _ := kc.NodeID(); id.String() != next.EVMAuth.nodeID {
+			return fmt.Errorf("%w: the new EVM transport key %s is node %s, the new authority's node is %s", ErrValidator, path, id, next.EVMAuth.nodeID)
+		}
+		next.EVMTransport = kc
+	default:
+		next.EVMTransport = keys.EVMTransport
+	}
+	return nil
+}

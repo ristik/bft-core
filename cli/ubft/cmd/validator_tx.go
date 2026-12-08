@@ -339,6 +339,9 @@ func recoveredRegistration(s vrclient.Sender, registry common.Address, want vrcl
 }
 
 func recoveredBindingProposal(s vrclient.Sender, registry common.Address, id uint64, want vrclient.Registration) (vrclient.Tx, bool) {
+	if tx, _, call, ok := recoveredCall(s, registry, "ValidatorRegistry", "offerStandingBinding"); ok {
+		return tx, call.Args[0].Value == id && matchesRegistration(call.Args[2].Value, want) // a standing offer stages the binding (#1511 Part C)
+	}
 	tx, _, call, ok := recoveredCall(s, registry, "ValidatorRegistry", "proposeBinding")
 	return tx, ok && call.Args[0].Value == id && matchesRegistration(call.Args[1].Value, want)
 }
@@ -658,6 +661,7 @@ type rotateFlags struct {
 	// the new EVM key held by a signing authority (instead of --new-evm-keys)
 	EVMAuthoritySocket, EVMAuthorityCredential, EVMNodeInfo string
 	PinPosPolicy                                            string
+	EVMTransportKeys                                        string
 }
 
 // viaAuthority notes that the EVM proof came from a signing authority.
@@ -686,6 +690,7 @@ froze is not replaced, and a root-key change is refused (exit path). After an au
 	f.addShardRPC(cmd)
 	cmd.Flags().StringVar(&f.RootKeys, "new-root-keys", "", "the root node's new key file")
 	cmd.Flags().StringVar(&f.EVMKeys, "new-evm-keys", "", "the EVM shard node's new key file")
+	cmd.Flags().StringVar(&f.EVMTransportKeys, "new-evm-transport-keys", "", newEVMTransportUsage)
 	cmd.Flags().StringVar(&f.EVMAuthoritySocket, "new-evm-authority-socket", "", "the new EVM key is held by a signing authority: its operator socket, relative to the validator home (instead of --new-evm-keys; needs --new-evm-authority-credential and --new-evm-node-info)")
 	cmd.Flags().StringVar(&f.EVMAuthorityCredential, "new-evm-authority-credential", "", "the operator credential of the new EVM key's authority")
 	cmd.Flags().StringVar(&f.EVMNodeInfo, "new-evm-node-info", "", "the node info of the new EVM key's authority (`signing-authority node-info`)")
@@ -760,6 +765,16 @@ func validatorRotate(cmd *cobra.Command, f *rotateFlags) error {
 		}
 		next.EVM = nil
 	}
+	if f.EVMKeys != "" && f.EVMTransportKeys != "" {
+		return fmt.Errorf("%w: --new-evm-transport-keys goes with --new-evm-authority-*: a new EVM key file holds its transport key", ErrValidator)
+	}
+	if f.EVMKeys == "" {
+		if err := newEVMTransport(v, keys, &next, f.EVMTransportKeys, newAuth); err != nil {
+			return err
+		}
+	} else {
+		next.EVMTransport = nil
+	}
 	if err := next.distinct(); err != nil {
 		return err
 	}
@@ -773,6 +788,11 @@ func validatorRotate(cmd *cobra.Command, f *rotateFlags) error {
 	}
 	if f.PinPosPolicy != "" {
 		return fmt.Errorf("%w: --pin-pos-policy is for the PoS adapter", ErrValidator)
+	}
+	if standing, err := ch.vr.StandingEnabled(ctx); err != nil {
+		return err
+	} else if standing {
+		return fmt.Errorf("%w: the registry runs standing consent: a binding change outside the PoS adapter is not supported by this CLI", ErrValidator)
 	}
 	r, root, evm, err := registration(&nv, &next, idn.BindingNonce)
 	if err != nil {
