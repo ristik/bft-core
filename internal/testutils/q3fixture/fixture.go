@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -125,6 +126,10 @@ type Options struct {
 	// SameCommitteeGenesis starts with a unit-weight committee of len(Weights)
 	// and retains all of its bindings. Use it for large steady committee tests.
 	SameCommitteeGenesis bool
+	// DeterministicSeed makes every key and node this fixture creates derive from this base instead of fresh random ones: the
+	// configurations, bodies, records and QCs are then the same on every run, so a committed golden vector may hold their ids. Zero
+	// keeps the random keys of an ordinary test.
+	DeterministicSeed uint64
 	// Registry makes a coupled handoff a validator-registry one (VT-06d/e): the committed candidate is the candidate v6 of the same
 	// fields with these RegistryChanges (verdicts as given) and a VR result id, and its digest is what the body binds. It is called with
 	// the fixture's extra shard configurations, so a change can name them. The link then carries no preimage (the history's readiness
@@ -190,6 +195,62 @@ type Fixture struct {
 	Prev            *Fixture                  // the first activation this one follows, with Options.After
 	History         *q3format.History         // the verified history through this activation, when it is a valid one
 	GenesisEVM      []*testutils.TestNode     // the EVM validators of the genesis configuration (K's EVM members, which the primary keeps three of)
+
+	// seed is Options.DeterministicSeed and then the last seed handed out; zero means random key material.
+	seed uint64
+}
+
+// nextSeed hands out the next deterministic seed, or zero for random key material.
+func (f *Fixture) nextSeed() uint64 {
+	if f.seed == 0 {
+		return 0
+	}
+	f.seed++
+	return f.seed
+}
+
+// newNode is testutils.NewTestNode, or a seeded node when the fixture is deterministic.
+func (f *Fixture) newNode(t *testing.T) *testutils.TestNode {
+	t.Helper()
+	if s := f.nextSeed(); s != 0 {
+		return testutils.NewSeededTestNode(t, s)
+	}
+	return testutils.NewTestNode(t)
+}
+
+// newNodes is testutils.CreateTestNodes, or seeded nodes when the fixture is deterministic.
+func (f *Fixture) newNodes(t *testing.T, n int) ([]*testutils.TestNode, []*types.NodeInfo) {
+	t.Helper()
+	if f.seed == 0 {
+		return testutils.CreateTestNodes(t, n)
+	}
+	nodes := make([]*testutils.TestNode, 0, n)
+	infos := make([]*types.NodeInfo, 0, n)
+	for i := 0; i < n; i++ {
+		node := f.newNode(t)
+		nodes = append(nodes, node)
+		infos = append(infos, node.NodeInfo(t))
+	}
+	return nodes, infos
+}
+
+// newSigner is a fresh secp256k1 signer, or the seeded one when the fixture is deterministic.
+func (f *Fixture) newSigner(t *testing.T) abcrypto.Signer {
+	t.Helper()
+	s := f.nextSeed()
+	var (
+		signer abcrypto.Signer
+		err    error
+	)
+	if s == 0 {
+		signer, err = abcrypto.NewInMemorySecp256K1Signer()
+	} else {
+		priv := make([]byte, 32)
+		binary.BigEndian.PutUint64(priv[24:], s)
+		signer, err = abcrypto.NewInMemorySecp256K1SignerFromKey(priv)
+	}
+	require.NoError(t, err)
+	return signer
 }
 
 // Signers maps node id to signer for a committee.
@@ -293,7 +354,7 @@ func New(t *testing.T, o Options) *Fixture {
 		o.Frozen = bytes.Repeat([]byte{5}, 32)
 	}
 	require.GreaterOrEqual(t, len(o.Weights), 4)
-	f := &Fixture{FrozenParent: bytes.Clone(o.Frozen), CommitSealRound: o.CommitSealRound}
+	f := &Fixture{FrozenParent: bytes.Clone(o.Frozen), CommitSealRound: o.CommitSealRound, seed: o.DeterministicSeed}
 	f.Checkpoint = o.Checkpoint || (o.After != nil && o.After.Checkpoint) || (o.Chain != nil && o.Chain.Checkpoint)
 	f.Derived = f.Checkpoint || o.Derived || (o.After != nil && o.After.Derived) || (o.Chain != nil && o.Chain.Derived)
 	f.UTBFinal = f.Derived || o.UTBFinal || (o.After != nil && o.After.UTBFinal) || (o.Chain != nil && o.Chain.UTBFinal)
@@ -311,7 +372,7 @@ func New(t *testing.T, o Options) *Fixture {
 		}
 		f.OldNodes = make([]*testutils.TestNode, genesisSize)
 		for i := range f.OldNodes {
-			f.OldNodes[i] = testutils.NewTestNode(t)
+			f.OldNodes[i] = f.newNode(t)
 		}
 		f.Old = testtrustbase.NewTrustBaseFromSigners(t, Signers(f.OldNodes)).(*types.RootTrustBaseV1)
 	}
@@ -349,7 +410,7 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	f.NewNodes = append([]*testutils.TestNode(nil), f.OldNodes[:stay]...)
 	for len(f.NewNodes) < len(o.Weights) {
-		f.NewNodes = append(f.NewNodes, testutils.NewTestNode(t))
+		f.NewNodes = append(f.NewNodes, f.newNode(t))
 	}
 	if o.Recovery {
 		require.NotNil(t, o.After, "a recovery follows the primary it replaces")
@@ -395,7 +456,7 @@ func New(t *testing.T, o Options) *Fixture {
 	operator, err := handoffstate.D4OperatorCandidateDigest(f.Members)
 	require.NoError(t, err)
 	var shardConf *types.PartitionDescriptionRecord
-	genesisEVM, validators := testutils.CreateTestNodes(t, len(f.Old.RootNodes))
+	genesisEVM, validators := f.newNodes(t, len(f.Old.RootNodes))
 	// The fixture's primary replaces one of four members while the weights move from unit to the heavy member; the distance budget is
 	// widened so that these tests exercise installation and replay, not the budget (continuity has its own tests).
 	t2 := 2500 * time.Millisecond
@@ -420,7 +481,7 @@ func New(t *testing.T, o Options) *Fixture {
 		f.ShardNodes = make(map[string]*testutils.TestNode)
 	}
 	for _, e := range o.ExtraShards {
-		nodes, infos := testutils.CreateTestNodes(t, e.Validators)
+		nodes, infos := f.newNodes(t, e.Validators)
 		for _, n := range nodes {
 			f.ExtraSigners[n.PeerConf.ID.String()] = n.Signer
 			f.ShardNodes[n.PeerConf.ID.String()] = n
@@ -695,7 +756,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 			}
 		}
 		if o.PeerEVM {
-			node := testutils.NewTestNode(t)
+			node := f.newNode(t)
 			info := node.NodeInfo(t)
 			info.Stake = weight
 			keys[i] = evmKey{node.Signer, info}
@@ -707,8 +768,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 			f.ShardNodes[info.NodeID] = node
 			continue
 		}
-		signer, err := abcrypto.NewInMemorySecp256K1Signer()
-		require.NoError(t, err)
+		signer := f.newSigner(t)
 		verifier, err := signer.Verifier()
 		require.NoError(t, err)
 		pub, err := verifier.MarshalPublicKey()
