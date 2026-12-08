@@ -119,6 +119,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     '8cdc106ea4beb8c5f60950dcfe9dcdbe51a360ce',
     'fe30ad3b7ae52e72f90d04c1e301280fce6b8cee',
     '06434a3e0cd20d912c768dd52e55710717892f81',
+    'c05f8082f2b0d31c9a1fe9226e3d5a647bad6b53',
 })
 
 
