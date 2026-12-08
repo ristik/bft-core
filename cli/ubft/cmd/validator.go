@@ -284,6 +284,9 @@ func (v *loadedValidator) keyPaths() []struct{ name, path string } {
 	if a := v.cfg.EVMAuthority; a != nil {
 		out = append(out, struct{ name, path string }{"EVM authority node info", v.abs(a.NodeInfo)},
 			struct{ name, path string }{"EVM authority credential", v.abs(a.Credential)}, struct{ name, path string }{"EVM authority socket", v.abs(a.Socket)})
+		if v.cfg.EVMTransportKeys != "" {
+			out = append(out, struct{ name, path string }{"EVM shard node transport keys", v.abs(v.cfg.EVMTransportKeys)})
+		}
 	} else {
 		evm := v.abs(v.cfg.EVMKeys)
 		out = append(out, struct{ name, path string }{"EVM shard node keys", evm}, struct{ name, path string }{"EVM shard node info", filepath.Join(filepath.Dir(evm), nodeInfoFileName)})

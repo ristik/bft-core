@@ -162,9 +162,21 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 					return err
 				}
 			}
-		} else if tx, _, _, ok := recoveredCall(s, ch.vr.Registry, "ValidatorRegistry", "offerStandingBinding"); ok && !f.DryRun {
-			if err := s.Confirm(ctx, tx); err != nil {
-				return err
+		} else if tx, _, call, ok := recoveredCall(s, ch.vr.Registry, "ValidatorRegistry", "offerStandingBinding"); ok {
+			// a mined offer settles only as the exact binding this apply enrolls: the configuration may have changed since it was sent
+			offered, _ := call.Args[0].Value.(uint64)
+			generation, _ := call.Args[1].Value.(uint64)
+			if (have && offered != id) || generation != 1 || !matchesRegistration(call.Args[2].Value, want) {
+				return fmt.Errorf("%w: the journaled standing offer (identity %d) is for another binding than this configuration enrolls: restore the "+
+					"configuration it was sent with, or check ubft validator tx status", ErrValidator, offered)
+			}
+			if !have {
+				id, have = offered, true
+			}
+			if !f.DryRun {
+				if err := s.Confirm(ctx, tx); err != nil {
+					return err
+				}
 			}
 		}
 		if !have {
@@ -177,7 +189,14 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 				return err
 			} else if st.Version == 0 {
 				fmt.Fprintf(w, "identity %d was allocated to this operator without a binding: offering it\n", id)
+			} else if err := checkStandingConsent(ctx, ch, id, st, want); err != nil {
+				// never register custody, admit or bond under consent for another binding than this configuration's
+				return err
 			}
+		}
+		// every signing precondition before anything is sent: nothing goes on-chain (not even the allocation) that the offer cannot finish
+		if err := keys.standingReady(ctx, standingDeployment, want); err != nil {
+			return err
 		}
 	}
 	if pin != nil {

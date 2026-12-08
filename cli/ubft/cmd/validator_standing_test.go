@@ -92,22 +92,18 @@ func TestValidatorApplyWithStandingConsentThroughTheAuthority(t *testing.T) {
 	v.cfg.EVMTransportKeys, v.cfg.EVMKeys = v.cfg.EVMKeys, ""
 	require.NoError(t, v.save())
 
-	// without the transport key file the statement cannot be completed: nothing is offered
+	// #1555 review: without the transport key file the statement cannot be completed, so nothing is sent, not even the allocation
 	v.cfg.EVMTransportKeys = ""
 	require.NoError(t, v.save())
 	out, err := runValidator(t, home, "apply")
 	require.ErrorContains(t, err, "EVM shard node's transport signature", out)
-	chain.With(func(c *vrfake.Chain) {
-		require.Len(t, c.Sent, 1, "only the allocation went out")
-		require.Equal(t, vrclient.StandingABI.Methods["allocateStandingId"].ID, selector(c.Sent[0]))
-	})
+	require.Zero(t, chain.Sends(), "nothing on-chain that the offer cannot finish")
 	v.cfg.EVMTransportKeys = "evm/keys.json"
 	require.NoError(t, v.save())
 
 	pin := writePin(t, fmt.Sprintf(`{"network":"0x%x","chainId":3,"election":"%s"}`, chain.Network, election.Hex()))
 	out, err = runValidator(t, home, "apply", "--pin-pos-policy", pin)
 	require.NoError(t, err, out)
-	require.Contains(t, out, "allocated to this operator without a binding", "the rerun resumes at the offer of the id it allocated")
 	id := readConfig(t, home).ID
 	require.EqualValues(t, 5, id)
 	chain.With(func(c *vrfake.Chain) {
@@ -203,4 +199,91 @@ func TestApplyRefusesAStandingDeploymentForAnotherCustody(t *testing.T) {
 	out, err := runValidator(t, home, "apply")
 	require.ErrorContains(t, err, "standing deployment names custody", out)
 	require.Zero(t, chain.Sends())
+}
+
+// #1555 review: an authority that cannot sign this registry's statements (no standing pin) is found before anything is sent.
+func TestApplyChecksTheAuthorityBeforeTheAllocation(t *testing.T) {
+	chain, url := fakeNetwork(t)
+	home := initHome(t, url)
+	v, keys := loadHome(t, home)
+	chain.Fund(ethcrypto.PubkeyToAddress(keys.Operator.PublicKey), new(big.Int).Mul(big.NewInt(2), big.NewInt(1e18)))
+	chain.With(func(c *vrfake.Chain) {
+		c.Tag, c.Custody, c.Election, c.Evidence = vrclient.ModuleTagPoS, common.Address{0xc1}, common.Address{0xe1}, common.Address{0xe2}
+		c.Pos = vrfake.NewPos()
+	})
+	tb := newAuthorityTrustBase(t)
+	rootGenesis, err := tb.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	chain.EnableStanding(uint64(tb.NetworkID), vrword.Word(rootGenesis))
+	evmNode, err := nodeKeys(keys.EVM)
+	require.NoError(t, err)
+	socket, cred, info := startAuthorityOn(t, tb, evmNode.NodeID, signingauthority.RegistrationPolicy{
+		Deployment: signingauthority.RegistrationDeployment{Network: chain.Network, ChainID: vrword.U64(3), Registry: chain.Registry},
+	}, signingauthority.WithLineage(tb, false))
+	v.cfg.EVMAuthority = &evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info}
+	v.cfg.EVMTransportKeys, v.cfg.EVMKeys = v.cfg.EVMKeys, ""
+	require.NoError(t, v.save())
+	out, err := runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "cannot sign this registry's standing statements", out)
+	require.Zero(t, chain.Sends())
+}
+
+// #1555 review: a resumed apply never registers custody, delegates or bonds under consent for another binding than its configuration's:
+// after a mined offer the configuration changes (another payee), and the rerun stops, whether the offer is still in the journal (mined,
+// its receipt unseen) or settled (the next step failed).
+func TestApplyRefusesToContinueUnderConsentForAnotherBinding(t *testing.T) {
+	for name, c := range map[string]struct {
+		stop func(c *vrfake.Chain)
+		args []string
+		want string
+	}{
+		"journaled": {func(c *vrfake.Chain) { c.HideReceipts = true }, []string{"--wait", "2s"}, "the journaled standing offer (identity 5) is for another binding"},
+		"settled":   {func(c *vrfake.Chain) { c.RejectSend = true }, nil, "identity 5's standing consent is for another binding"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chain, home, _ := standingNetwork(t)
+			chain.With(func(ch *vrfake.Chain) {
+				ch.AfterSend = func(ch *vrfake.Chain, data []byte) {
+					if bytes.Equal(selector(data), vrclient.StandingABI.Methods["offerStandingBinding"].ID[:4]) {
+						c.stop(ch)
+					}
+				}
+			})
+			out, err := runValidator(t, home, append([]string{"apply"}, c.args...)...)
+			require.Error(t, err, out)
+			require.Equal(t, 2, chain.Sends(), out)
+			chain.With(func(ch *vrfake.Chain) { ch.RejectSend, ch.HideReceipts, ch.AfterSend = false, false, nil })
+			v, _ := loadHome(t, home)
+			v.cfg.Payee = common.Address{0xdd}.Hex()
+			require.NoError(t, v.save())
+			out, err = runValidator(t, home, "apply")
+			require.ErrorContains(t, err, c.want, out)
+			require.Equal(t, 2, chain.Sends(), "no custody registration, delegation or bond")
+			chain.With(func(ch *vrfake.Chain) { require.Nil(t, ch.Pos.Positions[5], "no custody position") })
+		})
+	}
+}
+
+// #1555 review: a failed lookup of the owner's last allocation is an error, never "no allocation" (which would allocate a second id).
+func TestApplyStopsWhenTheAllocationLookupFails(t *testing.T) {
+	chain, home, owner := standingNetwork(t)
+	chain.With(func(c *vrfake.Chain) {
+		id := uint64(len(c.Identities) + 1)
+		c.RegNonce[owner] = 1
+		c.Identities[id] = &vrfake.Identity{Owner: owner}
+		c.StandingStates[id] = &vrclient.StandingState{}
+		c.StandingAllocated[owner] = map[uint64]uint64{0: id}
+		c.FailAllocationLookup = true
+	})
+	out, err := runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "looking up the owner's last standing allocation", out)
+	require.Zero(t, chain.Sends())
+	chain.With(func(c *vrfake.Chain) { c.FailAllocationLookup = false })
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "identity 5 was allocated to this operator without a binding")
+	chain.With(func(c *vrfake.Chain) {
+		require.Equal(t, vrclient.StandingABI.Methods["offerStandingBinding"].ID[:4], selector(c.Sent[0]), "no second allocation")
+		require.Len(t, c.Identities, 5)
+	})
 }

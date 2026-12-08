@@ -130,6 +130,19 @@ func (a *evmAuthority) signRegistration(ctx context.Context, op *service.Operato
 		RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce}})
 }
 
+// CheckStandingPin checks, without signing, that the authority is the configured node and key and that its standing pin is deployment d:
+// a standing reload of d with no offers (the authority refuses a deployment other than its start pin). Apply runs it before it sends
+// anything; the offer itself is authorized exactly when it is signed.
+func (a *evmAuthority) CheckStandingPin(ctx context.Context, d vrregistration.StandingDeployment) error {
+	err := a.withOperator(ctx, func(ctx context.Context, op *service.OperatorClient) error {
+		return op.ReloadStandingPolicy(ctx, d, nil)
+	})
+	if err != nil {
+		return fmt.Errorf("the signing authority cannot sign this registry's standing statements (it must be started with --registration-policy naming this standing deployment): %w", err)
+	}
+	return nil
+}
+
 // SignStanding asks the authority for its EVM key's signature of a standing statement (#1511 Part C). The operator authorizes exactly this
 // offer first (a standing policy reload naming the deployment the statement is for: the authority refuses one that is not its start pin,
 // so a statement for another deployment than the operator pinned is never signed), then asks with the typed request; the authority

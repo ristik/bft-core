@@ -28,6 +28,7 @@ func (c *Chain) EnableStanding(rootNetwork uint64, rootGenesis vrword.Word) {
 		ChainID: vrword.U64(c.ChainID.Uint64()), Registry: c.Registry, Custody: c.Custody, Election: c.Election}
 	c.StandingStates = map[uint64]*vrclient.StandingState{}
 	c.StandingAllocated = map[ethcommon.Address]map[uint64]uint64{}
+	c.StandingOffers = map[uint64]map[uint64]vrclient.StandingOfferView{}
 }
 
 func reverted(name string) *rpcError {
@@ -78,7 +79,12 @@ func (c *Chain) standing(from ethcommon.Address, data []byte, write bool) (out [
 			st = *s
 		}
 		return pack(a, m.Name, st), nil, true
+	case "standingOffer":
+		return pack(a, m.Name, c.StandingOffers[in[0].(uint64)][in[1].(uint64)]), nil, true
 	case "allocateStandingId":
+		if c.FailAllocationLookup && !write {
+			return nil, &rpcError{Code: -32603, Message: "vrfake: the allocation lookup is unavailable"}, true
+		}
 		n := in[0].(uint64)
 		if id := c.StandingAllocated[from][n]; id != 0 {
 			return pack(a, m.Name, id), nil, true
@@ -149,6 +155,10 @@ func (c *Chain) offerStanding(from ethcommon.Address, in []any, write bool) ([]b
 		c.log("Registered", []ethcommon.Hash{idTopic(id), ethcommon.BytesToHash(from.Bytes())}, rf[:])
 		ev := vrclient.StandingABI.Events["StandingBindingOffered"]
 		d := stmt.Digest()
+		if c.StandingOffers[id] == nil {
+			c.StandingOffers[id] = map[uint64]vrclient.StandingOfferView{}
+		}
+		c.StandingOffers[id][1] = vrclient.StandingOfferView{BindingRef: rf, Digest: d, CustodyGeneration: generation}
 		c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{ev.ID, idTopic(id), idTopic(1)}, "data": hexutil.Bytes(d[:])})
 	}
 	return nil, nil, true

@@ -70,8 +70,11 @@ type Chain struct {
 	Standing          *vrregistration.StandingDeployment
 	StandingStates    map[uint64]*vrclient.StandingState
 	StandingAllocated map[ethcommon.Address]map[uint64]uint64
-	RegNonce          map[ethcommon.Address]uint64
-	KeyOwner          map[[32]byte]uint64
+	StandingOffers    map[uint64]map[uint64]vrclient.StandingOfferView
+	// FailAllocationLookup makes a simulated allocateStandingId fail as an unavailable endpoint does (a transaction still goes through).
+	FailAllocationLookup bool
+	RegNonce             map[ethcommon.Address]uint64
+	KeyOwner             map[[32]byte]uint64
 	// NodeOwner holds VR's owners of node ids (id << 8 | role, root 3, EVM 4); see nodesFree.
 	NodeOwner map[[32]byte]uint64
 	Poa       map[uint64][2]uint64 // state, since

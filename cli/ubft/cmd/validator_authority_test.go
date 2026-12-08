@@ -184,3 +184,37 @@ func readConfigWithAuthority(t *testing.T, home, sock, cred, info string) valida
 	c.EVMAuthority = &evmAuthorityConfig{Socket: sock, Credential: cred, NodeInfo: info}
 	return c
 }
+
+// #1555 review: the EVM transport key file is one of init's files: it may not be the config or another role's file, and an aliased
+// --force run overwrites nothing.
+func TestValidatorInitRefusesATransportKeyFileSharedWithAnotherRole(t *testing.T) {
+	dir := t.TempDir()
+	transport := filepath.Join(dir, "transport-keys.json")
+	_, _, err := ensureKeyConf(transport)
+	require.NoError(t, err)
+	kc, err := readKeyConf(transport)
+	require.NoError(t, err)
+	node, err := kc.NodeID()
+	require.NoError(t, err)
+	k, err := ethcrypto.GenerateKey()
+	require.NoError(t, err)
+	ni, err := json.Marshal(&types.NodeInfo{NodeID: node.String(), SigKey: ethcrypto.CompressPubkey(&k.PublicKey), Stake: 1})
+	require.NoError(t, err)
+	info := filepath.Join(dir, "node-info.json")
+	require.NoError(t, os.WriteFile(info, ni, 0o600))
+	cred := filepath.Join(dir, "operator.cred")
+	require.NoError(t, os.WriteFile(cred, []byte(strings.Repeat("ab", 32)), 0o600))
+	auth := []string{"--evm-authority-socket", filepath.Join(dir, "op.sock"), "--evm-authority-credential", cred, "--evm-authority-node-info", info}
+	home := t.TempDir()
+	out, err := runValidator(t, home, append([]string{"init", "--rpc", "http://127.0.0.1:1", "--evm-transport-keys", transport}, auth...)...)
+	require.NoError(t, err, out)
+	before, err := os.ReadFile(transport)
+	require.NoError(t, err)
+	_, err = runValidator(t, home, append([]string{"init", "--rpc", "http://127.0.0.1:1", "--force", "--evm-transport-keys", transport, "--validator-config", transport}, auth...)...)
+	require.ErrorContains(t, err, "the validator config and the EVM shard node transport keys are the same file")
+	after, err := os.ReadFile(transport)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "the transport key file is not overwritten")
+	_, err = runValidator(t, home, append([]string{"init", "--rpc", "http://127.0.0.1:1", "--force", "--evm-transport-keys", transport, "--operator-key", transport}, auth...)...)
+	require.ErrorContains(t, err, "are the same file")
+}

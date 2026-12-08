@@ -28,6 +28,7 @@ var StandingABI = mustABI(`[
  {"type":"function","name":"allocateStandingId","stateMutability":"nonpayable","inputs":[{"name":"allocationNonce","type":"uint64"}],"outputs":[{"name":"id","type":"uint64"}]},
  {"type":"function","name":"offerStandingBinding","stateMutability":"nonpayable","inputs":[{"name":"id","type":"uint64"},{"name":"custodyGeneration","type":"uint64"},` +
 	registrationTuple + `,{"name":"proofs","type":"tuple","components":[{"name":"root","type":"bytes"},{"name":"evm","type":"bytes"},{"name":"rootTransport","type":"bytes"},{"name":"evmTransport","type":"bytes"}]}],"outputs":[]},
+ {"type":"function","name":"standingOffer","stateMutability":"view","inputs":[{"name":"id","type":"uint64"},{"name":"version","type":"uint64"}],"outputs":[{"name":"","type":"tuple","components":[{"name":"bindingRef","type":"bytes32"},{"name":"digest","type":"bytes32"},{"name":"custodyGeneration","type":"uint64"}]}]},
  {"type":"function","name":"standingState","stateMutability":"view","inputs":[{"name":"id","type":"uint64"}],"outputs":[{"name":"","type":"tuple","components":[{"name":"version","type":"uint64"},{"name":"nonce","type":"uint64"},{"name":"current","type":"uint64"},{"name":"staged","type":"uint64"},{"name":"firstEligible","type":"uint64"}]}]},
  {"type":"event","name":"StandingIdAllocated","anonymous":false,"inputs":[{"name":"owner","type":"address","indexed":true},{"name":"allocationNonce","type":"uint64","indexed":true},{"name":"id","type":"uint64","indexed":true}]},
  {"type":"event","name":"StandingBindingOffered","anonymous":false,"inputs":[{"name":"id","type":"uint64","indexed":true},{"name":"version","type":"uint64","indexed":true},{"name":"digest","type":"bytes32","indexed":false}]}]`)
@@ -52,6 +53,31 @@ type StandingState struct {
 	Current       uint64 `abi:"current"`
 	Staged        uint64 `abi:"staged"`
 	FirstEligible uint64 `abi:"firstEligible"`
+}
+
+// StandingOfferView is VR.standingOffer(id, version): the offered binding, its statement digest and its custody generation.
+type StandingOfferView struct {
+	BindingRef        [32]byte `abi:"bindingRef"`
+	Digest            [32]byte `abi:"digest"`
+	CustodyGeneration uint64   `abi:"custodyGeneration"`
+}
+
+// StandingOffer reads VR.standingOffer(id, version).
+func (c *Client) StandingOffer(ctx context.Context, id, version uint64) (StandingOfferView, error) {
+	var out StandingOfferView
+	data, err := StandingABI.Pack("standingOffer", id, version)
+	if err != nil {
+		return out, err
+	}
+	ret, err := c.CallRaw(ctx, c.Registry, data)
+	if err != nil {
+		return out, fmt.Errorf("standingOffer(%d, %d): %w", id, version, err)
+	}
+	vals, err := StandingABI.Methods["standingOffer"].Outputs.Unpack(ret)
+	if err != nil || len(vals) != 1 {
+		return out, fmt.Errorf("%w: decoding standingOffer(%d, %d): %v", ErrVR, id, version, err)
+	}
+	return *abi.ConvertType(vals[0], new(StandingOfferView)).(*StandingOfferView), nil
 }
 
 // StandingEnabled reports whether the registry runs standing consent (VRStandingView.enabled: a registry without the view, or one that

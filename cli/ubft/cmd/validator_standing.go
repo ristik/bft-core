@@ -133,16 +133,20 @@ func pendingStandingID(ctx context.Context, ch *validatorChain, owner common.Add
 		return 0, false, err
 	}
 	ret, err := ch.vr.CallRawFrom(ctx, owner, vrclient.Tx{To: ch.vr.Registry, Data: data})
+	var refused *vrclient.RevertError
+	if errors.As(err, &refused) && refused.Name == "RegistrationRefused" && len(refused.Args) == 1 && refused.Args[0] == uint8(5) {
+		return 0, false, nil // definitive: the owner's last nonce was not an allocation (a plain registration took it)
+	}
 	if err != nil {
-		return 0, false, nil
+		return 0, false, fmt.Errorf("looking up the owner's last standing allocation: %w", err)
 	}
 	vals, err := vrclient.StandingABI.Methods["allocateStandingId"].Outputs.Unpack(ret)
 	if err != nil || len(vals) != 1 {
-		return 0, false, nil
+		return 0, false, fmt.Errorf("%w: decoding the owner's last standing allocation: %v", ErrValidator, err)
 	}
 	id, _ := vals[0].(uint64)
 	if id == 0 {
-		return 0, false, nil
+		return 0, false, fmt.Errorf("%w: the registry answers identity 0 for the owner's last standing allocation", ErrValidator)
 	}
 	st, err1 := ch.vr.StandingState(ctx, id)
 	o, err2 := ch.vr.OwnerOf(ctx, id)
@@ -150,4 +154,89 @@ func pendingStandingID(ctx context.Context, ch *validatorChain, owner common.Add
 		return 0, false, err
 	}
 	return id, st.Version == 0 && o == owner, nil
+}
+
+// checkStandingConsent requires the identity's live standing consent to be this configuration's binding: its latest offer is eligible, is
+// the current or staged binding, names exactly want, and is at custody generation 1 (a first enrollment's). Apply checks it before custody
+// registration, the delegation or a bond; the election skips a position whose delegation has no matching live consent.
+func checkStandingConsent(ctx context.Context, ch *validatorChain, id uint64, st vrclient.StandingState, want vrclient.Registration) error {
+	idn, err := ch.vr.Identity(ctx, id)
+	if err != nil {
+		return err
+	}
+	offer, err := ch.vr.StandingOffer(ctx, id, st.Version)
+	if err != nil {
+		return err
+	}
+	var words vrclient.Binding
+	switch {
+	case st.Version == st.Current:
+		words = idn.Current
+	case st.Version == st.Staged && idn.StagedRef != ([32]byte{}):
+		words = idn.Staged
+	default:
+		return fmt.Errorf("%w: identity %d's latest standing offer (version %d) is neither its current nor its staged binding", ErrValidator, id, st.Version)
+	}
+	switch {
+	case st.Version < st.FirstEligible:
+		return fmt.Errorf("%w: identity %d's standing consent (version %d) is paused or not yet eligible", ErrValidator, id, st.Version)
+	case !vrclient.BindingMatches(words, want):
+		return fmt.Errorf("%w: identity %d's standing consent is for another binding than this configuration's (keys or payee changed since it was offered)",
+			ErrValidator, id)
+	case offer.CustodyGeneration != 1:
+		return fmt.Errorf("%w: identity %d's standing consent is for custody generation %d, apply enrolls generation 1", ErrValidator, id, offer.CustodyGeneration)
+	}
+	return nil
+}
+
+// standingReady checks, before anything is sent, everything the statement of binding r needs to be signed: the root key and its transport
+// key are this validator's; the EVM key is the configured file's or the authority's (enrolled as this node and key, its standing pin the
+// registry's deployment); and the EVM node's transport key is at hand when it is not the EVM key.
+func (k *validatorKeys) standingReady(ctx context.Context, d vrregistration.StandingDeployment, r vrclient.Registration) error {
+	root, err := nodeKeys(k.Root)
+	if err != nil {
+		return err
+	}
+	if root.NodeID != r.RootNodeID || !bytes.Equal(root.Public(), r.RootKey) {
+		return fmt.Errorf("%w: the binding names another root node or key than this validator's", ErrValidator)
+	}
+	if _, _, err := transportSigner(k.Root); err != nil {
+		return fmt.Errorf("root node transport key: %w", err)
+	}
+	transportKeys := k.EVM
+	if k.EVMAuth != nil {
+		if k.EVMAuth.nodeID != r.EvmNodeID || !bytes.Equal(k.EVMAuth.pub, r.EvmKey) {
+			return fmt.Errorf("%w: the binding names another EVM node or key than the signing authority's", ErrValidator)
+		}
+		if err := k.EVMAuth.CheckStandingPin(ctx, d); err != nil {
+			return err
+		}
+		transportKeys = k.EVMTransport
+	} else {
+		evm, err := nodeKeys(k.EVM)
+		if err != nil {
+			return err
+		}
+		if evm.NodeID != r.EvmNodeID || !bytes.Equal(evm.Public(), r.EvmKey) {
+			return fmt.Errorf("%w: the binding names another EVM node or key than this validator's", ErrValidator)
+		}
+	}
+	peer, err := vrregistration.StandingPeerKey(r.EvmNodeID)
+	if err != nil {
+		return fmt.Errorf("%w: the EVM node id: %w", ErrValidator, err)
+	}
+	if bytes.Equal(peer, r.EvmKey) {
+		return nil
+	}
+	if transportKeys == nil {
+		return fmt.Errorf("%w: the standing statement needs the EVM shard node's transport signature: set evmTransportKeys (validator init --evm-transport-keys) to the shard node's key file", ErrValidator)
+	}
+	pub, _, err := transportSigner(transportKeys)
+	if err != nil {
+		return fmt.Errorf("EVM shard node transport key: %w", err)
+	}
+	if !bytes.Equal(pub, peer) {
+		return fmt.Errorf("%w: the EVM shard node key file is not node %s's transport key", ErrValidator, r.EvmNodeID)
+	}
+	return nil
 }
