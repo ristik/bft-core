@@ -134,6 +134,7 @@ var VRCapsPos16 = VRCallbackCaps{Elect: 7_000_000, Output: 1_500_000, Record: 2_
 type VRBuild struct {
 	Name             string
 	Caps             VRCallbackCaps
+	Pos              bool // the PoS-capable sixteen-seat build (the PoS plan's); false for the PoA build
 	RegistryCodeHash [32]byte
 	GovernanceFacet  [32]byte
 	RepairFacet      [32]byte
@@ -142,23 +143,43 @@ type VRBuild struct {
 
 // The recognized builds. A VR core outside this set is refused: the caps are compile-time constants of the core and facets, and an
 // agreement among a PDR, an allocation and a measurement identifies the deployed bytes without establishing their callback ceilings.
+//
+// VRBuildPoA and VRBuildPos16 are the standing-consent runtimes of unicity-pos-contracts #120 (merge cc8766734): the keccak-256 of the
+// accounts vr, governanceFacet, repairFacet and recordsFacet in test/vr/fixtures/vr-hook.json (PoA) and vr-hook-pos.json (PoS) at the
+// commit xrepo/fixtures.json pins (TestTheReviewedVRBuildsAreTheContractsFixtures derives them there). The legacy builds are the runtimes
+// before #120 (contracts 85950b44 to e54a0225): only the generations made with them (cli/ubft/cmd/testdata) and the package until its
+// vr-contracts pin moves still use them.
 var (
 	VRBuildPoA = VRBuild{
 		Name: "poa", Caps: VRCaps,
+		RegistryCodeHash: mustHash32("779e0f6adcdc09bd9e7cfa3d54d895d4a006584e25506be13aaf0a19c34403e1"),
+		GovernanceFacet:  mustHash32("da2084a7b8c1e4b784e4df8ec349d7e7f85deb1a81170a90a5228f4761a604db"),
+		RepairFacet:      mustHash32("7bfe1e83b32aece631139c629eb585fdc9e57245c113ea795c2fc60ec270334d"),
+		RecordsFacet:     mustHash32("fa879457f8243730a10b11bf4fb87aa0bddea2c3ec0f1cfb686334a5bf051ef5"),
+	}
+	VRBuildPos16 = VRBuild{
+		Name: "pos16", Caps: VRCapsPos16, Pos: true,
+		RegistryCodeHash: mustHash32("5f985e69f4449a0ca0e4c9d1ce26f336af7022c8ec6a7eaed9c26c81e9fd8ecb"),
+		GovernanceFacet:  mustHash32("e5e855be2176842f0ae80e6e9a0a9e1b1af89e760a9035218e5b1401fc2f1cc3"),
+		RepairFacet:      mustHash32("728b97a85b2e81b709d05e74f86c8fbd4d45b3b714848f0838f35e9148edea70"),
+		RecordsFacet:     mustHash32("7b47e59df4bf831e22474b74f46b2220ac3b96f0bcb65c3c36e9e6f17899fb36"),
+	}
+	VRBuildPoALegacy = VRBuild{
+		Name: "poa-legacy", Caps: VRCaps,
 		RegistryCodeHash: mustHash32("3abfd37f4f7c1f3e7af8b0a449a4c0b509ec49a1bfdfb7e669855f9c557c7b39"),
 		GovernanceFacet:  mustHash32("9bab91fbab48ab8099d5992975bbc613f2e685f249907d09181b9d5986270db1"),
 		RepairFacet:      mustHash32("f6ca6bba00e97a6736334b0c3f77bb4515ab7a816cb93a5995964e261d532418"),
 		RecordsFacet:     mustHash32("b4a2d13c53a52d0b0a994ff414528442e21718cff1c1278008ad53bb9b07c1aa"),
 	}
-	VRBuildPos16 = VRBuild{
-		Name: "pos16", Caps: VRCapsPos16,
+	VRBuildPos16Legacy = VRBuild{
+		Name: "pos16-legacy", Caps: VRCapsPos16, Pos: true,
 		RegistryCodeHash: mustHash32("e1a8cc6bae5801ef7b2d9f87154fbe65094a428961cf1e082134dd12ec78f39a"),
 		GovernanceFacet:  mustHash32("a9479510a1a78aff1c589fbe6b6c95904e61609d27debab1c4966e65e58069f9"),
 		RepairFacet:      mustHash32("f6ca6bba00e97a6736334b0c3f77bb4515ab7a816cb93a5995964e261d532418"),
 		RecordsFacet:     mustHash32("d5cef299a9c6f678b8a992710a4942077fd3f0c6de9598278e258e75e1b90362"),
 	}
 	// VRBuilds enumerates every recognized build.
-	VRBuilds = []VRBuild{VRBuildPoA, VRBuildPos16}
+	VRBuilds = []VRBuild{VRBuildPoA, VRBuildPos16, VRBuildPoALegacy, VRBuildPos16Legacy}
 )
 
 func mustHash32(s string) (h [32]byte) {
@@ -180,14 +201,20 @@ func VRBuildFor(registryCodeHash [32]byte) (VRBuild, bool) {
 	return VRBuild{}, false
 }
 
-// CheckVRBuildRoles is the allocation check: the three facets are exactly the reviewed build's, and the build is the one the plan selects
+// IsVRBuildPos16 reports whether the core is a reviewed PoS-capable sixteen-seat build.
+func IsVRBuildPos16(registryCodeHash [32]byte) bool {
+	b, ok := VRBuildFor(registryCodeHash)
+	return ok && b.Pos
+}
+
+// CheckVRBuildRoles is the allocation check: the three facets are exactly the reviewed build's (one build is one consistent set: a core never takes another build's facet), and the build is the one the plan selects
 // (pos true for a PoS-prototype plan).
 func CheckVRBuildRoles(registryCodeHash, governance, repair, records [32]byte, pos bool) error {
 	b, ok := VRBuildFor(registryCodeHash)
 	if !ok {
 		return errors.Join(ErrVRHookMeasurement, errors.New("the VR core is not a reviewed build"))
 	}
-	if (b.Name == VRBuildPos16.Name) != pos {
+	if b.Pos != pos {
 		return errors.Join(ErrVRHookMeasurement, fmt.Errorf("the plan is %s but the allocated VR core is the %s build", map[bool]string{true: "a PoS plan", false: "a PoA plan"}[pos], b.Name))
 	}
 	if governance != b.GovernanceFacet || repair != b.RepairFacet || records != b.RecordsFacet {
