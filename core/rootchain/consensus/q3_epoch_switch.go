@@ -8,6 +8,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/handoff"
 )
 
 // Q3EpochSwitch is the EpochSwitch of a root wired to a verified Q3 history (#1086): it captures the activation bundle from this root's
@@ -46,6 +47,12 @@ func (s *Q3EpochSwitch) Capture(ctx context.Context, epoch uint64) (CapturedActi
 	}
 	b, err := s.Bundle(ctx, epoch)
 	if err != nil {
+		// a refusal of this root's own evidence while the bundle is assembled (q3active.BundleFor verifies it against the history) is the same
+		// condition as a refusal at authenticate below. A missing endorsement keeps its own wait path (handoff.ErrNotEndorsed, checked first by
+		// the caller), so it is never reported as refused.
+		if errors.Is(err, q3active.ErrOwnEvidenceRefused) && !errors.Is(err, handoff.ErrNotEndorsed) {
+			return nil, errors.Join(ErrOwnActivationRefused, err)
+		}
 		return nil, errors.Join(ErrNoOwnActivation, err)
 	}
 	c, err := s.authenticate(b, epoch)
