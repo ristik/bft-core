@@ -465,6 +465,13 @@ func New(t *testing.T, o Options) *Fixture {
 		}
 	}
 	state.RootHash = bytes.Clone(state.IR.Hash) // the last certified root hash is the state hash of the input record
+	if body.Config.Derived() {
+		// revision 4 fixes a Commit's activation round (storage.CommitActivationRound): the committed control below comes from the executor's
+		// own Commit transition, which refuses any other
+		want, ok := storage.CommitActivationRound(activate, ordered)
+		require.True(t, ok)
+		activate = want
+	}
 	trHash, err := state.TR.Hash()
 	require.NoError(t, err)
 	if o.Assignment { // a coupled handoff commits the technical record derived from the candidate's successor assignment
@@ -494,9 +501,6 @@ func New(t *testing.T, o Options) *Fixture {
 	control := handoffstate.ControlState{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, PredecessorBodyID: oldID, Phase: "committed",
 		RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Clone(o.Frozen), Pos: bytes.Clone(o.SourceState), VR: bytes.Clone(o.ControlVR)}
 	if body.Config.Derived() {
-		if len(f.Candidate) != 0 {
-			control.CandidateDigest = bytes.Clone(f.Evidence.CandidateDigest)
-		}
 		freeze := record
 		freeze.Kind, freeze.OrderedRound, freeze.SuccessorTRHash = "freeze", ordered-1, make([]byte, sha256.Size)
 		message, err := storage.EndorsementBytes(freeze)
@@ -514,8 +518,19 @@ func New(t *testing.T, o Options) *Fixture {
 		f.FreezeCompanion, err = (storage.FreezeV3Authorization{Version: 3, Body: body.Encode(), Parent: f.Evidence.FrozenParent,
 			Candidate: f.Evidence.CandidateDigest, Preimage: f.Candidate, Receipts: rawReceipts, Signatures: signatures}).Bytes()
 		require.NoError(t, err)
-		digest := sha256.Sum256(f.FreezeCompanion)
-		control.FreezeCompanionHash = digest[:]
+		// The committed control is the one the executor derives from the endorsed state when it executes the Commit, never one built by hand:
+		// the endorsed state alone holds the candidate digest of a coupled Freeze (#1381), and the Commit carries only the Freeze companion hash.
+		companionHash := sha256.Sum256(f.FreezeCompanion)
+		endorsed := handoffstate.ControlState{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: freeze.OrderedRound, PredecessorBodyID: oldID,
+			Phase: "endorsed", RecordBytes: freeze.Bytes(), PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Clone(o.Frozen),
+			FreezeCompanionHash: companionHash[:], Pos: bytes.Clone(o.SourceState), VR: bytes.Clone(o.ControlVR)}
+		if len(f.Candidate) != 0 {
+			endorsed.CandidateDigest = bytes.Clone(f.Evidence.CandidateDigest)
+		}
+		committed, err := storage.CommittedHandoffControl(&endorsed, record.Bytes(), true)
+		require.NoError(t, err, "the fixture's Commit must be one the executor executes")
+		committed.Pos, committed.VR = bytes.Clone(o.SourceState), bytes.Clone(o.ControlVR) // what the executor writes into every block's control
+		control = *committed
 	}
 	key := types.PartitionShardID{PartitionID: PartitionID, ShardID: types.ShardID{}.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control}

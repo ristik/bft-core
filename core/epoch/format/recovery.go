@@ -40,12 +40,13 @@ func (h *History) verifyLinkReadiness(b BodyV3, r handoffstate.OrderedHandoffRec
 	}
 	var rootOnly bool
 	if roster != nil {
+		// Root-only or coupled is decided by the candidate digest alone (SuccessorRoster: the operator digest of the body's members, or a
+		// candidate's), and bindCandidate has bound that digest under the commit proof: the committed record's FrozenID and the body's
+		// change-record hash both commit to it. The committed control holds no candidate digest to compare with: ControlState.CandidateDigest
+		// is the endorsed state's alone (#1381) and the Commit does not carry it.
 		rootOnly = roster.RootOnly
 		if !bytes.Equal(ev.Summary, b.StateSummary) || len(control.FrozenParent) != sha256.Size || !bytes.Equal(ev.FrozenParent, control.FrozenParent) {
 			return false, fmt.Errorf("%w: evidence differs from the certified frozen parent or body summary", ErrBinding)
-		}
-		if rootOnly && len(control.CandidateDigest) != 0 || !rootOnly && !bytes.Equal(ev.CandidateDigest, control.CandidateDigest) {
-			return false, fmt.Errorf("%w: evidence differs from the certified assignment commitment", ErrBinding)
 		}
 	} else {
 		// Older histories classify by the operator digest and may omit an assignment's preimage.

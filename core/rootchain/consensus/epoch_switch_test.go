@@ -338,6 +338,22 @@ func TestInProcessSwitchWithoutOwnEvidenceStaysInTheEpoch(t *testing.T) {
 	}
 }
 
+// Capture tells missing own evidence from own evidence that this root's history refuses. The second is not a lagging root: every root that
+// committed the handoff holds the same evidence, so it is reported as refused, never as missing.
+func TestCaptureTellsRefusedOwnEvidenceFromMissing(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{})
+	forged := q3fixture.New(t, q3fixture.Options{Chain: f, SignedBy: 2}) // the commit below the old threshold: refused by Authenticate
+	r := openAlone(t, f, 0, nil)
+	missing := &Q3EpochSwitch{Runtime: r.rt, Bundle: func(context.Context, uint64) (q3active.Bundle, error) { return q3active.Bundle{}, ErrNoQ3Evidence }}
+	_, err := missing.Capture(context.Background(), 2)
+	require.ErrorIs(t, err, ErrNoOwnActivation)
+	require.NotErrorIs(t, err, ErrOwnActivationRefused)
+	refused := &Q3EpochSwitch{Runtime: r.rt, Bundle: func(context.Context, uint64) (q3active.Bundle, error) { return secondBundle(forged), nil }}
+	_, err = refused.Capture(context.Background(), 2)
+	require.ErrorIs(t, err, ErrOwnActivationRefused)
+	require.NotErrorIs(t, err, ErrNoOwnActivation)
+}
+
 // A failure after the barrier never resumes the old epoch: signing stays fenced and Run returns the error, so that the process exits.
 // Its restart recovers the exact activation through the journal (a failure after the bundle was staged) and runs the successor.
 func TestInProcessSwitchFailureFencesAndTheRestartRecovers(t *testing.T) {

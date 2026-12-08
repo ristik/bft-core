@@ -142,10 +142,13 @@ func TestRevision4RootOnlyReadinessUsesTheCertifiedControl(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, rootOnly)
 
+	// The committed control carries no candidate digest (ControlState.CandidateDigest is the endorsed state's alone, #1381), so it has no say in
+	// the kind: the digest the committed FrozenID and the body's change-record hash bind (bindCandidate) decides it.
 	other := control
 	other.CandidateDigest = fill(9)
-	_, err = h.verifyLinkReadiness(b, r, other, evidence, nil, Entry{}, rs)
-	require.ErrorIs(t, err, ErrBinding, "certified control explicitly names a coupled assignment")
+	rootOnly, err = h.verifyLinkReadiness(b, r, other, evidence, nil, Entry{}, rs)
+	require.NoError(t, err)
+	require.True(t, rootOnly)
 	other = control
 	other.FrozenParent = fill(9)
 	_, err = h.verifyLinkReadiness(b, r, other, evidence, nil, Entry{}, rs)
