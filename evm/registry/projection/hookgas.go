@@ -148,14 +148,17 @@ type VRBuild struct {
 	NativeVRGas uint64
 }
 
-// VRShared.sol's step-budget constants, and VR's own elect work outside the custody repair step: 48,907 gas measured (the elect hook
-// less the step frame in test/vr/VRHookState.t.sol standing-native-full at the full queue, the larger of the two builds) plus an
-// explicit margin of 1,093. ureth's vr_hook.rs uses the same allowance, so both derive the same pins.
+// VRShared.sol's step-budget constants, and VR's own elect work outside the custody repair step. That work is the FIRST-STALL path's worst
+// case: a Healthy module's `watch` scans the full 32-change queue, tests all four overdue ForceRemoves (MAX_PENDING_FORCE) against 16
+// members, stalls, and runs the custody repair in the same elect call. Forge measures it at 778,182 gas before the step (the elect of
+// 12,041,270 less the step frame of 11,263,088; the PoA build with a custody measures 778,172), plus an explicit margin of 21,818: 800,000.
+// (An already-Faulted module spends only 48,907 there, which is not the bound.) ureth's vr_hook.rs uses the same allowance, so both
+// derive the same pins.
 const (
 	vrInnerSlack              = 5_000
 	vrOuterReserve            = 60_000
-	vrElectBeforeStepMeasured = 48_907
-	vrElectBeforeStepMargin   = 1_093
+	vrElectBeforeStepMeasured = 778_182
+	vrElectBeforeStepMargin   = 21_818
 	vrElectBeforeStep         = vrElectBeforeStepMeasured + vrElectBeforeStepMargin
 )
 
@@ -341,6 +344,18 @@ var (
 // VRCombinedFixtures are the combined fixtures every VR measurement must carry (permanent acceptance cases; astra urethhook r2).
 var VRCombinedFixtures = []string{"mixed-first", "mixed-middle", "mixed-last"}
 
+// VRStandingCombinedFixtures follow them in a standing build's measurement: a standing custody takes the records of a foreign module
+// switch too, at the switch's start, middle, end and split across two calls.
+var VRStandingCombinedFixtures = []string{"standing-foreign-first", "standing-foreign-middle", "standing-foreign-last", "standing-foreign-split"}
+
+// CombinedFixtures are the combined fixtures a measurement of this build carries, in order.
+func (b VRBuild) CombinedFixtures() []string {
+	if b.StandingFacet != ([32]byte{}) {
+		return append(append([]string(nil), VRCombinedFixtures...), VRStandingCombinedFixtures...)
+	}
+	return VRCombinedFixtures
+}
+
 // Valid checks the measurement is complete and taken at VR v1's caps, ceilings and invariant.
 func (m VRHookMeasurement) Valid() error {
 	switch {
@@ -359,12 +374,13 @@ func (m VRHookMeasurement) Valid() error {
 	case m.Records == 0 || m.Boundary == 0 || m.Elect == 0:
 		return errors.Join(ErrVRHookMeasurement, errors.New("a zero requirement"))
 	}
-	if len(m.Combined) != len(VRCombinedFixtures) {
-		return errors.Join(ErrVRHookMeasurement, errors.New("the combined fixtures are not exactly "+strings.Join(VRCombinedFixtures, ", ")))
+	want := mustBuild(m.RegistryCodeHash).CombinedFixtures()
+	if len(m.Combined) != len(want) {
+		return errors.Join(ErrVRHookMeasurement, errors.New("the combined fixtures are not exactly "+strings.Join(want, ", ")))
 	}
 	for i, c := range m.Combined {
-		if c.Name != VRCombinedFixtures[i] || c.Records != m.H || c.Reservation == 0 {
-			return errors.Join(ErrVRHookMeasurement, fmt.Errorf("combined fixture %d is not %s over H records with a reservation", i, VRCombinedFixtures[i]))
+		if c.Name != want[i] || c.Records != m.H || c.Reservation == 0 {
+			return errors.Join(ErrVRHookMeasurement, fmt.Errorf("combined fixture %d is not %s over H records with a reservation", i, want[i]))
 		}
 	}
 	return nil

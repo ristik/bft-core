@@ -200,7 +200,12 @@ def git_commit(path):
     return done.stdout.strip() + (' (modified)' if dirty else '')
 
 
-def fresh_measurement(a, out, module_hash=None):
+def hook_build(standing=False):
+    """ureth's VR_HOOK_BUILD of a PoS generation: `pos-standing` is the standing-consent build (its own core and standing facet), `pos` the plain one."""
+    return 'pos-standing' if standing else 'pos'
+
+
+def fresh_measurement(a, out, module_hash=None, standing=False):
     """The paired ureth's complete-path measurement, run now (cargo test of the ignored vr_hook_measurement), or an explicit external one."""
     if a.fresh_measurement:
         fresh = Path(a.fresh_measurement).resolve()
@@ -212,7 +217,7 @@ def fresh_measurement(a, out, module_hash=None):
                                                         'receivedUtc': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}
     target = out / 'vr-hook-measurement-fresh.json'
     # a PoS generation (a module hash is given) is measured on the PoS-capable build: its fixture, caps and H (ureth VR_HOOK_BUILD=pos)
-    env = dict(os.environ, VR_HOOK_MEASUREMENT=str(target), **({'VR_HOOK_MODULE_CODE_HASH': module_hash, 'VR_HOOK_BUILD': 'pos'} if module_hash else {}))
+    env = dict(os.environ, VR_HOOK_MEASUREMENT=str(target), **({'VR_HOOK_MODULE_CODE_HASH': module_hash, 'VR_HOOK_BUILD': hook_build(standing)} if module_hash else {}))
     command = ['cargo', 'test', '-p', 'reth-unicity-execution', '--features', 'test-utils', '--test', 'vr_hook', '--', '--ignored', '--exact',
                'vr_hook_measurement', '--nocapture']
     started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
@@ -224,10 +229,10 @@ def fresh_measurement(a, out, module_hash=None):
                     'host': socket.gethostname(), 'startedUtc': started, 'log': str(out / 'vr-hook-measurement-fresh.log')}
 
 
-def check_fixture_copies(contracts, ureth):
+def check_fixture_copies(contracts, ureth, standing=False):
     """ureth's testdata/vr-hook*.json are verbatim copies of the contracts checkout's test/vr/fixtures/vr-hook*.json: the measurement is taken over
     ureth's copy, so a copy that differs from the contracts the generation allocates measures other code (VT-04b: a stale copy pinned wrong numbers)."""
-    for name in ('vr-hook.json', 'vr-hook-pos.json'):
+    for name in ('vr-hook.json', 'vr-hook-pos.json') + (('vr-hook-pos-standing.json',) if standing else ()):
         c, u = contracts / 'test/vr/fixtures' / name, ureth / 'crates/unicity/execution/testdata' / name
         for f in (c, u):
             if not f.is_file():
@@ -236,20 +241,24 @@ def check_fixture_copies(contracts, ureth):
             raise VRGenesisError(f'ureth {u} is not the contracts checkout\'s {c}: regenerate and copy the fixture before measuring')
 
 
-def pos_module_hash(contracts, work):
+def pos_module_hash(contracts, work, standing=False):
     """The PosElectionAdapter's runtime code hash at 0xff..07: its immutables (VR, the election and the custody, both CREATE addresses of fixed
     deployers) are constants of the contracts build, so the contracts genesis of the sample plan names the same module as every generation's."""
-    return pos_sample_deployment(contracts, work)['moduleCodeHash']
+    return pos_sample_deployment(contracts, work, standing)['moduleCodeHash']
 
 
-def pos_sample_deployment(contracts, work):
+def pos_sample_deployment(contracts, work, standing=False):
     """The contracts deployment report of a sample PoS plan: the custody, the election and the module are constants of the contracts build
-    (CREATE addresses of fixed deployers), so the sample names the addresses every generation of this build has."""
+    (CREATE addresses of fixed deployers), so the sample names the addresses every generation of this build has. `standing` adds the genesis
+    standing consent: the genesis then deploys the standing build (its own core and the standing facet), whose PosElectionAdapter is the
+    module of a standing generation."""
     sample = json.loads((contracts / 'test/vr/fixtures/vr-genesis-input.json').read_text())
     sample['limits'].update(nMax=5, vMax=8, lMax=1, rMax=4)
     sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
                      'assignmentId': '0x' + '22' * 32, 'rewardFunding': str(POS_REWARD_FUNDING), 'rewardRate': str(POS_REWARD_RATE),
                      'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1]}
+    if standing:
+        sample['standingConsent'] = {'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32}
     work.mkdir(parents=True)
     (work / 'sample-input.json').write_text(json.dumps(sample))
     run(contracts / 'script/vr-pos-genesis.sh', work / 'sample-input.json', work / 'out', cwd=contracts, env=pos_genesis_env())
@@ -273,13 +282,13 @@ def standing_authorizations(requests, evm_node):
             for o in requests['offers'] if o['evmNodeID'] == evm_node]
 
 
-def pos_measurement(a, out, module_hash, name):
+def pos_measurement(a, out, module_hash, name, standing=False):
     """ureth's complete-path measurement with the PoS module's code hash (VR_HOOK_MODULE_CODE_HASH; every module path of the measurement is the
     cap-bounded test module, so the numbers are the generation's; VR_HOOK_BUILD=pos selects the PoS-capable VR build's fixture, caps and H = 16).
     Taken twice: the recorded one the profile is pinned from, the fresh one verify holds
     the generation to."""
     target = out / name
-    env = dict(os.environ, VR_HOOK_MEASUREMENT=str(target), VR_HOOK_MODULE_CODE_HASH=module_hash, VR_HOOK_BUILD='pos')
+    env = dict(os.environ, VR_HOOK_MEASUREMENT=str(target), VR_HOOK_MODULE_CODE_HASH=module_hash, VR_HOOK_BUILD=hook_build(standing))
     log = run('cargo', 'test', '-p', 'reth-unicity-execution', '--features', 'test-utils', '--test', 'vr_hook', '--', '--ignored', '--exact',
               'vr_hook_measurement', '--nocapture', cwd=Path(a.ureth).resolve(), env=env)
     (out / (name + '.log')).write_text(log)
