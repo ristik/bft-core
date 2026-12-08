@@ -65,7 +65,7 @@ func DecodeCall(data []byte) (Call, error) {
 	for _, c := range []struct {
 		name string
 		a    *abi.ABI
-	}{{"ValidatorRegistry", &VRABI}, {"PoaElection", &PoaABI}, {"FoundationMultisig", &MultisigABI}, {"StakeCustody", &CustodyABI}, {"StakeCustody", &CustodyTermsABI}, {"ElectionPolicy", &PosElectionABI}, {"ElectionPolicy", &PosPublishABI}} {
+	}{{"ValidatorRegistry", &VRABI}, {"PoaElection", &PoaABI}, {"FoundationMultisig", &MultisigABI}, {"ValidatorRegistry", &StandingABI}, {"StakeCustody", &CustodyABI}, {"StakeCustody", &CustodyStandingABI}, {"StakeCustody", &CustodyTermsABI}, {"ElectionPolicy", &PosElectionABI}, {"ElectionPolicy", &PosPublishABI}} {
 		m, err := c.a.MethodById(data[:4])
 		if err != nil {
 			continue

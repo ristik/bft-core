@@ -231,7 +231,7 @@ func TestThePoSEnvelopeIsWhatTheSystemGasAdds(t *testing.T) {
 // The cap tuple is bound to the build whose code enforces it: the PoS-capable runtime carries the PoS caps and only them, any other runtime
 // keeps the PoA mapping (the PoA build and its pins are unchanged).
 func TestTheCapTupleIsBoundToTheVRBuild(t *testing.T) {
-	require.Len(t, VRBuilds, 2)
+	require.Len(t, VRBuilds, 4)
 	pos, ok := VRBuildFor(posRegistryCode)
 	require.True(t, ok)
 	require.Equal(t, VRCapsPos16, pos.Caps)
@@ -240,9 +240,22 @@ func TestTheCapTupleIsBoundToTheVRBuild(t *testing.T) {
 	require.Equal(t, VRCaps, poa.Caps)
 	require.Equal(t, VRCallbackCaps{Elect: 7_000_000, Output: 1_500_000, Record: 2_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}, VRCapsPos16)
 	require.Equal(t, VRCallbackCaps{Elect: 4_000_000, Output: 1_000_000, Record: 1_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}, VRCaps)
-	require.Equal(t, poa.RepairFacet, pos.RepairFacet, "the repair facet is byte-identical across builds")
+	require.Equal(t, VRBuildPoALegacy.RepairFacet, VRBuildPos16Legacy.RepairFacet, "the legacy repair facet is byte-identical across builds")
 	require.NotEqual(t, poa.GovernanceFacet, pos.GovernanceFacet)
 	require.NotEqual(t, poa.RecordsFacet, pos.RecordsFacet)
+	require.True(t, pos.Pos && VRBuildPos16Legacy.Pos && !poa.Pos && !VRBuildPoALegacy.Pos)
+	require.True(t, IsVRBuildPos16(pos.RegistryCodeHash) && IsVRBuildPos16(VRBuildPos16Legacy.RegistryCodeHash))
+	require.False(t, IsVRBuildPos16(poa.RegistryCodeHash) || IsVRBuildPos16(VRBuildPoALegacy.RegistryCodeHash) || IsVRBuildPos16([32]byte{0x51}))
+	// every runtime of the four builds is distinct, except the legacy repair facet the two legacy builds share
+	seen := map[[32]byte]string{}
+	for _, b := range VRBuilds {
+		for i, h := range [][32]byte{b.RegistryCodeHash, b.GovernanceFacet, b.RepairFacet, b.RecordsFacet} {
+			if prev, dup := seen[h]; dup {
+				require.Equal(t, VRBuildPoALegacy.RepairFacet, h, "%s role %d repeats %s", b.Name, i, prev)
+			}
+			seen[h] = b.Name
+		}
+	}
 
 	// an unknown core is refused, never defaulted to the PoA caps
 	_, ok = VRBuildFor(mustHash32("b0c89f13324f81cf743578ac2180661d9fbd69f1f291d19fd3967b4f8adfd4f8"))
@@ -270,6 +283,26 @@ func TestTheCapTupleIsBoundToTheVRBuild(t *testing.T) {
 	require.ErrorIs(t, CheckVRBuildRoles(poa.RegistryCodeHash, poa.GovernanceFacet, poa.RepairFacet, poa.RecordsFacet, true), ErrVRHookMeasurement, "a PoS plan on the PoA build")
 	require.ErrorIs(t, CheckVRBuildRoles([32]byte{0x51}, poa.GovernanceFacet, poa.RepairFacet, poa.RecordsFacet, false), ErrVRHookMeasurement)
 	require.ErrorIs(t, CheckVRBuildRoles(pos.RegistryCodeHash, poa.GovernanceFacet, pos.RepairFacet, pos.RecordsFacet, true), ErrVRHookMeasurement, "the PoA governance facet under the PoS core")
+
+	// one build is one consistent set: a standing-consent core never takes a legacy facet, nor a legacy core a standing-consent facet
+	for _, pair := range [][2]VRBuild{{VRBuildPoA, VRBuildPoALegacy}, {VRBuildPos16, VRBuildPos16Legacy}} {
+		cur, old := pair[0], pair[1]
+		require.NoError(t, CheckVRBuildRoles(old.RegistryCodeHash, old.GovernanceFacet, old.RepairFacet, old.RecordsFacet, old.Pos), old.Name)
+		for _, mixed := range [][3][32]byte{
+			{old.GovernanceFacet, cur.RepairFacet, cur.RecordsFacet},
+			{cur.GovernanceFacet, old.RepairFacet, cur.RecordsFacet},
+			{cur.GovernanceFacet, cur.RepairFacet, old.RecordsFacet},
+		} {
+			require.ErrorIs(t, CheckVRBuildRoles(cur.RegistryCodeHash, mixed[0], mixed[1], mixed[2], cur.Pos), ErrVRHookMeasurement, "%s core with a legacy facet", cur.Name)
+		}
+		for _, mixed := range [][3][32]byte{
+			{cur.GovernanceFacet, old.RepairFacet, old.RecordsFacet},
+			{old.GovernanceFacet, cur.RepairFacet, old.RecordsFacet},
+			{old.GovernanceFacet, old.RepairFacet, cur.RecordsFacet},
+		} {
+			require.ErrorIs(t, CheckVRBuildRoles(old.RegistryCodeHash, mixed[0], mixed[1], mixed[2], old.Pos), ErrVRHookMeasurement, "%s core with a current facet", old.Name)
+		}
+	}
 }
 
 // The PoA pins stay what the reviewed derivation gave (byte for byte): the PoS build adds a mapping, it changes none.

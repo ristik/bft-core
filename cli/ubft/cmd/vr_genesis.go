@@ -325,7 +325,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		l.MaxBatch = in.profile.HRecords // the PoS-capable VR admits exactly the profile's H (a PoA generation keeps custody's ceiling)
 		l.VMax = vrPosLegacyPool
 		if l.NMax > 5 {
-			if registryHash != b1state.VRBuildPos16.RegistryCodeHash {
+			if !b1state.IsVRBuildPos16(registryHash) {
 				return out, nil, fmt.Errorf("%w: a PoS committee above five needs the measured sixteen-seat VR build", ErrVRGenesis)
 			}
 			l.VMax = vrPosMaxPool
@@ -993,7 +993,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		}
 	}
 	if in.Pos != nil && (in.Limits.NMax > 5 || in.Limits.VMax > vrPosLegacyPool) {
-		if hashes["registry"] != b1state.VRBuildPos16.RegistryCodeHash || in.Limits.NMax > vrPosMaxCommittee ||
+		if !b1state.IsVRBuildPos16(hashes["registry"]) || in.Limits.NMax > vrPosMaxCommittee ||
 			in.Limits.VMax != vrPosMaxPool || in.Limits.LMax != 1 || in.Limits.RMax != 4 {
 			return fail("the wide PoS generation needs the measured sixteen-seat VR build, V=20, one lifetime lot and rMax=4")
 		}
@@ -1022,8 +1022,10 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		return fail("%v", err)
 	}
 	composerHash, governorHash := hashes["composer"], hashes["governor"]
-	if in.Pos == nil && (lowerHex(composerHash[:]) != vrReviewedComposerCodeHash || !inertCode(codes["composer"])) {
-		return fail("the composer engine is not the reviewed PoaComposerEngine runtime %s", vrReviewedComposerCodeHash)
+	if in.Pos == nil {
+		if err := vrCheckComposer(hashes["registry"], composerHash, codes["composer"]); err != nil {
+			return out, err
+		}
 	}
 	if lowerHex(governorHash[:]) != vrReviewedGovernorCodeHash {
 		return fail("the governor is not the reviewed FoundationMultisig runtime %s", vrReviewedGovernorCodeHash)
@@ -1095,6 +1097,9 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		}
 	}
 	if err != nil {
+		return out, err
+	}
+	if err := vrGenesisNodeClaims(hashes["registry"], in, wantVR); err != nil {
 		return out, err
 	}
 	if err := vrStandingGenesis(v, wantVR); err != nil {
@@ -1320,7 +1325,7 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 // newVRGenesisCmd is `ubft vr-genesis`.
 func newVRGenesisCmd() *cobra.Command {
 	root := &cobra.Command{Use: "vr-genesis", Short: "The genesis plan of a validator-registry generation (VT-14)"}
-	root.AddCommand(newVRGenesisPlanCmd(), newVRGenesisVerifyCmd(), newVRGenesisAssignmentCmd())
+	root.AddCommand(newVRGenesisPlanCmd(), newVRGenesisVerifyCmd(), newVRGenesisAssignmentCmd(), newVRGenesisStandingRequestCmd(), newVRGenesisStandingSignCmd())
 	return root
 }
 

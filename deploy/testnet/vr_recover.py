@@ -203,7 +203,7 @@ def recover_services(compose, i, slot, evm_node, root_epoch, shard_epoch, trust,
     root['volumes'] = replace_volume(root['volumes'], '/pop', f'{base}/auth/pop')
     shard = dict(svc[f'shard{i}'])
     volumes = shard['volumes']
-    for target, part in (('/state', 'evm'), ('/authority', 'auth'), ('/archive', 'archive')):
+    for target, part in (('/state', 'evm'), ('/authority/client', 'auth/client'), ('/authority/pop', 'auth/pop'), ('/archive', 'archive')):
         volumes = replace_volume(volumes, target, f'{base}/{part}')
     shard['volumes'] = volumes
     entry = list(shard['entrypoint'])
@@ -378,6 +378,7 @@ class Recovery:
         slot = gen / f'validator{i}/recover-{k}'
         auth = slot / 'auth'
         (auth / 'pop').mkdir(parents=True, mode=0o700)
+        (auth / 'client').mkdir(mode=0o700)   # the shard node's client-only view of the authority
         for part in ('archive', 'ureth'):
             (slot / part).mkdir(mode=0o700)
         subprocess.run([str(r.ubft), 'shard-node', 'init', '--home', str(slot / 'evm'), '--generate'], check=True, capture_output=True)
@@ -584,7 +585,7 @@ class Recovery:
                 proofs += ['--proof', f'/authority/{work.name}/{f.name}']
             chown(work)
             advanced = json.loads(self.exec(f'authority{i}', 'ubft', 'signing-authority', 'advance-with-proof', *OPERATOR,
-                                            '--client-socket', '/authority/client.sock', '--out', '/authority/client.cred', *proofs).stdout)
+                                            '--client-socket', '/authority/client/client.sock', '--out', '/authority/client/client.cred', *proofs).stdout)
         (self.ev / 'authority-advanced.json').write_text(json.dumps(advanced, indent=1) + '\n')
         if advanced['retired']:
             raise ValueError(f'the replacement authority for {info["nodeId"]} was retired by the verified lineage '

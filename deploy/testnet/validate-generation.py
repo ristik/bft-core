@@ -132,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
                 key=generation/f'validator{val}'/kind/'keys.json'
                 assert key.stat().st_mode & 0o077==0
                 keys.append(hashlib.sha256(key.read_bytes()).hexdigest())
-            assert (generation/f'validator{val}/auth/client.cred').is_file()
+            assert (generation/f'validator{val}/auth/client/client.cred').is_file()
         assert len(keys)==len(set(keys)), 'validator key material reused'
         if a.aggregator and i==0:
             import importlib.util
