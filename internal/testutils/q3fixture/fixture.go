@@ -532,6 +532,9 @@ func New(t *testing.T, o Options) *Fixture {
 		committed.Pos, committed.VR = bytes.Clone(o.SourceState), bytes.Clone(o.ControlVR) // what the executor writes into every block's control
 		control = *committed
 	}
+	if len(f.Candidate) == 0 {
+		control.UnackedParent = bytes.Clone(control.FrozenParent) // the executor's root-only H: pending until the EVM certifies after this parent
+	}
 	key := types.PartitionShardID{PartitionID: PartitionID, ShardID: types.ShardID{}.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control}
 	for i, conf := range f.ExtraConfs {
