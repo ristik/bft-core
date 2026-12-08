@@ -147,8 +147,8 @@ type VRBuild struct {
 // VRBuildPoA and VRBuildPos16 are the standing-consent runtimes of unicity-pos-contracts #120 (merge cc8766734): the keccak-256 of the
 // accounts vr, governanceFacet, repairFacet and recordsFacet in test/vr/fixtures/vr-hook.json (PoA) and vr-hook-pos.json (PoS) at the
 // commit xrepo/fixtures.json pins (TestTheReviewedVRBuildsAreTheContractsFixtures derives them there). The legacy builds are the runtimes
-// before #120 (contracts 85950b44 to e54a0225): only the generations made with them (cli/ubft/cmd/testdata) and the package until its
-// vr-contracts pin moves still use them.
+// before #120 (contracts 85950b44 to e54a0225): only the generations made with them (cli/ubft/cmd/testdata) still use them; the package's
+// vr-contracts pin (deploy/testnet/pins.json) is a #120 build.
 var (
 	VRBuildPoA = VRBuild{
 		Name: "poa", Caps: VRCaps,

@@ -1,6 +1,10 @@
 # Sixteen-seat PoS hook measurement
 
-Use a private ureth worktree at the revision used for these measurements (`fadfe3a14`, the ureth #117 merge, which also carries #113 through #116). This revision includes the record kind 9 import, the SealRegistry runtime `0x93dae8b0…`, and the contracts' `85950b44` hook fixtures with registry genesis origin `0xe2985dec…`. Apply `ureth-pos16.patch` there and copy `test/vr/fixtures/vr-hook-pos.json` from the matching unicity-pos-contracts revision to `crates/unicity/execution/testdata/vr-hook-pos.json`.
+Use a private ureth worktree at the package's `ureth` pin (`c05f8082f`, the ureth #137 merge). That revision already carries the standing-consent
+hook fixtures of unicity-pos-contracts #120 (`crates/unicity/execution/testdata/vr-hook*.json`, byte-identical to `test/vr/fixtures/vr-hook*.json`
+at the `vr-contracts` pin `98bd8b8`). Apply `ureth-pos16.patch` there: it labels the fixture and sets the #1215 compact caps (`cap_elect`
+7,000,000, `elect_requirement` 16,000,000). If the pins move, copy `test/vr/fixtures/vr-hook-pos.json` from the matching unicity-pos-contracts
+revision to `crates/unicity/execution/testdata/vr-hook-pos.json` first.
 
 Run from the ureth worktree. Set `MODULE_CODE_HASH` to the compiled PoS adapter hash from the verified genesis deployment and use an absolute path for the fresh measurement.
 
@@ -21,6 +25,15 @@ four-member genesis and the pinned contracts build.
 bft-core#1303 re-measured both files twice: for the parking adapter (contracts#102, `0x307acec9…`) and then for contracts main `d86eb106` (the contracts#103 merge: the adapter emits `ParkSkipped` when a park fails), whose PosElectionAdapter is `0x64e35cd3…` (`script/vr-pos-genesis.sh` on the sample input). The ureth revision, the patch, the VR runtime (`0xbd919cb8…`) and `vr-hook-pos.json` (sha256 `0xe2273a50…`) are unchanged. Each time the two runs are byte-identical and every gas figure equals the #1286 measurement; only the module code hash moved.
 
 bft-core#1319 re-measured both files for contracts `85950b44` (record kind 9 `PoPMissed`: the VR records facet, the core `0xe1a8cc6b…`, the PosElectionAdapter `0xeca12529…` and `vr-hook-pos.json` sha256 `0xa7b8d74e…` all move) on the ureth #1319 branch with the refreshed `ureth-pos16.patch` (its `record_requirement` is now 19,926,739). The two runs are byte-identical. The boundary rises from 19,926,696 to 19,926,739, the records requirement from 43,606,278 to 43,607,048 and the combined reservations by 770 each; the elect figures are unchanged.
+
+The standing-consent re-measurement (unicity-pos-contracts #120; the package's `vr-contracts` pin `98bd8b8`, whose `src/` is #120's merge
+`cc87667`) took all four files at ureth `c05f8082f`, each twice on the dev host; both pairs are byte-identical. The VR core and all three
+facets move in both builds (the reviewed builds of `evm/registry/projection/hookgas.go`): the PoS16 core is `0x5f985e69…`, the PoA core
+`0x779e0f6a…`. The module code hashes are the contracts genesis' own (`vr_genesis.pos_module_hash` for the PosElectionAdapter, `0xb17984b4…`;
+`script/vr-genesis.sh` over `test/vr/fixtures/vr-genesis-input.json` for PoaElection, `0x78f5c739…`); the same derivation at `e54a0225`
+reproduces the previous files' `0xeca12529…` and `0xdc32fd06…`. PoS16: the boundary (the records requirement) rises from 19,926,739 to
+19,955,215, elect from 11,660,689 to 11,660,716, records from 43,607,048 to 43,620,609 and the combined reservations by about 32,000 each.
+PoA: the boundary rises from 17,977,775 to 17,998,448, elect from 7,981,487 to 7,981,514, records from 52,265,192 to 52,282,032.
 
 ## Four-validator PoA recovery
 
