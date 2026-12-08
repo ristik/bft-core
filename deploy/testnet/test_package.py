@@ -500,7 +500,7 @@ class UtbProfile(unittest.TestCase):
 
         pin = '0x' + 'ef' * 32
         utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
-        derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v1',
+        derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v2',
                    'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'tn-fixture'
@@ -562,7 +562,7 @@ class UtbProfile(unittest.TestCase):
             pin = '0x' + '7' * 64
             manifest = {'utb': {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}}
             (path / 'network' / utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
-                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v1', 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v2', 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
             ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
             compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
             (path / 'compose.yaml').write_text(json.dumps(compose))
@@ -608,7 +608,7 @@ class UtbProfile(unittest.TestCase):
             (old/'manifest.json').write_text(json.dumps({'genesis_hash': '0x1', 'utb': old_utb}))
             (old/'compose.yaml').write_text('{}')
             (network/utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
-                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v1',
+                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v2',
                 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
             ubft = base/'ubft'
             ubft.write_text('#!/bin/sh\nprintf "  --final-handoff-endorsement  legacy\n"\n')

@@ -13,7 +13,7 @@ SUCCESSOR_DERIVATION = '--successor-derivation'
 TUPLES = {None: (3, 3, 2), FINAL_HANDOFF: (3, 4, 2), SUCCESSOR_DERIVATION: (4, 4, 2)}
 # The quorum profile a manifest names: revision 4 exists only as the amended tuple (checkpoint commitments with standing consent); a manifest of the
 # pre-amendment revision 4 ("D3", omitted) is refused, and an older tuple names none.
-PROFILES = {None: None, FINAL_HANDOFF: None, SUCCESSOR_DERIVATION: 'D3-checkpoint-consent-v1'}
+PROFILES = {None: None, FINAL_HANDOFF: None, SUCCESSOR_DERIVATION: 'D3-checkpoint-consent-v2'}
 
 
 def add_rule_args(parser):

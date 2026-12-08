@@ -58,6 +58,14 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 	oldDerived, err := q3format.ConfigOf(tb, q3format.Q3ConfigDerived)
 	require.NoError(t, err)
 	oldDerivedID := oldDerived.Identity()
+	// The intermediate revision 4 (standing consent without checkpoint commitments) had the "-v1" selector; binaries of that state accept its pin,
+	// so the amended tuple has another identity and this binary knows no "-v1" tuple (#1566).
+	consentOnly := derivedTuple
+	consentOnly.QuorumProfile = q3format.QuorumProfileConsentOnly
+	consentOnlyID := consentOnly.Identity()
+	require.NotEqual(t, consentOnlyID, derivedTuple.Identity())
+	require.False(t, consentOnly.StandingConsent())
+	require.Error(t, consentOnly.Validate())
 	require.False(t, oldDerived.StandingConsent())
 	require.True(t, derivedTuple.StandingConsent())
 	var none q3format.ProtocolConfig
@@ -73,6 +81,7 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 		{"the final-handoff tuple", final, true, true, finalTuple},
 		{"the combined tuple of revision 4", derived, true, true, derivedTuple},
 		{"the old revision-4 D3 pin", "0x" + string(bytesHex(oldDerivedID[:])), true, true, none},
+		{"the intermediate revision-4 consent-only pin", "0x" + string(bytesHex(consentOnlyID[:])), true, true, none},
 		{"the final-handoff tuple without the V3 rules", final, true, false, none},
 		{"the tuple of revision 4 without the V3 rules", derived, true, false, none},
 		{"a pin without the profile", final, false, true, none},

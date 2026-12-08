@@ -119,7 +119,7 @@ def dec(b):
 
 # --- the profile -------------------------------------------------------------------------------------------------------------------------------------
 
-CHECKPOINT_PROFILE = "D3-checkpoint-consent-v1"
+CHECKPOINT_PROFILE = "D3-checkpoint-consent-v2"
 
 
 def config_preimage(revision, network, root_genesis, codec, selector):  # section 4
