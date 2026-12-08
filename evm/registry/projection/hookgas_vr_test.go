@@ -12,7 +12,7 @@ var (
 	testVR       = [20]byte{0xff, 19: 0x03}
 	testVRCode   = VRBuildPoA.RegistryCodeHash
 	testPoACode  = [32]byte{0x52}
-	reviewedH32  = VRHookMeasurement{Invariant: VRSingleLiveOutput, H: 32, Registry: testVR, RegistryCodeHash: testVRCode, ModuleCodeHash: testPoACode, Caps: VRCaps, Ceilings: VRLimits, Records: 52_262_738, Boundary: 17_977_590, Elect: 12_612_118, Source: "test"}
+	reviewedH32  = VRHookMeasurement{Invariant: VRSingleLiveOutput, H: 32, Registry: testVR, RegistryCodeHash: testVRCode, ModuleCodeHash: testPoACode, Caps: VRCaps, Ceilings: VRLimits, Records: 52_262_738, Boundary: 17_977_590, Elect: 12_712_118, Source: "test"}
 	reviewedMixd = []VRCombined{{"mixed-first", 32, 0}, {"mixed-middle", 32, 0}, {"mixed-last", 32, 0}}
 )
 
@@ -34,7 +34,7 @@ func vrProfile(h uint32, perRecord, elect uint64) Profile {
 }
 
 // The reviewed H = 32 pins (astra urethhook r2): M32 = 70,240,328, the allowance ceil(5 M32/4) = 87,800,410, encoded as 2,743,763 per
-// record (87,800,416), ElectGas 15,765,148, and a total hook envelope of 103,715,564.
+// record (87,800,416), ElectGas 15,890,148, and a total hook envelope of 103,840,564.
 func TestTheVRBatchRuleGivesTheReviewedPins(t *testing.T) {
 	m := reviewed()
 	mh, err := m.BatchRequirement()
@@ -46,12 +46,12 @@ func TestTheVRBatchRuleGivesTheReviewedPins(t *testing.T) {
 	require.EqualValues(t, 2_743_763, per)
 	elect, err := PinElectGas(m.Elect)
 	require.NoError(t, err)
-	require.EqualValues(t, 15_765_148, elect)
+	require.EqualValues(t, 15_890_148, elect)
 	p := vrProfile(32, per, elect)
 	require.NoError(t, CheckVRHookGas(p, testVRCode, testPoACode, m))
 	env, err := p.HookEnvelopeGas()
 	require.NoError(t, err)
-	require.EqualValues(t, 103_715_564, env)
+	require.EqualValues(t, 103_840_564, env)
 
 	require.ErrorIs(t, CheckVRHookGas(vrProfile(32, per-1, elect), testVRCode, testPoACode, m), ErrVRHookGas, "32 x 2,743,762 = 87,800,384 < 87,800,410")
 	require.ErrorIs(t, CheckVRHookGas(vrProfile(32, per, elect-1), testVRCode, testPoACode, m), ErrVRHookGas)
@@ -79,17 +79,17 @@ func TestACombinedFixtureAboveRPlusBRaisesTheRequirement(t *testing.T) {
 	require.EqualValues(t, 87_800_412, allowance)
 	require.EqualValues(t, 2_743_763, per, "87,800,416 still covers it")
 	m.Combined[2].Reservation = 70_240_335 // ceil(5*70,240,335/4) = 87,800,419 > 87,800,416
-	require.ErrorIs(t, CheckVRHookGas(vrProfile(32, 2_743_763, 15_765_148), testVRCode, testPoACode, m), ErrVRHookGas)
+	require.ErrorIs(t, CheckVRHookGas(vrProfile(32, 2_743_763, 15_890_148), testVRCode, testPoACode, m), ErrVRHookGas)
 	_, per, err = VRRecordsAllowance(m)
 	require.NoError(t, err)
 	require.EqualValues(t, 2_743_764, per)
-	require.NoError(t, CheckVRHookGas(vrProfile(32, per, 15_765_148), testVRCode, testPoACode, m))
+	require.NoError(t, CheckVRHookGas(vrProfile(32, per, 15_890_148), testVRCode, testPoACode, m))
 }
 
 // The measurement binds the deployment: the registry the hooks call, its code, the module, VR's caps, the schema ceilings, the
 // invariant and the three combined fixtures.
 func TestTheVRMeasurementIsBoundToTheDeployment(t *testing.T) {
-	p := vrProfile(32, 2_743_763, 15_765_148)
+	p := vrProfile(32, 2_743_763, 15_890_148)
 	require.NoError(t, CheckVRHookGas(p, testVRCode, testPoACode, reviewed()))
 	require.ErrorIs(t, CheckVRHookGas(p, [32]byte{0x99}, testPoACode, reviewed()), ErrVRHookGas, "other VR code")
 	require.ErrorIs(t, CheckVRHookGas(p, testVRCode, [32]byte{0x99}, reviewed()), ErrVRHookGas, "another module")
@@ -130,19 +130,19 @@ func TestTheVRCheckRefusesOverflow(t *testing.T) {
 	m.Records, m.Boundary = math.MaxUint64-1, 1
 	_, _, err = VRRecordsAllowance(m)
 	require.ErrorIs(t, err, ErrOverflow, "ceil(5 M/4) overflows")
-	require.ErrorIs(t, CheckVRHookGas(vrProfile(32, math.MaxUint64/16, 15_765_148), testVRCode, testPoACode, reviewed()), ErrOverflow, "H x rate overflows")
+	require.ErrorIs(t, CheckVRHookGas(vrProfile(32, math.MaxUint64/16, 15_890_148), testVRCode, testPoACode, reviewed()), ErrOverflow, "H x rate overflows")
 }
 
 // The genesis re-check: a fresh measurement that needs more than the pins is refused, whatever was recorded.
 func TestTheFreshVRMeasurementIsHeldToTheSameRule(t *testing.T) {
-	p := vrProfile(32, 2_743_763, 15_765_148)
+	p := vrProfile(32, 2_743_763, 15_890_148)
 	rec := reviewed()
 	require.NoError(t, CheckVRHookGasFresh(p, testVRCode, testPoACode, rec, rec))
 	fresh := reviewed()
 	fresh.Records += 6 // M = 70,240,334: ceil(5M/4) = 87,800,418 > 87,800,416
 	require.ErrorIs(t, CheckVRHookGasFresh(p, testVRCode, testPoACode, rec, fresh), ErrVRHookGas, "the contracts grew past the margin")
 	fresh = reviewed()
-	fresh.Elect = 12_612_119
+	fresh.Elect = 12_712_119
 	require.ErrorIs(t, CheckVRHookGasFresh(p, testVRCode, testPoACode, rec, fresh), ErrVRHookGas)
 	fresh = reviewed()
 	fresh.RegistryCodeHash = [32]byte{0x77}
@@ -179,7 +179,7 @@ var (
 
 func reviewedPos() VRHookMeasurement {
 	m := VRHookMeasurement{Invariant: VRSingleLiveOutput, H: 16, Registry: testVR, RegistryCodeHash: posRegistryCode, ModuleCodeHash: posModuleCode, Caps: VRCapsPos16, Ceilings: VRLimits,
-		Records: 43_607_048, Boundary: 19_926_739, Elect: 15_708_112, Source: "test"}
+		Records: 43_607_048, Boundary: 19_926_739, Elect: 15_808_112, Source: "test"}
 	// the three combined fixtures at their measured reservations (all within R_16 + B)
 	m.Combined = []VRCombined{{"mixed-first", 16, 59_903_778}, {"mixed-middle", 16, 59_334_934}, {"mixed-last", 16, 58_816_704}}
 	return m
@@ -196,12 +196,12 @@ func TestThePoSBuildGivesTheDerivedPins(t *testing.T) {
 	require.EqualValues(t, 4_963_578, per)
 	elect, err := PinElectGas(m.Elect)
 	require.NoError(t, err)
-	require.EqualValues(t, 19_635_140, elect)
+	require.EqualValues(t, 19_760_140, elect)
 	p := vrProfile(16, per, elect)
 	require.NoError(t, CheckVRHookGas(p, posRegistryCode, posModuleCode, m))
 	env, err := p.HookEnvelopeGas()
 	require.NoError(t, err)
-	require.EqualValues(t, 99_202_388, env, "below the PoA envelope")
+	require.EqualValues(t, 99_327_388, env, "below the PoA envelope")
 
 	require.ErrorIs(t, CheckVRHookGas(vrProfile(16, per-1, elect), posRegistryCode, posModuleCode, m), ErrVRHookGas, "one unit below the required per-record allowance")
 	require.ErrorIs(t, CheckVRHookGas(vrProfile(16, per, elect-1), posRegistryCode, posModuleCode, m), ErrVRHookGas)
@@ -225,7 +225,7 @@ func TestThePoSEnvelopeIsWhatTheSystemGasAdds(t *testing.T) {
 	p.RecordsCustody, p.HRecords, p.HookRecordGas, p.ElectionContract, p.ElectGas = [20]byte{}, 0, 0, [20]byte{}, 0
 	without, err := p.RequiredSystemGas()
 	require.NoError(t, err)
-	require.EqualValues(t, 99_202_388, with-without, "SystemGas = non-hook requirement + the hook envelope")
+	require.EqualValues(t, 99_327_388, with-without, "SystemGas = non-hook requirement + the hook envelope")
 }
 
 // The cap tuple is bound to the build whose code enforces it: the PoS-capable runtime carries the PoS caps and only them, any other runtime
@@ -317,7 +317,7 @@ func TestThePoAPinsAreUntouchedByThePoSBuild(t *testing.T) {
 	_, per, err := VRRecordsAllowance(m)
 	require.NoError(t, err)
 	require.EqualValues(t, 2_743_763, per)
-	require.NoError(t, CheckVRHookGas(vrProfile(32, per, 15_765_148), testVRCode, testPoACode, m))
+	require.NoError(t, CheckVRHookGas(vrProfile(32, per, 15_890_148), testVRCode, testPoACode, m))
 }
 
 // RequiredSystemGas and MaxGas never wrap (astra #1217 r1): a hook envelope that is representable but leaves no room for the other terms,
@@ -390,8 +390,8 @@ func TestTheLegacyVRBuildsAreForTheirTestsOnly(t *testing.T) {
 // ElectGas below it whatever the measurement says: with less, a standing custody's repair answers short and the election is Disabled in
 // every block while the module is Faulted. The figures are the step, inner(CAP_ELECT) + NATIVE_VR_GAS (7.5 M).
 func TestEveryBuildsCustodyRepairStepFitsItsElectGas(t *testing.T) {
-	require.EqualValues(t, 12_612_118, VRBuildPoA.CustodyRepairElect())
-	require.EqualValues(t, 15_708_112, VRBuildPos16.CustodyRepairElect())
+	require.EqualValues(t, 12_712_118, VRBuildPoA.CustodyRepairElect())
+	require.EqualValues(t, 15_808_112, VRBuildPos16.CustodyRepairElect())
 	for _, b := range VRBuilds {
 		require.NotZero(t, b.NativeVRGas, b.Name)
 	}
@@ -434,7 +434,7 @@ func TestTheStandingBuildIsItsOwnSet(t *testing.T) {
 	require.Equal(t, plain.RepairFacet, st.RepairFacet)
 	require.Equal(t, plain.RecordsFacet, st.RecordsFacet)
 	require.NotZero(t, st.StandingFacet)
-	require.EqualValues(t, 15_708_112, st.CustodyRepairElect())
+	require.EqualValues(t, 15_808_112, st.CustodyRepairElect())
 	for _, b := range []VRBuild{VRBuildPoA, plain} {
 		require.Zero(t, b.StandingFacet, b.Name)
 	}
@@ -445,12 +445,12 @@ func TestTheStandingBuildIsItsOwnSet(t *testing.T) {
 	require.ErrorIs(t, CheckVRBuildRoles(st.RegistryCodeHash, st.GovernanceFacet, st.RepairFacet, st.RecordsFacet, st.StandingFacet, false), ErrVRHookMeasurement, "a PoA plan on the standing build")
 }
 
-// A standing build's measurement carries the three mixed fixtures and the four standing-foreign ones, in that order; every other build's
+// A standing build's measurement carries the three mixed fixtures and the five standing-foreign ones, in that order; every other build's
 // exactly the three. BatchRequirement takes the largest of them all, so a standing custody's foreign-switch batch sets M_H.
 func TestTheStandingBuildCarriesItsForeignCombinedFixtures(t *testing.T) {
 	require.Equal(t, VRCombinedFixtures, VRBuildPoA.CombinedFixtures())
 	require.Equal(t, VRCombinedFixtures, VRBuildPos16.CombinedFixtures())
-	want := []string{"mixed-first", "mixed-middle", "mixed-last", "standing-foreign-first", "standing-foreign-middle", "standing-foreign-last", "standing-foreign-split"}
+	want := []string{"mixed-first", "mixed-middle", "mixed-last", "standing-foreign-first", "standing-foreign-middle", "standing-foreign-last", "standing-foreign-split", "standing-foreign-split-staged"}
 	require.Equal(t, want, VRBuildPos16Standing.CombinedFixtures())
 
 	m := reviewedPos()
@@ -498,7 +498,7 @@ func TestTheElectGasIsRaisedToTheCustodyRepairStep(t *testing.T) {
 		code [32]byte
 		mod  [32]byte
 		want uint64
-	}{{reviewed(), testVRCode, testPoACode, 15_765_148}, {reviewedPos(), posRegistryCode, posModuleCode, 19_635_140}} {
+	}{{reviewed(), testVRCode, testPoACode, 15_890_148}, {reviewedPos(), posRegistryCode, posModuleCode, 19_760_140}} {
 		m := c.m
 		m.Elect = 8_769_113
 		got, err := VRElectGas(m)

@@ -14,15 +14,15 @@ import (
 )
 
 // The contracts' VR hook fixtures the current builds are taken from (unicity-pos-contracts test/vr/fixtures at the commit xrepo/fixtures.json
-// pins: unicity-pos-contracts main e0a918fa5, the #124 merge: its tree is #124 head da355e8's, test-only over #123 whose runtimes are 40e84b1's). ureth pins the same SHA-256 (tests/vr_hook.rs FIXTURE_SHA256_*).
+// pins: unicity-pos-contracts main 40897069d, the #126 merge: test-only over e0a918fa5 (the #124 merge), so the runtimes are #123's 40e84b1's). ureth pins the same SHA-256 (tests/vr_hook.rs FIXTURE_SHA256_*).
 var vrBuildFixtures = []struct {
 	file   string
 	sha256 string
 	build  *VRBuild
 }{
-	{"vr-hook.json", "4f652a0a1d9e7ed6c5dfe14687a132f335815d54c348b6286d7137de2891d4da", &VRBuildPoA},
-	{"vr-hook-pos.json", "0bbd178e3329411de1162cd41a790362e3301b6c588f8391e70c4c2d78a45e0d", &VRBuildPos16},
-	{"vr-hook-pos-standing.json", "b29f12701785b282b67dd60eeb87313e3da5a5d8366e2004adf085af90f2bdb8", &VRBuildPos16Standing},
+	{"vr-hook.json", "a2f3b96289ec7d6f6cb16b8f1eb99d935af65576dcd65ebcca3e92add9f84ac0", &VRBuildPoA},
+	{"vr-hook-pos.json", "3bd7e03c51abe0e547d10650cc1cfb82da18fd8fe4223d12ade4cddb3f925dc3", &VRBuildPos16},
+	{"vr-hook-pos-standing.json", "ab76fb064c00fd2ef58529f4007ebd3dd4c7e0dcd01096bed2477de91f38b74c", &VRBuildPos16Standing},
 }
 
 // TestTheReviewedVRBuildsAreTheContractsFixtures derives each current build from the runtime code in the contracts' fixtures: the keccak-256

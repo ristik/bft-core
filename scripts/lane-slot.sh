@@ -4,7 +4,7 @@
 #   scripts/lane-slot.sh acquire [--slot N] [--owner NAME] [--tmux SESSION] [--tree DIR] [--profile P[,P]] [--token T]
 #        pick the lowest free slot (or N), write the lock, print "SLOT TOKEN". The claim token is generated (uuid) unless --token gives one; it is unique across all locks.
 #        Exits 75 if an explicitly requested slot is occupied. Refuses slots 1..3 when listeners for the profile fall in the host's ephemeral port range and are not reserved. Profiles:
-#        paired-default (default: the paired devnet with its section-3 negative clients), f6b, f6c, seed, f8. Slot 0 keeps its historical ports and is not refused: it is covered by the bind preflight.
+#        paired-default (default: the paired devnet with its section-3 negative clients), f6b, f6c, seed, f8, testnet-package (the docker package at --port-offset 1000*N). Slot 0 keeps its historical ports and is not refused: it is covered by the bind preflight.
 #   scripts/lane-slot.sh release [N] --token T [--owner NAME] [--force]   remove the lock of the claim with token T, owned by NAME (default $LANE_OWNER, else $USER); --force skips both checks. N defaults to $LANE_SLOT, else the slot the token names
 #   scripts/lane-slot.sh status                                           every slot: free, or its lock; a lock whose tmux session is gone is flagged
 #   scripts/lane-slot.sh ports [N]                                        "name port" of every port of slot N
