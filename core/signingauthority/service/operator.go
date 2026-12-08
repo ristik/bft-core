@@ -7,6 +7,7 @@ import (
 
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -304,6 +305,53 @@ func (o *OperatorClient) ReloadRegistrationPolicy(ctx context.Context, expect si
 		return err
 	}
 	_, err = o.ex.call(ctx, opReloadRegistrationPolicy, payload)
+	return err
+}
+
+func standingWire(req signingauthority.StandingRequest) standingPayload {
+	off, r := req.Offer, req.Registration
+	return standingPayload{Owner: off.Owner[:], ID: off.ID, CustodyGeneration: off.CustodyGeneration, Version: off.Version,
+		Nonce: off.Nonce, Action: uint8(off.Action), RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EVMNodeID, EVMKey: r.EVMKey,
+		Payee: r.Payee[:]}
+}
+
+// StandingReady asks the authority, read-only, whether it would sign req once the offer is authorized (see
+// signingauthority.StandingReady): its pin is expect, its key healthy, and its fence or standing record admits the offer. Nothing is signed,
+// recorded or reloaded.
+func (o *OperatorClient) StandingReady(ctx context.Context, expect vrregistration.StandingDeployment, req signingauthority.StandingRequest) error {
+	payload, err := types.Cbor.Marshal(standingReadyPayload{RootNetwork: expect.RootNetwork, RootGenesis: expect.RootGenesis[:], Network: expect.Network[:],
+		ChainID: expect.ChainID[:], Registry: expect.Registry[:], Custody: expect.Custody[:], Election: expect.Election[:], Offer: standingWire(req)})
+	if err != nil {
+		return err
+	}
+	_, err = o.ex.call(ctx, opStandingReady, payload)
+	return err
+}
+
+// SignStanding asks the authority for its EVM key's signature of a standing-consent statement (see signingauthority.SignStanding). It
+// carries the typed fields, never a digest; the authority computes the digest from its pinned standing deployment.
+func (o *OperatorClient) SignStanding(ctx context.Context, req signingauthority.StandingRequest) ([]byte, error) {
+	payload, err := types.Cbor.Marshal(standingWire(req))
+	if err != nil {
+		return nil, err
+	}
+	return o.ex.call(ctx, opSignStanding, payload)
+}
+
+// ReloadStandingPolicy replaces the authorized standing offers of the running authority (see
+// signingauthority.ReloadStandingAuthorizations); the standing pin, the key and the signing record are untouched.
+func (o *OperatorClient) ReloadStandingPolicy(ctx context.Context, expect vrregistration.StandingDeployment, list []signingauthority.StandingAuthorization) error {
+	w := standingPolicyPayload{RootNetwork: expect.RootNetwork, RootGenesis: expect.RootGenesis[:], Network: expect.Network[:], ChainID: expect.ChainID[:],
+		Registry: expect.Registry[:], Custody: expect.Custody[:], Election: expect.Election[:], Authorized: []authorizedStanding{}}
+	for _, x := range list {
+		w.Authorized = append(w.Authorized, authorizedStanding{Owner: x.Owner[:], ID: x.ID, CustodyGeneration: x.CustodyGeneration, Version: x.Version,
+			Nonce: x.Nonce, Action: uint8(x.Action), RootNodeID: x.RootNodeID, RootKey: x.RootKey, Payee: x.Payee[:]})
+	}
+	payload, err := types.Cbor.Marshal(w)
+	if err != nil {
+		return err
+	}
+	_, err = o.ex.call(ctx, opReloadStandingPolicy, payload)
 	return err
 }
 

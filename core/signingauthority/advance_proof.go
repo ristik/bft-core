@@ -124,6 +124,11 @@ func (a *Authority) AdvanceWithProof(ctx context.Context, bundle []byte) (Advanc
 	if err != nil {
 		return AdvanceResult{}, fmt.Errorf("%w: %w", ErrLineageUnverified, err)
 	}
+	// on a chain of the checkpoint profile every activation the lineage takes is opened against its verified state at H, whatever this authority does
+	// with it (catch-up, adoption of the provisioned epoch, advance), before the lineage or its trust is published
+	if err := activationproof.OpenCheckpoint(lineage, step, enroll.PartitionID, enroll.ShardID); err != nil {
+		return AdvanceResult{}, fmt.Errorf("%w: %w", ErrLineageUnverified, err)
+	}
 	if fence != nil && step.Epoch >= current { // earlier steps are the lineage's catch-up: nothing to sign for
 		// the schedule of the checkpoint this authority just verified (VerifySnapshot, against the entry's control digest): it holds every
 		// entry with E <= the epoch, so it decides without an endpoint and whatever Boundaries the EVM skipped

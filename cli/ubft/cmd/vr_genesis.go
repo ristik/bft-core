@@ -60,7 +60,7 @@ const (
 var vrGenesisAccounts = []struct {
 	role string
 	low  byte
-}{{"registry", 3}, {"governanceFacet", 4}, {"repairFacet", 5}, {"recordsFacet", 6}, {"module", 7}, {"composer", 8}, {"governor", 9}}
+}{{"registry", 3}, {"governanceFacet", 4}, {"repairFacet", 5}, {"recordsFacet", 6}, {"module", 7}, {"composer", 8}, {"governor", 9}, {"standingFacet", 10}}
 
 func vrGenesisAddress(low byte) common.Address {
 	var a common.Address
@@ -117,7 +117,8 @@ type vrGenesisInput struct {
 	IdentityCount      int               `json:"identityCount"`
 	Identities         []vrInputIdentity `json:"identities"`
 	// Pos is present on a PoS-prototype generation (VT-04, design 3.8): script/VRPosGenesis.s.sol builds the P85 stack from it.
-	Pos *vrInputPos `json:"pos,omitempty"`
+	Pos             *vrInputPos             `json:"pos,omitempty"`
+	StandingConsent *vrInputStandingConsent `json:"standingConsent,omitempty"`
 }
 
 // vrInputPos is the PoS prototype's choices beyond the VR plan: the P85 stack's bond unit, treasury, the root consensus identity the
@@ -153,6 +154,7 @@ type vrRootDeployment struct {
 	SealRegistry          string `json:"sealRegistry"`
 	SealRegistryCode      string `json:"sealRegistryCodeHash"`
 	GenesisCadenceSeconds uint64 `json:"genesisCadenceSeconds,omitempty"`
+	StandingConsent       bool   `json:"standingConsent,omitempty"`
 }
 
 // vrStrictJSON decodes a plan file exactly: no unknown, duplicate or case-variant key (Go's decoder takes the last of duplicates and
@@ -323,7 +325,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		l.MaxBatch = in.profile.HRecords // the PoS-capable VR admits exactly the profile's H (a PoA generation keeps custody's ceiling)
 		l.VMax = vrPosLegacyPool
 		if l.NMax > 5 {
-			if registryHash != b1state.VRBuildPos16.RegistryCodeHash {
+			if !b1state.IsVRBuildPos16(registryHash) {
 				return out, nil, fmt.Errorf("%w: a PoS committee above five needs the measured sixteen-seat VR build", ErrVRGenesis)
 			}
 			l.VMax = vrPosMaxPool
@@ -474,6 +476,8 @@ type vrDeploymentFile struct {
 	RepairFacetCodeHash     string `json:"repairFacetCodeHash"`
 	RecordsFacet            string `json:"recordsFacet"`
 	RecordsFacetCodeHash    string `json:"recordsFacetCodeHash"`
+	StandingFacet           string `json:"standingFacet,omitempty"`
+	StandingFacetCodeHash   string `json:"standingFacetCodeHash,omitempty"`
 	Module                  string `json:"module"`
 	ModuleCodeHash          string `json:"moduleCodeHash"`
 	ModuleTag               string `json:"moduleTag"`
@@ -508,14 +512,16 @@ type vrDeploymentFile struct {
 }
 
 func (d vrDeploymentFile) accounts() map[string][2]string {
-	if d.Pos { // no composer engine on a PoS generation
-		return map[string][2]string{"registry": {d.Registry, d.RegistryCodeHash}, "governanceFacet": {d.GovernanceFacet, d.GovernanceFacetCodeHash},
-			"repairFacet": {d.RepairFacet, d.RepairFacetCodeHash}, "recordsFacet": {d.RecordsFacet, d.RecordsFacetCodeHash},
-			"module": {d.Module, d.ModuleCodeHash}, "governor": {d.Governor, d.GovernorCodeHash}}
-	}
-	return map[string][2]string{"registry": {d.Registry, d.RegistryCodeHash}, "governanceFacet": {d.GovernanceFacet, d.GovernanceFacetCodeHash},
+	out := map[string][2]string{"registry": {d.Registry, d.RegistryCodeHash}, "governanceFacet": {d.GovernanceFacet, d.GovernanceFacetCodeHash},
 		"repairFacet": {d.RepairFacet, d.RepairFacetCodeHash}, "recordsFacet": {d.RecordsFacet, d.RecordsFacetCodeHash},
-		"module": {d.Module, d.ModuleCodeHash}, "composer": {d.Composer, d.ComposerCodeHash}, "governor": {d.Governor, d.GovernorCodeHash}}
+		"module": {d.Module, d.ModuleCodeHash}, "governor": {d.Governor, d.GovernorCodeHash}}
+	if !d.Pos {
+		out["composer"] = [2]string{d.Composer, d.ComposerCodeHash}
+	}
+	if d.StandingFacet != "" {
+		out["standingFacet"] = [2]string{d.StandingFacet, d.StandingFacetCodeHash}
+	}
+	return out
 }
 
 type vrAllocAccount struct {
@@ -664,6 +670,7 @@ func vrReplan(v vrVerifyInput) error {
 	if err != nil {
 		return err
 	}
+	in.StandingConsent = v.input.StandingConsent
 	if !reflect.DeepEqual(in, v.input) {
 		return fmt.Errorf("%w: input.json is not the plan the generation's files re-derive", ErrVRGenesis)
 	}
@@ -944,7 +951,16 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	}
 	codes, hashes := map[string][]byte{}, map[string][32]byte{}
 	accounts := d.accounts()
+	if (d.StandingFacet != "") != (in.StandingConsent != nil) || (d.StandingFacetCodeHash != "") != (in.StandingConsent != nil) {
+		return fail("the standing-consent plan and facet must be supplied together")
+	}
 	for _, a := range vrGenesisAccounts {
+		if a.role == "standingFacet" && in.StandingConsent == nil {
+			if _, there := alloc[vrGenesisAddress(a.low)]; there {
+				return fail("the genesis allocates a standing-consent facet which the plan does not include")
+			}
+			continue
+		}
 		if in.Pos != nil && a.role == "composer" {
 			if _, there := alloc[vrGenesisAddress(a.low)]; there {
 				return fail("a PoS generation has no composer engine, but the genesis allocates %s", vrGenesisAddress(a.low))
@@ -977,7 +993,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		}
 	}
 	if in.Pos != nil && (in.Limits.NMax > 5 || in.Limits.VMax > vrPosLegacyPool) {
-		if hashes["registry"] != b1state.VRBuildPos16.RegistryCodeHash || in.Limits.NMax > vrPosMaxCommittee ||
+		if !b1state.IsVRBuildPos16(hashes["registry"]) || in.Limits.NMax > vrPosMaxCommittee ||
 			in.Limits.VMax != vrPosMaxPool || in.Limits.LMax != 1 || in.Limits.RMax != 4 {
 			return fail("the wide PoS generation needs the measured sixteen-seat VR build, V=20, one lifetime lot and rMax=4")
 		}
@@ -993,6 +1009,10 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 			return fail("the allocated %s (%x) is not the facet the pinned VR core delegates to at %s", a.role, hashes[a.role], vrGenesisAddress(a.low))
 		}
 	}
+	if in.StandingConsent != nil && (!embeds(codes["registry"], hashes["standingFacet"]) ||
+		!embeds(codes["standingFacet"], vrword.AddrWord(vrGenesisAddress(10)))) {
+		return fail("the standing-consent facet is not the one pinned by the registry runtime")
+	}
 	if hashes["governanceFacet"] == hashes["repairFacet"] || hashes["repairFacet"] == hashes["recordsFacet"] || hashes["governanceFacet"] == hashes["recordsFacet"] {
 		return fail("two facet roles carry the same code")
 	}
@@ -1002,8 +1022,10 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		return fail("%v", err)
 	}
 	composerHash, governorHash := hashes["composer"], hashes["governor"]
-	if in.Pos == nil && (lowerHex(composerHash[:]) != vrReviewedComposerCodeHash || !inertCode(codes["composer"])) {
-		return fail("the composer engine is not the reviewed PoaComposerEngine runtime %s", vrReviewedComposerCodeHash)
+	if in.Pos == nil {
+		if err := vrCheckComposer(hashes["registry"], composerHash, codes["composer"]); err != nil {
+			return out, err
+		}
 	}
 	if lowerHex(governorHash[:]) != vrReviewedGovernorCodeHash {
 		return fail("the governor is not the reviewed FoundationMultisig runtime %s", vrReviewedGovernorCodeHash)
@@ -1077,6 +1099,12 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if err != nil {
 		return out, err
 	}
+	if err := vrGenesisNodeClaims(hashes["registry"], in, wantVR); err != nil {
+		return out, err
+	}
+	if err := vrStandingGenesis(v, wantVR); err != nil {
+		return out, err
+	}
 	if bridge != nil {
 		if err := vrBridgeGenesisVR(*bridge, wantVR); err != nil {
 			return out, err
@@ -1091,6 +1119,9 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	want := map[string]vrStorage{"registry": wantVR, "module": wantPoA, "governor": wantMultisig}
 	var diffs []string
 	for _, a := range vrGenesisAccounts {
+		if a.role == "standingFacet" && in.StandingConsent == nil {
+			continue
+		}
 		if in.Pos != nil && a.role == "composer" {
 			continue
 		}
@@ -1186,7 +1217,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	}
 	return vrRootDeployment{Format: vrRootDeployFormat, RootNetwork: uint64(v.tb.NetworkID), NetworkWord: strings.ToLower(in.Network), ChainID: in.ChainID,
 		Registry: lowerHex(vrschema.ValidatorRegistry[:]), RegistryCodeHash: lowerHex(vrCode[:]), SealRegistry: lowerHex(vrschema.SealRegistry[:]),
-		SealRegistryCode: lowerHex(sealCode), GenesisCadenceSeconds: cadence}, nil
+		SealRegistryCode: lowerHex(sealCode), GenesisCadenceSeconds: cadence, StandingConsent: in.StandingConsent != nil}, nil
 }
 
 // vrCheckBridgeTable holds the genesis emitter table account to the pinned digest: the immutable table code, no balance or nonce, exactly
@@ -1285,7 +1316,7 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 		return dep, pins, fmt.Errorf("%w: the SealRegistry is at %x", ErrVRGenesis, seal)
 	}
 	dep = rootregistry.Deployment{RootNetwork: rootNetwork, NetworkWord: vrword.Word(word), ChainID: vrword.U64(f.ChainID), Registry: [20]byte(reg),
-		RegistryCode: [32]byte(code), GenesisCadenceSeconds: f.GenesisCadenceSeconds}
+		RegistryCode: [32]byte(code), GenesisCadenceSeconds: f.GenesisCadenceSeconds, StandingConsent: f.StandingConsent}
 	pins = vrstate.Pins{Registry: [20]byte(reg), RegistryCode: [32]byte(code), NetworkWord: vrword.Word(word), SealRegistry: [20]byte(seal),
 		SealRegistryCode: [32]byte(sealCode)}
 	return dep, pins, nil
@@ -1294,7 +1325,7 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 // newVRGenesisCmd is `ubft vr-genesis`.
 func newVRGenesisCmd() *cobra.Command {
 	root := &cobra.Command{Use: "vr-genesis", Short: "The genesis plan of a validator-registry generation (VT-14)"}
-	root.AddCommand(newVRGenesisPlanCmd(), newVRGenesisVerifyCmd(), newVRGenesisAssignmentCmd())
+	root.AddCommand(newVRGenesisPlanCmd(), newVRGenesisVerifyCmd(), newVRGenesisAssignmentCmd(), newVRGenesisStandingRequestCmd(), newVRGenesisStandingSignCmd())
 	return root
 }
 
@@ -1303,7 +1334,7 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	var baseFeeFloor, changeDenominator uint64
 	var pos bool
 	var posIn vrInputPos
-	var utbEntry, utbID string
+	var utbEntry, utbID, standingConsentFile string
 	cmd := &cobra.Command{Use: "plan", Short: "Write the contracts genesis input and the roots' genesis identities of a VR generation",
 		Long: "Identities 1..n are the coupled genesis entities in ascending root node id; each is a member of the genesis committee with its\n" +
 			"trust-base stake as raw weight. StakingID is the VR id as a 32-byte big-endian word. MaxGas and SystemGas come from the B1 profile,\n" +
@@ -1359,6 +1390,12 @@ func newVRGenesisPlanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if standingConsentFile != "" {
+				input.StandingConsent = new(vrInputStandingConsent)
+				if err := vrStrictJSON(standingConsentFile, input.StandingConsent); err != nil {
+					return err
+				}
+			}
 			if err := writeJSONFile(outInput, input); err != nil {
 				return err
 			}
@@ -1381,6 +1418,7 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	f.StringVar(&trustBaseFile, "trust-base", "", "the genesis root trust base")
 	f.StringVar(&shardConfFile, "shard-conf", "", "the coupled EVM shard's genesis shard configuration (it pins VR)")
 	f.StringVar(&bindingsFile, "bindings", "", "JSON array of {rootNodeId, evmNodeId}: one per entity")
+	f.StringVar(&standingConsentFile, "standing-consent", "", "JSON genesis standing authorizations in staking ID order")
 	f.StringVar(&ownersFile, "owners", "", "optional JSON array of {owner, payee} in id order (default: DEV addresses derived from the root node id, keyless)")
 	f.StringVar(&profileFile, "b1-profile", "", "the B1 profile (both hooks on VR)")
 	f.StringVar(&networkWord, "network-word", "", "VR's deployment network word (0x + 64 hex)")
@@ -1523,10 +1561,13 @@ func newVRGenesisVerifyCmd() *cobra.Command {
 // VR-mode root without it). The VR handoff wiring also installs the committed schedule (VT-07a)
 // used for RuleSupport.
 func enableVRServices(cm *consensus.ConsensusManager, orchestration *partitions.Orchestration, trustBases posclosure.TrustBases, tb *types.RootTrustBaseV1,
-	shardConfs []*types.PartitionDescriptionRecord, path string) error {
+	shardConfs []*types.PartitionDescriptionRecord, path string, standingRequired bool) error {
 	dep, pins, err := loadVRRootDeployment(path, uint64(tb.NetworkID), shardConfs)
 	if err != nil {
 		return err
+	}
+	if dep.StandingConsent != standingRequired {
+		return fmt.Errorf("%w: the VR standing-consent deployment must match the pinned root protocol profile", ErrVRGenesis)
 	}
 	conf, err := coupledGenesisShard(shardConfs)
 	if err != nil {

@@ -101,6 +101,7 @@ def vr_pop_miss(r):
     owner = wallet['address']
     auth = val / 'auth'
     (auth / 'pop').mkdir(mode=0o700, exist_ok=True)
+    (auth / 'client').mkdir(mode=0o700, exist_ok=True)
     subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True, capture_output=True)
     trust = '/network/trust-base.json'
     if epoch > 1:

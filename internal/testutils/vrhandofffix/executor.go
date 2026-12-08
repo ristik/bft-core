@@ -3,6 +3,7 @@ package vrhandofffix
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	"path/filepath"
 
 	"github.com/stretchr/testify/require"
@@ -42,6 +43,16 @@ func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	orch.EnableHandoffProfile()
 	require.NoError(t, orch.InitGenesisShardConfigs(&pdr))
 	require.NoError(t, orch.SetGenesisIdentities(pdr.PartitionID, pdr.ShardID, f.K))
+	if a := f.Acknowledged; a != nil {
+		c, err := assignment.DecodeCommittedCandidate(a.Preimage)
+		require.NoError(t, err)
+		digest := sha256.Sum256(a.Preimage)
+		provenance, err := assignment.Provenance{RecordID: bytes.Repeat([]byte{0x4c}, 32), CandidateDigest: digest[:], RootEpoch: 2, Kind: c.Kind,
+			Preimage: a.Preimage}.Bytes()
+		require.NoError(t, err)
+		require.NoError(t, orch.InstallDerivedShardConfig(a.Conf, provenance))
+		pdr = *a.Conf
+	}
 
 	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "blocks.db"), storage.WithNoSync())
 	require.NoError(t, err)
@@ -57,7 +68,9 @@ func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	si, err := storage.NewShardInfo(&pdr, crypto.SHA256)
 	require.NoError(t, err)
 	root := stateRoot
-	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:],
+	// a certified EVM block of shard round 1: a checkpoint descriptor (amended revision 4) names a positive round
+	si.TR.Round++
+	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:], SummaryValue: []byte{},
 		BlockHash: bytes.Clone(f.Src.EVMBlockHash), Timestamp: timestamp}
 	si.RootHash = root[:]
 	shard := types.PartitionShardID{PartitionID: pdr.PartitionID, ShardID: pdr.ShardID.Key()}

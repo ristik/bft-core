@@ -10,7 +10,7 @@ Unicity BFT Core is a Byzantine Fault Tolerant (BFT) consensus system implementi
 
 ### Prerequisites
 
-- Go 1.25.7 or higher
+- Go 1.27.4 for local builds and formatting
 - C compiler (GCC recommended - part of build-essential on Debian/Ubuntu, available via Homebrew on macOS)
 - For ZK proof verification: SP1 verifier dependencies
 

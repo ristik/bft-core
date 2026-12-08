@@ -133,6 +133,9 @@ type shardQ3Installer struct {
 	// Trust is the verified history's trust base of an epoch; Signing the signing configuration it ran under.
 	Trust   func(ctx context.Context, epoch uint64) (*types.RootTrustBaseV1, error)
 	Signing func(epoch uint64) (votesig.Config, error)
+	// History is the verified history Trust and Signing read: on a chain of the checkpoint profile the endorsed successor entry is opened against the
+	// verified state at H with its predecessor from here (activationproof.CheckCheckpoint). Nil is refused on that profile.
+	History func() *q3format.History
 
 	// CheckTerminal authenticates the terminal certificate and stores nothing; Terminal authenticates it again and keeps it.
 	CheckTerminal        func(ctx context.Context, verified handoffdelivery.Verified) error
@@ -187,13 +190,22 @@ func (i *shardQ3Installer) check(ctx context.Context, entry q3format.Entry, proo
 	if err != nil {
 		return checkedShardEpoch{}, err
 	}
-	rec, _, err := handoff.VerifyActivationProof(proof, old, oldSigning)
+	rec, endorsement, err := handoff.VerifyActivationProof(proof, old, oldSigning)
 	if err != nil || !bytes.Equal(rec.RecordID[:], verifiedRecord.RecordID) {
 		return checkedShardEpoch{}, fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrQ3ShardEpoch, newEpoch)
 	}
 	target, err := handoffdelivery.VerifySnapshot(proof, rec, head, i.Partition, i.Shard, activeConf)
 	if err != nil {
 		return checkedShardEpoch{}, err
+	}
+	// on a chain of the checkpoint profile this node holds the verified state at H: the endorsed entry is opened against it, not taken unopened
+	// from the history
+	var hist *q3format.History
+	if i.History != nil {
+		hist = i.History()
+	}
+	if err := activationproof.CheckCheckpoint(hist, entry, proof, rec, endorsement, head, i.Partition, i.Shard); err != nil {
+		return checkedShardEpoch{}, errors.Join(ErrQ3ShardEpoch, err)
 	}
 	if err := i.checkShardCertificate(ctx, target, oldEpoch); err != nil {
 		return checkedShardEpoch{}, err

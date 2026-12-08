@@ -108,6 +108,7 @@ def vr_late_joiner(r):
                                     '--root-rpc', rec.root_rpc, '--epoch', str(epoch)).stdout)
     auth = val / 'auth'
     (auth / 'pop').mkdir(mode=0o700, exist_ok=True)
+    (auth / 'client').mkdir(mode=0o700, exist_ok=True)
     subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True, capture_output=True)
     (auth / 'current-trust.json').write_bytes(rec.fetch('root1', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', str(epoch)))
     root_info = json.loads((val / 'root' / 'node-info.json').read_text())
@@ -115,9 +116,14 @@ def vr_late_joiner(r):
     # the joiner's owner (and payee): a fresh key, paid by the funder before it joins; the authority's registration policy names it
     wallet = pos_join.new_wallet(r)
     owner, owner_key = wallet['address'], wallet['private_key']
-    (auth / 'registration.json').write_text(json.dumps({'network': vr['networkWord'], 'chainId': r.manifest['chain_id'],
-        'registry': rec.deployment['registry'], 'authorized': [{'action': 'register', 'owner': owner, 'payee': owner,
-                                                                 'rootNodeId': root_info['nodeId'], 'rootKey': root_info['sigKey']}]}) + '\n')
+    policy = {'network': vr['networkWord'], 'chainId': r.manifest['chain_id'], 'registry': rec.deployment['registry'],
+              'authorized': [{'action': 'register', 'owner': owner, 'payee': owner, 'rootNodeId': root_info['nodeId'], 'rootKey': root_info['sigKey']}]}
+    standing = standing_pin(gen)
+    if standing is not None:
+        # a revision-4 (standing-consent) generation: VR.register is refused; the joiner's authority pins the same standing deployment as the
+        # genesis authorities (its root lineage is the generation's), and `validator apply` authorizes exactly its allocated id's offer
+        policy = {**policy, 'authorized': [], 'standing': {**standing, 'authorized': []}}
+    (auth / 'registration.json').write_text(json.dumps(policy) + '\n')
     (auth / 'lifetime').write_text('fail-stop\n')
     override_path = gen / handoff_ops.JOINER_OVERRIDE
     override = json.loads(override_path.read_text())
@@ -197,6 +203,15 @@ def vr_late_joiner(r):
     join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, certified['shardEpoch'] + 1, override_path, info)
 
 
+def standing_pin(gen):
+    """The standing deployment the genesis authorities pinned (validator1's --registration-policy), or None outside revision 4."""
+    path = gen / 'validator1' / 'auth' / 'registration-policy.json'
+    if not path.is_file():
+        return None
+    standing = json.loads(path.read_text()).get('standing')
+    return None if standing is None else {k: v for k, v in standing.items() if k != 'authorized'}
+
+
 def join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, shard_epoch, override_path, info):
     gen = r.gen
     live = 1
@@ -211,7 +226,11 @@ def join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, shard_epoc
     (home / 'operator').mkdir(mode=0o700)
     (home / 'operator/owner.key').write_text(owner_key + '\n')
     (home / 'authority').mkdir(mode=0o700)
-    (home / 'validator.json').write_text(json.dumps(vr_recover.operator_config(r.manifest, rec.deployment, owner, 0)) + '\n')
+    config = vr_recover.operator_config(r.manifest, rec.deployment, owner, 0)
+    if standing_pin(gen) is not None:
+        # the standing statement needs the EVM shard node's transport signature: its key file is mounted read-only where it is, not copied
+        config['evmTransportKeys'] = 'evm-node/keys.json'
+    (home / 'validator.json').write_text(json.dumps(config) + '\n')
     vr_recover.chown(home)
     r.rescan()
     rec.exec(f'authority{j}', 'ubft', 'signing-authority', 'node-info', *vr_recover.OPERATOR, '--out', '/authority/node-info.json')
@@ -241,7 +260,7 @@ def join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, shard_epoc
     missed_result = r.wait('an election reserved before the joiner bonds', reserved, reservation_budget, every=5)
     r.expect(rec.root_view(live)['activeEpoch'] == epoch, 'the bond was held past reservation in the starting root epoch', missed_result)
 
-    mounts = [(auth, '/home/authority')]
+    mounts = [(auth, '/home/authority')] + ([(val / 'evm', '/home/evm-node:ro')] if standing_pin(gen) is not None else [])
     (auth / 'pos-policy-template.json').write_text(json.dumps({'network': json.loads((gen / 'network/vr-deployment.json').read_text())['networkWord'],
         'chainId': r.manifest['chain_id'], 'election': rec.deployment['election']}) + '\n')
     vr_recover.chown(auth)
@@ -386,7 +405,7 @@ def advance_joiner(rec, j, auth, target, live, *, scope_only=False):
             f.chmod(0o644)
             proofs += ['--proof', f'/authority/{work.name}/{f.name}']
         vr_recover.chown(work)
-        args = ['--scope-only'] if scope_only else ['--client-socket', '/authority/client.sock', '--out', '/authority/client.cred']
+        args = ['--scope-only'] if scope_only else ['--client-socket', '/authority/client/client.sock', '--out', '/authority/client/client.cred']
         advanced = json.loads(rec.exec(f'authority{j}', 'ubft', 'signing-authority', 'advance-with-proof', *vr_recover.OPERATOR,
                                        *args, *proofs).stdout)
     if not scope_only:

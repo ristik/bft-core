@@ -49,6 +49,7 @@ type CandidateV6 struct {
 	Changes            []assignment.Change
 	SourceRef          []byte
 	RegistryChanges    []RegistryChange
+	Standing           []assignment.StandingReference `cbor:"-"`
 }
 
 // DerivedChangeKind maps a VR root-side kind to the evmassign candidate change kind it is derived into.
@@ -129,7 +130,16 @@ func RejectedBitmap(rc []RegistryChange) uint16 {
 
 // Encode is the canonical CBOR [domain, candidate]; only the v6-specific shape is checked here (VT-05a adds the v5 lifecycle checks).
 func (c CandidateV6) Encode() ([]byte, error) {
-	if c.Version != CandidateV6Version || len(c.SourceRef) != 32 || vrword.IsZero(c.SourceRef) || c.Changes != nil {
+	if c.Version == assignment.StandingCandidateVersion {
+		if c.Changes != nil {
+			return nil, fmt.Errorf("%w: registry candidate carries direct changes", vrword.ErrCanonical)
+		}
+		if err := CheckRegistryChanges(c.RegistryChanges); err != nil {
+			return nil, err
+		}
+		return c.standingCandidate().Encode()
+	}
+	if c.Version != CandidateV6Version || len(c.SourceRef) != 32 || vrword.IsZero(c.SourceRef) || c.Changes != nil || len(c.Standing) != 0 {
 		return nil, fmt.Errorf("%w: candidate v6 shape", vrword.ErrCanonical)
 	}
 	if err := CheckRegistryChanges(c.RegistryChanges); err != nil {
@@ -144,6 +154,16 @@ func (c CandidateV6) Encode() ([]byte, error) {
 		return nil, vrword.ErrOversize
 	}
 	return b, nil
+}
+
+func (c CandidateV6) standingCandidate() assignment.StandingCandidate {
+	changes := make([]assignment.RegistryChangeView, len(c.RegistryChanges))
+	for i, rc := range c.RegistryChanges {
+		changes[i] = assignment.RegistryChangeView{ID: rc.ID, Kind: rc.Kind, Payload: rc.Payload, Verdict: rc.Verdict}
+	}
+	return assignment.StandingCandidate{
+		Candidate: V5Of(c), SourceRef: c.SourceRef, RegistryChanges: changes, References: c.Standing,
+	}
 }
 
 // canonicalLists encodes every list field as an array, empty or not; only Changes is null. A decoded null therefore never re-encodes
@@ -186,7 +206,7 @@ func DecodeCandidateV6(data []byte) (CandidateV6, error) {
 	if len(data) == 0 || len(data) > assignment.MaxCandidateBytes {
 		return CandidateV6{}, vrword.ErrLength
 	}
-	if err := types.Cbor.Unmarshal(data, &w); err != nil || w.Domain != CandidateDomain {
+	if err := types.Cbor.Unmarshal(data, &w); err != nil || w.Domain != CandidateDomain || w.Body.Version != CandidateV6Version {
 		return CandidateV6{}, vrword.ErrCanonical
 	}
 	again, err := w.Body.Encode()
@@ -197,4 +217,39 @@ func DecodeCandidateV6(data []byte) (CandidateV6, error) {
 		return CandidateV6{}, vrword.ErrCanonical
 	}
 	return w.Body, nil
+}
+
+// DecodeCandidate decodes the registry candidate of the given protocol profile.
+func DecodeCandidate(data []byte, standing bool) (CandidateV6, error) {
+	if !standing {
+		return DecodeCandidateV6(data)
+	}
+	s, err := assignment.DecodeStandingCandidate(data)
+	if err != nil {
+		return CandidateV6{}, err
+	}
+	v := s.Candidate
+	c := CandidateV6{
+		Version: assignment.StandingCandidateVersion, Kind: v.Kind, Network: v.Network, Predecessor: v.Predecessor,
+		Attempt: v.Attempt, RootMembers: v.RootMembers, OldShardEpoch: v.OldShardEpoch, OldActiveHash: v.OldActiveHash,
+		Assignment: v.Assignment, Supersedes: v.Supersedes, Bindings: v.Bindings, Identities: v.Identities,
+		Authorization: v.Authorization, SourceRef: s.SourceRef, Standing: s.References,
+		RegistryChanges: make([]RegistryChange, len(s.RegistryChanges)),
+	}
+	for i, rc := range s.RegistryChanges {
+		c.RegistryChanges[i] = RegistryChange{ID: rc.ID, Kind: rc.Kind, Payload: rc.Payload, Verdict: rc.Verdict}
+	}
+	if err := CheckRegistryChanges(c.RegistryChanges); err != nil {
+		return CandidateV6{}, err
+	}
+	return c, nil
+}
+
+// DecodeCandidateView reads either registry codec for a parent-authenticated
+// intent or an already committed candidate. Admission selects the pinned codec.
+func DecodeCandidateView(data []byte) (CandidateV6, error) {
+	if c, err := DecodeCandidateV6(data); err == nil {
+		return c, nil
+	}
+	return DecodeCandidate(data, true)
 }

@@ -7,6 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
@@ -168,35 +173,129 @@ func TestTheLeaveCheckOutlastsTheServersDeadlines(t *testing.T) {
 	require.EqualValues(t, 2, got.Epoch)
 }
 
-// The exit command says that the nodes can be stopped only with both: the package at a successor and a verified certificate of the successor epoch.
+// The exit command answers only when the root left, its successor epoch is certified, the certified shard configuration no longer lists the
+// shard node while the validator's own join record names it, and the successor shard certified a round under it (#1505, #1550). Every trust
+// base comes from the installed file and is verified rung by rung, and both node ids come from this validator's own keys.
 func TestExitChecksThatTheNodesMayStop(t *testing.T) {
-	signer, err := abcrypto.NewInMemorySecp256K1Signer()
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "root"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "evm"), 0o755))
+	rootKeys, _, err := ensureKeyConf(filepath.Join(dir, "root", "keys.json"))
 	require.NoError(t, err)
-	tb := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
-	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: tb.NetworkID, PartitionID: 8, T2Timeout: 2500 * time.Millisecond, Epoch: 2}
-	trust, err := types.Cbor.Marshal(TrustBasesResponse{TrustBases: []*types.RootTrustBaseV1{tb}})
+	evmKeys, _, err := ensureKeyConf(filepath.Join(dir, "evm", "keys.json"))
 	require.NoError(t, err)
-	zero, state, block := make([]byte, 32), [32]byte{0x55}, common.Hash{1}
-	uc := testcertificates.CreateUnicityCertificate(t, signer, &types.InputRecord{Version: 1, RoundNumber: 9, Epoch: 2, Hash: state[:], BlockHash: block[:], PreviousHash: zero,
-		SummaryValue: []byte{}, Timestamp: types.GenesisTime}, conf, 100, zero, zero)
+	rootID, err := rootKeys.NodeID()
+	require.NoError(t, err)
+	shardID, err := evmKeys.NodeID()
+	require.NoError(t, err)
+	rootSigner, err := rootKeys.Signer()
+	require.NoError(t, err)
+
+	successor, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	successorKey, err := successor.Verifier()
+	require.NoError(t, err)
+	successorPub, err := successorKey.MarshalPublicKey()
+	require.NoError(t, err)
+	successorID := testtrustbase.NewTrustBase(t, successor).GetRootNodes()[0].NodeID
+	rootPub, err := rootSigner.Verifier()
+	require.NoError(t, err)
+	rootPubBytes, err := rootPub.MarshalPublicKey()
+	require.NoError(t, err)
+	evmSigner, err := evmKeys.Signer()
+	require.NoError(t, err)
+	evmPub, err := evmSigner.Verifier()
+	require.NoError(t, err)
+	evmPubBytes, err := evmPub.MarshalPublicKey()
+	require.NoError(t, err)
+
+	// the root committee of epoch 1 holds this root and the successor; epoch 2 drops this root
+	tb1, err := types.NewTrustBase(types.NetworkLocal, []*types.NodeInfo{
+		{NodeID: rootID.String(), SigKey: rootPubBytes, Stake: 1}, {NodeID: successorID, SigKey: successorPub, Stake: 1},
+	}, types.WithEpoch(1), types.WithEpochStart(1), types.WithQuorumThreshold(2))
+	require.NoError(t, err)
+	require.NoError(t, tb1.Sign(rootID.String(), rootSigner))
+	require.NoError(t, tb1.Sign(successorID, successor))
+	prev, err := tb1.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	tb2, err := types.NewTrustBase(types.NetworkLocal, []*types.NodeInfo{{NodeID: successorID, SigKey: successorPub, Stake: 1}},
+		types.WithEpoch(2), types.WithEpochStart(2), types.WithQuorumThreshold(1), types.WithPreviousTrustBaseHash(prev))
+	require.NoError(t, err)
+	require.NoError(t, tb2.Sign(rootID.String(), rootSigner))
+	require.NoError(t, tb2.Sign(successorID, successor))
+	pin, err := json.Marshal(tb1)
+	require.NoError(t, err)
+	pinPath := filepath.Join(dir, "trust-base.json")
+	require.NoError(t, os.WriteFile(pinPath, pin, 0o644))
+
+	// a certificate whose seal is of one root epoch: signed by that epoch's committee (epoch 1 holds both nodes, epoch 2 only the successor)
+	sealed := func(uc *types.UnicityCertificate, epoch uint64) *types.UnicityCertificate {
+		uc.UnicitySeal.Epoch = epoch
+		uc.UnicitySeal.Signatures = nil
+		require.NoError(t, uc.UnicitySeal.Sign(successorID, successor))
+		if epoch == 1 {
+			require.NoError(t, uc.UnicitySeal.Sign(rootID.String(), rootSigner))
+		}
+		return uc
+	}
+	makeUC := func(epoch uint64, conf *types.PartitionDescriptionRecord) (*types.UnicityCertificate, []byte) {
+		zero, state, block := make([]byte, 32), [32]byte{0x55}, common.Hash{1}
+		uc := testcertificates.CreateUnicityCertificate(t, successor, &types.InputRecord{Version: 1, RoundNumber: 9, Epoch: 2, Hash: state[:],
+			BlockHash: block[:], PreviousHash: zero, SummaryValue: []byte{}, Timestamp: types.GenesisTime}, conf, 100, zero, zero)
+		return sealed(uc, epoch), block[:]
+	}
+	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: tb1.NetworkID, PartitionID: 8, T2Timeout: 2500 * time.Millisecond, Epoch: 2}
+	uc, block := makeUC(2, conf)
+	oldUC, oldBlock := makeUC(1, conf)
 	confHash, err := conf.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	require.NoError(t, uc.Verify(tb, crypto.SHA256, conf.PartitionID, conf.ShardID, confHash))
+	require.NoError(t, uc.Verify(tb2, crypto.SHA256, conf.PartitionID, conf.ShardID, confHash))
 	raw, err := types.Cbor.Marshal(uc)
+	require.NoError(t, err)
+	oldRaw, err := types.Cbor.Marshal(oldUC)
+	require.NoError(t, err)
+	// epoch 1's configuration listed this validator's shard node: what the check may no longer take as the reason to say "it left".
+	wasMember := &types.PartitionDescriptionRecord{Version: 1, NetworkID: tb1.NetworkID, PartitionID: 8, T2Timeout: 2500 * time.Millisecond, Epoch: 1,
+		Validators: []*types.NodeInfo{{NodeID: shardID.String(), SigKey: make([]byte, 33)}}}
+	// the certified epoch, with the shard node still in its committee
+	listing := *conf
+	listing.Validators = []*types.NodeInfo{{NodeID: shardID.String(), SigKey: make([]byte, 33)}}
+	listingUC, listingBlock := makeUC(2, &listing)
+	listingRaw, err := types.Cbor.Marshal(listingUC)
 	require.NoError(t, err)
 
 	for name, tc := range map[string]struct {
-		left    uint64 // the epoch without this root; the certificate is of epoch 1
+		left    uint64 // the epoch without this root
 		refused string
 		blocks  bool
+		raw     []byte
+		block   []byte
+		cert    *types.PartitionDescriptionRecord // the configuration the certificate commits
+		earlier *types.PartitionDescriptionRecord // the configuration of epoch 1
+		foreign bool                              // the join record names another EVM node than this validator's
 		fails   string
 	}{
-		"both":                            {left: uc.UnicitySeal.Epoch, blocks: true},
-		"a certificate of the old epoch":  {left: uc.UnicitySeal.Epoch + 1, blocks: true, fails: "no certificate of root epoch 2"},
-		"no certificate":                  {left: uc.UnicitySeal.Epoch, fails: "no certificate of root epoch 1"},
-		"no successor serves the package": {left: uc.UnicitySeal.Epoch, blocks: true, refused: errNotLeft.Error(), fails: errNotLeft.Error()},
+		"left, successor certified, out of the shard committee": {left: 2, blocks: true, raw: raw, block: block},
+		"the certificate is of the old epoch":                   {left: 2, blocks: true, raw: oldRaw, block: oldBlock, fails: "a certified root round of root epoch 2 or later"},
+		"no certificate":                                        {left: 2, fails: "a certified root round of root epoch 2 or later"},
+		"no successor serves the package":                       {left: 2, blocks: true, refused: errNotLeft.Error(), fails: errNotLeft.Error()},
+		"the leave check names an epoch the chain still lists the root in": {left: 1, blocks: true, raw: raw, block: block,
+			fails: "still lists this root"},
+		"the certified shard configuration still lists the node": {left: 2, blocks: true, raw: listingRaw, block: listingBlock, cert: &listing,
+			fails: "still lists this validator's shard node"},
+		"an earlier configuration lists the shard node, the join record does not": {left: 2, blocks: true, raw: raw, block: block, earlier: wasMember, foreign: true,
+			fails: "the id is not this validator's own"},
+		"the configuration is not the certified one": {left: 2, blocks: true, raw: raw, block: block, cert: &listing,
+			fails: "verified certificate could not be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			certified, earlier := tc.cert, tc.earlier
+			if certified == nil {
+				certified = conf
+			}
+			if earlier == nil {
+				earlier = wasMember
+			}
 			root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case leavePath:
@@ -204,11 +303,27 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 						http.Error(w, tc.refused, http.StatusUnprocessableEntity)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(leaveResponse{NodeID: "me", Epoch: tc.left, Server: "successor"})
+					_ = json.NewEncoder(w).Encode(leaveResponse{NodeID: rootID.String(), Epoch: tc.left, Server: "successor"})
 				case "/api/v1/trustbases":
-					_, _ = w.Write(trust)
+					from, _ := strconv.ParseUint(r.URL.Query().Get("from"), 10, 64)
+					to, _ := strconv.ParseUint(r.URL.Query().Get("to"), 10, 64)
+					var rungs []*types.RootTrustBaseV1
+					for _, tb := range []*types.RootTrustBaseV1{tb1, tb2} {
+						if tb.Epoch >= from && tb.Epoch <= to {
+							rungs = append(rungs, tb)
+						}
+					}
+					body, err := types.Cbor.Marshal(TrustBasesResponse{TrustBases: rungs})
+					require.NoError(t, err)
+					_, _ = w.Write(body)
 				case "/api/v1/q3/shard-conf":
-					_ = json.NewEncoder(w).Encode(conf)
+					var req q3ShardConfRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					served := certified
+					if req.Epoch == 1 {
+						served = earlier
+					}
+					_ = json.NewEncoder(w).Encode(served)
 				default:
 					http.NotFound(w, r)
 				}
@@ -219,13 +334,29 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 					if !tc.blocks {
 						return rpcResult{result: signedUCBlock{}}
 					}
-					return rpcResult{result: signedUCBlock{Hash: common.Hash{2}, Parent: block, Number: 18}}
+					return rpcResult{result: signedUCBlock{Hash: common.Hash{2}, Parent: common.BytesToHash(tc.block), Number: 18}}
 				},
 				"unicity_getSealCompanionV1": func(json.RawMessage) rpcResult {
-					return rpcResult{result: map[string]any{"companion": map[string]any{"witnesses": []hexutil.Bytes{raw}}}}
+					return rpcResult{result: map[string]any{"companion": map[string]any{"witnesses": []hexutil.Bytes{tc.raw}}}}
 				},
 			})
-			out, err := runCLI(t, "validator", "exit", "--check-stop", "--root-rpc", root.URL, "--execution", execution.URL)
+			// this validator's own join record: VR names its root and EVM node id for its identity
+			shard := shardID.String()
+			if tc.foreign {
+				shard = "12D3KooWNotThisValidator"
+			}
+			vr := vrfake.New()
+			memberID := vr.AddMember(common.Address{0x0a}, vrclient.Registration{RootNodeID: rootID.String(), RootKey: rootPubBytes,
+				EvmNodeID: shard, EvmKey: evmPubBytes, Payee: common.Address{0x0b}})
+			vrSrv := vr.Serve()
+			defer vrSrv.Close()
+			config := validatorConfig{Format: validatorConfigFormat, RootKeys: "root/keys.json", EVMKeys: "evm/keys.json", RPC: vrSrv.URL, ID: memberID}
+			cb, err := configBytes(config)
+			require.NoError(t, err)
+			configPath := filepath.Join(dir, "validator.json")
+			require.NoError(t, os.WriteFile(configPath, cb, 0o600))
+			out, err := runCLI(t, "validator", "exit", "--check-stop", "--validator-config", configPath, "--root-rpc", root.URL,
+				"--execution", execution.URL, "--trust-base", pinPath)
 			if tc.fails != "" {
 				require.ErrorContains(t, err, tc.fails)
 				require.ErrorContains(t, err, "do not stop the nodes")

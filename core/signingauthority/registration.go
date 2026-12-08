@@ -38,6 +38,10 @@ type RegistrationAuthorization struct {
 type RegistrationPolicy struct {
 	Deployment RegistrationDeployment
 	Authorized []RegistrationAuthorization
+	// Standing pins the standing-consent deployment (#1511 Part C) of the same VR deployment; nil: this authority signs no standing
+	// statement. StandingAuthorized lists the standing offers it may sign (ReloadStandingAuthorizations replaces it).
+	Standing           *vrregistration.StandingDeployment
+	StandingAuthorized []StandingAuthorization
 }
 
 // WithRegistrationPolicy enables SignRegistration under the policy.
@@ -51,7 +55,20 @@ func WithRegistrationPolicy(p RegistrationPolicy) Option {
 		if err != nil {
 			return err
 		}
-		a.registration = &RegistrationPolicy{Deployment: p.Deployment, Authorized: auth}
+		pol := &RegistrationPolicy{Deployment: p.Deployment, Authorized: auth}
+		if p.Standing != nil {
+			if err := checkStandingDeployment(p.Deployment, *p.Standing); err != nil {
+				return err
+			}
+			standing := *p.Standing
+			pol.Standing = &standing
+			if pol.StandingAuthorized, err = copyStandingAuthorizations(p.StandingAuthorized); err != nil {
+				return err
+			}
+		} else if len(p.StandingAuthorized) > 0 {
+			return fmt.Errorf("standing offers are authorized without a standing deployment pin")
+		}
+		a.registration = pol
 		return nil
 	}
 }
@@ -100,7 +117,9 @@ func (a *Authority) ReloadRegistrationAuthorizations(expect RegistrationDeployme
 	if expect != a.registration.Deployment {
 		return fmt.Errorf("%w: the policy is for another deployment (network, chain id or registry) than this authority's pin", ErrRegistrationDeployment)
 	}
-	a.registration = &RegistrationPolicy{Deployment: a.registration.Deployment, Authorized: auth}
+	p := *a.registration
+	p.Authorized = auth
+	a.registration = &p
 	return nil
 }
 

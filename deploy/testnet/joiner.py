@@ -129,6 +129,7 @@ def _prepare(generation, ubft, index):
         shutil.rmtree(val)
         raise
     (val / 'auth').mkdir()
+    (val / 'auth' / 'client').mkdir()   # the shard node's client-only view of the authority (generate.topology)
     subprocess.run([str(ubft), 'signing-authority', 'credential', '--out', str(val / 'auth' / 'operator.cred')], check=True, capture_output=True)
     for kind in ('ureth', 'archive', 'jwt'):
         (val / kind).mkdir()

@@ -248,7 +248,7 @@ func buildVectors(t *testing.T) vectors {
 		current, amended bool
 	}{{"revision 2", legacy, true, true}, {"revision 3, codec 3", without, true, true},
 		{"revision 3, codec 4", final, true, true}, {"pre-amendment revision 4", derived, true, false},
-		{"amended revision 4", checkpointed, false, true}, {"amended selector on revision 3", wrongRevision, false, false},
+		{"amended revision 4", checkpointed, true, true}, {"amended selector on revision 3", wrongRevision, false, false},
 		{"amended revision 4 with codec 3", wrongCodec, false, false}} {
 		preimage := raw(types.Cbor.Marshal([]any{"UNICITY_Q3_PROTOCOL_CONFIG", []any{c.c.Revision, c.c.Network, c.c.Genesis[:], c.c.SigningScheme, c.c.VoteCodec, c.c.QuorumProfile,
 			c.c.LeaderPolicy, c.c.EVMRequestPolicy, c.c.AggregatorPolicy}}))

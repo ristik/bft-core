@@ -14,7 +14,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-
+	vradmit "github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
@@ -89,12 +89,21 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 	}
 	var out vrhandoff.Output
 	if q.Candidate != nil {
-		c, err := rootregistry.DecodeCandidateV6(q.Candidate)
+		c, err := rootregistry.DecodeCandidate(q.Candidate, p.Deployment.StandingConsent)
 		if err != nil || len(c.SourceRef) != 32 {
 			return none, false, nil
 		}
 		r := vrword.Word(c.SourceRef)
-		s, err := vrstate.VerifyOutput(q.Witness, q.LatestEVMRoot, p.Pins, r)
+		var s vradmit.OutputState
+		if p.Deployment.StandingConsent {
+			members, memberErr := vradmit.MembersOf(c.Identities)
+			if memberErr != nil {
+				return none, false, nil
+			}
+			s, err = vrstate.VerifyStandingOutput(q.Witness, q.LatestEVMRoot, p.Pins, r, members)
+		} else {
+			s, err = vrstate.VerifyOutput(q.Witness, q.LatestEVMRoot, p.Pins, r)
+		}
 		if err != nil {
 			return none, false, nil // admission refuses the witness; no intent rests on it
 		}
@@ -159,9 +168,11 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 	}
 	v := Derived{VRIntent: storage.VRIntent{Digest: d, AnchorRound: in.AnchorRound, AnchorUCTime: AnchorUCTime(src, state)}, Intent: in, RootEpoch: q.Epoch,
 		Body: vrhandoff.BodyContext{PredecessorLink: facts.Link, Config: cfg}, ExpiresAtProgress: out.State.Output.ExpiresAtProgress}
-	if req, err := PoPRequestOf(in, d, q.Epoch); err == nil {
-		v.VRIntent.Request = req
-	} // else the request stays zero: only control op 6 is refused (its shape check), never the handoff itself (#1319 review P3-2)
+	if !p.Deployment.StandingConsent {
+		if req, err := PoPRequestOf(in, d, q.Epoch); err == nil {
+			v.VRIntent.Request = req
+		}
+	}
 	if q.Candidate == nil {
 		return v, true, nil
 	}

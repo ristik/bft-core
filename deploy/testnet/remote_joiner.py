@@ -56,8 +56,8 @@ import ureth_key          # noqa: E402  the execution client's node key (bft-cor
 PORTS = remote_entity.PORTS
 NETWORK_FILES = ('genesis.json', 'trust-base.json', 'full-shard-conf.json', 'aggregator-conf.json', 'b1-profile.json', 'pos-deployment.json',
                  'pos-genesis-identities.json', 'utb-genesis.cbor', 'utb-genesis.id', 'pos-plan.json')
-VOLUMES = ('root', 'evm', 'auth', 'ureth', 'ureth-key', 'archive', 'jwt', 'network', 'wallet', 'tools', 'work')
-PRIVATE = ('root', 'evm', 'auth', 'ureth', 'ureth-key', 'archive', 'jwt', 'wallet', 'work')
+VOLUMES = ('root', 'evm', 'auth', 'auth-client', 'ureth', 'ureth-key', 'archive', 'jwt', 'network', 'wallet', 'tools', 'work')
+PRIVATE = ('root', 'evm', 'auth', 'auth-client', 'ureth', 'ureth-key', 'archive', 'jwt', 'wallet', 'work')
 ROOT_POSTS = ('/api/v1/q3/signers', '/api/v1/q3/status', '/api/v1/handoff/plan', '/api/v1/handoff/intent', '/api/v1/handoff/endorse',
               '/api/v1/handoff/evm-assignment/context', '/api/v1/committee',   # the drive's verify asks every member's root (bft-core#1082)
               '/api/v1/q3/bundle')   # whether an installed root serves the new epoch's activation itself (bft-core#1080)
@@ -187,9 +187,11 @@ def volume_mount(mount, entity):
     if src == './network':
         return f'network:{rest}'
     prefix = f'./validator{entity}/'
-    if not src.startswith(prefix) or src[len(prefix):] not in VOLUMES:
+    # the shard's client-only view of the authority directory (generate.topology) is a volume of its own, which the authority mounts too
+    name = src[len(prefix):].replace('auth/client', 'auth-client') if src.startswith(prefix) else None
+    if name not in VOLUMES:
         raise ValueError(f'unexpected mount {mount!r}')
-    return f'{src[len(prefix):]}:{rest}'
+    return f'{name}:{rest}'
 
 
 def laptop_compose(host_compose, entity, root_id, evm_id, project, mac_host='host.docker.internal', genesis=remote_entity.GENESIS_ENTITIES):
@@ -199,6 +201,8 @@ def laptop_compose(host_compose, entity, root_id, evm_id, project, mac_host='hos
     services.pop(f'metrics{entity}', None)
     for svc in services.values():
         svc['volumes'] = [volume_mount(m, entity) for m in svc.get('volumes', [])]
+    # the authority's client endpoint lives in the auth-client volume, the one the shard node mounts
+    services[f'authority{entity}']['volumes'].append('auth-client:/authority/client')
     services[f'pod{entity}']['ports'] = [f'127.0.0.1:{PORTS["root_remote"]}:8000', f'127.0.0.1:{PORTS["shard_remote"]}:9000']
     for role, port in (('root', 8000), ('shard', 9000)):
         entry = services[f'{role}{entity}']['entrypoint']
@@ -616,10 +620,10 @@ class Laptop:
             status = json.loads(self.exec(auth, 'ubft', 'signing-authority', 'status', *OPERATOR).stdout)
             # from the lineage tip on, and always the target's: a resume after the authority accepted it replays it (a no-op that repairs the credential)
             proofs = [f'/network/handoff/q3-bundle-{e}.cbor' for e in range(min(int(status.get('lineageEpoch') or 1), epoch - 1) + 1, epoch + 1)]
-            kept = f'/authority/client.cred.pre-epoch-{epoch}'
-            self.exec(auth, 'sh', '-c', f'test -e {kept} || (cp /authority/client.cred {kept}.tmp && chmod 600 {kept}.tmp && mv {kept}.tmp {kept})')
+            kept = f'/authority/client/client.cred.pre-epoch-{epoch}'
+            self.exec(auth, 'sh', '-c', f'test -e {kept} || (cp /authority/client/client.cred {kept}.tmp && chmod 600 {kept}.tmp && mv {kept}.tmp {kept})')
             done = self.exec(auth, 'ubft', 'signing-authority', 'advance-with-proof', *OPERATOR, *[a for f in proofs for a in ('--proof', f)],
-                             '--out', '/authority/client.cred', '--client-socket', '/authority/client.sock', check=False)
+                             '--out', '/authority/client/client.cred', '--client-socket', '/authority/client/client.sock', check=False)
             if done.returncode:
                 raise Failure(f'{step}: exit {done.returncode}: {(done.stdout + done.stderr).strip()[-300:]}')
             return json.loads(done.stdout)
@@ -628,11 +632,11 @@ class Laptop:
         if step == 'complete-enrollment':
             command = ['complete-enrollment', *OPERATOR, '--shard-conf', conf]
         elif step == 'advance-epoch':
-            kept = f'/authority/client.cred.pre-epoch-{epoch}'
-            self.exec(auth, 'sh', '-c', f'test -e {kept} || (cp /authority/client.cred {kept}.tmp && chmod 600 {kept}.tmp && mv {kept}.tmp {kept})')
+            kept = f'/authority/client/client.cred.pre-epoch-{epoch}'
+            self.exec(auth, 'sh', '-c', f'test -e {kept} || (cp /authority/client/client.cred {kept}.tmp && chmod 600 {kept}.tmp && mv {kept}.tmp {kept})')
             command = ['advance-epoch', *OPERATOR, '--trust-base', f'/network/handoff/trust-base-epoch{epoch}.json', '--shard-conf', conf]
         else:
-            command = ['replace-session', *OPERATOR, '--out', '/authority/client.cred']
+            command = ['replace-session', *OPERATOR, '--out', '/authority/client/client.cred']
         done = self.exec(auth, 'ubft', 'signing-authority', *command, check=False)
         text = (done.stdout + done.stderr).strip()[-300:]
         if done.returncode:

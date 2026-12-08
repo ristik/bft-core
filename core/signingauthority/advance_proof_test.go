@@ -636,3 +636,33 @@ func TestANewlyAdmittedMemberAdvancesOnTheHandoffThatAdmitsIt(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, uint64(1), b.Status().RootEpoch, "a wrong-successor enrollment does not advance")
 }
+
+// On a chain of the amended revision 4 the authority opens every activation it takes against the verified state at H: a commitment the old committee
+// endorsed correctly but that is not the descriptor of H is refused on the catch-up, on the adoption of its provisioned epoch and on an advance alike,
+// and nothing of the lineage or its trust is published.
+func TestAnAuthorityOpensTheCheckpointOfEveryActivationItTakes(t *testing.T) {
+	authority := func(f *q3fixture.Fixture, provisioned uint64) *Authority {
+		a := proofAuthority(t, f, 0, WithPinnedLineage(f.Old, f.Protocol()))
+		a.mu.Lock()
+		a.irAckSeen = true
+		if provisioned == 2 {
+			a.enroll.RootEpoch = PinRootEpoch(2)
+			a.trust = currentTrust{base: f.History.Tip().Projection()}
+		}
+		a.mu.Unlock()
+		return a
+	}
+	for _, provisioned := range []uint64{1, 2} { // an advance from epoch 1, and the adoption of a provisioned epoch 2
+		f := q3fixture.New(t, q3fixture.Options{Checkpoint: true})
+		res, err := authority(f, provisioned).AdvanceWithProof(context.Background(), bundleOf(t, f))
+		require.NoError(t, err, "provisioned at %d", provisioned)
+		require.EqualValues(t, 2, res.LineageEpoch)
+
+		forged := q3fixture.New(t, q3fixture.Options{Checkpoint: true, Commitment: bytes.Repeat([]byte{0x5a}, 32)})
+		a := authority(forged, provisioned)
+		before := a.Status()
+		_, err = a.AdvanceWithProof(context.Background(), bundleOf(t, forged))
+		require.ErrorIs(t, err, ErrLineageUnverified, "provisioned at %d", provisioned)
+		require.Equal(t, before, a.Status(), "provisioned at %d: nothing is published", provisioned)
+	}
+}

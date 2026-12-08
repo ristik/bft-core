@@ -30,6 +30,8 @@ def main():
     artifacts = HERE / 'artifacts'
     artifacts.mkdir(exist_ok=True)
     records = {}
+    toolchains = json.loads((HERE.parents[1] / 'scripts/ci/lane-pins.json').read_text())['toolchains']
+    go_env = {**os.environ, 'GOTOOLCHAIN': 'go' + toolchains['go']}
     for name, binary in (('bft', 'ubft'), ('ureth', 'unicity-reth'), ('aggregator-go', 'aggregator')):
         src = getattr(a, name.replace('-', '_') + '_source').resolve()
         if run('git', '-C', str(src), 'rev-parse', 'HEAD') != sources[name]:
@@ -38,12 +40,12 @@ def main():
             raise SystemExit(name + ' dirty source')
         # Build here rather than accepting a binary with unverifiable provenance.
         if name == 'bft':
-            subprocess.run(['make', 'build'], cwd=src, check=True)
+            subprocess.run(['make', 'build'], cwd=src, check=True, env=go_env)
             path = src / 'build/ubft'
         elif name == 'aggregator-go':
             # cgo for secp256k1; no rocksdb tag: the package runs the memory SMT backend, its state in MongoDB (as scripts/lib/utb-lib.sh builds it)
             path = src / 'build/aggregator'
-            subprocess.run(['go', 'build', '-trimpath', '-o', str(path), './cmd/aggregator'], cwd=src, check=True, env={**os.environ, 'CGO_ENABLED': '1'})
+            subprocess.run(['go', 'build', '-trimpath', '-o', str(path), './cmd/aggregator'], cwd=src, check=True, env={**go_env, 'CGO_ENABLED': '1'})
         else:
             subprocess.run(['cargo', 'build', '--locked', '--release', '-p', 'unicity-reth'], cwd=src, check=True)
             path = src / 'target/release' / binary

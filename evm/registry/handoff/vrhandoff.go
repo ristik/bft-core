@@ -244,6 +244,10 @@ func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, erro
 	c = rootregistry.CandidateV6{Version: rootregistry.CandidateV6Version, Kind: assignment.KindPrimary, Network: d.RootNetwork, Predecessor: bytes.Clone(rc.Predecessor[:]),
 		Attempt: rc.Attempt, RootMembers: root, OldShardEpoch: rc.Installed.Epoch, OldActiveHash: old[:], Assignment: assignmentBytes, PoPs: []assignment.PoP{},
 		Bindings: bindings, Identities: j, Authorization: auth, SourceRef: bytes.Clone(r[:]), RegistryChanges: changes}
+	if d.StandingConsent {
+		c.Version = assignment.StandingCandidateVersion
+		c.Standing = s.Standing
+	}
 	if err := assignment.VerifyLifecycle(rootregistry.V5Of(c), rc.Lifecycle); err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
@@ -255,7 +259,7 @@ func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, erro
 
 // CandidateOf decodes the intent's unsigned candidate.
 func CandidateOf(i Intent) (rootregistry.CandidateV6, error) {
-	c, err := rootregistry.DecodeCandidateV6(i.Candidate)
+	c, err := rootregistry.DecodeCandidateView(i.Candidate)
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
@@ -369,6 +373,12 @@ func Assemble(i Intent, pops []PoPOffer) (rootregistry.CandidateV6, []byte, [32]
 	if err != nil {
 		return c, nil, none, err
 	}
+	if c.Version == assignment.StandingCandidateVersion {
+		if len(pops) != 0 {
+			return c, nil, none, ErrAssembly
+		}
+		return c, bytes.Clone(i.Candidate), sha256.Sum256(i.Candidate), nil
+	}
 	_, succ, err := PoPContext(i)
 	if err != nil {
 		return c, nil, none, err
@@ -427,9 +437,19 @@ func VerifyAssembly(i Intent, a Assembly) (rootregistry.CandidateV6, error) {
 	if !bytes.Equal(a.IntentDigest, d[:]) {
 		return rootregistry.CandidateV6{}, fmt.Errorf("%w: of another intent", ErrAssembly)
 	}
-	c, err := rootregistry.DecodeCandidateV6(a.Candidate)
+	intent, err := CandidateOf(i)
+	if err != nil {
+		return intent, err
+	}
+	c, err := rootregistry.DecodeCandidate(a.Candidate, intent.Version == assignment.StandingCandidateVersion)
 	if err != nil {
 		return c, errors.Join(ErrAssembly, err)
+	}
+	if c.Version == assignment.StandingCandidateVersion {
+		if !bytes.Equal(a.Candidate, i.Candidate) {
+			return c, fmt.Errorf("%w: the assembly names a different standing-consent candidate", ErrAssembly)
+		}
+		return c, nil
 	}
 	unsigned := c
 	unsigned.PoPs = []assignment.PoP{}

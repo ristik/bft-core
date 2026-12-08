@@ -19,8 +19,9 @@ const (
 )
 
 var (
-	ErrValidators = errors.New("evmassign: invalid validator set")
-	ErrCoupling   = errors.New("evmassign: root entities and EVM participants are not a coupled set")
+	ErrValidators      = errors.New("evmassign: invalid validator set")
+	ErrCoupling        = errors.New("evmassign: root entities and EVM participants are not a coupled set")
+	ErrStandingConsent = errors.New("evmassign: revision 4 committee changes require genesis-pinned VR standing consent")
 )
 
 // Binding couples one successor root entity to its delegated EVM participant. The two keys are distinct credentials; the

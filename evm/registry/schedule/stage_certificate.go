@@ -147,10 +147,20 @@ func (s *Service) verifyStagePlan(c CertifiedStage, h planInput, view uint64, pa
 		return PreparePlan{}, err
 	}
 	if len(c.Witness) != 0 {
-		if p.Body.Identity() != preparedBody || s.cfg.VerifyPrepareWitness == nil {
+		if p.Body.Identity() != preparedBody {
 			return PreparePlan{}, ErrRecord
 		}
-		if err := s.cfg.VerifyPrepareWitness(c.Witness, root, p.Result); err != nil {
+		if st.standing {
+			if s.cfg.VerifyStandingPrepareWitness == nil {
+				return PreparePlan{}, ErrRecord
+			}
+			err = s.cfg.VerifyStandingPrepareWitness(c.Witness, root, p.Result, c.Certificate.Assembly.Candidate)
+		} else if s.cfg.VerifyPrepareWitness == nil {
+			return PreparePlan{}, ErrRecord
+		} else {
+			err = s.cfg.VerifyPrepareWitness(c.Witness, root, p.Result)
+		}
+		if err != nil {
 			return PreparePlan{}, err
 		}
 		p.prepared = &prepareMaterial{parent: parent, root: root, fresh: c.Fresh, witness: c.Witness}

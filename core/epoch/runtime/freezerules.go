@@ -35,6 +35,9 @@ func (r *Runtime) FreezeRules() storage.V3FreezeRules {
 // Derived reports whether the chain's pinned tuple is of protocol revision 4.
 func (r FreezeRules) Derived() bool { return r.Config.Derived() }
 
+// Checkpoint reports whether the chain's pinned tuple is the amended revision 4, whose successor entries commit to the checkpoint descriptor.
+func (r FreezeRules) Checkpoint() bool { return r.Config.Checkpoint() }
+
 func (r FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	b, err := q3format.DecodeBody(raw)
 	if err != nil {

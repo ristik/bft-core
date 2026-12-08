@@ -336,9 +336,10 @@ func TestProfileOfNeedsItsInputs(t *testing.T) {
 	}
 }
 
-// No node accepts the tuple yet, so a chain with this profile can't be started by accident.
-func TestNoNodeKnowsTheTupleYet(t *testing.T) {
-	require.ErrorIs(t, checkpoint.Config(network, rep32(1)).Validate(), q3format.ErrConfig)
+// The standing-consent profile (#1511) made the amended tuple one that nodes accept: it is the tuple q3format pins for revision 4 standing consent.
+func TestNodesKnowTheAmendedTuple(t *testing.T) {
+	require.NoError(t, checkpoint.Config(network, rep32(1)).Validate())
+	require.Equal(t, q3format.Q3ConfigCheckpointConsent(network, rep32(1)), checkpoint.Config(network, rep32(1)))
 }
 
 func TestReservedPartitionsAreTheRootsOwn(t *testing.T) {

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -50,6 +51,15 @@ def extract(archive,generation):
             raise ValueError('restored network manifest mismatch: '+name)
 
 
+def surviving_mount(live, mount):
+    """A mount of an entity's authority directory, or of any part of it (the shard's client endpoint, the root's PoP endpoint, the election
+    participant's view), points at the surviving live tree: the restored archive holds no sockets."""
+    source, _, rest = mount.partition(':')
+    if re.fullmatch(r'\./validator\d+/auth(/.+)?', source):
+        return str(live / source[2:]) + ':' + rest
+    return mount
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('action',choices=['backup','restore'])
@@ -89,7 +99,7 @@ def main():
         if live_manifest['genesis_hash']!=manifest['genesis_hash']: p.error('surviving authority network differs')
         config=json.loads((generation/'compose.yaml').read_text())
         for svc in config['services'].values():
-            svc['volumes']=[str(live / mount.split(':')[0][2:])+':/authority' if mount.endswith('/auth:/authority') else mount for mount in svc['volumes']]
+            svc['volumes']=[surviving_mount(live, mount) for mount in svc['volumes']]
         (generation/'compose.yaml').write_text(json.dumps(config,indent=2)+'\n')
         print('Restored offline. Authority mounts point to surviving original lifetimes. Chown restored files, then start non-authority services ONLY.')
 

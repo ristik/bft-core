@@ -411,7 +411,7 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 // useStore installs a block store with the collaborators NewConsensusManager gives its own.
 func (r *utbRoot4) useStore(s *storage.BlockStore) {
 	s.SetLeaderInputs(r.cm.blockStore().LeaderInputs())
-	s.SetUTBBinding(utbBindingFor(r.trust.SigningConfig, s, r.entry.Entry))
+	s.SetUTBBinding(utbBindingFor(r.trust.SigningConfig, s, r.entry.Entry, nil))
 	s.SetUTBRetention(utbRetentionFor(r.trust.SigningConfig, r.trust, s, r.entry, r.cm.log))
 	r.cm.storeRef.Store(s)
 	var err error

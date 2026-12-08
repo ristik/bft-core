@@ -546,7 +546,7 @@ def main():
         raw = config_preimage(revision, int(c["networkId"]), hx(c["rootGenesisId"]), codec, selector)
         assert raw == hx(c["preimage"]) and sha(raw) == hx(c["configId"]), c["name"]
         older = selector == "D3" and (revision, codec) in ((2, 2), (3, 3), (3, 4))
-        assert c["current"] == (older or (revision, codec, selector) == (4, 4, "D3"))
+        assert c["current"] == (older or (revision, codec) == (4, 4) and selector in ("D3", CHECKPOINT_PROFILE))
         assert c["amended"] == (older or (revision, codec, selector) == (4, 4, CHECKPOINT_PROFILE))
     for c in v["deployments"]:
         assert expect(c, lambda: profile_of(c)) == c.get("profile")

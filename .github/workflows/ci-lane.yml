@@ -226,7 +226,7 @@ jobs:
           fetch-depth: 0   # the aggregator's bft-core pin must be in this checkout's history (utb_agg_pins_ok)
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25.14'
+          go-version: '1.27.4'
           cache: false
       - name: Sample resources
         run: |
@@ -396,7 +396,7 @@ jobs:
       # T6 rebuilds its own helper tools, the four allocation contracts and its own Foundry (v1.8.3) in an isolated checkout: this job needs Go
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25.14'
+          go-version: '1.27.4'
           cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:

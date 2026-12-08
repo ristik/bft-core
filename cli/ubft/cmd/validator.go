@@ -56,6 +56,13 @@ type validatorConfig struct {
 	RPC string `json:"rpc"`
 	// LocalRPC is this validator's own ureth (sync state only).
 	LocalRPC string `json:"localRpc,omitempty"`
+	// RootRPC and ExecutionRPC are this validator's own root and execution endpoints: `validator exit --check-stop` and `validator status
+	// --stop-check` read them when their flags are not given.
+	RootRPC      string `json:"rootRpc,omitempty"`
+	ExecutionRPC string `json:"executionRpc,omitempty"`
+	// TrustBase is the trust base file this validator was installed with. `exit --check-stop` and `status --stop-check` derive every later
+	// epoch's trust base from it, verifying each rung, so the certificate and the departure are never taken from an endpoint.
+	TrustBase string `json:"trustBase,omitempty"`
 	// ShardRPC is the status address of this validator's own shard node (its --rpc-server-address). The commands that enroll the validator ask
 	// it whether it can vote: a shard node that started from a certified base cannot.
 	ShardRPC string `json:"shardRpc,omitempty"`
@@ -67,10 +74,14 @@ type validatorConfig struct {
 	// EVMAuthority, when set, holds the EVM key in a signing authority instead of EVMKeys (VT-10): apply and rotate then take the EVM
 	// proof from the authority's registration operation.
 	EVMAuthority *evmAuthorityConfig `json:"evmAuthority,omitempty"`
-	UrethKey     string              `json:"urethKey"`
-	JWT          string              `json:"jwt"`
-	OperatorKey  string              `json:"operatorKey"`
-	Payee        string              `json:"payee"`
+	// EVMTransportKeys is the EVM shard node's key file when a signing authority holds the EVM key: only its transport (libp2p
+	// authentication) key is read, to sign the standing-consent statement of a registry with standing consent (#1511 Part C). The node it
+	// names must be the authority's. With EVMKeys the same file holds both keys.
+	EVMTransportKeys string `json:"evmTransportKeys,omitempty"`
+	UrethKey         string `json:"urethKey"`
+	JWT              string `json:"jwt"`
+	OperatorKey      string `json:"operatorKey"`
+	Payee            string `json:"payee"`
 	// ID is the VR identity, written by apply once registered.
 	ID uint64 `json:"id,omitempty"`
 	// DataDir is where the services keep their data (doctor checks its disk).
@@ -273,6 +284,9 @@ func (v *loadedValidator) keyPaths() []struct{ name, path string } {
 	if a := v.cfg.EVMAuthority; a != nil {
 		out = append(out, struct{ name, path string }{"EVM authority node info", v.abs(a.NodeInfo)},
 			struct{ name, path string }{"EVM authority credential", v.abs(a.Credential)}, struct{ name, path string }{"EVM authority socket", v.abs(a.Socket)})
+		if v.cfg.EVMTransportKeys != "" {
+			out = append(out, struct{ name, path string }{"EVM shard node transport keys", v.abs(v.cfg.EVMTransportKeys)})
+		}
 	} else {
 		evm := v.abs(v.cfg.EVMKeys)
 		out = append(out, struct{ name, path string }{"EVM shard node keys", evm}, struct{ name, path string }{"EVM shard node info", filepath.Join(filepath.Dir(evm), nodeInfoFileName)})
@@ -355,10 +369,28 @@ func (v *loadedValidator) payee() (common.Address, error) {
 type validatorKeys struct {
 	Root *KeyConf
 	// EVM is the EVM shard node's key file; nil when a signing authority holds the key (EVMAuth).
-	EVM      *KeyConf
-	EVMAuth  *evmAuthority
-	Ureth    *ecdsa.PrivateKey
-	Operator *ecdsa.PrivateKey
+	EVM     *KeyConf
+	EVMAuth *evmAuthority
+	// EVMTransport is the EVM shard node's transport key when EVMAuth holds the signing key (nil when not configured).
+	EVMTransport *KeyConf
+	Ureth        *ecdsa.PrivateKey
+	Operator     *ecdsa.PrivateKey
+}
+
+// readTransportKeyConf reads a node key file for its transport (libp2p authentication) key only.
+func readTransportKeyConf(path string) (*KeyConf, error) {
+	var kc KeyConf
+	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &kc); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := kc.NodeID(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &KeyConf{AuthKey: kc.AuthKey}, nil
 }
 
 func readKeyConf(path string) (*KeyConf, error) {
@@ -417,6 +449,13 @@ func (v *loadedValidator) keys() (*validatorKeys, error) {
 		if k.EVMAuth, err = loadEVMAuthority(ac); err != nil {
 			errs = append(errs, err)
 		}
+		if v.cfg.EVMTransportKeys != "" {
+			if k.EVMTransport, err = readTransportKeyConf(v.abs(v.cfg.EVMTransportKeys)); err != nil {
+				errs = append(errs, fmt.Errorf("EVM shard node transport key: %w", err))
+			} else if id, _ := k.EVMTransport.NodeID(); k.EVMAuth != nil && id.String() != k.EVMAuth.nodeID {
+				errs = append(errs, fmt.Errorf("the EVM transport key %s is node %s, the authority's node is %s", v.cfg.EVMTransportKeys, id, k.EVMAuth.nodeID))
+			}
+		}
 	} else if k.EVM, err = readKeyConf(v.abs(v.cfg.EVMKeys)); err != nil {
 		errs = append(errs, fmt.Errorf("EVM shard node keys: %w", err))
 	}
@@ -445,6 +484,9 @@ func (k *validatorKeys) distinct() error {
 		{"ureth devp2p key", ethcrypto.FromECDSA(k.Ureth)}, {"operator account key", ethcrypto.FromECDSA(k.Operator)}}
 	if k.EVM != nil {
 		all = append(all, named{"EVM shard node signing key", k.EVM.SigKey.PrivateKey}, named{"EVM shard node authentication key", k.EVM.AuthKey.PrivateKey})
+	}
+	if k.EVMTransport != nil {
+		all = append(all, named{"EVM shard node authentication key", k.EVMTransport.AuthKey.PrivateKey})
 	}
 	if k.EVMAuth != nil && k.Root != nil {
 		// the authority's key is public here: it must not be the root node's signing key
@@ -612,6 +654,7 @@ type validatorInitFlags struct {
 	Force       bool
 	// the EVM key held by a signing authority (VT-10) instead of EVMKeys
 	AuthoritySocket, AuthorityCredential, AuthorityNodeInfo string
+	EVMTransportKeys                                        string
 }
 
 func validatorInitCmd(base *baseFlags) *cobra.Command {
@@ -644,6 +687,7 @@ The payee (where rewards and withdrawals go) is a plain EVM address; it defaults
 	cmd.Flags().StringVar(&f.AuthoritySocket, "evm-authority-socket", "", "the EVM key is held by a signing authority: its operator socket, relative to the validator home (instead of --evm-keys; needs --evm-authority-credential and --evm-authority-node-info). No EVM key file is created")
 	cmd.Flags().StringVar(&f.AuthorityCredential, "evm-authority-credential", "", "the authority's operator credential file (relative paths are resolved against the validator home)")
 	cmd.Flags().StringVar(&f.AuthorityNodeInfo, "evm-authority-node-info", "", "the authority's node info (`signing-authority node-info`): its enrolled EVM node and public key (relative to the validator home)")
+	cmd.Flags().StringVar(&f.EVMTransportKeys, "evm-transport-keys", "", "with --evm-authority-*: the EVM shard node's key file, read for its transport key only (the standing consent of a registry with standing consent needs its signature); relative to the validator home")
 	cmd.Flags().BoolVar(&f.Force, "force", false, "rewrite an existing validator config (keys are still never replaced)")
 	return cmd
 }
@@ -678,6 +722,9 @@ func validatorInit(cmd *cobra.Command, f *validatorInitFlags) error {
 				holderErr = fmt.Errorf("%w: --force cannot tell which holder the existing config selects (%v); fix it, or give --evm-keys or --evm-authority-* explicitly", ErrValidator, err)
 			} else {
 				auth = old.cfg.EVMAuthority
+				if !cmd.Flags().Changed("evm-transport-keys") {
+					f.EVMTransportKeys = old.cfg.EVMTransportKeys
+				}
 			}
 		}
 	}
@@ -688,7 +735,9 @@ func validatorInit(cmd *cobra.Command, f *validatorInitFlags) error {
 		Registry: f.Registry, ChainID: f.ChainID, RootKeys: f.RootKeys, EVMKeys: f.EVMKeys, UrethKey: f.UrethKey, JWT: f.JWT,
 		OperatorKey: f.OperatorKey, ID: f.ID, DataDir: f.DataDir, Ports: f.Ports}}
 	if auth != nil {
-		v.cfg.EVMAuthority, v.cfg.EVMKeys = auth, ""
+		v.cfg.EVMAuthority, v.cfg.EVMKeys, v.cfg.EVMTransportKeys = auth, "", f.EVMTransportKeys
+	} else if f.EVMTransportKeys != "" {
+		return fmt.Errorf("%w: --evm-transport-keys is for an EVM key held by a signing authority; --evm-keys holds the transport key too", ErrValidator)
 	}
 	if v.cfg.Registry == "" {
 		v.cfg.Registry = strings.ToLower(vrclient.DefaultRegistry.Hex())

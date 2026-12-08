@@ -33,6 +33,7 @@ import (
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
+	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/monitoring"
@@ -438,11 +439,12 @@ func NewConsensusManager(
 	if optional.UTBPrevious != nil {
 		// the successor entry of a committing vote comes from the manager's CURRENT block store, like the executed block above
 		safetyOptions = append(safetyOptions, WithUTB(func(committed *drctypes.RoundInfo, epoch uint64) ([]byte, error) {
-			return UTBSuccessor{State: manager.blockStore(), Previous: optional.UTBPrevious}.Entry(committed, epoch)
+			return UTBSuccessor{State: manager.blockStore(), Previous: optional.UTBPrevious, Profile: manager.utbProfile}.Entry(committed, epoch)
 		}), WithUTBFinal(func(block *drctypes.BlockData) ([]byte, error) {
-			return UTBSuccessor{State: manager.blockStore(), Previous: optional.UTBPrevious}.FinalEntry(block)
+			return UTBSuccessor{State: manager.blockStore(), Previous: optional.UTBPrevious, Profile: manager.utbProfile}.FinalEntry(block)
 		}))
-		bStore.SetUTBBinding(utbBindingFor(trustBaseStore.SigningConfig, bStore, optional.UTBPrevious))
+		bStore.SetUTBBinding(utbBindingFor(trustBaseStore.SigningConfig, bStore, optional.UTBPrevious,
+			func() (checkpoint.Profile, error) { return manager.utbProfile() })) // manager is set once constructed
 		bStore.SetUTBRetention(utbRetentionFor(trustBaseStore.SigningConfig, trustBaseStore, bStore, optional.UTBStore, log))
 	}
 	// the in-process epoch switch's fence is in front of every signature (#1086); without a switch it never refuses
@@ -2454,7 +2456,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	blockStore.SetLeaderInputs(x.blockStore().LeaderInputs())
 	blockStore.SetSuccessorRequestHistory(x.blockStore().SuccessorRequestHistory())
 	if x.utbPrevious != nil {
-		blockStore.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), blockStore, x.utbPrevious))
+		blockStore.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), blockStore, x.utbPrevious, x.utbProfile))
 		blockStore.SetUTBRetention(utbRetentionFor(x.utbSigningConfig(), x.trustBaseStore, blockStore, x.utbStore, x.log))
 	}
 	recoveryRound := blockStore.GetHighQc().GetRound()
@@ -3079,7 +3081,7 @@ func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg, target *dr
 			bs.SetLeaderInputs(x.blockStore().LeaderInputs())
 			bs.SetSuccessorRequestHistory(x.blockStore().SuccessorRequestHistory())
 			if x.utbPrevious != nil {
-				bs.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), bs, x.utbPrevious))
+				bs.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), bs, x.utbPrevious, x.utbProfile))
 			}
 			return x.recoveryVerifier(bs)
 		})

@@ -149,6 +149,16 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	shard := *state.States[key]
 	ir := *shard.IR
 	ir.BlockHash, ir.Hash = bytes.Repeat([]byte{5}, 32), bytes.Repeat([]byte{0x37}, 32)
+	// a certified EVM block of a positive shard round, as a checkpoint descriptor (amended revision 4) requires
+	if ir.RoundNumber == 0 {
+		ir.RoundNumber, shard.TR.Round = shard.TR.Round, shard.TR.Round+1
+		if ir.SummaryValue == nil {
+			ir.SummaryValue = []byte{}
+		}
+		if ir.Timestamp == 0 {
+			ir.Timestamp = types.NewTimestamp()
+		}
+	}
 	shard.IR, shard.RootHash = &ir, bytes.Clone(ir.Hash)
 	state.States = map[types.PartitionShardID]*storage.ShardInfo{key: &shard}
 	if control != nil {

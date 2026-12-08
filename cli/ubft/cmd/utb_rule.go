@@ -34,7 +34,7 @@ func pinnedProtocol(genesis *types.RootTrustBaseV1, utb, v3 bool, pin string) (q
 	if err != nil || len(want) != 32 {
 		return none, fmt.Errorf("the protocol tuple pin %q is not a 0x-prefixed 32-byte hex string", pin)
 	}
-	for _, tuple := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3ConfigUTB, q3format.Q3ConfigUTBFinal, q3format.Q3ConfigDerived} {
+	for _, tuple := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3ConfigUTB, q3format.Q3ConfigUTBFinal, q3format.Q3ConfigCheckpointConsent} {
 		cfg, err := q3format.ConfigOf(genesis, tuple)
 		if err != nil {
 			return none, err

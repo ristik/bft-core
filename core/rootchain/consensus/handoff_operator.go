@@ -675,13 +675,15 @@ func (x *ConsensusManager) refuseRootChangeWhileAckPending(state *abdrc.StateMsg
 }
 
 // refuseUncoupledCommitteeChange is the planner's early refusal of what block validation refuses authoritatively
-// (storage.verifyFreezeAssignment): a root-only handoff that changes the committee on a chain that requires coupling.
+// (storage.verifyFreezeAssignment): a root-only handoff without the required registry or coupling evidence.
 func (x *ConsensusManager) refuseUncoupledCommitteeChange(old, next *types.RootTrustBaseV1, state *abdrc.StateMsg, parent []byte) error {
-	_, installed, err := x.installedEVMFromState(state, parent, true)
-	if err != nil || !trust.CouplingRequired(installed) {
-		// An unavailable configuration is not a reason to refuse here: the planner is only the early refusal, and block
-		// validation (which always has the installed configuration) decides.
-		return nil
+	standingRequired := x.blockStore().DerivedRules()
+	if !standingRequired {
+		_, installed, err := x.installedEVMFromState(state, parent, true)
+		if err != nil || !trust.CouplingRequired(installed) {
+			// Block validation checks the certified configuration if it is unavailable here.
+			return nil
+		}
 	}
 	oldRoot, err := rootMembers(old.RootNodes)
 	if err != nil {
@@ -692,6 +694,9 @@ func (x *ConsensusManager) refuseUncoupledCommitteeChange(old, next *types.RootT
 		return err
 	}
 	if !assignment.SameCommittee(oldRoot, nextRoot) {
+		if standingRequired {
+			return errors.Join(ErrHandoffApproval, trust.ErrStandingConsent)
+		}
 		return errors.Join(ErrHandoffApproval, trust.ErrCoupling)
 	}
 	return nil
@@ -732,6 +737,10 @@ func (x *ConsensusManager) buildAssignmentCandidate(old, next *types.RootTrustBa
 func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, next *types.RootTrustBaseV1, predecessor []byte, attempt uint64,
 	state *abdrc.StateMsg, proposal *assignment.Proposal) ([]byte, [32]byte, error) {
 	var none [32]byte
+	derived := x.blockStore().DerivedRules()
+	if derived && proposal.Kind != assignment.KindRecovery {
+		return nil, none, errors.Join(ErrHandoffApproval, trust.ErrStandingConsent)
+	}
 	oldRoot, err := rootMembers(old.RootNodes)
 	if err != nil {
 		return nil, none, err
@@ -803,7 +812,7 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, 
 	if err := assignment.VerifyInstalledWith(rules, candidate, succ, installed, oldRoot); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
-	if x.blockStore().DerivedRules() {
+	if derived {
 		if err := assignment.CheckMemberCeiling(candidate, installed); err != nil {
 			return nil, none, errors.Join(ErrHandoffApproval, err)
 		}

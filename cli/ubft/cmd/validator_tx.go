@@ -151,7 +151,7 @@ func (f *txFlags) checkEnrollment(ctx context.Context, w io.Writer, v *loadedVal
 func (f *txFlags) add(cmd *cobra.Command) {
 	f.validatorFlags.add(cmd)
 	cmd.Flags().BoolVar(&f.DryRun, "dry-run", false, "build, decode and simulate the transactions, send nothing")
-	cmd.Flags().DurationVar(&f.Wait, "wait", 2*time.Minute, "how long to wait for each receipt")
+	cmd.Flags().DurationVar(&f.Wait, "wait", 2*time.Minute, "how long to wait for each receipt (with `exit --check-stop`: keep asking for this long; the flag is not passed, one check)")
 	cmd.Flags().StringVar(&f.RetiredRootKeys, "retired-root-keys", "", "the release's published retired-root-keys.json: refuse a root signing key of an earlier root history (a root key signs one root history only, #1297); apply and rotate default to "+releaseRetiredRootKeys+" under the validator home when it exists")
 	cmd.Flags().BoolVar(&f.NoRetiredRootKeys, "no-retired-root-keys", false, "apply and rotate: do not read the release's shipped retired-root-keys list (an explicit --retired-root-keys is still checked)")
 }
@@ -581,7 +581,7 @@ func ownerAction(cmd *cobra.Command, f *txFlags, choose func(id uint64, state ui
 func validatorExitCmd(base *baseFlags) *cobra.Command {
 	f := &txFlags{validatorFlags: validatorFlags{baseFlags: base}}
 	var check bool
-	var root, execution string
+	var stop stopFlags
 	cmd := &cobra.Command{
 		Use:   "exit",
 		Short: "Leave the committee (PoaElection.requestExit), or withdraw an application not yet admitted (withdrawApplication)",
@@ -592,7 +592,12 @@ withdrawn instead. Other states cannot be left by the owner: an Admitted, Joinin
 (ModuleAction Remove).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if check {
-				return checkStop(cmd, strings.TrimRight(root, "/"), execution)
+				// one check unless the operator asks to keep looking: `exit --wait` is the receipts' bound otherwise
+				var wait time.Duration
+				if cmd.Flags().Changed("wait") {
+					wait = f.Wait
+				}
+				return stopReport(cmd, &f.validatorFlags, stop, wait)
 			}
 			return ownerAction(cmd, f, func(id uint64, state uint8) (string, string, error) {
 				switch state {
@@ -614,9 +619,11 @@ withdrawn instead. Other states cannot be left by the owner: an Admitted, Joinin
 		},
 	}
 	f.add(cmd)
-	cmd.Flags().BoolVar(&check, "check-stop", false, "send nothing: check that this validator has left and the next committee no longer needs its nodes; needs --root-rpc and --execution")
-	cmd.Flags().StringVar(&root, "root-rpc", "", "with --check-stop: this validator's own root RPC")
-	cmd.Flags().StringVar(&execution, "execution", "", "with --check-stop: this validator's own execution RPC")
+	cmd.Flags().BoolVar(&check, "check-stop", false, "send nothing: report whether this validator may stop, or what it is waiting for; needs --root-rpc, --execution and --trust-base (or the config's rootRpc, executionRpc and trustBase), and the public `rpc` with this validator's identity for its join record. The answer is \"safe\" only when the validator has left the installed root and shard committees (its VR registration names the ids the decision used, and the certified configuration lists neither of its two bindings), the successor epoch is certified (its first root QC, and a shard round under the successor configuration), and no duty of this validator is open")
+	cmd.Flags().StringVar(&stop.RootRPC, "root-rpc", "", "with --check-stop: this validator's own root RPC (or the config's rootRpc)")
+	cmd.Flags().StringVar(&stop.ExecutionRPC, "execution", "", "with --check-stop: this validator's own execution RPC (or the config's executionRpc)")
+	cmd.Flags().StringVar(&stop.TrustBase, "trust-base", "", "with --check-stop: the trust base file this validator was installed with; every later epoch's trust base is derived from it and verified rung by rung, so no endpoint can substitute the certificate's trust (or the config's trustBase)")
+	cmd.Flags().StringVar(&stop.ShardNode, "shard-node", "", "with --check-stop: this validator's shard node id, only to confirm the configured EVM key's node (a different id is refused: the certified configuration is not asked about an id the validator does not own)")
 	return cmd
 }
 

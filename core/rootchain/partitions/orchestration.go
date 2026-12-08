@@ -855,7 +855,8 @@ func (o *Orchestration) AcknowledgedIdentities(partitionID types.PartitionID, sh
 			if err != nil {
 				return ErrDerivedConflict
 			}
-			c, err := assignment.DecodeCandidate(p.Preimage)
+			// the committed codec of the provenance: a standing-consent primary is not an evmassign v5 encoding
+			c, err := assignment.DecodeCommittedCandidate(p.Preimage)
 			if err != nil {
 				return ErrDerivedConflict
 			}

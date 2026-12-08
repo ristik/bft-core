@@ -11,6 +11,9 @@ FINAL_HANDOFF = '--final-handoff-endorsement'
 SUCCESSOR_DERIVATION = '--successor-derivation'
 # (protocol revision, vote codec, signing scheme) from the runtime's manifest.
 TUPLES = {None: (3, 3, 2), FINAL_HANDOFF: (3, 4, 2), SUCCESSOR_DERIVATION: (4, 4, 2)}
+# The quorum profile a manifest names: revision 4 exists only as the amended tuple (checkpoint commitments with standing consent); a manifest of the
+# pre-amendment revision 4 ("D3", omitted) is refused, and an older tuple names none.
+PROFILES = {None: None, FINAL_HANDOFF: None, SUCCESSOR_DERIVATION: 'D3-checkpoint-consent-v1'}
 
 
 def add_rule_args(parser):
@@ -41,6 +44,8 @@ def manifest_pin(path, genesis_id, rule):
     pin = derived.get('protocolConfigId')
     if got != TUPLES[rule] or any(type(value) is not int for value in got):
         raise ValueError(f'UTB manifest protocol tuple {got!r} differs from the selected tuple {TUPLES[rule]!r}')
+    if derived.get('quorumProfile') != PROFILES[rule]:
+        raise ValueError(f'UTB manifest quorum profile {derived.get("quorumProfile")!r} differs from the selected tuple\'s {PROFILES[rule]!r}')
     if (derived.get('utbGenesisEntryId') != genesis_id or not isinstance(pin, str) or
             not re.fullmatch(r'0x[0-9a-f]{64}', pin)):
         raise ValueError('invalid UTB manifest identity for this genesis')

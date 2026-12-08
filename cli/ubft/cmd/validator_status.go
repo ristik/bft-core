@@ -111,6 +111,8 @@ type validatorStatusReport struct {
 	UpgradeRequired []statusUpgrade `json:"upgradeRequired,omitempty"`
 	// Unknown lists every read that failed; status then exits with an error after printing what it could read.
 	Unknown []string `json:"unknown,omitempty"`
+	// Stop is the leaving answer of `status --stop-check` (#1505): safe to stop the nodes, or what it waits for. Nil unless asked for.
+	Stop *stopVerdict `json:"safeToStop,omitempty"`
 }
 
 // statusUpgrade is a schedule entry this binary cannot support.
@@ -145,6 +147,10 @@ type validatorStatusFlags struct {
 	Custody     string
 	RootMetrics string
 	Thresholds  statusThresholds
+	// StopCheck asks the leaving question (#1505); it reads the validator's own root (--root-rpc or the config's rootRpc) and execution
+	// (--execution or the config's executionRpc). ShardNode overrides the shard node id its check uses.
+	StopCheck bool
+	Stop      stopFlags
 }
 
 func validatorStatusCmd(base *baseFlags) *cobra.Command {
@@ -181,6 +187,11 @@ func validatorStatusCmd(base *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&f.ExitCode, "exit-code", false, "exit with the verdict: 0 ok, 1 warning, 2 critical, 3 unknown (a read failed); for scripts and alerting. Without it status exits 0 unless a read failed")
 	cmd.Flags().StringVar(&f.Custody, "custody", "", "PoS generation: the custody contract (holder 0) whose recordCursor is read with the other record counters")
 	cmd.Flags().StringVar(&f.RootMetrics, "root-metrics", "", "the root's metrics URL (http://host:port/api/v1/metrics): its projected-record count joins the record counters")
+	cmd.Flags().BoolVar(&f.StopCheck, "stop-check", false, "add the leaving answer: whether this validator's nodes may be stopped, or what it is waiting for (needs --root-rpc, --execution and --trust-base, or the config's rootRpc, executionRpc and trustBase; the join record comes from this report's own VR read)")
+	cmd.Flags().StringVar(&f.Stop.RootRPC, "root-rpc", "", "with --stop-check: this validator's own root RPC (or the config's rootRpc)")
+	cmd.Flags().StringVar(&f.Stop.ExecutionRPC, "execution", "", "with --stop-check: this validator's own execution RPC (or the config's executionRpc)")
+	cmd.Flags().StringVar(&f.Stop.TrustBase, "trust-base", "", "with --stop-check: the trust base file this validator was installed with (or the config's trustBase); the chain is verified from it")
+	cmd.Flags().StringVar(&f.Stop.ShardNode, "shard-node", "", "with --stop-check: this validator's shard node id, only to confirm the configured EVM key's node")
 	f.Thresholds.add(cmd)
 	return cmd
 }
@@ -401,6 +412,29 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 
 	r.readActivations(ctx, vr)
 
+	if f.StopCheck {
+		root, execution, pin, err := stopEndpoints(&f.validatorFlags, f.Stop)
+		if err != nil {
+			return nil, err
+		}
+		p := stopParticipantOf(&f.validatorFlags, f.Stop.ShardNode)
+		join := func(ctx context.Context) (stopJoin, error) {
+			if id == 0 {
+				return stopJoin{}, errors.New("this validator's identity is unknown, so its join record cannot be read (set \"id\" in the config or pass --id)")
+			}
+			idn, err := vr.Identity(ctx, id)
+			if err != nil {
+				return stopJoin{}, fmt.Errorf("VR identity %d: %w", id, err)
+			}
+			if !idn.Known() {
+				return stopJoin{}, fmt.Errorf("VR has no identity %d", id)
+			}
+			return stopJoinOf(id, idn), nil
+		}
+		v := checkStopOnce(ctx, httpStopSources(root, execution, stopTrustFrom(pin, root), p, join), p)
+		r.Stop = &v
+	}
+
 	// sync: the public endpoint's head, and this validator's own ureth against it
 	n, ts, err := blockInfo(ctx, ch.rpc, hexutil.EncodeUint64(head)) // the pinned block, so the public head and VR's state are one point
 	if err != nil {
@@ -555,6 +589,10 @@ func (r *validatorStatusReport) text(w io.Writer) {
 	fmt.Fprintf(w, "clock: progress %d, UC time %d, epoch started at progress %d; root records %d of %d imported\n", r.Progress, r.UcTime, r.EpochStart,
 		r.RecordCursor, r.RecordCount)
 	fmt.Fprintf(w, "next boundary: %s\n", r.NextBoundary)
+	if r.Stop != nil {
+		fmt.Fprint(w, "stop: ")
+		_ = r.Stop.text(w)
+	}
 	if !r.ScheduleKnown {
 		fmt.Fprintln(w, "activation schedule: unknown")
 	} else if len(r.Activations) == 0 {

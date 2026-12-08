@@ -595,6 +595,14 @@ class Rehearsal:
         import vr_recover
         vr_recover.vr_pos_publish(self)
 
+    def vr_silent_successor(self):
+        import vr_standing_rehearsal
+        vr_standing_rehearsal.run(self)
+
+    def vr_post_abort(self):
+        import vr_standing_rehearsal
+        vr_standing_rehearsal.run(self, abort=True)
+
     def vr_late_joiner(self):
         """#1309: a joiner's shard node restored from an epoch-1 pin after two root handoffs, as the validator container starts it, then restarted (vr_late_joiner.py)."""
         import vr_late_joiner
@@ -1237,7 +1245,7 @@ class Rehearsal:
         files = self.activation_bundles(min(status.get('lineageEpoch') or 1, self.target - 1))
         report = json.loads(self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'advance-with-proof', *operator,
                                          *[a for f in files for a in ('--proof', f'/network/handoff/{f.name}')],
-                                         '--out', '/authority/client.cred', '--client-socket', '/authority/client.sock'))
+                                         '--out', '/authority/client/client.cred', '--client-socket', '/authority/client/client.sock'))
         status = json.loads(self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'status', *operator))
         self.expect(not report.get('retired') and status.get('rootEpoch') == self.target, f'authority {i} verified the activation and holds root epoch {self.target}',
                     str(report)[:300])
@@ -1401,16 +1409,16 @@ class Rehearsal:
             pinned = json.loads(self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'status', *operator)).get('lineagePinned')
             if pinned:
                 # bft-core#1085: a generated authority verifies the activation itself (its operator-trusted advance is a recovery policy it was not started with)
-                shutil.copy(auth / 'client.cred', auth / f'client.cred.pre-epoch-{self.target}')   # kept for pos-stale
-                os.chmod(auth / f'client.cred.pre-epoch-{self.target}', 0o600)
+                shutil.copy(auth / 'client' / 'client.cred', auth / 'client' / f'client.cred.pre-epoch-{self.target}')   # kept for pos-stale
+                os.chmod(auth / 'client' / f'client.cred.pre-epoch-{self.target}', 0o600)
                 self.advance_with_proof(i, operator)
                 self.compose('start', f'shard{i}')
                 continue
             self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'advance-epoch', *operator, '--trust-base', f'/network/handoff/trust-base-epoch{self.target}.json',
                          '--shard-conf', f'/network/handoff/shard-conf-{shard_epoch}.json')
-            shutil.copy(auth / 'client.cred', auth / f'client.cred.pre-epoch-{self.target}')   # kept for pos-stale; a credential, so only in the entity's own auth directory
-            os.chmod(auth / f'client.cred.pre-epoch-{self.target}', 0o600)
-            self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'replace-session', *operator, '--out', '/authority/client.cred')
+            shutil.copy(auth / 'client' / 'client.cred', auth / 'client' / f'client.cred.pre-epoch-{self.target}')   # kept for pos-stale; a credential, so only in the entity's own auth directory
+            os.chmod(auth / 'client' / f'client.cred.pre-epoch-{self.target}', 0o600)
+            self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'replace-session', *operator, '--out', '/authority/client/client.cred')
             self.compose('start', f'shard{i}')
         # 13 paid work at the new epoch
         self.wait('the public gateway is healthy', lambda: self.http(PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 300)
@@ -1528,7 +1536,7 @@ class Rehearsal:
         # runs 40084120471 and 40085267112: an authority started at the genesis scope refused both orders (advance-epoch: signing-enrollment-incomplete; complete-enrollment:
         # signing-context-mismatch). It starts at the successor scope now (joiner.set_scope), so its enrollment states the activated shard configuration directly
         step('complete-enrollment', 'complete-enrollment', *operator, '--shard-conf', f'/network/handoff/shard-conf-{shard_epoch}.json')
-        rc = step('replace-session', 'replace-session', *operator, '--out', '/authority/client.cred')
+        rc = step('replace-session', 'replace-session', *operator, '--out', '/authority/client/client.cred')
         step('status after', 'status', *operator)
         self.keep_redacted(self.evh() / f'joiner-authority-{i}.log', '\n'.join(log))
         self.expect(rc == 0, f'the joiner\'s authority {i} advanced, enrolled and issued its session', log[-1][-400:])
@@ -1812,7 +1820,7 @@ class Rehearsal:
                 path = net / 'handoff' / f'q3-bundle-{epoch}.cbor'
                 self.expect(path.is_file(), f'the activation bundle of epoch {epoch} was kept by pos-advance', str(path))
                 report = json.loads(self.exec_in('authority1', 'ubft', 'signing-authority', 'advance-with-proof', *operator, '--proof', f'/network/handoff/{path.name}',
-                                                 '--out', '/authority/client.cred', '--client-socket', '/authority/client.sock'))
+                                                 '--out', '/authority/client/client.cred', '--client-socket', '/authority/client/client.sock'))
                 (self.evh() / f'replay-proof-{epoch}.json').write_text(json.dumps(report, indent=1) + '\n')
                 steps = report.get('steps') or []
                 self.expect(len(steps) == 1 and steps[0].get('Replay') and not steps[0].get('Advanced') and not report.get('sessionIssued'),
@@ -1821,9 +1829,9 @@ class Rehearsal:
                 self.expect(replayed == before, f'the replay of epoch {epoch} leaves the scope and the generation as they were', f'{before} -> {replayed}')
         # (2) the old client credential
         auth = self.gen / 'validator1' / 'auth'
-        old, current = auth / 'client.cred.pre-epoch-2', auth / 'client.cred'
+        old, current = auth / 'client' / 'client.cred.pre-epoch-2', auth / 'client' / 'client.cred'
         self.expect(old.is_file(), 'the pre-advance credential was kept (run pos-advance first)')
-        shutil.copy(current, auth / 'client.cred.epoch-2')
+        shutil.copy(current, auth / 'client' / 'client.cred.epoch-2')
         self.compose('stop', 'shard1')
         shutil.copy(old, current)
         started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')   # sub-second: a whole-second stamp reaches back to lines of the same second
@@ -1836,7 +1844,7 @@ class Rehearsal:
         self.expect(len(fenced) > 0, 'the authority fences the old client session: the shard node reads signing-session-fenced and abstains', f'{len(fenced)} of {len(logs.splitlines())} log lines are signing-session-fenced' if fenced else f'{len(logs.splitlines())} log lines, none fenced')
         # put the current credential back: the entity signs again, and the fence is not in the log after the restart
         self.compose('stop', 'shard1')
-        shutil.copy(auth / 'client.cred.epoch-2', current)
+        shutil.copy(auth / 'client' / 'client.cred.epoch-2', current)
         restored = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')   # sub-second: a whole-second stamp reaches back to lines of the same second
         self.compose('start', 'shard1')
         receipt = json.loads(self.send_via_gateway('0x' + '55' * 20))
@@ -2118,6 +2126,7 @@ Rehearsal.pos_reject = pos_reject.pos_reject   # the automatic RejectResult (#85
 POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-rewards', 'pos_rewards'), ('pos-joiner', 'pos_joiner'), ('pos-election', 'pos_election'), ('pos-reject', 'pos_reject'), ('pos-proposal', 'pos_proposal'), ('pos-abort', 'pos_abort'), ('pos-propose', 'pos_propose'), ('pos-too-late', 'pos_too_late'), ('pos-install', 'pos_install'), ('pos-advance', 'pos_advance'), ('pos-join-heavy', 'pos_join_heavy'), ('pos-restore-repeat', 'pos_restore_repeat'), ('pos-join-signs', 'pos_join_signs'), ('pos-restart', 'pos_restart'), ('pos-stale', 'pos_stale'), ('pos-handoff-2', 'pos_handoff_2'), ('pos-restart-2', 'pos_restart_2'), ('pos-recreate', 'pos_recreate'), *pos_crash.STAGES, ('pos-resources', 'pos_resources'), ('pos-owner', 'pos_owner'))
 POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
 # Stages of the package built with --utb (the signed trust-base history, either aggregator): not in the hosted-runner rehearsal, whose package is the one without it. They run after the PoS stages.
+VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))
 UTB_STAGES = (('utb-live', 'utb_live'),)
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
 VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'))
@@ -2149,9 +2158,9 @@ def main():
     r.recover_index = a.vr_recover_validator
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
-    # These stages drive specific proof submissions and finalizer timings themselves.
-    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES})
-    ordered = STAGES + POS_STAGES + VR_STAGES + UTB_STAGES
+    # These stages either drive publication themselves or exercise the standing-consent hook alone.
+    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
+    ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + UTB_STAGES
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
@@ -2159,6 +2168,8 @@ def main():
         unsupported = (set(wanted) & POS_STAGE_NAMES) - {'pos-smoke', 'pos-observe'}
         if unsupported:
             p.error(f'legacy PoS stages are unavailable for VR: {sorted(unsupported)}')
+    if {name for name, _ in VR_STANDING_STAGES} <= set(wanted):
+        p.error('run the two standing-consent stages on separate fresh generations')
     if 'vr-pos-advance' in wanted:
         r.target = a.vr_target_epoch
     code = 0

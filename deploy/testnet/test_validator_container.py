@@ -339,7 +339,7 @@ class ValidatorContainer(unittest.TestCase):
             (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config,
                 'protocol_revision': 4}}))
             manifest = release/utb_protocol.MANIFEST
-            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v1',
                        'protocolConfigId': config, 'utbGenesisEntryId': genesis}
             manifest.write_text(json.dumps({'derived': derived}))
             pins = {'utb_genesis_id': genesis, 'utb_protocol_config_id': config}
@@ -1215,7 +1215,9 @@ class VRRecoverStage(unittest.TestCase):
         self.assertIn('./validator4/recover-2/auth/pop:/pop:ro', services['root4']['volumes'])
         shard = services['shard4']
         self.assertEqual({v.split(':')[1]: v.split(':')[0] for v in shard['volumes']}['/state'], './validator4/recover-2/evm')
-        self.assertIn('./validator4/recover-2/auth:/authority', shard['volumes'])
+        self.assertIn('./validator4/recover-2/auth/client:/authority/client', shard['volumes'], 'the client endpoint only (#1554 review)')
+        self.assertIn('./validator4/recover-2/auth/pop:/authority/pop', shard['volumes'], 'the note that it can vote, where the root reads it')
+        self.assertNotIn('/authority', [v.split(':')[1] for v in shard['volumes']])
         self.assertIn('./validator4/recover-2/archive:/archive', shard['volumes'])
         follow = shard['entrypoint'][shard['entrypoint'].index('--follow-source') + 1].split(',')
         self.assertEqual(follow, [f'/dns4/shard{j}/tcp/9000/p2p/16Uiu2evm{j}' for j in (1, 2, 3)])
@@ -1510,7 +1512,8 @@ class LeavingValidator(unittest.TestCase):
                     else:
                         validator.leave(a, {})
                     self.assertEqual(run.call_args.args[0], ['ubft', 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT,
-                                                             '--execution', validator.EXECUTION])
+                                                             '--execution', validator.EXECUTION, '--trust-base',
+                                                             str(validator.RELEASE/'trust-base.json')])
                     self.assertEqual(streamed.called, claim, 'the check alone sends no transaction')
                     stop = any(validator.STOP_CONTAINERS in str(c.args[0]) for c in printed.call_args_list if c.args)
                     self.assertEqual(stop, rc == 0)

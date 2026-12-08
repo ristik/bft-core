@@ -47,6 +47,37 @@ func TestRegistrationPolicyFile(t *testing.T) {
 	require.Error(t, read(strings.Replace(policyJSON(""), `0x`+strings.Repeat("11", 32), `0x11`, 1)), "short network")
 }
 
+// The optional standing section pins the standing deployment of the same VR deployment and lists the standing offers.
+func TestRegistrationPolicyFileStandingSection(t *testing.T) {
+	standing := `,"standing":{"rootNetwork":3,"rootGenesis":"0x` + strings.Repeat("22", 32) + `","custody":"0x00000000000000000000000000000000000000c1",` +
+		`"election":"0x00000000000000000000000000000000000000e1","authorized":[{"action":"enroll","owner":"0x00000000000000000000000000000000000000aa",` +
+		`"id":4,"custodyGeneration":1,"version":1,"nonce":0,"rootNodeId":"r","rootKey":"` + policyKey + `","payee":"0x00000000000000000000000000000000000000bb"}]}}`
+	write := func(content string) string {
+		p := filepath.Join(t.TempDir(), "policy.json")
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+		return p
+	}
+	body := strings.TrimSuffix(policyJSON(""), "}") + standing
+	got, err := readRegistrationPolicy(write(body))
+	require.NoError(t, err)
+	require.NotNil(t, got.Standing)
+	require.Equal(t, uint64(3), got.Standing.RootNetwork)
+	require.Equal(t, vrword.Word(got.Deployment.Network), got.Standing.Network)
+	require.Equal(t, got.Deployment.Registry, got.Standing.Registry)
+	require.Equal(t, [20]byte{19: 0xe1}, [20]byte(got.Standing.Election))
+	require.Len(t, got.StandingAuthorized, 1)
+	require.Equal(t, vrregistration.StandingEnroll, got.StandingAuthorized[0].Action)
+	require.EqualValues(t, 4, got.StandingAuthorized[0].ID)
+
+	_, err = readRegistrationPolicy(write(strings.Replace(body, `"action":"enroll"`, `"action":"pause"`, 1)))
+	require.Error(t, err, "pause is the owner's own transaction, not a service-key statement")
+	_, err = readRegistrationPolicy(write(strings.Replace(body, `"rootGenesis":"0x`+strings.Repeat("22", 32), `"rootGenesis":"0x22`, 1)))
+	require.Error(t, err, "short root genesis")
+	nopolicy, err := readRegistrationPolicy(write(policyJSON("")))
+	require.NoError(t, err)
+	require.Nil(t, nopolicy.Standing)
+}
+
 // A config naming both holders of the EVM key is refused.
 func TestValidatorConfigRefusesBothEVMHolders(t *testing.T) {
 	home := t.TempDir()
@@ -152,4 +183,38 @@ func readConfigWithAuthority(t *testing.T, home, sock, cred, info string) valida
 	c.EVMKeys = ""
 	c.EVMAuthority = &evmAuthorityConfig{Socket: sock, Credential: cred, NodeInfo: info}
 	return c
+}
+
+// #1555 review: the EVM transport key file is one of init's files: it may not be the config or another role's file, and an aliased
+// --force run overwrites nothing.
+func TestValidatorInitRefusesATransportKeyFileSharedWithAnotherRole(t *testing.T) {
+	dir := t.TempDir()
+	transport := filepath.Join(dir, "transport-keys.json")
+	_, _, err := ensureKeyConf(transport)
+	require.NoError(t, err)
+	kc, err := readKeyConf(transport)
+	require.NoError(t, err)
+	node, err := kc.NodeID()
+	require.NoError(t, err)
+	k, err := ethcrypto.GenerateKey()
+	require.NoError(t, err)
+	ni, err := json.Marshal(&types.NodeInfo{NodeID: node.String(), SigKey: ethcrypto.CompressPubkey(&k.PublicKey), Stake: 1})
+	require.NoError(t, err)
+	info := filepath.Join(dir, "node-info.json")
+	require.NoError(t, os.WriteFile(info, ni, 0o600))
+	cred := filepath.Join(dir, "operator.cred")
+	require.NoError(t, os.WriteFile(cred, []byte(strings.Repeat("ab", 32)), 0o600))
+	auth := []string{"--evm-authority-socket", filepath.Join(dir, "op.sock"), "--evm-authority-credential", cred, "--evm-authority-node-info", info}
+	home := t.TempDir()
+	out, err := runValidator(t, home, append([]string{"init", "--rpc", "http://127.0.0.1:1", "--evm-transport-keys", transport}, auth...)...)
+	require.NoError(t, err, out)
+	before, err := os.ReadFile(transport)
+	require.NoError(t, err)
+	_, err = runValidator(t, home, append([]string{"init", "--rpc", "http://127.0.0.1:1", "--force", "--evm-transport-keys", transport, "--validator-config", transport}, auth...)...)
+	require.ErrorContains(t, err, "the validator config and the EVM shard node transport keys are the same file")
+	after, err := os.ReadFile(transport)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "the transport key file is not overwritten")
+	_, err = runValidator(t, home, append([]string{"init", "--rpc", "http://127.0.0.1:1", "--force", "--evm-transport-keys", transport, "--operator-key", transport}, auth...)...)
+	require.ErrorContains(t, err, "are the same file")
 }

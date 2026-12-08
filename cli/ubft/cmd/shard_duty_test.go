@@ -80,11 +80,17 @@ func TestAShardNodesNoteSpeaksForItWhileItIsDown(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	started := func() bool { return true }
 	complete := func() error { return nil }
-	for name, popDir := range map[string]string{"one directory": "", "the root sees only the possession-proof directory": "pop"} {
+	for name, layout := range map[string]struct{ popDir, clientDir string }{
+		"one directory": {}, "the root sees only the possession-proof directory": {popDir: "pop"},
+		// #1554: the shard container sees only the authority's client directory (and the possession-proof one beside it, to leave its note)
+		"the shard node's endpoint in the client directory": {popDir: "pop", clientDir: "client"},
+	} {
+		popDir := layout.popDir
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			require.NoError(t, os.MkdirAll(filepath.Join(dir, popDir), 0o700))
-			client, pop := filepath.Join(dir, "client.sock"), filepath.Join(dir, popDir, "pop.sock")
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, layout.clientDir), 0o700))
+			client, pop := filepath.Join(dir, layout.clientDir, "client.sock"), filepath.Join(dir, popDir, "pop.sock")
 			shard := healthServer(t, nil)
 			down := "http://127.0.0.1:1"
 			duty := func(rpc string) error {

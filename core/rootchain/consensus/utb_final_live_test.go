@@ -117,12 +117,15 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 		weights []uint64
 		timeout uint64 // the old epoch has timed out through this round when the roots start
 		derived bool   // protocol revision 4
+		amended bool   // the amended revision 4: the entry commits to the checkpoint descriptor
 		age     uint64 // seconds since the final handoff
 	}{"weights 6,1,1,1": {}, "weights 3,2,2,2": {weights: []uint64{3, 2, 2, 2}}, "endorsed in rounds after the successor's start": {timeout: 40},
-		"revision 4": {derived: true}, "revision 4, three weeks after the handoff": {derived: true, age: 21 * 24 * 3600}, "revision 4, endorsed in rounds after the successor's start": {derived: true, timeout: 40}} {
+		"revision 4": {derived: true}, "revision 4, three weeks after the handoff": {derived: true, age: 21 * 24 * 3600}, "revision 4, endorsed in rounds after the successor's start": {derived: true, timeout: 40},
+		"amended revision 4": {amended: true}, "amended revision 4, weights 3,2,2,2": {amended: true, weights: []uint64{3, 2, 2, 2}},
+		"amended revision 4, endorsed in rounds after the successor's start": {amended: true, timeout: 40}} {
 		t.Run(name, func(t *testing.T) {
 			fetch := &peerFetch{replicas: map[peer.ID]*q3Replica{}}
-			c := newQ3LiveWith(t, q3fixture.Options{UTBFinal: true, Derived: tc.derived, Weights: tc.weights, Age: tc.age}, func(_ int, r *q3Replica) {
+			c := newQ3LiveWith(t, q3fixture.Options{UTBFinal: true, Derived: tc.derived, Checkpoint: tc.amended, Weights: tc.weights, Age: tc.age}, func(_ int, r *q3Replica) {
 				r.tune = func(p *Parameters) { p.LocalTimeout = time.Second }
 				r.switchFor = func(r *q3Replica) EpochSwitch {
 					return &Q3EpochSwitch{Runtime: r.rt, Bundle: liveEvidence(r), Fetch: fetch.fetch}
@@ -247,10 +250,20 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 }
 
 // Four old roots with a quorum of three: one is gone, and one of the three others has received the certificate that commits the handoff. All three are started
-// to install the next epoch, and none has the package. They go on in the old epoch, make the entry's quorum there, and install.
+// to install the next epoch, and none has the package. They go on in the old epoch, make the entry's quorum there, and install. On the amended revision 4
+// the entry they endorse and install commits to the checkpoint descriptor of H, which each derives from its own executed state after the restart.
 func TestAnInstallRestartOfAllVotersStillInstalls(t *testing.T) {
+	for name, o := range map[string]q3fixture.Options{"revision 3": {UTBFinal: true}, "revision 4": {Derived: true}, "amended revision 4": {Checkpoint: true}} {
+		t.Run(name, func(t *testing.T) {
+			o.UTBFinal, o.Weights = true, []uint64{1, 1, 1, 1}
+			anInstallRestartOfAllVotersStillInstalls(t, o)
+		})
+	}
+}
+
+func anInstallRestartOfAllVotersStillInstalls(t *testing.T, o q3fixture.Options) {
 	fetch := &peerFetch{replicas: map[peer.ID]*q3Replica{}}
-	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true, Weights: []uint64{1, 1, 1, 1}})
+	f := q3fixture.New(t, o)
 	c := committedWithoutEndorsement(t, f, func(i int, r *q3Replica) {
 		r.tune = func(p *Parameters) { p.LocalTimeout = time.Second }
 		r.switchFor = func(r *q3Replica) EpochSwitch {
@@ -267,6 +280,9 @@ func TestAnInstallRestartOfAllVotersStillInstalls(t *testing.T) {
 	for _, i := range old {
 		r := c.replicas[i]
 		require.NoError(t, r.db.StoreHandoffBody(id[:], f.Body.Encode())) // the Freeze it executed retained it
+		if f.Derived {
+			require.NoError(t, r.manager.blockStore().StoreWitness(f.FreezeCompanion)) // and the witness its control names
+		}
 		require.NoError(t, r.rt.Recover(ctx))
 		_, _, _, err := r.manager.Q3ActivationEvidence(2)
 		require.ErrorIs(t, err, ErrQ3EvidenceAbsent)
@@ -280,6 +296,14 @@ func TestAnInstallRestartOfAllVotersStillInstalls(t *testing.T) {
 	}
 	for _, i := range old {
 		requireSwitched(t, c.replicas[i])
+		// the entry the restarted roots endorsed live is the one the fixture derives from H independently: on the amended revision 4 the checkpoint
+		// descriptor's hash, never the body's state summary
+		entry, err := c.replicas[i].manager.utbStore.Entry(2)
+		require.NoError(t, err)
+		unsigned, err := entry.SigBytes()
+		require.NoError(t, err)
+		require.Equal(t, []byte(f.Proof.Endorsement.UTB.Unsigned), unsigned)
+		require.Equal(t, !f.Checkpoint, bytes.Equal(f.Body.StateSummary, entry.StateHash))
 	}
 }
 

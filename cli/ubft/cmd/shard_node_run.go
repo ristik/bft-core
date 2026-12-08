@@ -1610,6 +1610,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				Partition: shardConf.PartitionID, Shard: shardConf.ShardID, AnchorEpoch: trustBases[0].GetEpoch(), AnchorConf: confHash,
 				Trust:   q3Trust.Verified().GetByEpoch,
 				Signing: q3rt.Signing,
+				History: q3rt.History,
 				CheckTerminal: func(ctx context.Context, verified handoffdelivery.Verified) error {
 					_, _, err := authenticateTerminal(ctx, verified)
 					return err

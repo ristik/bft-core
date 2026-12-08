@@ -289,3 +289,119 @@ func TestUTBFinalHistoryNeedsTheEndorsementOfItsOwnEntry(t *testing.T) {
 		}
 	}
 }
+
+// On a chain of the amended revision 4 the history holds the verified body and both proofs but no state at H. It keeps the endorsed entry as an unopened
+// commitment: the 32-byte state field comes from the signed bytes, every other field is derived and compared, the predecessor link included, and the
+// body's state summary never stands in for it. Two activations follow each other; a forged commitment, a wrong field or a summary is refused.
+func TestCheckpointHistoryKeepsTheEndorsedCommitment(t *testing.T) {
+	first := q3fixture.New(t, q3fixture.Options{Checkpoint: true})
+	second := q3fixture.New(t, q3fixture.Options{After: first})
+	require.True(t, second.Checkpoint)
+	require.True(t, first.Protocol().Checkpoint())
+	genesis := first.NewHistory(t)
+	one, err := genesis.VerifyEnvelope(first.Envelope)
+	require.NoError(t, err)
+	two, err := one.VerifyEnvelope(second.Envelope)
+	require.NoError(t, err)
+	chain, err := two.UTBUnsigned()
+	require.NoError(t, err)
+	require.Len(t, chain, 3)
+	for i, fx := range []*q3fixture.Fixture{first, second} {
+		got, err := chain[i+1].SigBytes()
+		require.NoError(t, err)
+		require.Equal(t, []byte(fx.Proof.Endorsement.UTB.Unsigned), got, "the endorsed entry of epoch %d", i+2)
+		require.Len(t, chain[i+1].StateHash, 32)
+		require.NotEqual(t, fx.Body.StateSummary, []byte(chain[i+1].StateHash), "never the body's state summary")
+		id, err := chain[i].EntryID()
+		require.NoError(t, err)
+		require.Equal(t, id[:], []byte(chain[i+1].PreviousEntryID))
+	}
+
+	// the endorsement of another entry: the other fields are derived, so only a commitment can differ, and a commitment the old committee did not sign is
+	// refused by the signatures
+	endorse := func(change func(e *types.RootTrustBaseV2)) q3format.Envelope {
+		var p handoff.OldCommitProof
+		require.NoError(t, types.Cbor.Unmarshal(first.ProofBytes, &p))
+		e := *chain[1]
+		change(&e)
+		unsigned, err := e.SigBytes()
+		require.NoError(t, err)
+		utbCert := *p.Endorsement.UTB
+		utbCert.Unsigned = unsigned
+		endorsement := *p.Endorsement
+		endorsement.UTB = &utbCert
+		p.Endorsement = &endorsement
+		env := first.Envelope
+		env.Links = append([]q3format.Link(nil), env.Links...)
+		l := env.Links[len(env.Links)-1]
+		l.Proof, err = types.Cbor.Marshal(p)
+		require.NoError(t, err)
+		env.Links[len(env.Links)-1] = l
+		return env
+	}
+	for name, change := range map[string]func(e *types.RootTrustBaseV2){
+		"the body's state summary":   func(e *types.RootTrustBaseV2) { e.StateHash = first.Body.StateSummary },
+		"another commitment":         func(e *types.RootTrustBaseV2) { e.StateHash = make([]byte, 32) },
+		"no commitment":              func(e *types.RootTrustBaseV2) { e.StateHash = nil },
+		"a commitment of 31 bytes":   func(e *types.RootTrustBaseV2) { e.StateHash = e.StateHash[:31] },
+		"another activation round":   func(e *types.RootTrustBaseV2) { e.EpochStart++ },
+		"another predecessor":        func(e *types.RootTrustBaseV2) { e.PreviousEntryID = make([]byte, 32) },
+		"another change-record hash": func(e *types.RootTrustBaseV2) { e.ChangeRecordHash = make([]byte, 32) },
+	} {
+		_, err := genesis.VerifyEnvelope(endorse(change))
+		require.ErrorIs(t, err, q3format.ErrActivation, name)
+	}
+}
+
+// The entries UTBUnsigned returns are the caller's: changing the returned tip, its commitment bytes included, changes neither a later export nor the
+// predecessor a genuine next activation is compared with.
+func TestCheckpointHistoryExportsCopies(t *testing.T) {
+	first := q3fixture.New(t, q3fixture.Options{Checkpoint: true})
+	second := q3fixture.New(t, q3fixture.Options{After: first})
+	one, err := first.NewHistory(t).VerifyEnvelope(first.Envelope)
+	require.NoError(t, err)
+	chain, err := one.UTBUnsigned()
+	require.NoError(t, err)
+	tip := chain[len(chain)-1]
+	want, err := tip.SigBytes()
+	require.NoError(t, err)
+	tip.StateHash[0] ^= 0xff
+	tip.PreviousEntryID[0] ^= 0xff
+	tip.RootNodes[0].SigKey[0] ^= 0xff
+	tip.EpochStart++
+	again, err := one.UTBUnsigned()
+	require.NoError(t, err)
+	got, err := again[len(again)-1].SigBytes()
+	require.NoError(t, err)
+	require.Equal(t, want, got, "the history still exports the entry it verified")
+	entry, err := one.UTBEntry(tip.Epoch)
+	require.NoError(t, err)
+	got, err = entry.SigBytes()
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	entry.StateHash[0] ^= 0xff
+	_, err = one.VerifyEnvelope(second.Envelope)
+	require.NoError(t, err, "the next activation extends the entry the history verified")
+}
+
+// UTBEntry reads one epoch: the genesis entry built from its projection, or the entry the history kept when it minted the epoch. It is the entry
+// UTBUnsigned exports for that epoch, for a chain of the checkpoint profile and for one of the final-handoff rule alike, and an unknown epoch is
+// ErrUnknownEpoch.
+func TestUTBEntryIsTheExportedEntryOfOneEpoch(t *testing.T) {
+	for name, o := range map[string]q3fixture.Options{"amended revision 4": {Checkpoint: true}, "revision 3": {UTBFinal: true}} {
+		first := q3fixture.New(t, o)
+		second := q3fixture.New(t, q3fixture.Options{After: first})
+		h, err := first.NewHistory(t).VerifyEnvelope(second.Envelope)
+		require.NoError(t, err, name)
+		chain, err := h.UTBUnsigned()
+		require.NoError(t, err, name)
+		require.Len(t, chain, 3, name)
+		for _, want := range chain {
+			got, err := h.UTBEntry(want.Epoch)
+			require.NoError(t, err, name)
+			require.Equal(t, want, got, "%s: epoch %d", name, want.Epoch)
+		}
+		_, err = h.UTBEntry(4)
+		require.ErrorIs(t, err, q3format.ErrUnknownEpoch, name)
+	}
+}

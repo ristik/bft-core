@@ -962,11 +962,11 @@ class Drive(rehearse.Rehearsal):
         """The entity's client credential before the switch, kept once as client.cred.pre-epoch-N (never overwritten: a rerun after the replace-session would
         otherwise keep the NEW session's credential under the old name)."""
         auth = self.gen / f'validator{i}' / 'auth'
-        kept = auth / f'client.cred.pre-epoch-{self.target}'
+        kept = auth / 'client' / f'client.cred.pre-epoch-{self.target}'
         if kept.exists():
             return
-        tmp = auth / f'.client.cred.pre-epoch-{self.target}.tmp'
-        shutil.copy(auth / 'client.cred', tmp)
+        tmp = auth / 'client' / f'.client.cred.pre-epoch-{self.target}.tmp'
+        shutil.copy(auth / 'client' / 'client.cred', tmp)
         os.chmod(tmp, 0o600)
         os.chown(tmp, 10001, 10001)
         os.rename(tmp, kept)
@@ -998,7 +998,7 @@ class Drive(rehearse.Rehearsal):
             journal.run('advance', enroll, sub=f'{unit}/complete-enrollment')
             def session():
                 stop()
-                self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'replace-session', *OPERATOR, '--out', '/authority/client.cred')
+                self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'replace-session', *OPERATOR, '--out', '/authority/client/client.cred')
                 return {'generation': self.authority_status(i).get('generation')}
             journal.run('advance', session, sub=f'{unit}/replace-session')
             if self.cold_restore:
@@ -1017,7 +1017,7 @@ class Drive(rehearse.Rehearsal):
                 files = self.activation_bundles(min(status.get('lineageEpoch') or 1, self.target - 1))
                 report = json.loads(self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'advance-with-proof', *OPERATOR,
                                                  *[a for f in files for a in ('--proof', f'/network/handoff/{f.name}')],
-                                                 '--out', '/authority/client.cred', '--client-socket', '/authority/client.sock'))
+                                                 '--out', '/authority/client/client.cred', '--client-socket', '/authority/client/client.sock'))
                 status = healthy(self.authority_status(i))
                 self.expect(not report.get('retired') and advanced(status), f'authority {i} verified and holds root epoch {self.target} and shard epoch {shard_epoch}',
                             str(report)[:300])
@@ -1042,7 +1042,7 @@ class Drive(rehearse.Rehearsal):
             status = healthy(self.authority_status(i))
             self.expect(advanced(status), f'authority {i} holds root epoch {self.target} and shard epoch {shard_epoch} before its new session', str(status)[:200])
             stop()
-            self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'replace-session', *OPERATOR, '--out', '/authority/client.cred')
+            self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'replace-session', *OPERATOR, '--out', '/authority/client/client.cred')
             return {'generation': self.authority_status(i).get('generation')}
         journal.run('advance', session, sub=f'{unit}/replace-session')
         journal.run('advance', lambda: self.compose('start', f'shard{i}') and {}, sub=f'{unit}/shard-start')

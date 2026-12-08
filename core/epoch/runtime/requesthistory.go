@@ -367,7 +367,7 @@ func (h *RequestHistory) step(last *storage.RequestActivation, e storage.Verifie
 	if err != nil {
 		return nil, errors.Join(ErrRequestHistory, err)
 	}
-	c, err := assignment.DecodeCandidate(view)
+	c, err := assignment.DecodeCommittedCandidate(view)
 	if err != nil {
 		return nil, errors.Join(ErrRequestHistory, err)
 	}

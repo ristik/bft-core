@@ -1,7 +1,7 @@
 FROM scratch AS go-dependency
 # Empty
 
-FROM golang:1.25-bookworm AS builder
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
 ARG DOCKER_GO_DEPENDENCY=/go-dependency
 
 RUN mkdir -p /target/lib && cp /lib/$(uname -m)-linux-gnu/libgcc_s.so.1 /target/lib/libgcc_s.so.1

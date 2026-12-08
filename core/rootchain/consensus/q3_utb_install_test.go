@@ -2,14 +2,18 @@ package consensus
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
@@ -149,40 +153,116 @@ func TestRetainInstalledUTBForAV2Bundle(t *testing.T) {
 	facts := utb.FromBodyV2(f.Body, f.Proof.Record.ActivationRound)
 
 	x := open()
-	require.NoError(t, x.retainInstalledUTB(1, cfg, f.Proof, facts))
+	require.NoError(t, x.retainInstalledUTB(1, cfg, f.Proof, facts, nil))
 	stored, err := x.utbStore.Entry(2)
 	require.NoError(t, err)
 	want, _ := successor.EntryID()
 	got, _ := stored.EntryID()
 	require.Equal(t, want, got)
 	require.NoError(t, stored.VerifySuccessor(genesis))
-	require.NoError(t, x.retainInstalledUTB(1, cfg, f.Proof, facts), "idempotent")
+	require.NoError(t, x.retainInstalledUTB(1, cfg, f.Proof, facts, nil), "idempotent")
 
 	t.Run("not a UTB epoch: nothing to retain", func(t *testing.T) {
 		y := open()
-		require.NoError(t, y.retainInstalledUTB(1, votesig.Config{Scheme: votesig.SchemeLegacy}, f.Proof, facts))
+		require.NoError(t, y.retainInstalledUTB(1, votesig.Config{Scheme: votesig.SchemeLegacy}, f.Proof, facts, nil))
 		require.EqualValues(t, 1, y.utbStore.Tip().Epoch)
 	})
 	t.Run("another activation round than the record's", func(t *testing.T) {
 		bad := utb.FromBodyV2(f.Body, f.Proof.Record.ActivationRound+1)
 		y := open()
-		require.ErrorIs(t, y.retainInstalledUTB(1, cfg, f.Proof, bad), ErrUTBMismatch)
+		require.ErrorIs(t, y.retainInstalledUTB(1, cfg, f.Proof, bad, nil), ErrUTBMismatch)
 		require.EqualValues(t, 1, y.utbStore.Tip().Epoch)
 	})
 	t.Run("another body", func(t *testing.T) {
 		body := f.Body
 		body.StateSummary = bytes.Repeat([]byte{9}, 32)
 		y := open()
-		require.ErrorIs(t, y.retainInstalledUTB(1, cfg, f.Proof, utb.FromBodyV2(body, f.Proof.Record.ActivationRound)), ErrUTBMismatch)
+		require.ErrorIs(t, y.retainInstalledUTB(1, cfg, f.Proof, utb.FromBodyV2(body, f.Proof.Record.ActivationRound), nil), ErrUTBMismatch)
 	})
 	t.Run("no store", func(t *testing.T) {
-		require.ErrorIs(t, (&ConsensusManager{}).retainInstalledUTB(1, cfg, f.Proof, facts), ErrUTBStoreMissing)
+		require.ErrorIs(t, (&ConsensusManager{}).retainInstalledUTB(1, cfg, f.Proof, facts, nil), ErrUTBStoreMissing)
 	})
 	t.Run("a proof with no endorsement", func(t *testing.T) {
 		p := f.Proof
 		qc := *p.CommitQC
 		qc.UTB = nil
 		p.CommitQC = &qc
-		require.ErrorIs(t, open().retainInstalledUTB(1, cfg, p, facts), ErrUTBMismatch)
+		require.ErrorIs(t, open().retainInstalledUTB(1, cfg, p, facts, nil), ErrUTBMismatch)
 	})
 }
+
+// The amended revision 4: the installer derives the whole successor entry from the verified snapshot of H in the package and compares it with the
+// endorsement before anything is installed; a restart that finds the entry missing derives it again from the journal's package (RestoreVerifiedEpoch).
+func TestCheckpointInstallAndRestoreDeriveTheEntryFromTheSnapshot(t *testing.T) {
+	w := newUTBWorldOf(t, q3fixture.Options{UTBFinal: true, Checkpoint: true})
+	require.True(t, w.history.Protocol().Checkpoint())
+	open := func(t *testing.T) *q3Replica {
+		r := newQ3Replica(t, w.f, w.f.NewNodes[0])
+		r.mustOpen(true) // with its Q3 runtime, which a root of a final-handoff chain always has (bindSigningRule)
+		t.Cleanup(r.close)
+		r.manager.utbStore = w.store(t)
+		require.NotNil(t, r.manager.q3, "the installer knows its chain's profile from the pinned tuple")
+		return r
+	}
+	t.Run("install", func(t *testing.T) {
+		r := open(t)
+		ctx := context.Background()
+		require.NoError(t, r.rt.Recover(ctx))
+		require.NoError(t, r.rt.Activate(ctx, r.bundle()), "the runtime's activation runs the installer")
+		stored, err := r.manager.utbStore.Entry(2)
+		require.NoError(t, err)
+		require.Len(t, stored.StateHash, 32)
+		require.NotEqual(t, w.f.Body.StateSummary, []byte(stored.StateHash), "the descriptor's hash, not the summary")
+		unsigned, err := stored.SigBytes()
+		require.NoError(t, err)
+		require.Equal(t, []byte(w.f.Proof.Endorsement.UTB.Unsigned), unsigned)
+	})
+	t.Run("no snapshot of H", func(t *testing.T) {
+		r := open(t)
+		_, err := r.manager.InstallVerifiedEpoch(w.entry, w.f.Proof, nil, nil)
+		require.ErrorIs(t, err, ErrNoCheckpoint)
+		require.EqualValues(t, 1, r.manager.utbStore.Tip().Epoch, "nothing was retained")
+	})
+	t.Run("restore after a restart", func(t *testing.T) {
+		r := open(t)
+		require.NoError(t, r.manager.RestoreVerifiedEpoch(w.entry, w.f.Proof, w.f.Snapshot, nil))
+		require.EqualValues(t, 2, r.manager.utbStore.Tip().Epoch, "the missing entry is derived again from the package")
+		require.NoError(t, r.manager.RestoreVerifiedEpoch(w.entry, w.f.Proof, w.f.Snapshot, nil), "idempotent")
+		fresh := open(t)
+		require.ErrorIs(t, fresh.manager.RestoreVerifiedEpoch(w.entry, w.f.Proof, nil, nil), ErrNoCheckpoint, "the package's snapshot is needed")
+		require.EqualValues(t, 1, fresh.manager.utbStore.Tip().Epoch)
+	})
+	t.Run("the V2 bundle route", func(t *testing.T) {
+		// the V2 route derives no checkpoint state: on this profile it is refused by name, whatever the bundle, and installs nothing
+		r := open(t)
+		bundle := handoffdelivery.Bundle{Proof: w.f.Proof, Snapshot: w.f.Snapshot, Candidate: w.f.Candidate}
+		require.ErrorIs(t, r.manager.CheckEpochBundle(bundle), ErrLegacyBundleRoute)
+		_, err := r.manager.InstallEpochBundle(bundle)
+		require.ErrorIs(t, err, ErrLegacyBundleRoute)
+		require.EqualValues(t, 1, r.manager.utbStore.Tip().Epoch)
+	})
+	t.Run("one profile for every derivation", func(t *testing.T) {
+		// the entry source takes the profile from the pinned tuple, as the installer does: a handoff state that cannot give the state at H derives
+		// nothing on this profile rather than the body's summary
+		r := open(t)
+		record := w.f.Proof.Record
+		state := &recordOnlyState{record: record, body: w.f.Body.Encode()}
+		_, err := UTBSuccessor{State: state, Previous: r.manager.utbStore.Entry, Profile: r.manager.utbProfile}.entryOf(record, record.OrderedRound, nil)
+		require.ErrorIs(t, err, ErrUTBSuccessor)
+		require.ErrorContains(t, err, "cannot give the state at H")
+	})
+}
+
+// recordOnlyState is a handoff state that holds the committed record and its body, and no executed block.
+type recordOnlyState struct {
+	record handoffstate.OrderedHandoffRecord
+	body   []byte
+}
+
+func (s *recordOnlyState) HandoffCommittedAt(uint64, uint64, []byte) (handoffstate.OrderedHandoffRecord, bool, error) {
+	return s.record, true, nil
+}
+func (s *recordOnlyState) FinalHandoff(*drctypes.BlockData) (handoffstate.OrderedHandoffRecord, bool, error) {
+	return s.record, true, nil
+}
+func (s *recordOnlyState) HandoffBody([]byte) ([]byte, error) { return s.body, nil }

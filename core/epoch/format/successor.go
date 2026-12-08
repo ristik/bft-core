@@ -55,9 +55,22 @@ func SuccessorRoster(b BodyV3, attempt uint64, digest [32]byte, preimage []byte)
 	case sha256.Sum256(preimage) != digest:
 		return ReadinessRoster{}, fmt.Errorf("%w: the candidate is not the committed one", ErrSuccessor)
 	}
-	c, err := assignment.DecodeCommittedCandidate(preimage)
-	if err != nil {
-		return ReadinessRoster{}, errors.Join(ErrSuccessor, err)
+	// The profile pins the codec, never the bytes: on the standing-consent profile a primary is a standing candidate and the exact-K recovery,
+	// which has no standing encoding, is the one committed candidate (assignment.VerifyCommittedKind); no other profile has standing candidates.
+	standing, standingErr := assignment.DecodeStandingCandidate(preimage)
+	c := standing.Candidate
+	switch profile := b.Config.StandingConsent(); {
+	case standingErr == nil && !profile:
+		return ReadinessRoster{}, fmt.Errorf("%w: %w outside the standing-consent profile", ErrSuccessor, assignment.ErrStandingCandidate)
+	case standingErr != nil:
+		c, err = assignment.DecodeCommittedCandidate(preimage)
+		if err != nil {
+			return ReadinessRoster{}, errors.Join(ErrSuccessor, err)
+		}
+		if profile && c.Kind != assignment.KindRecovery {
+			return ReadinessRoster{}, errors.Join(ErrSuccessor, fmt.Errorf("%w: a primary of the standing-consent profile is a standing candidate",
+				assignment.ErrStandingCandidate))
+		}
 	}
 	if len(c.Changes) != 0 {
 		return ReadinessRoster{}, ErrDirectShardChange
@@ -72,7 +85,12 @@ func SuccessorRoster(b BodyV3, attempt uint64, digest [32]byte, preimage []byte)
 		ctx.SuccessorRoot = append(ctx.SuccessorRoot, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
 	slices.SortFunc(ctx.SuccessorRoot, func(x, y trust.RootMember) int { return strings.Compare(x.NodeID, y.NodeID) }) // the canonical order of the body and the candidate
-	succ, err := assignment.VerifyCandidateBinding(c, ctx)
+	var succ *types.PartitionDescriptionRecord
+	if standingErr == nil {
+		succ, err = assignment.VerifyStandingCandidateBinding(standing, ctx)
+	} else {
+		succ, err = assignment.VerifyCandidateBinding(c, ctx)
+	}
 	if err != nil {
 		return ReadinessRoster{}, errors.Join(ErrSuccessor, err)
 	}
