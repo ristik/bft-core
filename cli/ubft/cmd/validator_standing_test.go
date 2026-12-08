@@ -356,3 +356,40 @@ func TestApplyAfterRetirementNeedsConsentForTheNewGeneration(t *testing.T) {
 		require.EqualValues(t, 2, c.Pos.Positions[id].Generation)
 	})
 }
+
+// #1555 review round 3: a journaled offer is settled only once its generation and the live consent check out; a refused run keeps it for
+// the next one.
+func TestApplyKeepsTheJournaledOfferUntilTheConsentChecksOut(t *testing.T) {
+	chain, home, _ := standingNetwork(t)
+	chain.With(func(c *vrfake.Chain) {
+		c.AfterSend = func(c *vrfake.Chain, data []byte) {
+			if bytes.Equal(selector(data), vrclient.StandingABI.Methods["offerStandingBinding"].ID[:4]) {
+				c.HideReceipts = true
+			}
+		}
+	})
+	out, err := runValidator(t, home, "apply", "--wait", "2s")
+	require.Error(t, err, out)
+	require.Equal(t, 2, chain.Sends(), out)
+	// the offer mined, then its consent was paused: the rerun refuses and keeps the journaled offer
+	chain.With(func(c *vrfake.Chain) {
+		c.HideReceipts, c.AfterSend = false, nil
+		c.StandingStates[5].FirstEligible = c.StandingStates[5].Version + 1
+	})
+	before, err := runValidator(t, home, "tx", "status")
+	require.NoError(t, err, before)
+	require.Contains(t, before, "offerStandingBinding")
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "the current offer (version 1) is paused", out)
+	require.Equal(t, 2, chain.Sends())
+	after, err := runValidator(t, home, "tx", "status")
+	require.NoError(t, err, after)
+	require.Contains(t, after, "offerStandingBinding", "the journaled offer is kept")
+	// consent live again: the rerun settles it and goes on
+	chain.With(func(c *vrfake.Chain) { c.StandingStates[5].FirstEligible = 1 })
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	settled, err := runValidator(t, home, "tx", "status")
+	require.NoError(t, err, settled)
+	require.NotContains(t, settled, "offerStandingBinding")
+}

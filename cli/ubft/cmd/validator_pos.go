@@ -154,6 +154,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		}
 		// an earlier run's mined allocation or offer is settled in the journal first (its receipt names the id)
 		var journaledGeneration uint64
+		var journaledOffer *vrclient.Tx // settled only once its generation and the live consent check out (kept for the next run otherwise)
 		if tx, r, _, ok := recoveredCall(s, ch.vr.Registry, "ValidatorRegistry", "allocateStandingId"); ok {
 			if got, named := vrclient.AllocatedStandingID(r, ch.vr.Registry, owner); named && !have {
 				id, have = got, true
@@ -175,11 +176,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			if !have {
 				id, have = offered, true
 			}
-			if !f.DryRun {
-				if err := s.Confirm(ctx, tx); err != nil {
-					return err
-				}
-			}
+			journaledOffer = &tx
 		}
 		if !have {
 			if id, have, err = pendingStandingID(ctx, ch, owner); err != nil {
@@ -211,7 +208,13 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			if err := checkStandingConsent(ctx, ch, id, st, want, generation); err != nil {
 				return err
 			}
-		} else {
+		}
+		if journaledOffer != nil && !f.DryRun {
+			if err := s.Confirm(ctx, *journaledOffer); err != nil {
+				return err
+			}
+		}
+		if !have || st.Version == 0 {
 			if have {
 				fmt.Fprintf(w, "identity %d was allocated to this operator without a binding: offering it\n", id)
 			}

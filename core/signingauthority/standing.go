@@ -136,16 +136,8 @@ func (a *Authority) SignStanding(req StandingRequest) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := r.ValidShape(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrContextMismatch, err)
-	}
-	for _, k := range [][]byte{r.RootKey, r.EVMKey} {
-		if _, err := abcrypto.NewVerifierSecp256k1(k); err != nil {
-			return nil, fmt.Errorf("%w: a key is not a point of the curve", ErrContextMismatch)
-		}
-	}
-	if r.EVMNodeID != a.enroll.NodeID || !bytes.Equal(r.EVMKey, pub) {
-		return nil, fmt.Errorf("%w: the standing offer names another EVM node or key than this authority's", ErrContextMismatch)
+	if err := checkStandingBinding(r, a.enroll.NodeID, pub); err != nil {
+		return nil, err
 	}
 	ok := false
 	for _, x := range a.registration.StandingAuthorized {
@@ -167,6 +159,23 @@ func (a *Authority) SignStanding(req StandingRequest) ([]byte, error) {
 		defer release() // the record and the signature are one decision: another lifetime waits until both are done
 	}
 	return ethSign(hs, digest)
+}
+
+// checkStandingBinding is the binding check SignStanding and StandingReady share: r is well formed, both keys are points of the curve, and its
+// EVM node and key are this authority's enrolled node and key.
+func checkStandingBinding(r vrregistration.Registration, node string, pub []byte) error {
+	if err := r.ValidShape(); err != nil {
+		return fmt.Errorf("%w: %v", ErrContextMismatch, err)
+	}
+	for _, k := range [][]byte{r.RootKey, r.EVMKey} {
+		if _, err := abcrypto.NewVerifierSecp256k1(k); err != nil {
+			return fmt.Errorf("%w: a key is not a point of the curve", ErrContextMismatch)
+		}
+	}
+	if r.EVMNodeID != node || !bytes.Equal(r.EVMKey, pub) {
+		return fmt.Errorf("%w: the standing offer names another EVM node or key than this authority's", ErrContextMismatch)
+	}
+	return nil
 }
 
 // StandingReady answers, without signing, recording or changing anything, whether SignStanding would sign offer o of binding r once the
@@ -198,8 +207,11 @@ func (a *Authority) StandingReady(expect vrregistration.StandingDeployment, o vr
 		return fmt.Errorf("%w: standing action %d", ErrRegistrationDomain, o.Action)
 	case err != nil:
 		return err
-	case r.EVMNodeID != node || !bytes.Equal(r.EVMKey, pub):
-		return fmt.Errorf("%w: the standing offer names another EVM node or key than this authority's", ErrContextMismatch)
+	}
+	if err := checkStandingBinding(r, node, pub); err != nil {
+		return err
+	}
+	switch {
 	case !preFence:
 		return nil
 	case path == "":

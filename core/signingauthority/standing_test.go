@@ -439,6 +439,19 @@ func TestStandingReadyIsWhatSignStandingEnforces(t *testing.T) {
 	require.NoError(t, err)
 	wrongKey.EVMKey = k.PubKey().SerializeCompressed()
 	require.ErrorIs(t, f.a.StandingReady(f.depl, f.req.Offer, wrongKey), ErrContextMismatch)
+	// #1555 review round 3: the binding checks are SignStanding's own: a malformed binding is not ready, whatever the EVM identity
+	for name, mutate := range map[string]func(*vrregistration.Registration){
+		"empty root node":        func(r *vrregistration.Registration) { r.RootNodeID = "" },
+		"root key off the curve": func(r *vrregistration.Registration) { r.RootKey = append([]byte{0x02}, make([]byte, 32)...) },
+		"short root key":         func(r *vrregistration.Registration) { r.RootKey = r.RootKey[:20] },
+	} {
+		bad := f.req.Registration
+		bad.RootKey = append([]byte(nil), bad.RootKey...)
+		mutate(&bad)
+		require.ErrorIs(t, f.a.StandingReady(f.depl, f.req.Offer, bad), ErrContextMismatch, name)
+		_, err := f.a.SignStanding(StandingRequest{Offer: f.req.Offer, Registration: bad})
+		require.Error(t, err, name)
+	}
 	pause := f.req.Offer
 	pause.Action = vrregistration.StandingPause
 	require.ErrorIs(t, f.a.StandingReady(f.depl, pause, f.req.Registration), ErrRegistrationDomain)
