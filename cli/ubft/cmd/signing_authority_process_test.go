@@ -42,16 +42,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/util"
-
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/util"
 )
 
 const (
@@ -71,6 +70,8 @@ func TestMain(m *testing.M) {
 	if job := os.Getenv(saClientJobEnv); job != "" {
 		os.Exit(runSigningClientJob(job))
 	}
+	// the committed generations in testdata were made with the legacy VR builds, which no command selects
+	b1state.AcceptLegacyVRBuildsForTests(true)
 	os.Exit(m.Run())
 }
 

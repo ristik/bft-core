@@ -84,6 +84,15 @@ jobs:
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-independent.json
         env:
           FOUNDRY_THREADS: '4'
+      # the standing-consent (revision 4) ceremony: the same generations with --successor-derivation, whose VR core is the pos16-standing build
+      # measured on its own (measurements/vr-hook-pos16-standing*.json); the aggregator and Prometheus probes ran above
+      - run: >-
+          python3 deploy/testnet/validate-generation.py
+          --ubft pinned-bft/build/ubft --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
+          --pos-contracts pinned-contracts --successor-derivation
+          --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
+        env:
+          FOUNDRY_THREADS: '4'
       - run: docker build -f deploy/testnet/Dockerfile.rpc deploy/testnet -t testnet-rpc:test
       - run: docker run --rm --entrypoint python3 testnet-rpc:test -c 'import gateway; assert "eth_sign" not in gateway.PUBLIC'
       - run: docker run --rm --entrypoint python3 testnet-rpc:test -B /app/liveness_watch.py --help

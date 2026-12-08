@@ -14,6 +14,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -63,6 +64,17 @@ func TestTheVRGenerationIsConsistent(t *testing.T) {
 	env, err := v.profile.HookEnvelopeGas()
 	require.NoError(t, err)
 	require.EqualValues(t, 97_930_571, env)
+}
+
+// Outside the tests that switch them on, the legacy builds are not reviewed: verifying the committed legacy generation is refused.
+func TestANewGenerationCannotSelectALegacyVRBuild(t *testing.T) {
+	v := vrFixtureInput(t) // read while the legacy builds are on: with them off, even its B1 profile's measurement is refused
+	defer b1state.AcceptLegacyVRBuildsForTests(false)()
+	_, err := vrVerify(v)
+	require.ErrorIs(t, err, ErrVRGenesis)
+	require.ErrorContains(t, err, "not a reviewed build")
+	_, err = readVRHookMeasurement(vrTestdata(t, "vr-hook-measurement.json"))
+	require.ErrorContains(t, err, "not a reviewed build", "nor is its measurement read")
 }
 
 func TestVRGenesisRejectsStorageWithoutCode(t *testing.T) {
