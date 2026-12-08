@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
@@ -172,8 +174,8 @@ func TestTheLeaveCheckOutlastsTheServersDeadlines(t *testing.T) {
 }
 
 // The exit command answers only when the root left, its successor epoch is certified, the certified shard configuration no longer lists the
-// shard node but an earlier one did, and the successor shard certified a round under it (#1505). Every trust base comes from the installed file
-// and is verified rung by rung, and both node ids come from this validator's own keys.
+// shard node while the validator's own join record names it, and the successor shard certified a round under it (#1505, #1550). Every trust
+// base comes from the installed file and is verified rung by rung, and both node ids come from this validator's own keys.
 func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "root"), 0o755))
@@ -199,6 +201,12 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 	rootPub, err := rootSigner.Verifier()
 	require.NoError(t, err)
 	rootPubBytes, err := rootPub.MarshalPublicKey()
+	require.NoError(t, err)
+	evmSigner, err := evmKeys.Signer()
+	require.NoError(t, err)
+	evmPub, err := evmSigner.Verifier()
+	require.NoError(t, err)
+	evmPubBytes, err := evmPub.MarshalPublicKey()
 	require.NoError(t, err)
 
 	// the root committee of epoch 1 holds this root and the successor; epoch 2 drops this root
@@ -246,7 +254,7 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 	require.NoError(t, err)
 	oldRaw, err := types.Cbor.Marshal(oldUC)
 	require.NoError(t, err)
-	// epoch 1's configuration listed this validator's shard node, so "not listed now" means "it left" and not "the id is wrong"
+	// epoch 1's configuration listed this validator's shard node: what the check may no longer take as the reason to say "it left".
 	wasMember := &types.PartitionDescriptionRecord{Version: 1, NetworkID: tb1.NetworkID, PartitionID: 8, T2Timeout: 2500 * time.Millisecond, Epoch: 1,
 		Validators: []*types.NodeInfo{{NodeID: shardID.String(), SigKey: make([]byte, 33)}}}
 	// the certified epoch, with the shard node still in its committee
@@ -264,6 +272,7 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 		block   []byte
 		cert    *types.PartitionDescriptionRecord // the configuration the certificate commits
 		earlier *types.PartitionDescriptionRecord // the configuration of epoch 1
+		foreign bool                              // the join record names another EVM node than this validator's
 		fails   string
 	}{
 		"left, successor certified, out of the shard committee": {left: 2, blocks: true, raw: raw, block: block},
@@ -274,8 +283,8 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 			fails: "still lists this root"},
 		"the certified shard configuration still lists the node": {left: 2, blocks: true, raw: listingRaw, block: listingBlock, cert: &listing,
 			fails: "still lists this validator's shard node"},
-		"no earlier configuration lists the shard node": {left: 2, blocks: true, raw: raw, block: block, earlier: conf,
-			fails: "is in no shard configuration this check read"},
+		"an earlier configuration lists the shard node, the join record does not": {left: 2, blocks: true, raw: raw, block: block, earlier: wasMember, foreign: true,
+			fails: "the id is not this validator's own"},
 		"the configuration is not the certified one": {left: 2, blocks: true, raw: raw, block: block, cert: &listing,
 			fails: "verified certificate could not be read"},
 	} {
@@ -331,7 +340,17 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 					return rpcResult{result: map[string]any{"companion": map[string]any{"witnesses": []hexutil.Bytes{tc.raw}}}}
 				},
 			})
-			config := validatorConfig{Format: validatorConfigFormat, RootKeys: "root/keys.json", EVMKeys: "evm/keys.json"}
+			// this validator's own join record: VR names its root and EVM node id for its identity
+			shard := shardID.String()
+			if tc.foreign {
+				shard = "12D3KooWNotThisValidator"
+			}
+			vr := vrfake.New()
+			memberID := vr.AddMember(common.Address{0x0a}, vrclient.Registration{RootNodeID: rootID.String(), RootKey: rootPubBytes,
+				EvmNodeID: shard, EvmKey: evmPubBytes, Payee: common.Address{0x0b}})
+			vrSrv := vr.Serve()
+			defer vrSrv.Close()
+			config := validatorConfig{Format: validatorConfigFormat, RootKeys: "root/keys.json", EVMKeys: "evm/keys.json", RPC: vrSrv.URL, ID: memberID}
 			cb, err := configBytes(config)
 			require.NoError(t, err)
 			configPath := filepath.Join(dir, "validator.json")

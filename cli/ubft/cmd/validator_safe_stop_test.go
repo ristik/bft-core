@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
 	testsig "github.com/unicitynetwork/bft-core/internal/testutils/sig"
 	testtb "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -25,10 +26,10 @@ func TestTheStopAnswerNamesWhatItWaitsFor(t *testing.T) {
 	successor := &signedUCView{RootEpoch: 5, RootRound: 7, ShardEpoch: 4, ShardRound: 9, ShardConfHash: hash}
 	left := leaveResponse{NodeID: "root-me", Epoch: 5, Server: "successor"}
 	member := &types.PartitionDescriptionRecord{Epoch: 4, Validators: []*types.NodeInfo{{NodeID: "shard-me"}}}
-	wasMember := &types.PartitionDescriptionRecord{Epoch: 3, Validators: []*types.NodeInfo{{NodeID: "shard-me"}, {NodeID: "other"}}}
+	registered := &stopJoin{ID: 7, Generation: 2, RootNodeID: "root-me", EVMNodeID: "shard-me"}
 	me := stopParticipant{RootNodeID: "root-me", ShardNodeID: "shard-me"}
 	confirmed := func() stopEvidence {
-		return stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash, Earlier: []*types.PartitionDescriptionRecord{wasMember}}
+		return stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash, Join: registered}
 	}
 
 	for name, tc := range map[string]struct {
@@ -57,12 +58,19 @@ func TestTheStopAnswerNamesWhatItWaitsFor(t *testing.T) {
 			stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash}, stopReasonShardNode},
 		"the certified shard configuration still lists the node": {me, stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: member, ConfHash: hash},
 			stopReasonShardCommittee},
-		// the id is readable but in no configuration: a typo, another node's id, or an id form the configurations do not use. Never "safe".
+		// the id is readable but not this validator's: a typo, another node's, or a key file it never joined with. Never "safe".
 		"the id is in no configuration at all": {stopParticipant{RootNodeID: "root-me", ShardNodeID: "not-me"},
-			stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash, Earlier: []*types.PartitionDescriptionRecord{wasMember}},
+			stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash, Join: registered},
 			stopReasonShardNode},
-		"the earlier configurations could not be read": {me, stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash,
-			EarlierErr: errors.New("epoch 3: 404")}, stopReasonRead},
+		"the join record does not read": {me, stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash,
+			JoinErr: errors.New("rpc failed")}, stopReasonRead},
+		"no join record was read": {me, stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash}, stopReasonShardNode},
+		"the join record names another EVM node": {me, stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash,
+			Join: &stopJoin{ID: 7, Generation: 2, RootNodeID: "root-me", EVMNodeID: "not-me"}}, stopReasonShardNode},
+		"the join record names another root": {me, stopEvidence{Left: left, LeftAfter: 5, UC: successor, Conf: conf, ConfHash: hash,
+			Join: &stopJoin{ID: 7, Generation: 2, RootNodeID: "not-me", EVMNodeID: "shard-me"}}, stopReasonShardNode},
+		"the leave check answered for another root": {me, stopEvidence{Left: leaveResponse{NodeID: "not-me", Epoch: 5}, LeftAfter: 5, UC: successor,
+			Conf: conf, ConfHash: hash, Join: registered}, stopReasonRead},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := evaluateStop(tc.p, tc.ev)
@@ -82,11 +90,11 @@ func TestTheStopAnswerNamesWhatItWaitsFor(t *testing.T) {
 	require.Equal(t, uint64(5), v.LeftAfterEpoch)
 	require.Equal(t, "root-me", v.RootNode)
 	require.Equal(t, &stopRootQC{Epoch: 5, Round: 7}, v.RootQC)
-	require.Equal(t, &stopShardAck{Epoch: 4, Round: 9, Conf: "1122", ListedUntil: 3}, v.ShardAck)
+	require.Equal(t, &stopShardAck{Epoch: 4, Round: 9, Conf: "1122"}, v.ShardAck)
 	var out bytes.Buffer
 	require.NoError(t, v.text(&out))
 	require.Contains(t, out.String(), "the nodes of root root-me can be stopped")
-	require.Contains(t, out.String(), "which the configuration of epoch 3 still did")
+	require.Contains(t, out.String(), "which this validator's own join record names as its EVM node")
 	require.Contains(t, out.String(), "no duty of this validator is open")
 }
 
@@ -107,6 +115,9 @@ func stopWorld(left leaveResponse, safeAfter int) (stopSources, *atomic.Int32) {
 				return &types.PartitionDescriptionRecord{Epoch: epoch}, []byte{1}, nil
 			}
 			return &types.PartitionDescriptionRecord{Epoch: epoch, Validators: []*types.NodeInfo{{NodeID: "shard-me"}}}, []byte{byte(epoch)}, nil
+		},
+		join: func(context.Context) (stopJoin, error) {
+			return stopJoin{ID: 1, Generation: 1, RootNodeID: left.NodeID, EVMNodeID: "shard-me"}, nil
 		},
 	}
 	return src, &reads
@@ -268,8 +279,106 @@ func TestStatusShowsTheStopAnswer(t *testing.T) {
 	require.Contains(t, out.String(), "stop: not safe to stop yet: a certified root round of root epoch 3 or later")
 
 	r.Stop = &stopVerdict{Safe: true, RootNode: "root-me", LeftAfterEpoch: 3, ShardNode: "shard-me",
-		RootQC: &stopRootQC{Epoch: 3, Round: 4}, ShardAck: &stopShardAck{Epoch: 3, Round: 5, Conf: "ab", ListedUntil: 2}}
+		RootQC: &stopRootQC{Epoch: 3, Round: 4}, ShardAck: &stopShardAck{Epoch: 3, Round: 5, Conf: "ab"}}
 	out.Reset()
 	r.text(&out)
 	require.Contains(t, out.String(), "stop: the nodes of root root-me can be stopped")
+}
+
+// The "not listed now" half is certified by the validator's own join record, not by earlier configurations an endpoint serves (#1550).
+func TestTheEarlierListingIsTheValidatorsOwnJoinRecord(t *testing.T) {
+	left := leaveResponse{NodeID: "root-me", Epoch: 3}
+	p := stopParticipant{RootNodeID: "root-me", ShardNodeID: "shard-me"}
+	joined := stopJoin{ID: 7, Generation: 2, RootNodeID: "root-me", EVMNodeID: "shard-me"}
+	src := func(conf *types.PartitionDescriptionRecord, join func(context.Context) (stopJoin, error)) stopSources {
+		return stopSources{
+			leave:     func(context.Context) (leaveResponse, error) { return left, nil },
+			departure: func(context.Context, uint64) (uint64, error) { return 3, nil },
+			successor: func(context.Context) (*signedUCView, error) {
+				return &signedUCView{RootEpoch: 3, RootRound: 2, ShardEpoch: 3, ShardRound: 4, ShardConfHash: []byte{1}}, nil
+			},
+			shardConf: func(context.Context, uint64) (*types.PartitionDescriptionRecord, []byte, error) {
+				return conf, []byte{1}, nil
+			},
+			join: join,
+		}
+	}
+	absent := &types.PartitionDescriptionRecord{Epoch: 3}
+
+	// the certified configuration does not list the id, and the join record binds exactly that id: it left
+	v := checkStopOnce(t.Context(), src(absent, func(context.Context) (stopJoin, error) { return joined, nil }), p)
+	require.True(t, v.Safe)
+
+	// a staged binding names the id the shard node runs with after the boundary: still this validator's own
+	staged := joined
+	staged.EVMNodeID, staged.Staged = "other", "shard-me"
+	v = checkStopOnce(t.Context(), src(absent, func(context.Context) (stopJoin, error) { return staged, nil }), p)
+	require.True(t, v.Safe)
+	require.Equal(t, "shard-me", v.ShardNode)
+
+	// an id the join record does not name is not this validator's, whatever configurations an endpoint claims it served
+	v = checkStopOnce(t.Context(), src(absent, func(context.Context) (stopJoin, error) {
+		return stopJoin{ID: 7, Generation: 2, RootNodeID: "root-me", EVMNodeID: "not-me"}, nil
+	}), p)
+	require.False(t, v.Safe)
+	require.Equal(t, stopReasonShardNode, v.WaitingFor[0].Code)
+	require.Contains(t, v.WaitingFor[0].Reason, "names the EVM node not-me, not shard-me")
+
+	// a key file the validator did not join with is refused on the root side too
+	v = checkStopOnce(t.Context(), src(absent, func(context.Context) (stopJoin, error) {
+		return stopJoin{ID: 7, Generation: 2, RootNodeID: "not-me", EVMNodeID: "shard-me"}, nil
+	}), p)
+	require.False(t, v.Safe)
+	require.Equal(t, stopReasonShardNode, v.WaitingFor[0].Code)
+	require.Contains(t, v.WaitingFor[0].Reason, "the keys are not the ones it joined with")
+
+	// a join record that cannot be read is a read failure, never "safe"
+	v = checkStopOnce(t.Context(), src(absent, func(context.Context) (stopJoin, error) { return stopJoin{}, errors.New("vr unreachable") }), p)
+	require.False(t, v.Safe)
+	require.Equal(t, stopReasonRead, v.WaitingFor[0].Code)
+
+	// and a configuration that still lists the id needs no join record at all: a member owes its votes, whatever the registration says
+	var reads atomic.Int32
+	v = checkStopOnce(t.Context(), src(&types.PartitionDescriptionRecord{Epoch: 3, Validators: []*types.NodeInfo{{NodeID: "shard-me"}}},
+		func(context.Context) (stopJoin, error) { reads.Add(1); return stopJoin{}, nil }), p)
+	require.False(t, v.Safe)
+	require.Equal(t, stopReasonShardCommittee, v.WaitingFor[0].Code)
+	require.Zero(t, reads.Load(), "the join record is read only when the certified configuration does not list the id")
+}
+
+// The answer names the node the decision used, and a leave check about another node is a refusal (#1550).
+func TestTheAnswerNamesTheNodeItDecidedAbout(t *testing.T) {
+	me := stopParticipant{RootNodeID: "root-me", ShardNodeID: "shard-me"}
+	ev := func(nodeID string) stopEvidence {
+		return stopEvidence{Left: leaveResponse{NodeID: nodeID, Epoch: 5}, LeftAfter: 5,
+			UC:   &signedUCView{RootEpoch: 5, RootRound: 2, ShardEpoch: 4, ShardRound: 3, ShardConfHash: []byte{1}},
+			Conf: &types.PartitionDescriptionRecord{Epoch: 4}, ConfHash: []byte{1},
+			Join: &stopJoin{ID: 7, Generation: 1, RootNodeID: "root-me", EVMNodeID: "shard-me"}}
+	}
+
+	// an endpoint answering for another root cannot make its id this validator's answer
+	v := evaluateStop(me, ev("stranger"))
+	require.False(t, v.Safe)
+	require.Equal(t, stopReasonRead, v.WaitingFor[0].Code)
+	require.Equal(t, "root-me", v.RootNode, "the id the decision used, not the endpoint's")
+	var out bytes.Buffer
+	require.NoError(t, v.text(&out))
+	require.Contains(t, out.String(), "not safe to stop yet: ")
+
+	// and "safe" prints the root the decision used, read from this validator's own key
+	v = evaluateStop(me, ev("root-me"))
+	require.True(t, v.Safe)
+	require.Equal(t, "root-me", v.RootNode)
+	out.Reset()
+	require.NoError(t, v.text(&out))
+	require.Contains(t, out.String(), "the nodes of root root-me can be stopped")
+
+	// the join record's staged binding is this validator's own too, and the reason names the ids the record holds
+	j := stopJoinOf(9, vrclient.IdentityView{Generation: 3, Current: vrclient.Binding{RootNodeID: "root-me", EvmNodeID: "a"},
+		StagedRef: [32]byte{1}, Staged: vrclient.Binding{EvmNodeID: "b"}})
+	require.Equal(t, stopJoin{ID: 9, Generation: 3, RootNodeID: "root-me", EVMNodeID: "a", Staged: "b"}, j)
+	require.True(t, j.namesShardNode("a"))
+	require.True(t, j.namesShardNode("b"))
+	require.False(t, j.namesShardNode(""))
+	require.False(t, stopJoinOf(9, vrclient.IdentityView{Generation: 3, Current: vrclient.Binding{EvmNodeID: "a"}}).namesShardNode("b"))
 }

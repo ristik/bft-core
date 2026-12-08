@@ -187,7 +187,7 @@ func validatorStatusCmd(base *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&f.ExitCode, "exit-code", false, "exit with the verdict: 0 ok, 1 warning, 2 critical, 3 unknown (a read failed); for scripts and alerting. Without it status exits 0 unless a read failed")
 	cmd.Flags().StringVar(&f.Custody, "custody", "", "PoS generation: the custody contract (holder 0) whose recordCursor is read with the other record counters")
 	cmd.Flags().StringVar(&f.RootMetrics, "root-metrics", "", "the root's metrics URL (http://host:port/api/v1/metrics): its projected-record count joins the record counters")
-	cmd.Flags().BoolVar(&f.StopCheck, "stop-check", false, "add the leaving answer: whether this validator's nodes may be stopped, or what it is waiting for (needs --root-rpc, --execution and --trust-base, or the config's rootRpc, executionRpc and trustBase)")
+	cmd.Flags().BoolVar(&f.StopCheck, "stop-check", false, "add the leaving answer: whether this validator's nodes may be stopped, or what it is waiting for (needs --root-rpc, --execution and --trust-base, or the config's rootRpc, executionRpc and trustBase; the join record comes from this report's own VR read)")
 	cmd.Flags().StringVar(&f.Stop.RootRPC, "root-rpc", "", "with --stop-check: this validator's own root RPC (or the config's rootRpc)")
 	cmd.Flags().StringVar(&f.Stop.ExecutionRPC, "execution", "", "with --stop-check: this validator's own execution RPC (or the config's executionRpc)")
 	cmd.Flags().StringVar(&f.Stop.TrustBase, "trust-base", "", "with --stop-check: the trust base file this validator was installed with (or the config's trustBase); the chain is verified from it")
@@ -418,7 +418,20 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 			return nil, err
 		}
 		p := stopParticipantOf(&f.validatorFlags, f.Stop.ShardNode)
-		v := checkStopOnce(ctx, httpStopSources(root, execution, stopTrustFrom(pin, root), p), p)
+		join := func(ctx context.Context) (stopJoin, error) {
+			if id == 0 {
+				return stopJoin{}, errors.New("this validator's identity is unknown, so its join record cannot be read (set \"id\" in the config or pass --id)")
+			}
+			idn, err := vr.Identity(ctx, id)
+			if err != nil {
+				return stopJoin{}, fmt.Errorf("VR identity %d: %w", id, err)
+			}
+			if !idn.Known() {
+				return stopJoin{}, fmt.Errorf("VR has no identity %d", id)
+			}
+			return stopJoinOf(id, idn), nil
+		}
+		v := checkStopOnce(ctx, httpStopSources(root, execution, stopTrustFrom(pin, root), p, join), p)
 		r.Stop = &v
 	}
 
