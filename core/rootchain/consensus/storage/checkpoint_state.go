@@ -28,9 +28,6 @@ func checkpointProfile(a handoffAuthority) bool {
 	return ok && c.Checkpoint()
 }
 
-// CheckpointProfile reports whether this store's chain is of the checkpoint profile.
-func (x *BlockStore) CheckpointProfile() bool { return checkpointProfile(x.handoffAuth) }
-
 // checkPrepareCheckpoint is the state-field check of a Prepare or Freeze on a chain of the checkpoint profile: the designated EVM shard and its certified
 // nonempty input record can be encoded in a descriptor. It needs neither the previous entry nor H's rounds.
 func checkPrepareCheckpoint(states map[types.PartitionShardID]*ShardInfo, key types.PartitionShardID) error {

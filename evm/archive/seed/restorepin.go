@@ -69,7 +69,8 @@ func HistoryProtocol(genesis *types.RootTrustBaseV1, pinned q3format.ProtocolCon
 //     every activation is opened against its verified state at H (activationproof.OpenCheckpoint), and the seed's entry of the epoch must be the
 //     opened history's, byte for byte.
 //
-// bundles must cover epochs 2..RootEpoch in order. protocol is the deployment's pinned tuple, or zero for the default (HistoryProtocol).
+// bundles must cover epochs 2..RootEpoch in order. protocol is the deployment's pinned tuple, or zero for the default (HistoryProtocol). On a chain of the
+// checkpoint profile shardConf, this node's own full shard configuration, is required.
 func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig, bundles [][]byte, shardConf *types.PartitionDescriptionRecord) (*RestorePin, error) {
 	epoch := v.UC.GetRootEpoch()
 	if genesis == nil || genesis.Epoch != 1 {
@@ -101,6 +102,16 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3f
 		}
 	}
 	trEpoch := v.TR.Epoch
+	// on a chain of the checkpoint profile every activation is opened against this node's own shard leaf: the local configuration names it, never the
+	// seed's certificate, and the certificate must be of that shard
+	if protocol.Checkpoint() {
+		if shardConf == nil {
+			return nil, refuse("a checkpoint of protocol revision 4 needs this node's own shard configuration (--full-shard-conf)")
+		}
+		if err := checkShardConf(shardConf, v.Bundle.Network, v.UC.GetPartitionID(), v.UC.GetShardID(), trEpoch, v.UC.ShardConfHash); err != nil {
+			return nil, err
+		}
+	}
 	if shardConf != nil && trEpoch > shardConf.Epoch && epoch == 1 {
 		return nil, refuse("supply the configuration for shard epoch %d: the checkpoint is of root epoch 1, so no activation can lead from epoch %d to it", trEpoch, shardConf.Epoch)
 	}
@@ -124,6 +135,9 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3f
 	var found bool
 	var steps []confStep
 	partition, shard := v.UC.GetPartitionID(), v.UC.GetShardID()
+	if protocol.Checkpoint() {
+		partition, shard = shardConf.PartitionID, shardConf.ShardID // checked against the certificate above
+	}
 	for i, raw := range bundles {
 		prev := lin
 		next, step, err := lin.Extend(raw)

@@ -49,6 +49,17 @@ func TestARestorePinOpensEveryCheckpointItReliesOn(t *testing.T) {
 	require.ErrorIs(t, err, ErrSeed)
 	require.ErrorContains(t, err, "does not open")
 
+	// the shard the opening reads is this node's own: without its configuration, or with another shard's, nothing is resolved
+	v, bundles = checkpointSeed(t, f)
+	_, err = ResolveRestorePin(v, f.Old, f.Protocol(), bundles, nil)
+	require.ErrorIs(t, err, ErrSeed)
+	require.ErrorContains(t, err, "own shard configuration")
+	other := *f.ShardConf
+	other.PartitionID++
+	_, err = ResolveRestorePin(v, f.Old, f.Protocol(), bundles, &other)
+	require.ErrorIs(t, err, ErrSeed)
+	require.ErrorContains(t, err, "another shard")
+
 	v, bundles = checkpointSeed(t, f)
 	tip := v.Bundle.Entries[len(v.Bundle.Entries)-1]
 	tip.StateHash = bytes.Repeat([]byte{0x5b}, 32)

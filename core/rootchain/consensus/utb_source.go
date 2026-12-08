@@ -36,6 +36,9 @@ type UTBHandoffState interface {
 type UTBSuccessor struct {
 	State    UTBHandoffState
 	Previous func(epoch uint64) (*types.RootTrustBaseV2, error)
+	// Profile is the chain's profile by its pinned tuple (ConsensusManager.utbProfile), the one the installers use too. On the checkpoint profile the
+	// state must give the checkpoint state at H (checkpointSource), or nothing is derived. Nil is a chain without the checkpoint profile.
+	Profile func() (checkpoint.Profile, error)
 }
 
 var ErrUTBSuccessor = errors.New("successor trust-base entry cannot be derived")
@@ -69,10 +72,8 @@ func (s UTBSuccessor) FinalEntry(block *drctypes.BlockData) ([]byte, error) {
 	return s.entryOf(record, block.Qc.GetRound(), root)
 }
 
-// checkpointSource is a handoff state that knows the chain's profile and can give the checkpoint state of an executed block (storage.BlockStore). A state
-// without it is of a chain whose entries carry the body's state summary.
+// checkpointSource is a handoff state that can give the checkpoint state of an executed block (storage.BlockStore).
 type checkpointSource interface {
-	CheckpointProfile() bool
 	HandoffState(round uint64, rootHash []byte) (checkpoint.State, error)
 }
 
@@ -103,7 +104,16 @@ func (s UTBSuccessor) entryOf(record handoffstate.OrderedHandoffRecord, round ui
 		return nil, fmt.Errorf("%w: finalized entry of epoch %d: %w", ErrUTBSuccessor, record.Epoch, err)
 	}
 	profile, state := checkpoint.IntentSummary, (*checkpoint.State)(nil)
-	if src, ok := s.State.(checkpointSource); ok && src.CheckpointProfile() {
+	if s.Profile != nil {
+		if profile, err = s.Profile(); err != nil {
+			return nil, fmt.Errorf("%w: the chain's profile: %w", ErrUTBSuccessor, err)
+		}
+	}
+	if profile == checkpoint.Checkpoint {
+		src, ok := s.State.(checkpointSource)
+		if !ok {
+			return nil, fmt.Errorf("%w: the handoff state cannot give the state at H", ErrUTBSuccessor)
+		}
 		at, err := src.HandoffState(round, rootHash)
 		if err != nil {
 			return nil, fmt.Errorf("%w: the state at H: %w", ErrUTBSuccessor, err)
@@ -111,7 +121,7 @@ func (s UTBSuccessor) entryOf(record handoffstate.OrderedHandoffRecord, round ui
 		if !bytes.Equal(at.Record.ID(), record.ID()) {
 			return nil, fmt.Errorf("%w: the state at round %d holds another handoff record", ErrUTBSuccessor, round)
 		}
-		profile, state = checkpoint.Checkpoint, &at
+		state = &at
 	}
 	entry, err := checkpoint.Successor(profile, prev, facts, state)
 	if err != nil {
@@ -123,8 +133,9 @@ func (s UTBSuccessor) entryOf(record handoffstate.OrderedHandoffRecord, round ui
 // utbBindingFor is the contextual check of a block store's certificates: in a UTB epoch the certificate that must carry the endorsement (by the epoch's rule,
 // the one that commits the handoff or one of a block whose justification proves it final) carries exactly the entry the store's own executed state implies,
 // derived like the endorsement a vote makes.
-func utbBindingFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.BlockStore, previous func(uint64) (*types.RootTrustBaseV2, error)) storage.UTBBinding {
-	source := UTBSuccessor{State: blocks, Previous: previous}
+func utbBindingFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.BlockStore, previous func(uint64) (*types.RootTrustBaseV2, error),
+	profile func() (checkpoint.Profile, error)) storage.UTBBinding {
+	source := UTBSuccessor{State: blocks, Previous: previous, Profile: profile}
 	committing, final := storage.NewUTBBinding(cfgOf, source.Entry), storage.NewUTBFinalBinding(blocks.Block, source.FinalEntry)
 	return func(qc *drctypes.QuorumCert) error {
 		if qc != nil && qc.VoteInfo != nil {
@@ -384,6 +395,6 @@ func (x *ConsensusManager) checkSuccessorEntry(block *drctypes.BlockData, rootHa
 	if x.utbStore == nil {
 		return ErrUTBStoreMissing
 	}
-	_, err = UTBSuccessor{State: store, Previous: x.utbStore.Entry}.entryOf(record, block.Round, rootHash)
+	_, err = UTBSuccessor{State: store, Previous: x.utbStore.Entry, Profile: x.utbProfile}.entryOf(record, block.Round, rootHash)
 	return err
 }

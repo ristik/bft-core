@@ -9,8 +9,11 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
@@ -229,4 +232,37 @@ func TestCheckpointInstallAndRestoreDeriveTheEntryFromTheSnapshot(t *testing.T) 
 		require.ErrorIs(t, fresh.manager.RestoreVerifiedEpoch(w.entry, w.f.Proof, nil, nil), ErrNoCheckpoint, "the package's snapshot is needed")
 		require.EqualValues(t, 1, fresh.manager.utbStore.Tip().Epoch)
 	})
+	t.Run("the V2 bundle route", func(t *testing.T) {
+		// the V2 route derives no checkpoint state: on this profile it is refused by name, whatever the bundle, and installs nothing
+		r := open(t)
+		bundle := handoffdelivery.Bundle{Proof: w.f.Proof, Snapshot: w.f.Snapshot, Candidate: w.f.Candidate}
+		require.ErrorIs(t, r.manager.CheckEpochBundle(bundle), ErrLegacyBundleRoute)
+		_, err := r.manager.InstallEpochBundle(bundle)
+		require.ErrorIs(t, err, ErrLegacyBundleRoute)
+		require.EqualValues(t, 1, r.manager.utbStore.Tip().Epoch)
+	})
+	t.Run("one profile for every derivation", func(t *testing.T) {
+		// the entry source takes the profile from the pinned tuple, as the installer does: a handoff state that cannot give the state at H derives
+		// nothing on this profile rather than the body's summary
+		r := open(t)
+		record := w.f.Proof.Record
+		state := &recordOnlyState{record: record, body: w.f.Body.Encode()}
+		_, err := UTBSuccessor{State: state, Previous: r.manager.utbStore.Entry, Profile: r.manager.utbProfile}.entryOf(record, record.OrderedRound, nil)
+		require.ErrorIs(t, err, ErrUTBSuccessor)
+		require.ErrorContains(t, err, "cannot give the state at H")
+	})
 }
+
+// recordOnlyState is a handoff state that holds the committed record and its body, and no executed block.
+type recordOnlyState struct {
+	record handoffstate.OrderedHandoffRecord
+	body   []byte
+}
+
+func (s *recordOnlyState) HandoffCommittedAt(uint64, uint64, []byte) (handoffstate.OrderedHandoffRecord, bool, error) {
+	return s.record, true, nil
+}
+func (s *recordOnlyState) FinalHandoff(*drctypes.BlockData) (handoffstate.OrderedHandoffRecord, bool, error) {
+	return s.record, true, nil
+}
+func (s *recordOnlyState) HandoffBody([]byte) ([]byte, error) { return s.body, nil }

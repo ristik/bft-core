@@ -160,7 +160,7 @@ func newRulesClusterWithCadence(t *testing.T, tuple func(uint64, [32]byte) q3for
 		s.SetLeaderInputs(r.cm.blockStore().LeaderInputs())
 		s.SetSuccessorRequestHistory(r.cm.blockStore().SuccessorRequestHistory())
 		if c.tuple.UTB() { // the collaborators NewConsensusManager gives its own store
-			s.SetUTBBinding(utbBindingFor(r.cm.trustBaseStore.SigningConfig, s, r.cm.utbStore.Entry))
+			s.SetUTBBinding(utbBindingFor(r.cm.trustBaseStore.SigningConfig, s, r.cm.utbStore.Entry, r.cm.utbProfile))
 			s.SetUTBRetention(utbRetentionFor(r.cm.trustBaseStore.SigningConfig, r.cm.trustBaseStore, s, r.cm.utbStore, r.cm.log))
 		}
 		r.cm.storeRef.Store(s)
