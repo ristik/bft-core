@@ -239,11 +239,15 @@ func TestRefusePosScopeBeforeStagingOnAnAuthorityThatCannotReport(t *testing.T) 
 		want string
 	}{
 		{"an older authority that cannot report and holds no pin", signingauthority.PosPolicyStatus{State: "none"}, nil, "cannot report whether it requires a P85 pin"},
-		{"an older authority whose unreachable endpoint says unavailable", signingauthority.PosPolicyStatus{State: "unavailable"}, nil, "cannot report whether it requires a P85 pin"},
 		{"an older authority's pending pin is no verified pin", signingauthority.PosPolicyStatus{State: "pending", Scope: covering}, nil, "cannot report whether it requires a P85 pin"},
 		{"an older authority's verified pin covering the identity signs", signingauthority.PosPolicyStatus{State: "verified", Scope: covering}, nil, ""},
 		{"an older authority's verified pin for another election is refused", signingauthority.PosPolicyStatus{State: "verified", Scope: other}, nil, "already holds the P85 pin"},
 		{"an older authority takes a template that is installed after the binding", signingauthority.PosPolicyStatus{State: "none"}, template, ""},
+		{"an older status that reports a compatible scope takes the template", signingauthority.PosPolicyStatus{State: "verified", Scope: covering}, template, ""},
+		{"an older status that reports a pending compatible scope takes the template", signingauthority.PosPolicyStatus{State: "pending", Scope: covering}, template, ""},
+		{"an older status whose pin is another election refuses the template", signingauthority.PosPolicyStatus{State: "verified", Scope: covering}, other, "already holds the P85 pin"},
+		{"a status that cannot be read refuses a template", signingauthority.PosPolicyStatus{State: "unavailable"}, template, "does not report its P85 pin status"},
+		{"a status that cannot be read refuses without a template", signingauthority.PosPolicyStatus{State: "unavailable"}, nil, "does not report its P85 pin status"},
 		{"a current authority that requires a pin and holds none is refused", required, nil, "requires a P85 pin (--require-pos-policy)"},
 		{"a current authority with a configured P85 source and no pin is refused", sourced, nil, "requires a P85 pin (a configured P85 source)"},
 		{"a current authority that requires none stages without a pin", signingauthority.PosPolicyStatus{State: "none", Effective: true}, nil, ""},
@@ -270,4 +274,36 @@ func TestACurrentAuthorityReportsWhetherItRequiresAPin(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, st.Required)
 	require.True(t, st.Effective)
+}
+
+// #1558 review round 5: an older authority's status that carries the scope but omits Required, Source and Effective may still stage over
+// --pin-pos-policy, because the template is installed after VR's binding confirms and the pin it reports has been checked. The same status
+// no longer lets an unreadable one ("unavailable": the endpoint predates the status operation) take a template, since the pin it may already
+// hold is then unknown.
+func TestAnOlderPinStatusTakesTheTemplateOnlyWhenItCanBeRead(t *testing.T) {
+	network, chain, election := [32]byte{1}, [32]byte{2}, ethcommon.Address{3}
+	held := signingauthority.PosPolicy{Network: network, ChainID: chain, Election: [20]byte(election), IDs: []uint64{7}}
+	template := held
+	template.IDs = nil
+	// the payload an authority built before Required/Source/Effective sends: the state and the scope, nothing about the requirement
+	old, err := types.Cbor.Marshal(struct {
+		State string                      `cbor:"state"`
+		Scope *signingauthority.PosPolicy `cbor:"scope,omitempty"`
+	}{State: "verified", Scope: &held})
+	require.NoError(t, err)
+	var st signingauthority.PosPolicyStatus
+	require.NoError(t, types.Cbor.Unmarshal(old, &st))
+	require.Equal(t, "verified", st.State)
+	require.False(t, st.Effective, "the older status does not say whether it requires a pin")
+	require.NoError(t, refusePosScopeBeforeStaging(st, &template, 7, network, chain, election),
+		"a readable old status takes the template after the compatibility check")
+
+	// the compatibility check still binds the template to the pin that status reports
+	other := template
+	other.Election = [20]byte{0xee}
+	require.ErrorContains(t, refusePosScopeBeforeStaging(st, &other, 7, network, chain, election), "already holds the P85 pin")
+
+	// a status that cannot be read takes no template, and no -pin-pos-policy advice either
+	require.ErrorContains(t, refusePosScopeBeforeStaging(signingauthority.PosPolicyStatus{State: "unavailable"}, &template, 7, network, chain, election),
+		"does not report its P85 pin status")
 }

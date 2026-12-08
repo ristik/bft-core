@@ -637,7 +637,8 @@ confirmed, fences the old key from later snapshots. Until then an election can s
 The fresh authority must accept the pin: one running with a configured P85 source needs --pin-pos-policy exactly as --require-pos-policy
 does, and one whose existing pin names another deployment or identity is refused before anything is sent (its first pin is final). An
 authority built before it reported whether it requires a pin needs --pin-pos-policy too, or a verified pin covering the identity: its
-silence is not "no pin needed".
+silence is not "no pin needed". One that does not report its pin status at all is refused, template or not: the pin it may already hold
+cannot be read, and a template would be checked only after the binding had claimed the new keys.
 A re-run re-reads both contracts and skips what is confirmed. A staged binding that an open result froze is not replaced, also when the
 freeze lands after the plan: the replacement is checked again just before it is sent. That is a pre-send check: the registry does not
 consult the frozen result when it writes stagedRef, so a freeze mined between the check and the transaction's inclusion is not excluded
