@@ -1,8 +1,8 @@
 # Sixteen-seat PoS hook measurement
 
-Use a private ureth worktree at the package's `ureth` pin (`8758f1cb2`, the ureth #139 merge). Its `crates/unicity/execution/testdata/vr-hook*.json`
+Use a private ureth worktree at the package's `ureth` pin (`c810e615b`, the ureth #141 merge). Its `crates/unicity/execution/testdata/vr-hook*.json`
 (`vr-hook.json`, `vr-hook-pos.json`, `vr-hook-pos-standing.json`) are byte-identical to `test/vr/fixtures/vr-hook*.json` at the `vr-contracts`
-pin `e0a918fa5` (unicity-pos-contracts main, the #124 merge; its tree is the #124 head `da355e84`'s, test-only over #123), and ureth's test refuses any other bytes (`FIXTURE_SHA256_*`). ureth carries the
+pin `40897069d` (unicity-pos-contracts main, the #126 merge, test-only over `e0a918fa5`, the #124 merge), and ureth's test refuses any other bytes (`FIXTURE_SHA256_*`). ureth carries the
 #1215 compact caps (`cap_elect` 7,000,000), the fixture label and the three builds itself: no patch is applied (`ureth-pos16.patch` is gone).
 If the pins move, copy the three fixtures from the matching contracts revision to ureth's `testdata` first.
 
@@ -50,15 +50,17 @@ PoaElection `0x78f5c739…`, derived as above at the new pin). The reviewed buil
 
 | build | records R_H | boundary B | elect E | combined max | M_H | ElectGas | HookRecordGas | hook envelope |
 |---|---|---|---|---|---|---|---|---|
-| poa | 52,282,032 | 17,998,663 | 8,769,113 | 67,771,881 | 70,280,695 | 15,765,148 | 2,745,340 | 103,766,028 |
-| pos16 | 43,620,609 | 19,955,429 | 12,381,115 | 59,935,963 | 63,576,038 | 19,635,140 | 4,966,878 | 99,255,188 |
-| pos16-standing | 43,356,911 | 20,010,130 | 15,664,348 | 100,675,968 | 100,675,968 | 19,635,140 | 7,865,310 | 145,630,100 |
+| poa | 52,282,032 | 17,998,663 | 8,769,113 | 67,771,881 | 70,280,695 | 15,890,148 | 2,745,340 | 103,891,028 |
+| pos16 | 43,620,609 | 19,955,429 | 12,381,115 | 59,935,963 | 63,576,038 | 19,760,140 | 4,966,878 | 99,380,188 |
+| pos16-standing | 43,356,911 | 20,010,130 | 15,747,848 | 100,988,938 | 100,988,938 | 19,760,140 | 7,889,761 | 146,146,316 |
 
-M_H is the larger of R_H + B and the combined maximum (poa 70,280,695 and pos16 63,576,038 are R_H + B; pos16-standing's is its foreign-split fixture); the measured source strings name the #124 head `da355e84`, the same tree. `ElectGas` is the rule `b1state.VRElectGas` (it matches ureth's `elect_gas()`): the larger of ceil(5 E / 4) and the build's custody repair pin; that is, ceil(5 E / 4), raised to the build's custody repair step with the margin (`NATIVE_VR_GAS` 7.5 M, a pre-step
-allowance of 800,000: poa 12,612,118 need, pin 15,765,148; pos16 and pos16-standing 15,708,112, pin 19,635,140), because the measured E is the
-module path and does not include the step. The standing build carries the three mixed fixtures and the four standing-foreign ones; the largest
-of all sets M_H (standing-foreign-split, 100,675,968). The standing measurement is `measurements/vr-hook-pos16-standing.json` with its
+M_H is the larger of R_H + B and the combined maximum (poa 70,280,695 and pos16 63,576,038 are R_H + B; pos16-standing's is its staged foreign-split fixture); the measured source strings name the #124 head `da355e84`, the same tree. `ElectGas` is the rule `b1state.VRElectGas` (it matches ureth's `elect_gas()`): the larger of ceil(5 E / 4) and the build's custody repair pin; that is, ceil(5 E / 4), raised to the build's custody repair step with the margin (`NATIVE_VR_GAS` 7.5 M, a pre-step
+allowance of 900,000: poa 12,712,118 need, pin 15,890,148; pos16 and pos16-standing 15,808,112, pin 19,760,140), because the measured E is the
+module path and does not include the step. The standing build carries the three mixed fixtures and the five standing-foreign ones; the largest
+of all sets M_H (standing-foreign-split-staged, 100,988,938). The standing measurement is `measurements/vr-hook-pos16-standing.json` with its
 independent copy `vr-hook-pos16-standing-independent.json`; `generate.py` selects them for a successor-derivation (standing) generation.
+
+The #141 re-measurement (the package's `vr-contracts` pin `40897069d`, the contracts #126 merge, test-only over `e0a918fa5`, so the runtimes and module code hashes are unchanged) took all five files at ureth `c810e615b` (the #141 merge), each twice on the dev host; every pair is byte-identical. ureth #141 raises the custody repair step's pre-step allowance to 900,000 (861,682 measured with contracts #126's native-stall tail, ForceRemoves last in pending order, plus 38,318 margin) and adds `standing-foreign-split-staged` (the foreign split with 16 staged consent clears) to the standing build's combined fixtures: it is the new standing maximum. The PoA and PoS16 measurements move only in their `source` strings. For pos16-standing, E moved from 15,664,348 to 15,747,848 (the native-stall-tail elect scenario of contracts #126), and M_H from 100,675,968 to 100,988,938; the pins do not move, because the custody repair pin dominates ceil(5 E / 4) = 19,684,810. The module code hashes were supplied unchanged (PosElectionAdapter `0xb17984b4…`, PoaElection `0x78f5c739…`).
 
 ## Four-validator PoA recovery
 
