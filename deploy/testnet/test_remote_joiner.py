@@ -37,7 +37,7 @@ def genesis_compose():
                                  'entrypoint': ['ubft', 'shard-node', 'run', '--home', '/state', '--address', '/ip4/0.0.0.0/tcp/9000', '--bootnodes',
                                                 ','.join([f'/dns4/root{j}/tcp/8000/p2p/{roots[j]}' for j in range(1, 5)] + [f'/dns4/shard{j}/tcp/9000/p2p/{evms[j]}' for j in others]),
                                                 '--engine-url', f'http://ureth{i}:8551', '--rpc-server-address', '127.0.0.1:9101'],
-                                 'volumes': [f'./validator{i}/evm:/state', f'./validator{i}/auth:/authority', './network:/network:ro', f'./validator{i}/jwt:/jwt:ro',
+                                 'volumes': [f'./validator{i}/evm:/state', f'./validator{i}/auth/client:/authority/client:ro', './network:/network:ro', f'./validator{i}/jwt:/jwt:ro',
                                              f'./validator{i}/archive:/archive']}
         services[f'authority{i}'] = {'image': 'sha256:node', 'networks': ['validators'], 'restart': 'no',
                                      'entrypoint': ['ubft', 'signing-authority', 'run', '--authority-id', f'paired-evm-{i}', '--node-id', evms[i], '--shard-epoch', '0',
@@ -295,6 +295,12 @@ class LaptopCompose(unittest.TestCase):
         auth = s['authority5']['entrypoint']
         self.assertEqual(auth[auth.index('--node-id') + 1], '16Uiu2EVM5')
         self.assertEqual(s['authority5']['restart'], 'no', 'a restarted authority is a new EVM key')
+        # the shard node sees the authority's client endpoint only; the authority serves it into that same volume (#1554 review)
+        self.assertIn('auth-client:/authority/client:ro', s['shard5']['volumes'])
+        self.assertNotIn('auth:/authority', s['shard5']['volumes'])
+        self.assertEqual(s['authority5']['volumes'][0], 'auth:/authority')
+        self.assertIn('auth-client:/authority/client', s['authority5']['volumes'])
+        self.assertEqual(self.out['volumes']['auth-client']['name'], 'tn-test-joiner5_auth-client')
         self.assertTrue(all(v['external'] for v in self.out['volumes'].values()))
         self.assertEqual(self.out['volumes']['root']['name'], 'tn-test-joiner5_root')
 

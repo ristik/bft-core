@@ -164,6 +164,30 @@ class ElectionParticipants(unittest.TestCase):
                 else:
                     self.assertNotIn('--registration-policy', entry)
 
+    def test_the_shard_container_sees_only_the_authority_client_endpoint(self):
+        # #1554 review: the operator socket and credential authorize registrations and standing consent; the shard node must not reach them
+        images = {name: 'sha256:' + 'a' * 64 for name in ('node', 'rpc', 'guard', 'signer')}
+        ids = {'root': [f'r{i}' for i in range(4)], 'evm': [f'e{i}' for i in range(4)]}
+        for vr_pos in (False, True):
+            services = generate.topology(Path('tn-fixture'), 4, ids, images, 'captcha', vr_pos=vr_pos, vr_standing=vr_pos)['services']
+            for i in range(1, 5):
+                shard, authority = services[f'shard{i}'], services[f'authority{i}']
+                into = {m.split(':')[1]: m for m in shard['volumes']}
+                self.assertEqual(into.get('/authority/client'), f'./validator{i}/auth/client:/authority/client:ro')
+                self.assertNotIn('/authority', into, 'the authority directory itself is not mounted in the shard container')
+                self.assertFalse([m for m in shard['volumes'] if m.split(':')[0] in (f'./validator{i}/auth', f'./validator{i}/auth/pop')])
+                entry = shard['entrypoint']
+                self.assertEqual(entry[entry.index('--signing-authority-socket') + 1], '/authority/client/client.sock')
+                self.assertEqual(entry[entry.index('--signing-authority-credential') + 1], '/authority/client/client.cred')
+                self.assertFalse([a for a in entry if 'operator' in a])
+                # the authority keeps its operator endpoint and credential outside the directory the shard mounts
+                auth_entry = authority['entrypoint']
+                for flag in ('--operator-socket', '--operator-credential'):
+                    self.assertFalse(auth_entry[auth_entry.index(flag) + 1].startswith('/authority/client/'), flag)
+                self.assertEqual(auth_entry[auth_entry.index('--client-socket') + 1], '/authority/client/client.sock')
+                if vr_pos:
+                    self.assertFalse(auth_entry[auth_entry.index('--pop-socket') + 1].startswith('/authority/client/'))
+
     def test_the_standing_policy_is_the_shape_the_authority_reads(self):
         # cli/ubft/cmd/validator_authority.go registrationPolicyFile (strict JSON: an unknown or misspelled key is refused there)
         requests = {'offers': [{'id': 2, 'owner': '0x' + 'aa' * 20, 'custodyGeneration': 1, 'version': 1, 'nonce': 0, 'action': 1,
@@ -1346,7 +1370,7 @@ class ProofOfStake(unittest.TestCase):
         gen=Path(tempfile.mkdtemp())
         (gen/'faucet-secrets').mkdir(); (gen/'faucet-secrets'/'password').write_text('hunter2-faucet-password\n')
         (gen/'faucet-secrets'/'keystore.json').write_text(json.dumps({'address':'a'*40,'crypto':{'ciphertext':'c0ffee'*8,'kdf':'scrypt'}}))
-        (gen/'validator1'/'auth').mkdir(parents=True); (gen/'validator1'/'auth'/'client.cred').write_text('CREDENTIALBYTES0123456789abcdef\n')
+        (gen/'validator1'/'auth'/'client').mkdir(parents=True); (gen/'validator1'/'auth'/'client'/'client.cred').write_text('CREDENTIALBYTES0123456789abcdef\n')
         (gen/'validator1'/'root').mkdir(); (gen/'validator1'/'root'/'keys.json').write_text(json.dumps({'signingKey':{'privateKey':'deadbeef'*8,'publicKey':'pub'+'0'*30}}))
         (gen/'validator1'/'jwt').mkdir(); (gen/'validator1'/'jwt'/'jwt.hex').write_text('9f'*32+'\n')   # the Engine JWT: mounted by the root, the shard and ureth
         (gen/'validator1'/'jwt'/'engine-note.txt').write_text('ONLYTHEDIRECTORYRULECATCHESTHIS\n')   # a file in a secret directory is a secret whatever its name
@@ -4469,7 +4493,7 @@ class StagingKnobs(unittest.TestCase):
             self.assertNotIn('--dev-allow-late-pos-policy', authority['entrypoint'])
             auth = authority['entrypoint']
             self.assertEqual(auth[auth.index('--follow-root-activations') + 1], 'http://127.0.0.2:8002')
-            self.assertEqual(auth[auth.index('--follow-client-credential') + 1], '/authority/client.cred')
+            self.assertEqual(auth[auth.index('--follow-client-credential') + 1], '/authority/client/client.cred')
             self.assertEqual(authority['restart'], 'no')
             for flag in ('--http.addr', '--authrpc.addr'):
                 entry = ureth['entrypoint']

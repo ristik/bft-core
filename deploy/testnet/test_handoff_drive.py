@@ -375,7 +375,7 @@ class FakeAuthority:
             return ''
         if verb == 'replace-session':
             self.generation += 1
-            (self.auth / 'client.cred').write_text(f'session {self.generation}')
+            (self.auth / 'client' / 'client.cred').write_text(f'session {self.generation}')
             return ''
         raise AssertionError(command)
 
@@ -385,8 +385,8 @@ class AdvanceResume(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.gen = Path(self.dir.name)
         self.auth = self.gen / 'validator1' / 'auth'
-        self.auth.mkdir(parents=True)
-        (self.auth / 'client.cred').write_text('session 1')
+        (self.auth / 'client').mkdir(parents=True)
+        (self.auth / 'client' / 'client.cred').write_text('session 1')
         self.fake = FakeAuthority(self.auth)
         d = object.__new__(hd.Drive)
         d.gen, d.target, d.joiners = self.gen, 3, set()
@@ -415,27 +415,27 @@ class AdvanceResume(unittest.TestCase):
         self.run_entity()
         self.assertEqual([v for _, v in self.fake.calls].count('advance-epoch'), 1, 'the advance is sent once')
         self.assertEqual(self.shard, ['start'], 'never stopped for the new session (it reloads its credential in-process); the last step starts it if needed')
-        self.assertEqual((self.auth / 'client.cred').read_text(), 'session 3')
-        self.assertEqual((self.auth / 'client.cred.pre-epoch-3').read_text(), 'session 1', 'the kept credential is the one before the switch')
+        self.assertEqual((self.auth / 'client' / 'client.cred').read_text(), 'session 3')
+        self.assertEqual((self.auth / 'client' / 'client.cred.pre-epoch-3').read_text(), 'session 1', 'the kept credential is the one before the switch')
         self.assertTrue(self.journal.done('advance', 'entity1'))
 
     def test_an_advance_the_journal_missed_is_found_in_the_status(self):
         # the drive died while advance-epoch ran: the authority holds the advance, the journal has only its start
         self.fake.root_epoch, self.fake.shard_epoch = 3, 2
         self.journal.write('advance', 'start', sub='entity1/advance-epoch')
-        (self.auth / 'client.cred.pre-epoch-3').write_text('session 1')
-        (self.auth / 'client.cred').write_text('session 1')
+        (self.auth / 'client' / 'client.cred.pre-epoch-3').write_text('session 1')
+        (self.auth / 'client' / 'client.cred').write_text('session 1')
         self.run_entity()
         self.assertNotIn('advance-epoch', [v for _, v in self.fake.calls], 'a repeated advance would be refused for good')
         self.assertEqual(self.journal.value('advance', 'already', sub='entity1/advance-epoch'), True)
-        self.assertEqual((self.auth / 'client.cred.pre-epoch-3').read_text(), 'session 1')
+        self.assertEqual((self.auth / 'client' / 'client.cred.pre-epoch-3').read_text(), 'session 1')
         self.assertEqual(self.shard[-1], 'start')
 
     def test_a_rerun_after_the_new_session_never_overwrites_the_kept_credential(self):
         self.run_entity()
-        self.assertEqual((self.auth / 'client.cred').read_text(), 'session 3')
+        self.assertEqual((self.auth / 'client' / 'client.cred').read_text(), 'session 3')
         self.drive.keep_credential(1)   # what a rerun of the advance sub-step would do before sending the advance
-        self.assertEqual((self.auth / 'client.cred.pre-epoch-3').read_text(), 'session 1', 'kept once, never replaced by the new session')
+        self.assertEqual((self.auth / 'client' / 'client.cred.pre-epoch-3').read_text(), 'session 1', 'kept once, never replaced by the new session')
         self.run_entity()
         self.assertEqual([v for _, v in self.fake.calls].count('advance-epoch'), 1)
         self.assertEqual(self.shard.count('start'), 1, 'a rerun of a finished entity does not stop its shard')
@@ -475,7 +475,7 @@ class ProofAuthority(FakeAuthority):
                 return json.dumps({'steps': [{'replay': True}], 'sessionIssued': False, 'activeAlternate': self.active_alternate})
             if self.root_epoch != 3:
                 self.root_epoch, self.shard_epoch, self.generation, self.lineage = 3, 2, self.generation + 2, 3
-                (self.auth / 'client.cred').write_text(f'session {self.generation}')
+                (self.auth / 'client' / 'client.cred').write_text(f'session {self.generation}')
             return json.dumps({'steps': [{}], 'advanced': True, 'sessionIssued': True})
         return super().exec_in(service, *command, binary=binary)
 
@@ -499,7 +499,7 @@ class AdvanceWithProof(unittest.TestCase):
         self.assertNotIn('advance-epoch', verbs, 'the operator-trusted advance is not used')
         self.assertNotIn('replace-session', verbs, 'the session comes with the proof advance')
         self.assertEqual(self.shard, ['start'])
-        self.assertEqual((self.auth / 'client.cred.pre-epoch-3').read_text(), 'session 1')
+        self.assertEqual((self.auth / 'client' / 'client.cred.pre-epoch-3').read_text(), 'session 1')
         self.run_entity()
         self.assertEqual(len([c for c in self.fake.calls if c[1] == 'advance-with-proof']), 1, 'a finished entity is not advanced again')
 
@@ -524,7 +524,7 @@ class AdvanceWithProof(unittest.TestCase):
         self.assertEqual(self.journal.value('advance', 'activeAlternate', sub=sub), 'offline.cred')
         self.assertIs(self.journal.value('advance', 'sessionIssued', sub=sub), False)
         self.assertEqual(self.journal.value('advance', 'generation', sub=sub), 10)
-        self.assertEqual((self.auth / 'client.cred').read_text(), 'session 1')
+        self.assertEqual((self.auth / 'client' / 'client.cred').read_text(), 'session 1')
         self.assertEqual(alternate.read_text(), 'session 10')
         self.assertNotIn('replace-session', [c[1] for c in self.fake.calls])
 

@@ -108,6 +108,7 @@ def vr_late_joiner(r):
                                     '--root-rpc', rec.root_rpc, '--epoch', str(epoch)).stdout)
     auth = val / 'auth'
     (auth / 'pop').mkdir(mode=0o700, exist_ok=True)
+    (auth / 'client').mkdir(mode=0o700, exist_ok=True)
     subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True, capture_output=True)
     (auth / 'current-trust.json').write_bytes(rec.fetch('root1', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', str(epoch)))
     root_info = json.loads((val / 'root' / 'node-info.json').read_text())
@@ -386,7 +387,7 @@ def advance_joiner(rec, j, auth, target, live, *, scope_only=False):
             f.chmod(0o644)
             proofs += ['--proof', f'/authority/{work.name}/{f.name}']
         vr_recover.chown(work)
-        args = ['--scope-only'] if scope_only else ['--client-socket', '/authority/client.sock', '--out', '/authority/client.cred']
+        args = ['--scope-only'] if scope_only else ['--client-socket', '/authority/client/client.sock', '--out', '/authority/client/client.cred']
         advanced = json.loads(rec.exec(f'authority{j}', 'ubft', 'signing-authority', 'advance-with-proof', *vr_recover.OPERATOR,
                                        *args, *proofs).stdout)
     if not scope_only:

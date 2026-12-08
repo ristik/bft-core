@@ -2,9 +2,14 @@ package signingauthority
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
@@ -108,13 +113,16 @@ func (a *Authority) ReloadStandingAuthorizations(expect vrregistration.StandingD
 //
 // A pre-genesis authority (WithFencePending) signs only the genesis offer (enroll, version 1, nonce 0): the execution genesis commits to the
 // genesis seats' standing consent, so its hash, which the fence pins, cannot exist before these signatures do. The statement itself is bound
-// to the pinned root genesis, network word, chain and registry. Every other offer waits for the fence.
+// to the pinned root genesis, network word, chain and registry. That exception signs exactly one statement per authority directory: the
+// first one is recorded durably (WithStandingRecord) before it is signed, only that same statement is signed again (a retry, also after a
+// policy reload or a restart), and the exception closes for good when a fence is provisioned. Every other offer waits for the fence.
 func (a *Authority) SignStanding(req StandingRequest) ([]byte, error) {
 	if _, err := a.fenceGate(); err != nil && (!errors.Is(err, ErrFencePending) || !genesisStandingOffer(req.Offer)) {
 		return nil, err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	preFence := a.fencePending // read under mu: a fence provisioned since the gate makes this the ordinary, fenced path
 	if a.registration == nil || a.registration.Standing == nil {
 		return nil, fmt.Errorf("%w: this authority was started without a standing deployment pin", ErrRegistrationUnauthorized)
 	}
@@ -148,5 +156,141 @@ func (a *Authority) SignStanding(req StandingRequest) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: no standing policy entry for this owner, identity, generation, version, nonce, action, root binding and payee", ErrRegistrationUnauthorized)
 	}
-	return ethSign(hs, vrregistration.StandingDigest(*a.registration.Standing, o, r))
+	digest := vrregistration.StandingDigest(*a.registration.Standing, o, r)
+	if preFence {
+		if err := a.recordStandingGenesisLocked(o.ID, digest); err != nil {
+			return nil, err
+		}
+	}
+	return ethSign(hs, digest)
+}
+
+// ErrStandingGenesisRecorded refuses a pre-fence standing statement other than the one this authority directory already recorded, or any
+// once the record was closed by a provisioned fence.
+var ErrStandingGenesisRecorded = errors.New("signing-standing-genesis-recorded")
+
+const standingGenesisRecordFormat = "unicity.signing-authority.standing-genesis/v1"
+
+// standingGenesisRecord is the durable record of the pre-fence standing exception: the identity and the statement digest it signed (none
+// yet: empty), and whether a fence has closed the exception.
+type standingGenesisRecord struct {
+	Format string `json:"format"`
+	ID     uint64 `json:"id,omitempty"`
+	Digest string `json:"digest,omitempty"`
+	Closed bool   `json:"closed,omitempty"`
+}
+
+// WithStandingRecord names the file in the authority's directory that records the one genesis standing statement it may sign before its
+// fence (SignStanding). A record from an earlier lifetime in the same directory is read and kept: its statement stays the only one, and a
+// closed record keeps the exception closed. Without this option no standing statement is signed before the fence.
+func WithStandingRecord(path string) Option {
+	return func(a *Authority) error {
+		if path == "" {
+			return errors.New("no standing record path")
+		}
+		a.standingRecordPath = path
+		raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied authority directory
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("reading the standing record %s: %w", path, err)
+		}
+		var rec standingGenesisRecord
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&rec); err != nil || rec.Format != standingGenesisRecordFormat {
+			return fmt.Errorf("the standing record %s is not a %s record", path, standingGenesisRecordFormat)
+		}
+		a.standingRecord = &rec
+		return nil
+	}
+}
+
+// recordStandingGenesisLocked admits a pre-fence standing signature of digest for identity id: the first one is written durably before it
+// is signed; afterwards only the same statement is admitted, and nothing once the record is closed.
+func (a *Authority) recordStandingGenesisLocked(id uint64, digest vrword.Word) error {
+	if a.standingRecordPath == "" {
+		return fmt.Errorf("%w: this authority keeps no standing record, so it signs no standing statement before its fence", ErrFencePending)
+	}
+	want := fmt.Sprintf("%x", digest[:])
+	if rec := a.standingRecord; rec != nil && (rec.Closed || rec.Digest != "") {
+		if rec.Closed || rec.Digest != want || rec.ID != id {
+			return fmt.Errorf("%w: before its fence this authority signs only the genesis statement it recorded (identity %d)", ErrStandingGenesisRecorded, rec.ID)
+		}
+		return nil
+	}
+	rec := standingGenesisRecord{Format: standingGenesisRecordFormat, ID: id, Digest: want}
+	if err := writeDurable(a.standingRecordPath, rec); err != nil {
+		return fmt.Errorf("recording the genesis standing statement: %w", err)
+	}
+	a.standingRecord = &rec
+	return nil
+}
+
+// closeStandingGenesisLocked closes the pre-fence exception durably (ProvisionFence).
+func (a *Authority) closeStandingGenesisLocked() error {
+	if a.standingRecordPath == "" || (a.standingRecord != nil && a.standingRecord.Closed) {
+		return nil
+	}
+	rec := standingGenesisRecord{Format: standingGenesisRecordFormat, Closed: true}
+	if a.standingRecord != nil {
+		rec.ID, rec.Digest = a.standingRecord.ID, a.standingRecord.Digest
+	}
+	if err := writeDurable(a.standingRecordPath, rec); err != nil {
+		return err
+	}
+	a.standingRecord = &rec
+	return nil
+}
+
+// writeDurable replaces path with v's JSON: a synced temporary file renamed over it, then the directory synced.
+func writeDurable(path string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	d, err := os.Open(dir) // #nosec G304 -- the record's own directory
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Sync()
+}
+
+// checkStandingLineage requires a standing pin to name the authority's own pinned root lineage: its network and its genesis id.
+func (a *Authority) checkStandingLineage() error {
+	if a.registration == nil || a.registration.Standing == nil {
+		return nil
+	}
+	d := a.registration.Standing
+	if a.lineage == nil {
+		return fmt.Errorf("%w: a standing deployment pin needs the authority's root lineage pin (--lineage-genesis-trust-base) to compare with", ErrRegistrationDeployment)
+	}
+	h := a.lineage.History()
+	if h.Network() != d.RootNetwork || h.Genesis() != [32]byte(d.RootGenesis) {
+		return fmt.Errorf("%w: the standing deployment names root network %d genesis %x, the authority's lineage is network %d genesis %x",
+			ErrRegistrationDeployment, d.RootNetwork, d.RootGenesis[:], h.Network(), h.Genesis())
+	}
+	return nil
 }

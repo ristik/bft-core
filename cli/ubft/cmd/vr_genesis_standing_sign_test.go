@@ -206,6 +206,17 @@ func TestStandingCeremonyRefusesAMissingSignature(t *testing.T) {
 		"EVM transport":  func(p *vrStandingProof) { p.EVMTransport = nil },
 		"root as owner":  func(p *vrStandingProof) { p.Owner = p.Root },
 		"owner as EVM":   func(p *vrStandingProof) { p.EVM = p.Owner },
+		// every slot holds its own key's signature: swapping in any other of the seat's five (or two slots for each other) is refused
+		"owner as root":                     func(p *vrStandingProof) { p.Root = p.Owner },
+		"EVM as root":                       func(p *vrStandingProof) { p.Root = p.EVM },
+		"root transport as root":            func(p *vrStandingProof) { p.Root = p.RootTransport },
+		"root as root transport":            func(p *vrStandingProof) { p.RootTransport = p.Root },
+		"EVM transport as root transport":   func(p *vrStandingProof) { p.RootTransport = p.EVMTransport },
+		"EVM as EVM transport":              func(p *vrStandingProof) { p.EVMTransport = p.EVM },
+		"root transport as EVM transport":   func(p *vrStandingProof) { p.EVMTransport = p.RootTransport },
+		"root and root transport exchanged": func(p *vrStandingProof) { p.Root, p.RootTransport = p.RootTransport, p.Root },
+		"the two transports exchanged":      func(p *vrStandingProof) { p.RootTransport, p.EVMTransport = p.EVMTransport, p.RootTransport },
+		"EVM and EVM transport exchanged":   func(p *vrStandingProof) { p.EVM, p.EVMTransport = p.EVMTransport, p.EVM },
 	} {
 		p := consent.Proofs[3]
 		drop(&p)

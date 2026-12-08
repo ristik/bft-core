@@ -367,6 +367,9 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
     root_boot = ','.join('/dns4/root%d/tcp/8000/p2p/%s' % (i, ids['root'][i-1]) for i in range(1,n+1))
     for i in range(1, n+1):
         auth = './validator%d/auth:/authority' % i
+        # the shard node reaches its authority's CLIENT endpoint only: the operator socket and credential (which authorize registrations and
+        # standing consent) and the PoP endpoint stay in the authority directory, which the shard container does not mount
+        client = './validator%d/auth/client:/authority/client:ro' % i
         evm = './validator%d/evm:/state' % i
         common = ['--trust-base', '/network/trust-base.json']
         execution = '127.0.0.1' if vr_pos else f'ureth{i}'
@@ -386,7 +389,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
                 '--fence-provision-file', '/authority/fence.json', '--vr-generation', '--require-pos-policy']
             if vr_authority_follow:
                 authority_flags += ['--follow-root-activations', vr_authority_follow,
-                                    '--follow-client-credential', '/authority/client.cred']
+                                    '--follow-client-credential', '/authority/client/client.cred']
             if vr_standing:
                 # revision 4: the standing deployment the EVM key signs genesis standing consent under, pinned for the authority's lifetime
                 authority_flags += ['--registration-policy', '/authority/registration-policy.json']
@@ -419,7 +422,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'--metrics','prometheus'] + utb_node_flags(utb, utb_protocol_pin) + common,
             root_mounts, memory='384m', cpu=root_cpus, pod='pod%d'%i)
         service('authority%d'%i, node, ['ubft','signing-authority','run','--home','/authority',
-            '--client-socket','/authority/client.sock','--operator-socket','/authority/operator.sock',
+            '--client-socket','/authority/client/client.sock','--operator-socket','/authority/operator.sock',
             '--operator-credential','/authority/operator.cred','--authority-id','paired-evm-%d'%i,
             '--node-id',ids['evm'][i-1],'--network-id','3','--partition-id','8','--shard-id','0x80',
             '--shard-epoch','0','--root-epoch','1'] + common
@@ -453,11 +456,11 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--jwt-secret','/jwt/jwt.hex','--engine-fee-collector',FEE,'--b1-profile','/network/b1-profile.json','--q3-lane',
             '--execution-journal','/state/execution-journal.db','--archive-store','/archive',
             '--archive-prune','--archive-public-reads','--journal-candidates','256','--trust-history-profile-2','--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.SHARD_PORT),'--metrics','prometheus',
-            '--signing-authority-socket','/authority/client.sock','--signing-authority-credential','/authority/client.cred']
+            '--signing-authority-socket','/authority/client/client.sock','--signing-authority-credential','/authority/client/client.cred']
             + (['--paired-activation-rpc', vr_paired_activation] if vr_pos and vr_paired_activation else [])
             + ([vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL] if require_certified_block_interval else [])
             + block_interval_flags(block_interval_ms) + utb_node_flags(utb, utb_protocol_pin) + common,   # no --archive-replica: the node derives its replicas from the shard's validators (the next three in peer-ID order, any two make a block durable)
-            [evm,auth,network,'./validator%d/jwt:/jwt:ro'%i,'./validator%d/archive:/archive'%i],memory='2048m',cpu=1.5,pod='pod%d'%i)
+            [evm,client,network,'./validator%d/jwt:/jwt:ro'%i,'./validator%d/archive:/archive'%i],memory='2048m',cpu=1.5,pod='pod%d'%i)
         if public_p2p_ip:
             published = []
             for role, (target, first) in P2P_PORTS.items():
@@ -739,7 +742,7 @@ def main():
             cli('shard-node','init','--home',out/'aggregator','--generate')
             for i in range(1,a.validators+1):
                 (out/f'validator{i}').mkdir()
-                auth=out/f'validator{i}/auth'; auth.mkdir()
+                auth=out/f'validator{i}/auth'; auth.mkdir(); (auth/'client').mkdir()
                 cli('signing-authority','credential','--out',auth/'operator.cred')
                 if a.vr_pos:
                     (auth/'pop').mkdir()
@@ -792,7 +795,7 @@ def main():
                     if vr_standing:
                         vr_flags += ['--registration-policy', str(auth/'registration-policy.json')]
                     proc=subprocess.Popen([ubft,'signing-authority','run','--home',str(auth),
-                        '--client-socket',str(auth/'client.sock'),'--operator-socket',str(auth/'operator.sock'),
+                        '--client-socket',str(auth/'client' / 'client.sock'),'--operator-socket',str(auth/'operator.sock'),
                         '--operator-credential',str(auth/'operator.cred'),'--authority-id',f'paired-evm-{i}',
                         '--node-id',evms[i-1],'--network-id','3','--partition-id','8','--shard-id','0x80',
                         '--shard-epoch','0','--root-epoch','1','--trust-base',str(home/'trust-base.json'),*vr_flags,
@@ -924,7 +927,7 @@ def main():
             for i in range(1,a.validators+1):
                 auth=out/f'validator{i}/auth'
                 authority(i,'complete-enrollment','--operator-socket',auth/'operator.sock','--operator-credential',auth/'operator.cred','--shard-conf',home/'full-shard-conf.json')
-                authority(i,'replace-session','--operator-socket',auth/'operator.sock','--operator-credential',auth/'operator.cred','--out',auth/'client.cred')
+                authority(i,'replace-session','--operator-socket',auth/'operator.sock','--operator-credential',auth/'operator.cred','--out',auth/'client' / 'client.cred')
                 if a.vr_pos:
                     profile_path=home/'b1-profile.json' if a.offline_validation else '/network/b1-profile.json'
                     evm_url='http://127.0.0.1:8545' if not a.offline_validation else 'http://127.0.0.1:1'

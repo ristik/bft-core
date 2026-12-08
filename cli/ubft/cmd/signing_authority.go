@@ -237,6 +237,10 @@ func signingAuthorityRun(ctx context.Context, flags *signingAuthorityRunFlags) e
 			return err
 		}
 		opts = append(opts, signingauthority.WithRegistrationPolicy(policy))
+		if policy.Standing != nil {
+			// the one genesis standing statement this directory may sign before its fence, recorded durably (#1554 review)
+			opts = append(opts, signingauthority.WithStandingRecord(filepath.Join(flags.HomeDir, "standing-genesis.json")))
+		}
 		nw := [32]byte(policy.Deployment.Network)
 		policyNetwork = &nw
 	}

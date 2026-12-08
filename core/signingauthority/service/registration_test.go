@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	gocrypto "crypto"
 	"testing"
 
 	dcrsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
@@ -102,12 +103,16 @@ func TestTheOperatorChannelSignsAStandingStatement(t *testing.T) {
 	owner, payee := [20]byte{0xaa}, [20]byte{0xbb}
 	root := "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ"
 	depl := signingauthority.RegistrationDeployment{Network: vrword.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: [20]byte{0: 0xff, 19: 3}}
-	standing := vrregistration.StandingDeployment{RootNetwork: 3, RootGenesis: vrword.Keccak([]byte("g")), Network: vrword.Word(depl.Network),
+	standing := vrregistration.StandingDeployment{Network: vrword.Word(depl.Network),
 		ChainID: vrword.Word(depl.ChainID), Registry: depl.Registry, Custody: [20]byte{0xc1}, Election: [20]byte{0xe1}}
 	entry := signingauthority.StandingAuthorization{Owner: owner, ID: 2, CustodyGeneration: 1, Version: 1, Action: vrregistration.StandingEnroll,
 		RootNodeID: root, RootKey: rootKey, Payee: payee}
-	f := newFixtureWith(t, nil, func(*types.RootTrustBaseV1) []signingauthority.Option {
-		return []signingauthority.Option{signingauthority.WithRegistrationPolicy(signingauthority.RegistrationPolicy{Deployment: depl, Standing: &standing,
+	f := newFixtureWith(t, nil, func(tb *types.RootTrustBaseV1) []signingauthority.Option {
+		// the standing pin names the authority's own root lineage
+		id, err := tb.Hash(gocrypto.SHA256)
+		require.NoError(t, err)
+		standing.RootNetwork, standing.RootGenesis = uint64(tb.NetworkID), vrword.Word(id)
+		return []signingauthority.Option{signingauthority.WithLineage(tb, false), signingauthority.WithRegistrationPolicy(signingauthority.RegistrationPolicy{Deployment: depl, Standing: &standing,
 			StandingAuthorized: []signingauthority.StandingAuthorization{entry}})}
 	})
 	ctx := context.Background()

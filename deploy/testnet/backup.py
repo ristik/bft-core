@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -89,7 +90,9 @@ def main():
         if live_manifest['genesis_hash']!=manifest['genesis_hash']: p.error('surviving authority network differs')
         config=json.loads((generation/'compose.yaml').read_text())
         for svc in config['services'].values():
-            svc['volumes']=[str(live / mount.split(':')[0][2:])+':/authority' if mount.endswith('/auth:/authority') else mount for mount in svc['volumes']]
+            # the authority directory, and the shard's client-only view of it, point at the surviving lifetimes
+            svc['volumes']=[str(live / mount.split(':')[0][2:])+':'+mount.split(':',1)[1] if re.match(r'\./validator\d+/auth(/client)?:/authority', mount) else mount
+                            for mount in svc['volumes']]
         (generation/'compose.yaml').write_text(json.dumps(config,indent=2)+'\n')
         print('Restored offline. Authority mounts point to surviving original lifetimes. Chown restored files, then start non-authority services ONLY.')
 

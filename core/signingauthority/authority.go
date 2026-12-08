@@ -87,6 +87,10 @@ type Authority struct {
 	// route admitted only when uncheckedAdvance was configured. Guarded by mu; replaced, never mutated.
 	lineage          *activationproof.Lineage
 	uncheckedAdvance bool
+	// standingRecord is the durable record of the one genesis standing statement this authority's directory may sign before its fence
+	// (WithStandingRecord; empty path: no pre-fence standing signature at all). Guarded by mu.
+	standingRecordPath string
+	standingRecord     *standingGenesisRecord
 	// retired fences signing and sessions when an authenticated activation drops this node or changes its key.
 	// recovery remembers the primary exclusion only when its committed K still names this authority and key. Guarded by mu.
 	retired  bool
@@ -153,6 +157,10 @@ func (a *Authority) ProvisionFence(g *vrrules.Gate) error {
 	defer a.mu.Unlock()
 	if !a.fencePending {
 		return errors.New("signingauthority: this authority is not waiting for its fence")
+	}
+	// the pre-fence genesis standing exception closes for good once a fence exists (also for a later lifetime in this directory)
+	if err := a.closeStandingGenesisLocked(); err != nil {
+		return fmt.Errorf("signingauthority: closing the pre-fence standing record: %w", err)
 	}
 	a.fence, a.fencePending = g, false
 	return nil
@@ -323,6 +331,9 @@ func New(enroll Enrollment, trust TrustBases, opts ...Option) (*Authority, error
 	}
 	if a.pendingJoinScope && (a.lineage == nil || a.uncheckedAdvance) {
 		return nil, errors.New("pending join scope requires a lineage pin and proof-verified advance")
+	}
+	if err := a.checkStandingLineage(); err != nil {
+		return nil, fmt.Errorf("signingauthority: %w", err)
 	}
 	return a, nil
 }
