@@ -26,9 +26,9 @@ import (
 //     (#1493) only names an epoch, and the trust base chain the validator installed confirms it: this root is in the committee of the epoch
 //     before and not in that epoch's, every rung verified against the signatures of the committee before it from the operator's own trust
 //     base file. The shard side is the shard configuration (PartitionDescriptionRecord) of the epoch the execution node's newest certificate
-//     is of: the certificate commits that configuration's hash, so the root cannot serve another one, and the configuration has to list this
-//     validator's shard node id with any of the earlier certified epochs' configurations as well, so a mistyped or foreign id is refused
-//     rather than read as "not a member".
+//     is of: the certificate commits that configuration's hash, so the root cannot serve another one, and the configuration's validators are
+//     compared with the id this validator joined with - its VR registration, read from the deployment's own records (#1550) - so a mistyped or
+//     foreign id is refused rather than read as "not a member".
 //  2. the successor epoch has made progress: a certificate of the epoch that dropped this root or a later one, verified with the derived
 //     chain (the successor committee's first root QC), and a certified shard round under the configuration of item 1.
 //  3. no duty of this validator is open. Its shard node's votes are owed while the certified shard configuration still lists it (item 1);
@@ -48,8 +48,6 @@ const (
 	stopAttemptTimeout = leaveCheckTimeout + 20*time.Second
 	// evmPartition is the partition of the execution shard a validator serves (the one validateParentUC verifies too).
 	evmPartition = types.PartitionID(8)
-	// stopConfLookback bounds how many configurations before the certified one are read while looking for this validator's shard node.
-	stopConfLookback = 8
 )
 
 // The reasons `--check-stop` says it is waiting for. They are stable: scripts and the report name them.
@@ -82,8 +80,11 @@ type stopShardAck struct {
 	Epoch uint64 `json:"shardEpoch"`
 	Round uint64 `json:"shardRound"`
 	Conf  string `json:"shardConfHash"` // the certified configuration's hash, as the certificate commits it
-	// ListedUntil is the last shard epoch whose configuration, as far as the check read back, still listed this validator's shard node.
-	ListedUntil uint64 `json:"listedUntilShardEpoch"`
+	// Join is the VR identity whose join record bound the shard node id, and Binding which of its two bindings the decision used: "installed", or
+	// "staged" (the key the shard node runs with after the next boundary). The record is this validator's own registration, so an auditor can read
+	// back why the id is this validator's.
+	Join    uint64 `json:"joinIdentity"`
+	Binding string `json:"joinBinding"`
 }
 
 // stopVerdict is the operator's one answer: safe, with the facts behind it, or the reasons it is not.
@@ -140,11 +141,10 @@ type stopEvidence struct {
 	ConfHash []byte
 	ConfErr  error
 
-	// Earlier are the configurations of the epochs before the certified one, newest first, that were read while looking for this validator's
-	// shard node: a configuration that lists it, at any epoch, is what makes "it is not listed now" mean "it left" rather than "this id is wrong".
-	Earlier []*types.PartitionDescriptionRecord
-	// EarlierErr says why no earlier configuration could be read at all.
-	EarlierErr error
+	// Join is this validator's own join record (its VR registration) and JoinErr why it could not be read: it is what makes "the certified
+	// configuration does not list this id" mean "it left" rather than "this id is not this validator's".
+	Join    *stopJoin
+	JoinErr error
 }
 
 // evaluateStop decides the answer. It is pure, so each reason and the final "safe" are tested without a network.
@@ -161,7 +161,24 @@ func evaluateStop(p stopParticipant, ev stopEvidence) stopVerdict {
 		}
 		return v
 	}
-	v.RootNode = ev.Left.NodeID
+	// The answer is about this validator's own root, and the leave check has to be about the same node: printing the endpoint's id, or comparing
+	// epochs across two different roots, would let a substituted answer describe another node than the one the decision used (#1550).
+	v.RootNode = p.RootNodeID
+	if p.RootNodeID == "" {
+		// reported as itself: with no id of its own the answer cannot be about this validator, and saying the leave check named another root would
+		// blame the endpoint for a local read
+		if p.RootErr != nil {
+			waiting(stopReasonRead, "this validator's own root node id could not be read, so the answer cannot be about this validator: %v", p.RootErr)
+		} else {
+			waiting(stopReasonRead, "this validator's own root node id is unknown, so the answer cannot be about this validator")
+		}
+		return v
+	}
+	if ev.Left.NodeID != p.RootNodeID {
+		waiting(stopReasonRead, "the root's leave check answered for root %q, but this validator's own root key names %q: the answer is not about this validator",
+			ev.Left.NodeID, p.RootNodeID)
+		return v
+	}
 	if ev.Left.Epoch == 0 {
 		waiting(stopReasonRootCommittee, "this root is still in the installed root committee (the leave check named no epoch without it)")
 		return v
@@ -215,26 +232,41 @@ func evaluateStop(p stopParticipant, ev stopEvidence) stopVerdict {
 			ev.Conf.Epoch, p.ShardNodeID)
 		return v
 	}
-	// The id is not in the certified configuration. That is only "it left" if an earlier configuration listed the same id; otherwise the id may
-	// be a typo, another node's, or of a form the configuration does not use, and none of those may be answered with "safe".
-	listedUntil := uint64(0)
-	for _, conf := range ev.Earlier {
-		if listsShardNode(conf, p.ShardNodeID) {
-			listedUntil = conf.Epoch
-			break
-		}
-	}
+	// The id is not in the certified configuration. That is only "it left" if the id is this validator's own: its join record (the VR registration
+	// it enrolled with) has to bind exactly this EVM node id, and this root. Otherwise the id may be a typo, another node's, or a key file the
+	// validator never joined with, and none of those may be answered with "safe".
+	//
+	// The record can bind two ids, and the configuration is checked for both: a validator whose key file already holds the staged binding is still a
+	// member while the certified configuration lists the installed one, because the committee owes its votes to the id it lists, not to the id the
+	// local key names (#1550 review).
+	bound, boundForm := ev.Join.stillListed(ev.Conf)
 	switch {
-	case listedUntil == 0 && ev.EarlierErr != nil:
-		waiting(stopReasonRead, "the configurations before the certified one of epoch %d could not be read, so this validator's shard node id cannot be tied to the committee: %v",
-			ev.UC.ShardEpoch, ev.EarlierErr)
+	case ev.JoinErr != nil:
+		waiting(stopReasonRead, "this validator's own join record (its VR registration) could not be read, so its shard node id %s cannot be tied to it: %v",
+			p.ShardNodeID, ev.JoinErr)
 		return v
-	case listedUntil == 0:
-		waiting(stopReasonShardNode, "the shard node id %s is in no shard configuration this check read (epochs %d and before), so it cannot be told from a wrong id: "+
-			"check the id against the committee's own list", p.ShardNodeID, ev.UC.ShardEpoch)
+	case ev.Join == nil:
+		waiting(stopReasonShardNode, "this validator's own join record was not read, so the shard node id %s cannot be told from a wrong one", p.ShardNodeID)
+		return v
+	case ev.Join.RootNodeID != p.RootNodeID:
+		waiting(stopReasonShardNode, "the join record of this validator (VR identity %d) names root node %s, but this validator's own root key names %s: "+
+			"the keys are not the ones it joined with", ev.Join.ID, ev.Join.RootNodeID, p.RootNodeID)
+		return v
+	case !ev.Join.namesShardNode(p.ShardNodeID):
+		waiting(stopReasonShardNode, "the join record of this validator (VR identity %d) names the EVM node %s%s, not %s: the id is not this validator's own, "+
+			"so the certified configuration cannot be read as not listing it", ev.Join.ID, ev.Join.EVMNodeID, stagedNote(ev.Join.Staged), p.ShardNodeID)
+		return v
+	case bound != "":
+		waiting(stopReasonShardCommittee, "the certified shard configuration of epoch %d still lists this validator's %s EVM node %s%s, so it still owes its votes",
+			ev.Conf.Epoch, boundForm, bound, bindingNote(boundForm))
 		return v
 	}
-	v.ShardAck = &stopShardAck{Epoch: ev.UC.ShardEpoch, Round: ev.UC.ShardRound, Conf: fmt.Sprintf("%x", ev.ConfHash), ListedUntil: listedUntil}
+	v.ShardAck = &stopShardAck{Epoch: ev.UC.ShardEpoch, Round: ev.UC.ShardRound, Conf: fmt.Sprintf("%x", ev.ConfHash), Join: ev.Join.ID}
+	if p.ShardNodeID == ev.Join.Staged {
+		v.ShardAck.Binding = stopBindingStaged
+	} else {
+		v.ShardAck.Binding = stopBindingInstalled
+	}
 	v.Safe = len(v.WaitingFor) == 0
 	return v
 }
@@ -245,6 +277,7 @@ type stopSources struct {
 	departure func(context.Context, uint64) (uint64, error)
 	successor func(context.Context) (*signedUCView, error)
 	shardConf func(context.Context, uint64) (*types.PartitionDescriptionRecord, []byte, error)
+	join      func(context.Context) (stopJoin, error)
 }
 
 // checkStopOnce runs one check.
@@ -258,7 +291,13 @@ func checkStopOnce(ctx context.Context, src stopSources, p stopParticipant) stop
 			if ev.UCErr == nil && ev.UC != nil && ev.UC.RootEpoch >= ev.LeftAfter {
 				ev.Conf, ev.ConfHash, ev.ConfErr = src.shardConf(ctx, ev.UC.ShardEpoch)
 				if ev.ConfErr == nil && ev.Conf != nil && p.ShardNodeID != "" && !listsShardNode(ev.Conf, p.ShardNodeID) {
-					ev.Earlier, ev.EarlierErr = confsBefore(ctx, src, p.ShardNodeID, ev.UC.ShardEpoch)
+					if src.join == nil {
+						ev.JoinErr = errors.New("no join record was read")
+					} else if j, err := src.join(ctx); err != nil {
+						ev.JoinErr = err
+					} else {
+						ev.Join = &j
+					}
 				}
 			}
 		}
@@ -266,32 +305,30 @@ func checkStopOnce(ctx context.Context, src stopSources, p stopParticipant) stop
 	return evaluateStop(p, ev)
 }
 
-// confsBefore reads the shard configurations before the certified one, newest first, until one lists the shard node: the guard that the id has
-// once been a member's id. It stops at the first listing and is bounded in the epochs it reads.
-func confsBefore(ctx context.Context, src stopSources, nodeID string, epoch uint64) ([]*types.PartitionDescriptionRecord, error) {
-	var read []*types.PartitionDescriptionRecord
-	var errs []error
-	for i := uint64(1); i <= stopConfLookback && epoch > i; i++ {
-		if err := ctx.Err(); err != nil {
-			return read, err
-		}
-		conf, _, err := src.shardConf(ctx, epoch-i)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("epoch %d: %w", epoch-i, err))
-			continue
-		}
-		if conf == nil {
-			continue
-		}
-		read = append(read, conf)
-		if listsShardNode(conf, nodeID) {
-			return read, nil
-		}
+// stagedNote renders a staged binding for a reason, so the operator sees both ids the record holds.
+func stagedNote(staged string) string {
+	if staged == "" {
+		return ""
 	}
-	if len(read) == 0 {
-		return nil, errors.Join(errs...)
+	return fmt.Sprintf(" (staged %s)", staged)
+}
+
+// bindingText is the answer's words for the binding the decision used: a staged key is this validator's own, but it is not the one the committee that
+// dropped it listed.
+func (a *stopShardAck) bindingText() string {
+	if a.Binding == stopBindingStaged {
+		return "its staged EVM node, the binding installed at the next boundary"
 	}
-	return read, nil
+	return "its EVM node"
+}
+
+// bindingNote says what a listed binding means, so "still lists the installed EVM node" is not read as the validator's current key being a member
+// by accident.
+func bindingNote(form string) string {
+	if form == stopBindingStaged {
+		return " (the binding installed at the next boundary)"
+	}
+	return ""
 }
 
 // runStopCheck asks until the answer is safe, then once more never: wait bounds the whole wait (0 asks once) and interval the pause.
@@ -354,15 +391,16 @@ func (v stopVerdict) text(w io.Writer) error {
 		return err
 	}
 	_, err := fmt.Fprintf(w, "the nodes of root %s can be stopped: the installed trust base chain drops it after root epoch %d, root round %d of epoch %d is certified, "+
-		"and the shard certified round %d under the configuration of epoch %d (hash %s) no longer lists shard node %s, which the configuration of epoch %d still did; "+
-		"no duty of this validator is open.\n",
-		v.RootNode, v.LeftAfterEpoch, v.RootQC.Round, v.RootQC.Epoch, v.ShardAck.Round, v.ShardAck.Epoch, v.ShardAck.Conf, v.ShardNode, v.ShardAck.ListedUntil)
+		"and the shard certified round %d under the configuration of epoch %d (hash %s) no longer lists shard node %s, which this validator's own join record "+
+		"(VR identity %d) names as %s; no duty of this validator is open.\n",
+		v.RootNode, v.LeftAfterEpoch, v.RootQC.Round, v.RootQC.Epoch, v.ShardAck.Round, v.ShardAck.Epoch, v.ShardAck.Conf, v.ShardNode,
+		v.ShardAck.Join, v.ShardAck.bindingText())
 	return err
 }
 
 // httpStopSources are the reads of a live check on the validator's own root and execution endpoints. The trust base chain and the departing
 // answer are verified with `trust`, so a substituted endpoint cannot turn any of these reads into "safe".
-func httpStopSources(root, execution string, trust *stopTrust, p stopParticipant) stopSources {
+func httpStopSources(root, execution string, trust *stopTrust, p stopParticipant, join func(context.Context) (stopJoin, error)) stopSources {
 	root = strings.TrimRight(root, "/")
 	exec := ethExecution{url: execution, client: &http.Client{Timeout: 3 * time.Second}}
 	return stopSources{
@@ -389,6 +427,7 @@ func httpStopSources(root, execution string, trust *stopTrust, p stopParticipant
 			}
 			return &conf, hash, nil
 		},
+		join: join,
 	}
 }
 
@@ -499,7 +538,7 @@ func stopReport(cmd *cobra.Command, f *validatorFlags, flags stopFlags, wait tim
 		return err
 	}
 	p := stopParticipantOf(f, flags.ShardNode)
-	src := httpStopSources(root, execution, stopTrustFrom(pin, root), p)
+	src := httpStopSources(root, execution, stopTrustFrom(pin, root), p, func(ctx context.Context) (stopJoin, error) { return stopJoinRecord(ctx, f) })
 	v, err := runStopCheck(cmd.Context(), src, p, wait, stopPollInterval, cmd.ErrOrStderr())
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrValidator, err)
