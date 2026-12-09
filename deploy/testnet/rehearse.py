@@ -615,6 +615,11 @@ class Rehearsal:
                     'the generation runs the automatic exact recovery off (generate.py --vr-recovery-after 0): this stage requests the recovery by hand')
         vr_exactk.vr_exactk_recover(self, self.checkpoint_evidence)
 
+    def vr_exactk_member(self):
+        """Exact-K recovery of a committed, unacknowledged assignment whose members differ from K's (vr_exactk_member.py; vrdev build, manual)."""
+        import vr_exactk_member
+        vr_exactk_member.run(self, self.checkpoint_evidence)
+
     def vr_late_joiner(self):
         """#1309: a joiner's shard node restored from an epoch-1 pin after two root handoffs, as the validator container starts it, then restarted (vr_late_joiner.py)."""
         import vr_late_joiner
@@ -2140,7 +2145,7 @@ POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
 # Stages of the package built with --utb (the signed trust-base history, either aggregator): not in the hosted-runner rehearsal, whose package is the one without it. They run after the PoS stages.
 VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))
 # Manual and opt-in: needs a vrdev ubft (the Freeze hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
-VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'),)
+VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'))
 UTB_STAGES = (('utb-live', 'utb_live'),)
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
 VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'))
@@ -2159,7 +2164,7 @@ def main():
     p.add_argument('--restore-repeat', type=int, default=20, help='pos-restore-repeat: restores at the package pid limit (#905)')
     p.add_argument('--vr-target-epoch', type=int, default=2, help='certified root epoch to install in the incumbent authorities for vr-pos-advance')
     p.add_argument('--vr-recover-validator', type=int, help='vr-pos-recover: the genesis validator whose authority is lost (default: the last)')
-    p.add_argument('--checkpoint-evidence', type=Path, help='vr-exactk-recover: the helper built with go build -o BIN ./deploy/testnet/checkpoint-evidence')
+    p.add_argument('--checkpoint-evidence', type=Path, help='vr-exactk-recover and vr-exactk-member: the helper built with go build -o BIN ./deploy/testnet/checkpoint-evidence')
     p.add_argument('--restore-controls', default='24,16', help='pos-restore-repeat: deliberately low pid limits, the control; the lowest must reproduce pthread_create failed')
     p.add_argument('--stages', default=','.join(s for s, _ in STAGES),
                    help='comma-separated stage names in catalogue order (defaults to the PoA stages). Run vr-reject alone on a clean VR/P85 generation and allow several hours.')

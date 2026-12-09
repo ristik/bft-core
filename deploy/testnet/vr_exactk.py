@@ -304,6 +304,15 @@ class ExactK:
 
     # steps
     def run(self):
+        self.baseline()
+        try:
+            self.act()
+        finally:
+            self.cleanup()
+
+    def baseline(self):
+        """The stage's preconditions, and what must not change: the profile, root epoch 1, a certified incumbent certificate, custody's last
+        acknowledged assignment and every position. Kept on self for act()."""
         r, rec, ev = self.r, self.rec, self.ev
         rec.since = utc()
         self.mark('start')
@@ -313,29 +322,35 @@ class ExactK:
         manifest = json.loads((network / utb_protocol.MANIFEST).read_text())['derived']
         r.expect((r.manifest.get('pos') or {}).get('profile') == 'vr-pos16' and manifest.get('protocolRevision') == 4
                  and manifest.get('quorumProfile') == PROFILE, f'the generation pins --vr-pos with revision 4 and {PROFILE}')
-        transport = rec.transport
-        trust = r.previous_trust_base()
-        weights, threshold = handoff_ops.incumbent_quorum(transport, transport.entities, trust)
-        observer = min(self.members)
-        genesis_roots = [transport.root_node_id(i) for i in self.members]
-        r.expect(all(r.root_epoch(i, transport) == 1 for i in self.members), 'the stage starts at root epoch 1, before the first election commits')
-        old = r.wait('a verified incumbent shard certificate', lambda: rec.verified_uc(observer, epoch=1), 120)
+        self.transport = rec.transport
+        self.trust = r.previous_trust_base()
+        self.weights, self.threshold = handoff_ops.incumbent_quorum(self.transport, self.transport.entities, self.trust)
+        self.observer = min(self.members)
+        self.genesis_roots = [self.transport.root_node_id(i) for i in self.members]
+        r.expect(all(r.root_epoch(i, self.transport) == 1 for i in self.members), 'the stage starts at root epoch 1, before the first election commits')
+        self.old = r.wait('a verified incumbent shard certificate', lambda: rec.verified_uc(self.observer, epoch=1), 120)
         r.expect(self.word(VR_REGISTRY, 'openOutput()') == ZERO, 'no election output is open yet')
-        before = self.custody_state()
-        idents = {i: genesis_identity(self.gen, i)[0] for i in self.members}
-        positions_before = {i: rec.position(idents[i]) for i in self.members}
-        seats_before = self.seats(before['lastAckedAssignment'])
-        r.expect(len(seats_before) == len(self.members), 'custody\'s last acknowledged assignment seats every member', str(len(seats_before)))
-        (ev / 'before.json').write_text(json.dumps({'custody': before, 'positions': positions_before, 'seats': seats_before, 'uc': old}, indent=1) + '\n')
-        election_wait = 600 + (r.manifest.get('pos') or {}).get('cadence_seconds', 0)
-        try:
-            self.stall_and_recover(observer, transport, trust, genesis_roots, old, before, positions_before, seats_before, election_wait, idents)
-        finally:
-            for marker in self.created:
-                marker.unlink(missing_ok=True)
-            if self.stopped:
-                r.compose('start', *[f'shard{i}' for i in self.stopped], check=False)
-            (ev / 'times.json').write_text(json.dumps(self.times, indent=1) + '\n')
+        self.before = self.custody_state()
+        self.idents = {i: genesis_identity(self.gen, i)[0] for i in self.members}
+        self.positions_before = {i: rec.position(self.idents[i]) for i in self.members}
+        self.seats_before = self.seats(self.before['lastAckedAssignment'])
+        r.expect(len(self.seats_before) == len(self.members), 'custody\'s last acknowledged assignment seats every member', str(len(self.seats_before)))
+        (ev / 'before.json').write_text(json.dumps({'custody': self.before, 'positions': self.positions_before, 'seats': self.seats_before,
+                                                    'uc': self.old}, indent=1) + '\n')
+        self.election_wait = 600 + (r.manifest.get('pos') or {}).get('cadence_seconds', 0)
+
+    def act(self):
+        """The one thing the stage drives: the producer stalls the election and asks for the exact recovery, and this asks for it."""
+        self.stall_and_recover(self.observer, self.transport, self.trust, self.genesis_roots, self.old, self.before,
+                               self.positions_before, self.seats_before, self.election_wait, self.idents)
+
+    def cleanup(self):
+        """Whatever the run did, leave the network as it was found: no marker of this run, every stopped shard started."""
+        for marker in self.created:
+            marker.unlink(missing_ok=True)
+        if self.stopped:
+            self.r.compose('start', *[f'shard{i}' for i in self.stopped], check=False)
+        (self.ev / 'times.json').write_text(json.dumps(self.times, indent=1) + '\n')
 
     def stall_and_recover(self, observer, transport, trust, genesis_roots, old, before, positions_before, seats_before, election_wait, idents):
         r, rec, ev = self.r, self.rec, self.ev
@@ -517,7 +532,7 @@ class ExactK:
         r.expect(after['vrLastAcked'] == result.lower(), 'VR\'s last acknowledged result is J\'s result, resolved by the recovery', after['vrLastAcked'])
         seats_after = self.seats(recovered)
         r.expect(seats_after == seats_before, 'the recovery assignment seats exactly K: the same identities, generations and lots, in the same order', str(len(seats_after)))
-        positions_after = {i: rec.position(idents[i]) for i in self.members}
+        positions_after = {i: rec.position(idents[i]) for i in positions_before}
         r.expect(positions_after == positions_before, 'custody\'s positions (generation, lots, root keys) are unchanged: nothing unbonded', f'{len(positions_after)} identities')
         (ev / 'state-after.json').write_text(json.dumps({'custody': after, 'recoveryAck': recovered, 'electionState': state, 'seats': seats_after,
                                                         'positions': positions_after, 'records': records}, indent=1) + '\n')

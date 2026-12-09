@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Unit tests of vr_exactk_member.py's pure parts (the membership-changing exact-K stage)."""
+import unittest
+
+import vr_exactk_member as m
+
+
+def committee(*entities):
+    return {e: 1 for e in entities}
+
+
+class Thresholds(unittest.TestCase):
+    def test_the_shard_threshold_is_a_strict_majority(self):
+        # core/quorumweight/request.go: floor(W/2)+1
+        self.assertEqual([m.threshold(committee(*range(n))) for n in (4, 5, 6, 7)], [3, 3, 4, 4])
+
+    def test_the_root_threshold_is_two_thirds(self):
+        # core/quorumweight: floor(2W/3)+1
+        self.assertEqual([m.root_threshold(n) for n in (4, 5, 6)], [3, 4, 5])
+
+
+class Continuity(unittest.TestCase):
+    def test_a_swap_of_one_at_five_seats_is_admissible(self):
+        self.assertEqual(m.membership_change([1, 2, 3, 4, 5], [1, 2, 3, 4, 6]), (1, 1))
+        self.assertEqual(m.continuity_problems([1, 2, 3, 4, 5], [1, 2, 3, 4, 6]), [])
+
+    def test_an_addition_is_admissible_but_the_stall_cannot_be_arranged_for_it(self):
+        self.assertEqual(m.continuity_problems([1, 2, 3, 4], [1, 2, 3, 4, 5]), [])
+        with self.assertRaises(ValueError):
+            m.stop_shards([committee(1, 2, 3, 4, 5)], committee(1, 2, 3, 4))
+
+    def test_the_strict_turnover_boundary_is_two_in_four_or_five(self):
+        for seats in (4, 5):
+            k = list(range(1, seats + 1))
+            j = k[:2] + [seats + 1, seats + 2]
+            problems = m.continuity_problems(k, j)
+            self.assertTrue(any('turnover' in p for p in problems), problems)
+
+    def test_an_unchanged_committee_is_its_own_problem(self):
+        self.assertEqual(m.membership_change([1, 2], [1, 2]), (0, 0))
+
+    def test_the_overlap_must_be_strictly_above_two_thirds(self):
+        # three of five unchanged is not "strictly more than two thirds" of five
+        problems = m.continuity_problems([1, 2, 3, 4, 5], [1, 2, 3, 6, 7])
+        self.assertTrue(any('three' in p or 'overlap' in p or 'turnover' in p for p in problems), problems)
+
+    def test_the_distance_of_a_five_seat_swap_is_below_the_packaged_half(self):
+        # 1/5 + 1/5 = 0.4, the packaged budget is 1/2 (generate.py EVM_CONTINUITY_MAX_DISTANCE)
+        self.assertFalse([p for p in m.continuity_problems([1, 2, 3, 4, 5], [1, 2, 3, 4, 6]) if 'distance' in p])
+
+
+class Stops(unittest.TestCase):
+    def test_a_five_seat_swap_stops_the_joiner_and_two_genesis_members(self):
+        k = committee(1, 2, 3, 4, 5)          # the four genesis members and the seated joiner f
+        without = committee(1, 2, 3, 4, 6)    # J, once the retirement is in force
+        # the retiring member's shard is not stopped (it is in K), and K is left at exactly its own threshold
+        self.assertEqual(m.stop_shards([without], k), [3, 4, 6])
+
+    def test_both_rosters_are_covered_when_the_retirement_is_not_in_force(self):
+        k = committee(1, 2, 3, 4, 5)
+        self.assertEqual(m.stop_shards([committee(1, 2, 3, 4, 5, 6), committee(1, 2, 3, 4, 6)], k), [3, 4, 6])
+
+    def test_a_six_seat_swap_needs_three_stops_and_keeps_k_at_four(self):
+        k = committee(1, 2, 3, 4, 5, 6)
+        # 6 is the member J dropped: stopping it would cost K without taking anything from J
+        self.assertEqual(m.stop_shards([committee(1, 2, 3, 4, 5, 7)], k), [4, 5, 7])
+
+    def test_the_retiring_member_is_protected_while_its_shard_is_what_keeps_k_up(self):
+        k = committee(1, 2, 3, 4, 5)
+        self.assertEqual(m.stop_shards([committee(1, 2, 3, 4, 6)], k, protect=(5,)), [3, 4, 6])
+        with self.assertRaises(ValueError):
+            # five seats, K of four: the retiring member's shard is the only one that can be spared, and then K has no quorum
+            m.stop_shards([committee(1, 2, 3, 4, 5)], committee(1, 2, 3, 4), protect=(5,))
+
+    def test_a_stall_that_would_cost_k_its_quorum_is_refused(self):
+        # one added seat at four: J needs 3 stopped, which leaves K with 2 of 4 -- below its own threshold of 3
+        with self.assertRaises(ValueError):
+            m.stop_shards([committee(1, 2, 3, 4, 5), committee(1, 2, 3, 4, 5, 6)], committee(1, 2, 3, 4))
+
+    def test_a_removal_of_one_at_six_seats_cannot_be_stalled_with_k_up(self):
+        # J = K without one member: J needs three stops of five, every one of them a member of K, which can afford only two of six
+        with self.assertRaises(ValueError):
+            m.stop_shards([committee(1, 2, 3, 4, 6)], committee(1, 2, 3, 4, 5, 6), protect=(5,))
+
+    def test_a_removal_of_one_at_seven_seats_leaves_k_at_its_threshold(self):
+        self.assertEqual(m.stop_shards([committee(1, 2, 3, 4, 6, 7)], committee(1, 2, 3, 4, 5, 6, 7), protect=(5,)), [4, 6, 7])
+
+    def test_the_facts_state_both_sides(self):
+        k = committee(1, 2, 3, 4, 5)
+        facts = m.stall_facts([committee(1, 2, 3, 4, 6)], k, [3, 4, 6])
+        self.assertTrue(facts['ok'])
+        self.assertEqual(facts['K'], {'weight': 5, 'threshold': 3, 'left': 3, 'hasQuorum': True})
+        self.assertEqual(facts['rosters'][0], {'members': [1, 2, 3, 4, 6], 'weight': 5, 'threshold': 3, 'left': 2, 'belowThreshold': True})
+
+    def test_the_facts_report_a_stall_that_shows_nothing(self):
+        k = committee(1, 2, 3, 4, 5)
+        facts = m.stall_facts([committee(1, 2, 3, 4, 5)], k, [5])
+        self.assertFalse(facts['ok'])
+        self.assertFalse(facts['rosters'][0]['belowThreshold'])
+
+
+if __name__ == '__main__':
+    unittest.main()
