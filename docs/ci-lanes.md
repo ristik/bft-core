@@ -33,8 +33,9 @@ cannot have, since there J and K share their members, so the stops that deny J a
 the registry and lets the next election seat it (the committee becomes K, five seats); a second joiner then binds while an election is already reserved, and the
 seated one requests retirement, so the next election's roster is K without the retiring member and with the new one. That election's Freeze is held with the vrdev
 marker, which is set only once a boundary has settled -- the election held is the first reserved after the retirement, never one already in flight. The stops are
-chosen so J is below its EVM request threshold while K, the retiring member's shard node included, is at or above its own: the halt the stall window records is
-the Freeze's. The recovery must then restore exactly K -- the retiring member still seated (retention) -- and the same assertions as above follow. Manual for the
+chosen from the weights of K's installed shard configuration (both installed committees are asserted to carry unit weights), and every sample of the stall window
+re-reads the shard services that run and states both sides -- J below its request threshold, K at or above its own -- so an EVM that stays flat because K lost its
+quorum cannot pass for the Freeze. The recovery must then restore exactly K -- the retiring member still seated (retention) -- and the same assertions as above follow. Manual for the
 same reasons, and it needs a fresh generation of its own, made with `--vr-recovery-after 0` as the stage above: its stall window is longer than the packaged
 automatic-recovery deadline (240 units, about 120 s at the observed rate), so an automatic recovery would fire inside it; the stage refuses a generation whose
 manifest does not say `vr_recovery_after: 0`. Evidence: `<evidence>/exactk-member/`.
