@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests of vr_exactk.py's pure parts (the exact-K recovery stage)."""
+import tempfile
 import unittest
+from pathlib import Path
 
 import vr_exactk as x
 
@@ -84,6 +86,63 @@ class StallProbes(unittest.TestCase):
 
     def test_no_samples_fails(self):
         self.assertEqual(x.stall_problems([], 180, 45, 15), ['no samples'])
+
+
+class Replies(unittest.TestCase):
+    def test_an_error_reply_or_a_missing_result_is_a_failed_observation(self):
+        for reply in ({'jsonrpc': '2.0', 'id': 1, 'error': {'code': -32000, 'message': 'x'}}, {'jsonrpc': '2.0', 'id': 1}, {'result': None, 'error': {'code': 1}}, None, []):
+            with self.assertRaises(ValueError, msg=str(reply)):
+                x.read_result(reply)
+
+    def test_only_an_explicit_null_result_is_an_absence(self):
+        self.assertIsNone(x.read_result({'jsonrpc': '2.0', 'id': 1, 'result': None}))
+        self.assertEqual(x.read_result({'result': '0x5f'}), '0x5f')
+
+    def test_the_stage_reads_the_whole_reply(self):
+        e = x.ExactK.__new__(x.ExactK)
+        e.r = type('R', (), {'say': lambda self, t: None})()
+        for reply, want in (({'error': {'message': 'boom'}}, None), ({'result': None}, False)):
+            e.r.inner_reply = lambda url, method, params=(), reply=reply: reply
+            self.assertIs(e.observe_ack(1, 2, 3, {'number': '0x5f'}), want)
+        e.r.inner_reply = lambda *a, **k: {'jsonrpc': '2.0', 'id': 1}
+        self.assertIsNone(e.observe_ack(1, 2, 3, {'number': '0x5f'}))
+
+
+class Entries(unittest.TestCase):
+    def stage(self, tmp):
+        calls = []
+        e = x.ExactK.__new__(x.ExactK)
+        e.ev, e.verified_entries, e.times = Path(tmp), None, {}
+        e.mark = lambda name: None
+        e.run_helper = lambda *args: calls.append(('split', args[0])) or (e.ev / 'entries').mkdir(exist_ok=True)
+        verified = []
+
+        def utb_page(query):
+            return 200, b'bundle'
+
+        def utb_verify(path, pin):
+            verified.append(path)
+            return True, 1, 3, '0xtip', 'ok'
+        e.r = type('R', (), {'manifest': {'utb': {'genesis_id': '0xpin'}}, 'utb_page': staticmethod(utb_page), 'utb_verify': staticmethod(utb_verify),
+                             'utb_genesis_epoch': lambda self: 1, 'wait': lambda self, what, probe, seconds, **k: probe(), 'say': lambda self, t: None})()
+        return e, calls, verified
+
+    def test_a_leftover_directory_never_skips_the_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'entries').mkdir()
+            (Path(tmp) / 'entries' / 'e01.cbor').write_bytes(b'left by an earlier run')
+            e, calls, verified = self.stage(tmp)
+            e.utb_entries(3)
+            self.assertEqual(len(verified), 1, 'the history is verified afresh')
+            self.assertEqual(calls, [('split', 'split')])
+            self.assertFalse((Path(tmp) / 'entries' / 'e01.cbor').exists(), 'the leftover entry is gone')
+
+    def test_this_runs_own_verification_is_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e, calls, verified = self.stage(tmp)
+            e.utb_entries(3)
+            e.utb_entries(3)
+            self.assertEqual(len(verified), 1)
 
 
 class Registry(unittest.TestCase):

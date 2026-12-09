@@ -22,6 +22,7 @@ BIN is `go build -o BIN ./deploy/testnet/checkpoint-evidence` from the same sour
 """
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -45,6 +46,14 @@ LOG_KEYWORDS = ('VR recovery', 'VR handoff', 'handoff', 'abort', 'lapse', 'refus
 
 
 # --- pure parts (unit tested in test_vr_exactk.py) -----------------------------------------------------------------------------------------
+
+def read_result(reply):
+    """The `result` of a full JSON-RPC reply. An `error` member, a missing `result` or anything that is not a reply is a failed observation (ValueError); only an
+    explicit successful `\"result\": null` is an absence the caller may read as "there is none"."""
+    if not isinstance(reply, dict) or 'error' in reply or 'result' not in reply:
+        raise ValueError(f'not a successful JSON-RPC reply: {json.dumps(reply)[:160]}')
+    return reply['result']
+
 
 def stop_set(weights, threshold):
     """The entities whose shard nodes stop so that the others cannot reach `threshold`: heaviest first and, among equals, the highest entity first (the low entities keep serving the stage's reads), until the remaining weight is below it."""
@@ -224,6 +233,7 @@ class ExactK:
         self.times = {}
         self.members = r.members()
         self.markers = [self.gen / f'validator{i}/root/vr-freeze.hold' for i in self.members]
+        self.verified_entries = None   # (directory, epoch) of the history this run verified and split
         self.created = []   # the markers this run made: the only ones it removes
         self.stopped = []
 
@@ -237,8 +247,12 @@ class ExactK:
         data = r.cast_run('calldata', signature, *args)
         return r.call('eth_call', [{'to': address, 'data': data}, 'latest'])
 
+    def evm_call(self, pod, method, params=()):
+        """A call to entity `pod`'s execution client with its whole reply checked (read_result): an error reply is a failure, never an absence."""
+        return read_result(self.r.inner_reply(f'http://ureth{pod}:8545', method, params))
+
     def evm_block(self, pod):
-        return int(self.r.ureth(pod, 'eth_blockNumber'), 16)
+        return int(self.evm_call(pod, 'eth_blockNumber'), 16)
 
     def run_helper(self, *args):
         done = subprocess.run([str(self.helper), *map(str, args)], text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
@@ -412,7 +426,7 @@ class ExactK:
         """True when the child of the Freeze parent is certified, False when a successful read found no such block, None when the probe failed."""
         height = int(frozen['number'], 16) + 1
         try:
-            block = self.r.ureth(observer, 'eth_getBlockByNumber', [hex(height), False])
+            block = self.evm_call(observer, 'eth_getBlockByNumber', [hex(height), False])
         except Exception as error:
             self.r.say(f'  stall sample: child block read failed: {str(error)[-120:]}')
             return None
@@ -491,8 +505,9 @@ class ExactK:
         """The aggregator's verified history reaching `epoch`, split into entry files (once): the directory."""
         r = self.r
         entries = self.ev / 'entries'
-        if entries.is_dir():
-            return entries
+        if self.verified_entries == (entries, epoch):
+            return entries   # verified and split by this run, in memory: a directory left by an earlier run never stands in for it
+        shutil.rmtree(entries, ignore_errors=True)
         pin = r.manifest['utb']['genesis_id']
 
         def reached():
@@ -506,6 +521,7 @@ class ExactK:
         r.wait(f'the aggregator serves a verifying history reaching the recovery epoch {epoch}', reached, 300)
         self.mark('utb-entry-served')
         self.run_helper('split', '--bundle', self.ev / 'utb-history.cbor', '--out', entries)
+        self.verified_entries = (entries, epoch)
         return entries
 
     def utb_checkpoint(self, epoch, raw):
