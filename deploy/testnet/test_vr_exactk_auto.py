@@ -54,18 +54,36 @@ class Deadline(unittest.TestCase):
     def test_due_events_that_disagree_on_h_yield_none(self):
         self.assertIsNone(a.h_round_from_due(a.due_rows([due(1800, 240), due(1802, 250)])))
 
-    def test_milestones_are_progress_units_from_h(self):
-        marks = a.milestones({'round': 1800, 'age': 240}, {'round': 1816}, {'round': 1818}, 1832, 1560)
-        self.assertEqual(marks['H'], {'round': 1560, 'age': 0})
-        self.assertEqual((marks['due']['age'], marks['due']['roundAge']), (240, 240))
-        self.assertEqual(marks['prepare']['age'], 256)
-        self.assertEqual(marks['freeze']['age'], 258)
-        self.assertEqual(marks['recoveryH']['age'], 272)
+    def test_milestones_are_progress_units_from_the_records_anchor(self):
+        anchors = a.recovery_anchors(RECOVERY_ACK)      # hAnchor 1576
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, 1816, {'round': 1818, 'lastStagedRound': 1816}, 1862)
+        self.assertEqual(marks['H']['round'], 1576)
+        self.assertEqual(marks['due']['age'], 240)
+        self.assertEqual(marks['prepare']['age'], 240)
+        self.assertEqual(marks['freeze']['age'], 242)
+        self.assertEqual(marks['recoveryH']['ageByRound'], 286)
 
-    def test_milestones_without_h_carry_no_ages(self):
-        marks = a.milestones(None, {'round': 1816}, None, None, None)
+    def test_milestones_without_a_prepare_carry_no_age(self):
+        marks = a.milestones(a.recovery_anchors(RECOVERY_ACK), None, None, None, None)
         self.assertIsNone(marks['prepare']['age'])
-        self.assertIsNone(marks['recoveryH']['age'])
+        self.assertIsNone(marks['recoveryH']['ageByRound'])
+
+    def test_the_record_places_the_three_steps_against_the_deadline(self):
+        anchors = a.recovery_anchors(RECOVERY_ACK)
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, 1816, {'round': 1818}, 1862)
+        marks['recoveryH']['age'] = a.recovery_age(anchors)
+        marks['ack']['age'] = a.ack_age(anchors)
+        self.assertEqual(a.milestone_problems(marks, 1576, 240), [])
+        self.assertTrue(any('Prepare' in p for p in a.milestone_problems(
+            a.milestones(anchors, None, 1700, None, 1862) | {'ack': {'age': 400}}, 1576, 240)))
+
+    def test_a_due_event_stamped_a_few_rounds_late_is_tolerated_but_not_a_drifted_one(self):
+        anchors = a.recovery_anchors(RECOVERY_ACK)
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, 1816, None, 1862)
+        marks['recoveryH']['age'] = a.recovery_age(anchors)
+        marks['ack']['age'] = a.ack_age(anchors)
+        self.assertEqual(a.milestone_problems(marks, 1579, 240), [])
+        self.assertTrue(any('imply H' in p for p in a.milestone_problems(marks, 1590, 240)))
 
 
 RECOVERY_ACK = {'index': 12, 'id': '0x' + '11' * 32, 'kind': 3, 'progress': 1990, 'data': [
@@ -109,8 +127,7 @@ class Anchors(unittest.TestCase):
 
 class Problems(unittest.TestCase):
     GOOD = {'due': a.due_rows([due(1800, 240, node='n1'), due(1801, 241, node='n2')]), 'endorsed': [{'round': 1802, 'age': 242}],
-            'ordered': [{'round': 1816}], 'prepareAge': 256, 'recoveryHAge': 272, 'ackAge': 430,
-            'hRound': 1560, 'hRoundFromDue': 1560, 'recoveryH': [1846]}
+            'ordered': [{'round': 1816}], 'recoveryHRounds': [1846], 'hRoundFromDue': 1560}
 
     def test_the_good_facts_pass(self):
         self.assertEqual(a.auto_problems(self.GOOD, 240, ['n1', 'n2']), [])
@@ -131,16 +148,9 @@ class Problems(unittest.TestCase):
     def test_no_automatic_endorsement_is_a_failure(self):
         self.assertTrue(any('endorsed' in p for p in a.auto_problems({**self.GOOD, 'endorsed': []}, 240, ['n1', 'n2'])))
 
-    def test_a_prepare_or_recovery_before_the_deadline_is_a_failure(self):
-        self.assertTrue(any('Prepare committed' in p for p in a.auto_problems({**self.GOOD, 'prepareAge': 120}, 240, ['n1', 'n2'])))
-        self.assertTrue(any('recovery committed' in p for p in a.auto_problems({**self.GOOD, 'recoveryHAge': 200}, 240, ['n1', 'n2'])))
-
-    def test_a_record_that_disagrees_with_the_due_events_on_h_is_a_failure(self):
-        self.assertTrue(any('imply H' in p for p in a.auto_problems({**self.GOOD, 'hRound': 1500}, 240, ['n1', 'n2'])))
-
-    def test_the_acknowledgement_age_is_not_the_policys_to_assert(self):
-        # the record's own age is asserted after the recovery concludes, not here
-        self.assertEqual(a.auto_problems({**self.GOOD, 'ackAge': None}, 240, ['n1', 'n2']), [])
+    def test_a_recovery_without_a_logged_prepare_or_h_is_a_failure(self):
+        self.assertTrue(any('Prepare' in p for p in a.auto_problems({**self.GOOD, 'ordered': []}, 240, ['n1', 'n2'])))
+        self.assertTrue(any('H' in p for p in a.auto_problems({**self.GOOD, 'recoveryHRounds': []}, 240, ['n1', 'n2'])))
 
 
 class Staged(unittest.TestCase):
@@ -148,25 +158,25 @@ class Staged(unittest.TestCase):
                {'wall': 6.0, 'attempt': 1, 'round': 1818}, {'wall': 9.0, 'attempt': None, 'round': 1820}]
 
     def test_the_freeze_is_bracketed_by_the_candidate_leaving_staging(self):
-        bracket = a.freeze_bracket(self.SAMPLES, 1)
+        bracket = a.freeze_bracket(self.SAMPLES)
         self.assertEqual((bracket['lastStagedRound'], bracket['afterRound']), (1818, 1820))
         self.assertEqual(bracket['seconds'], 3.0)
 
     def test_without_a_later_sample_there_is_no_bracket(self):
-        self.assertIsNone(a.freeze_bracket(self.SAMPLES[:3], 1))
+        self.assertIsNone(a.freeze_bracket(self.SAMPLES[:3]))
 
-    def test_an_attempt_that_never_staged_has_no_bracket(self):
-        self.assertIsNone(a.freeze_bracket(self.SAMPLES, 7))
+    def test_no_staged_sample_has_no_bracket(self):
+        self.assertIsNone(a.freeze_bracket([{'wall': 0.0, 'attempt': None, 'round': 10}]))
 
-    def test_the_earlier_run_of_the_same_attempt_is_dropped_by_its_round(self):
-        # a root may still report the previous epoch's staged candidate under the same attempt number: only the run at or after the Prepare is
-        # the recovery's
+    def test_the_last_block_is_the_recoverys_when_a_stale_one_precedes_it(self):
+        # a root may still report the previous epoch's staged candidate in the window's first samples: the recovery's staging is the last block,
+        # and a block that ended before the recovery's Prepare was ordered is not it
         samples = [{'wall': 0.0, 'attempt': 0, 'round': 421}, {'wall': 3.0, 'attempt': 0, 'round': 446},
-                   {'wall': 6.0, 'attempt': 0, 'round': 687}, {'wall': 9.0, 'attempt': 0, 'round': 689},
-                   {'wall': 12.0, 'attempt': None, 'round': 691}]
-        bracket = a.freeze_bracket(samples, 0, 680)
-        self.assertEqual((bracket['lastStagedRound'], bracket['afterRound'], bracket['seconds']), (689, 691, 3.0))
-        self.assertEqual(a.freeze_bracket(samples, 0)['lastStagedRound'], 689)
+                   {'wall': 6.0, 'attempt': None, 'round': 448}, {'wall': 9.0, 'attempt': 1, 'round': 686},
+                   {'wall': 12.0, 'attempt': 1, 'round': 689}, {'wall': 15.0, 'attempt': None, 'round': 691}]
+        bracket = a.freeze_bracket(samples, 680)
+        self.assertEqual((bracket['attempt'], bracket['lastStagedRound'], bracket['afterRound']), (1, 689, 691))
+        self.assertIsNone(a.freeze_bracket(samples, 700))
 
 
 ACK = {'index': 7, 'id': '0x' + '55' * 32, 'kind': 2, 'progress': 1780,

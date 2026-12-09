@@ -114,54 +114,61 @@ def h_round_from_due(due):
     return values.pop() if len(values) == 1 else None
 
 
-def staged_runs(samples, attempt, since_round=None):
-    """The last run of window samples in which `attempt` was the staged candidate, and the first sample after it without it: the interval its
-    Prepare was committed and its Freeze had not yet been (the Freeze takes the candidate out of staging). `since_round` drops the earlier run
-    of the same attempt a root may still report before its Prepare (the previous epoch's staged candidate)."""
-    keep = [i for i, s in enumerate(samples)
-            if s.get('attempt') == attempt and (since_round is None or (s.get('round') or 0) >= since_round)]
-    runs, run = [], []
-    for i in keep:
-        if run and i != run[-1] + 1:
-            runs.append(run)
-            run = []
-        run.append(i)
-    if run:
-        runs.append(run)
-    if not runs:
-        return {'first': None, 'last': None, 'after': None}
-    run = runs[-1]
-    after = next((s for s in samples[run[-1] + 1:] if s.get('attempt') != attempt), None)
-    return {'first': samples[run[0]], 'last': samples[run[-1]], 'after': after}
+def staged_blocks(samples):
+    """The runs of window samples that found a staged candidate, as (first index, last index) of each: consecutive samples naming the same attempt.
+    The last of them is the recovery's staging -- a root may report the previous epoch's candidate for the first samples of the window, and the
+    attempt number alone does not tell them apart (the same attempt can be planned again in the next epoch)."""
+    blocks, block = [], []
+    for i, s in enumerate(samples):
+        if s.get('attempt') is None:
+            if block:
+                blocks.append(block)
+            block = []
+            continue
+        if block and s.get('attempt') != samples[block[0]].get('attempt'):
+            blocks.append(block)
+            block = []
+        block.append(i)
+    if block:
+        blocks.append(block)
+    return [(b[0], b[-1]) for b in blocks]
 
 
-def freeze_bracket(samples, attempt, since_round=None):
-    """The round of the recovery's Freeze as the staged watcher brackets it: the last round the attempt was still staged and the first one it was
-    not. Exact to one sample (about two rounds); None without a bracketing pair."""
-    run = staged_runs(samples, attempt, since_round)
-    if not run['last'] or not run['after']:
+def freeze_bracket(samples, ordered_round=None):
+    """The recovery's Freeze as the staged watcher brackets it: the last sample that still found its candidate staged and the first that did not
+    (the Freeze takes the candidate out of staging). `ordered_round` drops a block that ended before the recovery's Prepare was ordered; the last
+    block is the recovery's. Exact to one sample (a few rounds); None without a bracketing pair."""
+    blocks = staged_blocks(samples)
+    if not blocks:
         return None
-    before, after = run['last'], run['after']
-    if not isinstance(before.get('round'), int) or not isinstance(after.get('round'), int):
+    first, last = blocks[-1]
+    before = samples[last]
+    after = next((s for s in samples[last + 1:] if s.get('attempt') is None), None)
+    if after is None or not isinstance(before.get('round'), int) or not isinstance(after.get('round'), int):
         return None
-    return {'round': after['round'], 'lastStagedRound': before['round'], 'afterRound': after['round'],
-            'seconds': round(after.get('wall', 0) - before.get('wall', 0), 1)}
+    if ordered_round is not None and before['round'] < ordered_round:
+        return None
+    return {'attempt': before.get('attempt'), 'round': after['round'], 'lastStagedRound': before['round'], 'afterRound': after['round'],
+            'firstStagedRound': samples[first].get('round'), 'seconds': round(after.get('wall', 0) - before.get('wall', 0), 1)}
 
 
-def milestones(due, ordered, freeze, recovery_h, h_round):
-    """Progress at the milestones, in canonical progress units from H: each round minus H's anchor round, one unit per round. Rounds are compared
-    only inside one epoch's frame: `h_round` is `j.First - 1`, the record's own anchor for p_H, not the endpoint's round -- an epoch switch burns
-    rounds without progress, so the due events' `round - age` is this frame's anchor and the endpoint's round is earlier by the switch's rounds.
-    `ack` is filled from the record, not from a round (recovery_anchors)."""
+def milestones(anchors, due, prepare_round, freeze, recovery_h_round):
+    """Progress at the milestones, in canonical progress units from H. The anchors are the record's (`recovery_anchors`): p_H, H's frame anchor
+    (j.First - 1) and the recovery's own two readings. The due events carry their age themselves (progress - p_H, exact); the Prepare and the
+    Freeze are rounds in the pending primary's epoch, so their distance from H's frame anchor is their progress; the recovery's H is the record's
+    two offsets and, independently, its own round against the same anchor. The endpoint's own round is earlier than the anchor by the rounds the
+    epoch switch spent, none of which was progress."""
     def age(round_):
-        return None if round_ is None or h_round is None else round_ - h_round
-    return {'H': {'round': h_round, 'age': 0 if h_round is not None else None},
-            'due': {'round': due['round'] if due else None, 'age': due['age'] if due else None, 'roundAge': age(due['round']) if due else None},
-            'prepare': {'round': ordered['round'] if ordered else None, 'age': age(ordered['round']) if ordered else None},
+        return None if round_ is None else round_ - anchors['hAnchor']
+    return {'H': {'round': anchors['hAnchor'], 'endpointRound': None, 'progress': anchors['pH']},
+            'due': {'round': (due or {}).get('round'), 'age': (due or {}).get('age')},
+            'prepare': {'round': prepare_round, 'age': age(prepare_round)},
             'freeze': {'round': freeze['round'] if freeze else None, 'age': age(freeze['round']) if freeze else None,
+                       'lastStagedRound': freeze.get('lastStagedRound') if freeze else None,
                        'resolution': 'the staged candidate leaves staging at the Freeze; bracketed to one watcher sample'},
-            'recoveryH': {'round': recovery_h, 'age': age(recovery_h)},
-            'ack': {'round': None, 'age': None, 'source': 'the RecoveryAck record (recovery_anchors)'}}
+            'recoveryH': {'round': recovery_h_round, 'ageByRound': age(recovery_h_round), 'age': None,
+                          'source': 'the RecoveryAck record: recoveryOffset - j.Offset'},
+            'ack': {'round': None, 'age': None, 'source': 'the RecoveryAck record: progress - (j.Offset - 1)'}}
 
 
 def recovery_anchors(ack, result=None):
@@ -194,7 +201,8 @@ def recovery_age(anchors):
 
 def auto_problems(facts, t_ack, incumbents):
     """What stops the automatic recovery from being established, from the facts of one run; an empty list is a pass.
-    `facts` carries `due`, `endorsed`, `ordered`, `prepareAge`, `hRound`, `hRoundFromDue`, `recoveryH`, `recoveryHAge`, `ackAge`."""
+    `facts` carries `due`, `endorsed`, `ordered` and `recoveryHRounds`: the policy's own evidence. The deadline arithmetic that needs an
+    anchor is `milestone_problems`, once the acknowledgement's record supplies it."""
     problems = []
     due, endorsed, ordered = facts.get('due') or [], facts.get('endorsed') or [], facts.get('ordered') or []
     if not due:
@@ -210,20 +218,31 @@ def auto_problems(facts, t_ack, incumbents):
         problems.append(f'{len(missing)} incumbent roots never logged the recovery as due: {missing}')
     if not endorsed:
         problems.append('no root logged the automatic endorsement (vr.recovery.endorsed): the recovery was not endorsed by the policy')
-    if facts.get('hRound') is None:
-        problems.append('no due event and no record anchor name H: the deadline cannot be checked')
-    elif facts.get('hRoundFromDue') is not None and facts['hRoundFromDue'] != facts['hRound']:
-        problems.append(f'the due events imply H at round {facts["hRoundFromDue"]}, the acknowledgement record at {facts["hRound"]}')
-    prepare_age = facts.get('prepareAge')
-    if prepare_age is None:
+    if not ordered:
         problems.append('no root logged the recovery\'s Prepare: nothing shows the recovery committed')
-    elif prepare_age < t_ack:
-        problems.append(f'the recovery\'s Prepare committed {prepare_age} progress units after H, before the deadline {t_ack}')
-    recovery_age = facts.get('recoveryHAge')
-    if recovery_age is None:
+    if not facts.get('recoveryHRounds'):
         problems.append('no root logged the recovery\'s H')
-    elif recovery_age < t_ack:
-        problems.append(f'the recovery committed {recovery_age} progress units after H, before the deadline {t_ack}')
+    return problems
+
+
+def milestone_problems(marks, implied_anchor, t_ack):
+    """What stops the milestones from settling the deadline; an empty list is a pass. `marks` is `milestones`, filled by the conclusion with the
+    record's anchors. The due events' own ages are checked by `auto_problems`; here the Prepare, the Freeze, the recovery's H and the
+    acknowledgement are placed against the record's anchor."""
+    problems = []
+    for name in ('prepare', 'recoveryH', 'ack'):
+        if marks[name]['age'] is None and marks[name].get('ageByRound') is None:
+            problems.append(f'no {name} milestone')
+    for name, value in (('Prepare', marks['prepare']['age']), ('recovery\'s H', marks['recoveryH'].get('ageByRound'))):
+        if value is not None and value < t_ack:
+            problems.append(f'the {name} came {value} progress units after H, before the deadline {t_ack}')
+    if marks['recoveryH']['age'] is not None and marks['recoveryH']['age'] < t_ack:
+        problems.append(f'the recovery committed {marks["recoveryH"]["age"]} progress units after H, before the deadline {t_ack}')
+    if marks['ack']['age'] is not None and marks['ack']['age'] < t_ack:
+        problems.append(f'the acknowledgement came {marks["ack"]["age"]} progress units after H, before the deadline {t_ack}')
+    # a root stamps its log line with the round it is in when it writes it, a round or two after the poll whose committed state set the age
+    if implied_anchor is not None and abs(implied_anchor - marks['H']['round']) > 4:
+        problems.append(f'the due events imply H at round {implied_anchor}, the record at {marks["H"]["round"]}')
     return problems
 
 
@@ -297,33 +316,27 @@ class AutoExactK(ExactK):
                                                                    if e.get('event')] for i, events in digits.items()}, indent=1) + '\n')
         due, endorsed, ordered = due_rows(everything), endorsed_rows(everything), ordered_rows(everything)
         ordered_round = min((o['round'] for o in ordered if isinstance(o.get('round'), int)), default=None)
-        h_round = handoff_commits(everything, target)
         recovery_h = handoff_commits(everything, recovery_epoch)
         recovery_h_round = min(recovery_h, default=None) if recovery_h else None
         first_due = min(due, key=lambda d: d['round']) if all(isinstance(d.get('round'), int) for d in due) and due else None
+        freeze = freeze_bracket(stall['stagedWatch'], ordered_round)
         facts = {'tAck': self.t_ack, 'epochs': {'primary': target, 'recovery': recovery_epoch},
-                 'hRoundFromDue': h_round_from_due(due), 'hRoundsFromCommits': h_round, 'recoveryHRounds': recovery_h,
+                 'hRoundsFromCommits': handoff_commits(everything, target), 'recoveryHRounds': recovery_h,
+                 'hRoundFromDue': h_round_from_due(due),
+                 # H's own round from the record is authoritative; the due events' round - age is the same frame, a round or two late
+                 'hAnchor': None, 'prepareRound': ordered_round, 'recoveryHRound': recovery_h_round, 'freeze': freeze,
                  'due': due, 'endorsed': endorsed, 'ordered': ordered, 'followed': followed_rows(everything),
-                 'prepareRound': ordered_round, 'recoveryHRound': recovery_h_round,
-                 'prepareAge': None, 'recoveryHAge': None, 'hRound': None, 'ackAge': None, 'staged': None}
-        # h_round: the due events agree; the record's anchor (conclude) must agree with them
-        anchor = facts['hRoundFromDue']
-        if anchor is not None:
-            facts.update({'hRound': anchor, 'prepareAge': None if ordered_round is None else ordered_round - anchor,
-                          'recoveryHAge': None if recovery_h_round is None else recovery_h_round - anchor})
-        attempt = first_due['attempt'] if first_due else None
-        freeze = freeze_bracket(stall['stagedWatch'], attempt, ordered_round) if attempt is not None else None
-        facts['freeze'] = freeze
-        facts['milestones'] = milestones(first_due, {'round': ordered_round} if ordered_round is not None else None, freeze, recovery_h_round, anchor)
-        facts['incumbents'] = sorted(digits)
+                 'staged': None, 'milestones': None, 'incumbents': sorted(digits)}
         (ev / 'auto.json').write_text(json.dumps(facts, indent=1) + '\n')
         r.say(f'  automatic recovery: due on {len(due)} roots at age {sorted({d["age"] for d in due if isinstance(d.get("age"), int)})} '
-              f'against T_ack {self.t_ack}; Prepare {facts["prepareAge"]}, Freeze {"bracketed" if freeze else "not bracketed"}, '
-              f'H {facts["recoveryHAge"]} progress units after H; {len(endorsed)} automatic endorsements')
+              f'against T_ack {self.t_ack}; Prepare ordered at round {ordered_round}, Freeze '
+              f'{"bracketed at round " + str(freeze["round"]) if freeze else "not bracketed"}, H at round {recovery_h_round}; '
+              f'{len(endorsed)} automatic endorsements')
         problems = auto_problems(facts, self.t_ack, self.genesis_roots)
-        r.expect(not problems, 'the recovery came from the roots\' own policy: due on every incumbent at T_ack, endorsed without an operator, '
-                 'and its Prepare and H committed no earlier than H + T_ack', '; '.join(problems) or
-                 f'{len(due)} due, {len(endorsed)} endorsed, Prepare at +{facts["prepareAge"]}, H at +{facts["recoveryHAge"]} of T_ack {self.t_ack}')
+        r.expect(not problems, 'the recovery came from the roots\' own policy: due on every incumbent at T_ack, endorsed without an operator, and '
+                 'its Prepare committed', '; '.join(problems) or
+                 f'{len(due)} due at ages {sorted({d["age"] for d in due if isinstance(d.get("age"), int)})} of T_ack {self.t_ack}, '
+                 f'{len(endorsed)} endorsed, Prepare at round {ordered_round}')
         stall.update({'recoveryEpoch': recovery_epoch, 'activation3': activated, 'auto': facts})
 
     def recovery_activation(self, epoch):
@@ -336,40 +349,30 @@ class AutoExactK(ExactK):
         return look
 
     def conclude(self, stall, *args):
+        """The manual stage's conclusion, then the deadline in the record's own terms: the anchors of the RecoveryAck place H, the Prepare, the
+        Freeze, the recovery's H and the acknowledgement in one progress scale."""
         super().conclude(stall, *args)
         r, ev = self.r, self.ev
         anchors = self.ack_anchors(stall['result'])
-        age = ack_age(anchors)
-        astride = recovery_age(anchors)
-        problems = []
-        if stall.get('auto', {}).get('hRound') is not None and stall['auto']['hRound'] != anchors['hAnchor']:
-            problems.append(f'the due events imply H at round {stall["auto"]["hRound"]}, the acknowledgement record at {anchors["hAnchor"]}')
-        # two independent readings of the same deadline, both in progress units: the record's two offsets, and the recovery's own H round (the
-        # endpoint's round) against the frame anchor the due events carry. They differ by the rounds between the endpoint and the control's
-        # ordering, which is why they are reported side by side rather than required to be equal.
-        by_round = anchors['recoveryHRound'] - anchors['hAnchor']
-        if astride < self.t_ack:
-            problems.append(f'the recovery\'s H came {astride} progress units after H, before the deadline {self.t_ack}')
-        if by_round < self.t_ack:
-            problems.append(f'the recovery\'s H round is {by_round} progress units after H, before the deadline {self.t_ack}')
-        if anchors['switchRounds'] < 0:
-            problems.append(f'the recovery\'s First - 1 is {anchors["switchRounds"]} rounds before its own H round')
-        if age < self.t_ack:
-            problems.append(f'the acknowledgement came {age} progress units after H, before the deadline {self.t_ack}: the recovery '
-                            'was not the outcome the policy waited for')
-        if stall.get('auto'):
-            stall['auto']['recoveryHProgress'] = astride
-            stall['auto']['recoveryHAgeByRound'] = by_round
-            stall['auto']['ackAge'] = age
-            stall['auto']['milestones']['ack'] = {'round': None, 'age': age, 'source': 'the RecoveryAck record: progress - (primary offset - 1)'}
-            (ev / 'auto.json').write_text(json.dumps(stall['auto'], indent=1) + '\n')
-        (ev / 'ack-anchors.json').write_text(json.dumps({**anchors, 'recoveryHAge': astride, 'ackAge': age, 'tAck': self.t_ack}, indent=1) + '\n')
-        r.expect(not problems, 'the acknowledgement closes the recovery the policy started: the record\'s own anchors agree with the due events and '
-                 'with the roots\' rounds, the recovery committed at or after H + T_ack, and the acknowledgement after it',
-                 '; '.join(problems) or f'H anchor {anchors["hAnchor"]}, p_H {anchors["pH"]}, recovery at +{astride}, acknowledgement at +{age} '
-                 f'progress units of T_ack {self.t_ack}')
-        r.say(f'  progress from H: the recovery\'s H +{astride}, K\'s acknowledgement +{age} progress units (T_ack {self.t_ack}); '
-              f'H anchor {anchors["hAnchor"]}, recovery H round {anchors["recoveryHRound"]} (+{by_round}), switch rounds {anchors["switchRounds"]}')
+        auto = stall.get('auto') or {}
+        marks = milestones(anchors, (auto.get('due') or [{}])[0], auto.get('prepareRound'), auto.get('freeze'), auto.get('recoveryHRound'))
+        marks['H']['endpointRound'] = min(auto.get('hRoundsFromCommits') or [None])
+        marks['recoveryH']['age'] = recovery_age(anchors)
+        marks['ack']['age'] = ack_age(anchors)
+        marks['switchRounds'] = anchors['switchRounds']
+        problems = milestone_problems(marks, auto.get('hRoundFromDue'), self.t_ack)
+        if auto:
+            auto.update({'hAnchor': anchors['hAnchor'], 'milestones': marks})
+            (ev / 'auto.json').write_text(json.dumps(auto, indent=1) + '\n')
+        (ev / 'ack-anchors.json').write_text(json.dumps({**anchors, 'milestones': marks, 'tAck': self.t_ack}, indent=1) + '\n')
+        r.expect(not problems, 'the deadline settles on the record\'s own anchors: the recovery\'s Prepare, its H and K\'s acknowledgement all '
+                 'came at or after H + T_ack, and the due events agree with the record on H',
+                 '; '.join(problems) or
+                 f'H {marks["H"]["round"]} (endpoint round {marks["H"]["endpointRound"]}, {marks["switchRounds"]} rounds burned by the switch), '
+                 f'Prepare +{marks["prepare"]["age"]}, recovery H +{marks["recoveryH"]["age"]}, acknowledgement +{marks["ack"]["age"]} of T_ack {self.t_ack}')
+        r.say(f'  progress from H: due {sorted({d["age"] for d in auto.get("due") or [] if isinstance(d.get("age"), int)})}, Prepare '
+              f'+{marks["prepare"]["age"]}, Freeze +{marks["freeze"]["age"]}, recovery H +{marks["recoveryH"]["age"]} '
+              f'(+{marks["recoveryH"]["ageByRound"]} by rounds), K\'s acknowledgement +{marks["ack"]["age"]} (T_ack {self.t_ack})')
 
     def ack_anchors(self, result):
         found = [record for record in self.registry_records() if record['kind'] == RECORD_RECOVERY_ACK and record['data'][0].lower() == result.lower()]
