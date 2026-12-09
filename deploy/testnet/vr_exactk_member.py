@@ -568,7 +568,8 @@ class MemberChange(vr_exactk.ExactK):
         r.expect(activation3['epoch'] == recovery_epoch, 'the recovery epoch activates', f'root epoch {recovery_epoch}')
         # the recovery's leaders are J's entities -- the genesis members and the joiner g; a joiner alone may log the message the assertions look for
         handoff_logs = self.logs_of(entities)
-        (ev / 'root-recovery.log').write_text('\n'.join(f'root{i}: {l}' for i, lines in handoff_logs.items() for l in lines if 'VR recovery' in l or 'outcome' in l) + '\n')
+        interesting = [(i, l) for i, lines in handoff_logs.items() for l in lines if 'VR recovery' in l or 'outcome' in l]
+        (ev / 'root-recovery.log').write_text('\n'.join(f'root{i}: {l}' for i, l in interesting) + '\n')
         r.expect(any('VR recovery: the leader orders the Prepare' in l for lines in handoff_logs.values() for l in lines),
                  'a root logged that its leader ordered the exact recovery\'s Prepare')
         r.expect(any('VR recovery: the leader follows the exact recovery' in l for lines in handoff_logs.values() for l in lines),
