@@ -332,21 +332,22 @@ class ValidatorContainer(unittest.TestCase):
             tool.assert_not_called()
 
     def test_revision4_release_must_match_the_validator_image_lock(self):
-        genesis, config = '0x' + 'ab'*32, '0x' + 'ef'*32
+        genesis, root = '0x' + 'ab'*32, '0x' + '12'*32
+        config = utb_protocol.config_id(4, 3, root, 2, 4, 'D3-checkpoint-consent-v2')
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp)
             (release/'utb-genesis.id').write_text(genesis + '\n')
             (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config,
                 'protocol_revision': 4}}))
             manifest = release/utb_protocol.MANIFEST
-            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v1',
-                       'protocolConfigId': config, 'utbGenesisEntryId': genesis}
-            manifest.write_text(json.dumps({'derived': derived}))
+            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v2',
+                       'protocolConfigId': config, 'utbGenesisEntryId': genesis, 'rootGenesisId': root}
+            manifest.write_text(json.dumps({'inputs': {'networkId': 3}, 'derived': derived}))
             pins = {'utb_genesis_id': genesis, 'utb_protocol_config_id': config}
             validator.check_release_pins(release, pins)
             with self.assertRaisesRegex(ValueError, 'UTB protocol config differs from the image pin'):
                 validator.check_release_pins(release, {**pins, 'utb_protocol_config_id': genesis})
-            manifest.write_text(json.dumps({'derived': {**derived, 'protocolRevision': 3}}))
+            manifest.write_text(json.dumps({'inputs': {'networkId': 3}, 'derived': {**derived, 'protocolRevision': 3}}))
             with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
                 validator.check_release_pins(release, pins)
 

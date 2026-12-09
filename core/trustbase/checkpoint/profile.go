@@ -25,7 +25,7 @@ const (
 )
 
 // QuorumProfile names the amended revision 4 with checkpoint commitments and standing consent.
-const QuorumProfile = "D3-checkpoint-consent-v1"
+const QuorumProfile = q3format.QuorumProfileCheckpointConsent
 
 var (
 	ErrProfile = errors.New("utb checkpoint: not the profile of the validator's configuration")
