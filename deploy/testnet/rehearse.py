@@ -618,6 +618,10 @@ class Rehearsal:
     def vr_exactk_member(self):
         """Exact-K recovery of a committed, unacknowledged assignment whose members differ from K's (vr_exactk_member.py; vrdev build, manual)."""
         import vr_exactk_member
+        # as vr-exactk-recover: the stage asks for the recovery itself after its stall window, which is longer than the packaged deadline, so an
+        # automatic recovery would spend the one recovery inside the window (#1576)
+        self.expect(self.manifest.get('vr_recovery_after') == 0,
+                    'the generation runs the automatic exact recovery off (generate.py --vr-recovery-after 0): this stage requests the recovery by hand')
         vr_exactk_member.run(self, self.checkpoint_evidence)
 
     def vr_late_joiner(self):

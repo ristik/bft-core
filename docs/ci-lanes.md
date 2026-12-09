@@ -35,7 +35,9 @@ seated one requests retirement, so the next election's roster is K without the r
 marker, which is set only once a boundary has settled -- the election held is the first reserved after the retirement, never one already in flight. The stops are
 chosen so J is below its EVM request threshold while K, the retiring member's shard node included, is at or above its own: the halt the stall window records is
 the Freeze's. The recovery must then restore exactly K -- the retiring member still seated (retention) -- and the same assertions as above follow. Manual for the
-same reasons, and it needs a fresh generation of its own. Evidence: `<evidence>/exactk-member/`.
+same reasons, and it needs a fresh generation of its own, made with `--vr-recovery-after 0` as the stage above: its stall window is longer than the packaged
+automatic-recovery deadline (240 units, about 120 s at the observed rate), so an automatic recovery would fire inside it; the stage refuses a generation whose
+manifest does not say `vr_recovery_after: 0`. Evidence: `<evidence>/exactk-member/`.
 
 ## Dispatching it
 

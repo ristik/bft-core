@@ -99,5 +99,48 @@ class Stops(unittest.TestCase):
         self.assertFalse(facts['rosters'][0]['belowThreshold'])
 
 
+class Guard(unittest.TestCase):
+    """The rehearsed guard (rehearse.Rehearsal.vr_exactk_member): the packaged generation now runs the automatic exact recovery with a 240-unit
+    deadline (#1576), about 120 s at the observed rate, which would fire inside this stage's stall window and spend the one recovery first."""
+
+    def guard(self, manifest, ran):
+        """Run the rehearsed guard against a fake stage whose `expect` raises on a false condition, as the rehearsal's does; `ran` records whether
+        the stage's own run was reached."""
+        import rehearse
+        import vr_exactk_member
+        seen = []
+
+        class Stage:
+            checkpoint_evidence = None
+
+            def __init__(self):
+                self.manifest = manifest
+
+            def expect(self, ok, what, detail=None):
+                seen.append(ok)
+                if not ok:
+                    raise RuntimeError(what)
+
+        original = vr_exactk_member.run
+        vr_exactk_member.run = lambda *args: ran.append(args)
+        try:
+            rehearse.Rehearsal.vr_exactk_member(Stage())
+        finally:
+            vr_exactk_member.run = original
+        return seen
+
+    def test_a_generation_with_the_automatic_recovery_on_is_refused_before_the_stage_runs(self):
+        for manifest in ({'vr_recovery_after': 240}, {}, {'vr_recovery_after': None}):
+            ran = []
+            with self.assertRaises(RuntimeError):
+                self.guard(manifest, ran)
+            self.assertEqual(ran, [])
+
+    def test_the_stage_runs_only_when_the_automatic_recovery_is_off(self):
+        ran = []
+        self.assertEqual(self.guard({'vr_recovery_after': 0}, ran), [True])
+        self.assertEqual(len(ran), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
