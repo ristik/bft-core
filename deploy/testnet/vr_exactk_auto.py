@@ -108,6 +108,17 @@ def followed_rows(events):
     return event_rows(events, 'vr.recovery.followed', ('round', 'attempt', 'phase'))
 
 
+def prepare_bracket(routed, endorsed):
+    """The committed Prepare's ordered round, bracketed by committed evidence. A leader logs the round it proposes the Prepare in, so the record
+    that commits is never ordered before that round -- the floor. A root endorses the plan only once the Prepare is committed (its endorsement
+    endpoint refuses one before the handoff is prepared), so the first endorsement's round is after it -- the ceiling. The control record's own
+    `OrderedRound` is not readable from outside a root (only the lapse path logs it, as `preparedRound`), so the deadline is asserted against the
+    floor, which is committed evidence and sound, and the whole bracket is recorded."""
+    routes = [r['round'] for r in routed or [] if isinstance(r.get('round'), int)]
+    ends = [e['round'] for e in endorsed or [] if isinstance(e.get('round'), int)]
+    return {'lower': min(routes, default=None), 'upper': min(ends) - 1 if ends else None}
+
+
 def handoff_outcomes(events, epoch):
     """The roots' outcomes of the handoff into `epoch`: the event names the epoch the handoff leaves (`rootEpoch` = `epoch - 1`), and each row
     carries the attempt it committed and the round its control was ordered at -- the committed evidence the policy's own events are bound to."""
@@ -188,10 +199,13 @@ def milestones(anchors, due, prepare, freeze, recovery_h_round, recovery_h_log=N
     prepare = prepare or {}
     return {'H': {'round': anchors['hAnchor'], 'endpointRound': None, 'progress': anchors['pH']},
             'due': {'round': (due or {}).get('round'), 'age': (due or {}).get('age')},
-            # the moment the Prepare counts at is its *committed* round (the round the outcome event names); the leader's own routing log is
-            # recorded beside it, never used as the deadline's moment
-            'prepare': {'round': prepare.get('committed'), 'age': age(prepare.get('committed')),
-                        'routedRound': prepare.get('routed'), 'routedAge': age(prepare.get('routed'))},
+            # the Prepare is bracketed, never read as a point: `lower` is the leader's own routing round (a floor under the round the record
+            # commits in) and `upper` the round before the first endorsement (a ceiling, since the endorsement waits for the committed Prepare).
+            # The commit's own terminal round is H and is no part of this milestone.
+            'prepare': {'lower': prepare.get('lower'), 'lowerAge': age(prepare.get('lower')),
+                        'upper': prepare.get('upper'), 'upperAge': age(prepare.get('upper')),
+                        'span': (prepare['upper'] - prepare['lower']) if prepare.get('lower') is not None and prepare.get('upper') is not None
+                        else None},
             'freeze': {'round': freeze['round'] if freeze else None, 'age': age(freeze['round']) if freeze else None,
                        'source': freeze.get('source') if freeze else None},
             'recoveryH': {'round': recovery_h_round, 'ageByRound': age(recovery_h_round), 'age': None,
@@ -275,10 +289,18 @@ def milestone_problems(marks, implied_anchor, t_ack):
     record's anchors. The due events' own ages are checked by `auto_problems`; here the Prepare, the Freeze, the recovery's H and the
     acknowledgement are placed against the record's anchor."""
     problems = []
-    for name in ('prepare', 'recoveryH', 'ack'):
+    for name in ('recoveryH', 'ack'):
         if marks[name]['age'] is None and marks[name].get('ageByRound') is None:
             problems.append(f'no {name} milestone')
-    for name, value in (('Prepare', marks['prepare']['age']), ('recovery\'s H', marks['recoveryH'].get('ageByRound'))):
+    prepare = marks['prepare']
+    if prepare.get('lowerAge') is None:
+        problems.append('no Prepare milestone: the leader\'s routing round is the floor of the bracket and none was logged')
+    elif prepare['lowerAge'] < t_ack:
+        problems.append(f'the Prepare was ordered no earlier than {prepare["lowerAge"]} progress units after H (round {prepare["lower"]}), '
+                        f'before the deadline {t_ack}')
+    if prepare.get('upperAge') is not None and prepare['upperAge'] < prepare['lowerAge']:
+        problems.append(f'the Prepare bracket is inverted: floor round {prepare["lower"]}, ceiling round {prepare["upper"]}')
+    for name, value in (('recovery\'s H', marks['recoveryH'].get('ageByRound')),):
         if value is not None and value < t_ack:
             problems.append(f'the {name} came {value} progress units after H, before the deadline {t_ack}')
     # the recovery's H log is committed evidence of its own: its round (and the attempt it names) must agree with the record's
@@ -371,6 +393,7 @@ class AutoExactK(ExactK):
         endorsed = [e for e in endorsed_rows(everything) if e.get('attempt') == attempt]
         ordered = [o for o in ordered_rows(everything) if o.get('attempt') == attempt]
         routed_round = min((o['round'] for o in ordered if isinstance(o.get('round'), int)), default=None)
+        prepare = prepare_bracket(ordered, endorsed)
         first_due = min(due, key=lambda d: d['round']) if all(isinstance(d.get('round'), int) for d in due) and due else None
         bracket = freeze_bracket(stall['stagedWatch'], routed_round)
         switch = min((s for s in switch_rows(everything) if s.get('target') == recovery_epoch and isinstance(s.get('round'), int)),
@@ -386,14 +409,15 @@ class AutoExactK(ExactK):
                                                         committed_attempt(handoff_outcomes(everything, target))),
                  'recoveryHRounds': committed, 'hRoundFromDue': h_round_from_due(due),
                  # H's own round from the record is authoritative; the due events' round - age is the same frame, a round or two late
-                 'hAnchor': None, 'prepareCommittedRound': committed_round, 'prepareRoutedRound': routed_round,
+                 'hAnchor': None, 'prepareBracket': prepare, 'prepareRoutedRound': routed_round,
                  'recoveryHRound': committed_round, 'freeze': freeze, 'stagedBracket': bracket, 'switch': switch,
                  'due': due, 'endorsed': endorsed, 'ordered': ordered, 'followed': [f for f in followed_rows(everything)
                                                                                    if f.get('attempt') == attempt],
                  'staged': None, 'milestones': None, 'incumbents': sorted(digits)}
         (ev / 'auto.json').write_text(json.dumps(facts, indent=1) + '\n')
         r.say(f'  automatic recovery: attempt {attempt} committed at round {committed_round} (routed at {routed_round}); due on {len(due)} roots at '
-              f'age {sorted({d["age"] for d in due if isinstance(d.get("age"), int)})} against T_ack {self.t_ack}; Freeze '
+              f'age {sorted({d["age"] for d in due if isinstance(d.get("age"), int)})} against T_ack {self.t_ack}; Prepare ordered in rounds '
+              f'{prepare["lower"]}..{prepare["upper"]} (routing floor, endorsement ceiling); Freeze '
               f'{"at round " + str(freeze["round"]) + " (" + freeze["source"] + ")" if freeze else "not observed"}; '
               f'{len(endorsed)} automatic endorsements')
         problems = auto_problems(facts, self.t_ack, self.genesis_roots)
@@ -420,8 +444,7 @@ class AutoExactK(ExactK):
         r, ev = self.r, self.ev
         anchors = self.ack_anchors(stall['result'])
         auto = stall.get('auto') or {}
-        prepare = {'committed': auto.get('prepareCommittedRound'), 'routed': auto.get('prepareRoutedRound')}
-        marks = milestones(anchors, (auto.get('due') or [{}])[0], prepare, auto.get('freeze'), anchors['recoveryHRound'],
+        marks = milestones(anchors, (auto.get('due') or [{}])[0], auto.get('prepareBracket'), auto.get('freeze'), anchors['recoveryHRound'],
                            auto.get('recoveryHRounds') or [])
         marks['H']['endpointRound'] = min(auto.get('hRoundsFromCommits') or [None])
         marks['H']['progress'] = anchors['pH']
@@ -439,12 +462,13 @@ class AutoExactK(ExactK):
                  'came at or after H + T_ack, and the due events agree with the record on H',
                  '; '.join(problems) or
                  f'H {marks["H"]["round"]} (endpoint round {marks["H"]["endpointRound"]}, {marks["H"]["switchRounds"]} rounds burned by that '
-                 f'switch), Prepare committed +{marks["prepare"]["age"]} (routed +{marks["prepare"]["routedAge"]}), Freeze '
+                 f'switch), Prepare ordered in +{marks["prepare"]["lowerAge"]}..+{marks["prepare"]["upperAge"]} '
+                 f'(rounds {marks["prepare"]["lower"]}..{marks["prepare"]["upper"]}), Freeze '
                  f'+{marks["freeze"]["age"]}, recovery H +{marks["recoveryH"]["age"]} (endpoint round {marks["recoveryH"]["round"]}, '
                  f'{marks["recoveryH"]["switchRounds"]} rounds burned; the log names {marks["recoveryH"]["logRounds"]}), acknowledgement '
                  f'+{marks["ack"]["age"]} of T_ack {self.t_ack}')
-        r.say(f'  progress from H: due {sorted({d["age"] for d in auto.get("due") or [] if isinstance(d.get("age"), int)})}, Prepare committed '
-              f'+{marks["prepare"]["age"]} (routed +{marks["prepare"]["routedAge"]}), Freeze +{marks["freeze"]["age"]}, recovery H '
+        r.say(f'  progress from H: due {sorted({d["age"] for d in auto.get("due") or [] if isinstance(d.get("age"), int)})}, Prepare ordered in '
+              f'+{marks["prepare"]["lowerAge"]}..+{marks["prepare"]["upperAge"]}, Freeze +{marks["freeze"]["age"]}, recovery H '
               f'+{marks["recoveryH"]["age"]} (+{marks["recoveryH"]["ageByRound"]} by rounds), K\'s acknowledgement +{marks["ack"]["age"]} '
               f'(T_ack {self.t_ack})')
 

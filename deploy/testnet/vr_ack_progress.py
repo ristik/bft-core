@@ -70,9 +70,19 @@ def measurement_problems(measurement):
         problems.append(f'the Ack\'s First - 1 is {measurement["switchRounds"]} rounds before its own H round')
     if measurement.get('age') is not None and measurement['age'] < 0:
         problems.append(f'the acknowledgement is {measurement["age"]} progress units before H')
+    if (measurement.get('result') or '').lower() in ('', '0x' + '00' * 32):
+        problems.append('the acknowledgement names no election result')
     if measurement.get('perturbed'):
         if not measurement.get('perturbationDone'):
             problems.append(f'the {measurement["name"]} perturbation did not happen: {measurement.get("perturbation")}')
+        # the restart must have been triggered by a published result, and the acknowledgement measured must be of that same result: a restart for
+        # one election and an ack of the next measure nothing the perturbation could have touched
+        published = (measurement.get('perturbation') or {}).get('result')
+        if not published:
+            problems.append(f'the {measurement["name"]} perturbation was not triggered by a published result')
+        elif (measurement.get('result') or '').lower() != published.lower():
+            problems.append(f'the acknowledgement names result {measurement.get("result")}, the perturbation was triggered by {published}: '
+                            'they are different elections')
         if measurement.get('order') == 'before':
             problems.append(f'the handoff was acknowledged before the {measurement["name"]} perturbation was issued '
                             f'({measurement.get("ackAt")} <= {measurement["perturbation"]["issuedAt"]}): it measures an acknowledgement that '
@@ -181,8 +191,11 @@ class AckProgress:
         service = f'root{entity}' if kind == 'root' else f'shard{entity}'
 
         def opened():
-            current = self.word(VR_REGISTRY, 'openOutput()').lower()
-            return current if current != before_output.lower() else None
+            # a nonzero published result: an output that closes to zero restarts nothing in particular, and the ack must name this result
+            current = (self.word(VR_REGISTRY, 'openOutput()') or '').lower()
+            if not current or int(current, 16) == 0 or current == before_output.lower():
+                return None
+            return current
         published = r.wait(f'the election publishes its result (so {service} is restarted across its handoff)', opened, 1800, every=1)
         issued = time.time()
         self.rec.dc('restart', service)
@@ -198,7 +211,7 @@ class AckProgress:
                 return True if service in running else None
             r.wait(f'{service} is running again', up, 240)
         ready = time.time()
-        return {'service': service, 'kind': kind, 'done': True, 'result': published, 'issuedAt': round(issued, 1), 'readyAt': round(ready, 1),
+        return {'service': service, 'kind': kind, 'done': True, 'result': published.lower(), 'issuedAt': round(issued, 1), 'readyAt': round(ready, 1),
                 'heldSeconds': round(ready - issued, 1)}
 
     def measure(self, name, perturb):
@@ -235,6 +248,7 @@ class AckProgress:
                                         'perturbationDone': bool(done) if perturb else True,
                                         'ackedBeforePerturbation': acked_before is not None,
                                         'restartHeldAtH': (done['readyAt'] > h_at) if done and h_at is not None else None,
+                                        'resultMatches': ((record['data'][0] or '').lower() == done['result']) if done else None,
                                         'order': ack_order(ack_at, done)}
         facts['problems'] = measurement_problems(facts)
         if acked_before is not None:

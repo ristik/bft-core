@@ -85,30 +85,54 @@ class Deadline(unittest.TestCase):
 
     def test_milestones_are_progress_units_from_the_records_anchor(self):
         anchors = a.recovery_anchors(RECOVERY_ACK)      # hAnchor 1576
-        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, {'committed': 1816, 'routed': 1814}, {'round': 1818, 'source': 'test'}, 1862)
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, {'lower': 1814, 'upper': 1830}, {'round': 1818, 'source': 'test'}, 1862)
         self.assertEqual(marks['H']['round'], 1576)
         self.assertEqual(marks['due']['age'], 240)
-        self.assertEqual(marks['prepare']['age'], 240)
+        self.assertEqual((marks['prepare']['lowerAge'], marks['prepare']['upperAge'], marks['prepare']['span']), (238, 254, 16))
         self.assertEqual(marks['freeze']['age'], 242)
         self.assertEqual(marks['recoveryH']['ageByRound'], 286)
 
     def test_milestones_without_a_prepare_carry_no_age(self):
         marks = a.milestones(a.recovery_anchors(RECOVERY_ACK), None, None, None, None)
-        self.assertIsNone(marks['prepare']['age'])
+        self.assertIsNone(marks['prepare']['lowerAge'])
         self.assertIsNone(marks['recoveryH']['ageByRound'])
 
     def test_the_record_places_the_three_steps_against_the_deadline(self):
         anchors = a.recovery_anchors(RECOVERY_ACK)
-        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, {'committed': 1816, 'routed': 1814}, {'round': 1818}, 1862)
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, {'lower': 1816, 'upper': 1830}, {'round': 1818}, 1862)
         marks['recoveryH']['age'] = a.recovery_age(anchors)
         marks['ack']['age'] = a.ack_age(anchors)
         self.assertEqual(a.milestone_problems(marks, 1576, 240), [])
         self.assertTrue(any('Prepare' in p for p in a.milestone_problems(
-            a.milestones(anchors, None, {'committed': 1700}, None, 1862) | {'ack': {'age': 400}}, 1576, 240)))
+            a.milestones(anchors, None, {'lower': 1700}, None, 1862) | {'ack': {'age': 400}}, 1576, 240)))
+
+    def test_a_prepare_floor_inside_the_deadline_is_a_failure(self):
+        # sol's round 2 case: routing at +239 and H at +249 must not pass a +240 deadline, even though the terminal round is past it
+        anchors = a.recovery_anchors(RECOVERY_ACK)
+        marks = a.milestones(anchors, None, a.prepare_bracket([{'round': 1815}], [{'round': 1830}]), None, 1862)
+        marks['recoveryH']['age'] = a.recovery_age(anchors)
+        marks['ack']['age'] = a.ack_age(anchors)
+        self.assertEqual((marks['prepare']['lowerAge'], marks['prepare']['upperAge']), (239, 253))
+        self.assertTrue(any('before the deadline' in p for p in a.milestone_problems(marks, 1576, 240)))
+
+    def test_a_prepare_floor_without_a_ceiling_is_still_checked(self):
+        anchors = a.recovery_anchors(RECOVERY_ACK)
+        marks = a.milestones(anchors, None, a.prepare_bracket([{'round': 1810}], []), None, 1862)
+        marks['recoveryH']['age'] = a.recovery_age(anchors)
+        marks['ack']['age'] = a.ack_age(anchors)
+        self.assertIsNone(marks['prepare']['upperAge'])
+        self.assertTrue(any('before the deadline' in p for p in a.milestone_problems(marks, 1576, 240)))
+
+    def test_an_inverted_bracket_is_a_failure(self):
+        anchors = a.recovery_anchors(RECOVERY_ACK)
+        marks = a.milestones(anchors, None, {'lower': 1850, 'upper': 1840}, None, 1862)
+        marks['recoveryH']['age'] = a.recovery_age(anchors)
+        marks['ack']['age'] = a.ack_age(anchors)
+        self.assertTrue(any('inverted' in p for p in a.milestone_problems(marks, 1576, 240)))
 
     def test_a_due_event_stamped_a_few_rounds_late_is_tolerated_but_not_a_drifted_one(self):
         anchors = a.recovery_anchors(RECOVERY_ACK)
-        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, {'committed': 1816}, None, 1862)
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, {'lower': 1816, 'upper': 1830}, None, 1862)
         marks['recoveryH']['age'] = a.recovery_age(anchors)
         marks['ack']['age'] = a.ack_age(anchors)
         self.assertEqual(a.milestone_problems(marks, 1579, 240), [])
@@ -152,6 +176,20 @@ class Anchors(unittest.TestCase):
     def test_a_record_without_offsets_is_refused(self):
         with self.assertRaises(ValueError):
             a.recovery_anchors({'index': 1, 'progress': 10, 'data': ['0x' + '00' * 32] * 4})
+
+
+class Prepare(unittest.TestCase):
+    def test_the_bracket_is_the_routing_floor_and_the_round_before_the_first_endorsement(self):
+        bracket = a.prepare_bracket([{'round': 1816, 'attempt': 0}, {'round': 1818, 'attempt': 0}],
+                                    [{'round': 1820, 'attempt': 0}, {'round': 1820, 'attempt': 0}])
+        self.assertEqual((bracket['lower'], bracket['upper']), (1816, 1819))
+
+    def test_without_an_endorsement_the_ceiling_is_unknown(self):
+        self.assertEqual(a.prepare_bracket([{'round': 1816}], [])['upper'], None)
+
+    def test_without_a_routing_line_there_is_no_floor(self):
+        # nothing else bounds the Prepare from below: an endorsement alone does not bracket it into the deadline's favour
+        self.assertIsNone(a.prepare_bracket([], [{'round': 1820}])['lower'])
 
 
 class Problems(unittest.TestCase):
@@ -249,7 +287,8 @@ class HealthyAck(unittest.TestCase):
         return p.ack_progress(ACK) | {'name': 'baseline', 'epoch': 2, 'ackAt': 1780, 'ackWallSeconds': 12.0, 'perturbed': False} | extra
 
     def restart(self, **extra):
-        restart = {'service': 'root1', 'kind': 'root', 'done': True, 'issuedAt': 1770.0, 'readyAt': 1776.0, 'heldSeconds': 6.0}
+        restart = {'service': 'root1', 'kind': 'root', 'done': True, 'issuedAt': 1770.0, 'readyAt': 1776.0, 'heldSeconds': 6.0,
+                   'result': ACK['data'][0]}
         return p.ack_progress(ACK) | {'name': 'rootRestart', 'epoch': 3, 'ackAt': 1780, 'ackWallSeconds': 20.0, 'perturbed': True,
                                       'perturbationDone': True, 'perturbation': restart, 'order': p.ack_order(1780, restart)} | extra
 
@@ -275,6 +314,25 @@ class HealthyAck(unittest.TestCase):
 
     def test_an_acknowledgement_without_a_perturbation_is_not_ordered(self):
         self.assertEqual(p.ack_order(1780, None), 'none')
+
+    def test_a_restart_triggered_by_another_result_is_not_this_acknowledgements(self):
+        # sol's round 2 case: a restart for result A and a later ack of result B must not pass as one measurement
+        restart = self.restart()['perturbation'] | {'result': '0x' + '77' * 32}
+        self.assertTrue(any('different elections' in problem for problem in
+                            p.measurement_problems(self.restart() | {'perturbation': restart})))
+
+    def test_a_restart_triggered_by_nothing_published_is_a_failure(self):
+        restart = self.restart()['perturbation'] | {'result': None}
+        self.assertTrue(any('not triggered by a published result' in problem for problem in
+                            p.measurement_problems(self.restart() | {'perturbation': restart})))
+
+    def test_a_restart_triggered_by_the_same_result_is_usable(self):
+        self.assertEqual(p.measurement_problems(self.restart()), [])
+        self.assertEqual(p.measurement_problems(self.restart(resultMatches=True)), [])
+
+    def test_an_acknowledgement_of_no_result_is_a_failure(self):
+        self.assertTrue(any('names no election result' in problem for problem in
+                            p.measurement_problems(self.baseline(result='0x' + '00' * 32))))
 
     def test_the_order_of_a_restart_and_the_acknowledgement(self):
         restart = {'issuedAt': 1770.0, 'readyAt': 1776.0}
