@@ -27,6 +27,7 @@ Evidence: `ack-progress/<run>.json` per measurement and `ack-progress/summary.js
 """
 import json
 import time
+from datetime import datetime
 
 from vr_exactk import RECORD_ACK, SEAL_REGISTRY, VR_REGISTRY, decode_record, utc, words
 from vr_exactk_auto import events_of, handoff_commits
@@ -66,6 +67,11 @@ def measurement_problems(measurement):
     return problems
 
 
+def stamp_seconds(stamp):
+    """A log line's docker timestamp in seconds since the epoch: what a wall-clock measurement counts from."""
+    return datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
+
+
 def verdict(age, t_ack):
     """How the healthy measurement sits against the trial value."""
     if age is None or t_ack in (None, 0):
@@ -85,7 +91,6 @@ class AckProgress:
         self.observer = min(self.members)
         self.genesis_roots = [self.rec.transport.root_node_id(i) for i in self.members]
         self.t_ack = (r.manifest or {}).get('vr_recovery_after', PACKAGED_T_ACK)
-        self.since = utc()
 
     def run(self):
         r = self.r
@@ -101,29 +106,27 @@ class AckProgress:
                  '; '.join(verdict(f['age'], self.t_ack) for f in facts))
 
     # helpers
-    def logs(self):
-        return {i: self.rec.dc('logs', '--no-color', '--timestamps', '--since', self.since, f'root{i}', check=False, timeout=120).stdout.splitlines()
+    def logs(self, since):
+        return {i: self.rec.dc('logs', '--no-color', '--timestamps', '--since', since, f'root{i}', check=False, timeout=120).stdout.splitlines()
                 for i in self.members}
 
-    def h_commit(self, epoch):
+    def h_commit(self, epoch, since):
         """The committed handoff of `epoch` as the roots log it: the ordered round and the earliest of their timestamps. None while no root has
-        committed it."""
-        events = events_of(self.logs())
+        committed it. The handoff into `epoch` is the outcome of `epoch - 1` (the outcome event names the epoch the handoff leaves)."""
+        events = events_of(self.logs(since))
         rounds = sorted({r for events_ in events.values() for r in handoff_commits(events_, epoch)})
         if not rounds:
             return None
-        stamps = sorted(e.get('stamp') for events_ in events.values() for e in events_
-                        if e.get('event') == 'root.handoff.outcome' and e.get('rootEpoch') == epoch and e.get('phase') == 'committed'
+        stamps = sorted(e['stamp'] for events_ in events.values() for e in events_
+                        if e.get('event') == 'root.handoff.outcome' and e.get('rootEpoch') == epoch - 1 and e.get('phase') == 'committed'
                         and e.get('stamp'))
-        return {'epoch': epoch, 'rounds': rounds, 'round': min(rounds), 'stamp': stamps[0] if stamps else None, 'loggedAt': time.time()}
+        return {'epoch': epoch, 'rounds': rounds, 'round': min(rounds), 'stamp': stamps[0] if stamps else None}
 
-    def ack_record(self, h_round, seen):
-        """The registry's acknowledgement of the handoff whose H round is `h_round`, once it is there: a kind-2 record not among `seen`."""
-        records = self.records()
-        for record in records:
-            if record['kind'] != RECORD_ACK or record['id'] in seen or len(record['data']) < 4:
-                continue
-            if int(record['data'][1], 16) == h_round:
+    def ack_record(self, h_round):
+        """The registry's acknowledgement of the handoff whose H round is `h_round`: the Ack record carries that round, so the record itself says
+        which handoff it resolves (exactly one does, once it exists)."""
+        for record in self.records():
+            if record['kind'] == RECORD_ACK and len(record['data']) >= 4 and int(record['data'][1], 16) == h_round:
                 return record
         return None
 
@@ -161,26 +164,26 @@ class AckProgress:
 
     def measure(self, name, perturb):
         r = self.r
+        since = utc()
         epoch, current = self.next_epoch()
-        self.r.say(f'  {name}: waiting for root epoch {epoch} to commit (now at {current})')
-        commit = r.wait(f'{name}: root epoch {epoch}\'s handoff commits', lambda: self.h_commit(epoch), 1800, every=5)
+        r.say(f'  {name}: waiting for root epoch {epoch} to commit (now at {current})')
+        commit = r.wait(f'{name}: root epoch {epoch}\'s handoff commits', lambda: self.h_commit(epoch, since), 1800, every=5)
         r.say(f'  {name}: H at round {commit["round"]} ({commit["stamp"]})')
-        seen = {record['id'] for record in self.records()}
         done = self.perturb(perturb) if perturb else None
         detected, observed = None, None
 
         def ack():
             nonlocal detected, observed
-            record = self.ack_record(commit['round'], seen)
+            record = self.ack_record(commit['round'])
             if record is not None and detected is None:
                 detected, observed = record, time.time()
             return detected
         record = r.wait(f'{name}: the acknowledgement of the handoff at H round {commit["round"]}', ack, 1800, every=2)
         facts = ack_progress(record) | {'name': name, 'epoch': epoch, 'committedAt': commit['stamp'], 'roundsSeen': commit['rounds'],
-                                        'wallSeconds': round(observed - commit['loggedAt'], 1) if observed else None,
+                                        'wallSeconds': round(observed - stamp_seconds(commit['stamp']), 1)
+                                        if observed and commit['stamp'] else None,
                                         'perturbed': bool(perturb), 'perturbation': done or 'none',
-                                        'perturbationDone': bool(done) if perturb else True,
-                                        'logHours': (observed - commit['loggedAt']) / 3600.0 if observed else None}
+                                        'perturbationDone': bool(done) if perturb else True}
         facts['problems'] = measurement_problems(facts)
         facts['verdict'] = verdict(facts['age'], self.t_ack)
         (self.ev / f'{name}.json').write_text(json.dumps(facts, indent=1) + '\n')
