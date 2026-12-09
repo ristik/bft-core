@@ -51,6 +51,8 @@ RULE_URETH_RELEASES = {
     '8758f1cb2a41424fdbb5b5e9f2d47148b04d9f89': 'fb2ccd8941cd6c91d45508ae394f564c80a853094dd758b99df11c88f5a26af6',
     # ureth#141 (merge c810e615b): test-only measured pins in vr_hook.rs and the contracts #126 fixtures over #139; same Cargo.lock and execution sources
     'c810e615ba0ca62d3ba42b4656ac69c93471af6b': 'fb2ccd8941cd6c91d45508ae394f564c80a853094dd758b99df11c88f5a26af6',
+    # ureth #143 changes tx-gossip test teardown only and uses the same Cargo.lock.
+    '0ec4f30eca74258ac50e0ede7b6c902f997097c0': 'fb2ccd8941cd6c91d45508ae394f564c80a853094dd758b99df11c88f5a26af6',
 }
 
 VR = '0xff00000000000000000000000000000000000003'

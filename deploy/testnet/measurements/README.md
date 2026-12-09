@@ -1,6 +1,6 @@
 # Sixteen-seat PoS hook measurement
 
-Use a private ureth worktree at the package's `ureth` pin (`c810e615b`, the ureth #141 merge). Its `crates/unicity/execution/testdata/vr-hook*.json`
+Use a private ureth worktree at the `ureth` pin in `deploy/testnet/pins.json`. Its `crates/unicity/execution/testdata/vr-hook*.json`
 (`vr-hook.json`, `vr-hook-pos.json`, `vr-hook-pos-standing.json`) are byte-identical to `test/vr/fixtures/vr-hook*.json` at the `vr-contracts`
 pin `40897069d` (unicity-pos-contracts main, the #126 merge, test-only over `e0a918fa5`, the #124 merge), and ureth's test refuses any other bytes (`FIXTURE_SHA256_*`). ureth carries the
 #1215 compact caps (`cap_elect` 7,000,000), the fixture label and the three builds itself: no patch is applied (`ureth-pos16.patch` is gone).

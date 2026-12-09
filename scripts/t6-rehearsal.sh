@@ -14,7 +14,7 @@ T6_BFT_REMOTE=${T6_BFT_REMOTE:-$(git -C "$SOURCE_ROOT" remote get-url origin)}
 [[ "$T6_BFT_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "FAIL: T6 requires a full BFT merge commit SHA" >&2; exit 2; }
 # Match the checkout product's execution client in scripts/ci/lane-pins.json.
 # T6_URETH_ATTESTED may supply a build at the same pin.
-T6_URETH_COMMIT=${T6_URETH_COMMIT:-c810e615ba0ca62d3ba42b4656ac69c93471af6b}
+T6_URETH_COMMIT=${T6_URETH_COMMIT:-0ec4f30eca74258ac50e0ede7b6c902f997097c0}
 T6_URETH_REMOTE=${T6_URETH_REMOTE:-https://github.com/ristik/ureth.git}
 T6_CONTRACTS_COMMIT=${T6_CONTRACTS_COMMIT:-79d8d1e5bb8913774b72d908178099717d9f76c1}
 [[ "$T6_CONTRACTS_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "FAIL: T6 requires a full contracts merge commit SHA" >&2; exit 2; }
