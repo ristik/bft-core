@@ -201,6 +201,9 @@ type (
 		// autoRecoveryAfter is the generation's T_ack (0: off) and autoRecovery the policy's own small state (vr_auto_recovery.go)
 		autoRecoveryAfter uint64
 		autoRecovery      autoRecoveryState
+		// test seams: the poll period (0: autoRecoveryPoll) and a hook between deriving an automatic plan and installing it
+		autoRecoveryEvery         time.Duration
+		autoRecoveryBeforeInstall func()
 
 		// the in-process epoch switch (#1086, epoch_switch.go): the process's switch, the barrier (held by a switch from Switching until
 		// the successor is published; the operator entry points hold its read side), the context generation, the published switch state,

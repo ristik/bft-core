@@ -391,3 +391,69 @@ func TestAutoRecoveryKeepsTheOperatorOverride(t *testing.T) {
 	require.NoError(t, x.endorseHandoffAtState(ctx, plan, w.committedAt(t, aged(t, &control, 1), parentHash)))
 	require.True(t, ownSignature(x, id), "the operator's endorsement")
 }
+
+// #1576 review P1: an epoch switch holds the barrier's write side while it waits for this worker to drain. The poll must not wait for the read
+// side, or it never sees the drain and the root never enters its next epoch. (With a blocking barrier this test times out.)
+func TestAutoRecoveryPollDrainsWhileASwitchHoldsTheBarrier(t *testing.T) {
+	w := autoWorld(t, nil, 0)
+	x := w.r.manager
+	x.ctxMu.Lock() // the outgoing loop's switch owns the barrier
+	drain, done := make(chan struct{}), make(chan struct{})
+	go func() { x.runAutoRecoveryUntil(context.Background(), drain); close(done) }()
+	time.Sleep(autoRecoveryPoll + 300*time.Millisecond) // at least one tick under the held barrier
+	close(drain)
+	select {
+	case <-done:
+		x.ctxMu.Unlock()
+	case <-time.After(3 * time.Second):
+		x.ctxMu.Unlock()
+		<-done
+		t.Fatal("the poll waited for the barrier and missed the drain: the switch would never complete")
+	}
+
+	// a switch waiting for the write side (an operator call holds the read side): the poll skips its turn instead of queueing behind it
+	x.autoRecoveryEvery = 10 * time.Millisecond
+	x.ctxMu.RLock()
+	locked := make(chan struct{})
+	go func() { x.ctxMu.Lock(); close(locked) }()
+	time.Sleep(50 * time.Millisecond) // the writer is waiting now
+	drain, done = make(chan struct{}), make(chan struct{})
+	go func() { x.runAutoRecoveryUntil(context.Background(), drain); close(done) }()
+	time.Sleep(100 * time.Millisecond)
+	close(drain)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the poll queued behind a waiting switch")
+	}
+	x.ctxMu.RUnlock()
+	<-locked
+	x.ctxMu.Unlock()
+}
+
+// #1576 review P2: an operator's intent registered while the automatic policy derives its own plan is kept; the automatic plan is not installed.
+func TestAutoRecoveryNeverReplacesAnOperatorIntentRegisteredMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	w := autoWorld(t, nil, 0)
+	x := w.r.manager
+	parentHash := bytes.Repeat([]byte{0x31}, 32)
+	_, parent := w.idleVRParent(t, parentHash)
+	var operatorPlan abdrc.HandoffApprovalMsg
+	x.autoRecoveryBeforeInstall = func() {
+		later := w.committedAt(t, parent.ShardState.Control, parentHash)
+		later.CommittedHead.Block.Round = 9 // planned at another committed round: another body for the same attempt
+		var err error
+		operatorPlan, err = x.planVRRecoveryAt(later)
+		require.NoError(t, err)
+	}
+	x.autoRecoveryStep(ctx, w.committedAt(t, aged(t, parent.ShardState.Control, 6), parentHash), time.Now())
+	intent := x.pendingIntent(0)
+	require.NotNil(t, intent)
+	require.Equal(t, operatorPlan.Body, intent.Body, "the operator's intent stands")
+	auto, err := x.deriveVRRecoveryAt(w.committedAt(t, parent.ShardState.Control, parentHash))
+	require.NoError(t, err)
+	require.NotEqual(t, auto.Body, operatorPlan.Body, "premise: the two plans differ")
+	x.autoRecovery.mu.Lock()
+	require.Empty(t, x.autoRecovery.planned, "the automatic plan was not installed")
+	x.autoRecovery.mu.Unlock()
+}

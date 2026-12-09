@@ -460,15 +460,25 @@ func controlPhase(c *handoffstate.ControlState) string {
 }
 
 func (x *ConsensusManager) setHandoffIntent(plan abdrc.HandoffApprovalMsg) error {
+	_, err := x.installHandoffIntent(plan, false)
+	return err
+}
+
+// installHandoffIntent registers plan as the intent; with ifAbsent only while no intent for the plan's attempt is held, checked under the same
+// lock that installs it (the automatic recovery never replaces an operator's intent registered while it derived its own).
+func (x *ConsensusManager) installHandoffIntent(plan abdrc.HandoffApprovalMsg, ifAbsent bool) (bool, error) {
 	receiptContext, result, err := x.operatorReadinessTally(plan)
 	if err != nil {
-		return err
+		return false, err
 	}
 	x.handoffMu.Lock()
 	defer x.handoffMu.Unlock()
+	if ifAbsent && x.handoffIntent != nil && x.handoffIntent.Attempt == plan.Attempt {
+		return false, nil
+	}
 	if result.Root.Threshold != 0 && x.handoffIntent != nil && len(x.handoffIntent.Receipts) != 0 &&
 		x.handoffReady.context == receiptContext && x.handoffReady.result.Root.Signed > result.Root.Signed {
-		return nil
+		return false, nil
 	}
 	x.handoffReady.remember(plan.Attempt, receiptContext, result, time.Now(), x.ReadinessGraceDuration())
 	cloned := plan
@@ -479,7 +489,7 @@ func (x *ConsensusManager) setHandoffIntent(plan abdrc.HandoffApprovalMsg) error
 	x.handoffIntent = &cloned
 	x.handoffIntentGen++
 	x.prefetchFactsForPlan(plan.CandidatePreimage)
-	return nil
+	return true, nil
 }
 
 // retireIntent forgets the held intent once its attempt is spent: a Prepare (or an Abort) of that attempt or a later one is in the

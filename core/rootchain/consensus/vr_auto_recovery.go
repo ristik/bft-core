@@ -50,6 +50,12 @@ type autoRecoveryState struct {
 	noted   string                                // the last situation logged, so a waiting root logs one line per change
 }
 
+func (s *autoRecoveryState) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.planned, s.shared, s.noted = nil, nil, ""
+}
+
 // recoveryDueAge is the age of the sole pending primary on a committed control state at the given round: the canonical progress since its H
 // (State.Progress - p_H, with p_H = the pending entry's Offset - 1, both read from the same snapshot). ok is false without exactly one pending
 // primary, on a chain without a record state, and if the progress is below p_H (checked subtraction): nothing is due then.
@@ -82,7 +88,11 @@ func (x *ConsensusManager) runAutoRecoveryUntil(ctx context.Context, drain <-cha
 		return
 	}
 	x.log.Info("VR recovery: automatic exact recovery is on", "afterProgress", x.autoRecoveryAfter)
-	tick := time.NewTicker(autoRecoveryPoll)
+	every := autoRecoveryPoll
+	if x.autoRecoveryEvery > 0 {
+		every = x.autoRecoveryEvery
+	}
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		select {
@@ -96,9 +106,11 @@ func (x *ConsensusManager) runAutoRecoveryUntil(ctx context.Context, drain <-cha
 	}
 }
 
-// autoRecoveryPoll is one look: a cheap read of the committed control decides whether the full committed state is needed at all.
+// autoRecoveryPoll is one look: a cheap read of the committed control decides whether the full committed state is needed at all. It never
+// waits for the operator barrier: an epoch switch holds (or waits for) the write side while it waits for this worker to drain, so a poll
+// blocked on the read side would never see the drain (#1576 review P1). The tick is skipped instead.
 func (x *ConsensusManager) autoRecoveryPoll(ctx context.Context, now time.Time) {
-	_ = x.operator(func() error {
+	_ = x.tryOperator(func() error {
 		control, round := x.blockStore().CommittedControl()
 		if control == nil {
 			return nil
@@ -162,10 +174,17 @@ func (x *ConsensusManager) autoPlan(state *abdrc.StateMsg, age uint64) {
 	if x.pendingIntent(attempt) != nil {
 		return
 	}
-	plan, err := x.planVRRecoveryAt(state)
+	plan, err := x.deriveVRRecoveryAt(state)
 	if err != nil {
 		x.noteAutoRecovery(fmt.Sprintf("plan/%d/%d", control.Epoch, attempt), "VR recovery: due, but no exact recovery can be planned",
 			"attempt", attempt, "age", age, "error", err)
+		return
+	}
+	if x.autoRecoveryBeforeInstall != nil {
+		x.autoRecoveryBeforeInstall()
+	}
+	// installed only if the slot is still free for this attempt: an operator's intent registered meanwhile wins (#1576 review P2)
+	if installed, err := x.installHandoffIntent(plan, true); err != nil || !installed {
 		return
 	}
 	x.rememberAutoPlan(plan)
