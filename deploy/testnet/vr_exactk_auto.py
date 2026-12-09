@@ -242,11 +242,8 @@ class AutoExactK(ExactK):
         self.t_ack = (r.manifest or {}).get('vr_recovery_after')
 
     def baseline(self):
+        # rehearse.py's stage method refuses a generation that turns the automation off; this records the deadline the run is read against
         super().baseline()
-        r = self.r
-        r.expect(isinstance(self.t_ack, int) and self.t_ack > 0,
-                 'the generation leaves the automatic exact recovery on (generate.py --vr-recovery-after N, N > 0): the policy makes this recovery',
-                 str(self.t_ack))
         (self.ev / 't-ack.json').write_text(json.dumps({'vr_recovery_after': self.t_ack, 'manifest': str(self.gen / 'manifest.json')}, indent=1) + '\n')
 
     def hold_and_stall(self, observer, transport, old, before, election_wait):

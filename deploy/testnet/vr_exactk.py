@@ -425,7 +425,8 @@ class ExactK:
         logs = self.logs()
         (ev / 'stall-window.json').write_text(json.dumps({
             'epoch': target, 'result': result, 'stoppedShards': stopped, 'summary': summary, 'samples': samples,
-            'custody': after_stall, 'committee': {'rootEpoch2': j_roots, 'genesisK': sorted(genesis_roots), 'sameMembership': j_roots == sorted(genesis_roots)},
+            'custody': after_stall, 'committee': {'rootEpoch2': j_roots, 'genesisK': sorted(self.genesis_roots),
+                                                'sameMembership': j_roots == sorted(self.genesis_roots)},
             'rootLogLines': {f'root{i}': lines[-120:] for i, lines in logs.items()},
             'note': 'observation only: the stage adds no timer and asks nothing of the roots during the window'}, indent=1) + '\n')
         r.say(f'  stall window: roots advance={summary["rootsAdvance"]} ({", ".join(summary["rootRoundFieldsAdvanced"][:4])}), active epochs {summary["activeEpochs"]}, '
