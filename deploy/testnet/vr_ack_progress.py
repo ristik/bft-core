@@ -7,8 +7,12 @@ for the healthy measurement before the trial value (240 packaged, 1,200 mainnet)
 take from H, under a supported restart and a late catch-up? This stage measures three ordinary elections in one generation, back to back:
 
   1. `baseline`: nothing perturbed;
-  2. `rootRestart`: one J root's container restarts right after H commits;
-  3. `shardCatchup`: one J shard node restarts right after H commits, so it has to catch up with its peers.
+  2. `rootRestart`: one J root's container restarts as the election's result is published, so it is in flight at H and through the ack;
+  3. `shardCatchup`: one J shard node restarts at the same moment, so it has to catch up with its peers.
+
+The perturbation is triggered by the election's own output opening rather than by H: an acknowledgement lands about one to four progress units
+after H (a second or two), so a restart issued after H is always to the wrong side of the ack. Triggered at the publication, the restart is
+in flight across the handoff, and the measured ack is one the restarted service could not have helped produce.
 
 Each measurement reads the progress from the acknowledgement's own record: the Ack carries the pending primary's `HRound`, `Offset` and `First` and
 its own committed progress, so p_H = Offset - 1 and the healthy H-to-Ack progress is `record.progress - p_H`, with no harness arithmetic. `HRound`
@@ -169,15 +173,20 @@ class AckProgress:
         view = self.rec.root_view(self.observer)
         return view['activeEpoch'] + 1, view['activeEpoch']
 
-    def perturb(self, kind):
-        """The supported perturbation, right after H commits: restart one J root (it must catch up with the root chain), or one J shard node (it
-        must catch up with the EVM chain)."""
+    def perturb(self, kind, before_output):
+        """The supported perturbation, triggered by the election's output opening (which precedes its handoff): restart one J root (it must catch
+        up with the root chain), or one J shard node (it must catch up with the EVM chain)."""
         r = self.r
         entity = self.members[0]
         service = f'root{entity}' if kind == 'root' else f'shard{entity}'
+
+        def opened():
+            current = self.word(VR_REGISTRY, 'openOutput()').lower()
+            return current if current != before_output.lower() else None
+        published = r.wait(f'the election publishes its result (so {service} is restarted across its handoff)', opened, 1800, every=1)
         issued = time.time()
         self.rec.dc('restart', service)
-        r.say(f'  perturbation: {service} restarted right after H committed')
+        r.say(f'  perturbation: {service} restarted as the election published {published[:18]}')
         if kind == 'root':
             def back():
                 status = r.q3_status(entity, self.rec.transport)
@@ -189,19 +198,23 @@ class AckProgress:
                 return True if service in running else None
             r.wait(f'{service} is running again', up, 240)
         ready = time.time()
-        return {'service': service, 'kind': kind, 'done': True, 'issuedAt': round(issued, 1), 'readyAt': round(ready, 1),
+        return {'service': service, 'kind': kind, 'done': True, 'result': published, 'issuedAt': round(issued, 1), 'readyAt': round(ready, 1),
                 'heldSeconds': round(ready - issued, 1)}
 
     def measure(self, name, perturb):
         r = self.r
         since = utc()
         epoch, current = self.next_epoch()
+        # the perturbation hangs off the election's own publication, which precedes the handoff: a restart issued after H would land after an ack
+        # that takes a second or two
+        before_output = self.word(VR_REGISTRY, 'openOutput()')
+        done = self.perturb(perturb, before_output) if perturb else None
         r.say(f'  {name}: waiting for root epoch {epoch} to commit (now at {current})')
         commit = r.wait(f'{name}: root epoch {epoch}\'s handoff commits', lambda: self.h_commit(epoch, since), 1800, every=2)
         r.say(f'  {name}: H at round {commit["round"]} ({commit["stamp"]})')
-        # the handoff must not be acknowledged yet: a perturbation applied to a handoff whose acknowledgement already happened measures nothing
+        # the handoff must not be acknowledged yet when it is read: an acknowledgement already in the log was not produced under the
+        # perturbation this measurement claims to apply
         acked_before = self.ack_record(commit['round'])
-        done = self.perturb(perturb) if perturb else None
         detected, observed = None, None
 
         def ack():
@@ -221,11 +234,12 @@ class AckProgress:
                                         'perturbed': bool(perturb), 'perturbation': done or None,
                                         'perturbationDone': bool(done) if perturb else True,
                                         'ackedBeforePerturbation': acked_before is not None,
+                                        'restartHeldAtH': (done['readyAt'] > h_at) if done and h_at is not None else None,
                                         'order': ack_order(ack_at, done)}
         facts['problems'] = measurement_problems(facts)
         if acked_before is not None:
-            facts['problems'].append(f'the acknowledgement record {acked_before["index"]} was already there when the {name} perturbation was '
-                                     'issued: it is not a perturbation measurement')
+            facts['problems'].append(f'the acknowledgement record {acked_before["index"]} was already in the log when {name}\'s H was read: it is '
+                                     'not a measurement of the perturbation')
         facts['verdict'] = verdict(facts['age'], self.t_ack)
         (self.ev / f'{name}.json').write_text(json.dumps(facts, indent=1) + '\n')
         r.expect(not facts['problems'], f'{name}: the handoff was unacknowledged when the measurement started and the record measures it',
