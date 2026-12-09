@@ -174,15 +174,22 @@ def recovery_anchors(ack, result=None):
         raise ValueError(f'the RecoveryAck carries {len(data)} words, not the pending primary\'s offsets and the recovery\'s')
     if result is not None and ack['data'][0].lower() != result.lower():
         raise ValueError('the RecoveryAck belongs to another result')
-    if data[4] != data[6] - 1:
-        raise ValueError(f'the recovery\'s H round {data[4]} is not its First - 1 ({data[6] - 1})')
     return {'record': ack['index'], 'ackProgress': ack['progress'], 'primaryOffset': data[2], 'primaryFirst': data[3],
-            'pH': data[2] - 1, 'hRound': data[3] - 1, 'recoveryOffset': data[5], 'recoveryFirst': data[6], 'recoveryHRound': data[4]}
+            'pH': data[2] - 1, 'hAnchor': data[3] - 1, 'recoveryHRound': data[4], 'recoveryOffset': data[5], 'recoveryFirst': data[6],
+            # the rounds the switch into the recovery's epoch burned: k.First - 1 is its frame's anchor for the recovery's H, k.HRound the
+            # endpoint's own round -- they differ by the rounds the switch spent, none of which was progress
+            'recoveryHAnchor': data[6] - 1, 'switchRounds': data[6] - 1 - data[4]}
 
 
 def ack_age(anchors):
     """The canonical progress between H and the acknowledgement, from the record alone (progress is absolute; p_H is the primary's offset - 1)."""
     return anchors['ackProgress'] - anchors['pH']
+
+
+def recovery_age(anchors):
+    """The canonical progress between H and the recovery's own H, from the record alone: both offsets are the frozen progress of their commit
+    plus one, so their difference needs no round arithmetic."""
+    return anchors['recoveryOffset'] - anchors['primaryOffset']
 
 
 def auto_problems(facts, t_ack, incumbents):
@@ -333,22 +340,36 @@ class AutoExactK(ExactK):
         r, ev = self.r, self.ev
         anchors = self.ack_anchors(stall['result'])
         age = ack_age(anchors)
+        astride = recovery_age(anchors)
         problems = []
-        if stall.get('auto', {}).get('hRound') is not None and stall['auto']['hRound'] != anchors['hRound']:
-            problems.append(f'the due events imply H at round {stall["auto"]["hRound"]}, the acknowledgement record at {anchors["hRound"]}')
+        if stall.get('auto', {}).get('hRound') is not None and stall['auto']['hRound'] != anchors['hAnchor']:
+            problems.append(f'the due events imply H at round {stall["auto"]["hRound"]}, the acknowledgement record at {anchors["hAnchor"]}')
+        # two independent readings of the same deadline, both in progress units: the record's two offsets, and the recovery's own H round (the
+        # endpoint's round) against the frame anchor the due events carry. They differ by the rounds between the endpoint and the control's
+        # ordering, which is why they are reported side by side rather than required to be equal.
+        by_round = anchors['recoveryHRound'] - anchors['hAnchor']
+        if astride < self.t_ack:
+            problems.append(f'the recovery\'s H came {astride} progress units after H, before the deadline {self.t_ack}')
+        if by_round < self.t_ack:
+            problems.append(f'the recovery\'s H round is {by_round} progress units after H, before the deadline {self.t_ack}')
+        if anchors['switchRounds'] < 0:
+            problems.append(f'the recovery\'s First - 1 is {anchors["switchRounds"]} rounds before its own H round')
         if age < self.t_ack:
             problems.append(f'the acknowledgement came {age} progress units after H, before the deadline {self.t_ack}: the recovery '
                             'was not the outcome the policy waited for')
         if stall.get('auto'):
+            stall['auto']['recoveryHProgress'] = astride
+            stall['auto']['recoveryHAgeByRound'] = by_round
             stall['auto']['ackAge'] = age
             stall['auto']['milestones']['ack'] = {'round': None, 'age': age, 'source': 'the RecoveryAck record: progress - (primary offset - 1)'}
             (ev / 'auto.json').write_text(json.dumps(stall['auto'], indent=1) + '\n')
-        (ev / 'ack-anchors.json').write_text(json.dumps({**anchors, 'ackAge': age, 'tAck': self.t_ack}, indent=1) + '\n')
-        r.expect(not problems, 'the acknowledgement closes the recovery the policy started: the record\'s own anchors agree with the due events, '
-                 'and the acknowledgement came at or after H + T_ack', '; '.join(problems) or
-                 f'H round {anchors["hRound"]}, p_H {anchors["pH"]}, acknowledgement at +{age} progress units of T_ack {self.t_ack}')
-        r.say(f'  progress from H to K\'s acknowledgement: {age} progress units (T_ack {self.t_ack}); H round {anchors["hRound"]}, '
-              f'ack progress {anchors["ackProgress"]}')
+        (ev / 'ack-anchors.json').write_text(json.dumps({**anchors, 'recoveryHAge': astride, 'ackAge': age, 'tAck': self.t_ack}, indent=1) + '\n')
+        r.expect(not problems, 'the acknowledgement closes the recovery the policy started: the record\'s own anchors agree with the due events and '
+                 'with the roots\' rounds, the recovery committed at or after H + T_ack, and the acknowledgement after it',
+                 '; '.join(problems) or f'H anchor {anchors["hAnchor"]}, p_H {anchors["pH"]}, recovery at +{astride}, acknowledgement at +{age} '
+                 f'progress units of T_ack {self.t_ack}')
+        r.say(f'  progress from H: the recovery\'s H +{astride}, K\'s acknowledgement +{age} progress units (T_ack {self.t_ack}); '
+              f'H anchor {anchors["hAnchor"]}, recovery H round {anchors["recoveryHRound"]} (+{by_round}), switch rounds {anchors["switchRounds"]}')
 
     def ack_anchors(self, result):
         found = [record for record in self.registry_records() if record['kind'] == RECORD_RECOVERY_ACK and record['data'][0].lower() == result.lower()]

@@ -83,16 +83,20 @@ RECOVERY_ACK = {'index': 12, 'id': '0x' + '11' * 32, 'kind': 3, 'progress': 1990
 class Anchors(unittest.TestCase):
     def test_the_record_names_h_and_the_deadline_base(self):
         anchors = a.recovery_anchors(RECOVERY_ACK)
-        self.assertEqual((anchors['pH'], anchors['hRound']), (1560, 1576))
+        self.assertEqual((anchors['pH'], anchors['hAnchor']), (1560, 1576))
         self.assertEqual((anchors['recoveryOffset'], anchors['recoveryHRound']), (1863, 1862))
+        self.assertEqual(anchors['switchRounds'], 0)   # this record's switch burned no round
 
     def test_the_acknowledgement_age_is_progress_past_p_h(self):
         self.assertEqual(a.ack_age(a.recovery_anchors(RECOVERY_ACK)), 430)
 
-    def test_a_recovery_whose_round_is_not_its_first_minus_one_is_refused(self):
-        bad = {**RECOVERY_ACK, 'data': RECOVERY_ACK['data'][:4] + ['0x' + f'{1800:064x}'] + RECOVERY_ACK['data'][5:]}
-        with self.assertRaises(ValueError):
-            a.recovery_anchors(bad)
+    def test_a_switch_that_burned_rounds_is_reported_not_refused(self):
+        # the endpoint's own round is earlier than its successor frame's anchor by the rounds the switch spent (none of them progress)
+        burned = {**RECOVERY_ACK, 'data': RECOVERY_ACK['data'][:4] + ['0x' + f'{1836:064x}'] + RECOVERY_ACK['data'][5:]}
+        self.assertEqual(a.recovery_anchors(burned)['switchRounds'], 26)
+
+    def test_the_recoverys_age_comes_from_the_two_offsets(self):
+        self.assertEqual(a.recovery_age(a.recovery_anchors(RECOVERY_ACK)), 302)
 
     def test_an_acknowledgement_of_another_result_is_refused(self):
         with self.assertRaises(ValueError):
