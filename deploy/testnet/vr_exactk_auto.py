@@ -372,9 +372,12 @@ class AutoExactK(ExactK):
         marks = milestones(anchors, (auto.get('due') or [{}])[0], auto.get('prepareRound'), auto.get('freeze'), anchors['recoveryHRound'])
         marks['recoveryH']['committedRound'] = auto.get('recoveryHRound')
         marks['H']['endpointRound'] = min(auto.get('hRoundsFromCommits') or [None])
+        marks['H']['progress'] = anchors['pH']
+        marks['H']['switchRounds'] = (marks['H']['round'] - marks['H']['endpointRound']
+                                      if marks['H']['endpointRound'] is not None else None)
         marks['recoveryH']['age'] = recovery_age(anchors)
+        marks['recoveryH']['switchRounds'] = anchors['switchRounds']
         marks['ack']['age'] = ack_age(anchors)
-        marks['switchRounds'] = anchors['switchRounds']
         problems = milestone_problems(marks, auto.get('hRoundFromDue'), self.t_ack)
         if auto:
             auto.update({'hAnchor': anchors['hAnchor'], 'milestones': marks})
@@ -383,8 +386,10 @@ class AutoExactK(ExactK):
         r.expect(not problems, 'the deadline settles on the record\'s own anchors: the recovery\'s Prepare, its H and K\'s acknowledgement all '
                  'came at or after H + T_ack, and the due events agree with the record on H',
                  '; '.join(problems) or
-                 f'H {marks["H"]["round"]} (endpoint round {marks["H"]["endpointRound"]}, {marks["switchRounds"]} rounds burned by the switch), '
-                 f'Prepare +{marks["prepare"]["age"]}, recovery H +{marks["recoveryH"]["age"]}, acknowledgement +{marks["ack"]["age"]} of T_ack {self.t_ack}')
+                 f'H {marks["H"]["round"]} (endpoint round {marks["H"]["endpointRound"]}, {marks["H"]["switchRounds"]} rounds burned by that '
+                 f'switch), Prepare +{marks["prepare"]["age"]}, Freeze +{marks["freeze"]["age"]}, recovery H +{marks["recoveryH"]["age"]} '
+                 f'(endpoint round {marks["recoveryH"]["round"]}, {marks["recoveryH"]["switchRounds"]} rounds burned), acknowledgement '
+                 f'+{marks["ack"]["age"]} of T_ack {self.t_ack}')
         r.say(f'  progress from H: due {sorted({d["age"] for d in auto.get("due") or [] if isinstance(d.get("age"), int)})}, Prepare '
               f'+{marks["prepare"]["age"]}, Freeze +{marks["freeze"]["age"]}, recovery H +{marks["recoveryH"]["age"]} '
               f'(+{marks["recoveryH"]["ageByRound"]} by rounds), K\'s acknowledgement +{marks["ack"]["age"]} (T_ack {self.t_ack})')
