@@ -69,7 +69,7 @@ class StallProbes(unittest.TestCase):
         self.assertTrue(any('quiet interval' in p for p in x.stall_problems(self.window(end=30), 30, 45, 15)))
 
     def test_a_late_start_or_a_gap_fails(self):
-        late = self.window()[2:]
+        late = self.window()[4:]
         self.assertTrue(any('first successful' in p for p in x.stall_problems(late, 180, 45, 15)))
         gap = [s for s in self.window() if s['t'] not in (60.0, 75.0, 90.0)]
         self.assertTrue(any('apart' in p for p in x.stall_problems(gap, 180, 45, 15)))

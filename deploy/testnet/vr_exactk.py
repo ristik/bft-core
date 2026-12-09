@@ -186,8 +186,8 @@ def stall_summary(samples):
 def stall_problems(samples, window, quiet, every):
     """What stops a stall window from establishing that J certified nothing; an empty list is a pass. A sample is {'t': seconds since the window opened,
     stamped after its probes, 'ack': True (the acknowledgement child certified) | False (a successful read that found none) | None (the probe failed),
-    'evmBlock': height | None (the read failed)}. A failed observation is never taken for an absence: every sample must have succeeded, the first near the
-    start, the last at or after the deadline, none further apart than twice `every`, with a non-empty quiet interval (t >= quiet) and one EVM height."""
+    'evmBlock': height | None (the read failed)}. A failed observation is never taken for an absence: every sample must have succeeded, the first within two intervals of
+    the start, the last at or after the deadline, none further apart than three times `every` (a sample takes several seconds of probes), with a non-empty quiet interval (t >= quiet) and one EVM height."""
     if not samples:
         return ['no samples']
     problems = []
@@ -199,12 +199,12 @@ def stall_problems(samples, window, quiet, every):
     good = [s for s in samples if s.get('ack') is False and s.get('evmBlock') is not None]
     if not good:
         return problems + ['no successful observation']
-    if good[0]['t'] > every:
+    if good[0]['t'] > 2 * every:
         problems.append(f'the first successful observation is at +{good[0]["t"]} s')
     if good[-1]['t'] < window:
         problems.append(f'the last successful observation is at +{good[-1]["t"]} s, before the {window} s deadline')
-    if any(b['t'] - a['t'] > 2 * every for a, b in zip(good, good[1:])):
-        problems.append('successful observations are more than twice the interval apart')
+    if any(b['t'] - a['t'] > 3 * every for a, b in zip(good, good[1:])):
+        problems.append('successful observations are more than three intervals apart')
     if not [s for s in good if s['t'] >= quiet]:
         problems.append(f'no successful observation in the quiet interval (from +{quiet} s)')
     if len({s['evmBlock'] for s in good}) > 1:
