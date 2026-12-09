@@ -1663,7 +1663,11 @@ class Rehearsal:
     def utb_verify(self, path, pin):
         """(ok, first epoch, tip epoch, tip EntryID, output) of the pinned ubft's offline verifier on a bundle file: genesis EntryID equals the pin, epochs contiguous, every entry
         linked to its predecessor's EntryID and signed by a quorum of the predecessor (strict), nothing after the tip."""
-        run = subprocess.run([self.ubft, 'trust-base', 'utb-verify', '--bundle', str(path), '--utb-genesis-id', pin], text=True, capture_output=True)
+        try:
+            run = subprocess.run([self.ubft, 'trust-base', 'utb-verify', '--bundle', str(path), '--utb-genesis-id', pin], text=True, capture_output=True,
+                                 timeout=120)
+        except subprocess.TimeoutExpired:
+            return False, None, None, None, 'utb-verify did not finish within 120 s'
         found = self.UTB_VERIFIED.search(run.stdout)
         if run.returncode or not found:
             return False, None, None, None, (run.stdout + run.stderr).strip()[-300:]

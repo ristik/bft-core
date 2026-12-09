@@ -474,7 +474,9 @@ class ExactK:
             self.r.say(f'  stall sample: acknowledgement check failed: {str(error)[-120:]}')
             return None
 
-    def observe_window(self, observer, transport, epoch, shard_epoch, frozen, result):
+    def observe_window(self, observer, transport, epoch, shard_epoch, frozen, result, sample=None):
+        """Samples of the stall window. `sample()` is an optional extra probe whose result is stored with each sample (a stage that must show its
+        own arrangement held through the whole window reads it here, in the same instant as the EVM height)."""
         r, rec = self.r, self.rec
         samples = []
         started = time.monotonic()
@@ -486,9 +488,11 @@ class ExactK:
                 block = self.evm_block(observer)
             except Exception:
                 block = None
+            extra = sample() if sample is not None else {}
             now = time.monotonic() - started
-            samples.append({'t': round(now, 1), 'utc': utc(), 'roots': roots, 'votes': votes, 'evmBlock': block, 'ack': ack})
-            r.say(f'  stall +{now:5.0f} s: EVM block {block}, root rounds {sorted(v for v in votes.values() if v)[-1:]}, root epochs {sorted({(s or {}).get("activeEpoch") for s in roots.values()}, key=str)}, acknowledged {ack}')
+            samples.append({'t': round(now, 1), 'utc': utc(), 'roots': roots, 'votes': votes, 'evmBlock': block, 'ack': ack, **extra})
+            r.say(f'  stall +{now:5.0f} s: EVM block {block}, root rounds {sorted(v for v in votes.values() if v)[-1:]}, root epochs {sorted({(s or {}).get("activeEpoch") for s in roots.values()}, key=str)}, acknowledged {ack}'
+                  + (f', {extra["line"]}' if extra.get('line') else ''))
             if now >= STALL_WINDOW:
                 return samples
             time.sleep(min(STALL_EVERY, STALL_WINDOW - now))

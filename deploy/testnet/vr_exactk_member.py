@@ -16,14 +16,17 @@ membership and keeps K's own quorum up through the stall:
 3. That election is stalled the way the host lanes stall one (no product hook stalls an acknowledgement): the vrdev `vr-freeze.hold` marker
    holds the Freeze while enough shard nodes stop that J cannot certify a block, and the stall window records what the roots and the EVM do.
    The markers are set only after a boundary settled (an election committed, nothing staged), so the election they hold is the first one to
-   reserve after the retirement -- the change -- and never one that was already in flight.
+   reserve after the retirement -- the change -- and never one that was already in flight. The stop set is chosen from K's installed
+   configuration's weights, and every sample of the window also reads the shard services that run and states both sides of the arrangement --
+   J below its request threshold, K at or above its own -- so an EVM that stays flat because K lost its quorum cannot pass for the Freeze.
 4. The operator asks for the exact recovery (`{"vrRecovery": true}`, what `ubft root handoff propose --vr-recovery` sends). It must restore
    exactly K -- the four genesis members and f, still seated although it has requested retirement (the design's retention rule) -- supersede
    J's H record, and carry no proofs, no readiness and no changes. The recovery epoch activates and its acknowledgement certifies.
 
-The stall arithmetic is the shard's request threshold floor(W/2)+1 and the root's floor(2W/3)+1. With K = {1,2,3,4,f} and J = {1,2,3,4,g},
-stopping the shard nodes of g, 3 and 4 leaves J at 2 of 5 (below its threshold of 3) and K at 3 of 5 (its own threshold exactly): only the
-Freeze can explain K's EVM not certifying. The stopped set is computed, and checked to exist, at run time.
+The stall arithmetic is the shard's request threshold floor(W/2)+1 and the root's floor(2W/3)+1, on unit weights. With K = {1,2,3,4,f} and
+J = {1,2,3,4,g}, stopping the shard nodes of g, 3 and 4 leaves J at 2 of 5 (below its threshold of 3) and K at 3 of 5 (its own threshold
+exactly): only the Freeze can explain K's EVM not certifying. The weights are read from K's and J's installed configurations and asserted to be 1
+each, the stopped set is computed and checked to exist at run time, and both sides are re-read in every sample of the window.
 
 Run on a fresh standing v2 generation from a vrdev build of ubft, after the `up` stage:
 
@@ -43,8 +46,8 @@ import pos_join
 import vr_exactk
 import vr_late_joiner
 import vr_recover
-from vr_exactk import RECOVERY_ASK_SECONDS, STALL_EVERY, STALL_QUIET, STALL_WINDOW, VR_REGISTRY, ZERO, recovery_problems, stall_problems, \
-    stall_summary, utc
+from vr_exactk import LOG_KEYWORDS, RECOVERY_ASK_SECONDS, STALL_EVERY, STALL_QUIET, STALL_WINDOW, VR_REGISTRY, ZERO, \
+    recovery_problems, stall_problems, stall_summary, utc
 from vr_recover import assert_ack_child, certified_freeze_parent, genesis_identity
 
 JOIN_WEI = 200 * 10**18   # the funder's payment to a joiner's owner: its bond and the gas of the enrollment (as the late-joiner stage)
@@ -108,6 +111,17 @@ def stop_shards(rosters, k_weights, protect=()):
     raise ValueError(f'no set of shard stops leaves every roster of {rosters} below its threshold and K at or above its own')
 
 
+def quorum_facts(k_weights, j_weights, running):
+    """The stop arrangement as ONE stall sample shows it: the weight each committee still has among the shard services that run (`running`, the
+    set of entities whose shard service is up), against each committee's own request threshold. A sample is only evidence of the Freeze while J is
+    below its threshold and K is at or above its own."""
+    live_k = {entity: weight for entity, weight in k_weights.items() if entity in running}
+    live_j = {entity: weight for entity, weight in j_weights.items() if entity in running}
+    k, j = sum(live_k.values()), sum(live_j.values())
+    return {'K': {'live': live_k, 'weight': k, 'threshold': threshold(k_weights), 'hasQuorum': k >= threshold(k_weights)},
+            'J': {'live': live_j, 'weight': j, 'threshold': threshold(j_weights), 'belowThreshold': j < threshold(j_weights)}}
+
+
 def stall_facts(rosters, k_weights, stopped):
     """What the arrangement shows, for the evidence: the weight each roster and K have left with `stopped` down, their thresholds, and whether
     J is below its own (as intended) while K is at or above its own (so that only the Freeze can explain K's EVM not certifying)."""
@@ -140,6 +154,8 @@ class MemberChange(vr_exactk.ExactK):
         self.k_weights = {}      # K for the stall arithmetic: {entity: weight}, unit weights in the package
         self.idents_k = {}       # entity -> identity of K
         self.k_assignment = None  # the assignment id K is acknowledged under
+        self.stall_k = {}        # K's weights as K's installed configuration states them
+        self.stall_j = {}        # J's weights as J's installed configuration states them
         self.positions_k = {}    # every identity of K's position (generation, lots, root keys)
         self.seats_k = []        # K's custody seats, in seat order
         # the Freeze is suppressed on every root that may lead the stalled election: the genesis members and, once enrolled, the joiners
@@ -169,7 +185,7 @@ class MemberChange(vr_exactk.ExactK):
         r.expect(r.ubft is not None, f'{label}: the stage has the pinned ubft (--ubft), which makes the joiner\'s keys and credentials')
         (auth / 'pop').mkdir(mode=0o700, exist_ok=True)
         subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True,
-                       capture_output=True, stdin=subprocess.DEVNULL)
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
         epoch = rec.root_view(self.observer)['activeEpoch']
         (auth / 'current-trust.json').write_bytes(rec.fetch(f'root{self.observer}', 'q3', 'trust-base', '--root-rpc', rec.root_rpc,
                                                            '--epoch', str(epoch)))
@@ -350,6 +366,51 @@ class MemberChange(vr_exactk.ExactK):
                 return joiner['evm']
         return genesis_identity(self.gen, entity)[3]
 
+    def node_entities(self, second=None):
+        """Every execution node of K (and of the joiner) mapped to the generation entity that runs it."""
+        nodes = {self.evm_node_of(entity, second): entity for entity in self.k_entities}
+        nodes.setdefault(second['evm'], second['index'])
+        return nodes
+
+    def node_weights(self, conf, nodes):
+        """An installed shard configuration's weights as {entity: weight}, every validator resolved through `nodes` (an unknown node id is an
+        error, not a silent skip)."""
+        weights, unknown = {}, []
+        for validator in conf['validators']:
+            entity = nodes.get(validator['nodeId'])
+            if entity is None:
+                unknown.append(validator['nodeId'])
+            else:
+                weights[entity] = validator['stake']
+        if unknown:
+            raise ValueError(f'the installed configuration names nodes that are no entities of this generation: {unknown}')
+        return weights
+
+    def installed_k(self, before):
+        """K's installed shard configuration: the newest one installed before shard epoch `before` whose validators are exactly K's nodes."""
+        for shard in range(before - 1, -1, -1):
+            conf = self.installed_conf(shard)
+            if conf and sorted(v['nodeId'] for v in conf['validators']) == sorted(self.k_evms):
+                return shard, conf
+        raise ValueError(f'no installed shard configuration before {before} names exactly K ({sorted(self.k_evms)})')
+
+    @staticmethod
+    def running_shards(services):
+        """The entities whose shard service is in a `docker compose ps --services` set."""
+        return {int(name[5:]) for name in services if name.startswith('shard') and name[5:].isdigit()}
+
+    def stop_sample(self):
+        """One stall sample's stop arrangement, read in the same instant as the EVM height: the shard services that run, J's live weight against
+        its request threshold and K's against its own."""
+        running = self.running_shards(self.r.compose('ps', '--services', '--status', 'running').split())
+        facts = quorum_facts(self.stall_k, self.stall_j, running)
+        facts['shardServices'] = {'running': sorted(running),
+                                  'stopped': [i for i in self.stopped if i not in running],
+                                  'unexpectedlyDown': sorted((set(self.stall_k) | set(self.stall_j)) - running)}
+        facts['line'] = (f'K {facts["K"]["weight"]} of {sum(self.stall_k.values())} (threshold {facts["K"]["threshold"]}), '
+                         f'J {facts["J"]["weight"]} of {sum(self.stall_j.values())} (threshold {facts["J"]["threshold"]})')
+        return facts
+
     def root_node_of(self, entity, second=None):
         """Entity `entity`'s root node id: a genesis member's or a joiner's own."""
         for joiner in (self.k, second):
@@ -387,10 +448,15 @@ class MemberChange(vr_exactk.ExactK):
         #    it, and a K that already seats it could not be stalled without losing its own quorum (J would be a loss of one in K, which costs
         #    K a stop for every stop it takes from J)
         r.expect(second['index'] not in self.k_entities, 'K does not seat the second joiner yet: the change election adds it', str(self.k_entities))
-        j_weights = {i: 1 for i in self.k_entities if i != self.k['index']}
-        j_weights[second['index']] = 1
-        stopped = stop_shards([j_weights], self.k_weights, protect=(self.k['index'],))
-        facts = stall_facts([j_weights], self.k_weights, stopped)
+        # K's weights are the installed configuration's, not the harness's; J's are read from J's own configuration once it installs (step 3), and
+        # the stop set is chosen with the joiner at the unit weight every standing enrollment of the package is given (asserted there too)
+        nodes = self.node_entities(second)
+        shard_k0, conf_k0 = self.installed_k(rec.root_view(observer)['activeEpoch'])
+        k_weights = self.node_weights(conf_k0, nodes)
+        j_weights = {entity: weight for entity, weight in k_weights.items() if entity != self.k['index']}
+        j_weights.setdefault(second['index'], 1)
+        stopped = stop_shards([j_weights], k_weights, protect=(self.k['index'],))
+        facts = stall_facts([j_weights], k_weights, stopped)
         (ev / 'stall-arithmetic.json').write_text(json.dumps(facts, indent=1) + '\n')
         r.expect(facts['ok'], f'stopping the shard nodes of entities {stopped} leaves J below its request threshold and K at or above its own',
                  '; '.join(f'roster {roster["members"]}: {roster["left"]} of {roster["weight"]} against threshold {roster["threshold"]}'
@@ -402,6 +468,11 @@ class MemberChange(vr_exactk.ExactK):
         r.expect(not any(f'shard{i}' in running for i in stopped), f'the shard nodes of entities {stopped} stopped (J\'s EVM quorum cannot form)')
         r.expect(f'shard{self.k["index"]}' in running, 'the retiring member\'s shard node keeps running: it is in K, and K keeps its quorum')
         r.expect(all(f'shard{i}' in running for i in self.members if i not in stopped), 'the other genesis shard nodes keep running')
+        at_release = quorum_facts(k_weights, j_weights, self.running_shards(running))
+        r.expect(at_release['K']['hasQuorum'] and at_release['J']['belowThreshold'],
+                 f'at the release K has {at_release["K"]["weight"]} of {sum(k_weights.values())} (threshold {at_release["K"]["threshold"]}) and J '
+                 f'{at_release["J"]["weight"]} of {sum(j_weights.values())} (threshold {at_release["J"]["threshold"]})',
+                 json.dumps(at_release))
         self.mark('shards-stopped')
         for marker in self.created:
             marker.unlink()
@@ -429,16 +500,39 @@ class MemberChange(vr_exactk.ExactK):
         r.expect(not problems, f'the step K -> J is admissible under the continuity rule (removed {removed}, added {added})', '; '.join(problems))
         r.expect(set(self.k_evms) - set(j_evms) == {self.k['evm']}, 'the member K loses is the one that requested retirement', str(self.k['evm']))
         r.expect(set(j_evms) - set(self.k_evms) == {second['evm']}, 'the member J gains is the joiner bound for this election', str(second['evm']))
-        # 4. the stall window: observation only
+        # the arithmetic the window must confirm, from the two installed configurations: the harness's stop set is right only on unit weights,
+        # and the samples below check it against these numbers rather than against the assumption that chose them
+        shard_k, conf_k = self.installed_k(shard_j)
+        self.stall_k, self.stall_j = self.node_weights(conf_k, nodes), self.node_weights(conf_j, nodes)
+        installed_weights = {'K': {'shardEpoch': shard_k, 'weights': self.stall_k, 'threshold': threshold(self.stall_k)},
+                             'J': {'shardEpoch': shard_j, 'weights': self.stall_j, 'threshold': threshold(self.stall_j)}}
+        (ev / 'installed-weights.json').write_text(json.dumps(installed_weights, indent=1) + '\n')
+        every = list(self.stall_k.values()) + list(self.stall_j.values())
+        r.expect(all(weight == 1 for weight in every), 'both installed committees carry unit weights: the stall arithmetic is their own, read from '
+                 'the configurations, not the harness\'s assumption', f'K {sorted(self.stall_k.values())}, J {sorted(self.stall_j.values())}')
+        r.expect(set(self.stall_k) == set(self.k_entities) and set(self.stall_j) == (set(self.k_entities) - {self.k['index']}) | {second['index']},
+                 'the installed configurations seat exactly K and exactly J, as entities of this generation',
+                 f'K {sorted(self.stall_k)}, J {sorted(self.stall_j)}')
+        # 4. the stall window: observation only, with the stop arrangement in every sample
         trust_j = ev / f'trust-base-epoch{target}.json'
         trust_j.write_bytes(rec.fetch(f'root{observer}', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', str(target)))
         j_roots = sorted(n['nodeId'] for n in json.loads(trust_j.read_text())['rootNodes'])
-        samples = self.observe_window(observer, transport, target, shard_j, frozen, result)
+        samples = self.observe_window(observer, transport, target, shard_j, frozen, result, sample=self.stop_sample)
         summary = stall_summary(samples)
         problems = stall_problems(samples, STALL_WINDOW, STALL_QUIET, STALL_EVERY)
-        (ev / 'stall-probes.json').write_text(json.dumps({'samples': len(samples), 'problems': problems}, indent=1) + '\n')
+        lost = [s['t'] for s in samples if not s['stops']['K']['hasQuorum']]
+        denied = [s['t'] for s in samples if not s['stops']['J']['belowThreshold']]
+        (ev / 'stall-probes.json').write_text(json.dumps({'samples': len(samples), 'problems': problems, 'KQuorumLostAt': lost,
+                                                          'JQuorumAt': denied}, indent=1) + '\n')
         r.expect(not problems, 'J\'s shard certifies no block of its epoch: every probe succeeded through the window and the acknowledgement '
                  'child of the Freeze parent never certified', '; '.join(problems) or f'{len(samples)} samples of a {STALL_WINDOW} s window')
+        r.expect(not lost, 'K is at or above its own request threshold in every sample of the window: the retiring member\'s shard node and the '
+                 'shared ones stayed up, so the halt is not K losing its quorum',
+                 f'below at {lost}' if lost else f'{len(samples)} samples, K at {samples[-1]["stops"]["K"]["weight"]} of '
+                 f'{sum(self.stall_k.values())} against {samples[-1]["stops"]["K"]["threshold"]}')
+        r.expect(not denied, 'J is below its request threshold in every sample of the window: its stopped members never certify a block',
+                 f'at its threshold at {denied}' if denied else f'{len(samples)} samples, J at {samples[-1]["stops"]["J"]["weight"]} of '
+                 f'{sum(self.stall_j.values())} against {samples[-1]["stops"]["J"]["threshold"]}')
         after_stall = self.custody_state()
         r.expect(after_stall['lastAckedAssignment'] == self.k_assignment and after_stall['openOutput'] == result,
                  'custody still names K as acknowledged and VR still holds J\'s result open (J is committed, unacknowledged)',
@@ -448,6 +542,8 @@ class MemberChange(vr_exactk.ExactK):
             'epoch': target, 'result': result, 'stoppedShards': stopped, 'summary': summary, 'samples': samples, 'custody': after_stall,
             'committees': {'K': sorted(self.k_roots), 'J': j_roots, 'JShardMembers': j_evms, 'KShardMembers': self.k_evms,
                            'rootsSameMembership': j_roots == sorted(self.k_roots)},
+            'weights': {'K': self.stall_k, 'J': self.stall_j, 'thresholds': {'K': threshold(self.stall_k), 'J': threshold(self.stall_j)}},
+            'stopArrangement': {'shardEpochs': {'K': shard_k, 'J': shard_j}, 'everySample': {'KHasQuorum': not lost, 'JBelowThreshold': not denied}},
             'rootLogLines': {f'root{i}': lines[-120:] for i, lines in logs.items()},
             'note': 'observation only: the stage adds no timer and asks nothing of the roots during the window'}, indent=1) + '\n')
         r.say(f'  stall window: roots advance={summary["rootsAdvance"]}, active epochs {summary["activeEpochs"]}, EVM blocks {summary["evmBlocks"]}, '
@@ -465,8 +561,9 @@ class MemberChange(vr_exactk.ExactK):
         (ev / 'activation-recovery.json').write_text(json.dumps(activation3, indent=1) + '\n')
         self.mark('recovery-activated')
         r.expect(activation3['epoch'] == recovery_epoch, 'the recovery epoch activates', f'root epoch {recovery_epoch}')
-        handoff_logs = self.logs()
-        (ev / 'root-recovery.log').write_text('\n'.join(l for i, lines in handoff_logs.items() for l in lines if 'VR recovery' in l or 'outcome' in l) + '\n')
+        # the recovery's leaders are J's entities -- the genesis members and the joiner g; a joiner alone may log the message the assertions look for
+        handoff_logs = self.logs_of(entities)
+        (ev / 'root-recovery.log').write_text('\n'.join(f'root{i}: {l}' for i, lines in handoff_logs.items() for l in lines if 'VR recovery' in l or 'outcome' in l) + '\n')
         r.expect(any('VR recovery: the leader orders the Prepare' in l for lines in handoff_logs.values() for l in lines),
                  'a root logged that its leader ordered the exact recovery\'s Prepare')
         r.expect(any('VR recovery: the leader follows the exact recovery' in l for lines in handoff_logs.values() for l in lines),
@@ -529,6 +626,15 @@ class MemberChange(vr_exactk.ExactK):
         self.mark('prepare-certified')
         (self.ev / 'prepare.json').write_text(json.dumps(staged, indent=1) + '\n')
         return staged
+
+    def logs_of(self, entities, since=None):
+        """The same filtered log lines `ExactK.logs` collects, for `entities` rather than the genesis members: the recovery is endorsed by J's
+        roster, which after a membership change includes the joiner g."""
+        out = {}
+        for i in entities:
+            text = self.rec.dc('logs', '--no-color', '--timestamps', '--since', since or self.rec.since, f'root{i}', check=False).stdout
+            out[i] = [line for line in text.splitlines() if any(key.lower() in line.lower() for key in LOG_KEYWORDS)]
+        return out
 
     def roster_entities(self, trust):
         """The generation's entities whose root node ids `trust` names: the roster that endorses, which after a membership change is not the

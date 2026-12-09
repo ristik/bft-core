@@ -99,6 +99,40 @@ class Stops(unittest.TestCase):
         self.assertFalse(facts['rosters'][0]['belowThreshold'])
 
 
+class Samples(unittest.TestCase):
+    """The stop arrangement read in every stall-window sample: K at or above its own threshold, J below its own, against the shard services that
+    run at that instant (sol's P2 on #1578: an EVM that stays flat while K's quorum has gone would show nothing)."""
+
+    K = {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}   # the retiring member is 5, the joiner 6
+    J = {1: 1, 2: 1, 3: 1, 4: 1, 6: 1}
+
+    def test_the_intended_arrangement_holds_with_the_retiring_shard_up(self):
+        facts = m.quorum_facts(self.K, self.J, {1, 2, 5})
+        self.assertTrue(facts['K']['hasQuorum'])
+        self.assertTrue(facts['J']['belowThreshold'])
+        self.assertEqual((facts['K']['weight'], facts['K']['threshold']), (3, 3))
+        self.assertEqual((facts['J']['weight'], facts['J']['threshold']), (2, 3))
+
+    def test_a_retiring_shard_that_exits_breaks_k_and_the_sample_says_so(self):
+        facts = m.quorum_facts(self.K, self.J, {1, 2})
+        self.assertFalse(facts['K']['hasQuorum'])
+        self.assertTrue(facts['J']['belowThreshold'])
+
+    def test_a_shared_shard_that_comes_back_gives_j_its_quorum_again(self):
+        facts = m.quorum_facts(self.K, self.J, {1, 2, 3, 5, 6})
+        self.assertTrue(facts['K']['hasQuorum'])
+        self.assertFalse(facts['J']['belowThreshold'])
+
+    def test_weighted_committees_are_judged_by_their_own_weights(self):
+        # the retiring member carries weight 2, so K totals 6 (threshold 4) and J 5 (threshold 3): the same three members are short for K and
+        # enough for J
+        k, j = {1: 1, 2: 1, 3: 1, 4: 1, 5: 2}, {1: 1, 2: 1, 3: 1, 4: 1, 6: 1}
+        self.assertFalse(m.quorum_facts(k, j, {1, 2, 3})['K']['hasQuorum'])
+        self.assertFalse(m.quorum_facts(k, j, {1, 2, 3})['J']['belowThreshold'])
+        self.assertTrue(m.quorum_facts(k, j, {1, 2, 5})['K']['hasQuorum'])
+        self.assertTrue(m.quorum_facts(k, j, {1, 2, 5})['J']['belowThreshold'])
+
+
 class Guard(unittest.TestCase):
     """The rehearsed guard (rehearse.Rehearsal.vr_exactk_member): the packaged generation now runs the automatic exact recovery with a 240-unit
     deadline (#1576), about 120 s at the observed rate, which would fire inside this stage's stall window and spend the one recovery first."""
