@@ -624,6 +624,20 @@ class Rehearsal:
                     'the generation runs the automatic exact recovery off (generate.py --vr-recovery-after 0): this stage requests the recovery by hand')
         vr_exactk_member.run(self, self.checkpoint_evidence)
 
+    def vr_exactk_auto(self):
+        """Exact-K recovery of a committed, unacknowledged assignment with no operator command: the roots' own policy recovers it once due
+        (vr_exactk_auto.py; vrdev build, manual). It needs the automatic recovery on, which the two manual stages above require off."""
+        import vr_exactk_auto
+        self.expect(isinstance(self.manifest.get('vr_recovery_after'), int) and self.manifest['vr_recovery_after'] > 0,
+                    'the generation leaves the automatic exact recovery on (generate.py --vr-recovery-after N, N > 0): this stage never asks for '
+                    'the recovery, the roots\' policy makes it', str(self.manifest.get('vr_recovery_after')))
+        vr_exactk_auto.run(self, self.checkpoint_evidence)
+
+    def vr_ack_progress(self):
+        """The healthy progress from an election's H to J's acknowledgement, with two supported perturbations (vr_ack_progress.py; manual)."""
+        import vr_ack_progress
+        vr_ack_progress.run(self)
+
     def vr_late_joiner(self):
         """#1309: a joiner's shard node restored from an epoch-1 pin after two root handoffs, as the validator container starts it, then restarted (vr_late_joiner.py)."""
         import vr_late_joiner
@@ -2153,7 +2167,8 @@ POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
 # Stages of the package built with --utb (the signed trust-base history, either aggregator): not in the hosted-runner rehearsal, whose package is the one without it. They run after the PoS stages.
 VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))
 # Manual and opt-in: needs a vrdev ubft (the Freeze hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
-VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'))
+VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'),
+                    ('vr-exactk-auto', 'vr_exactk_auto'), ('vr-ack-progress', 'vr_ack_progress'))
 UTB_STAGES = (('utb-live', 'utb_live'),)
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
 VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'))

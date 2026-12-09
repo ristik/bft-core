@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""vr-ack-progress: the healthy progress from an election's H to J's acknowledgement, at the packaged cadence (design exactk-auto-recovery v2.1 §6:
+what `T_ack` is settled against).
+
+`T_ack` is the canonical root progress after which the automatic exact recovery treats a committed-but-unacknowledged primary as stalled. §6 asks
+for the healthy measurement before the trial value (240 packaged, 1,200 mainnet) is trusted: how many progress units does J's acknowledgement really
+take from H, under a supported restart and a late catch-up? This stage measures three ordinary elections in one generation, back to back:
+
+  1. `baseline`: nothing perturbed;
+  2. `rootRestart`: one J root's container restarts right after H commits;
+  3. `shardCatchup`: one J shard node restsarts right after H commits, so it has to catch up with its peers.
+
+Each measurement reads the progress from the acknowledgement's own record: the Ack carries the pending primary's `Offset` and `First` and its own
+committed progress, so p_H = Offset - 1 and the healthy H-to-Ack progress is `record.progress - p_H`, with no harness arithmetic. H's round is the
+`rootRound` the roots log when the handoff commits, and the record's `HRound` word must equal it -- the two sides of the same fact, one from each
+root's committed view and one from the record the EVM acknowledged. The wall time is from that log line's timestamp to the record's arrival.
+
+Nothing here stalls or asks for anything: the stage only measures, plus the two supported perturbations. A measurement that catches no H, an ack
+whose HRound differs from the logged one, or a negative progress is a failure; the comparison with `T_ack` is reported, not asserted (a healthy
+acknowledgement slower than T_ack is a finding about the trial value, not a broken run).
+
+Run after the `up` stage on a fresh generation:
+
+    rehearse.py --generation G --evidence E --ubft UBFT --stages up,vr-ack-progress
+
+Evidence: `ack-progress/<run>.json` per measurement and `ack-progress/summary.json`.
+"""
+import json
+import time
+
+from vr_exactk import RECORD_ACK, SEAL_REGISTRY, VR_REGISTRY, decode_record, utc, words
+from vr_exactk_auto import events_of, handoff_commits
+from vr_recover import Recovery
+
+MEASUREMENTS = (('baseline', None), ('rootRestart', 'root'), ('shardCatchup', 'shard'))
+PACKAGED_T_ACK = 240
+
+
+# --- pure parts (unit tested in test_vr_exactk_auto.py) -----------------------------------------------------------------------------------
+
+def ack_progress(record):
+    """A healthy acknowledgement's progress from H, from the record alone: the Ack carries the pending primary's `Offset` (word 2) and `First`
+    (word 3) and the record its own committed progress, so p_H = Offset - 1 (rootrecords.State.Ack). Returns the age, the primary's H round (word 1)
+    and the derived H round (First - 1) -- the two must agree, which is what ties the record to the roots' logged commit."""
+    data = [int(w, 16) for w in record['data']]
+    if len(data) < 4:
+        raise ValueError(f'the Ack carries {len(data)} words, not the pending handoff\'s round and offsets')
+    p_h = data[2] - 1
+    return {'result': record['data'][0], 'hRound': data[1], 'derivedHRound': data[3] - 1, 'pH': p_h,
+            'ackProgress': record['progress'], 'age': record['progress'] - p_h}
+
+
+def measurement_problems(measurement):
+    """What stops one measurement from being usable; an empty list is a pass. The comparison with `T_ack` is reported separately: a healthy
+    acknowledgement slower than the trial value is the finding this stage exists for, not a broken measurement."""
+    problems = []
+    for field in ('name', 'epoch', 'hRound', 'ackProgress', 'age', 'wallSeconds'):
+        if measurement.get(field) is None:
+            problems.append(f'no {field}')
+    if measurement.get('hRound') is not None and measurement.get('hRound') != measurement.get('derivedHRound'):
+        problems.append(f'the Ack\'s HRound is {measurement.get("hRound")}, its offsets imply {measurement.get("derivedHRound")}')
+    if measurement.get('age') is not None and measurement['age'] < 0:
+        problems.append(f'the acknowledgement is {measurement["age"]} progress units before H')
+    if measurement.get('perturbed') and not measurement.get('perturbationDone'):
+        problems.append(f'the {measurement["name"]} perturbation did not happen: {measurement.get("perturbation")}')
+    return problems
+
+
+def verdict(age, t_ack):
+    """How the healthy measurement sits against the trial value."""
+    if age is None or t_ack in (None, 0):
+        return 'no T_ack to compare'
+    return f'{age} of {t_ack} progress units ({100.0 * age / t_ack:.0f} % of the deadline)' if t_ack else str(age)
+
+
+# --- the stage ----------------------------------------------------------------------------------------------------------------------------
+
+class AckProgress:
+    def __init__(self, r):
+        self.r = r
+        self.rec = Recovery(r, 1)
+        self.ev = r.evidence / 'ack-progress'
+        self.ev.mkdir(parents=True, exist_ok=True)
+        self.members = r.members()
+        self.observer = min(self.members)
+        self.genesis_roots = [self.rec.transport.root_node_id(i) for i in self.members]
+        self.t_ack = (r.manifest or {}).get('vr_recovery_after', PACKAGED_T_ACK)
+        self.since = utc()
+
+    def run(self):
+        r = self.r
+        r.expect(self.members and len(self.members) >= 4, 'the generation has a committee to elect from', str(self.members))
+        (self.ev / 't-ack.json').write_text(json.dumps({'manifest': self.t_ack, 'packaged': PACKAGED_T_ACK,
+                                                        'note': 'the comparison only: this stage measures, it does not stall'}, indent=1) + '\n')
+        facts = [self.measure(name, perturb) for name, perturb in MEASUREMENTS]
+        (self.ev / 'summary.json').write_text(json.dumps({'tAck': self.t_ack, 'measurements': facts,
+                                                          'verdicts': [verdict(f['age'], self.t_ack) for f in facts]}, indent=1) + '\n')
+        r.say('  healthy H to acknowledgement progress: ' + '; '.join(f'{f["name"]} {f["age"]} units / {f["wallSeconds"]} s' for f in facts)
+              + f' (T_ack {self.t_ack})')
+        r.expect(True, f'every measurement is usable ({len(facts)} of {len(MEASUREMENTS)}), each against T_ack {self.t_ack}',
+                 '; '.join(verdict(f['age'], self.t_ack) for f in facts))
+
+    # helpers
+    def logs(self):
+        return {i: self.rec.dc('logs', '--no-color', '--timestamps', '--since', self.since, f'root{i}', check=False, timeout=120).stdout.splitlines()
+                for i in self.members}
+
+    def h_commit(self, epoch):
+        """The committed handoff of `epoch` as the roots log it: the ordered round and the earliest of their timestamps. None while no root has
+        committed it."""
+        events = events_of(self.logs())
+        rounds = sorted({r for events_ in events.values() for r in handoff_commits(events_, epoch)})
+        if not rounds:
+            return None
+        stamps = sorted(e.get('stamp') for events_ in events.values() for e in events_
+                        if e.get('event') == 'root.handoff.outcome' and e.get('rootEpoch') == epoch and e.get('phase') == 'committed'
+                        and e.get('stamp'))
+        return {'epoch': epoch, 'rounds': rounds, 'round': min(rounds), 'stamp': stamps[0] if stamps else None, 'loggedAt': time.time()}
+
+    def ack_record(self, h_round, seen):
+        """The registry's acknowledgement of the handoff whose H round is `h_round`, once it is there: a kind-2 record not among `seen`."""
+        records = self.records()
+        for record in records:
+            if record['kind'] != RECORD_ACK or record['id'] in seen or len(record['data']) < 4:
+                continue
+            if int(record['data'][1], 16) == h_round:
+                return record
+        return None
+
+    def records(self):
+        count = words(self.word(VR_REGISTRY, 'recordCursor()'))[0]
+        return [decode_record(self.word(SEAL_REGISTRY, 'recordAt(uint64)', str(i))) for i in range(count)]
+
+    def word(self, address, signature, *args):
+        data = self.r.cast_run('calldata', signature, *args)
+        return self.r.call('eth_call', [{'to': address, 'data': data}, 'latest'])
+
+    def next_epoch(self):
+        view = self.rec.root_view(self.observer)
+        return view['activeEpoch'] + 1, view['activeEpoch']
+
+    def perturb(self, kind):
+        """The supported perturbation, right after H commits: restart one J root (it must catch up with the root chain), or one J shard node (it
+        must catch up with the EVM chain)."""
+        r = self.r
+        entity = self.members[0]
+        service = f'root{entity}' if kind == 'root' else f'shard{entity}'
+        self.rec.dc('restart', service)
+        r.say(f'  perturbation: {service} restarted right after H committed')
+        if kind == 'root':
+            def back():
+                status = r.q3_status(entity, self.rec.transport)
+                return status if status else None
+            r.wait(f'root{entity} answers its status again', back, 240)
+        else:
+            def up():
+                running = self.rec.dc('ps', '--services', '--status', 'running').stdout.split()
+                return True if service in running else None
+            r.wait(f'{service} is running again', up, 240)
+        return {'service': service, 'kind': kind, 'done': True}
+
+    def measure(self, name, perturb):
+        r = self.r
+        epoch, current = self.next_epoch()
+        self.r.say(f'  {name}: waiting for root epoch {epoch} to commit (now at {current})')
+        commit = r.wait(f'{name}: root epoch {epoch}\'s handoff commits', lambda: self.h_commit(epoch), 1800, every=5)
+        r.say(f'  {name}: H at round {commit["round"]} ({commit["stamp"]})')
+        seen = {record['id'] for record in self.records()}
+        done = self.perturb(perturb) if perturb else None
+        detected, observed = None, None
+
+        def ack():
+            nonlocal detected, observed
+            record = self.ack_record(commit['round'], seen)
+            if record is not None and detected is None:
+                detected, observed = record, time.time()
+            return detected
+        record = r.wait(f'{name}: the acknowledgement of the handoff at H round {commit["round"]}', ack, 1800, every=2)
+        facts = ack_progress(record) | {'name': name, 'epoch': epoch, 'committedAt': commit['stamp'], 'roundsSeen': commit['rounds'],
+                                        'wallSeconds': round(observed - commit['loggedAt'], 1) if observed else None,
+                                        'perturbed': bool(perturb), 'perturbation': done or 'none',
+                                        'perturbationDone': bool(done) if perturb else True,
+                                        'logHours': (observed - commit['loggedAt']) / 3600.0 if observed else None}
+        facts['problems'] = measurement_problems(facts)
+        facts['verdict'] = verdict(facts['age'], self.t_ack)
+        (self.ev / f'{name}.json').write_text(json.dumps(facts, indent=1) + '\n')
+        r.expect(not facts['problems'], f'{name}: the acknowledgement measures a positive progress from H, and the record and the roots agree on H',
+                 '; '.join(facts['problems']) or f'H round {facts["hRound"]}, +{facts["age"]} progress units, {facts["wallSeconds"]} s')
+        return facts
+
+
+def run(r):
+    if (r.manifest.get('pos') or {}).get('profile') != 'vr-pos16':
+        raise ValueError('vr-ack-progress needs a VR/P85 Compose generation')
+    AckProgress(r).run()

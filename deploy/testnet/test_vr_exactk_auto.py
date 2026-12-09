@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Unit tests of the pure parts of vr_exactk_auto.py: the roots' log events, the deadline arithmetic and the automatic recovery's problems."""
+import unittest
+
+import vr_ack_progress as p
+import vr_exactk_auto as a
+
+
+def line(payload, stamp='2026-12-09T16:20:16.684646117Z', service='root1-1'):
+    import json
+    return f'{service}  | {stamp} {json.dumps(payload)}'
+
+
+def due(round_, age, after=240, attempt=0, node='n1', stamp='2026-12-09T16:20:16Z'):
+    return {'event': 'vr.recovery.due', 'round': round_, 'age': age, 'afterProgress': after, 'attempt': attempt,
+            'service': {'node': {'name': node}}, 'stamp': stamp}
+
+
+class Events(unittest.TestCase):
+    def test_a_docker_prefixed_line_yields_its_payload_and_timestamp(self):
+        found = a.log_events([line({'event': 'vr.recovery.due', 'round': 1841, 'age': 240})])
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0]['round'], found[0]['age']), (1841, 240))
+        self.assertEqual(found[0]['stamp'], '2026-12-09T16:20:16.684646117Z')
+
+    def test_lines_without_a_payload_or_with_broken_json_are_skipped(self):
+        self.assertEqual(a.log_events(['no json here', 'x  | 2026-01-01T00:00:00Z {"broken": ']), [])
+
+    def test_events_of_keeps_the_root(self):
+        self.assertEqual(sorted(a.events_of({1: [line(due(100, 240))], 3: []})), [1, 3])
+
+    def test_due_and_endorsed_rows_carry_what_the_assertions_need(self):
+        rows = a.due_rows([due(100, 240, attempt=1, node='x')])
+        self.assertEqual((rows[0]['round'], rows[0]['age'], rows[0]['afterProgress'], rows[0]['attempt'], rows[0]['node']), (100, 240, 240, 1, 'x'))
+        endorsed = a.endorsed_rows([{'event': 'vr.recovery.endorsed', 'round': 101, 'age': 241, 'source': 'companion'}])
+        self.assertEqual(endorsed[0]['source'], 'companion')
+
+    def test_handoff_commits_reads_the_ordered_round_of_the_committed_record(self):
+        events = [{'event': 'root.handoff.outcome', 'phase': 'committed', 'outcome': 'commit', 'rootEpoch': 3, 'rootRound': 1846},
+                  {'event': 'root.handoff.outcome', 'phase': 'committed', 'outcome': 'commit', 'rootEpoch': 2, 'rootRound': 956},
+                  {'event': 'root.handoff.outcome', 'phase': 'lapsed', 'rootEpoch': 3, 'rootRound': 1800}]
+        self.assertEqual(a.handoff_commits(events, 3), [1846])
+        self.assertEqual(a.handoff_commits(events, 2), [956])
+
+
+class Deadline(unittest.TestCase):
+    def test_the_due_events_agree_on_h(self):
+        self.assertEqual(a.h_round_from_due(a.due_rows([due(1800, 240), due(1802, 242)])), 1560)
+
+    def test_due_events_that_disagree_on_h_yield_none(self):
+        self.assertIsNone(a.h_round_from_due(a.due_rows([due(1800, 240), due(1802, 250)])))
+
+    def test_milestones_are_progress_units_from_h(self):
+        marks = a.milestones({'round': 1800, 'age': 240}, {'round': 1816}, {'round': 1818}, 1832, 1560)
+        self.assertEqual(marks['H'], {'round': 1560, 'age': 0})
+        self.assertEqual((marks['due']['age'], marks['due']['roundAge']), (240, 240))
+        self.assertEqual(marks['prepare']['age'], 256)
+        self.assertEqual(marks['freeze']['age'], 258)
+        self.assertEqual(marks['recoveryH']['age'], 272)
+
+    def test_milestones_without_h_carry_no_ages(self):
+        marks = a.milestones(None, {'round': 1816}, None, None, None)
+        self.assertIsNone(marks['prepare']['age'])
+        self.assertIsNone(marks['recoveryH']['age'])
+
+
+RECOVERY_ACK = {'index': 12, 'id': '0x' + '11' * 32, 'kind': 3, 'progress': 1990, 'data': [
+    '0x' + '22' * 32,            # result
+    '0x' + '33' * 32,            # assignment
+    '0x' + f'{1561:064x}',       # the pending primary's Offset: p_H = 1560
+    '0x' + f'{1577:064x}',       # its First: H's round = 1576
+    '0x' + f'{1862:064x}',       # the recovery's H round (its First - 1)
+    '0x' + f'{1863:064x}',       # the recovery's Offset
+    '0x' + f'{1863:064x}',       # the recovery's First
+    '0x' + f'{3:064x}',          # the recovery's root epoch
+    '0x' + f'{3:064x}']}         # the EVM epoch
+
+
+class Anchors(unittest.TestCase):
+    def test_the_record_names_h_and_the_deadline_base(self):
+        anchors = a.recovery_anchors(RECOVERY_ACK)
+        self.assertEqual((anchors['pH'], anchors['hRound']), (1560, 1576))
+        self.assertEqual((anchors['recoveryOffset'], anchors['recoveryHRound']), (1863, 1862))
+
+    def test_the_acknowledgement_age_is_progress_past_p_h(self):
+        self.assertEqual(a.ack_age(a.recovery_anchors(RECOVERY_ACK)), 430)
+
+    def test_a_recovery_whose_round_is_not_its_first_minus_one_is_refused(self):
+        bad = {**RECOVERY_ACK, 'data': RECOVERY_ACK['data'][:4] + ['0x' + f'{1800:064x}'] + RECOVERY_ACK['data'][5:]}
+        with self.assertRaises(ValueError):
+            a.recovery_anchors(bad)
+
+    def test_an_acknowledgement_of_another_result_is_refused(self):
+        with self.assertRaises(ValueError):
+            a.recovery_anchors(RECOVERY_ACK, '0x' + '44' * 32)
+
+    def test_a_record_without_offsets_is_refused(self):
+        with self.assertRaises(ValueError):
+            a.recovery_anchors({'index': 1, 'progress': 10, 'data': ['0x' + '00' * 32] * 4})
+
+
+class Problems(unittest.TestCase):
+    GOOD = {'due': a.due_rows([due(1800, 240, node='n1'), due(1801, 241, node='n2')]), 'endorsed': [{'round': 1802, 'age': 242}],
+            'ordered': [{'round': 1816}], 'prepareAge': 256, 'recoveryHAge': 272, 'ackAge': 430,
+            'hRound': 1560, 'hRoundFromDue': 1560, 'recoveryH': [1846]}
+
+    def test_the_good_facts_pass(self):
+        self.assertEqual(a.auto_problems(self.GOOD, 240, ['n1', 'n2']), [])
+
+    def test_no_due_event_is_a_failure(self):
+        self.assertTrue(any('due' in p for p in a.auto_problems({**self.GOOD, 'due': []}, 240, ['n1', 'n2'])))
+
+    def test_a_due_event_inside_the_deadline_is_a_failure(self):
+        facts = {**self.GOOD, 'due': a.due_rows([due(1700, 140, node='n1'), due(1801, 241, node='n2')])}
+        self.assertTrue(any('before the deadline' in p for p in a.auto_problems(facts, 240, ['n1', 'n2'])))
+
+    def test_a_due_event_with_another_deadline_is_a_failure(self):
+        self.assertTrue(any('T_ack' in p for p in a.auto_problems({**self.GOOD, 'due': a.due_rows([due(1800, 240, after=120)])}, 240, ['n1', 'n2'])))
+
+    def test_an_incumbent_that_never_saw_it_due_is_a_failure(self):
+        self.assertTrue(any('never logged' in p for p in a.auto_problems(self.GOOD, 240, ['n1', 'n2', 'n3'])))
+
+    def test_no_automatic_endorsement_is_a_failure(self):
+        self.assertTrue(any('endorsed' in p for p in a.auto_problems({**self.GOOD, 'endorsed': []}, 240, ['n1', 'n2'])))
+
+    def test_a_prepare_or_recovery_before_the_deadline_is_a_failure(self):
+        self.assertTrue(any('Prepare committed' in p for p in a.auto_problems({**self.GOOD, 'prepareAge': 120}, 240, ['n1', 'n2'])))
+        self.assertTrue(any('recovery committed' in p for p in a.auto_problems({**self.GOOD, 'recoveryHAge': 200}, 240, ['n1', 'n2'])))
+
+    def test_a_record_that_disagrees_with_the_due_events_on_h_is_a_failure(self):
+        self.assertTrue(any('imply H' in p for p in a.auto_problems({**self.GOOD, 'hRound': 1500}, 240, ['n1', 'n2'])))
+
+    def test_an_acknowledgement_without_positive_progress_is_a_failure(self):
+        self.assertTrue(any('positive progress' in p for p in a.auto_problems({**self.GOOD, 'ackAge': -1}, 240, ['n1', 'n2'])))
+
+
+class Staged(unittest.TestCase):
+    SAMPLES = [{'wall': 0.0, 'attempt': 0, 'round': 1500}, {'wall': 3.0, 'attempt': 1, 'round': 1816},
+               {'wall': 6.0, 'attempt': 1, 'round': 1818}, {'wall': 9.0, 'attempt': None, 'round': 1820}]
+
+    def test_the_freeze_is_bracketed_by_the_candidate_leaving_staging(self):
+        bracket = a.freeze_bracket(self.SAMPLES, 1)
+        self.assertEqual((bracket['lastStagedRound'], bracket['afterRound']), (1818, 1820))
+        self.assertEqual(bracket['seconds'], 3.0)
+
+    def test_without_a_later_sample_there_is_no_bracket(self):
+        self.assertIsNone(a.freeze_bracket(self.SAMPLES[:3], 1))
+
+    def test_an_attempt_that_never_staged_has_no_bracket(self):
+        self.assertIsNone(a.freeze_bracket(self.SAMPLES, 7))
+
+
+ACK = {'index': 7, 'id': '0x' + '55' * 32, 'kind': 2, 'progress': 1780,
+       'data': ['0x' + '22' * 32, '0x' + f'{1576:064x}', '0x' + f'{1561:064x}', '0x' + f'{1577:064x}']}
+
+
+class HealthyAck(unittest.TestCase):
+    """The healthy H-to-acknowledgement measurement of vr_ack_progress.py."""
+
+    def test_the_record_gives_the_age_and_both_h_rounds(self):
+        facts = p.ack_progress(ACK)
+        self.assertEqual((facts['pH'], facts['hRound'], facts['derivedHRound']), (1560, 1576, 1576))
+        self.assertEqual(facts['age'], 220)
+
+    def test_a_record_without_offsets_is_refused(self):
+        with self.assertRaises(ValueError):
+            p.ack_progress({'index': 1, 'progress': 5, 'data': ['0x' + '00' * 32] * 3})
+
+    def test_a_measurement_the_roots_and_the_record_disagree_on_h_is_a_failure(self):
+        facts = p.ack_progress(ACK) | {'name': 'baseline', 'epoch': 2, 'wallSeconds': 12.0, 'perturbed': False}
+        self.assertEqual(p.measurement_problems(facts), [])
+        disagreeing = facts | {'derivedHRound': facts['derivedHRound'] + 4}
+        self.assertTrue(any('HRound' in problem for problem in p.measurement_problems(disagreeing)))
+
+    def test_an_unperformed_perturbation_is_a_failure(self):
+        facts = p.ack_progress(ACK) | {'name': 'rootRestart', 'epoch': 3, 'wallSeconds': 20.0, 'perturbed': True,
+                                       'perturbationDone': False, 'perturbation': None}
+        self.assertTrue(any('perturbation' in problem for problem in p.measurement_problems(facts)))
+
+    def test_a_negative_age_is_a_failure(self):
+        facts = p.ack_progress(ACK) | {'name': 'baseline', 'epoch': 2, 'wallSeconds': 1.0, 'perturbed': False, 'age': -3}
+        self.assertTrue(any('before H' in problem for problem in p.measurement_problems(facts)))
+
+    def test_the_verdict_compares_with_the_trial_value(self):
+        self.assertEqual(p.verdict(220, 240), '220 of 240 progress units (92 % of the deadline)')
+        self.assertEqual(p.verdict(10, 0), 'no T_ack to compare')
+
+
+if __name__ == '__main__':
+    unittest.main()

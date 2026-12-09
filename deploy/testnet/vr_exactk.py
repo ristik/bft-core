@@ -38,7 +38,8 @@ SEAL_REGISTRY = '0xff00000000000000000000000000000000000002'
 ZERO = '0x' + '00' * 32
 RESULT_RECOVERED = 4    # ElectionPolicy.ResultState
 VR_OUTPUT_RECOVERED = 6   # VR output state, word 1 of output(bytes32)
-RECORD_RECOVERY_ACK = 3   # SealRegistry record kind
+RECORD_ACK = 2            # SealRegistry record kind: the acknowledgement of one pending handoff
+RECORD_RECOVERY_ACK = 3   # SealRegistry record kind: the acknowledgement of a primary and its recovery
 STALL_WINDOW = 180        # seconds of observation before the recovery is asked for
 STALL_EVERY = 15
 STALL_QUIET = 45          # seconds J must certify nothing before the stall counts as established
@@ -122,12 +123,18 @@ def seat_rows(rows):
     return [(w[0], w[1], w[-1]) for w in map(words, rows)]
 
 
-def recovery_problems(facts, genesis_roots, plan_candidate_sha=None):
-    """What the candidate facts (checkpoint-evidence recovery-facts) say against the exact-K rule; an empty list is a pass."""
+def recovery_problems(facts, genesis_roots, plan_checked=True):
+    """What the candidate facts (checkpoint-evidence recovery-facts) say against the exact-K rule; an empty list is a pass. `plan_checked=False`
+    is the automatic recovery, whose plan no operator holds: the record and the bundle are then checked against each other instead."""
     problems = []
     rec, primary, plan = facts.get('recovery') or {}, facts.get('primary') or {}, facts.get('plan') or {}
     # the zero values must be stated, not merely absent; and the candidates must have been bound to the verified UTB entries
-    for section, name, fields in ((rec, 'recovery', ('pops', 'changes')), (plan, 'plan', ('receiptsBytes', 'primaryPopsBytes'))):
+    sections = [(rec, 'recovery', ('pops', 'changes'))]
+    if plan_checked:
+        sections.append((plan, 'plan', ('receiptsBytes', 'primaryPopsBytes')))
+    elif facts.get('plan'):
+        problems.append('a plan was checked although none was offered')
+    for section, name, fields in sections:
         problems += [f'{name}.{f} is not stated' for f in fields if not isinstance(section.get(f), int)]
     if facts.get('candidatesBoundToEntries') is not True:
         problems.append('the candidates are not bound to the verified UTB entries')
@@ -148,10 +155,11 @@ def recovery_problems(facts, genesis_roots, plan_candidate_sha=None):
         problems.append(f'the recovery carries {rec["pops"]} possession proofs')
     if rec.get('changes'):
         problems.append(f'the recovery carries {rec["changes"]} changes')
-    if plan.get('receiptsBytes') or plan.get('primaryPopsBytes'):
-        problems.append(f'the recovery plan carries readiness receipts ({plan.get("receiptsBytes")} bytes) or proofs ({plan.get("primaryPopsBytes")} bytes)')
-    if not plan.get('candidateMatchesBundle'):
-        problems.append('the candidate in the activation bundle is not the one in the plan the operator got')
+    if plan_checked:
+        if plan.get('receiptsBytes') or plan.get('primaryPopsBytes'):
+            problems.append(f'the recovery plan carries readiness receipts ({plan.get("receiptsBytes")} bytes) or proofs ({plan.get("primaryPopsBytes")} bytes)')
+        if not plan.get('candidateMatchesBundle'):
+            problems.append('the candidate in the activation bundle is not the one in the plan the operator got')
     return problems
 
 
@@ -353,6 +361,15 @@ class ExactK:
         (self.ev / 'times.json').write_text(json.dumps(self.times, indent=1) + '\n')
 
     def stall_and_recover(self, observer, transport, trust, genesis_roots, old, before, positions_before, seats_before, election_wait, idents):
+        """The stage: hold the election's Freeze and stall J's shard, observe the window, ask for the recovery, and conclude on it. A stage whose
+        recovery must not be asked for (the automatic policy does it) overrides `recover` only."""
+        stall = self.hold_and_stall(observer, transport, old, before, election_wait)
+        self.recover(stall)
+        self.conclude(stall, genesis_roots, before, positions_before, seats_before, idents)
+
+    def hold_and_stall(self, observer, transport, old, before, election_wait):
+        """Steps 1 and 2: the election commits a primary with its Freeze held, J's shard is stalled so J cannot certify, J activates, and the
+        window observes that nothing certifies. Returns the stall, which `recover` and `conclude` extend."""
         r, rec, ev = self.r, self.rec, self.ev
         # 1. the election commits a primary: hold its Freeze, then stall J's shard
         r.expect(all(not m.exists() for m in self.markers), 'the freeze markers are absent')
@@ -414,9 +431,15 @@ class ExactK:
         r.say(f'  stall window: roots advance={summary["rootsAdvance"]} ({", ".join(summary["rootRoundFieldsAdvanced"][:4])}), active epochs {summary["activeEpochs"]}, '
               f'EVM blocks {summary["evmBlocks"]}, acknowledged={summary["acknowledged"]}, FINDING (nothing progresses)={summary["finding"]}')
         self.mark('stall-observed')
+        return {'observer': observer, 'transport': transport, 'target': target, 'result': result, 'frozenAt': frozen_at, 'stopped': stopped,
+                'activation': activation, 'frozen': frozen, 'trust2': trust2, 'jRoots': j_roots, 'jShardEpoch': j_shard_epoch,
+                'samples': samples, 'summary': summary, 'afterStall': after_stall}
 
-        # 3. the operator asks for the exact recovery
-        plan = self.ask_recovery(transport, trust2)
+    def recover(self, stall):
+        """Step 3: the operator asks for the exact recovery, and the recovery epoch activates."""
+        r, rec, ev = self.r, self.rec, self.ev
+        observer, target, transport = stall['observer'], stall['target'], stall['transport']
+        plan = self.ask_recovery(transport, stall['trust2'])
         (ev / 'recovery-plan.json').write_bytes(plan)
         self.mark('recovery-endorsed')
         recovery_epoch = target + 1
@@ -424,20 +447,28 @@ class ExactK:
         (ev / 'activation-3.json').write_text(json.dumps(activation3, indent=1) + '\n')
         self.mark('recovery-activated')
         r.expect(activation3['epoch'] == recovery_epoch, 'the recovery epoch activates', f'root epoch {recovery_epoch}')
+        stall.update({'plan': plan, 'recoveryEpoch': recovery_epoch, 'activation3': activation3})
         handoff_logs = self.logs()
         (ev / 'root-recovery.log').write_text('\n'.join(l for i, lines in handoff_logs.items() for l in lines if 'VR recovery' in l or 'outcome' in l) + '\n')
         r.expect(any('VR recovery: the leader orders the Prepare' in l for lines in handoff_logs.values() for l in lines), 'a root logged that its leader ordered the exact recovery\'s Prepare')
         r.expect(any('VR recovery: the leader follows the exact recovery' in l for lines in handoff_logs.values() for l in lines), 'a root logged that its leader followed the exact recovery to the Freeze')
 
+    def conclude(self, stall, genesis_roots, before, positions_before, seats_before, idents):
+        """Steps 4 and 5: the candidate is exactly K, K's shard acknowledges, custody is unchanged and the UTB entry opens."""
+        r, rec, ev = self.r, self.rec, self.ev
+        observer, target, result, stopped, summary = stall['observer'], stall['target'], stall['result'], stall['stopped'], stall['summary']
+        recovery_epoch, j_shard_epoch = stall['recoveryEpoch'], stall['jShardEpoch']
         # 4. the candidate: exactly K
         raw = ev / 'raw'
         raw.mkdir(exist_ok=True)
         for e in (target, recovery_epoch):
             (raw / f'proof-envelope-{e}.cbor').write_bytes(rec.fetch(f'root{observer}', 'q3', 'proof-envelope', '--root-rpc', rec.root_rpc, '--epoch', str(e)))
         entries = self.utb_entries(recovery_epoch)
-        facts = json.loads(self.run_helper('recovery-facts', '--epoch', recovery_epoch, '--raw', raw, '--plan', ev / 'recovery-plan.json', '--entries', entries))
+        plan = stall.get('plan')
+        plan_args = ['--plan', ev / 'recovery-plan.json'] if plan is not None else []
+        facts = json.loads(self.run_helper('recovery-facts', '--epoch', recovery_epoch, '--raw', raw, *plan_args, '--entries', entries))
         (ev / 'recovery-facts.json').write_text(json.dumps(facts, indent=1) + '\n')
-        problems = recovery_problems(facts, genesis_roots)
+        problems = recovery_problems(facts, genesis_roots, plan_checked=plan is not None)
         r.expect(not problems, 'exactly K is restored: the recovery kind, K\'s identities, superseding J, no proofs, no readiness, no changes', '; '.join(problems) or
                  f'{facts["recovery"]["identities"]["count"]} identities, supersedes {facts["recovery"]["supersededH"][:18]}')
 
@@ -445,7 +476,7 @@ class ExactK:
         r.compose('start', *[f'shard{i}' for i in self.stopped])
         self.stopped = []
         self.mark('shards-restarted')
-        parent_k = certified_freeze_parent(activation3, recovery_epoch)
+        parent_k = certified_freeze_parent(stall['activation3'], recovery_epoch)
         frozen_k = r.wait('the execution node serves the recovery\'s Freeze parent', lambda: rec.block(parent_k), 180)
         ack = r.wait(f'the verified UC of shard epoch {j_shard_epoch + 1} certifies the direct child of the recovery\'s Freeze parent',
                      lambda: rec.acknowledgement(observer, recovery_epoch, j_shard_epoch + 1, frozen_k), 600, every=3)
