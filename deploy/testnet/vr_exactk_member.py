@@ -163,7 +163,7 @@ class MemberChange(vr_exactk.ExactK):
         bond, so with `reserved_first` the bond waits for an election to be reserved: that election misses the entity, and the following one
         -- the change if the retirement is already in the EVM -- is the stage's."""
         r, rec, gen = self.r, self.rec, self.gen
-        info = joiner_lib.prepare(gen, r.ubft)
+        info = joiner_lib.prepare(gen, r.ubft, index=self.next_entity())
         j, val = info['index'], gen / f'validator{info["index"]}'
         auth = val / 'auth'
         r.expect(r.ubft is not None, f'{label}: the stage has the pinned ubft (--ubft), which makes the joiner\'s keys and credentials')
@@ -242,6 +242,15 @@ class MemberChange(vr_exactk.ExactK):
         self.mark(f'{label}-enrolled')
         return {'label': label, 'index': j, 'evm': info['evm'], 'root': info['root'], 'val': val, 'auth': auth, 'home': home,
                 'owner': owner, 'ident': int(ident)}
+
+    def next_entity(self):
+        """The generation's next free entity index: `joiner.prepare` would take the base Compose file's last entity, which the earlier
+        joiner's override already owns."""
+        compose = json.loads((self.gen / 'compose.yaml').read_text())['services']
+        override = self.gen / handoff_ops.JOINER_OVERRIDE
+        if override.is_file():
+            compose = {**compose, **json.loads(override.read_text())['services']}
+        return max(int(n[3:]) for n in compose if n.startswith('pod') and n[3:].isdigit()) + 1
 
     def evm_block_in(self, pod):
         """Entity `pod`'s own execution height. A joiner has no rpc sidecar and its client serves RPC on its pod's loopback only, so it is asked
@@ -351,7 +360,8 @@ class MemberChange(vr_exactk.ExactK):
     def retire(self, joiner):
         """The seated joiner asks for its retirement: the next election's roster excludes it."""
         r, rec = self.r, self.rec
-        done = rec.cli(self.observer, joiner['home'], 'validator', 'exit', mounts=[(joiner['auth'], '/home/authority')], check=False)
+        done = rec.cli(self.observer, joiner['home'], 'validator', 'exit',
+                       mounts=[(joiner['auth'], '/home/authority'), (joiner['val'] / 'evm', '/home/evm-node:ro')], check=False)
         text = done.stdout + done.stderr
         r.keep_redacted(self.ev / f'{joiner["label"]}-exit.log', text)
         r.expect('retirement requested' in done.stdout, f'{joiner["label"]} requested identity {joiner["ident"]}\'s retirement',
