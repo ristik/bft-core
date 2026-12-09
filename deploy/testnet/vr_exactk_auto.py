@@ -9,20 +9,23 @@ So this stage refuses a generation whose manifest turns the automation off, wher
 
 What it establishes, on the roots' own evidence:
   - the recovery is due on every incumbent, at the deadline it carries (`vr.recovery.due` with `afterProgress` = T_ack and `age` >= T_ack);
-  - no recovery Prepare commits before that deadline: the due events' ages and the leader's `round` for the Prepare both sit at or past
-    H + T_ack, and the stage itself issues no operator request at all;
+  - no recovery Prepare commits before that deadline: once the acknowledgement's record supplies H's anchor, the Prepare, the Freeze, the
+    recovery's own H and the acknowledgement are all placed at or past H + T_ack, and the stage itself issues no operator request at all;
   - the incumbents endorse it themselves (`vr.recovery.endorsed`);
   - the recovery commits and activates, and the same exact-K facts `vr-exactk-recover` asserts follow: the recovery kind, K's identities (the
     retiring-free committee), the superseding of J's H, no proofs, no readiness and no changes, the acknowledgement as the Freeze parent's direct
     child, custody unchanged, the UTB entry.
 
 Progress is recorded at H, at the deadline (due), at the recovery's Prepare, at its Freeze, at its H and at K's acknowledgement, in canonical
-progress units, against `T_ack`. `p_H` is the pending primary's `Offset - 1` and H's round is `First - 1` (rootrecords.State.Commit: the
-successor's first round is one past H's progress), both read from the RecoveryAck the acknowledgement projects -- so the round-to-progress
-conversion is the product's, not the harness's. The intermediate milestones use the roots' rounds, which advance one progress unit per round.
+progress units against `T_ack`. `p_H` is the pending primary's `Offset - 1` and the progress scale's anchor for H is its `First - 1`
+(rootrecords.State.Commit: the successor's first round is one past H's progress), both read from the RecoveryAck the acknowledgement projects --
+so the arithmetic is the product's, not the harness's. Rounds are only compared inside one frame: H's *endpoint* round is earlier than that anchor
+by the rounds the epoch switch spent, none of which was progress, and the same holds for the recovery's own H (its `HRound` against its `First`).
+The due events carry their age themselves; the Prepare and the Freeze are rounds in the pending primary's epoch.
 
-The Freeze is not a logged step: its round is bracketed by the watcher that samples the observer's staged candidate through the window (the
-candidate leaves staging when the Freeze commits), at about two rounds of resolution; the evidence says so.
+The Freeze is not a logged step: the watcher that samples the observer's staged candidate through the window brackets it when it catches the
+candidate leaving staging (which is a few seconds of the window), and the milestone otherwise falls back to the recovery epoch's switch, whose cast
+follows the Freeze's commit. The evidence says which of the two it used.
 
 Run on a fresh standing v2 generation from a vrdev build of ubft, after the `up` stage, on a generation with `vr_recovery_after > 0`:
 
@@ -37,9 +40,6 @@ import time
 
 import vr_exactk
 from vr_exactk import RECORD_RECOVERY_ACK, ExactK, utc
-
-AUTO_MILESTONES = ('H', 'due', 'prepare', 'freeze', 'recoveryH', 'ack')
-
 
 # --- pure parts (unit tested in test_vr_exactk_auto.py) -----------------------------------------------------------------------------------
 
@@ -179,8 +179,9 @@ def milestones(anchors, due, prepare_round, freeze, recovery_h_round):
 def recovery_anchors(ack, result=None):
     """The progress anchors the RecoveryAck carries (rootrecords.State.Ack: resultID, assignmentID, j.Offset, j.First, k.HRound, k.Offset,
     k.First, k.RootEpoch, evmEpoch): the record's own progress, the pending primary's `Offset` and `First`, and the recovery's `HRound`,
-    `Offset` and `First`. p_H = j.Offset - 1 and J's H round = j.First - 1, both by rootrecords.State.Commit (the successor's first round is
-    one past the endpoint H committed at); the recovery's H round is carried explicitly and must be its own First - 1."""
+    `Offset` and `First`. p_H = j.Offset - 1 and the anchor of H on the progress scale is j.First - 1, both by rootrecords.State.Commit (the
+    successor's first round is one past the endpoint H committed at); the recovery's H round is carried explicitly, and its own First - 1 differs
+    from it by the rounds that switch burned."""
     data = [int(w, 16) for w in ack['data']]
     if len(data) < 7:
         raise ValueError(f'the RecoveryAck carries {len(data)} words, not the pending primary\'s offsets and the recovery\'s')
