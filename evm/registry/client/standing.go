@@ -80,6 +80,25 @@ func (c *Client) StandingOffer(ctx context.Context, id, version uint64) (Standin
 	return *abi.ConvertType(vals[0], new(StandingOfferView)).(*StandingOfferView), nil
 }
 
+// NextStandingOffer is the offer offerStandingBinding derives for id's next binding at custodyGeneration
+// (unicity-pos-contracts src/vr/VRStandingFacet.sol offerStandingBinding): the first offer is ENROLL; a later one is RESUME when the
+// identity's eligibility was cut (firstEligible past the latest version) or the custody generation moved, REPLACE otherwise. previous is
+// the custody generation of the latest offer (ignored for the first). The owner is the transaction's sender.
+func NextStandingOffer(owner [20]byte, id, custodyGeneration uint64, st StandingState, previous uint64) (vrregistration.StandingOffer, error) {
+	o := vrregistration.StandingOffer{Owner: owner, ID: id, CustodyGeneration: custodyGeneration, Version: st.Version + 1, Nonce: st.Nonce,
+		Action: vrregistration.StandingEnroll}
+	if st.Version != 0 {
+		if custodyGeneration < previous {
+			return o, fmt.Errorf("%w: custody generation %d is before the latest offer's %d", ErrVR, custodyGeneration, previous)
+		}
+		o.Action = vrregistration.StandingReplace
+		if st.FirstEligible > st.Version || custodyGeneration != previous {
+			o.Action = vrregistration.StandingResume
+		}
+	}
+	return o, nil
+}
+
 // StandingEnabled reports whether the registry runs standing consent (VRStandingView.enabled: a registry without the view, or one that
 // answers false, does not).
 func (c *Client) StandingEnabled(ctx context.Context) (bool, error) {

@@ -131,7 +131,9 @@ reconcile any submitted registration, delegation or bond transactions.
   its lots at custody's current generation, so nothing unbonds. Preserve the
   old volume and marker: recover requires the marker in the old volume
   (`--old-authority-home`) and refuses a new authority inside it, and it
-  refuses a configured authority that still answers and holds its key.
+  refuses a configured authority that still answers and holds its key. The
+  probe uses the configured socket and credential, so an old volume whose
+  node info was lost is still probed: a missing node info is not a loss.
   These checks do not prove the key is lost (every authority volume
   carries the marker from its first start): confirm that the old
   authority process is gone before you run `recover`.
@@ -166,6 +168,15 @@ Until the delegation confirms, an election can still freeze the old key
 against the current binding. Keep the old authority stopped; a result
 frozen with the dead key follows the normal expiry or recovery. The
 container passes the pin template itself.
+
+Before the first transaction, recover also refuses a fresh authority whose
+P85 signing would fail later: one running with a P85 source requires a
+verified pin exactly as `--require-pos-policy` does, so an authority with a
+source and no pin covering the identity needs `--pin-pos-policy` too, and an
+authority whose existing pin names another deployment or identity is refused
+(its first pin is final). A dry run previews the delegation without asking
+the authority for a possession signature, so it neither verifies nor installs
+a pending pin: a dry run says so instead of simulating that transaction.
 
 A re-run re-reads both contracts, compares the exact words and skips each
 confirmed step, so an interrupted recovery is resumed with the same command. While an open
@@ -1036,7 +1047,7 @@ ubft validator status --custody "$CUSTODY" --sample 0 | grep '^clock'
 
 If an earlier election was reserved before your bond, keep the pending authority and [refresh its scope from the missed activation](#4-apply-stake-and-join). An authority started with the older fixed-scope mode needs a fresh lifetime. If it has sent no registration, start a fresh authority and give its node info a fresh filename before selecting it with `validator init --force`. Keep the wallet, root key, shard peer identity and payee.
 
-If PoS registration already committed, keep the authority running. While it runs and holds its key, change keys only with `validator rotate`: on the PoS adapter it sends `VR.proposeBinding` of the new words first, then, once that confirms, `admitDelegation` of the identical words at custody's current generation (with a new authority-held key, give `--pin-pos-policy` so the new authority is pinned between the two), and a re-run resumes. `validator apply` on a bonded identity refuses a delegation that is not VR's current or staged binding and points to `rotate`. Rotate refuses a root-key change, and it refuses to replace a staged binding that an open election result froze. If the authority has already stopped, follow [Authority loss](#authority-loss): preserve the old volume and marker and run `recover`.
+If PoS registration already committed, keep the authority running. While it runs and holds its key, change keys only with `validator rotate`: on the PoS adapter it sends `VR.proposeBinding` of the new words first, then, once that confirms, `admitDelegation` of the identical words at custody's current generation (with a new authority-held key, give `--pin-pos-policy` so the new authority is pinned between the two), and a re-run resumes. `validator apply` on a bonded identity refuses a delegation that is not VR's current or staged binding and points to `rotate`. Rotate refuses a root-key change, and it refuses to replace a staged binding that an open election result froze; that is checked again immediately before the replacement is sent, so a freeze that lands while the run is in progress still stops it, and a standing offer is built from the standing state of the same read, so an offer that landed meanwhile makes it stale instead of replaced. If the authority has already stopped, follow [Authority loss](#authority-loss): preserve the old volume and marker and run `recover`.
 
 ## Troubleshooting
 

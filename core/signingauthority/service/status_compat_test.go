@@ -10,6 +10,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -184,4 +185,40 @@ func TestPosPolicyStatusOnAnOlderAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "unavailable", pin.State)
 	require.Nil(t, pin.Scope)
+}
+
+// oldPinStatus is the P85 pin status of an authority built before it reported whether it requires a pin: the state and the scope, nothing
+// about the requirement.
+type oldPinStatus struct {
+	State string                      `cbor:"state"`
+	Scope *signingauthority.PosPolicy `cbor:"scope,omitempty"`
+}
+
+// #1558 review, P2: an older authority's status decodes with Required and Source false and Effective false, so a reader cannot take its
+// silence as "no pin needed"; a status from this build says it reports the requirement. This is the check the CLI's fallback keys on.
+func TestPosPolicyStatusFromAnAuthorityBuiltBeforeTheRequirement(t *testing.T) {
+	scope := signingauthority.PosPolicy{Network: [32]byte{1}, ChainID: [32]byte{2}, Election: [20]byte{3}, IDs: []uint64{4}}
+	old, err := types.Cbor.Marshal(oldPinStatus{State: "verified", Scope: &scope})
+	require.NoError(t, err)
+	credential, err := NewCredential()
+	require.NoError(t, err)
+	client, err := NewOperatorClient(ClientConfig{Dial: answerWith(t, old), Credential: credential})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	pin, err := client.PosPolicyStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "verified", pin.State)
+	require.Equal(t, &scope, pin.Scope)
+	require.False(t, pin.Required)
+	require.False(t, pin.Source)
+	require.False(t, pin.Effective, "an older authority's silence is not \"no pin needed\"")
+
+	// the status of this build carries the requirement through the same codec
+	now, err := types.Cbor.Marshal(signingauthority.PosPolicyStatus{State: "none", Required: true, Source: true, Effective: true})
+	require.NoError(t, err)
+	var read signingauthority.PosPolicyStatus
+	require.NoError(t, types.Cbor.Unmarshal(now, &read))
+	require.True(t, read.Effective)
+	require.True(t, read.Required)
+	require.True(t, read.Source)
 }
