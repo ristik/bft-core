@@ -3,6 +3,9 @@
 # handoff K->J with acknowledgement, stalled successor L and exact-K recovery) with the signed trust-base entry profile on from the first voting epoch,
 # the aggregator of ristik/aggregator-go integration/enshrined-evm at a pinned commit (§11.3), an independent reference client and the JS SDK client.
 #
+# This lane exercises protocol revision 3 only (no --successor-derivation, no protocol pin, no standing VR build). Exact-K recovery on the amended
+# revision-4 (standing, v2) profile is the package stage vr-exactk-recover (deploy/testnet/vr_exactk.py; docs/ci-lanes.md, "Exact-K recovery on revision 4").
+#
 #   scripts/utb-lane.sh --preflight    checks every pin, binary, checkout, manifest and tool and prints the step plan; starts NOTHING, takes no lock
 #   scripts/utb-lane.sh --plan         prints the step plan only
 #   scripts/utb-lane.sh --selftest     chain-free tests of the lane's own logic (genesis/manifest generation, flags, the evidence-pack checker)

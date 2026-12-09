@@ -25,8 +25,15 @@ const (
 	// ConfigRevisionDerived is the revision of a chain whose old committee derives everything a successor epoch is installed with before it commits
 	// the handoff, and whose successor is admitted by a quorum of readiness receipts (#1511). It exists only with vote codec 4: the one value selects
 	// all these rules together, from the genesis on.
-	ConfigRevisionDerived          = 4
-	QuorumProfileCheckpointConsent = "D3-checkpoint-consent-v1"
+	ConfigRevisionDerived = 4
+	// QuorumProfileCheckpointConsent is the selector of the amended revision 4: checkpoint commitments in the successor trust-base entries and
+	// registry standing consent, one release profile (docs/design/utb-checkpoint-v2.md). It is "-v2" because "-v1" (QuorumProfileConsentOnly) was
+	// first given to standing consent alone (#1546), and binaries of that state accept a "-v1" pin and run the rules without checkpoint
+	// commitments; an identity is never given a second meaning, so a pre-amendment binary refuses this tuple at startup (#1566).
+	QuorumProfileCheckpointConsent = "D3-checkpoint-consent-v2"
+	// QuorumProfileConsentOnly is the retired selector of the intermediate revision 4 with standing consent and no checkpoint commitments. No
+	// tuple of this binary has it: Validate refuses it, and a pin of it is a pin of no tuple this binary knows.
+	QuorumProfileConsentOnly = "D3-checkpoint-consent-v1"
 )
 
 // LeaderPolicyLegacy is the leader selection of every epoch that has no Q3 tuple.

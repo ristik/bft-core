@@ -1,0 +1,69 @@
+name: rev4-profile-gate
+
+# The revision-4 profile gate (#1566): the actual binary of the intermediate revision 4 (bft-core e28bf3eaf, standing consent under
+# "D3-checkpoint-consent-v1", before the checkpoint amendment #1551) refuses the amended tuple at startup, and this tree's binary refuses the
+# intermediate and pre-amendment tuples and starts on the amended one. scripts/rev4-profile-gate.sh runs both binaries on loopback.
+on:
+  push:
+    branches: [integration/enshrined-evm]
+    paths:
+      - '.github/workflows/rev4-profile-gate.yml'
+      - 'scripts/rev4-profile-gate.sh'
+      - 'core/epoch/format/config.go'
+      - 'core/trustbase/checkpoint/profile.go'
+      - 'cli/ubft/cmd/utb_rule.go'
+      - 'cli/ubft/cmd/utb_manifest.go'
+      - 'cli/ubft/cmd/root_node.go'
+  pull_request:
+    paths:
+      - '.github/workflows/rev4-profile-gate.yml'
+      - 'scripts/rev4-profile-gate.sh'
+      - 'core/epoch/format/config.go'
+      - 'core/trustbase/checkpoint/profile.go'
+      - 'cli/ubft/cmd/utb_rule.go'
+      - 'cli/ubft/cmd/utb_manifest.go'
+      - 'cli/ubft/cmd/root_node.go'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rev4-profile-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The last merge before #1551: the intermediate revision 4 the qualification ran as the "old binary" (#1566).
+  INTERMEDIATE_REV4: e28bf3eaf58a2e47bb02efc8b2a178445d25b7b7
+
+jobs:
+  gate:
+    name: An intermediate revision-4 binary refuses the amended tuple
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: |
+            go.mod
+            go.sum
+      - name: Build this tree's ubft
+        run: cd cli/ubft && go build -o "$RUNNER_TEMP/new/ubft"
+      - name: Build the intermediate revision-4 ubft
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/old-src" "$INTERMEDIATE_REV4"
+          test "$(git -C "$RUNNER_TEMP/old-src" rev-parse HEAD)" = "$INTERMEDIATE_REV4"
+          cd "$RUNNER_TEMP/old-src/cli/ubft" && go build -o "$RUNNER_TEMP/old/ubft"
+          go version -m "$RUNNER_TEMP/old/ubft" | grep -E "vcs.revision=$INTERMEDIATE_REV4"
+      - name: The gate
+        run: scripts/rev4-profile-gate.sh "$RUNNER_TEMP/old/ubft" "$RUNNER_TEMP/new/ubft" "$RUNNER_TEMP/gate"
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rev4-profile-gate
+          path: ${{ runner.temp }}/gate/*.log
+          if-no-files-found: ignore

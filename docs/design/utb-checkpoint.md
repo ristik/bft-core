@@ -80,7 +80,7 @@ For the proposed profile, use the existing nine-field tuple and its
 configuration-ID hash.
 
 ```text
-tuple = [4, network, rootGenesisID, 2, 4, "D3-checkpoint-consent-v1",
+tuple = [4, network, rootGenesisID, 2, 4, "D3-checkpoint-consent-v2",
          "root-reputation-v1", "mirrored-root-v1", "unit-v1"]
 configID = SHA-256(CBOR(["UNICITY_Q3_PROTOCOL_CONFIG", tuple]))
 ```
@@ -96,7 +96,15 @@ its genesis EntryID through the authenticated deployment and release lock.
 | 2 | 2 | `D3` | Accept | Accept |
 | 3 | 3 or 4 | `D3` | Accept | Accept |
 | 4 | 4 | `D3` | Accept | Refuse |
-| 4 | 4 | `D3-checkpoint-consent-v1` | Refuse | Accept |
+| 4 | 4 | `D3-checkpoint-consent-v1` | Refuse | Refuse |
+| 4 | 4 | `D3-checkpoint-consent-v2` | Refuse | Accept |
+
+The selector ends in `-v2` because `-v1` was first given to an intermediate
+revision 4 with standing consent and no checkpoint commitments (#1546).
+Binaries of that state accept a `-v1` pin and would run a regenerated chain
+under rules without the checkpoint. An identity never gets a second meaning,
+so the amended tuple has a new one, which those binaries refuse at startup as
+a pin of no tuple they know (#1566). The amended binary refuses `-v1`.
 
 The offline matrix lives in `checkpoint.ValidateConfig`. A checkpoint opener
 derives the applicable profile from independent configuration-ID and genesis
@@ -260,6 +268,14 @@ h is the value of the partition's leaf in 10.6
 ```
 
 The shard ID of an unsharded partition has no bits (`80`), and `h` is the leaf itself.
+
+`trHash` is the technical record of the leaf the handoff root commits, as
+the outgoing epoch's snapshot holds it; that leaf is the source of truth. A UC
+sealed after the handoff for the same input record, such as an EVM node's seal
+companion of the child block, may carry a different technical record: the
+first successor's (the record's `SuccessorTRHash`), or a later one when a
+timeout recertifies the same block. On a live chain they differ. With such a
+hash the path misses `handoffRoot` and the evidence is refused (#1567).
 
 ```text
 inputRecord = #39002[1, roundNumber, epoch, previousHash, hash, summaryValue, timestamp, blockHash, sumOfEarnedFees, etHash]
