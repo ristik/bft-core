@@ -151,6 +151,9 @@ FAUCET = os.environ.get('TN_FAUCET', '127.0.0.1:8088')   # with TN_PUBLIC_RPC: a
 PROXY_IPS = ('203.0.113.', '198.51.100.')   # documentation ranges: the client addresses the nginx in front would have set in X-Forwarded-For
 
 
+COMPOSE_TIMEOUT = 900   # seconds: a stuck Compose call fails the stage instead of blocking it (an `up` that pulls or starts 30 services is the longest)
+
+
 class Failure(Exception):
     pass
 
@@ -327,11 +330,11 @@ class Rehearsal:
                 raise ValueError('revision 4 rehearsal startup needs --ubft to verify the UTB manifest')
             utb_protocol.check_manifest(self.ubft, network)
 
-    def compose(self, *args, check=True):
+    def compose(self, *args, check=True, timeout=COMPOSE_TIMEOUT):
         if args and args[0] in ('up', 'start', 'restart'):
             self.check_compose_protocol()
         return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args],
-                              stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True).stdout
+                              stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True, timeout=timeout).stdout
 
     def services(self):
         return self.compose('config', '--services').split()

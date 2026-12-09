@@ -46,6 +46,46 @@ class Stall(unittest.TestCase):
                          {'round': 3, 'switch.targetRound': 9})
 
 
+class StallProbes(unittest.TestCase):
+    @staticmethod
+    def window(end=180, every=15, **change):
+        return [dict({'t': float(t), 'ack': False, 'evmBlock': 95}, **change) for t in range(0, end + 1, every)]
+
+    def test_a_complete_quiet_window_passes(self):
+        self.assertEqual(x.stall_problems(self.window(), 180, 45, 15), [])
+
+    def test_probe_errors_are_not_an_absence(self):
+        problems = x.stall_problems(self.window(ack=None), 180, 45, 15)
+        self.assertTrue(any('observations failed' in p for p in problems) and 'no successful observation' in problems)
+        failing = self.window()
+        failing[3]['ack'] = None
+        self.assertTrue(any('failed' in p for p in x.stall_problems(failing, 180, 45, 15)))
+        blind = self.window()
+        blind[2]['evmBlock'] = None
+        self.assertTrue(x.stall_problems(blind, 180, 45, 15))
+
+    def test_a_short_window_fails(self):
+        self.assertTrue(any('before the 180 s deadline' in p for p in x.stall_problems(self.window(end=165), 180, 45, 15)))
+        self.assertTrue(any('quiet interval' in p for p in x.stall_problems(self.window(end=30), 30, 45, 15)))
+
+    def test_a_late_start_or_a_gap_fails(self):
+        late = self.window()[2:]
+        self.assertTrue(any('first successful' in p for p in x.stall_problems(late, 180, 45, 15)))
+        gap = [s for s in self.window() if s['t'] not in (60.0, 75.0, 90.0)]
+        self.assertTrue(any('apart' in p for p in x.stall_problems(gap, 180, 45, 15)))
+
+    def test_a_certificate_or_a_moving_chain_fails(self):
+        certified = self.window()
+        certified[-1]['ack'] = True
+        self.assertTrue(any('was certified' in p for p in x.stall_problems(certified, 180, 45, 15)))
+        moving = self.window()
+        moving[-1]['evmBlock'] = 96
+        self.assertTrue(any('EVM height changed' in p for p in x.stall_problems(moving, 180, 45, 15)))
+
+    def test_no_samples_fails(self):
+        self.assertEqual(x.stall_problems([], 180, 45, 15), ['no samples'])
+
+
 class Registry(unittest.TestCase):
     RESULT = '0x' + '11' * 32
 
@@ -67,7 +107,7 @@ class Registry(unittest.TestCase):
 
 class Facts(unittest.TestCase):
     def facts(self, **change):
-        f = {'epoch': 3, 'recovery': {'isRecoveryKind': True, 'kind': 2, 'pops': 0, 'changes': 0, 'supersededH': '0xaa', 'identities': {'digest': '0xd1', 'count': 4}},
+        f = {'epoch': 3, 'candidatesBoundToEntries': True, 'recovery': {'isRecoveryKind': True, 'kind': 2, 'pops': 0, 'changes': 0, 'supersededH': '0xaa', 'identities': {'digest': '0xd1', 'count': 4}},
              'primary': {'isPrimaryKind': True, 'hRecordId': '0xaa', 'authorizationK': {'digest': '0xd1', 'rootNodeIds': ['b', 'a']}},
              'plan': {'receiptsBytes': 0, 'primaryPopsBytes': 0, 'candidateMatchesBundle': True}}
         for path, value in change.items():
@@ -83,6 +123,17 @@ class Facts(unittest.TestCase):
                              ({'recovery__pops': 2}, 'possession'), ({'recovery__changes': 1}, 'changes'), ({'plan__receiptsBytes': 40}, 'readiness'),
                              ({'plan__candidateMatchesBundle': False}, 'bundle'), ({'recovery__identities': {'digest': '0xd2'}}, 'authorization committee K')]:
             self.assertTrue(any(text in p for p in x.recovery_problems(self.facts(**change), ['a', 'b'])), change)
+
+    def test_zero_values_must_be_stated_and_candidates_bound(self):
+        f = self.facts()
+        del f['recovery']['pops']
+        self.assertTrue(any('recovery.pops is not stated' in p for p in x.recovery_problems(f, ['a', 'b'])))
+        f = self.facts()
+        del f['plan']['receiptsBytes']
+        self.assertTrue(any('plan.receiptsBytes' in p for p in x.recovery_problems(f, ['a', 'b'])))
+        f = self.facts()
+        del f['candidatesBoundToEntries']
+        self.assertTrue(any('bound to the verified UTB entries' in p for p in x.recovery_problems(f, ['a', 'b'])))
 
     def test_k_must_be_the_acknowledged_committee(self):
         self.assertTrue(any('last acknowledged' in p for p in x.recovery_problems(self.facts(), ['a', 'c'])))

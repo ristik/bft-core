@@ -100,9 +100,9 @@ func main() {
 	case "recovery-facts":
 		fs := flag.NewFlagSet("recovery-facts", flag.ExitOnError)
 		epoch := fs.Uint64("epoch", 0, "the root epoch the recovery activates")
-		raw, plan := fs.String("raw", "", ""), fs.String("plan", "", "the recovery plan the root returned (JSON)")
+		raw, plan, entries := fs.String("raw", "", ""), fs.String("plan", "", "the recovery plan the root returned (JSON)"), fs.String("entries", "", "the verified UTB history entries (split)")
 		_ = fs.Parse(args)
-		facts(*epoch, *raw, *plan)
+		facts(*epoch, *raw, *plan, *entries)
 	default:
 		die("unknown subcommand %q", os.Args[1])
 	}
@@ -161,7 +161,8 @@ func rpc(url, method string, params ...any) json.RawMessage {
 	return r.Result
 }
 
-func readBundle(raw string, epoch uint64) (proof.Bundle, handoff.OldCommitProof, []byte, []byte) {
+// readBundle also returns the body's change-record hash, which the UTB entry of the epoch must carry as its own.
+func readBundle(raw string, epoch uint64) (proof.Bundle, handoff.OldCommitProof, []byte, []byte, []byte) {
 	data, err := os.ReadFile(filepath.Join(raw, fmt.Sprintf("proof-envelope-%d.cbor", epoch)))
 	must(err, "bundle of epoch")
 	bundle, env, err := proof.DecodeBundle(data)
@@ -172,7 +173,17 @@ func readBundle(raw string, epoch uint64) (proof.Bundle, handoff.OldCommitProof,
 	}
 	var cp handoff.OldCommitProof
 	must(types.Cbor.Unmarshal(link.Proof, &cp), "commit proof")
-	return bundle, cp, link.Body.Encode(), link.Proof
+	// the candidate preimage is the one this handoff committed: its digest, in the context of the record's network, predecessor and attempt and of the
+	// body's earliest activation, is the body's change-record hash (as proof.AuthenticateCandidate checks it), and the link carries the same bytes
+	digest := sha256.Sum256(bundle.Candidate)
+	want := handoffstate.D4CandidateContextHash(cp.Record.Network, cp.Record.PredecessorBodyID, cp.Record.Attempt, digest[:], link.Body.EarliestActivation)
+	if len(bundle.Candidate) == 0 || !bytes.Equal(want, link.Body.ChangeRecordHash) {
+		die("epoch %d: the bundle's candidate is not the one the body's change record binds", epoch)
+	}
+	if !bytes.Equal(link.Preimage, bundle.Candidate) {
+		die("epoch %d: the bundle's candidate differs from the preimage of its link", epoch)
+	}
+	return bundle, cp, link.Body.Encode(), link.Proof, link.Body.ChangeRecordHash
 }
 
 func build(epoch uint64, raw, entriesDir, out, gateway string) {
@@ -184,7 +195,10 @@ func build(epoch uint64, raw, entriesDir, out, gateway string) {
 	if prev.Epoch != epoch-1 || succ.Epoch != epoch {
 		die("entry epochs %d %d", prev.Epoch, succ.Epoch)
 	}
-	bundle, cp, body, proofRaw := readBundle(raw, epoch)
+	bundle, cp, body, proofRaw, changeHash := readBundle(raw, epoch)
+	if !bytes.Equal(changeHash, succ.ChangeRecordHash) {
+		die("epoch %d: the body's change-record hash is not the UTB entry's", epoch)
+	}
 	rec := cp.Record
 	snap := bundle.Snapshot
 	fmt.Printf("epoch %d: record network=%d epoch=%d ordered=%d activation=%d snapshot block epoch=%d round=%d shardInfos=%d\n", epoch, rec.Network, rec.Epoch, rec.OrderedRound, rec.ActivationRound, snap.Block.Epoch, snap.Block.Round, len(snap.ShardInfo))
@@ -346,15 +360,23 @@ func identityFacts(ids []assignment.Identity) map[string]any {
 	return map[string]any{"digest": hexutil.Encode(digest[:]), "rootNodeIds": roots, "count": len(ids)}
 }
 
-func facts(epoch uint64, raw, planFile string) {
+func facts(epoch uint64, raw, planFile, entriesDir string) {
 	if epoch < 3 {
 		die("the recovery activates root epoch 3 or later (the primary it supersedes is the epoch before)")
 	}
-	recBundle, _, _, _ := readBundle(raw, epoch)
-	primBundle, primProof, _, _ := readBundle(raw, epoch-1)
+	recBundle, _, _, _, recHash := readBundle(raw, epoch)
+	primBundle, primProof, _, _, primHash := readBundle(raw, epoch-1)
+	// both candidates are bound to the verified UTB entries of their epochs (the entry carries the body's change-record hash)
+	entries := readEntries(entriesDir)
+	if int(epoch) > len(entries) {
+		die("the history of %d entries does not reach epoch %d", len(entries), epoch)
+	}
+	if !bytes.Equal(entries[epoch-1].ChangeRecordHash, recHash) || !bytes.Equal(entries[epoch-2].ChangeRecordHash, primHash) {
+		die("a candidate's change-record hash is not its UTB entry's")
+	}
 	rc, rStanding := candidateOf(recBundle.Candidate)
 	pc, pStanding := candidateOf(primBundle.Candidate)
-	out := map[string]any{"epoch": epoch, "recovery": map[string]any{
+	out := map[string]any{"epoch": epoch, "candidatesBoundToEntries": true, "recovery": map[string]any{
 		"kind": rc.Kind, "isRecoveryKind": rc.Kind == assignment.KindRecovery, "standing": rStanding, "pops": len(rc.PoPs), "changes": len(rc.Changes),
 		"identities": identityFacts(rc.Identities), "replacedAssignmentBytes": len(rc.ReplacedAssignment),
 	}}

@@ -96,6 +96,11 @@ def recovery_problems(facts, genesis_roots, plan_candidate_sha=None):
     """What the candidate facts (checkpoint-evidence recovery-facts) say against the exact-K rule; an empty list is a pass."""
     problems = []
     rec, primary, plan = facts.get('recovery') or {}, facts.get('primary') or {}, facts.get('plan') or {}
+    # the zero values must be stated, not merely absent; and the candidates must have been bound to the verified UTB entries
+    for section, name, fields in ((rec, 'recovery', ('pops', 'changes')), (plan, 'plan', ('receiptsBytes', 'primaryPopsBytes'))):
+        problems += [f'{name}.{f} is not stated' for f in fields if not isinstance(section.get(f), int)]
+    if facts.get('candidatesBoundToEntries') is not True:
+        problems.append('the candidates are not bound to the verified UTB entries')
     k = primary.get('authorizationK') or {}
     if not rec.get('isRecoveryKind'):
         problems.append(f'the committed candidate of epoch {facts.get("epoch")} is not a recovery (kind {rec.get("kind")})')
@@ -172,10 +177,39 @@ def stall_summary(samples):
     blocks = [s['evmBlock'] for s in samples if s.get('evmBlock') is not None]
     return {'samples': len(samples), 'rootRoundFieldsAdvanced': advanced, 'rootsAdvance': bool(advanced),
             'activeEpochs': sorted(epochs), 'evmBlocks': [blocks[0], blocks[-1]] if blocks else None,
-            'evmAdvanced': bool(blocks) and blocks[-1] > blocks[0], 'acknowledged': any(s.get('ack') for s in samples),
+            'evmAdvanced': bool(blocks) and blocks[-1] > blocks[0], 'acknowledged': any(s.get('ack') is True for s in samples),
             # nothing progresses until someone acts: neither the roots' rounds nor anything else moves
             'finding': not advanced,
             'committeeEpochs': 'the status of each root names its active epoch; the committee of that epoch is in stall-window.json under committee'}
+
+
+def stall_problems(samples, window, quiet, every):
+    """What stops a stall window from establishing that J certified nothing; an empty list is a pass. A sample is {'t': seconds since the window opened,
+    stamped after its probes, 'ack': True (the acknowledgement child certified) | False (a successful read that found none) | None (the probe failed),
+    'evmBlock': height | None (the read failed)}. A failed observation is never taken for an absence: every sample must have succeeded, the first near the
+    start, the last at or after the deadline, none further apart than twice `every`, with a non-empty quiet interval (t >= quiet) and one EVM height."""
+    if not samples:
+        return ['no samples']
+    problems = []
+    failed = [s for s in samples if s.get('ack') is None or s.get('evmBlock') is None]
+    if failed:
+        problems.append(f'{len(failed)} of {len(samples)} observations failed (first at +{failed[0]["t"]} s), none counts as "no certificate"')
+    if any(s.get('ack') is True for s in samples):
+        problems.append('the acknowledgement child of the Freeze parent was certified')
+    good = [s for s in samples if s.get('ack') is False and s.get('evmBlock') is not None]
+    if not good:
+        return problems + ['no successful observation']
+    if good[0]['t'] > every:
+        problems.append(f'the first successful observation is at +{good[0]["t"]} s')
+    if good[-1]['t'] < window:
+        problems.append(f'the last successful observation is at +{good[-1]["t"]} s, before the {window} s deadline')
+    if any(b['t'] - a['t'] > 2 * every for a, b in zip(good, good[1:])):
+        problems.append('successful observations are more than twice the interval apart')
+    if not [s for s in good if s['t'] >= quiet]:
+        problems.append(f'no successful observation in the quiet interval (from +{quiet} s)')
+    if len({s['evmBlock'] for s in good}) > 1:
+        problems.append(f'the EVM height changed: {sorted({s["evmBlock"] for s in good})}')
+    return problems
 
 
 # --- the stage -----------------------------------------------------------------------------------------------------------------------------
@@ -190,6 +224,7 @@ class ExactK:
         self.times = {}
         self.members = r.members()
         self.markers = [self.gen / f'validator{i}/root/vr-freeze.hold' for i in self.members]
+        self.created = []   # the markers this run made: the only ones it removes
         self.stopped = []
 
     # helpers
@@ -261,7 +296,7 @@ class ExactK:
         try:
             self.stall_and_recover(observer, transport, trust, genesis_roots, old, before, positions_before, seats_before, election_wait, idents)
         finally:
-            for marker in self.markers:
+            for marker in self.created:
                 marker.unlink(missing_ok=True)
             if self.stopped:
                 r.compose('start', *[f'shard{i}' for i in self.stopped], check=False)
@@ -273,6 +308,7 @@ class ExactK:
         r.expect(all(not m.exists() for m in self.markers), 'the freeze markers are absent')
         for marker in self.markers:
             marker.touch(exist_ok=False)
+            self.created.append(marker)
         self.mark('freeze-hold-set')
 
         def prepared():
@@ -290,8 +326,9 @@ class ExactK:
         r.expect(not any(f'shard{i}' in running for i in stopped), f'the shard nodes of entities {stopped} stopped (J\'s EVM quorum cannot form)')
         r.expect(all(f'shard{i}' in running for i in self.members if i not in stopped), 'the other shard nodes keep running')
         self.mark('shards-stopped')
-        for marker in self.markers:
+        for marker in self.created:
             marker.unlink()
+        self.created = []
         self.mark('freeze-released')
         target = 2
         activation = r.wait('the verified activation of root epoch 2 (J)', lambda: rec.activation_record(observer, target), election_wait)
@@ -309,9 +346,12 @@ class ExactK:
         j_shard_epoch = old['shardEpoch'] + 1
         samples = self.observe_window(observer, transport, target, j_shard_epoch, frozen, result)
         summary = stall_summary(samples)
-        quiet = [s for s in samples if s['t'] >= samples[0]['t'] + STALL_QUIET]
-        r.expect(not summary['acknowledged'] and all(not s['ack'] for s in quiet), 'J\'s shard certifies no block of its epoch: the acknowledgement child of the Freeze parent never certifies',
-                 f'{len(samples)} samples over {STALL_WINDOW} s')
+        problems = stall_problems(samples, STALL_WINDOW, STALL_QUIET, STALL_EVERY)
+        (ev / 'stall-probes.json').write_text(json.dumps({'samples': len(samples), 'successful': sum(s['ack'] is False and s['evmBlock'] is not None for s in samples),
+                                                          'failed': sum(s['ack'] is None or s['evmBlock'] is None for s in samples), 'firstT': samples[0]['t'],
+                                                          'lastT': samples[-1]['t'], 'window': STALL_WINDOW, 'problems': problems}, indent=1) + '\n')
+        r.expect(not problems, 'J\'s shard certifies no block of its epoch: every probe succeeded through the window and the acknowledgement child of the Freeze parent never certified',
+                 '; '.join(problems) or f'{len(samples)} successful samples, +{samples[0]["t"]} s to +{samples[-1]["t"]} s of a {STALL_WINDOW} s window')
         after_stall = self.custody_state()
         r.expect(after_stall['lastAckedAssignment'] == before['lastAckedAssignment'] and after_stall['openOutput'] == result,
                  'custody still names K as acknowledged and VR still holds J\'s result open (J is committed, unacknowledged)')
@@ -344,7 +384,8 @@ class ExactK:
         raw.mkdir(exist_ok=True)
         for e in (target, recovery_epoch):
             (raw / f'proof-envelope-{e}.cbor').write_bytes(rec.fetch(f'root{observer}', 'q3', 'proof-envelope', '--root-rpc', rec.root_rpc, '--epoch', str(e)))
-        facts = json.loads(self.run_helper('recovery-facts', '--epoch', recovery_epoch, '--raw', raw, '--plan', ev / 'recovery-plan.json'))
+        entries = self.utb_entries(recovery_epoch)
+        facts = json.loads(self.run_helper('recovery-facts', '--epoch', recovery_epoch, '--raw', raw, '--plan', ev / 'recovery-plan.json', '--entries', entries))
         (ev / 'recovery-facts.json').write_text(json.dumps(facts, indent=1) + '\n')
         problems = recovery_problems(facts, genesis_roots)
         r.expect(not problems, 'exactly K is restored: the recovery kind, K\'s identities, superseding J, no proofs, no readiness, no changes', '; '.join(problems) or
@@ -367,28 +408,40 @@ class ExactK:
                                                     'shardEpochs': {'primary': j_shard_epoch, 'recovery': j_shard_epoch + 1}, 'stallSummary': summary,
                                                     'times': self.times}, indent=1) + '\n')
 
+    def observe_ack(self, observer, epoch, shard_epoch, frozen):
+        """True when the child of the Freeze parent is certified, False when a successful read found no such block, None when the probe failed."""
+        height = int(frozen['number'], 16) + 1
+        try:
+            block = self.r.ureth(observer, 'eth_getBlockByNumber', [hex(height), False])
+        except Exception as error:
+            self.r.say(f'  stall sample: child block read failed: {str(error)[-120:]}')
+            return None
+        if not block:
+            return False
+        try:
+            return True if self.rec.acknowledgement(observer, epoch, shard_epoch, frozen) is not None else None
+        except Exception as error:
+            self.r.say(f'  stall sample: acknowledgement check failed: {str(error)[-120:]}')
+            return None
+
     def observe_window(self, observer, transport, epoch, shard_epoch, frozen, result):
         r, rec = self.r, self.rec
         samples = []
         started = time.monotonic()
         while True:
-            now = time.monotonic() - started
             roots = {i: r.q3_status(i, transport) for i in self.members}
-            votes = {i: last_vote_round(rec.dc('logs', '--no-color', '--since', '12s', f'root{i}', check=False).stdout) for i in self.members}
-            try:
-                ack = rec.acknowledgement(observer, epoch, shard_epoch, frozen) is not None
-            except Exception as error:
-                ack = False
-                self.r.say(f'  stall sample: acknowledgement probe: {str(error)[-120:]}')
+            votes = {i: last_vote_round(rec.dc('logs', '--no-color', '--since', '12s', f'root{i}', check=False, timeout=60).stdout) for i in self.members}
+            ack = self.observe_ack(observer, epoch, shard_epoch, frozen)
             try:
                 block = self.evm_block(observer)
             except Exception:
                 block = None
+            now = time.monotonic() - started
             samples.append({'t': round(now, 1), 'utc': utc(), 'roots': roots, 'votes': votes, 'evmBlock': block, 'ack': ack})
             r.say(f'  stall +{now:5.0f} s: EVM block {block}, root rounds {sorted(v for v in votes.values() if v)[-1:]}, root epochs {sorted({(s or {}).get("activeEpoch") for s in roots.values()}, key=str)}, acknowledged {ack}')
-            if now + STALL_EVERY > STALL_WINDOW:
+            if now >= STALL_WINDOW:
                 return samples
-            time.sleep(STALL_EVERY)
+            time.sleep(min(STALL_EVERY, STALL_WINDOW - now))
 
     def ask_recovery(self, transport, trust2):
         """The recovery request as `ubft root handoff propose --vr-recovery` sends it, with the package wrapper's intents and endorsements."""
@@ -434,11 +487,13 @@ class ExactK:
         (ev / 'state-after.json').write_text(json.dumps({'custody': after, 'recoveryAck': recovered, 'electionState': state, 'seats': seats_after,
                                                         'positions': positions_after, 'records': records}, indent=1) + '\n')
 
-    def utb_checkpoint(self, epoch, raw):
-        """The recovery's UTB entry opens with the #1549 evidence tools: the same check as case 6 of the qualification."""
-        r, rec = self.r, self.rec
-        utb = r.manifest['utb']
-        pin = utb['genesis_id']
+    def utb_entries(self, epoch):
+        """The aggregator's verified history reaching `epoch`, split into entry files (once): the directory."""
+        r = self.r
+        entries = self.ev / 'entries'
+        if entries.is_dir():
+            return entries
+        pin = r.manifest['utb']['genesis_id']
 
         def reached():
             status, body = r.utb_page(f'from={r.utb_genesis_epoch()}&maxEntries=64')
@@ -448,12 +503,20 @@ class ExactK:
             probe.write_bytes(body)
             ok, _, tip, _, _ = r.utb_verify(probe, pin)
             return tip if ok and tip >= epoch else None
-        tip = r.wait(f'the aggregator serves a verifying history reaching the recovery epoch {epoch}', reached, 300)
+        r.wait(f'the aggregator serves a verifying history reaching the recovery epoch {epoch}', reached, 300)
         self.mark('utb-entry-served')
+        self.run_helper('split', '--bundle', self.ev / 'utb-history.cbor', '--out', entries)
+        return entries
+
+    def utb_checkpoint(self, epoch, raw):
+        """The recovery's UTB entry opens with the #1549 evidence tools: the same check as case 6 of the qualification."""
+        r, rec = self.r, self.rec
+        utb = r.manifest['utb']
+        pin = utb['genesis_id']
+        entries = self.utb_entries(epoch)
+        tip = epoch
         out = self.ev / f'epoch{epoch}'
         out.mkdir(exist_ok=True)
-        entries = self.ev / 'entries'
-        self.run_helper('split', '--bundle', self.ev / 'utb-history.cbor', '--out', entries)
         # every shard configuration the roots hold: the helper picks the EVM leaf's by hash
         shard_epoch = 0
         for n in range(0, 12):
