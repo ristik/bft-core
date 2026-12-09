@@ -39,6 +39,7 @@ FINALIZE, VR_PUBLISH = '0xce48313e', '0x8b2e6dcf'
 PIN_TEMPLATE = '/home/authority-new/pos-policy-template.json'
 OPERATOR = ['--operator-socket', '/authority/operator.sock', '--operator-credential', '/authority/operator.cred']
 NODE_PARTS = ('auth', 'evm', 'archive', 'ureth')
+DOCKER_TIMEOUT = 600   # seconds: no Compose call of the recovery stages outlives the waits around it
 REFUSAL = ('VR Freeze refused', 'EVM-only validator change', 'registry output refused')
 
 
@@ -265,11 +266,11 @@ class Recovery:
         self.finalizer_step = None
 
     # --- docker -------------------------------------------------------------------------------------------------------------------
-    def dc(self, *args, check=True):
+    def dc(self, *args, check=True, timeout=DOCKER_TIMEOUT):
         if args and args[0] in ('up', 'start', 'restart'):
             self.r.check_compose_protocol()
         return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args],
-                              stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True)
+                              stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True, timeout=timeout)
 
     def exec(self, service, *args, check=True):
         return self.dc('exec', '-T', service, *args, check=check)
@@ -280,7 +281,7 @@ class Recovery:
         try:
             self.exec(service, 'ubft', *args, '--out', remote)
             return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, 'cat', remote],
-                                  stdin=subprocess.DEVNULL, check=True, capture_output=True).stdout
+                                  stdin=subprocess.DEVNULL, check=True, capture_output=True, timeout=DOCKER_TIMEOUT).stdout
         finally:
             self.exec(service, 'rm', '-f', '--', remote, check=False)
 

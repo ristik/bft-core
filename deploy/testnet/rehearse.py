@@ -151,6 +151,9 @@ FAUCET = os.environ.get('TN_FAUCET', '127.0.0.1:8088')   # with TN_PUBLIC_RPC: a
 PROXY_IPS = ('203.0.113.', '198.51.100.')   # documentation ranges: the client addresses the nginx in front would have set in X-Forwarded-For
 
 
+COMPOSE_TIMEOUT = 900   # seconds: a stuck Compose call fails the stage instead of blocking it (an `up` that pulls or starts 30 services is the longest)
+
+
 class Failure(Exception):
     pass
 
@@ -191,6 +194,7 @@ class Rehearsal:
         self.target = 2   # the root epoch the handoff being driven installs (pos-handoff-2 drives the next one, 3)
         self.joiners = set()   # entities started but not yet members of the committee that certifies (pos-joiner adds one, pos-advance clears them)
         self.committed_target = None   # the Abort target of the handoff pos-propose committed (pos-too-late)
+        self.checkpoint_evidence = None   # vr-exactk-recover: the checkpoint-evidence helper binary
         self.recover_index = None   # vr-pos-recover: the validator whose authority is lost (default: the last)
 
     def members(self):
@@ -326,11 +330,11 @@ class Rehearsal:
                 raise ValueError('revision 4 rehearsal startup needs --ubft to verify the UTB manifest')
             utb_protocol.check_manifest(self.ubft, network)
 
-    def compose(self, *args, check=True):
+    def compose(self, *args, check=True, timeout=COMPOSE_TIMEOUT):
         if args and args[0] in ('up', 'start', 'restart'):
             self.check_compose_protocol()
         return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args],
-                              stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True).stdout
+                              stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True, timeout=timeout).stdout
 
     def services(self):
         return self.compose('config', '--services').split()
@@ -602,6 +606,11 @@ class Rehearsal:
     def vr_post_abort(self):
         import vr_standing_rehearsal
         vr_standing_rehearsal.run(self, abort=True)
+
+    def vr_exactk_recover(self):
+        """Exact-K recovery of a committed, unacknowledged assignment on the amended revision-4 profile (vr_exactk.py; vrdev build, manual)."""
+        import vr_exactk
+        vr_exactk.vr_exactk_recover(self, self.checkpoint_evidence)
 
     def vr_late_joiner(self):
         """#1309: a joiner's shard node restored from an epoch-1 pin after two root handoffs, as the validator container starts it, then restarted (vr_late_joiner.py)."""
@@ -2127,6 +2136,8 @@ POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-
 POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
 # Stages of the package built with --utb (the signed trust-base history, either aggregator): not in the hosted-runner rehearsal, whose package is the one without it. They run after the PoS stages.
 VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))
+# Manual and opt-in: needs a vrdev ubft (the Freeze hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
+VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'),)
 UTB_STAGES = (('utb-live', 'utb_live'),)
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
 VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'))
@@ -2145,6 +2156,7 @@ def main():
     p.add_argument('--restore-repeat', type=int, default=20, help='pos-restore-repeat: restores at the package pid limit (#905)')
     p.add_argument('--vr-target-epoch', type=int, default=2, help='certified root epoch to install in the incumbent authorities for vr-pos-advance')
     p.add_argument('--vr-recover-validator', type=int, help='vr-pos-recover: the genesis validator whose authority is lost (default: the last)')
+    p.add_argument('--checkpoint-evidence', type=Path, help='vr-exactk-recover: the helper built with go build -o BIN ./deploy/testnet/checkpoint-evidence')
     p.add_argument('--restore-controls', default='24,16', help='pos-restore-repeat: deliberately low pid limits, the control; the lowest must reproduce pthread_create failed')
     p.add_argument('--stages', default=','.join(s for s, _ in STAGES),
                    help='comma-separated stage names in catalogue order (defaults to the PoA stages). Run vr-reject alone on a clean VR/P85 generation and allow several hours.')
@@ -2156,11 +2168,12 @@ def main():
     r.restore_control_limits = tuple(int(x) for x in a.restore_controls.split(',') if x)
     r.pods = tuple(int(x) for x in a.pods.split(',') if x)
     r.recover_index = a.vr_recover_validator
+    r.checkpoint_evidence = a.checkpoint_evidence.resolve() if a.checkpoint_evidence else None
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
-    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
-    ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + UTB_STAGES
+    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES})
+    ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')

@@ -12,6 +12,21 @@ the consolidated and the long-history redemptions) and the native-bridge-plugins
 original token is now a certificate of the aggregator's. Nothing is relaxed for CI. The differences are the inputs (pins, below), Linux portability, and where the
 evidence goes.
 
+The lane exercises protocol revision 3 only: no `--successor-derivation`, no protocol pin and no standing VR build. Exact-K recovery on the amended
+revision-4 (standing, `D3-checkpoint-consent-v2`) profile is the testnet-package stage `vr-exactk-recover`, below.
+
+## Exact-K recovery on revision 4 (manual package stage)
+
+`deploy/testnet/rehearse.py --stages up,vr-exactk-recover` (`deploy/testnet/vr_exactk.py`) runs on a fresh generation made with `--vr-pos --successor-derivation --utb`
+from a vrdev `ubft` (its `vr-freeze.hold` marker holds the election's Freeze; no other hook is used) and the helper
+`go build -o BIN ./deploy/testnet/checkpoint-evidence` (`--checkpoint-evidence BIN`). It is **manual, not in CI**: it needs the vrdev build, which no hosted workflow
+builds, and one whole generation of its own. The first election commits J; the stage stops the shard nodes of enough members that J's EVM quorum cannot form (no product
+hook stalls the acknowledgement), releases the Freeze, observes a 3 minute stall window (`exactk/stall-window.json`: root rounds, EVM, anything waiting for an operator),
+then asks the roots for the exact recovery (the plan request `ubft root handoff propose --vr-recovery` sends) and asserts: exactly K is restored (recovery kind, K's
+identities, superseding J, no proofs, no readiness), the recovery epoch activates and acknowledges, custody's positions are unchanged, the election and VR show J's result
+as Recovered, and the recovery's UTB entry opens with `ubft trust-base checkpoint-export` / `checkpoint-open`. Run time after `up`: see the PR that added it. Evidence:
+`<evidence>/exactk/`.
+
 ## Dispatching it
 
 Actions -> `ci-lane` -> Run workflow (`workflow_dispatch`), inputs:
