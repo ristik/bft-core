@@ -62,6 +62,11 @@ type (
 		// Validity, voting, timeouts and replay never read it.
 		TargetBlockInterval    time.Duration
 		TargetBlockIntervalSet bool
+		// VRAutoRecoveryAfter is the generation's T_ack (design exactk-auto-recovery v2.1 section 6): the canonical root progress after the pending
+		// primary's H from which this root, on a VR chain, plans the exact recovery to K itself and endorses a committed recovery Prepare without its
+		// operator. Zero turns the automation off; the operator's early request (`root handoff propose --vr-recovery`) works either way. A policy
+		// value only: validity, voting, replay and the protocol tuple never read it.
+		VRAutoRecoveryAfter uint64
 	}
 
 	Option func(c *Optional)
@@ -95,6 +100,18 @@ func ValidateTargetBlockInterval(target, localTimeout time.Duration) error {
 // WithTargetBlockInterval sets this node's local target round length (see Optional.TargetBlockInterval).
 func WithTargetBlockInterval(target time.Duration) Option {
 	return func(c *Optional) { c.TargetBlockInterval, c.TargetBlockIntervalSet = target, true }
+}
+
+// Trial values of T_ack (design exactk-auto-recovery v2.1 section 6), to be settled from measured healthy H-to-acknowledgement progress:
+// DefaultVRRecoveryAfter (about 10 minutes at 2 rounds/s) for 10 s EVM blocks, TestnetVRRecoveryAfter (about 2 minutes) for 1 s EVM blocks.
+const (
+	DefaultVRRecoveryAfter uint64 = 1200
+	TestnetVRRecoveryAfter uint64 = 240
+)
+
+// WithVRAutoRecovery sets the generation's T_ack in canonical progress units (see Optional.VRAutoRecoveryAfter); 0 turns the automation off.
+func WithVRAutoRecovery(after uint64) Option {
+	return func(c *Optional) { c.VRAutoRecoveryAfter = after }
 }
 
 func WithConsensusParams(params Parameters) Option {

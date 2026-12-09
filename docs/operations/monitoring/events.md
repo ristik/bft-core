@@ -42,6 +42,8 @@ Severity is the level the line is logged at.
 | `vr.recovery.ordered` | info | root | VR recovery: the leader orders the Prepare of the exact recovery | the leader orders the exact recovery |
 | `vr.recovery.followed` | info | root | VR recovery: the leader follows the exact recovery | a leader follows the recovery in progress |
 | `vr.recovery.dropped` | info | root | VR recovery: the request is dropped | a recovery request was dropped |
+| `vr.recovery.due` | info | root | VR recovery: due; this root holds the exact recovery for its next turn as leader | the automatic exact recovery is due: the pending primary went T_ack progress without an acknowledgement |
+| `vr.recovery.endorsed` | info | root | VR recovery: due; this root endorses the committed exact recovery | this root endorsed a committed recovery Prepare without its operator |
 | `root.handoff.outcome` | info | root | root handoff outcome | the handoff committed, aborted or lapsed (attribute `phase`) |
 | `root.epoch.switch` | info | root | switching epoch in process at the committed activation | joined: the root began its in-process switch into the successor epoch (logged before the installation, which can still fail: see `root.epoch.switch_failed`) |
 | `root.epoch.switch_failed` | error | root | in-process epoch switch failed | the switch failed; signing stays fenced and the process exits to its recovery |

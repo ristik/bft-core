@@ -198,6 +198,9 @@ type (
 		// handoffIntentGen counts the registrations of an intent (setHandoffIntent): a later cleanup of an intent it judged drops only that registration
 		handoffIntentGen uint64
 		handoffAborts    map[handoffAbortKey]*pendingHandoffAbort
+		// autoRecoveryAfter is the generation's T_ack (0: off) and autoRecovery the policy's own small state (vr_auto_recovery.go)
+		autoRecoveryAfter uint64
+		autoRecovery      autoRecoveryState
 
 		// the in-process epoch switch (#1086, epoch_switch.go): the process's switch, the barrier (held by a switch from Switching until
 		// the successor is published; the operator entry points hold its read side), the context generation, the published switch state,
@@ -518,6 +521,7 @@ func NewConsensusManager(
 		log:              log,
 		tracer:           observe.Tracer("cm.distributed"),
 	}
+	consensusManager.autoRecoveryAfter = optional.VRAutoRecoveryAfter
 	if p, ok := observe.(interface{ PrometheusRegisterer() prometheus.Registerer }); ok {
 		consensusManager.mon = monitoring.New(p.PrometheusRegisterer())
 	}
@@ -736,6 +740,7 @@ func (x *ConsensusManager) runWorker(ctx context.Context, started bool) (*errEpo
 	})
 
 	g.Go(func() error { return x.sendCertificatesUntil(ctx, drain) })
+	g.Go(func() error { x.runAutoRecoveryUntil(ctx, drain); return nil })
 
 	err := g.Wait()
 	return sw, err

@@ -77,6 +77,12 @@ func parsePrepareCompanion(raw []byte) (PrepareAuthorization, error) {
 	return out, nil
 }
 
+// DecodePrepareCompanion decodes a Prepare's companion (the one canonical encoding): the plan the Prepare was ordered for, which a root that
+// endorses the committed Prepare reads instead of a plan of its own.
+func DecodePrepareCompanion(raw []byte) (PrepareAuthorization, error) {
+	return parsePrepareCompanion(raw)
+}
+
 // freezeCompanion is the plan as the state rules of a Freeze read it.
 func (p PrepareAuthorization) freezeCompanion() FreezeCompanion {
 	return FreezeCompanion{Version: freezeV3Version, Body: p.Body, Candidate: p.Candidate, Preimage: p.Preimage, Receipts: p.Receipts}

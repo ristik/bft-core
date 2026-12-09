@@ -828,6 +828,17 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 // CommittedRound is the round of the latest committed block: the root of the block tree.
 func (x *BlockStore) CommittedRound() uint64 { return x.tree().Root().BlockData.Round }
 
+// CommittedControl is a copy of the latest committed block's control state and that block's round (nil without one): a cheap read for a
+// policy that only looks, such as the automatic exact recovery's poll. Its slices are shared with the committed block and must not be modified.
+func (x *BlockStore) CommittedControl() (*handoffstate.ControlState, uint64) {
+	root := x.tree().Root()
+	if root.ShardState.Control == nil {
+		return nil, root.BlockData.Round
+	}
+	c := *root.ShardState.Control
+	return &c, root.BlockData.Round
+}
+
 // CommittedHandoffPosition reads the epoch and attempt from one committed control-state snapshot.
 func (x *BlockStore) CommittedHandoffPosition() (epoch, attempt uint64, ok bool) {
 	if control := x.tree().Root().ShardState.Control; control != nil {
