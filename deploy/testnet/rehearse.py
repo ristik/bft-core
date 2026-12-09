@@ -396,8 +396,9 @@ class Rehearsal:
             time.sleep(every)
         raise Failure(f'{what}: not within {seconds} s (last: {last})')
 
-    def cast_run(self, *args):
-        return subprocess.run([self.cast, *args], check=True, text=True, capture_output=True).stdout.strip()
+    def cast_run(self, *args, timeout=120):
+        """`cast` output. Bounded like every other call here: a hung cast must fail the step, not outlive the stage's own deadline (#1579)."""
+        return subprocess.run([self.cast, *args], check=True, text=True, capture_output=True, timeout=timeout).stdout.strip()
 
     # --- stages ----------------------------------------------------------------------------------------------------------------
     def up(self):

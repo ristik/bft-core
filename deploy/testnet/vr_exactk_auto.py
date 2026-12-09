@@ -7,11 +7,13 @@ quorum cannot form, J activates, and a window observes that nothing certifies. T
 the canonical root progress is `T_ack` past the pending primary's H (the generation's `vr_recovery_after`, 240 in a packaged testnet generation).
 So this stage refuses a generation whose manifest turns the automation off, where `vr-exactk-recover` requires it.
 
-What it establishes, on the roots' own evidence:
+What it establishes, on the roots' own evidence, all of it bound to the one attempt the committed handoff itself names (the roots' committed
+`root.handoff.outcome`): the policy lines of any other attempt are read as evidence of that attempt and never stand in for the recovery's.
   - the recovery is due on every incumbent, at the deadline it carries (`vr.recovery.due` with `afterProgress` = T_ack and `age` >= T_ack);
-  - no recovery Prepare commits before that deadline: once the acknowledgement's record supplies H's anchor, the Prepare, the Freeze, the
-    recovery's own H and the acknowledgement are all placed at or past H + T_ack, and the stage itself issues no operator request at all;
-  - the incumbents endorse it themselves (`vr.recovery.endorsed`);
+  - no recovery Prepare commits before that deadline: the Prepare's *committed* round (the round the roots' outcome event names), the Freeze,
+    the recovery's own H and the acknowledgement are all placed at or past H + T_ack once the acknowledgement's record supplies H's anchor. The
+    leader's routing line (`vr.recovery.ordered`) is recorded beside the committed round, never used as the deadline's moment;
+  - every incumbent endorses it itself (`vr.recovery.endorsed`, one per incumbent, `source` recorded);
   - the recovery commits and activates, and the same exact-K facts `vr-exactk-recover` asserts follow: the recovery kind, K's identities (the
     retiring-free committee), the superseding of J's H, no proofs, no readiness and no changes, the acknowledgement as the Freeze parent's direct
     child, custody unchanged, the UTB entry.
@@ -106,12 +108,29 @@ def followed_rows(events):
     return event_rows(events, 'vr.recovery.followed', ('round', 'attempt', 'phase'))
 
 
+def handoff_outcomes(events, epoch):
+    """The roots' outcomes of the handoff into `epoch`: the event names the epoch the handoff leaves (`rootEpoch` = `epoch - 1`), and each row
+    carries the attempt it committed and the round its control was ordered at -- the committed evidence the policy's own events are bound to."""
+    rows = event_rows(events, 'root.handoff.outcome', ('phase', 'attempt', 'rootRound', 'rootEpoch', 'outcome', 'expiryRound', 'protectedBlocks'))
+    return [r for r in rows if r.get('rootEpoch') == epoch - 1]
+
+
+def committed_attempt(outcomes):
+    """The attempt of the committed handoff among the roots' outcomes: None when none committed or when the roots name more than one."""
+    attempts = {o['attempt'] for o in outcomes if o.get('phase') == 'committed' and o.get('outcome') == 'commit'}
+    return attempts.pop() if len(attempts) == 1 else None
+
+
+def committed_rounds(outcomes, attempt):
+    """The rounds the committed handoff's control was ordered at (one per root that logged it), all naming `attempt`."""
+    return sorted({o['rootRound'] for o in outcomes
+                   if o.get('phase') == 'committed' and o.get('outcome') == 'commit' and o.get('attempt') == attempt
+                   and isinstance(o.get('rootRound'), int)})
+
+
 def handoff_commits(events, epoch):
-    """The committed handoff that activates root epoch `epoch`: the rounds its control was ordered at, one per root that logged it. The outcome
-    event names the epoch the handoff leaves (`rootEpoch`, the control's own epoch), so the handoff into `epoch` is the outcome of `epoch - 1`."""
-    rows = event_rows(events, 'root.handoff.outcome', ('phase', 'rootRound', 'rootEpoch', 'outcome'))
-    return sorted({r['rootRound'] for r in rows if r['rootEpoch'] == epoch - 1 and r['phase'] == 'committed' and r['outcome'] == 'commit'
-                   and isinstance(r['rootRound'], int)})
+    """The rounds the committed handoff into `epoch` was ordered at, whatever attempt (see `committed_rounds` for the attempt-bound form)."""
+    return committed_rounds(handoff_outcomes(events, epoch), committed_attempt(handoff_outcomes(events, epoch)))
 
 
 def h_round_from_due(due):
@@ -158,7 +177,7 @@ def freeze_bracket(samples, ordered_round=None):
             'firstStagedRound': samples[first].get('round'), 'seconds': round(after.get('wall', 0) - before.get('wall', 0), 1)}
 
 
-def milestones(anchors, due, prepare_round, freeze, recovery_h_round):
+def milestones(anchors, due, prepare, freeze, recovery_h_round, recovery_h_log=None):
     """Progress at the milestones, in canonical progress units from H. The anchors are the record's (`recovery_anchors`): p_H, H's frame anchor
     (j.First - 1) and the recovery's own two readings. The due events carry their age themselves (progress - p_H, exact); the Prepare and the
     Freeze are rounds in the pending primary's epoch, so their distance from H's frame anchor is their progress; the recovery's H is the record's
@@ -166,12 +185,19 @@ def milestones(anchors, due, prepare_round, freeze, recovery_h_round):
     epoch switch spent, none of which was progress."""
     def age(round_):
         return None if round_ is None else round_ - anchors['hAnchor']
+    prepare = prepare or {}
     return {'H': {'round': anchors['hAnchor'], 'endpointRound': None, 'progress': anchors['pH']},
             'due': {'round': (due or {}).get('round'), 'age': (due or {}).get('age')},
-            'prepare': {'round': prepare_round, 'age': age(prepare_round)},
+            # the moment the Prepare counts at is its *committed* round (the round the outcome event names); the leader's own routing log is
+            # recorded beside it, never used as the deadline's moment
+            'prepare': {'round': prepare.get('committed'), 'age': age(prepare.get('committed')),
+                        'routedRound': prepare.get('routed'), 'routedAge': age(prepare.get('routed'))},
             'freeze': {'round': freeze['round'] if freeze else None, 'age': age(freeze['round']) if freeze else None,
                        'source': freeze.get('source') if freeze else None},
             'recoveryH': {'round': recovery_h_round, 'ageByRound': age(recovery_h_round), 'age': None,
+                          'logRounds': recovery_h_log or [],
+                          'logAgrees': None if not recovery_h_log or recovery_h_round is None
+                          else max(abs(r - recovery_h_round) for r in recovery_h_log),
                           'source': 'the RecoveryAck record: recoveryOffset - j.Offset, and its own HRound for the round reading'},
             'ack': {'round': None, 'age': None, 'source': 'the RecoveryAck record: progress - (j.Offset - 1)'}}
 
@@ -206,11 +232,20 @@ def recovery_age(anchors):
 
 
 def auto_problems(facts, t_ack, incumbents):
-    """What stops the automatic recovery from being established, from the facts of one run; an empty list is a pass.
-    `facts` carries `due`, `endorsed`, `ordered` and `recoveryHRounds`: the policy's own evidence. The deadline arithmetic that needs an
-    anchor is `milestone_problems`, once the acknowledgement's record supplies it."""
+    """What stops the automatic recovery from being established, from the facts of one run; an empty list is a pass. Every policy event is read
+    only for the attempt the committed handoff itself names (`facts['attempt']`, from the roots' committed outcome), so a stale or alternative
+    attempt's events cannot stand in for the recovery's. `facts` carries `due`, `endorsed`, `ordered` and `recoveryHRounds`. The deadline
+    arithmetic that needs an anchor is `milestone_problems`, once the acknowledgement's record supplies it."""
     problems = []
+    if facts.get('attempt') is None:
+        problems.append('the roots\' committed outcomes name no single recovery attempt: the policy events cannot be bound to it')
     due, endorsed, ordered = facts.get('due') or [], facts.get('endorsed') or [], facts.get('ordered') or []
+    # every event read here must name the committed attempt: an event of a lapsed or alternative attempt cannot stand in for the recovery's
+    for name, rows in (('due', due), ('endorsed', endorsed), ('ordered', ordered)):
+        other = sorted({r.get('attempt') for r in rows} - {facts.get('attempt')}, key=str)
+        if other:
+            problems.append(f'{len([r for r in rows if r.get("attempt") != facts.get("attempt")])} {name} events name another attempt than the '
+                            f'committed {facts.get("attempt")}: {other}')
     if not due:
         problems.append('no root logged the recovery as due (vr.recovery.due): it was not the policy that asked')
     late = [d for d in due if not isinstance(d.get('age'), int) or d['age'] < t_ack]
@@ -223,9 +258,13 @@ def auto_problems(facts, t_ack, incumbents):
     if missing:
         problems.append(f'{len(missing)} incumbent roots never logged the recovery as due: {missing}')
     if not endorsed:
-        problems.append('no root logged the automatic endorsement (vr.recovery.endorsed): the recovery was not endorsed by the policy')
+        problems.append('no root logged the automatic endorsement of the committed attempt (vr.recovery.endorsed): the recovery was not endorsed '
+                        'by the policy')
+    missing = sorted(set(incumbents) - {e.get('node') for e in endorsed})
+    if missing:
+        problems.append(f'{len(missing)} incumbent roots never endorsed the committed attempt: {missing}')
     if not ordered:
-        problems.append('no root logged the recovery\'s Prepare: nothing shows the recovery committed')
+        problems.append('no root logged the Prepare of the committed attempt being ordered (vr.recovery.ordered)')
     if not facts.get('recoveryHRounds'):
         problems.append('no root logged the recovery\'s H')
     return problems
@@ -242,6 +281,9 @@ def milestone_problems(marks, implied_anchor, t_ack):
     for name, value in (('Prepare', marks['prepare']['age']), ('recovery\'s H', marks['recoveryH'].get('ageByRound'))):
         if value is not None and value < t_ack:
             problems.append(f'the {name} came {value} progress units after H, before the deadline {t_ack}')
+    # the recovery's H log is committed evidence of its own: its round (and the attempt it names) must agree with the record's
+    if marks['recoveryH'].get('logAgrees') is not None and marks['recoveryH']['logAgrees'] > 8:
+        problems.append(f'the recovery\'s H log names round(s) {marks["recoveryH"]["logRounds"]}, the record {marks["recoveryH"]["round"]}')
     if marks['recoveryH']['age'] is not None and marks['recoveryH']['age'] < t_ack:
         problems.append(f'the recovery committed {marks["recoveryH"]["age"]} progress units after H, before the deadline {t_ack}')
     if marks['ack']['age'] is not None and marks['ack']['age'] < t_ack:
@@ -320,12 +362,17 @@ class AutoExactK(ExactK):
                                                                        ('event', 'round', 'age', 'afterProgress', 'attempt', 'phase', 'rootEpoch',
                                                                         'rootRound', 'outcome', 'source', 'stamp')} for e in events
                                                                    if e.get('event')] for i, events in digits.items()}, indent=1) + '\n')
-        due, endorsed, ordered = due_rows(everything), endorsed_rows(everything), ordered_rows(everything)
-        ordered_round = min((o['round'] for o in ordered if isinstance(o.get('round'), int)), default=None)
-        recovery_h = handoff_commits(everything, recovery_epoch)
-        recovery_h_round = min(recovery_h, default=None) if recovery_h else None
+        # the committed recovery's own attempt, from the roots' committed outcomes: everything the policy logged is read for that attempt only
+        outcomes = handoff_outcomes(everything, recovery_epoch)
+        attempt = committed_attempt(outcomes)
+        committed = committed_rounds(outcomes, attempt) if attempt is not None else []
+        committed_round = min(committed, default=None)
+        due = [d for d in due_rows(everything) if d.get('attempt') == attempt]
+        endorsed = [e for e in endorsed_rows(everything) if e.get('attempt') == attempt]
+        ordered = [o for o in ordered_rows(everything) if o.get('attempt') == attempt]
+        routed_round = min((o['round'] for o in ordered if isinstance(o.get('round'), int)), default=None)
         first_due = min(due, key=lambda d: d['round']) if all(isinstance(d.get('round'), int) for d in due) and due else None
-        bracket = freeze_bracket(stall['stagedWatch'], ordered_round)
+        bracket = freeze_bracket(stall['stagedWatch'], routed_round)
         switch = min((s for s in switch_rows(everything) if s.get('target') == recovery_epoch and isinstance(s.get('round'), int)),
                      key=lambda s: s['round'], default=None)
         # the Freeze itself is logged by nothing: the watcher brackets the staged candidate leaving staging when it catches it, and the cast
@@ -334,24 +381,27 @@ class AutoExactK(ExactK):
                   if bracket else
                   ({'round': switch['round'], 'source': "the recovery epoch's switch, at or just after the Freeze's commit"} if switch else None))
         facts = {'tAck': self.t_ack, 'epochs': {'primary': target, 'recovery': recovery_epoch},
-                 'hRoundsFromCommits': handoff_commits(everything, target), 'recoveryHRounds': recovery_h,
-                 'hRoundFromDue': h_round_from_due(due),
+                 'attempt': attempt, 'outcomes': outcomes,
+                 'hRoundsFromCommits': committed_rounds(handoff_outcomes(everything, target),
+                                                        committed_attempt(handoff_outcomes(everything, target))),
+                 'recoveryHRounds': committed, 'hRoundFromDue': h_round_from_due(due),
                  # H's own round from the record is authoritative; the due events' round - age is the same frame, a round or two late
-                 'hAnchor': None, 'prepareRound': ordered_round, 'recoveryHRound': recovery_h_round, 'freeze': freeze,
-                 'stagedBracket': bracket, 'switch': switch,
-                 'due': due, 'endorsed': endorsed, 'ordered': ordered, 'followed': followed_rows(everything),
+                 'hAnchor': None, 'prepareCommittedRound': committed_round, 'prepareRoutedRound': routed_round,
+                 'recoveryHRound': committed_round, 'freeze': freeze, 'stagedBracket': bracket, 'switch': switch,
+                 'due': due, 'endorsed': endorsed, 'ordered': ordered, 'followed': [f for f in followed_rows(everything)
+                                                                                   if f.get('attempt') == attempt],
                  'staged': None, 'milestones': None, 'incumbents': sorted(digits)}
         (ev / 'auto.json').write_text(json.dumps(facts, indent=1) + '\n')
-        r.say(f'  automatic recovery: due on {len(due)} roots at age {sorted({d["age"] for d in due if isinstance(d.get("age"), int)})} '
-              f'against T_ack {self.t_ack}; Prepare ordered at round {ordered_round}, Freeze '
-              f'{"at round " + str(freeze["round"]) + " (" + freeze["source"] + ")" if freeze else "not observed"}, H at round '
-              f'{recovery_h_round}; '
+        r.say(f'  automatic recovery: attempt {attempt} committed at round {committed_round} (routed at {routed_round}); due on {len(due)} roots at '
+              f'age {sorted({d["age"] for d in due if isinstance(d.get("age"), int)})} against T_ack {self.t_ack}; Freeze '
+              f'{"at round " + str(freeze["round"]) + " (" + freeze["source"] + ")" if freeze else "not observed"}; '
               f'{len(endorsed)} automatic endorsements')
         problems = auto_problems(facts, self.t_ack, self.genesis_roots)
-        r.expect(not problems, 'the recovery came from the roots\' own policy: due on every incumbent at T_ack, endorsed without an operator, and '
-                 'its Prepare committed', '; '.join(problems) or
-                 f'{len(due)} due at ages {sorted({d["age"] for d in due if isinstance(d.get("age"), int)})} of T_ack {self.t_ack}, '
-                 f'{len(endorsed)} endorsed, Prepare at round {ordered_round}')
+        r.expect(not problems, 'the recovery came from the roots\' own policy: due on every incumbent at T_ack for the committed attempt, endorsed '
+                 'by them for that attempt without an operator, and its Prepare committed', '; '.join(problems) or
+                 f'attempt {attempt} committed at round {committed_round}, {len(due)} due at ages '
+                 f'{sorted({d["age"] for d in due if isinstance(d.get("age"), int)})} of T_ack {self.t_ack}, {len(endorsed)} endorsed by '
+                 f'{len({e.get("node") for e in endorsed})} roots')
         stall.update({'recoveryEpoch': recovery_epoch, 'activation3': activated, 'auto': facts})
 
     def recovery_activation(self, epoch):
@@ -370,8 +420,9 @@ class AutoExactK(ExactK):
         r, ev = self.r, self.ev
         anchors = self.ack_anchors(stall['result'])
         auto = stall.get('auto') or {}
-        marks = milestones(anchors, (auto.get('due') or [{}])[0], auto.get('prepareRound'), auto.get('freeze'), anchors['recoveryHRound'])
-        marks['recoveryH']['committedRound'] = auto.get('recoveryHRound')
+        prepare = {'committed': auto.get('prepareCommittedRound'), 'routed': auto.get('prepareRoutedRound')}
+        marks = milestones(anchors, (auto.get('due') or [{}])[0], prepare, auto.get('freeze'), anchors['recoveryHRound'],
+                           auto.get('recoveryHRounds') or [])
         marks['H']['endpointRound'] = min(auto.get('hRoundsFromCommits') or [None])
         marks['H']['progress'] = anchors['pH']
         marks['H']['switchRounds'] = (marks['H']['round'] - marks['H']['endpointRound']
@@ -388,12 +439,14 @@ class AutoExactK(ExactK):
                  'came at or after H + T_ack, and the due events agree with the record on H',
                  '; '.join(problems) or
                  f'H {marks["H"]["round"]} (endpoint round {marks["H"]["endpointRound"]}, {marks["H"]["switchRounds"]} rounds burned by that '
-                 f'switch), Prepare +{marks["prepare"]["age"]}, Freeze +{marks["freeze"]["age"]}, recovery H +{marks["recoveryH"]["age"]} '
-                 f'(endpoint round {marks["recoveryH"]["round"]}, {marks["recoveryH"]["switchRounds"]} rounds burned), acknowledgement '
+                 f'switch), Prepare committed +{marks["prepare"]["age"]} (routed +{marks["prepare"]["routedAge"]}), Freeze '
+                 f'+{marks["freeze"]["age"]}, recovery H +{marks["recoveryH"]["age"]} (endpoint round {marks["recoveryH"]["round"]}, '
+                 f'{marks["recoveryH"]["switchRounds"]} rounds burned; the log names {marks["recoveryH"]["logRounds"]}), acknowledgement '
                  f'+{marks["ack"]["age"]} of T_ack {self.t_ack}')
-        r.say(f'  progress from H: due {sorted({d["age"] for d in auto.get("due") or [] if isinstance(d.get("age"), int)})}, Prepare '
-              f'+{marks["prepare"]["age"]}, Freeze +{marks["freeze"]["age"]}, recovery H +{marks["recoveryH"]["age"]} '
-              f'(+{marks["recoveryH"]["ageByRound"]} by rounds), K\'s acknowledgement +{marks["ack"]["age"]} (T_ack {self.t_ack})')
+        r.say(f'  progress from H: due {sorted({d["age"] for d in auto.get("due") or [] if isinstance(d.get("age"), int)})}, Prepare committed '
+              f'+{marks["prepare"]["age"]} (routed +{marks["prepare"]["routedAge"]}), Freeze +{marks["freeze"]["age"]}, recovery H '
+              f'+{marks["recoveryH"]["age"]} (+{marks["recoveryH"]["ageByRound"]} by rounds), K\'s acknowledgement +{marks["ack"]["age"]} '
+              f'(T_ack {self.t_ack})')
 
     def ack_anchors(self, result):
         found = [record for record in self.registry_records() if record['kind'] == RECORD_RECOVERY_ACK and record['data'][0].lower() == result.lower()]

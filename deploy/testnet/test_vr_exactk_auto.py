@@ -16,6 +16,17 @@ def due(round_, age, after=240, attempt=0, node='n1', stamp='2026-12-09T16:20:16
             'service': {'node': {'name': node}}, 'stamp': stamp}
 
 
+def endorsed(round_, age, attempt=0, node='n1', source='companion'):
+    return {'event': 'vr.recovery.endorsed', 'round': round_, 'age': age, 'attempt': attempt, 'source': source,
+            'service': {'node': {'name': node}}, 'stamp': '2026-12-09T16:20:20Z'}
+
+
+def outcome(epoch, attempt=0, root_round=692, phase='committed', result='commit', node='n1'):
+    return {'event': 'root.handoff.outcome', 'phase': phase, 'outcome': result, 'attempt': attempt, 'rootEpoch': epoch,
+            'rootRound': root_round, 'expiryRound': 700, 'protectedBlocks': 0, 'service': {'node': {'name': node}},
+            'stamp': '2026-12-09T16:20:22Z'}
+
+
 class Events(unittest.TestCase):
     def test_a_docker_prefixed_line_yields_its_payload_and_timestamp(self):
         found = a.log_events([line({'event': 'vr.recovery.due', 'round': 1841, 'age': 240})])
@@ -46,6 +57,20 @@ class Events(unittest.TestCase):
         self.assertEqual(a.handoff_commits([{'event': 'root.handoff.outcome', 'phase': 'committed', 'outcome': 'abort', 'rootEpoch': 2,
                                              'rootRound': 5}], 3), [])
 
+    def test_the_committed_attempt_comes_from_the_roots_committed_outcomes(self):
+        events = [outcome(2, attempt=0, node='n1'), outcome(2, attempt=0, node='n2'), outcome(2, attempt=1, phase='lapsed', result='lapse')]
+        outcomes = a.handoff_outcomes(events, 3)
+        self.assertEqual(a.committed_attempt(outcomes), 0)
+        self.assertEqual(a.committed_rounds(outcomes, 0), [692])
+
+    def test_outcomes_that_name_two_attempts_yield_none(self):
+        # a root that committed a different attempt than its peers leaves nothing to bind the policy events to
+        outcomes = a.handoff_outcomes([outcome(2, attempt=0), outcome(2, attempt=1)], 3)
+        self.assertIsNone(a.committed_attempt(outcomes))
+
+    def test_the_outcomes_of_another_handoff_are_not_read(self):
+        self.assertEqual(a.handoff_outcomes([outcome(1, root_round=418)], 3), [])
+
 
 class Deadline(unittest.TestCase):
     def test_the_due_events_agree_on_h(self):
@@ -60,7 +85,7 @@ class Deadline(unittest.TestCase):
 
     def test_milestones_are_progress_units_from_the_records_anchor(self):
         anchors = a.recovery_anchors(RECOVERY_ACK)      # hAnchor 1576
-        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, 1816, {'round': 1818, 'source': 'test'}, 1862)
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, {'committed': 1816, 'routed': 1814}, {'round': 1818, 'source': 'test'}, 1862)
         self.assertEqual(marks['H']['round'], 1576)
         self.assertEqual(marks['due']['age'], 240)
         self.assertEqual(marks['prepare']['age'], 240)
@@ -74,16 +99,16 @@ class Deadline(unittest.TestCase):
 
     def test_the_record_places_the_three_steps_against_the_deadline(self):
         anchors = a.recovery_anchors(RECOVERY_ACK)
-        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, 1816, {'round': 1818}, 1862)
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, {'committed': 1816, 'routed': 1814}, {'round': 1818}, 1862)
         marks['recoveryH']['age'] = a.recovery_age(anchors)
         marks['ack']['age'] = a.ack_age(anchors)
         self.assertEqual(a.milestone_problems(marks, 1576, 240), [])
         self.assertTrue(any('Prepare' in p for p in a.milestone_problems(
-            a.milestones(anchors, None, 1700, None, 1862) | {'ack': {'age': 400}}, 1576, 240)))
+            a.milestones(anchors, None, {'committed': 1700}, None, 1862) | {'ack': {'age': 400}}, 1576, 240)))
 
     def test_a_due_event_stamped_a_few_rounds_late_is_tolerated_but_not_a_drifted_one(self):
         anchors = a.recovery_anchors(RECOVERY_ACK)
-        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, 1816, None, 1862)
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, {'committed': 1816}, None, 1862)
         marks['recoveryH']['age'] = a.recovery_age(anchors)
         marks['ack']['age'] = a.ack_age(anchors)
         self.assertEqual(a.milestone_problems(marks, 1579, 240), [])
@@ -130,8 +155,10 @@ class Anchors(unittest.TestCase):
 
 
 class Problems(unittest.TestCase):
-    GOOD = {'due': a.due_rows([due(1800, 240, node='n1'), due(1801, 241, node='n2')]), 'endorsed': [{'round': 1802, 'age': 242}],
-            'ordered': [{'round': 1816}], 'recoveryHRounds': [1846], 'hRoundFromDue': 1560}
+    GOOD = {'attempt': 0,
+            'due': a.due_rows([due(1800, 240, node='n1'), due(1801, 241, node='n2')]),
+            'endorsed': a.endorsed_rows([endorsed(1802, 242, node='n1'), endorsed(1802, 242, node='n2')]),
+            'ordered': [{'round': 1816, 'attempt': 0}], 'recoveryHRounds': [1846], 'hRoundFromDue': 1560}
 
     def test_the_good_facts_pass(self):
         self.assertEqual(a.auto_problems(self.GOOD, 240, ['n1', 'n2']), [])
@@ -155,6 +182,19 @@ class Problems(unittest.TestCase):
     def test_a_recovery_without_a_logged_prepare_or_h_is_a_failure(self):
         self.assertTrue(any('Prepare' in p for p in a.auto_problems({**self.GOOD, 'ordered': []}, 240, ['n1', 'n2'])))
         self.assertTrue(any('H' in p for p in a.auto_problems({**self.GOOD, 'recoveryHRounds': []}, 240, ['n1', 'n2'])))
+
+    def test_an_endorsement_from_another_attempt_is_not_the_recoverys(self):
+        # the mocked set sol describes: every policy event of the committed attempt is missing except one endorsement of attempt 7
+        facts = {**self.GOOD, 'endorsed': a.endorsed_rows([endorsed(1802, 242, attempt=7, node='n1'), endorsed(1802, 242, attempt=7, node='n2')])}
+        problems = a.auto_problems(facts, 240, ['n1', 'n2'])
+        self.assertTrue(any('endorsed' in problem for problem in problems))
+
+    def test_an_incumbent_that_did_not_endorse_the_committed_attempt_is_a_failure(self):
+        facts = {**self.GOOD, 'endorsed': a.endorsed_rows([endorsed(1802, 242, node='n1')])}
+        self.assertTrue(any('never endorsed' in problem for problem in a.auto_problems(facts, 240, ['n1', 'n2'])))
+
+    def test_an_unknown_committed_attempt_binds_nothing(self):
+        self.assertTrue(any('attempt' in problem for problem in a.auto_problems({**self.GOOD, 'attempt': None}, 240, ['n1', 'n2'])))
 
 
 class Staged(unittest.TestCase):
@@ -205,19 +245,43 @@ class HealthyAck(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.ack_progress({'index': 1, 'progress': 5, 'data': ['0x' + '00' * 32] * 3})
 
+    def baseline(self, **extra):
+        return p.ack_progress(ACK) | {'name': 'baseline', 'epoch': 2, 'ackAt': 1780, 'ackWallSeconds': 12.0, 'perturbed': False} | extra
+
+    def restart(self, **extra):
+        restart = {'service': 'root1', 'kind': 'root', 'done': True, 'issuedAt': 1770.0, 'readyAt': 1776.0, 'heldSeconds': 6.0}
+        return p.ack_progress(ACK) | {'name': 'rootRestart', 'epoch': 3, 'ackAt': 1780, 'ackWallSeconds': 20.0, 'perturbed': True,
+                                      'perturbationDone': True, 'perturbation': restart, 'order': p.ack_order(1780, restart)} | extra
+
     def test_a_measurement_is_usable_when_its_parts_are_there(self):
-        facts = p.ack_progress(ACK) | {'name': 'baseline', 'epoch': 2, 'wallSeconds': 12.0, 'perturbed': False}
-        self.assertEqual(p.measurement_problems(facts), [])
-        self.assertTrue(any('First - 1' in problem for problem in p.measurement_problems(facts | {'switchRounds': -1})))
+        self.assertEqual(p.measurement_problems(self.baseline()), [])
+        self.assertTrue(any('First - 1' in problem for problem in p.measurement_problems(self.baseline(switchRounds=-1))))
+
+    def test_a_measurement_without_the_records_own_time_is_a_failure(self):
+        self.assertTrue(any('acknowledgement timestamp' in problem for problem in p.measurement_problems(self.baseline(ackWallSeconds=None))))
 
     def test_an_unperformed_perturbation_is_a_failure(self):
-        facts = p.ack_progress(ACK) | {'name': 'rootRestart', 'epoch': 3, 'wallSeconds': 20.0, 'perturbed': True,
-                                       'perturbationDone': False, 'perturbation': None}
-        self.assertTrue(any('perturbation' in problem for problem in p.measurement_problems(facts)))
+        self.assertTrue(any('did not happen' in problem for problem in p.measurement_problems(self.restart(perturbationDone=False))))
 
     def test_a_negative_age_is_a_failure(self):
-        facts = p.ack_progress(ACK) | {'name': 'baseline', 'epoch': 2, 'wallSeconds': 1.0, 'perturbed': False, 'age': -3}
-        self.assertTrue(any('before H' in problem for problem in p.measurement_problems(facts)))
+        self.assertTrue(any('before H' in problem for problem in p.measurement_problems(self.baseline(age=-3))))
+
+    def test_an_acknowledgement_that_was_already_there_is_refused(self):
+        # the Ack's own committed second is earlier than the restart was issued: the handoff was acknowledged before the perturbation
+        restart = {'service': 'root1', 'kind': 'root', 'done': True, 'issuedAt': 1800.0, 'readyAt': 1806.0}
+        facts = self.restart() | {'ackAt': 1780, 'perturbation': restart, 'order': p.ack_order(1780, restart)}
+        self.assertEqual(facts['order'], 'before')
+        self.assertTrue(any('acknowledged before' in problem for problem in p.measurement_problems(facts)))
+
+    def test_an_acknowledgement_without_a_perturbation_is_not_ordered(self):
+        self.assertEqual(p.ack_order(1780, None), 'none')
+
+    def test_the_order_of_a_restart_and_the_acknowledgement(self):
+        restart = {'issuedAt': 1770.0, 'readyAt': 1776.0}
+        self.assertEqual(p.ack_order(1769, restart), 'before')
+        self.assertEqual(p.ack_order(1772, restart), 'during')
+        self.assertEqual(p.ack_order(1776, restart), 'after')
+        self.assertIsNone(p.ack_order(None, restart))
 
     def test_the_verdict_compares_with_the_trial_value(self):
         self.assertEqual(p.verdict(220, 240), '220 of 240 progress units (92 % of the deadline)')

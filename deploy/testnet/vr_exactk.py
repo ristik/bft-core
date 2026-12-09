@@ -103,11 +103,12 @@ def word_hex(n):
 
 
 def decode_record(raw):
-    """A SealRegistry record (tuple layout of recordAt(uint64)): index, id, kind, progress and its data words."""
+    """A SealRegistry record (tuple layout of recordAt(uint64)): index, id, kind, progress, the committed UC time and its data words."""
     w = words(raw)
     if w[0] != 32 or w[7] != 224 or w[8] != 32 * len(w[9:]):
         raise ValueError('unexpected SealRegistry record layout')
-    return {'index': w[1], 'id': word_hex(w[2]), 'kind': w[4], 'progress': w[5], 'data': [word_hex(v) for v in w[9:]]}
+    return {'index': w[1], 'id': word_hex(w[2]), 'kind': w[4], 'progress': w[5], 'ucTime': w[6],
+            'data': [word_hex(v) for v in w[9:]]}
 
 
 def recovery_ack(records, result):
