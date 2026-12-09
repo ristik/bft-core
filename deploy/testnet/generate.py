@@ -81,6 +81,10 @@ DEFAULT_SUBNETS = {'faucet': '172.30.88.0/24', 'edge': '172.30.89.0/24'}
 # handoff every ~8 min) the roots ran at their 0.5 quota with 34 % of cgroup periods throttled at 34 epochs, while the EVM slowed from 0.62 to 0.15 blocks/s.
 # The install restart recreates a root from compose.yaml (compose.install-epoch-N.json sets no limits), so the quota holds across handoffs.
 ROOT_CPUS = 2.0
+# Trial value (to be settled by measurement): the VR generations' T_ack, `ubft root-node run --vr-recovery-after`, in canonical root progress units
+# (about one per root round, about 2 rounds/s: ~2 minutes; the mainnet trial value is 1200). One value per generation: every compose root gets it here and the release
+# manifest ('vr_recovery_after') carries the same constant to the off-host validator container (consensus.TestnetVRRecoveryAfter).
+TESTNET_VR_RECOVERY_AFTER = 240
 # The EVM shard's target block interval (bft-core#1167, owner 2026-11-16: about one block every 10 s is fine for the testnet; 0 is one block per certification
 # round trip, about 1.6 to 2 s). Best effort and per node (`shard-node run --target-block-interval`): the leader delays its build, nothing checks it. The shard
 # conf's T2 must cover it, so it is derived from it (t2_for_block_interval); rehearsals and CI pass --block-interval-ms 0 and keep today's cadence and T2.
@@ -382,7 +386,8 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         if vr_pos:
             # Only the possession-proof endpoint and its own credential reach the root.
             root_mounts.append(f'./validator{i}/auth/pop:/pop:ro')
-            root_flags += ['--vr-deployment', '/network/vr-deployment.json', '--pos-evm-rpc', f'http://{execution}:8545',
+            root_flags += ['--vr-recovery-after', str(TESTNET_VR_RECOVERY_AFTER),
+                '--vr-deployment', '/network/vr-deployment.json', '--pos-evm-rpc', f'http://{execution}:8545',
                 '--vr-evm-authority-socket', '/pop/pop.sock', '--vr-evm-authority-credential', '/pop/pop.cred',
                 '--vr-shard-rpc', f'http://{operator_rpc.listen(rpc_bind, operator_rpc.SHARD_PORT)}',
                 '--utb-bundle-address', '127.0.0.1:8011']
@@ -1008,6 +1013,7 @@ def main():
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
             'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':shard_t2_ms},
+            **({'vr_recovery_after':TESTNET_VR_RECOVERY_AFTER} if vr_info else {}),
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
                     'aggregator':a.utb_aggregator,
                     **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0]}

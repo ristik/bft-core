@@ -753,6 +753,17 @@ def ureth_command(n, k):
             *(RELEASE/'ureth-flags.txt').read_text().split()]
 
 
+def vr_recovery_after():
+    """The generation's T_ack (`--vr-recovery-after`), the one value generate.py also put on every compose root: the release manifest's
+    `vr_recovery_after`. A release without it predates the flag: none is passed (the automation stays at the binary's default behaviour)."""
+    value = read(RELEASE/'manifest.json').get('vr_recovery_after')
+    if value is None:
+        return []
+    if type(value) is not int or not 0 <= value <= 10**9:
+        raise ValueError('invalid vr_recovery_after in the release manifest')
+    return ['--vr-recovery-after', value]
+
+
 def root_command(n, pins, k):
     d = auth_dir(k)
     utb = [*UTB, '--utb-genesis-id', pins['utb_genesis_id'], *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
@@ -760,7 +771,7 @@ def root_command(n, pins, k):
             '--rpc-server-address', '127.0.0.1:26852', '--trust-base', RELEASE/'trust-base.json',
             '--shard-conf', RELEASE/'full-shard-conf.json', '--shard-conf', RELEASE/'aggregator-conf.json',
             '--profile-3', '--q3-lane', '--b1-registry', '--genesis-identities', RELEASE/'genesis-identities.json',
-            '--vr-deployment', RELEASE/'vr-deployment.json', '--pos-evm-rpc', EXECUTION, '--vr-shard-rpc', SHARD, *utb]
+            '--vr-deployment', RELEASE/'vr-deployment.json', '--pos-evm-rpc', EXECUTION, '--vr-shard-rpc', SHARD, *vr_recovery_after(), *utb]
 
 
 def shard_command(n, pins, k):
