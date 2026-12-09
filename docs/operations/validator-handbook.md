@@ -881,6 +881,46 @@ decision and independently authenticated trust distribution. Preserve the
 last certified state and keep uncertain signing instances fenced while that
 decision is pending.
 
+### Automatic recovery to the previous committee
+
+On a VR chain, a committed successor committee `J` can fail to acknowledge
+its handoff `H`. The root nodes then recover to the previous committee `K`
+without an operator, once a progress deadline has passed.
+
+- **What happens.** The recovery is due when the canonical root progress has
+  advanced `--vr-recovery-after` units beyond the pending primary's `H`. Each
+  root checks this on its own committed state. Each due root derives the exact
+  recovery and holds it, and the next leader proposes its Prepare. Every incumbent root then endorses the
+  committed Prepare once the recovery is due on its own snapshot, and it
+  re-shares a held endorsement every 10 s while the Prepare is active. Freeze
+  and `H` proceed as before.
+- **The flag.** `ubft root-node run --vr-recovery-after N` sets `N`, counted in
+  canonical root progress units (about one per root round). The built-in
+  default is 1200, a trial value for 10 s EVM blocks: about 10 minutes at
+  about 2 rounds/s. The testnet packages pass 240, a trial value for 1 s EVM
+  blocks: about 2 minutes (`generate.py --vr-recovery-after`; the manual exact-K
+  rehearsal generation uses `0`). Both are to be settled by measurement. `0` turns
+  the automation off. The value is policy only: block validity, voting,
+  replay and the protocol tuple never read it.
+- **One value per generation.** Every root of a generation should use the same
+  value. Different values are safe, but a root with a shorter deadline can
+  start a Prepare that the others will not yet endorse, which causes repeated
+  Prepare lapses. A quorum of roots with the automation off defeats unattended
+  recovery.
+- **Early override.** Before the deadline, an operator can start the recovery
+  with `ubft root handoff propose --vr-recovery`.
+- **Retention.** All `K` members, removed and retained alike, keep their root
+  and EVM keys, the supported software and state, and the terminal proofs and
+  archive material until the session completes with authentication (an Ack, or
+  a RecoveryAck with its Boundary). The due time is not a retirement time: it
+  starts an attempt and is no safe point to retire.
+- **What it does not cover.** The automation needs `J`'s root consensus to be
+  viable, and `K` has to install, certify and be delivered. If `J`'s root
+  consensus stops, or `K` is permanently unavailable, a new generation is
+  needed.
+- **Events.** Roots log `vr.recovery.due` and `vr.recovery.endorsed`, listed
+  in the [event catalogue](monitoring/events.md).
+
 ## 6. Exit and retire
 
 ```bash

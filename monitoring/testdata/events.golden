@@ -41,6 +41,8 @@ vr.member.staged
 vr.module.health_changed
 vr.output.published
 vr.recovery.dropped
+vr.recovery.due
+vr.recovery.endorsed
 vr.recovery.followed
 vr.recovery.ordered
 vr.upgrade.required

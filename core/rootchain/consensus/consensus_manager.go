@@ -192,12 +192,18 @@ type (
 		judgeHook    func(*abdrc.HandoffApprovalMsg) error
 		handoffMu    sync.Mutex
 		handoffPlans map[[32]byte]*pendingHandoff
-		// handoffIntent is the operator plan this validator holds for the leader to order a Prepare for: unsigned, naming no parent.
-		handoffIntent *abdrc.HandoffApprovalMsg
+		// handoffIntent is the unsigned plan this validator holds for the leader to order a Prepare.
+		handoffIntent *heldHandoffIntent
 		handoffReady  operatorReadiness
 		// handoffIntentGen counts the registrations of an intent (setHandoffIntent): a later cleanup of an intent it judged drops only that registration
 		handoffIntentGen uint64
 		handoffAborts    map[handoffAbortKey]*pendingHandoffAbort
+		// autoRecoveryAfter is the generation's T_ack (0: off) and autoRecovery the policy's own small state (vr_auto_recovery.go)
+		autoRecoveryAfter uint64
+		autoRecovery      autoRecoveryState
+		// test seams: the poll period (0: autoRecoveryPoll) and a hook between deriving an automatic plan and installing it
+		autoRecoveryEvery         time.Duration
+		autoRecoveryBeforeInstall func()
 
 		// the in-process epoch switch (#1086, epoch_switch.go): the process's switch, the barrier (held by a switch from Switching until
 		// the successor is published; the operator entry points hold its read side), the context generation, the published switch state,
@@ -518,6 +524,7 @@ func NewConsensusManager(
 		log:              log,
 		tracer:           observe.Tracer("cm.distributed"),
 	}
+	consensusManager.autoRecoveryAfter = optional.VRAutoRecoveryAfter
 	if p, ok := observe.(interface{ PrometheusRegisterer() prometheus.Registerer }); ok {
 		consensusManager.mon = monitoring.New(p.PrometheusRegisterer())
 	}
@@ -736,6 +743,7 @@ func (x *ConsensusManager) runWorker(ctx context.Context, started bool) (*errEpo
 	})
 
 	g.Go(func() error { return x.sendCertificatesUntil(ctx, drain) })
+	g.Go(func() error { x.runAutoRecoveryUntil(ctx, drain); return nil })
 
 	err := g.Wait()
 	return sw, err

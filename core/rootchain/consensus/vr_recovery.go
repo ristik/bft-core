@@ -25,7 +25,8 @@ import (
 // endorsement precondition), and the Freeze v3 companion (KindRecovery, exact K) and H follow through the same code as a non-VR chain.
 //
 // Nothing here is consensus: the request is a volatile local intent, the eligibility is re-judged from the parent block at every
-// proposal, and a recovery the chain no longer needs (J' acknowledged first) is dropped. There is no timer.
+// proposal, and a recovery the chain no longer needs (J' acknowledged first) is dropped. The request comes from the operator, or from the
+// automatic policy once the recovery is due (vr_auto_recovery.go: a progress deadline on each root's committed snapshot, no validity rule).
 
 // ErrVRRecoveryIneligible reports a recovery request the committed state does not support.
 var ErrVRRecoveryIneligible = errors.New("VR recovery: not eligible")
@@ -159,7 +160,7 @@ func (x *ConsensusManager) dropRecoveryIntent(gen uint64) {
 
 // heldRecoveryBody reports whether the Prepare in the control state is the one of a recovery plan this root holds (with endorsements:
 // the intent is retired when its Prepare commits): the Freeze and H of that Prepare follow the exact-recovery path. A root that lost the plan (a restart) orders nothing
-// for it, and the Prepare lapses; the operator requests again.
+// for it until an endorsement brings it back (the automatic policy re-endorses and re-shares), else the Prepare lapses and the next attempt is planned again.
 func (x *ConsensusManager) heldRecoveryBody(control *handoffstate.ControlState) bool {
 	previous, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 	if err != nil {
@@ -268,8 +269,17 @@ func (x *ConsensusManager) opPlanVRRecovery() (abdrc.HandoffApprovalMsg, error) 
 	return x.planVRRecoveryAt(state)
 }
 
-// planVRRecoveryAt is PlanVRRecovery against a given committed state.
+// planVRRecoveryAt is PlanVRRecovery against a given committed state: the derived plan, registered as this root's intent.
 func (x *ConsensusManager) planVRRecoveryAt(state *abdrc.StateMsg) (abdrc.HandoffApprovalMsg, error) {
+	plan, err := x.deriveVRRecoveryAt(state)
+	if err != nil {
+		return abdrc.HandoffApprovalMsg{}, err
+	}
+	return plan, x.setHandoffIntent(plan)
+}
+
+// deriveVRRecoveryAt derives the exact recovery plan from a committed state without registering it.
+func (x *ConsensusManager) deriveVRRecoveryAt(state *abdrc.StateMsg) (abdrc.HandoffApprovalMsg, error) {
 	if state == nil || state.CommittedHead == nil || state.CommittedHead.Block == nil {
 		return abdrc.HandoffApprovalMsg{}, ErrHandoffApproval
 	}
@@ -309,7 +319,7 @@ func (x *ConsensusManager) planVRRecoveryAt(state *abdrc.StateMsg) (abdrc.Handof
 	if err := recoveryEligible(c, lctx, installed); err != nil {
 		return abdrc.HandoffApprovalMsg{}, errors.Join(ErrVRHandoff, err)
 	}
-	return plan, x.setHandoffIntent(plan)
+	return plan, nil
 }
 
 // committedRecoveryPreimage is the retained candidate of the committed Freeze's body when it is an exact recovery, else nil: what lets a root that

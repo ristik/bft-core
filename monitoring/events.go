@@ -29,6 +29,8 @@ const (
 	EvVRRecoveryOrdered   = "vr.recovery.ordered"     // the leader orders the exact recovery
 	EvVRRecoveryFollowed  = "vr.recovery.followed"    // the leader follows the exact recovery
 	EvVRRecoveryDropped   = "vr.recovery.dropped"     // a recovery request was dropped
+	EvVRRecoveryDue       = "vr.recovery.due"         // the exact recovery is due here: this root holds it for its turn as leader
+	EvVRRecoveryEndorsed  = "vr.recovery.endorsed"    // this root endorsed a committed recovery Prepare without its operator
 	EvRootHandoffOutcome  = "root.handoff.outcome"    // committed, aborted or lapsed
 	EvRootEpochSwitch     = "root.epoch.switch"       // the root switched epoch in process (joined the successor committee)
 	EvRootEpochSwitchFail = "root.epoch.switch_failed"
@@ -89,6 +91,8 @@ var Events = []EventInfo{
 	{EvVRRecoveryOrdered, "VR recovery: the leader orders the Prepare of the exact recovery", "core/rootchain/consensus/vr_recovery.go", ""},
 	{EvVRRecoveryFollowed, "VR recovery: the leader follows the exact recovery", "core/rootchain/consensus/vr_recovery.go", ""},
 	{EvVRRecoveryDropped, "VR recovery: the request is dropped", "core/rootchain/consensus/vr_recovery.go", ""},
+	{EvVRRecoveryDue, "VR recovery: due; this root holds the exact recovery for its next turn as leader", "core/rootchain/consensus/vr_auto_recovery.go", ""},
+	{EvVRRecoveryEndorsed, "VR recovery: due; this root endorses the committed exact recovery", "core/rootchain/consensus/vr_auto_recovery.go", ""},
 	{EvRootHandoffOutcome, "root handoff outcome", "core/rootchain/consensus/storage/block_store.go", ""},
 	{EvRootEpochSwitch, "switching epoch in process at the committed activation", "core/rootchain/consensus/epoch_switch.go", ""},
 	{EvRootEpochSwitchFail, "in-process epoch switch failed", "core/rootchain/consensus/epoch_switch.go", ""},

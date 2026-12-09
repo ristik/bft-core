@@ -105,9 +105,12 @@ type (
 		// TargetBlockInterval is this node's local, non-consensus target round length (--target-block-interval): it feeds only the
 		// pacemaker's minRoundLen, never validity, voting or replay.
 		TargetBlockInterval time.Duration
-		MaxRequests         uint   // certification request channel capacity
-		RPCServerAddress    string // address on which http server is exposed with metrics endpoint
-		UTBBundleAddress    string // optional isolated read-only listener of the signed trust-base history (seed export)
+		// VRRecoveryAfter is the generation's T_ack (--vr-recovery-after): see consensus.Optional.VRAutoRecoveryAfter. 0 turns the automatic
+		// exact recovery off; the operator's request works either way.
+		VRRecoveryAfter  uint64
+		MaxRequests      uint   // certification request channel capacity
+		RPCServerAddress string // address on which http server is exposed with metrics endpoint
+		UTBBundleAddress string // optional isolated read-only listener of the signed trust-base history (seed export)
 		// OperatorAllowedSources lists the addresses and CIDR prefixes whose requests the operator endpoints answer (default loopback only)
 		OperatorAllowedSources string
 		// OperatorAllowedHosts are the host names, besides IP literals and localhost, the operator endpoints accept in a request's Host header
@@ -228,6 +231,12 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		"this node's local target root round length (not a consensus parameter): a round that would be faster waits for it, a slower round "+
 			"gets nothing added; at least 100ms and below half the local timeout. Nodes may run different values; blocks, votes and proofs are "+
 			"judged identically")
+	cmd.Flags().Uint64Var(&flags.VRRecoveryAfter, "vr-recovery-after", consensus.DefaultVRRecoveryAfter,
+		"VR mode: the generation's T_ack, in canonical root progress units (about root rounds). When the pending successor committee has not "+
+			"acknowledged this long after its handoff, this root plans the exact recovery to the previous committee and endorses its committed "+
+			"Prepare without an operator. Every root of a generation should use the same value. 0 turns the automation off (then only "+
+			"`root handoff propose --vr-recovery` recovers, and a quorum with it off defeats unattended recovery). A policy value: never part of validity. "+
+			"Trial values: 1200 (mainnet, 10 s EVM blocks), 240 (testnet, 1 s EVM blocks)")
 
 	hideFlags(cmd, "block-rate", "q3-lane", "q3-journal-db")
 	return cmd
@@ -391,6 +400,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if flags.TargetBlockInterval != 0 {
 		options = append(options, consensus.WithTargetBlockInterval(flags.TargetBlockInterval))
 	}
+	options = append(options, consensus.WithVRAutoRecovery(flags.VRRecoveryAfter))
 	if protocol.Derived() && flags.PosDeploymentFile != "" {
 		return fmt.Errorf("%w: revision 4 requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
 	}

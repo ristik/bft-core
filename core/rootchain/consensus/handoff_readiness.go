@@ -68,10 +68,11 @@ func (x *ConsensusManager) operatorReadinessTally(plan abdrc.HandoffApprovalMsg)
 func (x *ConsensusManager) proposableOperatorIntent(attempt uint64) *abdrc.HandoffApprovalMsg {
 	x.handoffMu.Lock()
 	defer x.handoffMu.Unlock()
-	if x.handoffIntent == nil || x.handoffIntent.Attempt != attempt || !x.handoffReady.mayPropose(*x.handoffIntent, time.Now(), x.ReadinessGraceDuration()) {
+	if x.handoffIntent == nil || x.handoffIntent.Attempt != attempt ||
+		!x.handoffReady.mayPropose(x.handoffIntent.HandoffApprovalMsg, time.Now(), x.ReadinessGraceDuration()) {
 		return nil
 	}
-	plan := *x.handoffIntent
+	plan := x.handoffIntent.HandoffApprovalMsg
 	return &plan
 }
 

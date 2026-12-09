@@ -4512,6 +4512,19 @@ class StagingKnobs(unittest.TestCase):
         entry=(Path(__file__).parent/'faucet/backend-entrypoint.sh').read_text()
         self.assertIn('-faucet.amount "$FAUCET_PAYOUT"',entry); self.assertNotIn('0.01',entry)
         self.assertNotIn("!= '0.01'",(Path(__file__).parent/'faucet/gateway.py').read_text(),'the guard checks the configured payout, not a constant')
+    def test_vr_roots_run_the_one_trial_recovery_deadline_and_other_roots_do_not(self):
+        vr = self.topo(vr_pos=True)['services']
+        plain = self.topo()['services']
+        for i in range(1, 5):
+            entry = vr[f'root{i}']['entrypoint']
+            self.assertEqual(entry.count('--vr-recovery-after'), 1)
+            self.assertEqual(entry[entry.index('--vr-recovery-after') + 1], '240')
+            self.assertEqual(entry[entry.index('--vr-recovery-after') + 1], str(generate.TESTNET_VR_RECOVERY_AFTER))
+            self.assertNotIn('--vr-recovery-after', plain[f'root{i}']['entrypoint'])
+        off = self.topo(vr_pos=True, vr_recovery_after=0)['services']
+        for i in range(1, 5):
+            entry = off[f'root{i}']['entrypoint']
+            self.assertEqual(entry[entry.index('--vr-recovery-after') + 1], '0', 'a generation-wide explicit zero (the manual exact-K lane)')
     def test_vr_authorities_and_archive_execution_stay_in_their_pod(self):
         cfg = self.topo(vr_pos=True, utb='0x' + 'aa' * 32, port_offset=1000,
                         vr_authority_follow='http://127.0.0.2:8002', vr_paired_activation='http://127.0.0.2:8002', rpc_bind='127.0.0.2',

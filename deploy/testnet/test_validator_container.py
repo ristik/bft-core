@@ -704,6 +704,27 @@ class ValidatorContainer(unittest.TestCase):
                             query.assert_called_once_with('handoff-ubft', *query_args, output=True)
 
 
+    def test_root_command_carries_the_manifests_recovery_deadline_only_when_it_has_one(self):
+        with tempfile.TemporaryDirectory() as path:
+            release = Path(path)
+            pins = {'utb_genesis_id':'0x01'}
+            node = {'ports':[1, 2, 3], 'announce':None}
+            with patch.object(validator, 'RELEASE', release), patch.object(validator, 'HOME', release), \
+                    patch.object(validator, 'peers', return_value=['/ip4/1/tcp/1/p2p/a']):
+                for manifest, expected in (({'vr_recovery_after':240}, [240]), ({'vr_recovery_after':0}, [0]), ({'evm_block':{}}, None)):
+                    with self.subTest(manifest=manifest):
+                        (release/'manifest.json').write_text(json.dumps(manifest))
+                        root = validator.root_command(node, pins, 2)
+                        if expected is None:
+                            self.assertNotIn('--vr-recovery-after', root)
+                        else:
+                            self.assertEqual(root.count('--vr-recovery-after'), 1)
+                            self.assertEqual([root[root.index('--vr-recovery-after') + 1]], expected)
+                for bad in (True, '240', -1):
+                    (release/'manifest.json').write_text(json.dumps({'vr_recovery_after':bad}))
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        validator.root_command(node, pins, 2)
+
     def test_recover_resumes_an_older_journal_at_the_transactions_phase(self):
         """sol's review of #1328: a journal that reached `transactions` under the pin-first container (pos-policy.json, no template)
         resumes: the template is written at the transactions entry and passed to recover."""

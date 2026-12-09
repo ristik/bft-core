@@ -17,7 +17,7 @@ revision-4 (standing, `D3-checkpoint-consent-v2`) profile is the testnet-package
 
 ## Exact-K recovery on revision 4 (manual package stage)
 
-`deploy/testnet/rehearse.py --stages up,vr-exactk-recover` (`deploy/testnet/vr_exactk.py`) runs on a fresh generation made with `--vr-pos --successor-derivation --utb`
+`deploy/testnet/rehearse.py --stages up,vr-exactk-recover` (`deploy/testnet/vr_exactk.py`) runs on a fresh generation made with `--vr-pos --successor-derivation --utb --vr-recovery-after 0`
 from a vrdev `ubft` (its `vr-freeze.hold` marker holds the election's Freeze; no other hook is used) and the helper
 `go build -o BIN ./deploy/testnet/checkpoint-evidence` (`--checkpoint-evidence BIN`). It is **manual, not in CI**: it needs the vrdev build, which no hosted workflow
 builds, and one whole generation of its own. The first election commits J; the stage stops the shard nodes of enough members that J's EVM quorum cannot form (no product
@@ -25,7 +25,8 @@ hook stalls the acknowledgement), releases the Freeze, observes a 3 minute stall
 then asks the roots for the exact recovery (the plan request `ubft root handoff propose --vr-recovery` sends) and asserts: exactly K is restored (recovery kind, K's
 identities, superseding J, no proofs, no readiness), the recovery epoch activates and acknowledges, custody's positions are unchanged, the election and VR show J's result
 as Recovered, and the recovery's UTB entry opens with `ubft trust-base checkpoint-export` / `checkpoint-open`. Run time after `up`: see the PR that added it. Evidence:
-`<evidence>/exactk/`.
+`<evidence>/exactk/`. The generation must run the automatic exact recovery off (`--vr-recovery-after 0`, written to every root and to the release manifest; the
+stage refuses otherwise): at the observed 2 rounds/s the packaged 240-unit deadline would fire inside the stall window and spend the one recovery before the stage asks.
 
 ## Dispatching it
 

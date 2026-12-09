@@ -269,6 +269,19 @@ func (x *ConsensusManager) readContext(ctx context.Context) error {
 	return nil
 }
 
+// tryOperator is operator for a background poll: it does not wait for the barrier. While a switch holds the write side, or waits for it, the
+// read side is not taken (sync.RWMutex.TryRLock fails then) and fn is not run: the caller skips this turn and can still observe its drain.
+func (x *ConsensusManager) tryOperator(fn func() error) error {
+	if !x.ctxMu.TryRLock() {
+		return ErrSwitching
+	}
+	defer x.ctxMu.RUnlock()
+	if s := x.switchCtx.Load(); s != nil && (s.Phase == SwitchSwitching || s.Phase == SwitchFaulted) {
+		return ErrSwitching
+	}
+	return fn()
+}
+
 // operator runs an operator entry point (a plan, an intent, an endorsement, an abort, a staged candidate, a submitted control) against
 // one published context: it holds the barrier's read side, so a switch waits for it to finish and it never runs during a switch. The
 // operation must not wait for the consensus loop.
@@ -461,6 +474,7 @@ func (x *ConsensusManager) resetVolatile() {
 	x.handoffMu.Lock()
 	x.handoffReady = operatorReadiness{}
 	x.handoffMu.Unlock()
+	x.autoRecovery.reset() // the old epoch's derived plans, re-share times and notes; the worker's poll has drained
 	x.q3Staged.Store(nil)
 	x.q3StagedEVM.Store(nil)
 	// the old epoch's leaders lose the proposal ingress priority; the successor's first round publishes its own
