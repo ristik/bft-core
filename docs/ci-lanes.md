@@ -30,11 +30,12 @@ stage refuses otherwise): at the observed 2 rounds/s the packaged 240-unit deadl
 
 `--stages up,vr-exactk-member` (`deploy/testnet/vr_exactk_member.py`) is the same stall on a primary whose members differ from K's -- the case `vr-exactk-recover`
 cannot have, since there J and K share their members, so the stops that deny J also take K's own quorum away. On its own fresh generation it binds a joiner into
-the registry, lets the next election seat it (the committee becomes K, five seats), has it request retirement while a second joiner binds, and stalls the election
-whose roster is K without the retiring member and with the new one. The stops are chosen so J is below its EVM request threshold while K, its retiring member's
-shard node included, is at or above its own: the halt the stall window records is the Freeze's. The recovery must then restore exactly K -- the retiring member
-still seated (retention) -- and the same assertions as above follow. Manual for the same reasons, and it needs a fresh generation of its own. Evidence:
-`<evidence>/exactk-member/`.
+the registry and lets the next election seat it (the committee becomes K, five seats); a second joiner then binds while an election is already reserved, and the
+seated one requests retirement, so the next election's roster is K without the retiring member and with the new one. That election's Freeze is held with the vrdev
+marker, which is set only once a boundary has settled -- the election held is the first reserved after the retirement, never one already in flight. The stops are
+chosen so J is below its EVM request threshold while K, the retiring member's shard node included, is at or above its own: the halt the stall window records is
+the Freeze's. The recovery must then restore exactly K -- the retiring member still seated (retention) -- and the same assertions as above follow. Manual for the
+same reasons, and it needs a fresh generation of its own. Evidence: `<evidence>/exactk-member/`.
 
 ## Dispatching it
 
