@@ -1,7 +1,8 @@
 // Package xreponative is the file format of the cross-repository native-closure vector: the root's records around one validator-registry
 // native repair output, as bft-core commits them (xrepo/testdata/go-native-closure.json) and unicity-pos-contracts replays them
-// (test/p85/XRepoNativeClosure.t.sol). The producing test lives in core/rootchain/consensus/storage, where the production acknowledgement
-// projection (ackVR) is reachable; the xrepo suite verifies the committed file's claims.
+// (test/p85/XRepoNativeClosure.t.sol). The producer is the xrepo suite, which drives the production install and registry projection; the
+// storage suite reads the same file back through the production acknowledgement projection (AckVRForTest) and xrepo verifies the
+// committed file's claims.
 package xreponative
 
 import (
