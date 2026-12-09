@@ -76,6 +76,13 @@ class StallProbes(unittest.TestCase):
         gap = [s for s in self.window() if s['t'] not in (60.0, 75.0, 90.0)]
         self.assertTrue(any('apart' in p for p in x.stall_problems(gap, 180, 45, 15)))
 
+    def test_one_lost_sample_of_a_slow_loop_is_tolerated(self):
+        # live, a sample costs ~8 s of probes, so the loop ran at ~23 s and a single failure left a 46 s gap (tn-exa-n)
+        slow = [dict({'t': float(t), 'ack': False, 'evmBlock': 95}) for t in (9, 34, 57, 80, 132, 155, 178, 187)]
+        self.assertEqual(x.stall_problems(slow, 180, 45, 15), [])
+        lost = [s for s in slow if s['t'] != 132.0] + [dict({'t': 155.0, 'ack': False, 'evmBlock': 95})]
+        self.assertTrue(any('apart' in p for p in x.stall_problems(lost + [dict({'t': 155.0 + 90, 'ack': False, 'evmBlock': 95})], 180, 45, 15)))
+
     def test_a_certificate_or_a_moving_chain_fails(self):
         certified = self.window()
         certified[-1]['ack'] = True

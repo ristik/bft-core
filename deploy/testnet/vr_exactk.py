@@ -23,6 +23,7 @@ BIN is `go build -o BIN ./deploy/testnet/checkpoint-evidence` from the same sour
 import json
 import os
 import re
+import statistics
 import shutil
 import subprocess
 import time
@@ -242,8 +243,14 @@ def stall_problems(samples, window, quiet, every):
         problems.append(f'the first successful observation is at +{good[0]["t"]} s')
     if good[-1]['t'] < window:
         problems.append(f'the last successful observation is at +{good[-1]["t"]} s, before the {window} s deadline')
-    if any(b['t'] - a['t'] > 3 * every for a, b in zip(good, good[1:])):
-        problems.append('successful observations are more than three intervals apart')
+    gaps = [b['t'] - a['t'] for a, b in zip(good, good[1:])]
+    if gaps:
+        # a sample costs several seconds of probes, so the loop's own period is longer than `every`: a gap is measured against the cadence the
+        # run actually achieved (the median interval), and one lost sample must not fail a window that ran at 23 s a sample
+        cadence = statistics.median(gaps)
+        limit = 3 * max(every, cadence)
+        if max(gaps) > limit:
+            problems.append(f'successful observations are {max(gaps):.0f} s apart, over the {limit:.0f} s of three {cadence:.0f} s intervals')
     if not [s for s in good if s['t'] >= quiet]:
         problems.append(f'no successful observation in the quiet interval (from +{quiet} s)')
     if len({s['evmBlock'] for s in good}) > 1:
