@@ -1,6 +1,7 @@
 package testutils
 
 import (
+	"encoding/binary"
 	"testing"
 
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
@@ -27,6 +28,37 @@ func NewTestNode(t *testing.T) *TestNode {
 	node := &TestNode{PeerConf: testpeer.CreatePeerConfiguration(t)}
 	node.Signer, node.Verifier = testsig.CreateSignerAndVerifier(t)
 	return node
+}
+
+// NewSeededTestNode is NewTestNode from fixed key material: the consensus key and the peer id both derive from seed, so every
+// configuration, body and record id built from them is the same on every run. A committed golden vector may hold such ids;
+// NewTestNode's random ones would change on every regeneration.
+func NewSeededTestNode(t *testing.T, seed uint64) *TestNode {
+	t.Helper()
+	priv := make([]byte, 32)
+	binary.BigEndian.PutUint64(priv[24:], seed)
+	signer, err := crypto.NewInMemorySecp256K1SignerFromKey(priv)
+	require.NoError(t, err)
+	verifier, err := signer.Verifier()
+	require.NoError(t, err)
+	pub, err := verifier.MarshalPublicKey()
+	require.NoError(t, err)
+	id, err := network.NodeIDFromPublicKeyBytes(pub)
+	require.NoError(t, err)
+	return &TestNode{Signer: signer, Verifier: verifier, PeerConf: &network.PeerConfiguration{ID: id}}
+}
+
+// CreateSeededTestNodes is CreateTestNodes from NewSeededTestNode, seeds base+1 .. base+n.
+func CreateSeededTestNodes(t *testing.T, nrOfValidators int, base uint64) ([]*TestNode, []*types.NodeInfo) {
+	t.Helper()
+	var testNodes []*TestNode
+	var nodeInfos []*types.NodeInfo
+	for i := 0; i < nrOfValidators; i++ {
+		tn := NewSeededTestNode(t, base+uint64(i)+1)
+		testNodes = append(testNodes, tn)
+		nodeInfos = append(nodeInfos, tn.NodeInfo(t))
+	}
+	return testNodes, nodeInfos
 }
 
 func (n *TestNode) NodeInfo(t *testing.T) *types.NodeInfo {

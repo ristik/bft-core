@@ -2,7 +2,7 @@
   "format": "UNICITY_XREPO_FIXTURES/v1",
   "contracts": {
     "repo": "https://github.com/ristik/unicity-pos-contracts",
-    "commit": "40897069dc592e81c1e5b0e2475d6039d0e23c4d"
+    "commit": "7e6bc93f3ea337a1a3194c847fc7823b2d707d24"
   },
   "fixtures": [
     {"producer": "contracts", "contracts": "test/p85/fixtures/publication.json", "bftCore": ["evm/assignment/testdata/publication.json", "evm/pos/state/testdata/publication.json"],
@@ -23,6 +23,8 @@
      "pair": "the root's Retirement records with custody's exposure-chain reference digests and a root-signed equivocation of a retiring identity's key -> SealRegistry.importRootRecords -> custody.applyRootRecords verbatim -> Evidence hold -> mature and claim (XRepoRetirement.t.sol)"},
     {"producer": "bft-core", "contracts": "test/p85/fixtures/xrepo-go-rotation-evidence.json", "bftCore": ["xrepo/testdata/go-rotation-evidence.json"],
      "pair": "root-signed equivocations by the old and the new root key of an identity whose rotation custody activates with an Ack -> Evidence.submitEvidence: historical attribution, KeyMismatch for the old key in the new epoch (XRepoRotationEvidence.t.sol)"},
+    {"producer": "bft-core", "contracts": "test/p85/fixtures/xrepo-go-native-closure.json", "bftCore": ["xrepo/testdata/go-native-closure.json"],
+     "pair": "a validator-registry native repair output after a removal that changes the quantized weights of the retained identities: the registry-projected candidates, the result-derived assignment id, both closure digests the root derives through its committed history and the ClosureProposer, and the root records around it (each acknowledgement an Ack and its Boundary, as the production VR path emits them) -> StakeCustody.reserveNative and applyRootRecords verbatim, then the next native reservation (XRepoNativeClosure.t.sol)"},
     {"producer": "bft-core", "contracts": "test/p85/fixtures/xrepo-genesis-input.json", "bftCore": ["xrepo/testdata/genesis/contracts-genesis.json"],
      "pair": "pos-relayer genesis --out-contracts (genesis assignment id of the FULL configuration, identities) -> script/P85Genesis.s.sol (XRepoGenesis.t.sol)"},
     {"producer": "bft-core", "contracts": "test/p85/fixtures/evidence-digest-corpus-go-v1.json", "bftCore": ["reference/sealevidence/testdata/evidence-digest-corpus-v1.json"],
