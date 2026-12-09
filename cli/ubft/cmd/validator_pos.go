@@ -927,6 +927,14 @@ func validatorPosPublishCmd(base *baseFlags) *cobra.Command {
 			if expectedResult != "" && !strings.EqualFold(common.Hash(rid).Hex(), expectedResult) {
 				return fmt.Errorf("%w: the open result differs from expected %s", ErrValidator, expectedResult)
 			}
+			// #1511 Part C: under standing consent the election takes no possession proofs and no finalizeCandidate (both revert,
+			// ElectionPolicy BadPossession(0)); the elected roster is published from the standing consents, so there is nothing to send
+			if standing, err := ch.vr.StandingEnabled(ctx); err != nil {
+				return err
+			} else if standing {
+				fmt.Fprintln(w, "no election transactions: the registry runs standing consent, whose elections are published without possession proofs")
+				return nil
+			}
 			if asParticipant {
 				if memberID == 0 {
 					memberID, _, err = findID(ctx, v, ch, s.From())

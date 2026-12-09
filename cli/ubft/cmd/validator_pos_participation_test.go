@@ -9,6 +9,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 )
@@ -87,6 +88,18 @@ func TestPosPublishParticipateSendsNothingForALeavingIdentity(t *testing.T) {
 			require.Zero(t, chain.Sends(), out)
 		})
 	}
+	// #1511 Part C: the election refuses proofs and finalizeCandidate under standing consent, so every member and relay sends nothing and
+	// exits 0 (the container's loop reports it once instead of failing every poll)
+	t.Run("standing consent", func(t *testing.T) {
+		chain, home, args := setup(t, func(*vrfake.Position) {})
+		chain.EnableStanding(3, vrword.Word{0x5a})
+		for _, mode := range [][]string{args, {"pos-publish"}} {
+			out, err := runValidator(t, home, mode...)
+			require.NoError(t, err, out)
+			require.Contains(t, out, "no election transactions: the registry runs standing consent")
+		}
+		require.Zero(t, chain.Sends())
+	})
 	t.Run("a bonded member passes the gate", func(t *testing.T) {
 		chain, home, args := setup(t, func(*vrfake.Position) {})
 		out, err := runValidator(t, home, args...)
