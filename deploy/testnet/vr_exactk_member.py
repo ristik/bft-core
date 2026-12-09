@@ -122,6 +122,17 @@ def quorum_facts(k_weights, j_weights, running):
             'J': {'live': live_j, 'weight': j, 'threshold': threshold(j_weights), 'belowThreshold': j < threshold(j_weights)}}
 
 
+def stop_arrangement(k_weights, j_weights, running, stopped):
+    """One stall sample's stop arrangement: over the entities whose shard service is up (`running`), which weight each committee still has against
+    its own request threshold, and which of the stopped services are down. The sample's `stops` is what the stage asserts on; `line` is the log line."""
+    facts = quorum_facts(k_weights, j_weights, running)
+    facts['shardServices'] = {'running': sorted(running), 'stopped': [i for i in stopped if i not in running],
+                              'unexpectedlyDown': sorted((set(k_weights) | set(j_weights)) - set(running) - set(stopped))}
+    facts['line'] = (f'K {facts["K"]["weight"]} of {sum(k_weights.values())} (threshold {facts["K"]["threshold"]}), '
+                     f'J {facts["J"]["weight"]} of {sum(j_weights.values())} (threshold {facts["J"]["threshold"]})')
+    return {'stops': facts, 'line': facts['line']}
+
+
 def stall_facts(rosters, k_weights, stopped):
     """What the arrangement shows, for the evidence: the weight each roster and K have left with `stopped` down, their thresholds, and whether
     J is below its own (as intended) while K is at or above its own (so that only the Freeze can explain K's EVM not certifying)."""
@@ -400,16 +411,10 @@ class MemberChange(vr_exactk.ExactK):
         return {int(name[5:]) for name in services if name.startswith('shard') and name[5:].isdigit()}
 
     def stop_sample(self):
-        """One stall sample's stop arrangement, read in the same instant as the EVM height: the shard services that run, J's live weight against
-        its request threshold and K's against its own."""
+        """One stall sample's stop arrangement, read in the same instant as the EVM height: the shard services that run now, and both sides of
+        the arrangement over them."""
         running = self.running_shards(self.r.compose('ps', '--services', '--status', 'running').split())
-        facts = quorum_facts(self.stall_k, self.stall_j, running)
-        facts['shardServices'] = {'running': sorted(running),
-                                  'stopped': [i for i in self.stopped if i not in running],
-                                  'unexpectedlyDown': sorted((set(self.stall_k) | set(self.stall_j)) - running)}
-        facts['line'] = (f'K {facts["K"]["weight"]} of {sum(self.stall_k.values())} (threshold {facts["K"]["threshold"]}), '
-                         f'J {facts["J"]["weight"]} of {sum(self.stall_j.values())} (threshold {facts["J"]["threshold"]})')
-        return facts
+        return stop_arrangement(self.stall_k, self.stall_j, running, self.stopped)
 
     def root_node_of(self, entity, second=None):
         """Entity `entity`'s root node id: a genesis member's or a joiner's own."""

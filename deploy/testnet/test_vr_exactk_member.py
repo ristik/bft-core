@@ -133,6 +133,24 @@ class Samples(unittest.TestCase):
         self.assertTrue(m.quorum_facts(k, j, {1, 2, 5})['J']['belowThreshold'])
 
 
+class Arrangement(unittest.TestCase):
+    """The sample the stage stores in the window and asserts on: the arrangement has to be under `stops` (the stage reads `s['stops']`), name the
+    services that run and those that are down unexpectedly, and state both sides."""
+
+    def test_the_sample_carries_the_arrangement_under_stops(self):
+        sample = m.stop_arrangement(Samples.K, Samples.J, {1, 2, 5}, [3, 4, 6])
+        self.assertEqual(sorted(sample), ['line', 'stops'])
+        self.assertTrue(sample['stops']['K']['hasQuorum'])
+        self.assertTrue(sample['stops']['J']['belowThreshold'])
+        self.assertEqual(sample['stops']['shardServices'], {'running': [1, 2, 5], 'stopped': [3, 4, 6], 'unexpectedlyDown': []})
+        self.assertIn('K 3 of 5', sample['line'])
+
+    def test_a_service_down_that_was_not_stopped_is_named(self):
+        sample = m.stop_arrangement(Samples.K, Samples.J, {1, 2}, [3, 4, 6])
+        self.assertEqual(sample['stops']['shardServices']['unexpectedlyDown'], [5])
+        self.assertFalse(sample['stops']['K']['hasQuorum'])
+
+
 class Guard(unittest.TestCase):
     """The rehearsed guard (rehearse.Rehearsal.vr_exactk_member): the packaged generation now runs the automatic exact recovery with a 240-unit
     deadline (#1576), about 120 s at the observed rate, which would fire inside this stage's stall window and spend the one recovery first."""
