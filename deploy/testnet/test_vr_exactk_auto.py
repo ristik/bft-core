@@ -192,18 +192,23 @@ class HealthyAck(unittest.TestCase):
 
     def test_the_record_gives_the_age_and_both_h_rounds(self):
         facts = p.ack_progress(ACK)
-        self.assertEqual((facts['pH'], facts['hRound'], facts['derivedHRound']), (1560, 1576, 1576))
+        self.assertEqual((facts['pH'], facts['hRound'], facts['hAnchor']), (1560, 1576, 1576))
         self.assertEqual(facts['age'], 220)
+
+    def test_a_switch_that_burned_rounds_between_the_endpoint_and_its_frame_is_reported(self):
+        # live, the Ack's HRound is the endpoint's own round and First - 1 the successor frame's anchor, 29 rounds apart
+        burned = {**ACK, 'data': ACK['data'][:1] + ['0x' + f'{1547:064x}'] + ACK['data'][2:]}
+        facts = p.ack_progress(burned)
+        self.assertEqual((facts['hRound'], facts['hAnchor'], facts['switchRounds']), (1547, 1576, 29))
 
     def test_a_record_without_offsets_is_refused(self):
         with self.assertRaises(ValueError):
             p.ack_progress({'index': 1, 'progress': 5, 'data': ['0x' + '00' * 32] * 3})
 
-    def test_a_measurement_the_roots_and_the_record_disagree_on_h_is_a_failure(self):
+    def test_a_measurement_is_usable_when_its_parts_are_there(self):
         facts = p.ack_progress(ACK) | {'name': 'baseline', 'epoch': 2, 'wallSeconds': 12.0, 'perturbed': False}
         self.assertEqual(p.measurement_problems(facts), [])
-        disagreeing = facts | {'derivedHRound': facts['derivedHRound'] + 4}
-        self.assertTrue(any('HRound' in problem for problem in p.measurement_problems(disagreeing)))
+        self.assertTrue(any('First - 1' in problem for problem in p.measurement_problems(facts | {'switchRounds': -1})))
 
     def test_an_unperformed_perturbation_is_a_failure(self):
         facts = p.ack_progress(ACK) | {'name': 'rootRestart', 'epoch': 3, 'wallSeconds': 20.0, 'perturbed': True,

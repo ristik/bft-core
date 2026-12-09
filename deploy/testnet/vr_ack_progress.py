@@ -40,14 +40,15 @@ PACKAGED_T_ACK = 240
 # --- pure parts (unit tested in test_vr_exactk_auto.py) -----------------------------------------------------------------------------------
 
 def ack_progress(record):
-    """A healthy acknowledgement's progress from H, from the record alone: the Ack carries the pending primary's `Offset` (word 2) and `First`
-    (word 3) and the record its own committed progress, so p_H = Offset - 1 (rootrecords.State.Ack). Returns the age, the primary's H round (word 1)
-    and the derived H round (First - 1) -- the two must agree, which is what ties the record to the roots' logged commit."""
+    """A healthy acknowledgement's progress from H, from the record alone: the Ack carries the pending primary's `HRound` (word 1), `Offset`
+    (word 2) and `First` (word 3) and the record its own committed progress, so p_H = Offset - 1 and the healthy age is progress - p_H
+    (rootrecords.State.Ack). `HRound` is the endpoint's own round and `First - 1` the successor frame's anchor for the same progress: they differ
+    by the rounds the epoch switch spent, none of which was progress."""
     data = [int(w, 16) for w in record['data']]
     if len(data) < 4:
         raise ValueError(f'the Ack carries {len(data)} words, not the pending handoff\'s round and offsets')
     p_h = data[2] - 1
-    return {'result': record['data'][0], 'hRound': data[1], 'derivedHRound': data[3] - 1, 'pH': p_h,
+    return {'result': record['data'][0], 'hRound': data[1], 'hAnchor': data[3] - 1, 'switchRounds': data[3] - 1 - data[1], 'pH': p_h,
             'ackProgress': record['progress'], 'age': record['progress'] - p_h}
 
 
@@ -58,8 +59,8 @@ def measurement_problems(measurement):
     for field in ('name', 'epoch', 'hRound', 'ackProgress', 'age', 'wallSeconds'):
         if measurement.get(field) is None:
             problems.append(f'no {field}')
-    if measurement.get('hRound') is not None and measurement.get('hRound') != measurement.get('derivedHRound'):
-        problems.append(f'the Ack\'s HRound is {measurement.get("hRound")}, its offsets imply {measurement.get("derivedHRound")}')
+    if measurement.get('switchRounds') is not None and measurement['switchRounds'] < 0:
+        problems.append(f'the Ack\'s First - 1 is {measurement["switchRounds"]} rounds before its own H round')
     if measurement.get('age') is not None and measurement['age'] < 0:
         problems.append(f'the acknowledgement is {measurement["age"]} progress units before H')
     if measurement.get('perturbed') and not measurement.get('perturbationDone'):
