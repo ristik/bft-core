@@ -98,6 +98,31 @@ class Replies(unittest.TestCase):
         self.assertIsNone(x.read_result({'jsonrpc': '2.0', 'id': 1, 'result': None}))
         self.assertEqual(x.read_result({'result': '0x5f'}), '0x5f')
 
+    BLOCK = {'hash': '0x' + 'ab' * 32, 'parentHash': '0x' + 'cd' * 32, 'number': '0x60'}
+
+    def test_only_null_is_an_absent_block(self):
+        self.assertIsNone(x.block_or_absent(None))
+        self.assertEqual(x.block_or_absent(self.BLOCK), self.BLOCK)
+        for bad in (False, '', [], {}, 0, 'null', {'number': '0x60', 'parentHash': self.BLOCK['parentHash']}, {'hash': self.BLOCK['hash'], 'parentHash': self.BLOCK['parentHash']},
+                    dict(self.BLOCK, number='60'), dict(self.BLOCK, hash='0x12')):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                x.block_or_absent(bad)
+
+    def test_a_height_is_a_hex_string(self):
+        self.assertEqual(x.parse_height('0x5f'), 95)
+        for bad in (None, False, '', 95, '5f', '0x', '0xzz', {}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                x.parse_height(bad)
+
+    def test_a_malformed_child_block_is_a_failed_probe(self):
+        e = x.ExactK.__new__(x.ExactK)
+        e.r = type('R', (), {'say': lambda self, t: None})()
+        for result in (False, '', [], {}, {'number': '0x60'}):
+            e.r.inner_reply = lambda url, method, params=(), result=result: {'result': result}
+            self.assertIsNone(e.observe_ack(1, 2, 3, {'number': '0x5f'}), repr(result))
+        e.r.inner_reply = lambda *a, **k: {'result': None}
+        self.assertIs(e.observe_ack(1, 2, 3, {'number': '0x5f'}), False)
+
     def test_the_stage_reads_the_whole_reply(self):
         e = x.ExactK.__new__(x.ExactK)
         e.r = type('R', (), {'say': lambda self, t: None})()

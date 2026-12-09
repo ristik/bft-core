@@ -22,6 +22,7 @@ BIN is `go build -o BIN ./deploy/testnet/checkpoint-evidence` from the same sour
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -53,6 +54,26 @@ def read_result(reply):
     if not isinstance(reply, dict) or 'error' in reply or 'result' not in reply:
         raise ValueError(f'not a successful JSON-RPC reply: {json.dumps(reply)[:160]}')
     return reply['result']
+
+
+def parse_height(result):
+    """An execution height from a `result`: a 0x-prefixed hex string, else a failed observation (ValueError)."""
+    if not isinstance(result, str) or re.fullmatch(r'0x[0-9a-fA-F]{1,16}', result) is None:
+        raise ValueError(f'not a block height: {json.dumps(result)[:80]}')
+    return int(result, 16)
+
+
+def block_or_absent(result):
+    """None for an explicit null result (no such block); the block for a well-formed block object (hash, parentHash and number present and well
+    formed); a ValueError, a failed observation, for any other result: false, an empty string, [], {} or a dict missing a field."""
+    if result is None:
+        return None
+    ok = (isinstance(result, dict) and isinstance(result.get('hash'), str) and re.fullmatch(r'0x[0-9a-fA-F]{64}', result['hash']) is not None
+          and isinstance(result.get('parentHash'), str) and re.fullmatch(r'0x[0-9a-fA-F]{64}', result['parentHash']) is not None)
+    if ok:
+        parse_height(result.get('number'))
+        return result
+    raise ValueError(f'not a block object: {json.dumps(result)[:120]}')
 
 
 def stop_set(weights, threshold):
@@ -252,7 +273,7 @@ class ExactK:
         return read_result(self.r.inner_reply(f'http://ureth{pod}:8545', method, params))
 
     def evm_block(self, pod):
-        return int(self.evm_call(pod, 'eth_blockNumber'), 16)
+        return parse_height(self.evm_call(pod, 'eth_blockNumber'))
 
     def run_helper(self, *args):
         done = subprocess.run([str(self.helper), *map(str, args)], text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
@@ -426,11 +447,11 @@ class ExactK:
         """True when the child of the Freeze parent is certified, False when a successful read found no such block, None when the probe failed."""
         height = int(frozen['number'], 16) + 1
         try:
-            block = self.evm_call(observer, 'eth_getBlockByNumber', [hex(height), False])
+            block = block_or_absent(self.evm_call(observer, 'eth_getBlockByNumber', [hex(height), False]))
         except Exception as error:
             self.r.say(f'  stall sample: child block read failed: {str(error)[-120:]}')
             return None
-        if not block:
+        if block is None:
             return False
         try:
             return True if self.rec.acknowledgement(observer, epoch, shard_epoch, frozen) is not None else None
