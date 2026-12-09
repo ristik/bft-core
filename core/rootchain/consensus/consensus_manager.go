@@ -192,8 +192,8 @@ type (
 		judgeHook    func(*abdrc.HandoffApprovalMsg) error
 		handoffMu    sync.Mutex
 		handoffPlans map[[32]byte]*pendingHandoff
-		// handoffIntent is the operator plan this validator holds for the leader to order a Prepare for: unsigned, naming no parent.
-		handoffIntent *abdrc.HandoffApprovalMsg
+		// handoffIntent is the unsigned plan this validator holds for the leader to order a Prepare.
+		handoffIntent *heldHandoffIntent
 		handoffReady  operatorReadiness
 		// handoffIntentGen counts the registrations of an intent (setHandoffIntent): a later cleanup of an intent it judged drops only that registration
 		handoffIntentGen uint64

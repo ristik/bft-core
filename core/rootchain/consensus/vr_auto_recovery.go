@@ -183,7 +183,7 @@ func (x *ConsensusManager) autoPlan(state *abdrc.StateMsg, age uint64) {
 	if x.autoRecoveryBeforeInstall != nil {
 		x.autoRecoveryBeforeInstall()
 	}
-	// installed only if the slot is still free for this attempt: an operator's intent registered meanwhile wins (#1576 review P2)
+	// Refuse any operator intent or equal or newer automatic intent registered during derivation.
 	if installed, err := x.installHandoffIntent(plan, true); err != nil || !installed {
 		return
 	}

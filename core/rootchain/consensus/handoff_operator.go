@@ -464,16 +464,20 @@ func (x *ConsensusManager) setHandoffIntent(plan abdrc.HandoffApprovalMsg) error
 	return err
 }
 
-// installHandoffIntent registers plan as the intent; with ifAbsent only while no intent for the plan's attempt is held, checked under the same
-// lock that installs it (the automatic recovery never replaces an operator's intent registered while it derived its own).
-func (x *ConsensusManager) installHandoffIntent(plan abdrc.HandoffApprovalMsg, ifAbsent bool) (bool, error) {
+type heldHandoffIntent struct {
+	abdrc.HandoffApprovalMsg
+	automatic bool
+}
+
+// installHandoffIntent registers plan under handoffMu. An automatic plan may only replace an older automatic intent.
+func (x *ConsensusManager) installHandoffIntent(plan abdrc.HandoffApprovalMsg, automatic bool) (bool, error) {
 	receiptContext, result, err := x.operatorReadinessTally(plan)
 	if err != nil {
 		return false, err
 	}
 	x.handoffMu.Lock()
 	defer x.handoffMu.Unlock()
-	if ifAbsent && x.handoffIntent != nil && x.handoffIntent.Attempt == plan.Attempt {
+	if automatic && x.handoffIntent != nil && (!x.handoffIntent.automatic || x.handoffIntent.Attempt >= plan.Attempt) {
 		return false, nil
 	}
 	if result.Root.Threshold != 0 && x.handoffIntent != nil && len(x.handoffIntent.Receipts) != 0 &&
@@ -486,7 +490,7 @@ func (x *ConsensusManager) installHandoffIntent(plan abdrc.HandoffApprovalMsg, i
 	cloned.CandidatePreimage = bytes.Clone(plan.CandidatePreimage)
 	cloned.Receipts = bytes.Clone(plan.Receipts)
 	cloned.PrimaryPoPs = bytes.Clone(plan.PrimaryPoPs)
-	x.handoffIntent = &cloned
+	x.handoffIntent = &heldHandoffIntent{HandoffApprovalMsg: cloned, automatic: automatic}
 	x.handoffIntentGen++
 	x.prefetchFactsForPlan(plan.CandidatePreimage)
 	return true, nil
@@ -514,7 +518,7 @@ func (x *ConsensusManager) pendingIntentGen(attempt uint64) (*abdrc.HandoffAppro
 	if x.handoffIntent == nil || x.handoffIntent.Attempt != attempt {
 		return nil, 0
 	}
-	cloned := *x.handoffIntent
+	cloned := x.handoffIntent.HandoffApprovalMsg
 	return &cloned, x.handoffIntentGen
 }
 
@@ -525,7 +529,7 @@ func (x *ConsensusManager) pendingIntent(attempt uint64) *abdrc.HandoffApprovalM
 	if x.handoffIntent == nil || x.handoffIntent.Attempt != attempt {
 		return nil
 	}
-	cloned := *x.handoffIntent
+	cloned := x.handoffIntent.HandoffApprovalMsg
 	return &cloned
 }
 

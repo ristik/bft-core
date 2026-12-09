@@ -351,13 +351,17 @@ func TestAutoRecoveryPlansAgainAfterAnAbort(t *testing.T) {
 	x := w.r.manager
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
-	idle := *parent.ShardState.Control
-	aborted := idle
+	idle := parent.ShardState.Control
+	x.autoRecoveryStep(ctx, w.committedAt(t, aged(t, idle, testAfter), parentHash), time.Now())
+	require.NotNil(t, x.pendingIntent(0), "the previous automatic plan is still held")
+
+	aborted := *idle
 	aborted.Phase, aborted.Attempt, aborted.VR = "aborted", 0, vrBytes(t, 2, 1)
 	parent.ShardState.Control = &aborted
 	x.autoRecoveryStep(ctx, w.committedAt(t, aged(t, &aborted, testAfter), parentHash), time.Now())
 	intent := x.pendingIntent(1)
 	require.NotNil(t, intent, "the next attempt is planned")
+	require.Nil(t, x.pendingIntent(0), "the newer automatic plan replaces the previous automatic plan")
 	_, ok := isRecoveryPlan(*intent)
 	require.True(t, ok)
 	records, err := x.handoffRecordsForRound(8, qc)
@@ -433,27 +437,46 @@ func TestAutoRecoveryPollDrainsWhileASwitchHoldsTheBarrier(t *testing.T) {
 
 // #1576 review P2: an operator's intent registered while the automatic policy derives its own plan is kept; the automatic plan is not installed.
 func TestAutoRecoveryNeverReplacesAnOperatorIntentRegisteredMeanwhile(t *testing.T) {
-	ctx := context.Background()
-	w := autoWorld(t, nil, 0)
-	x := w.r.manager
-	parentHash := bytes.Repeat([]byte{0x31}, 32)
-	_, parent := w.idleVRParent(t, parentHash)
-	var operatorPlan abdrc.HandoffApprovalMsg
-	x.autoRecoveryBeforeInstall = func() {
-		later := w.committedAt(t, parent.ShardState.Control, parentHash)
-		later.CommittedHead.Block.Round = 9 // planned at another committed round: another body for the same attempt
-		var err error
-		operatorPlan, err = x.planVRRecoveryAt(later)
-		require.NoError(t, err)
+	for _, tc := range []struct {
+		name                string
+		automatic, operator uint64
+	}{
+		{"same attempt", 0, 0},
+		{"newer operator attempt", 0, 1},
+		{"older operator attempt", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			w := autoWorld(t, nil, 0)
+			x := w.r.manager
+			parentHash := bytes.Repeat([]byte{0x31}, 32)
+			_, parent := w.idleVRParent(t, parentHash)
+			idle := parent.ShardState.Control
+			aborted := *idle
+			aborted.Phase, aborted.Attempt, aborted.VR = "aborted", 0, vrBytes(t, 2, 1)
+			controls := [2]*handoffstate.ControlState{idle, &aborted}
+			automatic := w.committedAt(t, aged(t, controls[tc.automatic], 6), parentHash)
+			autoPlan, err := x.deriveVRRecoveryAt(automatic)
+			require.NoError(t, err)
+			require.Equal(t, tc.automatic, autoPlan.Attempt)
+
+			var operatorPlan abdrc.HandoffApprovalMsg
+			x.autoRecoveryBeforeInstall = func() {
+				operator := w.committedAt(t, controls[tc.operator], parentHash)
+				operator.CommittedHead.Block.Round = 9 // the same attempt can have a different body at a later round
+				var err error
+				operatorPlan, err = x.planVRRecoveryAt(operator)
+				require.NoError(t, err)
+				require.Equal(t, tc.operator, operatorPlan.Attempt)
+			}
+			x.autoRecoveryStep(ctx, automatic, time.Now())
+			intent := x.pendingIntent(tc.operator)
+			require.NotNil(t, intent, "the operator's intent stands")
+			require.Equal(t, operatorPlan.Body, intent.Body)
+			require.NotEqual(t, autoPlan.Body, operatorPlan.Body, "premise: the two plans differ")
+			x.autoRecovery.mu.Lock()
+			defer x.autoRecovery.mu.Unlock()
+			require.Empty(t, x.autoRecovery.planned, "the automatic plan was not installed")
+		})
 	}
-	x.autoRecoveryStep(ctx, w.committedAt(t, aged(t, parent.ShardState.Control, 6), parentHash), time.Now())
-	intent := x.pendingIntent(0)
-	require.NotNil(t, intent)
-	require.Equal(t, operatorPlan.Body, intent.Body, "the operator's intent stands")
-	auto, err := x.deriveVRRecoveryAt(w.committedAt(t, parent.ShardState.Control, parentHash))
-	require.NoError(t, err)
-	require.NotEqual(t, auto.Body, operatorPlan.Body, "premise: the two plans differ")
-	x.autoRecovery.mu.Lock()
-	require.Empty(t, x.autoRecovery.planned, "the automatic plan was not installed")
-	x.autoRecovery.mu.Unlock()
 }
