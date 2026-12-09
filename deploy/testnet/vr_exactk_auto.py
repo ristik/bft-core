@@ -95,6 +95,12 @@ def ordered_rows(events):
     return event_rows(events, 'vr.recovery.ordered', ('round', 'attempt'))
 
 
+def switch_rows(events):
+    """The roots' in-process epoch switches: the epoch they leave, the one they join and the round the committed activation was reached at.
+    The recovery's Freeze commits just before its epoch switches, so the switch is an upper bound for a Freeze the watcher did not catch."""
+    return event_rows(events, 'root.epoch.switch', ('epoch', 'target', 'round', 'activation'))
+
+
 def followed_rows(events):
     """A root following the committed exact recovery to the Freeze."""
     return event_rows(events, 'vr.recovery.followed', ('round', 'attempt', 'phase'))
@@ -164,10 +170,9 @@ def milestones(anchors, due, prepare_round, freeze, recovery_h_round):
             'due': {'round': (due or {}).get('round'), 'age': (due or {}).get('age')},
             'prepare': {'round': prepare_round, 'age': age(prepare_round)},
             'freeze': {'round': freeze['round'] if freeze else None, 'age': age(freeze['round']) if freeze else None,
-                       'lastStagedRound': freeze.get('lastStagedRound') if freeze else None,
-                       'resolution': 'the staged candidate leaves staging at the Freeze; bracketed to one watcher sample'},
+                       'source': freeze.get('source') if freeze else None},
             'recoveryH': {'round': recovery_h_round, 'ageByRound': age(recovery_h_round), 'age': None,
-                          'source': 'the RecoveryAck record: recoveryOffset - j.Offset'},
+                          'source': 'the RecoveryAck record: recoveryOffset - j.Offset, and its own HRound for the round reading'},
             'ack': {'round': None, 'age': None, 'source': 'the RecoveryAck record: progress - (j.Offset - 1)'}}
 
 
@@ -319,18 +324,27 @@ class AutoExactK(ExactK):
         recovery_h = handoff_commits(everything, recovery_epoch)
         recovery_h_round = min(recovery_h, default=None) if recovery_h else None
         first_due = min(due, key=lambda d: d['round']) if all(isinstance(d.get('round'), int) for d in due) and due else None
-        freeze = freeze_bracket(stall['stagedWatch'], ordered_round)
+        bracket = freeze_bracket(stall['stagedWatch'], ordered_round)
+        switch = min((s for s in switch_rows(everything) if s.get('target') == recovery_epoch and isinstance(s.get('round'), int)),
+                     key=lambda s: s['round'], default=None)
+        # the Freeze itself is logged by nothing: the watcher brackets the staged candidate leaving staging when it catches it, and the cast
+        # that follows the Freeze's commit is the epoch switch, so its round is an upper bound
+        freeze = ({**bracket, 'source': 'the staged candidate left staging: bracketed by the watcher to one sample'}
+                  if bracket else
+                  ({'round': switch['round'], 'source': "the recovery epoch's switch, at or just after the Freeze's commit"} if switch else None))
         facts = {'tAck': self.t_ack, 'epochs': {'primary': target, 'recovery': recovery_epoch},
                  'hRoundsFromCommits': handoff_commits(everything, target), 'recoveryHRounds': recovery_h,
                  'hRoundFromDue': h_round_from_due(due),
                  # H's own round from the record is authoritative; the due events' round - age is the same frame, a round or two late
                  'hAnchor': None, 'prepareRound': ordered_round, 'recoveryHRound': recovery_h_round, 'freeze': freeze,
+                 'stagedBracket': bracket, 'switch': switch,
                  'due': due, 'endorsed': endorsed, 'ordered': ordered, 'followed': followed_rows(everything),
                  'staged': None, 'milestones': None, 'incumbents': sorted(digits)}
         (ev / 'auto.json').write_text(json.dumps(facts, indent=1) + '\n')
         r.say(f'  automatic recovery: due on {len(due)} roots at age {sorted({d["age"] for d in due if isinstance(d.get("age"), int)})} '
               f'against T_ack {self.t_ack}; Prepare ordered at round {ordered_round}, Freeze '
-              f'{"bracketed at round " + str(freeze["round"]) if freeze else "not bracketed"}, H at round {recovery_h_round}; '
+              f'{"at round " + str(freeze["round"]) + " (" + freeze["source"] + ")" if freeze else "not observed"}, H at round '
+              f'{recovery_h_round}; '
               f'{len(endorsed)} automatic endorsements')
         problems = auto_problems(facts, self.t_ack, self.genesis_roots)
         r.expect(not problems, 'the recovery came from the roots\' own policy: due on every incumbent at T_ack, endorsed without an operator, and '
@@ -355,7 +369,8 @@ class AutoExactK(ExactK):
         r, ev = self.r, self.ev
         anchors = self.ack_anchors(stall['result'])
         auto = stall.get('auto') or {}
-        marks = milestones(anchors, (auto.get('due') or [{}])[0], auto.get('prepareRound'), auto.get('freeze'), auto.get('recoveryHRound'))
+        marks = milestones(anchors, (auto.get('due') or [{}])[0], auto.get('prepareRound'), auto.get('freeze'), anchors['recoveryHRound'])
+        marks['recoveryH']['committedRound'] = auto.get('recoveryHRound')
         marks['H']['endpointRound'] = min(auto.get('hRoundsFromCommits') or [None])
         marks['recoveryH']['age'] = recovery_age(anchors)
         marks['ack']['age'] = ack_age(anchors)

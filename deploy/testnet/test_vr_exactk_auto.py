@@ -54,9 +54,13 @@ class Deadline(unittest.TestCase):
     def test_due_events_that_disagree_on_h_yield_none(self):
         self.assertIsNone(a.h_round_from_due(a.due_rows([due(1800, 240), due(1802, 250)])))
 
+    def test_switches_name_the_epoch_they_leave_and_join(self):
+        rows = a.switch_rows([{'event': 'root.epoch.switch', 'epoch': 2, 'target': 3, 'round': 694, 'activation': 'ab'}])
+        self.assertEqual((rows[0]['epoch'], rows[0]['target'], rows[0]['round']), (2, 3, 694))
+
     def test_milestones_are_progress_units_from_the_records_anchor(self):
         anchors = a.recovery_anchors(RECOVERY_ACK)      # hAnchor 1576
-        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, 1816, {'round': 1818, 'lastStagedRound': 1816}, 1862)
+        marks = a.milestones(anchors, {'round': 1800, 'age': 240}, 1816, {'round': 1818, 'source': 'test'}, 1862)
         self.assertEqual(marks['H']['round'], 1576)
         self.assertEqual(marks['due']['age'], 240)
         self.assertEqual(marks['prepare']['age'], 240)
