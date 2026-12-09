@@ -31,7 +31,7 @@ One fixture set, the contracts' own published election result (`publication.json
 | `testdata/custody-view.json` | contracts (`XRepoRecords.t.sol`) | Custody's state after applying those records verbatim, as custody reports it |
 | `testdata/go-retirement.json` | bft-core (`XREPO_UPDATE=1 go test ./xrepo`) | The acknowledged history (Closure of G, Ack, Closure of J) followed by the **Retirements** of identities 1 and 2, whose reference digests are the evmassign model (`evmassign.ExposureID`/`ExposureChainStep`) of custody's exposure-chain storage word, which a root reads from custody's storage proof, with the registry's closed epoch of each record; and two conflicting scheme 2 root votes of identity 1's root key in J's epoch, built by the root's statement derivation (`types.DomainBoundStatement`) and signed by the root's signer |
 | `testdata/go-rotation-evidence.json` | bft-core (`XREPO_UPDATE=1 go test ./xrepo`) | Conflicting scheme 2 root votes, built by the root's statement derivation and signed by the root's signer with the contracts' test scalars, for their rotation scenario: identity 2's old key in the old epoch, its new (staged, Ack-activated) key in the new epoch, and the old key in the new epoch |
-| `testdata/go-native-closure.json` | bft-core (`XREPO_UPDATE=1 go test ./xrepo -run NativeClosure`) | A validator-registry native repair output after a removal that changes the retained identities' quantized weights: the assignment id the root's committed history names (its result-derived key) and both closure digests the ClosureProposer derives over the retained identities, with the five root records around it (closures of the genesis and the primary, the two Acks, the later closure of the native assignment) |
+| `testdata/go-native-closure.json` | bft-core (`XREPO_UPDATE=1 go test ./core/rootchain/consensus/storage -run XRepoNativeClosure`) | A validator-registry native repair output after a removal that changes the retained identities' quantized weights: the candidates are the registry's own projections (`vrhandoff.UnsignedCandidate`), the acknowledgements are the production VR acknowledgement (`posStep.ackVR`, so each is an Ack and its Boundary), and the assignment id and both closure digests are the root's committed history's (its result-derived key) and the ClosureProposer's over the retained identities, with the seven root records around it (closures of the genesis, the primary and the native assignment, and the two Ack + Boundary acknowledgements) |
 | `testdata/genesis/contracts-genesis.json` | bft-core (`XREPO_UPDATE=1 go test ./cli/ubft/cmd -run ContractsGenesisInput`) | What `ubft pos-relayer genesis --out-contracts` writes for the committed plan, trust base and FULL shard configuration |
 
 Tests here: `xrepo/consistency_test.go`, `xrepo/retirement_test.go`, `xrepo/rotation_evidence_test.go`, `xrepo/native_closure_test.go` and `cli/ubft/cmd/pos_relayer_xrepo_test.go`. Tests there: `test/p85/XRepoRecords.t.sol`
@@ -42,9 +42,11 @@ SealRegistry round and applied by custody verbatim; the retired identity's lot i
 historical exposure, the clean lot matures and is claimed, and after settlement the held lot matures less its penalty and is claimed)
 and `test/p85/XRepoRotationEvidence.t.sol` (custody activates a staged root key with an Ack and the owner changes; the Go-signed
 pairs are charged to the old key's earlier exposure and the new key's later one, and the old key in the new epoch is refused).
-`test/p85/XRepoNativeClosure.t.sol` reserves the elected primary of the native-closure file, applies the file's records verbatim,
-reserves the native output through the real `reserveNative`, asserts the native assignment closes and the cursor advances, reserves
-once more and refuses a one-byte change of the closure.
+`test/p85/XRepoNativeClosure.t.sol` reserves the elected primary of the native-closure file, applies the file's seven records verbatim
+(each acknowledgement is the Ack and its Boundary), reserves the native output through the real `reserveNative`, asserts the native
+assignment closes and the cursor advances, reserves once more and refuses a one-byte change of the closure. The records are produced by
+`core/rootchain/consensus/storage/xrepo_native_closure_test.go`, which drives the registry's projection and the production VR
+acknowledgement; `xrepo/native_closure_test.go` states the file's claims custody relies on.
 
 ## Coverage
 
