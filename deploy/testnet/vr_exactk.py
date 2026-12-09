@@ -135,11 +135,31 @@ def numeric_fields(status, *, needle='round'):
     return out
 
 
+def last_vote_round(log_text):
+    """The round of the last `signed vote` line of a root's JSON log (what a root certifying rounds writes), or None."""
+    found = None
+    for line in log_text.splitlines():
+        if '"signed vote"' not in line:
+            continue
+        try:
+            round_ = json.loads(line[line.index('{'):]).get('round')
+        except ValueError:
+            continue
+        if isinstance(round_, int):
+            found = round_
+    return found
+
+
 def stall_summary(samples):
-    """What a stall window shows, from its samples: each is {'t', 'roots': {i: status | None}, 'evmBlock', 'ack'}. Observation only."""
+    """What a stall window shows, from its samples: each is {'t', 'roots': {i: status | None}, 'votes': {i: last signed-vote round | None},
+    'evmBlock', 'ack'}. Observation only."""
     first_round, last_round = {}, {}
     epochs = set()
     for s in samples:
+        for i, round_ in (s.get('votes') or {}).items():
+            if round_ is not None:
+                first_round.setdefault((i, 'signedVoteRound'), round_)
+                last_round[(i, 'signedVoteRound')] = round_
         for i, status in s['roots'].items():
             if status is None:
                 continue
@@ -154,7 +174,8 @@ def stall_summary(samples):
             'activeEpochs': sorted(epochs), 'evmBlocks': [blocks[0], blocks[-1]] if blocks else None,
             'evmAdvanced': bool(blocks) and blocks[-1] > blocks[0], 'acknowledged': any(s.get('ack') for s in samples),
             # nothing progresses until someone acts: neither the roots' rounds nor anything else moves
-            'finding': not advanced}
+            'finding': not advanced,
+            'committeeEpochs': 'the status of each root names its active epoch; the committee of that epoch is in stall-window.json under committee'}
 
 
 # --- the stage -----------------------------------------------------------------------------------------------------------------------------
@@ -282,6 +303,9 @@ class ExactK:
         frozen = {'hash': frozen['hash'], 'number': frozen['number']}
 
         # 2. the stall window: observation only
+        trust2 = ev / 'trust-base-epoch2.json'
+        trust2.write_bytes(rec.fetch(f'root{observer}', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', '2'))
+        j_roots = sorted(n['nodeId'] for n in json.loads(trust2.read_text())['rootNodes'])
         j_shard_epoch = old['shardEpoch'] + 1
         samples = self.observe_window(observer, transport, target, j_shard_epoch, frozen, result)
         summary = stall_summary(samples)
@@ -294,15 +318,14 @@ class ExactK:
         logs = self.logs()
         (ev / 'stall-window.json').write_text(json.dumps({
             'epoch': target, 'result': result, 'stoppedShards': stopped, 'summary': summary, 'samples': samples,
-            'custody': after_stall, 'rootLogLines': {f'root{i}': lines[-120:] for i, lines in logs.items()},
+            'custody': after_stall, 'committee': {'rootEpoch2': j_roots, 'genesisK': sorted(genesis_roots), 'sameMembership': j_roots == sorted(genesis_roots)},
+            'rootLogLines': {f'root{i}': lines[-120:] for i, lines in logs.items()},
             'note': 'observation only: the stage adds no timer and asks nothing of the roots during the window'}, indent=1) + '\n')
         r.say(f'  stall window: roots advance={summary["rootsAdvance"]} ({", ".join(summary["rootRoundFieldsAdvanced"][:4])}), active epochs {summary["activeEpochs"]}, '
               f'EVM blocks {summary["evmBlocks"]}, acknowledged={summary["acknowledged"]}, FINDING (nothing progresses)={summary["finding"]}')
         self.mark('stall-observed')
 
         # 3. the operator asks for the exact recovery
-        trust2 = ev / 'trust-base-epoch2.json'
-        trust2.write_bytes(rec.fetch(f'root{observer}', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', '2'))
         plan = self.ask_recovery(transport, trust2)
         (ev / 'recovery-plan.json').write_bytes(plan)
         self.mark('recovery-endorsed')
@@ -351,6 +374,7 @@ class ExactK:
         while True:
             now = time.monotonic() - started
             roots = {i: r.q3_status(i, transport) for i in self.members}
+            votes = {i: last_vote_round(rec.dc('logs', '--no-color', '--since', '12s', f'root{i}', check=False).stdout) for i in self.members}
             try:
                 ack = rec.acknowledgement(observer, epoch, shard_epoch, frozen) is not None
             except Exception as error:
@@ -360,8 +384,8 @@ class ExactK:
                 block = self.evm_block(observer)
             except Exception:
                 block = None
-            samples.append({'t': round(now, 1), 'utc': utc(), 'roots': roots, 'evmBlock': block, 'ack': ack})
-            r.say(f'  stall +{now:5.0f} s: EVM block {block}, root epochs {sorted({(s or {}).get("activeEpoch") for s in roots.values()}, key=str)}, acknowledged {ack}')
+            samples.append({'t': round(now, 1), 'utc': utc(), 'roots': roots, 'votes': votes, 'evmBlock': block, 'ack': ack})
+            r.say(f'  stall +{now:5.0f} s: EVM block {block}, root rounds {sorted(v for v in votes.values() if v)[-1:]}, root epochs {sorted({(s or {}).get("activeEpoch") for s in roots.values()}, key=str)}, acknowledged {ack}')
             if now + STALL_EVERY > STALL_WINDOW:
                 return samples
             time.sleep(STALL_EVERY)

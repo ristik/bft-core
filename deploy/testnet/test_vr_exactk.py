@@ -31,6 +31,16 @@ class Stall(unittest.TestCase):
         still = [dict(m, roots={1: {'activeEpoch': 2, 'round': 10}}) for m in moving]
         self.assertTrue(x.stall_summary(still)['finding'])
 
+    def test_last_vote_round_reads_the_json_log(self):
+        log = '\n'.join(['t {"message":"signed vote","round":7}', 't {"message":"other","round":99}', 't {"message":"signed vote","round":8}', 'garbage {x'])
+        self.assertEqual(x.last_vote_round(log), 8)
+        self.assertIsNone(x.last_vote_round('nothing'))
+
+    def test_summary_counts_voting_roots_as_progress(self):
+        s = x.stall_summary([{'t': 0, 'roots': {1: {'activeEpoch': 2}}, 'votes': {1: 10}, 'evmBlock': 7, 'ack': False},
+                             {'t': 15, 'roots': {1: {'activeEpoch': 2}}, 'votes': {1: 40}, 'evmBlock': 7, 'ack': False}])
+        self.assertTrue(s['rootsAdvance'] and not s['finding'])
+
     def test_numeric_fields_reads_nested_rounds_only(self):
         self.assertEqual(x.numeric_fields({'round': 3, 'flag': True, 'switch': {'targetRound': 9, 'phase': 'running'}, 'epoch': 4}),
                          {'round': 3, 'switch.targetRound': 9})
