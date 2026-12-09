@@ -4521,6 +4521,10 @@ class StagingKnobs(unittest.TestCase):
             self.assertEqual(entry[entry.index('--vr-recovery-after') + 1], '240')
             self.assertEqual(entry[entry.index('--vr-recovery-after') + 1], str(generate.TESTNET_VR_RECOVERY_AFTER))
             self.assertNotIn('--vr-recovery-after', plain[f'root{i}']['entrypoint'])
+        off = self.topo(vr_pos=True, vr_recovery_after=0)['services']
+        for i in range(1, 5):
+            entry = off[f'root{i}']['entrypoint']
+            self.assertEqual(entry[entry.index('--vr-recovery-after') + 1], '0', 'a generation-wide explicit zero (the manual exact-K lane)')
     def test_vr_authorities_and_archive_execution_stay_in_their_pod(self):
         cfg = self.topo(vr_pos=True, utb='0x' + 'aa' * 32, port_offset=1000,
                         vr_authority_follow='http://127.0.0.2:8002', vr_paired_activation='http://127.0.0.2:8002', rpc_bind='127.0.0.2',

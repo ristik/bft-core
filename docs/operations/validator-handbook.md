@@ -898,7 +898,8 @@ without an operator, once a progress deadline has passed.
   canonical root progress units (about one per root round). The built-in
   default is 1200, a trial value for 10 s EVM blocks: about 10 minutes at
   about 2 rounds/s. The testnet packages pass 240, a trial value for 1 s EVM
-  blocks: about 2 minutes. Both are to be settled by measurement. `0` turns
+  blocks: about 2 minutes (`generate.py --vr-recovery-after`; the manual exact-K
+  rehearsal generation uses `0`). Both are to be settled by measurement. `0` turns
   the automation off. The value is policy only: block validity, voting,
   replay and the protocol tuple never read it.
 - **One value per generation.** Every root of a generation should use the same

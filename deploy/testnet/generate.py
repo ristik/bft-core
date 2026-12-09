@@ -350,7 +350,7 @@ def check_shipped_ureth_flags(compose, path, n):
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
-             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False):
+             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False, vr_recovery_after=TESTNET_VR_RECOVERY_AFTER):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
@@ -386,7 +386,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         if vr_pos:
             # Only the possession-proof endpoint and its own credential reach the root.
             root_mounts.append(f'./validator{i}/auth/pop:/pop:ro')
-            root_flags += ['--vr-recovery-after', str(TESTNET_VR_RECOVERY_AFTER),
+            root_flags += ['--vr-recovery-after', str(vr_recovery_after),
                 '--vr-deployment', '/network/vr-deployment.json', '--pos-evm-rpc', f'http://{execution}:8545',
                 '--vr-evm-authority-socket', '/pop/pop.sock', '--vr-evm-authority-credential', '/pop/pop.cred',
                 '--vr-shard-rpc', f'http://{operator_rpc.listen(rpc_bind, operator_rpc.SHARD_PORT)}',
@@ -531,6 +531,9 @@ def main():
     p.add_argument('--offline-validation',action='store_true',help='native ceremony with fixture images; output CANNOT be deployed')
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--vr-pos',action='store_true',help='VR/P85 with the #1215 sixteen-seat profile, four genesis validators and UTB')
+    p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
+                   f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
+                   'manual vr-exactk-recover stage requires: its operator request must find the one recovery unused)')
     p.add_argument('--vr-fresh-measurement',dest='fresh_measurement',type=Path,help='independent #1215 hook measurement for the pinned release')
     p.add_argument('--vr-freeze-commit-release-digest',help='genesis release digest for root Freeze/Commit expiry (epoch 1)')
     p.add_argument('--pos-contracts',type=Path,help='a clean unicity-pos-contracts checkout at the pinned commit (needs forge on PATH)')
@@ -572,6 +575,7 @@ def main():
                    'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); on by default for --vr-pos')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
     a=p.parse_args()
+    if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
     if a.pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION:
         p.error('revision 4 requires --vr-pos for standing consent; standalone --pos is unsupported')
     if a.pos_cadence_rounds is None:
@@ -775,7 +779,7 @@ def main():
                 utb_protocol_pin=protocol_pin,vr_standing=vr_standing,
                 require_certified_block_interval=bool(certified_interval_flags),
                 root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),block_interval_ms=a.block_interval_ms,
-                vr_pos=a.vr_pos,vr_authority_follow=vr_authority_follow,vr_paired_activation=vr_paired_activation,captcha_secret_file=secret,public_p2p_ip=a.public_p2p_ip)
+                vr_pos=a.vr_pos,vr_recovery_after=a.vr_recovery_after,vr_authority_follow=vr_authority_follow,vr_paired_activation=vr_paired_activation,captcha_secret_file=secret,public_p2p_ip=a.public_p2p_ip)
             boot=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,**topology_options))
             utb_protocol.check_compose(boot, protocol_pin, a.validators)
             write(out/'compose.yaml',boot)
@@ -1013,7 +1017,7 @@ def main():
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
             'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':shard_t2_ms},
-            **({'vr_recovery_after':TESTNET_VR_RECOVERY_AFTER} if vr_info else {}),
+            **({'vr_recovery_after':a.vr_recovery_after} if vr_info else {}),
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
                     'aggregator':a.utb_aggregator,
                     **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0]}
