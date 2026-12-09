@@ -35,12 +35,16 @@ class Events(unittest.TestCase):
         endorsed = a.endorsed_rows([{'event': 'vr.recovery.endorsed', 'round': 101, 'age': 241, 'source': 'companion'}])
         self.assertEqual(endorsed[0]['source'], 'companion')
 
-    def test_handoff_commits_reads_the_ordered_round_of_the_committed_record(self):
-        events = [{'event': 'root.handoff.outcome', 'phase': 'committed', 'outcome': 'commit', 'rootEpoch': 3, 'rootRound': 1846},
-                  {'event': 'root.handoff.outcome', 'phase': 'committed', 'outcome': 'commit', 'rootEpoch': 2, 'rootRound': 956},
-                  {'event': 'root.handoff.outcome', 'phase': 'lapsed', 'rootEpoch': 3, 'rootRound': 1800}]
-        self.assertEqual(a.handoff_commits(events, 3), [1846])
-        self.assertEqual(a.handoff_commits(events, 2), [956])
+    def test_handoff_commits_reads_the_outcome_of_the_epoch_the_handoff_leaves(self):
+        events = [{'event': 'root.handoff.outcome', 'phase': 'committed', 'outcome': 'commit', 'rootEpoch': 1, 'rootRound': 422},
+                  {'event': 'root.handoff.outcome', 'phase': 'committed', 'outcome': 'commit', 'rootEpoch': 2, 'rootRound': 692},
+                  {'event': 'root.handoff.outcome', 'phase': 'lapsed', 'rootEpoch': 2, 'rootRound': 600}]
+        self.assertEqual(a.handoff_commits(events, 2), [422])
+        self.assertEqual(a.handoff_commits(events, 3), [692])
+
+    def test_a_handoff_that_never_committed_is_not_counted(self):
+        self.assertEqual(a.handoff_commits([{'event': 'root.handoff.outcome', 'phase': 'committed', 'outcome': 'abort', 'rootEpoch': 2,
+                                             'rootRound': 5}], 3), [])
 
 
 class Deadline(unittest.TestCase):
@@ -130,8 +134,9 @@ class Problems(unittest.TestCase):
     def test_a_record_that_disagrees_with_the_due_events_on_h_is_a_failure(self):
         self.assertTrue(any('imply H' in p for p in a.auto_problems({**self.GOOD, 'hRound': 1500}, 240, ['n1', 'n2'])))
 
-    def test_an_acknowledgement_without_positive_progress_is_a_failure(self):
-        self.assertTrue(any('positive progress' in p for p in a.auto_problems({**self.GOOD, 'ackAge': -1}, 240, ['n1', 'n2'])))
+    def test_the_acknowledgement_age_is_not_the_policys_to_assert(self):
+        # the record's own age is asserted after the recovery concludes, not here
+        self.assertEqual(a.auto_problems({**self.GOOD, 'ackAge': None}, 240, ['n1', 'n2']), [])
 
 
 class Staged(unittest.TestCase):
@@ -148,6 +153,16 @@ class Staged(unittest.TestCase):
 
     def test_an_attempt_that_never_staged_has_no_bracket(self):
         self.assertIsNone(a.freeze_bracket(self.SAMPLES, 7))
+
+    def test_the_earlier_run_of_the_same_attempt_is_dropped_by_its_round(self):
+        # a root may still report the previous epoch's staged candidate under the same attempt number: only the run at or after the Prepare is
+        # the recovery's
+        samples = [{'wall': 0.0, 'attempt': 0, 'round': 421}, {'wall': 3.0, 'attempt': 0, 'round': 446},
+                   {'wall': 6.0, 'attempt': 0, 'round': 687}, {'wall': 9.0, 'attempt': 0, 'round': 689},
+                   {'wall': 12.0, 'attempt': None, 'round': 691}]
+        bracket = a.freeze_bracket(samples, 0, 680)
+        self.assertEqual((bracket['lastStagedRound'], bracket['afterRound'], bracket['seconds']), (689, 691, 3.0))
+        self.assertEqual(a.freeze_bracket(samples, 0)['lastStagedRound'], 689)
 
 
 ACK = {'index': 7, 'id': '0x' + '55' * 32, 'kind': 2, 'progress': 1780,

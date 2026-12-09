@@ -101,10 +101,10 @@ def followed_rows(events):
 
 
 def handoff_commits(events, epoch):
-    """The committed handoff rounds of root epoch `epoch`, one per root that logged it (the record's own `rootRound`, the round the control was
-    ordered at)."""
+    """The committed handoff that activates root epoch `epoch`: the rounds its control was ordered at, one per root that logged it. The outcome
+    event names the epoch the handoff leaves (`rootEpoch`, the control's own epoch), so the handoff into `epoch` is the outcome of `epoch - 1`."""
     rows = event_rows(events, 'root.handoff.outcome', ('phase', 'rootRound', 'rootEpoch', 'outcome'))
-    return sorted({r['rootRound'] for r in rows if r['rootEpoch'] == epoch and r['phase'] == 'committed' and r['outcome'] == 'commit'
+    return sorted({r['rootRound'] for r in rows if r['rootEpoch'] == epoch - 1 and r['phase'] == 'committed' and r['outcome'] == 'commit'
                    and isinstance(r['rootRound'], int)})
 
 
@@ -114,21 +114,31 @@ def h_round_from_due(due):
     return values.pop() if len(values) == 1 else None
 
 
-def staged_runs(samples, attempt):
-    """The samples of the window in which `attempt` was the staged candidate, and the first sample after them without it: the interval the
-    attempt's Prepare was committed and its Freeze had not yet been (the Freeze takes the candidate out of staging)."""
-    staged = [s for s in samples if s.get('attempt') == attempt]
-    if not staged:
+def staged_runs(samples, attempt, since_round=None):
+    """The last run of window samples in which `attempt` was the staged candidate, and the first sample after it without it: the interval its
+    Prepare was committed and its Freeze had not yet been (the Freeze takes the candidate out of staging). `since_round` drops the earlier run
+    of the same attempt a root may still report before its Prepare (the previous epoch's staged candidate)."""
+    keep = [i for i, s in enumerate(samples)
+            if s.get('attempt') == attempt and (since_round is None or (s.get('round') or 0) >= since_round)]
+    runs, run = [], []
+    for i in keep:
+        if run and i != run[-1] + 1:
+            runs.append(run)
+            run = []
+        run.append(i)
+    if run:
+        runs.append(run)
+    if not runs:
         return {'first': None, 'last': None, 'after': None}
-    last = staged[-1]
-    after = next((s for s in samples[samples.index(last) + 1:] if s.get('attempt') != attempt), None)
-    return {'first': staged[0], 'last': last, 'after': after}
+    run = runs[-1]
+    after = next((s for s in samples[run[-1] + 1:] if s.get('attempt') != attempt), None)
+    return {'first': samples[run[0]], 'last': samples[run[-1]], 'after': after}
 
 
-def freeze_bracket(samples, attempt):
+def freeze_bracket(samples, attempt, since_round=None):
     """The round of the recovery's Freeze as the staged watcher brackets it: the last round the attempt was still staged and the first one it was
     not. Exact to one sample (about two rounds); None without a bracketing pair."""
-    run = staged_runs(samples, attempt)
+    run = staged_runs(samples, attempt, since_round)
     if not run['last'] or not run['after']:
         return None
     before, after = run['last'], run['after']
@@ -139,8 +149,10 @@ def freeze_bracket(samples, attempt):
 
 
 def milestones(due, ordered, freeze, recovery_h, h_round):
-    """Progress at the milestones, in canonical progress units from H: each round minus H's round, which is the progress distance (one unit per
-    round). `ack` is filled from the record, not from a round (recovery_anchors)."""
+    """Progress at the milestones, in canonical progress units from H: each round minus H's anchor round, one unit per round. Rounds are compared
+    only inside one epoch's frame: `h_round` is `j.First - 1`, the record's own anchor for p_H, not the endpoint's round -- an epoch switch burns
+    rounds without progress, so the due events' `round - age` is this frame's anchor and the endpoint's round is earlier by the switch's rounds.
+    `ack` is filled from the record, not from a round (recovery_anchors)."""
     def age(round_):
         return None if round_ is None or h_round is None else round_ - h_round
     return {'H': {'round': h_round, 'age': 0 if h_round is not None else None},
@@ -205,8 +217,6 @@ def auto_problems(facts, t_ack, incumbents):
         problems.append('no root logged the recovery\'s H')
     elif recovery_age < t_ack:
         problems.append(f'the recovery committed {recovery_age} progress units after H, before the deadline {t_ack}')
-    if facts.get('ackAge') is None or facts.get('ackAge') < 0:
-        problems.append(f'the acknowledgement projects no positive progress after H: {facts.get("ackAge")}')
     return problems
 
 
@@ -295,7 +305,7 @@ class AutoExactK(ExactK):
             facts.update({'hRound': anchor, 'prepareAge': None if ordered_round is None else ordered_round - anchor,
                           'recoveryHAge': None if recovery_h_round is None else recovery_h_round - anchor})
         attempt = first_due['attempt'] if first_due else None
-        freeze = freeze_bracket(stall['stagedWatch'], attempt) if attempt is not None else None
+        freeze = freeze_bracket(stall['stagedWatch'], attempt, ordered_round) if attempt is not None else None
         facts['freeze'] = freeze
         facts['milestones'] = milestones(first_due, {'round': ordered_round} if ordered_round is not None else None, freeze, recovery_h_round, anchor)
         facts['incumbents'] = sorted(digits)
