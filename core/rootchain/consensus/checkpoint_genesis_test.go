@@ -90,14 +90,19 @@ func replayOf(store *storage.BlockStore, block *storage.ExecutedBlock, control [
 type replayCapture struct {
 	mu sync.Mutex
 	by map[uint64]rootReplay
+	// evm is the certified EVM shard as each commit carried it: what a replay of those rounds has to reproduce.
+	evm map[uint64]*storage.ShardInfo
 }
 
 func captureCommits(store *storage.BlockStore) *replayCapture {
-	c := &replayCapture{by: map[uint64]rootReplay{}}
+	c := &replayCapture{by: map[uint64]rootReplay{}, evm: map[uint64]*storage.ShardInfo{}}
 	store.SetCommitObserver(func(blocks []*storage.ExecutedBlock) {
 		for _, block := range blocks {
 			if block.ShardState.Control == nil {
 				continue
+			}
+			for _, shard := range block.ShardState.States {
+				c.evm[block.BlockData.Round] = shard
 			}
 			replay := replayOf(store, block, block.ShardState.Control.Digest())
 			replay.Duties = store.DutiesOrZero()
@@ -107,6 +112,14 @@ func captureCommits(store *storage.BlockStore) *replayCapture {
 		}
 	})
 	return c
+}
+
+// shardAt is the certified shard as the commit at that round carried it.
+func (c *replayCapture) shardAt(round uint64) (*storage.ShardInfo, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	shard, ok := c.evm[round]
+	return shard, ok
 }
 
 // rounds lists the rounds this store committed, in order.
@@ -199,17 +212,56 @@ func requireSameReplay(t *testing.T, want, got rootReplay) {
 // the verified handoff boundary as a checkpoint follower, and the two agree on the committed root, the control state, the retained record prefix
 // and its tip at H and at every suffix commit the follower installs.
 func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
+	runGenesisDifferential(t, differentialOptions{suffix: 6, allDutiesAtH: true})
+}
+
+// differentialOptions shape one run of the genesis-replay differential.
+type differentialOptions struct {
+	// suffix is how many commits after H the follower must install and be compared at.
+	suffix int
+	// beforeBoundary runs on the cluster once the chain is committing and before the first handoff is planned: the fixture hook a case needs.
+	beforeBoundary func(*rulesCluster)
+	// allDutiesAtH requires every duty to be accounted for at H (the plain handoff). A case whose boundary legitimately carries outstanding
+	// work (an open election, a staged primary) sets it false and asserts its own expectation.
+	allDutiesAtH bool
+}
+
+// differentialRun is what one run left behind, for the case-specific assertions.
+type differentialRun struct {
+	reference *rulesRoot
+	follower  *rulesRoot
+	// boundary is the authenticated snapshot the follower started from: the block, its control state and its shard records.
+	boundary *abdrc.CommittedBlock
+	// epoch is the follower's start epoch (the boundary's successor epoch) and h its round.
+	epoch, h uint64
+	// rounds are the reference's committed rounds the follower installed, H first.
+	installed []uint64
+	// executed is the reference's record of every commit, for a case that needs to read one.
+	executed *replayCapture
+}
+
+// runGenesisDifferential runs the differential and holds the follower to the reference at H and after every suffix commit. It returns the run
+// so a case can assert what its fixture made the boundary.
+func runGenesisDifferential(t *testing.T, opts differentialOptions) differentialRun {
+	t.Helper()
+	if opts.suffix == 0 {
+		opts.suffix = 6
+	}
 	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
 	reference := c.roots[0]
 	executed := captureCommits(reference.cm.blockStore())
 	c.run()
 	require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
+	if opts.beforeBoundary != nil {
+		opts.beforeBoundary(c)
+	}
 	require.NoError(t, c.handoff(c.plan(nil)))
 	c.all(30*time.Second, "the incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
-	bundle, ok, err := reference.rt.StagedBundle(2)
+	const start uint64 = 2
+	bundle, ok, err := reference.rt.StagedBundle(start)
 	require.NoError(t, err)
 	require.True(t, ok)
-	entry, err := reference.cm.utbStore.Entry(2)
+	entry, err := reference.cm.utbStore.Entry(start)
 	require.NoError(t, err)
 	entryID, err := entry.EntryID()
 	require.NoError(t, err)
@@ -237,7 +289,7 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, state.CommittedHead)
 	h := state.CommittedHead.Block.Round
-	require.Equal(t, uint64(2), state.CommittedHead.Block.Epoch)
+	require.Equal(t, start, state.CommittedHead.Block.Epoch)
 	require.Equal(t, bundle.Snapshot.Control.Digest(), state.CommittedHead.Control.Digest(), "the follower starts at the boundary's control state")
 	require.Equal(t, []byte(bundle.Snapshot.CommitQc.LedgerCommitInfo.Hash), []byte(state.CommittedHead.Anchor.StateRoot),
 		"the follower starts at the boundary's committed root")
@@ -250,19 +302,18 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 	// The duties: the follower derives what the boundary's state proves, and the report must be the reference's own at H — the incumbents
 	// accumulated the same obligations block by block, the follower derives them from the committed state. A difference is a duty the
 	// follower cannot account for, which closes voting.
-	// The follower's report at H is exactly what the boundary's committed state proves: the same control state the reference committed at H
-	// (the check above), derived on the follower's side.
 	gotH.Duties = follower.cm.CheckpointDuties().Duties
 	requireSameDuties(t, boundary.Duties, gotH.Duties, "H")
-	for _, duty := range gotH.Duties {
-		require.NotEqual(t, storage.DutyMissing, duty.State, "duty %s is accounted for at H: %s", duty.Kind, duty.Detail)
+	if opts.allDutiesAtH {
+		for _, duty := range gotH.Duties {
+			require.NotEqual(t, storage.DutyMissing, duty.State, "duty %s is accounted for at H: %s", duty.Kind, duty.Detail)
+		}
 	}
 
 	// the suffix: every head the follower installs after H is the reference's commit at that round, in every part
-	const suffix = 6
 	last := h
 	installed := []uint64{h}
-	for i := range suffix {
+	for i := 0; i < opts.suffix; i++ {
 		var round uint64
 		require.Eventually(t, func() bool {
 			state, err := follower.cm.GetState()
@@ -289,6 +340,8 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 	}
 	requireFollowerAccounting(t, follower.cm, installed, h, last)
 	require.False(t, signed.Load(), "a checkpoint follower signs no consensus message")
+	return differentialRun{reference: reference, follower: follower, boundary: bundle.Snapshot, epoch: start, h: h, installed: installed,
+		executed: executed}
 }
 
 // proverFunc adapts a function to the manager's CustodyProver.

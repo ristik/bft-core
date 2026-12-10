@@ -137,6 +137,7 @@ func newGenesisRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3forma
 	return newRulesClusterWith(t, tuple, nil, true)
 }
 
+
 func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, shardParams map[string]string,
 	fromGenesis bool,
 ) *rulesCluster {
@@ -345,12 +346,23 @@ func (c *rulesCluster) plan(change func(*q3format.BodyV3)) abdrc.HandoffApproval
 	return c.planWith(nil, "", change)
 }
 
+// planEpoch is plan for the successor of the epoch the cluster is in: epoch 2 is the first change, epoch 3 the change that follows it (the
+// committee's weights are the ones the previous plan installed, which is what a checkpoint-profile chain retains).
+func (c *rulesCluster) planEpoch(epoch uint64, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planEpochWith(epoch, nil, "", change)
+}
+
 // planWith is plan with a fifth member (weight 1) under the given node ID.
 func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planEpochWith(2, fifth, id, change)
+}
+
+// planEpochWith is planWith for a named successor epoch.
+func (c *rulesCluster) planEpochWith(epoch uint64, fifth *testutils.TestNode, id string, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
 	t := c.t
 	t.Helper()
 	next := *c.old
-	next.Epoch, next.RootNodes = 2, nil
+	next.Epoch, next.RootNodes = epoch, nil
 	signers := map[string]abcrypto.Signer{}
 	for i, n := range c.old.RootNodes {
 		stake := n.Stake
