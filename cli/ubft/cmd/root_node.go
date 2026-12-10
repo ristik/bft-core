@@ -126,6 +126,7 @@ func newRootNodeCmd(baseFlags *baseFlags) *cobra.Command {
 
 	cmd.AddCommand(rootNodeInitCmd(baseFlags))
 	cmd.AddCommand(rootNodeRunCmd(baseFlags))
+	cmd.AddCommand(rootCheckpointExportCmd())
 	return cmd
 }
 
