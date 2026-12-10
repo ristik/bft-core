@@ -225,6 +225,8 @@ type VotingStatus struct {
 	Readiness  bool   `json:"readiness"`
 	Missing    string `json:"missing,omitempty"`
 	Detail     string `json:"detail,omitempty"`
+	// ReadinessMissing is the first missing prerequisite of the readiness receipt, which needs no membership.
+	ReadinessMissing string `json:"readinessMissing,omitempty"`
 }
 
 func (g *votingGate) status() VotingStatus {
@@ -234,13 +236,18 @@ func (g *votingGate) status() VotingStatus {
 		s = VotingStatus{Mode: h.Mode.String(), State: h.State.String(), Session: h.Session, Gate: h.GateOpen(),
 			Generation: hex.EncodeToString(h.Binding.Generation[:])}
 	}
-	vote := g.admitVote(g.installed())
-	s.Voting, s.Readiness = vote == nil, g.admitReadiness() == nil
+	vote, readiness := g.admitVote(g.installed()), g.admitReadiness()
+	s.Voting, s.Readiness = vote == nil, readiness == nil
 	var c *votingClosed
 	if errors.As(vote, &c) {
 		s.Missing, s.Detail = c.prerequisite, c.detail
 	} else if vote != nil {
 		s.Missing, s.Detail = "error", vote.Error()
+	}
+	if errors.As(readiness, &c) {
+		s.ReadinessMissing = c.prerequisite
+	} else if readiness != nil {
+		s.ReadinessMissing = "error"
 	}
 	return s
 }
