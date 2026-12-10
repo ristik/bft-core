@@ -177,10 +177,11 @@ func openKey(s sealed, receive []byte, destination, nonce [32]byte, pub []byte) 
 
 // sign seals the key into p, signs the package with it and encodes it.
 func signPackage(p Package, key abcrypto.Signer) ([]byte, error) {
-	priv, err := key.MarshalPrivateKey()
+	shared, err := key.MarshalPrivateKey()
 	if err != nil {
 		return nil, err
 	}
+	priv := bytes.Clone(shared) // the signer may return its own key bytes: only this copy is wiped
 	defer clear(priv)
 	if p.Sealed, err = sealKey(priv, p.Transfer.Destination, p.Transfer.Nonce, p.Binding.Key); err != nil {
 		return nil, err

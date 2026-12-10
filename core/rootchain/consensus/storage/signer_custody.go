@@ -2,7 +2,6 @@ package storage
 
 import (
 	"bytes"
-	"crypto/rand"
 	"errors"
 	"fmt"
 
@@ -17,35 +16,12 @@ import (
 const signerTransferredDBVersion = checkpointFollowerDBVersion + 1
 
 var (
-	homeIDKey            = []byte("custody/home-id")
 	signerTransferredKey = []byte("custody/signer-transferred")
+	signerPackageKey     = []byte("custody/signer-package")
 
 	// ErrSignerTransferred is returned by every path that would sign from a root store whose signing state was transferred out.
 	ErrSignerTransferred = errors.New("the signing state of this root store was transferred out: it signs nothing")
 )
-
-// HomeID returns the identity of the root home this store belongs to, creating it on first use. A signer journal is bound to it, and a
-// transfer package names the one home that may import it.
-func (db BoltDB) HomeID() (id [32]byte, err error) {
-	err = db.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		if meta == nil {
-			return errors.New("missing root metadata bucket")
-		}
-		if raw := meta.Get(homeIDKey); raw != nil {
-			if len(raw) != len(id) {
-				return errors.New("invalid root home identity")
-			}
-			copy(id[:], raw)
-			return nil
-		}
-		if _, err := rand.Read(id[:]); err != nil {
-			return err
-		}
-		return meta.Put(homeIDKey, id[:])
-	})
-	return id, err
-}
 
 // SignerTransferred returns the destination home the store's signing state was transferred to, or zero.
 func (db BoltDB) SignerTransferred() (dest [32]byte, err error) {
@@ -71,8 +47,10 @@ type SigningState struct {
 	Epoch             uint64
 	HighestVotedRound uint64
 	HighestQcRound    uint64
-	Proposal          ProposalRecord
-	Decisions         []RecordedDecision
+	// HighQC is the certificate of HighestQcRound when a retained block carries it (the key's lock)
+	HighQC    []byte
+	Proposal  ProposalRecord
+	Decisions []RecordedDecision
 }
 
 // RecordedDecision is one decision of the decisions bucket.
@@ -81,6 +59,35 @@ type RecordedDecision struct {
 	Epoch, Round uint64
 	Statement    []byte
 	Message      []byte
+}
+
+// SignerPackage returns the transfer package recorded for the fenced store (nil before one was recorded).
+func (db BoltDB) SignerPackage() (pkg []byte, err error) {
+	err = db.db.View(func(tx *bbolt.Tx) error {
+		if raw := tx.Bucket(bucketMetadata).Get(signerPackageKey); raw != nil {
+			pkg = bytes.Clone(raw)
+		}
+		return nil
+	})
+	return pkg, err
+}
+
+// RecordSignerPackage records the transfer package built from the fenced state, before the key is erased from the home: an interrupted
+// export resumes with exactly this package.
+func (db BoltDB) RecordSignerPackage(destination [32]byte, pkg []byte) error {
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if !bytes.Equal(meta.Get(signerTransferredKey), destination[:]) {
+			return fmt.Errorf("%w: the store is not fenced for this destination", ErrSignerTransferred)
+		}
+		if raw := meta.Get(signerPackageKey); raw != nil {
+			if bytes.Equal(raw, pkg) {
+				return nil
+			}
+			return errors.New("another transfer package is already recorded")
+		}
+		return meta.Put(signerPackageKey, pkg)
+	})
 }
 
 // FenceSignerTransfer fences the store's signing state for transfer to one destination home and returns the state, read in the same
@@ -101,12 +108,10 @@ func (db BoltDB) FenceSignerTransfer(destination [32]byte) (st SigningState, err
 				return fmt.Errorf("%w: to another destination home", ErrSignerTransferred)
 			}
 		} else {
-			if home := meta.Get(homeIDKey); bytes.Equal(home, destination[:]) {
-				return errors.New("the destination is this store's own home")
-			}
-			// read the proposal reservation before it is fenced
+			// read the proposal reservation before it is fenced. A store that never adopted the proposal fence cannot say which slots its
+			// key signed: it is refused (running the root once adopts the fence) rather than transferred as an empty reservation.
 			prior, err := readProposalRecord(safety)
-			if err != nil && !errors.Is(err, ErrLegacyProposalStore) {
+			if err != nil {
 				return err
 			}
 			if err := meta.Put(signerTransferredKey, destination[:]); err != nil {
@@ -156,6 +161,9 @@ func readSigningState(tx *bbolt.Tx, st *SigningState) error {
 			return err
 		}
 	}
+	if err := readHighQC(tx, st); err != nil {
+		return err
+	}
 	decisions := tx.Bucket(bucketDecisions)
 	if decisions == nil {
 		return nil
@@ -180,4 +188,39 @@ func beUint64(b []byte) uint64 {
 		v = v<<8 | uint64(x)
 	}
 	return v
+}
+
+// readHighQC finds the certificate of the store's highest QC round among the retained blocks.
+func readHighQC(tx *bbolt.Tx, st *SigningState) error {
+	blocks := tx.Bucket(bucketBlocks)
+	if blocks == nil || st.HighestQcRound == 0 {
+		return nil
+	}
+	return blocks.ForEach(func(_, v []byte) error {
+		if st.HighQC != nil {
+			return nil
+		}
+		var b ExecutedBlock
+		if err := types.Cbor.Unmarshal(v, &b); err != nil {
+			return err
+		}
+		for _, qc := range []*rctypes.QuorumCert{b.Qc, b.CommitQc, qcOf(b.BlockData)} {
+			if qc != nil && qc.VoteInfo != nil && qc.VoteInfo.RoundNumber == st.HighestQcRound && qc.VoteInfo.Epoch == st.Epoch {
+				raw, err := types.Cbor.Marshal(qc)
+				if err != nil {
+					return err
+				}
+				st.HighQC = raw
+				return nil
+			}
+		}
+		return nil
+	})
+}
+
+func qcOf(b *rctypes.BlockData) *rctypes.QuorumCert {
+	if b == nil {
+		return nil
+	}
+	return b.Qc
 }

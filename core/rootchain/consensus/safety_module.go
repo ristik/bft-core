@@ -649,6 +649,12 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 	if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
 		return nil, fmt.Errorf("persisting voting rounds: %w", err)
 	}
+	if l, ok := s.storage.(lockRecorder); ok {
+		// the certificate the vote locks on, kept with the key's signing history
+		if err := l.RecordLock(block.Epoch, block.Qc); err != nil {
+			return nil, fmt.Errorf("persisting the lock certificate: %w", err)
+		}
+	}
 	return voteMsg, nil
 }
 
@@ -728,6 +734,12 @@ func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.Blo
 	}
 	if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
 		return nil, fmt.Errorf("persisting voting rounds: %w", err)
+	}
+	if l, ok := s.storage.(lockRecorder); ok {
+		// the certificate the vote locks on, kept with the key's signing history
+		if err := l.RecordLock(block.Epoch, block.Qc); err != nil {
+			return nil, fmt.Errorf("persisting the lock certificate: %w", err)
+		}
 	}
 	return voteMsg, nil
 }

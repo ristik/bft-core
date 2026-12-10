@@ -290,7 +290,8 @@ func NewConsensusManager(
 		}
 	}
 	if checkpointEntry != ([32]byte{}) {
-		if signer != nil || optional.FrontierSigning || optional.VRAutoRecoveryAfter != 0 {
+		// a root with signer custody takes part in automatic exact recovery: its signatures pass the same gate as every other
+		if signer != nil || optional.FrontierSigning || (optional.VRAutoRecoveryAfter != 0 && optional.Custody == nil) {
 			return nil, ErrCheckpointSigningDisabled
 		}
 		if optional.Custody != nil && transferredTo != ([32]byte{}) {
@@ -497,8 +498,9 @@ func NewConsensusManager(
 	var safetyStore SafetyStorage = store
 	var voting *votingGate
 	if optional.Custody != nil {
-		voting, signer, safetyStore, err = checkpointCustodyOf(*optional.Custody, nodeID.String(), trustBase.GetNetworkID(), rcDB, store, trustBaseStore,
-			optional.UTBStore, func() uint64 { return manager.InstalledRootEpoch() }, func() (uint64, uint64) { return manager.blockStore().CommittedPosition() })
+		voting, signer, safetyStore, err = checkpointCustodyOf(*optional.Custody, nodeID.String(), trustBase.GetNetworkID(), store, trustBaseStore,
+			optional.UTBStore, func() uint64 { return manager.InstalledRootEpoch() }, func() (uint64, uint64) { return manager.blockStore().CommittedPosition() },
+			func() *drctypes.QuorumCert { return manager.blockStore().GetHighQc() })
 		if err != nil {
 			return nil, err
 		}
@@ -1435,7 +1437,7 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 	if err := vote.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid vote: %w", err)
 	}
-	x.noteOwnSignature(storage.DecisionVote, vote.VoteInfo.Epoch, vote.VoteInfo.RoundNumber, vote.Author)
+	x.noteOwnVote(vote)
 	// The author was authenticated under the trust base of the vote's epoch; its weight is taken from the current one.
 	if err := x.checkWeightEpoch(vote.VoteInfo.Epoch); err != nil {
 		return err
@@ -1586,7 +1588,7 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 		if err := x.verifyTimeoutVote(vote); err != nil {
 			return fmt.Errorf("invalid timeout vote: %w", err)
 		}
-		x.noteOwnSignature(storage.DecisionTimeout, vote.Timeout.Epoch, vote.Timeout.Round, vote.Author)
+		x.noteOwnTimeout(vote)
 	}
 	if err := x.checkWeightEpoch(vote.Timeout.Epoch); err != nil {
 		return err
@@ -1700,6 +1702,8 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	if err := proposal.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid proposal: %w", err)
 	}
+	x.noteOwnProposal(proposal)
+	x.noteOwnQC(proposal.Block.Qc)
 	if err := x.validateProposalParent(proposal.Block); err != nil {
 		return err
 	}
@@ -1814,6 +1818,7 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	if qc == nil {
 		return nil
 	}
+	x.noteOwnQC(qc)
 	if x.epochAnchor != nil && (qc.VoteInfo == nil || qc.VoteInfo.Epoch != x.epochAnchor.Epoch) {
 		return fmt.Errorf("QC is not of the epoch %d of the installed anchor", x.epochAnchor.Epoch)
 	}
