@@ -543,3 +543,34 @@ func TestTheStoredVoteAnswersTheDecisionTheSameWay(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, vote.LedgerCommitInfo, again.LedgerCommitInfo, "the same stored vote is returned, not a second one")
 }
+
+// A checkpoint follower decides even though it may not sign: the switch fence and its own non-membership stop the vote, not the decision the
+// differential compares against an incumbent. The parity is exact — the same block, the same stored decision, the same answers — and the vote
+// itself still refuses.
+func TestACheckpointFollowerReachesTheDecisionItCannotCast(t *testing.T) {
+	r := newDecisionRig(t)
+	validator, db := r.open(r.signer, r.scheme2())
+	block := r.committingBlock(5)
+	require.NoError(t, validator.WouldVote(block, r.executed.RootHash, nil, nil))
+	_, err := validator.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.NoError(t, err)
+
+	// The follower: a module whose signer refuses, and the same store, so it sees the very same durable decision.
+	follower := r.module(db, checkpointFollowerSigner{}, r.scheme2())
+	_, err = follower.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.ErrorIs(t, err, ErrCheckpointSigningDisabled, "a follower signs nothing")
+	require.NoError(t, follower.WouldVote(block, r.executed.RootHash, nil, nil),
+		"the decision over the recorded vote is the accepted one, exactly as the signing root decided it")
+
+	// A conflicting statement for the recorded round is refused by both, with the same reason: the follower's decision is not weaker.
+	other := *block
+	other.Timestamp = block.Timestamp + 1
+	require.ErrorIs(t, follower.WouldVote(&other, r.executed.RootHash, nil, nil), storage.ErrDecisionConflict)
+	require.ErrorIs(t, validator.WouldVote(&other, r.executed.RootHash, nil, nil), storage.ErrDecisionConflict)
+
+	// The safety rule is reached too: a round below the highest voted one is refused by both, and nothing is recorded by either decision.
+	older := r.committingBlock(3)
+	require.ErrorIs(t, follower.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
+	require.ErrorIs(t, validator.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
+	require.Equal(t, uint64(5), db.GetHighestVotedRound(), "the decisions record nothing")
+}

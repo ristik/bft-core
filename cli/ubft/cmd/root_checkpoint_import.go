@@ -425,11 +425,14 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 // replayAnchor is what one authenticated activation snapshot certifies about the EVM shard at a root position: the state root and block its
 // input record names, the shard round and the record's time, and the state root that preceded it.
 type replayAnchor struct {
-	ShardRound uint64
-	UCTime     uint64
-	StateRoot  [32]byte
-	BlockHash  [32]byte
-	Previous   [32]byte
+	// ShardRound and UCTime are the shard record's round and the root block's own commit time: two different clocks, both authenticated by
+	// this snapshot.
+	ShardRound  uint64
+	UCTime      uint64
+	ParentRound uint64
+	StateRoot   [32]byte
+	BlockHash   [32]byte
+	Previous    [32]byte
 }
 
 // verifyReplayAgainstChain judges an archive's observation set against what the authenticated snapshots certify and returns what it can
@@ -462,6 +465,12 @@ func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, boundary stora
 			if anchor.StateRoot != o.StateRoot || anchor.BlockHash != o.BlockHash || anchor.ShardRound != o.ShardRound {
 				return nil, nil, fmt.Errorf("%w: observation (%d,%d) says block %x at state %x, the certified snapshot says block %x at state %x",
 					checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.BlockHash, o.StateRoot, anchor.BlockHash, anchor.StateRoot)
+			}
+			// The rest of the queued record comes from the same authenticated block: the observer reads the parent round to establish
+			// continuity and stores the commit time as the publication time, so neither may be the archive's own word.
+			if o.ParentRound != anchor.ParentRound || o.RootUCTime != anchor.UCTime {
+				return nil, nil, fmt.Errorf("%w: observation (%d,%d) says it follows round %d at time %d, the certified snapshot says %d at %d",
+					checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.ParentRound, o.RootUCTime, anchor.ParentRound, anchor.UCTime)
 			}
 			verified = append(verified, o)
 		} else {
@@ -603,7 +612,7 @@ func recordReplayAnchor(anchors map[[2]uint64]replayAnchor, snapshot *abdrc.Comm
 	if ir == nil || len(ir.Hash) != 32 || len(ir.BlockHash) != 32 {
 		return position, nil
 	}
-	anchor := replayAnchor{ShardRound: ir.RoundNumber, UCTime: ir.Timestamp}
+	anchor := replayAnchor{ShardRound: ir.RoundNumber, UCTime: snapshot.Block.Timestamp, ParentRound: snapshot.Block.GetParentRound()}
 	copy(anchor.StateRoot[:], ir.Hash)
 	copy(anchor.BlockHash[:], ir.BlockHash)
 	if len(ir.PreviousHash) == 32 {

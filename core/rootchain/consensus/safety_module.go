@@ -383,16 +383,26 @@ func (s *SafetyModule) voteChecks(block *drctypes.BlockData, cast bool, name str
 	if block == nil {
 		return votesig.Config{}, nil, fmt.Errorf("block is nil")
 	}
-	// The switch fence says whether this root may sign, and the decision is not the signature: a root that may not sign still decides, and
-	// WouldVote asks for that decision. The fence therefore stops a vote, never the checks a vote runs. Membership is part of the decision
-	// either way.
-	if cast && s.fence != nil {
-		if err := s.fence(block.Epoch); err != nil {
+	// The switch fence and the membership gate say whether this root may sign, and the decision is not the signature: a root that may not
+	// sign still decides, and WouldVote asks for that decision. They therefore stop a vote, never the checks a vote runs.
+	//
+	// A checkpoint follower is not a committee member yet (verifying its membership is PR 3's precondition for voting at all), so its
+	// membership gate would end the dry run before the shared checks — the safety rule and the durable decision — which is exactly what that
+	// work has to compare against an incumbent. A signing root's dry run keeps the gate: a vote it would not be named in is no vote either.
+	_, follower := s.signer.(checkpointFollowerSigner)
+	if cast {
+		if s.fence != nil {
+			if err := s.fence(block.Epoch); err != nil {
+				return votesig.Config{}, nil, err
+			}
+		}
+		if err := s.member(block.Epoch); err != nil {
 			return votesig.Config{}, nil, err
 		}
-	}
-	if err := s.member(block.Epoch); err != nil {
-		return votesig.Config{}, nil, err
+	} else if !follower && s.members != nil {
+		if err := s.members.Member(block.Epoch); err != nil {
+			return votesig.Config{}, nil, err
+		}
 	}
 	// The overall validity of the block must be checked prior to calling this method
 	// However since we are de-referencing QC make sure it is not nil

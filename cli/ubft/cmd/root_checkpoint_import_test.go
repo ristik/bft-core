@@ -233,8 +233,9 @@ func TestRootCheckpointImportStagesTheObservationTheSnapshotProves(t *testing.T)
 	c := newCheckpointImportFixture(t)
 	boundary := c.fixture.Snapshot.ShardInfo[0].IR
 	at := c.fixture.Snapshot.Block
-	c.replay = []storage.ObservationInput{{RootEpoch: at.Epoch, RootRound: at.Round, ParentRound: at.Round - 1, RootUCTime: 100,
-		BlockHash: [32]byte(boundary.BlockHash), StateRoot: [32]byte(boundary.Hash), ShardRound: boundary.RoundNumber}}
+	// Every field the observer reads is the authenticated block's: its shard record, its parent round and its commit time.
+	c.replay = []storage.ObservationInput{{RootEpoch: at.Epoch, RootRound: at.Round, ParentRound: at.GetParentRound(),
+		RootUCTime: at.Timestamp, BlockHash: [32]byte(boundary.BlockHash), StateRoot: [32]byte(boundary.Hash), ShardRound: boundary.RoundNumber}}
 	c.export(t, c.bundle, c.records)
 	target := filepath.Join(c.dir, "follower")
 	require.NoError(t, c.importHome(t, target))
@@ -418,4 +419,30 @@ func TestRootCheckpointImportRefusesARedatedRepeat(t *testing.T) {
 	err := c.importHome(t, filepath.Join(c.dir, "follower"))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "with another state root or shard round")
+}
+
+// The observation's parent round and commit time are read by the observer (continuity and the persisted publication time), so they are part
+// of what the authenticated block has to say: an archive that writes its own is refused rather than queued.
+func TestRootCheckpointImportRefusesAnObservationWithItsOwnParentOrTime(t *testing.T) {
+	for _, mutate := range []struct {
+		name string
+		set  func(o *storage.ObservationInput)
+	}{
+		{"parent round", func(o *storage.ObservationInput) { o.ParentRound++ }},
+		{"commit time", func(o *storage.ObservationInput) { o.RootUCTime++ }},
+	} {
+		t.Run(mutate.name, func(t *testing.T) {
+			c := newCheckpointImportFixture(t)
+			boundary := c.fixture.Snapshot.ShardInfo[0].IR
+			at := c.fixture.Snapshot.Block
+			o := storage.ObservationInput{RootEpoch: at.Epoch, RootRound: at.Round, ParentRound: at.GetParentRound(),
+				RootUCTime: at.Timestamp, BlockHash: [32]byte(boundary.BlockHash), StateRoot: [32]byte(boundary.Hash), ShardRound: boundary.RoundNumber}
+			mutate.set(&o)
+			c.replay = []storage.ObservationInput{o}
+			c.export(t, c.bundle, c.records)
+			err := c.importHome(t, filepath.Join(c.dir, "follower"))
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "the certified snapshot says")
+		})
+	}
 }
