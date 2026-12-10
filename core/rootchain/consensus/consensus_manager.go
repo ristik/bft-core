@@ -1435,6 +1435,7 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 	if err := vote.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid vote: %w", err)
 	}
+	x.noteOwnSignature(storage.DecisionVote, vote.VoteInfo.Epoch, vote.VoteInfo.RoundNumber, vote.Author)
 	// The author was authenticated under the trust base of the vote's epoch; its weight is taken from the current one.
 	if err := x.checkWeightEpoch(vote.VoteInfo.Epoch); err != nil {
 		return err
@@ -1585,6 +1586,7 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 		if err := x.verifyTimeoutVote(vote); err != nil {
 			return fmt.Errorf("invalid timeout vote: %w", err)
 		}
+		x.noteOwnSignature(storage.DecisionTimeout, vote.Timeout.Epoch, vote.Timeout.Round, vote.Author)
 	}
 	if err := x.checkWeightEpoch(vote.Timeout.Epoch); err != nil {
 		return err

@@ -19,6 +19,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
@@ -211,6 +213,24 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), epoch)
 	require.Greater(t, m.Voted, state.HighestVotedRound, "the journal holds the new instance's votes above the transferred mark")
+
+	// a twin: a timeout signed by the key that this journal never released latches the journal's fault, and nothing is signed again
+	fresh.stop()
+	fresh.stop = nil
+	cfg, err := fresh.cm.trustBaseStore.SigningConfig(2)
+	require.NoError(t, err)
+	require.Equal(t, votesig.SchemeDomainBound, cfg.Scheme, "the checkpoint generation signs scheme 2, which records every timeout")
+	hqc := fresh.cm.blockStore().GetHighQc()
+	require.GreaterOrEqual(t, hqc.GetRound()+1, fresh.cm.pacemaker.GetCurrentRound(), "no certificate formed while the key was fenced")
+	twin := &abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: 2, Round: hqc.GetRound() + 1, HighQc: hqc}, Author: id.String()}
+	require.NoError(t, twin.SignDomainBound(old.node.Signer, cfg))
+	require.NoError(t, fresh.cm.verifyTimeoutVote(twin))
+	_ = fresh.cm.onTimeoutMsg(t.Context(), twin)
+	header, err = journal.Header()
+	require.NoError(t, err)
+	require.Equal(t, signerjournal.StateFaulted, header.State, "an unreleased signature of the key faults the journal")
+	require.ErrorIs(t, journal.SetGate(true, generation), signerjournal.ErrFaulted)
+	require.Equal(t, PrereqCustody, fresh.cm.CheckpointVoting().Missing)
 
 	// the same key could never have been admitted as first-use: the installed rosters name it
 	require.ErrorIs(t, FirstUseAdmissible(fresh.cm.trustBaseStore, pub, fresh.cm.InstalledRootEpoch()), ErrKeyPreviouslyActive)

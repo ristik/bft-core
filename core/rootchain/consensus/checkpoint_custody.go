@@ -10,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	utbstore "github.com/unicitynetwork/bft-core/core/trustbase/store"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -552,4 +554,31 @@ func FirstUseAdmissible(trust *trustbase.TrustBaseStore, key []byte, through uin
 		}
 	}
 	return nil
+}
+
+// noteOwnSignature latches the journal's fault when a verified vote or timeout signed by this root's key arrives that the journal never
+// released: another instance holds the key, or the journal was rolled back. Either way this instance must sign nothing more. Only epochs
+// whose signing records every decision of the kind are judged (a scheme 2 timeout; a vote of a scheme 2 or UTB epoch).
+func (x *ConsensusManager) noteOwnSignature(kind storage.DecisionKind, epoch, round uint64, author string) {
+	if x.voting == nil || author != x.id.String() {
+		return
+	}
+	cfg, err := x.trustBaseStore.SigningConfig(epoch)
+	if err != nil {
+		return
+	}
+	recorded := cfg.Scheme == votesig.SchemeDomainBound || (kind == storage.DecisionVote && cfg.UTB)
+	if !recorded {
+		return
+	}
+	statement, _, err := x.voting.journal.SignedDecision(signerjournal.DecisionKind(kind), epoch, round)
+	if err != nil || statement != nil {
+		return
+	}
+	cause := fmt.Sprintf("a decision of kind %d at epoch %d round %d signed by this key was not released from this journal: another instance holds the key or the journal was rolled back", kind, epoch, round)
+	if err := x.voting.journal.Fault(cause); err != nil {
+		x.log.Error("latching the signer journal's fault failed", logger.Error(err))
+		return
+	}
+	x.log.Error("signer custody faulted: this root signs nothing more", "cause", cause)
 }
