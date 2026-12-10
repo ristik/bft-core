@@ -83,8 +83,8 @@ type MemberConfig struct {
 	Self       string          // this node's root node id
 	RootSigner abcrypto.Signer // its root key: the readiness and the support commitments; nil with Custody
 	// Custody, when set, issues the readiness and support commitments instead of RootSigner (a root key in signer custody).
-	Custody ReadinessCustody
-	EVMSigner  abcrypto.Signer // its EVM key: the possession proof; nil: the node holds no EVM key and sends none
+	Custody   ReadinessCustody
+	EVMSigner abcrypto.Signer // its EVM key: the possession proof; nil: the node holds no EVM key and sends none
 	// EVMPoP is the typed possession-proof provider (VT-09, #1201): the local one (LocalPoP, the EVM key in this process) or the authority
 	// one (AuthorityPoP: the key stays in its signing authority). It takes precedence over EVMSigner, which is shorthand for LocalPoP.
 	EVMPoP PoPProvider
