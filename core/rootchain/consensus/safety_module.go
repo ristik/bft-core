@@ -210,6 +210,9 @@ func WithMembership(g MembershipGate) SafetyOption {
 }
 
 func (s *SafetyModule) member(epoch uint64) error {
+	if _, disabled := s.signer.(checkpointFollowerSigner); disabled {
+		return ErrCheckpointSigningDisabled
+	}
 	if s.members == nil {
 		return nil
 	}
@@ -246,12 +249,14 @@ func (s *SafetyModule) BoundTo(authority any) bool {
 }
 
 func NewSafetyModule(network types.NetworkID, id string, signer crypto.Signer, db SafetyStorage, opts ...SafetyOption) (*SafetyModule, error) {
-	ver, err := signer.Verifier()
-	if err != nil {
-		return nil, fmt.Errorf("invalid root validator signing key: %w", err)
+	m := &SafetyModule{network: network, peerID: id, signer: signer, storage: db, now: types.NewTimestamp}
+	if _, disabled := signer.(checkpointFollowerSigner); !disabled {
+		ver, err := signer.Verifier()
+		if err != nil {
+			return nil, fmt.Errorf("invalid root validator signing key: %w", err)
+		}
+		m.verifier = ver
 	}
-
-	m := &SafetyModule{network: network, peerID: id, signer: signer, verifier: ver, storage: db, now: types.NewTimestamp}
 	for _, o := range opts {
 		o(m)
 	}

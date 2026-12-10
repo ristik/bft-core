@@ -108,6 +108,7 @@ type (
 		params             *Parameters
 		genesis            storage.GenesisPins
 		id                 peer.ID
+		checkpointEntry    [32]byte
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
@@ -271,6 +272,21 @@ func NewConsensusManager(
 	}
 	if optional.RecoveryProfile2 && optional.RecoveryHistory == nil {
 		return nil, errors.New("profile 2 recovery requires verified trust history")
+	}
+	var checkpointEntry [32]byte
+	if marked, ok := rcDB.(interface{ CheckpointFollowerEntry() ([32]byte, error) }); ok {
+		checkpointEntry, err = marked.CheckpointFollowerEntry()
+		if err != nil {
+			return nil, fmt.Errorf("read checkpoint follower marker: %w", err)
+		}
+	}
+	if checkpointEntry != ([32]byte{}) {
+		if signer != nil || optional.FrontierSigning || optional.VRAutoRecoveryAfter != 0 {
+			return nil, ErrCheckpointSigningDisabled
+		}
+		signer = checkpointFollowerSigner{}
+	} else if signer == nil {
+		return nil, errors.New("root consensus signer is required")
 	}
 
 	cParams := optional.Params
@@ -500,6 +516,7 @@ func NewConsensusManager(
 		params:           cParams,
 		genesis:          genesis.Clone(),
 		id:               nodeID,
+		checkpointEntry:  checkpointEntry,
 		net:              net,
 		pacemaker:        pm,
 		leaderSelector:   chosenLeader,
@@ -1037,6 +1054,9 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 
 // sendTimeoutVote signs, stores and broadcasts the node's timeout vote of the current round, or sends the one it holds.
 func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) {
+	if x.IsCheckpointFollower() {
+		return
+	}
 	// has the validator voted in this round, if true send the same (timeout)vote
 	// maybe less than quorum of nodes where operational the last time
 	timeoutVoteMsg := x.pacemaker.GetTimeoutVote()
@@ -1710,6 +1730,9 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 
 // castVote signs, stores and sends the vote for an executed proposal.
 func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockData, execStateId []byte) error {
+	if x.IsCheckpointFollower() {
+		return nil
+	}
 	voteMsg, err := x.safety.MakeVote(block, execStateId, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
 	if err != nil {
 		// wait for timeout, if others make progress this node will need to recover
@@ -2028,6 +2051,9 @@ func (x *ConsensusManager) refreshProposers() {
 }
 
 func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
+	if x.IsCheckpointFollower() {
+		return
+	}
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.processNewRoundEvent")
 	defer span.End()
 	round := x.pacemaker.GetCurrentRound()
@@ -2676,6 +2702,9 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	stateHash, err := x.blockStore().Add(prop.Block, x.irReqVerifier)
 	if err != nil {
 		return fmt.Errorf("recovery failed to execute proposal: %w", err)
+	}
+	if x.IsCheckpointFollower() {
+		return nil
 	}
 	// the residence rule applies after recovery as well; a recovered root re-learns the view at its re-learning time
 	if deferred, err := x.residenceDefers(prop.Block, stateHash); deferred || err != nil {
