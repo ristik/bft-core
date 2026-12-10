@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -111,7 +112,8 @@ func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
 		bad.Snapshot = &head
 		export(t, bad, []rootrecords.Record{record})
 		require.ErrorContains(t, importArchive(t, target), "authenticate root activation")
-		require.NoFileExists(t, target)
+		_, err := os.Lstat(target)
+		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 	t.Run("substituted shard leaf", func(t *testing.T) {
 		head := *f.Snapshot
@@ -123,7 +125,29 @@ func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
 		bad.Snapshot = &head
 		export(t, bad, []rootrecords.Record{record})
 		require.ErrorContains(t, importArchive(t, target), "authenticate root activation")
-		require.NoFileExists(t, target)
+		_, err := os.Lstat(target)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+	t.Run("invalid issuing epoch signature", func(t *testing.T) {
+		head := *f.Snapshot
+		head.ShardInfo = append([]abdrc.ShardInfo(nil), f.Snapshot.ShardInfo...)
+		uc := *head.ShardInfo[1].UC
+		seal := *uc.UnicitySeal
+		seal.Signatures = maps.Clone(seal.Signatures)
+		for id, sig := range seal.Signatures {
+			changed := bytes.Clone(sig)
+			changed[0] ^= 1
+			seal.Signatures[id] = changed
+			break
+		}
+		uc.UnicitySeal = &seal
+		head.ShardInfo[1].UC = &uc
+		bad := bundle
+		bad.Snapshot = &head
+		export(t, bad, []rootrecords.Record{record})
+		require.ErrorContains(t, importArchive(t, target), "last certificate")
+		_, err := os.Lstat(target)
+		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 	t.Run("wrong record prefix", func(t *testing.T) {
 		bad := record
@@ -131,7 +155,8 @@ func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
 		bad.ID = rootrecords.RecordID(0, empty, bad.Kind, bad.Progress, bad.UCTime, bad.Data)
 		export(t, bundle, []rootrecords.Record{bad})
 		require.ErrorContains(t, importArchive(t, target), "record prefix differs")
-		require.NoFileExists(t, target)
+		_, err := os.Lstat(target)
+		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 	export(t, bundle, []rootrecords.Record{record})
 	require.NoError(t, importArchive(t, target))

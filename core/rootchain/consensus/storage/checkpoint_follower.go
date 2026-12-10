@@ -17,14 +17,17 @@ func (db BoltDB) MarkCheckpointFollower(entry [32]byte) error {
 		return errors.New("missing checkpoint follower entry ID")
 	}
 	return db.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
+		meta, blocks := tx.Bucket(bucketMetadata), tx.Bucket(bucketBlocks)
+		if meta == nil || blocks == nil {
+			return errors.New("missing root storage buckets")
+		}
 		if old := meta.Get(checkpointEntryKey); old != nil {
 			if bytes.Equal(old, entry[:]) {
 				return nil
 			}
 			return errors.New("checkpoint follower entry ID is already bound")
 		}
-		if key, _ := tx.Bucket(bucketBlocks).Cursor().First(); key != nil {
+		if key, _ := blocks.Cursor().First(); key != nil {
 			return errors.New("checkpoint follower requires a fresh root store")
 		}
 		return meta.Put(checkpointEntryKey, entry[:])

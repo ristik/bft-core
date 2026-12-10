@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -20,9 +21,20 @@ const (
 // checkpointFollow is owned by the consensus loop. A root outside the
 // committee may receive no proposals, so it asks for ordinary recovery state.
 type checkpointFollow struct {
-	cursor    uint64
-	requested peer.ID
-	until     time.Time
+	activationPeers []peer.ID
+	cursor          uint64
+	requested       peer.ID
+	until           time.Time
+}
+
+// SetCheckpointActivationPeers gives a follower alternate locators for the
+// next activation when every root of its installed epoch has gone away.
+// Bundles fetched from these peers still pass normal journal authentication.
+// Set this before starting Run.
+func (x *ConsensusManager) SetCheckpointActivationPeers(peers []peer.ID) {
+	if x.IsCheckpointFollower() {
+		x.follow.activationPeers = slices.Clone(peers)
+	}
 }
 
 func (x *ConsensusManager) checkpointStateTicker() (<-chan time.Time, func()) {

@@ -98,9 +98,10 @@ type (
 		// InProcessSwitch makes a running root switch into a committed Q3 activation in process (#1086)
 		InProcessSwitch bool
 		// RecordsPublicReads serves record reads (never cuts) of the records feed to any peer under recordsfeed.DefaultPublicLimits (#1048)
-		RecordsPublicReads bool
-		Q3Lane             bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
-		Q3JournalDBFile    string
+		RecordsPublicReads     bool
+		CheckpointWitnessPeers []string
+		Q3Lane                 bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
+		Q3JournalDBFile        string
 
 		BlockRate uint32
 		// TargetBlockInterval is this node's local, non-consensus target round length (--target-block-interval): it feeds only the
@@ -206,6 +207,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		"a root peer serves, authenticated against its own history (false: every root installs across a restart)")
 	cmd.Flags().BoolVar(&flags.RecordsPublicReads, "records-public-reads", true, "serve the retained source-log records (never the cuts) to any peer, under a bounded public budget: a root "+
 		"that is not a member of this root's committees (one that catches up several epochs behind) completes its checkpoints' record prefixes from it (--profile-3)")
+	cmd.Flags().StringSliceVar(&flags.CheckpointWitnessPeers, "checkpoint-witness-peer", nil,
+		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following")
 	cmd.Flags().BoolVar(&flags.Q3Lane, "q3-lane", false, "run the Q3 acceptance lane: verified Q3 history, install journal and V3 handoffs (requires --profile-3)")
 	cmd.Flags().StringVar(&flags.Q3JournalDBFile, "q3-journal-db", "",
 		fmt.Sprintf("Q3 install journal database (default: %s)", filepath.Join("$UBFT_HOME", q3JournalDBFileName)))
@@ -274,6 +277,14 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	}
 	if err := configureOperatorHosts(flags.OperatorAllowedHosts); err != nil {
 		return err
+	}
+	var checkpointWitnessPeers []peer.ID
+	for _, id := range flags.CheckpointWitnessPeers {
+		p, err := peer.Decode(id)
+		if err != nil {
+			return fmt.Errorf("--checkpoint-witness-peer %q: %w", id, err)
+		}
+		checkpointWitnessPeers = append(checkpointWitnessPeers, p)
 	}
 	if flags.baseFlags != nil {
 		if err := utbprofile.Check(utbprofile.Inputs{Role: utbprofile.Root, GenesisFile: flags.UTBGenesisFile, GenesisID: flags.UTBGenesisID,
@@ -599,7 +610,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	}
 	if flags.HandoffProfile {
 		// every profile-3 root serves what the others fetch by hash: control witnesses and a handoff's successor body and candidate (#1381)
-		stopWitnesses := serveWitnesses(host, cm)
+		stopWitnesses := serveWitnesses(host, cm, checkpointWitnessPeers...)
 		defer stopWitnesses()
 	}
 	// VT-05b: the VR handoff root side of a VR-mode root (observer, intent, the staged protocol, the leader path), after its VR services
@@ -620,6 +631,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return fetchErr
 		}
 		cm.SetRecordFetcher(fetcher)
+		if checkpointFollower {
+			cm.SetCheckpointActivationPeers(fetcher.bootstrap)
+		}
 	}
 	if err = checkVRHandoffWired(cm.VRServices(), vrHandoffOn); err != nil {
 		return err
@@ -1181,9 +1195,9 @@ type witnessRoot interface {
 }
 
 // serveWitnesses serves installed roots and staged successors that need to follow the current epoch before they can join.
-func serveWitnesses(host *network.Peer, cm witnessRoot) func() {
+func serveWitnesses(host *network.Peer, cm witnessRoot, followers ...peer.ID) func() {
 	server := poswitness.NewServer(cm, func(id peer.ID) bool {
-		return slices.Contains(cm.Validators(), id) || cm.IsStagedRoot(id.String())
+		return slices.Contains(cm.Validators(), id) || cm.IsStagedRoot(id.String()) || slices.Contains(followers, id)
 	})
 	host.RegisterProtocolHandler(poswitness.ProtocolID, server.Handler)
 	return func() { host.RemoveProtocolHandler(poswitness.ProtocolID) }

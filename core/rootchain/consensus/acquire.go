@@ -271,6 +271,9 @@ func (x *ConsensusManager) acquirePeersFor(target uint64) []peer.ID {
 			add(installed[i])
 		}
 	}
+	for _, p := range x.follow.activationPeers {
+		add(p)
+	}
 	if len(out) <= acquirePeers {
 		return out
 	}
