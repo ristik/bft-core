@@ -67,10 +67,23 @@ type Staged struct {
 	Identities      []assignment.Identity
 }
 
+// ReadinessCustody issues the readiness and support commitments of a member whose root key is in signer custody (a checkpoint-started
+// root): each operation constructs and records its own statement under the custody's readiness admission, at most one candidate per
+// (intent, view). The member then stages the exact candidate before it asks for a readiness, and re-offers a saved one only while the
+// admission holds.
+type ReadinessCustody interface {
+	PublicKey() []byte
+	Admitted() error
+	Readiness(a vrhandoff.Assembly, attempt uint64, body q3format.BodyV3, trustBase []byte, commitments []vrhandoff.SupportCommitment, support bool) (vrhandoff.Readiness, error)
+	Commitment(network uint64, c vrhandoff.SupportCommitment) (vrhandoff.SupportCommitment, error)
+}
+
 // MemberConfig is one node's member participation.
 type MemberConfig struct {
 	Self       string          // this node's root node id
-	RootSigner abcrypto.Signer // its root key: the readiness and the support commitments
+	RootSigner abcrypto.Signer // its root key: the readiness and the support commitments; nil with Custody
+	// Custody, when set, issues the readiness and support commitments instead of RootSigner (a root key in signer custody).
+	Custody ReadinessCustody
 	EVMSigner  abcrypto.Signer // its EVM key: the possession proof; nil: the node holds no EVM key and sends none
 	// EVMPoP is the typed possession-proof provider (VT-09, #1201): the local one (LocalPoP, the EVM key in this process) or the authority
 	// one (AuthorityPoP: the key stays in its signing authority). It takes precedence over EVMSigner, which is shorthand for LocalPoP.
@@ -145,8 +158,8 @@ type Member struct {
 
 // NewMember loads the persisted state (a missing file is an empty state; a corrupt one is an error: a member must not forget a signed view).
 func NewMember(svc *Service, cfg MemberConfig) (*Member, error) {
-	if cfg.Self == "" || cfg.RootSigner == nil {
-		return nil, fmt.Errorf("%w: a node id and a root key are required", ErrMember)
+	if cfg.Self == "" || (cfg.RootSigner == nil) == (cfg.Custody == nil) {
+		return nil, fmt.Errorf("%w: a node id and exactly one of a root key and signer custody are required", ErrMember)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -173,6 +186,18 @@ func NewMember(svc *Service, cfg MemberConfig) (*Member, error) {
 	return m, nil
 }
 
+// rootKey is this node's root public key.
+func (m *Member) rootKey() ([]byte, error) {
+	if m.cfg.Custody != nil {
+		return m.cfg.Custody.PublicKey(), nil
+	}
+	ver, err := m.cfg.RootSigner.Verifier()
+	if err != nil {
+		return nil, err
+	}
+	return ver.MarshalPublicKey()
+}
+
 // validateFile checks the persisted anti-equivocation record in full before the member may sign anything (a node whose record is inconsistent
 // refuses to start: it must not resume signing over a record it cannot trust, and a bad record is never silently dropped): the format
 // version; canonical, unique intent ids; unique views; every saved readiness decodes canonically, names this node's receipt, agrees with the
@@ -183,11 +208,7 @@ func (m *Member) validateFile() error {
 	if m.file.Version != memberFileVersionSingleBinding && m.file.Version != memberFileVersion {
 		return fmt.Errorf("member file version %d, want %d or %d", m.file.Version, memberFileVersionSingleBinding, memberFileVersion)
 	}
-	ver, err := m.cfg.RootSigner.Verifier()
-	if err != nil {
-		return err
-	}
-	key, err := ver.MarshalPublicKey()
+	key, err := m.rootKey()
 	if err != nil {
 		return err
 	}
@@ -588,7 +609,13 @@ func (m *Member) commitments(st memberState) (cs []vrhandoff.SupportCommitment, 
 			missing = append(missing, a)
 			continue
 		}
-		c, err := vrhandoff.SignCommitment(st.intent.Network, st.self, a.RuleID, a.ReleaseDigest, m.cfg.RootSigner)
+		var c vrhandoff.SupportCommitment
+		var err error
+		if m.cfg.Custody != nil {
+			c, err = m.cfg.Custody.Commitment(st.intent.Network, vrhandoff.UnsignedCommitment(st.intent.Network, st.self, a.RuleID, a.ReleaseDigest))
+		} else {
+			c, err = vrhandoff.SignCommitment(st.intent.Network, st.self, a.RuleID, a.ReleaseDigest, m.cfg.RootSigner)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -640,6 +667,16 @@ func (m *Member) stepReadiness(st memberState, separate bool, lastSent *time.Tim
 		if err != nil {
 			return fmt.Errorf("%w: persisted readiness of view %d: %w", ErrMember, st.view, err)
 		}
+		if m.cfg.Custody != nil {
+			// a key in custody re-offers only while the readiness admission holds, and only over the staged candidate
+			if err := m.cfg.Custody.Admitted(); err != nil {
+				m.log().Debug("VR handoff member: the saved readiness is not re-offered: the readiness admission does not hold", "view", st.view, "error", err)
+				return nil
+			}
+			if !m.stagedFirst(st, cd) {
+				return nil
+			}
+		}
 		if err := m.release(st, r, lastSent); err != nil {
 			return err
 		}
@@ -674,6 +711,9 @@ func (m *Member) stepReadiness(st memberState, separate bool, lastSent *time.Tim
 	if st.supportOnly && len(cs) == 0 {
 		return nil // no rule needs this binding's support
 	}
+	if m.cfg.Custody != nil && !m.stagedFirst(st, cd) {
+		return nil
+	}
 	// The decision, the signature and the durable record are one step, serialized with the committed-state transition: the service's lock is
 	// held from the state check to the end of the write, so no committed update (a view advancing, an intent dying, a Prepare, a support
 	// basis change) lands between the check and the record, and no signing call of the old state happens after the update. The signing, the
@@ -683,7 +723,12 @@ func (m *Member) stepReadiness(st memberState, separate bool, lastSent *time.Tim
 	var cfgErr error
 	valid, err := m.svc.underToken(st.tok, func() error {
 		var err error
-		if r, err = vrhandoff.SignReadiness(st.intent, *st.assembly, body, m.cfg.Self, st.trustBase, cs, m.cfg.RootSigner); err != nil {
+		if m.cfg.Custody != nil {
+			r, err = m.cfg.Custody.Readiness(*st.assembly, st.intent.Attempt, body, st.trustBase, cs, separate)
+		} else {
+			r, err = vrhandoff.SignReadiness(st.intent, *st.assembly, body, m.cfg.Self, st.trustBase, cs, m.cfg.RootSigner)
+		}
+		if err != nil {
 			return fmt.Errorf("%w: %w", ErrMember, err)
 		}
 		// what is made durable verifies exactly as every root will judge it
@@ -844,6 +889,22 @@ func (m *Member) release(st memberState, r vrhandoff.Readiness, lastSent *time.T
 	return nil
 }
 
+// stagedFirst stages the exact candidate of a successor member whose key is in custody before its readiness is issued or re-offered: a
+// successor counts toward readiness only once its node holds the candidate it declares ready for. It reports whether the member may go on.
+func (m *Member) stagedFirst(st memberState, cd [32]byte) bool {
+	if !st.successor {
+		return true
+	}
+	if !m.svc.tokenValid(st.tok) {
+		return false
+	}
+	if err := m.stage(st, st.body, cd); err != nil {
+		m.log().Warn("VR handoff member: the candidate is not staged; no readiness is issued or re-offered for it", "view", st.view, "error", err)
+		return false
+	}
+	return true
+}
+
 // stage hands the verified candidate to the staging hook once per assembly.
 func (m *Member) stage(st memberState, body q3format.BodyV3, cd [32]byte) error {
 	if m.cfg.Stage == nil || m.staged == cd {
@@ -855,4 +916,54 @@ func (m *Member) stage(st memberState, body q3format.BodyV3, cd [32]byte) error 
 	m.staged = cd
 	m.log().Info("VR handoff member: candidate staged", "intent", fmt.Sprintf("%x", st.digest[:8]), "view", st.view, "body", fmt.Sprintf("%x", body.Identity()), monitoring.Event(monitoring.EvVRMemberStaged))
 	return nil
+}
+
+// ReadinessRecord is one view a member signed a readiness in: the intent, the view, the one candidate and the readiness of each binding.
+type ReadinessRecord struct {
+	Intent          [32]byte
+	View            uint64
+	CandidateDigest [32]byte
+	Readiness       []byte
+	Support         []byte
+}
+
+// ReadinessRecords reads the views a member file holds signed readiness for, so that a root key's signing state can be transferred with them
+// (a missing file holds none). A record that cannot be read is an error: the one-candidate-per-view decision must not be lost.
+func ReadinessRecords(path string) ([]ReadinessRecord, error) {
+	raw, err := os.ReadFile(path) // #nosec G304 -- the node's own state file
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var f memberFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrMember, path, err)
+	}
+	var out []ReadinessRecord
+	for _, mi := range f.Intents {
+		d, err := hex.DecodeString(mi.Intent)
+		if err != nil || len(d) != 32 {
+			return nil, fmt.Errorf("%w: %s: intent %q", ErrMember, path, mi.Intent)
+		}
+		for _, v := range mi.Views {
+			cd, err := hex.DecodeString(v.CandidateDigest)
+			if err != nil || len(cd) != 32 {
+				return nil, fmt.Errorf("%w: %s: candidate of view %d", ErrMember, path, v.View)
+			}
+			r := ReadinessRecord{Intent: [32]byte(d), View: v.View, CandidateDigest: [32]byte(cd)}
+			if r.Readiness, err = hex.DecodeString(v.Readiness); err != nil {
+				return nil, fmt.Errorf("%w: %s: readiness of view %d", ErrMember, path, v.View)
+			}
+			if r.Support, err = hex.DecodeString(v.SupportReadiness); err != nil {
+				return nil, fmt.Errorf("%w: %s: support readiness of view %d", ErrMember, path, v.View)
+			}
+			if len(r.Readiness) == 0 && len(r.Support) == 0 {
+				continue
+			}
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }

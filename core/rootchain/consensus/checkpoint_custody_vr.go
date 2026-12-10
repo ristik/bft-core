@@ -32,6 +32,14 @@ var ErrNoCustody = errors.New("this root has no signer custody")
 // operations.
 func (x *ConsensusManager) SignerCustody() bool { return x.voting != nil }
 
+// CustodyPublicKey is the root key in signer custody (nil without custody).
+func (x *ConsensusManager) CustodyPublicKey() []byte {
+	if x.voting == nil {
+		return nil
+	}
+	return x.voting.journal.PublicKey()
+}
+
 // ReadinessAdmitted reports whether a readiness may be issued or re-offered now.
 func (x *ConsensusManager) ReadinessAdmitted() error {
 	if x.voting == nil {
@@ -236,14 +244,18 @@ func (e vrEndorser) MarshalPrivateKey() ([]byte, error) {
 	return nil, errors.New("a key in signer custody cannot be exported")
 }
 
-// NoteOwnReadiness judges a verified readiness signed by this root's key against the journal: another candidate in a view the journal holds
-// a readiness for was signed by another instance of the key.
+// NoteOwnReadiness judges a readiness whose envelope this root's key verifiably signed, delivered by another sender, against the journal: a
+// readiness of a view the journal released none for, or of another candidate than the journal's, was signed by another instance of the key.
 func (x *ConsensusManager) NoteOwnReadiness(r handoffview.Readiness) {
 	if x.voting == nil || !vrword.AreWords(r.IntentDigest, r.CandidateDigest) {
 		return
 	}
 	rec, ok, err := x.voting.journal.View([32]byte(r.IntentDigest), r.Slot)
-	if err != nil || !ok {
+	if err != nil {
+		return
+	}
+	if !ok {
+		x.fault(fmt.Sprintf("a readiness of view %d of intent %x signed by this key was not released from this journal", r.Slot, r.IntentDigest[:8]))
 		return
 	}
 	if !bytes.Equal(rec.CandidateDigest[:], r.CandidateDigest) {

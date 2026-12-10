@@ -442,7 +442,7 @@ func ExportTransfer(dir string, b Binding, destination [32]byte) ([]byte, error)
 	}
 	if r.State == FenceTransferredOut {
 		defer f.close()
-		if !equalKey(r.Pub, b.Key) {
+		if len(b.Key) != 0 && !equalKey(r.Pub, b.Key) {
 			return nil, ErrBinding
 		}
 		if r.OutgoingTo != destination || len(r.Outgoing) == 0 {

@@ -27,6 +27,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/retire"
@@ -76,16 +77,13 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		return nil, err
 	}
 	var member *vrroot.VRMemberConfig
-	readiness := cm.ReadinessSigner()
-	if !cm.IsCheckpointFollower() || readiness != nil {
+	if !cm.IsCheckpointFollower() || cm.SignerCustody() {
+		// a checkpoint-started member's readiness and support commitments are issued by its signer custody, only while the readiness
+		// prerequisites hold (the coordinator wires the custody)
 		member, err = vrMemberConfig(home, evmKeys, authority...)
 		if err != nil {
 			return nil, err
 		}
-	}
-	if member != nil && readiness != nil {
-		// a checkpoint-started member's readiness and support commitments are issued only while the readiness prerequisites hold
-		member.RootSigner = readiness
 	}
 	shard, err := vrShardSink(shardRPC)
 	if err != nil {
@@ -478,6 +476,10 @@ func newVRHandoffCmd() *cobra.Command {
 func homeKeys(homes []string) (map[string]abcrypto.Signer, error) {
 	out := map[string]abcrypto.Signer{}
 	for _, h := range homes {
+		if signerjournal.IsCustodyHome(h) {
+			// the key is in the home's key fence and signs only inside its root process, through the gated, typed readiness
+			return nil, fmt.Errorf("%w: %s holds its consensus key in signer custody: the driver does not sign for it", ErrVRHandoffCmd, h)
+		}
 		raw, err := os.ReadFile(filepath.Join(h, keyConfFileName)) // #nosec G304 -- operator supplied home
 		if err != nil {
 			return nil, err

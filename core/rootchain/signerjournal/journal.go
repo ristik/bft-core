@@ -305,7 +305,7 @@ func checkBuckets(tx *bbolt.Tx) error {
 	return nil
 }
 
-// Open opens a home's custody for signing: the fence must hold the key of this binding and pin exactly this journal at its current write
+// Open opens a home's custody for signing (a binding without a key takes the fenced key): the fence must hold the key of this binding and pin exactly this journal at its current write
 // position, the journal must be active, and the session is advanced durably before anything is signed.
 func Open(dir string, b Binding) (*Journal, error) {
 	j, err := open(dir, b)
@@ -322,10 +322,11 @@ func Open(dir string, b Binding) (*Journal, error) {
 	return j, nil
 }
 
-// open opens the fence and the journal and checks them against each other and the binding. The journal may be in any state.
+// open opens the fence and the journal and checks them against each other and the binding. The journal may be in any state. A binding
+// without a key takes the key the fence holds.
 func open(dir string, b Binding) (*Journal, error) {
-	if err := b.valid(); err != nil {
-		return nil, err
+	if b.Generation == ([32]byte{}) || b.NodeID == "" {
+		return nil, fmt.Errorf("%w: incomplete binding", ErrBinding)
 	}
 	f, err := openFence(dir)
 	if err != nil {
@@ -352,6 +353,9 @@ func openWith(dir string, f *fence, b Binding) (*Journal, error) {
 		return nil, fmt.Errorf("%w: the key fence holds no key", ErrNoJournal)
 	default:
 		return nil, fmt.Errorf("%w: fence state %d", ErrCorrupt, r.State)
+	}
+	if len(b.Key) == 0 {
+		b.Key = r.Pub
 	}
 	if !equalKey(r.Pub, b.Key) {
 		return nil, fmt.Errorf("%w: the fence holds another key", ErrBinding)

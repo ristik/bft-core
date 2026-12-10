@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"crypto"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,81 +10,84 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
+	"go.etcd.io/bbolt"
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
-	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
+	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	tbutil "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 )
 
-const custodyGeneration = "0x1111111111111111111111111111111111111111111111111111111111111111"
-
 type custodyHomeKind int
 
 const (
-	homeIncumbent custodyHomeKind = iota // not marked, with signing state
-	homeFollower                         // checkpoint-started
+	homeIncumbent custodyHomeKind = iota // an ordinary root with signing state and its key in keys.json
+	homeFollower                         // checkpoint-started, keys.json with the transport key only
 )
 
 type custodyOpts struct {
-	kind         custodyHomeKind
-	named        bool // the genesis roster names the node key
-	epoch2Anchor bool // a verified epoch 2 trust base is stored and the epoch anchor installed
+	kind   custodyHomeKind
+	named  bool // the generation's genesis names the node key
+	legacy bool // an incumbent store that never adopted the proposal fence
 }
 
-// newCustodyHome builds a home with the given key file, a genesis trust base, and a root database; DBs are closed on return.
-func newCustodyHome(t *testing.T, keys *KeyConf, o custodyOpts) string {
-	t.Helper()
-	home := t.TempDir()
-	require.NoError(t, util.WriteJsonFile(filepath.Join(home, keyConfFileName), keys))
+// custodyGen is one test generation: a genesis trust base whose UTB genesis entry is the generation, written as a file every home uses.
+type custodyGen struct {
+	tb   *types.RootTrustBaseV1
+	file string
+	id   string
+}
 
+func newCustodyGen(t *testing.T, keys *KeyConf) custodyGen {
+	t.Helper()
+	otherKeys := testKeys(t)
+	other, err := otherKeys.Signer()
+	require.NoError(t, err)
+	otherVerifier, err := other.Verifier()
+	require.NoError(t, err)
+	otherID, err := otherKeys.NodeID()
+	require.NoError(t, err)
 	nodeSigner, err := keys.Signer()
 	require.NoError(t, err)
 	nodeVerifier, err := nodeSigner.Verifier()
 	require.NoError(t, err)
-	other, err := abcrypto.NewInMemorySecp256K1Signer()
+	id, err := keys.NodeID()
 	require.NoError(t, err)
-	otherVerifier, err := other.Verifier()
+	roster := []*types.NodeInfo{tbutil.NewNodeInfoFromVerifier(t, otherID.String(), otherVerifier), tbutil.NewNodeInfoFromVerifier(t, id.String(), nodeVerifier)}
+	tb, err := types.NewTrustBase(5, roster, types.WithEpoch(1), types.WithEpochStart(1))
 	require.NoError(t, err)
+	require.NoError(t, tb.Sign(otherID.String(), other))
+	require.NoError(t, tb.Sign(id.String(), nodeSigner))
+	entry, err := utb.BuildUnsigned(nil, utb.FromProjection(tb))
+	require.NoError(t, err)
+	raw, err := entry.MarshalCBOR()
+	require.NoError(t, err)
+	entryID, err := entry.EntryID()
+	require.NoError(t, err)
+	file := filepath.Join(t.TempDir(), "utb-genesis.cbor")
+	require.NoError(t, os.WriteFile(file, raw, 0o600))
+	return custodyGen{tb: tb, file: file, id: "0x" + hex.EncodeToString(entryID[:])}
+}
 
-	roster := []*types.NodeInfo{tbutil.NewNodeInfoFromVerifier(t, "other", otherVerifier)}
-	signer, signerID := other, "other"
-	if o.named {
-		id, err := keys.NodeID()
-		require.NoError(t, err)
-		roster = append(roster, tbutil.NewNodeInfoFromVerifier(t, id.String(), nodeVerifier))
+// newCustodyHome builds a home of the generation: keys.json, the genesis trust base and a root database.
+func newCustodyHome(t *testing.T, keys *KeyConf, g custodyGen, o custodyOpts) string {
+	t.Helper()
+	home := t.TempDir()
+	kc := *keys
+	if o.kind == homeFollower {
+		kc.SigKey = Key{}
 	}
-	genesis, err := types.NewTrustBase(5, roster)
-	require.NoError(t, err)
-	require.NoError(t, genesis.Sign(signerID, signer))
-	if o.named { // two members: the quorum needs both
-		id, _ := keys.NodeID()
-		require.NoError(t, genesis.Sign(id.String(), nodeSigner))
-	}
-
+	require.NoError(t, util.WriteJsonFile(filepath.Join(home, keyConfFileName), &kc))
 	tbDB, err := boltdb.New(filepath.Join(home, trustBaseDBFileName))
 	require.NoError(t, err)
 	store, err := trustbase.NewTrustBaseStore(tbDB, logger.New(t))
 	require.NoError(t, err)
-	require.NoError(t, store.Store(genesis))
-	if o.epoch2Anchor {
-		prev, err := genesis.Hash(crypto.SHA256)
-		require.NoError(t, err)
-		tb2, err := types.NewTrustBase(5, roster, types.WithEpoch(2), types.WithEpochStart(10), types.WithPreviousTrustBaseHash(prev))
-		require.NoError(t, err)
-		require.NoError(t, tb2.Sign(signerID, signer))
-		if o.named {
-			id, _ := keys.NodeID()
-			require.NoError(t, tb2.Sign(id.String(), nodeSigner))
-		}
-		require.NoError(t, store.Store(tb2))
-	}
+	require.NoError(t, store.Store(g.tb))
 	require.NoError(t, tbDB.Close())
 
 	db, err := storage.NewBoltStorage(filepath.Join(home, rootDBFileName))
@@ -91,23 +95,20 @@ func newCustodyHome(t *testing.T, keys *KeyConf, o custodyOpts) string {
 	switch o.kind {
 	case homeFollower:
 		require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
-		if o.epoch2Anchor {
-			require.NoError(t, db.InstallEpochAnchorSafety(&rctypes.EpochAnchor{GenesisID: bytes32(2), Epoch: 2, Slot: 7, StateRoot: bytes32(3)}))
-		}
 	case homeIncumbent:
-		require.NoError(t, db.SetHighestQcRound(1, 1))
+		require.NoError(t, db.SetHighestQcRound(1, 5))
 		require.NoError(t, db.RecordSignedDecision(storage.DecisionVote, 1, 5, []byte("s"), []byte("m")))
+		require.NoError(t, db.FenceLegacyProposals(1))
 	}
 	require.NoError(t, db.Close())
-	return home
-}
-
-func bytes32(b byte) []byte {
-	out := make([]byte, 32)
-	for i := range out {
-		out[i] = b
+	if o.legacy {
+		// a store written by an executable that predates the proposal record
+		raw, err := bbolt.Open(filepath.Join(home, rootDBFileName), 0o600, nil)
+		require.NoError(t, err)
+		require.NoError(t, raw.Update(func(tx *bbolt.Tx) error { return tx.Bucket([]byte("safety")).Delete([]byte("proposal")) }))
+		require.NoError(t, raw.Close())
 	}
-	return out
+	return home
 }
 
 func custody(t *testing.T, home string, args ...string) (string, error) {
@@ -137,46 +138,66 @@ func testKeys(t *testing.T) *KeyConf {
 	return k
 }
 
-func TestSignerCustodyHomeIDIsStable(t *testing.T) {
-	home := newCustodyHome(t, testKeys(t), custodyOpts{kind: homeFollower})
+func export(t *testing.T, g custodyGen, home, to, out string) (string, error) {
+	return custody(t, home, "export", "--utb-genesis-id", g.id, "--utb-genesis", g.file, "--to", to, "--out", out)
+}
+
+func transferredTo(t *testing.T, home string) [32]byte {
+	t.Helper()
+	db, err := storage.NewBoltStorage(filepath.Join(home, rootDBFileName))
+	require.NoError(t, err)
+	defer db.Close()
+	got, err := db.SignerTransferred()
+	require.NoError(t, err)
+	return got
+}
+
+func TestSignerCustodyHomeIDIsTheFence(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
 	first := custodyHomeID(t, home)
 	require.Regexp(t, `^0x[0-9a-f]{64}$`, first)
 	require.Equal(t, first, custodyHomeID(t, home))
-	other := newCustodyHome(t, testKeys(t), custodyOpts{kind: homeFollower})
+	require.FileExists(t, filepath.Join(home, signerjournal.FenceFile))
+	other := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
 	require.NotEqual(t, first, custodyHomeID(t, other))
 }
 
+// The returning path: the key leaves the ordinary home with its signing state, sealed to the destination, and keys.json no longer holds it.
 func TestSignerCustodyReturningPathEndToEnd(t *testing.T) {
 	keys := testKeys(t)
-	old := newCustodyHome(t, keys, custodyOpts{kind: homeIncumbent})
-	dst := newCustodyHome(t, keys, custodyOpts{kind: homeFollower})
+	g := newCustodyGen(t, keys)
+	old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	dst := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
 	dstID := custodyHomeID(t, dst)
 	pkg := filepath.Join(t.TempDir(), "pkg")
 
-	out, err := custody(t, old, "export", "--utb-genesis-id", custodyGeneration, "--to", dstID, "--out", pkg)
+	out, err := export(t, g, old, dstID, pkg)
 	require.NoError(t, err)
 	exp := custodyReportOf(t, out)
 	require.Equal(t, dstID, exp["destination"])
-	require.Equal(t, pkg, exp["package"])
-	require.FileExists(t, pkg)
+	require.EqualValues(t, 1, exp["decisions"])
+	require.Equal(t, dstID, "0x"+hex.EncodeToString(func() []byte { d := transferredTo(t, old); return d[:] }()))
+	holds, err := holdsConsensusKey(filepath.Join(old, keyConfFileName))
+	require.NoError(t, err)
+	require.False(t, holds, "the exported key is in no file of the source home")
+	first, err := os.ReadFile(pkg)
+	require.NoError(t, err)
 
-	db, err := storage.NewBoltStorage(filepath.Join(old, rootDBFileName))
+	// a resumed export writes the same package; another destination is refused
+	again := filepath.Join(t.TempDir(), "again")
+	_, err = export(t, g, old, dstID, again)
 	require.NoError(t, err)
-	got, err := db.SignerTransferred()
+	second, err := os.ReadFile(again)
 	require.NoError(t, err)
-	require.Equal(t, dstID, "0x"+custodyHex(got))
-	require.NoError(t, db.Close())
-
-	// resume to the same destination, another destination is refused
-	_, err = custody(t, old, "export", "--utb-genesis-id", custodyGeneration, "--to", dstID, "--out", pkg)
-	require.NoError(t, err)
-	otherID := custodyHomeID(t, newCustodyHome(t, keys, custodyOpts{kind: homeFollower}))
-	_, err = custody(t, old, "export", "--utb-genesis-id", custodyGeneration, "--to", otherID, "--out", pkg+"2")
+	require.Equal(t, first, second)
+	otherID := custodyHomeID(t, newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower}))
+	_, err = export(t, g, old, otherID, pkg+"2")
 	require.Error(t, err)
 	require.NoFileExists(t, pkg+"2")
 
-	// import into the destination
-	out, err = custody(t, dst, "import", "--utb-genesis-id", custodyGeneration, "--package", pkg)
+	out, err = custody(t, dst, "import", "--utb-genesis-id", g.id, "--package", pkg)
 	require.NoError(t, err)
 	imp := custodyReportOf(t, out)
 	require.Equal(t, "returning", imp["mode"])
@@ -185,149 +206,205 @@ func TestSignerCustodyReturningPathEndToEnd(t *testing.T) {
 
 	status, err := custody(t, dst, "status")
 	require.NoError(t, err)
-	require.Equal(t, imp, custodyReportOf(t, status))
+	st := custodyReportOf(t, status)
+	require.Equal(t, "holding", st["fence"].(map[string]any)["state"])
+	require.Equal(t, "returning", st["journal"].(map[string]any)["mode"])
 
-	_, err = custody(t, dst, "import", "--utb-genesis-id", custodyGeneration, "--package", pkg)
-	require.Error(t, err)
+	// imported once
+	_, err = custody(t, dst, "import", "--utb-genesis-id", g.id, "--package", pkg)
+	require.ErrorIs(t, err, signerjournal.ErrExists)
+
+	// the destination moves the key on: its journal is the source now, and the package names the next home
+	next := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	nextPkg := filepath.Join(t.TempDir(), "next")
+	_, err = export(t, g, dst, custodyHomeID(t, next), nextPkg)
+	require.NoError(t, err)
+	_, err = custody(t, next, "import", "--utb-genesis-id", g.id, "--package", nextPkg)
+	require.NoError(t, err)
+	_, err = custody(t, dst, "gate", "--utb-genesis-id", g.id, "--disable")
+	require.ErrorIs(t, err, signerjournal.ErrTransferred)
 }
 
-func custodyHex(b [32]byte) string {
-	const digits = "0123456789abcdef"
-	out := make([]byte, 0, 64)
-	for _, c := range b {
-		out = append(out, digits[c>>4], digits[c&15])
-	}
-	return string(out)
+// Export checks its source before it touches anything (review P1: export can manufacture returning custody without the authoritative journal;
+// P2: export can delete its authoritative input).
+func TestSignerCustodyExportRefusals(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	dst := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	dstID := custodyHomeID(t, dst)
+
+	t.Run("a checkpoint home without custody has nothing to transfer", func(t *testing.T) {
+		follower := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+		_, err := export(t, g, follower, dstID, filepath.Join(t.TempDir(), "pkg"))
+		require.ErrorContains(t, err, "nothing to transfer")
+		require.Zero(t, transferredTo(t, follower))
+	})
+	t.Run("the output names an input", func(t *testing.T) {
+		old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+		for _, in := range []string{signerjournal.FileName, signerjournal.FenceFile, rootDBFileName, keyConfFileName} {
+			_, err := export(t, g, old, dstID, filepath.Join(old, in))
+			require.Error(t, err, in)
+		}
+		require.Zero(t, transferredTo(t, old))
+		holds, err := holdsConsensusKey(filepath.Join(old, keyConfFileName))
+		require.NoError(t, err)
+		require.True(t, holds)
+	})
+	t.Run("an existing output", func(t *testing.T) {
+		old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+		out := filepath.Join(t.TempDir(), "exists")
+		require.NoError(t, os.WriteFile(out, []byte("keep"), 0o600))
+		_, err := export(t, g, old, dstID, out)
+		require.ErrorContains(t, err, "exists")
+		kept, err := os.ReadFile(out)
+		require.NoError(t, err)
+		require.Equal(t, []byte("keep"), kept)
+		require.Zero(t, transferredTo(t, old))
+	})
+	t.Run("a key the generation does not name for this identity", func(t *testing.T) {
+		stranger := testKeys(t)
+		home := newCustodyHome(t, stranger, g, custodyOpts{kind: homeIncumbent})
+		_, err := export(t, g, home, dstID, filepath.Join(t.TempDir(), "pkg"))
+		require.ErrorContains(t, err, "names")
+		require.Zero(t, transferredTo(t, home))
+	})
+	t.Run("another generation", func(t *testing.T) {
+		old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+		_, err := custody(t, old, "export", "--utb-genesis-id", "0x"+strings.Repeat("11", 32), "--utb-genesis", g.file, "--to", dstID,
+			"--out", filepath.Join(t.TempDir(), "pkg"))
+		require.Error(t, err)
+		require.Zero(t, transferredTo(t, old))
+	})
+	t.Run("a store that never adopted the proposal fence", func(t *testing.T) {
+		old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent, legacy: true})
+		_, err := export(t, g, old, dstID, filepath.Join(t.TempDir(), "pkg"))
+		require.ErrorIs(t, err, storage.ErrLegacyProposalStore)
+		require.Zero(t, transferredTo(t, old))
+	})
 }
 
 func TestSignerCustodyImportRefusals(t *testing.T) {
 	keys := testKeys(t)
-	dir := t.TempDir()
-	follower := newCustodyHome(t, keys, custodyOpts{kind: homeFollower})
-	third := newCustodyHome(t, keys, custodyOpts{kind: homeFollower})
-	nonFollower := newCustodyHome(t, keys, custodyOpts{kind: homeIncumbent})
+	g := newCustodyGen(t, keys)
+	follower := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	third := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	custodyHomeID(t, follower)
 
-	// a package naming another home
-	old := newCustodyHome(t, keys, custodyOpts{kind: homeIncumbent})
-	pkg := filepath.Join(dir, "pkg")
-	_, err := custody(t, old, "export", "--utb-genesis-id", custodyGeneration, "--to", custodyHomeID(t, third), "--out", pkg)
+	old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	pkg := filepath.Join(t.TempDir(), "pkg")
+	_, err := export(t, g, old, custodyHomeID(t, third), pkg)
 	require.NoError(t, err)
-	_, err = custody(t, follower, "import", "--utb-genesis-id", custodyGeneration, "--package", pkg)
-	require.Error(t, err)
-	require.NoFileExists(t, filepath.Join(follower, "signer-journal.db"))
 
-	// a non-follower home
-	old2 := newCustodyHome(t, keys, custodyOpts{kind: homeIncumbent})
-	pkg2 := filepath.Join(dir, "pkg2")
-	_, err = custody(t, old2, "export", "--utb-genesis-id", custodyGeneration, "--to", custodyHomeID(t, nonFollower), "--out", pkg2)
-	require.NoError(t, err)
-	_, err = custody(t, nonFollower, "import", "--utb-genesis-id", custodyGeneration, "--package", pkg2)
-	require.ErrorContains(t, err, "checkpoint-started home")
+	// a package sealed to another home
+	_, err = custody(t, follower, "import", "--utb-genesis-id", g.id, "--package", pkg)
+	require.ErrorIs(t, err, signerjournal.ErrTransferDestination)
+	require.NoFileExists(t, filepath.Join(follower, signerjournal.FileName))
 
-	// the right home imports; its active journal copy is not a transfer package
-	_, err = custody(t, third, "import", "--utb-genesis-id", custodyGeneration, "--package", pkg)
+	// a custody home whose keys.json holds a consensus key
+	withKey := filepath.Join(third, keyConfFileName)
+	require.NoError(t, util.WriteJsonFile(withKey, keys))
+	_, err = custody(t, third, "import", "--utb-genesis-id", g.id, "--package", pkg)
+	require.ErrorIs(t, err, ErrCustodyKeyInKeyConf)
+
+	// a home that is not checkpoint-started
+	nonFollower := newCustodyHome(t, testKeys(t), g, custodyOpts{kind: homeFollower})
+	db, err := storage.NewBoltStorage(filepath.Join(nonFollower, rootDBFileName))
 	require.NoError(t, err)
-	journal := filepath.Join(third, journalFileName(t))
-	raw, err := os.ReadFile(journal)
-	require.NoError(t, err)
-	copied := filepath.Join(dir, "copied")
-	require.NoError(t, os.WriteFile(copied, raw, 0o600))
-	fresh := newCustodyHome(t, keys, custodyOpts{kind: homeFollower})
-	_, err = custody(t, fresh, "import", "--utb-genesis-id", custodyGeneration, "--package", copied)
-	require.Error(t, err)
+	require.NoError(t, db.Close())
+	incumbent := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	kc := *keys
+	kc.SigKey = Key{}
+	require.NoError(t, util.WriteJsonFile(filepath.Join(incumbent, keyConfFileName), &kc))
+	_, err = custody(t, incumbent, "import", "--utb-genesis-id", g.id, "--package", pkg)
+	require.ErrorContains(t, err, "checkpoint-started")
 }
 
-func journalFileName(t *testing.T) string {
-	t.Helper()
-	return "signer-journal.db"
-}
-
-func TestSignerCustodyExportFromJournalHome(t *testing.T) {
-	keys := testKeys(t)
-	old := newCustodyHome(t, keys, custodyOpts{kind: homeIncumbent})
-	second := newCustodyHome(t, keys, custodyOpts{kind: homeFollower})
-	third := newCustodyHome(t, keys, custodyOpts{kind: homeFollower})
-	dir := t.TempDir()
-	pkg1, pkg2 := filepath.Join(dir, "p1"), filepath.Join(dir, "p2")
-
-	_, err := custody(t, old, "export", "--utb-genesis-id", custodyGeneration, "--to", custodyHomeID(t, second), "--out", pkg1)
-	require.NoError(t, err)
-	_, err = custody(t, second, "import", "--utb-genesis-id", custodyGeneration, "--package", pkg1)
-	require.NoError(t, err)
-
-	thirdID := custodyHomeID(t, third)
-	out, err := custody(t, second, "export", "--utb-genesis-id", custodyGeneration, "--to", thirdID, "--out", pkg2)
-	require.NoError(t, err)
-	require.Equal(t, thirdID, custodyReportOf(t, out)["destination"])
-
-	status, err := custody(t, second, "status")
-	require.NoError(t, err)
-	st := custodyReportOf(t, status)
-	require.Equal(t, "transferred", st["state"])
-	require.Equal(t, thirdID, st["transferredTo"])
-
-	_, err = custody(t, third, "import", "--utb-genesis-id", custodyGeneration, "--package", pkg2)
-	require.NoError(t, err)
-}
-
+// A first-use key is generated inside the fence: it exists nowhere else (review P1: an older boundary can reclassify a returning key as
+// first-use).
 func TestSignerCustodyInitFirstUse(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
 	statement := filepath.Join(t.TempDir(), "statement.txt")
-	require.NoError(t, os.WriteFile(statement, []byte("newly generated, held exclusively"), 0o600))
+	require.NoError(t, os.WriteFile(statement, []byte("enrollment of a new validator key"), 0o600))
+	first := func(home string, extra ...string) (string, error) {
+		return custody(t, home, append([]string{"init-first-use", "--utb-genesis-id", g.id, "--statement", statement}, extra...)...)
+	}
 
-	t.Run("no installed epoch", func(t *testing.T) {
-		home := newCustodyHome(t, testKeys(t), custodyOpts{kind: homeFollower})
-		_, err := custody(t, home, "init-first-use", "--utb-genesis-id", custodyGeneration, "--statement", statement)
-		require.ErrorContains(t, err, "no installed epoch")
-	})
-	t.Run("missing statement flag", func(t *testing.T) {
-		home := newCustodyHome(t, testKeys(t), custodyOpts{kind: homeFollower, epoch2Anchor: true})
-		_, err := custody(t, home, "init-first-use", "--utb-genesis-id", custodyGeneration)
-		require.Error(t, err)
-		_, err = custody(t, home, "init-first-use", "--utb-genesis-id", custodyGeneration, "--statement", filepath.Join(t.TempDir(), "absent"))
-		require.Error(t, err)
-	})
-	t.Run("key named by a roster", func(t *testing.T) {
-		home := newCustodyHome(t, testKeys(t), custodyOpts{kind: homeFollower, named: true, epoch2Anchor: true})
-		_, err := custody(t, home, "init-first-use", "--utb-genesis-id", custodyGeneration, "--statement", statement)
-		require.ErrorIs(t, err, consensus.ErrKeyPreviouslyActive)
-		require.NoFileExists(t, filepath.Join(home, "signer-journal.db"))
-	})
-	t.Run("key not named", func(t *testing.T) {
-		home := newCustodyHome(t, testKeys(t), custodyOpts{kind: homeFollower, epoch2Anchor: true})
-		out, err := custody(t, home, "init-first-use", "--utb-genesis-id", custodyGeneration, "--statement", statement)
-		require.NoError(t, err)
-		r := custodyReportOf(t, out)
-		require.Equal(t, "first-use", r["mode"])
-		require.Equal(t, false, r["gate"])
-		_, err = custody(t, home, "init-first-use", "--utb-genesis-id", custodyGeneration, "--statement", statement)
-		require.Error(t, err)
-	})
-	t.Run("non-follower home", func(t *testing.T) {
-		home := newCustodyHome(t, testKeys(t), custodyOpts{kind: homeIncumbent})
-		_, err := custody(t, home, "init-first-use", "--utb-genesis-id", custodyGeneration, "--statement", statement)
-		require.ErrorContains(t, err, "checkpoint-started home")
-	})
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	_, err := first(home)
+	require.ErrorContains(t, err, "--utb-genesis is required")
+	out, err := first(home, "--utb-genesis", g.file)
+	require.NoError(t, err)
+	r := custodyReportOf(t, out)
+	require.Equal(t, "first-use", r["mode"])
+	require.EqualValues(t, 1, r["admittedEpoch"], "checked to the tip of the pinned history")
+	key, err := hex.DecodeString(strings.TrimPrefix(r["key"].(string), "0x"))
+	require.NoError(t, err)
+	signer, err := keys.Signer()
+	require.NoError(t, err)
+	v, err := signer.Verifier()
+	require.NoError(t, err)
+	old, err := v.MarshalPublicKey()
+	require.NoError(t, err)
+	require.NotEqual(t, old, key, "a new key, not the one keys.json once held")
+	holds, err := holdsConsensusKey(filepath.Join(home, keyConfFileName))
+	require.NoError(t, err)
+	require.False(t, holds)
+
+	_, err = first(home, "--utb-genesis", g.file)
+	require.ErrorIs(t, err, signerjournal.ErrExists)
+
+	// a home whose keys.json holds a consensus key is refused: that key may have signed
+	withKey := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	require.NoError(t, util.WriteJsonFile(filepath.Join(withKey, keyConfFileName), keys))
+	_, err = first(withKey, "--utb-genesis", g.file)
+	require.ErrorIs(t, err, ErrCustodyKeyInKeyConf)
+
+	// not a checkpoint-started home
+	incumbent := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	kc := *keys
+	kc.SigKey = Key{}
+	require.NoError(t, util.WriteJsonFile(filepath.Join(incumbent, keyConfFileName), &kc))
+	_, err = first(incumbent, "--utb-genesis", g.file)
+	require.ErrorContains(t, err, "checkpoint-started")
 }
 
 func TestSignerCustodyGate(t *testing.T) {
 	keys := testKeys(t)
-	old := newCustodyHome(t, keys, custodyOpts{kind: homeIncumbent})
-	dst := newCustodyHome(t, keys, custodyOpts{kind: homeFollower})
-	pkg := filepath.Join(t.TempDir(), "pkg")
-	_, err := custody(t, old, "export", "--utb-genesis-id", custodyGeneration, "--to", custodyHomeID(t, dst), "--out", pkg)
-	require.NoError(t, err)
-	_, err = custody(t, dst, "import", "--utb-genesis-id", custodyGeneration, "--package", pkg)
+	g := newCustodyGen(t, keys)
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	statement := filepath.Join(t.TempDir(), "statement.txt")
+	require.NoError(t, os.WriteFile(statement, []byte("new"), 0o600))
+	_, err := custody(t, home, "init-first-use", "--utb-genesis-id", g.id, "--utb-genesis", g.file, "--statement", statement)
 	require.NoError(t, err)
 
-	_, err = custody(t, dst, "gate", "--utb-genesis-id", custodyGeneration, "--enable")
-	require.ErrorContains(t, err, "this build does not permit")
-
-	out, err := custody(t, dst, "gate", "--utb-genesis-id", custodyGeneration, "--disable")
+	_, err = custody(t, home, "gate", "--utb-genesis-id", g.id)
+	require.ErrorContains(t, err, "exactly one")
+	_, err = custody(t, home, "gate", "--utb-genesis-id", g.id, "--enable")
+	require.ErrorContains(t, err, "does not permit", "production builds permit no generation")
+	out, err := custody(t, home, "gate", "--utb-genesis-id", g.id, "--disable")
 	require.NoError(t, err)
 	require.Equal(t, false, custodyReportOf(t, out)["gate"])
-
-	_, err = custody(t, dst, "gate", "--utb-genesis-id", custodyGeneration, "--enable", "--disable")
-	require.ErrorContains(t, err, "exactly one")
-	_, err = custody(t, dst, "gate", "--utb-genesis-id", custodyGeneration)
-	require.ErrorContains(t, err, "exactly one")
 }
+
+// The development driver refuses a home whose key is in custody: it would sign readiness outside the gate (review P1).
+func TestVRDriveRefusesCustodyHomes(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	custodyHomeID(t, home)
+	_, err := homeKeys([]string{home})
+	require.ErrorContains(t, err, "signer custody")
+}
+
+// A custody root never takes its key from keys.json.
+func TestOpenSignerCustodyRefusesAKeyInKeyConf(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	base := &baseFlags{HomeDir: home}
+	_, err := openSignerCustody(base, "", keys, 5, g.id)
+	require.ErrorIs(t, err, ErrCustodyKeyInKeyConf)
+}
+
+var _ = crypto.SHA256
