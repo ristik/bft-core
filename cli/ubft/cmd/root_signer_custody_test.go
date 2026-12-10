@@ -34,6 +34,7 @@ type custodyOpts struct {
 	kind   custodyHomeKind
 	named  bool // the generation's genesis names the node key
 	legacy bool // an incumbent store that never adopted the proposal fence
+	fresh  bool // an incumbent store that never voted
 }
 
 // custodyGen is one test generation: a genesis trust base whose UTB genesis entry is the generation, written as a file every home uses.
@@ -96,8 +97,10 @@ func newCustodyHome(t *testing.T, keys *KeyConf, g custodyGen, o custodyOpts) st
 	case homeFollower:
 		require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
 	case homeIncumbent:
-		require.NoError(t, db.SetHighestQcRound(1, 5))
-		require.NoError(t, db.RecordSignedDecision(storage.DecisionVote, 1, 5, []byte("s"), []byte("m")))
+		if !o.fresh {
+			require.NoError(t, db.SetHighestQcRound(1, 5))
+			require.NoError(t, db.RecordSignedDecision(storage.DecisionVote, 1, 5, []byte("s"), []byte("m")))
+		}
 		require.NoError(t, db.FenceLegacyProposals(1))
 	}
 	require.NoError(t, db.Close())
@@ -275,6 +278,19 @@ func TestSignerCustodyExportRefusals(t *testing.T) {
 		require.Error(t, err)
 		require.Zero(t, transferredTo(t, old))
 	})
+	t.Run("a fresh store that never voted", func(t *testing.T) {
+		home := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent, fresh: true})
+		_, err := export(t, g, home, dstID, filepath.Join(t.TempDir(), "pkg"))
+		require.ErrorIs(t, err, ErrStoreNotAuthoritative)
+		require.Zero(t, transferredTo(t, home))
+	})
+	t.Run("a home that ran another deployment", func(t *testing.T) {
+		other := newCustodyGen(t, keys) // the same key, in another generation with another roster
+		home := newCustodyHome(t, keys, other, custodyOpts{kind: homeIncumbent})
+		_, err := export(t, g, home, dstID, filepath.Join(t.TempDir(), "pkg"))
+		require.ErrorIs(t, err, ErrStoreNotAuthoritative)
+		require.Zero(t, transferredTo(t, home))
+	})
 	t.Run("a store that never adopted the proposal fence", func(t *testing.T) {
 		old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent, legacy: true})
 		_, err := export(t, g, old, dstID, filepath.Join(t.TempDir(), "pkg"))
@@ -408,3 +424,34 @@ func TestOpenSignerCustodyRefusesAKeyInKeyConf(t *testing.T) {
 }
 
 var _ = crypto.SHA256
+
+// Review round 2, P2-B: an ordinary store is exported only when it is this generation's current store of the key.
+func TestAuthoritativeStore(t *testing.T) {
+	key, otherKey := []byte{1}, []byte{2}
+	node := func(k []byte) []*types.NodeInfo { return []*types.NodeInfo{{NodeID: "n", SigKey: k, Stake: 1}} }
+	entry := func(epoch uint64, k []byte) *types.RootTrustBaseV2 {
+		return &types.RootTrustBaseV2{NetworkID: 5, Epoch: epoch, EpochStart: epoch * 100, RootNodes: node(k)}
+	}
+	home := func(epoch uint64, k []byte) *types.RootTrustBaseV1 {
+		return &types.RootTrustBaseV1{NetworkID: 5, Epoch: epoch, EpochStart: epoch * 100, RootNodes: node(k)}
+	}
+	voted := func(epoch uint64) storage.SigningState {
+		return storage.SigningState{Epoch: epoch, HighestVotedRound: epoch*100 + 3}
+	}
+	member := []*types.RootTrustBaseV2{entry(1, key), entry(2, key), entry(3, key)}
+	require.NoError(t, authoritativeStore(member, home(3, key), "n", key, voted(3), 5))
+	for name, err := range map[string]error{
+		"a backup of an earlier epoch":  authoritativeStore(member, home(2, key), "n", key, voted(2), 5),
+		"a fresh store":                 authoritativeStore(member, home(3, key), "n", key, storage.SigningState{Epoch: 3}, 5),
+		"another network":               authoritativeStore(member, home(3, key), "n", key, voted(3), 6),
+		"another roster at the epoch":   authoritativeStore(member, home(3, otherKey), "n", key, voted(3), 5),
+		"an epoch the history lacks":    authoritativeStore(member, home(4, key), "n", key, voted(4), 5),
+		"a key the history never names": authoritativeStore(member, home(3, key), "n", otherKey, voted(3), 5),
+	} {
+		require.ErrorIs(t, err, ErrStoreNotAuthoritative, name)
+	}
+	// a key that left the roster: the store must have reached the last epoch that named it
+	left := []*types.RootTrustBaseV2{entry(1, key), entry(2, key), entry(3, otherKey)}
+	require.NoError(t, authoritativeStore(left, home(2, key), "n", key, voted(2), 5))
+	require.ErrorIs(t, authoritativeStore(left, home(1, key), "n", key, voted(1), 5), ErrStoreNotAuthoritative)
+}

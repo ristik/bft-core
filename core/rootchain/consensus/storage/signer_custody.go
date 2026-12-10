@@ -44,7 +44,10 @@ func (db BoltDB) SignerTransferred() (dest [32]byte, err error) {
 // SigningState is a root store's authoritative signing state: the epoch of its safety record and the rounds there, the proposal
 // reservation and every recorded decision.
 type SigningState struct {
-	Epoch             uint64
+	Epoch uint64
+	// FirstRound is the round the store's epoch starts its voting at: the genesis round, or the installed epoch anchor's slot; a store
+	// whose voted round is not above it never voted in its epoch
+	FirstRound        uint64
 	HighestVotedRound uint64
 	HighestQcRound    uint64
 	// HighQC is the certificate of HighestQcRound when a retained block carries it (the key's lock)
@@ -132,6 +135,23 @@ func (db BoltDB) FenceSignerTransfer(destination [32]byte) (st SigningState, err
 	return st, err
 }
 
+// PeekSigningState reads the store's signing state without fencing it, so that the store can be judged before anything is changed.
+func (db BoltDB) PeekSigningState() (st SigningState, err error) {
+	err = db.db.View(func(tx *bbolt.Tx) error {
+		if tx.Bucket(bucketMetadata) == nil || tx.Bucket(bucketSafety) == nil {
+			return errNoSafetyBucket
+		}
+		if err := readSigningState(tx, &st); err != nil {
+			return err
+		}
+		if tx.Bucket(bucketMetadata).Get(transferredProposalKey) == nil {
+			st.Proposal, err = readProposalRecord(tx.Bucket(bucketSafety))
+		}
+		return err
+	})
+	return st, err
+}
+
 var transferredProposalKey = []byte("custody/transferred-proposal")
 
 func encodeProposal(p ProposalRecord) []byte {
@@ -141,13 +161,13 @@ func encodeProposal(p ProposalRecord) []byte {
 
 func readSigningState(tx *bbolt.Tx, st *SigningState) error {
 	safety := tx.Bucket(bucketSafety)
-	st.Epoch = 1 // a store that installed no successor anchor signs in the genesis epoch
+	st.Epoch, st.FirstRound = 1, rctypes.GenesisRootRound // a store that installed no successor anchor signs in the genesis epoch
 	if data := safety.Get(keyEpochAnchor); data != nil {
 		var a rctypes.EpochAnchor
 		if err := types.Cbor.Unmarshal(data, &a); err != nil {
 			return err
 		}
-		st.Epoch = a.Epoch
+		st.Epoch, st.FirstRound = a.Epoch, a.Slot
 	}
 	var err error
 	if st.HighestVotedRound, err = readUint64(safety, keyHighestVoted); err != nil {

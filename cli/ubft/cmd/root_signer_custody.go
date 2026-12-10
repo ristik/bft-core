@@ -297,8 +297,11 @@ func signerCustodyExportCmd(base *baseFlags) *cobra.Command {
 		Use:   "export",
 		Short: "Transfer this home's signing custody to one destination home and write the transfer package",
 		Long: "The root must be stopped. A custody home transfers its key fence and journal; an ordinary root home transfers its root store's " +
-			"signing state (and its handoff member's readiness records) with the key from keys.json, after checking that the store and the key are " +
-			"this generation's and this identity's. Either way the source is fenced first and signs nothing afterwards, the key is sealed to the " +
+			"signing state (and its handoff member's readiness records) with the key from keys.json, after checking that the key and the store are " +
+			"this identity's in this generation and current: the pinned history names the key, the home ran the store's epoch with the history's " +
+			"trust base, the store reached the key's last epoch and holds signing history. Only the store of the host that signed last is " +
+			"authoritative: a backup or a copy of a store is not, even when it passes these checks, and exporting one can make the key sign twice. " +
+			"Either way the source is fenced first and signs nothing afterwards, the key is sealed to the " +
 			"destination and erased here, and the package can be imported once, by the destination only. Run again with the same destination to " +
 			"resume an interrupted export; another destination is refused. A checkpoint-started home without custody has no signing history and " +
 			"is refused.",
@@ -394,11 +397,23 @@ func (f *signerCustodyFlags) exportRootStore(dest [32]byte) ([]byte, error) {
 		return nil, err
 	}
 	generation, err := consensus.GenerationOf(history)
+	var entries []*types.RootTrustBaseV2
 	if err == nil {
-		err = namedByHistory(history, nodeID.String(), key)
+		entries, err = historyEntries(history)
 	}
 	closeHistory()
 	if err != nil {
+		return nil, err
+	}
+	peek, err := db.PeekSigningState()
+	if err != nil {
+		return nil, err
+	}
+	homeTrustBase, err := f.homeTrustBase(peek.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	if err := authoritativeStore(entries, homeTrustBase, nodeID.String(), key, peek, network); err != nil {
 		return nil, err
 	}
 	views, err := vrschedule.ReadinessRecords(f.base.PathWithDefault("", vrMemberFileName))
@@ -433,21 +448,99 @@ func stripConsensusKeyIfPresent(path string) error {
 	return stripConsensusKey(path)
 }
 
-// namedByHistory checks that some entry of the generation's pinned history names this identity with this key: the store's signing state is
-// of a key this generation knew under this identity.
-func namedByHistory(history *utbstore.Store, nodeID string, key []byte) error {
+func historyEntries(history *utbstore.Store) ([]*types.RootTrustBaseV2, error) {
+	var out []*types.RootTrustBaseV2
 	for epoch := history.GenesisEpoch(); epoch <= history.Tip().Epoch; epoch++ {
 		e, err := history.Entry(epoch)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		for _, n := range e.RootNodes {
-			if n != nil && n.NodeID == nodeID && bytes.Equal(n.SigKey, key) {
-				return nil
-			}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// homeTrustBase is the trust base the home's root ran its store's epoch with.
+func (f *signerCustodyFlags) homeTrustBase(epoch uint64) (*types.RootTrustBaseV1, error) {
+	db, err := boltdb.New(f.base.PathWithDefault(f.TrustBaseDB, trustBaseDBFileName))
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	store, err := trustbase.NewTrustBaseStore(db, f.base.observe.Logger())
+	if err != nil {
+		return nil, err
+	}
+	tb, err := store.GetByEpoch(epoch)
+	if err != nil {
+		return nil, fmt.Errorf("the home's trust base of its store's epoch %d: %w", epoch, err)
+	}
+	return tb, nil
+}
+
+func namesKey(nodes []*types.NodeInfo, nodeID string, key []byte) bool {
+	for _, n := range nodes {
+		if n != nil && n.NodeID == nodeID && bytes.Equal(n.SigKey, key) {
+			return true
 		}
 	}
-	return fmt.Errorf("no entry of the generation's history names %s with this key: the store is not this identity's signing state", nodeID)
+	return false
+}
+
+// ErrStoreNotAuthoritative refuses a root store that cannot be the authoritative signing state of this identity's key in this generation.
+var ErrStoreNotAuthoritative = errors.New("the root store is not the authoritative signing state of this key")
+
+// authoritativeStore judges an ordinary root store before it is fenced: it must be this generation's store of this identity's key, and
+// current. The generation's pinned history names the identity with the key; the trust base the home ran the store's epoch with is the
+// history's entry of that epoch (network, epoch start and roster: a store of another deployment or generation is refused); the store
+// reached the last epoch that named the key, and the tip when the tip names it (a backup from an earlier epoch is refused); and it holds
+// signing history (a fresh store, which never voted in its epoch, is refused). A backup of the current epoch passes these checks: a backup is never
+// the authoritative store, and only the store of the host that signed last may be exported.
+func authoritativeStore(entries []*types.RootTrustBaseV2, home *types.RootTrustBaseV1, nodeID string, key []byte, st storage.SigningState, network types.NetworkID) error {
+	if len(entries) == 0 {
+		return fmt.Errorf("%w: the generation's history is empty", ErrStoreNotAuthoritative)
+	}
+	var lastNamed uint64
+	var stEntry *types.RootTrustBaseV2
+	for _, e := range entries {
+		if namesKey(e.RootNodes, nodeID, key) {
+			lastNamed = e.Epoch
+		}
+		if e.Epoch == st.Epoch {
+			stEntry = e
+		}
+	}
+	tip := entries[len(entries)-1]
+	switch {
+	case lastNamed == 0:
+		return fmt.Errorf("%w: no entry of the generation's history names %s with this key", ErrStoreNotAuthoritative, nodeID)
+	case tip.NetworkID != network:
+		return fmt.Errorf("%w: the home's network %d is not the history's %d", ErrStoreNotAuthoritative, network, tip.NetworkID)
+	case stEntry == nil:
+		return fmt.Errorf("%w: the store's epoch %d is not in the generation's history (epochs %d..%d)", ErrStoreNotAuthoritative, st.Epoch,
+			entries[0].Epoch, tip.Epoch)
+	case st.Epoch < lastNamed:
+		return fmt.Errorf("%w: the store is at epoch %d, but the history names the key up to epoch %d: an earlier store or a backup", ErrStoreNotAuthoritative,
+			st.Epoch, lastNamed)
+	case lastNamed == tip.Epoch && st.Epoch != tip.Epoch:
+		return fmt.Errorf("%w: the key is a member at the tip epoch %d and the store is at epoch %d", ErrStoreNotAuthoritative, tip.Epoch, st.Epoch)
+	case st.HighestVotedRound <= st.FirstRound && len(st.Decisions) == 0:
+		return fmt.Errorf("%w: the store holds no signing history (a fresh store)", ErrStoreNotAuthoritative)
+	}
+	if home == nil || home.NetworkID != stEntry.NetworkID || home.Epoch != stEntry.Epoch || home.EpochStart != stEntry.EpochStart ||
+		len(home.RootNodes) != len(stEntry.RootNodes) {
+		return fmt.Errorf("%w: the home ran epoch %d with another trust base than the generation's history: another deployment or generation", ErrStoreNotAuthoritative, st.Epoch)
+	}
+	for _, n := range stEntry.RootNodes {
+		var found bool
+		for _, h := range home.RootNodes {
+			found = found || h != nil && n != nil && h.NodeID == n.NodeID && bytes.Equal(h.SigKey, n.SigKey) && h.Stake == n.Stake
+		}
+		if !found {
+			return fmt.Errorf("%w: the home ran epoch %d with another roster than the generation's history", ErrStoreNotAuthoritative, st.Epoch)
+		}
+	}
+	return nil
 }
 
 func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
