@@ -723,6 +723,7 @@ func signerCustodyGateCmd(base *baseFlags) *cobra.Command {
 
 func signerCustodyStatusCmd(base *baseFlags) *cobra.Command {
 	f := &signerCustodyFlags{base: base}
+	var decisions bool
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Print this home's key fence and signer journal (fails while a root holds them)",
@@ -735,12 +736,18 @@ func signerCustodyStatusCmd(base *baseFlags) *cobra.Command {
 			r := map[string]any{"fence": fence}
 			if h, err := signerjournal.ReadHeader(f.dir()); err == nil {
 				r["journal"] = custodyReport(h)
+				if decisions {
+					if r["decisions"], err = signerjournal.ReadDecisions(f.dir()); err != nil {
+						return err
+					}
+				}
 			} else if !errors.Is(err, signerjournal.ErrNoJournal) {
 				return err
 			}
 			return printJSON(cmd, r)
 		},
 	}
+	cmd.Flags().BoolVar(&decisions, "decisions", false, "also list every recorded decision: kind, epoch, round and the SHA-256 of its statement")
 	return cmd
 }
 

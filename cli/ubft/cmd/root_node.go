@@ -595,8 +595,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return fmt.Errorf("signer custody: %w", custodyErr)
 		}
 		defer journal.Close()
-		// Duty completeness (PR 2's CheckpointDuties) is not wired on this branch: voting stays closed on the duties prerequisite.
-		options = append(options, consensus.WithCheckpointCustody(consensus.CheckpointCustody{Journal: journal}))
+		// Duty completeness (PR 2's CheckpointDuties) is not wired yet: voting stays closed on the duties prerequisite. Only the private
+		// qualification build (build tag checkpointqual) reports the duties complete, for the live gate's custody parts.
+		options = append(options, consensus.WithCheckpointCustody(consensus.CheckpointCustody{Journal: journal, Duties: qualificationDuties(log)}))
 	}
 	cm, err := consensus.NewConsensusManager(
 		host.ID(),

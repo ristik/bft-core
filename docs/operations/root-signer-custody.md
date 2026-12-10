@@ -54,6 +54,7 @@ All commands take `--home`; run them while the root is stopped.
 | `root-node signer-custody import --package <file> --utb-genesis-id <id>` | Install a package into a checkpoint-started home. The gate starts off. |
 | `root-node signer-custody init-first-use --statement <file> --utb-genesis-id <id> --utb-genesis <entry>` | Generate a new consensus key inside the fence. Enroll the printed key through the membership process. |
 | `root-node signer-custody gate --enable \| --disable --utb-genesis-id <id>` | Turn the generation's voting gate on or off. |
+| `root-node signer-custody status [--decisions]` | Print the fence and journal; `--decisions` lists every recorded decision with the SHA-256 of its statement. |
 | `root-node signer-custody status` | Print the fence and the journal. |
 
 Run the root with `root-node run --signer-custody`.
@@ -86,3 +87,22 @@ not, even when it passes these checks; exporting one can make the key sign twice
 - A lock certificate that only the journal holds is not fed to the block store; a returning key whose lock certificate no online peer serves
   stays closed until a newer certificate reaches its lock.
 - Possible future hardening: a hardware monotonic counter or a remote fence would make a whole-home restore detectable locally.
+
+## Live qualification
+
+`scripts/checkpoint-live-gate.sh` runs the live gate's custody parts on one private four-seat generation on a dev-host lane slot (never slot 0):
+it generates the package, builds the qualification `ubft` for that generation alone (`-tags checkpointqual` and the generation's UTB genesis ID
+in the allowlist), and runs the rehearsal stages of `deploy/testnet/checkpoint_live_gate.py`:
+
+- `cp-returning`: the newest boundary's archive, `checkpoint-import` into a new home, the last validator's key moved there with
+  `import-prepare`, `export` and `import`, the gate turned on (the production build must refuse), and the returning signer's signature in the
+  incumbents' committed certificates before and after the next epoch change.
+- `cp-twin`: a whole-home copy started beside the running original with both gates on, after the original signed on. It records the time to
+  the copy's fault, the conflicting slots of the two journals, the leaders' `equivocating vote` lines and whether the original faulted.
+- `cp-gate-off`: the gate turned off; after a restart the root records and releases nothing, its journal is kept, and the chain keeps
+  committing and changing epochs.
+
+The `checkpointqual` tag reports observer duties complete. It exists only for this qualification, and no package is built with it. These
+parts wait for duty reconstruction to be wired: a fresh fifth identity elected through a real election and casting its first vote; one seat
+late with the newest archive withheld across two rotations; a crash at activation; and the comparison with a full-replay reference
+(positions, duty backlog, catch-up rate, first-vote latency, fallback used).
