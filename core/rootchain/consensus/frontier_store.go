@@ -25,6 +25,12 @@ type replayProofStore interface {
 	ReadReplayProofGap() (*storage.ReplayProofGap, error)
 }
 
+// unverifiedReplayStore is the import's withheld-window report: without the forwarding, `rootDB.MarkUnverifiedReplay` fails silently.
+type unverifiedReplayStore interface {
+	MarkUnverifiedReplay(storage.UnverifiedReplay) error
+	UnverifiedReplay() (storage.UnverifiedReplay, bool, error)
+}
+
 var _ interface {
 	StoreHandoffBody([]byte, []byte) error
 	HandoffBody([]byte) ([]byte, error)
@@ -47,6 +53,8 @@ var _ interface {
 	storage.RecordStore
 	storage.CutStore
 	storage.BlockCommitter
+	storage.ObservationHistorySource
+	unverifiedReplayStore
 	replayProofStore
 	storage.FreezeCommitter
 	storage.FreezeEvidenceStore
@@ -434,8 +442,31 @@ func (s *frontierPersistentStore) AckObservation(id storage.ObservationID, prev 
 	return storage.ErrAssignmentHistory
 }
 
-// RecordReplayProofGap and ReadReplayProofGap forward the durable record of a replay the archive could not prove: without the forwarding the
-// block store's assertion fails silently and the duty report would not name the range.
+// ObservationHistory forwards the acknowledged window the replay export reads. Every root runs the sampler, so a method the proxy does not
+// forward is invisible to the `x.(ObservationHistorySource)` assertion in BlockStore.ObservationHistory, and the export then reports that the
+// store retains nothing — which is what a live checkpoint archive hit before this forwarder existed.
+func (s *frontierPersistentStore) ObservationHistory(fromEpoch, fromRound, toEpoch, toRound uint64, max int) ([]storage.ObservationInput, error) {
+	if h, ok := s.PersistentStore.(storage.ObservationHistorySource); ok {
+		return h.ObservationHistory(fromEpoch, fromRound, toEpoch, toRound, max)
+	}
+	return nil, fmt.Errorf("%w: the persistent store retains no observation history", storage.ErrObservationHistory)
+}
+
+// MarkUnverifiedReplay and UnverifiedReplay forward the withheld-window report of an import.
+func (s *frontierPersistentStore) MarkUnverifiedReplay(u storage.UnverifiedReplay) error {
+	if r, ok := s.PersistentStore.(unverifiedReplayStore); ok {
+		return s.fault(r.MarkUnverifiedReplay(u))
+	}
+	return errors.New("the persistent store keeps no replay record")
+}
+
+func (s *frontierPersistentStore) UnverifiedReplay() (storage.UnverifiedReplay, bool, error) {
+	if r, ok := s.PersistentStore.(unverifiedReplayStore); ok {
+		return r.UnverifiedReplay()
+	}
+	return storage.UnverifiedReplay{}, false, nil
+}
+
 func (s *frontierPersistentStore) RecordReplayProofGap(gap storage.ReplayProofGap) error {
 	if r, ok := s.PersistentStore.(interface {
 		RecordReplayProofGap(storage.ReplayProofGap) error

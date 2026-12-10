@@ -251,3 +251,38 @@ func TestFrontierCommitRefusesObservationWithoutAtomicBackend(t *testing.T) {
 	proxy := &frontierPersistentStore{sampler: &frontierSampler{}}
 	require.ErrorIs(t, proxy.CommitBlock(nil, nil, nil, []storage.ObservationInput{{RootRound: 5}}), storage.ErrNoAtomicObservationCommit)
 }
+
+// Every observation and replay method the root asserts for on the store is forwarded by the proxy. A method the proxy does not carry makes
+// the `x.(...)` assertion in BlockStore fail silently: a live root answered a replay export with "the store retains no observation history"
+// even though its store had retained one, because this proxy did not forward ObservationHistory.
+func TestFrontierProxyForwardsTheObservationAndReplayMethods(t *testing.T) {
+	_, proxy := reflect.TypeOf(storage.BoltDB{}), reflect.TypeOf(&frontierPersistentStore{})
+	for _, name := range []string{"ObservationHistory", "PendingObservations", "AckObservation",
+		"MarkUnverifiedReplay", "UnverifiedReplay", "RecordReplayProofGap", "ReadReplayProofGap"} {
+		_, ok := proxy.MethodByName(name)
+		require.Truef(t, ok, "frontierPersistentStore does not forward %s", name)
+	}
+}
+
+// The export through the wrapped store answers what the store retained: the proxy is the path every root takes, so the capability has to
+// survive it, not only exist on the store below.
+func TestFrontierProxyServesTheRetainedObservationHistory(t *testing.T) {
+	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "p.db"), storage.WithNoSync())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	proxy := &frontierPersistentStore{PersistentStore: db, sampler: &frontierSampler{}, reader: db}
+	history, ok := PersistentStore(proxy).(storage.ObservationHistorySource)
+	require.True(t, ok, "the proxy keeps the history capability of the store it wraps")
+
+	in := storage.ObservationInput{RootEpoch: 1, RootRound: 1, ParentRound: 0, RootUCTime: 1001,
+		BlockHash: [32]byte{1}, StateRoot: [32]byte{2}, ShardRound: 4}
+	added, err := db.StageObservations([]storage.ObservationInput{in})
+	require.NoError(t, err)
+	require.Equal(t, 1, added)
+	require.NoError(t, PersistentStore(proxy).(interface {
+		AckObservation(storage.ObservationID, [32]byte) error
+	}).AckObservation(in.ID(), [32]byte{}))
+	exported, err := history.ObservationHistory(1, 1, 1, 1, 8)
+	require.NoError(t, err)
+	require.Equal(t, []storage.ObservationInput{in}, exported, "the proxy serves what the store retained")
+}
