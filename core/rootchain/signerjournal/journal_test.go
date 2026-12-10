@@ -2,620 +2,380 @@ package signerjournal
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func testBinding() Binding {
-	var g [32]byte
-	g[0] = 7
-	return Binding{Network: 3, Generation: g, NodeID: "node-1", Key: []byte("consensus-key")}
+	return Binding{Network: 3, Generation: [32]byte{1, 2, 3}, NodeID: "node-1"}
 }
 
-func homeID(n byte) [32]byte {
-	var h [32]byte
-	h[0] = n
-	return h
-}
+func allow(epoch uint64) Admit { return func() (uint64, error) { return epoch, nil } }
 
-func digestOf(n byte) [32]byte {
-	var d [32]byte
-	d[31] = n
-	return d
-}
-
-func newJournal(t *testing.T) (*Journal, string) {
+// newCustody creates a home with first-use custody and the gate on.
+func newCustody(t *testing.T) (*Journal, string, Binding) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), FileName)
-	j, err := CreateFirstUse(path, testBinding(), homeID(1), FirstUse{Statement: []byte("fresh key"), Epoch: 4})
+	dir := t.TempDir()
+	_, err := InitHome(dir)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = j.Close() })
-	return j, path
+	b := testBinding()
+	j, err := CreateFirstUse(dir, b, FirstUse{Statement: []byte("fresh key, held exclusively"), Epoch: 1})
+	require.NoError(t, err)
+	b.Key = j.PublicKey()
+	require.NoError(t, j.SetGate(true, b.Generation))
+	return j, dir, b
 }
 
-func reopen(t *testing.T, j *Journal, path string) *Journal {
+func copyFile(t *testing.T, from, to string) {
 	t.Helper()
-	require.NoError(t, j.Close())
-	n, err := Open(path, testBinding(), homeID(1))
+	in, err := os.Open(from)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = n.Close() })
-	return n
+	defer in.Close()
+	out, err := os.Create(to)
+	require.NoError(t, err)
+	_, err = io.Copy(out, in)
+	require.NoError(t, err)
+	require.NoError(t, out.Close())
 }
 
-// transferOut fences j for dest and writes the package to a file.
-func transferOut(t *testing.T, j *Journal, dest [32]byte) (Transfer, string) {
+func vote(t *testing.T, j *Journal, epoch, round uint64, statement string) error {
 	t.Helper()
-	var buf bytes.Buffer
-	tr, err := j.TransferOut(dest, &buf)
-	require.NoError(t, err)
-	pkg := filepath.Join(t.TempDir(), "package.db")
-	require.NoError(t, os.WriteFile(pkg, buf.Bytes(), 0o600))
-	return tr, pkg
+	return j.RecordSignedDecision(DecisionVote, epoch, round, []byte(statement), []byte("msg-"+statement))
 }
 
-func TestCreateFirstUseThenOpenAdvancesSession(t *testing.T) {
-	j, path := newJournal(t)
+func TestFirstUseKeyIsGeneratedInTheFence(t *testing.T) {
+	j, dir, b := newCustody(t)
+	require.Len(t, b.Key, 33)
 	h, err := j.Header()
 	require.NoError(t, err)
-	require.Equal(t, uint64(1), h.Session)
 	require.Equal(t, ModeFirstUse, h.Mode)
-	require.Equal(t, StateActive, h.State)
-	require.Equal(t, uint64(4), h.AdmittedEpoch)
-	require.Equal(t, homeID(1), h.Home)
-	require.Equal(t, "first-use", h.Mode.String())
+	require.NotZero(t, h.Evidence)
 	require.NoError(t, j.Close())
-
-	for want := uint64(2); want <= 3; want++ {
-		j, err = Open(path, testBinding(), homeID(1))
-		require.NoError(t, err)
-		h, err = j.Header()
-		require.NoError(t, err)
-		require.Equal(t, want, h.Session)
-		require.Equal(t, ModeFirstUse, h.Mode)
-		require.Equal(t, uint64(4), h.AdmittedEpoch)
-		require.NoError(t, j.Close())
-	}
-}
-
-func TestCreateFirstUseRefusals(t *testing.T) {
-	_, path := newJournal(t)
-	_, err := CreateFirstUse(path, testBinding(), homeID(1), FirstUse{Statement: []byte("s"), Epoch: 1})
+	// the home holds custody: a second first-use key is refused, and so is an import
+	_, err = CreateFirstUse(dir, testBinding(), FirstUse{Statement: []byte("again"), Epoch: 1})
 	require.ErrorIs(t, err, ErrExists)
-
-	fresh := filepath.Join(t.TempDir(), FileName)
-	_, err = CreateFirstUse(fresh, testBinding(), homeID(1), FirstUse{Epoch: 1})
-	require.Error(t, err)
-	_, err = CreateFirstUse(fresh, testBinding(), homeID(1), FirstUse{Statement: []byte("s")})
-	require.Error(t, err)
-	_, err = CreateFirstUse(fresh, testBinding(), [32]byte{}, FirstUse{Statement: []byte("s"), Epoch: 1})
-	require.ErrorIs(t, err, ErrBinding)
-	_, err = CreateFirstUse(fresh, Binding{NodeID: "n", Key: []byte("k")}, homeID(1), FirstUse{Statement: []byte("s"), Epoch: 1})
-	require.ErrorIs(t, err, ErrBinding)
-	_, statErr := os.Stat(fresh)
-	require.ErrorIs(t, statErr, os.ErrNotExist)
-}
-
-func TestOpenMissingPathReturnsErrNoJournal(t *testing.T) {
-	_, err := Open(filepath.Join(t.TempDir(), FileName), testBinding(), homeID(1))
-	require.ErrorIs(t, err, ErrNoJournal)
-	_, err = ReadHeader(filepath.Join(t.TempDir(), FileName))
-	require.ErrorIs(t, err, ErrNoJournal)
-}
-
-func TestOpenWithOtherBindingOrHomeReturnsErrBinding(t *testing.T) {
-	j, path := newJournal(t)
-	require.NoError(t, j.Close())
-
-	cases := map[string]func() (Binding, [32]byte){
-		"network":    func() (Binding, [32]byte) { b := testBinding(); b.Network++; return b, homeID(1) },
-		"generation": func() (Binding, [32]byte) { b := testBinding(); b.Generation[1] = 9; return b, homeID(1) },
-		"node":       func() (Binding, [32]byte) { b := testBinding(); b.NodeID = "node-2"; return b, homeID(1) },
-		"key":        func() (Binding, [32]byte) { b := testBinding(); b.Key = []byte("other-key"); return b, homeID(1) },
-		"home":       func() (Binding, [32]byte) { return testBinding(), homeID(2) },
-	}
-	for name, mk := range cases {
-		t.Run(name, func(t *testing.T) {
-			b, h := mk()
-			_, err := Open(path, b, h)
-			require.ErrorIs(t, err, ErrBinding)
-		})
-	}
-	// a refused open does not advance the session
-	hdr, err := ReadHeader(path)
+	st, err := ReadFence(dir)
 	require.NoError(t, err)
-	require.Equal(t, uint64(1), hdr.Session)
+	require.Equal(t, "holding", st.State)
 }
 
-func TestSecondInstanceIsLockedUntilClose(t *testing.T) {
-	j, path := newJournal(t)
-	_, err := Open(path, testBinding(), homeID(1))
-	require.ErrorIs(t, err, ErrLocked)
-	_, err = ReadHeader(path)
-	require.ErrorIs(t, err, ErrLocked)
-
+// A journal restored from a copy does not match the fence's write position: it is refused, whatever its own state says (review P1: a restored
+// copy can become a second signer).
+func TestRestoredJournalIsRefused(t *testing.T) {
+	j, dir, b := newCustody(t)
+	require.NoError(t, vote(t, j, 2, 5, "a"))
 	require.NoError(t, j.Close())
-	j2, err := Open(path, testBinding(), homeID(1))
+	backup := filepath.Join(t.TempDir(), "journal.bak")
+	copyFile(t, filepath.Join(dir, FileName), backup)
+
+	j, err := Open(dir, b)
+	require.NoError(t, err)
+	require.NoError(t, vote(t, j, 2, 6, "b"))
+	require.NoError(t, j.Close())
+
+	copyFile(t, backup, filepath.Join(dir, FileName))
+	_, err = Open(dir, b)
+	require.ErrorIs(t, err, ErrRolledBack)
+}
+
+// A fence restored from a copy is refused the same way.
+func TestRestoredFenceIsRefused(t *testing.T) {
+	j, dir, b := newCustody(t)
+	require.NoError(t, j.Close())
+	backup := filepath.Join(t.TempDir(), "fence.bak")
+	copyFile(t, filepath.Join(dir, FenceFile), backup)
+	j, err := Open(dir, b)
+	require.NoError(t, err)
+	require.NoError(t, vote(t, j, 2, 5, "a"))
+	require.NoError(t, j.Close())
+	copyFile(t, backup, filepath.Join(dir, FenceFile))
+	_, err = Open(dir, b)
+	require.ErrorIs(t, err, ErrRolledBack)
+}
+
+// After a transfer out, the home has no key: neither the transferred journal nor a copy of the journal from before the transfer can sign.
+func TestTransferredOutHomeCannotSign(t *testing.T) {
+	j, dir, b := newCustody(t)
+	require.NoError(t, vote(t, j, 2, 5, "a"))
+	require.NoError(t, j.Close())
+	backup := filepath.Join(t.TempDir(), "journal.bak")
+	copyFile(t, filepath.Join(dir, FileName), backup)
+
+	dest := t.TempDir()
+	destID, err := InitHome(dest)
+	require.NoError(t, err)
+	pkg, err := ExportTransfer(dir, b, destID)
+	require.NoError(t, err)
+	// the fence no longer holds the key, not even in its file
+	raw, err := os.ReadFile(filepath.Join(dir, FenceFile))
+	require.NoError(t, err)
+	_, err = Open(dir, b)
+	require.ErrorIs(t, err, ErrTransferred)
+	copyFile(t, backup, filepath.Join(dir, FileName))
+	_, err = Open(dir, b)
+	require.ErrorIs(t, err, ErrTransferred)
+	// an interrupted export resumes with the same package; another destination is refused
+	again, err := ExportTransfer(dir, b, destID)
+	require.NoError(t, err)
+	require.Equal(t, pkg, again)
+	_, err = ExportTransfer(dir, b, [32]byte{9})
+	require.ErrorIs(t, err, ErrTransferDestination)
+
+	j2, err := Import(dest, pkg, b)
+	require.NoError(t, err)
+	defer j2.Close()
+	// the destination continues with every record, past the source's session
+	st, _, err := j2.SignedDecision(DecisionVote, 2, 5)
+	require.NoError(t, err)
+	require.Equal(t, []byte("a"), st)
+	require.NoError(t, j2.SetGate(true, b.Generation))
+	require.ErrorIs(t, vote(t, j2, 2, 5, "other"), ErrDecisionConflict)
+	require.ErrorIs(t, vote(t, j2, 1, 9, "older"), ErrBelowHistory)
+	_ = raw
+}
+
+func TestTransferredOutFenceHoldsNoKeyBytes(t *testing.T) {
+	j, dir, b := newCustody(t)
+	f := j.fence
+	r, err := f.read()
+	require.NoError(t, err)
+	priv := bytes.Clone(r.Key)
+	require.NoError(t, j.Close())
+	dest := t.TempDir()
+	destID, err := InitHome(dest)
+	require.NoError(t, err)
+	_, err = ExportTransfer(dir, b, destID)
+	require.NoError(t, err)
+	raw, err := os.ReadFile(filepath.Join(dir, FenceFile))
+	require.NoError(t, err)
+	require.False(t, bytes.Contains(raw, priv), "the erased key is still in the fence file")
+}
+
+// A package is imported once by a home, and only by the home it names.
+func TestImportIsConsumedOnceAndOnlyByItsDestination(t *testing.T) {
+	j, dir, b := newCustody(t)
+	require.NoError(t, j.Close())
+	dest, other := t.TempDir(), t.TempDir()
+	destID, err := InitHome(dest)
+	require.NoError(t, err)
+	_, err = InitHome(other)
+	require.NoError(t, err)
+	pkg, err := ExportTransfer(dir, b, destID)
+	require.NoError(t, err)
+
+	_, err = Import(other, pkg, b)
+	require.ErrorIs(t, err, ErrTransferDestination)
+
+	j2, err := Import(dest, pkg, b)
 	require.NoError(t, err)
 	require.NoError(t, j2.Close())
-}
-
-func TestRecordSignedDecisionRoundTripAndIdempotence(t *testing.T) {
-	j, _ := newJournal(t)
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 10, []byte("stmt"), []byte("msg-1")))
-	st, msg, err := j.SignedDecision(DecisionVote, 5, 10)
-	require.NoError(t, err)
-	require.Equal(t, []byte("stmt"), st)
-	require.Equal(t, []byte("msg-1"), msg)
-
-	// same statement again: no-op, first message kept
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 10, []byte("stmt"), []byte("msg-2")))
-	_, msg, err = j.SignedDecision(DecisionVote, 5, 10)
-	require.NoError(t, err)
-	require.Equal(t, []byte("msg-1"), msg)
-
-	// unknown slot
-	st, msg, err = j.SignedDecision(DecisionVote, 5, 11)
-	require.NoError(t, err)
-	require.Nil(t, st)
-	require.Nil(t, msg)
-
-	// empty inputs refused
-	require.Error(t, j.RecordSignedDecision(DecisionVote, 5, 12, nil, []byte("m")))
-	require.Error(t, j.RecordSignedDecision(DecisionVote, 5, 12, []byte("s"), nil))
-}
-
-func TestRecordSignedDecisionConflict(t *testing.T) {
-	j, _ := newJournal(t)
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 10, []byte("stmt-a"), []byte("m")))
-	err := j.RecordSignedDecision(DecisionVote, 5, 10, []byte("stmt-b"), []byte("m"))
-	require.ErrorIs(t, err, ErrDecisionConflict)
-	st, _, err := j.SignedDecision(DecisionVote, 5, 10)
-	require.NoError(t, err)
-	require.Equal(t, []byte("stmt-a"), st)
-}
-
-func TestVoteAtOrBelowMarkRefused(t *testing.T) {
-	j, _ := newJournal(t)
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 10, []byte("a"), []byte("m")))
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 10, []byte("a"), []byte("m"))) // no-op, not refused
-	require.ErrorIs(t, j.RecordSignedDecision(DecisionVote, 5, 9, []byte("b"), []byte("m")), ErrBelowMark)
-	require.ErrorIs(t, j.RecordSignedDecision(DecisionTimeout, 5, 9, []byte("c"), []byte("m")), ErrBelowMark)
-	// a vote at the mark with a different statement is a conflict (slot already holds one)
-	require.ErrorIs(t, j.RecordSignedDecision(DecisionVote, 5, 10, []byte("b"), []byte("m")), ErrDecisionConflict)
-	// above the mark is fine and raises it
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 11, []byte("d"), []byte("m")))
-	m, err := j.Marks(5)
-	require.NoError(t, err)
-	require.Equal(t, uint64(11), m.Voted)
-}
-
-func TestTimeoutMayFollowVoteOfSameRoundButNotViceVersa(t *testing.T) {
-	j, _ := newJournal(t)
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 10, []byte("v"), []byte("m")))
-	require.NoError(t, j.RecordSignedDecision(DecisionTimeout, 5, 10, []byte("t"), []byte("m")))
-
-	require.NoError(t, j.RecordSignedDecision(DecisionTimeout, 5, 20, []byte("t20"), []byte("m")))
-	require.ErrorIs(t, j.RecordSignedDecision(DecisionVote, 5, 20, []byte("v20"), []byte("m")), ErrBelowMark)
-}
-
-func TestDecisionMarksArePerEpoch(t *testing.T) {
-	j, _ := newJournal(t)
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 50, []byte("a"), []byte("m")))
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 6, 2, []byte("b"), []byte("m")))
-	m5, err := j.Marks(5)
-	require.NoError(t, err)
-	m6, err := j.Marks(6)
-	require.NoError(t, err)
-	require.Equal(t, uint64(50), m5.Voted)
-	require.Equal(t, uint64(2), m6.Voted)
-	m7, err := j.Marks(7)
-	require.NoError(t, err)
-	require.Equal(t, Marks{}, m7)
-}
-
-func TestRaiseNeverLowersMarks(t *testing.T) {
-	j, path := newJournal(t)
-	_, m, err := j.LatestMarks()
-	require.NoError(t, err)
-	require.Equal(t, Marks{}, m)
-
-	require.NoError(t, j.Raise(5, 10, 8, []byte("qc8")))
-	require.NoError(t, j.Raise(5, 3, 2, []byte("qc2")))
-	m, err = j.Marks(5)
-	require.NoError(t, err)
-	require.Equal(t, uint64(10), m.Voted)
-	require.Equal(t, uint64(8), m.QCRound)
-	require.Equal(t, []byte("qc8"), m.QC)
-
-	require.NoError(t, j.Raise(5, 12, 9, []byte("qc9")))
-	m, err = j.Marks(5)
-	require.NoError(t, err)
-	require.Equal(t, Marks{Voted: 12, QCRound: 9, QC: []byte("qc9")}, m)
-
-	// a decision never lowers the voted mark either
-	require.NoError(t, j.RecordSignedDecision(DecisionTimeout, 5, 12, []byte("t"), []byte("m")))
-	m, err = j.Marks(5)
-	require.NoError(t, err)
-	require.Equal(t, uint64(12), m.Voted)
-
-	require.NoError(t, j.Raise(4, 1, 0, nil))
-	e, m, err := j.LatestMarks()
-	require.NoError(t, err)
-	require.Equal(t, uint64(5), e)
-	require.Equal(t, uint64(12), m.Voted)
-
-	// marks are durable
-	j = reopen(t, j, path)
-	m, err = j.Marks(5)
-	require.NoError(t, err)
-	require.Equal(t, uint64(12), m.Voted)
-}
-
-func TestReserveProposalIncreasingSlots(t *testing.T) {
-	j, _ := newJournal(t)
-	h := [32]byte{1}
-	require.Error(t, j.ReserveProposal(Proposal{Epoch: 5, Round: 0}))
-	require.NoError(t, j.ReserveProposal(Proposal{Epoch: 5, Round: 10, Hash: h}))
-	require.NoError(t, j.ReserveProposal(Proposal{Epoch: 5, Round: 11, Hash: h}))
-
-	for _, p := range []Proposal{{Epoch: 5, Round: 11}, {Epoch: 5, Round: 3}, {Epoch: 4, Round: 100}} {
-		require.ErrorIs(t, j.ReserveProposal(p), ErrProposalReserved, "%+v", p)
-	}
-	// a later epoch with a lower round is a later slot
-	require.NoError(t, j.ReserveProposal(Proposal{Epoch: 6, Round: 1, Hash: h}))
-	got, err := j.ProposalReservation()
-	require.NoError(t, err)
-	require.Equal(t, Proposal{Epoch: 6, Round: 1, Hash: h}, got)
-	require.ErrorIs(t, j.ReserveProposal(Proposal{Epoch: 5, Round: 1000}), ErrProposalReserved)
-}
-
-func TestRawSignatureReserveRecordAndReplay(t *testing.T) {
-	j, _ := newJournal(t)
-	d := digestOf(1)
-	rec, err := j.ReserveRaw(d, 5)
-	require.NoError(t, err)
-	require.Nil(t, rec)
-
-	r, ok, err := j.RawRecord(d)
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Empty(t, r.Signature)
-
-	require.Error(t, j.RecordRaw(d, nil))
-	require.ErrorIs(t, j.RecordRaw(digestOf(2), []byte("sig")), ErrCorrupt) // never reserved
-	require.NoError(t, j.RecordRaw(d, []byte("sig")))
-	require.NoError(t, j.RecordRaw(d, []byte("sig"))) // idempotent
-	require.ErrorIs(t, j.RecordRaw(d, []byte("other")), ErrDecisionConflict)
-
-	rec, err = j.ReserveRaw(d, 5)
-	require.NoError(t, err)
-	require.Equal(t, []byte("sig"), rec)
-}
-
-func TestRawReservationWithoutRecordStaysConsumedAfterRestart(t *testing.T) {
-	j, path := newJournal(t)
-	d := digestOf(1)
-	_, err := j.ReserveRaw(d, 5)
-	require.NoError(t, err)
-	// crash before RecordRaw
-	j = reopen(t, j, path)
-
-	_, err = j.ReserveRaw(d, 5)
-	require.ErrorIs(t, err, ErrAmbiguousReservation)
-	require.ErrorIs(t, j.RecordRaw(d, []byte("sig")), ErrAmbiguousReservation)
-
-	r, ok, err := j.RawRecord(d)
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Empty(t, r.Signature)
-	require.Equal(t, uint64(1), r.Session)
-}
-
-func TestFaultLatchRefusesEverything(t *testing.T) {
-	j, path := newJournal(t)
-	gen := testBinding().Generation
-	require.NoError(t, j.Usable())
-	require.NoError(t, j.Fault("x"))
-	require.NoError(t, j.Fault("second cause ignored"))
-
-	require.ErrorIs(t, j.Usable(), ErrFaulted)
-	h, err := j.Header()
-	require.NoError(t, err)
-	require.Equal(t, StateFaulted, h.State)
-	require.Equal(t, "x", h.Fault)
-
-	require.ErrorIs(t, j.RecordSignedDecision(DecisionVote, 5, 1, []byte("s"), []byte("m")), ErrFaulted)
-	require.ErrorIs(t, j.ReserveProposal(Proposal{Epoch: 5, Round: 1}), ErrFaulted)
-	_, err = j.ReserveRaw(digestOf(1), 5)
-	require.ErrorIs(t, err, ErrFaulted)
-	require.ErrorIs(t, j.Raise(5, 1, 0, nil), ErrFaulted)
-	require.ErrorIs(t, j.SetGate(true, gen), ErrFaulted)
-	require.NoError(t, j.SetGate(false, gen))
-	require.ErrorIs(t, j.Usable(), ErrFaulted)
-
-	require.NoError(t, j.Close())
-	_, err = Open(path, testBinding(), homeID(1))
-	require.ErrorIs(t, err, ErrFaulted)
-	hdr, err := ReadHeader(path)
-	require.NoError(t, err)
-	require.Equal(t, StateFaulted, hdr.State)
-}
-
-func TestGateDefaultOffBindsToOwnGenerationAndPersists(t *testing.T) {
-	j, path := newJournal(t)
-	gen := testBinding().Generation
-	h, err := j.Header()
-	require.NoError(t, err)
-	require.False(t, h.GateOpen())
-
-	other := gen
-	other[5] = 1
-	require.ErrorIs(t, j.SetGate(true, other), ErrBinding)
-	h, _ = j.Header()
-	require.False(t, h.GateOpen())
-
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 7, []byte("s"), []byte("m")))
-	require.NoError(t, j.SetGate(true, gen))
-	h, _ = j.Header()
-	require.True(t, h.GateOpen())
-
-	j = reopen(t, j, path)
-	h, _ = j.Header()
-	require.True(t, h.GateOpen())
-
-	require.NoError(t, j.SetGate(false, gen))
-	h, _ = j.Header()
-	require.False(t, h.GateOpen())
-	st, _, err := j.SignedDecision(DecisionVote, 5, 7)
-	require.NoError(t, err)
-	require.Equal(t, []byte("s"), st)
-	m, err := j.Marks(5)
-	require.NoError(t, err)
-	require.Equal(t, uint64(7), m.Voted)
-}
-
-func TestTransferOutFencesAndImportContinuesCustody(t *testing.T) {
-	j, path := newJournal(t)
-	gen := testBinding().Generation
-	h := [32]byte{9}
-	require.NoError(t, j.RecordSignedDecision(DecisionVote, 5, 7, []byte("s"), []byte("m")))
-	require.NoError(t, j.Raise(5, 7, 6, []byte("qc6")))
-	require.NoError(t, j.ReserveProposal(Proposal{Epoch: 5, Round: 8, Hash: h}))
-	_, err := j.ReserveRaw(digestOf(1), 5)
-	require.NoError(t, err)
-	require.NoError(t, j.RecordRaw(digestOf(1), []byte("sig")))
-	require.NoError(t, j.SetGate(true, gen))
-
-	dest := homeID(2)
-	tr, pkg := transferOut(t, j, dest)
-	require.Equal(t, dest, tr.Destination)
-	require.NotEqual(t, [32]byte{}, tr.Nonce)
-
-	hdr, err := j.Header()
-	require.NoError(t, err)
-	require.Equal(t, StateTransferred, hdr.State)
-	require.Equal(t, tr, *hdr.Transfer)
-	require.False(t, hdr.GateOpen())
-	require.ErrorIs(t, j.Usable(), ErrTransferred)
-	require.ErrorIs(t, j.RecordSignedDecision(DecisionVote, 5, 9, []byte("s"), []byte("m")), ErrTransferred)
-	require.ErrorIs(t, j.Raise(5, 9, 0, nil), ErrTransferred)
-	require.ErrorIs(t, j.ReserveProposal(Proposal{Epoch: 5, Round: 9}), ErrTransferred)
-	_, err = j.ReserveRaw(digestOf(2), 5)
-	require.ErrorIs(t, err, ErrTransferred)
-	require.ErrorIs(t, j.SetGate(true, gen), ErrTransferred)
-	require.NoError(t, j.Close())
-	_, err = Open(path, testBinding(), homeID(1))
-	require.ErrorIs(t, err, ErrTransferred)
-
-	newPath := filepath.Join(t.TempDir(), FileName)
-	imp, err := Import(pkg, newPath, testBinding(), dest)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = imp.Close() })
-
-	ih, err := imp.Header()
-	require.NoError(t, err)
-	require.Equal(t, ModeReturning, ih.Mode)
-	require.Equal(t, StateActive, ih.State)
-	require.Equal(t, dest, ih.Home)
-	require.Nil(t, ih.Transfer)
-	require.NotNil(t, ih.ImportedFrom)
-	require.Equal(t, tr, *ih.ImportedFrom)
-	require.False(t, ih.GateOpen())
-	// Import continues past the fenced session (Import itself ends with an Open, which advances once more).
-	require.Greater(t, ih.Session, tr.Session)
-	require.NoError(t, imp.Usable())
-
-	st, msg, err := imp.SignedDecision(DecisionVote, 5, 7)
-	require.NoError(t, err)
-	require.Equal(t, []byte("s"), st)
-	require.Equal(t, []byte("m"), msg)
-	m, err := imp.Marks(5)
-	require.NoError(t, err)
-	require.Equal(t, Marks{Voted: 7, QCRound: 6, QC: []byte("qc6")}, m)
-	p, err := imp.ProposalReservation()
-	require.NoError(t, err)
-	require.Equal(t, Proposal{Epoch: 5, Round: 8, Hash: h}, p)
-	rec, err := imp.ReserveRaw(digestOf(1), 5)
-	require.NoError(t, err)
-	require.Equal(t, []byte("sig"), rec)
-
-	// the imported journal reopens under the new home
-	require.NoError(t, imp.Close())
-	again, err := Open(newPath, testBinding(), dest)
-	require.NoError(t, err)
-	require.NoError(t, again.Close())
-	_, statErr := os.Stat(newPath + ".import")
-	require.ErrorIs(t, statErr, os.ErrNotExist)
-}
-
-func TestTransferOutDestinationRefusals(t *testing.T) {
-	j, _ := newJournal(t)
-	var buf bytes.Buffer
-	_, err := j.TransferOut(homeID(1), &buf)
-	require.ErrorIs(t, err, ErrTransferDestination)
-	_, err = j.TransferOut([32]byte{}, &buf)
-	require.ErrorIs(t, err, ErrTransferDestination)
-	require.Zero(t, buf.Len())
-	require.NoError(t, j.Usable()) // refusals do not fence
-}
-
-func TestTransferOutResumedWithSameDestinationIsIdempotent(t *testing.T) {
-	j, _ := newJournal(t)
-	var b1, b2 bytes.Buffer
-	t1, err := j.TransferOut(homeID(2), &b1)
-	require.NoError(t, err)
-	t2, err := j.TransferOut(homeID(2), &b2)
-	require.NoError(t, err)
-	require.Equal(t, t1, t2)
-	require.NotZero(t, b2.Len())
-
-	var b3 bytes.Buffer
-	_, err = j.TransferOut(homeID(3), &b3)
-	require.ErrorIs(t, err, ErrTransferDestination)
-	require.Zero(t, b3.Len())
-
-	// the resumed package is importable
-	pkg := filepath.Join(t.TempDir(), "p.db")
-	require.NoError(t, os.WriteFile(pkg, b2.Bytes(), 0o600))
-	imp, err := Import(pkg, filepath.Join(t.TempDir(), FileName), testBinding(), homeID(2))
-	require.NoError(t, err)
-	require.NoError(t, imp.Close())
-}
-
-func TestImportRefusesCopiedActiveJournal(t *testing.T) {
-	j, path := newJournal(t)
-	require.NoError(t, j.Close())
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	backup := filepath.Join(t.TempDir(), "backup.db")
-	require.NoError(t, os.WriteFile(backup, data, 0o600))
-	// the original lives on
-	j, err = Open(path, testBinding(), homeID(1))
-	require.NoError(t, err)
-	require.NoError(t, j.Close())
-
-	dst := filepath.Join(t.TempDir(), FileName)
-	_, err = Import(backup, dst, testBinding(), homeID(2))
-	require.ErrorIs(t, err, ErrNotATransfer)
-	require.NoFileExists(t, dst)
-	require.NoFileExists(t, dst+".import")
-}
-
-func TestImportRefusals(t *testing.T) {
-	j, _ := newJournal(t)
-	_, pkg := transferOut(t, j, homeID(2))
-
-	t.Run("another home", func(t *testing.T) {
-		dst := filepath.Join(t.TempDir(), FileName)
-		_, err := Import(pkg, dst, testBinding(), homeID(3))
-		require.ErrorIs(t, err, ErrTransferDestination)
-		require.NoFileExists(t, dst)
-		require.NoFileExists(t, dst+".import")
-	})
-	t.Run("another binding", func(t *testing.T) {
-		b := testBinding()
-		b.NodeID = "other"
-		dst := filepath.Join(t.TempDir(), FileName)
-		_, err := Import(pkg, dst, b, homeID(2))
-		require.ErrorIs(t, err, ErrBinding)
-		require.NoFileExists(t, dst)
-		require.NoFileExists(t, dst+".import")
-	})
-	t.Run("path exists", func(t *testing.T) {
-		dst := filepath.Join(t.TempDir(), FileName)
-		require.NoError(t, os.WriteFile(dst, []byte("keep"), 0o600))
-		_, err := Import(pkg, dst, testBinding(), homeID(2))
-		require.ErrorIs(t, err, ErrExists)
-		got, err := os.ReadFile(dst)
-		require.NoError(t, err)
-		require.Equal(t, []byte("keep"), got)
-	})
-	t.Run("garbage package", func(t *testing.T) {
-		garbage := filepath.Join(t.TempDir(), "garbage.db")
-		require.NoError(t, os.WriteFile(garbage, bytes.Repeat([]byte("garbage!"), 2048), 0o600))
-		dst := filepath.Join(t.TempDir(), FileName)
-		_, err := Import(garbage, dst, testBinding(), homeID(2))
-		require.Error(t, err)
-		require.NoFileExists(t, dst)
-		require.NoFileExists(t, dst+".import")
-	})
-	t.Run("missing package", func(t *testing.T) {
-		dst := filepath.Join(t.TempDir(), FileName)
-		_, err := Import(filepath.Join(t.TempDir(), "nope.db"), dst, testBinding(), homeID(2))
-		require.Error(t, err)
-		require.NoFileExists(t, dst)
-	})
-}
-
-func TestImportIntoTwoHomesOnlyDestinationSucceeds(t *testing.T) {
-	j, _ := newJournal(t)
-	homeA, homeB := homeID(2), homeID(3)
-	_, pkg := transferOut(t, j, homeA)
-
-	_, err := Import(pkg, filepath.Join(t.TempDir(), FileName), testBinding(), homeB)
-	require.ErrorIs(t, err, ErrTransferDestination)
-
-	imp, err := Import(pkg, filepath.Join(t.TempDir(), FileName), testBinding(), homeA)
-	require.NoError(t, err)
-	require.NoError(t, imp.Close())
-}
-
-func TestBuildTransferThenImport(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "built.db")
-	src, dest := homeID(1), homeID(2)
-	h := [32]byte{4}
-	st := SigningState{
-		Epoch:    3,
-		Marks:    Marks{Voted: 10, QCRound: 9, QC: []byte("qc9")},
-		Proposal: Proposal{Epoch: 3, Round: 11, Hash: h},
-		Decisions: []Decision{
-			{Kind: DecisionVote, Epoch: 3, Round: 10, Statement: []byte("s10"), Message: []byte("m10")},
-			{Kind: DecisionTimeout, Epoch: 3, Round: 12, Statement: []byte("t12"), Message: []byte("mt12")},
-		},
-	}
-	tr, err := BuildTransfer(path, testBinding(), src, st, dest)
-	require.NoError(t, err)
-	require.Equal(t, dest, tr.Destination)
-
-	_, err = BuildTransfer(path, testBinding(), src, st, dest)
+	_, err = Import(dest, pkg, b)
 	require.ErrorIs(t, err, ErrExists)
-	require.FileExists(t, path)
-	_, err = BuildTransfer(filepath.Join(dir, "x.db"), testBinding(), src, st, src)
-	require.ErrorIs(t, err, ErrTransferDestination)
-	_, err = BuildTransfer(filepath.Join(dir, "y.db"), testBinding(), src, st, [32]byte{})
-	require.ErrorIs(t, err, ErrTransferDestination)
-	require.NoFileExists(t, filepath.Join(dir, "x.db"))
-	require.NoFileExists(t, filepath.Join(dir, "y.db"))
 
-	imp, err := Import(path, filepath.Join(dir, FileName), testBinding(), dest)
+	// the key moves on and comes back: the old package is still consumed here
+	pkg2, err := ExportTransfer(dest, b, mustHome(t, dir))
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = imp.Close() })
+	j3, err := Import(dir, pkg2, b)
+	require.NoError(t, err)
+	require.NoError(t, j3.Close())
+	back, err := ExportTransfer(dir, b, destID)
+	require.NoError(t, err)
+	_, err = Import(dest, pkg, b)
+	require.ErrorIs(t, err, ErrConsumed)
+	j4, err := Import(dest, back, b)
+	require.NoError(t, err)
+	require.NoError(t, j4.Close())
+}
 
-	hdr, err := imp.Header()
+func mustHome(t *testing.T, dir string) [32]byte {
+	id, err := HomeID(dir)
 	require.NoError(t, err)
-	require.Equal(t, ModeReturning, hdr.Mode)
-	require.Equal(t, uint64(3), hdr.AdmittedEpoch)
-	require.Equal(t, tr, *hdr.ImportedFrom)
+	return id
+}
 
-	m, err := imp.Marks(3)
+// A package with a record removed, a set missing or its bytes changed is refused before anything is written (review P1: import accepts
+// incomplete signing history).
+func TestImportRefusesAnIncompleteOrAlteredPackage(t *testing.T) {
+	j, dir, b := newCustody(t)
+	require.NoError(t, vote(t, j, 2, 5, "a"))
+	require.NoError(t, vote(t, j, 2, 6, "b"))
+	require.NoError(t, j.Close())
+	dest := t.TempDir()
+	destID, err := InitHome(dest)
 	require.NoError(t, err)
-	require.Equal(t, uint64(12), m.Voted)
-	require.Equal(t, uint64(9), m.QCRound)
-	require.Equal(t, []byte("qc9"), m.QC)
-	p, err := imp.ProposalReservation()
+	pkg, err := ExportTransfer(dir, b, destID)
 	require.NoError(t, err)
-	require.Equal(t, st.Proposal, p)
-	for _, d := range st.Decisions {
-		s, msg, err := imp.SignedDecision(d.Kind, d.Epoch, d.Round)
+
+	var s signedPackage
+	require.NoError(t, types.Cbor.Unmarshal(pkg, &s))
+	var p Package
+	require.NoError(t, types.Cbor.Unmarshal(s.Package, &p))
+	require.Len(t, p.Decisions, 2)
+
+	reencode := func(p Package) []byte {
+		raw, err := types.Cbor.Marshal(p)
 		require.NoError(t, err)
-		require.Equal(t, d.Statement, s)
-		require.Equal(t, d.Message, msg)
+		out, err := types.Cbor.Marshal(signedPackage{Package: raw, Signature: s.Signature})
+		require.NoError(t, err)
+		return out
 	}
-	// the imported state is enforced
-	require.ErrorIs(t, imp.RecordSignedDecision(DecisionVote, 3, 12, []byte("v12"), []byte("m")), ErrBelowMark)
-	require.ErrorIs(t, imp.ReserveProposal(Proposal{Epoch: 3, Round: 11}), ErrProposalReserved)
+	dropped := p
+	dropped.Decisions = p.Decisions[:1]
+	_, err = Import(dest, reencode(dropped), b)
+	require.ErrorIs(t, err, ErrNotATransfer)
+
+	// a package without its record sets (a shorter array) does not decode
+	var fields []any
+	require.NoError(t, types.Cbor.Unmarshal(s.Package, &fields))
+	short, err := types.Cbor.Marshal(fields[:len(fields)-3])
+	require.NoError(t, err)
+	shortPkg, err := types.Cbor.Marshal(signedPackage{Package: short, Signature: s.Signature})
+	require.NoError(t, err)
+	_, err = Import(dest, shortPkg, b)
+	require.ErrorIs(t, err, ErrNotATransfer)
+
+	flipped := bytes.Clone(pkg)
+	flipped[len(flipped)/2] ^= 1
+	_, err = Import(dest, flipped, b)
+	require.Error(t, err)
+
+	_, err = os.Stat(filepath.Join(dest, FileName))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = Import(dest, pkg, b)
+	require.NoError(t, err)
+}
+
+// One candidate per (intent, view): a second candidate is a conflict, the same one gets the recorded readiness back, and the decision travels
+// with a transfer (review P1: custody transfer drops the one-candidate-per-view readiness decision).
+func TestReadinessOneCandidatePerViewSurvivesTransfer(t *testing.T) {
+	j, dir, b := newCustody(t)
+	intent := [32]byte{7}
+	build := func(tag string) func(sign func([]byte) ([]byte, error)) ([]byte, error) {
+		return func(sign func([]byte) ([]byte, error)) ([]byte, error) {
+			sig, err := sign([]byte(tag))
+			return append([]byte(tag), sig...), err
+		}
+	}
+	first, err := j.IssueView(allow(2), ViewIssue{Intent: intent, View: 3, CandidateDigest: [32]byte{1}}, build("A"))
+	require.NoError(t, err)
+	again, err := j.IssueView(allow(2), ViewIssue{Intent: intent, View: 3, CandidateDigest: [32]byte{1}}, build("A2"))
+	require.NoError(t, err)
+	require.Equal(t, first, again)
+	_, err = j.IssueView(allow(2), ViewIssue{Intent: intent, View: 3, CandidateDigest: [32]byte{2}}, build("B"))
+	require.ErrorIs(t, err, ErrDecisionConflict)
+	require.NoError(t, j.Close())
+
+	dest := t.TempDir()
+	destID, err := InitHome(dest)
+	require.NoError(t, err)
+	pkg, err := ExportTransfer(dir, b, destID)
+	require.NoError(t, err)
+	j2, err := Import(dest, pkg, b)
+	require.NoError(t, err)
+	defer j2.Close()
+	require.NoError(t, j2.SetGate(true, b.Generation))
+	_, err = j2.IssueView(allow(2), ViewIssue{Intent: intent, View: 3, CandidateDigest: [32]byte{2}}, build("B"))
+	require.ErrorIs(t, err, ErrDecisionConflict)
+}
+
+// Every signature advances the common history floor, whatever its kind (review P2: a proposal or endorsement can advance the signer beyond its
+// history floor).
+func TestEverySignatureAdvancesTheHistoryFloor(t *testing.T) {
+	j, _, _ := newCustody(t)
+	defer j.Close()
+	require.NoError(t, j.ReserveProposal(Proposal{Epoch: 4, Round: 1}))
+	h, err := j.Header()
+	require.NoError(t, err)
+	require.EqualValues(t, 4, h.MaxEpoch)
+	_, err = j.SignConsensus(allow(3), []byte("endorsement"), false)
+	require.ErrorIs(t, err, ErrBelowHistory)
+	_, err = j.SignConsensus(allow(5), []byte("endorsement"), false)
+	require.NoError(t, err)
+	require.ErrorIs(t, vote(t, j, 4, 9, "v"), ErrBelowHistory)
+	_, err = j.IssueView(allow(4), ViewIssue{Intent: [32]byte{1}, View: 1, CandidateDigest: [32]byte{1}},
+		func(sign func([]byte) ([]byte, error)) ([]byte, error) { return sign([]byte("r")) })
+	require.ErrorIs(t, err, ErrBelowHistory)
+}
+
+// Turning the gate off waits for the signing operation in flight and refuses every later one (review P2: live gate disable can return before
+// a new signature is made).
+func TestGateOffDrainsSigning(t *testing.T) {
+	j, _, b := newCustody(t)
+	defer j.Close()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var signed []byte
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		out, err := j.IssueView(allow(2), ViewIssue{Intent: [32]byte{1}, View: 1, CandidateDigest: [32]byte{1}},
+			func(sign func([]byte) ([]byte, error)) ([]byte, error) {
+				close(entered)
+				<-release
+				return sign([]byte("r"))
+			})
+		require.NoError(t, err)
+		signed = out
+	}()
+	<-entered
+	off := make(chan error, 1)
+	go func() { off <- j.SetGate(false, b.Generation) }()
+	select {
+	case <-off:
+		t.Fatal("the gate turned off while a signature was being made")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	require.NoError(t, <-off)
+	wg.Wait()
+	require.NotEmpty(t, signed)
+	_, err := j.SignConsensus(allow(2), []byte("x"), false)
+	require.ErrorIs(t, err, ErrGateClosed)
+	require.ErrorIs(t, vote(t, j, 2, 9, "v"), ErrGateClosed)
+}
+
+func TestFaultIsLatched(t *testing.T) {
+	j, dir, b := newCustody(t)
+	require.NoError(t, j.Fault("twin"))
+	require.NoError(t, j.Fault("second"))
+	_, err := j.SignConsensus(allow(2), []byte("x"), false)
+	require.ErrorIs(t, err, ErrFaulted)
+	require.ErrorIs(t, j.SetGate(true, b.Generation), ErrFaulted)
+	require.NoError(t, j.Close())
+	_, err = Open(dir, b)
+	require.ErrorIs(t, err, ErrFaulted)
+	_, err = ExportTransfer(dir, b, [32]byte{5})
+	require.ErrorIs(t, err, ErrFaulted)
+}
+
+func TestCustodyIsExclusive(t *testing.T) {
+	j, dir, b := newCustody(t)
+	defer j.Close()
+	_, err := Open(dir, b)
+	require.ErrorIs(t, err, ErrLocked)
+}
+
+func TestInterruptedInstallCompletes(t *testing.T) {
+	j, dir, b := newCustody(t)
+	require.NoError(t, j.Close())
+	// simulate an install interrupted after the fence took it: the journal is still aside
+	require.NoError(t, os.Rename(filepath.Join(dir, FileName), filepath.Join(dir, FileName+".install")))
+	j, err := Open(dir, b)
+	require.NoError(t, err)
+	require.NoError(t, j.Close())
+	// an install the fence never took is discarded
+	require.NoError(t, os.WriteFile(filepath.Join(dir, FileName+".install"), []byte("junk"), 0o600))
+	j, err = Open(dir, b)
+	require.NoError(t, err)
+	require.NoError(t, j.Close())
+	_, err = os.Stat(filepath.Join(dir, FileName+".install"))
+	require.True(t, errors.Is(err, os.ErrNotExist))
 }

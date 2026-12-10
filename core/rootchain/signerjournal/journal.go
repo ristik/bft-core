@@ -2,16 +2,16 @@
 //
 // A root started from a checkpoint replaces its root store with one built from the boundary. The chain can tell that root which roster it
 // is in and which QCs exist, but not what its own key already signed: a vote sent to one leader, a proposal slot reserved just before a crash,
-// or a timeout that never formed a certificate leave no trace on chain. The journal is that memory. It is a separate file, bound to one
-// deployment, one node identity, one consensus key and one root home, and it is the only place from which a checkpoint-started root may sign.
+// a readiness for one candidate of a view, or a timeout that never formed a certificate leave no trace on chain. The journal is that memory.
 //
-// Custody is exclusive by construction, not by a checksum:
-//   - a journal is opened by one process at a time (the file lock), and every open advances its session generation durably;
-//   - a journal leaves a host only by TransferOut, which fences it first (it signs nothing afterwards) and names the one home that may
-//     import it; Import refuses a journal that was not fenced that way, so a copied live journal, a backup or a journal whose old host
-//     is unreachable is never enough;
-//   - every signature is reserved before the key is called and recorded before it is released; a reservation whose signature was
-//     never recorded stays consumed.
+// Custody is two files of one root home, opened together by one process:
+//   - the key fence (fence.go) is the only holder of the consensus private key, and it pins the identity and write position of the one journal
+//     it signs with; a journal or a fence restored from a copy no longer matches the other and is refused;
+//   - the journal holds every signing decision, reservation and high-water mark, and the persistent checkpoint-voting gate.
+//
+// The key signs only inside the journal's typed operations: each one checks custody and the gate, records the signed statement before the
+// signature is returned, and refuses a second statement for a slot that has one. There is no general signer: the key never leaves the package,
+// and a transfer seals it to the one destination home and erases it here.
 //
 // A journal that detects an inconsistency latches a fault and signs nothing more; only the operator replaces it.
 package signerjournal
@@ -23,11 +23,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
+	"sync"
 	"time"
 
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"go.etcd.io/bbolt"
 )
@@ -36,52 +36,57 @@ import (
 const FileName = "signer-journal.db"
 
 // formatVersion is the journal's on-disk format.
-const formatVersion = 1
+const formatVersion = 2
 
-// lockTimeout bounds the wait for the file lock: a journal held by another process is refused, not waited for.
+// lockTimeout bounds the wait for a file lock: custody held by another process is refused, not waited for.
 const lockTimeout = time.Second
 
 var (
-	bucketMeta      = []byte("meta")
-	bucketMarks     = []byte("marks")
-	bucketDecisions = []byte("decisions")
-	bucketRaw       = []byte("raw")
-	keyHeader       = []byte("header")
-	keyProposal     = []byte("proposal")
+	bucketMeta       = []byte("meta")
+	bucketMarks      = []byte("marks")
+	bucketDecisions  = []byte("decisions")
+	bucketRaw        = []byte("raw")
+	bucketViews      = []byte("views")
+	bucketAssemblies = []byte("assemblies")
+	keyHeader        = []byte("header")
+	keyProposal      = []byte("proposal")
+
+	allBuckets = [][]byte{bucketMeta, bucketMarks, bucketDecisions, bucketRaw, bucketViews, bucketAssemblies}
 )
 
 var (
 	// ErrNoJournal is returned when a home holds no journal: the root follows and signs nothing.
 	ErrNoJournal = errors.New("no signer journal")
-	// ErrExists refuses to create or import over an existing journal: a journal is never overwritten.
-	ErrExists = errors.New("a signer journal already exists at the path")
-	// ErrLocked is returned when another process holds the journal.
-	ErrLocked = errors.New("the signer journal is held by another process")
-	// ErrBinding is returned for a journal of another deployment, identity, key or home.
-	ErrBinding = errors.New("the signer journal is bound to another deployment, identity, key or home")
-	// ErrTransferred is returned by every signing path of a journal that was transferred out.
-	ErrTransferred = errors.New("the signer journal was transferred out: this instance signs nothing")
+	// ErrExists refuses to create or import over custody that exists.
+	ErrExists = errors.New("signer custody already exists in the home")
+	// ErrLocked is returned when another process holds the journal or the fence.
+	ErrLocked = errors.New("signer custody is held by another process")
+	// ErrBinding is returned for custody of another deployment, identity, key or home.
+	ErrBinding = errors.New("signer custody is bound to another deployment, identity, key or home")
+	// ErrTransferred is returned by every signing path of custody that was transferred out.
+	ErrTransferred = errors.New("signer custody was transferred out: this instance signs nothing")
 	// ErrFaulted is returned by every signing path of a journal that latched a fault.
 	ErrFaulted = errors.New("the signer journal latched a fault: this instance signs nothing")
-	// ErrNotATransfer is returned by Import for a journal that was not fenced by TransferOut: a copy of a live journal or a backup.
-	ErrNotATransfer = errors.New("the journal is not a transfer package: a copied or backed-up journal is not custody")
-	// ErrTransferDestination is returned by Import for a package that names another home, and by TransferOut for a second destination.
+	// ErrGateClosed is returned by every signing operation while the checkpoint-voting gate is off.
+	ErrGateClosed = errors.New("the checkpoint-voting gate is off")
+	// ErrNotATransfer is returned by Import for bytes that are not a complete, authenticated transfer package.
+	ErrNotATransfer = errors.New("not a complete, authenticated signer transfer package")
+	// ErrTransferDestination is returned by Import for a package that names another home, and by an export to a second destination.
 	ErrTransferDestination = errors.New("the transfer package names another destination home")
-	// ErrAmbiguousReservation is returned for bytes reserved for signing whose signature was never recorded: the reservation stays
-	// consumed, because the signature may have left the process.
-	ErrAmbiguousReservation = errors.New("an earlier reservation of these bytes has no recorded signature: it stays consumed")
-	// ErrDecisionConflict is returned for a different statement at a (kind, epoch, round) that already has one.
+	// ErrDecisionConflict is returned for a different statement at a slot that already has one.
 	ErrDecisionConflict = errors.New("conflicting signing decision already recorded in the signer journal")
 	// ErrBelowMark is returned for a decision at or below the epoch's recorded high-water mark.
 	ErrBelowMark = errors.New("the decision is at or below the signer journal's high-water mark")
+	// ErrBelowHistory is returned for a signature in an epoch older than one the key already signed in.
+	ErrBelowHistory = errors.New("the epoch is older than the key's signing history")
 	// ErrProposalReserved is returned for a proposal slot at or below the reserved one.
 	ErrProposalReserved = errors.New("proposal slot is at or below the signer journal's reservation")
-	// ErrCorrupt is returned for a journal whose records cannot be read.
-	ErrCorrupt = errors.New("the signer journal is corrupt")
+	// ErrCorrupt is returned for custody whose records cannot be read or are incomplete.
+	ErrCorrupt = errors.New("the signer journal is corrupt or incomplete")
 )
 
-// Binding is what a journal belongs to: one deployment (network and the generation's UTB genesis entry), one root identity and its
-// consensus key. A journal of any other binding is refused.
+// Binding is what custody belongs to: one deployment (network and the generation's UTB genesis entry), one root identity and its consensus
+// public key. Custody of any other binding is refused.
 type Binding struct {
 	Network    types.NetworkID
 	Generation [32]byte
@@ -105,7 +110,7 @@ func (b Binding) Equal(o Binding) bool {
 type Mode uint8
 
 const (
-	// ModeFirstUse is a key that was in no installed roster when its journal was created.
+	// ModeFirstUse is a key generated inside the fence, which no roster of the generation named when it was created.
 	ModeFirstUse Mode = 1
 	// ModeReturning is a key whose authoritative signing state was transferred in from the instance that held it.
 	ModeReturning Mode = 2
@@ -142,9 +147,9 @@ func (s State) String() string {
 	return "unknown"
 }
 
-// Transfer is the fence a TransferOut writes: the session that was fenced, the one home that may import the journal, and a nonce that
-// names this transfer.
+// Transfer names one transfer: the session that was fenced, the one home that may import the package, and a nonce.
 type Transfer struct {
+	_           struct{} `cbor:",toarray"`
 	Session     uint64
 	Destination [32]byte
 	Nonce       [32]byte
@@ -162,15 +167,21 @@ type Gate struct {
 // Header is the journal's custody record.
 type Header struct {
 	Version uint32
+	// ID and Seq are the journal's identity and write position, which the key fence pins.
+	ID      [16]byte
+	Seq     uint64
 	Binding Binding
-	Home    [32]byte
-	Mode    Mode
-	// Evidence is the digest of what established custody: the operator's first-use statement, or the imported transfer package.
+	// Home is the identity of the home whose fence holds the key.
+	Home [32]byte
+	Mode Mode
+	// Evidence is the digest of what established custody: the first-use statement over the freshly generated key, or the imported package.
 	Evidence [32]byte
-	// AdmittedEpoch is, for a first-use key, the newest installed epoch whose roster did not name the key when the journal was created:
-	// the key signs only in a later epoch. For a returning key it is the epoch of the transferred signing state.
+	// AdmittedEpoch is, for a first-use key, the newest epoch of the generation's verified history when the key was generated: it signs only
+	// in a later epoch. For a returning key it is the epoch of the transferred signing state.
 	AdmittedEpoch uint64
-	// Session is the fence generation: advanced durably by every open, and past the transferred session by an import.
+	// MaxEpoch is the newest epoch the key made any signature in (vote, timeout, proposal, endorsement, readiness): nothing older is signed.
+	MaxEpoch uint64
+	// Session is advanced durably by every open, and past the transferred session by an import.
 	Session uint64
 	State   State
 	Fault   string `json:",omitempty"`
@@ -180,34 +191,72 @@ type Header struct {
 	Gate         Gate
 }
 
-// Journal is an open signer journal. It is safe for concurrent use.
-type Journal struct {
-	db   *bbolt.DB
-	path string
+// Usable reports whether a journal in this state may sign.
+func (h Header) Usable() error {
+	switch h.State {
+	case StateActive:
+		return nil
+	case StateTransferred:
+		return ErrTransferred
+	case StateFaulted:
+		return fmt.Errorf("%w: %s", ErrFaulted, h.Fault)
+	}
+	return fmt.Errorf("%w: state %d", ErrCorrupt, h.State)
 }
 
-// Path is the journal's file.
-func (j *Journal) Path() string { return j.path }
+// GateOpen reports whether the gate is on for the journal's generation.
+func (h Header) GateOpen() bool {
+	return h.Gate.Enabled && h.Gate.Generation == h.Binding.Generation
+}
 
-// Close releases the journal and its file lock.
-func (j *Journal) Close() error { return j.db.Close() }
+// signable is what every signing operation requires: an active journal with the gate on, and an epoch not older than the key's history.
+func (h Header) signable(epoch uint64) error {
+	if err := h.Usable(); err != nil {
+		return err
+	}
+	if !h.GateOpen() {
+		return ErrGateClosed
+	}
+	if epoch < h.MaxEpoch {
+		return fmt.Errorf("%w: epoch %d, signed in epoch %d", ErrBelowHistory, epoch, h.MaxEpoch)
+	}
+	return nil
+}
 
-func openBolt(path string, create bool) (*bbolt.DB, error) {
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) && !create {
-			return nil, fmt.Errorf("%w at %s", ErrNoJournal, path)
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	} else if create {
-		return nil, fmt.Errorf("%w: %s", ErrExists, path)
+// Journal is open signer custody: the journal and its key fence. It is safe for concurrent use.
+type Journal struct {
+	db    *bbolt.DB
+	fence *fence
+	dir   string
+	key   abcrypto.Signer
+	pub   []byte
+
+	// sections are the signing operations in flight (read side); SetGate, TransferOut and Close take the write side, so they return only
+	// after every operation that was admitted before them has finished, and no operation starts while they run.
+	sections sync.RWMutex
+	// wmu serializes the journal write and the fence's position update that follows it.
+	wmu    sync.Mutex
+	broken error
+}
+
+// Dir is the home the custody belongs to.
+func (j *Journal) Dir() string { return j.dir }
+
+// PublicKey is the consensus public key in custody.
+func (j *Journal) PublicKey() []byte { return bytes.Clone(j.pub) }
+
+// Verifier is the verifier of the key in custody.
+func (j *Journal) Verifier() (abcrypto.Verifier, error) { return j.key.Verifier() }
+
+// Close drains the signing operations and releases both files.
+func (j *Journal) Close() error {
+	j.sections.Lock()
+	defer j.sections.Unlock()
+	err := j.db.Close()
+	if ferr := j.fence.close(); err == nil {
+		err = ferr
 	}
-	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: lockTimeout})
-	if errors.Is(err, bbolt.ErrTimeout) {
-		return nil, fmt.Errorf("%w: %s", ErrLocked, path)
-	}
-	return db, err
+	return err
 }
 
 func readHeader(tx *bbolt.Tx) (Header, error) {
@@ -237,104 +286,177 @@ func writeHeader(tx *bbolt.Tx, h Header) error {
 	return tx.Bucket(bucketMeta).Put(keyHeader, raw)
 }
 
-func initBuckets(tx *bbolt.Tx) error {
-	for _, b := range [][]byte{bucketMeta, bucketMarks, bucketDecisions, bucketRaw} {
-		if _, err := tx.CreateBucketIfNotExists(b); err != nil {
+func createBuckets(tx *bbolt.Tx) error {
+	for _, b := range allBuckets {
+		if _, err := tx.CreateBucket(b); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// FirstUse is the operator's evidence for a first-use key: a statement that the key was newly generated, is held exclusively and was never
-// enabled for voting, and the newest installed epoch whose verified roster does not name the key (the caller checked every roster up to it).
-type FirstUse struct {
-	Statement []byte
-	Epoch     uint64
+// checkBuckets refuses a journal that lacks any of its record sets: an absent set is never read as an empty one.
+func checkBuckets(tx *bbolt.Tx) error {
+	for _, b := range allBuckets {
+		if tx.Bucket(b) == nil {
+			return fmt.Errorf("%w: no %s records", ErrCorrupt, b)
+		}
+	}
+	return nil
 }
 
-// CreateFirstUse creates the journal of a first-use key. It refuses an existing file: a journal is never re-initialized, since a key whose
-// journal was lost may already have signed.
-func CreateFirstUse(path string, b Binding, home [32]byte, ev FirstUse) (*Journal, error) {
+// Open opens a home's custody for signing: the fence must hold the key of this binding and pin exactly this journal at its current write
+// position, the journal must be active, and the session is advanced durably before anything is signed.
+func Open(dir string, b Binding) (*Journal, error) {
+	j, err := open(dir, b)
+	if err != nil {
+		return nil, err
+	}
+	if err := j.write(func(h Header) error { return h.Usable() }, func(_ *bbolt.Tx, h *Header) error {
+		h.Session++
+		return nil
+	}); err != nil {
+		_ = j.Close()
+		return nil, err
+	}
+	return j, nil
+}
+
+// open opens the fence and the journal and checks them against each other and the binding. The journal may be in any state.
+func open(dir string, b Binding) (*Journal, error) {
 	if err := b.valid(); err != nil {
 		return nil, err
 	}
-	if home == ([32]byte{}) {
-		return nil, fmt.Errorf("%w: no home identity", ErrBinding)
-	}
-	if len(ev.Statement) == 0 || ev.Epoch == 0 {
-		return nil, errors.New("first-use custody needs the operator's statement and the verified epoch it was checked at")
-	}
-	db, err := openBolt(path, true)
+	f, err := openFence(dir)
 	if err != nil {
 		return nil, err
 	}
-	err = db.Update(func(tx *bbolt.Tx) error {
-		if err := initBuckets(tx); err != nil {
-			return err
-		}
-		return writeHeader(tx, Header{Version: formatVersion, Binding: b, Home: home, Mode: ModeFirstUse,
-			Evidence: sha256.Sum256(ev.Statement), AdmittedEpoch: ev.Epoch, Session: 1, State: StateActive})
-	})
+	j, err := openWith(dir, f, b)
 	if err != nil {
-		_ = db.Close()
-		_ = os.Remove(path)
+		_ = f.close()
 		return nil, err
 	}
-	return &Journal{db: db, path: path}, nil
+	return j, nil
 }
 
-// Open opens the journal of a home for signing: the binding and the home must match, the journal must be active, and the session
-// generation is advanced durably before anything is signed.
-func Open(path string, b Binding, home [32]byte) (*Journal, error) {
-	db, err := openBolt(path, false)
+func openWith(dir string, f *fence, b Binding) (*Journal, error) {
+	r, err := f.read()
 	if err != nil {
 		return nil, err
 	}
-	err = db.Update(func(tx *bbolt.Tx) error {
-		h, err := readHeader(tx)
-		if err != nil {
+	switch r.State {
+	case FenceHolding:
+	case FenceTransferredOut:
+		return nil, ErrTransferred
+	case FenceEmpty:
+		return nil, fmt.Errorf("%w: the key fence holds no key", ErrNoJournal)
+	default:
+		return nil, fmt.Errorf("%w: fence state %d", ErrCorrupt, r.State)
+	}
+	if !equalKey(r.Pub, b.Key) {
+		return nil, fmt.Errorf("%w: the fence holds another key", ErrBinding)
+	}
+	home, err := r.home()
+	if err != nil {
+		return nil, err
+	}
+	if err := completeInstall(dir, r.JournalID); err != nil {
+		return nil, err
+	}
+	path := journalPath(dir)
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w at %s: the key fence holds a key whose journal is missing", ErrNoJournal, dir)
+		}
+		return nil, err
+	}
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: lockTimeout})
+	if errors.Is(err, bbolt.ErrTimeout) {
+		return nil, fmt.Errorf("%w: %s", ErrLocked, path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	key, err := abcrypto.NewInMemorySecp256K1SignerFromKey(r.Key)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: the fenced key: %w", ErrCorrupt, err)
+	}
+	if pub, err := publicKey(key); err != nil || !bytes.Equal(pub, r.Pub) {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: the fenced key does not match its public key", ErrCorrupt)
+	}
+	var h Header
+	err = db.View(func(tx *bbolt.Tx) (err error) {
+		if err := checkBuckets(tx); err != nil {
 			return err
 		}
-		if !h.Binding.Equal(b) || h.Home != home {
-			return ErrBinding
-		}
-		if err := h.Usable(); err != nil {
+		h, err = readHeader(tx)
+		return err
+	})
+	if err == nil && (h.ID != r.JournalID || h.Seq < r.Seq || h.Seq > r.Seq+1) {
+		err = fmt.Errorf("%w: journal %x at %d, the fence pins %x at %d", ErrRolledBack, h.ID[:4], h.Seq, r.JournalID[:4], r.Seq)
+	}
+	if err == nil && (!h.Binding.Equal(b) || h.Home != home) {
+		err = ErrBinding
+	}
+	if err == nil && h.Seq == r.Seq+1 {
+		// the journal committed a write whose fence update was interrupted: the fence catches up
+		err = f.update(func(fr *fenceRecord) error { fr.Seq = h.Seq; return nil })
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &Journal{db: db, fence: f, dir: dir, key: key, pub: bytes.Clone(r.Pub)}, nil
+}
+
+func publicKey(s abcrypto.Signer) ([]byte, error) {
+	v, err := s.Verifier()
+	if err != nil {
+		return nil, err
+	}
+	return v.MarshalPublicKey()
+}
+
+// write runs fn in one journal transaction after check accepted the header, advances the journal's write position, and then the fence's. A
+// fence that cannot follow breaks this instance: it writes and signs nothing more.
+func (j *Journal) write(check func(h Header) error, fn func(tx *bbolt.Tx, h *Header) error) error {
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	if j.broken != nil {
+		return j.broken
+	}
+	var h Header
+	err := j.db.Update(func(tx *bbolt.Tx) (err error) {
+		if h, err = readHeader(tx); err != nil {
 			return err
 		}
-		h.Session++
+		if check != nil {
+			if err := check(h); err != nil {
+				return err
+			}
+		}
+		if err := fn(tx, &h); err != nil {
+			return err
+		}
+		h.Seq++
 		return writeHeader(tx, h)
 	})
 	if err != nil {
-		_ = db.Close()
-		return nil, err
+		return err
 	}
-	return &Journal{db: db, path: path}, nil
-}
-
-// ReadHeader reads a journal's header without opening it for signing (it still takes the file lock, so it fails while a root holds it).
-func ReadHeader(path string) (Header, error) {
-	db, err := openBolt(path, false)
-	if err != nil {
-		return Header{}, err
-	}
-	defer db.Close()
-	var h Header
-	err = db.View(func(tx *bbolt.Tx) (err error) { h, err = readHeader(tx); return err })
-	return h, err
-}
-
-// Usable reports whether a journal in this state may sign.
-func (h Header) Usable() error {
-	switch h.State {
-	case StateActive:
+	if err := j.fence.update(func(r *fenceRecord) error {
+		if r.JournalID != h.ID || r.Seq+1 != h.Seq {
+			return fmt.Errorf("%w: the fence moved from %d", ErrRolledBack, r.Seq)
+		}
+		r.Seq = h.Seq
 		return nil
-	case StateTransferred:
-		return ErrTransferred
-	case StateFaulted:
-		return fmt.Errorf("%w: %s", ErrFaulted, h.Fault)
+	}); err != nil {
+		j.broken = fmt.Errorf("the key fence did not follow the journal: %w", err)
+		return j.broken
 	}
-	return fmt.Errorf("%w: state %d", ErrCorrupt, h.State)
+	return nil
 }
 
 // Header returns the current custody record.
@@ -344,8 +466,14 @@ func (j *Journal) Header() (Header, error) {
 	return h, err
 }
 
-// Usable reports whether the journal may sign: it is active, neither transferred nor faulted.
+// Usable reports whether the journal may sign: it is active, neither transferred nor faulted, and its fence follows it.
 func (j *Journal) Usable() error {
+	j.wmu.Lock()
+	broken := j.broken
+	j.wmu.Unlock()
+	if broken != nil {
+		return broken
+	}
 	h, err := j.Header()
 	if err != nil {
 		return err
@@ -353,70 +481,91 @@ func (j *Journal) Usable() error {
 	return h.Usable()
 }
 
-// update runs fn in one transaction on an active journal.
-func (j *Journal) update(fn func(tx *bbolt.Tx, h *Header) error) error {
-	return j.db.Update(func(tx *bbolt.Tx) error {
-		h, err := readHeader(tx)
-		if err != nil {
-			return err
+// Fault latches the journal: it signs nothing more, in this process or after a restart. A journal already faulted keeps its first cause.
+func (j *Journal) Fault(cause string) error {
+	err := j.write(func(h Header) error {
+		if h.State != StateActive {
+			return errNoChange
+		}
+		return nil
+	}, func(_ *bbolt.Tx, h *Header) error {
+		h.State, h.Fault = StateFaulted, cause
+		h.Gate = Gate{}
+		return nil
+	})
+	if errors.Is(err, errNoChange) {
+		return nil
+	}
+	return err
+}
+
+var errNoChange = errors.New("no change")
+
+// SetGate turns the checkpoint-voting gate on for the journal's own generation, or off. Turning it on for another generation is refused;
+// turning it off is always possible and keeps every record. It returns after every signing operation admitted before it has finished: once it
+// has turned the gate off, the key signs nothing more.
+func (j *Journal) SetGate(enabled bool, generation [32]byte) error {
+	j.sections.Lock()
+	defer j.sections.Unlock()
+	err := j.write(func(h Header) error {
+		if !enabled {
+			return nil
 		}
 		if err := h.Usable(); err != nil {
 			return err
 		}
-		return fn(tx, &h)
-	})
-}
-
-// Fault latches the journal: it signs nothing more, in this process or after a restart. A journal already faulted keeps its first cause.
-func (j *Journal) Fault(cause string) error {
-	return j.db.Update(func(tx *bbolt.Tx) error {
-		h, err := readHeader(tx)
-		if err != nil {
-			return err
+		if generation != h.Binding.Generation {
+			return fmt.Errorf("%w: the gate names generation %x, the journal is of %x", ErrBinding, generation[:8], h.Binding.Generation[:8])
 		}
-		if h.State != StateActive {
-			return nil
-		}
-		h.State, h.Fault = StateFaulted, cause
-		return writeHeader(tx, h)
-	})
-}
-
-// SetGate turns the checkpoint-voting gate on for the journal's own generation, or off. Turning it on for another generation is refused;
-// turning it off is always possible and keeps every record.
-func (j *Journal) SetGate(enabled bool, generation [32]byte) error {
-	return j.db.Update(func(tx *bbolt.Tx) error {
-		h, err := readHeader(tx)
-		if err != nil {
-			return err
-		}
-		if enabled {
-			if err := h.Usable(); err != nil {
-				return err
-			}
-			if generation != h.Binding.Generation {
-				return fmt.Errorf("%w: the gate names generation %x, the journal is of %x", ErrBinding, generation[:8], h.Binding.Generation[:8])
-			}
-		}
+		return nil
+	}, func(_ *bbolt.Tx, h *Header) error {
 		h.Gate = Gate{Enabled: enabled, Generation: generation, Session: h.Session}
 		if !enabled {
 			h.Gate.Generation = [32]byte{}
 		}
-		return writeHeader(tx, h)
+		return nil
 	})
+	if errors.Is(err, errNoChange) {
+		return nil
+	}
+	return err
 }
 
-// GateOpen reports whether the gate is on for the journal's generation.
-func (h Header) GateOpen() bool {
-	return h.Gate.Enabled && h.Gate.Generation == h.Binding.Generation
+// Admit is a signing operation's admission: the epoch it signs in, or why it may not sign. It runs inside the operation's section, so a gate
+// turned off concurrently either waits for the operation or refuses it.
+type Admit func() (epoch uint64, err error)
+
+// section runs one signing operation: admission, then fn, while the gate cannot change.
+func (j *Journal) section(admit Admit, fn func(epoch uint64) error) error {
+	j.sections.RLock()
+	defer j.sections.RUnlock()
+	h, err := j.Header()
+	if err != nil {
+		return err
+	}
+	if err := h.Usable(); err != nil {
+		return err
+	}
+	if !h.GateOpen() {
+		return ErrGateClosed
+	}
+	epoch, err := admit()
+	if err != nil {
+		return err
+	}
+	if epoch < h.MaxEpoch {
+		return fmt.Errorf("%w: epoch %d, signed in epoch %d", ErrBelowHistory, epoch, h.MaxEpoch)
+	}
+	return fn(epoch)
 }
 
 // Marks are a key's high-water marks in one epoch: the highest round it voted or timed out in, and the highest QC round it holds as its
 // lock, with the QC itself when it is known.
 type Marks struct {
+	_       struct{} `cbor:",toarray"`
 	Voted   uint64
 	QCRound uint64
-	QC      []byte `json:",omitempty"`
+	QC      []byte
 }
 
 func epochKey(epoch uint64) []byte { return binary.BigEndian.AppendUint64(nil, epoch) }
@@ -448,34 +597,16 @@ func (j *Journal) Marks(epoch uint64) (Marks, error) {
 	return m, err
 }
 
-// LatestMarks returns the newest epoch the journal has marks for, and its marks.
-func (j *Journal) LatestMarks() (epoch uint64, m Marks, err error) {
-	err = j.db.View(func(tx *bbolt.Tx) error {
-		k, v := tx.Bucket(bucketMarks).Cursor().Last()
-		if k == nil {
-			return nil
-		}
-		if len(k) != 8 {
-			return fmt.Errorf("%w: marks key", ErrCorrupt)
-		}
-		epoch = binary.BigEndian.Uint64(k)
-		if err := types.Cbor.Unmarshal(v, &m); err != nil {
-			return fmt.Errorf("%w: marks of epoch %d: %w", ErrCorrupt, epoch, err)
-		}
-		return nil
-	})
-	return epoch, m, err
-}
-
-// Raise raises the epoch's marks; a mark never goes down. qc is kept with the QC round it is the certificate of.
+// Raise raises the epoch's marks; a mark never goes down. qc is kept with the QC round it is the certificate of. Raising a mark never signs
+// anything, so it needs no gate.
 func (j *Journal) Raise(epoch, voted, qcRound uint64, qc []byte) error {
-	return j.update(func(tx *bbolt.Tx, _ *Header) error {
+	return j.write(func(h Header) error { return h.Usable() }, func(tx *bbolt.Tx, _ *Header) error {
 		m, err := readMarks(tx, epoch)
 		if err != nil {
 			return err
 		}
 		m.Voted = max(m.Voted, voted)
-		if qcRound > m.QCRound {
+		if qcRound > m.QCRound || (qcRound == m.QCRound && len(m.QC) == 0 && len(qc) != 0) {
 			m.QCRound, m.QC = qcRound, bytes.Clone(qc)
 		}
 		return writeMarks(tx, epoch, m)
@@ -529,11 +660,12 @@ func (j *Journal) SignedDecision(kind DecisionKind, epoch, round uint64) (statem
 // RecordSignedDecision records the statement and the complete signed message for (kind, epoch, round) and raises the epoch's voted mark to
 // the round, in one transaction, before the message may leave. The same statement again is a no-op; a different one is a conflict. A new
 // decision below the epoch's voted mark is refused (a vote also at the mark: one vote per round; a timeout may follow a vote of its round).
+// It needs the gate: a vote or timeout signed before the gate was turned off is not recorded after, so it is never released.
 func (j *Journal) RecordSignedDecision(kind DecisionKind, epoch, round uint64, statement, message []byte) error {
 	if len(statement) == 0 || len(message) == 0 {
 		return errors.New("a decision needs its statement and its signed message")
 	}
-	return j.update(func(tx *bbolt.Tx, _ *Header) error {
+	err := j.write(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
 		b := tx.Bucket(bucketDecisions)
 		key := decisionKey(kind, epoch, round)
 		if v := b.Get(key); v != nil {
@@ -544,7 +676,7 @@ func (j *Journal) RecordSignedDecision(kind DecisionKind, epoch, round uint64, s
 			if !bytes.Equal(recorded, statement) {
 				return fmt.Errorf("%w: kind %d epoch %d round %d", ErrDecisionConflict, kind, epoch, round)
 			}
-			return nil
+			return errNoChange
 		}
 		m, err := readMarks(tx, epoch)
 		if err != nil {
@@ -557,12 +689,18 @@ func (j *Journal) RecordSignedDecision(kind DecisionKind, epoch, round uint64, s
 			return err
 		}
 		m.Voted = max(m.Voted, round)
+		h.MaxEpoch = max(h.MaxEpoch, epoch)
 		return writeMarks(tx, epoch, m)
 	})
+	if errors.Is(err, errNoChange) {
+		return nil
+	}
+	return err
 }
 
 // Proposal is the highest proposal slot the key reserved, and the hash it signed there.
 type Proposal struct {
+	_            struct{} `cbor:",toarray"`
 	Epoch, Round uint64
 	Hash         [32]byte
 }
@@ -584,6 +722,14 @@ func readProposal(tx *bbolt.Tx) (Proposal, error) {
 	return p, nil
 }
 
+func writeProposal(tx *bbolt.Tx, p Proposal) error {
+	raw, err := types.Cbor.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return tx.Bucket(bucketMeta).Put(keyProposal, raw)
+}
+
 // ProposalReservation returns the highest reserved proposal slot.
 func (j *Journal) ProposalReservation() (Proposal, error) {
 	var p Proposal
@@ -591,12 +737,12 @@ func (j *Journal) ProposalReservation() (Proposal, error) {
 	return p, err
 }
 
-// ReserveProposal reserves a proposal slot above the recorded one, before the key is called for it.
+// ReserveProposal reserves a proposal slot above the recorded one, before the key is called for it. It needs the gate.
 func (j *Journal) ReserveProposal(p Proposal) error {
 	if p.Round == 0 {
 		return errors.New("a proposal reservation needs a round")
 	}
-	return j.update(func(tx *bbolt.Tx, _ *Header) error {
+	return j.write(func(h Header) error { return h.signable(p.Epoch) }, func(tx *bbolt.Tx, h *Header) error {
 		prior, err := readProposal(tx)
 		if err != nil {
 			return err
@@ -604,79 +750,79 @@ func (j *Journal) ReserveProposal(p Proposal) error {
 		if prior.Covers(p.Epoch, p.Round) {
 			return fmt.Errorf("%w: epoch %d round %d, reserved through epoch %d round %d", ErrProposalReserved, p.Epoch, p.Round, prior.Epoch, prior.Round)
 		}
-		raw, err := types.Cbor.Marshal(p)
-		if err != nil {
-			return err
-		}
-		return tx.Bucket(bucketMeta).Put(keyProposal, raw)
+		h.MaxEpoch = max(h.MaxEpoch, p.Epoch)
+		return writeProposal(tx, p)
 	})
 }
 
-// RawSignature is a signature over exact bytes, recorded at the key: the session and epoch it was made in, and the signature (empty while
-// only reserved).
+// RawSignature is a signature over exact bytes, recorded at the key: the session and epoch it was made in, and the signature.
 type RawSignature struct {
+	_         struct{} `cbor:",toarray"`
 	Session   uint64
 	Epoch     uint64
-	Signature []byte `json:",omitempty"`
+	Signature []byte
 }
 
-// ReserveRaw reserves exact bytes (named by their digest) for signing, before the key is called. It returns the recorded signature when the
-// same bytes were signed and recorded before, which the caller releases instead of signing again; it refuses bytes whose earlier reservation
-// has no recorded signature.
-func (j *Journal) ReserveRaw(digest [32]byte, epoch uint64) (recorded []byte, err error) {
-	err = j.update(func(tx *bbolt.Tx, h *Header) error {
-		b := tx.Bucket(bucketRaw)
-		if v := b.Get(digest[:]); v != nil {
-			var r RawSignature
-			if err := types.Cbor.Unmarshal(v, &r); err != nil {
-				return fmt.Errorf("%w: raw signature: %w", ErrCorrupt, err)
-			}
-			if len(r.Signature) == 0 {
-				return fmt.Errorf("%w: reserved in session %d", ErrAmbiguousReservation, r.Session)
-			}
-			recorded = r.Signature
+const (
+	rawBytesDomain = "unicity/root-signer/bytes/1"
+	rawHashDomain  = "unicity/root-signer/hash/1"
+)
+
+// RawDigest names exact bytes signed as bytes (hash false) or as a prehashed digest (hash true).
+func RawDigest(data []byte, hash bool) [32]byte {
+	h := sha256.New()
+	if hash {
+		h.Write([]byte(rawHashDomain))
+	} else {
+		h.Write([]byte(rawBytesDomain))
+	}
+	h.Write([]byte{0})
+	h.Write(data)
+	return [32]byte(h.Sum(nil))
+}
+
+// SignConsensus signs exact consensus bytes the caller constructed in its own signing domain (a vote, timeout, proposal or consensus
+// endorsement of the root module that holds the journal). The signature is recorded before it is returned; the same bytes again get the
+// recorded signature back. The caller records the semantic decision (RecordSignedDecision, ReserveProposal) under the same gate.
+func (j *Journal) SignConsensus(admit Admit, data []byte, hash bool) (sig []byte, err error) {
+	digest := RawDigest(data, hash)
+	err = j.section(admit, func(epoch uint64) error {
+		if r, ok, err := j.RawRecord(digest); err != nil {
+			return err
+		} else if ok {
+			sig = r.Signature
 			return nil
 		}
-		raw, err := types.Cbor.Marshal(RawSignature{Session: h.Session, Epoch: epoch})
+		if hash {
+			sig, err = j.key.SignHash(data)
+		} else {
+			sig, err = j.key.SignBytes(data)
+		}
 		if err != nil {
 			return err
 		}
-		return b.Put(digest[:], raw)
-	})
-	return recorded, err
-}
-
-// RecordRaw records the signature of reserved bytes before it is released.
-func (j *Journal) RecordRaw(digest [32]byte, signature []byte) error {
-	if len(signature) == 0 {
-		return errors.New("an empty signature cannot be recorded")
-	}
-	return j.update(func(tx *bbolt.Tx, h *Header) error {
-		b := tx.Bucket(bucketRaw)
-		v := b.Get(digest[:])
-		if v == nil {
-			return fmt.Errorf("%w: a signature for bytes that were not reserved", ErrCorrupt)
-		}
-		var r RawSignature
-		if err := types.Cbor.Unmarshal(v, &r); err != nil {
-			return fmt.Errorf("%w: raw signature: %w", ErrCorrupt, err)
-		}
-		if len(r.Signature) != 0 {
-			if bytes.Equal(r.Signature, signature) {
+		return j.write(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
+			b := tx.Bucket(bucketRaw)
+			if v := b.Get(digest[:]); v != nil {
+				var r RawSignature
+				if err := types.Cbor.Unmarshal(v, &r); err != nil {
+					return fmt.Errorf("%w: raw signature: %w", ErrCorrupt, err)
+				}
+				sig = r.Signature // a concurrent call recorded first: that one is the signature
 				return nil
 			}
-			return fmt.Errorf("%w: a second signature for recorded bytes", ErrDecisionConflict)
-		}
-		if r.Session != h.Session {
-			return fmt.Errorf("%w: reserved in session %d, recording in %d", ErrAmbiguousReservation, r.Session, h.Session)
-		}
-		r.Signature = bytes.Clone(signature)
-		raw, err := types.Cbor.Marshal(r)
-		if err != nil {
-			return err
-		}
-		return b.Put(digest[:], raw)
+			raw, err := types.Cbor.Marshal(RawSignature{Session: h.Session, Epoch: epoch, Signature: sig})
+			if err != nil {
+				return err
+			}
+			h.MaxEpoch = max(h.MaxEpoch, epoch)
+			return b.Put(digest[:], raw)
+		})
 	})
+	if err != nil {
+		return nil, err
+	}
+	return sig, nil
 }
 
 // RawRecord returns what the journal holds for the bytes with this digest.
@@ -692,183 +838,271 @@ func (j *Journal) RawRecord(digest [32]byte) (r RawSignature, ok bool, err error
 	return r, ok, err
 }
 
-// SigningState is a key's authoritative signing state as a root store holds it: the epoch of its safety record and the marks there, the
-// proposal reservation and every recorded decision. It is what an export from a root store carries into a journal.
-type SigningState struct {
-	Epoch     uint64
-	Marks     Marks
-	Proposal  Proposal
-	Decisions []Decision
+// ViewRecord is the key's readiness decision of one handoff view: the one candidate it signed for, and the readiness it issued for each binding
+// (a successor's readiness, an incumbent's support readiness).
+type ViewRecord struct {
+	_               struct{} `cbor:",toarray"`
+	CandidateDigest [32]byte
+	Readiness       []byte
+	Support         []byte
 }
 
-// Decision is one recorded signing decision.
-type Decision struct {
-	Kind         DecisionKind
-	Epoch, Round uint64
-	Statement    []byte
-	Message      []byte
+func viewKey(intent [32]byte, view uint64) []byte {
+	return binary.BigEndian.AppendUint64(append(make([]byte, 0, 40), intent[:]...), view)
 }
 
-// TransferOut fences the journal for transfer to one destination home and writes the transfer package to w. After the fence is durable the
-// journal signs nothing. An interrupted transfer is resumed by calling TransferOut again with the same destination, which writes the same
-// fenced journal again; a different destination is refused, since the first package may already have been delivered.
-func (j *Journal) TransferOut(destination [32]byte, w io.Writer) (Transfer, error) {
-	if destination == ([32]byte{}) {
-		return Transfer{}, fmt.Errorf("%w: no destination home", ErrTransferDestination)
+// View returns the readiness decision recorded for (intent, view).
+func (j *Journal) View(intent [32]byte, view uint64) (r ViewRecord, ok bool, err error) {
+	err = j.db.View(func(tx *bbolt.Tx) error {
+		v := tx.Bucket(bucketViews).Get(viewKey(intent, view))
+		if v == nil {
+			return nil
+		}
+		ok = true
+		return types.Cbor.Unmarshal(v, &r)
+	})
+	return r, ok, err
+}
+
+// ViewIssue names one readiness the key issues: the intent and view, the one candidate of the view, and which binding.
+type ViewIssue struct {
+	Intent          [32]byte
+	View            uint64
+	CandidateDigest [32]byte
+	Support         bool
+}
+
+// IssueView issues the key's readiness of one view, at most one candidate per (intent, view). build makes the encoded readiness with sign, which
+// is valid only during the call; the result is recorded before it is returned. A readiness recorded for the same candidate and binding is
+// returned as it was; another candidate is a conflict. The admission runs inside the operation.
+func (j *Journal) IssueView(admit Admit, v ViewIssue, build func(sign func([]byte) ([]byte, error)) ([]byte, error)) (out []byte, err error) {
+	key := viewKey(v.Intent, v.View)
+	pick := func(r ViewRecord) []byte {
+		if v.Support {
+			return r.Support
+		}
+		return r.Readiness
 	}
-	var t Transfer
-	err := j.db.Update(func(tx *bbolt.Tx) error {
-		h, err := readHeader(tx)
+	err = j.section(admit, func(epoch uint64) error {
+		r, ok, err := j.View(v.Intent, v.View)
 		if err != nil {
 			return err
 		}
-		switch h.State {
-		case StateTransferred:
-			if h.Transfer == nil || h.Transfer.Destination != destination {
-				return ErrTransferDestination
-			}
-			t = *h.Transfer
+		if ok && r.CandidateDigest != v.CandidateDigest {
+			return fmt.Errorf("%w: view %d of intent %x has candidate %x", ErrDecisionConflict, v.View, v.Intent[:8], r.CandidateDigest[:8])
+		}
+		if ok && len(pick(r)) != 0 {
+			out = pick(r)
 			return nil
-		case StateActive:
-		default:
-			return h.Usable()
 		}
-		if h.Home == destination {
-			return fmt.Errorf("%w: the destination is this journal's own home", ErrTransferDestination)
+		var live = true
+		sign := func(data []byte) ([]byte, error) {
+			if !live {
+				return nil, errors.New("the readiness signer is valid only while the readiness is built")
+			}
+			return j.key.SignBytes(data)
 		}
-		t = Transfer{Session: h.Session, Destination: destination}
-		if _, err := rand.Read(t.Nonce[:]); err != nil {
+		built, err := build(sign)
+		live = false
+		if err != nil {
 			return err
 		}
-		h.State, h.Transfer = StateTransferred, &t
-		h.Gate = Gate{}
-		return writeHeader(tx, h)
-	})
-	if err != nil {
-		return Transfer{}, err
-	}
-	// The fence is committed: the package is the fenced journal itself.
-	err = j.db.View(func(tx *bbolt.Tx) error {
-		_, err := tx.WriteTo(w)
-		return err
-	})
-	return t, err
-}
-
-// BuildTransfer writes, at path, a transfer package for a key whose signing state a root store held: a fenced journal naming the
-// destination home, holding the state's marks, proposal reservation and decisions. The caller fenced the root store first.
-func BuildTransfer(path string, b Binding, sourceHome [32]byte, st SigningState, destination [32]byte) (Transfer, error) {
-	if err := b.valid(); err != nil {
-		return Transfer{}, err
-	}
-	if destination == ([32]byte{}) || destination == sourceHome {
-		return Transfer{}, fmt.Errorf("%w: no distinct destination home", ErrTransferDestination)
-	}
-	db, err := openBolt(path, true)
-	if err != nil {
-		return Transfer{}, err
-	}
-	defer db.Close()
-	t := Transfer{Session: 1, Destination: destination}
-	if _, err := rand.Read(t.Nonce[:]); err != nil {
-		return Transfer{}, err
-	}
-	err = db.Update(func(tx *bbolt.Tx) error {
-		if err := initBuckets(tx); err != nil {
-			return err
+		if len(built) == 0 {
+			return errors.New("an empty readiness")
 		}
-		if st.Epoch != 0 {
-			if err := writeMarks(tx, st.Epoch, st.Marks); err != nil {
-				return err
-			}
-		}
-		if st.Proposal.Round != 0 {
-			raw, err := types.Cbor.Marshal(st.Proposal)
-			if err != nil {
-				return err
-			}
-			if err := tx.Bucket(bucketMeta).Put(keyProposal, raw); err != nil {
-				return err
-			}
-		}
-		for _, d := range st.Decisions {
-			if len(d.Statement) == 0 || len(d.Message) == 0 {
-				return fmt.Errorf("%w: an empty decision at epoch %d round %d", ErrCorrupt, d.Epoch, d.Round)
-			}
-			if err := tx.Bucket(bucketDecisions).Put(decisionKey(d.Kind, d.Epoch, d.Round), decisionValue(d.Statement, d.Message)); err != nil {
-				return err
-			}
-			m, err := readMarks(tx, d.Epoch)
-			if err != nil {
-				return err
-			}
-			if d.Round > m.Voted {
-				m.Voted = d.Round
-				if err := writeMarks(tx, d.Epoch, m); err != nil {
-					return err
+		return j.write(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
+			b := tx.Bucket(bucketViews)
+			var cur ViewRecord
+			if raw := b.Get(key); raw != nil {
+				if err := types.Cbor.Unmarshal(raw, &cur); err != nil {
+					return fmt.Errorf("%w: view record: %w", ErrCorrupt, err)
+				}
+				if cur.CandidateDigest != v.CandidateDigest {
+					return fmt.Errorf("%w: view %d of intent %x", ErrDecisionConflict, v.View, v.Intent[:8])
+				}
+				if len(pick(cur)) != 0 {
+					out = pick(cur)
+					return nil
 				}
 			}
-		}
-		return writeHeader(tx, Header{Version: formatVersion, Binding: b, Home: sourceHome, Mode: ModeReturning, AdmittedEpoch: st.Epoch,
-			Session: 1, State: StateTransferred, Transfer: &t})
+			cur.CandidateDigest = v.CandidateDigest
+			if v.Support {
+				cur.Support = built
+			} else {
+				cur.Readiness = built
+			}
+			raw, err := types.Cbor.Marshal(cur)
+			if err != nil {
+				return err
+			}
+			out = built
+			h.MaxEpoch = max(h.MaxEpoch, epoch)
+			return b.Put(key, raw)
+		})
 	})
 	if err != nil {
-		_ = os.Remove(path)
-		return Transfer{}, err
+		return nil, err
 	}
-	return t, nil
+	return out, nil
 }
 
-// Import installs a transfer package as the journal of home at path. The package must be a fenced journal of the same binding that names
-// this home; a copied live journal or a backup is refused. The imported journal continues past the transferred session. An interrupted
-// import leaves no journal at path and is repeated with the same package.
-func Import(pkg, path string, b Binding, home [32]byte) (*Journal, error) {
-	if _, err := os.Stat(path); err == nil {
-		return nil, fmt.Errorf("%w: %s", ErrExists, path)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	data, err := os.ReadFile(pkg)
-	if err != nil {
-		return nil, err
-	}
-	tmp := path + ".import"
-	_ = os.Remove(tmp)
-	if err := writeSynced(tmp, data); err != nil {
-		return nil, err
-	}
-	db, err := bbolt.Open(tmp, 0o600, &bbolt.Options{Timeout: lockTimeout})
-	if err != nil {
-		_ = os.Remove(tmp)
-		return nil, fmt.Errorf("%w: the package is not a journal: %w", ErrNotATransfer, err)
-	}
-	digest := sha256.Sum256(data)
-	err = db.Update(func(tx *bbolt.Tx) error {
-		if tx.Bucket(bucketMeta) == nil {
-			return fmt.Errorf("%w: the package is not a journal", ErrNotATransfer)
-		}
-		if err := initBuckets(tx); err != nil {
+// AssemblyRecord is the key's one assembly of a handoff view as its assembler.
+type AssemblyRecord struct {
+	_               struct{} `cbor:",toarray"`
+	CandidateDigest [32]byte
+	Signature       []byte
+}
+
+// IssueAssembly signs the assembly bytes msg of (intent, slot) over the candidate digest, at most one candidate per slot; the same candidate
+// again gets the recorded signature back.
+func (j *Journal) IssueAssembly(admit Admit, intent [32]byte, slot uint64, cd [32]byte, msg []byte) (sig []byte, err error) {
+	key := viewKey(intent, slot)
+	err = j.section(admit, func(epoch uint64) error {
+		var cur AssemblyRecord
+		var ok bool
+		if err := j.db.View(func(tx *bbolt.Tx) error {
+			raw := tx.Bucket(bucketAssemblies).Get(key)
+			if raw == nil {
+				return nil
+			}
+			ok = true
+			return types.Cbor.Unmarshal(raw, &cur)
+		}); err != nil {
 			return err
 		}
-		h, err := readHeader(tx)
+		if ok {
+			if cur.CandidateDigest != cd {
+				return fmt.Errorf("%w: the assembly of view %d of intent %x", ErrDecisionConflict, slot, intent[:8])
+			}
+			sig = cur.Signature
+			return nil
+		}
+		if sig, err = j.key.SignBytes(msg); err != nil {
+			return err
+		}
+		return j.write(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
+			b := tx.Bucket(bucketAssemblies)
+			if raw := b.Get(key); raw != nil {
+				return fmt.Errorf("%w: a concurrent assembly of view %d", ErrDecisionConflict, slot)
+			}
+			raw, err := types.Cbor.Marshal(AssemblyRecord{CandidateDigest: cd, Signature: sig})
+			if err != nil {
+				return err
+			}
+			h.MaxEpoch = max(h.MaxEpoch, epoch)
+			return b.Put(key, raw)
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sig, nil
+}
+
+// SignStatement signs a deterministic statement that has no slot to conflict in (a support commitment, a possession-miss statement): it is
+// gated like every signature and recorded as raw bytes.
+func (j *Journal) SignStatement(admit Admit, data []byte) ([]byte, error) {
+	return j.SignConsensus(admit, data, false)
+}
+
+// FirstUse is the operator's statement for a first-use key and the newest epoch of the generation's verified history it was checked at.
+type FirstUse struct {
+	Statement []byte
+	Epoch     uint64
+}
+
+const firstUseDomain = "unicity/signer-first-use/1"
+
+// CreateFirstUse generates a fresh consensus key inside the home's fence and creates its journal. The fence must be initialized and hold no
+// key: the key exists nowhere else, so no instance can have signed with it. The returned journal is open; its public key is the one to enroll.
+// The caller checked that no roster of the generation's verified history through ev.Epoch names the key (it cannot: the key is new).
+func CreateFirstUse(dir string, b Binding, ev FirstUse) (*Journal, error) {
+	if len(ev.Statement) == 0 || ev.Epoch == 0 {
+		return nil, errors.New("first-use custody needs the operator's statement and the verified epoch it was checked at")
+	}
+	key, err := abcrypto.NewInMemorySecp256K1Signer()
+	if err != nil {
+		return nil, err
+	}
+	priv, err := key.MarshalPrivateKey()
+	if err != nil {
+		return nil, err
+	}
+	pub, err := publicKey(key)
+	if err != nil {
+		return nil, err
+	}
+	b.Key = pub
+	if err := b.valid(); err != nil {
+		return nil, err
+	}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, err
+	}
+	e := sha256.New()
+	for _, part := range [][]byte{[]byte(firstUseDomain), id[:], pub, ev.Statement} {
+		e.Write(binary.BigEndian.AppendUint32(nil, uint32(len(part))))
+		e.Write(part)
+	}
+	h := Header{Version: formatVersion, ID: id, Seq: 1, Binding: b, Mode: ModeFirstUse, Evidence: [32]byte(e.Sum(nil)), AdmittedEpoch: ev.Epoch,
+		State: StateActive}
+	if err := install(dir, h, priv, nil, nil); err != nil {
+		return nil, err
+	}
+	return Open(dir, b)
+}
+
+// install creates a journal with header h (its Home is set here) and the records populate writes, and gives the fence the key, the journal's
+// identity and position, and the consumed transfer nonce. The journal is written aside, the fence takes it, and then it is moved into place:
+// an interruption before the fence update leaves no custody, one after it is completed by the next open.
+func install(dir string, h Header, priv []byte, nonce *[32]byte, populate func(tx *bbolt.Tx) error) error {
+	f, err := openFence(dir)
+	if err != nil {
+		return err
+	}
+	defer f.close()
+	r, err := f.read()
+	if err != nil {
+		return err
+	}
+	if r.State == FenceHolding {
+		return fmt.Errorf("%w: the key fence holds a key", ErrExists)
+	}
+	if nonce != nil && r.consumed(*nonce) {
+		return ErrConsumed
+	}
+	if h.Home, err = r.home(); err != nil {
+		return err
+	}
+	path := journalPath(dir)
+	if _, err := os.Stat(path); err == nil {
+		// only the journal this fence transferred out may be replaced: its records left with the package
+		old, err := readHeaderAt(path)
 		if err != nil {
 			return err
 		}
-		if !h.Binding.Equal(b) {
-			return ErrBinding
+		if r.State != FenceTransferredOut || old.ID != r.JournalID || old.State != StateTransferred {
+			return fmt.Errorf("%w: %s", ErrExists, path)
 		}
-		if h.State != StateTransferred || h.Transfer == nil {
-			return fmt.Errorf("%w: its state is %s", ErrNotATransfer, h.State)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp := path + ".install"
+	_ = os.Remove(tmp)
+	db, err := bbolt.Open(tmp, 0o600, &bbolt.Options{Timeout: lockTimeout})
+	if err != nil {
+		return err
+	}
+	err = db.Update(func(tx *bbolt.Tx) error {
+		if err := createBuckets(tx); err != nil {
+			return err
 		}
-		if h.Transfer.Destination != home {
-			return ErrTransferDestination
+		if populate != nil {
+			if err := populate(tx); err != nil {
+				return err
+			}
 		}
-		from := *h.Transfer
-		h.State, h.Transfer, h.ImportedFrom = StateActive, nil, &from
-		h.Home, h.Mode, h.Evidence = home, ModeReturning, digest
-		h.Session = from.Session + 1
-		h.Gate = Gate{}
-		h.Fault = ""
 		return writeHeader(tx, h)
 	})
 	if cerr := db.Close(); err == nil {
@@ -876,25 +1110,71 @@ func Import(pkg, path string, b Binding, home [32]byte) (*Journal, error) {
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
-		return nil, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return nil, err
-	}
-	if err := syncDir(filepath.Dir(path)); err != nil {
-		return nil, err
-	}
-	return Open(path, b, home)
-}
-
-func writeSynced(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
+	if err := syncFile(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.update(func(r *fenceRecord) error {
+		r.State, r.Key, r.Pub, r.JournalID, r.Seq = FenceHolding, bytes.Clone(priv), bytes.Clone(h.Binding.Key), h.ID, h.Seq
+		r.Outgoing, r.OutgoingTo = nil, [32]byte{}
+		if nonce != nil {
+			r.Consumed = append(r.Consumed, *nonce)
+		}
+		return nil
+	}); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return completeInstall(dir, h.ID)
+}
+
+// completeInstall moves a journal written aside into place when the fence already pins it (an install interrupted after the fence update).
+func completeInstall(dir string, id [16]byte) error {
+	tmp := journalPath(dir) + ".install"
+	if _, err := os.Stat(tmp); err != nil {
+		return nil
+	}
+	h, err := readHeaderAt(tmp)
+	if err != nil || h.ID != id {
+		return os.Remove(tmp) // an install the fence never took
+	}
+	if err := os.Rename(tmp, journalPath(dir)); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func readHeaderAt(path string) (Header, error) {
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: lockTimeout, ReadOnly: true})
+	if errors.Is(err, bbolt.ErrTimeout) {
+		return Header{}, fmt.Errorf("%w: %s", ErrLocked, path)
+	}
+	if err != nil {
+		return Header{}, err
+	}
+	defer db.Close()
+	var h Header
+	err = db.View(func(tx *bbolt.Tx) (err error) { h, err = readHeader(tx); return err })
+	return h, err
+}
+
+// ReadHeader reads a home's journal header without opening custody (it fails while a root holds it).
+func ReadHeader(dir string) (Header, error) {
+	path := journalPath(dir)
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Header{}, fmt.Errorf("%w at %s", ErrNoJournal, dir)
+		}
+		return Header{}, err
+	}
+	return readHeaderAt(path)
+}
+
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
 		return err
 	}
 	if err := f.Sync(); err != nil {
@@ -911,22 +1191,4 @@ func syncDir(dir string) error {
 	}
 	defer d.Close()
 	return d.Sync()
-}
-
-// ExportTransfer opens the journal of a home for transfer and runs TransferOut: an active journal is fenced, and a journal already fenced for
-// the same destination (an interrupted export) is written again. The binding and the home must match.
-func ExportTransfer(path string, b Binding, home, destination [32]byte, w io.Writer) (Transfer, error) {
-	db, err := openBolt(path, false)
-	if err != nil {
-		return Transfer{}, err
-	}
-	defer db.Close()
-	var h Header
-	if err := db.View(func(tx *bbolt.Tx) (err error) { h, err = readHeader(tx); return err }); err != nil {
-		return Transfer{}, err
-	}
-	if !h.Binding.Equal(b) || h.Home != home {
-		return Transfer{}, ErrBinding
-	}
-	return (&Journal{db: db, path: path}).TransferOut(destination, w)
 }
