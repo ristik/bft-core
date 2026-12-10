@@ -109,6 +109,7 @@ type (
 		genesis            storage.GenesisPins
 		id                 peer.ID
 		checkpointEntry    [32]byte
+		follow             checkpointFollow
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
@@ -551,7 +552,7 @@ func NewConsensusManager(
 	consensusManager.trustBase.Store(trustBase)
 	// what a manager that may switch epoch in process keeps of the next epoch's unverified messages is accounted to their authenticated
 	// senders (#1086 review); every received message's origin is then taken by the loop
-	if optional.EpochSwitch != nil {
+	if optional.EpochSwitch != nil || checkpointEntry != ([32]byte{}) {
 		if origins, ok := net.(MessageOrigins); ok {
 			origins.TrackOrigins()
 			consensusManager.origins = origins
@@ -855,6 +856,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	defer stopSweep()
 	acquireTick, stopAcquireTick := x.acquireTicker()
 	defer stopAcquireTick()
+	checkpointTick, stopCheckpointTick := x.checkpointStateTicker()
+	defer stopCheckpointTick()
 	acquired := x.acquiredResults()
 	for {
 		// a committed activation this root switches into ends the context here, before anything else is handled in it (#1086)
@@ -884,7 +887,21 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			x.msgSeq++
 			x.shadow.begin(msg, x.msgSeq, x.pacemaker.GetCurrentRound())
 			handled := time.Now()
-			if err := x.handleRootNetMsg(ctx, msg); err != nil {
+			var polledRecovery bool
+			var err error
+			if rsp, ok := msg.(*abdrc.StateMsg); ok {
+				polledRecovery, err = x.beginCheckpointRecovery(rsp, origin, now)
+			}
+			if err == nil {
+				err = x.handleRootNetMsg(ctx, msg)
+			}
+			if polledRecovery && err != nil {
+				x.recovery.Clear()
+			}
+			if errors.Is(err, errCheckpointRecoveryWrite) {
+				return err
+			}
+			if err != nil {
 				if _, isTimeout := msg.(*abdrc.TimeoutMsg); isTimeout && (errors.Is(err, quorumweight.ErrDuplicateSigner) || errors.Is(err, errStaleTimeoutVote)) {
 					// a retransmission of a counted timeout vote, and a vote of a round this node has left (every vote after the quorum one of a
 					// round: about n-q per round and root, #982), are routine
@@ -913,6 +930,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 				return err
 			}
 		case <-acquireTick:
+		case now := <-checkpointTick:
+			x.pollCheckpointState(ctx, now)
 		case <-recoveryTick:
 			if err := x.sendRecoveryBatch(ctx, x.recovery.retry(recoveryTick)); err != nil {
 				x.log.WarnContext(ctx, "retrying recovery request", logger.Error(err))
@@ -2434,8 +2453,14 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	}
 	recoveryWriteStarted := true
 	defer func() {
-		if recoveryWriteStarted && rErr != nil && x.frontier != nil {
+		if !recoveryWriteStarted || rErr == nil {
+			return
+		}
+		if x.frontier != nil {
 			x.frontier.latchFault(fmt.Errorf("recovery failed after its first write: %w", rErr))
+		}
+		if x.IsCheckpointFollower() {
+			rErr = errors.Join(errCheckpointRecoveryWrite, rErr)
 		}
 	}()
 	var blockStore *storage.BlockStore

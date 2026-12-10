@@ -157,7 +157,7 @@ func (x *ConsensusManager) acquireWanted(installed uint64, now time.Time) (due, 
 	target := installed + 1
 	hinted := a.ahead > installed && now.Sub(a.last) <= futureMessageTTL
 	staged := x.IsStagedRoot(x.id.String())
-	if a.committed != target && a.awaited < target && !hinted && !staged {
+	if a.committed != target && a.awaited < target && !hinted && !staged && !x.IsCheckpointFollower() {
 		return false, false
 	}
 	member := x.safety.member(installed) == nil
@@ -166,10 +166,17 @@ func (x *ConsensusManager) acquireWanted(installed uint64, now time.Time) (due, 
 		return true, false
 	case hinted && (!member || now.Sub(a.seen) >= laggardGrace):
 		return true, false
-	case staged && !member:
+	case x.IsCheckpointFollower(), staged && !member:
 		return true, true
 	}
 	return false, false
+}
+
+func (x *ConsensusManager) acquirePollInterval() time.Duration {
+	if x.IsCheckpointFollower() {
+		return checkpointEpochInterval
+	}
+	return stagedPoll
 }
 
 // checkAcquire starts a fetch when one is due (acquireWanted) and none runs. It runs on the loop.
@@ -197,7 +204,7 @@ func (x *ConsensusManager) checkAcquire(ctx context.Context, now time.Time) {
 		return
 	}
 	if poll {
-		a.next = now.Add(stagedPoll) // the joiner's poll is paced whatever the fetch's outcome
+		a.next = now.Add(x.acquirePollInterval()) // the joiner's poll is paced whatever the fetch's outcome
 	}
 	fctx, cancel := context.WithCancel(ctx)
 	a.target, a.gen, a.cancel, a.poll = target, x.contextGen(), cancel, poll
@@ -311,7 +318,7 @@ func (x *ConsensusManager) onAcquired(ctx context.Context, res acquiredActivatio
 	if res.err != nil || len(res.raw) == 0 {
 		x.log.DebugContext(ctx, "no root peer served the activation of the next epoch yet", "target", res.target, logger.Error(res.err))
 		if a.poll {
-			a.next = now.Add(stagedPoll) // a joiner's poll keeps its pace through the wait for the commit: the first successor round may be its own
+			a.next = now.Add(x.acquirePollInterval()) // a joiner's poll keeps its pace through the wait for the commit: the first successor round may be its own
 		} else {
 			a.fail(now, 0)
 		}
