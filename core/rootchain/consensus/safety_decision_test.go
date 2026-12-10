@@ -492,3 +492,27 @@ func TestRecordedTimeoutIsInertInALegacyEpoch(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, msg)
 }
+
+// WouldVote is the decision a root makes without the vote: the same checks a vote runs, and nothing recorded, advanced or signed. It is the
+// handle a checkpoint-started root's differential needs on "the next legal vote", before PR 3 lets it cast one.
+func TestWouldVoteDecidesWithoutRecordingOrSigning(t *testing.T) {
+	r := newDecisionRig(t)
+	m, db := r.open(r.signer, r.scheme2())
+
+	block := r.committingBlock(5)
+	beforeVoted, beforeQc := db.GetHighestVotedRound(), db.GetHighestQcRound()
+	require.NoError(t, m.WouldVote(block, nil))
+	require.Equal(t, beforeVoted, db.GetHighestVotedRound(), "the decision is not recorded")
+	require.Equal(t, beforeQc, db.GetHighestQcRound(), "no voting round is advanced")
+
+	// The real vote still decides and records: the dry run left no trace that would refuse it.
+	vote, err := m.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, vote)
+	require.Equal(t, uint64(5), db.GetHighestVotedRound())
+
+	// The decision follows the safety rule: a round already voted is refused, so is a nil block, and neither records anything.
+	require.ErrorIs(t, m.WouldVote(block, nil), ErrAlreadyVotedForRound)
+	require.Error(t, m.WouldVote(nil, nil))
+	require.Equal(t, uint64(5), db.GetHighestVotedRound(), "a refused decision records nothing")
+}

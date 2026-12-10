@@ -510,7 +510,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	// without, so replacement shard validators stay unready rather than the root failing.
 	frontierServing := false
 	if checkpointFollower {
-		log.Info("signing disabled for checkpoint follower", "entryId", hex.EncodeToString(checkpointEntry[:]), "duties", "not reconstructed")
+		log.Info("signing disabled for checkpoint follower", "entryId", hex.EncodeToString(checkpointEntry[:]))
 	} else if profileErr := consensus.ValidateFrontierProfile(trustBase); profileErr != nil {
 		log.Warn("root frontier service disabled: the trust base is outside the bootstrap-freshness profile", "error", profileErr)
 	} else if signerErr := consensus.ValidateFrontierSigner(trustBase, nodeID.String(), signer); signerErr != nil {
@@ -586,6 +586,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	)
 	if err != nil {
 		return fmt.Errorf("failed initiate distributed consensus manager: %w", err)
+	}
+	if checkpointFollower {
+		// The duties the boundary's state proves (PR 2): reconstructed, backfilling or missing per observer, at the start position.
+		log.Info("checkpoint follower duties", "summary", cm.CheckpointDuties().Summary(), "report", cm.CheckpointDuties())
 	}
 	registerRootMonitoring(ctx, flags, log, host, cm, rootStore)
 	// received proposals are admitted from, and prioritized for, the roots the manager names (#1113); the manager sets this itself on an
@@ -793,11 +797,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler(flags.HandoffProfile, trustBaseStore.Store))
 		mux.HandleFunc("GET /api/v1/trustbases", getTrustBaseHandler(trustBaseStore, obs))
 		mux.HandleFunc("GET /api/v1/roundInfo", getRoundInfoHandler(cm.GetState, obs))
-		if checkpointFollower {
-			mux.HandleFunc("POST /api/v1/checkpoint/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {
-				return cm.CheckpointStatus(), nil
-			}))
-		}
+		// The duty reconstruction's report is served by every root, not only a checkpoint-started one: an incumbent's report is what a
+		// follower's is compared with, and it is derived from the same committed state on both sides.
+		mux.HandleFunc("POST /api/v1/checkpoint/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {
+			return cm.CheckpointStatus(), nil
+		}))
 		if committee != nil {
 			mux.HandleFunc("POST /api/v1/committee", q3Endpoint(func(context.Context, json.RawMessage) (any, error) { return committee.status(), nil }))
 		}

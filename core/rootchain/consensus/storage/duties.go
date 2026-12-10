@@ -247,6 +247,15 @@ func CustodyDuty(pos []byte, status DutyStatus, custody *CustodyFacts) DutyStatu
 	return duty
 }
 
+// DutiesOrZero is Duties without the error: for an observer that records a report and must not fail the commit it observes.
+func (x *BlockStore) DutiesOrZero() []DutyStatus {
+	report, err := x.Duties(nil)
+	if err != nil {
+		return []DutyStatus{{Kind: DutyRecords, State: DutyMissing, Detail: err.Error()}}
+	}
+	return report.Duties
+}
+
 // DutySummary renders the report as one word per duty for a log line or a status field: "<kind>=<state>@<detail>".
 func (d Duties) Summary() string {
 	parts := make([]string, 0, len(d.Duties))

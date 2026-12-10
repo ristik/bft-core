@@ -48,6 +48,22 @@ func TestRecordsDutyAccountsForTheCommittedPrefix(t *testing.T) {
 		require.Equal(t, uint64(3), got.Work["records"], "the committed work is still reported")
 	})
 
+	t.Run("an omitted middle record is refused, not skipped", func(t *testing.T) {
+		gaps := append([]rootrecords.Record{recs[0]}, recs[2])
+		got := RecordsDuty(state.Bytes(), gaps)
+		require.Equal(t, DutyMissing, got.State)
+		require.Contains(t, got.Detail, "does not verify")
+	})
+
+	t.Run("an interrupted backfill resumes where it stopped", func(t *testing.T) {
+		// The budget stops the replay after two records: the report names the range, and deriving again with the rest completes it.
+		short := RecordsDuty(state.Bytes(), recs[:2])
+		require.Equal(t, DutyBackfilling, short.State)
+		require.Equal(t, &DutyRange{From: 2, To: 2}, short.Missing)
+		full := RecordsDuty(state.Bytes(), recs)
+		require.Equal(t, DutyReconstructed, full.State, full.Detail)
+	})
+
 	t.Run("a substituted tip is refused", func(t *testing.T) {
 		other := []rootrecords.Record{recs[0], recs[1]}
 		tail := recs[2]

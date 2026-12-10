@@ -442,6 +442,33 @@ func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, h
 	return voteMsg, nil
 }
 
+// WouldVote runs the checks a vote for this block would run, without recording a decision, advancing the voting rounds or signing
+// anything: the vote decision a root that may not sign still makes, computed but never cast (PR 2 of the checkpoint voting design). It
+// reports the refusal a vote would meet, including one that only follows from what this root already voted; it is no signing path and
+// grants no vote.
+func (s *SafetyModule) WouldVote(block *drctypes.BlockData, lastRoundTC *drctypes.TimeoutCert) error {
+	if block == nil {
+		return fmt.Errorf("block is nil")
+	}
+	if block.Qc == nil && block.Anchor == nil {
+		return fmt.Errorf("block is missing quorum certificate")
+	}
+	if err := s.fenced(block.Epoch); err != nil {
+		return err
+	}
+	if err := s.validateVoteTimestamp(block); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotSafeToVote, err)
+	}
+	cfg, err := s.config(block.Epoch)
+	if err != nil {
+		return fmt.Errorf("signing configuration of epoch %d: %w", block.Epoch, err)
+	}
+	// The UTB entry a vote carries is produced by the signer and is therefore part of casting it, not of the decision: the decision ends
+	// where signing begins, with the configuration resolved and the safety rule applied.
+	_ = cfg
+	return s.isSafeToVote(block, lastRoundTC)
+}
+
 func (s *SafetyModule) SignTimeout(tmoVote *abdrc.TimeoutMsg, lastRoundTC *drctypes.TimeoutCert) error {
 	if tmoVote != nil && tmoVote.Timeout != nil { // a root the epoch does not name refuses before anything else is looked at
 		if err := s.fenced(tmoVote.Timeout.Epoch); err != nil {
