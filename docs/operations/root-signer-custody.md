@@ -44,7 +44,7 @@ whose signatures appear in no certificate the copy sees is not detected; it then
 
 ## Commands
 
-All commands take `--home`; run them while the root is stopped.
+All commands take `--home`; run them while the root is stopped. A root started while one of them holds the files waits up to 15 s for it.
 
 | Command | Purpose |
 |---|---|
@@ -55,7 +55,6 @@ All commands take `--home`; run them while the root is stopped.
 | `root-node signer-custody init-first-use --statement <file> --utb-genesis-id <id> --utb-genesis <entry>` | Generate a new consensus key inside the fence. Enroll the printed key through the membership process. |
 | `root-node signer-custody gate --enable \| --disable --utb-genesis-id <id>` | Turn the generation's voting gate on or off. |
 | `root-node signer-custody status [--decisions]` | Print the fence and journal; `--decisions` lists every recorded decision with the SHA-256 of its statement. |
-| `root-node signer-custody status` | Print the fence and the journal. |
 
 Run the root with `root-node run --signer-custody`.
 
