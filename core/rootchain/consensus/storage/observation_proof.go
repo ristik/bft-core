@@ -67,9 +67,11 @@ func (p *ObservationProof) check(o ObservationInput) error {
 	return nil
 }
 
-// sameCertification reports whether two proofs are the same shard certificate of the same record: the same input record and the same seal
-// (network, position, epoch, time and tree root). Two different certificates for one block would make it two observations of it.
-func sameCertification(a, b *ObservationProof) bool {
+// sameCertifiedRecord reports whether two proofs certify the same shard input record. The seals may differ: a quiet shard repeats one block
+// across root rounds and the committee certifies that repeated record again at each of them, so a repeat carries the certificate of the round
+// that repeated it, not the one that first certified it. What may not differ is the record certified: a certificate naming another input
+// record for one block is a substitution. The order the seals must keep is checked separately, over the set.
+func sameCertifiedRecord(a, b *ObservationProof) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -77,12 +79,7 @@ func sameCertification(a, b *ObservationProof) bool {
 		return false
 	}
 	equal, err := basetypes.EqualIR(a.IR, b.IR)
-	if err != nil || !equal {
-		return false
-	}
-	sa, sb := a.UC.UnicitySeal, b.UC.UnicitySeal
-	return sa.NetworkID == sb.NetworkID && sa.Epoch == sb.Epoch && sa.RootChainRoundNumber == sb.RootChainRoundNumber &&
-		sa.Timestamp == sb.Timestamp && bytes.Equal(sa.Hash, sb.Hash) && bytes.Equal(a.UC.TRHash, b.UC.TRHash)
+	return err == nil && equal
 }
 
 // VerifyObservationProof checks one observation against the certificate it carries, under tb — the authenticated entry of the root epoch the

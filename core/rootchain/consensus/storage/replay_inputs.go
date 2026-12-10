@@ -123,10 +123,10 @@ func validateReplayInputs(in []ObservationInput) error {
 			if err := o.Proof.check(o); err != nil {
 				return err
 			}
-			if prev, ok := proofs[o.BlockHash]; ok && !sameCertification(prev, o.Proof) {
-				// A repeat is the same certified block: the same certificate, issued at the same root position. Two certificates for one
-				// block would be two observations of it, and the observer may not see one round twice.
-				return fmt.Errorf("%w: block %x is observed twice with different certificates", ErrReplayBounds, o.BlockHash)
+			if prev, ok := proofs[o.BlockHash]; ok && !sameCertifiedRecord(prev, o.Proof) {
+				// A repeat is the same certified block: the certificate may be resealed by the round that repeated it, but it must certify
+				// the same input record. Two different records for one block are two observations of it.
+				return fmt.Errorf("%w: block %x is observed twice with different certified records", ErrReplayBounds, o.BlockHash)
 			}
 			proofs[o.BlockHash] = o.Proof
 		}

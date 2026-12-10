@@ -388,15 +388,40 @@ func TestRootCheckpointImportRefusesARestatedRepeat(t *testing.T) {
 	require.Contains(t, err.Error(), "carries state root")
 }
 
-func TestRootCheckpointImportRefusesARepeatWithAnotherCertificate(t *testing.T) {
-	c := newCheckpointImportFixture(t)
-	c.replay = quietReplay(t, c, 3)
-	stamp := c.fixture.Snapshot.Block.Timestamp - 4
-	c.replay[1].Proof = c.replayProofAt(t, 2, stamp)
-	c.export(t, c.bundle, c.records)
-	err := c.importHome(t, filepath.Join(c.dir, "follower"))
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "observed twice with different certificates")
+// A quiet shard repeats one block across root rounds, and each round's committee certifies the repeated record again: the repeat carries a
+// resealed certificate of the same record. That is the live chain's shape (a chain of quiet rounds exports one block per round, each with its
+// own seal) and it is accepted; a certificate naming another record for the same block is a substitution and is refused.
+func TestRootCheckpointImportAcceptsARepeatResealedButNotAnotherRecord(t *testing.T) {
+	t.Run("resealed at the repeat's own round", func(t *testing.T) {
+		c := newCheckpointImportFixture(t)
+		c.replay = quietReplay(t, c, 3)
+		// every round of the quiet run is certified again at that very round, with that round's time: a new seal of the same record
+		for i := range c.replay {
+			c.replay[i].Proof = c.replayProofAt(t, uint64(i+1), c.replay[i].RootUCTime)
+		}
+		c.export(t, c.bundle, c.records)
+		target := filepath.Join(c.dir, "follower")
+		require.NoError(t, c.importHome(t, target))
+		db, err := storage.NewBoltStorage(filepath.Join(target, rootDBFileName))
+		require.NoError(t, err)
+		defer db.Close()
+		pending, _, err := db.PendingObservations(16)
+		require.NoError(t, err)
+		require.Len(t, pending, 3, "every round of the quiet run is staged, resealed repeats included")
+	})
+	t.Run("another record", func(t *testing.T) {
+		c := newCheckpointImportFixture(t)
+		c.replay = quietReplay(t, c, 3)
+		forged := *c.replay[1].Proof
+		ir := *forged.IR
+		ir.RoundNumber++
+		forged.IR = &ir
+		c.replay[1].Proof = &forged
+		c.export(t, c.bundle, c.records)
+		err := c.importHome(t, filepath.Join(c.dir, "follower"))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "the certificate certifies another input record")
+	})
 }
 
 // A certificate the archive cannot back is refused: a proof whose signature does not verify, one issued after the observation it travels with,
