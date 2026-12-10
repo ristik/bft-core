@@ -2,10 +2,12 @@ package consensus
 
 import (
 	"bytes"
+	gocrypto "crypto"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -19,13 +21,16 @@ import (
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
+	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 // permitCheckpointVoting lets this test binary sign from a checkpoint start in the generation, as a qualification build's ldflags would.
@@ -205,6 +210,18 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	c.roots = slices.Delete(c.roots, 2, 3)
 	require.True(t, c.commits(2, 5, 60*time.Second), "two incumbents and the returning key commit")
 
+	// restore drill, part 1: a copy of the whole custody home (fence and journal) is taken while the original runs (the gate is closed for
+	// the moment of the copy, so the files are quiescent), and the original goes on signing past it
+	require.NoError(t, journal.SetGate(false, [32]byte{}))
+	copyDir := t.TempDir()
+	for _, f := range []string{signerjournal.FenceFile, signerjournal.FileName} {
+		raw, err := os.ReadFile(filepath.Join(dir, f))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(copyDir, f), raw, 0o600))
+	}
+	require.NoError(t, journal.SetGate(true, generation))
+	require.True(t, c.commits(2, 3, 60*time.Second), "the original signs on past the copy")
+
 	// gate off again: future signatures are fenced, the journal is kept
 	require.NoError(t, journal.SetGate(false, [32]byte{}))
 	time.Sleep(500 * time.Millisecond) // a signature admitted just before the toggle may still be in flight
@@ -260,6 +277,44 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	tip, err := FirstUseEpoch(fresh.cm.utbStore, newPub)
 	require.NoError(t, err)
 	require.Equal(t, fresh.cm.utbStore.Tip().Epoch, tip, "first use is checked to the tip of the pinned history, not a local anchor")
+
+	// restore drill, part 2: the copy is started on a replacement host (a new, empty checkpoint store; the chain needs the identity's vote,
+	// so it stands still). The copy's journal opens (a whole-home copy is consistent in itself) but its key's votes above the copy's marks
+	// are in the certificates the incumbents hold, and it faults before it releases any conflicting statement.
+	restored, err := signerjournal.Open(copyDir, binding)
+	require.NoError(t, err, "a whole-home copy is not detectable locally")
+	t.Cleanup(func() { _ = restored.Close() })
+	// the copy was taken in the moment the gate was closed; a copy taken a moment later has it open
+	require.NoError(t, restored.SetGate(true, generation))
+	twinHome := &rulesRoot{node: old.node, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
+	twinHome.db, err = storage.NewBoltStorage(filepath.Join(copyDir, "root.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = twinHome.db.Close() })
+	require.NoError(t, twinHome.db.MarkCheckpointFollower(entryID))
+	twinHome.orch, err = partitions.NewOrchestration(5, filepath.Join(copyDir, "orchestration.db"), testobservability.Default(t).Logger())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = twinHome.orch.Close() })
+	twinHome.orch.EnableHandoffProfile()
+	require.NoError(t, twinHome.orch.InitGenesisShardConfigs(slices.Collect(maps.Values(genesis))...))
+	twinHome.custody = &CheckpointCustody{Journal: restored, Duties: dutiesFunc(func(uint64, uint64) error { return nil })}
+	_, conflictsBefore := log.snapshot()
+	c.open(twinHome)
+	require.NoError(t, twinHome.rt.Activate(t.Context(), bundle))
+	started := time.Now()
+	c.runRoot(twinHome)
+	t.Cleanup(func() {
+		if twinHome.stop != nil {
+			twinHome.stop()
+		}
+	})
+	require.Eventually(t, func() bool { return errors.Is(restored.Usable(), signerjournal.ErrFaulted) }, 60*time.Second, 50*time.Millisecond,
+		"the restored copy faults")
+	t.Logf("restore drill: the restored copy faulted %s after it started", time.Since(started).Round(time.Millisecond))
+	_, conflicts = log.snapshot()
+	require.Equal(t, conflictsBefore, conflicts, "the restored copy released no conflicting statement")
+	h, err := restored.Header()
+	require.NoError(t, err)
+	t.Logf("restore drill: fault cause: %s", h.Fault)
 }
 
 // TestCheckpointCustodyAdmission checks the order of the voting prerequisites of a first-use key.
@@ -378,4 +433,88 @@ func TestCheckpointCustodyTakesPartInAutomaticRecovery(t *testing.T) {
 	require.ErrorIs(t, checkpointSigningConfig(nil, opt(WithVRAutoRecovery(10))), ErrCheckpointSigningDisabled)
 	require.NoError(t, checkpointSigningConfig(nil, opt(WithVRAutoRecovery(10), WithCheckpointCustody(CheckpointCustody{Journal: &signerjournal.Journal{}}))))
 	require.NoError(t, checkpointSigningConfig(nil, opt()))
+}
+
+// custodyWitnessFixture is a custody whose node id was enrolled with another key first: epochs 1 and 2 name the id with the old key, epoch 3 with
+// the custody's fresh key (the recovery of a lost store through a fresh binding).
+func custodyWitnessFixture(t *testing.T) (*ConsensusManager, *signerjournal.Journal, string) {
+	t.Helper()
+	dir := t.TempDir()
+	_, err := signerjournal.InitHome(dir)
+	require.NoError(t, err)
+	generation := [32]byte{7}
+	id := peer.ID("a node id enrolled twice")
+	j, err := signerjournal.CreateFirstUse(dir, signerjournal.Binding{Network: 5, Generation: generation, NodeID: id.String()},
+		signerjournal.FirstUse{Statement: []byte("fresh binding"), Epoch: 1})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = j.Close() })
+	require.NoError(t, j.SetGate(true, generation))
+
+	old, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	oldVerifier, err := old.Verifier()
+	require.NoError(t, err)
+	oldKey, err := oldVerifier.MarshalPublicKey()
+	require.NoError(t, err)
+	store, err := trustbase.NewTrustBaseStore(memorydb.New(), testobservability.Default(t).Logger())
+	require.NoError(t, err)
+	store.EnableUTBProfile()
+	var prev []byte
+	for epoch := uint64(1); epoch <= 3; epoch++ {
+		key := oldKey
+		if epoch == 3 {
+			key = j.PublicKey()
+		}
+		opts := []types.Option{types.WithEpoch(epoch), types.WithEpochStart(epoch * 100)}
+		if prev != nil {
+			opts = append(opts, types.WithPreviousTrustBaseHash(prev))
+		}
+		tb, err := types.NewTrustBase(5, []*types.NodeInfo{{NodeID: id.String(), SigKey: key, Stake: 1}}, opts...)
+		require.NoError(t, err)
+		require.NoError(t, tb.Sign(id.String(), old)) // the previous roster (the old key) certifies every epoch here
+		require.NoError(t, store.Store(tb))
+		prev, err = tb.Hash(gocrypto.SHA256)
+		require.NoError(t, err)
+	}
+	x := &ConsensusManager{id: id, trustBaseStore: store, voting: &votingGate{journal: j}, log: testobservability.Default(t).Logger()}
+	return x, j, id.String()
+}
+
+func witnessQC(id string, epoch, round uint64, sealHash byte) *drctypes.QuorumCert {
+	return &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: round, Epoch: epoch},
+		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: round, Hash: []byte{sealHash}}, Signatures: map[string]basehex.Bytes{id: {1}}}
+}
+
+// Review round 2, P2-A: statements of the same node id made by its previous key are not this key's, and never fault a fresh binding.
+func TestCheckpointCustodyWitnessJudgesOnlyThisKey(t *testing.T) {
+	x, j, id := custodyWitnessFixture(t)
+	x.noteOwnQC(witnessQC(id, 2, 250, 1))
+	x.noteOwnVote(&abdrc.VoteMsg{VoteInfo: &drctypes.RoundInfo{RoundNumber: 251, Epoch: 2}, Author: id,
+		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 251, Hash: []byte{1}}})
+	x.noteOwnTimeout(&abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: 2, Round: 252}, Author: id})
+	x.noteOwnProposal(&abdrc.ProposalMsg{Block: &drctypes.BlockData{Epoch: 2, Round: 253, Author: id}})
+	require.NoError(t, j.Usable(), "the old key's statements under this node id are not this key's")
+	require.True(t, x.ownKeyAt(3))
+	require.False(t, x.ownKeyAt(2))
+	require.False(t, x.ownKeyAt(9), "an epoch without a verified roster is not judged")
+
+	// the fresh key's own statement in its epoch above the mark, never released here, is a twin
+	x.noteOwnQC(witnessQC(id, 3, 310, 1))
+	require.ErrorIs(t, j.Usable(), signerjournal.ErrFaulted)
+}
+
+// Review round 2, P2-C: a certificate carrying this key's vote for another statement than the journal released faults it.
+func TestCheckpointCustodyWitnessComparesCertificates(t *testing.T) {
+	x, j, id := custodyWitnessFixture(t)
+	released := witnessQC(id, 3, 310, 1).LedgerCommitInfo
+	seal, err := released.SigBytes()
+	require.NoError(t, err)
+	require.NoError(t, j.RecordSignedDecision(signerjournal.DecisionVote, 3, 310, mustCbor(t, [][]byte{seal, nil}), []byte("message")))
+
+	x.noteOwnQC(witnessQC(id, 3, 310, 1))
+	require.NoError(t, j.Usable(), "the certificate of the released vote")
+	x.noteOwnQC(witnessQC(id, 3, 309, 2))
+	require.NoError(t, j.Usable(), "below the mark, no record: not judged")
+	x.noteOwnQC(witnessQC(id, 3, 310, 2))
+	require.ErrorIs(t, j.Usable(), signerjournal.ErrFaulted, "this key's vote for another block at a released round")
 }

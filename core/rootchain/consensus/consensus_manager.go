@@ -734,6 +734,7 @@ func (x *ConsensusManager) Run(ctx context.Context) error {
 			x.frontier.stopOnce.Do(func() { close(x.frontier.stopped) })
 		}()
 	}
+	x.custodySelfCheck()
 	if err := x.checkVRStartup(); err != nil {
 		return err
 	}
@@ -1817,10 +1818,10 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	if qc == nil {
 		return nil
 	}
-	x.noteOwnQC(qc)
 	if x.epochAnchor != nil && (qc.VoteInfo == nil || qc.VoteInfo.Epoch != x.epochAnchor.Epoch) {
 		return fmt.Errorf("QC is not of the epoch %d of the installed anchor", x.epochAnchor.Epoch)
 	}
+	x.noteOwnQC(qc)
 	if parent, err := x.blockStore().Block(qc.GetRound()); err == nil && parent.BlockData.Anchor == nil {
 		if err := drctypes.VerifyTimestampProof(parent.BlockData, qc); err != nil {
 			x.log.WarnContext(ctx, "QC timestamp differs from executed block", logger.Error(err))
