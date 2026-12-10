@@ -739,6 +739,12 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 	kept := []string{"timeoutVerify", "shadow", "backoff", "msgSeq", "profile", "certCacheStart", "certReqCh", "certResultCh", "ucSink", "params", "genesis", "id", "net",
 		"trustBaseStore", "safety", "storeRef", "orchestration", "viewResolver", "frontier", "recoveryProfile2", "utbPrevious", "utbStore", "evidence",
 		"utbConfig", "recoveryHistory", "stageRecovery", "stageEvidence", "retainEvidence", "evidencePeers", "evidenceMu", "evidenceCache", "evidenceTurns", "proposalRequestCheck", "posPrefetching", "witnesses", "q3", "primaryWitness",
+		// the boundary a checkpoint follower started at is the durable store's marker: the switch keeps that store, so the marker it read at
+		// construction is the one the successor runs under (a follower stays one across epochs)
+		"checkpointEntry",
+		// and its poll state: the in-flight request and its deadline expire within one checkpoint-state interval, and the next poll overwrites
+		// both (as the recovery request bookkeeping is kept)
+		"follow",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",

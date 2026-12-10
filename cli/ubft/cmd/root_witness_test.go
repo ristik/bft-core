@@ -28,13 +28,14 @@ func (r *witnessTestRoot) IsStagedRoot(id string) bool {
 }
 func (r *witnessTestRoot) Witness([32]byte) ([]byte, error) { return r.witness, nil }
 
-func TestWitnessServerServesStagedSuccessorRoots(t *testing.T) {
+func TestWitnessServerServesStagedSuccessorsAndConfiguredCheckpointFollowers(t *testing.T) {
 	incumbent := committeeTestPeer(t, nil)
 	current := committeeTestPeer(t, nil)
 	joiner := committeeTestPeer(t, nil)
 	stranger := committeeTestPeer(t, nil)
+	follower := committeeTestPeer(t, nil)
 	root := &witnessTestRoot{installed: current.ID(), joiner: joiner.ID(), witness: []byte("retained control witness")}
-	t.Cleanup(serveWitnesses(incumbent, root))
+	t.Cleanup(serveWitnesses(incumbent, root, follower.ID()))
 
 	hash := sha256.Sum256(root.witness)
 	fetch := func(client *network.Peer) ([]byte, error) {
@@ -42,7 +43,7 @@ func TestWitnessServerServesStagedSuccessorRoots(t *testing.T) {
 		defer cancel()
 		return poswitness.Fetch(ctx, poswitness.FromLibp2p(client), []peer.ID{incumbent.ID()}, hash, poswitness.MaxWitnessBytes)
 	}
-	for _, client := range []*network.Peer{current, joiner, stranger} {
+	for _, client := range []*network.Peer{current, joiner, stranger, follower} {
 		client.Network().Peerstore().AddAddrs(incumbent.ID(), incumbent.MultiAddresses(), peerstore.PermanentAddrTTL)
 	}
 
@@ -59,6 +60,9 @@ func TestWitnessServerServesStagedSuccessorRoots(t *testing.T) {
 	require.Equal(t, root.witness, got)
 	_, err = fetch(stranger)
 	require.ErrorIs(t, err, poswitness.ErrUnavailable)
+	got, err = fetch(follower)
+	require.NoError(t, err)
+	require.Equal(t, root.witness, got)
 
 	root.staged.Store(false)
 	_, err = fetch(joiner)

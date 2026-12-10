@@ -95,18 +95,39 @@ func readRootTrustBase(path string) (*types.RootTrustBaseV1, error) {
 
 // readHistory reads the entry files an operator has from its own store, oldest file first when a directory is given. It is bounded in files as well
 // as in bytes: an entry history is a handful of small CBOR files, and a wrong directory must not be walked into memory.
+//
+// A file may also hold a page of entries, a CBOR array of entry byte strings, which is how an archive carries a lineage too deep for one file
+// per epoch: a boundary at epoch 1,025 has 1,025 signed entries. Both forms are accepted in one list and in one directory, and the result is the
+// same history either way.
 func readHistory(list string) ([]*types.RootTrustBaseV2, error) {
-	const maxEntries = 1024
+	const maxEntries = rootArchiveHistoryEntries
 	var out []*types.RootTrustBaseV2
 	add := func(path string) error {
-		if len(out) >= maxEntries {
-			return fmt.Errorf("the history has more than %d entries", maxEntries)
-		}
-		e, err := readEntry(path)
+		// A page of entries is bounded like an archive's history page, not like a single entry file.
+		raw, err := readBoundedFile(path, rootArchiveHistoryLimit)
 		if err != nil {
 			return err
 		}
-		out = append(out, e)
+		entries := [][]byte{raw}
+		if entry, err := types.DecodeRootTrustBaseV2(raw); err != nil || entry == nil {
+			// Not a single entry: it must then be a page of them. A page that does not decode is refused here, naming the file, rather than
+			// failing later against a history it was never part of.
+			var page [][]byte
+			if pageErr := types.Cbor.Unmarshal(raw, &page); pageErr != nil || len(page) == 0 {
+				return fmt.Errorf("decoding entry %q: %w", path, err)
+			}
+			entries = page
+		}
+		for _, encoded := range entries {
+			if len(out) >= maxEntries {
+				return fmt.Errorf("the history has more than %d entries", maxEntries)
+			}
+			e, err := types.DecodeRootTrustBaseV2(encoded)
+			if err != nil {
+				return fmt.Errorf("decoding entry %q: %w", path, err)
+			}
+			out = append(out, e)
+		}
 		return nil
 	}
 	for _, item := range strings.Split(list, ",") {

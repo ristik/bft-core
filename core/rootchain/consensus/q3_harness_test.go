@@ -81,7 +81,8 @@ type q3Replica struct {
 	switchFor func(*q3Replica) EpochSwitch
 	// noCheckpoint opens the first start on its genesis state instead of the old epoch's committed checkpoint: a root that does not hold
 	// the commit (a joiner that received no traffic of the old epoch, a member that lagged behind it; #1086 PR 2)
-	noCheckpoint bool
+	noCheckpoint    bool
+	checkpointEntry [32]byte
 }
 
 func newQ3Replica(t *testing.T, f *q3fixture.Fixture, node *testutils.TestNode) *q3Replica {
@@ -115,6 +116,9 @@ func (r *q3Replica) open(withQ3 bool) error {
 	db, err := storage.NewBoltStorage(filepath.Join(r.dir, "root.db"), dbOpts...)
 	require.NoError(t, err)
 	r.db = &db
+	if r.checkpointEntry != ([32]byte{}) {
+		require.NoError(t, db.MarkCheckpointFollower(r.checkpointEntry))
+	}
 	var orchOpts []partitions.StoreOption
 	if !r.durable {
 		orchOpts = append(orchOpts, partitions.WithNoSync())
@@ -173,7 +177,9 @@ func (r *q3Replica) open(withQ3 bool) error {
 		store = r.wrapStore(db)
 	}
 	signer := r.node.Signer
-	if r.wrapSigner != nil {
+	if r.checkpointEntry != ([32]byte{}) {
+		signer = nil
+	} else if r.wrapSigner != nil {
 		signer = r.wrapSigner(signer)
 	}
 	manager, err := NewConsensusManager(r.id(), trust, orchestration, rootNet, signer, store, obs, storage.GenesisPins{}, opts...)

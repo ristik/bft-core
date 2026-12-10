@@ -155,6 +155,19 @@ func cloneEntry(e *types.RootTrustBaseV2) (*types.RootTrustBaseV2, error) {
 	return types.DecodeRootTrustBaseV2(raw)
 }
 
+// EpochOf returns the epoch of an entry already authenticated by this history.
+func (h *History) EpochOf(id [hashLen]byte) (uint64, bool) {
+	if h == nil {
+		return 0, false
+	}
+	for epoch, entry := range h.entries {
+		if got, err := entry.EntryID(); err == nil && got == id {
+			return epoch, true
+		}
+	}
+	return 0, false
+}
+
 // Tip is the newest epoch the history reaches.
 func (h *History) Tip() uint64 {
 	if h == nil {

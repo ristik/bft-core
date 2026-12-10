@@ -108,6 +108,8 @@ type (
 		params             *Parameters
 		genesis            storage.GenesisPins
 		id                 peer.ID
+		checkpointEntry    [32]byte
+		follow             checkpointFollow
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
@@ -271,6 +273,21 @@ func NewConsensusManager(
 	}
 	if optional.RecoveryProfile2 && optional.RecoveryHistory == nil {
 		return nil, errors.New("profile 2 recovery requires verified trust history")
+	}
+	var checkpointEntry [32]byte
+	if marked, ok := rcDB.(interface{ CheckpointFollowerEntry() ([32]byte, error) }); ok {
+		checkpointEntry, err = marked.CheckpointFollowerEntry()
+		if err != nil {
+			return nil, fmt.Errorf("read checkpoint follower marker: %w", err)
+		}
+	}
+	if checkpointEntry != ([32]byte{}) {
+		if signer != nil || optional.FrontierSigning || optional.VRAutoRecoveryAfter != 0 {
+			return nil, ErrCheckpointSigningDisabled
+		}
+		signer = checkpointFollowerSigner{}
+	} else if signer == nil {
+		return nil, errors.New("root consensus signer is required")
 	}
 
 	cParams := optional.Params
@@ -500,6 +517,7 @@ func NewConsensusManager(
 		params:           cParams,
 		genesis:          genesis.Clone(),
 		id:               nodeID,
+		checkpointEntry:  checkpointEntry,
 		net:              net,
 		pacemaker:        pm,
 		leaderSelector:   chosenLeader,
@@ -534,7 +552,7 @@ func NewConsensusManager(
 	consensusManager.trustBase.Store(trustBase)
 	// what a manager that may switch epoch in process keeps of the next epoch's unverified messages is accounted to their authenticated
 	// senders (#1086 review); every received message's origin is then taken by the loop
-	if optional.EpochSwitch != nil {
+	if optional.EpochSwitch != nil || checkpointEntry != ([32]byte{}) {
 		if origins, ok := net.(MessageOrigins); ok {
 			origins.TrackOrigins()
 			consensusManager.origins = origins
@@ -838,6 +856,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	defer stopSweep()
 	acquireTick, stopAcquireTick := x.acquireTicker()
 	defer stopAcquireTick()
+	checkpointTick, stopCheckpointTick := x.checkpointStateTicker()
+	defer stopCheckpointTick()
 	acquired := x.acquiredResults()
 	for {
 		// a committed activation this root switches into ends the context here, before anything else is handled in it (#1086)
@@ -867,7 +887,21 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			x.msgSeq++
 			x.shadow.begin(msg, x.msgSeq, x.pacemaker.GetCurrentRound())
 			handled := time.Now()
-			if err := x.handleRootNetMsg(ctx, msg); err != nil {
+			var polledRecovery bool
+			var err error
+			if rsp, ok := msg.(*abdrc.StateMsg); ok {
+				polledRecovery, err = x.beginCheckpointRecovery(rsp, origin, now)
+			}
+			if err == nil {
+				err = x.handleRootNetMsg(ctx, msg)
+			}
+			if polledRecovery && err != nil {
+				x.recovery.Clear()
+			}
+			if errors.Is(err, errCheckpointRecoveryWrite) {
+				return err
+			}
+			if err != nil {
 				if _, isTimeout := msg.(*abdrc.TimeoutMsg); isTimeout && (errors.Is(err, quorumweight.ErrDuplicateSigner) || errors.Is(err, errStaleTimeoutVote)) {
 					// a retransmission of a counted timeout vote, and a vote of a round this node has left (every vote after the quorum one of a
 					// round: about n-q per round and root, #982), are routine
@@ -896,6 +930,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 				return err
 			}
 		case <-acquireTick:
+		case now := <-checkpointTick:
+			x.pollCheckpointState(ctx, now)
 		case <-recoveryTick:
 			if err := x.sendRecoveryBatch(ctx, x.recovery.retry(recoveryTick)); err != nil {
 				x.log.WarnContext(ctx, "retrying recovery request", logger.Error(err))
@@ -1037,6 +1073,9 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 
 // sendTimeoutVote signs, stores and broadcasts the node's timeout vote of the current round, or sends the one it holds.
 func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) {
+	if x.IsCheckpointFollower() {
+		return
+	}
 	// has the validator voted in this round, if true send the same (timeout)vote
 	// maybe less than quorum of nodes where operational the last time
 	timeoutVoteMsg := x.pacemaker.GetTimeoutVote()
@@ -1710,6 +1749,9 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 
 // castVote signs, stores and sends the vote for an executed proposal.
 func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockData, execStateId []byte) error {
+	if x.IsCheckpointFollower() {
+		return nil
+	}
 	voteMsg, err := x.safety.MakeVote(block, execStateId, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
 	if err != nil {
 		// wait for timeout, if others make progress this node will need to recover
@@ -2028,6 +2070,9 @@ func (x *ConsensusManager) refreshProposers() {
 }
 
 func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
+	if x.IsCheckpointFollower() {
+		return
+	}
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.processNewRoundEvent")
 	defer span.End()
 	round := x.pacemaker.GetCurrentRound()
@@ -2408,8 +2453,14 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	}
 	recoveryWriteStarted := true
 	defer func() {
-		if recoveryWriteStarted && rErr != nil && x.frontier != nil {
+		if !recoveryWriteStarted || rErr == nil {
+			return
+		}
+		if x.frontier != nil {
 			x.frontier.latchFault(fmt.Errorf("recovery failed after its first write: %w", rErr))
+		}
+		if x.IsCheckpointFollower() {
+			rErr = errors.Join(errCheckpointRecoveryWrite, rErr)
 		}
 	}()
 	var blockStore *storage.BlockStore
@@ -2433,10 +2484,14 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 			return fmt.Errorf("recovery: retaining the committed Freeze companion: %w", err)
 		}
 	}
+	// The round this store stands at before the head replaces it: the head's install commits it together with the fact that a head above
+	// below+1 was reached over rounds this store never executed, so a crash cannot separate the two and a restart cannot claim a jump was
+	// replayed. A failed write writes neither, and the recovery fails closed.
+	_, below := x.blockStore().CommittedPosition()
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
-		blockStore, err = x.blockStore().NewFromAnchorState(rsp.CommittedHead)
+		blockStore, err = x.blockStore().NewFromAnchorStateAt(rsp.CommittedHead, below)
 	} else {
-		blockStore, err = x.blockStore().RecoverFromState(rsp.CommittedHead)
+		blockStore, err = x.blockStore().RecoverFromStateAt(rsp.CommittedHead, below)
 	}
 	if err != nil {
 		if errors.Is(err, storage.ErrRefusedBeforeWrite) {
@@ -2676,6 +2731,9 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	stateHash, err := x.blockStore().Add(prop.Block, x.irReqVerifier)
 	if err != nil {
 		return fmt.Errorf("recovery failed to execute proposal: %w", err)
+	}
+	if x.IsCheckpointFollower() {
+		return nil
 	}
 	// the residence rule applies after recovery as well; a recovered root re-learns the view at its re-learning time
 	if deferred, err := x.residenceDefers(prop.Block, stateHash); deferred || err != nil {

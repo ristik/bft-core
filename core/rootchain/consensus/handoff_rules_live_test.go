@@ -57,6 +57,9 @@ type rulesCluster struct {
 	tuple q3format.ProtocolConfig // the chain's protocol, pinned at the genesis
 	roots []*rulesRoot
 	fault atomic.Pointer[leaderFault]
+	// fromGenesis starts every root on its genesis state instead of the round-40 certified seed: the whole root chain is then executed from
+	// genesis (a genesis-replay reference), which a differential against a checkpoint-started follower is judged on
+	fromGenesis bool
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -124,6 +127,20 @@ func newRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3format.Proto
 
 func newRulesClusterWithCadence(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, shardParams map[string]string) *rulesCluster {
 	t.Helper()
+	return newRulesClusterWith(t, tuple, shardParams, false)
+}
+
+// newGenesisRulesClusterOf starts the four roots on their genesis state, so every root executes the whole root chain from genesis: the
+// genesis-replay reference a checkpoint-started follower is compared against.
+func newGenesisRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *rulesCluster {
+	t.Helper()
+	return newRulesClusterWith(t, tuple, nil, true)
+}
+
+func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, shardParams map[string]string,
+	fromGenesis bool,
+) *rulesCluster {
+	t.Helper()
 	nodes, infos := testutils.CreateTestNodes(t, 4)
 	signers := make(map[string]abcrypto.Signer, len(nodes))
 	for _, n := range nodes {
@@ -135,7 +152,7 @@ func newRulesClusterWithCadence(t *testing.T, tuple func(uint64, [32]byte) q3for
 		require.NoError(t, old.Sign(id, s))
 	}
 	_, shardNodes := testutils.CreateTestNodes(t, 1)
-	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old}
+	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis}
 	c.tuple, err = q3format.ConfigOf(old, tuple)
 	require.NoError(t, err)
 	for _, n := range nodes {
@@ -151,6 +168,25 @@ func newRulesClusterWithCadence(t *testing.T, tuple func(uint64, [32]byte) q3for
 		c.open(r)
 		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
 			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: time.Hour, Validators: shardNodes, PartitionParams: shardParams}))
+	}
+	if c.fromGenesis {
+		// the chain's base is the genesis state plus the EVM shard's first certified block, a fixture because the harness runs no shard
+		// nodes; every root block from the base on is executed by every root
+		checkpoint, _ := liveCheckpoint(t, c.roots[0].cm, signers, 2, nil)
+		for _, r := range c.roots {
+			s, err := storage.NewFromCheckpoint(crypto.SHA256, checkpoint, r.db, r.orch, r.cm.log, storage.GenesisPins{}, storage.ProfileHandoff)
+			require.NoError(t, err)
+			require.NoError(t, configureHandoffAuthorities(s, old, nil, r.rt, nil))
+			s.SetLeaderInputs(r.cm.blockStore().LeaderInputs())
+			s.SetSuccessorRequestHistory(r.cm.blockStore().SuccessorRequestHistory())
+			if c.tuple.UTB() {
+				s.SetUTBBinding(utbBindingFor(r.cm.trustBaseStore.SigningConfig, s, r.cm.utbStore.Entry, r.cm.utbProfile))
+				s.SetUTBRetention(utbRetentionFor(r.cm.trustBaseStore.SigningConfig, r.cm.trustBaseStore, s, r.cm.utbStore, r.cm.log))
+			}
+			r.cm.storeRef.Store(s)
+		}
+		t.Cleanup(c.stop)
+		return c
 	}
 	checkpoint, _ := liveCheckpoint(t, c.roots[0].cm, signers, 40, nil)
 	for _, r := range c.roots {
@@ -196,12 +232,19 @@ func (c *rulesCluster) open(r *rulesRoot) {
 		}
 		return r.rt.BundleFor(link, head, candidate)
 	}
-	link := &leaderNet{skewedConn: c.net.connect(r.node.PeerConf.ID), c: c, signer: r.node.Signer}
+	connection := c.net.connect(r.node.PeerConf.ID)
+	var link RootNet = &leaderNet{skewedConn: connection, c: c, signer: r.node.Signer}
+	signer := r.node.Signer
+	marker, err := r.db.CheckpointFollowerEntry()
+	require.NoError(t, err)
+	if marker != ([32]byte{}) {
+		link, signer = connection, nil
+	}
 	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt), WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own})}
 	if c.tuple.UTB() {
 		opts = append(opts, WithUTBStore(openGenesisUTBStore(t, r.utbDB, c.old)))
 	}
-	r.cm, err = NewConsensusManager(r.node.PeerConf.ID, trust, r.orch, link, r.node.Signer, r.db, obs, storage.GenesisPins{}, opts...)
+	r.cm, err = NewConsensusManager(r.node.PeerConf.ID, trust, r.orch, link, signer, r.db, obs, storage.GenesisPins{}, opts...)
 	require.NoError(t, err)
 	require.NoError(t, r.rt.Attach(q3active.Participants{Root: r.cm, Safety: r.cm.safety, Shard: r.rt.Trust(nil), Authority: r.rt.Trust(nil)}))
 	require.NoError(t, r.rt.Recover(context.Background()))

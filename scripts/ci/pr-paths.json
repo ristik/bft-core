@@ -142,6 +142,7 @@
     "deploy/testnet/bridge/nb2/deploy_nb2.py",
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json",
     "deploy/testnet/build-images.py",
+    "deploy/testnet/checkpoint-archive/main.go",
     "deploy/testnet/gateway.py",
     "deploy/testnet/generate.py",
     "deploy/testnet/imagetag.py",

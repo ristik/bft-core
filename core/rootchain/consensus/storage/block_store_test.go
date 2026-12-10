@@ -846,6 +846,10 @@ func (mps mockPersistentStore) WriteBlock(block *ExecutedBlock, root bool) error
 	return mps.writeBlock(block, root)
 }
 
+func (mps mockPersistentStore) WriteRootReplay(block *ExecutedBlock, below uint64) error {
+	return mps.writeBlock(block, true)
+}
+
 func (mps mockPersistentStore) ReadLastVote() (msg any, err error) {
 	return mps.readVote()
 }

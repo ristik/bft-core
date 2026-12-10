@@ -115,7 +115,7 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 	}
 	var staged *BlockStore
 	if anchorStore != nil && sm.CommittedHead.Anchor != nil {
-		staged, err = anchorStore.newFromAnchorState(sm.CommittedHead, mem)
+		staged, err = anchorStore.newFromAnchorState(sm.CommittedHead, mem, 0)
 	} else {
 		staged, err = NewFromState(hashAlg, sm.CommittedHead, mem, orchestration, log, genesis, profile)
 	}
@@ -424,6 +424,11 @@ func (s *memoryStore) WriteBlock(block *ExecutedBlock, root bool) error {
 	defer s.m.Unlock()
 	s.writeBlockLocked(block, root)
 	return nil
+}
+
+// WriteRootReplay is the staging store's root write: the staging store is thrown away after the check, so it records no replay position.
+func (s *memoryStore) WriteRootReplay(block *ExecutedBlock, below uint64) error {
+	return s.WriteBlock(block, true)
 }
 
 func (s *memoryStore) writeBlockLocked(block *ExecutedBlock, root bool) {

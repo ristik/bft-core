@@ -355,8 +355,11 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
-	if ver != currentDBVersion && ver != boundDBVersion {
+	if ver != currentDBVersion && ver != boundDBVersion && ver != checkpointFollowerDBVersion {
 		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
+	}
+	if _, err := db.CheckpointFollowerEntry(); err != nil {
+		return db, fmt.Errorf("reading checkpoint follower marker: %w", err)
 	}
 	return db, nil
 }
@@ -453,6 +456,21 @@ func (db BoltDB) WriteBlock(block *ExecutedBlock, root bool) error {
 		return fmt.Errorf("serializing block: %w", err)
 	}
 	return db.db.Update(func(tx *bbolt.Tx) error { return writeBlockTx(tx, block, data, root) })
+}
+
+// WriteRootReplay writes the root and the replay position in one transaction: a crash leaves either both or neither, so a restart can never
+// report a head that was reached over unexecuted rounds as continuously replayed.
+func (db BoltDB) WriteRootReplay(block *ExecutedBlock, below uint64) error {
+	data, err := types.Cbor.Marshal(block)
+	if err != nil {
+		return fmt.Errorf("serializing block: %w", err)
+	}
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		if err := writeBlockTx(tx, block, data, true); err != nil {
+			return err
+		}
+		return mergeReplayGapTx(tx, below, block.GetRound())
+	})
 }
 
 // writeBlockTx is WriteBlock inside an open transaction, with the block already serialized.

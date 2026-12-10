@@ -78,6 +78,31 @@ func NewBlockTreeWithRootBlock(block *ExecutedBlock, bDB PersistentStore) (*Bloc
 	return newBlockTreeWithRootBlock(block, bDB, nil)
 }
 
+// newBlockTreeWithRootBlockAt writes the root and, when below is set, the replay position it implies in the same transaction: a commit cannot
+// leave the head durable without the fact that it was reached over rounds this store never executed.
+func newBlockTreeWithRootBlockAt(block *ExecutedBlock, bDB PersistentStore, obs []ObservationInput, below uint64) (*BlockTree, error) {
+	if below != 0 {
+		// The head and the position it implies are one commit, whether or not the head carries observations. A store that cannot write both
+		// together is refused rather than allowed to leave the head durable alone.
+		switch {
+		case len(obs) == 0:
+			if err := bDB.WriteRootReplay(block, below); err != nil {
+				return nil, fmt.Errorf("block write failed: %w", err)
+			}
+		default:
+			committer, ok := bDB.(BlockReplayCommitter)
+			if !ok {
+				return nil, refusedBeforeWrite{ErrNoAtomicReplayCommit}
+			}
+			if err := committer.CommitBlockReplay(block, below, obs); err != nil {
+				return nil, fmt.Errorf("block write failed: %w", err)
+			}
+		}
+		return newBlockTree(block, bDB), nil
+	}
+	return newBlockTreeWithRootBlock(block, bDB, obs)
+}
+
 func newBlockTreeWithRootBlock(block *ExecutedBlock, bDB PersistentStore, obs []ObservationInput) (*BlockTree, error) {
 	var err error
 	if len(obs) == 0 {
@@ -90,6 +115,10 @@ func newBlockTreeWithRootBlock(block *ExecutedBlock, bDB PersistentStore, obs []
 	if err != nil {
 		return nil, fmt.Errorf("block write failed: %w", err)
 	}
+	return newBlockTree(block, bDB), nil
+}
+
+func newBlockTree(block *ExecutedBlock, bDB PersistentStore) *BlockTree {
 	rootNode := newNode(block)
 
 	return &BlockTree{
@@ -97,8 +126,17 @@ func newBlockTreeWithRootBlock(block *ExecutedBlock, bDB PersistentStore, obs []
 		root:        rootNode,
 		highQc:      block.CommitQc,
 		blocksDB:    bDB,
-	}, nil
+	}
 }
+
+// BlockReplayCommitter commits a root block together with the replay position, in one transaction.
+type BlockReplayCommitter interface {
+	CommitBlockReplay(block *ExecutedBlock, below uint64, obs []ObservationInput) error
+}
+
+// ErrNoAtomicReplayCommit refuses a store that cannot commit a root and its replay position together: a head must never outlive the fact that
+// it was reached over rounds the store did not execute.
+var ErrNoAtomicReplayCommit = errors.New("store cannot commit the replay position with the root block")
 
 func initBlock(block *ExecutedBlock, orchestration Orchestration) error {
 	// init SI data which is not persisted

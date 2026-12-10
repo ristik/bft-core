@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
 
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
@@ -97,9 +98,10 @@ type (
 		// InProcessSwitch makes a running root switch into a committed Q3 activation in process (#1086)
 		InProcessSwitch bool
 		// RecordsPublicReads serves record reads (never cuts) of the records feed to any peer under recordsfeed.DefaultPublicLimits (#1048)
-		RecordsPublicReads bool
-		Q3Lane             bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
-		Q3JournalDBFile    string
+		RecordsPublicReads     bool
+		CheckpointWitnessPeers []string
+		Q3Lane                 bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
+		Q3JournalDBFile        string
 
 		BlockRate uint32
 		// TargetBlockInterval is this node's local, non-consensus target round length (--target-block-interval): it feeds only the
@@ -126,6 +128,8 @@ func newRootNodeCmd(baseFlags *baseFlags) *cobra.Command {
 
 	cmd.AddCommand(rootNodeInitCmd(baseFlags))
 	cmd.AddCommand(rootNodeRunCmd(baseFlags))
+	cmd.AddCommand(rootCheckpointExportCmd())
+	cmd.AddCommand(rootCheckpointImportCmd(baseFlags))
 	return cmd
 }
 
@@ -203,6 +207,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		"a root peer serves, authenticated against its own history (false: every root installs across a restart)")
 	cmd.Flags().BoolVar(&flags.RecordsPublicReads, "records-public-reads", true, "serve the retained source-log records (never the cuts) to any peer, under a bounded public budget: a root "+
 		"that is not a member of this root's committees (one that catches up several epochs behind) completes its checkpoints' record prefixes from it (--profile-3)")
+	cmd.Flags().StringSliceVar(&flags.CheckpointWitnessPeers, "checkpoint-witness-peer", nil,
+		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following")
 	cmd.Flags().BoolVar(&flags.Q3Lane, "q3-lane", false, "run the Q3 acceptance lane: verified Q3 history, install journal and V3 handoffs (requires --profile-3)")
 	cmd.Flags().StringVar(&flags.Q3JournalDBFile, "q3-journal-db", "",
 		fmt.Sprintf("Q3 install journal database (default: %s)", filepath.Join("$UBFT_HOME", q3JournalDBFileName)))
@@ -272,6 +278,14 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if err := configureOperatorHosts(flags.OperatorAllowedHosts); err != nil {
 		return err
 	}
+	var checkpointWitnessPeers []peer.ID
+	for _, id := range flags.CheckpointWitnessPeers {
+		p, err := peer.Decode(id)
+		if err != nil {
+			return fmt.Errorf("--checkpoint-witness-peer %q: %w", id, err)
+		}
+		checkpointWitnessPeers = append(checkpointWitnessPeers, p)
+	}
 	if flags.baseFlags != nil {
 		if err := utbprofile.Check(utbprofile.Inputs{Role: utbprofile.Root, GenesisFile: flags.UTBGenesisFile, GenesisID: flags.UTBGenesisID,
 			EntriesDB: flags.PathWithDefault(flags.UTBEntriesDBFile, rootUTBEntriesDBFileName), HandoffProfile: flags.HandoffProfile,
@@ -280,7 +294,28 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return err
 		}
 	}
-	keyConf, err := flags.loadKeyConf(flags.baseFlags, false)
+	rootStore, err := storage.NewBoltStorage(flags.PathWithDefault(flags.RootDBFile, rootDBFileName))
+	if err != nil {
+		return err
+	}
+	defer rootStore.Close()
+	checkpointEntry, err := rootStore.CheckpointFollowerEntry()
+	if err != nil {
+		return err
+	}
+	checkpointFollower := checkpointEntry != ([32]byte{})
+	var keyConf *KeyConf
+	if checkpointFollower {
+		if !flags.HandoffProfile || !flags.Q3Lane || !flags.InProcessSwitch || flags.UTBGenesisFile == "" {
+			return errors.New("checkpoint follower requires profile 3, Q3, in-process epoch switching and UTB genesis")
+		}
+		if flags.VRMemberEVMKeys != "" || flags.VRShardRPC != "" || !flags.VRMemberAuthority.empty() {
+			return consensus.ErrCheckpointSigningDisabled
+		}
+		keyConf, err = readTransportKeyConf(flags.PathWithDefault(flags.KeyConfFile, keyConfFileName))
+	} else {
+		keyConf, err = flags.loadKeyConf(flags.baseFlags, false)
+	}
 	if err != nil {
 		return err
 	}
@@ -308,11 +343,6 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return err
 	}
 	defer stopShardGate()
-
-	rootStore, err := storage.NewBoltStorage(flags.PathWithDefault(flags.RootDBFile, rootDBFileName))
-	if err != nil {
-		return err
-	}
 
 	trustBases, err := flags.loadTrustBases(flags.baseFlags)
 	if err != nil {
@@ -378,9 +408,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		}
 	}
 
-	signer, err := keyConf.Signer()
-	if err != nil {
-		return err
+	var signer abcrypto.Signer
+	if !checkpointFollower {
+		signer, err = keyConf.Signer()
+		if err != nil {
+			return err
+		}
 	}
 
 	libp2pNet, err := network.NewLibP2RootConsensusNetwork(host, flags.MaxRequests, defaultNetworkTimeout, obs)
@@ -400,7 +433,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if flags.TargetBlockInterval != 0 {
 		options = append(options, consensus.WithTargetBlockInterval(flags.TargetBlockInterval))
 	}
-	options = append(options, consensus.WithVRAutoRecovery(flags.VRRecoveryAfter))
+	if !checkpointFollower {
+		options = append(options, consensus.WithVRAutoRecovery(flags.VRRecoveryAfter))
+	}
 	if protocol.Derived() && flags.PosDeploymentFile != "" {
 		return fmt.Errorf("%w: revision 4 requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
 	}
@@ -474,7 +509,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	// startup. A trust base outside its fixed profile cannot serve it: say so and run
 	// without, so replacement shard validators stay unready rather than the root failing.
 	frontierServing := false
-	if profileErr := consensus.ValidateFrontierProfile(trustBase); profileErr != nil {
+	if checkpointFollower {
+		log.Info("signing disabled for checkpoint follower", "entryId", hex.EncodeToString(checkpointEntry[:]), "duties", "not reconstructed")
+	} else if profileErr := consensus.ValidateFrontierProfile(trustBase); profileErr != nil {
 		log.Warn("root frontier service disabled: the trust base is outside the bootstrap-freshness profile", "error", profileErr)
 	} else if signerErr := consensus.ValidateFrontierSigner(trustBase, nodeID.String(), signer); signerErr != nil {
 		// A root that joined at a successor epoch is not in the first trust base the service is pinned to.
@@ -573,7 +610,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	}
 	if flags.HandoffProfile {
 		// every profile-3 root serves what the others fetch by hash: control witnesses and a handoff's successor body and candidate (#1381)
-		stopWitnesses := serveWitnesses(host, cm)
+		stopWitnesses := serveWitnesses(host, cm, checkpointWitnessPeers...)
 		defer stopWitnesses()
 	}
 	// VT-05b: the VR handoff root side of a VR-mode root (observer, intent, the staged protocol, the leader path), after its VR services
@@ -594,6 +631,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return fetchErr
 		}
 		cm.SetRecordFetcher(fetcher)
+		if checkpointFollower {
+			cm.SetCheckpointActivationPeers(fetcher.bootstrap)
+		}
 	}
 	if err = checkVRHandoffWired(cm.VRServices(), vrHandoffOn); err != nil {
 		return err
@@ -607,6 +647,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if q3rt != nil {
 		if err = attachRootQ3(ctx, q3rt, cm, flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName)); err != nil {
 			return err
+		}
+		if checkpointFollower && (q3rt.ActiveEpoch() < 2 || q3rt.ActiveEpoch() != cm.InstalledRootEpoch()) {
+			return errors.New("checkpoint follower has no completed activation")
 		}
 		server, srvErr := q3delivery.NewServer(q3BundleProvider{cm: cm, rt: q3rt})
 		if srvErr != nil {
@@ -750,6 +793,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler(flags.HandoffProfile, trustBaseStore.Store))
 		mux.HandleFunc("GET /api/v1/trustbases", getTrustBaseHandler(trustBaseStore, obs))
 		mux.HandleFunc("GET /api/v1/roundInfo", getRoundInfoHandler(cm.GetState, obs))
+		if checkpointFollower {
+			mux.HandleFunc("POST /api/v1/checkpoint/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {
+				return cm.CheckpointStatus(), nil
+			}))
+		}
 		if committee != nil {
 			mux.HandleFunc("POST /api/v1/committee", q3Endpoint(func(context.Context, json.RawMessage) (any, error) { return committee.status(), nil }))
 		}
@@ -1147,9 +1195,9 @@ type witnessRoot interface {
 }
 
 // serveWitnesses serves installed roots and staged successors that need to follow the current epoch before they can join.
-func serveWitnesses(host *network.Peer, cm witnessRoot) func() {
+func serveWitnesses(host *network.Peer, cm witnessRoot, followers ...peer.ID) func() {
 	server := poswitness.NewServer(cm, func(id peer.ID) bool {
-		return slices.Contains(cm.Validators(), id) || cm.IsStagedRoot(id.String())
+		return slices.Contains(cm.Validators(), id) || cm.IsStagedRoot(id.String()) || slices.Contains(followers, id)
 	})
 	host.RegisterProtocolHandler(poswitness.ProtocolID, server.Handler)
 	return func() { host.RemoveProtocolHandler(poswitness.ProtocolID) }
