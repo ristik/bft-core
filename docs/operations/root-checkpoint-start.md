@@ -17,6 +17,18 @@ Arrange the archive files in one directory. The manifest uses paths relative to 
 | `record-page` | CBOR arrays of root records, each with at most 256 records. Supply the entire prefix through the boundary. |
 | `duty-input` | Optional files reserved for later duty reconstruction. |
 
+The import verifies every file again against the boundary the archive names, so a copy that cannot be checked is a copy that brings nothing. The
+activation bundle is what the root being followed serves (`ubft q3 proof-envelope --root-rpc URL --epoch N --out activation.cbor`), and the
+signed history is the producer's own entry store (`ubft trust-base utb-export --utb-entries-db <home>/root-utb-entries.db --utb-genesis ...
+--utb-genesis-id ... --out bundle.cbor`, split into one file per epoch with `checkpoint-evidence split --bundle bundle.cbor --out entries`).
+The sidecar's parts derive from the activation bundle, the frozen shard's configuration and the frozen block's header:
+`deploy/testnet/checkpoint-evidence build` cross-checks the rebuilt handoff root against the commit certificate, the descriptor against the
+successor entry's state hash, and the header against the frozen block, and writes the parts `ubft trust-base checkpoint-export` frames.
+
+`deploy/testnet/checkpoint-archive` writes the two files the manifest names that no other command exports: the record pages of the boundary's
+prefix, from a copy of a root's `rootchain.db`, and the history file from the per-epoch entry files. `pos --bundle activation.cbor` prints the
+record count the boundary commits; a boundary with an empty prefix needs no page.
+
 For example, write the manifest for a first handoff archive with one record page.
 
 ```sh
@@ -31,6 +43,12 @@ Repeat `--file` for each additional evidence file or record page. An archive wit
 ## Import into a new home
 
 Use a new `--target-home` under an existing directory. Supply the independently provisioned genesis and configuration files. `--history` accepts a directory of signed UTB entry files or a comma-separated file list starting at genesis. On registry deployments, also supply `--genesis-identities` and `--vr-deployment` from the release.
+
+A chain that runs the signed trust-base (UTB) profile imports into a home that carries the boundary's entry store; start it with the profile
+flags it was generated with (`--utb-genesis`, `--utb-genesis-id`, `--utb-protocol-config-id`) and its entry store named as the importer writes
+it, `--utb-entries-db /state/root-utb-entries.db`. On a validator-registry (revision 4) chain the root also needs `--pos-evm-rpc` and
+`--utb-bundle-address`: the first must reach an execution client the follower process can talk to, which usually means running it inside a
+validator pod's network namespace rather than beside the network.
 
 ```sh
 ubft root-node checkpoint-import --target-home "$FOLLOWER_HOME" \
@@ -49,3 +67,16 @@ The published home is a link to the completed directory beside it. Preserve both
 Start `ubft root-node run` with that home, the usual revision 4 deployment flags and the original genesis configurations. Enable profile 3, Q3, and in-process epoch switching. Give `--key-conf` a transport-only file containing its `authKey`. Provide reachable incumbent bootstrap peers. For a follower outside the committee, configure the serving roots with `--checkpoint-witness-peer` and the follower's transport PeerID so it can fetch control witnesses. Keep the peers' bounded record reads available for record-prefix catch-up.
 
 The follower requests authenticated consensus state and successor activations from peers. With the local operator listener enabled, `POST /api/v1/checkpoint/status` returns the starting EntryID, verified epoch and round, highest verified peer QC, `signing` and `duties`. The peer QC can be absent while the follower holds an epoch anchor and has yet to verify a QC in that epoch. Restart from the same home to reopen the store and recover its install journal. There is no flag that enables voting from this store.
+
+## Limitations of this release
+
+- **A boundary below the trusted watermark is refused.** Import can choose an earlier eligible archive, but a boundary that does not reach the
+  highest EntryID the target already trusts is refused: proving that an older archive's suffix runs to that position needs the pruned proposals
+  of the intervening epochs, which ordinary peer-state recovery does not supply. Until that proof exists the refusal stays, so a follower's
+  first import must name the same confirmed boundary (or a later one) on every retry.
+- **Historical verifier backfill needs full activation bundles.** Earlier epochs' trust bases, shard configurations and candidates are recovered
+  from their archived Q3 activation bundles, which carry the full checkpoint snapshot. A compact-only route would have to reconstruct the
+  historical assignment configurations and the finalized candidates from the activation proof and body evidence alone; that is not in this
+  release.
+- **The archive's record pages and history are exported by a deployment helper.** `root-node checkpoint-export` writes the manifest of the
+  files the operator supplies; `deploy/testnet/checkpoint-archive` writes two of them from a copy of a root's stores.
