@@ -146,12 +146,16 @@ func (g *votingGate) suffixAndDuties(epoch uint64) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.dutyErr == nil && g.dutyEpoch == epoch && !g.dutyAt.IsZero() && time.Since(g.dutyAt) < dutyRecheck {
-		return nil
-	}
-	g.dutyEpoch, g.dutyAt, g.dutyErr = epoch, time.Now(), g.duties.DutiesComplete(epoch, round)
+	// a report is reused within one epoch: a complete one for dutyRecheck, an incomplete one for a fifth of it (the derivation is bounded
+	// but not free, and the gate is asked every round)
+	valid := dutyRecheck
 	if g.dutyErr != nil {
-		g.dutyAt = time.Time{}
+		valid = dutyRecheck / 5
+	}
+	if g.dutyEpoch != epoch || g.dutyAt.IsZero() || time.Since(g.dutyAt) >= valid {
+		g.dutyEpoch, g.dutyAt, g.dutyErr = epoch, time.Now(), g.duties.DutiesComplete(epoch, round)
+	}
+	if g.dutyErr != nil {
 		return closed(PrereqDuties, "%v", g.dutyErr)
 	}
 	return nil
