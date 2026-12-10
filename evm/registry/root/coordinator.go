@@ -85,6 +85,9 @@ type VRMemberConfig struct {
 	Hold      func() bool // development test hook: true holds the readiness back (see vrschedule.MemberConfig.Hold)
 	// ShardDuty says why the paired shard node cannot vote (see vrschedule.MemberConfig.ShardDuty)
 	ShardDuty func(evmNodeID string) error
+	// RootSigner, when set, signs the member's readiness and support commitments instead of VRHandoffConfig.Signer: a checkpoint-started
+	// root's readiness signer, which signs only while its readiness prerequisites hold
+	RootSigner abcrypto.Signer
 }
 
 type Coordinator struct {
@@ -232,7 +235,11 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		}
 	}
 	if cfg.Member != nil {
-		m, err := vrschedule.NewMember(v.svc, vrschedule.MemberConfig{Self: x.VRNodeID().String(), RootSigner: cfg.Signer, EVMSigner: cfg.Member.EVMSigner, EVMPoP: cfg.Member.EVMPoP,
+		rootSigner := cfg.Signer
+		if cfg.Member.RootSigner != nil {
+			rootSigner = cfg.Member.RootSigner
+		}
+		m, err := vrschedule.NewMember(v.svc, vrschedule.MemberConfig{Self: x.VRNodeID().String(), RootSigner: rootSigner, EVMSigner: cfg.Member.EVMSigner, EVMPoP: cfg.Member.EVMPoP,
 			Path: cfg.Member.Path, Send: func(m vrschedule.Message) { v.send(ctx, m) }, Supports: cfg.Member.Supports, Hold: cfg.Member.Hold, ShardDuty: cfg.Member.ShardDuty, EVMNodeID: cfg.Member.EVMNodeID, Stage: v.stageVRCandidate, Log: cfg.Log})
 		if err != nil {
 			return nil, err

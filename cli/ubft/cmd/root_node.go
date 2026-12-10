@@ -43,6 +43,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
@@ -86,6 +87,8 @@ type (
 		TrustHistoryDBFile       string
 		UTBGenesisFile           string // the canonical genesis entry of the signed trust-base chain (utb-genesis); enables the UTB profile
 		UTBGenesisID             string // its EntryID, the pin
+		SignerCustody            bool   // a checkpoint-started home signs through its signer journal
+		SignerJournalFile        string
 		UTBEntriesDBFile         string
 		UTBProtocolConfigID      string // the pinned identity of the deployment's protocol tuple (pinnedProtocol)
 		EvidenceJournalFile      string // the root vote evidence journal (S3); empty disables the observer
@@ -130,6 +133,7 @@ func newRootNodeCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.AddCommand(rootNodeRunCmd(baseFlags))
 	cmd.AddCommand(rootCheckpointExportCmd())
 	cmd.AddCommand(rootCheckpointImportCmd(baseFlags))
+	cmd.AddCommand(rootSignerCustodyCmd(baseFlags))
 	return cmd
 }
 
@@ -209,6 +213,10 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		"that is not a member of this root's committees (one that catches up several epochs behind) completes its checkpoints' record prefixes from it (--profile-3)")
 	cmd.Flags().StringSliceVar(&flags.CheckpointWitnessPeers, "checkpoint-witness-peer", nil,
 		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following")
+	cmd.Flags().BoolVar(&flags.SignerCustody, "signer-custody", false, "checkpoint-started home: sign through the home's signer journal "+
+		"(`root-node signer-custody`), only while every voting prerequisite holds; without it a checkpoint-started root follows and signs nothing")
+	cmd.Flags().StringVar(&flags.SignerJournalFile, "signer-journal", "",
+		fmt.Sprintf("with --signer-custody: the signer journal (default: %s)", filepath.Join("$UBFT_HOME", signerjournal.FileName)))
 	cmd.Flags().BoolVar(&flags.Q3Lane, "q3-lane", false, "run the Q3 acceptance lane: verified Q3 history, install journal and V3 handoffs (requires --profile-3)")
 	cmd.Flags().StringVar(&flags.Q3JournalDBFile, "q3-journal-db", "",
 		fmt.Sprintf("Q3 install journal database (default: %s)", filepath.Join("$UBFT_HOME", q3JournalDBFileName)))
@@ -309,10 +317,17 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if !flags.HandoffProfile || !flags.Q3Lane || !flags.InProcessSwitch || flags.UTBGenesisFile == "" {
 			return errors.New("checkpoint follower requires profile 3, Q3, in-process epoch switching and UTB genesis")
 		}
-		if flags.VRMemberEVMKeys != "" || flags.VRShardRPC != "" || !flags.VRMemberAuthority.empty() {
+		if !flags.SignerCustody && (flags.VRMemberEVMKeys != "" || flags.VRShardRPC != "" || !flags.VRMemberAuthority.empty()) {
 			return consensus.ErrCheckpointSigningDisabled
 		}
-		keyConf, err = readTransportKeyConf(flags.PathWithDefault(flags.KeyConfFile, keyConfFileName))
+		if flags.SignerCustody {
+			// the consensus key is in the signer journal's custody: it signs only through the checkpoint-voting gate
+			keyConf, err = flags.loadKeyConf(flags.baseFlags, false)
+		} else {
+			keyConf, err = readTransportKeyConf(flags.PathWithDefault(flags.KeyConfFile, keyConfFileName))
+		}
+	} else if flags.SignerCustody {
+		return errors.New("--signer-custody is for a checkpoint-started root home")
 	} else {
 		keyConf, err = flags.loadKeyConf(flags.baseFlags, false)
 	}
@@ -509,7 +524,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	// startup. A trust base outside its fixed profile cannot serve it: say so and run
 	// without, so replacement shard validators stay unready rather than the root failing.
 	frontierServing := false
-	if checkpointFollower {
+	if checkpointFollower && flags.SignerCustody {
+		log.Info("checkpoint follower with signer custody: it signs only through the checkpoint-voting gate", "entryId", hex.EncodeToString(checkpointEntry[:]))
+	} else if checkpointFollower {
 		log.Info("signing disabled for checkpoint follower", "entryId", hex.EncodeToString(checkpointEntry[:]), "duties", "not reconstructed")
 	} else if profileErr := consensus.ValidateFrontierProfile(trustBase); profileErr != nil {
 		log.Warn("root frontier service disabled: the trust base is outside the bootstrap-freshness profile", "error", profileErr)
@@ -573,6 +590,18 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		activation := bridge.Activation()
 		genesisPins.Bridge = &activation
 	}
+	if checkpointFollower && flags.SignerCustody {
+		if flags.UTBGenesisID == "" {
+			return errors.New("--signer-custody needs --utb-genesis-id: the generation the journal is bound to")
+		}
+		journal, key, custodyErr := openSignerCustody(flags.baseFlags, flags.SignerJournalFile, keyConf, trustBase.GetNetworkID(), flags.UTBGenesisID, rootStore)
+		if custodyErr != nil {
+			return fmt.Errorf("signer custody: %w", custodyErr)
+		}
+		defer journal.Close()
+		// Duty completeness (PR 2's CheckpointDuties) is not wired on this branch: voting stays closed on the duties prerequisite.
+		options = append(options, consensus.WithCheckpointCustody(consensus.CheckpointCustody{Journal: journal, Key: key}))
+	}
 	cm, err := consensus.NewConsensusManager(
 		host.ID(),
 		trustBaseStore,
@@ -614,7 +643,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		defer stopWitnesses()
 	}
 	// VT-05b: the VR handoff root side of a VR-mode root (observer, intent, the staged protocol, the leader path), after its VR services
-	vrCoordinator, err := enableVRHandoffInVRMode(ctx, cm, shardConfs, flags.PosEVMRPC, flags.PathWithDefault("", ""), flags.VRMemberEVMKeys, flags.VRShardRPC, signer, host, flags.VRMemberAuthority)
+	vrSigner := signer
+	if custodySigner := cm.CustodySigner(); custodySigner != nil {
+		vrSigner = custodySigner
+	}
+	vrCoordinator, err := enableVRHandoffInVRMode(ctx, cm, shardConfs, flags.PosEVMRPC, flags.PathWithDefault("", ""), flags.VRMemberEVMKeys, flags.VRShardRPC, vrSigner, host, flags.VRMemberAuthority)
 	if err != nil {
 		return err
 	}

@@ -582,3 +582,15 @@ func (x *ConsensusManager) noteOwnSignature(kind storage.DecisionKind, epoch, ro
 	}
 	x.log.Error("signer custody faulted: this root signs nothing more", "cause", cause)
 }
+
+// CustodySigner is a checkpoint-started root's gated consensus signer, for the services that sign as a member of the installed committee; nil
+// for a root without signer custody.
+func (x *ConsensusManager) CustodySigner() abcrypto.Signer {
+	if x.voting == nil {
+		return nil
+	}
+	if s, ok := x.safety.signer.(*custodySigner); ok {
+		return s
+	}
+	return nil
+}

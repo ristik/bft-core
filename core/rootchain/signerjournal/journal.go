@@ -912,3 +912,21 @@ func syncDir(dir string) error {
 	defer d.Close()
 	return d.Sync()
 }
+
+// ExportTransfer opens the journal of a home for transfer and runs TransferOut: an active journal is fenced, and a journal already fenced for
+// the same destination (an interrupted export) is written again. The binding and the home must match.
+func ExportTransfer(path string, b Binding, home, destination [32]byte, w io.Writer) (Transfer, error) {
+	db, err := openBolt(path, false)
+	if err != nil {
+		return Transfer{}, err
+	}
+	defer db.Close()
+	var h Header
+	if err := db.View(func(tx *bbolt.Tx) (err error) { h, err = readHeader(tx); return err }); err != nil {
+		return Transfer{}, err
+	}
+	if !h.Binding.Equal(b) || h.Home != home {
+		return Transfer{}, ErrBinding
+	}
+	return (&Journal{db: db, path: path}).TransferOut(destination, w)
+}

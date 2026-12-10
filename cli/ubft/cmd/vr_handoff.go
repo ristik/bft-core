@@ -76,11 +76,16 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		return nil, err
 	}
 	var member *vrroot.VRMemberConfig
-	if !cm.IsCheckpointFollower() {
+	readiness := cm.ReadinessSigner()
+	if !cm.IsCheckpointFollower() || readiness != nil {
 		member, err = vrMemberConfig(home, evmKeys, authority...)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if member != nil && readiness != nil {
+		// a checkpoint-started member's readiness and support commitments are issued only while the readiness prerequisites hold
+		member.RootSigner = readiness
 	}
 	shard, err := vrShardSink(shardRPC)
 	if err != nil {
