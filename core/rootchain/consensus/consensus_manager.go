@@ -109,6 +109,8 @@ type (
 		genesis            storage.GenesisPins
 		id                 peer.ID
 		checkpointEntry    [32]byte
+		// voting is the checkpoint-voting gate of a checkpoint-started root with signer custody; nil: such a root signs nothing
+		voting *votingGate
 		follow             checkpointFollow
 		net                RootNet
 		pacemaker          *Pacemaker
@@ -281,13 +283,27 @@ func NewConsensusManager(
 			return nil, fmt.Errorf("read checkpoint follower marker: %w", err)
 		}
 	}
+	var transferredTo [32]byte
+	if marked, ok := rcDB.(interface{ SignerTransferred() ([32]byte, error) }); ok {
+		if transferredTo, err = marked.SignerTransferred(); err != nil {
+			return nil, fmt.Errorf("read signer transfer marker: %w", err)
+		}
+	}
 	if checkpointEntry != ([32]byte{}) {
 		if signer != nil || optional.FrontierSigning || optional.VRAutoRecoveryAfter != 0 {
 			return nil, ErrCheckpointSigningDisabled
 		}
+		if optional.Custody != nil && transferredTo != ([32]byte{}) {
+			return nil, storage.ErrSignerTransferred
+		}
 		signer = checkpointFollowerSigner{}
+	} else if optional.Custody != nil {
+		return nil, errors.New("signer custody is for a checkpoint-started root")
 	} else if signer == nil {
 		return nil, errors.New("root consensus signer is required")
+	} else if transferredTo != ([32]byte{}) {
+		// the signing state left this store: the key signs from the journal it was transferred into, never from here
+		return nil, storage.ErrSignerTransferred
 	}
 
 	cParams := optional.Params
@@ -478,7 +494,17 @@ func NewConsensusManager(
 		// validator after its removal) is a follower and signs nothing
 		safetyOptions = append(safetyOptions, WithMembership(committeeMembership{store: trustBaseStore, id: nodeID.String()}))
 	}
-	safetyModule, err := NewSafetyModule(trustBase.GetNetworkID(), nodeID.String(), signer, store, safetyOptions...)
+	var safetyStore SafetyStorage = store
+	var voting *votingGate
+	if optional.Custody != nil {
+		voting, signer, safetyStore, err = checkpointCustodyOf(*optional.Custody, nodeID.String(), trustBase.GetNetworkID(), rcDB, store, trustBaseStore,
+			optional.UTBStore, func() uint64 { return manager.InstalledRootEpoch() }, func() (uint64, uint64) { return manager.blockStore().CommittedPosition() })
+		if err != nil {
+			return nil, err
+		}
+		safetyOptions = append(safetyOptions, withVotingGate(voting))
+	}
+	safetyModule, err := NewSafetyModule(trustBase.GetNetworkID(), nodeID.String(), signer, safetyStore, safetyOptions...)
 	if err != nil {
 		return nil, err
 	}
@@ -518,6 +544,7 @@ func NewConsensusManager(
 		genesis:          genesis.Clone(),
 		id:               nodeID,
 		checkpointEntry:  checkpointEntry,
+		voting:           voting,
 		net:              net,
 		pacemaker:        pm,
 		leaderSelector:   chosenLeader,
@@ -1073,7 +1100,7 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 
 // sendTimeoutVote signs, stores and broadcasts the node's timeout vote of the current round, or sends the one it holds.
 func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) {
-	if x.IsCheckpointFollower() {
+	if x.checkpointSilent() {
 		return
 	}
 	// has the validator voted in this round, if true send the same (timeout)vote
@@ -1749,7 +1776,7 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 
 // castVote signs, stores and sends the vote for an executed proposal.
 func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockData, execStateId []byte) error {
-	if x.IsCheckpointFollower() {
+	if x.checkpointSilent() {
 		return nil
 	}
 	voteMsg, err := x.safety.MakeVote(block, execStateId, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
@@ -2070,7 +2097,7 @@ func (x *ConsensusManager) refreshProposers() {
 }
 
 func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
-	if x.IsCheckpointFollower() {
+	if x.checkpointSilent() {
 		return
 	}
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.processNewRoundEvent")
@@ -2732,7 +2759,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	if err != nil {
 		return fmt.Errorf("recovery failed to execute proposal: %w", err)
 	}
-	if x.IsCheckpointFollower() {
+	if x.checkpointSilent() {
 		return nil
 	}
 	// the residence rule applies after recovery as well; a recovered root re-learns the view at its re-learning time

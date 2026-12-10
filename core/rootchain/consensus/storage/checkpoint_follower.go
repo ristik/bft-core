@@ -63,7 +63,7 @@ func (db BoltDB) CheckpointFollowerEntry() (entry [32]byte, err error) {
 		if raw == nil && version != checkpointFollowerDBVersion {
 			return nil
 		}
-		if version != checkpointFollowerDBVersion || len(raw) != len(entry) || bytes.Equal(raw, entry[:]) {
+		if (version != checkpointFollowerDBVersion && version != signerTransferredDBVersion) || len(raw) != len(entry) || bytes.Equal(raw, entry[:]) {
 			return errors.New("invalid checkpoint follower entry ID")
 		}
 		copy(entry[:], raw)

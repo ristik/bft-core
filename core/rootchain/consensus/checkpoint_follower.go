@@ -48,6 +48,8 @@ type CheckpointStatus struct {
 	PeerQC          *drctypes.QuorumCert `json:"highestVerifiedPeerQc"`
 	Signing         string               `json:"signing"`
 	Duties          string               `json:"duties"`
+	// Voting is the signer custody and checkpoint-voting gate of a root started with custody: the first missing prerequisite, if any.
+	Voting *VotingStatus `json:"voting,omitempty"`
 }
 
 func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
@@ -69,8 +71,16 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	if gap := store.CheckpointReplayGap(); gap != nil {
 		contiguous, jumps = min(gap.Below, committed), gap.Gaps
 	}
+	signing := "disabled (checkpoint start)"
+	voting := x.CheckpointVoting()
+	switch {
+	case voting != nil && voting.Voting:
+		signing = "enabled (signer custody, checkpoint voting gate open)"
+	case voting != nil:
+		signing = "follower (signer custody, voting closed: " + voting.Missing + ")"
+	}
 	return CheckpointStatus{
 		Boundary: hex.EncodeToString(x.checkpointEntry[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
-		RecoveryJumps: jumps, PeerQC: qc, Signing: "disabled (checkpoint start)", Duties: "not reconstructed",
+		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: "not reconstructed", Voting: voting,
 	}
 }
