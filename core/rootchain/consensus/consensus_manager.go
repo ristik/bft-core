@@ -104,13 +104,13 @@ type (
 		certResultCh chan *certification.CertificationResponse
 		// internal buffer for "certification request" response to allow CM to
 		// continue without waiting validator to consume the response
-		ucSink             chan []*certification.CertificationResponse
-		params             *Parameters
-		genesis            storage.GenesisPins
-		id                 peer.ID
-		checkpointEntry    [32]byte
+		ucSink          chan []*certification.CertificationResponse
+		params          *Parameters
+		genesis         storage.GenesisPins
+		id              peer.ID
+		checkpointEntry [32]byte
 		// voting is the checkpoint-voting gate of a checkpoint-started root with signer custody; nil: such a root signs nothing
-		voting *votingGate
+		voting             *votingGate
 		follow             checkpointFollow
 		net                RootNet
 		pacemaker          *Pacemaker
