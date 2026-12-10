@@ -195,9 +195,12 @@ class LiveGate:
         for d in (raw, entries, parts):
             shutil.rmtree(d, ignore_errors=True)
             d.mkdir(parents=True)
-        at, _ = self.chain_position()
-        epoch = at[0]
-        r.expect(epoch >= 2, 'the generation has changed epoch at least once (a boundary to start from)', f'epoch {epoch}')
+        at = r.wait('the generation changes epoch at least once (a boundary to start from)',
+                    lambda: (p := self.chain_position()[0]) and p[0] >= 2 and p, 1800, every=10)
+        # a boundary whose epoch every incumbent runs, a little after the switch
+        time.sleep(20)
+        epoch = self.chain_position()[0][0]
+        r.expect(epoch >= 2, 'the boundary to start from', f'epoch {epoch} (first seen at round {at[1]} of epoch {at[0]})')
         for e in range(2, epoch + 1):
             (raw / f'proof-envelope-{e}.cbor').write_bytes(
                 self.rec.fetch('root1', 'q3', 'proof-envelope', '--root-rpc', self.rec.root_rpc, '--epoch', str(e)))
