@@ -501,7 +501,7 @@ func TestWouldVoteDecidesWithoutRecordingOrSigning(t *testing.T) {
 
 	block := r.committingBlock(5)
 	beforeVoted, beforeQc := db.GetHighestVotedRound(), db.GetHighestQcRound()
-	require.NoError(t, m.WouldVote(block, nil))
+	require.NoError(t, m.WouldVote(block, r.executed.RootHash, nil, nil))
 	require.Equal(t, beforeVoted, db.GetHighestVotedRound(), "the decision is not recorded")
 	require.Equal(t, beforeQc, db.GetHighestQcRound(), "no voting round is advanced")
 
@@ -511,8 +511,35 @@ func TestWouldVoteDecidesWithoutRecordingOrSigning(t *testing.T) {
 	require.NotNil(t, vote)
 	require.Equal(t, uint64(5), db.GetHighestVotedRound())
 
-	// The decision follows the safety rule: a round already voted is refused, so is a nil block, and neither records anything.
-	require.ErrorIs(t, m.WouldVote(block, nil), ErrAlreadyVotedForRound)
-	require.Error(t, m.WouldVote(nil, nil))
+	// The same stored vote gets the same answer from both: the recorded vote is not a second vote, so the decision is the accepted one
+	// MakeVote returns, not a refusal.
+	require.NoError(t, m.WouldVote(block, r.executed.RootHash, nil, nil), "the recorded vote is accepted by the decision too")
+	// A different statement for the same round (the block's own timestamp is part of it) is the conflict MakeVote refuses, and the decision
+	// refuses it the same way.
+	other := *block
+	other.Timestamp = block.Timestamp + 1
+	require.ErrorIs(t, m.WouldVote(&other, r.executed.RootHash, nil, nil), storage.ErrDecisionConflict)
+	// A nil block and a round below the highest voted one record nothing.
+	require.Error(t, m.WouldVote(nil, nil, nil, nil))
 	require.Equal(t, uint64(5), db.GetHighestVotedRound(), "a refused decision records nothing")
+	older := r.committingBlock(3)
+	require.ErrorIs(t, m.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
+}
+
+// A stored vote and the decision over the same block are one answer: the recorded message is returned to a vote and accepted by the decision,
+// and neither path can turn a recorded vote into a refusal of itself.
+func TestTheStoredVoteAnswersTheDecisionTheSameWay(t *testing.T) {
+	r := newDecisionRig(t)
+	m, db := r.open(r.signer, r.scheme2())
+	block := r.committingBlock(5)
+	require.NoError(t, m.WouldVote(block, r.executed.RootHash, nil, nil), "nothing is recorded yet")
+	vote, err := m.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.NoError(t, err)
+	stored, _, err := db.SignedDecision(storage.DecisionVote, block.Epoch, block.Round)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.NoError(t, m.WouldVote(block, r.executed.RootHash, nil, nil))
+	again, err := m.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, vote.LedgerCommitInfo, again.LedgerCommitInfo, "the same stored vote is returned, not a second one")
 }

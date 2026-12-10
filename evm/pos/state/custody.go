@@ -48,17 +48,10 @@ func readCustody(custody reader, want storage.CustodyObligations, out *storage.C
 		return fmt.Errorf("%w: custody's record cursor is not a uint64", ErrProof)
 	}
 	out.RecordCursor = new(big.Int).SetBytes(cursor[:]).Uint64()
-	// The P85 custody account commits the consumed count, and the last assignment it acknowledged. It commits no record tip, so a
-	// generation whose state carries records cannot complete its custody duty against it until the contract commits one.
-	if len(want.Pending) > 0 {
-		last, err := custody.word(baseSlot(custodyLastAckedAssignment))
-		if err != nil {
-			return err
-		}
-		for _, body := range want.Pending {
-			out.Pending = append(out.Pending, storage.CustodyAcknowledged{BodyID: body, Acked: last == body})
-		}
-	}
+	// The P85 custody account commits the consumed count and the last assignment it acknowledged, and no record tip: a generation whose
+	// state carries records cannot complete its custody duty against it until the contract commits one. It keys assignments by election
+	// result, so a committed handoff named only by its successor body id has no assignment record to prove here either: the pending list
+	// stays empty and the duty reports the reservation as unproven by name instead of asserting one from the acknowledged pointer.
 	out.Layout = storage.CustodyLayoutP85
 	out.Retired = make([]storage.CustodyRetirement, 0, len(want.Retired))
 	for _, key := range want.Retired {

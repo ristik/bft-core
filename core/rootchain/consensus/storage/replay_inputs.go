@@ -187,12 +187,87 @@ func queuedObservationPositions(meta *bbolt.Bucket) (map[[2]uint64][32]byte, err
 	return out, nil
 }
 
-// ReplayStatus is the observer's backlog: what was staged, and what is still unacknowledged.
+// UnverifiedReplay is a range an archive handed over that the import could not verify round by round: it is withheld from the observer's
+// queue (an unproven observation is not certified history) and reported by range, so the backlog — and every duty that reads it — stays
+// backfilling until a proof-carrying export can stage it.
+type UnverifiedReplay struct {
+	_                    struct{} `cbor:",toarray"`
+	FromEpoch, FromRound uint64
+	ToEpoch, ToRound     uint64
+	Count                int
+}
+
+// keyUnverifiedReplay is where the withheld range lives: one marker per store, replaced by a later, covering delivery.
+var keyUnverifiedReplay = []byte("vr/obs-unverified-window")
+
+// MarkUnverifiedReplay records a withheld range in one transaction. It is a report, not history: nothing it names is staged.
+func (x *BoltDB) MarkUnverifiedReplay(u UnverifiedReplay) error {
+	if u.Count <= 0 {
+		return fmt.Errorf("%w: no unverified observations to report", ErrReplayBounds)
+	}
+	raw, err := basetypes.Cbor.Marshal(u)
+	if err != nil {
+		return err
+	}
+	return x.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("metadata bucket not found")
+		}
+		return meta.Put(keyUnverifiedReplay, raw)
+	})
+}
+
+// UnverifiedReplay reads the withheld range, if one is recorded.
+func (x *BoltDB) UnverifiedReplay() (u UnverifiedReplay, ok bool, err error) {
+	err = x.db.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return nil
+		}
+		raw := meta.Get(keyUnverifiedReplay)
+		if raw == nil {
+			return nil
+		}
+		if err := basetypes.Cbor.Unmarshal(raw, &u); err != nil {
+			return err
+		}
+		ok = true
+		return nil
+	})
+	return u, ok, err
+}
+
+// MarkUnverifiedReplay and UnverifiedReplay expose the withheld range of the store.
+func (x *BlockStore) MarkUnverifiedReplay(u UnverifiedReplay) error {
+	store, ok := x.storage.(interface {
+		MarkUnverifiedReplay(UnverifiedReplay) error
+	})
+	if !ok {
+		return errors.New("the store keeps no observation queue")
+	}
+	return store.MarkUnverifiedReplay(u)
+}
+
+// UnverifiedReplay reads the withheld range of the store, if the store keeps one.
+func (x *BlockStore) UnverifiedReplay() (UnverifiedReplay, bool, error) {
+	store, ok := x.storage.(interface {
+		UnverifiedReplay() (UnverifiedReplay, bool, error)
+	})
+	if !ok {
+		return UnverifiedReplay{}, false, nil
+	}
+	return store.UnverifiedReplay()
+}
+
+// ReplayStatus is the observer's backlog: what was staged, and what is still unacknowledged or could not be verified.
 type ReplayStatus struct {
 	Staged    bool   `json:"staged"`
 	From      uint64 `json:"fromRound,omitempty"`
 	To        uint64 `json:"toRound,omitempty"`
 	Remaining int    `json:"remaining"`
+	// Unverified are the ranges an archive delivered that could not be verified round by round: withheld, never staged.
+	Unverified []UnverifiedReplay `json:"unverified,omitempty"`
 }
 
 // ObservationBacklog reports up to max unacknowledged observations and the cursor of the last acknowledged one.
@@ -203,12 +278,15 @@ func (x *BlockStore) ObservationBacklog(max int) ([]ObservationInput, Observatio
 // ReplayStatus reports the observer's backlog at the committed position. Staged is true when observations are queued, From and To name the
 // rounds of the front and the tail of the backlog, and Remaining counts them (bounded by max plus one).
 func (x *BlockStore) ReplayStatus(max int) (ReplayStatus, error) {
+	status := ReplayStatus{}
 	pending, _, err := x.ObservationBacklog(max)
-	if err != nil {
-		return ReplayStatus{Remaining: 0}, nil
+	if err == nil && len(pending) > 0 {
+		status = ReplayStatus{Staged: true, From: pending[0].RootRound, To: pending[len(pending)-1].RootRound, Remaining: len(pending)}
 	}
-	if len(pending) == 0 {
-		return ReplayStatus{}, nil
+	// A withheld range is outstanding whether or not anything is staged: it is history this observer has not been given, and the duty that
+	// reads the backlog must not call itself reconstructed over it.
+	if u, ok, uerr := x.UnverifiedReplay(); uerr == nil && ok {
+		status.Unverified = []UnverifiedReplay{u}
 	}
-	return ReplayStatus{Staged: true, From: pending[0].RootRound, To: pending[len(pending)-1].RootRound, Remaining: len(pending)}, nil
+	return status, nil
 }

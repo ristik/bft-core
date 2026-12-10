@@ -327,3 +327,23 @@ func TestTheFinalCheckRefusesAnHWhoseSuccessorCannotStart(t *testing.T) {
 	_, err = f.store.Block(13)
 	require.Error(t, err, "the refused H is not in the tree")
 }
+
+// A derivation needs the root half of the intent's context: the real service refuses a query without it before it reads anything else. A
+// checkpoint-started root once built its query without those facts, so every derivation was "no context" and its VR duty could only be
+// missing; the query has to come from the store's committed head.
+func TestACommittedQueryCarriesTheRootFactsTheServiceNeeds(t *testing.T) {
+	f := newRegistryExecutorFixture(t)
+	q, on, err := f.store.CommittedVRQuery()
+	require.NoError(t, err)
+	require.True(t, on)
+	require.NotNil(t, q.Root, "the store's committed query carries the root facts")
+
+	broken := q
+	broken.Root = nil
+	_, ok, err := f.intents.Derive(broken)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.False(t, ok)
+
+	_, _, err = f.intents.Derive(q)
+	require.NoError(t, err, "the committed query is a derivation the service accepts")
+}

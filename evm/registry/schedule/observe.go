@@ -248,6 +248,20 @@ func (s *Sources) Awaiting() []SourceEntry {
 	return append([]SourceEntry(nil), s.awaiting...)
 }
 
+// AwaitingResults are the pending publications' result ids, oldest first: what a root still owes the witness of.
+func (s *Sources) AwaitingResults() [][32]byte {
+	if s == nil {
+		return nil
+	}
+	out := make([][32]byte, 0, len(s.Awaiting()))
+	for _, e := range s.Awaiting() {
+		if len(e.ResultID) == 32 {
+			out = append(out, [32]byte(e.ResultID))
+		}
+	}
+	return out
+}
+
 // writeDurable replaces path with data atomically and durably: the data is synced in a temporary file, renamed over path, and the directory
 // is synced, so a crash leaves the old file or the new one, never a torn one.
 func writeDurable(path string, data []byte) error {

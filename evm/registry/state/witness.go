@@ -18,6 +18,7 @@ import (
 // SealRegistry slots the VR controls read: fixed slots named keccak256("unicity.seal-registry/" + name), as the P85 controls read them.
 var (
 	SealRecordCount  = sealKey("records.count")
+	SealRecordTip    = sealKey("records.tip")
 	SealTargetCount  = sealKey("records.targetCount")
 	SealProgress     = sealKey("records.progress")
 	errHolderAccount = errors.New("the holder account is not the one VR registers")

@@ -360,13 +360,13 @@ func TestCustodyDutyRequiresThePrefixIdentityAndEveryCarriedObligation(t *testin
 	pendingKeys, err := CustodyObligationsOf(pending)
 	require.NoError(t, err)
 	require.Len(t, pendingKeys.Pending, 1)
-	withPending := func(acked *bool) *CustodyFacts {
+	withPending := func(proof *CustodyPending) *CustodyFacts {
 		f := &CustodyFacts{Present: true, RecordCursor: pendingState.Count, RecordTip: pendingState.Tip}
 		for _, k := range pendingKeys.Retired {
 			f.Retired = append(f.Retired, CustodyRetirement{CustodyKey: k, Retired: true, RefDigest: [32]byte{byte(k.ID)}})
 		}
-		if acked != nil {
-			f.Pending = []CustodyAcknowledged{{BodyID: pendingKeys.Pending[0], Acked: *acked}}
+		if proof != nil {
+			f.Pending = []CustodyPending{*proof}
 		}
 		return f
 	}
@@ -375,12 +375,18 @@ func TestCustodyDutyRequiresThePrefixIdentityAndEveryCarriedObligation(t *testin
 	require.Equal(t, DutyMissing, got.State)
 	require.Contains(t, got.Detail, "no custody proof for the pending handoff")
 
-	yes, no := true, false
-	got = CustodyDuty(pending, pendingRecords, withPending(&yes))
+	body := pendingKeys.Pending[0]
+	// An acknowledged handoff contradicts a state that still names it pending.
+	got = CustodyDuty(pending, pendingRecords, withPending(&CustodyPending{BodyID: body, Reserved: true, SessionOpen: true, Acked: true}))
 	require.Equal(t, DutyMissing, got.State)
 	require.Contains(t, got.Detail, "the contract has acknowledged the handoff")
 
-	got = CustodyDuty(pending, pendingRecords, withPending(&no))
+	// The reservation itself is what proves the handoff is held: the acknowledgement pointer says nothing about it.
+	got = CustodyDuty(pending, pendingRecords, withPending(&CustodyPending{BodyID: body, SessionOpen: true}))
+	require.Equal(t, DutyMissing, got.State)
+	require.Contains(t, got.Detail, "no reserved, open assignment")
+
+	got = CustodyDuty(pending, pendingRecords, withPending(&CustodyPending{BodyID: body, Reserved: true, SessionOpen: true}))
 	require.Equal(t, DutyReconstructed, got.State, got.Detail)
 }
 
@@ -406,10 +412,10 @@ func TestVRDutyNeedsTheOpenIntentsSourceAndACompleteHistory(t *testing.T) {
 	require.Equal(t, DutyReconstructed, got.State, got.Detail)
 
 	awaiting := *source
-	awaiting.Awaiting = [32]byte{0x07}
+	awaiting.Awaiting = [][32]byte{{0x07}}
 	got = VRDuty(vr, &awaiting)
 	require.Equal(t, DutyMissing, got.State)
-	require.Contains(t, got.Detail, "not yet accounted for")
+	require.Contains(t, got.Detail, "still owe their witness")
 
 	gapped := *source
 	gapped.Gap = &CheckpointReplayGap{Below: 40, Round: 44, Gaps: 1}
@@ -423,9 +429,49 @@ func TestVRDutyNeedsTheOpenIntentsSourceAndACompleteHistory(t *testing.T) {
 	require.Equal(t, DutyBackfilling, got.State)
 	require.Equal(t, &DutyRange{From: 41, To: 44}, got.Missing)
 
+	// A range the import could not verify round by round is not history: the duty reports it as outstanding work.
+	withheld := *source
+	withheld.Backlog = ReplayStatus{Unverified: []UnverifiedReplay{{FromEpoch: 1, FromRound: 41, ToEpoch: 1, ToRound: 44, Count: 4}}}
+	got = VRDuty(vr, &withheld)
+	require.Equal(t, DutyBackfilling, got.State)
+	require.Equal(t, &DutyRange{From: 41, To: 44}, got.Missing)
+	require.Contains(t, got.Detail, "no per-round proof")
+
 	// A stored acknowledgement with nothing open needs none of it: the duty is about the work the observer owes now.
 	quiet, err := rootregistry.RootState{Backoff: vrBackoffOf(), Acknowledged: [32]byte{0x01}}.Encode()
 	require.NoError(t, err)
 	got = VRDuty(quiet, nil)
+	require.Equal(t, DutyReconstructed, got.State, got.Detail)
+}
+
+// A closed epoch whose liability has no closure yet is an obligation the proof has to cover: the closure is a record of the log, so what the
+// contract must prove is that it does not already carry one — and that it is not left unproven, which is what the duty says instead.
+func TestCustodyDutyRequiresAProofForEveryAwaitingClosure(t *testing.T) {
+	state, recs := newSourceLog(t, 1)
+	state.Awaiting = []rootrecords.Awaiting{{Epoch: 1, HRound: 4}}
+	raw := state.Bytes()
+	src, err := rootrecords.DecodeState(raw)
+	require.NoError(t, err)
+	keys, err := CustodyObligationsOf(raw)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{1}, keys.Awaiting)
+
+	records := RecordsDuty(raw, recs)
+	facts := &CustodyFacts{Present: true, RecordCursor: src.Count, RecordTip: src.Tip}
+	for _, k := range keys.Retired {
+		facts.Retired = append(facts.Retired, CustodyRetirement{CustodyKey: k, Retired: true, RefDigest: [32]byte{byte(k.ID)}})
+	}
+	got := CustodyDuty(raw, records, facts)
+	require.Equal(t, DutyMissing, got.State)
+	require.Contains(t, got.Detail, "no custody proof for the closure of epoch 1")
+
+	// The contract carrying the closure the state still awaits contradicts the state.
+	facts.Awaiting = []CustodyClosure{{Epoch: 1, Closed: true}}
+	got = CustodyDuty(raw, records, facts)
+	require.Equal(t, DutyMissing, got.State)
+	require.Contains(t, got.Detail, "already carries the closure of epoch 1")
+
+	facts.Awaiting = []CustodyClosure{{Epoch: 1}}
+	got = CustodyDuty(raw, records, facts)
 	require.Equal(t, DutyReconstructed, got.State, got.Detail)
 }

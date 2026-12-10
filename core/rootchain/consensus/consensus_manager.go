@@ -1756,8 +1756,8 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 // castVote signs, stores and sends the vote for an executed proposal.
 // WouldVote reports the vote decision this root would make for block, computed but never recorded or signed: the differential handle on
 // "the next legal vote" for a checkpoint-started root, which may not cast it until its duties and signer custody are complete (PR 3).
-func (x *ConsensusManager) WouldVote(block *drctypes.BlockData) error {
-	return x.safety.WouldVote(block, x.pacemaker.LastRoundTC())
+func (x *ConsensusManager) WouldVote(block *drctypes.BlockData, execStateID []byte) error {
+	return x.safety.WouldVote(block, execStateID, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
 }
 
 func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockData, execStateId []byte) error {

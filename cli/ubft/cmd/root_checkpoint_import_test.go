@@ -200,7 +200,8 @@ func TestRootCheckpointImportAcceptsPagedInventories(t *testing.T) {
 func TestRootCheckpointImportStagesTheDutyReplayInputs(t *testing.T) {
 	c := newCheckpointImportFixture(t)
 	// The set a follower is handed is judged against what the boundary's own snapshot certifies: the observations end at the state the
-	// boundary's input record names, and nothing in the set reaches the position the import starts at.
+	// boundary's input record names, and nothing in the set reaches the position the import starts at. Only the observation the import
+	// holds the authenticated block of is staged: the one at the boundary snapshot's own position.
 	boundary := c.fixture.Snapshot.ShardInfo[0].IR
 	c.replay = replayEndingAt(boundary, 3)
 	c.export(t, c.bundle, c.records)
@@ -211,15 +212,44 @@ func TestRootCheckpointImportStagesTheDutyReplayInputs(t *testing.T) {
 	db, err := storage.NewBoltStorage(filepath.Join(target, rootDBFileName))
 	require.NoError(t, err)
 	defer db.Close()
+	// No observation of this set is at a position the import holds an authenticated block of, so none of them is certified history: the queue
+	// stays empty and the set is reported by range, which is what keeps the observer's backlog — and its duty — backfilling.
 	pending, cursor, err := db.PendingObservations(16)
 	require.NoError(t, err)
-	require.Equal(t, c.replay, pending, "the staged set is queued in commit order, unchanged")
+	require.Empty(t, pending, "an observation without a per-round proof is not queued")
 	require.False(t, cursor.Set, "nothing is acknowledged before the observer consumes it")
 
-	// Re-staging the same set (a resumed import) adds nothing and disturbs nothing.
-	added, err := db.StageObservations(c.replay)
+	withheld, ok, err := db.UnverifiedReplay()
 	require.NoError(t, err)
-	require.Zero(t, added)
+	require.True(t, ok)
+	require.Equal(t, 3, withheld.Count)
+	require.EqualValues(t, 1, withheld.FromRound)
+	require.EqualValues(t, 3, withheld.ToRound)
+}
+
+// The observation the authenticated snapshot proves is staged: it is the one position the import can hold the archive to, and the observer
+// consumes it exactly as an incumbent did.
+func TestRootCheckpointImportStagesTheObservationTheSnapshotProves(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	boundary := c.fixture.Snapshot.ShardInfo[0].IR
+	at := c.fixture.Snapshot.Block
+	c.replay = []storage.ObservationInput{{RootEpoch: at.Epoch, RootRound: at.Round, ParentRound: at.Round - 1, RootUCTime: 100,
+		BlockHash: [32]byte(boundary.BlockHash), StateRoot: [32]byte(boundary.Hash), ShardRound: boundary.RoundNumber}}
+	c.export(t, c.bundle, c.records)
+	target := filepath.Join(c.dir, "follower")
+	require.NoError(t, c.importHome(t, target))
+	c.requirePublishedHome(t, target)
+
+	db, err := storage.NewBoltStorage(filepath.Join(target, rootDBFileName))
+	require.NoError(t, err)
+	defer db.Close()
+	pending, cursor, err := db.PendingObservations(16)
+	require.NoError(t, err)
+	require.Equal(t, c.replay, pending)
+	require.False(t, cursor.Set)
+	_, ok, err := db.UnverifiedReplay()
+	require.NoError(t, err)
+	require.False(t, ok, "nothing is withheld when every observation is proved")
 }
 
 // replayEndingAt is a well-formed historical set of n observations whose last one is the state the boundary's input record follows: the
@@ -373,8 +403,9 @@ func TestRootCheckpointImportRefusesAReplayTheBoundaryDoesNotFollow(t *testing.T
 	require.Contains(t, err.Error(), "the replay ends at state")
 }
 
-// One block observed twice is one block: a second state root, shard round or time for it is a substitution, and the replay is refused rather
-// than fed to the observer as if the chain had certified the same block twice with different content.
+// One block observed twice is one block: a second state root or shard round for it is a substitution, and the set is refused rather than fed to
+// the observer as if the chain had certified the same block twice with different content. Its root commit time is not part of the block's
+// identity — a quiet shard repeats the same block across different root rounds, and its own record time does not move with them.
 func TestRootCheckpointImportRefusesARedatedRepeat(t *testing.T) {
 	c := newCheckpointImportFixture(t)
 	boundary := c.fixture.Snapshot.ShardInfo[0].IR
@@ -382,8 +413,9 @@ func TestRootCheckpointImportRefusesARedatedRepeat(t *testing.T) {
 	c.replay[1] = c.replay[0]
 	c.replay[1].RootRound, c.replay[1].ParentRound = 2, 1
 	c.replay[1].RootUCTime++
+	c.replay[1].ShardRound++
 	c.export(t, c.bundle, c.records)
 	err := c.importHome(t, filepath.Join(c.dir, "follower"))
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "with another state root, round or time")
+	require.Contains(t, err.Error(), "with another state root or shard round")
 }

@@ -103,8 +103,13 @@ type CustodyObligations struct {
 	Retired []CustodyKey
 	Results [][32]byte
 	// Pending are the committed handoffs still awaiting their EVM acknowledgement, by successor body id. Each one is an obligation the
-	// contract has to hold: a handoff the state names pending that the contract has already acknowledged is a mismatch, not a completion.
+	// contract has to hold: the assignment it installed is reserved and its session open, and a handoff the state names pending that the
+	// contract has already acknowledged is a mismatch, not a completion.
 	Pending [][32]byte
+	// Awaiting are the closed epochs whose signing liability has no closure yet. The closure is a record of the log, so what custody has to
+	// prove is that no closure of one of them is already applied on chain: the proof covers each epoch, and a closure the contract carries
+	// while the state still awaits it is a mismatch.
+	Awaiting []uint64
 }
 
 // Keys is the number of per-key proofs the obligations need; a prover bounds its witness by it.
@@ -126,6 +131,9 @@ func CustodyObligationsOf(pos []byte) (CustodyObligations, error) {
 	}
 	for _, p := range src.Pending {
 		out.Pending = append(out.Pending, p.BodyID)
+	}
+	for _, a := range src.Awaiting {
+		out.Awaiting = append(out.Awaiting, a.Epoch)
 	}
 	for _, h := range src.HolderRetired {
 		out.Retired = append(out.Retired, CustodyKey{Holder: h.Holder, ID: h.ID, Generation: h.Generation})
@@ -152,9 +160,13 @@ type CustodyFacts struct {
 	// indistinguishable; with the tip the consumed position is the prefix the source state commits. Zero when the deployment's contract does
 	// not commit a tip, and then a generation whose state commits records can never be reconstructed from it.
 	RecordTip [32]byte
-	// Pending are the handoffs the contract itself proves, by body id: whether it has already acknowledged the assignment. The state names
-	// the handoffs awaiting an acknowledgement, so a proved acknowledgement of one of them contradicts the state.
-	Pending []CustodyAcknowledged
+	// Pending are the handoffs the contract itself proves, by body id: the assignment is installed and reserved, and its session is open
+	// (a reserved handoff whose session is already open is a handoff the contract holds; one it has acknowledged is a contradiction with a
+	// state that names it pending).
+	Pending []CustodyPending
+	// Awaiting is the per-epoch closure the contract proves, by epoch: Closed is false while the log has not carried the closure, and the
+	// state must agree.
+	Awaiting []CustodyClosure
 	// Retired are the proven facts of each retired generation, and Results those of each resolved result. A key the proof does not
 	// cover is a key the duty is missing.
 	Retired []CustodyRetirement
@@ -170,10 +182,20 @@ type CustodyRetirement struct {
 	LiveExposures uint64
 }
 
-// CustodyAcknowledged is what the contract proves of one committed handoff: whether the assignment it installed has been acknowledged.
-type CustodyAcknowledged struct {
-	BodyID [32]byte
-	Acked  bool
+// CustodyPending is what the contract proves of one committed handoff awaiting its acknowledgement: the assignment it installed is
+// reserved, its session is open, and the handoff is not yet acknowledged. Reservation and acknowledgement are separate facts, and only the
+// first is the one the duty needs: comparing the last acknowledged assignment to a successor body id proves nothing about a reservation.
+type CustodyPending struct {
+	BodyID      [32]byte
+	Reserved    bool
+	SessionOpen bool
+	Acked       bool
+}
+
+// CustodyClosure is what the contract proves of one closed epoch whose closure the state still awaits.
+type CustodyClosure struct {
+	Epoch  uint64
+	Closed bool
 }
 
 // CustodyResult is what custody proves of one resolved Election result: its session is no longer open.
@@ -190,8 +212,8 @@ type VRObservation struct {
 	// Source is the observer's verified publication: the result it recorded and the root position whose certified EVM block first showed it.
 	// nil means the source is not established at this head.
 	Source *VRSource
-	// Awaiting is the witness still owed for a published result (zero when none is owed).
-	Awaiting [32]byte
+	// Awaiting are the witnesses still owed for published results, as the observer persisted them (nil when none is owed).
+	Awaiting [][32]byte
 	// Gap is the durable replay gap of the store: rounds reached over unexecuted blocks. The first certified observation of a result can be
 	// one of them, and then the source is not established.
 	Gap *CheckpointReplayGap
@@ -231,7 +253,7 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 	if gap := x.CheckpointReplayGap(); gap != nil && vr.Gap == nil {
 		vr.Gap = gap
 	}
-	if vr.Backlog == (ReplayStatus{}) {
+	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 {
 		vr.Backlog = replayStatusOf(x)
 	}
 	report.Duties = []DutyStatus{records, VRDuty(control.VR, vr), CustodyDutyAt(control.Pos, records, custody, head, headKnown)}
@@ -408,9 +430,9 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 			return status
 		}
 	}
-	if obs.Awaiting != ([32]byte{}) {
+	if len(obs.Awaiting) > 0 {
 		status.State = DutyMissing
-		status.Detail += fmt.Sprintf("; the witness %x of the published result is not yet accounted for", obs.Awaiting)
+		status.Detail += fmt.Sprintf("; %d published result(s) still owe their witness, the first %x", len(obs.Awaiting), obs.Awaiting[0])
 		return status
 	}
 	// Incomplete history: the observer cannot be said to have seen every certified observation the parity needs. A gap is reported by range
@@ -425,6 +447,14 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 		status.State = DutyBackfilling
 		status.Missing = &DutyRange{From: obs.Backlog.From, To: obs.Backlog.To}
 		status.Detail += fmt.Sprintf("; %d staged observations are not consumed yet", obs.Backlog.Remaining)
+		return status
+	}
+	// A range the import could not verify round by round is not history: it is withheld from the observer, and the duty reports it as
+	// outstanding work rather than counting it as observed.
+	for _, u := range obs.Backlog.Unverified {
+		status.State = DutyBackfilling
+		status.Missing = &DutyRange{From: u.FromRound, To: u.ToRound}
+		status.Detail += fmt.Sprintf("; %d observations between (%d,%d) and (%d,%d) carry no per-round proof yet", u.Count, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
 		return status
 	}
 	return status
@@ -590,20 +620,43 @@ func custodyObligations(duty DutyStatus, src rootrecords.State, keys CustodyObli
 		duty.Detail += fmt.Sprintf("; the contract consumed the prefix ending %x, the state commits %x", custody.RecordTip, src.Tip)
 		return duty
 	}
-	acked := make(map[[32]byte]bool, len(custody.Pending))
+	held := make(map[[32]byte]CustodyPending, len(custody.Pending))
 	for _, p := range custody.Pending {
-		acked[p.BodyID] = p.Acked
+		held[p.BodyID] = p
 	}
 	for _, body := range keys.Pending {
-		state, ok := acked[body]
+		proof, ok := held[body]
 		if !ok {
 			duty.State = DutyMissing
 			duty.Detail += fmt.Sprintf("; no custody proof for the pending handoff %x", body)
 			return duty
 		}
-		if state {
+		if proof.Acked {
 			duty.State = DutyMissing
 			duty.Detail += fmt.Sprintf("; the contract has acknowledged the handoff %x the state still names pending", body)
+			return duty
+		}
+		if !proof.Reserved || !proof.SessionOpen {
+			duty.State = DutyMissing
+			duty.Detail += fmt.Sprintf("; the contract holds no reserved, open assignment for the pending handoff %x (reserved %t, session open %t)",
+				body, proof.Reserved, proof.SessionOpen)
+			return duty
+		}
+	}
+	closures := make(map[uint64]bool, len(custody.Awaiting))
+	for _, c := range custody.Awaiting {
+		closures[c.Epoch] = c.Closed
+	}
+	for _, epoch := range keys.Awaiting {
+		closed, ok := closures[epoch]
+		if !ok {
+			duty.State = DutyMissing
+			duty.Detail += fmt.Sprintf("; no custody proof for the closure of epoch %d", epoch)
+			return duty
+		}
+		if closed {
+			duty.State = DutyMissing
+			duty.Detail += fmt.Sprintf("; the contract already carries the closure of epoch %d the state still awaits", epoch)
 			return duty
 		}
 	}

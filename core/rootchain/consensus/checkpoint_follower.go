@@ -139,15 +139,16 @@ func (x *ConsensusManager) custodyFactsAtHead(store *storage.BlockStore) *storag
 }
 
 // vrSourceAtHead derives the observer's publication source for an open intent at the committed head: the result the intent names and the
-// root round whose certified EVM block first showed it. The derivation is the same committed-history read the executor uses (the intents
-// service over the retained records and the head's certified EVM block), so a root whose history does not reach that block derives nothing and
-// the VR duty stays missing. Nothing is cached: an open intent is one position, and its source is a fact of that position.
+// root round whose certified EVM block first showed it. The query is the store's own committed VR query — its control state, backoff, epoch,
+// round, the certified EVM state, and the root facts the intent's context needs — because the real intent service refuses a query without
+// them (a nil Root is "no context", not a derivation). A root whose history does not reach that block derives nothing and the VR duty stays
+// missing. Nothing is cached: an open intent is one position, and its source is a fact of that position.
 func (x *ConsensusManager) vrSourceAtHead(store *storage.BlockStore) *storage.VRSource {
 	services := x.VRServices()
 	if services == nil || services.Intents == nil {
 		return nil
 	}
-	control, round := store.CommittedControl()
+	control, _ := store.CommittedControl()
 	if control == nil || len(control.VR) == 0 {
 		return nil
 	}
@@ -156,16 +157,28 @@ func (x *ConsensusManager) vrSourceAtHead(store *storage.BlockStore) *storage.VR
 		// Nothing open: there is no source to establish, and the duty does not need one.
 		return nil
 	}
-	stateRoot, blockHash, ok := store.CertifiedEVMHead(control.FrozenParent)
-	if !ok {
+	q, ok, err := store.CommittedVRQuery()
+	if err != nil || !ok || q.Root == nil {
 		return nil
 	}
-	intent, found, err := services.Intents.Intent(storage.VRIntentQuery{Control: control, Backoff: vrState.Backoff, Epoch: control.Epoch, Round: round,
-		LatestEVMRoot: stateRoot, LatestEVMBlock: blockHash[:], LatestEVMOK: true})
+	intent, found, err := services.Intents.Intent(q)
 	if err != nil || !found || len(intent.Request.ResultID) != 32 {
 		return nil
 	}
 	return &storage.VRSource{Result: [32]byte(intent.Request.ResultID), AnchorRound: intent.AnchorRound}
+}
+
+// vrAwaiting is the observer's durable pending-publication set, empty when the generation keeps none.
+func (x *ConsensusManager) vrAwaiting() [][32]byte {
+	services := x.VRServices()
+	if services == nil || services.Intents == nil {
+		return nil
+	}
+	a, ok := services.Intents.(storage.VRAwaiting)
+	if !ok {
+		return nil
+	}
+	return a.AwaitingResults()
 }
 
 // CheckpointDuties derives the completeness of every observer's duty at the committed position. It is bounded: the record prefix it
@@ -173,7 +186,7 @@ func (x *ConsensusManager) vrSourceAtHead(store *storage.BlockStore) *storage.VR
 func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 	store := x.blockStore()
 	facts := x.custodyFactsAtHead(store)
-	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store)})
+	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store), Awaiting: x.vrAwaiting()})
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,
 			Detail: fmt.Sprintf("deriving the duties failed: %v", err)}}}
