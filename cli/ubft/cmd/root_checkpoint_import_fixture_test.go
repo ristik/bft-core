@@ -36,8 +36,10 @@ type checkpointImportFixture struct {
 	genesisTrust string
 	genesisFile  string
 	entryFile    string
-	shardConf    string
-	extraConf    string
+	// history is what --history names: the entry files in order, or a page of them.
+	history   string
+	shardConf string
+	extraConf string
 }
 
 func newCheckpointImportFixture(t *testing.T) *checkpointImportFixture {
@@ -121,6 +123,7 @@ func newCheckpointImportFixturePrefix(t *testing.T, prefix int) *checkpointImpor
 	out.genesisID = fmt.Sprintf("%x", genesisID)
 	out.configID = fmt.Sprintf("%x", f.Protocol().Identity())
 	out.bundle = q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate}
+	out.history = out.genesisFile + "," + out.entryFile
 	return out
 }
 
@@ -172,6 +175,21 @@ func (c *checkpointImportFixture) exportPaged(t *testing.T, bundle q3active.Bund
 	require.NoError(t, err)
 }
 
+// usePagedHistory makes --history a page of the two signed entries instead of two files: the same history in the form an archive uses when a
+// lineage is too deep for one file per epoch.
+func (c *checkpointImportFixture) usePagedHistory(t *testing.T) {
+	t.Helper()
+	genesis, err := os.ReadFile(c.genesisFile)
+	require.NoError(t, err)
+	entry, err := os.ReadFile(c.entryFile)
+	require.NoError(t, err)
+	page, err := types.Cbor.Marshal([][]byte{genesis, entry})
+	require.NoError(t, err)
+	path := filepath.Join(c.dir, "history-input.cbor")
+	require.NoError(t, os.WriteFile(path, page, 0o600))
+	c.history = path
+}
+
 // recordPages splits records into the archive's bounded pages (rootArchiveRecordPage per page).
 func recordPages(records []rootrecords.Record) [][]rootrecords.Record {
 	var pages [][]rootrecords.Record
@@ -184,10 +202,20 @@ func recordPages(records []rootrecords.Record) [][]rootrecords.Record {
 // importHome runs the importer for the exported boundary into a follower home that must not exist yet.
 func (c *checkpointImportFixture) importHome(t *testing.T, home string) error {
 	t.Helper()
-	_, err := runCLI(t, "root-node", "checkpoint-import", "--network", "5", "--utb-genesis-id", c.genesisID,
-		"--config-id", c.configID, "--confirmed-entry-id", fmt.Sprintf("%x", c.entryID), "--archive", c.archive, "--target-home", home,
-		"--genesis", c.genesisTrust, "--genesis-entry", c.genesisFile, "--history", c.genesisFile+","+c.entryFile,
-		"--shard-conf", c.shardConf+","+c.extraConf)
+	return c.importHomeFrom(t, home, c.archive)
+}
+
+// importHomeFrom is importHome with the archive copies named explicitly, in the order selection should try them.
+func (c *checkpointImportFixture) importHomeFrom(t *testing.T, home string, dirs ...string) error {
+	t.Helper()
+	args := []string{"root-node", "checkpoint-import", "--network", "5", "--utb-genesis-id", c.genesisID,
+		"--config-id", c.configID, "--confirmed-entry-id", fmt.Sprintf("%x", c.entryID), "--target-home", home,
+		"--genesis", c.genesisTrust, "--genesis-entry", c.genesisFile, "--history", c.history,
+		"--shard-conf", c.shardConf + "," + c.extraConf}
+	for _, dir := range dirs {
+		args = append(args, "--archive", dir)
+	}
+	_, err := runCLI(t, args...)
 	return err
 }
 

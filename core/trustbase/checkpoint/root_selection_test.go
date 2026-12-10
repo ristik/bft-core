@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -131,4 +132,70 @@ func TestSelectRootArchiveSkipsBrokenCopies(t *testing.T) {
 	_, err = checkpoint.SelectRootArchive(t.Context(), d, h, network, id, id, []string{brokenJSON, damaged}, prepare)
 	require.ErrorIs(t, err, checkpoint.ErrRootArchiveUnavailable)
 	require.Equal(t, 1, calls)
+}
+
+// A copy whose inventory is malformed is a failure of that copy: selection reports it and installs from another copy of the same boundary. A
+// disagreement between authenticated sources is still the boundary's problem and stops the selection.
+func TestSelectRootArchiveSkipsAMalformedInventory(t *testing.T) {
+	f := newFixture(t)
+	d := deploymentOf(t, f)
+	id := entryID(t, f.entry)
+	h := historyOf(t, d, f.genesis, f.entry)
+	raw, err := checkpoint.Export(f.evidence, checkpoint.Limits{})
+	require.NoError(t, err)
+	key := checkpoint.RootArchiveKey{Network: network, GenesisEntryID: hex.EncodeToString(d.Pins.GenesisEntryID[:]),
+		ProtocolConfigID: hex.EncodeToString(d.Pins.ConfigID[:]), SuccessorEntryID: hex.EncodeToString(id[:])}
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	files := []checkpoint.RootArchiveObject{{Role: "sidecar", Path: "sidecar"}, {Role: "activation", Path: "activation"}, {Role: "history", Path: "history"}}
+	for _, file := range files {
+		require.NoError(t, root.WriteFile(file.Path, raw, 0o600))
+	}
+	m, err := checkpoint.BuildRootArchiveManifest(root, key, files)
+	require.NoError(t, err)
+	data, err := json.Marshal(m)
+	require.NoError(t, err)
+	require.NoError(t, root.WriteFile(checkpoint.RootArchiveManifestName, data, 0o600))
+	require.NoError(t, root.Close())
+	other := t.TempDir()
+	otherRoot, err := os.OpenRoot(other)
+	require.NoError(t, err)
+	for _, file := range files {
+		require.NoError(t, otherRoot.WriteFile(file.Path, raw, 0o600))
+	}
+	m, err = checkpoint.BuildRootArchiveManifest(otherRoot, key, files)
+	require.NoError(t, err)
+	data, err = json.Marshal(m)
+	require.NoError(t, err)
+	require.NoError(t, otherRoot.WriteFile(checkpoint.RootArchiveManifestName, data, 0o600))
+	require.NoError(t, otherRoot.Close())
+
+	malformed := fmt.Errorf("%w: two activations for epoch 2 in the archive", checkpoint.ErrArchiveInventory)
+	prepare := func(_ context.Context, _ *os.Root, _ checkpoint.RootArchiveManifest, opened checkpoint.Audited, _ uint64) error {
+		require.Equal(t, id, opened.EntryID)
+		return malformed
+	}
+	_, err = checkpoint.SelectRootArchive(t.Context(), d, h, network, id, id, []string{dir}, prepare)
+	require.ErrorIs(t, err, checkpoint.ErrRootArchiveUnavailable, "a malformed inventory is no authentication failure")
+	require.ErrorContains(t, err, "two activations for epoch 2")
+
+	prepare = func(_ context.Context, r *os.Root, _ checkpoint.RootArchiveManifest, opened checkpoint.Audited, _ uint64) error {
+		if r.Name() == dir {
+			return malformed
+		}
+		require.Equal(t, id, opened.EntryID)
+		return nil
+	}
+	selected, err := checkpoint.SelectRootArchive(t.Context(), d, h, network, id, id, []string{dir, other}, prepare)
+	require.NoError(t, err)
+	require.Equal(t, other, selected.Directory)
+	require.Len(t, selected.Skipped, 1)
+
+	// An authenticated disagreement is not a copy's fault: it stops the selection even when a copy looks usable.
+	conflict := func(context.Context, *os.Root, checkpoint.RootArchiveManifest, checkpoint.Audited, uint64) error {
+		return fmt.Errorf("%w: archive history diverges at epoch 2", checkpoint.ErrConflict)
+	}
+	_, err = checkpoint.SelectRootArchive(t.Context(), d, h, network, id, id, []string{dir, other}, conflict)
+	require.ErrorIs(t, err, checkpoint.ErrConflict)
 }

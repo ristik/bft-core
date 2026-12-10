@@ -105,5 +105,10 @@ func TestCheckpointFollowerCatchesUpAndReopensWithoutSigning(t *testing.T) {
 	follower.mustOpen(true)
 	require.NoError(t, follower.rt.Recover(ctx))
 	checkHead(responder)
+	// The gap the follower took is durable: the reopened store reports the same contiguous round rather than defaulting to the head it installed,
+	// and later progress, adjacent or not, does not move it.
+	reopened := follower.manager.CheckpointStatus()
+	require.Equal(t, anchor.Slot, reopened.ContiguousRound)
+	require.EqualValues(t, 1, reopened.RecoveryJumps)
 	require.ErrorIs(t, follower.manager.safety.Sign(2, &signStub{}), ErrCheckpointSigningDisabled)
 }

@@ -51,25 +51,25 @@ func loadRootCheckpointInputs(ctx context.Context, root *os.Root, manifest check
 			}
 			var page [][]byte
 			if err := types.Cbor.Unmarshal(raw, &page); err != nil {
-				return in, err
+				return in, fmt.Errorf("%w: activation page %q: %v", checkpoint.ErrArchiveInventory, ref.Path, err)
 			}
 			if len(page) == 0 || len(page) > checkpoint.RootArchiveActivationPage {
-				return in, fmt.Errorf("%w: invalid activation page size %d", checkpoint.ErrBounds, len(page))
+				return in, fmt.Errorf("%w: invalid activation page size %d", checkpoint.ErrArchiveInventory, len(page))
 			}
 			for _, raw := range page {
 				if len(raw) == 0 || len(raw) > q3install.MaxBundle {
-					return in, fmt.Errorf("%w: invalid activation bundle in %q", checkpoint.ErrBounds, ref.Path)
+					return in, fmt.Errorf("%w: invalid activation bundle in %q", checkpoint.ErrArchiveInventory, ref.Path)
 				}
 				_, env, err := q3active.DecodeBundle(raw)
 				if err != nil {
-					return in, err
+					return in, fmt.Errorf("%w: %q: %v", checkpoint.ErrArchiveInventory, ref.Path, err)
 				}
 				epoch := env.Links[len(env.Links)-1].Claim.Epoch
 				if epoch < 2 || epoch > boundary {
-					return in, fmt.Errorf("%w: %s names activation epoch %d for boundary %d", checkpoint.ErrConflict, ref.Path, epoch, boundary)
+					return in, fmt.Errorf("%w: %s names activation epoch %d for boundary %d", checkpoint.ErrArchiveInventory, ref.Path, epoch, boundary)
 				}
 				if _, ok := in.activations[epoch]; ok {
-					return in, fmt.Errorf("%w: conflicting archive activation files for epoch %d", checkpoint.ErrConflict, epoch)
+					return in, fmt.Errorf("%w: two activations for epoch %d in the archive", checkpoint.ErrArchiveInventory, epoch)
 				}
 				in.activations[epoch] = slices.Clone(raw)
 			}
@@ -84,10 +84,10 @@ func loadRootCheckpointInputs(ctx context.Context, root *os.Root, manifest check
 			}
 			epoch := env.Links[len(env.Links)-1].Claim.Epoch
 			if epoch < 2 || epoch > boundary || (ref.Role == checkpoint.RoleActivation) != (epoch == boundary) {
-				return in, fmt.Errorf("%w: %s names activation epoch %d for boundary %d", checkpoint.ErrConflict, ref.Path, epoch, boundary)
+				return in, fmt.Errorf("%w: %s names activation epoch %d for boundary %d", checkpoint.ErrArchiveInventory, ref.Path, epoch, boundary)
 			}
 			if _, ok := in.activations[epoch]; ok {
-				return in, fmt.Errorf("%w: conflicting archive activation files for epoch %d", checkpoint.ErrConflict, epoch)
+				return in, fmt.Errorf("%w: two activations for epoch %d in the archive", checkpoint.ErrArchiveInventory, epoch)
 			}
 			in.activations[epoch] = slices.Clone(raw)
 		case checkpoint.RoleRecordPage:
@@ -97,23 +97,23 @@ func loadRootCheckpointInputs(ctx context.Context, root *os.Root, manifest check
 			}
 			var page []rootrecords.Record
 			if err := types.Cbor.Unmarshal(raw, &page); err != nil {
-				return in, err
+				return in, fmt.Errorf("%w: record page %q: %v", checkpoint.ErrArchiveInventory, ref.Path, err)
 			}
 			if len(page) == 0 || len(page) > rootArchiveRecordPage {
-				return in, fmt.Errorf("%w: invalid record page size %d", checkpoint.ErrBounds, len(page))
+				return in, fmt.Errorf("%w: invalid record page size %d", checkpoint.ErrArchiveInventory, len(page))
 			}
 			in.records = append(in.records, page...)
 		}
 	}
 	if len(historyFiles) == 0 {
-		return in, fmt.Errorf("%w: the archive carries no signed history", checkpoint.ErrBounds)
+		return in, fmt.Errorf("%w: the archive carries no signed history", checkpoint.ErrArchiveInventory)
 	}
 	if err := checkRootArchiveHistory(root, historyFiles, pins, history, boundary); err != nil {
 		return in, err
 	}
 	sort.Slice(in.records, func(a, b int) bool { return in.records[a].Index < in.records[b].Index })
 	if err := rootrecords.Verify(in.records); err != nil {
-		return in, err
+		return in, fmt.Errorf("%w: record prefix: %v", checkpoint.ErrArchiveInventory, err)
 	}
 	return in, nil
 }
@@ -129,10 +129,10 @@ func checkRootArchiveHistory(root *os.Root, refs []checkpoint.RootArchiveObject,
 		}
 		var page [][]byte
 		if err := types.Cbor.Unmarshal(raw, &page); err != nil {
-			return err
+			return fmt.Errorf("%w: history file %q: %v", checkpoint.ErrArchiveInventory, ref.Path, err)
 		}
 		if len(page) == 0 {
-			return fmt.Errorf("%w: empty history page %q", checkpoint.ErrBounds, ref.Path)
+			return fmt.Errorf("%w: empty history page %q", checkpoint.ErrArchiveInventory, ref.Path)
 		}
 		encoded = append(encoded, page...)
 		if len(encoded) > rootArchiveHistoryEntries {
@@ -143,7 +143,7 @@ func checkRootArchiveHistory(root *os.Root, refs []checkpoint.RootArchiveObject,
 	for _, b := range encoded {
 		e, err := types.DecodeRootTrustBaseV2(b)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: signed entry: %v", checkpoint.ErrArchiveInventory, err)
 		}
 		entries = append(entries, e)
 	}

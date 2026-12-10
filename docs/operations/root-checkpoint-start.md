@@ -51,7 +51,7 @@ single file or the pages of an inventory, never both. `checkpoint-archive` write
 
 ## Import into a new home
 
-Use a new `--target-home` under an existing directory. Supply the independently provisioned genesis and configuration files. `--history` accepts a directory of signed UTB entry files or a comma-separated file list starting at genesis. On registry deployments, also supply `--genesis-identities` and `--vr-deployment` from the release.
+Use a new `--target-home` under an existing directory. Supply the independently provisioned genesis and configuration files. `--history` accepts a directory of signed UTB entry files, a comma-separated file list starting at genesis, or pages of entries (a CBOR array of entry byte strings, as `checkpoint-archive history --per-page` writes them), which is the form a lineage deeper than one file per epoch needs. On registry deployments, also supply `--genesis-identities` and `--vr-deployment` from the release.
 
 A chain that runs the signed trust-base (UTB) profile imports into a home that carries the boundary's entry store; start it with the profile
 flags it was generated with (`--utb-genesis`, `--utb-genesis-id`, `--utb-protocol-config-id`) and its entry store named as the importer writes
@@ -79,8 +79,8 @@ The follower requests authenticated consensus state and successor activations fr
 
 `round` is the committed position; `contiguousRound` is the last round this root reached by executing every block in order. A peer's commit QC
 alone can carry a follower over blocks it never executed: the round then runs ahead, `contiguousRound` stops at the gap and `recoveryJumps` counts
-how often that has happened. A follower that reports rounds past its contiguous round without a counted jump does not exist by construction, and
-a report with `contiguousRound` below `round` should be read as "this root installed a peer's head; it did not replay what led there".
+how often that has happened. The gap is written to the store, so it survives a restart and no later progress, adjacent or not, moves
+`contiguousRound` past it: a value below `round` should be read as "this root installed a peer's head; it did not replay what led there".
 
 Restart from the same home to reopen the store and recover its install journal. There is no flag that enables voting from this store.
 
@@ -96,4 +96,10 @@ Restart from the same home to reopen the store and recover its install journal. 
   release.
 - **The archive's record pages and history are exported by a deployment helper.** `root-node checkpoint-export` writes the manifest of the
   files the operator supplies; `deploy/testnet/checkpoint-archive` writes them from a copy of a root's stores. An archive that is malformed or
-  damaged in transport is skipped and reported; an archive the trusted pins or authenticated evidence contradict still stops the import.
+  damaged in transport is skipped and reported, and so is one whose inventory cannot be read (two activations for one epoch, a page that is not
+  an array of bounded items, a record prefix that is not a chain): those are failures of that copy, and another copy of the same confirmed
+  boundary can still install. An archive the trusted pins or authenticated evidence contradict still stops the import.
+- **A follower does not replay the blocks a peer's commit QC carries it over.** The recovery state message names a committed head and its
+  pending descendants, not the committed blocks between the follower's position and that head, so those blocks are neither fetched nor executed.
+  The store records the gap durably and reports `contiguousRound` below `round`; closing it needs a source of committed ancestry the protocol
+  does not have today.

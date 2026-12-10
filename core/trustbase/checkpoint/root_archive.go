@@ -41,6 +41,11 @@ const (
 	RoleDutyInput          = "duty-input"
 )
 
+// ErrArchiveInventory marks a malformed inventory inside one archive copy: a page that is not a bounded array of items, two bundles for one
+// epoch, an entry outside the boundary's epoch range, or a record prefix that is not a chain. It says nothing about the boundary this history
+// names, so selection skips and reports the copy instead of stopping; another supplied copy may carry the same boundary intact.
+var ErrArchiveInventory = errors.New("root boundary archive inventory is malformed")
+
 // RootArchiveKey locates an archive. Only independently supplied pins and
 // authenticated checkpoint evidence establish the identity of a boundary.
 type RootArchiveKey struct {

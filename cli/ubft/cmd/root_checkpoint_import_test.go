@@ -2,10 +2,13 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"testing"
 
@@ -185,6 +188,7 @@ func TestRootCheckpointImportInstallsSeveralRecordPages(t *testing.T) {
 func TestRootCheckpointImportAcceptsPagedInventories(t *testing.T) {
 	c := newCheckpointImportFixture(t)
 	c.exportPaged(t, c.bundle, c.records, true)
+	c.usePagedHistory(t)
 	target := filepath.Join(c.dir, "follower")
 	require.NoError(t, c.importHome(t, target))
 	c.requirePublishedHome(t, target)
@@ -224,4 +228,65 @@ func TestRootCheckpointImportLosesTheRaceWithoutTouchingThePublishedHome(t *test
 	<-done
 	require.ErrorContains(t, lost, "already exists")
 	c.requirePublishedHome(t, target)
+}
+
+// A copy whose inventory is malformed is a failure of that copy, not of the boundary: an archive with two activations for one epoch is skipped
+// and the intact copy installs. The loader's inventory errors must therefore reach selection as availability, not as a conflict.
+func TestRootCheckpointImportSkipsAnArchiveWithADuplicateActivation(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	c.exportPaged(t, c.bundle, c.records, true)
+	bad := filepath.Join(c.dir, "archive-bad")
+	require.NoError(t, os.MkdirAll(bad, 0o700))
+	files, err := os.ReadDir(c.archive)
+	require.NoError(t, err)
+	for _, entry := range files {
+		raw, err := os.ReadFile(filepath.Join(c.archive, entry.Name()))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(bad, entry.Name()), raw, 0o600))
+	}
+	// A second page carrying the same bundle: two activations for one epoch, which no boundary can have.
+	raw, err := os.ReadFile(filepath.Join(bad, "activation-000.cbor"))
+	require.NoError(t, err)
+	var page [][]byte
+	require.NoError(t, types.Cbor.Unmarshal(raw, &page))
+	duplicate, err := types.Cbor.Marshal(page)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(bad, "activation-001.cbor"), duplicate, 0o600))
+	historyFiles, err := filepath.Glob(filepath.Join(bad, "history-*.cbor"))
+	require.NoError(t, err)
+	args := []string{"root-node", "checkpoint-export", "--dir", bad, "--network", "5", "--utb-genesis-id", c.genesisID,
+		"--config-id", c.configID, "--entry-id", fmt.Sprintf("%x", c.entryID), "--file", "sidecar=sidecar.cbor",
+		"--file", "activation-page=activation-000.cbor", "--file", "activation-page=activation-001.cbor"}
+	for _, file := range historyFiles {
+		args = append(args, "--file", "history-page="+filepath.Base(file))
+	}
+	for _, file := range mustGlob(t, filepath.Join(bad, "records-*.cbor")) {
+		args = append(args, "--file", "record-page="+filepath.Base(file))
+	}
+	_, err = runCLI(t, args...)
+	require.NoError(t, err)
+
+	target := filepath.Join(c.dir, "follower")
+	require.NoError(t, c.importHomeFrom(t, target, bad, c.archive))
+	c.requirePublishedHome(t, target)
+	// The skip is on the record: the malformed copy is reported, not silently ignored, and the installed archive is the intact one.
+	raw, err = os.ReadFile(filepath.Join(target, rootCheckpointProvenanceName))
+	require.NoError(t, err)
+	var provenance struct {
+		Archive string   `json:"archive"`
+		Skipped []string `json:"skipped"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &provenance))
+	require.Equal(t, c.archive, provenance.Archive)
+	require.Len(t, provenance.Skipped, 1)
+	require.Contains(t, provenance.Skipped[0], "archive-bad")
+	require.Contains(t, provenance.Skipped[0], "two activations for epoch 2")
+}
+
+func mustGlob(t *testing.T, pattern string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(pattern)
+	require.NoError(t, err)
+	sort.Strings(matches)
+	return matches
 }
