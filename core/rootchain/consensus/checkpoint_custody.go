@@ -509,3 +509,47 @@ func (x *ConsensusManager) checkpointSilent() bool {
 	}
 	return x.voting == nil || x.voting.admitVote(x.InstalledRootEpoch()) != nil
 }
+
+// TransferSigningState is a root store's fenced signing state in the form a transfer package carries it.
+func TransferSigningState(st storage.SigningState) signerjournal.SigningState {
+	out := signerjournal.SigningState{Epoch: st.Epoch, Marks: signerjournal.Marks{Voted: st.HighestVotedRound, QCRound: st.HighestQcRound},
+		Proposal: signerjournal.Proposal{Epoch: st.Proposal.Epoch, Round: st.Proposal.Round, Hash: st.Proposal.Hash}}
+	for _, d := range st.Decisions {
+		out.Decisions = append(out.Decisions, signerjournal.Decision{Kind: signerjournal.DecisionKind(d.Kind), Epoch: d.Epoch, Round: d.Round,
+			Statement: d.Statement, Message: d.Message})
+	}
+	return out
+}
+
+// GenerationOf is the generation a signer journal binds to: the entry ID of the UTB store's genesis entry.
+func GenerationOf(utb *utbstore.Store) ([32]byte, error) {
+	genesis, err := utb.Entry(utb.GenesisEpoch())
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return genesis.EntryID()
+}
+
+// ErrKeyPreviouslyActive refuses first-use custody for a key that a verified roster already named: it may have signed, and only its
+// authoritative signing store (the returning path) or a fresh binding through normal membership can make it a voter.
+var ErrKeyPreviouslyActive = errors.New("the consensus key is named by a verified roster: it is not a first-use key")
+
+// FirstUseAdmissible checks that no verified roster from the genesis epoch through the installed epoch names the key, under any identity.
+// Absence of a published vote proves nothing; presence in a roster is what makes a key previously active.
+func FirstUseAdmissible(trust *trustbase.TrustBaseStore, key []byte, through uint64) error {
+	if through == 0 {
+		return errors.New("first-use custody is checked against an installed epoch")
+	}
+	for epoch := uint64(1); epoch <= through; epoch++ {
+		tb, err := trust.GetByEpoch(epoch)
+		if err != nil {
+			return fmt.Errorf("the verified roster of epoch %d: %w", epoch, err)
+		}
+		for _, n := range tb.RootNodes {
+			if bytes.Equal(n.SigKey, key) {
+				return fmt.Errorf("%w: epoch %d names it as %s", ErrKeyPreviouslyActive, epoch, n.NodeID)
+			}
+		}
+	}
+	return nil
+}

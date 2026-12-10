@@ -44,6 +44,7 @@ type rulesRoot struct {
 	trustDB, historyDB, journalDB *memorydb.MemoryDB
 	utbDB                         *memorydb.MemoryDB
 	cm                            *ConsensusManager
+	custody                       *CheckpointCustody // a checkpoint-started root's signer custody
 	rt                            *q3active.Runtime
 	stop                          func()
 }
@@ -241,6 +242,9 @@ func (c *rulesCluster) open(r *rulesRoot) {
 		link, signer = connection, nil
 	}
 	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt), WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own})}
+	if r.custody != nil {
+		opts = append(opts, WithCheckpointCustody(*r.custody))
+	}
 	if c.tuple.UTB() {
 		opts = append(opts, WithUTBStore(openGenesisUTBStore(t, r.utbDB, c.old)))
 	}
