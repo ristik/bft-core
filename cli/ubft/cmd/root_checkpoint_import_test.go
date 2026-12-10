@@ -2,116 +2,30 @@ package cmd
 
 import (
 	"bytes"
-	"encoding/json"
-	"fmt"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/core/encoding/word"
-	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
-	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
 func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
-	dir := t.TempDir()
-	archive := filepath.Join(dir, "archive")
-	require.NoError(t, os.Mkdir(archive, 0o700))
-	write := func(name string, data []byte) string {
-		t.Helper()
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, data, 0o600))
-		return path
-	}
-	jsonData := func(v any) []byte {
-		t.Helper()
-		b, err := json.Marshal(v)
-		require.NoError(t, err)
-		return b
-	}
-	var empty [32]byte
-	header, err := rlp.EncodeToBytes([]any{empty, empty, [20]byte{}, bytes.Repeat([]byte{0x37}, 32), empty, empty, [256]byte{},
-		uint64(0), uint64(93), uint64(100), uint64(0), uint64(1), []byte(nil), empty, [8]byte{}, uint64(0), empty, uint64(0), uint64(0), empty})
-	require.NoError(t, err)
-	frozen := word.Keccak(header)
-	record := rootrecords.Record{Kind: rootrecords.KindSessionClosed, Progress: 1, UCTime: 1, Data: bytes.Repeat([]byte{1}, 32)}
-	record.ID = rootrecords.RecordID(0, empty, record.Kind, record.Progress, record.UCTime, record.Data)
-	pos := rootrecords.State{Epoch: 1, First: 1, Count: 1, Tip: record.ID, LastProgress: 1, LastTime: 1}
-	f := q3fixture.New(t, q3fixture.Options{Checkpoint: true, Frozen: frozen[:], SourceState: pos.Bytes(), ExtraShards: []q3fixture.ExtraShard{{Partition: 11, TypeID: 1, Validators: 1}}})
-	genesis, err := utb.BuildUnsigned(nil, utb.FromProjection(f.Old))
-	require.NoError(t, err)
-	genesisID, err := genesis.EntryID()
-	require.NoError(t, err)
-	leaf := f.Snapshot.ShardInfo[0]
-	state := checkpoint.State{Record: f.Proof.Record, FrozenParent: frozen[:], Root: f.Proof.CommitQC.LedgerCommitInfo.Hash, Partition: leaf.Partition,
-		Shard: leaf.Shard, ConfHash: leaf.ShardConfHash, IR: leaf.IR}
-	projection := f.History.Tip().Projection()
-	entry, err := checkpoint.Successor(checkpoint.Checkpoint, genesis, utb.FromProjection(projection), &state)
-	require.NoError(t, err)
-	entry.Signatures = f.Proof.Endorsement.UTB.Signatures
-	require.NoError(t, entry.VerifySuccessor(genesis))
-	entryID, err := entry.EntryID()
-	require.NoError(t, err)
-	d, err := state.Descriptor(genesisID)
-	require.NoError(t, err)
-	descriptor, err := d.Encode()
-	require.NoError(t, err)
-	sidecar, err := checkpoint.Export(checkpoint.Evidence{Descriptor: descriptor, Body: f.Body.Encode(), Commit: f.Proof, Config: f.ShardConf,
-		InputRecord: leaf.IR, TRHash: leaf.UC.TRHash, ShardTree: leaf.UC.ShardTreeCertificate, UnicityTree: leaf.UC.UnicityTreeCertificate, Header: header}, checkpoint.Limits{})
-	require.NoError(t, err)
-	genesisBytes, err := genesis.MarshalCBOR()
-	require.NoError(t, err)
-	entryBytes, err := entry.MarshalCBOR()
-	require.NoError(t, err)
-	archiveHistory, err := types.Cbor.Marshal([][]byte{genesisBytes, entryBytes})
-	require.NoError(t, err)
-	write("archive/sidecar.cbor", sidecar)
-	write("archive/history.cbor", archiveHistory)
-	genesisFile := write("genesis.cbor", genesisBytes)
-	entryFile := write("successor.cbor", entryBytes)
-	genesisTrust := write("genesis.json", jsonData(f.Old))
-	shardConf := write("evm.json", jsonData(f.ShardConf))
-	extraConf := write("extra.json", jsonData(f.ExtraConfs[0]))
-	config := f.Protocol().Identity()
-	export := func(t *testing.T, bundle q3active.Bundle, records []rootrecords.Record) {
-		t.Helper()
-		act, err := q3active.EncodeBundle(bundle)
-		require.NoError(t, err)
-		page, err := types.Cbor.Marshal(records)
-		require.NoError(t, err)
-		write("archive/activation.cbor", act)
-		write("archive/records.cbor", page)
-		_, err = runCLI(t, "root-node", "checkpoint-export", "--dir", archive, "--network", "5", "--utb-genesis-id", fmt.Sprintf("%x", genesisID),
-			"--config-id", fmt.Sprintf("%x", config), "--entry-id", fmt.Sprintf("%x", entryID), "--file", "sidecar=sidecar.cbor", "--file", "history=history.cbor",
-			"--file", "activation=activation.cbor", "--file", "record-page=records.cbor")
-		require.NoError(t, err)
-	}
-	importArchive := func(t *testing.T, target string) error {
-		t.Helper()
-		_, err := runCLI(t, "root-node", "checkpoint-import", "--network", "5", "--utb-genesis-id", fmt.Sprintf("%x", genesisID),
-			"--config-id", fmt.Sprintf("%x", config), "--confirmed-entry-id", fmt.Sprintf("%x", entryID), "--archive", archive, "--target-home", target,
-			"--genesis", genesisTrust, "--genesis-entry", genesisFile, "--history", genesisFile+","+entryFile, "--shard-conf", shardConf+","+extraConf)
-		return err
-	}
-	bundle := q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate}
-	target := filepath.Join(dir, "follower")
+	c := newCheckpointImportFixture(t)
+	f, bundle, target := c.fixture, c.bundle, filepath.Join(c.dir, "follower")
 	t.Run("missing shard", func(t *testing.T) {
 		head := *f.Snapshot
 		head.ShardInfo = head.ShardInfo[:1]
 		bad := bundle
 		bad.Snapshot = &head
-		export(t, bad, []rootrecords.Record{record})
-		require.ErrorContains(t, importArchive(t, target), "authenticate root activation")
+		c.export(t, bad, []rootrecords.Record{c.record})
+		require.ErrorContains(t, c.importHome(t, target), "authenticate root activation")
 		_, err := os.Lstat(target)
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
@@ -123,8 +37,8 @@ func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
 		head.ShardInfo[1].IR = &input
 		bad := bundle
 		bad.Snapshot = &head
-		export(t, bad, []rootrecords.Record{record})
-		require.ErrorContains(t, importArchive(t, target), "authenticate root activation")
+		c.export(t, bad, []rootrecords.Record{c.record})
+		require.ErrorContains(t, c.importHome(t, target), "authenticate root activation")
 		_, err := os.Lstat(target)
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
@@ -144,37 +58,81 @@ func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
 		head.ShardInfo[1].UC = &uc
 		bad := bundle
 		bad.Snapshot = &head
-		export(t, bad, []rootrecords.Record{record})
-		require.ErrorContains(t, importArchive(t, target), "last certificate")
+		c.export(t, bad, []rootrecords.Record{c.record})
+		require.ErrorContains(t, c.importHome(t, target), "last certificate")
 		_, err := os.Lstat(target)
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 	t.Run("wrong record prefix", func(t *testing.T) {
-		bad := record
-		bad.Data = bytes.Repeat([]byte{2}, len(record.Data))
+		bad := c.record
+		bad.Data = bytes.Repeat([]byte{2}, len(c.record.Data))
+		var empty [32]byte
 		bad.ID = rootrecords.RecordID(0, empty, bad.Kind, bad.Progress, bad.UCTime, bad.Data)
-		export(t, bundle, []rootrecords.Record{bad})
-		require.ErrorContains(t, importArchive(t, target), "record prefix differs")
+		c.export(t, bundle, []rootrecords.Record{bad})
+		require.ErrorContains(t, c.importHome(t, target), "record prefix differs")
 		_, err := os.Lstat(target)
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
-	export(t, bundle, []rootrecords.Record{record})
-	require.NoError(t, importArchive(t, target))
-	require.ErrorContains(t, importArchive(t, target), "already exists")
-	require.FileExists(t, filepath.Join(target, rootCheckpointProvenanceName))
-	db, err := storage.NewBoltStorage(filepath.Join(target, rootDBFileName))
-	require.NoError(t, err)
-	defer db.Close()
-	marker, err := db.CheckpointFollowerEntry()
-	require.NoError(t, err)
-	require.Equal(t, entryID, marker)
-	anchor, err := db.ReadEpochAnchorSafety()
-	require.NoError(t, err)
-	require.EqualValues(t, d.NextEpoch, anchor.Epoch)
-	require.Equal(t, d.HandoffRoot[:], []byte(anchor.StateRoot))
-	records, err := db.Records(0, 1)
-	require.NoError(t, err)
-	require.Equal(t, []rootrecords.Record{record}, records)
+	c.export(t, bundle, []rootrecords.Record{c.record})
+	require.NoError(t, c.importHome(t, target))
+	require.ErrorContains(t, c.importHome(t, target), "already exists")
+	c.requirePublishedHome(t, target)
+}
+
+// TestRootCheckpointImportSurvivesACrashAtEachStage kills the importer at each stage that must be safe to interrupt: while the private home is
+// staged, while the boundary's activation is written into its journal, and after it is fully written but not yet published. Every crash leaves
+// no home behind, and the retry installs the same boundary from scratch: the watermark the interrupted attempt retained does not refuse it.
+func TestRootCheckpointImportSurvivesACrashAtEachStage(t *testing.T) {
+	for _, stage := range []string{"staging", "journal", "publish"} {
+		t.Run(stage, func(t *testing.T) {
+			c := newCheckpointImportFixture(t)
+			c.export(t, c.bundle, []rootrecords.Record{c.record})
+			home := filepath.Join(c.dir, "follower")
+			crashed := errors.New("injected crash")
+			rootCheckpointFault = func(at string) {
+				if at == stage {
+					panic(crashed)
+				}
+			}
+			t.Cleanup(func() { rootCheckpointFault = nil })
+			func() {
+				defer func() { require.Equal(t, crashed, recover()) }()
+				_ = c.importHome(t, home)
+			}()
+			rootCheckpointFault = nil
+
+			// No half-published store: the home is not there, and the private directory the crash left behind is not a runnable home either.
+			_, err := os.Lstat(home)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			staged, err := filepath.Glob(filepath.Join(c.dir, ".follower.checkpoint-*"))
+			require.NoError(t, err)
+			kept := make([]string, 0, len(staged))
+			for _, path := range staged {
+				if info, err := os.Stat(path); err == nil && info.IsDir() {
+					kept = append(kept, path)
+				}
+			}
+			require.Len(t, kept, 1, "the interrupted attempt leaves its private directory behind")
+			staged = kept
+			provenance := filepath.Join(staged[0], rootCheckpointProvenanceName)
+			if stage == "publish" {
+				// the home was complete, and a complete directory nothing links to is still not a home
+				require.FileExists(t, provenance)
+			} else {
+				require.NoFileExists(t, provenance, "before the publish stage the staging directory carries no provenance")
+			}
+			linked, err := os.Readlink(home)
+			require.ErrorIs(t, err, os.ErrNotExist, "nothing links to the staging directory")
+			require.Empty(t, linked)
+
+			// The retry resumes: it stages a new home and publishes that one, leaving the interrupted copy where the crash left it.
+			require.NoError(t, c.importHome(t, home))
+			c.requirePublishedHome(t, home)
+			published, err := os.Readlink(home)
+			require.NoError(t, err)
+			require.NotEqual(t, filepath.Base(staged[0]), published, "the retry publishes its own staging directory")
+		})
+	}
 }
 
 func TestRootCheckpointWatermarkSurvivesRetry(t *testing.T) {

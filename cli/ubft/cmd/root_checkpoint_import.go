@@ -36,6 +36,19 @@ import (
 
 const rootCheckpointProvenanceName = "checkpoint-provenance.json"
 
+// rootCheckpointFault is the crash seam of the import: no build sets it, and a test sets it to make the import die at a stage that must be safe
+// to interrupt. The import publishes a home with a single no-replace symlink, so a crash leaves either the published home or a private
+// directory nothing points at.
+var rootCheckpointFault func(stage string)
+
+// faultRootCheckpoint is called at the stages a crash must be survivable at: "staging" once the private home's stores exist, "journal" while the
+// boundary's activation is written into it, and "publish" once it is complete but not yet published.
+func faultRootCheckpoint(stage string) {
+	if rootCheckpointFault != nil {
+		rootCheckpointFault(stage)
+	}
+}
+
 func rootCheckpointImportCmd(base *baseFlags) *cobra.Command {
 	var input openInput
 	var confFlags shardConfFlags
@@ -181,6 +194,7 @@ func publishRootCheckpoint(target, dir string, selection checkpoint.RootArchiveS
 		_ = os.RemoveAll(dir)
 		return err
 	}
+	faultRootCheckpoint("publish")
 	if err := os.Symlink(filepath.Base(dir), target); err != nil {
 		_ = os.RemoveAll(dir)
 		return err
@@ -325,6 +339,7 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 		return [32]byte{}, err
 	}
 	cm.SetRecordFetcher(inputs.records)
+	faultRootCheckpoint("staging")
 	return installRootArchiveActivations(ctx, root, inputs, rt, cm, entries, i.history, opened)
 }
 
@@ -367,6 +382,7 @@ func installRootArchiveActivations(ctx context.Context, root *os.Root, inputs ro
 		if err := cm.VRStore().EnsureRecordPrefix(ctx, bundle.Snapshot); err != nil {
 			return [32]byte{}, err
 		}
+		faultRootCheckpoint("journal")
 		if err := rt.Activate(ctx, bundle); err != nil {
 			return [32]byte{}, fmt.Errorf("install root activation for epoch %d: %w", epoch, err)
 		}

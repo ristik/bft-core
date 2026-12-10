@@ -1,0 +1,155 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/types"
+
+	"github.com/unicitynetwork/bft-core/core/encoding/word"
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+)
+
+// checkpointImportFixture is one exported boundary in a directory of its own, together with the two commands a test drives against it: the
+// export that fills its archive, and the import that installs a follower home from it.
+type checkpointImportFixture struct {
+	dir, archive string
+	fixture      *q3fixture.Fixture
+	entryID      [32]byte
+	descriptor   checkpoint.Descriptor
+	bundle       q3active.Bundle
+	record       rootrecords.Record
+	genesisID    string
+	configID     string
+	genesisTrust string
+	genesisFile  string
+	entryFile    string
+	shardConf    string
+	extraConf    string
+}
+
+func newCheckpointImportFixture(t *testing.T) *checkpointImportFixture {
+	t.Helper()
+	out := &checkpointImportFixture{dir: t.TempDir()}
+	out.archive = filepath.Join(out.dir, "archive")
+	require.NoError(t, os.Mkdir(out.archive, 0o700))
+	write := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(out.dir, name)
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+		return path
+	}
+	jsonData := func(v any) []byte {
+		t.Helper()
+		b, err := json.Marshal(v)
+		require.NoError(t, err)
+		return b
+	}
+	var empty [32]byte
+	header, err := rlp.EncodeToBytes([]any{empty, empty, [20]byte{}, bytes.Repeat([]byte{0x37}, 32), empty, empty, [256]byte{},
+		uint64(0), uint64(93), uint64(100), uint64(0), uint64(1), []byte(nil), empty, [8]byte{}, uint64(0), empty, uint64(0), uint64(0), empty})
+	require.NoError(t, err)
+	frozen := word.Keccak(header)
+	out.record = rootrecords.Record{Kind: rootrecords.KindSessionClosed, Progress: 1, UCTime: 1, Data: bytes.Repeat([]byte{1}, 32)}
+	out.record.ID = rootrecords.RecordID(0, empty, out.record.Kind, out.record.Progress, out.record.UCTime, out.record.Data)
+	pos := rootrecords.State{Epoch: 1, First: 1, Count: 1, Tip: out.record.ID, LastProgress: 1, LastTime: 1}
+	out.fixture = q3fixture.New(t, q3fixture.Options{Checkpoint: true, Frozen: frozen[:], SourceState: pos.Bytes(),
+		ExtraShards: []q3fixture.ExtraShard{{Partition: 11, TypeID: 1, Validators: 1}}})
+	f := out.fixture
+	genesis, err := utb.BuildUnsigned(nil, utb.FromProjection(f.Old))
+	require.NoError(t, err)
+	genesisID, err := genesis.EntryID()
+	require.NoError(t, err)
+	leaf := f.Snapshot.ShardInfo[0]
+	state := checkpoint.State{Record: f.Proof.Record, FrozenParent: frozen[:], Root: f.Proof.CommitQC.LedgerCommitInfo.Hash, Partition: leaf.Partition,
+		Shard: leaf.Shard, ConfHash: leaf.ShardConfHash, IR: leaf.IR}
+	projection := f.History.Tip().Projection()
+	entry, err := checkpoint.Successor(checkpoint.Checkpoint, genesis, utb.FromProjection(projection), &state)
+	require.NoError(t, err)
+	entry.Signatures = f.Proof.Endorsement.UTB.Signatures
+	require.NoError(t, entry.VerifySuccessor(genesis))
+	entryID, err := entry.EntryID()
+	require.NoError(t, err)
+	out.entryID = entryID
+	d, err := state.Descriptor(genesisID)
+	require.NoError(t, err)
+	out.descriptor = d
+	descriptor, err := d.Encode()
+	require.NoError(t, err)
+	sidecar, err := checkpoint.Export(checkpoint.Evidence{Descriptor: descriptor, Body: f.Body.Encode(), Commit: f.Proof, Config: f.ShardConf,
+		InputRecord: leaf.IR, TRHash: leaf.UC.TRHash, ShardTree: leaf.UC.ShardTreeCertificate, UnicityTree: leaf.UC.UnicityTreeCertificate, Header: header}, checkpoint.Limits{})
+	require.NoError(t, err)
+	genesisBytes, err := genesis.MarshalCBOR()
+	require.NoError(t, err)
+	entryBytes, err := entry.MarshalCBOR()
+	require.NoError(t, err)
+	archiveHistory, err := types.Cbor.Marshal([][]byte{genesisBytes, entryBytes})
+	require.NoError(t, err)
+	write("archive/sidecar.cbor", sidecar)
+	write("archive/history.cbor", archiveHistory)
+	out.genesisFile = write("genesis.cbor", genesisBytes)
+	out.entryFile = write("successor.cbor", entryBytes)
+	out.genesisTrust = write("genesis.json", jsonData(f.Old))
+	out.shardConf = write("evm.json", jsonData(f.ShardConf))
+	out.extraConf = write("extra.json", jsonData(f.ExtraConfs[0]))
+	out.genesisID = fmt.Sprintf("%x", genesisID)
+	out.configID = fmt.Sprintf("%x", f.Protocol().Identity())
+	out.bundle = q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate}
+	return out
+}
+
+// export fills the archive with an activation and a record page, as `root-node checkpoint-export` does: the import reads nothing else.
+func (c *checkpointImportFixture) export(t *testing.T, bundle q3active.Bundle, records []rootrecords.Record) {
+	t.Helper()
+	act, err := q3active.EncodeBundle(bundle)
+	require.NoError(t, err)
+	page, err := types.Cbor.Marshal(records)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(c.archive, "activation.cbor"), act, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(c.archive, "records.cbor"), page, 0o600))
+	_, err = runCLI(t, "root-node", "checkpoint-export", "--dir", c.archive, "--network", "5", "--utb-genesis-id", c.genesisID,
+		"--config-id", c.configID, "--entry-id", fmt.Sprintf("%x", c.entryID), "--file", "sidecar=sidecar.cbor", "--file", "history=history.cbor",
+		"--file", "activation=activation.cbor", "--file", "record-page=records.cbor")
+	require.NoError(t, err)
+}
+
+// importHome runs the importer for the exported boundary into a follower home that must not exist yet.
+func (c *checkpointImportFixture) importHome(t *testing.T, home string) error {
+	t.Helper()
+	_, err := runCLI(t, "root-node", "checkpoint-import", "--network", "5", "--utb-genesis-id", c.genesisID,
+		"--config-id", c.configID, "--confirmed-entry-id", fmt.Sprintf("%x", c.entryID), "--archive", c.archive, "--target-home", home,
+		"--genesis", c.genesisTrust, "--genesis-entry", c.genesisFile, "--history", c.genesisFile+","+c.entryFile,
+		"--shard-conf", c.shardConf+","+c.extraConf)
+	return err
+}
+
+// requirePublishedHome holds a follower home to hold exactly the verified boundary: the follower marker, the epoch anchor and the one record
+// the boundary projected.
+func (c *checkpointImportFixture) requirePublishedHome(t *testing.T, home string) {
+	t.Helper()
+	require.FileExists(t, filepath.Join(home, rootCheckpointProvenanceName))
+	db, err := storage.NewBoltStorage(filepath.Join(home, rootDBFileName))
+	require.NoError(t, err)
+	defer db.Close()
+	marker, err := db.CheckpointFollowerEntry()
+	require.NoError(t, err)
+	require.Equal(t, c.entryID, marker)
+	anchor, err := db.ReadEpochAnchorSafety()
+	require.NoError(t, err)
+	require.EqualValues(t, c.descriptor.NextEpoch, anchor.Epoch)
+	require.Equal(t, c.descriptor.HandoffRoot[:], []byte(anchor.StateRoot))
+	records, err := db.Records(0, 1)
+	require.NoError(t, err)
+	require.Equal(t, []rootrecords.Record{c.record}, records)
+}
