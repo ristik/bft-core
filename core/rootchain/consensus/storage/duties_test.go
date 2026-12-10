@@ -119,11 +119,19 @@ func TestCustodyDutyNeedsAProofForOutstandingWork(t *testing.T) {
 	records := RecordsDuty(state.Bytes(), recs)
 	require.Equal(t, DutyReconstructed, records.State)
 
-	// A retirement is no custody-bound obligation: nothing is outstanding, so no proof is needed and the duty is complete.
+	// A retired generation is custody-bound work: the retirement consumed exposures on chain, so the boundary's state names the key and
+	// the contract must prove it applied it. Without a proof the duty is missing, and the detail names what to prove.
 	got := CustodyDuty(state.Bytes(), records, nil)
-	require.Equal(t, DutyReconstructed, got.State, got.Detail)
+	require.Equal(t, DutyMissing, got.State)
+	require.Contains(t, got.Detail, "1 retired generations")
 	require.Zero(t, got.Work["pendingAcks"])
 	require.Zero(t, got.Work["closures"])
+
+	// A state that names no custody key owes nothing at all.
+	empty, err := rootrecords.DecodeState(rootrecords.NewState(1, 10).Bytes())
+	require.NoError(t, err)
+	got = CustodyDuty(empty.Bytes(), DutyStatus{Kind: DutyRecords, State: DutyReconstructed}, nil)
+	require.Equal(t, DutyReconstructed, got.State, got.Detail)
 
 	t.Run("a committed handoff awaiting its acknowledgement needs the proof", func(t *testing.T) {
 		src, err := rootrecords.DecodeState(state.Bytes())
@@ -132,7 +140,7 @@ func TestCustodyDutyNeedsAProofForOutstandingWork(t *testing.T) {
 		require.NoError(t, err)
 		got := CustodyDuty(committed.Bytes(), records, nil)
 		require.Equal(t, DutyMissing, got.State)
-		require.Contains(t, got.Detail, "record cursor and reservations")
+		require.Contains(t, got.Detail, "per-key facts")
 		require.Equal(t, uint64(1), got.Work["pendingAcks"])
 	})
 
@@ -144,21 +152,93 @@ func TestCustodyDutyNeedsAProofForOutstandingWork(t *testing.T) {
 		require.Contains(t, got.Detail, "consumed")
 	})
 
-	t.Run("a proof at the committed prefix completes it", func(t *testing.T) {
+	t.Run("a proof that covers every key completes it", func(t *testing.T) {
 		src, err := rootrecords.DecodeState(state.Bytes())
 		require.NoError(t, err)
-		got := CustodyDuty(state.Bytes(), records, &CustodyFacts{Present: true, RecordCursor: src.Count, Reservations: 2, Sessions: 1})
+		keys, err := CustodyObligationsOf(state.Bytes())
+		require.NoError(t, err)
+		facts := &CustodyFacts{Present: true, RecordCursor: src.Count, StateRoot: [32]byte{1}}
+		for _, k := range keys.Retired {
+			facts.Retired = append(facts.Retired, CustodyRetirement{CustodyKey: k, Retired: true, RefDigest: [32]byte{byte(k.ID)}})
+		}
+		got := CustodyDutyAt(state.Bytes(), records, facts, [32]byte{1}, true)
 		require.Equal(t, DutyReconstructed, got.State, got.Detail)
-		require.Equal(t, uint64(2), got.Work["reservations"])
-		require.Equal(t, uint64(1), got.Work["sessions"])
+		require.Equal(t, uint64(1), got.Work["retirements"])
+
+		// a proof at another root than the head certifies completes nothing
+		got = CustodyDutyAt(state.Bytes(), records, facts, [32]byte{2}, true)
+		require.Equal(t, DutyMissing, got.State)
+		require.Contains(t, got.Detail, "the head certifies")
+	})
+
+	t.Run("unapplied records are a range, not completeness", func(t *testing.T) {
+		src, err := rootrecords.DecodeState(state.Bytes())
+		require.NoError(t, err)
+		keys, err := CustodyObligationsOf(state.Bytes())
+		require.NoError(t, err)
+		facts := &CustodyFacts{Present: true, RecordCursor: 0}
+		for _, k := range keys.Retired {
+			facts.Retired = append(facts.Retired, CustodyRetirement{CustodyKey: k, Retired: true, RefDigest: [32]byte{byte(k.ID)}})
+		}
+		got := CustodyDuty(state.Bytes(), records, facts)
+		require.Equal(t, DutyMissing, got.State)
+		require.Equal(t, &DutyRange{From: 0, To: src.Count - 1}, got.Missing)
+		require.Contains(t, got.Detail, "applied 0 of 1")
+	})
+
+	t.Run("a key the proof does not cover is missing by name", func(t *testing.T) {
+		src, err := rootrecords.DecodeState(state.Bytes())
+		require.NoError(t, err)
+		got := CustodyDuty(state.Bytes(), records, &CustodyFacts{Present: true, RecordCursor: src.Count})
+		require.Equal(t, DutyMissing, got.State)
+		require.Contains(t, got.Detail, "no custody proof for retirement (1,1)")
+	})
+
+	t.Run("a substituted exposure chain is refused", func(t *testing.T) {
+		src, err := rootrecords.DecodeState(state.Bytes())
+		require.NoError(t, err)
+		got := CustodyDuty(state.Bytes(), records, &CustodyFacts{Present: true, RecordCursor: src.Count,
+			Retired: []CustodyRetirement{{CustodyKey: CustodyKey{ID: 1, Generation: 1}, Retired: true, RefDigest: [32]byte{9}}}})
+		require.Equal(t, DutyMissing, got.State)
+		require.Contains(t, got.Detail, "the state commits")
+	})
+
+	t.Run("a live exposure under a retired generation is refused", func(t *testing.T) {
+		src, err := rootrecords.DecodeState(state.Bytes())
+		require.NoError(t, err)
+		got := CustodyDuty(state.Bytes(), records, &CustodyFacts{Present: true, RecordCursor: src.Count,
+			Retired: []CustodyRetirement{{CustodyKey: CustodyKey{ID: 1, Generation: 1}, Retired: true, RefDigest: [32]byte{1}, LiveExposures: 2}}})
+		require.Equal(t, DutyMissing, got.State)
+		require.Contains(t, got.Detail, "live exposures")
+	})
+
+	t.Run("a resolved result whose session is still open is refused", func(t *testing.T) {
+		src, err := rootrecords.DecodeState(state.Bytes())
+		require.NoError(t, err)
+		var result [32]byte
+		result[0] = 3
+		closed, _, err := src.SessionClosed(result, 12, 2000)
+		require.NoError(t, err)
+		keys, err := CustodyObligationsOf(closed.Bytes())
+		require.NoError(t, err)
+		require.Equal(t, [][32]byte{result}, keys.Results)
+		facts := &CustodyFacts{Present: true, RecordCursor: closed.Count}
+		for _, k := range keys.Retired {
+			facts.Retired = append(facts.Retired, CustodyRetirement{CustodyKey: k, Retired: true, RefDigest: [32]byte{byte(k.ID)}})
+		}
+		facts.Results = []CustodyResult{{ResultID: result, SessionOpen: true}}
+		got := CustodyDutyAt(closed.Bytes(), DutyStatus{Kind: DutyRecords, State: DutyReconstructed}, facts, [32]byte{}, false)
+		require.Equal(t, DutyMissing, got.State)
+		require.Contains(t, got.Detail, "still holds the session")
+		facts.Results = []CustodyResult{{ResultID: result}}
+		got = CustodyDutyAt(closed.Bytes(), DutyStatus{Kind: DutyRecords, State: DutyReconstructed}, facts, [32]byte{}, false)
+		require.Equal(t, DutyReconstructed, got.State, got.Detail)
 	})
 
 	t.Run("an unproven fact set is not a proof", func(t *testing.T) {
-		src, err := rootrecords.DecodeState(state.Bytes())
+		committed, err := srcWithPending(t, state)
 		require.NoError(t, err)
-		committed, err := src.Commit(12, 2, 20, true, [32]byte{7})
-		require.NoError(t, err)
-		got := CustodyDuty(committed.Bytes(), records, &CustodyFacts{})
+		got := CustodyDuty(committed, records, &CustodyFacts{})
 		require.Equal(t, DutyMissing, got.State)
 		require.Contains(t, got.Detail, "not proven")
 	})
@@ -167,6 +247,20 @@ func TestCustodyDutyNeedsAProofForOutstandingWork(t *testing.T) {
 		got := CustodyDuty(nil, DutyStatus{Kind: DutyRecords, State: DutyReconstructed}, nil)
 		require.Equal(t, DutyReconstructed, got.State)
 	})
+}
+
+// srcWithPending commits a handoff awaiting its acknowledgement on top of state, to exercise the outstanding-obligation path.
+func srcWithPending(t *testing.T, state rootrecords.State) ([]byte, error) {
+	t.Helper()
+	src, err := rootrecords.DecodeState(state.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	committed, err := src.Commit(12, 2, 20, true, [32]byte{7})
+	if err != nil {
+		return nil, err
+	}
+	return committed.Bytes(), nil
 }
 
 func TestDutySummaryNamesEveryObserver(t *testing.T) {

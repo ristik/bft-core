@@ -110,9 +110,12 @@ type (
 		id              peer.ID
 		checkpointEntry [32]byte
 		follow          checkpointFollow
-		// dutiesMu guards custodyFacts, the certified EVM proof the checkpoint-started root reconciles its custody duty against.
+		// dutiesMu guards custodyFacts and custodyProver, the certified EVM proof the checkpoint-started root reconciles its custody duty
+		// against and the reader that produces it.
 		dutiesMu           sync.Mutex
 		custodyFacts       *storage.CustodyFacts
+		custodyProver      CustodyProver
+		custodyProvedAt    time.Time
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader

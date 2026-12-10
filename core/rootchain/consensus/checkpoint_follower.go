@@ -1,9 +1,11 @@
 package consensus
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 
@@ -54,6 +56,23 @@ type CheckpointStatus struct {
 	PeerQC          *drctypes.QuorumCert `json:"highestVerifiedPeerQc"`
 	Signing         string               `json:"signing"`
 	Duties          storage.Duties       `json:"duties"`
+	// Replay is the observer's historical backlog: observations staged from the duty replay inputs that the observer has not acknowledged
+	// yet. A staged backlog is bounded work in progress, and a duty that needs history stays backfilling until it drains.
+	Replay storage.ReplayStatus `json:"replay"`
+}
+
+// CustodyProver proves what the custody contract holds at the EVM state and block the committed head certifies: its consumed record cursor
+// and the per-key facts of every obligation the source state names. A checkpoint follower of a coupled EVM chain installs one over
+// --pos-evm-rpc; nothing else may stand in for it, because neither the operator nor a peer can assert a cursor.
+type CustodyProver interface {
+	ProveCustody(ctx context.Context, stateRoot, blockHash [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error)
+}
+
+// SetCustodyProver installs the certified-state reader the custody duty is reconciled against.
+func (x *ConsensusManager) SetCustodyProver(p CustodyProver) {
+	x.dutiesMu.Lock()
+	x.custodyProver = p
+	x.dutiesMu.Unlock()
 }
 
 // SetCustodyFacts supplies the certified EVM state proof the custody duty is reconciled against, and re-derives the report. A checkpoint
@@ -64,18 +83,76 @@ func (x *ConsensusManager) SetCustodyFacts(f *storage.CustodyFacts) {
 	x.dutiesMu.Unlock()
 }
 
+// custodyProveTimeout bounds one certified-state read, and custodyProveCooldown bounds how often a failing read is retried: a status
+// endpoint polled by an operator must not turn into a stream of eth_getProof calls.
+const (
+	custodyProveTimeout  = 5 * time.Second
+	custodyProveCooldown = 10 * time.Second
+)
+
+// custodyFactsAtHead returns the custody facts proven at the committed head's certified EVM state, proving them with the installed reader
+// when they are absent or stale. A failed read is not fatal here: the duty stays missing and the read is retried after the cooldown.
+func (x *ConsensusManager) custodyFactsAtHead(store *storage.BlockStore) *storage.CustodyFacts {
+	x.dutiesMu.Lock()
+	cached, prover := x.custodyFacts, x.custodyProver
+	x.dutiesMu.Unlock()
+	if prover == nil {
+		return cached
+	}
+	control, round := store.CommittedControl()
+	if control == nil {
+		return cached
+	}
+	stateRoot, blockHash, ok := store.CertifiedEVMState(round, control.FrozenParent)
+	if !ok || blockHash == ([32]byte{}) {
+		// Without a certified EVM block there is nothing to prove against, and a stale proof must not be presented as this head's.
+		return nil
+	}
+	if cached != nil && cached.Present && cached.StateRoot == stateRoot && cached.BlockHash == blockHash {
+		return cached
+	}
+	want, err := storage.CustodyObligationsOf(control.Pos)
+	if err != nil {
+		return nil
+	}
+	x.dutiesMu.Lock()
+	if time.Since(x.custodyProvedAt) < custodyProveCooldown {
+		x.dutiesMu.Unlock()
+		return cached
+	}
+	x.custodyProvedAt = time.Now()
+	x.dutiesMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), custodyProveTimeout)
+	defer cancel()
+	facts, err := prover.ProveCustody(ctx, stateRoot, blockHash, want)
+	if err != nil {
+		return cached
+	}
+	facts.Present, facts.StateRoot, facts.BlockHash = true, stateRoot, blockHash
+	x.SetCustodyFacts(&facts)
+	return &facts
+}
+
 // CheckpointDuties derives the completeness of every observer's duty at the committed position. It is bounded: the record prefix it
 // replays is capped at RecordsBackfillBudget and a longer log is reported as backfilling with the range still to account for.
 func (x *ConsensusManager) CheckpointDuties() storage.Duties {
-	x.dutiesMu.Lock()
-	facts := x.custodyFacts
-	x.dutiesMu.Unlock()
-	report, err := x.blockStore().Duties(facts)
+	store := x.blockStore()
+	facts := x.custodyFactsAtHead(store)
+	report, err := store.Duties(facts)
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,
 			Detail: fmt.Sprintf("deriving the duties failed: %v", err)}}}
 	}
 	return report
+}
+
+// replayStatus reports the observer's backlog without failing a status read: a store that keeps no queue has no backlog.
+func replayStatus(store *storage.BlockStore) storage.ReplayStatus {
+	status, err := store.ReplayStatus(64)
+	if err != nil {
+		return storage.ReplayStatus{}
+	}
+	return status
 }
 
 func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
@@ -105,5 +182,6 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	return CheckpointStatus{
 		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
 		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: x.CheckpointDuties(),
+		Replay: replayStatus(store),
 	}
 }

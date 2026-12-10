@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -288,4 +289,75 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 	}
 	requireFollowerAccounting(t, follower.cm, installed, h, last)
 	require.False(t, signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// proverFunc adapts a function to the manager's CustodyProver.
+type proverFunc func(ctx context.Context, stateRoot, blockHash [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error)
+
+func (f proverFunc) ProveCustody(ctx context.Context, stateRoot, blockHash [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+	return f(ctx, stateRoot, blockHash, want)
+}
+
+// dutyOf selects one observer's duty from a report.
+func dutyOf(report storage.Duties, kind storage.DutyKind) storage.DutyStatus {
+	for _, d := range report.Duties {
+		if d.Kind == kind {
+			return d
+		}
+	}
+	return storage.DutyStatus{}
+}
+
+// A checkpoint follower's custody duty is proved against the head's certified EVM state, never assumed: a substituted cursor leaves it
+// missing with the range it names, the committed cursor completes it, and an unchanged head does not re-prove.
+func TestCheckpointFollowerCustodyDutyIsProvedNotAssumed(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	reference := c.roots[0]
+	c.run()
+	require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
+	require.NoError(t, c.handoff(c.plan(nil)))
+	c.all(30*time.Second, "the incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	bundle, ok, err := reference.rt.StagedBundle(2)
+	require.NoError(t, err)
+	require.True(t, ok)
+	entry, err := reference.cm.utbStore.Entry(2)
+	require.NoError(t, err)
+	entryID, err := entry.EntryID()
+	require.NoError(t, err)
+	follower := c.openFollowOnlyRoot(t, reference, bundle, entryID)
+
+	// The proof is only meaningful against a certified EVM state; the harness chain certifies one at its boundary.
+	control, round := follower.cm.blockStore().CommittedControl()
+	require.NotNil(t, control)
+	stateRoot, blockHash, ok := follower.cm.blockStore().CertifiedEVMState(round, control.FrozenParent)
+	require.True(t, ok, "the boundary commits a certified EVM state")
+
+	var calls atomic.Int32
+	follower.cm.SetCustodyProver(proverFunc(func(_ context.Context, root, block [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+		calls.Add(1)
+		require.Equal(t, stateRoot, root, "the reader is asked for the head's certified state root")
+		require.Equal(t, blockHash, block, "and for the block that root belongs to")
+		return storage.CustodyFacts{Present: true, RecordCursor: want.Count + 1}, nil
+	}))
+	missing := dutyOf(follower.cm.CheckpointDuties(), storage.DutyCustody)
+	require.Equal(t, storage.DutyMissing, missing.State, missing.Detail)
+	require.Contains(t, missing.Detail, "consumed")
+	require.EqualValues(t, 1, calls.Load())
+
+	// The head has not moved, so the cached proof is the head's: the reader is not asked again, and the report is the same.
+	require.Equal(t, missing, dutyOf(follower.cm.CheckpointDuties(), storage.DutyCustody))
+	require.EqualValues(t, 1, calls.Load(), "an unchanged head does not re-prove")
+
+	// A proof of the committed cursor completes the duty.
+	follower.cm.SetCustodyFacts(&storage.CustodyFacts{Present: true, StateRoot: stateRoot, BlockHash: blockHash, RecordCursor: dutyWanted(t, control.Pos).Count})
+	proved := dutyOf(follower.cm.CheckpointDuties(), storage.DutyCustody)
+	require.Equal(t, storage.DutyReconstructed, proved.State, proved.Detail)
+}
+
+// dutyWanted is the custody obligation set of a committed source state.
+func dutyWanted(t *testing.T, pos []byte) storage.CustodyObligations {
+	t.Helper()
+	want, err := storage.CustodyObligationsOf(pos)
+	require.NoError(t, err)
+	return want
 }

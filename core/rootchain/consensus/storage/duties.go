@@ -77,18 +77,88 @@ type Duties struct {
 // that is still unaccounted for: the caller may derive again (the pages it already verified are the store's) or keep following.
 const RecordsBackfillBudget = 4096
 
+// CustodyKey is one custody identity generation: the (id, generation) key of a retirement marker and of its exposure chain. Holder is the
+// holder scope of a validator-registry generation (0 for a custody-scoped retirement, and for every pre-VR state).
+type CustodyKey struct {
+	Holder         uint8
+	ID, Generation uint64
+}
+
+// The custody layouts a proof can be read from. A P85 deployment keeps custody's own contract (the cursor, the exposure chains and the
+// session table); a validator-registry deployment keeps the record log on its SealRegistry instead, where the cursor is the sealed record
+// count and a retirement is the v2 dedup key. The reconciliation keeps them apart: a proof says which contract it was read from.
+const (
+	CustodyLayoutP85      = "custody"
+	CustodyLayoutRegistry = "registry"
+)
+
+// CustodyObligations names what the committed source state commits and a custody proof must cover: the record log's cursor ceiling, the
+// retired generations and the resolved Election results. Custody's tables are mappings, and an inclusion proof covers only its own keys,
+// so the committed state is the enumeration: what it does not name is not custody's work at this boundary.
+type CustodyObligations struct {
+	// Count is the record log's committed count, the value the proven cursor is judged against.
+	Count   uint64
+	Retired []CustodyKey
+	Results [][32]byte
+}
+
+// Keys is the number of per-key proofs the obligations need; a prover bounds its witness by it.
+func (o CustodyObligations) Keys() int { return len(o.Retired) + len(o.Results) }
+
+// CustodyObligationsOf decodes the committed source state into the custody keys a proof must cover.
+func CustodyObligationsOf(pos []byte) (CustodyObligations, error) {
+	var out CustodyObligations
+	if len(pos) == 0 {
+		return out, nil
+	}
+	src, err := rootrecords.DecodeState(pos)
+	if err != nil {
+		return out, fmt.Errorf("the committed source state does not decode: %w", err)
+	}
+	out.Count = src.Count
+	for _, r := range src.Retired {
+		out.Retired = append(out.Retired, CustodyKey{ID: r.ID, Generation: r.Generation})
+	}
+	for _, h := range src.HolderRetired {
+		out.Retired = append(out.Retired, CustodyKey{Holder: h.Holder, ID: h.ID, Generation: h.Generation})
+	}
+	out.Results = append(out.Results, src.Resolved...)
+	return out, nil
+}
+
 // CustodyFacts is what a certified EVM state root proves of the custody contract, for the reconciliation of the root's custody-bound
-// obligations. Absent (Present false) the duty cannot be reconciled: a peer's or an operator's assertion is no proof.
+// obligations. Absent (Present false) the duty cannot be reconciled: a peer's or an operator's assertion is no proof. A cursor alone is
+// not enough either: with obligations carried by the state the proof must cover each of their keys, because the contract's tables are
+// mappings and one inclusion proof says nothing about the keys it does not cover.
 type CustodyFacts struct {
 	Present bool
-	// StateRoot is the certified EVM state root the facts were proven at, and BlockHash the certified block they belong to.
+	// Layout names the contract the facts were read from (CustodyLayoutP85 or CustodyLayoutRegistry). Empty is a P85 custody proof.
+	Layout string `json:",omitempty"`
+	// StateRoot is the certified EVM state root the facts were proven at, and BlockHash the certified block they belong to. A proof at
+	// an older state root than the head's is a stale proof, and the duty stays missing.
 	StateRoot [32]byte
 	BlockHash [32]byte
 	// RecordCursor is the record index custody has consumed: every record below it has been applied on chain.
 	RecordCursor uint64
-	// Reservations is the number of exposures custody holds for the live assignment, and Sessions the number of open sessions its own
-	// table names.
-	Reservations, Sessions uint64
+	// Retired are the proven facts of each retired generation, and Results those of each resolved result. A key the proof does not
+	// cover is a key the duty is missing.
+	Retired []CustodyRetirement
+	Results []CustodyResult
+}
+
+// CustodyRetirement is what the contract proves of one retired generation: that the retirement is applied on chain (Retired), its exposure
+// chain digest and that no live exposure remains.
+type CustodyRetirement struct {
+	CustodyKey
+	Retired       bool
+	RefDigest     [32]byte
+	LiveExposures uint64
+}
+
+// CustodyResult is what custody proves of one resolved Election result: its session is no longer open.
+type CustodyResult struct {
+	ResultID    [32]byte
+	SessionOpen bool
 }
 
 // Duties derives the completeness of every observer's duty at the store's committed position and stages what it can from the store: the
@@ -106,8 +176,33 @@ func (x *BlockStore) Duties(custody *CustodyFacts) (Duties, error) {
 		return report, fmt.Errorf("reading the record log: %w", err)
 	}
 	records := RecordsDuty(control.Pos, page)
-	report.Duties = []DutyStatus{records, VRDuty(control.VR), CustodyDuty(control.Pos, records, custody)}
+	head, _, headKnown := x.CertifiedEVMState(round, control.FrozenParent)
+	report.Duties = []DutyStatus{records, VRDuty(control.VR), CustodyDutyAt(control.Pos, records, custody, head, headKnown)}
 	return report, nil
+}
+
+// CertifiedEVMState is the state and block the committed head certifies for its coupled EVM shard: the input record's Hash is the EVM state
+// root and its BlockHash the EVM block, both authenticated as part of the head's shard state. A proof of custody is only worth what it says
+// at this root, and only when it was read at this block. ok is false when the round has no sole certified EVM shard (a generation not
+// coupled to an EVM chain).
+func (x *BlockStore) CertifiedEVMState(round uint64, frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
+	key, err := x.CertifiedEVMShardAt(round, frozenParent)
+	if err != nil {
+		return stateRoot, blockHash, false
+	}
+	committed := x.tree().Root()
+	if committed == nil {
+		return stateRoot, blockHash, false
+	}
+	si, found := committed.ShardState.States[key]
+	if !found || si.IR == nil || len(si.IR.Hash) != 32 {
+		return stateRoot, blockHash, false
+	}
+	copy(stateRoot[:], si.IR.Hash)
+	if len(si.IR.BlockHash) == 32 {
+		copy(blockHash[:], si.IR.BlockHash)
+	}
+	return stateRoot, blockHash, true
 }
 
 // recordsDuty replays the retained record prefix against the committed source state. The state is authenticated by the control digest; the
@@ -197,10 +292,19 @@ func VRDuty(raw []byte) DutyStatus {
 }
 
 // custodyDuty reconciles the root's custody-bound obligations (the handoffs awaiting their EVM acknowledgement and the closed epochs
-// awaiting liability closure, both committed by the state) against what the custody contract proves. With no outstanding obligation there is
-// nothing to reconcile. With one, a proof at a certified state root is required: the contract's record cursor must have consumed exactly the
-// records the prefix carries, so an unapplied record or a substituted cursor is refused instead of assumed.
+// awaiting liability closure, both committed by the state) against what the custody contract proves. With no outstanding obligation and no
+// retired generation or resolved result there is nothing to reconcile. Otherwise a proof at the certified EVM state root of the head is
+// required, and it must cover every key the state commits: the cursor must have consumed exactly the records the state commits (so an
+// unapplied record or a substituted cursor is refused instead of assumed), every retired generation must show its own exposure chain with
+// no live exposure left, and every resolved result must show its session closed.
 func CustodyDuty(pos []byte, status DutyStatus, custody *CustodyFacts) DutyStatus {
+	return CustodyDutyAt(pos, status, custody, [32]byte{}, false)
+}
+
+// CustodyDutyAt is CustodyDuty with the certified EVM state root of the head the duty is derived at: a proof at any other root is stale
+// and completes nothing. headKnown false means the store cannot name the head's EVM state root (a generation whose shards are not coupled
+// to an EVM chain), and then the root check is skipped.
+func CustodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [32]byte, headKnown bool) DutyStatus {
 	duty := DutyStatus{Kind: DutyCustody}
 	if len(pos) == 0 {
 		duty.State, duty.Detail = DutyReconstructed, "the generation projects no custody-bound source state"
@@ -211,16 +315,18 @@ func CustodyDuty(pos []byte, status DutyStatus, custody *CustodyFacts) DutyStatu
 		duty.State, duty.Detail = DutyMissing, "the committed source state does not decode"
 		return duty
 	}
+	keys, _ := CustodyObligationsOf(pos) // src decoded above, so this cannot fail
 	outstanding := uint64(len(src.Pending) + len(src.Awaiting))
-	duty.Work = map[string]uint64{"pendingAcks": uint64(len(src.Pending)), "closures": uint64(len(src.Awaiting))}
+	duty.Work = map[string]uint64{"pendingAcks": uint64(len(src.Pending)), "closures": uint64(len(src.Awaiting)),
+		"retirements": uint64(len(keys.Retired)), "resolvedElections": uint64(len(keys.Results))}
 	if custody == nil {
-		if outstanding == 0 {
+		if outstanding == 0 && keys.Keys() == 0 {
 			duty.State = DutyReconstructed
 			duty.Detail = "nothing outstanding at the boundary; no custody proof is needed"
 			return duty
 		}
 		duty.State = DutyMissing
-		duty.Detail = fmt.Sprintf("custody's record cursor and reservations at the certified state root of the boundary: %d obligations outstanding", outstanding)
+		duty.Detail = fmt.Sprintf("custody's record cursor and per-key facts at the certified state root of the head: %d obligations, %d retired generations and %d resolved results to prove", outstanding, len(keys.Retired), len(keys.Results))
 		return duty
 	}
 	if !custody.Present {
@@ -229,9 +335,21 @@ func CustodyDuty(pos []byte, status DutyStatus, custody *CustodyFacts) DutyStatu
 		return duty
 	}
 	duty.Detail = fmt.Sprintf("custody has consumed %d records at state root %x", custody.RecordCursor, custody.StateRoot)
+	if headKnown && custody.StateRoot != head {
+		duty.State = DutyMissing
+		duty.Detail = fmt.Sprintf("the proof is at state root %x, the head certifies %x", custody.StateRoot, head)
+		return duty
+	}
 	if custody.RecordCursor > src.Count {
 		duty.State = DutyMissing
-		duty.Detail = fmt.Sprintf("custody consumed %d records of a prefix that commits %d", custody.RecordCursor, src.Count)
+		duty.Detail = fmt.Sprintf("custody consumed %d records of a log that commits %d", custody.RecordCursor, src.Count)
+		return duty
+	}
+	if custody.RecordCursor < src.Count {
+		// Unapplied records: the log commits more than the contract has consumed. The range names exactly which.
+		duty.State = DutyMissing
+		duty.Missing = &DutyRange{From: custody.RecordCursor, To: src.Count - 1}
+		duty.Detail = fmt.Sprintf("custody has applied %d of %d records", custody.RecordCursor, src.Count)
 		return duty
 	}
 	if status.State != DutyReconstructed {
@@ -239,9 +357,72 @@ func CustodyDuty(pos []byte, status DutyStatus, custody *CustodyFacts) DutyStatu
 		duty.Detail += fmt.Sprintf("; the record prefix is %s", status.State)
 		return duty
 	}
-	if base := duty.Work; base != nil {
-		base["reservations"] = custody.Reservations
-		base["sessions"] = custody.Sessions
+	registryLayout := custody.Layout == CustodyLayoutRegistry
+	proven := map[CustodyKey]CustodyRetirement{}
+	for _, r := range custody.Retired {
+		proven[CustodyKey{Holder: r.Holder, ID: r.ID, Generation: r.Generation}] = r
+	}
+	for _, want := range keys.Retired {
+		got, ok := proven[want]
+		if !ok {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("no custody proof for retirement (%d,%d)", want.ID, want.Generation)
+			return duty
+		}
+		if !got.Retired {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("the contract has not applied the retirement of (%d,%d)", want.ID, want.Generation)
+			return duty
+		}
+		if registryLayout {
+			// The SealRegistry proves the retirement by its v2 dedup key; the exposure digest stays in the record log, which the records
+			// duty already verifies, so there is nothing further to compare here.
+			continue
+		}
+		var committed [32]byte
+		for _, r := range src.Retired {
+			if r.ID == want.ID && r.Generation == want.Generation {
+				committed = r.RefDigest
+			}
+		}
+		for _, r := range src.HolderRetired {
+			if r.ID == want.ID && r.Generation == want.Generation {
+				committed = r.RefDigest
+			}
+		}
+		if got.RefDigest != committed {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("custody proves exposure chain %x for (%d,%d), the state commits %x", got.RefDigest, want.ID, want.Generation, committed)
+			return duty
+		}
+		if got.LiveExposures != 0 {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("custody still holds %d live exposures for the retired (%d,%d)", got.LiveExposures, want.ID, want.Generation)
+			return duty
+		}
+	}
+	if registryLayout {
+		// A resolved result in a validator-registry generation is a record of the log, and the proven cursor is what says the log was
+		// applied; the SealRegistry keeps no per-result session to prove.
+		duty.State = DutyReconstructed
+		return duty
+	}
+	sessions := map[[32]byte]CustodyResult{}
+	for _, r := range custody.Results {
+		sessions[r.ResultID] = r
+	}
+	for _, want := range keys.Results {
+		got, ok := sessions[want]
+		if !ok {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("no custody proof for the resolved result %x", want)
+			return duty
+		}
+		if got.SessionOpen {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("custody still holds the session of the resolved result %x open", want)
+			return duty
+		}
 	}
 	duty.State = DutyReconstructed
 	return duty

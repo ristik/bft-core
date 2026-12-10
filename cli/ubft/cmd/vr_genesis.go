@@ -17,6 +17,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/spf13/cobra"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
@@ -1561,7 +1562,7 @@ func newVRGenesisVerifyCmd() *cobra.Command {
 // VR-mode root without it). The VR handoff wiring also installs the committed schedule (VT-07a)
 // used for RuleSupport.
 func enableVRServices(cm *consensus.ConsensusManager, orchestration *partitions.Orchestration, trustBases posclosure.TrustBases, tb *types.RootTrustBaseV1,
-	shardConfs []*types.PartitionDescriptionRecord, path string, standingRequired bool) error {
+	shardConfs []*types.PartitionDescriptionRecord, path string, standingRequired bool, evmRPC string) error {
 	dep, pins, err := loadVRRootDeployment(path, uint64(tb.NetworkID), shardConfs)
 	if err != nil {
 		return err
@@ -1576,6 +1577,15 @@ func enableVRServices(cm *consensus.ConsensusManager, orchestration *partitions.
 	authority := posclosure.New(posclosure.History{Partition: conf.PartitionID, Shard: conf.ShardID, TrustBases: trustBases, Orchestration: poshistory.OrchestrationHistory{Orchestration: orchestration}})
 	domain := storage.PosDeployment{RootNetwork: dep.RootNetwork,
 		Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}}
+	if cm.IsCheckpointFollower() && evmRPC != "" {
+		// A validator-registry generation keeps its record log on the SealRegistry: the follower proves the sealed count and the retirement
+		// markers at the exact EVM block its committed head certifies, never from an assertion.
+		client, dialErr := rpc.Dial(evmRPC)
+		if dialErr != nil {
+			return errors.Join(ErrVRGenesis, dialErr)
+		}
+		cm.SetCustodyProver(vrstate.RPCCustodyProver{Client: client, Pins: pins})
+	}
 	cm.SetPosServices(&storage.PosServices{
 		Deployment: domain,
 		Authority:  authority,
