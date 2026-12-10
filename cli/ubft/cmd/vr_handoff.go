@@ -75,9 +75,12 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 	if err != nil {
 		return nil, err
 	}
-	member, err := vrMemberConfig(home, evmKeys, authority...)
-	if err != nil {
-		return nil, err
+	var member *vrroot.VRMemberConfig
+	if !cm.IsCheckpointFollower() {
+		member, err = vrMemberConfig(home, evmKeys, authority...)
+		if err != nil {
+			return nil, err
+		}
 	}
 	shard, err := vrShardSink(shardRPC)
 	if err != nil {
@@ -91,7 +94,9 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 	if len(authority) > 0 {
 		authoritySocket = authority[0].Socket
 	}
-	member.ShardDuty = vrShardDuty(ctx, shardRPC, authoritySocket, shardReplayedOf(evm, evmConf, "", ""))
+	if member != nil {
+		member.ShardDuty = vrShardDuty(ctx, shardRPC, authoritySocket, shardReplayedOf(evm, evmConf, "", ""))
+	}
 	reader := vrschedule.RPC{Client: client, Pins: pins, StandingConsent: dep.StandingConsent}
 	var opener vrschedule.Opener
 	if host != nil {

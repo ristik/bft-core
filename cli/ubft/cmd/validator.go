@@ -382,18 +382,21 @@ type validatorKeys struct {
 
 // readTransportKeyConf reads a node key file for its transport (libp2p authentication) key only.
 func readTransportKeyConf(path string) (*KeyConf, error) {
-	var kc KeyConf
+	var conf struct {
+		AuthKey Key `json:"authKey"`
+	}
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(raw, &kc); err != nil {
+	if err := json.Unmarshal(raw, &conf); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	kc := &KeyConf{AuthKey: conf.AuthKey}
 	if _, err := kc.NodeID(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &KeyConf{AuthKey: kc.AuthKey}, nil
+	return kc, nil
 }
 
 func readKeyConf(path string) (*KeyConf, error) {

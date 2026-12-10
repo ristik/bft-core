@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
 
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
@@ -281,7 +282,28 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return err
 		}
 	}
-	keyConf, err := flags.loadKeyConf(flags.baseFlags, false)
+	rootStore, err := storage.NewBoltStorage(flags.PathWithDefault(flags.RootDBFile, rootDBFileName))
+	if err != nil {
+		return err
+	}
+	defer rootStore.Close()
+	checkpointEntry, err := rootStore.CheckpointFollowerEntry()
+	if err != nil {
+		return err
+	}
+	checkpointFollower := checkpointEntry != ([32]byte{})
+	var keyConf *KeyConf
+	if checkpointFollower {
+		if !flags.HandoffProfile || !flags.Q3Lane || !flags.InProcessSwitch || flags.UTBGenesisFile == "" {
+			return errors.New("checkpoint follower requires profile 3, Q3, in-process epoch switching and UTB genesis")
+		}
+		if flags.VRMemberEVMKeys != "" || flags.VRShardRPC != "" || !flags.VRMemberAuthority.empty() {
+			return consensus.ErrCheckpointSigningDisabled
+		}
+		keyConf, err = readTransportKeyConf(flags.PathWithDefault(flags.KeyConfFile, keyConfFileName))
+	} else {
+		keyConf, err = flags.loadKeyConf(flags.baseFlags, false)
+	}
 	if err != nil {
 		return err
 	}
@@ -309,11 +331,6 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return err
 	}
 	defer stopShardGate()
-
-	rootStore, err := storage.NewBoltStorage(flags.PathWithDefault(flags.RootDBFile, rootDBFileName))
-	if err != nil {
-		return err
-	}
 
 	trustBases, err := flags.loadTrustBases(flags.baseFlags)
 	if err != nil {
@@ -379,9 +396,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		}
 	}
 
-	signer, err := keyConf.Signer()
-	if err != nil {
-		return err
+	var signer abcrypto.Signer
+	if !checkpointFollower {
+		signer, err = keyConf.Signer()
+		if err != nil {
+			return err
+		}
 	}
 
 	libp2pNet, err := network.NewLibP2RootConsensusNetwork(host, flags.MaxRequests, defaultNetworkTimeout, obs)
@@ -401,7 +421,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if flags.TargetBlockInterval != 0 {
 		options = append(options, consensus.WithTargetBlockInterval(flags.TargetBlockInterval))
 	}
-	options = append(options, consensus.WithVRAutoRecovery(flags.VRRecoveryAfter))
+	if !checkpointFollower {
+		options = append(options, consensus.WithVRAutoRecovery(flags.VRRecoveryAfter))
+	}
 	if protocol.Derived() && flags.PosDeploymentFile != "" {
 		return fmt.Errorf("%w: revision 4 requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
 	}
@@ -475,7 +497,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	// startup. A trust base outside its fixed profile cannot serve it: say so and run
 	// without, so replacement shard validators stay unready rather than the root failing.
 	frontierServing := false
-	if profileErr := consensus.ValidateFrontierProfile(trustBase); profileErr != nil {
+	if checkpointFollower {
+		log.Info("signing disabled for checkpoint follower", "entryId", hex.EncodeToString(checkpointEntry[:]), "duties", "not reconstructed")
+	} else if profileErr := consensus.ValidateFrontierProfile(trustBase); profileErr != nil {
 		log.Warn("root frontier service disabled: the trust base is outside the bootstrap-freshness profile", "error", profileErr)
 	} else if signerErr := consensus.ValidateFrontierSigner(trustBase, nodeID.String(), signer); signerErr != nil {
 		// A root that joined at a successor epoch is not in the first trust base the service is pinned to.
@@ -608,6 +632,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if q3rt != nil {
 		if err = attachRootQ3(ctx, q3rt, cm, flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName)); err != nil {
 			return err
+		}
+		if checkpointFollower && (q3rt.ActiveEpoch() < 2 || q3rt.ActiveEpoch() != cm.InstalledRootEpoch()) {
+			return errors.New("checkpoint follower has no completed activation")
 		}
 		server, srvErr := q3delivery.NewServer(q3BundleProvider{cm: cm, rt: q3rt})
 		if srvErr != nil {
@@ -751,6 +778,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler(flags.HandoffProfile, trustBaseStore.Store))
 		mux.HandleFunc("GET /api/v1/trustbases", getTrustBaseHandler(trustBaseStore, obs))
 		mux.HandleFunc("GET /api/v1/roundInfo", getRoundInfoHandler(cm.GetState, obs))
+		if checkpointFollower {
+			mux.HandleFunc("POST /api/v1/checkpoint/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {
+				return cm.CheckpointStatus(), nil
+			}))
+		}
 		if committee != nil {
 			mux.HandleFunc("POST /api/v1/committee", q3Endpoint(func(context.Context, json.RawMessage) (any, error) { return committee.status(), nil }))
 		}
