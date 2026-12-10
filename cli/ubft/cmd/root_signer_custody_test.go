@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -455,6 +456,38 @@ func TestOpenSignerCustodyRefusesAKeyInKeyConf(t *testing.T) {
 }
 
 var _ = crypto.SHA256
+
+// Review #1585 P3-2: an operator command that holds the custody files while the root starts delays the start, it does not fail it; a holder
+// that keeps them is still refused once the wait is over.
+func TestOpenSignerCustodyWaitsForAShortHolder(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	dst := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	pkg := filepath.Join(t.TempDir(), "pkg")
+	_, err := export(t, g, old, custodyDest(t, dst), pkg)
+	require.NoError(t, err)
+	_, err = custody(t, dst, "import", "--utb-genesis-id", g.id, "--package", pkg)
+	require.NoError(t, err)
+	base := &baseFlags{HomeDir: dst}
+	hold := func(d time.Duration) {
+		db, err := bbolt.Open(filepath.Join(dst, signerjournal.FenceFile), 0o600, nil)
+		require.NoError(t, err)
+		go func() { time.Sleep(d); _ = db.Close() }()
+	}
+
+	hold(1500 * time.Millisecond) // longer than the files' own one-second lock wait
+	j, err := openSignerCustody(base, "", keys, 5, g.id)
+	require.NoError(t, err)
+	require.NoError(t, j.Close())
+
+	wait := custodyOpenWait
+	custodyOpenWait = 500 * time.Millisecond
+	t.Cleanup(func() { custodyOpenWait = wait })
+	hold(4 * time.Second)
+	_, err = openSignerCustody(base, "", keys, 5, g.id)
+	require.ErrorIs(t, err, signerjournal.ErrLocked)
+}
 
 // Review round 2, P2-B: an ordinary store is exported only when it is this generation's current store of the key.
 func TestAuthoritativeStore(t *testing.T) {

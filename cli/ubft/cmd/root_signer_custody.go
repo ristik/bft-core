@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -786,5 +787,18 @@ func openSignerCustody(base *baseFlags, keyConfFile string, keyConf *KeyConf, ne
 		return nil, err
 	}
 	dir := filepath.Dir(base.PathWithDefault("", signerjournal.FileName))
-	return signerjournal.Open(dir, signerjournal.Binding{Network: network, Generation: generation, NodeID: nodeID.String()})
+	binding := signerjournal.Binding{Network: network, Generation: generation, NodeID: nodeID.String()}
+	// an operator command (status, gate) holds the files for a moment: a root that starts meanwhile waits for it, within custodyOpenWait. A
+	// root that holds them is still refused, once the wait is over.
+	deadline := time.Now().Add(custodyOpenWait)
+	for {
+		j, err := signerjournal.Open(dir, binding)
+		if !errors.Is(err, signerjournal.ErrLocked) || !time.Now().Before(deadline) {
+			return j, err
+		}
+		time.Sleep(custodyOpenRetry)
+	}
 }
+
+// custodyOpenWait bounds how long a starting root waits for an operator command that holds its signer custody files.
+var custodyOpenWait, custodyOpenRetry = 15 * time.Second, 250 * time.Millisecond
