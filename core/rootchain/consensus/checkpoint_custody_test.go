@@ -366,3 +366,16 @@ func mustCbor(t *testing.T, v any) []byte {
 	require.NoError(t, err)
 	return raw
 }
+
+// A qualified checkpoint voter takes part in automatic exact recovery (review P2): with signer custody the option is accepted, and the
+// recovery's statements are signed through the gate like every other; without custody it stays refused.
+func TestCheckpointCustodyTakesPartInAutomaticRecovery(t *testing.T) {
+	opt := func(opts ...Option) *Optional {
+		o, err := LoadConf(opts)
+		require.NoError(t, err)
+		return o
+	}
+	require.ErrorIs(t, checkpointSigningConfig(nil, opt(WithVRAutoRecovery(10))), ErrCheckpointSigningDisabled)
+	require.NoError(t, checkpointSigningConfig(nil, opt(WithVRAutoRecovery(10), WithCheckpointCustody(CheckpointCustody{Journal: &signerjournal.Journal{}}))))
+	require.NoError(t, checkpointSigningConfig(nil, opt()))
+}

@@ -290,9 +290,8 @@ func NewConsensusManager(
 		}
 	}
 	if checkpointEntry != ([32]byte{}) {
-		// a root with signer custody takes part in automatic exact recovery: its signatures pass the same gate as every other
-		if signer != nil || optional.FrontierSigning || (optional.VRAutoRecoveryAfter != 0 && optional.Custody == nil) {
-			return nil, ErrCheckpointSigningDisabled
+		if err := checkpointSigningConfig(signer, optional); err != nil {
+			return nil, err
 		}
 		if optional.Custody != nil && transferredTo != ([32]byte{}) {
 			return nil, storage.ErrSignerTransferred
@@ -3185,4 +3184,14 @@ func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg, target *dr
 			}
 			return x.recoveryVerifier(bs)
 		})
+}
+
+// checkpointSigningConfig refuses a checkpoint-started root any signing that does not pass its voting gate: a key of its own, frontier
+// signing, or automatic recovery without signer custody. A root with signer custody takes part in automatic exact recovery: the recovery's
+// proposals and votes are the ordinary ones, signed through the same gate as every other.
+func checkpointSigningConfig(signer abcrypto.Signer, optional *Optional) error {
+	if signer != nil || optional.FrontierSigning || (optional.VRAutoRecoveryAfter != 0 && optional.Custody == nil) {
+		return ErrCheckpointSigningDisabled
+	}
+	return nil
 }
