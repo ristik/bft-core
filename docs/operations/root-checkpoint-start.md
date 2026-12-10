@@ -84,7 +84,8 @@ how often that has happened. The gap is written to the store, so it survives a r
 record is committed together with the head it describes, in one transaction, so a crash cannot leave a head durable without it: either both
 are there or the recovery failed.
 
-Restart from the same home to reopen the store and recover its install journal. There is no flag that enables voting from this store.
+Restart from the same home to reopen the store and recover its install journal. Voting from this store needs signer custody: see
+[Root signer custody](root-signer-custody.md). Production builds permit it in no generation.
 
 ## Limitations of this release
 

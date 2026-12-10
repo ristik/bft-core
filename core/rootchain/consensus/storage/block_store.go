@@ -863,6 +863,9 @@ func (x *BlockStore) CommittedHandoffPosition() (epoch, attempt uint64, ok bool)
 	return 0, 0, false
 }
 
+// RetainedQCs lists every certificate the store's block tree holds.
+func (x *BlockStore) RetainedQCs() []*rctypes.QuorumCert { return x.tree().RetainedQCs() }
+
 func (x *BlockStore) GetHighQc() *rctypes.QuorumCert {
 	return x.tree().HighQc()
 }

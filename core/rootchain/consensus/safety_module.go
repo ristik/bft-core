@@ -65,6 +65,8 @@ type (
 		// fence refuses every signature while the manager switches epoch in process, and every signature of an epoch below the one it
 		// switched into (#1086); nil signs as before
 		fence func(epoch uint64) error
+		// voting is the checkpoint-voting gate of a checkpoint-started root (nil for every other root): every signing path passes it
+		voting *votingGate
 	}
 
 	// ActivationGate is the verified history's signer admission (q3active.Runtime). It refuses an epoch the history does not hold
@@ -213,10 +215,22 @@ func (s *SafetyModule) member(epoch uint64) error {
 	if _, disabled := s.signer.(checkpointFollowerSigner); disabled {
 		return ErrCheckpointSigningDisabled
 	}
+	if s.voting != nil {
+		// the gate checks the installed roster itself, with the exact key, before anything else of the module is consulted
+		return s.voting.admitVote(epoch)
+	}
+	if _, custody := s.signer.(*custodySigner); custody {
+		return ErrCheckpointVotingClosed // a custody signer without its gate is a wiring fault: fail closed
+	}
 	if s.members == nil {
 		return nil
 	}
 	return s.members.Member(epoch)
+}
+
+// withVotingGate puts the checkpoint-voting gate in front of every signature the module makes.
+func withVotingGate(g *votingGate) SafetyOption {
+	return func(s *SafetyModule) { s.voting = g }
 }
 
 // WithSigningFence puts the manager's in-process epoch switch in front of every signature the module makes (#1086): a vote, a timeout
@@ -635,6 +649,12 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 	if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
 		return nil, fmt.Errorf("persisting voting rounds: %w", err)
 	}
+	if l, ok := s.storage.(lockRecorder); ok {
+		// the certificate the vote locks on, kept with the key's signing history
+		if err := l.RecordLock(block.Epoch, block.Qc); err != nil {
+			return nil, fmt.Errorf("persisting the lock certificate: %w", err)
+		}
+	}
 	return voteMsg, nil
 }
 
@@ -714,6 +734,12 @@ func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.Blo
 	}
 	if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
 		return nil, fmt.Errorf("persisting voting rounds: %w", err)
+	}
+	if l, ok := s.storage.(lockRecorder); ok {
+		// the certificate the vote locks on, kept with the key's signing history
+		if err := l.RecordLock(block.Epoch, block.Qc); err != nil {
+			return nil, fmt.Errorf("persisting the lock certificate: %w", err)
+		}
 	}
 	return voteMsg, nil
 }

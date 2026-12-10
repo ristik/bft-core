@@ -85,6 +85,9 @@ type VRMemberConfig struct {
 	Hold      func() bool // development test hook: true holds the readiness back (see vrschedule.MemberConfig.Hold)
 	// ShardDuty says why the paired shard node cannot vote (see vrschedule.MemberConfig.ShardDuty)
 	ShardDuty func(evmNodeID string) error
+	// Custody, when set, issues the member's readiness and support commitments instead of VRHandoffConfig.Signer: a checkpoint-started root's
+	// signer custody, which issues them only while its readiness prerequisites hold
+	Custody vrschedule.ReadinessCustody
 }
 
 type Coordinator struct {
@@ -199,7 +202,21 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 	v := &Coordinator{root: x, hashAlgorithm: x.VRHashAlgorithm(), cfg: cfg, obsWake: make(chan struct{}, 1), obsq: func() storage.ObservationQueue { return x.VRStore() }, prefetch: make(chan vrschedule.CertifiedEVM, 64),
 		observer: &vrschedule.Observer{Reader: cfg.Reader, Sources: cfg.Intents.Sources, Outputs: cfg.Intents.Outputs, Log: cfg.Log,
 			OnPending: func(a []rules.Activation) { x.VRObservePending(a, x.InstalledRootEpoch()) }}}
-	v.svc = vrschedule.NewService(vrschedule.ServiceConfig{Self: x.VRNodeID().String(), Signer: cfg.Signer, Log: cfg.Log, Send: func(m vrschedule.Message) { v.send(ctx, m) },
+	if x.SignerCustody() {
+		// a root key in signer custody signs only through its typed operations: the service's assembly and miss statements through the
+		// endorser, the member's readiness and commitments through the custody; a signer passed in is never used
+		cfg.Signer = x.VREndorser()
+		if cfg.Member != nil {
+			cfg.Member.Custody = custodyReadiness{x}
+		}
+	} else if cfg.Member != nil && cfg.Member.Custody != nil {
+		return nil, errors.New("vrroot: member custody without signer custody")
+	}
+	var ownReadiness func(handoffview.Readiness)
+	if x.SignerCustody() {
+		ownReadiness = x.NoteOwnReadiness
+	}
+	v.svc = vrschedule.NewService(vrschedule.ServiceConfig{Self: x.VRNodeID().String(), Signer: cfg.Signer, OwnReadiness: ownReadiness, Log: cfg.Log, Send: func(m vrschedule.Message) { v.send(ctx, m) },
 		SendMiss: func(ms []vrschedule.MissMessage) { v.sendMisses(ctx, ms) }, LeaderState: leaderState,
 		VerifyPrepareWitness: func(raw []byte, root [32]byte, result vrword.Word) error {
 			_, err := vrstate.VerifyOutput(raw, root, cfg.Intents.Pins, result)
@@ -232,7 +249,11 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		}
 	}
 	if cfg.Member != nil {
-		m, err := vrschedule.NewMember(v.svc, vrschedule.MemberConfig{Self: x.VRNodeID().String(), RootSigner: cfg.Signer, EVMSigner: cfg.Member.EVMSigner, EVMPoP: cfg.Member.EVMPoP,
+		rootSigner := cfg.Signer
+		if cfg.Member.Custody != nil {
+			rootSigner = nil
+		}
+		m, err := vrschedule.NewMember(v.svc, vrschedule.MemberConfig{Self: x.VRNodeID().String(), RootSigner: rootSigner, Custody: cfg.Member.Custody, EVMSigner: cfg.Member.EVMSigner, EVMPoP: cfg.Member.EVMPoP,
 			Path: cfg.Member.Path, Send: func(m vrschedule.Message) { v.send(ctx, m) }, Supports: cfg.Member.Supports, Hold: cfg.Member.Hold, ShardDuty: cfg.Member.ShardDuty, EVMNodeID: cfg.Member.EVMNodeID, Stage: v.stageVRCandidate, Log: cfg.Log})
 		if err != nil {
 			return nil, err
@@ -1300,4 +1321,19 @@ func (v *Coordinator) Presence(resultID [32]byte) uint16 {
 		return 0
 	}
 	return v.svc.Presence(resultID)
+}
+
+// custodyReadiness is the member's readiness custody over the root's signer custody.
+type custodyReadiness struct{ x *consensus.ConsensusManager }
+
+func (c custodyReadiness) PublicKey() []byte { return c.x.CustodyPublicKey() }
+
+func (c custodyReadiness) Admitted() error { return c.x.ReadinessAdmitted() }
+
+func (c custodyReadiness) Readiness(a vrhandoff.Assembly, attempt uint64, body q3format.BodyV3, trustBase []byte, commitments []vrhandoff.SupportCommitment, support bool) (vrhandoff.Readiness, error) {
+	return c.x.IssueReadiness(consensus.ReadinessRequest{Assembly: a, Attempt: attempt, Body: body, TrustBase: trustBase, Commitments: commitments, Support: support})
+}
+
+func (c custodyReadiness) Commitment(network uint64, s vrhandoff.SupportCommitment) (vrhandoff.SupportCommitment, error) {
+	return c.x.IssueSupportCommitment(network, s)
 }

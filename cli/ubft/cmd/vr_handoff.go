@@ -27,6 +27,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/retire"
@@ -76,7 +77,9 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		return nil, err
 	}
 	var member *vrroot.VRMemberConfig
-	if !cm.IsCheckpointFollower() {
+	if !cm.IsCheckpointFollower() || cm.SignerCustody() {
+		// a checkpoint-started member's readiness and support commitments are issued by its signer custody, only while the readiness
+		// prerequisites hold (the coordinator wires the custody)
 		member, err = vrMemberConfig(home, evmKeys, authority...)
 		if err != nil {
 			return nil, err
@@ -473,6 +476,17 @@ func newVRHandoffCmd() *cobra.Command {
 func homeKeys(homes []string) (map[string]abcrypto.Signer, error) {
 	out := map[string]abcrypto.Signer{}
 	for _, h := range homes {
+		if signerjournal.IsCustodyHome(h) {
+			// the key is in the home's key fence and signs only inside its root process, through the gated, typed readiness
+			return nil, fmt.Errorf("%w: %s holds its consensus key in signer custody: the driver does not sign for it", ErrVRHandoffCmd, h)
+		}
+		// a checkpoint-started root without custody withholds its readiness; the driver does not sign it either. A running root holds its
+		// store's lock and is not probed.
+		if follower, _, err := storage.ProbeCheckpointFollower(filepath.Join(h, rootDBFileName)); err != nil {
+			return nil, err
+		} else if follower {
+			return nil, fmt.Errorf("%w: %s is a checkpoint-started root without signer custody: it signs no readiness", ErrVRHandoffCmd, h)
+		}
 		raw, err := os.ReadFile(filepath.Join(h, keyConfFileName)) // #nosec G304 -- operator supplied home
 		if err != nil {
 			return nil, err

@@ -742,6 +742,9 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// the boundary a checkpoint follower started at is the durable store's marker: the switch keeps that store, so the marker it read at
 		// construction is the one the successor runs under (a follower stays one across epochs)
 		"checkpointEntry",
+		// the checkpoint-voting gate is a binding of the process to its signer journal, which is durable and epoch-keyed: every decision is
+		// judged against the epoch it names, so the successor keeps the same gate
+		"voting",
 		// and its poll state: the in-flight request and its deadline expire within one checkpoint-state interval, and the next poll overwrites
 		// both (as the recovery request bookkeeping is kept)
 		"follow",

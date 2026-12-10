@@ -601,12 +601,17 @@ func SignReadiness(i Intent, a Assembly, body q3format.BodyV3, self string, trus
 	return r, nil
 }
 
-// SignCommitment signs one rule-support commitment of a member's exact binding.
-func SignCommitment(network uint64, m assignment.Identity, rule, release vrword.Word, s abcrypto.Signer) (SupportCommitment, error) {
+// UnsignedCommitment is one rule-support commitment of a member's exact binding, without its signature.
+func UnsignedCommitment(network uint64, m assignment.Identity, rule, release vrword.Word) SupportCommitment {
 	ref := rulesupport.BindingRef(m)
-	c := SupportCommitment{Network: network, StakingID: bytes.Clone(m.StakingID), Generation: m.Generation, RootKeyHash: ethcrypto.Keccak256(m.RootKey),
+	return SupportCommitment{Network: network, StakingID: bytes.Clone(m.StakingID), Generation: m.Generation, RootKeyHash: ethcrypto.Keccak256(m.RootKey),
 		BindingRef: bytes.Clone(ref[:]),
 		RuleID:     bytes.Clone(rule[:]), ReleaseDigest: bytes.Clone(release[:])}
+}
+
+// SignCommitment signs one rule-support commitment of a member's exact binding.
+func SignCommitment(network uint64, m assignment.Identity, rule, release vrword.Word, s abcrypto.Signer) (SupportCommitment, error) {
+	c := UnsignedCommitment(network, m, rule, release)
 	msg, err := c.SignedBytes()
 	if err != nil {
 		return c, err

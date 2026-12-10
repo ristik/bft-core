@@ -286,6 +286,24 @@ func (bt *BlockTree) InsertQc(qc *abdrc.QuorumCert) error {
 	return nil
 }
 
+// RetainedQCs lists every certificate the tree holds: the high QC and those of the root and of every uncommitted block (each verified when
+// it was added).
+func (bt *BlockTree) RetainedQCs() []*abdrc.QuorumCert {
+	bt.m.Lock()
+	defer bt.m.Unlock()
+	qcs := []*abdrc.QuorumCert{bt.highQc}
+	for _, b := range append([]*ExecutedBlock{bt.root.data}, bt.allUncommittedNodes()...) {
+		if b == nil {
+			continue
+		}
+		qcs = append(qcs, b.Qc, b.CommitQc)
+		if b.BlockData != nil {
+			qcs = append(qcs, b.BlockData.Qc)
+		}
+	}
+	return slices.DeleteFunc(qcs, func(qc *abdrc.QuorumCert) bool { return qc == nil })
+}
+
 func (bt *BlockTree) HighQc() *abdrc.QuorumCert {
 	bt.m.Lock()
 	defer bt.m.Unlock()
