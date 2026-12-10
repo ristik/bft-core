@@ -88,6 +88,12 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	} else {
 		round = max(round, qc.GetRound())
 	}
+	var boundary [32]byte
+	signing := "enabled"
+	if x.IsCheckpointFollower() {
+		// Both are the store's own markers: an incumbent has neither, and reports its duties without a boundary.
+		boundary, signing = x.checkpointEntry, "disabled (checkpoint start)"
+	}
 	// A store that never jumped is contiguous with its committed position: an installed boundary was verified before it was published, and
 	// every round above it was executed in order. One that jumped says where its contiguous progress stopped, and the record outlives a
 	// restart. The contiguous position is the store's committed round, not the reported one: the report also names the highest verified QC,
@@ -97,7 +103,7 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 		contiguous, jumps = min(gap.Below, committed), gap.Gaps
 	}
 	return CheckpointStatus{
-		Boundary: hex.EncodeToString(x.checkpointEntry[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
-		RecoveryJumps: jumps, PeerQC: qc, Signing: "disabled (checkpoint start)", Duties: x.CheckpointDuties(),
+		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
+		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: x.CheckpointDuties(),
 	}
 }

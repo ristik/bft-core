@@ -86,6 +86,26 @@ are there or the recovery failed.
 
 Restart from the same home to reopen the store and recover its install journal. There is no flag that enables voting from this store.
 
+## Read the duty report
+
+A root that starts at a boundary inherits no observer memory, so the report says for each observer whether its obligations are accounted for:
+
+```json
+"duties": {"Epoch": 5, "Round": 2432, "Duties": [
+  {"Kind": "records", "State": "reconstructed", "Detail": "12 records, tip 44912c2a…",
+   "Work": {"records": 12, "resolvedElections": 4, "pendingAcks": 0, "closures": 0, "retirements": 0, "holderRetirements": 0}},
+  {"Kind": "vr", "State": "reconstructed", "Detail": "acknowledged result 2715018a…", "Work": {"schedule": 2, "stagedSchedule": 0}},
+  {"Kind": "custody", "State": "reconstructed", "Detail": "nothing outstanding at the boundary; no custody proof is needed"}]}
+```
+
+`records` is the root's P85 source state: the handoffs awaiting their EVM acknowledgement, the closed epochs awaiting liability closure, the retirement markers, the resolved elections and the record log cursor. They are derivable because the boundary's control state commits them; the report replays the retained prefix against that state and refuses a prefix that does not verify. A prefix longer than the replay budget (4096 records) is reported `backfilling` with the exact range still to account for, and deriving again completes it.
+
+`vr` is the root's validator-registry state: the acknowledged result, the staged primary and the open intent, all committed by the control digest. An empty duty means the generation projects no such source.
+
+`custody` reconciles the obligations that go to the custody contract against what the contract proves. With nothing outstanding it needs no proof. With a handoff awaiting acknowledgement or a closure outstanding, the duty stays `missing` and names the obligation until a certified EVM state root proves custody's consumed cursor and reservations: a peer's or an operator's assertion is not a proof.
+
+`missing` and `backfilling` are the states that keep voting closed. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
+
 ## Limitations of this release
 
 - **A boundary below the trusted watermark is refused.** Import can choose an earlier eligible archive, but a boundary that does not reach the

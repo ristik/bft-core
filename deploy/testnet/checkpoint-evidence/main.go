@@ -230,7 +230,28 @@ func build(epoch uint64, raw, entriesDir, out, gateway string) {
 		}
 	}
 	if leaf == nil {
-		die("no EVM leaf of the snapshot has a fetched shard configuration with its hash (frozen parent %x)", cp.Control.FrozenParent)
+		// Name what was compared: a boundary whose frozen shard carries a configuration the operator did not supply is a missing input,
+		// not a mismatch, and the hashes say which one to fetch.
+		var have []string
+		for _, f := range confs {
+			r, err := os.ReadFile(f)
+			if err != nil || len(r) == 0 {
+				continue
+			}
+			var c types.PartitionDescriptionRecord
+			if json.Unmarshal(r, &c) != nil {
+				continue
+			}
+			h, err := c.Hash(crypto.SHA256)
+			must(err, "conf hash")
+			have = append(have, fmt.Sprintf("%s: partition=%d type=%d shard=%x hash=%x", filepath.Base(f), c.PartitionID, c.PartitionTypeID, c.ShardID.Key(), h))
+		}
+		var want []string
+		for _, l := range snap.ShardInfo {
+			want = append(want, fmt.Sprintf("partition=%d shard=%x confHash=%x", l.Partition, l.Shard.Key(), l.ShardConfHash))
+		}
+		die("no EVM leaf of the snapshot has a fetched shard configuration with its hash (frozen parent %x); leaves: %v; supplied: %v",
+			cp.Control.FrozenParent, want, have)
 	}
 	ir := leaf.IR
 	trHash, err := leaf.IRTR.Hash()
