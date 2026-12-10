@@ -9,6 +9,7 @@ import (
 
 	"go.etcd.io/bbolt"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -31,6 +32,21 @@ type ObservationInput struct {
 	BlockHash, StateRoot                          [32]byte
 	// ShardRound is the certified block's shard round (IR.RoundNumber): a label, never a block height.
 	ShardRound uint64
+	// Proof is the shard's certificate for this observation: the input record it carries and the unicity certificate that certified it,
+	// with the technical record the certificate binds. An observation this root committed carries one whenever the shard's certified
+	// response is still the one the record came with; nil means the position is known but no certificate proves it, and an archive's
+	// importer will not stage it as certified.
+	Proof *ObservationProof `cbor:",omitempty" json:"-"`
+}
+
+// ObservationProof is the evidence that one observation occurred on the committed chain: the shard's input record as the shard state
+// carried it, the unicity certificate that certifies exactly that record, and the technical record the certificate's TR hash commits. The
+// certificate is signed by the root committee of the epoch it names, so it is verified under that epoch's entry, never the successor's.
+type ObservationProof struct {
+	_  struct{}                       `cbor:",toarray"`
+	IR *basetypes.InputRecord         `json:"inputRecord"`
+	UC *basetypes.UnicityCertificate  `json:"certificate"`
+	TR *certification.TechnicalRecord `json:"technicalRecord"`
 }
 
 func (o ObservationInput) ID() ObservationID {
@@ -343,7 +359,22 @@ func observationsOf(path []*ExecutedBlock, key *basetypes.PartitionShardID) []Ob
 			continue
 		}
 		out = append(out, ObservationInput{RootEpoch: b.BlockData.Epoch, RootRound: b.GetRound(), ParentRound: b.BlockData.GetParentRound(), RootUCTime: b.BlockData.Timestamp,
-			BlockHash: [32]byte(si.IR.BlockHash), StateRoot: [32]byte(si.IR.Hash), ShardRound: si.IR.RoundNumber})
+			BlockHash: [32]byte(si.IR.BlockHash), StateRoot: [32]byte(si.IR.Hash), ShardRound: si.IR.RoundNumber, Proof: observationProofOf(si)})
 	}
 	return out
+}
+
+// observationProofOf is the shard's own certificate of the input record its state carries: the certified response whose input record is that
+// record. A state whose latest response certifies an older record (a change committed but not yet certified, or a recovered intermediate
+// block) contributes no proof, and its observation stays unverified rather than being presented as certified by a certificate of another
+// block.
+func observationProofOf(si *ShardInfo) *ObservationProof {
+	if si == nil || si.IR == nil || si.LastCR == nil || si.LastCR.UC.InputRecord == nil || si.LastCR.Technical.Round == 0 {
+		return nil
+	}
+	equal, err := basetypes.EqualIR(si.LastCR.UC.InputRecord, si.IR)
+	if err != nil || !equal {
+		return nil
+	}
+	return &ObservationProof{IR: si.IR, UC: &si.LastCR.UC, TR: &si.LastCR.Technical}
 }

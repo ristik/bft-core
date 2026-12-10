@@ -60,6 +60,9 @@ type CheckpointStatus struct {
 	// Replay is the observer's historical backlog: observations staged from the duty replay inputs that the observer has not acknowledged
 	// yet. A staged backlog is bounded work in progress, and a duty that needs history stays backfilling until it drains.
 	Replay storage.ReplayStatus `json:"replay"`
+	// ReplayProofGap names the replay range the import could not prove: observations the archive carried without a shard certificate. The
+	// observer never consumed them, so a duty that needs that history reports backfilling on the range until a proved replay arrives.
+	ReplayProofGap *storage.ReplayProofGap `json:"replayProofGap,omitempty"`
 }
 
 // CustodyProver proves what the custody contract holds at the EVM state and block the committed head certifies: its consumed record cursor
@@ -186,7 +189,7 @@ func (x *ConsensusManager) vrAwaiting() [][32]byte {
 func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 	store := x.blockStore()
 	facts := x.custodyFactsAtHead(store)
-	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store), Awaiting: x.vrAwaiting()})
+	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store), Awaiting: x.vrAwaiting(), ProofGap: store.ReplayProofGap()})
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,
 			Detail: fmt.Sprintf("deriving the duties failed: %v", err)}}}

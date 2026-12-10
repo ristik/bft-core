@@ -29,7 +29,10 @@ type checkpointObservationsResponse struct {
 	Epoch uint64 `json:"epoch"`
 	Round uint64 `json:"round"`
 	Count int    `json:"count"`
-	Cbor  string `json:"cbor"`
+	// Unproven counts the observations this root retained without the shard certificate that proves them (a round it reached by a recovery
+	// jump, say). They travel with the set and are reported rather than hidden: the importer will not stage them.
+	Unproven int    `json:"unproven"`
+	Cbor     string `json:"cbor"`
 }
 
 // checkpointObservationsHandler serves the export of one range. A range that is incomplete, empty, past the root's committed position or
@@ -52,6 +55,6 @@ func checkpointObservationsHandler(export func(fromEpoch, fromRound, toEpoch, to
 			return nil, err
 		}
 		return checkpointObservationsResponse{Epoch: inputs.Epoch, Round: inputs.Round, Count: len(inputs.Inputs),
-			Cbor: base64.StdEncoding.EncodeToString(raw)}, nil
+			Unproven: inputs.Unproven(), Cbor: base64.StdEncoding.EncodeToString(raw)}, nil
 	})
 }

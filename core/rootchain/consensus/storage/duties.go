@@ -219,6 +219,9 @@ type VRObservation struct {
 	Gap *CheckpointReplayGap
 	// Backlog is the observer's unacknowledged history: staged observations it has not consumed yet.
 	Backlog ReplayStatus
+	// ProofGap is the replay range the archive could not prove: observations left out of the queue because no shard certificate showed the
+	// chain committed them. An observation the observer never saw cannot be accounted for by any state, so the duty stays backfilling.
+	ProofGap *ReplayProofGap
 }
 
 // VRSource is one publication the observer verified: the result, the root position whose certified EVM block first showed it, and the
@@ -441,6 +444,14 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 		status.State = DutyBackfilling
 		status.Missing = &DutyRange{From: obs.Gap.Below, To: obs.Gap.Round}
 		status.Detail += fmt.Sprintf("; rounds [%d,%d] were reached over unexecuted blocks", obs.Gap.Below, obs.Gap.Round)
+		return status
+	}
+	if obs.ProofGap != nil {
+		// The archive carried part of the history without a certificate for it: the observer never saw those rounds, and no committed state
+		// names what it would have seen. This is work a proved replay can still fill, so it is backfilling by range, not a refusal.
+		status.State = DutyBackfilling
+		status.Missing = &DutyRange{From: obs.ProofGap.FromRound, To: obs.ProofGap.ToRound}
+		status.Detail += fmt.Sprintf("; the replay of %s is not proved, so those observations were not consumed", obs.ProofGap)
 		return status
 	}
 	if obs.Backlog.Remaining > 0 {

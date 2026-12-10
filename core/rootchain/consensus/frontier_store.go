@@ -19,6 +19,12 @@ type frontierPersistentStore struct {
 
 // The optional store capabilities the root code asserts for on the block store or GetDB (`x.(...)`): the proxy must have each, or the
 // assertion fails silently and the feature behind it is a no-op. A compile error here is the loud form of that loss.
+// replayProofStore is the block store's capability assertion for the unproved replay record.
+type replayProofStore interface {
+	RecordReplayProofGap(storage.ReplayProofGap) error
+	ReadReplayProofGap() (*storage.ReplayProofGap, error)
+}
+
 var _ interface {
 	StoreHandoffBody([]byte, []byte) error
 	HandoffBody([]byte) ([]byte, error)
@@ -41,6 +47,7 @@ var _ interface {
 	storage.RecordStore
 	storage.CutStore
 	storage.BlockCommitter
+	replayProofStore
 	storage.FreezeCommitter
 	storage.FreezeEvidenceStore
 	storage.LastTCRounder
@@ -425,4 +432,24 @@ func (s *frontierPersistentStore) AckObservation(id storage.ObservationID, prev 
 		return q.AckObservation(id, prev)
 	}
 	return storage.ErrAssignmentHistory
+}
+
+// RecordReplayProofGap and ReadReplayProofGap forward the durable record of a replay the archive could not prove: without the forwarding the
+// block store's assertion fails silently and the duty report would not name the range.
+func (s *frontierPersistentStore) RecordReplayProofGap(gap storage.ReplayProofGap) error {
+	if r, ok := s.PersistentStore.(interface {
+		RecordReplayProofGap(storage.ReplayProofGap) error
+	}); ok {
+		return s.fault(r.RecordReplayProofGap(gap))
+	}
+	return errors.New("the persistent store keeps no replay record")
+}
+
+func (s *frontierPersistentStore) ReadReplayProofGap() (*storage.ReplayProofGap, error) {
+	if r, ok := s.PersistentStore.(interface {
+		ReadReplayProofGap() (*storage.ReplayProofGap, error)
+	}); ok {
+		return r.ReadReplayProofGap()
+	}
+	return nil, errors.New("the persistent store keeps no replay record")
 }

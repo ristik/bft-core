@@ -122,6 +122,26 @@ checkpoint-archive observations --rpc http://127.0.0.1:8002 --from 1:1 --to 2:44
 `checkpoint-archive duty-input --in observations.cbor --out duty-input.cbor` re-validates a hand-assembled set; the export already writes the
 object the archive carries, and the importer validates it again against the boundary.
 
+Each observation carries the shard's certificate for it: the input record the shard's state held and the unicity certificate that certified it,
+with its technical record. The import verifies every one of them under the authenticated entry of the epoch the certificate names (its own seal
+epoch, which for a quiet shard is older than the boundary), checks that the certificate was issued at or before the observation's position and
+over the shard the boundary names, and stages only what it proved. The certificates must arrive in commit order, and repeats of one EVM block
+must carry the same certificate; a repeat's root commit time is not compared with the certificate's, because a quiet shard repeats an unchanged
+block at a later round. `checkpoint-archive observations` prints how many observations carry no certificate, and so does the endpoint.
+
+An observation without a certificate is not refused and not staged: the observer must not see a round no authenticated evidence shows the chain
+committed. The range is recorded and reported, and a duty that needs that history stays `backfilling` on it:
+
+```json
+"replay": {"staged": true, "fromRound": 2100, "toRound": 2432, "remaining": 12},
+"replayProofGap": {"fromEpoch": 1, "fromRound": 1800, "toEpoch": 1, "toRound": 1803}
+```
+
+What the certificates prove, stated plainly: each staged observation was certified by the root committee of the epoch it names. They do not
+prove that no observation was left out between the replay's start and the boundary — no bounded set can — which is why the boundary anchor
+terminates the replay at the state the boundary's own input record follows, and why the live gate compares a checkpoint-started root with a
+full-replay reference.
+
 `missing` and `backfilling` are the states that keep voting closed. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
 
 ## Limitations of this release

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -10,7 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // serveObservations posts one export request to the handler as a local operator would, and returns the response.
@@ -74,4 +77,43 @@ func TestCheckpointObservationsRefusesWhatItCannotRead(t *testing.T) {
 	}, `{"fromEpoch":1,"fromRound":1,"toEpoch":2,"toRound":449}`)
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 	require.Contains(t, rec.Body.String(), storage.ErrObservationHistory.Error())
+}
+
+// The export carries each observation's shard certificate and reports how many observations have none: an operator sees that the part they
+// are handing over will not be staged before the importer tells them, and the object an importer reads is the one the root encoded.
+func TestCheckpointObservationsCarriesTheShardCertificates(t *testing.T) {
+	ir := &types.InputRecord{Version: 1, RoundNumber: 88, Epoch: 1, PreviousHash: make([]byte, 32), Hash: bytes.Repeat([]byte{2}, 32),
+		SummaryValue: []byte{}, BlockHash: bytes.Repeat([]byte{1}, 32), ETHash: make([]byte, 32)}
+	tr := &certification.TechnicalRecord{Round: 88, Epoch: 1, Leader: "leader", StatHash: bytes.Repeat([]byte{0x44}, 32),
+		FeeHash: bytes.Repeat([]byte{0x55}, 32)}
+	trHash, err := tr.Hash()
+	require.NoError(t, err)
+	proof := &storage.ObservationProof{IR: ir, UC: &types.UnicityCertificate{Version: 1, InputRecord: ir, TRHash: trHash}, TR: tr}
+	var block, state [32]byte
+	copy(block[:], ir.BlockHash)
+	copy(state[:], ir.Hash)
+	proved := storage.ObservationInput{RootEpoch: 2, RootRound: 448, ParentRound: 447, RootUCTime: 1_001, BlockHash: block,
+		StateRoot: state, ShardRound: ir.RoundNumber, Proof: proof}
+	unproved := storage.ObservationInput{RootEpoch: 2, RootRound: 449, ParentRound: 448, RootUCTime: 1_002, BlockHash: [32]byte{3},
+		StateRoot: [32]byte{4}, ShardRound: 88}
+	set := storage.ReplayInputs{Epoch: 2, Round: 449, Inputs: []storage.ObservationInput{unproved, unproved}}
+	set.Inputs[0] = proved
+	rec := serveObservations(t, func(uint64, uint64, uint64, uint64) (storage.ReplayInputs, error) { return set, nil },
+		`{"fromEpoch":2,"fromRound":448,"toEpoch":2,"toRound":449}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var answer struct {
+		Count    int    `json:"count"`
+		Unproven int    `json:"unproven"`
+		Cbor     string `json:"cbor"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
+	require.Equal(t, 2, answer.Count)
+	require.Equal(t, 1, answer.Unproven, "one observation has no certificate")
+	raw, err := base64.StdEncoding.DecodeString(answer.Cbor)
+	require.NoError(t, err)
+	decoded, err := storage.DecodeReplayInputs(raw)
+	require.NoError(t, err)
+	require.NotNil(t, decoded.Inputs[0].Proof, "the certificate travels with the observation")
+	require.Equal(t, proof.IR, decoded.Inputs[0].Proof.IR)
+	require.Nil(t, decoded.Inputs[1].Proof)
 }

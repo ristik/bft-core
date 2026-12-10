@@ -395,20 +395,32 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 		return [32]byte{}, err
 	}
 	if inputs.replay != nil {
-		verified, withheld, err := verifyReplayAgainstChain(anchors, boundary, *inputs.replay)
+		target, err := replayProofTarget(anchors, i.shards, uint64(i.deployment.Genesis.NetworkID))
 		if err != nil {
 			return [32]byte{}, err
 		}
-		// Only the observations the authenticated snapshots prove go into the observer's own durable queue, in one transaction and ahead of
-		// the live ones: the follower then consumes them exactly as an incumbent did, repeats included. An observation the import cannot
-		// prove round by round is not certified history, so it is withheld and reported by range: the backlog — and the duty — stays
-		// backfilling until an export that carries each round's proofs can stage it.
+		verify := func(o storage.ObservationInput) error { return i.verifyObservation(o, target) }
+		verified, withheld, gap, err := verifyReplayAgainstChain(anchors, boundary, *inputs.replay, verify)
+		if err != nil {
+			return [32]byte{}, err
+		}
+		// Only observations an authenticated snapshot places AND a shard certificate proves go into the observer's own durable queue, in one
+		// transaction and ahead of the live ones: the follower then consumes them exactly as an incumbent did, repeats included. An
+		// observation the import cannot prove round by round is not certified history, so it is withheld and reported by range: the
+		// backlog — and the duty — stays backfilling until an export that carries each round's proofs can stage it.
 		if len(verified) > 0 {
 			staged, err := rootDB.StageObservations(verified)
 			if err != nil {
 				return [32]byte{}, fmt.Errorf("staging the duty replay inputs: %w", err)
 			}
 			log.Info("staged the duty replay inputs", "count", staged, "of", len(inputs.replay.Inputs))
+		}
+		if gap != nil {
+			if err := rootDB.RecordReplayProofGap(*gap); err != nil {
+				return [32]byte{}, fmt.Errorf("recording the unproved replay range: %w", err)
+			}
+			log.Warn("the duty replay input carries no certificate for a range of it; those observations are not staged",
+				"range", gap.String(), "verified", len(verified), "of", len(inputs.replay.Inputs))
 		}
 		if withheld != nil {
 			if err := rootDB.MarkUnverifiedReplay(*withheld); err != nil {
@@ -422,88 +434,177 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 	return activationID, nil
 }
 
+// verifyObservation checks one replay observation against the certificate it carries, under the authenticated entry of the epoch that issued
+// it: the certificate's own seal epoch, never the successor epoch of the boundary the replay serves. An observation without a certificate is
+// reported as unproven; a certificate the archive cannot back with a verified entry is unproven too, because the epoch it names is not one
+// this import authenticates.
+func (i rootArchiveImporter) verifyObservation(o storage.ObservationInput, target storage.ObservationProofTarget) error {
+	if o.Proof == nil || o.Proof.UC == nil || o.Proof.UC.UnicitySeal == nil {
+		return storage.ErrObservationUnproven
+	}
+	epoch := o.Proof.UC.UnicitySeal.Epoch
+	entry, ok := i.history.Entry(epoch)
+	if !ok {
+		return fmt.Errorf("%w: the certificate's epoch %d is not an authenticated entry", storage.ErrObservationUnproven, epoch)
+	}
+	return storage.VerifyObservationProof(o, entry, target)
+}
+
+// replayProofTarget names the shard the archive's observations belong to and the configuration hashes the import authenticates for it: the
+// shard of the authenticated boundary snapshots, and the shard configurations the operator supplied. A set of anchors that names no shard, or
+// more than one, cannot say which shard an observation belongs to and is refused.
+func replayProofTarget(anchors map[[2]uint64]replayAnchor, confs []*types.PartitionDescriptionRecord, network uint64) (storage.ObservationProofTarget, error) {
+	target := storage.ObservationProofTarget{Network: network, ConfHashes: map[[32]byte]struct{}{}}
+	named := false
+	for _, anchor := range anchors {
+		if !named {
+			target.Partition, target.Shard, named = anchor.Partition, anchor.Shard, true
+			continue
+		}
+		if anchor.Partition != target.Partition || !anchor.Shard.Equal(target.Shard) {
+			return target, fmt.Errorf("%w: the authenticated snapshots name more than one EVM shard", checkpoint.ErrConflict)
+		}
+	}
+	if !named {
+		return target, fmt.Errorf("%w: the import carries no authenticated snapshot of an EVM shard", checkpoint.ErrConflict)
+	}
+	for _, anchor := range anchors {
+		if anchor.ConfHash != ([32]byte{}) {
+			target.ConfHashes[anchor.ConfHash] = struct{}{}
+		}
+	}
+	for _, conf := range confs {
+		hash, err := conf.Hash(crypto.SHA256)
+		if err != nil {
+			return target, fmt.Errorf("hashing a shard configuration: %w", err)
+		}
+		var h [32]byte
+		copy(h[:], hash)
+		target.ConfHashes[h] = struct{}{}
+	}
+	return target, nil
+}
+
 // replayAnchor is what one authenticated activation snapshot certifies about the EVM shard at a root position: the state root and block its
-// input record names, the shard round and the record's time, and the state root that preceded it.
+// input record names, the shard round, the state root that preceded it, and the shard identity and configuration the snapshot carries. The
+// shard record's own time is deliberately not here: it is the shard's reference time, not the root round's, and the two are comparable only
+// through the certificate that was issued by that very round.
 type replayAnchor struct {
+	Partition  types.PartitionID
+	Shard      types.ShardID
 	ShardRound uint64
-	UCTime     uint64
 	StateRoot  [32]byte
 	BlockHash  [32]byte
 	Previous   [32]byte
+	ConfHash   [32]byte
 }
 
-// verifyReplayAgainstChain judges an archive's observation set against what the authenticated snapshots certify and returns what it can
-// prove. An observation is *verified* only where the import holds the authenticated block of that position and every field agrees with it:
-// block hash, state root and shard round (the root's own commit time is not the shard record's time — a quiet shard repeats one block across
-// different root rounds, so the two are never compared). Everything else in the set is *withheld*: an interior round the archive cannot prove
-// round by round is not certified history, so it is not queued, and the caller records the withheld range so the observer's backlog reports
-// it and no duty counts it as observed.
+// verifyReplayAgainstChain judges an archive's observation set against what the authenticated snapshots certify and against the shard
+// certificates the set carries, and returns what it can prove. An observation is *verified* only where the import holds the authenticated
+// block of that position and every field agrees with it (block hash, state root and shard round — the root's own commit time is not the shard
+// record's time, and repeating one block across root rounds is what a quiet shard does), and where the certificate it carries proves the
+// chain committed it, under the seal epoch that issued it. Everything else is *withheld*: an interior round the archive cannot prove round by
+// round is not certified history, so it is not queued, and the caller records the withheld range so the observer's backlog reports it and no
+// duty counts it as observed. Where the reason is a missing or unverifiable certificate the tail is also returned as the proof gap, so the
+// duty stays backfilling until an export that carries each round's proof can stage it.
 //
-// What is refused outright is a claim the chain contradicts: an observation after the boundary (a replay is the past), a block repeated with
-// another state root, shard round or block hash, time or shard round running backwards across the set, a new block at a shard round not later
-// than the one it replaced, and a set whose last state is neither the boundary's own state nor the state it followed.
-func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, boundary storage.ObservationID, set storage.ReplayInputs) (verified []storage.ObservationInput, withheld *storage.UnverifiedReplay, err error) {
+// What is refused outright is a claim the chain contradicts: an observation at or after the boundary (a replay is the past), a block repeated
+// with another state root or shard round, time or shard round running backwards across the set, a new block at a shard round not later than
+// the one it replaced, certificates issued out of commit order, and a set whose last state is neither the boundary's own state nor the state
+// it followed.
+func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, start storage.ObservationID, set storage.ReplayInputs,
+	verify func(storage.ObservationInput) error,
+) (verified []storage.ObservationInput, withheld *storage.UnverifiedReplay, gap *storage.ReplayProofGap, err error) {
 	if len(set.Inputs) == 0 {
-		return nil, nil, fmt.Errorf("%w: no inputs", storage.ErrReplayBounds)
+		return nil, nil, nil, fmt.Errorf("%w: no inputs", storage.ErrReplayBounds)
 	}
-	if boundary.Epoch == 0 {
-		return nil, nil, fmt.Errorf("%w: no authenticated snapshot names the boundary", checkpoint.ErrConflict)
+	if start.Epoch == 0 {
+		return nil, nil, nil, fmt.Errorf("%w: no authenticated snapshot names the boundary", checkpoint.ErrConflict)
+	}
+	// The import starts at the boundary's own snapshot: its block's epoch, which is the epoch the block was committed in, not the successor
+	// epoch the activation installs.
+	if _, ok := anchors[[2]uint64{start.Epoch, start.Round}]; !ok {
+		return nil, nil, nil, fmt.Errorf("%w: no authenticated snapshot at the boundary (%d,%d)", checkpoint.ErrConflict, start.Epoch, start.Round)
 	}
 	seen := make(map[[32]byte]storage.ObservationInput, len(set.Inputs))
+	withhold := func(o storage.ObservationInput) {
+		if withheld == nil {
+			withheld = &storage.UnverifiedReplay{FromEpoch: o.RootEpoch, FromRound: o.RootRound, ToEpoch: o.RootEpoch, ToRound: o.RootRound}
+		}
+		withheld.ToEpoch, withheld.ToRound = o.RootEpoch, o.RootRound
+		withheld.Count++
+	}
+	var certEpoch, certRound uint64
+	unproven := false
 	for i, o := range set.Inputs {
-		at := [2]uint64{o.RootEpoch, o.RootRound}
-		if o.RootEpoch > boundary.Epoch || (o.RootEpoch == boundary.Epoch && o.RootRound > boundary.Round) {
-			return nil, nil, fmt.Errorf("%w: observation (%d,%d) is after the boundary (%d,%d)", checkpoint.ErrConflict,
-				o.RootEpoch, o.RootRound, boundary.Epoch, boundary.Round)
+		if o.RootEpoch > start.Epoch || (o.RootEpoch == start.Epoch && o.RootRound >= start.Round) {
+			return nil, nil, nil, fmt.Errorf("%w: observation (%d,%d) is not before the start (%d,%d)", checkpoint.ErrConflict,
+				o.RootEpoch, o.RootRound, start.Epoch, start.Round)
 		}
-		// Where the import holds the authenticated block, the observation has to be that block. The check does not depend on whether the
-		// block was seen before: a repeat at an anchored position is held to the same evidence as its first occurrence.
-		if anchor, ok := anchors[at]; ok {
-			if anchor.StateRoot != o.StateRoot || anchor.BlockHash != o.BlockHash || anchor.ShardRound != o.ShardRound {
-				return nil, nil, fmt.Errorf("%w: observation (%d,%d) says block %x at state %x, the certified snapshot says block %x at state %x",
-					checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.BlockHash, o.StateRoot, anchor.BlockHash, anchor.StateRoot)
-			}
-			verified = append(verified, o)
-		} else {
-			if withheld == nil {
-				withheld = &storage.UnverifiedReplay{FromEpoch: o.RootEpoch, FromRound: o.RootRound, ToEpoch: o.RootEpoch, ToRound: o.RootRound}
-			}
-			withheld.ToEpoch, withheld.ToRound = o.RootEpoch, o.RootRound
-			withheld.Count++
-		}
-		// A repeat is the same certified block: same state root, same shard round, same identity. Its root commit time is not part of it.
+		// A repeat is the same certified block: the same state root at the same shard round. Its root commit time is NOT comparable: a quiet
+		// shard repeats an unchanged block across root rounds, each with its own time. A second state root or shard round for one block is a
+		// substitution, and the certificate each repeat carries is what binds it to the round that certified it.
 		if prev, ok := seen[o.BlockHash]; ok {
 			if prev.StateRoot != o.StateRoot || prev.ShardRound != o.ShardRound {
-				return nil, nil, fmt.Errorf("%w: block %x is observed at (%d,%d) and again at (%d,%d) with another state root or shard round",
+				return nil, nil, nil, fmt.Errorf("%w: block %x is observed at (%d,%d) and again at (%d,%d) with another state root or shard round",
 					checkpoint.ErrConflict, o.BlockHash, prev.RootEpoch, prev.RootRound, o.RootEpoch, o.RootRound)
 			}
+		} else {
+			seen[o.BlockHash] = o
+		}
+		// Where the import holds the authenticated block, the observation has to be that block. The check does not depend on whether the
+		// block was seen before: a repeat at an anchored position is held to the same evidence as its first occurrence. An observation the
+		// import holds no snapshot for is still history if its certificate proves it: the replay's job is to fill the rounds between the
+		// activations the archive carries.
+		if anchor, ok := anchors[[2]uint64{o.RootEpoch, o.RootRound}]; ok {
+			if anchor.StateRoot != o.StateRoot || anchor.BlockHash != o.BlockHash || anchor.ShardRound != o.ShardRound {
+				return nil, nil, nil, fmt.Errorf("%w: observation (%d,%d) says block %x at state %x, the certified snapshot says block %x at state %x",
+					checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.BlockHash, o.StateRoot, anchor.BlockHash, anchor.StateRoot)
+			}
+		}
+		if i > 0 {
+			prev := set.Inputs[i-1]
+			// The set's own order: root commit time never runs backwards, and a new block is a later shard round than the one it replaces.
+			if o.RootUCTime < prev.RootUCTime {
+				return nil, nil, nil, fmt.Errorf("%w: (%d,%d) is observed at %d, after %d", checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.RootUCTime, prev.RootUCTime)
+			}
+			if o.BlockHash != prev.BlockHash && o.ShardRound <= prev.ShardRound {
+				return nil, nil, nil, fmt.Errorf("%w: (%d,%d) names a new block at shard round %d, after %d", checkpoint.ErrConflict,
+					o.RootEpoch, o.RootRound, o.ShardRound, prev.ShardRound)
+			}
+		}
+		if unproven {
+			// The set is contiguous: once one observation has no proof, the rest cannot be staged without leaving a gap in the observer's
+			// queue, so the whole tail is unproved. The anchors above still judge every one of them.
+			withhold(o)
 			continue
 		}
-		seen[o.BlockHash] = o
-		if i == 0 {
+		if err := verify(o); err != nil {
+			if !errors.Is(err, storage.ErrObservationUnproven) {
+				return nil, nil, nil, fmt.Errorf("observation (%d,%d): %w", o.RootEpoch, o.RootRound, err)
+			}
+			unproven = true
+			gap = &storage.ReplayProofGap{FromEpoch: o.RootEpoch, FromRound: o.RootRound,
+				ToEpoch: set.Inputs[len(set.Inputs)-1].RootEpoch, ToRound: set.Inputs[len(set.Inputs)-1].RootRound}
+			withhold(o)
 			continue
 		}
-		prev := set.Inputs[i-1]
-		// The set's own order: root commit time never runs backwards, and a new block is a later shard round than the one it replaces.
-		if o.RootUCTime < prev.RootUCTime {
-			return nil, nil, fmt.Errorf("%w: (%d,%d) is observed at %d, after %d", checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.RootUCTime, prev.RootUCTime)
+		seal := o.Proof.UC.UnicitySeal
+		if len(verified) > 0 && (seal.Epoch < certEpoch || (seal.Epoch == certEpoch && seal.RootChainRoundNumber < certRound)) {
+			return nil, nil, nil, fmt.Errorf("%w: observation (%d,%d) carries a certificate of (%d,%d), after (%d,%d)", storage.ErrObservationProof,
+				o.RootEpoch, o.RootRound, seal.Epoch, seal.RootChainRoundNumber, certEpoch, certRound)
 		}
-		if o.BlockHash != prev.BlockHash && o.ShardRound <= prev.ShardRound {
-			return nil, nil, fmt.Errorf("%w: (%d,%d) names a new block at shard round %d, after %d", checkpoint.ErrConflict,
-				o.RootEpoch, o.RootRound, o.ShardRound, prev.ShardRound)
-		}
+		certEpoch, certRound = seal.Epoch, seal.RootChainRoundNumber
+		verified = append(verified, o)
 	}
 	// The end of the set is anchored by the boundary itself: the authenticated snapshot there names the state it followed, and the set ends in
 	// that state (or in the boundary's own, when the shard did not advance).
 	last := set.Inputs[len(set.Inputs)-1]
-	if anchor, ok := anchors[[2]uint64{boundary.Epoch, boundary.Round}]; ok {
-		if last.StateRoot != anchor.Previous && last.StateRoot != anchor.StateRoot {
-			return nil, nil, fmt.Errorf("%w: the replay ends at state %x, the boundary's input record follows %x", checkpoint.ErrConflict, last.StateRoot, anchor.Previous)
-		}
-	} else if len(verified) == 0 {
-		return nil, nil, fmt.Errorf("%w: no authenticated snapshot at (%d,%d)", checkpoint.ErrConflict, boundary.Epoch, boundary.Round)
+	anchor := anchors[[2]uint64{start.Epoch, start.Round}]
+	if last.StateRoot != anchor.Previous && last.StateRoot != anchor.StateRoot {
+		return nil, nil, nil, fmt.Errorf("%w: the replay ends at state %x, the boundary's input record follows %x", checkpoint.ErrConflict, last.StateRoot, anchor.Previous)
 	}
-	return verified, withheld, nil
+	return verified, withheld, gap, nil
 }
 
 func installRootArchiveActivations(ctx context.Context, root *os.Root, inputs rootCheckpointInputs, rt *q3active.Runtime, cm *consensus.ConsensusManager,
@@ -587,28 +688,35 @@ func recordReplayAnchor(anchors map[[2]uint64]replayAnchor, snapshot *abdrc.Comm
 		return storage.ObservationID{}, fmt.Errorf("%w: the activation carries no snapshot block", checkpoint.ErrConflict)
 	}
 	position := storage.ObservationID{Epoch: snapshot.Block.Epoch, Round: snapshot.Block.Round}
-	var ir *types.InputRecord
-	for _, info := range snapshot.ShardInfo {
-		conf := configs[types.PartitionShardID{PartitionID: info.Partition, ShardID: info.Shard.Key()}]
-		if conf == nil || conf.PartitionTypeID != storage.EVMPartitionTypeID || info.IR == nil {
+	var info *abdrc.ShardInfo
+	for i := range snapshot.ShardInfo {
+		shard := &snapshot.ShardInfo[i]
+		conf := configs[types.PartitionShardID{PartitionID: shard.Partition, ShardID: shard.Shard.Key()}]
+		if conf == nil || conf.PartitionTypeID != storage.EVMPartitionTypeID || shard.IR == nil {
 			continue
 		}
-		if ir != nil {
+		if info != nil {
 			// Two EVM shards: the snapshot names no single certified EVM block, so it anchors no observation.
-			ir = nil
+			info = nil
 			break
 		}
-		ir = info.IR
+		info = shard
 	}
-	if ir == nil || len(ir.Hash) != 32 || len(ir.BlockHash) != 32 {
+	if info == nil || info.IR == nil || len(info.IR.Hash) != 32 || len(info.IR.BlockHash) != 32 {
 		return position, nil
 	}
-	anchor := replayAnchor{ShardRound: ir.RoundNumber, UCTime: ir.Timestamp}
+	ir := info.IR
+	anchor := replayAnchor{Partition: info.Partition, Shard: info.Shard, ShardRound: ir.RoundNumber}
 	copy(anchor.StateRoot[:], ir.Hash)
 	copy(anchor.BlockHash[:], ir.BlockHash)
 	if len(ir.PreviousHash) == 32 {
 		copy(anchor.Previous[:], ir.PreviousHash)
 	}
+	if len(info.ShardConfHash) == 32 {
+		copy(anchor.ConfHash[:], info.ShardConfHash)
+	}
+	// The anchor is the position of the BLOCK the snapshot carries, in the epoch it was committed in: a snapshot of H is at the outgoing
+	// epoch, and the successor epoch's entry is what activates the boundary, not what certifies H.
 	anchors[[2]uint64{position.Epoch, position.Round}] = anchor
 	return position, nil
 }

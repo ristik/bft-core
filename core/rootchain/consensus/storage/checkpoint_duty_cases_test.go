@@ -88,7 +88,7 @@ func TestAnOpenElectionIsOutstandingNotResolved(t *testing.T) {
 		facts.Retired = append(facts.Retired, CustodyRetirement{CustodyKey: k, Retired: true, RefDigest: [32]byte{byte(k.ID)}})
 	}
 	for _, body := range keys.Pending {
-		facts.Pending = append(facts.Pending, CustodyAcknowledged{BodyID: body})
+		facts.Pending = append(facts.Pending, CustodyPending{BodyID: body, Reserved: true, SessionOpen: true})
 	}
 	got = CustodyDutyAt(committed.Bytes(), records, facts, [32]byte{1}, true)
 	require.Equal(t, DutyReconstructed, got.State, got.Detail)

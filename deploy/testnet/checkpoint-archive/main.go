@@ -103,8 +103,11 @@ func observations(rpc, from, to, out string) {
 	must(err, "encode the duty replay inputs")
 	must(os.WriteFile(out, raw, 0o644), "write the duty-input object")
 	first, last := replay.Inputs[0], replay.Inputs[len(replay.Inputs)-1]
-	fmt.Printf("%s: %d certified observations, (%d,%d) to (%d,%d), %d bytes\n", out, len(replay.Inputs),
+	fmt.Printf("%s: %d observations, (%d,%d) to (%d,%d), %d bytes\n", out, len(replay.Inputs),
 		first.RootEpoch, first.RootRound, last.RootEpoch, last.RootRound, len(raw))
+	if unproven := replay.Unproven(); unproven > 0 {
+		fmt.Printf("  %d of them carry no shard certificate: the importer will report them unsupported and not stage them\n", unproven)
+	}
 }
 
 // parsePosition reads an epoch:round pair.
@@ -146,10 +149,11 @@ func exportObservations(rpc string, fromEpoch, fromRound, toEpoch, toRound uint6
 		return out, fmt.Errorf("%s: %s: %s", url, resp.Status, strings.TrimSpace(string(msg)))
 	}
 	var answer struct {
-		Epoch uint64 `json:"epoch"`
-		Round uint64 `json:"round"`
-		Count int    `json:"count"`
-		Cbor  string `json:"cbor"`
+		Epoch    uint64 `json:"epoch"`
+		Round    uint64 `json:"round"`
+		Count    int    `json:"count"`
+		Unproven *int   `json:"unproven"`
+		Cbor     string `json:"cbor"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&answer); err != nil {
 		return out, fmt.Errorf("reading the export: %w", err)
@@ -161,6 +165,9 @@ func exportObservations(rpc string, fromEpoch, fromRound, toEpoch, toRound uint6
 	replay, err := storage.DecodeReplayInputs(raw)
 	if err != nil {
 		return out, err
+	}
+	if answer.Unproven != nil && replay.Unproven() != *answer.Unproven {
+		return out, fmt.Errorf("the export says %d observations carry no certificate, its object %d", *answer.Unproven, replay.Unproven())
 	}
 	if uint64(len(replay.Inputs)) != uint64(answer.Count) || replay.Epoch != answer.Epoch || replay.Round != answer.Round {
 		return out, fmt.Errorf("the export says %d observations to (%d,%d), its object %d to (%d,%d)", answer.Count, answer.Epoch, answer.Round,
@@ -184,8 +191,12 @@ func dutyInput(in, out string) {
 	must(err, "encode replay inputs")
 	must(os.WriteFile(out, encoded, 0o644), "write duty-input")
 	var first, last = replay.Inputs[0], replay.Inputs[len(replay.Inputs)-1]
-	fmt.Printf("duty-input: %d certified observations, (%d,%d) to (%d,%d)\n", len(replay.Inputs),
+	fmt.Printf("duty-input: %d observations, (%d,%d) to (%d,%d)", len(replay.Inputs),
 		first.RootEpoch, first.RootRound, last.RootEpoch, last.RootRound)
+	if unproven := replay.Unproven(); unproven > 0 {
+		fmt.Printf(" (%d without a shard certificate)", unproven)
+	}
+	fmt.Println()
 }
 
 func fail(format string, args ...any) {

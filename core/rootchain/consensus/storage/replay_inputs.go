@@ -32,6 +32,14 @@ var (
 	ErrReplayApplied = errors.New("the duty replay inputs precede the acknowledged observation cursor")
 )
 
+var (
+	// ErrObservationUnproven reports an observation no certificate proves: an archive that carries it cannot show it happened on the
+	// committed chain.
+	ErrObservationUnproven = errors.New("the observation carries no certificate that proves it")
+	// ErrObservationProof reports an observation whose own certificate does not prove it.
+	ErrObservationProof = errors.New("the observation's certificate does not prove it")
+)
+
 // ReplayInputs is the bounded set of historical observations an archive carries, in commit order with repeats, plus the position it reaches.
 type ReplayInputs struct {
 	_      struct{} `cbor:",toarray"`
@@ -44,9 +52,10 @@ type ReplayInputs struct {
 func (r ReplayInputs) Encode() ([]byte, error) { return basetypes.Cbor.Marshal(r) }
 
 // maxObservationBytes bounds the encoded size of one observation with headroom over its widest form (two 32-byte hashes and seven
-// integers), so a set that cannot be bounded is refused before its CBOR is allocated: decoding an oversized object to count its elements
-// would allocate what the bound exists to refuse.
-const maxObservationBytes = 256
+// integers plus the shard certificate it carries: an input record, a technical record and a unicity certificate with its tree paths and
+// quorum signatures), so a set that cannot be bounded is refused before its CBOR is allocated: decoding an oversized object to count its
+// elements would allocate what the bound exists to refuse.
+const maxObservationBytes = 4 << 10
 
 // DecodeReplayInputs decodes and validates a replay input set.
 func DecodeReplayInputs(raw []byte) (ReplayInputs, error) {
@@ -61,6 +70,19 @@ func DecodeReplayInputs(raw []byte) (ReplayInputs, error) {
 		return r, err
 	}
 	return r, nil
+}
+
+// Unproven counts the observations the set carries without a shard certificate. They are not refused: an archive may hand over a range it
+// cannot prove, and the importer reports that range instead of staging it. The count is what tells an operator that the export will not
+// replay that part of the history.
+func (r ReplayInputs) Unproven() int {
+	unproven := 0
+	for _, o := range r.Inputs {
+		if o.Proof == nil {
+			unproven++
+		}
+	}
+	return unproven
 }
 
 // Validate is the set's own check: a bounded, ordered, gapless run of certified observations whose last entry is the position the set
@@ -86,6 +108,7 @@ func validateReplayInputs(in []ObservationInput) error {
 		return fmt.Errorf("%w: %d inputs are more than the %d one replay stages", ErrReplayBounds, len(in), MaxReplayInputs)
 	}
 	states := make(map[[32]byte][32]byte, len(in))
+	proofs := make(map[[32]byte]*ObservationProof, len(in))
 	for i, o := range in {
 		if o.RootEpoch == 0 || o.BlockHash == ([32]byte{}) || o.StateRoot == ([32]byte{}) {
 			return fmt.Errorf("%w: input %d does not name a certified block", ErrReplayBounds, i)
@@ -96,6 +119,17 @@ func validateReplayInputs(in []ObservationInput) error {
 			return fmt.Errorf("%w: block %x carries state root %x and %x", ErrReplayBounds, o.BlockHash, seen, o.StateRoot)
 		}
 		states[o.BlockHash] = o.StateRoot
+		if o.Proof != nil {
+			if err := o.Proof.check(o); err != nil {
+				return err
+			}
+			if prev, ok := proofs[o.BlockHash]; ok && !sameCertification(prev, o.Proof) {
+				// A repeat is the same certified block: the same certificate, issued at the same root position. Two certificates for one
+				// block would be two observations of it, and the observer may not see one round twice.
+				return fmt.Errorf("%w: block %x is observed twice with different certificates", ErrReplayBounds, o.BlockHash)
+			}
+			proofs[o.BlockHash] = o.Proof
+		}
 		if i == 0 {
 			continue
 		}

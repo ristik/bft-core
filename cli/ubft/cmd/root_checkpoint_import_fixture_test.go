@@ -129,6 +129,48 @@ func newCheckpointImportFixturePrefix(t *testing.T, prefix int) *checkpointImpor
 	return out
 }
 
+// replayProofAt is the EVM shard's certificate of the boundary snapshot's own record, as the committee issued it at root position
+// (epoch, round): the snapshot's UC re-sealed at that position and signed by the same old committee. The record, its tree paths and the
+// unicity tree root stay the snapshot's, so the certificate proves the same certified block at another position.
+func (c *checkpointImportFixture) replayProofAt(t *testing.T, round, timestamp uint64) *storage.ObservationProof {
+	t.Helper()
+	leaf := c.fixture.Snapshot.ShardInfo[0]
+	require.NotNil(t, leaf.UC)
+	require.NotNil(t, leaf.UC.UnicitySeal)
+	uc := *leaf.UC
+	seal := *leaf.UC.UnicitySeal
+	seal.RootChainRoundNumber, seal.Epoch, seal.Timestamp = round, c.fixture.Snapshot.Block.Epoch, timestamp
+	seal.Signatures = types.SignatureMap{}
+	message, err := seal.SigBytes()
+	require.NoError(t, err)
+	for _, node := range c.fixture.OldNodes {
+		signature, err := node.Signer.SignBytes(message)
+		require.NoError(t, err)
+		seal.Signatures[node.PeerConf.ID.String()] = signature
+	}
+	uc.UnicitySeal = &seal
+	return &storage.ObservationProof{IR: leaf.IR, UC: &uc, TR: leaf.TR}
+}
+
+// quietReplay is n historical observations of the boundary snapshot's own EVM block: the shard stays quiet, so every committed round repeats
+// the same block and state root with the shard round it was certified at, and they all carry the certificate the committee issued at the
+// first of those rounds. The history is indexed by root position, so a quiet round is still one observation.
+func quietReplay(t *testing.T, c *checkpointImportFixture, n int) []storage.ObservationInput {
+	t.Helper()
+	leaf := c.fixture.Snapshot.ShardInfo[0]
+	stamp := c.fixture.Snapshot.Block.Timestamp - uint64(n)
+	proof := c.replayProofAt(t, 1, stamp)
+	out := make([]storage.ObservationInput, 0, n)
+	for round := 1; round <= n; round++ {
+		o := storage.ObservationInput{RootEpoch: c.fixture.Snapshot.Block.Epoch, RootRound: uint64(round), ParentRound: uint64(round - 1),
+			RootUCTime: stamp + uint64(round-1), ShardRound: leaf.IR.RoundNumber, Proof: proof}
+		copy(o.BlockHash[:], leaf.IR.BlockHash)
+		copy(o.StateRoot[:], leaf.IR.Hash)
+		out = append(out, o)
+	}
+	return out
+}
+
 // export fills the archive with an activation and the record pages of the boundary's prefix, as `root-node checkpoint-export` does: the import
 // reads nothing else.
 func (c *checkpointImportFixture) export(t *testing.T, bundle q3active.Bundle, records []rootrecords.Record) {
