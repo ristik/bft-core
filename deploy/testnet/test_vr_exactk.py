@@ -76,6 +76,23 @@ class StallProbes(unittest.TestCase):
         gap = [s for s in self.window() if s['t'] not in (60.0, 75.0, 90.0)]
         self.assertTrue(any('apart' in p for p in x.stall_problems(gap, 180, 45, 15)))
 
+    def test_one_lost_sample_of_a_slow_loop_is_tolerated(self):
+        # live, a sample costs ~8 s of probes, so the loop ran at ~23 s and a single failure left a 52 s gap (tn-exa-n)
+        slow = [dict({'t': float(t), 'ack': False, 'evmBlock': 95}) for t in (9, 34, 57, 80, 132, 155, 178, 187)]
+        self.assertEqual(x.stall_problems(slow, 180, 45, 15), [])
+
+    def test_a_sparse_window_cannot_license_a_blind_gap(self):
+        # sol's case: three samples (+5, +30, +185) would give a 90 s "cadence" and let a 155 s blind gap through
+        sparse = [dict({'t': float(t), 'ack': False, 'evmBlock': 95}) for t in (5, 30, 185)]
+        problems = x.stall_problems(sparse, 180, 45, 15)
+        self.assertTrue(any('apart' in p for p in problems))
+        self.assertTrue(any('fewer than' in p for p in problems))
+
+    def test_too_few_samples_fail_even_without_a_gap(self):
+        few = [dict({'t': float(t), 'ack': False, 'evmBlock': 95}) for t in (5, 35, 65, 95, 125, 155, 185)]
+        self.assertEqual(x.stall_problems(few, 180, 45, 15), [])
+        self.assertTrue(any('fewer than' in p for p in x.stall_problems(few[1:], 180, 45, 15)))
+
     def test_a_certificate_or_a_moving_chain_fails(self):
         certified = self.window()
         certified[-1]['ack'] = True
