@@ -162,6 +162,9 @@ type CertifiedStage struct {
 type ServiceConfig struct {
 	Self   string          // this root's node id
 	Signer abcrypto.Signer // its root key: the assembly
+	// OwnReadiness, when set, is shown every readiness that this root's own key verifiably signed and another sender delivered: a key in
+	// signer custody compares it with the one readiness its journal released for the view.
+	OwnReadiness func(handoffview.Readiness)
 	// Send hands an outbound message (this root's assembly) to the transport, never under the service's lock; nil sends nothing.
 	Send func(Message)
 	// SendMiss hands this root's miss statements to the transport (#1319), never under the service's lock; nil sends nothing.
@@ -714,6 +717,7 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 		// a readiness for another assembly of the view is not this root's to judge (the assembler equivocated, or roots hold different
 		// assemblies): dropped, and its sender keeps its seat and allowance (review #1188 B6)
 		if !bytes.Equal(r.CandidateDigest, vs.candidate[:]) || !bytes.Equal(r.BodyID, vs.bodyID[:]) {
+			s.noteOwnReadiness(sender, member, r)
 			j.Outcome, j.Err = Dropped, errors.New("vrschedule: a readiness of another assembly of the view")
 			return j
 		}
@@ -747,6 +751,7 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 			if err := vrhandoff.VerifyReadiness(in, a, body, member, tb, r); err != nil {
 				return err
 			}
+			s.noteOwnReadiness(sender, member, r)
 			// the support it must carry for the gate to hold for it (design 5.3.3; review #1188 B7): a refusal allows a covering replacement
 			return vradmit.VerifySuccessorSupport(sch, epoch+1, in.Network, tab, member, r.Commitments)
 		}
@@ -754,6 +759,18 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 		j.Outcome, j.Err = Dropped, errors.New("vrschedule: an empty message")
 	}
 	return j
+}
+
+// noteOwnReadiness shows OwnReadiness a readiness of another sender whose envelope this root's own key signed.
+func (s *Service) noteOwnReadiness(sender string, member assignment.Identity, r vrhandoff.Readiness) {
+	if s.cfg.OwnReadiness == nil || sender == s.cfg.Self || member.RootNodeID != s.cfg.Self {
+		return
+	}
+	env, err := r.EnvelopeBytes()
+	if err != nil || possession.VerifySignature(member.RootKey, r.EnvelopeSig, env) != nil {
+		return
+	}
+	s.cfg.OwnReadiness(r)
 }
 
 func popKey(sender, evm string) string { return sender + "\x00" + evm }

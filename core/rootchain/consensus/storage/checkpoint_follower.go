@@ -3,6 +3,8 @@ package storage
 import (
 	"bytes"
 	"errors"
+	"os"
+	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -63,11 +65,34 @@ func (db BoltDB) CheckpointFollowerEntry() (entry [32]byte, err error) {
 		if raw == nil && version != checkpointFollowerDBVersion {
 			return nil
 		}
-		if version != checkpointFollowerDBVersion || len(raw) != len(entry) || bytes.Equal(raw, entry[:]) {
+		if (version != checkpointFollowerDBVersion && version != signerTransferredDBVersion) || len(raw) != len(entry) || bytes.Equal(raw, entry[:]) {
 			return errors.New("invalid checkpoint follower entry ID")
 		}
 		copy(entry[:], raw)
 		return nil
 	})
 	return entry, err
+}
+
+// ProbeCheckpointFollower reports whether the root store at path is a checkpoint-started store, reading it without a write lock. It
+// reports locked when a root process holds the store, and absent when there is no store.
+func ProbeCheckpointFollower(path string) (follower, locked bool, err error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: 300 * time.Millisecond})
+	if errors.Is(err, bbolt.ErrTimeout) {
+		return false, true, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	defer db.Close()
+	err = db.View(func(tx *bbolt.Tx) error {
+		if meta := tx.Bucket(bucketMetadata); meta != nil {
+			follower = meta.Get(checkpointEntryKey) != nil
+		}
+		return nil
+	})
+	return follower, false, err
 }

@@ -60,6 +60,8 @@ type CheckpointStatus struct {
 	// Replay is the observer's historical backlog: observations staged from the duty replay inputs that the observer has not acknowledged
 	// yet. A staged backlog is bounded work in progress, and a duty that needs history stays backfilling until it drains.
 	Replay storage.ReplayStatus `json:"replay"`
+	// Voting is the signer custody and checkpoint-voting gate of a root started with custody: the first missing prerequisite, if any.
+	Voting *VotingStatus `json:"voting,omitempty"`
 }
 
 // CustodyProver proves what the custody contract holds at the EVM state and block the committed head certifies: its consumed record cursor
@@ -117,12 +119,13 @@ func (x *ConsensusManager) custodyFactsAtHead(store *storage.BlockStore) *storag
 	if err != nil {
 		return nil
 	}
+	// The cooldown follows a failed read only: a new certified head is proven at once, because the voting gate asks for the duties at every
+	// committed position and a proof of the previous head is not one of this head.
 	x.dutiesMu.Lock()
-	if time.Since(x.custodyProvedAt) < custodyProveCooldown {
+	if time.Since(x.custodyFailedAt) < custodyProveCooldown {
 		x.dutiesMu.Unlock()
 		return cached
 	}
-	x.custodyProvedAt = time.Now()
 	x.dutiesMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), custodyProveTimeout)
 	defer cancel()
@@ -130,6 +133,9 @@ func (x *ConsensusManager) custodyFactsAtHead(store *storage.BlockStore) *storag
 	if err != nil {
 		// The duty stays missing and the read is retried after the cooldown; the error is what tells an operator whether the chain or
 		// the deployment is at fault.
+		x.dutiesMu.Lock()
+		x.custodyFailedAt = time.Now()
+		x.dutiesMu.Unlock()
 		x.log.Warn("the custody facts could not be proven at the head's certified EVM state", "err", err, "stateRoot", stateRoot, "block", blockHash)
 		return cached
 	}
@@ -184,7 +190,10 @@ func (x *ConsensusManager) vrAwaiting() [][32]byte {
 // CheckpointDuties derives the completeness of every observer's duty at the committed position. It is bounded: the record prefix it
 // replays is capped at RecordsBackfillBudget and a longer log is reported as backfilling with the range still to account for.
 func (x *ConsensusManager) CheckpointDuties() storage.Duties {
-	store := x.blockStore()
+	return x.checkpointDutiesOf(x.blockStore())
+}
+
+func (x *ConsensusManager) checkpointDutiesOf(store *storage.BlockStore) storage.Duties {
 	facts := x.custodyFactsAtHead(store)
 	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store), Awaiting: x.vrAwaiting()})
 	if err != nil {
@@ -192,6 +201,65 @@ func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 			Detail: fmt.Sprintf("deriving the duties failed: %v", err)}}}
 	}
 	return report
+}
+
+// committedDuties is the voting gate's duty completeness of a checkpoint-started root: PR 2's reconstruction, derived at the committed head
+// and accepted only when it is a report of exactly the position the gate asks about and names every observer duty reconstructed. A commit or
+// a store swap while the report is derived makes it a report of another position, which is no answer: the gate derives it again.
+// The manager is read through a function: the gate is built before the manager is assigned.
+type committedDuties struct{ manager func() *ConsensusManager }
+
+// dutyKinds are the observer duties a complete report names, each exactly once.
+var dutyKinds = []storage.DutyKind{storage.DutyRecords, storage.DutyVR, storage.DutyCustody}
+
+func (d committedDuties) DutiesComplete(epoch, round uint64) error {
+	x := d.manager()
+	if x == nil {
+		return errors.New("the consensus manager is not constructed yet")
+	}
+	store := x.blockStore()
+	if store == nil {
+		return errors.New("no block store")
+	}
+	if e, r := store.CommittedPosition(); e != epoch || r != round {
+		return fmt.Errorf("the committed head moved to epoch %d round %d", e, r)
+	}
+	report := x.checkpointDutiesOf(store)
+	if e, r := store.CommittedPosition(); e != epoch || r != round || x.blockStore() != store {
+		return fmt.Errorf("the committed head moved while the duties were derived (epoch %d round %d)", e, r)
+	}
+	if report.Round != round {
+		return fmt.Errorf("the duty report is of round %d, not the committed round %d", report.Round, round)
+	}
+	return dutiesComplete(report)
+}
+
+// dutiesComplete is nil exactly when the report names every observer duty once, each reconstructed. A missing kind is incomplete: a report
+// that does not mention a duty has not accounted for it.
+func dutiesComplete(report storage.Duties) error {
+	seen := map[storage.DutyKind]storage.DutyStatus{}
+	for _, d := range report.Duties {
+		if _, dup := seen[d.Kind]; dup {
+			return fmt.Errorf("the duty report names %s twice", d.Kind)
+		}
+		seen[d.Kind] = d
+	}
+	for _, kind := range dutyKinds {
+		d, ok := seen[kind]
+		switch {
+		case !ok:
+			return fmt.Errorf("%s: not derived", kind)
+		case d.State != storage.DutyReconstructed:
+			if d.Missing != nil {
+				return fmt.Errorf("%s: %s %s: %s", kind, d.State, d.Missing, d.Detail)
+			}
+			return fmt.Errorf("%s: %s: %s", kind, d.State, d.Detail)
+		}
+	}
+	if len(seen) != len(dutyKinds) {
+		return fmt.Errorf("the duty report names %d duties, %d expected", len(seen), len(dutyKinds))
+	}
+	return nil
 }
 
 // replayStatus reports the observer's backlog without failing a status read: a store that keeps no queue has no backlog.
@@ -227,9 +295,16 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	if gap := store.CheckpointReplayGap(); gap != nil {
 		contiguous, jumps = min(gap.Below, committed), gap.Gaps
 	}
+	voting := x.CheckpointVoting()
+	switch {
+	case voting != nil && voting.Voting:
+		signing = "enabled (signer custody, checkpoint voting gate open)"
+	case voting != nil:
+		signing = "follower (signer custody, voting closed: " + voting.Missing + ")"
+	}
 	return CheckpointStatus{
 		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
 		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: x.CheckpointDuties(),
-		Replay: replayStatus(store),
+		Replay: replayStatus(store), Voting: voting,
 	}
 }
