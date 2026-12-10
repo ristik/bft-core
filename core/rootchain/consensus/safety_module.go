@@ -374,33 +374,46 @@ func (s *SafetyModule) validateVoteTimestamp(block *drctypes.BlockData) error {
 	return nil
 }
 
-func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert) (*abdrc.VoteMsg, error) {
+// voteChecks is everything a vote decision needs before anything is written or signed: the block has to be there, name a parent or an anchor,
+// be of this root's epoch, carry a timestamp that follows its parent, resolve an admitted signing configuration for its epoch, and — with a
+// UTB scheme — derive the entry the vote would carry. The durable decisions this root already made are read by isSafeToVote, which the
+// decision adds; the signing fence is s.signer, which only the vote itself touches. MakeVote and WouldVote share this, so a check cannot be
+// present in one and missing from the other.
+func (s *SafetyModule) voteChecks(block *drctypes.BlockData, name string) (votesig.Config, []byte, error) {
 	if block == nil {
-		return nil, fmt.Errorf("block is nil")
+		return votesig.Config{}, nil, fmt.Errorf("block is nil")
 	}
 	if err := s.fenced(block.Epoch); err != nil {
-		return nil, err
+		return votesig.Config{}, nil, err
 	}
 	// The overall validity of the block must be checked prior to calling this method
 	// However since we are de-referencing QC make sure it is not nil
 	if block.Qc == nil && block.Anchor == nil {
-		return nil, fmt.Errorf("make vote error, block is missing quorum certificate")
+		return votesig.Config{}, nil, fmt.Errorf("%s, block is missing quorum certificate", name)
 	}
 	if err := s.validateVoteTimestamp(block); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNotSafeToVote, err)
+		return votesig.Config{}, nil, fmt.Errorf("%w: %w", ErrNotSafeToVote, err)
 	}
-	qcRound := block.GetParentRound()
-	votingRound := block.Round
 	cfg, err := s.config(block.Epoch)
 	if err != nil {
-		return nil, fmt.Errorf("signing configuration of epoch %d: %w", block.Epoch, err)
+		return votesig.Config{}, nil, fmt.Errorf("signing configuration of epoch %d: %w", block.Epoch, err)
 	}
 	var unsigned []byte
 	if cfg.UTB {
 		if unsigned, err = s.utbEntry(cfg, block); err != nil {
-			return nil, err
+			return votesig.Config{}, nil, err
 		}
 	}
+	return cfg, unsigned, nil
+}
+
+func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert) (*abdrc.VoteMsg, error) {
+	cfg, unsigned, err := s.voteChecks(block, "make vote error")
+	if err != nil {
+		return nil, err
+	}
+	qcRound := block.GetParentRound()
+	votingRound := block.Round
 	if cfg.Scheme == votesig.SchemeDomainBound {
 		return s.makeVoteDomainBound(cfg, block, execStateID, highQC, lastRoundTC, unsigned)
 	}
@@ -447,26 +460,17 @@ func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, h
 // reports the refusal a vote would meet, including one that only follows from what this root already voted; it is no signing path and
 // grants no vote.
 func (s *SafetyModule) WouldVote(block *drctypes.BlockData, lastRoundTC *drctypes.TimeoutCert) error {
-	if block == nil {
-		return fmt.Errorf("block is nil")
-	}
-	if block.Qc == nil && block.Anchor == nil {
-		return fmt.Errorf("block is missing quorum certificate")
-	}
-	if err := s.fenced(block.Epoch); err != nil {
+	// The same checks MakeVote runs before it writes anything, including the UTB entry the vote would carry: an entry that cannot be derived
+	// is a vote that could not be cast, so the decision is no.
+	if _, _, err := s.voteChecks(block, "the vote is not cast"); err != nil {
 		return err
 	}
-	if err := s.validateVoteTimestamp(block); err != nil {
-		return fmt.Errorf("%w: %w", ErrNotSafeToVote, err)
+	// The safety rule reads the durable decisions this root already made, so a root that cannot sign still refuses a vote it has already
+	// committed to contradicting. What is left of MakeVote after this is the round bookkeeping and the signing fence.
+	if err := s.isSafeToVote(block, lastRoundTC); err != nil {
+		return fmt.Errorf("%w, %w", ErrNotSafeToVote, err)
 	}
-	cfg, err := s.config(block.Epoch)
-	if err != nil {
-		return fmt.Errorf("signing configuration of epoch %d: %w", block.Epoch, err)
-	}
-	// The UTB entry a vote carries is produced by the signer and is therefore part of casting it, not of the decision: the decision ends
-	// where signing begins, with the configuration resolved and the safety rule applied.
-	_ = cfg
-	return s.isSafeToVote(block, lastRoundTC)
+	return nil
 }
 
 func (s *SafetyModule) SignTimeout(tmoVote *abdrc.TimeoutMsg, lastRoundTC *drctypes.TimeoutCert) error {

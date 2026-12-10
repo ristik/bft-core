@@ -43,9 +43,17 @@ type ReplayInputs struct {
 // Encode is the canonical encoding of a replay input set.
 func (r ReplayInputs) Encode() ([]byte, error) { return basetypes.Cbor.Marshal(r) }
 
+// maxObservationBytes bounds the encoded size of one observation with headroom over its widest form (two 32-byte hashes and seven
+// integers), so a set that cannot be bounded is refused before its CBOR is allocated: decoding an oversized object to count its elements
+// would allocate what the bound exists to refuse.
+const maxObservationBytes = 256
+
 // DecodeReplayInputs decodes and validates a replay input set.
 func DecodeReplayInputs(raw []byte) (ReplayInputs, error) {
 	var r ReplayInputs
+	if len(raw) > MaxReplayInputs*maxObservationBytes {
+		return r, fmt.Errorf("%w: %d bytes are more than %d observations of %d bytes", ErrReplayBounds, len(raw), MaxReplayInputs, maxObservationBytes)
+	}
 	if err := basetypes.Cbor.Unmarshal(raw, &r); err != nil {
 		return r, fmt.Errorf("%w: %v", ErrReplayBounds, err)
 	}
@@ -116,11 +124,23 @@ func (x *BoltDB) StageObservations(in []ObservationInput) (int, error) {
 		if err != nil {
 			return err
 		}
+		queued, err := queuedObservationPositions(meta)
+		if err != nil {
+			return err
+		}
 		for _, o := range in {
-			if cur.Set && !observationAfter(o.ID(), cur.ID) {
+			// The cursor is a position, not a key: once (epoch, round) is acknowledged, no block hash makes that round new again. Ordering
+			// by hash here would let a set stage a second observation of one position and feed the observer that round twice.
+			if cur.Set && !observationPositionAfter(o, cur) {
 				return fmt.Errorf("%w: (%d,%d) at or below the acknowledged (%d,%d)", ErrReplayApplied,
 					o.RootEpoch, o.RootRound, cur.ID.Epoch, cur.ID.Round)
 			}
+			// One observation per committed round: a second one at the same position would feed the observer that round again, whatever
+			// block hash it names.
+			if block, taken := queued[[2]uint64{o.RootEpoch, o.RootRound}]; taken && block != o.BlockHash {
+				return fmt.Errorf("%w: (%d,%d) is already queued with block %x", ErrReplayBounds, o.RootEpoch, o.RootRound, block)
+			}
+			queued[[2]uint64{o.RootEpoch, o.RootRound}] = o.BlockHash
 			key := obsKey(o.ID())
 			if existing := meta.Get(key); existing != nil {
 				var seen ObservationInput
@@ -146,15 +166,25 @@ func (x *BoltDB) StageObservations(in []ObservationInput) (int, error) {
 	return added, err
 }
 
-// observationAfter orders two observations the way the queue does: by (epoch, round), and by block hash within a round.
-func observationAfter(a, b ObservationID) bool {
-	if a.Epoch != b.Epoch {
-		return a.Epoch > b.Epoch
+// observationPositionAfter reports whether an observation is strictly after the acknowledged cursor by (epoch, round) alone: a position is
+// acknowledged as a position, whatever block hash names it.
+func observationPositionAfter(o ObservationInput, cur ObservationCursor) bool {
+	return o.RootEpoch > cur.ID.Epoch || (o.RootEpoch == cur.ID.Epoch && o.RootRound > cur.ID.Round)
+}
+
+// queuedObservationPositions indexes the queue by position: one observation per committed round, so the position, not the key, is what a
+// second observation of it collides with.
+func queuedObservationPositions(meta *bbolt.Bucket) (map[[2]uint64][32]byte, error) {
+	out := map[[2]uint64][32]byte{}
+	c := meta.Cursor()
+	for k, v := c.Seek(keyObsPrefix); bytes.HasPrefix(k, keyObsPrefix); k, v = c.Next() {
+		var seen ObservationInput
+		if err := basetypes.Cbor.Unmarshal(v, &seen); err != nil {
+			return nil, fmt.Errorf("reading a queued observation: %w", err)
+		}
+		out[[2]uint64{seen.RootEpoch, seen.RootRound}] = seen.BlockHash
 	}
-	if a.Round != b.Round {
-		return a.Round > b.Round
-	}
-	return bytes.Compare(a.BlockHash[:], b.BlockHash[:]) > 0
+	return out, nil
 }
 
 // ReplayStatus is the observer's backlog: what was staged, and what is still unacknowledged.

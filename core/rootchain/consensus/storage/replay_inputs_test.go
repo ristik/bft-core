@@ -126,3 +126,46 @@ func TestReplayInputsRoundTrip(t *testing.T) {
 	_, err = DecodeReplayInputs(raw)
 	require.ErrorIs(t, err, ErrReplayBounds, "a set that claims another position than its last input is refused")
 }
+
+// The acknowledged cursor is a position, not a key: once (epoch, round) is acknowledged, a staged observation of that round is refused
+// whatever block hash it names, and a second observation of a queued position with another block is refused too. Otherwise a set could feed
+// the observer the same round twice.
+func TestTheAcknowledgedPositionCannotBeStagedAgainWithAnotherBlock(t *testing.T) {
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	first := observation(3, 20)
+	_, err = db.StageObservations([]ObservationInput{first})
+	require.NoError(t, err)
+
+	// The same position with a lexicographically greater block hash, while the first is still queued.
+	greater := first
+	greater.BlockHash = [32]byte{0xff}
+	greater.StateRoot = [32]byte{0xfe}
+	_, err = db.StageObservations([]ObservationInput{greater})
+	require.ErrorIs(t, err, ErrReplayBounds)
+	require.Contains(t, err.Error(), "already queued with block")
+
+	// Acknowledged: the same position is behind the cursor, whatever hash it names.
+	require.NoError(t, db.AckObservation(first.ID(), [32]byte{}))
+	_, err = db.StageObservations([]ObservationInput{greater})
+	require.ErrorIs(t, err, ErrReplayApplied)
+	_, err = db.StageObservations([]ObservationInput{first})
+	require.ErrorIs(t, err, ErrReplayApplied)
+}
+
+// An object too large to be a bounded set is refused before its CBOR is allocated: the element count check cannot be the first one, or the
+// bound would be applied after paying for the allocation it exists to avoid.
+func TestDecodeReplayInputsRefusesAnOversizedObjectBeforeAllocating(t *testing.T) {
+	raw := make([]byte, MaxReplayInputs*maxObservationBytes+1)
+	_, err := DecodeReplayInputs(raw)
+	require.ErrorIs(t, err, ErrReplayBounds)
+	require.Contains(t, err.Error(), "more than", "the size bound, not the CBOR decoder, refuses it")
+
+	// One byte short of the bound is decoded, and then refused by the element bound (it is not one observation): the two checks cover
+	// different faults and neither replaces the other.
+	small := make([]byte, MaxReplayInputs*maxObservationBytes)
+	_, err = DecodeReplayInputs(small)
+	require.ErrorIs(t, err, ErrReplayBounds)
+}

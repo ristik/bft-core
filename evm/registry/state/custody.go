@@ -29,6 +29,10 @@ func readCustody(seal evmstate.SlotReader, want storage.CustodyObligations, out 
 	if out.RecordCursor, err = uintWord(w, "records.count"); err != nil {
 		return err
 	}
+	// The SealRegistry commits the sealed count and the log's target/progress, and no record tip: a generation whose state carries records
+	// cannot complete its custody duty against it until the contract commits the identity of the last sealed record. It also keeps no
+	// per-handoff acknowledgement marker, so a state with a handoff awaiting its acknowledgement stays missing by name (readCustody below
+	// leaves the pending list empty rather than asserting one).
 	out.Layout = storage.CustodyLayoutRegistry
 	out.Retired = make([]storage.CustodyRetirement, 0, len(want.Retired))
 	for _, key := range want.Retired {

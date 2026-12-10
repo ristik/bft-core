@@ -199,10 +199,10 @@ func TestRootCheckpointImportAcceptsPagedInventories(t *testing.T) {
 // a checkpoint-started root then sees the historical EVM observations exactly as an incumbent did when they were committed.
 func TestRootCheckpointImportStagesTheDutyReplayInputs(t *testing.T) {
 	c := newCheckpointImportFixture(t)
-	for round := uint64(1); round <= 3; round++ {
-		c.replay = append(c.replay, storage.ObservationInput{RootEpoch: 1, RootRound: round, ParentRound: round - 1,
-			RootUCTime: 100 + round, BlockHash: [32]byte{byte(round)}, StateRoot: [32]byte{byte(round), 0x5a}, ShardRound: round})
-	}
+	// The set a follower is handed is judged against what the boundary's own snapshot certifies: the observations end at the state the
+	// boundary's input record names, and nothing in the set reaches the position the import starts at.
+	boundary := c.fixture.Snapshot.ShardInfo[0].IR
+	c.replay = replayEndingAt(boundary, 3)
 	c.export(t, c.bundle, c.records)
 	target := filepath.Join(c.dir, "follower")
 	require.NoError(t, c.importHome(t, target))
@@ -220,6 +220,20 @@ func TestRootCheckpointImportStagesTheDutyReplayInputs(t *testing.T) {
 	added, err := db.StageObservations(c.replay)
 	require.NoError(t, err)
 	require.Zero(t, added)
+}
+
+// replayEndingAt is a well-formed historical set of n observations whose last one is the state the boundary's input record follows: the
+// block chain is contiguous, time and shard round advance with every new block, and the final state root is the boundary's.
+func replayEndingAt(boundary *types.InputRecord, n int) []storage.ObservationInput {
+	out := make([]storage.ObservationInput, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, storage.ObservationInput{RootEpoch: 1, RootRound: uint64(i + 1), ParentRound: uint64(i),
+			RootUCTime: 100 + uint64(i), BlockHash: [32]byte{byte(i + 1)}, StateRoot: [32]byte{byte(i + 1), 0x5a}, ShardRound: uint64(i + 1)})
+	}
+	if boundary != nil && len(boundary.Hash) == 32 {
+		copy(out[len(out)-1].StateRoot[:], boundary.Hash)
+	}
+	return out
 }
 
 // A replay input set with a hole is refused at the archive boundary: an omitted middle observation may not pass as replayed.
@@ -344,4 +358,32 @@ func mustGlob(t *testing.T, pattern string) []string {
 	require.NoError(t, err)
 	sort.Strings(matches)
 	return matches
+}
+
+// An archive's list of observations is a claim, and consecutive round numbers prove nothing: a set whose end is not the state the boundary's
+// input record follows is history the boundary never committed, and it is refused before a single entry is queued.
+func TestRootCheckpointImportRefusesAReplayTheBoundaryDoesNotFollow(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	boundary := c.fixture.Snapshot.ShardInfo[0].IR
+	c.replay = replayEndingAt(boundary, 3)
+	c.replay[len(c.replay)-1].StateRoot = [32]byte{0xab, 0xcd}
+	c.export(t, c.bundle, c.records)
+	err := c.importHome(t, filepath.Join(c.dir, "follower"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "the replay ends at state")
+}
+
+// One block observed twice is one block: a second state root, shard round or time for it is a substitution, and the replay is refused rather
+// than fed to the observer as if the chain had certified the same block twice with different content.
+func TestRootCheckpointImportRefusesARedatedRepeat(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	boundary := c.fixture.Snapshot.ShardInfo[0].IR
+	c.replay = replayEndingAt(boundary, 3)
+	c.replay[1] = c.replay[0]
+	c.replay[1].RootRound, c.replay[1].ParentRound = 2, 1
+	c.replay[1].RootUCTime++
+	c.export(t, c.bundle, c.records)
+	err := c.importHome(t, filepath.Join(c.dir, "follower"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "with another state root, round or time")
 }

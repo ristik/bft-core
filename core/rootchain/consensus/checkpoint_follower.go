@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -137,12 +138,42 @@ func (x *ConsensusManager) custodyFactsAtHead(store *storage.BlockStore) *storag
 	return &facts
 }
 
+// vrSourceAtHead derives the observer's publication source for an open intent at the committed head: the result the intent names and the
+// root round whose certified EVM block first showed it. The derivation is the same committed-history read the executor uses (the intents
+// service over the retained records and the head's certified EVM block), so a root whose history does not reach that block derives nothing and
+// the VR duty stays missing. Nothing is cached: an open intent is one position, and its source is a fact of that position.
+func (x *ConsensusManager) vrSourceAtHead(store *storage.BlockStore) *storage.VRSource {
+	services := x.VRServices()
+	if services == nil || services.Intents == nil {
+		return nil
+	}
+	control, round := store.CommittedControl()
+	if control == nil || len(control.VR) == 0 {
+		return nil
+	}
+	vrState, err := rootregistry.DecodeRootState(control.VR)
+	if err != nil || (vrState.OpenUCTime == 0 && vrState.StagedBody == ([32]byte{})) {
+		// Nothing open: there is no source to establish, and the duty does not need one.
+		return nil
+	}
+	stateRoot, blockHash, ok := store.CertifiedEVMHead(control.FrozenParent)
+	if !ok {
+		return nil
+	}
+	intent, found, err := services.Intents.Intent(storage.VRIntentQuery{Control: control, Backoff: vrState.Backoff, Epoch: control.Epoch, Round: round,
+		LatestEVMRoot: stateRoot, LatestEVMBlock: blockHash[:], LatestEVMOK: true})
+	if err != nil || !found || len(intent.Request.ResultID) != 32 {
+		return nil
+	}
+	return &storage.VRSource{Result: [32]byte(intent.Request.ResultID), AnchorRound: intent.AnchorRound}
+}
+
 // CheckpointDuties derives the completeness of every observer's duty at the committed position. It is bounded: the record prefix it
 // replays is capped at RecordsBackfillBudget and a longer log is reported as backfilling with the range still to account for.
 func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 	store := x.blockStore()
 	facts := x.custodyFactsAtHead(store)
-	report, err := store.Duties(facts)
+	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store)})
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,
 			Detail: fmt.Sprintf("deriving the duties failed: %v", err)}}}
