@@ -71,7 +71,8 @@ func pos(bundlePath string) {
 	snap := bundle.Snapshot
 	position := rootrecords.State{}
 	if snap.Control != nil && len(snap.Control.Pos) != 0 {
-		must(types.Cbor.Unmarshal(snap.Control.Pos, &position), "decode the boundary's record position")
+		position, err = rootrecords.DecodeState(snap.Control.Pos)
+		must(err, "decode the boundary's record position")
 	}
 	fmt.Printf("boundary epoch %d round %d attempt %d; records epoch %d first %d count %d tip %x\n",
 		snap.Block.Epoch, snap.Block.Round, controlAttempt(snap.Control), position.Epoch, position.First, position.Count, position.Tip)
