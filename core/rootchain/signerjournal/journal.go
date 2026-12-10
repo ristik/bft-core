@@ -1173,6 +1173,54 @@ func readHeaderAt(path string) (Header, error) {
 	return h, err
 }
 
+// DecisionDigest is one recorded decision as the qualification compares them: the slot and the digest of the statement.
+type DecisionDigest struct {
+	Kind      DecisionKind `json:"kind"`
+	Epoch     uint64       `json:"epoch"`
+	Round     uint64       `json:"round"`
+	Statement string       `json:"statement"` // hex SHA-256 of the recorded statement
+}
+
+// ReadDecisions lists every recorded decision of a home's journal without opening custody (it fails while a root holds it).
+func ReadDecisions(dir string) ([]DecisionDigest, error) {
+	path := journalPath(dir)
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w at %s", ErrNoJournal, dir)
+		}
+		return nil, err
+	}
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: lockTimeout, ReadOnly: true})
+	if errors.Is(err, bbolt.ErrTimeout) {
+		return nil, fmt.Errorf("%w: %s", ErrLocked, path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	var out []DecisionDigest
+	err = db.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketDecisions)
+		if b == nil {
+			return fmt.Errorf("%w: no decisions bucket", ErrCorrupt)
+		}
+		return b.ForEach(func(k, v []byte) error {
+			if len(k) != 17 {
+				return fmt.Errorf("%w: decision key", ErrCorrupt)
+			}
+			statement, _, err := splitDecision(v)
+			if err != nil {
+				return err
+			}
+			d := sha256.Sum256(statement)
+			out = append(out, DecisionDigest{Kind: DecisionKind(k[0]), Epoch: binary.BigEndian.Uint64(k[1:9]), Round: binary.BigEndian.Uint64(k[9:17]),
+				Statement: fmt.Sprintf("%x", d)})
+			return nil
+		})
+	})
+	return out, err
+}
+
 // ReadHeader reads a home's journal header without opening custody (it fails while a root holds it).
 func ReadHeader(dir string) (Header, error) {
 	path := journalPath(dir)

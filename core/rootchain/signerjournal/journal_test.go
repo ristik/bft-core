@@ -2,7 +2,9 @@ package signerjournal
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -491,4 +493,22 @@ func TestFirstUseEndsAPreparedImport(t *testing.T) {
 	require.NoError(t, err)
 	_, err = Import(home, pkg, srcB)
 	require.ErrorIs(t, err, ErrTransferDestination, "the old package does not open after the transfer out")
+}
+
+// ReadDecisions lists every recorded decision with the digest of its statement, and refuses while a root holds the journal.
+func TestReadDecisionsListsEveryRecordedDecision(t *testing.T) {
+	j, dir, _ := newCustody(t)
+	require.NoError(t, vote(t, j, 2, 5, "a"))
+	require.NoError(t, vote(t, j, 2, 6, "b"))
+	_, err := ReadDecisions(dir)
+	require.ErrorIs(t, err, ErrLocked)
+	require.NoError(t, j.Close())
+	got, err := ReadDecisions(dir)
+	require.NoError(t, err)
+	require.Equal(t, []DecisionDigest{
+		{Kind: DecisionVote, Epoch: 2, Round: 5, Statement: fmt.Sprintf("%x", sha256.Sum256([]byte("a")))},
+		{Kind: DecisionVote, Epoch: 2, Round: 6, Statement: fmt.Sprintf("%x", sha256.Sum256([]byte("b")))},
+	}, got)
+	_, err = ReadDecisions(t.TempDir())
+	require.ErrorIs(t, err, ErrNoJournal)
 }
