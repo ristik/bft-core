@@ -102,7 +102,13 @@ A root that starts at a boundary inherits no observer memory, so the report says
 
 `vr` is the root's validator-registry state: the acknowledged result, the staged primary and the open intent, all committed by the control digest. An empty duty means the generation projects no such source.
 
-`custody` reconciles the obligations that go to the custody contract against what the contract proves. With nothing outstanding it needs no proof. With a handoff awaiting acknowledgement or a closure outstanding, the duty stays `missing` and names the obligation until a certified EVM state root proves custody's consumed cursor and reservations: a peer's or an operator's assertion is not a proof.
+`custody` reconciles the work that goes to the custody contract against what the contract proves. The boundary's committed source state is the enumeration: it names every retired generation and every resolved Election result, so those are exactly the keys a proof must cover (custody's tables are mappings and an inclusion proof says nothing about the keys it omits). The follower proves them over `--pos-evm-rpc` at the EVM state root and block its committed head certifies: on a P85 deployment the contract's record cursor, the exposure chain and live-exposure count of each retired generation and the session state of each resolved result; on a validator-registry deployment the SealRegistry's sealed record count and the v2 dedup key of each retirement. A cursor below the committed record count is unapplied records and names the range, a cursor above it is a substitution, a proof at another state root than the head's is stale, a live exposure under a retired generation or an open session of a resolved result is a failure, and a retirement with no proof is `missing` by name. Without an execution client, a generation that names custody work stays `missing`; a peer's or an operator's assertion is never a proof.
+
+A duty that needs history the boundary's state does not carry is backfilled from the archive's `duty-input` object: a bounded, ordered set of the parent chain's certified EVM observations, staged in the observer's own durable queue ahead of the live ones, which the observer consumes in commit order with repeats included. A set with a gap, an out-of-order round, two state roots for one block, or a position past the verified boundary is refused; `replay` in the status endpoint reports the backlog the observer has not acknowledged yet:
+
+```json
+"replay": {"staged": true, "fromRound": 2100, "toRound": 2432, "remaining": 12}
+```
 
 `missing` and `backfilling` are the states that keep voting closed. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
 
