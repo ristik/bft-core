@@ -82,9 +82,13 @@ func TestAnOpenElectionIsOutstandingNotResolved(t *testing.T) {
 	// names no result for it, and the proof only says what the contract holds.
 	keys, err := CustodyObligationsOf(committed.Bytes())
 	require.NoError(t, err)
-	facts := &CustodyFacts{Present: true, RecordCursor: mustState(t, committed.Bytes()).Count, StateRoot: [32]byte{1}}
+	srcState := mustState(t, committed.Bytes())
+	facts := &CustodyFacts{Present: true, RecordCursor: srcState.Count, RecordTip: srcState.Tip, StateRoot: [32]byte{1}}
 	for _, k := range keys.Retired {
 		facts.Retired = append(facts.Retired, CustodyRetirement{CustodyKey: k, Retired: true, RefDigest: [32]byte{byte(k.ID)}})
+	}
+	for _, body := range keys.Pending {
+		facts.Pending = append(facts.Pending, CustodyAcknowledged{BodyID: body})
 	}
 	got = CustodyDutyAt(committed.Bytes(), records, facts, [32]byte{1}, true)
 	require.Equal(t, DutyReconstructed, got.State, got.Detail)
@@ -105,7 +109,7 @@ func TestAPrimaryFollowedByExactKIsOneAcknowledgedResultForward(t *testing.T) {
 	primaryBody, kBody := [32]byte{0x61}, [32]byte{0x62}
 	staged, err := rootregistry.RootState{Backoff: testBackoff(), Acknowledged: wordOf(0x11), StagedBody: primaryBody, StagedResult: wordOf(0x12)}.Encode()
 	require.NoError(t, err)
-	got := VRDuty(staged)
+	got := VRDuty(staged, &VRObservation{Source: &VRSource{Result: wordOf(0x12)}})
 	require.Equal(t, DutyReconstructed, got.State, got.Detail)
 	require.Equal(t, uint64(1), got.Work["stagedPrimary"])
 	require.Contains(t, got.Detail, "staged primary")
@@ -113,7 +117,7 @@ func TestAPrimaryFollowedByExactKIsOneAcknowledgedResultForward(t *testing.T) {
 	// The recovery's Boundary acknowledges K's result (J's authorization reproduced) and clears the staged primary.
 	recovered, err := rootregistry.RootState{Backoff: testBackoff(), Acknowledged: wordOf(0x13)}.Encode()
 	require.NoError(t, err)
-	got = VRDuty(recovered)
+	got = VRDuty(recovered, &VRObservation{})
 	require.Equal(t, DutyReconstructed, got.State, got.Detail)
 	require.Zero(t, got.Work["stagedPrimary"], "a recovered boundary leaves nothing staged")
 	k := wordOf(0x13)
