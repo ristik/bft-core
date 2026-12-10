@@ -1130,9 +1130,11 @@ func install(dir string, h Header, priv []byte, nonce *[32]byte, populate func(t
 		r.Outgoing, r.OutgoingTo = nil, [32]byte{}
 		if nonce != nil {
 			r.Consumed = append(r.Consumed, *nonce)
-			clear(r.Pending)
-			r.Pending = nil // the one-time receiving key opened its package
 		}
+		// any install ends a prepared import: the one-time receiving key opened its package, or the home took a first-use key, and a
+		// package sealed to it must not open here after a later transfer out
+		clear(r.Pending)
+		r.Pending = nil
 		return nil
 	}); err != nil {
 		_ = os.Remove(tmp)
