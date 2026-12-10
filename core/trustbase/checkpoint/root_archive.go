@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
@@ -19,6 +21,24 @@ const (
 	rootArchiveMaxFiles      = 1024
 	rootArchiveMaxFileBytes  = 1 << 30
 	rootArchiveMaxBytes      = 16 << 30
+	// RootArchiveActivationPage bounds the activation bundles one page carries: a boundary at epoch N needs N-1 of them, so paging keeps the
+	// file count within rootArchiveMaxFiles however deep the boundary is.
+	RootArchiveActivationPage = 256
+	// RootArchiveHistoryPage bounds the signed entries one page carries; the whole history is still verified end to end after it is loaded.
+	RootArchiveHistoryPage = 4096
+)
+
+// The role of a file in an archive. An inventory too large for one object is carried in pages of a bounded count: a boundary deep enough
+// (epoch 1024 needs 1023 activation bundles) would otherwise exceed the manifest's file bound before any record page.
+const (
+	RoleSidecar            = "sidecar"
+	RoleActivation         = "activation"
+	RoleActivationPage     = "activation-page"
+	RoleHistory            = "history"
+	RoleHistoryPage        = "history-page"
+	RoleHistoricalEvidence = "historical-evidence"
+	RoleRecordPage         = "record-page"
+	RoleDutyInput          = "duty-input"
 )
 
 // RootArchiveKey locates an archive. Only independently supplied pins and
@@ -66,6 +86,24 @@ func DecodeRootArchiveManifest(raw []byte) (RootArchiveManifest, error) {
 	return m, m.validate(true)
 }
 
+// SplitArchivePages encodes items into successive pages of at most perPage, each page one CBOR array of the items in order. An operator
+// exports an inventory that outgrows a single object this way, and the importer verifies every item of every page exactly as it verifies the
+// items of a single file.
+func SplitArchivePages(items [][]byte, perPage int) ([][]byte, error) {
+	if perPage <= 0 {
+		return nil, fmt.Errorf("%w: page size %d", ErrBounds, perPage)
+	}
+	pages := make([][]byte, 0, (len(items)+perPage-1)/perPage)
+	for start := 0; start < len(items); start += perPage {
+		page, err := types.Cbor.Marshal(items[start:min(start+perPage, len(items))])
+		if err != nil {
+			return nil, err
+		}
+		pages = append(pages, page)
+	}
+	return pages, nil
+}
+
 // BuildRootArchiveManifest hashes supplied files within a confined directory.
 // The caller publishes the returned manifest only after every file is read.
 func BuildRootArchiveManifest(root *os.Root, key RootArchiveKey, specs []RootArchiveObject) (RootArchiveManifest, error) {
@@ -98,7 +136,7 @@ func (m RootArchiveManifest) validate(hashes bool) error {
 	left := int64(rootArchiveMaxBytes)
 	for _, f := range m.Files {
 		switch f.Role {
-		case "sidecar", "activation", "history", "historical-evidence", "record-page", "duty-input":
+		case RoleSidecar, RoleActivation, RoleActivationPage, RoleHistory, RoleHistoryPage, RoleHistoricalEvidence, RoleRecordPage, RoleDutyInput:
 		default:
 			return fmt.Errorf("unknown root boundary file role %q", f.Role)
 		}
@@ -115,9 +153,16 @@ func (m RootArchiveManifest) validate(hashes bool) error {
 		}
 		left -= f.Size
 	}
-	for _, role := range []string{"sidecar", "activation", "history"} {
-		if counts[role] != 1 {
-			return fmt.Errorf("root boundary archive requires exactly one %s file", role)
+	if counts[RoleSidecar] != 1 {
+		return fmt.Errorf("root boundary archive requires exactly one %s file", RoleSidecar)
+	}
+	// One object or bounded pages, never both: two inventories of one epoch could disagree.
+	for _, kind := range []struct{ single, page string }{{RoleActivation, RoleActivationPage}, {RoleHistory, RoleHistoryPage}} {
+		switch {
+		case counts[kind.single] == 1 && counts[kind.page] > 0,
+			counts[kind.single] == 0 && counts[kind.page] == 0,
+			counts[kind.single] > 1:
+			return fmt.Errorf("root boundary archive requires one %s file or %s pages, not both", kind.single, kind.page)
 		}
 	}
 	return nil

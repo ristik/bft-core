@@ -18,29 +18,62 @@ import (
 
 const (
 	rootArchiveHistoryLimit = 16 << 20
-	rootArchiveRecordPage   = 256
-	rootArchiveRecordBytes  = 256 << 10
+	// rootArchiveHistoryEntries bounds the whole history: a page carries at most checkpoint.RootArchiveHistoryPage entries, and a boundary
+	// at epoch 1,024 needs 1,024 of them.
+	rootArchiveHistoryEntries = 1 << 20
+	rootArchiveRecordPage     = 256
+	rootArchiveRecordBytes    = 256 << 10
 )
 
 type rootCheckpointInputs struct {
-	activations map[uint64]checkpoint.RootArchiveObject
+	// activations holds every epoch's bundle bytes, in epoch order, whichever form the manifest used: one file or bounded pages. A page is
+	// read once and its digests are the page's own, so a deep boundary costs pages, not files.
+	activations map[uint64][]byte
 	records     checkpointRecordSource
 }
 
 func loadRootCheckpointInputs(ctx context.Context, root *os.Root, manifest checkpoint.RootArchiveManifest,
 	pins checkpoint.Pins, history *checkpoint.History, boundary uint64,
 ) (rootCheckpointInputs, error) {
-	in := rootCheckpointInputs{activations: make(map[uint64]checkpoint.RootArchiveObject)}
+	in := rootCheckpointInputs{activations: make(map[uint64][]byte)}
+	var historyFiles []checkpoint.RootArchiveObject
 	for _, ref := range manifest.Files {
 		if err := ctx.Err(); err != nil {
 			return in, err
 		}
 		switch ref.Role {
-		case "history":
-			if err := checkRootArchiveHistory(root, ref, pins, history, boundary); err != nil {
+		case checkpoint.RoleHistory, checkpoint.RoleHistoryPage:
+			historyFiles = append(historyFiles, ref)
+		case checkpoint.RoleActivationPage:
+			raw, err := checkpoint.ReadRootArchiveObject(root, ref, q3install.MaxBundle*checkpoint.RootArchiveActivationPage)
+			if err != nil {
 				return in, err
 			}
-		case "activation", "historical-evidence":
+			var page [][]byte
+			if err := types.Cbor.Unmarshal(raw, &page); err != nil {
+				return in, err
+			}
+			if len(page) == 0 || len(page) > checkpoint.RootArchiveActivationPage {
+				return in, fmt.Errorf("%w: invalid activation page size %d", checkpoint.ErrBounds, len(page))
+			}
+			for _, raw := range page {
+				if len(raw) == 0 || len(raw) > q3install.MaxBundle {
+					return in, fmt.Errorf("%w: invalid activation bundle in %q", checkpoint.ErrBounds, ref.Path)
+				}
+				_, env, err := q3active.DecodeBundle(raw)
+				if err != nil {
+					return in, err
+				}
+				epoch := env.Links[len(env.Links)-1].Claim.Epoch
+				if epoch < 2 || epoch > boundary {
+					return in, fmt.Errorf("%w: %s names activation epoch %d for boundary %d", checkpoint.ErrConflict, ref.Path, epoch, boundary)
+				}
+				if _, ok := in.activations[epoch]; ok {
+					return in, fmt.Errorf("%w: conflicting archive activation files for epoch %d", checkpoint.ErrConflict, epoch)
+				}
+				in.activations[epoch] = slices.Clone(raw)
+			}
+		case checkpoint.RoleActivation, checkpoint.RoleHistoricalEvidence:
 			raw, err := checkpoint.ReadRootArchiveObject(root, ref, q3install.MaxBundle)
 			if err != nil {
 				return in, err
@@ -50,14 +83,14 @@ func loadRootCheckpointInputs(ctx context.Context, root *os.Root, manifest check
 				return in, err
 			}
 			epoch := env.Links[len(env.Links)-1].Claim.Epoch
-			if epoch < 2 || epoch > boundary || (ref.Role == "activation") != (epoch == boundary) {
+			if epoch < 2 || epoch > boundary || (ref.Role == checkpoint.RoleActivation) != (epoch == boundary) {
 				return in, fmt.Errorf("%w: %s names activation epoch %d for boundary %d", checkpoint.ErrConflict, ref.Path, epoch, boundary)
 			}
 			if _, ok := in.activations[epoch]; ok {
 				return in, fmt.Errorf("%w: conflicting archive activation files for epoch %d", checkpoint.ErrConflict, epoch)
 			}
-			in.activations[epoch] = ref
-		case "record-page":
+			in.activations[epoch] = slices.Clone(raw)
+		case checkpoint.RoleRecordPage:
 			raw, err := checkpoint.ReadRootArchiveObject(root, ref, rootArchiveRecordBytes)
 			if err != nil {
 				return in, err
@@ -72,6 +105,12 @@ func loadRootCheckpointInputs(ctx context.Context, root *os.Root, manifest check
 			in.records = append(in.records, page...)
 		}
 	}
+	if len(historyFiles) == 0 {
+		return in, fmt.Errorf("%w: the archive carries no signed history", checkpoint.ErrBounds)
+	}
+	if err := checkRootArchiveHistory(root, historyFiles, pins, history, boundary); err != nil {
+		return in, err
+	}
 	sort.Slice(in.records, func(a, b int) bool { return in.records[a].Index < in.records[b].Index })
 	if err := rootrecords.Verify(in.records); err != nil {
 		return in, err
@@ -79,17 +118,26 @@ func loadRootCheckpointInputs(ctx context.Context, root *os.Root, manifest check
 	return in, nil
 }
 
-func checkRootArchiveHistory(root *os.Root, ref checkpoint.RootArchiveObject, pins checkpoint.Pins, want *checkpoint.History, boundary uint64) error {
-	raw, err := checkpoint.ReadRootArchiveObject(root, ref, rootArchiveHistoryLimit)
-	if err != nil {
-		return err
-	}
+// checkRootArchiveHistory verifies the archive's signed history end to end, whether it arrived as one object or as bounded pages: the
+// entries of every page in manifest order are the history, and the whole of it must verify against the independently supplied trust anchor.
+func checkRootArchiveHistory(root *os.Root, refs []checkpoint.RootArchiveObject, pins checkpoint.Pins, want *checkpoint.History, boundary uint64) error {
 	var encoded [][]byte
-	if err := types.Cbor.Unmarshal(raw, &encoded); err != nil {
-		return err
-	}
-	if len(encoded) > 1024 {
-		return fmt.Errorf("%w: archive history has %d entries", checkpoint.ErrBounds, len(encoded))
+	for _, ref := range refs {
+		raw, err := checkpoint.ReadRootArchiveObject(root, ref, rootArchiveHistoryLimit)
+		if err != nil {
+			return err
+		}
+		var page [][]byte
+		if err := types.Cbor.Unmarshal(raw, &page); err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return fmt.Errorf("%w: empty history page %q", checkpoint.ErrBounds, ref.Path)
+		}
+		encoded = append(encoded, page...)
+		if len(encoded) > rootArchiveHistoryEntries {
+			return fmt.Errorf("%w: archive history has %d entries", checkpoint.ErrBounds, len(encoded))
+		}
 	}
 	entries := make([]*types.RootTrustBaseV2, 0, len(encoded))
 	for _, b := range encoded {

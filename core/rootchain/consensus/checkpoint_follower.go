@@ -38,12 +38,16 @@ func (x *ConsensusManager) IsCheckpointFollower() bool {
 // CheckpointStatus reports the installed follower's verified position. The
 // peer QC is absent at an epoch anchor until a successor QC is verified.
 type CheckpointStatus struct {
-	Boundary string               `json:"boundaryEntryId"`
-	Epoch    uint64               `json:"epoch"`
-	Round    uint64               `json:"round"`
-	PeerQC   *drctypes.QuorumCert `json:"highestVerifiedPeerQc"`
-	Signing  string               `json:"signing"`
-	Duties   string               `json:"duties"`
+	Boundary string `json:"boundaryEntryId"`
+	Epoch    uint64 `json:"epoch"`
+	Round    uint64 `json:"round"`
+	// ContiguousRound is the last round this root reached by executing every block in order. A recovery into a peer's committed head can
+	// pass over blocks the message did not carry: Round then runs ahead of ContiguousRound and RecoveryJumps counts how often it has.
+	ContiguousRound uint64               `json:"contiguousRound"`
+	RecoveryJumps   uint64               `json:"recoveryJumps"`
+	PeerQC          *drctypes.QuorumCert `json:"highestVerifiedPeerQc"`
+	Signing         string               `json:"signing"`
+	Duties          string               `json:"duties"`
 }
 
 func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
@@ -55,8 +59,13 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	} else {
 		round = max(round, qc.GetRound())
 	}
+	contiguous := x.follow.contiguous
+	if contiguous == 0 {
+		// An installed boundary is contiguous with itself: it was verified before it was published.
+		contiguous = round
+	}
 	return CheckpointStatus{
-		Boundary: hex.EncodeToString(x.checkpointEntry[:]), Epoch: epoch, Round: round, PeerQC: qc,
-		Signing: "disabled (checkpoint start)", Duties: "not reconstructed",
+		Boundary: hex.EncodeToString(x.checkpointEntry[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
+		RecoveryJumps: x.follow.jumps, PeerQC: qc, Signing: "disabled (checkpoint start)", Duties: "not reconstructed",
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -164,4 +165,63 @@ func TestRootCheckpointWatermarkSurvivesRetry(t *testing.T) {
 	require.NoError(t, err)
 	_, err = retainRootCheckpointWatermark(db, short, 5, id2, e2.Epoch)
 	require.ErrorIs(t, err, checkpoint.ErrPinned)
+}
+
+// The archive's one-page bound is a bound, not a limit on the boundary: a prefix of more than rootArchiveRecordPage records is written as
+// successive pages and installed as one prefix.
+func TestRootCheckpointImportInstallsSeveralRecordPages(t *testing.T) {
+	c := newCheckpointImportFixturePrefix(t, rootArchiveRecordPage+1)
+	require.Len(t, c.records, 257)
+	c.export(t, c.bundle, c.records)
+	pages, err := filepath.Glob(filepath.Join(c.archive, "records-*.cbor"))
+	require.NoError(t, err)
+	require.Len(t, pages, 2)
+	target := filepath.Join(c.dir, "follower")
+	require.NoError(t, c.importHome(t, target))
+	c.requirePublishedHome(t, target)
+}
+
+// A boundary deep enough needs more inventory than a manifest of single files can hold, so the importer accepts the paged form end to end.
+func TestRootCheckpointImportAcceptsPagedInventories(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	c.exportPaged(t, c.bundle, c.records, true)
+	target := filepath.Join(c.dir, "follower")
+	require.NoError(t, c.importHome(t, target))
+	c.requirePublishedHome(t, target)
+}
+
+// Two importers of the same target are a race the watermark lock has to settle: the loser must not write the watermark of the home the winner
+// published, and must not report success. The seam holds the loser between its first absence check and the lock, which is the window a second
+// run can publish in.
+func TestRootCheckpointImportLosesTheRaceWithoutTouchingThePublishedHome(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	c.export(t, c.bundle, c.records)
+	target := filepath.Join(c.dir, "follower")
+	reached, release := make(chan struct{}), make(chan struct{})
+	armed := make(chan struct{})
+	var once sync.Once
+	rootCheckpointBeforeLock = func() {
+		once.Do(func() {
+			close(reached)
+			close(armed)
+			<-release
+		})
+	}
+	t.Cleanup(func() { rootCheckpointBeforeLock = nil })
+
+	var lost error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lost = c.importHome(t, target)
+	}()
+	<-reached
+	// The winner runs without the seam blocking it: it publishes the target while the first importer waits.
+	rootCheckpointBeforeLock = nil
+	require.NoError(t, c.importHome(t, target))
+	<-armed
+	close(release)
+	<-done
+	require.ErrorContains(t, lost, "already exists")
+	c.requirePublishedHome(t, target)
 }

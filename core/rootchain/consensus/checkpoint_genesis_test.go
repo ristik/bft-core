@@ -103,6 +103,53 @@ func captureCommits(store *storage.BlockStore) *replayCapture {
 	return c
 }
 
+// rounds lists the rounds this store committed, in order.
+func (c *replayCapture) rounds() []uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]uint64, 0, len(c.by))
+	for round := range c.by {
+		out = append(out, round)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// contiguousThrough is the last round a root reached by executing every block in order, starting at the round it was published at, and how
+// many times its progress passed over rounds it did not execute.
+
+// requireFollowerAccounting holds a follower's report to what the differential itself saw it install. The differential samples heads, and a
+// follower may install rounds between samples, so the relation is a bound: the contiguous round covers at least what was seen, the jump count
+// covers at least the seen gaps, and - the property that matters - a follower that reports rounds past its contiguous round must count the jumps
+// it took to get there. A follow path that installs a peer's committed head over unexecuted blocks and still reports contiguous progress fails
+// the last assertion.
+func requireFollowerAccounting(t *testing.T, st CheckpointStatus, installed []uint64, start, round uint64) {
+	t.Helper()
+	wantContiguous, wantGaps := contiguousThrough(installed[1:], start)
+	require.GreaterOrEqual(t, st.Round, round, "reported round after installing %d", round)
+	require.GreaterOrEqual(t, st.ContiguousRound, wantContiguous, "contiguous round after installing %d", round)
+	require.GreaterOrEqual(t, st.ContiguousRound, start, "contiguous round below the published boundary after installing %d", round)
+	require.GreaterOrEqual(t, st.RecoveryJumps, wantGaps, "recovery jumps after installing %d", round)
+	require.LessOrEqual(t, st.ContiguousRound, st.Round, "contiguous round above the reported round after installing %d", round)
+	if st.ContiguousRound < st.Round {
+		require.Positive(t, st.RecoveryJumps, "round %d is reported as contiguous progress past the contiguous round without a counted jump", st.Round)
+	}
+}
+func contiguousThrough(rounds []uint64, start uint64) (uint64, uint64) {
+	last, gaps := start, uint64(0)
+	for _, round := range rounds {
+		if round <= last {
+			continue
+		}
+		if round > last+1 {
+			gaps++
+			continue
+		}
+		last = round
+	}
+	return last, gaps
+}
+
 func (c *replayCapture) at(round uint64) (rootReplay, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -179,6 +226,7 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 	// the suffix: every head the follower installs after H is the reference's commit at that round, in every part
 	const suffix = 6
 	last := h
+	installed := []uint64{h}
 	for i := range suffix {
 		var round uint64
 		require.Eventually(t, func() bool {
@@ -195,7 +243,12 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 		require.NoError(t, err, "the follower holds the block it committed at round %d", round)
 		require.NotNil(t, block.ShardState.Control)
 		requireSameReplay(t, want, replayOf(follower.cm.blockStore(), block, block.ShardState.Control.Digest()))
+		// The follower's own accounting of what it executed must agree with the heads it installed: a head installed over blocks it never
+		// executed is counted, and the contiguous round stops at the gap, so the follow path cannot pass a jump off as verified replay.
+		installed = append(installed, round)
+		requireFollowerAccounting(t, follower.cm.CheckpointStatus(), installed, h, round)
 		last = round
 	}
+	requireFollowerAccounting(t, follower.cm.CheckpointStatus(), installed, h, last)
 	require.False(t, signed.Load(), "a checkpoint follower signs no consensus message")
 }

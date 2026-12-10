@@ -25,6 +25,29 @@ type checkpointFollow struct {
 	cursor          uint64
 	requested       peer.ID
 	until           time.Time
+	// contiguous is the last round this root reached by executing every block in order, jumps counts the times it passed over rounds it did
+	// not execute. A peer's commit QC alone can carry a root over blocks it never executed: that is progress, but not contiguous progress, and
+	// it is counted rather than reported as verified replay.
+	contiguous uint64
+	jumps      uint64
+}
+
+// noteCheckpointRecoveryInstalled records how the installed recovery reached its head. below is the round the store stood at when it was
+// replaced; the blocks between it and the new head are only executed if the state message carried them, so a head above below+1 is a jump.
+func (x *ConsensusManager) noteCheckpointRecoveryInstalled(below, round uint64) {
+	if !x.IsCheckpointFollower() {
+		return
+	}
+	if below != 0 && round > below+1 {
+		x.follow.jumps++
+		if x.follow.contiguous == 0 {
+			x.follow.contiguous = below
+		}
+		x.log.Warn("checkpoint follower installed a peer head over rounds it did not execute",
+			"fromRound", below, "toRound", round, "gaps", x.follow.jumps)
+		return
+	}
+	x.follow.contiguous = round
 }
 
 // SetCheckpointActivationPeers gives a follower alternate locators for the

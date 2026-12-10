@@ -5,7 +5,10 @@
 //	go build -o checkpoint-archive ./deploy/testnet/checkpoint-archive
 //	checkpoint-archive pos --bundle proof-envelope-2.cbor
 //	checkpoint-archive records --db rootchain.db --count 3 --out records-000.cbor
+//	checkpoint-archive records --db rootchain.db --count 600 --out pages/
 //	checkpoint-archive history --entries entries --out history.cbor
+//	checkpoint-archive history --entries entries --per-page 4096 --out history
+//	checkpoint-archive activations --dir parts --pattern proof-envelope-%d.cbor --from 2 --to 1024 --out activations
 package main
 
 import (
@@ -20,6 +23,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	checkpointpkg "github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 )
 
 // recordPage is the archive's bound on one record page (rootArchiveRecordPage in the CLI).
@@ -38,14 +42,25 @@ func main() {
 		pos(*bundle)
 	case "records":
 		fs := flag.NewFlagSet("records", flag.ExitOnError)
-		db, count, out := fs.String("db", "", "a copy of the root's rootchain.db"), fs.Uint64("count", 0, "the record count of the boundary's Control.Pos"), fs.String("out", "", "the page file to write")
+		db, count, out := fs.String("db", "", "a copy of the root's rootchain.db"), fs.Uint64("count", 0, "the record count of the boundary's Control.Pos"), fs.String("out", "", "the page file to write, or the directory when the prefix is longer than one page")
+		start := fs.Uint64("start", 0, "the first record of the prefix (0 unless the operator splits the prefix)")
 		_ = fs.Parse(args)
-		records(*db, *count, *out)
+		records(*db, *count, *start, *out)
 	case "history":
 		fs := flag.NewFlagSet("history", flag.ExitOnError)
 		entries, out := fs.String("entries", "", "the directory of signed trust-base entries, e<NN>.cbor in epoch order"), fs.String("out", "", "the history file to write")
+		perPage := fs.Uint("per-page", 0, "write bounded history pages of this many entries, named <out>-<NNN>.cbor (0: one file)")
 		_ = fs.Parse(args)
-		history(*entries, *out)
+		history(*entries, *out, *perPage)
+	case "activations":
+		fs := flag.NewFlagSet("activations", flag.ExitOnError)
+		dir := fs.String("dir", "", "the directory of per-epoch activation bundles")
+		pattern := fs.String("pattern", "%d.cbor", "the bundle file name of an epoch, with one %d")
+		from, to := fs.Uint64("from", 2, "the first activation epoch"), fs.Uint64("to", 0, "the last activation epoch (the boundary's)")
+		out := fs.String("out", "", "the page prefix to write, <out>-<NNN>.cbor")
+		perPage := fs.Uint("per-page", 0, "the bundles one page carries (default and bound: 256)")
+		_ = fs.Parse(args)
+		activations(*dir, *pattern, *from, *to, *out, *perPage)
 	default:
 		fail("unknown subcommand " + os.Args[1])
 	}
@@ -85,43 +100,102 @@ func controlAttempt(c *state.ControlState) uint64 {
 	return c.Attempt
 }
 
-// records writes one page of the root's record prefix through a boundary: the first count records, which must all be retained.
-func records(dbPath string, count uint64, out string) {
+// records writes the root's record prefix through a boundary: the count records from --start. A prefix of more than one page is written as
+// successive bounded pages, records-000.cbor onwards, because the importer pages its reads and the manifest counts files.
+func records(dbPath string, count, start uint64, out string) {
 	if out == "" || dbPath == "" {
 		fail("records needs --db and --out")
-	}
-	if count > recordPage {
-		fail("nodes write the prefix in pages of at most %d records, not %d", recordPage, count)
 	}
 	db, err := storage.NewBoltStorage(dbPath)
 	must(err, "open root store")
 	defer db.Close()
 	have, err := db.RecordCount()
 	must(err, "read the record count")
-	if have < count {
-		fail("the store retains %d records, fewer than the boundary's %d", have, count)
+	if have < start+count {
+		fail("the store retains %d records, fewer than the boundary's %d", have, start+count)
 	}
-	page, err := db.Records(0, int(count))
+	all, err := db.Records(start, int(count))
 	must(err, "read records")
-	if uint64(len(page)) != count {
-		fail("read %d records of the boundary's %d", len(page), count)
+	if uint64(len(all)) != count {
+		fail("read %d records of the boundary's %d", len(all), count)
 	}
-	raw, err := types.Cbor.Marshal(page)
-	must(err, "encode page")
-	must(os.WriteFile(out, raw, 0o644), "write page")
-	fmt.Printf("wrote %d records (%d bytes) to %s\n", count, len(raw), out)
+	writeRecordPages(all, out)
 }
 
-// history writes the signed trust-base entries of the archive's epochs as one CBOR array of the entry files, genesis first.
-func history(dir, out string) {
+// writeRecordPages writes records as pages of at most recordPage. One page goes to the named file; several go to that directory as
+// records-000.cbor, records-001.cbor, ... in prefix order.
+func writeRecordPages(all []rootrecords.Record, out string) {
+	pages := (len(all) + recordPage - 1) / recordPage
+	if pages <= 1 {
+		raw, err := types.Cbor.Marshal(all)
+		must(err, "encode page")
+		must(os.WriteFile(out, raw, 0o644), "write page")
+		fmt.Printf("wrote %d records (%d bytes) to %s\n", len(all), len(raw), out)
+		return
+	}
+	must(os.MkdirAll(out, 0o755), "create the page directory")
+	for i := 0; i < pages; i++ {
+		page := all[i*recordPage : min((i+1)*recordPage, len(all))]
+		raw, err := types.Cbor.Marshal(page)
+		must(err, "encode page")
+		path := filepath.Join(out, fmt.Sprintf("records-%03d.cbor", i))
+		must(os.WriteFile(path, raw, 0o644), "write page")
+		fmt.Printf("wrote %d records (%d bytes) to %s\n", len(page), len(raw), path)
+	}
+}
+
+// history writes the signed trust-base entries of the archive's epochs as entry arrays, genesis first: one file, or bounded pages of perPage
+// entries named <out>-<NNN>.cbor when perPage is set.
+func history(dir, out string, perPage uint) {
 	entries := readEntries(dir)
 	if len(entries) == 0 {
 		fail("no entries in %s", dir)
 	}
-	raw, err := types.Cbor.Marshal(entries)
-	must(err, "encode history")
-	must(os.WriteFile(out, raw, 0o644), "write history")
-	fmt.Printf("wrote %d entries (%d bytes) to %s\n", len(entries), len(raw), out)
+	if perPage == 0 {
+		raw, err := types.Cbor.Marshal(entries)
+		must(err, "encode history")
+		must(os.WriteFile(out, raw, 0o644), "write history")
+		fmt.Printf("wrote %d entries (%d bytes) to %s\n", len(entries), len(raw), out)
+		return
+	}
+	writePages(entries, int(perPage), out, "entries")
+}
+
+// activations packs the per-epoch activation bundles of a boundary into bounded pages: epoch 1,024 needs 1,023 bundles, which the manifest
+// cannot hold as single files.
+func activations(dir, pattern string, from, to uint64, out string, perPage uint) {
+	if out == "" || dir == "" || to < from {
+		fail("activations needs --dir, --out and --from <= --to")
+	}
+	if perPage == 0 {
+		perPage = pageLimit
+	}
+	bundles := make([][]byte, 0, to-from+1)
+	for epoch := from; epoch <= to; epoch++ {
+		raw, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf(pattern, epoch)))
+		if err != nil {
+			fail("activation bundle of epoch %d: %v", epoch, err)
+		}
+		bundles = append(bundles, raw)
+	}
+	writePages(bundles, int(perPage), out, "activations")
+}
+
+// pageLimit is the activation page size the importer accepts.
+const pageLimit = 256
+
+// writePages writes items as CBOR arrays of at most perPage, named <out>-<NNN>.cbor.
+func writePages(items [][]byte, perPage int, out, what string) {
+	if perPage <= 0 {
+		fail("page size %d", perPage)
+	}
+	pages, err := checkpointpkg.SplitArchivePages(items, perPage)
+	must(err, "split pages")
+	for i, raw := range pages {
+		path := fmt.Sprintf("%s-%03d.cbor", out, i)
+		must(os.WriteFile(path, raw, 0o644), "write page")
+		fmt.Printf("wrote %d %s (%d bytes) to %s\n", min(perPage, len(items)-i*perPage), what, len(raw), path)
+	}
 }
 
 // readEntries reads e01.cbor, e02.cbor, ... in epoch order until the first gap.

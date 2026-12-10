@@ -2549,7 +2549,9 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		return fmt.Errorf("recovery T2 timeout generator init failed: %w", err)
 	}
 	// all ok
+	below := x.blockStore().CommittedRound()
 	x.storeRef.Store(blockStore)
+	x.noteCheckpointRecoveryInstalled(below, blockStore.CommittedRound())
 	x.irReqVerifier = reqVerifier
 	x.t2Timeouts = t2TimeoutGen
 	x.observeVR() // a recovered root re-learns its committed opening now

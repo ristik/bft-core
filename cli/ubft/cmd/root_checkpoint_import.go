@@ -49,6 +49,29 @@ func faultRootCheckpoint(stage string) {
 	}
 }
 
+// rootCheckpointBeforeLock is the losing-importer seam: no build sets it, and a test uses it to publish the target between the caller's
+// first absence check and the watermark lock, which is the race the lock's own recheck has to close.
+var rootCheckpointBeforeLock func()
+
+func beforeRootCheckpointLock() {
+	if rootCheckpointBeforeLock != nil {
+		rootCheckpointBeforeLock()
+	}
+}
+
+// requireAbsentCheckpointTarget refuses an existing target. It is checked twice: once before the expensive verification, and again under the
+// watermark lock and before any watermark write, so that an importer that lost the race cannot change the watermark of the home the winner
+// published.
+func requireAbsentCheckpointTarget(target string) error {
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("checkpoint target %s already exists", target)
+	}
+	return nil
+}
+
 func rootCheckpointImportCmd(base *baseFlags) *cobra.Command {
 	var input openInput
 	var confFlags shardConfFlags
@@ -91,11 +114,8 @@ func rootCheckpointImportCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
-				if err != nil {
-					return err
-				}
-				return fmt.Errorf("checkpoint target %s already exists", target)
+			if err := requireAbsentCheckpointTarget(target); err != nil {
+				return err
 			}
 			if network != uint64(d.Genesis.NetworkID) || network == 0 {
 				return checkpoint.ErrPinned
@@ -104,13 +124,24 @@ func rootCheckpointImportCmd(base *baseFlags) *cobra.Command {
 			if !ok || confirmedEpoch < 2 {
 				return fmt.Errorf("%w: confirmed successor is absent from signed history", checkpoint.ErrPinned)
 			}
+			beforeRootCheckpointLock()
 			watermarkDB, err := openRootCheckpointWatermark(target)
 			if err != nil {
 				return err
 			}
 			defer watermarkDB.Close()
+			// Under the lock, before any watermark write: an importer that lost the race has published the target, and its home and
+			// watermark describe that import, not this one.
+			if err := requireAbsentCheckpointTarget(target); err != nil {
+				return err
+			}
 			trusted, err := retainRootCheckpointWatermark(watermarkDB, history, network, pin, confirmedEpoch)
 			if err != nil {
+				return err
+			}
+			// The watermark is a newly created sibling file: its name is only durable once the parent is synced, and it must survive a
+			// crash that happens before anything is published.
+			if err := syncDirectory(filepath.Dir(target)); err != nil {
 				return err
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
@@ -130,7 +161,15 @@ func rootCheckpointImportCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := requireAbsentCheckpointTarget(target); err != nil {
+				_ = os.RemoveAll(staged)
+				return err
+			}
 			if _, err := retainRootCheckpointWatermark(watermarkDB, history, network, selection.Boundary.EntryID, selection.Boundary.Descriptor.NextEpoch); err != nil {
+				_ = os.RemoveAll(staged)
+				return err
+			}
+			if err := syncDirectory(filepath.Dir(target)); err != nil {
 				_ = os.RemoveAll(staged)
 				return err
 			}
@@ -195,6 +234,11 @@ func publishRootCheckpoint(target, dir string, selection checkpoint.RootArchiveS
 		return err
 	}
 	faultRootCheckpoint("publish")
+	// The private directory's name must be durable before the public symlink points at it, or a power loss can publish a link to nothing.
+	if err := syncDirectory(filepath.Dir(target)); err != nil {
+		_ = os.RemoveAll(dir)
+		return err
+	}
 	if err := os.Symlink(filepath.Base(dir), target); err != nil {
 		_ = os.RemoveAll(dir)
 		return err
@@ -351,13 +395,9 @@ func installRootArchiveActivations(ctx context.Context, root *os.Root, inputs ro
 		if err := ctx.Err(); err != nil {
 			return [32]byte{}, err
 		}
-		ref, ok := inputs.activations[epoch]
+		raw, ok := inputs.activations[epoch]
 		if !ok {
 			return [32]byte{}, fmt.Errorf("%w: activation evidence for epoch %d is missing", checkpoint.ErrRootArchiveUnavailable, epoch)
-		}
-		raw, err := checkpoint.ReadRootArchiveObject(root, ref, q3install.MaxBundle)
-		if err != nil {
-			return [32]byte{}, err
 		}
 		bundle, env, err := q3active.DecodeBundle(raw)
 		if err != nil {

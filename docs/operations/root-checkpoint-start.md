@@ -12,7 +12,9 @@ Arrange the archive files in one directory. The manifest uses paths relative to 
 | --- | --- |
 | `sidecar` | The UTB evidence from `ubft trust-base checkpoint-export`. |
 | `activation` | The canonical Q3 activation bundle for the boundary, including the full root checkpoint. The root operator's `POST /api/v1/q3/bundle` endpoint returns its bytes as a hex string for the requested `epoch`. |
+| `activation-page` | Instead of `activation`: a CBOR array of at most 256 activation bundles, one per epoch from 2 to the boundary. Use pages when the inventory outgrows one file per epoch. |
 | `history` | A CBOR array of byte strings containing the canonical signed UTB entry files in the lineage from genesis. |
+| `history-page` | Instead of `history`: a CBOR array of at most 4,096 entry byte strings. Successive pages are concatenated in manifest order and the whole history is verified end to end. |
 | `historical-evidence` | Q3 activation bundles for earlier epochs. The importer installs these in epoch order to recover earlier trust bases, shard configurations and candidates. |
 | `record-page` | CBOR arrays of root records, each with at most 256 records. Supply the entire prefix through the boundary. |
 | `duty-input` | Optional files reserved for later duty reconstruction. |
@@ -40,6 +42,13 @@ ubft root-node checkpoint-export --dir "$ARCHIVE" --network "$NETWORK" \
 
 Repeat `--file` for each additional evidence file or record page. An archive with an empty record prefix can omit record pages.
 
+A boundary must carry one activation per epoch from 2 to its own epoch, and one signed entry per epoch from genesis. Far enough from genesis that
+no longer fits in one file per epoch within the manifest's 1,024-file bound, so both inventories have a paged form; an archive uses either the
+single file or the pages of an inventory, never both. `checkpoint-archive` writes the pages: `records --count N --out pages/` writes
+`records-000.cbor` onwards, `history --entries DIR --per-page 4096 --out history` writes `history-000.cbor` onwards, and
+`activations --dir DIR --pattern proof-envelope-%d.cbor --from 2 --to N --out activations` packs the per-epoch bundles that
+`ubft q3 proof-envelope` produced.
+
 ## Import into a new home
 
 Use a new `--target-home` under an existing directory. Supply the independently provisioned genesis and configuration files. `--history` accepts a directory of signed UTB entry files or a comma-separated file list starting at genesis. On registry deployments, also supply `--genesis-identities` and `--vr-deployment` from the release.
@@ -66,7 +75,14 @@ The published home is a link to the completed directory beside it. Preserve both
 
 Start `ubft root-node run` with that home, the usual revision 4 deployment flags and the original genesis configurations. Enable profile 3, Q3, and in-process epoch switching. Give `--key-conf` a transport-only file containing its `authKey`. Provide reachable incumbent bootstrap peers. For a follower outside the committee, configure the serving roots with `--checkpoint-witness-peer` and the follower's transport PeerID so it can fetch control witnesses. Keep the peers' bounded record reads available for record-prefix catch-up.
 
-The follower requests authenticated consensus state and successor activations from peers. With the local operator listener enabled, `POST /api/v1/checkpoint/status` returns the starting EntryID, verified epoch and round, highest verified peer QC, `signing` and `duties`. The peer QC can be absent while the follower holds an epoch anchor and has yet to verify a QC in that epoch. Restart from the same home to reopen the store and recover its install journal. There is no flag that enables voting from this store.
+The follower requests authenticated consensus state and successor activations from peers. With the local operator listener enabled, `POST /api/v1/checkpoint/status` returns the starting EntryID, verified epoch and round, highest verified peer QC, `signing` and `duties`. The peer QC can be absent while the follower holds an epoch anchor and has yet to verify a QC in that epoch.
+
+`round` is the committed position; `contiguousRound` is the last round this root reached by executing every block in order. A peer's commit QC
+alone can carry a follower over blocks it never executed: the round then runs ahead, `contiguousRound` stops at the gap and `recoveryJumps` counts
+how often that has happened. A follower that reports rounds past its contiguous round without a counted jump does not exist by construction, and
+a report with `contiguousRound` below `round` should be read as "this root installed a peer's head; it did not replay what led there".
+
+Restart from the same home to reopen the store and recover its install journal. There is no flag that enables voting from this store.
 
 ## Limitations of this release
 
@@ -79,4 +95,5 @@ The follower requests authenticated consensus state and successor activations fr
   historical assignment configurations and the finalized candidates from the activation proof and body evidence alone; that is not in this
   release.
 - **The archive's record pages and history are exported by a deployment helper.** `root-node checkpoint-export` writes the manifest of the
-  files the operator supplies; `deploy/testnet/checkpoint-archive` writes two of them from a copy of a root's stores.
+  files the operator supplies; `deploy/testnet/checkpoint-archive` writes them from a copy of a root's stores. An archive that is malformed or
+  damaged in transport is skipped and reported; an archive the trusted pins or authenticated evidence contradict still stops the import.

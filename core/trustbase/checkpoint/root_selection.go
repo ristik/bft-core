@@ -79,7 +79,7 @@ func SelectRootArchive(ctx context.Context, d Deployment, h *History, network ui
 			return selection, err
 		}
 		m, err := readRootArchiveManifest(dir)
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrBounds) {
+		if err != nil && skippableRootArchiveError(err) {
 			selection.Skipped = append(selection.Skipped, fmt.Sprintf("%s: %v", dir, err))
 			continue
 		}
@@ -98,7 +98,7 @@ func SelectRootArchive(ctx context.Context, d Deployment, h *History, network ui
 			return selection, err
 		}
 		boundary, err := openRootArchive(ctx, c.dir, c.manifest, d, h, selection.WatermarkEpoch, prepare)
-		if errors.Is(err, ErrRootArchiveUnavailable) || errors.Is(err, ErrBounds) {
+		if err != nil && skippableRootArchiveError(err) {
 			selection.Skipped = append(selection.Skipped, fmt.Sprintf("%s: %v", c.dir, err))
 			continue
 		}
@@ -109,6 +109,21 @@ func SelectRootArchive(ctx context.Context, d Deployment, h *History, network ui
 		return selection, nil
 	}
 	return selection, fmt.Errorf("%w: %v", ErrRootArchiveUnavailable, selection.Skipped)
+}
+
+// skippableRootArchiveError separates a copy that cannot serve this boundary from one that stops the selection. A copy whose manifest or
+// sidecar does not decode, whose bytes fail their transport digest, or whose evidence does not authenticate is not the boundary this
+// history names: another supplied copy may be, so it is skipped and reported. A pin inconsistency or a disagreement between authenticated
+// sources is no matter of which copy is asked, and it stops the selection. A cancelled context is not a copy's fault either.
+func skippableRootArchiveError(err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, ErrPinned), errors.Is(err, ErrConflict),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return false
+	}
+	return true
 }
 
 func readRootArchiveManifest(dir string) (RootArchiveManifest, error) {

@@ -92,6 +92,11 @@ func TestCheckpointFollowerCatchesUpAndReopensWithoutSigning(t *testing.T) {
 	st := m.CheckpointStatus()
 	require.NotNil(t, st.PeerQC)
 	require.Equal(t, "disabled (checkpoint start)", st.Signing)
+	// The peer's commit QC carried the follower over blocks it never executed: the round is progress, the contiguous round is not, and the
+	// jump is counted rather than reported as verified replay.
+	require.Less(t, st.ContiguousRound, st.Round)
+	require.Equal(t, anchor.Slot, st.ContiguousRound)
+	require.EqualValues(t, 1, st.RecoveryJumps)
 	require.Empty(t, follower.net.SentMessages(network.ProtocolRootVote))
 	require.Empty(t, follower.net.SentMessages(network.ProtocolRootProposal))
 	require.Empty(t, follower.net.SentMessages(network.ProtocolRootTimeout))

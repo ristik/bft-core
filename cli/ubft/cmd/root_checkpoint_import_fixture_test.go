@@ -30,6 +30,7 @@ type checkpointImportFixture struct {
 	descriptor   checkpoint.Descriptor
 	bundle       q3active.Bundle
 	record       rootrecords.Record
+	records      []rootrecords.Record
 	genesisID    string
 	configID     string
 	genesisTrust string
@@ -40,6 +41,13 @@ type checkpointImportFixture struct {
 }
 
 func newCheckpointImportFixture(t *testing.T) *checkpointImportFixture {
+	t.Helper()
+	return newCheckpointImportFixturePrefix(t, 1)
+}
+
+// newCheckpointImportFixturePrefix is the fixture of a boundary whose committed source state already holds prefix records, so a test can
+// cross the archive's one-page bound.
+func newCheckpointImportFixturePrefix(t *testing.T, prefix int) *checkpointImportFixture {
 	t.Helper()
 	out := &checkpointImportFixture{dir: t.TempDir()}
 	out.archive = filepath.Join(out.dir, "archive")
@@ -61,9 +69,16 @@ func newCheckpointImportFixture(t *testing.T) *checkpointImportFixture {
 		uint64(0), uint64(93), uint64(100), uint64(0), uint64(1), []byte(nil), empty, [8]byte{}, uint64(0), empty, uint64(0), uint64(0), empty})
 	require.NoError(t, err)
 	frozen := word.Keccak(header)
-	out.record = rootrecords.Record{Kind: rootrecords.KindSessionClosed, Progress: 1, UCTime: 1, Data: bytes.Repeat([]byte{1}, 32)}
-	out.record.ID = rootrecords.RecordID(0, empty, out.record.Kind, out.record.Progress, out.record.UCTime, out.record.Data)
-	pos := rootrecords.State{Epoch: 1, First: 1, Count: 1, Tip: out.record.ID, LastProgress: 1, LastTime: 1}
+	prev := empty
+	for i := 0; i < prefix; i++ {
+		r := rootrecords.Record{Index: uint64(i), Predecessor: prev, Kind: rootrecords.KindSessionClosed, Progress: uint64(i + 1), UCTime: uint64(i + 1),
+			Data: bytes.Repeat([]byte{byte(i)}, 32)}
+		r.ID = rootrecords.RecordID(r.Index, prev, r.Kind, r.Progress, r.UCTime, r.Data)
+		prev = r.ID
+		out.records = append(out.records, r)
+	}
+	out.record = out.records[0]
+	pos := rootrecords.State{Epoch: 1, First: 1, Count: uint64(prefix), Tip: prev, LastProgress: uint64(prefix), LastTime: uint64(prefix)}
 	out.fixture = q3fixture.New(t, q3fixture.Options{Checkpoint: true, Frozen: frozen[:], SourceState: pos.Bytes(),
 		ExtraShards: []q3fixture.ExtraShard{{Partition: 11, TypeID: 1, Validators: 1}}})
 	f := out.fixture
@@ -109,19 +124,61 @@ func newCheckpointImportFixture(t *testing.T) *checkpointImportFixture {
 	return out
 }
 
-// export fills the archive with an activation and a record page, as `root-node checkpoint-export` does: the import reads nothing else.
+// export fills the archive with an activation and the record pages of the boundary's prefix, as `root-node checkpoint-export` does: the import
+// reads nothing else.
 func (c *checkpointImportFixture) export(t *testing.T, bundle q3active.Bundle, records []rootrecords.Record) {
+	t.Helper()
+	c.exportPaged(t, bundle, records, false)
+}
+
+// exportPaged is export with the inventories in the other accepted form: paged history and activation files instead of one of each.
+func (c *checkpointImportFixture) exportPaged(t *testing.T, bundle q3active.Bundle, records []rootrecords.Record, paged bool) {
 	t.Helper()
 	act, err := q3active.EncodeBundle(bundle)
 	require.NoError(t, err)
-	page, err := types.Cbor.Marshal(records)
+	var files []string
+	page := func(name string, v any) {
+		t.Helper()
+		raw, err := types.Cbor.Marshal(v)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(c.archive, name), raw, 0o600))
+	}
+	name := func(role, file string) {
+		files = append(files, "--file", role+"="+file)
+	}
+	if paged {
+		page("activation-000.cbor", [][]byte{act})
+		genesisRaw, err := os.ReadFile(filepath.Join(c.archive, "history.cbor"))
+		require.NoError(t, err)
+		var encoded [][]byte
+		require.NoError(t, types.Cbor.Unmarshal(genesisRaw, &encoded))
+		for i, b := range encoded {
+			page(fmt.Sprintf("history-%03d.cbor", i), [][]byte{b})
+			name("history-page", fmt.Sprintf("history-%03d.cbor", i))
+		}
+		name("activation-page", "activation-000.cbor")
+	} else {
+		require.NoError(t, os.WriteFile(filepath.Join(c.archive, "activation.cbor"), act, 0o600))
+		name("history", "history.cbor")
+		name("activation", "activation.cbor")
+	}
+	for i, chunk := range recordPages(records) {
+		file := fmt.Sprintf("records-%03d.cbor", i)
+		page(file, chunk)
+		name("record-page", file)
+	}
+	_, err = runCLI(t, append([]string{"root-node", "checkpoint-export", "--dir", c.archive, "--network", "5", "--utb-genesis-id", c.genesisID,
+		"--config-id", c.configID, "--entry-id", fmt.Sprintf("%x", c.entryID), "--file", "sidecar=sidecar.cbor"}, files...)...)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(c.archive, "activation.cbor"), act, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(c.archive, "records.cbor"), page, 0o600))
-	_, err = runCLI(t, "root-node", "checkpoint-export", "--dir", c.archive, "--network", "5", "--utb-genesis-id", c.genesisID,
-		"--config-id", c.configID, "--entry-id", fmt.Sprintf("%x", c.entryID), "--file", "sidecar=sidecar.cbor", "--file", "history=history.cbor",
-		"--file", "activation=activation.cbor", "--file", "record-page=records.cbor")
-	require.NoError(t, err)
+}
+
+// recordPages splits records into the archive's bounded pages (rootArchiveRecordPage per page).
+func recordPages(records []rootrecords.Record) [][]rootrecords.Record {
+	var pages [][]rootrecords.Record
+	for start := 0; start < len(records); start += rootArchiveRecordPage {
+		pages = append(pages, records[start:min(start+rootArchiveRecordPage, len(records))])
+	}
+	return pages
 }
 
 // importHome runs the importer for the exported boundary into a follower home that must not exist yet.
@@ -149,7 +206,7 @@ func (c *checkpointImportFixture) requirePublishedHome(t *testing.T, home string
 	require.NoError(t, err)
 	require.EqualValues(t, c.descriptor.NextEpoch, anchor.Epoch)
 	require.Equal(t, c.descriptor.HandoffRoot[:], []byte(anchor.StateRoot))
-	records, err := db.Records(0, 1)
+	records, err := db.Records(0, len(c.records))
 	require.NoError(t, err)
-	require.Equal(t, []rootrecords.Record{c.record}, records)
+	require.Equal(t, c.records, records)
 }
