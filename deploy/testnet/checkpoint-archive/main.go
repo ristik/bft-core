@@ -9,14 +9,23 @@
 //	checkpoint-archive history --entries entries --out history.cbor
 //	checkpoint-archive history --entries entries --per-page 4096 --out history
 //	checkpoint-archive activations --dir parts --pattern proof-envelope-%d.cbor --from 2 --to 1024 --out activations
+//	checkpoint-archive observations --rpc http://127.0.0.1:8002 --from 1:1 --to 2:449 --out duty-input.cbor
 //	checkpoint-archive duty-input --in observations.cbor --out duty-input.cbor
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
@@ -62,6 +71,11 @@ func main() {
 		perPage := fs.Uint("per-page", 0, "the bundles one page carries (default and bound: 256)")
 		_ = fs.Parse(args)
 		activations(*dir, *pattern, *from, *to, *out, *perPage)
+	case "observations":
+		fs := flag.NewFlagSet("observations", flag.ExitOnError)
+		rpc, from, to, out := fs.String("rpc", "", "the root's operator RPC, the root that observed the range"), fs.String("from", "", "the first root position to export, epoch:round"), fs.String("to", "", "the last root position to export, epoch:round"), fs.String("out", "", "the duty-input object to write")
+		_ = fs.Parse(args)
+		observations(*rpc, *from, *to, *out)
 	case "duty-input":
 		fs := flag.NewFlagSet("duty-input", flag.ExitOnError)
 		in, out := fs.String("in", "", "the replay input set (CBOR: epoch, round, certified observations)"), fs.String("out", "", "the archive object to write")
@@ -70,6 +84,89 @@ func main() {
 	default:
 		fail("unknown subcommand " + os.Args[1])
 	}
+}
+
+// observations writes the duty replay inputs of a root position range: every certified EVM observation the root committed between the two
+// positions, in commit order and with repeats, as one bounded set. The root serves it (POST /api/v1/checkpoint/observations) from the
+// observations it retained, so nothing has to be stopped or copied; the set is validated here again, and again by the importer.
+func observations(rpc, from, to, out string) {
+	if rpc == "" || from == "" || to == "" || out == "" {
+		fail("observations needs --rpc, --from, --to and --out")
+	}
+	fromEpoch, fromRound, err := parsePosition(from)
+	must(err, "parse --from")
+	toEpoch, toRound, err := parsePosition(to)
+	must(err, "parse --to")
+	replay, err := exportObservations(rpc, fromEpoch, fromRound, toEpoch, toRound)
+	must(err, "export the duty replay inputs")
+	raw, err := replay.Encode()
+	must(err, "encode the duty replay inputs")
+	must(os.WriteFile(out, raw, 0o644), "write the duty-input object")
+	first, last := replay.Inputs[0], replay.Inputs[len(replay.Inputs)-1]
+	fmt.Printf("%s: %d certified observations, (%d,%d) to (%d,%d), %d bytes\n", out, len(replay.Inputs),
+		first.RootEpoch, first.RootRound, last.RootEpoch, last.RootRound, len(raw))
+}
+
+// parsePosition reads an epoch:round pair.
+func parsePosition(s string) (epoch, round uint64, err error) {
+	parts := strings.Split(s, ":")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("%q is not epoch:round", s)
+	}
+	if epoch, err = strconv.ParseUint(parts[0], 10, 64); err != nil {
+		return 0, 0, fmt.Errorf("%q: %w", s, err)
+	}
+	if round, err = strconv.ParseUint(parts[1], 10, 64); err != nil {
+		return 0, 0, fmt.Errorf("%q: %w", s, err)
+	}
+	return epoch, round, nil
+}
+
+// exportObservations asks a root for one range and returns the set it served, validated. The root answers with the archive object itself
+// (base64 CBOR), so what is validated here is exactly what an importer will read.
+func exportObservations(rpc string, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	var out storage.ReplayInputs
+	body, err := json.Marshal(map[string]uint64{"fromEpoch": fromEpoch, "fromRound": fromRound, "toEpoch": toEpoch, "toRound": toRound})
+	if err != nil {
+		return out, err
+	}
+	url := strings.TrimSuffix(rpc, "/") + "/api/v1/checkpoint/observations"
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return out, fmt.Errorf("%s: %s: %s", url, resp.Status, strings.TrimSpace(string(msg)))
+	}
+	var answer struct {
+		Epoch uint64 `json:"epoch"`
+		Round uint64 `json:"round"`
+		Count int    `json:"count"`
+		Cbor  string `json:"cbor"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&answer); err != nil {
+		return out, fmt.Errorf("reading the export: %w", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(answer.Cbor)
+	if err != nil {
+		return out, fmt.Errorf("decoding the export: %w", err)
+	}
+	replay, err := storage.DecodeReplayInputs(raw)
+	if err != nil {
+		return out, err
+	}
+	if uint64(len(replay.Inputs)) != uint64(answer.Count) || replay.Epoch != answer.Epoch || replay.Round != answer.Round {
+		return out, fmt.Errorf("the export says %d observations to (%d,%d), its object %d to (%d,%d)", answer.Count, answer.Epoch, answer.Round,
+			len(replay.Inputs), replay.Epoch, replay.Round)
+	}
+	return replay, nil
 }
 
 // dutyInput validates a replay input set and writes it as the archive's duty-input object. The set is what a checkpoint-started root feeds

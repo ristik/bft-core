@@ -194,6 +194,48 @@ func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 	return report
 }
 
+// CheckpointObservations exports the duty replay inputs of a root position range: every certified EVM observation this root committed
+// between from and to, in commit order and with repeats, as one bounded set. It is what an archive carries so a root started at a later
+// boundary can feed its observer the history instead of starting blind, and it is the same object the importer stages and validates.
+//
+// The export is bounded by the replay bound and by what the root has committed: a set that reaches past the committed position would name
+// observations this root never made, and one longer than a replay stages would be refused on import anyway. A store that retains no
+// observation history cannot serve it at all, which is an error rather than a shorter set.
+func (x *ConsensusManager) CheckpointObservations(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	var out storage.ReplayInputs
+	store := x.blockStore()
+	epoch, round := store.CommittedPosition()
+	if err := replayExportRange(fromEpoch, fromRound, toEpoch, toRound, epoch, round); err != nil {
+		return out, err
+	}
+	inputs, err := store.ObservationHistory(fromEpoch, fromRound, toEpoch, toRound, storage.MaxReplayInputs)
+	if err != nil {
+		return out, err
+	}
+	if len(inputs) == 0 {
+		return out, fmt.Errorf("%w: no observation between (%d,%d) and (%d,%d)", storage.ErrObservationHistory, fromEpoch, fromRound, toEpoch, toRound)
+	}
+	out = storage.ReplayInputs{Epoch: toEpoch, Round: toRound, Inputs: inputs}
+	if err := out.Validate(); err != nil {
+		// The last input has to be the position the set names: an export whose range ends between two observations, or in a gap, is
+		// refused here rather than by whoever imports it.
+		return storage.ReplayInputs{}, err
+	}
+	return out, nil
+}
+
+// replayExportRange is the bound an export satisfies before anything is read: a named epoch on both sides, and an end at or below the
+// committed position, because a set that reaches past it would name observations this root never made.
+func replayExportRange(fromEpoch, fromRound, toEpoch, toRound, committedEpoch, committedRound uint64) error {
+	if fromEpoch == 0 || toEpoch == 0 {
+		return fmt.Errorf("%w: the range names an epoch", storage.ErrObservationHistory)
+	}
+	if toEpoch > committedEpoch || (toEpoch == committedEpoch && toRound > committedRound) {
+		return fmt.Errorf("%w: the range ends at (%d,%d), past the committed (%d,%d)", storage.ErrObservationHistory, toEpoch, toRound, committedEpoch, committedRound)
+	}
+	return nil
+}
+
 // replayStatus reports the observer's backlog without failing a status read: a store that keeps no queue has no backlog.
 func replayStatus(store *storage.BlockStore) storage.ReplayStatus {
 	status, err := store.ReplayStatus(64)

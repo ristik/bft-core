@@ -110,6 +110,18 @@ A duty that needs history the boundary's state does not carry is backfilled from
 "replay": {"staged": true, "fromRound": 2100, "toRound": 2432, "remaining": 12}
 ```
 
+The set is exported from a root that observed the range: `POST /api/v1/checkpoint/observations` on any root's operator RPC answers with the
+archive's own object (base64 CBOR) for an inclusive `{fromEpoch, fromRound, toEpoch, toRound}`, bounded by one replay and by what that root
+committed. Nothing has to be stopped and no store has to be copied, and the root's store keeps a bounded window of acknowledged
+observations for exactly this (`ObservationHistoryLimit`, twice the depth one replay may stage, oldest evicted first):
+
+```sh
+checkpoint-archive observations --rpc http://127.0.0.1:8002 --from 1:1 --to 2:449 --out duty-input.cbor
+```
+
+`checkpoint-archive duty-input --in observations.cbor --out duty-input.cbor` re-validates a hand-assembled set; the export already writes the
+object the archive carries, and the importer validates it again against the boundary.
+
 `missing` and `backfilling` are the states that keep voting closed. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
 
 ## Limitations of this release

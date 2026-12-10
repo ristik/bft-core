@@ -805,6 +805,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		mux.HandleFunc("POST /api/v1/checkpoint/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {
 			return cm.CheckpointStatus(), nil
 		}))
+		// The duty replay export: the observations this root committed, for the archive of a boundary further along the same chain.
+		mux.HandleFunc("POST /api/v1/checkpoint/observations", checkpointObservationsHandler(cm.CheckpointObservations))
 		if committee != nil {
 			mux.HandleFunc("POST /api/v1/committee", q3Endpoint(func(context.Context, json.RawMessage) (any, error) { return committee.status(), nil }))
 		}

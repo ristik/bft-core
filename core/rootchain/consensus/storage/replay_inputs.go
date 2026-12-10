@@ -57,14 +57,23 @@ func DecodeReplayInputs(raw []byte) (ReplayInputs, error) {
 	if err := basetypes.Cbor.Unmarshal(raw, &r); err != nil {
 		return r, fmt.Errorf("%w: %v", ErrReplayBounds, err)
 	}
-	if err := validateReplayInputs(r.Inputs); err != nil {
+	if err := r.Validate(); err != nil {
 		return r, err
+	}
+	return r, nil
+}
+
+// Validate is the set's own check: a bounded, ordered, gapless run of certified observations whose last entry is the position the set
+// names. An exported set is validated the same way as an imported one, so an export that the importer would refuse fails at the source.
+func (r ReplayInputs) Validate() error {
+	if err := validateReplayInputs(r.Inputs); err != nil {
+		return err
 	}
 	last := r.Inputs[len(r.Inputs)-1]
 	if r.Epoch != last.RootEpoch || r.Round != last.RootRound {
-		return r, fmt.Errorf("%w: the set names (%d,%d), its last input (%d,%d)", ErrReplayBounds, r.Epoch, r.Round, last.RootEpoch, last.RootRound)
+		return fmt.Errorf("%w: the set names (%d,%d), its last input (%d,%d)", ErrReplayBounds, r.Epoch, r.Round, last.RootEpoch, last.RootRound)
 	}
-	return r, nil
+	return nil
 }
 
 // validateReplayInputs requires a bounded set of complete observations, strictly ordered by (epoch, round) and contiguous within an epoch.

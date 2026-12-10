@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sort"
 
 	"go.etcd.io/bbolt"
 
@@ -53,13 +54,35 @@ type ObservationQueue interface {
 
 var (
 	keyObsPrefix                 = []byte("vr/obs/")
+	keyObsHistoryPrefix          = []byte("vr/obs-hist/")
+	keyObsHistoryCount           = []byte("vr/obs-hist-count")
 	keyObsCursor                 = []byte("vr/obs-cursor-v2")
 	ErrNoAtomicObservationCommit = errors.New("the persistent store cannot commit the observation queue atomically")
+	// ErrObservationHistory reports an export a store cannot serve from what it retains.
+	ErrObservationHistory = errors.New("the store does not retain that observation history")
 )
 
+// ObservationHistoryLimit is how many acknowledged observations a root keeps for an archive export. It is the deepest replay one set may
+// stage (MaxReplayInputs) plus that much headroom, so an operator can always export a full replay even while the live observer is
+// acknowledging new ones behind the range. A store that keeps more is not more useful; one that keeps less cannot export the deepest
+// boundary, so the window is fixed rather than configured.
+const ObservationHistoryLimit = 2 * MaxReplayInputs
+
+// observationHistoryLimit is ObservationHistoryLimit, overridden by tests so that eviction is exercised without thousands of
+// acknowledgements.
+var observationHistoryLimit = uint64(ObservationHistoryLimit)
+
 func obsKey(id ObservationID) []byte {
-	k := make([]byte, 0, len(keyObsPrefix)+16+len(id.BlockHash))
-	k = append(k, keyObsPrefix...)
+	return obsKeyIn(keyObsPrefix, id)
+}
+
+func obsHistoryKey(id ObservationID) []byte {
+	return obsKeyIn(keyObsHistoryPrefix, id)
+}
+
+func obsKeyIn(prefix []byte, id ObservationID) []byte {
+	k := make([]byte, 0, len(prefix)+16+len(id.BlockHash))
+	k = append(k, prefix...)
 	k = binary.BigEndian.AppendUint64(k, id.Epoch)
 	k = binary.BigEndian.AppendUint64(k, id.Round)
 	return append(k, id.BlockHash[:]...)
@@ -130,7 +153,9 @@ func (db BoltDB) PendingObservations(max int) (out []ObservationInput, cur Obser
 	return out, cur, err
 }
 
-// AckObservation implements ObservationQueue.
+// AckObservation implements ObservationQueue. The acknowledged entry moves to the store's observation history in the same transaction: the
+// queue is what the observer still owes, the history is what the chain committed, and an archive export reads the latter. The history is
+// bounded to ObservationHistoryLimit entries, oldest evicted first.
 func (db BoltDB) AckObservation(id ObservationID, prev [32]byte) error {
 	raw, err := basetypes.Cbor.Marshal(ObservationCursor{Set: true, ID: id, Prev: prev})
 	if err != nil {
@@ -146,6 +171,16 @@ func (db BoltDB) AckObservation(id ObservationID, prev [32]byte) error {
 		if !bytes.Equal(first, key) {
 			return errors.New("the acknowledged observation is no longer at the front of the queue")
 		}
+		entry := meta.Get(key)
+		if entry == nil {
+			return errors.New("the acknowledged observation has no entry")
+		}
+		if err := meta.Put(obsHistoryKey(id), entry); err != nil {
+			return err
+		}
+		if err := retainObservationHistoryTx(meta); err != nil {
+			return err
+		}
 		if err := meta.Delete(key); err != nil {
 			return err
 		}
@@ -153,11 +188,126 @@ func (db BoltDB) AckObservation(id ObservationID, prev [32]byte) error {
 	})
 }
 
+// retainObservationHistoryTx counts the entry just retained and evicts the oldest ones beyond the window. The keys sort by (epoch, round,
+// block hash), so eviction is always the bucket's prefix: the count is kept beside the entries in the same transaction, which makes the
+// eviction a handful of cursor steps per acknowledgement instead of a walk of the window.
+func retainObservationHistoryTx(meta *bbolt.Bucket) error {
+	count := uint64(0)
+	if raw := meta.Get(keyObsHistoryCount); raw != nil {
+		if len(raw) != 8 {
+			return errors.New("the observation history count is corrupt")
+		}
+		count = binary.BigEndian.Uint64(raw)
+	}
+	count++
+	c := meta.Cursor()
+	for count > observationHistoryLimit {
+		oldest, _ := c.Seek(keyObsHistoryPrefix)
+		if !bytes.HasPrefix(oldest, keyObsHistoryPrefix) {
+			return errors.New("the observation history is marked longer than it is")
+		}
+		if err := meta.Delete(oldest); err != nil {
+			return err
+		}
+		count--
+	}
+	return meta.Put(keyObsHistoryCount, binary.BigEndian.AppendUint64(nil, count))
+}
+
+// ObservationHistory returns the observations of a root position range that the store retains, oldest first: the acknowledged history and
+// the queue's unacknowledged entries together, in commit order, repeats of one EVM block included. from and to are inclusive positions, and
+// a zero epoch on either side means "no bound on that side". The result names the range it could not cover by the error, never by
+// truncation: an export that silently dropped the oldest rounds would replay less of the chain than it claims.
+func (db BoltDB) ObservationHistory(fromEpoch, fromRound, toEpoch, toRound uint64, max int) ([]ObservationInput, error) {
+	if max <= 0 {
+		return nil, fmt.Errorf("%w: no bound on the entries read", ErrObservationHistory)
+	}
+	var out []ObservationInput
+	seen := make(map[ObservationID]struct{})
+	err := db.db.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("metadata bucket not found")
+		}
+		for _, prefix := range [][]byte{keyObsHistoryPrefix, keyObsPrefix} {
+			c := meta.Cursor()
+			for k, v := c.Seek(prefix); bytes.HasPrefix(k, prefix); k, v = c.Next() {
+				var o ObservationInput
+				if err := basetypes.Cbor.Unmarshal(v, &o); err != nil {
+					return fmt.Errorf("reading an observation: %w", err)
+				}
+				if !observationInRange(o, fromEpoch, fromRound, toEpoch, toRound) {
+					continue
+				}
+				if _, dup := seen[o.ID()]; dup {
+					continue
+				}
+				seen[o.ID()] = struct{}{}
+				out = append(out, o)
+				if len(out) > max {
+					return fmt.Errorf("%w: more than %d entries in the range", ErrObservationHistory, max)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.RootEpoch != b.RootEpoch {
+			return a.RootEpoch < b.RootEpoch
+		}
+		if a.RootRound != b.RootRound {
+			return a.RootRound < b.RootRound
+		}
+		return bytes.Compare(a.BlockHash[:], b.BlockHash[:]) < 0
+	})
+	return out, nil
+}
+
+// observationInRange is the inclusive position comparison the export uses; a zero epoch on a side means that side is unbounded.
+func observationInRange(o ObservationInput, fromEpoch, fromRound, toEpoch, toRound uint64) bool {
+	if fromEpoch != 0 {
+		switch {
+		case o.RootEpoch < fromEpoch:
+			return false
+		case o.RootEpoch == fromEpoch && o.RootRound < fromRound:
+			return false
+		}
+	}
+	if toEpoch != 0 {
+		switch {
+		case o.RootEpoch > toEpoch:
+			return false
+		case o.RootEpoch == toEpoch && o.RootRound > toRound:
+			return false
+		}
+	}
+	return true
+}
+
 var _ ObservationQueue = BoltDB{}
 
 // SetObservedShard names the designated EVM shard whose certified blocks are queued at every commit (VR mode). Unset (the default) queues
 // nothing, so a chain without the validator registry writes nothing extra.
 func (x *BlockStore) SetObservedShard(key basetypes.PartitionShardID) { x.observed.Store(&key) }
+
+// ObservationHistorySource is a store that can export a range of what it committed: the acknowledged history and the queue's pending
+// entries, oldest first. A store without one cannot serve an archive export of duty inputs.
+type ObservationHistorySource interface {
+	ObservationHistory(fromEpoch, fromRound, toEpoch, toRound uint64, max int) ([]ObservationInput, error)
+}
+
+// ObservationHistory exposes the export of a store that retains observations, with the same range semantics as BoltDB.ObservationHistory.
+func (x *BlockStore) ObservationHistory(fromEpoch, fromRound, toEpoch, toRound uint64, max int) ([]ObservationInput, error) {
+	src, ok := x.storage.(ObservationHistorySource)
+	if !ok {
+		return nil, fmt.Errorf("%w: the persistent store retains no observation history", ErrObservationHistory)
+	}
+	return src.ObservationHistory(fromEpoch, fromRound, toEpoch, toRound, max)
+}
 
 // PendingObservations and AckObservation expose the durable queue of the store, when its persistent store keeps one.
 func (x *BlockStore) PendingObservations(max int) ([]ObservationInput, ObservationCursor, error) {
