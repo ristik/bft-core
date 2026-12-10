@@ -299,6 +299,7 @@ func (j *Journal) Export(afterSeq uint64, limit int) (*Page, error) {
 	type entry struct {
 		seq uint64
 		key []byte
+		err error // a malformed index value is reported only if the exporter reaches this entry
 	}
 	from := uint64(0) // the iterator starts after this sequence
 	for done := false; !done; {
@@ -322,11 +323,8 @@ func (j *Journal) Export(afterSeq uint64, limit int) (*Page, error) {
 				break
 			}
 			var sk []byte
-			if err := it.Value(&sk); err != nil {
-				_ = it.Close()
-				return nil, err
-			}
-			batch = append(batch, entry{seq, bytes.Clone(sk)})
+			err := it.Value(&sk)
+			batch = append(batch, entry{seq, bytes.Clone(sk), err})
 		}
 		if err := it.Close(); err != nil {
 			return nil, err
@@ -341,6 +339,9 @@ func (j *Journal) Export(afterSeq uint64, limit int) (*Page, error) {
 				page.More = true
 				done = true
 				break
+			}
+			if e.err != nil {
+				return nil, e.err
 			}
 			var rec SlotRecord
 			if found, err := j.db.Read(e.key, &rec); err != nil {

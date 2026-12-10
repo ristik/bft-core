@@ -1,6 +1,7 @@
 package rootevidence_test
 
 import (
+	"encoding/binary"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	. "github.com/unicitynetwork/bft-core/core/rootevidence"
 )
 
@@ -68,4 +70,22 @@ func TestExportDoesNotReadWhileItsIteratorHoldsAReadTransaction(t *testing.T) {
 		t.Fatal("the growing write never finished")
 	}
 	require.NoError(t, db.Close())
+}
+
+func TestExportDoesNotDecodeTheLookaheadEntryBeforeThePageIsFull(t *testing.T) {
+	f := newFixture(t)
+	db := memorydb.New()
+	j, err := NewJournal(db, 0)
+	require.NoError(t, err)
+	_, err = j.Record(f.Observe(t, "1", 2, 10, false, 0x01))
+	require.NoError(t, err)
+	// a malformed index entry directly after the valid event
+	require.NoError(t, db.Write(binary.BigEndian.AppendUint64([]byte("q/"), 2), "not a slot key"))
+	page, err := j.Export(0, 1)
+	require.NoError(t, err)
+	require.Len(t, page.Records, 1)
+	require.True(t, page.More)
+	require.Equal(t, uint64(1), page.NextSeq)
+	_, err = j.Export(1, 1)
+	require.Error(t, err, "the malformed entry is reported once the exporter reaches it")
 }
