@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -67,4 +69,113 @@ func TestCheckpointReplayGapAbsentForContiguousProgress(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, gap)
 	require.Equal(t, uint64(43), gap.Below)
+}
+
+// The head and the replay position it implies are one commit: a crash between them - injected here inside the transaction, after the block is
+// written - leaves neither durable, so a restart cannot report a head reached over unexecuted rounds as continuously replayed. Without the
+// fault both are durable, and both survive a reopen.
+func TestCheckpointRootWriteCommitsTheReplayGapAtomically(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rootchain.db")
+	db, err := NewBoltStorage(path)
+	require.NoError(t, err)
+	head := mockExecutedBlock(102, 103)
+	head.CommitQc = head.BlockData.Qc
+
+	var crash atomic.Bool
+	crash.Store(true)
+	replayGapFault = func() error {
+		if crash.Load() {
+			return errors.New("injected crash before the replay position was written")
+		}
+		return nil
+	}
+	t.Cleanup(func() { replayGapFault = nil })
+
+	require.ErrorContains(t, db.WriteRootReplay(&head, 41), "injected crash")
+	blocks, err := db.LoadBlocks()
+	require.NoError(t, err)
+	require.Empty(t, blocks, "a head must not be durable when the position it implies is not")
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.Nil(t, gap)
+
+	crash.Store(false)
+	require.NoError(t, db.WriteRootReplay(&head, 41))
+	blocks, err = db.LoadBlocks()
+	require.NoError(t, err)
+	require.Len(t, blocks, 1)
+	require.Equal(t, uint64(102), blocks[0].GetRound())
+	gap, err = db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.NotNil(t, gap)
+	require.Equal(t, uint64(41), gap.Below)
+	require.Equal(t, uint64(102), gap.Round)
+
+	require.NoError(t, db.Close())
+	db, err = NewBoltStorage(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	blocks, err = db.LoadBlocks()
+	require.NoError(t, err)
+	require.Len(t, blocks, 1)
+	gap, err = db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.NotNil(t, gap, "the position committed with the head must survive a reopen")
+	require.Equal(t, uint64(41), gap.Below)
+}
+
+// An adjacent install carries the store to the next round with nothing to record: the head is durable and no gap appears.
+func TestCheckpointRootWriteWithoutAGapRecordsNothing(t *testing.T) {
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	head := mockExecutedBlock(42, 43)
+	head.CommitQc = head.BlockData.Qc
+	require.NoError(t, db.WriteRootReplay(&head, 41))
+	blocks, err := db.LoadBlocks()
+	require.NoError(t, err)
+	require.Len(t, blocks, 1)
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.Nil(t, gap)
+}
+
+// The observation-bearing root write (the recovery head that carries shard observations) is one commit with the position too: a crash inside it
+// leaves neither, and the store refuses a head it cannot record a position with rather than writing the head alone.
+func TestCheckpointObservedRootWriteIsAtomicWithTheReplayGap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rootchain.db")
+	db, err := NewBoltStorage(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	head := mockExecutedBlock(102, 103)
+	head.CommitQc = head.BlockData.Qc
+	obs := []ObservationInput{{RootEpoch: 1, RootRound: 102, ParentRound: 101, ShardRound: 7}}
+
+	var crash atomic.Bool
+	crash.Store(true)
+	replayGapFault = func() error {
+		if crash.Load() {
+			return errors.New("injected crash before the replay position was written")
+		}
+		return nil
+	}
+	t.Cleanup(func() { replayGapFault = nil })
+
+	require.ErrorContains(t, db.CommitBlockReplay(&head, 41, obs), "injected crash")
+	blocks, err := db.LoadBlocks()
+	require.NoError(t, err)
+	require.Empty(t, blocks)
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.Nil(t, gap)
+
+	crash.Store(false)
+	require.NoError(t, db.CommitBlockReplay(&head, 41, obs))
+	blocks, err = db.LoadBlocks()
+	require.NoError(t, err)
+	require.Len(t, blocks, 1)
+	gap, err = db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.NotNil(t, gap)
+	require.Equal(t, uint64(41), gap.Below)
 }

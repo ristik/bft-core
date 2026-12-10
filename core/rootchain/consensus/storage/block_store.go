@@ -54,6 +54,10 @@ type (
 	PersistentStore interface {
 		LoadBlocks() ([]*ExecutedBlock, error)
 		WriteBlock(block *ExecutedBlock, root bool) error
+		// WriteRootReplay writes a root block and, in the same transaction, the replay position installing it implies: below is the round the
+		// store stood at, so a head reached over rounds the store never executed can never be durable without that fact. A failure writes
+		// neither, which is why callers fail closed instead of remembering the gap elsewhere.
+		WriteRootReplay(block *ExecutedBlock, below uint64) error
 
 		WriteVote(vote any) error
 		ReadLastVote() (msg any, err error)
@@ -116,12 +120,19 @@ func (refusedBeforeWrite) Is(target error) bool { return target == ErrRefusedBef
 // NewFromState installs the committed head of a peer's state message as the root of a new store. The head is validated completely before anything is
 // written (newRootBlock with recovery set).
 func NewFromState(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
-	return newFromHead(hash, block, db, orchestration, log, true, nil, genesis, networkProfile...)
+	return newFromHead(hash, block, db, orchestration, log, true, nil, genesis, 0, networkProfile...)
 }
 
 // RecoverFromState installs the certified head on the existing database, preserving observation and record fetching.
 func (x *BlockStore) RecoverFromState(block *abdrc.CommittedBlock) (*BlockStore, error) {
-	store, err := newFromHead(x.hash, block, x.storage, x.orchestration, x.log, true, x.observed.Load(), x.genesis, x.profile)
+	return x.RecoverFromStateAt(block, 0)
+}
+
+// RecoverFromStateAt installs the certified head and, in one transaction with it, the fact that the store stood at below: a head above
+// below+1 was reached over rounds this store never executed, and a restart must be able to see that. below zero says the caller is not
+// replacing a position this store held (a genesis or handoff install), not that the head was executed in order.
+func (x *BlockStore) RecoverFromStateAt(block *abdrc.CommittedBlock, below uint64) (*BlockStore, error) {
+	store, err := newFromHead(x.hash, block, x.storage, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, x.profile)
 	if err != nil {
 		return nil, err
 	}
@@ -133,10 +144,10 @@ func (x *BlockStore) RecoverFromState(block *abdrc.CommittedBlock) (*BlockStore,
 // epoch genesis, which carry no QC of the checkpoint block itself) as the root of a new store. It is not for a state message of a peer: that is
 // NewFromState, which also binds the head to its QCs and last responses.
 func NewFromCheckpoint(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
-	return newFromHead(hash, block, db, orchestration, log, false, nil, genesis, networkProfile...)
+	return newFromHead(hash, block, db, orchestration, log, false, nil, genesis, 0, networkProfile...)
 }
 
-func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, recovery bool, observed *basetypes.PartitionShardID, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
+func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, recovery bool, observed *basetypes.PartitionShardID, genesis GenesisPins, below uint64, networkProfile ...uint64) (*BlockStore, error) {
 	if db == nil {
 		return nil, refusedBeforeWrite{errors.New("storage is nil")}
 	}
@@ -165,7 +176,7 @@ func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentSto
 	if rootNode.GetRound() != rctypes.GenesisRootRound && !isEpochAnchorRoot(rootNode) {
 		obs = observationsOf([]*ExecutedBlock{rootNode}, observed)
 	}
-	blTree, err := newBlockTreeWithRootBlock(rootNode, db, obs)
+	blTree, err := newBlockTreeWithRootBlockAt(rootNode, db, obs, below)
 	if err != nil {
 		return nil, fmt.Errorf("creating block tree from recovery: %w", err)
 	}

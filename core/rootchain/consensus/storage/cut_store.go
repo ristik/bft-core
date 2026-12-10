@@ -197,6 +197,16 @@ func (db BoltDB) CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 }
 
 func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef) error {
+	return db.commitBlock(block, recs, cut, obs, freezes, 0)
+}
+
+// CommitBlockReplay commits a root block with its observations and, in the same transaction, the replay position installing it implies: a head
+// reached over rounds this store never executed is never durable without that fact.
+func (db BoltDB) CommitBlockReplay(block *ExecutedBlock, below uint64, obs []ObservationInput) error {
+	return db.commitBlock(block, nil, nil, obs, nil, below)
+}
+
+func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef, below uint64) error {
 	data, err := basetypes.Cbor.Marshal(block)
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
@@ -241,7 +251,13 @@ func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords
 		if err := retainCommittedPrepare(tx, meta, block); err != nil {
 			return err
 		}
-		return writeBlockTx(tx, block, data, true)
+		if err := writeBlockTx(tx, block, data, true); err != nil {
+			return err
+		}
+		if below == 0 {
+			return nil
+		}
+		return mergeReplayGapTx(tx, below, block.GetRound())
 	})
 }
 

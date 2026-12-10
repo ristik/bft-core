@@ -458,6 +458,21 @@ func (db BoltDB) WriteBlock(block *ExecutedBlock, root bool) error {
 	return db.db.Update(func(tx *bbolt.Tx) error { return writeBlockTx(tx, block, data, root) })
 }
 
+// WriteRootReplay writes the root and the replay position in one transaction: a crash leaves either both or neither, so a restart can never
+// report a head that was reached over unexecuted rounds as continuously replayed.
+func (db BoltDB) WriteRootReplay(block *ExecutedBlock, below uint64) error {
+	data, err := types.Cbor.Marshal(block)
+	if err != nil {
+		return fmt.Errorf("serializing block: %w", err)
+	}
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		if err := writeBlockTx(tx, block, data, true); err != nil {
+			return err
+		}
+		return mergeReplayGapTx(tx, below, block.GetRound())
+	})
+}
+
 // writeBlockTx is WriteBlock inside an open transaction, with the block already serialized.
 func writeBlockTx(tx *bbolt.Tx, block *ExecutedBlock, data []byte, root bool) error {
 	key := binary.BigEndian.AppendUint64(make([]byte, 0, 8), block.GetRound())

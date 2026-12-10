@@ -51,43 +51,70 @@ func MergeCheckpointReplayGap(prior *CheckpointReplayGap, below, round uint64) *
 }
 
 // RecordCheckpointReplayGap records a recovery that installed Round over blocks this store did not execute, where Below is the round it stood
-// at. Installing the round immediately above Below is contiguous progress and records nothing.
+// at. Installing the round immediately above Below is contiguous progress and records nothing. The recovery path does not use this: it commits
+// the head and the position together (WriteRootReplay), and this entry point is for a store that records a position on its own.
 func (db BoltDB) RecordCheckpointReplayGap(below, round uint64) (*CheckpointReplayGap, error) {
 	if round <= below+1 {
 		return db.ReadCheckpointReplayGap()
 	}
 	var out *CheckpointReplayGap
 	err := db.db.Update(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketSafety)
-		if b == nil {
-			return errNoSafetyBucket
-		}
-		var prior *CheckpointReplayGap
-		if raw := b.Get(replayPositionKey); raw != nil {
-			var recorded CheckpointReplayGap
-			if err := types.Cbor.Unmarshal(raw, &recorded); err != nil {
-				return fmt.Errorf("reading the recorded replay gap: %w", err)
-			}
-			prior = &recorded
-		}
-		gap := MergeCheckpointReplayGap(prior, below, round)
-		if gap == nil {
-			return nil
-		}
-		if gap.Gaps == ^uint64(0) {
-			return errors.New("replay gap count overflow")
-		}
-		encoded, err := types.Cbor.Marshal(gap)
+		gap, err := mergeReplayGapTxResult(tx, below, round)
 		if err != nil {
-			return err
-		}
-		if err := b.Put(replayPositionKey, encoded); err != nil {
 			return err
 		}
 		out = gap
 		return nil
 	})
 	return out, err
+}
+
+// replayGapFault lets a test fail the replay write inside the root transaction, after the block has been written: the transaction then rolls
+// back both, which is the window an unatomic implementation would leave open. No build sets it.
+var replayGapFault func() error
+
+// mergeReplayGapTx merges the position into the same transaction as the root block.
+func mergeReplayGapTx(tx *bbolt.Tx, below, round uint64) error {
+	_, err := mergeReplayGapTxResult(tx, below, round)
+	return err
+}
+
+func mergeReplayGapTxResult(tx *bbolt.Tx, below, round uint64) (*CheckpointReplayGap, error) {
+	if round <= below+1 {
+		return nil, nil
+	}
+	if replayGapFault != nil {
+		if err := replayGapFault(); err != nil {
+			return nil, err
+		}
+	}
+	b := tx.Bucket(bucketSafety)
+	if b == nil {
+		return nil, errNoSafetyBucket
+	}
+	var prior *CheckpointReplayGap
+	if raw := b.Get(replayPositionKey); raw != nil {
+		var recorded CheckpointReplayGap
+		if err := types.Cbor.Unmarshal(raw, &recorded); err != nil {
+			return nil, fmt.Errorf("reading the recorded replay gap: %w", err)
+		}
+		prior = &recorded
+	}
+	gap := MergeCheckpointReplayGap(prior, below, round)
+	if gap == nil {
+		return nil, nil
+	}
+	if gap.Gaps == ^uint64(0) {
+		return nil, errors.New("replay gap count overflow")
+	}
+	encoded, err := types.Cbor.Marshal(gap)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.Put(replayPositionKey, encoded); err != nil {
+		return nil, err
+	}
+	return gap, nil
 }
 
 // ReadCheckpointReplayGap returns the recorded gap, or nil when this store has
@@ -114,12 +141,9 @@ func (db BoltDB) ReadCheckpointReplayGap() (*CheckpointReplayGap, error) {
 	return out, err
 }
 
-// replayGapStore is the durable half of the replay position, implemented by the
-// bolt store. The in-memory stores of the storage tests keep no gap: they never
-// reopen, so there is nothing to survive.
+// replayGapStore is the durable half of the replay position, implemented by the bolt store.
 type replayGapStore interface {
 	ReadCheckpointReplayGap() (*CheckpointReplayGap, error)
-	RecordCheckpointReplayGap(below, round uint64) (*CheckpointReplayGap, error)
 }
 
 // CheckpointReplayGap reports the gap this store recorded, if it can keep one.
@@ -134,19 +158,4 @@ func (x *BlockStore) CheckpointReplayGap() *CheckpointReplayGap {
 		return nil
 	}
 	return gap
-}
-
-// RecordCheckpointReplay records a recovery that installed round over blocks the store did not execute, so the position survives a reopen.
-// A store that keeps no record says so, and the caller holds the record for the life of the process instead.
-func (x *BlockStore) RecordCheckpointReplay(below, round uint64) (*CheckpointReplayGap, bool) {
-	s, ok := x.storage.(replayGapStore)
-	if !ok {
-		return nil, false
-	}
-	gap, err := s.RecordCheckpointReplayGap(below, round)
-	if err != nil {
-		x.log.Error("recording the checkpoint replay position", "error", err)
-		return nil, false
-	}
-	return gap, true
 }

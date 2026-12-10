@@ -52,7 +52,8 @@ type CheckpointStatus struct {
 
 func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	store := x.blockStore()
-	epoch, round := store.CommittedPosition()
+	epoch, committed := store.CommittedPosition()
+	round := committed
 	qc := store.GetHighQc()
 	if qc == nil || qc.VoteInfo == nil || qc.VoteInfo.Epoch != epoch {
 		qc = nil
@@ -64,13 +65,8 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	// restart.
 	// The contiguous position is the store's committed round, not the reported one: the report also names the highest verified QC, which can
 	// be a round ahead of what this root has committed.
-	_, committed := store.CommittedPosition()
 	contiguous, jumps := committed, uint64(0)
-	gap := store.CheckpointReplayGap()
-	if gap == nil {
-		gap = x.follow.gap.Load()
-	}
-	if gap != nil {
+	if gap := store.CheckpointReplayGap(); gap != nil {
 		contiguous, jumps = min(gap.Below, committed), gap.Gaps
 	}
 	return CheckpointStatus{

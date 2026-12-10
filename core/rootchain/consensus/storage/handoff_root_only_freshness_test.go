@@ -152,7 +152,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "recovered.db"), WithNoSync())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
-		recovered, err := s.newFromAnchorState(state.CommittedHead, db)
+		recovered, err := s.newFromAnchorState(state.CommittedHead, db, 0)
 		require.NoError(t, err)
 		root, err := recovered.Add(first.BlockData, verifier)
 		require.NoError(t, err)

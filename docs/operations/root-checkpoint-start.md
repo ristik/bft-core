@@ -80,7 +80,9 @@ The follower requests authenticated consensus state and successor activations fr
 `round` is the committed position; `contiguousRound` is the last round this root reached by executing every block in order. A peer's commit QC
 alone can carry a follower over blocks it never executed: the round then runs ahead, `contiguousRound` stops at the gap and `recoveryJumps` counts
 how often that has happened. The gap is written to the store, so it survives a restart and no later progress, adjacent or not, moves
-`contiguousRound` past it: a value below `round` should be read as "this root installed a peer's head; it did not replay what led there".
+`contiguousRound` past it: a value below `round` should be read as "this root installed a peer's head; it did not replay what led there". The
+record is committed together with the head it describes, in one transaction, so a crash cannot leave a head durable without it: either both
+are there or the recovery failed.
 
 Restart from the same home to reopen the store and recover its install journal. There is no flag that enables voting from this store.
 

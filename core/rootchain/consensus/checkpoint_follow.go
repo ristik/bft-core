@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 )
 
 const (
@@ -27,33 +25,6 @@ type checkpointFollow struct {
 	cursor          uint64
 	requested       peer.ID
 	until           time.Time
-	// gap is the replay position when the store cannot keep one durably. A bolt store records it itself and outlives a restart; a store that
-	// does not is only ever as good as the process, so the report is kept here and read the same way.
-	gap atomic.Pointer[storage.CheckpointReplayGap]
-}
-
-// noteCheckpointRecoveryInstalled records how the installed recovery reached its head. below is the round the store stood at when it was
-// replaced; the blocks between it and the new head are only executed if the state message carried them, so a head above below+1 is a gap. The
-// store keeps the gap durably and only ever widens it: contiguous progress stops where the first jump left unexecuted rounds, so neither a
-// later adjacent recovery nor a restart can present the jump as replayed state.
-func (x *ConsensusManager) noteCheckpointRecoveryInstalled(below, round uint64) {
-	if !x.IsCheckpointFollower() || round <= below+1 {
-		return
-	}
-	if recorded, durable := x.blockStore().RecordCheckpointReplay(below, round); durable {
-		x.follow.gap.Store(recorded)
-	} else {
-		x.follow.gap.Store(storage.MergeCheckpointReplayGap(x.follow.gap.Load(), below, round))
-	}
-	x.log.Warn("checkpoint follower installed a peer head over rounds it did not execute",
-		"fromRound", below, "toRound", round, "gaps", gapCount(x.follow.gap.Load()))
-}
-
-func gapCount(gap *storage.CheckpointReplayGap) uint64 {
-	if gap == nil {
-		return 0
-	}
-	return gap.Gaps
 }
 
 // SetCheckpointActivationPeers gives a follower alternate locators for the

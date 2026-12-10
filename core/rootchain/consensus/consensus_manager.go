@@ -2484,10 +2484,14 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 			return fmt.Errorf("recovery: retaining the committed Freeze companion: %w", err)
 		}
 	}
+	// The round this store stands at before the head replaces it: the head's install commits it together with the fact that a head above
+	// below+1 was reached over rounds this store never executed, so a crash cannot separate the two and a restart cannot claim a jump was
+	// replayed. A failed write writes neither, and the recovery fails closed.
+	_, below := x.blockStore().CommittedPosition()
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
-		blockStore, err = x.blockStore().NewFromAnchorState(rsp.CommittedHead)
+		blockStore, err = x.blockStore().NewFromAnchorStateAt(rsp.CommittedHead, below)
 	} else {
-		blockStore, err = x.blockStore().RecoverFromState(rsp.CommittedHead)
+		blockStore, err = x.blockStore().RecoverFromStateAt(rsp.CommittedHead, below)
 	}
 	if err != nil {
 		if errors.Is(err, storage.ErrRefusedBeforeWrite) {
@@ -2549,9 +2553,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		return fmt.Errorf("recovery T2 timeout generator init failed: %w", err)
 	}
 	// all ok
-	below := x.blockStore().CommittedRound()
 	x.storeRef.Store(blockStore)
-	x.noteCheckpointRecoveryInstalled(below, blockStore.CommittedRound())
 	x.irReqVerifier = reqVerifier
 	x.t2Timeouts = t2TimeoutGen
 	x.observeVR() // a recovered root re-learns its committed opening now
