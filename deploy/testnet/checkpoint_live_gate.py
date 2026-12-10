@@ -172,6 +172,15 @@ class LiveGate:
     def start(self, role):
         subprocess.run(['docker', 'start', self.container(role)], check=True, capture_output=True, timeout=60)
 
+    def host_home(self):
+        """The imported home's directory on the host: the published home is a link to the completed directory beside it, written in the
+        importer's view (/w)."""
+        link = self.work / 'home'
+        target = os.readlink(link) if link.is_symlink() else str(link)
+        if target.startswith('/w/'):
+            target = str(self.work / target[3:])
+        return (link.parent / target).resolve()
+
     def custody_status(self, home):
         done = self.ubft('root-node', 'signer-custody', 'status', '--home', home, '--decisions')
         return json.loads(done.stdout)
@@ -242,13 +251,16 @@ class LiveGate:
             files += [f'activation-page={f.name}' for f in sorted(archive.glob('activations-*.cbor'))]
         pos = self.tool(r.checkpoint_archive, 'pos', '--bundle', raw / f'proof-envelope-{epoch}.cbor')
         (self.ev / 'pos.out').write_text(pos)
-        count = int(m.group(1)) if (m := re.search(r'(\d+)', pos)) else 0
+        m = re.search(r'records epoch \d+ first (\d+) count (\d+)', pos)
+        r.expect(m is not None, 'the boundary\'s record position reads', pos.strip()[-200:])
+        count = int(m.group(1)) + int(m.group(2))   # the whole prefix through the boundary
         if count:
             db = self.ev / 'rootchain.db'
             shutil.copyfile(self.gen / 'validator1/root/rootchain.db', db)
             pages = archive / 'records'
             pages.mkdir()
-            self.tool(r.checkpoint_archive, 'records', '--db', db, '--count', count, '--out', pages)
+            self.tool(r.checkpoint_archive, 'records', '--db', db, '--count', count,
+                      '--out', pages / 'records-000.cbor' if count <= 256 else pages)
             files += [f'record-page=records/{f.name}' for f in sorted(pages.glob('records-*.cbor'))]
         export = [r.ubft, 'root-node', 'checkpoint-export', '--dir', archive, '--network', NETWORK_ID, '--utb-genesis-id', self.gid,
                   '--config-id', self.config_id, '--entry-id', entry_id]
@@ -327,11 +339,11 @@ class LiveGate:
         self.mark('old-root-stopped')
         old = self.gen / f'validator{self.i}/root'
         exported = self.ubft('root-node', 'signer-custody', 'export', '--home', '/state', '--utb-genesis-id', self.gid,
-                             '--utb-genesis', '/network/utb-genesis.cbor', '--to', dest, '--out', '/w/transfer.pkg', mounts=[(old, '/state')])
+                             '--utb-genesis', '/network/utb-genesis.cbor', '--utb-entries-db', '/state/utb-entries.db', '--to', dest, '--out', '/w/transfer.pkg', mounts=[(old, '/state')])
         (self.ev / 'export.json').write_text(exported.stdout)
         self.mark('exported')
         # the new host's transport key: the old home's keys.json, from which export removed the consensus key
-        home = (self.work / 'home').resolve()
+        home = self.host_home()
         shutil.copyfile(old / 'keys.json', home / 'keys.json')
         os.chmod(home / 'keys.json', 0o600)
         self.chown(home)
@@ -365,7 +377,7 @@ class LiveGate:
         r = self.r
         name = self.container('replacement')
         r.expect(subprocess.run(['docker', 'inspect', name], capture_output=True).returncode == 0, 'cp-returning left the replacement running')
-        home = (self.work / 'home').resolve()
+        home = self.host_home()
         copy = self.work / 'twin'
         shutil.rmtree(copy, ignore_errors=True)
         self.stop('replacement')
