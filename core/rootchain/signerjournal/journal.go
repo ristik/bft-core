@@ -14,6 +14,11 @@
 // and a transfer seals it to the one destination home and erases it here.
 //
 // A journal that detects an inconsistency latches a fault and signs nothing more; only the operator replaces it.
+//
+// What a home cannot see locally: a copy of the whole home (fence and journal together, taken at one moment) is a second key holder, as a
+// copy of keys.json always was. Copying a fence is copying the key; it is an operator rule, like the secrecy of the key, not a check. Such a
+// twin is caught by the chain witness of the consensus layer once a statement of the key that this journal never released appears in a
+// verified certificate, vote or readiness: the journal then latches a fault.
 package signerjournal
 
 import (
