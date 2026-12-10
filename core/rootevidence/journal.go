@@ -291,47 +291,77 @@ func (j *Journal) Export(afterSeq uint64, limit int) (*Page, error) {
 		return nil, err
 	}
 	page := &Page{NextSeq: afterSeq}
-	it := j.db.Find(seqKey(0))
-	defer func() { _ = it.Close() }()
 	first := true
 	size := 0
-	for ; it.Valid(); it.Next() {
-		k := it.Key()
-		if !bytes.HasPrefix(k, []byte("q/")) || len(k) != 10 {
-			break
+	// An iterator holds a bolt read transaction until it is closed, and a second read begun while it is open
+	// deadlocks if a writer is waiting to remap the file (the waiting writer blocks new readers, and it waits for
+	// the open one). So the keys are collected first, the iterator is closed, and only then are records read.
+	type entry struct {
+		seq uint64
+		key []byte
+		err error // a malformed index value is reported only if the exporter reaches this entry
+	}
+	from := uint64(0) // the iterator starts after this sequence
+	for done := false; !done; {
+		var batch []entry
+		exhausted := true
+		it := j.db.Find(seqKey(from))
+		for ; it.Valid(); it.Next() {
+			k := it.Key()
+			if !bytes.HasPrefix(k, []byte("q/")) || len(k) != 10 {
+				break
+			}
+			seq := binary.BigEndian.Uint64(k[2:])
+			if first {
+				page.OldestSeq, first = seq, false
+			}
+			if seq <= afterSeq {
+				continue
+			}
+			if len(batch) > limit {
+				exhausted = false
+				break
+			}
+			var sk []byte
+			err := it.Value(&sk)
+			batch = append(batch, entry{seq, bytes.Clone(sk), err})
 		}
-		seq := binary.BigEndian.Uint64(k[2:])
-		if first {
-			page.OldestSeq, first = seq, false
-		}
-		if seq <= afterSeq {
-			continue
-		}
-		if len(page.Records) >= limit {
-			page.More = true
-			break
-		}
-		var sk []byte
-		if err := it.Value(&sk); err != nil {
+		if err := it.Close(); err != nil {
 			return nil, err
 		}
-		var rec SlotRecord
-		if found, err := j.db.Read(sk, &rec); err != nil {
-			return nil, err
-		} else if !found {
-			continue
+		if exhausted {
+			done = true
+		} else {
+			from = batch[len(batch)-1].seq + 1
 		}
-		raw, err := types.Cbor.Marshal(&rec)
-		if err != nil {
-			return nil, err
+		for _, e := range batch {
+			if len(page.Records) >= limit {
+				page.More = true
+				done = true
+				break
+			}
+			if e.err != nil {
+				return nil, e.err
+			}
+			var rec SlotRecord
+			if found, err := j.db.Read(e.key, &rec); err != nil {
+				return nil, err
+			} else if !found {
+				continue
+			}
+			raw, err := types.Cbor.Marshal(&rec)
+			if err != nil {
+				return nil, err
+			}
+			if size+len(raw) > MaxPageBytes && len(page.Records) > 0 {
+				page.More = true
+				done = true
+				break
+			}
+			size += len(raw)
+			page.Records = append(page.Records, &rec)
+			page.NextSeq = e.seq
 		}
-		if size+len(raw) > MaxPageBytes && len(page.Records) > 0 {
-			page.More = true
-			break
-		}
-		size += len(raw)
-		page.Records = append(page.Records, &rec)
-		page.NextSeq = seq
 	}
 	if first {
 		page.OldestSeq = next + 1 // nothing is held

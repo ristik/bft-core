@@ -134,35 +134,35 @@ func (s *TrustBaseStore) GetByRound(round uint64) (*types.RootTrustBaseV1, error
 
 // LoadFirst returns trust base for the very first epoch.
 func (s *TrustBaseStore) LoadFirst() (*types.RootTrustBaseV1, error) {
+	// The iterator holds a bolt read transaction: close it before GetByEpoch can read the db, or a writer waiting to remap deadlocks the two.
 	dbIt := s.db.First()
-	defer func() {
+	if !dbIt.Valid() {
 		if err := dbIt.Close(); err != nil {
 			s.log.Warn("closing DB iterator", logger.Error(err))
 		}
-	}()
-
-	if !dbIt.Valid() {
 		return nil, fmt.Errorf("empty trust base db")
 	}
-
 	_, epoch := fromDBKey(dbIt.Key())
+	if err := dbIt.Close(); err != nil {
+		s.log.Warn("closing DB iterator", logger.Error(err))
+	}
 	return s.GetByEpoch(epoch)
 }
 
 // LoadLast returns trust base for the latest epoch.
 func (s *TrustBaseStore) LoadLast() (*types.RootTrustBaseV1, error) {
+	// The iterator holds a bolt read transaction: close it before GetByEpoch can read the db, or a writer waiting to remap deadlocks the two.
 	dbIt := s.db.Last()
-	defer func() {
+	if !dbIt.Valid() {
 		if err := dbIt.Close(); err != nil {
 			s.log.Warn("closing DB iterator", logger.Error(err))
 		}
-	}()
-
-	if !dbIt.Valid() {
 		return nil, fmt.Errorf("empty trust base db")
 	}
-
 	_, epoch := fromDBKey(dbIt.Key())
+	if err := dbIt.Close(); err != nil {
+		s.log.Warn("closing DB iterator", logger.Error(err))
+	}
 	return s.GetByEpoch(epoch)
 }
 
