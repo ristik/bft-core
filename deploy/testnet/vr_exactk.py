@@ -23,7 +23,6 @@ BIN is `go build -o BIN ./deploy/testnet/checkpoint-evidence` from the same sour
 import json
 import os
 import re
-import statistics
 import shutil
 import subprocess
 import time
@@ -44,6 +43,7 @@ RECORD_RECOVERY_ACK = 3   # SealRegistry record kind: the acknowledgement of a p
 STALL_WINDOW = 180        # seconds of observation before the recovery is asked for
 STALL_EVERY = 15
 STALL_QUIET = 45          # seconds J must certify nothing before the stall counts as established
+STALL_SAMPLE_SLACK = 25   # seconds a gap may exceed two configured intervals by: a sample costs several seconds of probes
 RECOVERY_ASK_SECONDS = 420
 LOG_KEYWORDS = ('VR recovery', 'VR handoff', 'handoff', 'abort', 'lapse', 'refus', 'unacknowledged', 'epoch')
 
@@ -243,14 +243,18 @@ def stall_problems(samples, window, quiet, every):
         problems.append(f'the first successful observation is at +{good[0]["t"]} s')
     if good[-1]['t'] < window:
         problems.append(f'the last successful observation is at +{good[-1]["t"]} s, before the {window} s deadline')
+    # One lost sample is tolerated, never more: the loop's period is the configured interval plus the seconds a sample's own probes take, so a
+    # single loss leaves a gap of two intervals plus that probe time -- the fixed allowance -- and nothing about the observed gaps can raise the
+    # limit (three sparse samples would otherwise license any blind gap between them).
+    limit = 2 * every + STALL_SAMPLE_SLACK
     gaps = [b['t'] - a['t'] for a, b in zip(good, good[1:])]
-    if gaps:
-        # a sample costs several seconds of probes, so the loop's own period is longer than `every`: a gap is measured against the cadence the
-        # run actually achieved (the median interval), and one lost sample must not fail a window that ran at 23 s a sample
-        cadence = statistics.median(gaps)
-        limit = 3 * max(every, cadence)
-        if max(gaps) > limit:
-            problems.append(f'successful observations are {max(gaps):.0f} s apart, over the {limit:.0f} s of three {cadence:.0f} s intervals')
+    if gaps and max(gaps) > limit:
+        problems.append(f'successful observations are {max(gaps):.0f} s apart, over the {limit:.0f} s of two {every} s intervals and the '
+                        f'{STALL_SAMPLE_SLACK} s allowance')
+    minimum = window // (2 * every) + 1
+    if len(good) < minimum:
+        problems.append(f'{len(good)} successful observations, fewer than the {minimum} a {window} s window holds at the {every} s interval '
+                        'with one sample in two lost')
     if not [s for s in good if s['t'] >= quiet]:
         problems.append(f'no successful observation in the quiet interval (from +{quiet} s)')
     if len({s['evmBlock'] for s in good}) > 1:
