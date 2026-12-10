@@ -1130,6 +1130,8 @@ func install(dir string, h Header, priv []byte, nonce *[32]byte, populate func(t
 		r.Outgoing, r.OutgoingTo = nil, [32]byte{}
 		if nonce != nil {
 			r.Consumed = append(r.Consumed, *nonce)
+			clear(r.Pending)
+			r.Pending = nil // the one-time receiving key opened its package
 		}
 		return nil
 	}); err != nil {

@@ -593,14 +593,18 @@ func Import(dir string, raw []byte, b Binding) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	home, err := r.home()
-	if err != nil {
-		return nil, err
+	if r.consumed(p.Transfer.Nonce) {
+		return nil, ErrConsumed
 	}
-	if p.Transfer.Destination != home {
+	// the package is sealed to the one-time receiving key of this home's prepared import
+	dest, ok := r.pending()
+	if !ok {
+		return nil, fmt.Errorf("%w: this home prepared no import (`signer-custody import-prepare`)", ErrTransferDestination)
+	}
+	if p.Transfer.Destination != dest {
 		return nil, ErrTransferDestination
 	}
-	priv, err := openKey(p.Sealed, r.Receive, home, p.Transfer.Nonce, p.Binding.Key)
+	priv, err := openKey(p.Sealed, r.Pending, dest, p.Transfer.Nonce, p.Binding.Key)
 	if err != nil {
 		return nil, err
 	}

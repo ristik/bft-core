@@ -110,7 +110,7 @@ func TestTransferredOutHomeCannotSign(t *testing.T) {
 	copyFile(t, filepath.Join(dir, FileName), backup)
 
 	dest := t.TempDir()
-	destID, err := InitHome(dest)
+	destID, err := prepareDest(dest)
 	require.NoError(t, err)
 	pkg, err := ExportTransfer(dir, b, destID)
 	require.NoError(t, err)
@@ -150,7 +150,7 @@ func TestTransferredOutFenceHoldsNoKeyBytes(t *testing.T) {
 	priv := bytes.Clone(r.Key)
 	require.NoError(t, j.Close())
 	dest := t.TempDir()
-	destID, err := InitHome(dest)
+	destID, err := prepareDest(dest)
 	require.NoError(t, err)
 	_, err = ExportTransfer(dir, b, destID)
 	require.NoError(t, err)
@@ -164,9 +164,9 @@ func TestImportIsConsumedOnceAndOnlyByItsDestination(t *testing.T) {
 	j, dir, b := newCustody(t)
 	require.NoError(t, j.Close())
 	dest, other := t.TempDir(), t.TempDir()
-	destID, err := InitHome(dest)
+	destID, err := prepareDest(dest)
 	require.NoError(t, err)
-	_, err = InitHome(other)
+	_, err = prepareDest(other)
 	require.NoError(t, err)
 	pkg, err := ExportTransfer(dir, b, destID)
 	require.NoError(t, err)
@@ -178,15 +178,15 @@ func TestImportIsConsumedOnceAndOnlyByItsDestination(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, j2.Close())
 	_, err = Import(dest, pkg, b)
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, ErrConsumed)
 
 	// the key moves on and comes back: the old package is still consumed here
-	pkg2, err := ExportTransfer(dest, b, mustHome(t, dir))
+	pkg2, err := ExportTransfer(dest, b, mustPrepare(t, dir))
 	require.NoError(t, err)
 	j3, err := Import(dir, pkg2, b)
 	require.NoError(t, err)
 	require.NoError(t, j3.Close())
-	back, err := ExportTransfer(dir, b, destID)
+	back, err := ExportTransfer(dir, b, mustPrepare(t, dest))
 	require.NoError(t, err)
 	_, err = Import(dest, pkg, b)
 	require.ErrorIs(t, err, ErrConsumed)
@@ -201,6 +201,20 @@ func mustHome(t *testing.T, dir string) [32]byte {
 	return id
 }
 
+// prepareDest makes a home ready to receive: its fence and the one-time receiving key of its next import.
+func prepareDest(dir string) ([32]byte, error) {
+	if _, err := InitHome(dir); err != nil {
+		return [32]byte{}, err
+	}
+	return PrepareImport(dir)
+}
+
+func mustPrepare(t *testing.T, dir string) [32]byte {
+	id, err := prepareDest(dir)
+	require.NoError(t, err)
+	return id
+}
+
 // A package with a record removed, a set missing or its bytes changed is refused before anything is written (review P1: import accepts
 // incomplete signing history).
 func TestImportRefusesAnIncompleteOrAlteredPackage(t *testing.T) {
@@ -209,7 +223,7 @@ func TestImportRefusesAnIncompleteOrAlteredPackage(t *testing.T) {
 	require.NoError(t, vote(t, j, 2, 6, "b"))
 	require.NoError(t, j.Close())
 	dest := t.TempDir()
-	destID, err := InitHome(dest)
+	destID, err := prepareDest(dest)
 	require.NoError(t, err)
 	pkg, err := ExportTransfer(dir, b, destID)
 	require.NoError(t, err)
@@ -274,7 +288,7 @@ func TestReadinessOneCandidatePerViewSurvivesTransfer(t *testing.T) {
 	require.NoError(t, j.Close())
 
 	dest := t.TempDir()
-	destID, err := InitHome(dest)
+	destID, err := prepareDest(dest)
 	require.NoError(t, err)
 	pkg, err := ExportTransfer(dir, b, destID)
 	require.NoError(t, err)
@@ -378,4 +392,41 @@ func TestInterruptedInstallCompletes(t *testing.T) {
 	require.NoError(t, j.Close())
 	_, err = os.Stat(filepath.Join(dir, FileName+".install"))
 	require.True(t, errors.Is(err, os.ErrNotExist))
+}
+
+// Review round 2, P2-D: a package opens only with the one-time receiving key of the import it was prepared for. A copy of an empty home taken
+// before the import was prepared cannot open it, and the key is gone once used.
+func TestImportNeedsTheOneTimeReceivingKey(t *testing.T) {
+	j, dir, b := newCustody(t)
+	require.NoError(t, j.Close())
+	dest := t.TempDir()
+	_, err := InitHome(dest)
+	require.NoError(t, err)
+	clone := t.TempDir()
+	raw, err := os.ReadFile(filepath.Join(dest, FenceFile))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(clone, FenceFile), raw, 0o600)) // an image of the home before the import was prepared
+	once, err := PrepareImport(dest)
+	require.NoError(t, err)
+	again, err := PrepareImport(dest)
+	require.NoError(t, err)
+	require.Equal(t, once, again, "prepared once until the import")
+	require.NotEqual(t, mustHome(t, dest), once)
+	pkg, err := ExportTransfer(dir, b, once)
+	require.NoError(t, err)
+
+	_, err = Import(clone, pkg, b)
+	require.ErrorIs(t, err, ErrTransferDestination, "the copy holds no receiving key for the package")
+	_, err = PrepareImport(clone)
+	require.NoError(t, err)
+	_, err = Import(clone, pkg, b)
+	require.ErrorIs(t, err, ErrTransferDestination, "and its own one-time key is another one")
+	j2, err := Import(dest, pkg, b)
+	require.NoError(t, err)
+	require.NoError(t, j2.Close())
+	_, err = PrepareImport(dest)
+	require.ErrorIs(t, err, ErrFenceState, "a holding home prepares no import")
+	f, err := ReadFence(dest)
+	require.NoError(t, err)
+	require.Empty(t, f.PendingImport, "the one-time key is deleted by the import")
 }

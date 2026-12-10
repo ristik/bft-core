@@ -19,7 +19,8 @@ import (
 //   - the consensus key while the home holds custody, and nothing of it after the key was transferred out;
 //   - the identity and write position (Seq) of the one journal it holds custody with. Every journal write advances the journal's Seq and then
 //     the fence's, so a journal file restored from a backup, or a fence restored without its journal, no longer matches and is refused;
-//   - the nonces of every transfer this home imported, so one package is consumed once.
+//   - the nonces of every transfer this home imported, so one package is consumed once;
+//   - the one-time receiving key of the next import, whose public half is the destination a package is sealed to.
 //
 // The fence is opened under its file lock together with the journal's, by one process.
 
@@ -83,6 +84,9 @@ type fenceRecord struct {
 	Outgoing   []byte
 	OutgoingTo [32]byte
 	Consumed   [][32]byte
+	// Pending is the one-time X25519 receiving key of the next import (PrepareImport); the import uses it and deletes it. A package sealed
+	// to it opens in no home that was copied before the key was made, and in this home only once.
+	Pending []byte
 }
 
 type fence struct {
@@ -145,6 +149,52 @@ func InitHome(dir string) ([32]byte, error) {
 		return [32]byte{}, err
 	}
 	return [32]byte(recv.PublicKey().Bytes()), nil
+}
+
+// PrepareImport makes the one-time receiving key of the home's next import and returns its public half: the destination a transfer package
+// is sealed to. It is idempotent until the import: a package already sealed to the key stays importable. A home that holds a key cannot
+// prepare an import. A home is key material from its creation on: a copy of it taken after this call can open the same package.
+func PrepareImport(dir string) ([32]byte, error) {
+	f, err := openFence(dir)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	defer f.close()
+	var dest [32]byte
+	err = f.update(func(r *fenceRecord) error {
+		if r.State == FenceHolding {
+			return fmt.Errorf("%w: the key fence holds a key", ErrFenceState)
+		}
+		if r.Pending == nil {
+			k, err := ecdh.X25519().GenerateKey(rand.Reader)
+			if err != nil {
+				return err
+			}
+			r.Pending = k.Bytes()
+		}
+		k, err := ecdh.X25519().NewPrivateKey(r.Pending)
+		if err != nil {
+			return fmt.Errorf("%w: pending receiving key: %w", ErrCorrupt, err)
+		}
+		dest = [32]byte(k.PublicKey().Bytes())
+		return nil
+	})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return dest, f.db.Sync()
+}
+
+// pending is the public half of the one-time receiving key, if one was prepared.
+func (r fenceRecord) pending() ([32]byte, bool) {
+	if r.Pending == nil {
+		return [32]byte{}, false
+	}
+	k, err := ecdh.X25519().NewPrivateKey(r.Pending)
+	if err != nil {
+		return [32]byte{}, false
+	}
+	return [32]byte(k.PublicKey().Bytes()), true
 }
 
 // HomeID is the identity of the home: the public half of its fence's receiving key.
@@ -300,6 +350,8 @@ type FenceStatus struct {
 	JournalID string `json:"journalId,omitempty"`
 	Seq       uint64 `json:"seq,omitempty"`
 	Imported  int    `json:"imported"`
+	// PendingImport is the destination of the prepared import (the public half of the one-time receiving key)
+	PendingImport string `json:"pendingImport,omitempty"`
 }
 
 // ReadFence reports a home's key fence (it takes the fence's lock, so it fails while a root holds the home).
@@ -323,6 +375,9 @@ func ReadFence(dir string) (FenceStatus, error) {
 	}
 	if r.JournalID != ([16]byte{}) {
 		s.JournalID = fmt.Sprintf("%x", r.JournalID)
+	}
+	if p, ok := r.pending(); ok {
+		s.PendingImport = fmt.Sprintf("%x", p)
 	}
 	return s, nil
 }

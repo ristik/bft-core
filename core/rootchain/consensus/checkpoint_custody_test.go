@@ -131,7 +131,9 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = fresh.db.Close() })
 	require.NoError(t, fresh.db.MarkCheckpointFollower(entryID))
-	home, err := signerjournal.InitHome(dir)
+	_, err = signerjournal.InitHome(dir)
+	require.NoError(t, err)
+	home, err := signerjournal.PrepareImport(dir)
 	require.NoError(t, err)
 
 	// fence the old store and build the package; a resumed export (after a crash) fences nothing twice and reads the same state

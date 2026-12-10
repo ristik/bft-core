@@ -127,6 +127,14 @@ func custodyHomeID(t *testing.T, home string) string {
 	return strings.TrimSpace(out)
 }
 
+// custodyDest prepares a home's import and returns its destination.
+func custodyDest(t *testing.T, home string) string {
+	t.Helper()
+	out, err := custody(t, home, "import-prepare")
+	require.NoError(t, err)
+	return strings.TrimSpace(out)
+}
+
 func custodyReportOf(t *testing.T, out string) map[string]any {
 	t.Helper()
 	var r map[string]any
@@ -173,7 +181,7 @@ func TestSignerCustodyReturningPathEndToEnd(t *testing.T) {
 	g := newCustodyGen(t, keys)
 	old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
 	dst := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
-	dstID := custodyHomeID(t, dst)
+	dstID := custodyDest(t, dst)
 	pkg := filepath.Join(t.TempDir(), "pkg")
 
 	out, err := export(t, g, old, dstID, pkg)
@@ -195,7 +203,7 @@ func TestSignerCustodyReturningPathEndToEnd(t *testing.T) {
 	second, err := os.ReadFile(again)
 	require.NoError(t, err)
 	require.Equal(t, first, second)
-	otherID := custodyHomeID(t, newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower}))
+	otherID := custodyDest(t, newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower}))
 	_, err = export(t, g, old, otherID, pkg+"2")
 	require.Error(t, err)
 	require.NoFileExists(t, pkg+"2")
@@ -205,7 +213,7 @@ func TestSignerCustodyReturningPathEndToEnd(t *testing.T) {
 	imp := custodyReportOf(t, out)
 	require.Equal(t, "returning", imp["mode"])
 	require.Equal(t, false, imp["gate"])
-	require.Equal(t, dstID, imp["home"])
+	require.Equal(t, custodyHomeID(t, dst), imp["home"], "the home identity, not the one-time destination")
 
 	status, err := custody(t, dst, "status")
 	require.NoError(t, err)
@@ -215,12 +223,12 @@ func TestSignerCustodyReturningPathEndToEnd(t *testing.T) {
 
 	// imported once
 	_, err = custody(t, dst, "import", "--utb-genesis-id", g.id, "--package", pkg)
-	require.ErrorIs(t, err, signerjournal.ErrExists)
+	require.ErrorIs(t, err, signerjournal.ErrConsumed)
 
 	// the destination moves the key on: its journal is the source now, and the package names the next home
 	next := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
 	nextPkg := filepath.Join(t.TempDir(), "next")
-	_, err = export(t, g, dst, custodyHomeID(t, next), nextPkg)
+	_, err = export(t, g, dst, custodyDest(t, next), nextPkg)
 	require.NoError(t, err)
 	_, err = custody(t, next, "import", "--utb-genesis-id", g.id, "--package", nextPkg)
 	require.NoError(t, err)
@@ -234,7 +242,7 @@ func TestSignerCustodyExportRefusals(t *testing.T) {
 	keys := testKeys(t)
 	g := newCustodyGen(t, keys)
 	dst := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
-	dstID := custodyHomeID(t, dst)
+	dstID := custodyDest(t, dst)
 
 	t.Run("a checkpoint home without custody has nothing to transfer", func(t *testing.T) {
 		follower := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
@@ -304,11 +312,11 @@ func TestSignerCustodyImportRefusals(t *testing.T) {
 	g := newCustodyGen(t, keys)
 	follower := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
 	third := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
-	custodyHomeID(t, follower)
+	custodyDest(t, follower)
 
 	old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
 	pkg := filepath.Join(t.TempDir(), "pkg")
-	_, err := export(t, g, old, custodyHomeID(t, third), pkg)
+	_, err := export(t, g, old, custodyDest(t, third), pkg)
 	require.NoError(t, err)
 
 	// a package sealed to another home
@@ -408,7 +416,7 @@ func TestVRDriveRefusesCustodyHomes(t *testing.T) {
 	keys := testKeys(t)
 	g := newCustodyGen(t, keys)
 	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
-	custodyHomeID(t, home)
+	custodyDest(t, home)
 	_, err := homeKeys([]string{home})
 	require.ErrorContains(t, err, "signer custody")
 }

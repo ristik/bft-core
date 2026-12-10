@@ -242,8 +242,32 @@ func rootSignerCustodyCmd(base *baseFlags) *cobra.Command {
 		Use:   "signer-custody",
 		Short: "Establish, move and gate the signer custody of a checkpoint-started root",
 	}
-	cmd.AddCommand(signerCustodyHomeIDCmd(base), signerCustodyExportCmd(base), signerCustodyImportCmd(base), signerCustodyFirstUseCmd(base),
+	cmd.AddCommand(signerCustodyHomeIDCmd(base), signerCustodyImportPrepareCmd(base), signerCustodyExportCmd(base), signerCustodyImportCmd(base), signerCustodyFirstUseCmd(base),
 		signerCustodyGateCmd(base), signerCustodyStatusCmd(base))
+	return cmd
+}
+
+func signerCustodyImportPrepareCmd(base *baseFlags) *cobra.Command {
+	f := &signerCustodyFlags{base: base}
+	cmd := &cobra.Command{
+		Use:   "import-prepare",
+		Short: "Make the one-time receiving key of this home's next import and print its destination (the export's --to)",
+		Long: "Creates the home's key fence if needed. The receiving key is kept in the fence until the import uses it, and printed again on a " +
+			"second call. A package sealed to it opens only here, once: a copy of this home taken before this call cannot open it. A custody home " +
+			"is key material from its creation on: never copy it or keep it in a snapshot.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if _, err := signerjournal.InitHome(f.dir()); err != nil {
+				return err
+			}
+			dest, err := signerjournal.PrepareImport(f.dir())
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "0x%x\n", dest)
+			return err
+		},
+	}
 	return cmd
 }
 
@@ -251,7 +275,7 @@ func signerCustodyHomeIDCmd(base *baseFlags) *cobra.Command {
 	f := &signerCustodyFlags{base: base}
 	cmd := &cobra.Command{
 		Use:   "home-id",
-		Short: "Create this home's key fence if needed and print its identity: the destination a transfer package is sealed to",
+		Short: "Create this home's key fence if needed and print its identity",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			id, err := signerjournal.InitHome(f.dir())
@@ -341,7 +365,7 @@ func signerCustodyExportCmd(base *baseFlags) *cobra.Command {
 		},
 	}
 	f.add(cmd, true, true)
-	cmd.Flags().StringVar(&f.destination, "to", "", "the destination home's identity (`signer-custody home-id` there)")
+	cmd.Flags().StringVar(&f.destination, "to", "", "the destination of the receiving home's prepared import (`signer-custody import-prepare` there)")
 	cmd.Flags().StringVar(&f.out, "out", "", "the transfer package to write (must not exist)")
 	return cmd
 }
@@ -548,8 +572,8 @@ func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import",
 		Short: "Install a transfer package as this checkpoint-started home's signer custody",
-		Long: "Accepts only a complete package signed by its key, sealed to this home's key fence (`signer-custody home-id`) and not imported " +
-			"here before. keys.json must hold the transport key only. The voting gate starts off.",
+		Long: "Accepts only a complete package signed by its key, sealed to this home's prepared import (`signer-custody import-prepare`) and " +
+			"not imported here before. keys.json must hold the transport key only. The voting gate starts off.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := f.requireTransportOnly(); err != nil {
