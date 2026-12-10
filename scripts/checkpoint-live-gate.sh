@@ -6,6 +6,7 @@
 #   TREE=<package tree: this repository at a commit whose deploy/testnet/pins.json pins bft to its own clean source>
 #   ARTIFACTS=<dir with ubft, images.json (build-images.py, node image from that ubft)>  BASE=<dir with b1genesis, tn-keygen from the same source>
 #   CONTRACTS=<unicity-pos-contracts checkout at the pin>  EVIDENCE=<dir>  OWNER=<lock owner>  [SLOT=3] [NAME=tn-cp-live-<time>]
+#   [SRC=<the clean source the package's ubft was built from; default TREE>]
 #   [STAGES=up,cp-returning,cp-twin,cp-gate-off] [BUILDER=tn1-builder:bookworm] [KEEP=1: leave the generation up]
 #   scripts/checkpoint-live-gate.sh
 #
@@ -15,7 +16,7 @@
 set -euo pipefail
 : "${TREE:?}" "${ARTIFACTS:?}" "${BASE:?}" "${CONTRACTS:?}" "${EVIDENCE:?}" "${OWNER:?}"
 SLOT=${SLOT:-3}; NAME=${NAME:-tn-cp-live-$(date -u +%m%d%H%M)}; STAGES=${STAGES:-up,cp-returning,cp-twin,cp-gate-off}
-BUILDER=${BUILDER:-tn1-builder:bookworm}
+BUILDER=${BUILDER:-tn1-builder:bookworm}; SRC=${SRC:-$TREE}
 [ "$SLOT" != 0 ] || { echo "slot 0 is the public testnet" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 TN=$TREE/deploy/testnet; GEN=/srv/testnet/$NAME; E=$EVIDENCE/$NAME; OFF=$((SLOT * 1000))
@@ -52,11 +53,11 @@ gid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["utb"]["ge
 echo "generation UTB genesis id $gid"
 bin=$E/bin; mkdir -p "$bin"
 # the qualification build: same clean source as the package's ubft, the checkpointqual tag and this generation in the allowlist
-docker run --rm --network host -v "$TREE:/src:ro" -v "$bin:/out" -v "$HOME/go/pkg/mod:/root/go/pkg/mod" -e GOFLAGS="-p=4 -buildvcs=false" \
+docker run --rm --network host -v "$SRC:/src:ro" -v "$bin:/out" -v "$HOME/go/pkg/mod:/root/go/pkg/mod:ro" -e GOFLAGS="-p=4 -buildvcs=false" -e GOPROXY=off \
   -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' -w /src/cli/ubft "$BUILDER" \
   go build -tags checkpointqual -ldflags "-X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=$gid" \
   -o /out/ubft-qual .
-(cd "$TREE" && go build -o "$bin/checkpoint-evidence" ./deploy/testnet/checkpoint-evidence && go build -o "$bin/checkpoint-archive" ./deploy/testnet/checkpoint-archive)
+(cd "$SRC" && go build -o "$bin/checkpoint-evidence" ./deploy/testnet/checkpoint-evidence && go build -o "$bin/checkpoint-archive" ./deploy/testnet/checkpoint-archive)
 public=127.0.0.1:$((8545 + OFF))
 rc=0
 TN_PUBLIC_RPC=$public PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 timeout 10800 python3 -B "$TN/rehearse.py" --generation "$GEN" --evidence "$E/rehearsal" \
