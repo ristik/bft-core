@@ -307,7 +307,9 @@ func TestCheckpointCustodyAdmission(t *testing.T) {
 	g.duties = dutiesFunc(func(uint64, uint64) error { return nil })
 	require.NoError(t, j.Raise(3, 0, 20, nil))
 	require.Equal(t, PrereqLock, closedOn(g.lock(3)))
-	g.highQC = func() *drctypes.QuorumCert { return &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{Epoch: 3, RoundNumber: 21}} }
+	g.highQC = func() *drctypes.QuorumCert {
+		return &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{Epoch: 3, RoundNumber: 21}}
+	}
 	require.NoError(t, g.lock(3))
 
 	require.NoError(t, j.Fault("test"))
