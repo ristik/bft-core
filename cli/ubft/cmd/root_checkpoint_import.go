@@ -84,12 +84,28 @@ func rootCheckpointImportCmd(base *baseFlags) *cobra.Command {
 				}
 				return fmt.Errorf("checkpoint target %s already exists", target)
 			}
+			if network != uint64(d.Genesis.NetworkID) || network == 0 {
+				return checkpoint.ErrPinned
+			}
+			confirmedEpoch, ok := history.EpochOf(pin)
+			if !ok || confirmedEpoch < 2 {
+				return fmt.Errorf("%w: confirmed successor is absent from signed history", checkpoint.ErrPinned)
+			}
+			watermarkDB, err := openRootCheckpointWatermark(target)
+			if err != nil {
+				return err
+			}
+			defer watermarkDB.Close()
+			trusted, err := retainRootCheckpointWatermark(watermarkDB, history, network, pin, confirmedEpoch)
+			if err != nil {
+				return err
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 			defer cancel()
 			importer := rootArchiveImporter{d, history, protocol, shards, identities, vrDeployment, base.observe}
 			var staged string
 			var activationID [32]byte
-			selection, err := checkpoint.SelectRootArchive(ctx, d, history, network, pin, [32]byte{}, dirs,
+			selection, err := checkpoint.SelectRootArchive(ctx, d, history, network, pin, trusted, dirs,
 				func(ctx context.Context, root *os.Root, manifest checkpoint.RootArchiveManifest, opened checkpoint.Audited, watermark uint64) error {
 					if opened.Descriptor.NextEpoch < watermark {
 						return fmt.Errorf("%w: a verified suffix through trusted epoch %d is required", checkpoint.ErrRootArchiveUnavailable, watermark)
@@ -99,6 +115,10 @@ func rootCheckpointImportCmd(base *baseFlags) *cobra.Command {
 					return err
 				})
 			if err != nil {
+				return err
+			}
+			if _, err := retainRootCheckpointWatermark(watermarkDB, history, network, selection.Boundary.EntryID, selection.Boundary.Descriptor.NextEpoch); err != nil {
+				_ = os.RemoveAll(staged)
 				return err
 			}
 			if err := publishRootCheckpoint(target, staged, selection, activationID); err != nil {

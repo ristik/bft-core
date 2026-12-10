@@ -42,7 +42,7 @@ ubft root-node checkpoint-import --target-home "$FOLLOWER_HOME" \
 
 Repeat `--archive` to supply other local copies. The importer ranks authenticated boundaries by successor epoch. A missing copy or a resource limit can make it try an earlier eligible copy. A deployment pin mismatch or conflicting evidence stops the import. This offline import requires the chosen boundary to reach the confirmed position. A boundary below it requires a verified suffix, which the offline command does not currently take.
 
-The published home is a link to the completed directory beside it. Preserve both when moving or backing up the store. Read `checkpoint-provenance.json` for the boundary and activation IDs, the confirmation and any skipped archives. An import interrupted before publication leaves the target absent. Retry with the same pins and target. An existing target is refused, so a retry cannot overwrite a completed import.
+The published home is a link to the completed directory beside it. Preserve both when moving or backing up the store. Read `checkpoint-provenance.json` for the boundary and activation IDs, the confirmation and any skipped archives. An import interrupted before publication leaves the target absent. Retry with the same pins and target. Keep the hidden checkpoint watermark database beside the target so retries preserve the highest trusted EntryID. An existing target is refused, so a retry cannot overwrite a completed import.
 
 ## Follow the peers
 

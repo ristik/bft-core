@@ -196,12 +196,19 @@ func (c *rulesCluster) open(r *rulesRoot) {
 		}
 		return r.rt.BundleFor(link, head, candidate)
 	}
-	link := &leaderNet{skewedConn: c.net.connect(r.node.PeerConf.ID), c: c, signer: r.node.Signer}
+	connection := c.net.connect(r.node.PeerConf.ID)
+	var link RootNet = &leaderNet{skewedConn: connection, c: c, signer: r.node.Signer}
+	signer := r.node.Signer
+	marker, err := r.db.CheckpointFollowerEntry()
+	require.NoError(t, err)
+	if marker != ([32]byte{}) {
+		link, signer = connection, nil
+	}
 	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt), WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own})}
 	if c.tuple.UTB() {
 		opts = append(opts, WithUTBStore(openGenesisUTBStore(t, r.utbDB, c.old)))
 	}
-	r.cm, err = NewConsensusManager(r.node.PeerConf.ID, trust, r.orch, link, r.node.Signer, r.db, obs, storage.GenesisPins{}, opts...)
+	r.cm, err = NewConsensusManager(r.node.PeerConf.ID, trust, r.orch, link, signer, r.db, obs, storage.GenesisPins{}, opts...)
 	require.NoError(t, err)
 	require.NoError(t, r.rt.Attach(q3active.Participants{Root: r.cm, Safety: r.cm.safety, Shard: r.rt.Trust(nil), Authority: r.rt.Trust(nil)}))
 	require.NoError(t, r.rt.Recover(context.Background()))

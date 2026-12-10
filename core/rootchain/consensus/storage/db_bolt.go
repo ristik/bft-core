@@ -355,8 +355,11 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
-	if ver != currentDBVersion && ver != boundDBVersion {
+	if ver != currentDBVersion && ver != boundDBVersion && ver != checkpointFollowerDBVersion {
 		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
+	}
+	if _, err := db.CheckpointFollowerEntry(); err != nil {
+		return db, fmt.Errorf("reading checkpoint follower marker: %w", err)
 	}
 	return db, nil
 }

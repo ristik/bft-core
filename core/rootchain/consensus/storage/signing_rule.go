@@ -52,6 +52,9 @@ func (db BoltDB) BindSigningRule(rule []byte) error {
 		if err := tx.Bucket(bucketSafety).Put(keySigningRule, rule); err != nil {
 			return err
 		}
+		if tx.Bucket(bucketMetadata).Get(checkpointEntryKey) != nil {
+			return nil // preserve the follower store's downgrade fence
+		}
 		return setVersion(tx, boundDBVersion)
 	})
 }
