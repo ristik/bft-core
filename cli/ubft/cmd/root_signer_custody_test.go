@@ -432,6 +432,16 @@ func TestVRDriveRefusesCheckpointHomes(t *testing.T) {
 	ordinary := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
 	_, err = homeKeys([]string{ordinary})
 	require.NoError(t, err)
+
+	// a running checkpoint-started root holds its store's lock: its import's provenance file still marks it (review round 3, P3-R3-4)
+	running := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	require.NoError(t, util.WriteJsonFile(filepath.Join(running, keyConfFileName), keys))
+	require.NoError(t, os.WriteFile(filepath.Join(running, rootCheckpointProvenanceName), []byte("{}\n"), 0o600))
+	db, err := storage.NewBoltStorage(filepath.Join(running, rootDBFileName))
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = homeKeys([]string{running})
+	require.ErrorContains(t, err, "checkpoint-started")
 }
 
 // A custody root never takes its key from keys.json.

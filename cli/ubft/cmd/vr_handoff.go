@@ -481,10 +481,17 @@ func homeKeys(homes []string) (map[string]abcrypto.Signer, error) {
 			return nil, fmt.Errorf("%w: %s holds its consensus key in signer custody: the driver does not sign for it", ErrVRHandoffCmd, h)
 		}
 		// a checkpoint-started root without custody withholds its readiness; the driver does not sign it either. A running root holds its
-		// store's lock and is not probed.
-		if follower, _, err := storage.ProbeCheckpointFollower(filepath.Join(h, rootDBFileName)); err != nil {
+		// store's lock, so its store is not read: the import's provenance file marks a checkpoint-started home whether or not it runs.
+		follower, _, err := storage.ProbeCheckpointFollower(filepath.Join(h, rootDBFileName))
+		if err != nil {
 			return nil, err
-		} else if follower {
+		}
+		if _, err := os.Stat(filepath.Join(h, rootCheckpointProvenanceName)); err == nil {
+			follower = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if follower {
 			return nil, fmt.Errorf("%w: %s is a checkpoint-started root without signer custody: it signs no readiness", ErrVRHandoffCmd, h)
 		}
 		raw, err := os.ReadFile(filepath.Join(h, keyConfFileName)) // #nosec G304 -- operator supplied home

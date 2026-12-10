@@ -1703,12 +1703,16 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		return fmt.Errorf("invalid proposal: %w", err)
 	}
 	x.noteOwnProposal(proposal)
-	x.noteOwnQC(proposal.Block.Qc)
 	if err := x.validateProposalParent(proposal.Block); err != nil {
 		return err
 	}
 	if err := x.validateTimeoutCert(proposal.LastRoundTc); err != nil {
 		return err
+	}
+	// the proposal's certificate is judged here too, before a recovery request can return early, but only in the installed epoch, as
+	// processQC judges it
+	if qc := proposal.Block.Qc; qc != nil && (x.epochAnchor == nil || qc.VoteInfo != nil && qc.VoteInfo.Epoch == x.epochAnchor.Epoch) {
+		x.noteOwnQC(qc)
 	}
 	// Check current state against new QC
 	if proposal.Block.Qc != nil {

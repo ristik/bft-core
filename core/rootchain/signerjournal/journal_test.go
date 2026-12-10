@@ -461,3 +461,34 @@ func TestImportNeedsTheOneTimeReceivingKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, f.PendingImport, "the one-time key is deleted by the import")
 }
+
+// Review round 3, P3-R3-1: a first-use install ends a prepared import as well. A package sealed to the prepared key before the home took its
+// first-use key does not open here after the home transferred that key out.
+func TestFirstUseEndsAPreparedImport(t *testing.T) {
+	src, srcDir, srcB := newCustody(t)
+	require.NoError(t, src.Close())
+	home := t.TempDir()
+	_, err := InitHome(home)
+	require.NoError(t, err)
+	prepared, err := PrepareImport(home)
+	require.NoError(t, err)
+	pkg, err := ExportTransfer(srcDir, srcB, prepared)
+	require.NoError(t, err)
+
+	b := testBinding()
+	b.NodeID = "another node"
+	j, err := CreateFirstUse(home, b, FirstUse{Statement: []byte("a new key instead"), Epoch: 1})
+	require.NoError(t, err)
+	b.Key = j.PublicKey()
+	require.NoError(t, j.Close())
+	f, err := ReadFence(home)
+	require.NoError(t, err)
+	require.Empty(t, f.PendingImport, "the first-use install deleted the prepared receiving key")
+
+	next, err := prepareDest(t.TempDir())
+	require.NoError(t, err)
+	_, err = ExportTransfer(home, b, next)
+	require.NoError(t, err)
+	_, err = Import(home, pkg, srcB)
+	require.ErrorIs(t, err, ErrTransferDestination, "the old package does not open after the transfer out")
+}
