@@ -3,6 +3,9 @@ package consensus
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
+
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 
@@ -37,6 +40,9 @@ func (x *ConsensusManager) IsCheckpointFollower() bool {
 
 // CheckpointStatus reports the installed follower's verified position. The
 // peer QC is absent at an epoch anchor until a successor QC is verified.
+// Duties is the reconstruction's per-observer completeness report (PR 2): a
+// duty that cannot be accounted for from the state the boundary committed
+// names what it is missing, and voting stays closed on it.
 type CheckpointStatus struct {
 	Boundary string `json:"boundaryEntryId"`
 	Epoch    uint64 `json:"epoch"`
@@ -47,7 +53,29 @@ type CheckpointStatus struct {
 	RecoveryJumps   uint64               `json:"recoveryJumps"`
 	PeerQC          *drctypes.QuorumCert `json:"highestVerifiedPeerQc"`
 	Signing         string               `json:"signing"`
-	Duties          string               `json:"duties"`
+	Duties          storage.Duties       `json:"duties"`
+}
+
+// SetCustodyFacts supplies the certified EVM state proof the custody duty is reconciled against, and re-derives the report. A checkpoint
+// follower may follow with the duty missing; supplying the proof cannot make it wrong, only complete.
+func (x *ConsensusManager) SetCustodyFacts(f *storage.CustodyFacts) {
+	x.dutiesMu.Lock()
+	x.custodyFacts = f
+	x.dutiesMu.Unlock()
+}
+
+// CheckpointDuties derives the completeness of every observer's duty at the committed position. It is bounded: the record prefix it
+// replays is capped at RecordsBackfillBudget and a longer log is reported as backfilling with the range still to account for.
+func (x *ConsensusManager) CheckpointDuties() storage.Duties {
+	x.dutiesMu.Lock()
+	facts := x.custodyFacts
+	x.dutiesMu.Unlock()
+	report, err := x.blockStore().Duties(facts)
+	if err != nil {
+		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,
+			Detail: fmt.Sprintf("deriving the duties failed: %v", err)}}}
+	}
+	return report
 }
 
 func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
@@ -62,15 +90,14 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	}
 	// A store that never jumped is contiguous with its committed position: an installed boundary was verified before it was published, and
 	// every round above it was executed in order. One that jumped says where its contiguous progress stopped, and the record outlives a
-	// restart.
-	// The contiguous position is the store's committed round, not the reported one: the report also names the highest verified QC, which can
-	// be a round ahead of what this root has committed.
+	// restart. The contiguous position is the store's committed round, not the reported one: the report also names the highest verified QC,
+	// which can be a round ahead of what this root has committed.
 	contiguous, jumps := committed, uint64(0)
 	if gap := store.CheckpointReplayGap(); gap != nil {
 		contiguous, jumps = min(gap.Below, committed), gap.Gaps
 	}
 	return CheckpointStatus{
 		Boundary: hex.EncodeToString(x.checkpointEntry[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
-		RecoveryJumps: jumps, PeerQC: qc, Signing: "disabled (checkpoint start)", Duties: "not reconstructed",
+		RecoveryJumps: jumps, PeerQC: qc, Signing: "disabled (checkpoint start)", Duties: x.CheckpointDuties(),
 	}
 }

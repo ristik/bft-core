@@ -104,12 +104,15 @@ type (
 		certResultCh chan *certification.CertificationResponse
 		// internal buffer for "certification request" response to allow CM to
 		// continue without waiting validator to consume the response
-		ucSink             chan []*certification.CertificationResponse
-		params             *Parameters
-		genesis            storage.GenesisPins
-		id                 peer.ID
-		checkpointEntry    [32]byte
-		follow             checkpointFollow
+		ucSink          chan []*certification.CertificationResponse
+		params          *Parameters
+		genesis         storage.GenesisPins
+		id              peer.ID
+		checkpointEntry [32]byte
+		follow          checkpointFollow
+		// dutiesMu guards custodyFacts, the certified EVM proof the checkpoint-started root reconciles its custody duty against.
+		dutiesMu           sync.Mutex
+		custodyFacts       *storage.CustodyFacts
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
