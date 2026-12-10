@@ -448,6 +448,9 @@ func ExportTransfer(dir string, b Binding, destination [32]byte) ([]byte, error)
 		if r.OutgoingTo != destination || len(r.Outgoing) == 0 {
 			return nil, fmt.Errorf("%w: custody was transferred out to another home", ErrTransferDestination)
 		}
+		if err := f.compact(); err != nil {
+			return nil, err
+		}
 		return bytes.Clone(r.Outgoing), nil
 	}
 	j, err := openWith(dir, f, b)

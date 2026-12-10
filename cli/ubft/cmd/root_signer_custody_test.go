@@ -421,6 +421,19 @@ func TestVRDriveRefusesCustodyHomes(t *testing.T) {
 	require.ErrorContains(t, err, "signer custody")
 }
 
+// Review round 2, P3-4: nor does it sign for a checkpoint-started home without custody, whatever its keys.json holds.
+func TestVRDriveRefusesCheckpointHomes(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	require.NoError(t, util.WriteJsonFile(filepath.Join(home, keyConfFileName), keys))
+	_, err := homeKeys([]string{home})
+	require.ErrorContains(t, err, "checkpoint-started")
+	ordinary := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	_, err = homeKeys([]string{ordinary})
+	require.NoError(t, err)
+}
+
 // A custody root never takes its key from keys.json.
 func TestOpenSignerCustodyRefusesAKeyInKeyConf(t *testing.T) {
 	keys := testKeys(t)

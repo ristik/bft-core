@@ -480,6 +480,13 @@ func homeKeys(homes []string) (map[string]abcrypto.Signer, error) {
 			// the key is in the home's key fence and signs only inside its root process, through the gated, typed readiness
 			return nil, fmt.Errorf("%w: %s holds its consensus key in signer custody: the driver does not sign for it", ErrVRHandoffCmd, h)
 		}
+		// a checkpoint-started root without custody withholds its readiness; the driver does not sign it either. A running root holds its
+		// store's lock and is not probed.
+		if follower, _, err := storage.ProbeCheckpointFollower(filepath.Join(h, rootDBFileName)); err != nil {
+			return nil, err
+		} else if follower {
+			return nil, fmt.Errorf("%w: %s is a checkpoint-started root without signer custody: it signs no readiness", ErrVRHandoffCmd, h)
+		}
 		raw, err := os.ReadFile(filepath.Join(h, keyConfFileName)) // #nosec G304 -- operator supplied home
 		if err != nil {
 			return nil, err

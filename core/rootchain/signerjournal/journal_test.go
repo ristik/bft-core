@@ -159,6 +159,37 @@ func TestTransferredOutFenceHoldsNoKeyBytes(t *testing.T) {
 	require.False(t, bytes.Contains(raw, priv), "the erased key is still in the fence file")
 }
 
+// Review round 2, P3-2: an export interrupted between the erasure and the compaction leaves the key in freed pages; the resumed export
+// compacts again.
+func TestResumedExportCompactsTheFence(t *testing.T) {
+	j, dir, b := newCustody(t)
+	r, err := j.fence.read()
+	require.NoError(t, err)
+	priv := bytes.Clone(r.Key)
+	require.NoError(t, j.Close())
+	f, err := openFence(dir)
+	require.NoError(t, err)
+	dest := [32]byte{9}
+	require.NoError(t, f.update(func(r *fenceRecord) error { // the erasure, and a crash before the compaction
+		r.State, r.Outgoing, r.OutgoingTo = FenceTransferredOut, []byte("package"), dest
+		clear(r.Key)
+		r.Key = nil
+		return nil
+	}))
+	require.NoError(t, f.close())
+	raw, err := os.ReadFile(filepath.Join(dir, FenceFile))
+	require.NoError(t, err)
+	if !bytes.Contains(raw, priv) {
+		t.Log("the freed page was reused: the crash left no key bytes this time")
+	}
+	pkg, err := ExportTransfer(dir, b, dest)
+	require.NoError(t, err)
+	require.Equal(t, []byte("package"), pkg)
+	raw, err = os.ReadFile(filepath.Join(dir, FenceFile))
+	require.NoError(t, err)
+	require.False(t, bytes.Contains(raw, priv), "the resumed export left the erased key in the fence file")
+}
+
 // A package is imported once by a home, and only by the home it names.
 func TestImportIsConsumedOnceAndOnlyByItsDestination(t *testing.T) {
 	j, dir, b := newCustody(t)

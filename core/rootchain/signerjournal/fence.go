@@ -303,6 +303,12 @@ func (f *fence) eraseKey(fn func(r *fenceRecord) error) error {
 	}); err != nil {
 		return err
 	}
+	return f.compact()
+}
+
+// compact rewrites the fence into a new file and replaces it, so that no freed page of the old file keeps the erased key. A resumed export
+// compacts again: an export interrupted between the erasure and the compaction leaves the key in freed pages.
+func (f *fence) compact() error {
 	tmp := f.path + ".compact"
 	_ = os.Remove(tmp)
 	dst, err := bbolt.Open(tmp, 0o600, &bbolt.Options{Timeout: lockTimeout})
