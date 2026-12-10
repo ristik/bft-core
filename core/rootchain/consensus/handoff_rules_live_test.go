@@ -137,7 +137,6 @@ func newGenesisRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3forma
 	return newRulesClusterWith(t, tuple, nil, true)
 }
 
-
 func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, shardParams map[string]string,
 	fromGenesis bool,
 ) *rulesCluster {

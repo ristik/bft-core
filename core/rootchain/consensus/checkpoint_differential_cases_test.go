@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 )
 
 // TestLiveCheckpointQuietShardWithAnOlderLastCR is the quiet-shard differential: the EVM shard certifies nothing for many root rounds before the
