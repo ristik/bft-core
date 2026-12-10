@@ -258,7 +258,21 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	require.Equal(t, votesig.SchemeDomainBound, cfg.Scheme, "the checkpoint generation signs scheme 2, which records every timeout")
 	hqc := fresh.cm.blockStore().GetHighQc()
 	require.GreaterOrEqual(t, hqc.GetRound()+1, fresh.cm.pacemaker.GetCurrentRound(), "no certificate formed while the key was fenced")
-	twin := &abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: 2, Round: max(hqc.GetRound(), m.Voted) + 1, HighQc: hqc}, Author: id.String()}
+	// The twin times out the round after the newest one the key acted in. When the key's last vote formed no certificate this instance saw
+	// (the gate closed in between), that round is two above the high QC, and a valid timeout carries the TC of the round before it: the
+	// three incumbents, a quorum, time that round out.
+	round := max(hqc.GetRound(), m.Voted) + 1
+	var lastTC *drctypes.TimeoutCert
+	if prev := round - 1; prev != hqc.GetRound() {
+		timeout := drctypes.NewTimeout(prev, 2, hqc)
+		lastTC = &drctypes.TimeoutCert{Timeout: timeout, Signatures: map[string]*drctypes.TimeoutVote{}, Scheme: votesig.SchemeDomainBound}
+		for _, r := range []*rulesRoot{c.roots[0], c.roots[1], gone} {
+			msg := abdrc.NewTimeoutMsg(timeout, r.node.PeerConf.ID.String(), nil)
+			require.NoError(t, msg.SignDomainBound(r.node.Signer, cfg))
+			lastTC.Signatures[msg.Author] = &drctypes.TimeoutVote{HqcRound: hqc.GetRound(), Signature: msg.Signature}
+		}
+	}
+	twin := &abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: 2, Round: round, HighQc: hqc}, Author: id.String(), LastTC: lastTC}
 	require.NoError(t, twin.SignDomainBound(old.node.Signer, cfg))
 	require.NoError(t, fresh.cm.verifyTimeoutVote(twin))
 	// the twin signed with a copy of the key outside custody, which this test still holds; a custody home has no such copy
