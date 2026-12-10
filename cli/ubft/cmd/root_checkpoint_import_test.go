@@ -16,6 +16,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 )
@@ -192,6 +193,60 @@ func TestRootCheckpointImportAcceptsPagedInventories(t *testing.T) {
 	target := filepath.Join(c.dir, "follower")
 	require.NoError(t, c.importHome(t, target))
 	c.requirePublishedHome(t, target)
+}
+
+// The archive's duty replay inputs are staged in the observer's own durable queue by the import, in commit order and before the live ones:
+// a checkpoint-started root then sees the historical EVM observations exactly as an incumbent did when they were committed.
+func TestRootCheckpointImportStagesTheDutyReplayInputs(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	for round := uint64(1); round <= 3; round++ {
+		c.replay = append(c.replay, storage.ObservationInput{RootEpoch: 1, RootRound: round, ParentRound: round - 1,
+			RootUCTime: 100 + round, BlockHash: [32]byte{byte(round)}, StateRoot: [32]byte{byte(round), 0x5a}, ShardRound: round})
+	}
+	c.export(t, c.bundle, c.records)
+	target := filepath.Join(c.dir, "follower")
+	require.NoError(t, c.importHome(t, target))
+	c.requirePublishedHome(t, target)
+
+	db, err := storage.NewBoltStorage(filepath.Join(target, rootDBFileName))
+	require.NoError(t, err)
+	defer db.Close()
+	pending, cursor, err := db.PendingObservations(16)
+	require.NoError(t, err)
+	require.Equal(t, c.replay, pending, "the staged set is queued in commit order, unchanged")
+	require.False(t, cursor.Set, "nothing is acknowledged before the observer consumes it")
+
+	// Re-staging the same set (a resumed import) adds nothing and disturbs nothing.
+	added, err := db.StageObservations(c.replay)
+	require.NoError(t, err)
+	require.Zero(t, added)
+}
+
+// A replay input set with a hole is refused at the archive boundary: an omitted middle observation may not pass as replayed.
+func TestRootCheckpointImportRefusesAReplayWithAGap(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	c.replay = []storage.ObservationInput{
+		{RootEpoch: 1, RootRound: 1, BlockHash: [32]byte{1}, StateRoot: [32]byte{1, 0x5a}},
+		{RootEpoch: 1, RootRound: 3, BlockHash: [32]byte{3}, StateRoot: [32]byte{3, 0x5a}},
+	}
+	c.export(t, c.bundle, c.records)
+	err := c.importHome(t, filepath.Join(c.dir, "follower"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "inventory is malformed")
+	require.Contains(t, err.Error(), "skip a committed round: [2,2] of epoch 1")
+}
+
+// A replay that reaches past the verified boundary is refused: the archive cannot hand a follower history the boundary never committed.
+func TestRootCheckpointImportRefusesAReplayPastTheBoundary(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	c.replay = []storage.ObservationInput{
+		{RootEpoch: c.descriptor.NextEpoch, RootRound: c.descriptor.OrderedRound + 1, BlockHash: [32]byte{1}, StateRoot: [32]byte{1, 0x5a}},
+	}
+	c.export(t, c.bundle, c.records)
+	err := c.importHome(t, filepath.Join(c.dir, "follower"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "inventory is malformed")
+	require.Contains(t, err.Error(), "past the boundary")
 }
 
 // Two importers of the same target are a race the watermark lock has to settle: the loser must not write the watermark of the home the winner

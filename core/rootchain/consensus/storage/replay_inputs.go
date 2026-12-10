@@ -1,0 +1,184 @@
+package storage
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+
+	"go.etcd.io/bbolt"
+
+	basetypes "github.com/unicitynetwork/bft-go-base/types"
+)
+
+// Historical duty replay (PR 2 of the checkpoint voting design). A checkpoint-started root inherits no observer memory: the VR observer and
+// the custody reconciliation need every certified EVM block the boundary's parent chain committed, in commit order and with repeats, and the
+// authenticated state at H does not carry them. The archive therefore carries a bounded set of them (the duty replay inputs), and the
+// importer stages that set in the same durable queue the live observer consumes, ahead of the first live entry. The observer then sees the
+// history exactly as an incumbent did. What the archive does not carry cannot be asserted by anyone: the backlog is reported by range, and
+// voting stays closed on it.
+
+// MaxReplayInputs bounds one staged replay: the deepest boundary an operator can backfill in one go. A longer history is reported as
+// backfilling with the range still missing, never truncated silently.
+const MaxReplayInputs = 4096
+
+var (
+	// ErrReplayBounds reports inputs that cannot be one bounded, ordered replay.
+	ErrReplayBounds = errors.New("the duty replay inputs are out of bounds")
+	// ErrReplayGap reports inputs that skip a committed round: an omitted middle observation would make the replay prove less than the
+	// chain did, so it is refused rather than replayed.
+	ErrReplayGap = errors.New("the duty replay inputs skip a committed round")
+	// ErrReplayApplied reports inputs that name a position the observer has already acknowledged or passed: replaying them would feed
+	// the observer an observation out of commit order.
+	ErrReplayApplied = errors.New("the duty replay inputs precede the acknowledged observation cursor")
+)
+
+// ReplayInputs is the bounded set of historical observations an archive carries, in commit order with repeats, plus the position it reaches.
+type ReplayInputs struct {
+	_      struct{} `cbor:",toarray"`
+	Epoch  uint64
+	Round  uint64
+	Inputs []ObservationInput
+}
+
+// Encode is the canonical encoding of a replay input set.
+func (r ReplayInputs) Encode() ([]byte, error) { return basetypes.Cbor.Marshal(r) }
+
+// DecodeReplayInputs decodes and validates a replay input set.
+func DecodeReplayInputs(raw []byte) (ReplayInputs, error) {
+	var r ReplayInputs
+	if err := basetypes.Cbor.Unmarshal(raw, &r); err != nil {
+		return r, fmt.Errorf("%w: %v", ErrReplayBounds, err)
+	}
+	if err := validateReplayInputs(r.Inputs); err != nil {
+		return r, err
+	}
+	last := r.Inputs[len(r.Inputs)-1]
+	if r.Epoch != last.RootEpoch || r.Round != last.RootRound {
+		return r, fmt.Errorf("%w: the set names (%d,%d), its last input (%d,%d)", ErrReplayBounds, r.Epoch, r.Round, last.RootEpoch, last.RootRound)
+	}
+	return r, nil
+}
+
+// validateReplayInputs requires a bounded set of complete observations, strictly ordered by (epoch, round) and contiguous within an epoch.
+// A gap is the one thing a replay may not do: it would let a missing observation pass as replayed.
+func validateReplayInputs(in []ObservationInput) error {
+	if len(in) == 0 {
+		return fmt.Errorf("%w: no inputs", ErrReplayBounds)
+	}
+	if len(in) > MaxReplayInputs {
+		return fmt.Errorf("%w: %d inputs are more than the %d one replay stages", ErrReplayBounds, len(in), MaxReplayInputs)
+	}
+	states := make(map[[32]byte][32]byte, len(in))
+	for i, o := range in {
+		if o.RootEpoch == 0 || o.BlockHash == ([32]byte{}) || o.StateRoot == ([32]byte{}) {
+			return fmt.Errorf("%w: input %d does not name a certified block", ErrReplayBounds, i)
+		}
+		// One EVM block may appear at two root positions (two boundaries can freeze the same block), but it always carries the same
+		// certified state: a second state root for one block is a substitution, not a repeat.
+		if seen, ok := states[o.BlockHash]; ok && seen != o.StateRoot {
+			return fmt.Errorf("%w: block %x carries state root %x and %x", ErrReplayBounds, o.BlockHash, seen, o.StateRoot)
+		}
+		states[o.BlockHash] = o.StateRoot
+		if i == 0 {
+			continue
+		}
+		prev := in[i-1]
+		switch {
+		case o.RootEpoch < prev.RootEpoch:
+			return fmt.Errorf("%w: epoch %d follows %d", ErrReplayBounds, o.RootEpoch, prev.RootEpoch)
+		case o.RootEpoch == prev.RootEpoch && o.RootRound == prev.RootRound:
+			return fmt.Errorf("%w: (%d,%d) appears twice with different blocks", ErrReplayBounds, o.RootEpoch, o.RootRound)
+		case o.RootEpoch == prev.RootEpoch && o.RootRound < prev.RootRound:
+			return fmt.Errorf("%w: round %d follows %d", ErrReplayBounds, o.RootRound, prev.RootRound)
+		case o.RootEpoch == prev.RootEpoch && o.RootRound != prev.RootRound+1:
+			return fmt.Errorf("%w: [%d,%d] of epoch %d", ErrReplayGap, prev.RootRound+1, o.RootRound-1, o.RootEpoch)
+		}
+	}
+	return nil
+}
+
+// StageObservations queues historical observations ahead of the live ones in one transaction. Staging the same set twice adds nothing (an
+// interrupted import resumes), and a set that precedes the acknowledged cursor is refused: the observer would see it out of order.
+func (x *BoltDB) StageObservations(in []ObservationInput) (int, error) {
+	if len(in) == 0 {
+		return 0, nil
+	}
+	if err := validateReplayInputs(in); err != nil {
+		return 0, err
+	}
+	added := 0
+	err := x.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("metadata bucket not found")
+		}
+		cur, err := readObservationCursor(meta)
+		if err != nil {
+			return err
+		}
+		for _, o := range in {
+			if cur.Set && !observationAfter(o.ID(), cur.ID) {
+				return fmt.Errorf("%w: (%d,%d) at or below the acknowledged (%d,%d)", ErrReplayApplied,
+					o.RootEpoch, o.RootRound, cur.ID.Epoch, cur.ID.Round)
+			}
+			key := obsKey(o.ID())
+			if existing := meta.Get(key); existing != nil {
+				var seen ObservationInput
+				if err := basetypes.Cbor.Unmarshal(existing, &seen); err != nil {
+					return fmt.Errorf("reading a queued observation: %w", err)
+				}
+				if seen.StateRoot != o.StateRoot || seen.BlockHash != o.BlockHash {
+					return fmt.Errorf("%w: (%d,%d) is already queued with another block", ErrReplayBounds, o.RootEpoch, o.RootRound)
+				}
+				continue
+			}
+			raw, err := basetypes.Cbor.Marshal(o)
+			if err != nil {
+				return fmt.Errorf("serializing an observation: %w", err)
+			}
+			if err := meta.Put(key, raw); err != nil {
+				return err
+			}
+			added++
+		}
+		return nil
+	})
+	return added, err
+}
+
+// observationAfter orders two observations the way the queue does: by (epoch, round), and by block hash within a round.
+func observationAfter(a, b ObservationID) bool {
+	if a.Epoch != b.Epoch {
+		return a.Epoch > b.Epoch
+	}
+	if a.Round != b.Round {
+		return a.Round > b.Round
+	}
+	return bytes.Compare(a.BlockHash[:], b.BlockHash[:]) > 0
+}
+
+// ReplayStatus is the observer's backlog: what was staged, and what is still unacknowledged.
+type ReplayStatus struct {
+	Staged    bool   `json:"staged"`
+	From      uint64 `json:"fromRound,omitempty"`
+	To        uint64 `json:"toRound,omitempty"`
+	Remaining int    `json:"remaining"`
+}
+
+// ObservationBacklog reports up to max unacknowledged observations and the cursor of the last acknowledged one.
+func (x *BlockStore) ObservationBacklog(max int) ([]ObservationInput, ObservationCursor, error) {
+	return x.PendingObservations(max)
+}
+
+// ReplayStatus reports the observer's backlog at the committed position. Staged is true when observations are queued, From and To name the
+// rounds of the front and the tail of the backlog, and Remaining counts them (bounded by max plus one).
+func (x *BlockStore) ReplayStatus(max int) (ReplayStatus, error) {
+	pending, _, err := x.ObservationBacklog(max)
+	if err != nil {
+		return ReplayStatus{Remaining: 0}, nil
+	}
+	if len(pending) == 0 {
+		return ReplayStatus{}, nil
+	}
+	return ReplayStatus{Staged: true, From: pending[0].RootRound, To: pending[len(pending)-1].RootRound, Remaining: len(pending)}, nil
+}

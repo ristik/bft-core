@@ -203,7 +203,7 @@ type rootArchiveImporter struct {
 }
 
 func (i rootArchiveImporter) stage(ctx context.Context, target string, root *os.Root, manifest checkpoint.RootArchiveManifest, opened checkpoint.Audited) (string, [32]byte, error) {
-	inputs, err := loadRootCheckpointInputs(ctx, root, manifest, i.deployment.Pins, i.history, opened.Descriptor.NextEpoch)
+	inputs, err := loadRootCheckpointInputs(ctx, root, manifest, i.deployment.Pins, i.history, opened.Descriptor.NextEpoch, opened.Descriptor.OrderedRound)
 	if err != nil {
 		return "", [32]byte{}, err
 	}
@@ -375,7 +375,7 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 		return [32]byte{}, err
 	}
 	if i.registry != "" {
-		if err := enableVRServices(cm, orch, tbs, genesis, i.shards, i.registry, i.protocol.StandingConsent()); err != nil {
+		if err := enableVRServices(cm, orch, tbs, genesis, i.shards, i.registry, i.protocol.StandingConsent(), ""); err != nil {
 			return [32]byte{}, err
 		}
 	}
@@ -383,6 +383,15 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 		return [32]byte{}, err
 	}
 	cm.SetRecordFetcher(inputs.records)
+	if inputs.replay != nil {
+		// The historical observations go into the observer's own durable queue, in one transaction and ahead of the live ones: the follower
+		// then consumes them exactly as an incumbent consumed them when they were committed, repeats included.
+		staged, err := rootDB.StageObservations(inputs.replay.Inputs)
+		if err != nil {
+			return [32]byte{}, fmt.Errorf("staging the duty replay inputs: %w", err)
+		}
+		log.Info("staged the duty replay inputs", "count", staged, "of", len(inputs.replay.Inputs))
+	}
 	faultRootCheckpoint("staging")
 	return installRootArchiveActivations(ctx, root, inputs, rt, cm, entries, i.history, opened)
 }

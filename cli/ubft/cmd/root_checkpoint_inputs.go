@@ -12,6 +12,7 @@ import (
 	q3install "github.com/unicitynetwork/bft-core/core/epoch/install"
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 )
@@ -23,6 +24,8 @@ const (
 	rootArchiveHistoryEntries = 1 << 20
 	rootArchiveRecordPage     = 256
 	rootArchiveRecordBytes    = 256 << 10
+	// rootArchiveReplayLimit bounds the duty-input object: MaxReplayInputs observations of a few hundred bytes each, with room to spare.
+	rootArchiveReplayLimit = 8 << 20
 )
 
 type rootCheckpointInputs struct {
@@ -30,10 +33,13 @@ type rootCheckpointInputs struct {
 	// read once and its digests are the page's own, so a deep boundary costs pages, not files.
 	activations map[uint64][]byte
 	records     checkpointRecordSource
+	// replay is the archive's bounded set of historical certified EVM observations: the observer's history from the earliest provable point
+	// the archive reaches to the boundary. Absent, nothing is replayed and a duty that needs history stays missing.
+	replay *storage.ReplayInputs
 }
 
 func loadRootCheckpointInputs(ctx context.Context, root *os.Root, manifest checkpoint.RootArchiveManifest,
-	pins checkpoint.Pins, history *checkpoint.History, boundary uint64,
+	pins checkpoint.Pins, history *checkpoint.History, boundary, limit uint64,
 ) (rootCheckpointInputs, error) {
 	in := rootCheckpointInputs{activations: make(map[uint64][]byte)}
 	var historyFiles []checkpoint.RootArchiveObject
@@ -90,6 +96,24 @@ func loadRootCheckpointInputs(ctx context.Context, root *os.Root, manifest check
 				return in, fmt.Errorf("%w: two activations for epoch %d in the archive", checkpoint.ErrArchiveInventory, epoch)
 			}
 			in.activations[epoch] = slices.Clone(raw)
+		case checkpoint.RoleDutyInput:
+			if in.replay != nil {
+				return in, fmt.Errorf("%w: two duty-input objects in the archive", checkpoint.ErrArchiveInventory)
+			}
+			raw, err := checkpoint.ReadRootArchiveObject(root, ref, rootArchiveReplayLimit)
+			if err != nil {
+				return in, err
+			}
+			replay, err := storage.DecodeReplayInputs(raw)
+			if err != nil {
+				return in, fmt.Errorf("%w: duty-input %q: %v", checkpoint.ErrArchiveInventory, ref.Path, err)
+			}
+			last := replay.Inputs[len(replay.Inputs)-1]
+			if last.RootEpoch > boundary || (last.RootEpoch == boundary && last.RootRound > limit) {
+				return in, fmt.Errorf("%w: duty-input %q reaches (%d,%d), past the boundary's (%d,%d)", checkpoint.ErrArchiveInventory,
+					ref.Path, last.RootEpoch, last.RootRound, boundary, limit)
+			}
+			in.replay = &replay
 		case checkpoint.RoleRecordPage:
 			raw, err := checkpoint.ReadRootArchiveObject(root, ref, rootArchiveRecordBytes)
 			if err != nil {

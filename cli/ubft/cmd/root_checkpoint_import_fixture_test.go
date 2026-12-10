@@ -37,7 +37,9 @@ type checkpointImportFixture struct {
 	genesisFile  string
 	entryFile    string
 	// history is what --history names: the entry files in order, or a page of them.
-	history   string
+	history string
+	// replay is the archive's duty-input object: historical certified EVM observations the importer stages in the observer's queue.
+	replay    []storage.ObservationInput
 	shardConf string
 	extraConf string
 }
@@ -164,6 +166,15 @@ func (c *checkpointImportFixture) exportPaged(t *testing.T, bundle q3active.Bund
 		require.NoError(t, os.WriteFile(filepath.Join(c.archive, "activation.cbor"), act, 0o600))
 		name("history", "history.cbor")
 		name("activation", "activation.cbor")
+	}
+	if len(c.replay) > 0 {
+		in := storage.ReplayInputs{Inputs: c.replay}
+		last := c.replay[len(c.replay)-1]
+		in.Epoch, in.Round = last.RootEpoch, last.RootRound
+		raw, err := in.Encode()
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(c.archive, "duty-input.cbor"), raw, 0o600))
+		name("duty-input", "duty-input.cbor")
 	}
 	for i, chunk := range recordPages(records) {
 		file := fmt.Sprintf("records-%03d.cbor", i)
