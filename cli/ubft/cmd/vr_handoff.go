@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -814,4 +815,26 @@ func vrShardSink(rawURL string) (func(ctx context.Context, shardEpoch, stamp uin
 		}
 		return nil
 	}, nil
+}
+
+// installVRCustodyProver gives a checkpoint-started root of a validator-registry deployment the certified-state reader its custody duty
+// needs. The deployment keeps its record log on the SealRegistry, so the proof is the sealed record count and the v2 dedup key of every
+// retirement, read at the exact EVM block the committed head certifies and verified against the head's certified state root. Without a
+// reader the duty stays missing; the wiring never assumes a cursor.
+func installVRCustodyProver(cm *consensus.ConsensusManager, evmRPC string, log *slog.Logger) {
+	reg := cm.VRServices()
+	if reg == nil {
+		return
+	}
+	a, ok := reg.State.(vrstate.Authority)
+	if !ok {
+		return
+	}
+	client, err := rpc.Dial(evmRPC)
+	if err != nil {
+		log.Warn("no certified-state reader for the custody duty: the execution client is unreachable", "err", err)
+		return
+	}
+	cm.SetCustodyProver(vrstate.RPCCustodyProver{Client: client, Pins: a.Pins})
+	log.Info("checkpoint follower custody prover installed", "sealRegistry", fmt.Sprintf("%x", a.Pins.SealRegistry))
 }

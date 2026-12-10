@@ -99,13 +99,14 @@ func (x *ConsensusManager) custodyFactsAtHead(store *storage.BlockStore) *storag
 	if prover == nil {
 		return cached
 	}
-	control, round := store.CommittedControl()
+	control, _ := store.CommittedControl()
 	if control == nil {
 		return cached
 	}
-	stateRoot, blockHash, ok := store.CertifiedEVMState(round, control.FrozenParent)
+	stateRoot, blockHash, ok := store.CertifiedEVMHead(control.FrozenParent)
 	if !ok || blockHash == ([32]byte{}) {
 		// Without a certified EVM block there is nothing to prove against, and a stale proof must not be presented as this head's.
+		x.log.Warn("the custody duty cannot be proven: the committed head names no certified EVM block")
 		return nil
 	}
 	if cached != nil && cached.Present && cached.StateRoot == stateRoot && cached.BlockHash == blockHash {
@@ -126,6 +127,9 @@ func (x *ConsensusManager) custodyFactsAtHead(store *storage.BlockStore) *storag
 	defer cancel()
 	facts, err := prover.ProveCustody(ctx, stateRoot, blockHash, want)
 	if err != nil {
+		// The duty stays missing and the read is retried after the cooldown; the error is what tells an operator whether the chain or
+		// the deployment is at fault.
+		x.log.Warn("the custody facts could not be proven at the head's certified EVM state", "err", err, "stateRoot", stateRoot, "block", blockHash)
 		return cached
 	}
 	facts.Present, facts.StateRoot, facts.BlockHash = true, stateRoot, blockHash

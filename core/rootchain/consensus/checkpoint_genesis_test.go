@@ -327,9 +327,9 @@ func TestCheckpointFollowerCustodyDutyIsProvedNotAssumed(t *testing.T) {
 	follower := c.openFollowOnlyRoot(t, reference, bundle, entryID)
 
 	// The proof is only meaningful against a certified EVM state; the harness chain certifies one at its boundary.
-	control, round := follower.cm.blockStore().CommittedControl()
+	control, _ := follower.cm.blockStore().CommittedControl()
 	require.NotNil(t, control)
-	stateRoot, blockHash, ok := follower.cm.blockStore().CertifiedEVMState(round, control.FrozenParent)
+	stateRoot, blockHash, ok := follower.cm.blockStore().CertifiedEVMHead(control.FrozenParent)
 	require.True(t, ok, "the boundary commits a certified EVM state")
 
 	var calls atomic.Int32

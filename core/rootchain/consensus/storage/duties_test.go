@@ -1,11 +1,13 @@
 package storage
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // newSourceLog builds a small verified log with a prefix that a source state can commit: a retirement and an ack.
@@ -270,4 +272,45 @@ func TestDutySummaryNamesEveryObserver(t *testing.T) {
 		{Kind: DutyCustody, State: DutyMissing},
 	}}
 	require.Equal(t, "custody=missing records=backfilling vr=reconstructed", d.Summary())
+}
+
+// The head's coupled EVM shard, and only that one: the frozen parent the handoff wrote identifies the chain at the boundary, but past it the
+// EVM shard's block advances every round, so a head whose EVM block is no longer the frozen parent is still the head's EVM shard. What a
+// head cannot do is name two of them.
+func TestCertifiedEVMShardIsTheSoleEVMShardOfTheHead(t *testing.T) {
+	evm, other := types.PartitionShardID{PartitionID: 2, ShardID: "1"}, types.PartitionShardID{PartitionID: 1, ShardID: "1"}
+	second := types.PartitionShardID{PartitionID: 2, ShardID: "2"}
+	configs := map[types.PartitionShardID]*types.PartitionDescriptionRecord{
+		evm:    {PartitionID: 2, PartitionTypeID: evmPartitionTypeID},
+		second: {PartitionID: 3, PartitionTypeID: evmPartitionTypeID},
+		other:  {PartitionID: 1, PartitionTypeID: 1},
+	}
+	frozen, later := bytes.Repeat([]byte{0x11}, 32), bytes.Repeat([]byte{0x22}, 32)
+	head := func(blocks map[types.PartitionShardID][]byte) map[types.PartitionShardID]*ShardInfo {
+		out := map[types.PartitionShardID]*ShardInfo{}
+		for key, block := range blocks {
+			out[key] = &ShardInfo{IR: &types.InputRecord{Version: 1, RoundNumber: 90, Epoch: 2, Hash: bytes.Repeat([]byte{0x33}, 32), BlockHash: block}}
+		}
+		return out
+	}
+
+	key, ok := certifiedEVMShard(head(map[types.PartitionShardID][]byte{evm: later, other: frozen}), configs, frozen)
+	require.True(t, ok, "the EVM shard's block advanced past the frozen parent: the head still names it")
+	require.Equal(t, evm, key)
+
+	_, ok = certifiedEVMShard(head(map[types.PartitionShardID][]byte{evm: later}), configs, frozen)
+	require.True(t, ok, "an EVM shard whose block is not the frozen parent is still selected")
+
+	_, ok = certifiedEVMShard(head(map[types.PartitionShardID][]byte{evm: frozen, second: later}), configs, frozen)
+	require.False(t, ok, "two EVM shards in one head name no chain")
+
+	_, ok = certifiedEVMShard(head(map[types.PartitionShardID][]byte{second: frozen}), configs, frozen)
+	require.True(t, ok, "the sole EVM shard is selected wherever the frozen parent sits")
+	_, ok = certifiedEVMShard(head(map[types.PartitionShardID][]byte{other: frozen}), configs, frozen)
+	require.False(t, ok, "a non-EVM shard is never the EVM state")
+
+	_, ok = certifiedEVMShard(map[types.PartitionShardID]*ShardInfo{evm: nil}, configs, frozen)
+	require.False(t, ok)
+	_, ok = certifiedEVMShard(head(map[types.PartitionShardID][]byte{evm: later}), map[types.PartitionShardID]*types.PartitionDescriptionRecord{}, frozen)
+	require.False(t, ok, "an EVM state without its configuration names nothing")
 }

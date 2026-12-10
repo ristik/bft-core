@@ -1,12 +1,14 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"sort"
 
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // The duty reconstruction of a checkpoint-started root (PR 2 of the checkpoint voting design). A root that starts at a verified boundary
@@ -176,26 +178,33 @@ func (x *BlockStore) Duties(custody *CustodyFacts) (Duties, error) {
 		return report, fmt.Errorf("reading the record log: %w", err)
 	}
 	records := RecordsDuty(control.Pos, page)
-	head, _, headKnown := x.CertifiedEVMState(round, control.FrozenParent)
+	head, _, headKnown := x.CertifiedEVMHead(control.FrozenParent)
 	report.Duties = []DutyStatus{records, VRDuty(control.VR), CustodyDutyAt(control.Pos, records, custody, head, headKnown)}
 	return report, nil
 }
 
-// CertifiedEVMState is the state and block the committed head certifies for its coupled EVM shard: the input record's Hash is the EVM state
+// CertifiedEVMHead is the state and block the committed head certifies for its coupled EVM shard: the input record's Hash is the EVM state
 // root and its BlockHash the EVM block, both authenticated as part of the head's shard state. A proof of custody is only worth what it says
-// at this root, and only when it was read at this block. ok is false when the round has no sole certified EVM shard (a generation not
+// at this root, and only when it was read at this block. ok is false when the head has no sole certified EVM shard (a generation not
 // coupled to an EVM chain).
-func (x *BlockStore) CertifiedEVMState(round uint64, frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
-	key, err := x.CertifiedEVMShardAt(round, frozenParent)
-	if err != nil {
-		return stateRoot, blockHash, false
-	}
+//
+// It reads the store's committed head, not a scanned round: a follower reports the highest verified QC, which can be ahead of the block it
+// last committed, and that round is not in its tree.
+func (x *BlockStore) CertifiedEVMHead(frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
 	committed := x.tree().Root()
 	if committed == nil {
 		return stateRoot, blockHash, false
 	}
-	si, found := committed.ShardState.States[key]
-	if !found || si.IR == nil || len(si.IR.Hash) != 32 {
+	configs, configErr := x.orchestration.ShardConfigs(committed.GetRound())
+	if configErr != nil {
+		return stateRoot, blockHash, false
+	}
+	key, found := certifiedEVMShard(committed.ShardState.States, configs, frozenParent)
+	if !found {
+		return stateRoot, blockHash, false
+	}
+	si := committed.ShardState.States[key]
+	if si == nil || si.IR == nil || len(si.IR.Hash) != 32 {
 		return stateRoot, blockHash, false
 	}
 	copy(stateRoot[:], si.IR.Hash)
@@ -203,6 +212,42 @@ func (x *BlockStore) CertifiedEVMState(round uint64, frozenParent []byte) (state
 		copy(blockHash[:], si.IR.BlockHash)
 	}
 	return stateRoot, blockHash, true
+}
+
+// certifiedEVMShard names the head's EVM shard: the shard of the states whose configuration is of the EVM partition type, and the only one,
+// because a head that carries two EVM states does not name one. The frozen parent the handoff wrote only has to not name a different EVM
+// shard: past the boundary the EVM shard's block advances every round, so it no longer equals the frozen parent there.
+func certifiedEVMShard(state map[types.PartitionShardID]*ShardInfo, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, frozenParent []byte) (types.PartitionShardID, bool) {
+	var key types.PartitionShardID
+	found := false
+	for candidate, shard := range state {
+		if shard == nil || shard.IR == nil {
+			continue
+		}
+		conf := configs[candidate]
+		if conf == nil || conf.PartitionTypeID != evmPartitionTypeID {
+			continue
+		}
+		if found {
+			return key, false // more than one EVM shard: the head does not name one
+		}
+		key, found = candidate, true
+	}
+	if !found {
+		return key, false
+	}
+	if len(frozenParent) != 32 {
+		return key, true
+	}
+	for candidate, shard := range state {
+		if candidate == key || shard == nil || shard.IR == nil || !bytes.Equal(shard.IR.BlockHash, frozenParent) {
+			continue
+		}
+		if conf := configs[candidate]; conf != nil && conf.PartitionTypeID == evmPartitionTypeID {
+			return key, false // the frozen parent names another EVM shard
+		}
+	}
+	return key, true
 }
 
 // recordsDuty replays the retained record prefix against the committed source state. The state is authenticated by the control digest; the

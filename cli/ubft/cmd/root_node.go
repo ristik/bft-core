@@ -622,6 +622,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if err != nil {
 		return err
 	}
+	if checkpointFollower && flags.PosEVMRPC != "" {
+		installVRCustodyProver(cm, flags.PosEVMRPC, log)
+	}
 	vrHandoffOn := vrCoordinator != nil
 	if (flags.VRMemberEVMKeys != "" || flags.VRShardRPC != "" || !flags.VRMemberAuthority.empty()) && !vrHandoffOn {
 		return fmt.Errorf("%w: --vr-evm-keys, --vr-evm-authority-socket and --vr-shard-rpc need a VR-mode root (--vr-deployment, --pos-evm-rpc): the flag would be ignored", ErrVRHandoffCmd)
