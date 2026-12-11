@@ -724,3 +724,89 @@ func TestAnAnchorInstallOwesTheRoundsItPassesOver(t *testing.T) {
 		require.Nil(t, gap)
 	})
 }
+
+// A checkpoint import activates epochs 2..N in order on its fresh store, and every anchor after the first passes over an epoch the store never
+// executed. That history is the archive's authenticated replay, not rounds this store owes: while the import's mark stands, anchors up to its
+// boundary owe nothing. The mark is the follower mark's own write, and only the import's last write removes it: an anchor past the boundary,
+// or any anchor once the import has finished, owes what it passes over, and a store whose import never finished says so after a restart.
+func TestACheckpointImportsActivationsOweNothingUpToItsBoundary(t *testing.T) {
+	anchorAt := func(epoch, slot uint64) (*ExecutedBlock, *rctypes.EpochAnchor) {
+		a := &rctypes.EpochAnchor{Epoch: epoch, Slot: slot, GenesisID: bytes.Repeat([]byte{byte(epoch)}, 32), StateRoot: bytes.Repeat([]byte{3}, 32)}
+		return &ExecutedBlock{BlockData: &rctypes.BlockData{Version: 3, Epoch: epoch, Round: slot, Payload: &rctypes.Payload{Version: 3}, Anchor: a}}, a
+	}
+	install := func(t *testing.T, db BoltDB, epoch, slot uint64, owed *AnchorOwed) {
+		t.Helper()
+		root, a := anchorAt(epoch, slot)
+		require.NoError(t, db.InstallEpochAnchorRoot(root, a, owed))
+	}
+	gapOf := func(t *testing.T, db BoltDB) *CheckpointReplayGap {
+		t.Helper()
+		gap, err := db.ReadCheckpointReplayGap()
+		require.NoError(t, err)
+		return gap
+	}
+	// the import's sequence: epoch 2's anchor over the genesis root, then each later epoch's over the anchor before it, below its sealed end
+	importThrough := func(t *testing.T, path string, through uint64) BoltDB {
+		t.Helper()
+		db, err := NewBoltStorage(path)
+		require.NoError(t, err)
+		require.NoError(t, db.MarkCheckpointImport([32]byte{0x01}, through))
+		install(t, db, 2, 40, &AnchorOwed{BelowEpoch: 1, Below: 1, Epoch: 1, Sealed: 30})
+		slot := uint64(40)
+		for e := uint64(3); e <= through; e++ {
+			install(t, db, e, 100*e+40, &AnchorOwed{BelowEpoch: e - 1, Below: slot, Epoch: e - 1, Sealed: 100*e + 20})
+			slot = 100*e + 40
+		}
+		return db
+	}
+
+	t.Run("an import at epoch 5 owes nothing for epochs 2..4", func(t *testing.T) {
+		db := importThrough(t, filepath.Join(t.TempDir(), "rootchain.db"), 5)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		require.Nil(t, gapOf(t, db), "the archive supplies the history the activations passed over")
+		require.NoError(t, db.FinishCheckpointImport())
+		_, pending, err := db.CheckpointImportPending()
+		require.NoError(t, err)
+		require.False(t, pending)
+
+		// the follower then installs epoch 6's anchor live, below epoch 5's sealed end: that owes, as any live install does
+		head := observation(5, 620)
+		install(t, db, 6, 640, &AnchorOwed{BelowEpoch: 5, Below: 590, Epoch: 5, Sealed: 620, Head: &head})
+		require.Equal(t, CheckpointReplayGap{Below: 590, Round: 620, Gaps: 1, Last: 590, BelowEpoch: 5, RoundEpoch: 5}, *gapOf(t, db))
+	})
+	t.Run("an anchor past the boundary owes even while the import is unfinished", func(t *testing.T) {
+		db := importThrough(t, filepath.Join(t.TempDir(), "rootchain.db"), 3)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		require.Nil(t, gapOf(t, db))
+		install(t, db, 4, 440, &AnchorOwed{BelowEpoch: 3, Below: 340, Epoch: 3, Sealed: 420})
+		require.Equal(t, CheckpointReplayGap{Below: 340, Round: 420, Gaps: 1, Last: 340, BelowEpoch: 3, RoundEpoch: 3}, *gapOf(t, db))
+	})
+	t.Run("a crash between import steps leaves the store marked unfinished", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "rootchain.db")
+		db := importThrough(t, path, 3) // epochs 2 and 3 of an import through 5: the crash comes before epoch 4's activation
+		require.NoError(t, db.Close())
+		db, err := NewBoltStorage(path)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		through, pending, err := db.CheckpointImportPending()
+		require.NoError(t, err)
+		require.True(t, pending, "a restart still sees the import as unfinished, so nothing runs it")
+		require.EqualValues(t, 3, through)
+		// a retry of the same import resumes on it; another boundary, or a plain follower mark, does not
+		require.NoError(t, db.MarkCheckpointImport([32]byte{0x01}, 3))
+		require.Error(t, db.MarkCheckpointImport([32]byte{0x01}, 5))
+		require.NoError(t, db.FinishCheckpointImport())
+		require.Error(t, db.MarkCheckpointImport([32]byte{0x01}, 3), "a finished import cannot be reopened to exempt more anchors")
+	})
+	t.Run("a store marked a follower without an import owes from epoch 3 on", func(t *testing.T) {
+		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		require.NoError(t, db.MarkCheckpointFollower([32]byte{0x01}))
+		require.Error(t, db.MarkCheckpointImport([32]byte{0x01}, 3), "the import mark is written with the follower mark or not at all")
+		install(t, db, 2, 40, &AnchorOwed{BelowEpoch: 1, Below: 1, Epoch: 1, Sealed: 30})
+		require.Nil(t, gapOf(t, db), "its first anchor is its boundary")
+		install(t, db, 3, 340, &AnchorOwed{BelowEpoch: 2, Below: 40, Epoch: 2, Sealed: 320})
+		require.NotNil(t, gapOf(t, db))
+	})
+}

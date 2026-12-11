@@ -962,7 +962,7 @@ func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctype
 				return err
 			}
 		}
-		return oweAnchorTx(tx, owed, installed == nil)
+		return oweAnchorTx(tx, owed, installed == nil, a.Epoch)
 	})
 }
 

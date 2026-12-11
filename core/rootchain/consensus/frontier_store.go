@@ -424,6 +424,16 @@ func (s *frontierPersistentStore) HandoffBundle(epoch uint64) ([]byte, error) {
 	return nil, nil
 }
 
+// CheckpointImportPending forwards the real store's mark of an unfinished checkpoint import; a store without one has none.
+func (s *frontierPersistentStore) CheckpointImportPending() (uint64, bool, error) {
+	if store, ok := s.PersistentStore.(interface {
+		CheckpointImportPending() (uint64, bool, error)
+	}); ok {
+		return store.CheckpointImportPending()
+	}
+	return 0, false, nil
+}
+
 // InstallEpochAnchorRoot replaces the stored committed root, so its failure is a persistence fault.
 func (s *frontierPersistentStore) InstallEpochAnchorRoot(block *storage.ExecutedBlock, a *drctypes.EpochAnchor, owed *storage.AnchorOwed) error {
 	store, ok := s.PersistentStore.(interface {

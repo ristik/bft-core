@@ -68,6 +68,8 @@ type rulesCluster struct {
 	shard *testutils.TestNode
 	// followersAcquire wires every follow-only root opened after it is set to acquire the next activation from the cluster's roots
 	followersAcquire bool
+	// importUnfinished leaves the import of every follow-only root opened after it is set without its last write, as a crash would
+	importUnfinished bool
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one

@@ -314,6 +314,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if err != nil {
 		return err
 	}
+	if through, unfinished, err := rootStore.CheckpointImportPending(); err != nil {
+		return err
+	} else if unfinished {
+		return fmt.Errorf("%w (through epoch %d)", storage.ErrCheckpointImportUnfinished, through)
+	}
 	checkpointFollower := checkpointEntry != ([32]byte{})
 	var keyConf *KeyConf
 	if checkpointFollower {

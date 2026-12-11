@@ -30,13 +30,20 @@ import (
 // follower (so the manager refuses to sign), the chain's genesis orchestration and the boundary's activation installed.
 func (c *rulesCluster) openFollowOnlyRoot(t *testing.T, oracle *rulesRoot, bundle q3active.Bundle, entryID [32]byte) *rulesRoot {
 	t.Helper()
+	return c.importFollowOnlyRoot(t, oracle, []q3active.Bundle{bundle}, entryID, nil)
+}
+
+// importFollowOnlyRoot is the import's own sequence: the follower and import marks in one write, the activations of epochs 2..N in order,
+// the archive's staged history (stage, when set), and the import's last write. bundles are the activations of epochs 2..N.
+func (c *rulesCluster) importFollowOnlyRoot(t *testing.T, oracle *rulesRoot, bundles []q3active.Bundle, entryID [32]byte, stage func(*storage.BoltDB)) *rulesRoot {
+	t.Helper()
 	follower := &rulesRoot{node: testutils.NewTestNode(t), trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
 	dir := t.TempDir()
 	var err error
 	follower.db, err = storage.NewBoltStorage(filepath.Join(dir, "root.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = follower.db.Close() })
-	require.NoError(t, follower.db.MarkCheckpointFollower(entryID))
+	require.NoError(t, follower.db.MarkCheckpointImport(entryID, uint64(len(bundles))+1))
 	follower.orch, err = partitions.NewOrchestration(5, filepath.Join(dir, "orchestration.db"), testobservability.Default(t).Logger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = follower.orch.Close() })
@@ -61,7 +68,15 @@ func (c *rulesCluster) openFollowOnlyRoot(t *testing.T, oracle *rulesRoot, bundl
 		}
 	}
 	c.open(follower)
-	require.NoError(t, follower.rt.Activate(t.Context(), bundle))
+	for _, bundle := range bundles {
+		require.NoError(t, follower.rt.Activate(t.Context(), bundle))
+	}
+	if stage != nil {
+		stage(&follower.db)
+	}
+	if !c.importUnfinished {
+		require.NoError(t, follower.db.FinishCheckpointImport())
+	}
 	return follower
 }
 

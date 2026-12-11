@@ -766,6 +766,17 @@ func (x *ConsensusManager) Run(ctx context.Context) error {
 			x.frontier.stopOnce.Do(func() { close(x.frontier.stopped) })
 		}()
 	}
+	// a store whose checkpoint import did not finish installed its anchors as the archive's history, which only the finished import vouches
+	// for: it never runs, so it cannot pass off what it skipped as history it does not owe
+	if pending, ok := x.blockStore().GetDB().(interface {
+		CheckpointImportPending() (uint64, bool, error)
+	}); ok {
+		if through, unfinished, err := pending.CheckpointImportPending(); err != nil {
+			return err
+		} else if unfinished {
+			return fmt.Errorf("%w (through epoch %d)", storage.ErrCheckpointImportUnfinished, through)
+		}
+	}
 	x.custodySelfCheck()
 	x.backfillMu.Lock()
 	x.backfillCtx = ctx // the reconstruction worker lives as long as Run, across every in-process epoch switch

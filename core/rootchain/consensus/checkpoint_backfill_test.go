@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -1554,4 +1555,160 @@ func TestCheckpointFollowerOwesTheRoundsAnAnchorInstallPassesOver(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, storage.ObservationID{Epoch: 2, Round: sealed}, storage.ObservationID{Epoch: cursor.ID.Epoch, Round: cursor.ID.Round})
 	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// importEpochs are the boundaries the import test runs at.
+var importEpochs = []uint64{3, 5}
+
+// askedSource records the ranges a follower asks for and answers them from its source.
+type askedSource struct {
+	SuffixSource
+	mu    sync.Mutex
+	asked [][4]uint64
+}
+
+func (s *askedSource) SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	s.mu.Lock()
+	s.asked = append(s.asked, [4]uint64{fromEpoch, fromRound, toEpoch, toRound})
+	s.mu.Unlock()
+	return s.SuffixSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
+}
+
+func (s *askedSource) ranges() [][4]uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.asked)
+}
+
+// Review Round 9 P1: a checkpoint import at a boundary past epoch 2 activates epochs 2..N in order on its fresh store, and each anchor after
+// the first passes over an epoch the store never executed. That history is the archive's authenticated replay, so the import owes none of
+// it: the gap stays empty and the archive's staged observations are consumed. The follower then follows from its boundary and reaches a
+// reconstructed VR duty; a jump it makes to catch up with the chain owes only its own rounds after the boundary, and nothing it asks a source
+// for reaches back into the archive's history. Before the fix, epoch 3's anchor already owed the whole of epoch 2 from the boundary.
+func TestACheckpointImportPastEpochTwoOwesNoArchiveHistory(t *testing.T) {
+	for _, through := range importEpochs {
+		t.Run(fmt.Sprintf("an import at epoch %d", through), func(t *testing.T) {
+			c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+			observed := observeEVMShard(t, c, c.roots...)
+			reference := c.roots[0]
+			c.run()
+			require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
+			require.NoError(t, c.handoff(c.plan(nil)))
+			c.all(30*time.Second, "the incumbents install epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+			signers := map[string]abcrypto.Signer{}
+			for _, r := range c.roots {
+				signers[r.node.PeerConf.ID.String()] = r.node.Signer
+			}
+			for e := uint64(3); e <= through; e++ {
+				// the new epoch reissues the shard's certificate at its first commits: the next block extends that one
+				require.True(t, c.commits(e-1, 4, 30*time.Second), "epoch %d commits its first blocks", e-1)
+				c.certifyShard()
+				require.NoError(t, c.handoff(c.planNext(signers)))
+				c.all(60*time.Second, fmt.Sprintf("the incumbents install epoch %d", e), func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == e })
+			}
+
+			// the archive: every activation up to the boundary, the boundary's entry, and the history up to the boundary's sealed end
+			var bundles []q3active.Bundle
+			for e := uint64(2); e <= through; e++ {
+				b, ok, err := reference.rt.StagedBundleAt(t.Context(), e)
+				require.NoError(t, err)
+				require.True(t, ok, "the reference serves epoch %d's activation", e)
+				bundles = append(bundles, b)
+			}
+			entry, err := reference.cm.utbStore.Entry(through)
+			require.NoError(t, err)
+			entryID, err := entry.EntryID()
+			require.NoError(t, err)
+			sealed := bundles[len(bundles)-1].Snapshot.Block
+			require.Equal(t, through-1, sealed.Epoch)
+			archive, err := reference.cm.blockStore().ObservationHistory(1, 0, sealed.Epoch, sealed.Round, storage.MaxReplayInputs)
+			require.NoError(t, err)
+			require.NotEmpty(t, archive)
+			last := archive[len(archive)-1]
+			require.Equal(t, through-1, last.RootEpoch, "the archive's history reaches the boundary's epoch")
+
+			follower := c.importFollowOnlyRoot(t, reference, bundles, entryID, func(db *storage.BoltDB) {
+				staged, err := db.StageObservations(archive)
+				require.NoError(t, err)
+				require.Equal(t, len(archive), staged)
+			})
+			store := follower.cm.blockStore()
+			require.Nil(t, store.CheckpointReplayGap(), "the import owes none of the archive's history")
+			epoch, anchor := store.CommittedPosition()
+			require.Equal(t, through, epoch)
+			store.SetObservedShard(observed)
+			asked := &askedSource{SuffixSource: suffixClusterSource{roots: c.roots[1:]}}
+			follower.cm.SetSuffixSources(asked)
+
+			var signed, held atomic.Bool
+			id := follower.node.PeerConf.ID
+			c.net.filter = func(from, to peer.ID, msg any) bool {
+				if from == id {
+					switch msg.(type) {
+					case *abdrc.ProposalMsg, *abdrc.VoteMsg, *abdrc.TimeoutMsg, *abdrc.HandoffApprovalMsg, *abdrc.HandoffAbortApprovalMsg:
+						signed.Store(true)
+					}
+				}
+				_, state := msg.(*abdrc.StateMsg)
+				return held.Load() && to == id && state
+			}
+			c.runRoot(follower)
+			stopDrain, acks := drainObservationsRecording(t, follower.cm)
+			t.Cleanup(func() { stopDrain(); follower.stop() })
+
+			require.Eventually(t, func() bool {
+				_, round := follower.cm.blockStore().CommittedPosition()
+				return round > anchor+3
+			}, 60*time.Second, 50*time.Millisecond, "the follower follows from its boundary")
+			require.Eventually(t, func() bool {
+				return slices.Contains(acks(), last.ID())
+			}, 30*time.Second, 50*time.Millisecond, "the observer consumes the archive's history")
+			// A follow-only root catches up with a running chain by jumps, each owing its own rounds: held at its last head, the rounds it owes
+			// stop growing and the duty settles.
+			held.Store(true)
+			require.Eventually(t, func() bool {
+				return vrDutyOf(t, follower.cm).State == storage.DutyReconstructed
+			}, 2*backfillRetryMax+60*time.Second, 50*time.Millisecond, "the VR duty is reconstructed")
+			if gap := follower.cm.blockStore().CheckpointReplayGap(); gap != nil {
+				// a catch-up jump's own gap: it starts at or after the boundary's anchor, never in the archive's history
+				require.Equal(t, through, gap.BelowEpoch, "a live jump owes only rounds after the boundary")
+				require.GreaterOrEqual(t, gap.Below, anchor)
+			}
+			for _, r := range asked.ranges() {
+				require.True(t, r[0] == through && r[1] > anchor, "the source is asked for %v, which reaches into the archive's history", r)
+			}
+			consumed := acks()
+			for i := 1; i < len(consumed); i++ {
+				prev, cur := consumed[i-1], consumed[i]
+				require.True(t, cur.Epoch > prev.Epoch || cur.Epoch == prev.Epoch && cur.Round > prev.Round, "the observer consumes in order")
+			}
+			require.False(t, signed.Load(), "a checkpoint follower signs no consensus message")
+		})
+	}
+}
+
+// A checkpoint import interrupted between its steps leaves a store whose anchors up to the boundary passed over history the archive had not
+// yet supplied, without owing it. Such a store never runs: it cannot later pose as a follower whose history is whole.
+func TestAStoreWhoseCheckpointImportDidNotFinishNeverRuns(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	reference := c.roots[0]
+	c.run()
+	require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
+	require.NoError(t, c.handoff(c.plan(nil)))
+	c.all(30*time.Second, "the incumbents install epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	bundle, ok, err := reference.rt.StagedBundle(2)
+	require.NoError(t, err)
+	require.True(t, ok)
+	entry, err := reference.cm.utbStore.Entry(2)
+	require.NoError(t, err)
+	entryID, err := entry.EntryID()
+	require.NoError(t, err)
+
+	c.importUnfinished = true
+	follower := c.openFollowOnlyRoot(t, reference, bundle, entryID)
+	require.ErrorIs(t, follower.cm.Run(t.Context()), storage.ErrCheckpointImportUnfinished)
+	through, unfinished, err := follower.db.CheckpointImportPending()
+	require.NoError(t, err)
+	require.True(t, unfinished)
+	require.EqualValues(t, 2, through)
 }

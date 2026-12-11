@@ -285,7 +285,9 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 		return [32]byte{}, err
 	}
 	defer func() { err = errors.Join(err, rootDB.Close()) }()
-	if err := rootDB.MarkCheckpointFollower(opened.EntryID); err != nil {
+	// The follower mark and the mark of an import through the boundary's epoch are one write: the activations of epochs 2..NextEpoch below
+	// pass over the archive's history, not rounds this store owes, and only a finished import vouches for that (FinishCheckpointImport).
+	if err := rootDB.MarkCheckpointImport(opened.EntryID, opened.Descriptor.NextEpoch); err != nil {
 		return [32]byte{}, err
 	}
 	log := i.observe.Logger()
@@ -448,6 +450,10 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 				"withheld", withheld.Count, "fromEpoch", withheld.FromEpoch, "fromRound", withheld.FromRound, "toEpoch", withheld.ToEpoch,
 				"toRound", withheld.ToRound, "staged", len(verified))
 		}
+	}
+	// the import's last write: from here on an anchor install owes what it passes over, as a live follower's does
+	if err := rootDB.FinishCheckpointImport(); err != nil {
+		return [32]byte{}, fmt.Errorf("finishing the checkpoint import: %w", err)
 	}
 	return activationID, nil
 }

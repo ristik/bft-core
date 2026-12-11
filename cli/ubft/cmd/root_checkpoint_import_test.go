@@ -122,6 +122,17 @@ func TestRootCheckpointImportSurvivesACrashAtEachStage(t *testing.T) {
 			}
 			require.Len(t, kept, 1, "the interrupted attempt leaves its private directory behind")
 			staged = kept
+			// The store the crash left behind says whether its import finished: one interrupted between its activations, whose anchors passed
+			// over the archive's history without owing it, is marked unfinished and never runs.
+			db, err := storage.NewBoltStorage(filepath.Join(staged[0], rootDBFileName))
+			require.NoError(t, err)
+			through, unfinished, err := db.CheckpointImportPending()
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+			require.Equal(t, stage != "publish", unfinished, "only the import's last write finishes it")
+			if unfinished {
+				require.Equal(t, c.descriptor.NextEpoch, through)
+			}
 			provenance := filepath.Join(staged[0], rootCheckpointProvenanceName)
 			if stage == "publish" {
 				// the home was complete, and a complete directory nothing links to is still not a home

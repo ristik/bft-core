@@ -275,14 +275,23 @@ type AnchorOwed struct {
 // at the store's position when it records none), and the snapshot's observation is kept as the gap's head. Unlike a recovery install, the
 // round right above the store's is owed too: the anchor install queues no observation of it.
 //
-// An empty store's first anchor is where it starts: a checkpoint follower's import, or a fresh root's first epoch, installed over the
-// genesis root it never moved from. Nothing before that boundary is this store's history (an archive supplies it, or the duty starts from
-// the boundary), so nothing is owed then. Any later anchor, or one over a root that moved, owes what it passes over.
-func oweAnchorTx(tx *bbolt.Tx, owed *AnchorOwed, first bool) error {
+// Two installs pass over history that is not this store's own, and owe nothing:
+//   - an empty store's first anchor, installed over the genesis root it never moved from (a fresh root's first epoch, or an import's first
+//     activation);
+//   - an anchor of an epoch up to the one an unfinished checkpoint import installs through (MarkCheckpointImport). The import activates the
+//     epochs up to its boundary in order, and the history they pass over is the archive's authenticated replay.
+//
+// Any other anchor owes what it passes over.
+func oweAnchorTx(tx *bbolt.Tx, owed *AnchorOwed, first bool, anchorEpoch uint64) error {
 	if owed == nil || owed.Epoch < owed.BelowEpoch || owed.Epoch == owed.BelowEpoch && owed.Sealed <= owed.Below {
 		return nil
 	}
 	if first && owed.Below == rctypes.GenesisRootRound {
+		return nil
+	}
+	if through, importing, err := checkpointImportTx(tx); err != nil {
+		return err
+	} else if importing && anchorEpoch <= through {
 		return nil
 	}
 	b := tx.Bucket(bucketSafety)
