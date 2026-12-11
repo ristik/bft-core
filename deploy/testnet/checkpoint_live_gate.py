@@ -366,16 +366,30 @@ class LiveGate:
             urls.append(f'http://root{j}:{SUFFIX_PORT}')
         return urls
 
+    def suffix_flag(self):
+        """Whether the shipped ubft's `root-node run` takes --checkpoint-suffix-source (it arrives with the suffix-backfill work). The harness
+        names the flag only when the build has it: a run on a build without it has to fail on the missing reconstruction, not on an unknown
+        flag that stops the replacement at its own command line."""
+        if getattr(self, '_suffix_flag', None) is None:
+            done = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'ubft', self.image, 'root-node', 'run', '--help'],
+                                  text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+            self._suffix_flag = '--checkpoint-suffix-source' in done.stdout
+        return self._suffix_flag
+
     def launch(self, role, home, sources=True, **kw):
         member = kw.get('member', True)
         mounts = ['-v', f'{self.work}:/w', '-v', f'{self.gen / "network"}:/network:ro', '-v', f'{self.gen / f"validator{self.i}/jwt"}:/jwt:ro']
         if member:
             mounts += ['-v', f'{self.gen / f"validator{self.i}/auth/pop"}:/pop:ro']
+        suffix = []
+        if self.suffix_flag():
+            suffix = [a for url in self.suffix_sources(sources) for a in ('--checkpoint-suffix-source', url)]
+        else:
+            self.r.say('  this build takes no --checkpoint-suffix-source: a QC jump cannot be reconstructed from the incumbents (the backfill work)')
         command = ['docker', 'run', '-d', '--name', self.container(role), '--network', f'container:{self.transport.holder(self.i)}',
                    '--restart', 'no', '--user', '10001:10001', '--read-only', '--tmpfs', '/tmp:size=64m,mode=1777', '--cap-drop', 'ALL',
                    '--security-opt', 'no-new-privileges:true', '--memory', '384m', '--pids-limit', '128', *mounts,
-                   self.image, 'root-node', 'run',
-                   *self.run_args(home, **kw), *[a for url in self.suffix_sources(sources) for a in ('--checkpoint-suffix-source', url)]]
+                   self.image, 'root-node', 'run', *self.run_args(home, **kw), *suffix]
         subprocess.run(command, check=True, capture_output=True, timeout=120)
         self.mark(f'{role}-started')
 
@@ -430,6 +444,7 @@ class LiveGate:
         if hold_sources:
             # cp-returning-retry: the sources are named but unreachable at the first jump, then served. The duty must reconstruct the
             # range that attempt owed (EXPECTED TO FAIL before #1591's fix of the retry of a failed first attempt).
+            r.expect(self.suffix_flag(), 'the build takes --checkpoint-suffix-source: this stage needs it to fail one attempt on purpose')
             failed = r.wait('the first backfill attempt fails with no source reachable',
                             lambda: (self.checkpoint_status(8002) or {}).get('backfillAttempt'), 900, every=3)
             (self.ev / 'retry-first-attempt.json').write_text(json.dumps({'backfillAttempt': failed}, indent=1) + '\n')
@@ -437,6 +452,9 @@ class LiveGate:
             self.suffix_sources()
             self.mark('sources-served')
             r.say(f'  the first attempt failed ({r.scrub(str(failed))[-200:]}); the sources are served from now on')
+        else:
+            r.expect(True, 'the QC jump reconstruction source', 'the build takes --checkpoint-suffix-source and the relay serves it' if self.suffix_flag()
+                     else 'this build takes no --checkpoint-suffix-source (the suffix-backfill work): a QC jump cannot be reconstructed from the incumbents')
         at = self.wait_signed('a committed certificate carries the returning signer\'s signature' +
                               (' after a failed first backfill attempt (expected to fail before the #1591 retry fix)' if hold_sources else ''),
                               900, after=start)

@@ -90,6 +90,42 @@ class ReplacementCommand(unittest.TestCase):
         self.assertEqual(g.suffix_sources(start=False), [f'http://root{j}:{checkpoint_live_gate.SUFFIX_PORT}' for j in (1, 2, 3)])
 
 
+class SuffixSource(unittest.TestCase):
+    """--checkpoint-suffix-source arrives with the backfill work: a build without it must fail on the reconstruction, not on an unknown flag."""
+
+    def help_text(self, takes_flag):
+        text = 'Usage:\n  ubft root-node run [flags]\n\nFlags:\n      --home string\n'
+        return text + ('      --checkpoint-suffix-source strings\n' if takes_flag else '')
+
+    def launch_command(self, takes_flag):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        done = mock.Mock(returncode=0, stdout=self.help_text(takes_flag), stderr='')
+        with mock.patch('subprocess.run', return_value=done) as run:
+            g.run_args = lambda home, **kw: []
+            g.launch('replacement', '/w/home')
+        return run.call_args.args[0]
+
+    def test_a_build_with_the_flag_gets_the_relay_urls(self):
+        command = self.launch_command(True)
+        self.assertIn('--checkpoint-suffix-source', command)
+        self.assertIn(f'http://root{1}:{checkpoint_live_gate.SUFFIX_PORT}', command)
+
+    def test_a_build_without_the_flag_is_not_given_it(self):
+        command = self.launch_command(False)
+        self.assertNotIn('--checkpoint-suffix-source', command)
+
+    def test_the_probe_asks_the_image_it_runs(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        done = mock.Mock(returncode=0, stdout=self.help_text(True), stderr='')
+        with mock.patch('subprocess.run', return_value=done) as run:
+            self.assertTrue(g.suffix_flag())
+            self.assertTrue(g.suffix_flag())   # cached: one probe per stage, not one per launch
+        self.assertEqual(run.call_count, 1)
+        self.assertIn(g.image, run.call_args.args[0])
+
+
 class QualificationBuild(unittest.TestCase):
     """The allowlist comes from the package build: the harness checks it and mounts nothing of its own."""
 
