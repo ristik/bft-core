@@ -21,8 +21,9 @@ import (
 // fields (the contracts' own domains, which no consensus statement shares: those are SHA-256 based and domain-tagged), and no operation
 // signs a digest a caller supplies.
 //
-// Each signature is a journal decision of its own kind, at the statement's on-chain slot: the identity's binding version for a standing
-// statement, the sender's (or identity's) registration nonce, the owner's custody registration nonce. The slot is reserved with the
+// Each signature is a journal decision of its own kind, at the statement's on-chain slot, the counters the contract consumes when it accepts
+// the statement: the identity's binding version and action nonce for a standing offer, the sender's registration nonce (VR.register) or the
+// identity's binding nonce with its owner (VR.proposeBinding), the owner's custody registration nonce. The slot is reserved with the
 // statement before the key signs, and the signature is recorded before it is returned; the same statement again gets the recorded signature
 // back, and another statement at a reserved slot is refused (ErrDecisionConflict).
 //
@@ -198,8 +199,9 @@ func (s StandingEnrollment) slot(b Binding) (enrollmentSlot, error) {
 		return enrollmentSlot{}, fmt.Errorf("%w: an incomplete standing deployment", ErrEnrollment)
 	case o.Owner == [20]byte{} || o.ID == 0 || o.Version == 0:
 		return enrollmentSlot{}, fmt.Errorf("%w: an incomplete standing offer (owner, id and binding version are required)", ErrEnrollment)
-	case o.Action < vrregistration.StandingEnroll || o.Action > vrregistration.StandingPause:
-		return enrollmentSlot{}, fmt.Errorf("%w: standing action %d", ErrEnrollment, o.Action)
+	case o.Action < vrregistration.StandingEnroll || o.Action > vrregistration.StandingResume:
+		// an offer only: a pause names an existing binding version, and the enrollment process never asks the root key for one
+		return enrollmentSlot{}, fmt.Errorf("%w: standing action %d (an offer is enroll, replace or resume)", ErrEnrollment, o.Action)
 	case s.Registration.Nonce != o.Nonce:
 		return enrollmentSlot{}, fmt.Errorf("%w: the registration nonce %d is not the offer's action nonce %d", ErrEnrollment, s.Registration.Nonce, o.Nonce)
 	}
@@ -210,8 +212,10 @@ func (s StandingEnrollment) slot(b Binding) (enrollmentSlot, error) {
 	if err != nil {
 		return enrollmentSlot{}, err
 	}
-	// one statement per binding version of the identity in this deployment
-	key := slotKey(EnrollStanding, u64(d.RootNetwork), d.RootGenesis[:], d.Network[:], d.ChainID[:], d.Registry[:], u64(o.ID), u64(o.Version))
+	// one statement per (binding version, action nonce) of the identity in this deployment: offerStandingBinding consumes the pair
+	// (version = state.version + 1, nonce = state.nonce). A pause moves the nonce alone, so the statement signed before it can no longer
+	// land and the one after it is a new slot.
+	key := slotKey(EnrollStanding, u64(d.RootNetwork), d.RootGenesis[:], d.Network[:], d.ChainID[:], d.Registry[:], u64(o.ID), u64(o.Version), u64(o.Nonce))
 	sd, so := s.schema()
 	return enrollmentSlot{kind: EnrollStanding, key: key, statement: raw, digest: vrregistration.StandingDigest(sd, so, s.Registration.Schema())}, nil
 }

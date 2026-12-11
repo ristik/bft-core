@@ -423,16 +423,11 @@ func openWith(dir string, f *fence, b Binding) (*Journal, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("%w: the fenced key does not match its public key", ErrCorrupt)
 	}
-	if err := upgrade(db); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
 	var h Header
 	err = db.View(func(tx *bbolt.Tx) (err error) {
-		if err := checkBuckets(tx); err != nil {
-			return err
+		if h, err = readAnyHeader(tx); err == nil && h.Version != formatVersion && h.Version != formatVersionNoEnrollments {
+			err = fmt.Errorf("%w: format version %d", ErrCorrupt, h.Version)
 		}
-		h, err = readHeader(tx)
 		return err
 	})
 	if err == nil && (h.ID != r.JournalID || h.Seq < r.Seq || h.Seq > r.Seq+1) {
@@ -440,6 +435,19 @@ func openWith(dir string, f *fence, b Binding) (*Journal, error) {
 	}
 	if err == nil && (!h.Binding.Equal(b) || h.Home != home) {
 		err = ErrBinding
+	}
+	if err == nil {
+		// only the journal this fence pins is upgraded, and only once it is known to be that journal at its pinned position
+		err = upgrade(db)
+	}
+	if err == nil {
+		err = db.View(func(tx *bbolt.Tx) error {
+			if err := checkBuckets(tx); err != nil {
+				return err
+			}
+			_, err := readHeader(tx)
+			return err
+		})
 	}
 	if err == nil && h.Seq == r.Seq+1 {
 		// the journal committed a write whose fence update was interrupted: the fence catches up

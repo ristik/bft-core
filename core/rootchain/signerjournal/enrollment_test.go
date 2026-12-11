@@ -128,6 +128,7 @@ func TestEnrollmentRefusesMismatchedFields(t *testing.T) {
 		"no identity":             func(s *StandingEnrollment) { s.Offer.ID = 0 },
 		"no binding version":      func(s *StandingEnrollment) { s.Offer.Version = 0 },
 		"an unknown action":       func(s *StandingEnrollment) { s.Offer.Action = 9 },
+		"a pause, not an offer":   func(s *StandingEnrollment) { s.Offer.Action = vrregistration.StandingPause },
 		"no registry":             func(s *StandingEnrollment) { s.Deployment.Registry = [20]byte{} },
 		"the EVM key as the root": func(s *StandingEnrollment) { s.Registration.EVMKey = s.Registration.RootKey },
 	}
@@ -190,6 +191,70 @@ func TestEnrollmentRetryReturnsTheRecordedSignature(t *testing.T) {
 		require.Equal(t, EnrollStanding, r.Kind)
 		require.Len(t, r.Signature, 65)
 	}
+}
+
+// review P2: a pause between signing an offer and submitting it moves the action nonce and not the binding version. The signed statement
+// can no longer land; the statement at the new nonce is another slot and signs, so the key can still offer for the identity. Another
+// statement at the same (version, nonce) is still refused.
+func TestEnrollmentStandingSlotIsTheVersionAndTheNonce(t *testing.T) {
+	j, _, b := newEnrollmentCustody(t)
+	defer j.Close()
+	offered := standingAt(t, b, 2, 4, vrregistration.StandingReplace)
+	before, err := j.SignEnrollment(offered)
+	require.NoError(t, err)
+	// paused before the offer was sent: version 2 is still the next one, the nonce is 5, and the registry derives RESUME
+	afterPause := standingAt(t, b, 2, 5, vrregistration.StandingResume)
+	after, err := j.SignEnrollment(afterPause)
+	require.NoError(t, err)
+	require.NotEqual(t, before, after)
+	again, err := j.SignEnrollment(afterPause)
+	require.NoError(t, err)
+	require.Equal(t, after, again)
+	_, err = j.SignEnrollment(standingAt(t, b, 2, 5, vrregistration.StandingResume)) // another binding at the same (version, nonce)
+	require.ErrorIs(t, err, ErrDecisionConflict)
+	_, err = j.SignEnrollment(standingAt(t, b, 2, 4, vrregistration.StandingReplace))
+	require.ErrorIs(t, err, ErrDecisionConflict)
+}
+
+// The other slots are the contracts' consumed counters as well: a VR registration at the sender's next nonce, a binding proposal at the
+// identity's binding nonce (per owner: an identity that changed owner is proposed by its new owner), a custody registration at the owner's
+// nonce. The fields a contract does not consume (the payee, the withdrawal) are not in the slot: another value at the same nonce is refused.
+func TestEnrollmentSlotsAreTheConsumedCounters(t *testing.T) {
+	j, _, b := newEnrollmentCustody(t)
+	defer j.Close()
+	reg := RegistrationEnrollment{Network: vrword.Word{8}, ChainID: vrword.U64(1234), Registry: [20]byte{0x11}, Sender: [20]byte{0x44},
+		Registration: RegistrationOf(testRegistration(t, b, 3))}
+	_, err := j.SignEnrollment(reg)
+	require.NoError(t, err)
+	next := reg
+	next.Registration = RegistrationOf(testRegistration(t, b, 4))
+	_, err = j.SignEnrollment(next)
+	require.NoError(t, err, "the sender's next nonce")
+	other := reg
+	other.Registration = RegistrationOf(testRegistration(t, b, 3))
+	_, err = j.SignEnrollment(other)
+	require.ErrorIs(t, err, ErrDecisionConflict)
+
+	bind := RegistrationEnrollment{Binding: true, Network: vrword.Word{8}, ChainID: vrword.U64(1234), Registry: [20]byte{0x11}, Sender: [20]byte{0x44},
+		ID: 5, Registration: RegistrationOf(testRegistration(t, b, 3))}
+	_, err = j.SignEnrollment(bind)
+	require.NoError(t, err, "a binding proposal is not a registration at the same nonce")
+	newOwner := bind
+	newOwner.Sender = [20]byte{0x45}
+	newOwner.Registration = RegistrationOf(testRegistration(t, b, 3))
+	_, err = j.SignEnrollment(newOwner)
+	require.NoError(t, err, "the identity's new owner proposes at the same binding nonce")
+
+	cr := CustodyRegisterEnrollment{Network: vrword.Word{8}, ChainID: vrword.U64(1234), Custody: [20]byte{0x22}, Owner: [20]byte{0x44}, Withdrawal: [20]byte{0x55}, Nonce: 2}
+	_, err = j.SignEnrollment(cr)
+	require.NoError(t, err)
+	moved := cr
+	moved.Withdrawal = [20]byte{0x56}
+	_, err = j.SignEnrollment(moved)
+	require.ErrorIs(t, err, ErrDecisionConflict)
+	moved.Nonce = 3
+	_, err = j.SignEnrollment(moved)
+	require.NoError(t, err)
 }
 
 // A reservation without its signature (a crash between reserving and recording) blocks other statements at its slot; the same statement
@@ -270,6 +335,14 @@ func TestFormatTwoJournalIsUpgraded(t *testing.T) {
 	h, err := ReadHeader(dir)
 	require.NoError(t, err)
 	require.EqualValues(t, formatVersionNoEnrollments, h.Version)
+	// review P3: a journal refused for its binding is not touched
+	wrong := b
+	wrong.NodeID = peerID(t)
+	_, err = Open(dir, wrong)
+	require.ErrorIs(t, err, ErrBinding)
+	h, err = ReadHeader(dir)
+	require.NoError(t, err)
+	require.EqualValues(t, formatVersionNoEnrollments, h.Version, "a refused journal is not upgraded")
 
 	j, err = Open(dir, b)
 	require.NoError(t, err)

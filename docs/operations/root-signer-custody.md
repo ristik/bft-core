@@ -73,12 +73,18 @@ signing key (keys.json has none). It takes each proof from a file:
    whose digest differs. It never signs a digest it is given.
 3. Run apply again with the same flags. Repeat for the next request.
 
-Each signature is a journal decision at the statement's on-chain slot: the identity's binding version for a standing statement, the
-sender's (or identity's) VR nonce, the owner's custody registration nonce. It is recorded before it is written out. The same statement gets
+Each signature is a journal decision at the statement's on-chain slot, the counters the contract consumes when it accepts it: the identity's
+binding version and action nonce for a standing offer (a pause moves the nonce, so an offer signed before a pause is re-signed at the new
+nonce), the sender's VR registration nonce or the identity's binding nonce with its owner, the owner's custody registration nonce. It is
+recorded before it is written out. The same statement gets
 the recorded signature again; another statement at a recorded slot is refused. The slots, not the gate's history, bound what the key signs,
 because a key that already voted signs standing statements again (a replace or resume offer at the next binding version). Enrollment needs
 no gate, since the key does not vote yet. Custody that was transferred out or faulted signs nothing, and a transfer package carries these
 decisions to the destination.
+
+Upgrading the executable: a journal of the previous format is upgraded when it is opened. A transfer package of the previous format is
+refused by the new executable, and the source home has already erased its key; finish a transfer that was started with the old executable
+(import it) before upgrading.
 
 ### Moving a key to a new host
 
