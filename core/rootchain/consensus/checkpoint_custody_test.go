@@ -777,7 +777,7 @@ func TestCheckpointCustodyKeepsSigningAfterVotingOnAnEpochsFirstBlock(t *testing
 		return drop
 	})
 	c.certifyShard()
-	require.NoError(t, c.handoff(c.planNext(signers)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
 	c.all(60*time.Second, "every root, the custody root included, installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
 	require.Eventually(t, func() bool { return log.votesIn(3) > 0 }, 30*time.Second, 20*time.Millisecond,
 		"the returning key votes on the epoch's first block")
