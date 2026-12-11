@@ -1,20 +1,16 @@
 """Live private qualification of checkpoint-started voting (design section 4, live gate): the signer custody parts.
 
-The rehearsal stages here run on a fresh, private revision-4 VR generation (`generate.py --vr-pos --successor-derivation --utb`) with a
-qualification `ubft` built from the same clean source:
-
-    go build \
-      -ldflags "-X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=<the generation's UTB genesis id>" \
-      -o ubft-qual ./cli/ubft
-
-That build permits checkpoint-started signing in this one generation only; its duties prerequisite is the root's own duty reconstruction at
-the committed head, as in every build. Only the replacement root and its copy run it; the incumbents,
-and every one-off operator command but `gate --enable`, run the generation's production image.
+The rehearsal stages here run on a fresh, private revision-4 VR generation (`generate.py --vr-pos --successor-derivation --utb`) of a package
+built for that one generation: the generation's UTB genesis entry ID is the checkpoint-voting allowlist of the `ubft` the package ships
+(`build-images.py --checkpoint-voting-generation`, checked back through `ubft build-info` and `generate.py --checkpoint-voting-generation`).
+So the qualification build is the package build itself: every entity of the generation runs the same allowlisted `ubft`, and no stage mounts a
+separate binary. The one generation in the allowlist is the whole trial: a release build permits none, and a build that permits one runs no
+other generation. The duties prerequisite is the root's own duty reconstruction at the committed head, as in every build.
 
   cp-returning  a host replacement of the last validator: archive of the newest boundary, `root-node checkpoint-import` into a new home,
                 `signer-custody import-prepare` there, the old root stopped, `signer-custody export` from its ordinary home, `import`, the gate
-                turned on with the qualification build (the production build must refuse), the new home started with --signer-custody. Passes
-                when the incumbents' committed certificates carry the returning signer's signature, in its epoch and after the next epoch change.
+                turned on, the new home started with --signer-custody. Passes when the incumbents' committed certificates carry the returning
+                signer's signature, in its epoch and after the next epoch change.
   cp-returning-retry  cp-returning with the suffix sources unreachable at the replacement's first QC jump, then served: the vr duty has to
                 reconstruct the range the failed attempt owed. Instead of cp-returning, not with it. Expected to fail until #1591 retries a failed
                 first attempt (its suffixOwed fix).
@@ -112,21 +108,30 @@ class LiveGate:
     def chown(self, path):
         subprocess.run(['chown', '-R', '10001:10001', str(path)], check=True, timeout=120)
 
-    def ubft(self, *args, qual=False, mounts=(), check=True, timeout=600):
-        """A one-off `ubft` in the entity's network namespace as the node user, with the new host's directory at /w."""
+    def ubft(self, *args, mounts=(), check=True, timeout=600):
+        """A one-off `ubft` in the entity's network namespace as the node user, with the new host's directory at /w. It is the image's own
+        ubft, so it is the allowlisted binary the package ships."""
         command = ['docker', 'run', '--rm', '--network', f'container:{self.transport.holder(self.i)}', '--user', '10001:10001', '--read-only',
                    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp', '-e', 'HOME=/tmp',
                    '-v', f'{self.work}:/w', '-v', f'{self.gen / "network"}:/network:ro']
         for source, target in mounts:
             command += ['-v', f'{source}:{target}']
-        if qual:
-            command += ['-v', f'{self.r.qual_ubft}:/qual/ubft:ro', '--entrypoint', '/qual/ubft']
-        else:
-            command += ['--entrypoint', 'ubft']
-        done = subprocess.run(command + [self.image, *map(str, args)], text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
+        done = subprocess.run(command + ['--entrypoint', 'ubft', self.image, *map(str, args)], text=True, capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=timeout)
         if check and done.returncode:
             raise RuntimeError(f'ubft {" ".join(map(str, args[:3]))}: exit {done.returncode}: {self.r.scrub(done.stderr.strip()[-800:])}')
         return done
+
+    def require_allowlisted(self):
+        """The package's own ubft permits checkpoint-started voting in this generation and in no other: the trial is the build, not a binary
+        the harness mounts (build-images.py --checkpoint-voting-generation, read back through ubft build-info)."""
+        report = self.ubft('build-info', '--json', check=False)
+        try:
+            permitted = json.loads(report.stdout)['checkpointVotingGenerations']
+        except (ValueError, KeyError):
+            permitted = None
+        self.r.expect(permitted == [self.gid], 'the package\'s ubft permits checkpoint-started voting in this generation only',
+                      f'reported {json.dumps(permitted)} for generation {self.gid} (exit {report.returncode})')
 
     def tool(self, binary, *args, timeout=300):
         done = subprocess.run([str(binary), *map(str, args)], text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
@@ -369,13 +374,14 @@ class LiveGate:
         command = ['docker', 'run', '-d', '--name', self.container(role), '--network', f'container:{self.transport.holder(self.i)}',
                    '--restart', 'no', '--user', '10001:10001', '--read-only', '--tmpfs', '/tmp:size=64m,mode=1777', '--cap-drop', 'ALL',
                    '--security-opt', 'no-new-privileges:true', '--memory', '384m', '--pids-limit', '128', *mounts,
-                   '-v', f'{self.r.qual_ubft}:/qual/ubft:ro', '--entrypoint', '/qual/ubft', self.image, 'root-node', 'run',
+                   self.image, 'root-node', 'run',
                    *self.run_args(home, **kw), *[a for url in self.suffix_sources(sources) for a in ('--checkpoint-suffix-source', url)]]
         subprocess.run(command, check=True, capture_output=True, timeout=120)
         self.mark(f'{role}-started')
 
     def checkpoint_home(self):
         """A new home at /w/home from the newest boundary's archive (`root-node checkpoint-import`)."""
+        self.require_allowlisted()
         if self.work.exists():
             shutil.rmtree(self.work)
         self.work.mkdir(mode=0o700)
@@ -393,8 +399,8 @@ class LiveGate:
     def returning(self, hold_sources=False):
         r = self.r
         r.expect(self.gid and self.config_id, 'the generation runs the signed trust-base profile (a UTB genesis id and protocol configuration id)')
-        r.expect(bool(r.qual_ubft and r.checkpoint_evidence and r.checkpoint_archive and r.ubft),
-                 'the stage has the qualification build (--qual-ubft), --checkpoint-evidence, --checkpoint-archive and --ubft')
+        r.expect(bool(r.checkpoint_evidence and r.checkpoint_archive and r.ubft),
+                 'the stage has --checkpoint-evidence, --checkpoint-archive and --ubft')
         self.checkpoint_home()
         dest = self.ubft('root-node', 'signer-custody', 'import-prepare', '--home', '/w/home').stdout.strip()
         r.expect(re.fullmatch(r'0x[0-9a-f]{64}', dest) is not None, 'the new home prepared its one-time receiving key', dest[:18])
@@ -415,10 +421,8 @@ class LiveGate:
                              '--utb-genesis-id', self.gid)
         (self.ev / 'import.json').write_text(imported.stdout)
         self.mark('imported')
-        refused = self.ubft('root-node', 'signer-custody', 'gate', '--enable', '--home', '/w/home', '--utb-genesis-id', self.gid, check=False)
-        r.expect(refused.returncode != 0 and 'does not permit' in refused.stderr,
-                 'the production build refuses to turn the gate on in this generation', self.r.scrub(refused.stderr.strip()[-160:]))
-        gate = self.ubft('root-node', 'signer-custody', 'gate', '--enable', '--home', '/w/home', '--utb-genesis-id', self.gid, qual=True)
+        # the gate is the build's to open: the package's allowlist names this generation, so no refusal to work around here
+        gate = self.ubft('root-node', 'signer-custody', 'gate', '--enable', '--home', '/w/home', '--utb-genesis-id', self.gid)
         (self.ev / 'gate-on.json').write_text(gate.stdout)
         self.mark('gate-on')
         start, _ = self.chain_position()
@@ -674,7 +678,7 @@ class LiveGate:
         (self.ev / 'first-use.json').write_text(json.dumps(first, indent=1) + '\n')
         key = first.get('key', '')
         r.expect(re.fullmatch(r'0x[0-9a-f]{66}', key) is not None, 'the custody home generated a first-use key', key[:20])
-        gate = self.ubft('root-node', 'signer-custody', 'gate', '--enable', '--home', '/w/home', '--utb-genesis-id', self.gid, qual=True)
+        gate = self.ubft('root-node', 'signer-custody', 'gate', '--enable', '--home', '/w/home', '--utb-genesis-id', self.gid)
         (self.ev / 'gate-on.json').write_text(gate.stdout)
         self.mark('fresh-first-use')
 

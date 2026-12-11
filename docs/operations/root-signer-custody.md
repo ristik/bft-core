@@ -118,18 +118,31 @@ not, even when it passes these checks; exporting one can make the key sign twice
 
 ## Live qualification
 
-`scripts/checkpoint-live-gate.sh` runs the live gate's custody parts on one private four-seat generation on a dev-host lane slot (never slot 0):
-it generates the package, builds the qualification `ubft` for that generation alone (the generation's UTB genesis ID in the allowlist), and runs the rehearsal stages of `deploy/testnet/checkpoint_live_gate.py`:
+`scripts/checkpoint-live-gate.sh` runs the live gate on one private four-seat generation on a dev-host lane slot (never slot 0). The
+qualification build is the package build itself: `build-images.py --checkpoint-voting-generation <the generation's UTB genesis ID>` builds the
+`ubft` and the node image that ships it, `ubft build-info` reports the allowlist back, and `generate.py --checkpoint-voting-generation`
+refuses a generation the shipped `ubft` does not permit (and a `ubft` that permits another generation). Nothing mounts a separate
+qualification binary, and there is no `-tags` duty stub: the duties prerequisite is the real reconstruction.
+
+The generation's UTB genesis ID only exists after its node keys do, so the run is a `generate.py --prepare-only` pin pre-pass with a plain
+`ubft` of the same clean source (it derives the keys, the trust base and the ID into `--keys-dir`), the package build for that ID in the
+`tn1-builder` container, and the real generation with the same keys directory. `scripts/checkpoint-live-gate-run5.sh` wraps the tree
+preparation: given the bft head and the ureth, aggregator-go and contract checkouts, it makes the clean source and package worktrees, sets the
+pin, runs the driver and prints one `RESULT` line.
+
+The stages of `deploy/testnet/checkpoint_live_gate.py`, in the order the driver runs them:
 
 - `cp-returning`: the newest boundary's archive, `checkpoint-import` into a new home, the last validator's key moved there with
-  `import-prepare`, `export` and `import`, the gate turned on (the production build must refuse), and the returning signer's signature in the
-  incumbents' committed certificates before and after the next epoch change.
+  `import-prepare`, `export` and `import`, the gate turned on, and the returning signer's signature in the incumbents' committed certificates
+  before and after the next epoch change. `cp-returning-retry` is the same with the suffix sources unreachable at the first QC jump and served
+  after it.
+- `cp-reference`: the checkpoint-started replacement against the full-replay incumbents: the same committed position, every duty reconstructed
+  there, and how it reached it (contiguous history or recovery jumps).
+- `cp-late-seat`: one seat late across two epoch changes, restarted from its own store with no newer archive.
+- `cp-activation-crash`: killed at an epoch activation, restarted, voting again with no conflicting statement and no lockup.
 - `cp-twin`: a whole-home copy started beside the running original with both gates on, after the original signed on. It records the time to
   the copy's fault, the conflicting slots of the two journals, the leaders' `equivocating vote` lines and whether the original faulted.
+- `cp-fresh-identity`: a fifth identity whose consensus key is a first-use key in a checkpoint-started custody home, elected through a real
+  election and casting its first vote.
 - `cp-gate-off`: the gate turned off; after a restart the root records and releases nothing, its journal is kept, and the chain keeps
   committing and changing epochs.
-
-The qualification build differs from a release build only in the allowlist; its duties prerequisite is the real reconstruction. These parts
-come next: a fresh fifth identity elected through a real election and casting its first vote; one seat
-late with the newest archive withheld across two rotations; a crash at activation; and the comparison with a full-replay reference
-(positions, duty backlog, catch-up rate, first-vote latency, fallback used).

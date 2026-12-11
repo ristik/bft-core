@@ -196,7 +196,6 @@ class Rehearsal:
         self.committed_target = None   # the Abort target of the handoff pos-propose committed (pos-too-late)
         self.checkpoint_evidence = None   # vr-exactk-recover: the checkpoint-evidence helper binary
         self.checkpoint_archive = None   # cp-returning: the checkpoint-archive helper binary
-        self.qual_ubft = None   # the checkpoint live gate: the qualification build that permits this one generation
         self.recover_index = None   # vr-pos-recover: the validator whose authority is lost (default: the last)
 
     def members(self):
@@ -637,7 +636,7 @@ class Rehearsal:
         vr_exactk_auto.run(self, self.checkpoint_evidence)
 
     def cp_returning(self):
-        """Checkpoint live gate: a returning signer after a host replacement (checkpoint_live_gate.py; qualification build, manual)."""
+        """Checkpoint live gate: a returning signer after a host replacement (checkpoint_live_gate.py; the allowlisted package build, manual)."""
         import checkpoint_live_gate
         checkpoint_live_gate.cp_returning(self)
 
@@ -2214,8 +2213,8 @@ VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-
 VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'),
                     ('vr-exactk-auto', 'vr_exactk_auto'), ('vr-ack-progress', 'vr_ack_progress'))
 UTB_STAGES = (('utb-live', 'utb_live'),)
-# Manual and opt-in: the checkpoint live gate's custody parts, in this order on one fresh private VR/UTB generation, with a qualification ubft
-# built for that generation (checkpoint_live_gate.py, scripts/checkpoint-live-gate.sh). Production packages never carry that build.
+# Manual and opt-in: the checkpoint live gate's stages, in this order on one fresh private VR/UTB generation whose package is built for that
+# generation's checkpoint-voting allowlist (checkpoint_live_gate.py, scripts/checkpoint-live-gate.sh). Every other package build permits none.
 CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-returning-retry', 'cp_returning_retry'), ('cp-reference', 'cp_reference'), ('cp-late-seat', 'cp_late_seat'),
                           ('cp-activation-crash', 'cp_activation_crash'), ('cp-twin', 'cp_twin'),
                           ('cp-fresh-identity', 'cp_fresh_identity'), ('cp-gate-off', 'cp_gate_off'))
@@ -2238,7 +2237,6 @@ def main():
     p.add_argument('--vr-recover-validator', type=int, help='vr-pos-recover: the genesis validator whose authority is lost (default: the last)')
     p.add_argument('--checkpoint-evidence', type=Path, help='vr-exactk-recover and vr-exactk-member: the helper built with go build -o BIN ./deploy/testnet/checkpoint-evidence')
     p.add_argument('--checkpoint-archive', type=Path, help='cp-returning: the helper built with go build -o BIN ./deploy/testnet/checkpoint-archive')
-    p.add_argument('--qual-ubft', type=Path, help='cp-*: the qualification ubft (the generation allowlisted); never a release binary')
     p.add_argument('--restore-controls', default='24,16', help='pos-restore-repeat: deliberately low pid limits, the control; the lowest must reproduce pthread_create failed')
     p.add_argument('--stages', default=','.join(s for s, _ in STAGES),
                    help='comma-separated stage names in catalogue order (defaults to the PoA stages). Run vr-reject alone on a clean VR/P85 generation and allow several hours.')
@@ -2252,7 +2250,6 @@ def main():
     r.recover_index = a.vr_recover_validator
     r.checkpoint_evidence = a.checkpoint_evidence.resolve() if a.checkpoint_evidence else None
     r.checkpoint_archive = a.checkpoint_archive.resolve() if a.checkpoint_archive else None
-    r.qual_ubft = a.qual_ubft.resolve() if a.qual_ubft else None
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
