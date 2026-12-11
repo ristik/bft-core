@@ -466,10 +466,13 @@ func (db BoltDB) WriteRootReplay(block *ExecutedBlock, below uint64) error {
 		return fmt.Errorf("serializing block: %w", err)
 	}
 	return db.db.Update(func(tx *bbolt.Tx) error {
+		// The epoch this store stands in is read from the head at below, which writeBlockTx prunes: the gap record keeps it so a reconstruction
+		// of the range can start at the first round the jump left unexecuted, whatever epoch that was.
+		belowEpoch := rootBlockEpochTx(tx, below)
 		if err := writeBlockTx(tx, block, data, true); err != nil {
 			return err
 		}
-		return mergeReplayGapTx(tx, below, block.GetRound())
+		return mergeReplayGapTx(tx, belowEpoch, below, block.GetRound())
 	})
 }
 

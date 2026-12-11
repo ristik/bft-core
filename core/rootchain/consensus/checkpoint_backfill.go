@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -18,8 +19,9 @@ import (
 // epoch that issued it.
 type SuffixSource interface {
 	// SuffixObservations returns the observations of the inclusive range (fromEpoch, fromRound)..(toEpoch, toRound). A source that cannot
-	// answer the whole range answers nothing: a shortened set would leave a hole the observer would read as history.
-	SuffixObservations(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error)
+	// answer the whole range answers nothing: a shortened set would leave a hole the observer would read as history. The context bounds the
+	// request: it is cancelled when the attempt is abandoned, so a source that stops answering cannot hold a worker.
+	SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error)
 }
 
 // SetSuffixSources installs the sources a checkpoint follower reconstructs the rounds a QC jump passed over from. Off by default: a follower
@@ -60,110 +62,271 @@ func (r suffixRange) String() string {
 	return fmt.Sprintf("(%d,%d)..(%d,%d)", r.fromEpoch, r.from, r.toEpoch, r.to)
 }
 
-// suffixOwed names the rounds this install still owes the observer: from the round after the last one the reconstruction covers, or after
-// the last block this root executed when nothing was reconstructed yet, to the head the install is about to commit. An install that executes
-// the round it installs and owes nothing returns false.
-//
-// The range always continues from where the reconstruction stops, never from the last installed round: a failed attempt leaves the record
-// where it was, so the next install retries the whole range it still owes instead of skipping the rounds the failure left behind. Rounds
-// installed one at a time above the covered range are owed again - they were not reconstructed, and staging them from certificates is what
-// makes the history whole rather than the accident that the install happened to stage its own head.
+// suffixOwed names the rounds this install still owes the observer: the range the reconstruction has not covered, or the whole gap when no
+// reconstruction continues it. The decision itself is storage.OwedReplay; what is left here is reading the store and resolving the epoch a
+// gap recorded before it named one starts at.
 func (x *ConsensusManager) suffixOwed(belowEpoch, below uint64, head *abdrc.CommittedBlock) (suffixRange, bool, error) {
 	if head == nil || head.Block == nil {
 		return suffixRange{}, false, nil
 	}
-	fromEpoch, from := belowEpoch, below+1
 	store := x.blockStore()
 	replay, err := store.SuffixReplay()
 	if err != nil {
 		return suffixRange{}, false, err
 	}
-	switch gap := store.CheckpointReplayGap(); {
-	case replay != nil && (gap == nil || replay.Below == gap.Below):
-		// The reconstruction of this gap continues, or already reaches the head this install commits: the range owed starts after what it
-		// covers, not after the last round installed. A round installed one at a time above the covered range is owed again.
-		fromEpoch, from = replay.ToEpoch, replay.To+1
-	case head.Block.Round <= below+1:
-		// An adjacent install executed the round it installed, and nothing was reconstructed yet: no round is owed.
+	gap := store.CheckpointReplayGap()
+	var gapEpoch uint64
+	if gap != nil {
+		gapEpoch = gap.BelowEpoch
+		if gapEpoch == 0 && (replay == nil || replay.Below != gap.Below) {
+			// A gap recorded before it named its epoch, with no reconstruction that starts at it. The observer's cursor names the epoch of its
+			// last consumed round, which is the gap's start whenever this root executed everything below it; otherwise the range cannot be named
+			// and the failure is reported, never guessed.
+			cursor, curErr := store.ObservationCursor()
+			switch {
+			case curErr != nil:
+				return suffixRange{}, false, curErr
+			case !cursor.Set || cursor.ID.Round != gap.Below:
+				x.setBackfillAttempt(fmt.Sprintf("the rounds [%d,%d] were reached over unexecuted blocks, and the epoch of round %d was not "+
+					"recorded with them: restore this home from an import or a peer's state to reconstruct them",
+					gap.Below+1, gap.Round, gap.Below))
+				return suffixRange{}, false, nil
+			}
+			gapEpoch = cursor.ID.Epoch
+		}
+	}
+	rng, owed := storage.OwedReplay(replay, gap, gapEpoch, belowEpoch, below, head.Block.Epoch, head.Block.Round)
+	if !owed {
 		return suffixRange{}, false, nil
 	}
-	if head.Block.Epoch < fromEpoch || (head.Block.Epoch == fromEpoch && head.Block.Round < from) {
-		return suffixRange{}, false, nil
-	}
-	return suffixRange{fromEpoch: fromEpoch, from: from, toEpoch: head.Block.Epoch, to: head.Block.Round}, true, nil
+	return suffixRange{fromEpoch: rng.BelowEpoch, from: rng.Below + 1, toEpoch: rng.ToEpoch, to: rng.To}, true, nil
 }
 
-// backfillSuffix reconstructs the observer's history for the rounds a peer's commit QC carried this root over, immediately before the head
-// that QC certifies is installed. It is bounded by the gap on both sides and additive: it stages observations into the observer's own durable
-// queue, in commit order, and touches no consensus state. A failure stages nothing, records nothing, and does not stop the install - the
-// follower advances as before and the duty stays backfilling on the range, with the reason reported.
-//
-// Why the rounds are reconstructed and not executed: a root prunes each committed block at the next commit, so no peer retains the blocks
-// between this follower's position and its head, and no request in the root protocol serves a round range. What a live root derives from
-// those blocks, and the only thing the observer's duty needs, is the observed shard's certified block at every root round. That set is
-// reconstructable and judgeable here: the range starts at the round after this root's own last executed block, ends at the head its commit
-// QC proves, may not skip a round, and every observation in it must be proved by the shard certificate it carries. Within those bounds a
-// source can neither omit a round nor substitute one.
-func (x *ConsensusManager) backfillSuffix(ctx context.Context, belowEpoch, below uint64, head *abdrc.CommittedBlock) error {
+// How often a reconstruction that failed is tried again: it is retried from the first round it owes on the next install, backing off so an
+// unreachable source costs one attempt per interval instead of one per install, and never more than backfillRetryMax apart so a source that
+// comes back is used promptly. The state is per process; a restart starts the backoff over, which is what an operator restarting a root wants.
+const (
+	backfillRetryBase = 1 * time.Second
+	backfillRetryMax  = 30 * time.Second
+)
+
+// backfillDue reports whether a failed attempt's backoff has elapsed. It never blocks: it reads the timer under the same lock the attempt
+// report uses.
+func (x *ConsensusManager) backfillDue(now time.Time) bool {
+	x.backfillMu.Lock()
+	defer x.backfillMu.Unlock()
+	return !now.Before(x.backfillNext)
+}
+
+// backfillFailed records a failed attempt and the next time one may run: exponential from backfillRetryBase, capped at backfillRetryMax.
+func (x *ConsensusManager) backfillFailed(now time.Time) {
+	x.backfillMu.Lock()
+	defer x.backfillMu.Unlock()
+	x.backfillTries++
+	wait := backfillRetryBase << min(x.backfillTries-1, 5)
+	x.backfillNext = now.Add(min(wait, backfillRetryMax))
+}
+
+// backfillStaged records an attempt that staged its range: the next install owes only what lies above it, so the backoff resets.
+func (x *ConsensusManager) backfillStaged() {
+	x.backfillMu.Lock()
+	defer x.backfillMu.Unlock()
+	x.backfillTries, x.backfillNext = 0, time.Time{}
+}
+
+// backfillItem is one install's reconstruction, everything the worker needs and nothing it has to look up again: the range the jump left
+// unexecuted, the head that range has to end in, and the shard its certificates are judged under. It is computed on the commit path, where
+// the head is in hand and nothing touches the network, and carried out by the worker.
+type backfillItem struct {
+	rng    suffixRange
+	want   storage.ObservationInput
+	target storage.ObservationProofTarget
+}
+
+// backfillChunk is how many rounds one export may cover. It is the replay's own bound (storage.MaxReplayInputs): the export refuses more, so
+// a deeper gap is reconstructed in chunks, each staged in order with the record advanced to its end. A var so a test can page a small gap.
+var backfillChunk = uint64(storage.MaxReplayInputs)
+
+// backfillAttemptTimeout bounds one reconstruction attempt as a whole, sources and chunks together.
+const backfillAttemptTimeout = 5 * time.Minute
+
+// errNoSuffixSource is the refusal of an attempt with nothing configured to ask.
+var errNoSuffixSource = errors.New("no suffix source is configured")
+
+// requestBackfill names the range this install still owes and hands it to the worker. Nothing here touches the network: the range comes from
+// the store's own positions, the head's anchor from the message being installed, and the commit path returns to the install. A voting node
+// is never slowed by a source that is slow, black-holed or answering with a backlog, and a failed reconstruction cannot abort a recovery.
+func (x *ConsensusManager) requestBackfill(belowEpoch, below uint64, head *abdrc.CommittedBlock) {
 	if !x.IsCheckpointFollower() {
-		return nil
+		return
 	}
 	rng, owed, err := x.suffixOwed(belowEpoch, below, head)
 	if err != nil {
-		return err
+		x.log.WarnContext(context.Background(), "the rounds this commit QC carried the follower over are not reconstructed", "error", err)
+		return
 	}
-	if !owed {
-		return nil
+	if !owed || !x.backfillDue(time.Now()) {
+		return
 	}
+	item, err := x.backfillItem(rng, head)
+	if err != nil {
+		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks: %v", rng.from, rng.to, err), err)
+		return
+	}
+	x.backfillMu.Lock()
+	// The newest install's range wins: it starts where the record ends, so it is what an older item would have staged and more.
+	x.backfillWork = &item
+	start := !x.backfillRunning
+	x.backfillRunning = start
+	x.backfillMu.Unlock()
+	if start {
+		go x.runBackfill()
+	}
+}
+
+// backfillItem resolves the head's anchor and the proof target the worker judges under.
+func (x *ConsensusManager) backfillItem(rng suffixRange, head *abdrc.CommittedBlock) (backfillItem, error) {
 	store := x.blockStore()
-	fail := func(detail string, err error) error {
-		x.setBackfillAttempt(detail)
-		return err
-	}
-	sources := x.suffixSources()
-	if len(sources) == 0 {
-		return fail(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks and no suffix source is configured",
-			rng.from, rng.to), nil)
-	}
 	key, ok := store.ObservedShard()
 	if !ok {
-		return fail("the store designates no observed shard: a jump's rounds cannot be reconstructed",
-			errors.New("the store designates no observed shard: a jump's rounds cannot be reconstructed"))
+		return backfillItem{}, errors.New("the store designates no observed shard: a jump's rounds cannot be reconstructed")
 	}
 	shard, want, err := suffixHeadShard(head, key)
 	if err != nil {
-		return fail(err.Error(), err)
+		return backfillItem{}, err
 	}
 	target, err := x.suffixProofTarget(shard)
 	if err != nil {
-		return fail(err.Error(), err)
+		return backfillItem{}, err
+	}
+	return backfillItem{rng: rng, want: want, target: target}, nil
+}
+
+// runBackfill is the single worker: it takes the newest item, reconstructs as much of it as one attempt allows, and exits when nothing is
+// pending. A signal that arrives while it runs leaves an item behind, which it picks up rather than a second worker starting.
+func (x *ConsensusManager) runBackfill() {
+	for {
+		x.backfillMu.Lock()
+		item := x.backfillWork
+		x.backfillWork = nil
+		if item == nil {
+			x.backfillRunning = false
+			x.backfillMu.Unlock()
+			return
+		}
+		x.backfillMu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), backfillAttemptTimeout)
+		err := x.stageBackfill(ctx, *item)
+		// Read the attempt's own deadline before cancelling it: a range that ran out of time has staged chunks and is continued below, while a
+		// range a source refused is not retried until the backoff says so.
+		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+		cancel()
+		if err == nil {
+			x.setBackfillAttempt("")
+			x.backfillStaged()
+			continue
+		}
+		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks and no suffix source could reconstruct them: %v",
+			item.rng.from, item.rng.to, err), err)
+		if timedOut {
+			// The attempt ran out of time with chunks staged: what it owes is the rest of the same range, so it continues rather than
+			// waiting for the next install to name it again.
+			x.backfillMu.Lock()
+			if x.backfillWork == nil {
+				x.backfillWork = item
+			}
+			x.backfillMu.Unlock()
+		}
+	}
+}
+
+// stageBackfill reconstructs one item's range from the first source that can prove it, in chunks of at most backfillChunk rounds, each staged
+// in order with the record advanced to its end. A source that refuses a chunk is skipped for the rest of the attempt; a chunk that does not
+// reach the head is not anchored to it (the anchor is the head's own certified shard state, and only the last chunk ends there). A range deeper
+// than one attempt's time is continued where the record ends, by this worker or the next install, whichever comes first.
+func (x *ConsensusManager) stageBackfill(ctx context.Context, item backfillItem) error {
+	sources := x.suffixSources()
+	if len(sources) == 0 {
+		return errNoSuffixSource
 	}
 	var failures []string
 	for _, source := range sources {
-		set, err := source.SuffixObservations(rng.fromEpoch, rng.from, rng.toEpoch, rng.to)
-		if err != nil {
+		if err := x.stageFromSource(ctx, source, item); err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", sourceName(source), err))
 			continue
 		}
-		if err := x.judgeSuffixReplay(set, rng, want, target); err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", sourceName(source), err))
-			continue
+		return nil
+	}
+	return fmt.Errorf("%v", failures)
+}
+
+// stageFromSource stages one item's chunks from one source until it reaches the head.
+func (x *ConsensusManager) stageFromSource(ctx context.Context, source SuffixSource, item backfillItem) error {
+	for {
+		// The store is read again per chunk: an install replaces it, and both the record the range continues from and the position it may be
+		// staged up to belong to the store that is current now.
+		store := x.blockStore()
+		rng, atHead, more := item.chunk(store)
+		if !more {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		set, err := source.SuffixObservations(ctx, rng.fromEpoch, rng.from, rng.toEpoch, rng.to)
+		if err != nil {
+			return err
+		}
+		if err := x.judgeSuffixReplay(set, rng, item.want, item.target, atHead); err != nil {
+			return err
+		}
+		// The range may only be staged up to the position this root has committed: it is named for the head an install carries, and the worker
+		// runs beside that install, so a head this root has not reached (yet, or at all) would stage rounds above its own position and let the
+		// observer consume them. The next install - or the next attempt - names the range again.
+		if epoch, round := store.CommittedPosition(); rng.toEpoch > epoch || (rng.toEpoch == epoch && rng.to > round) {
+			return fmt.Errorf("%w: the range ends at (%d,%d), past the committed (%d,%d)", storage.ErrSuffixReplay,
+				rng.toEpoch, rng.to, epoch, round)
 		}
 		staged, err := store.StageSuffixReplay(rng.fromEpoch, rng.from-1, rng.toEpoch, rng.to, set.Inputs)
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: staging the replay: %v", sourceName(source), err))
-			continue
+			return fmt.Errorf("staging the replay: %w", err)
 		}
-		x.setBackfillAttempt("")
 		x.log.InfoContext(ctx, "reconstructed the rounds a peer's commit QC carried this root over",
-			"from", rng.from, "to", rng.to, "observations", staged, "source", sourceName(source))
-		return nil
+			"from", rng.from, "to", rng.to, "observations", staged, "source", sourceName(source), "atHead", atHead)
+		if atHead {
+			return nil
+		}
 	}
-	detail := fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks and no suffix source could reconstruct them: %v",
-		rng.from, rng.to, failures)
-	x.log.WarnContext(ctx, "the rounds a peer's commit QC carried this root over are not reconstructed", "from", rng.from, "to", rng.to,
-		"failures", failures)
-	return fail(detail, fmt.Errorf("%s", detail))
+}
+
+// chunk names the next chunk of the item's range from what the store's record covers, whether it reaches the head, and whether there is one. It
+// starts at the record's end where that lies inside the range, so a range continued after an attempt ran out of time picks up exactly where the
+// staged chunks stopped. A range that spans epochs is served as one request: an epoch's first round is not known here, so a chunk boundary inside
+// it cannot be named.
+func (item backfillItem) chunk(store *storage.BlockStore) (suffixRange, bool, bool) {
+	rng := item.rng
+	if rng.fromEpoch != rng.toEpoch {
+		if rec, err := store.SuffixReplay(); err == nil && rec != nil && rec.ToEpoch >= rng.toEpoch && rec.To >= rng.to {
+			return suffixRange{}, false, false
+		}
+		return rng, true, true
+	}
+	from := rng.from
+	if rec, err := store.SuffixReplay(); err == nil && rec != nil && rec.ToEpoch == rng.fromEpoch && rec.To >= from && rec.To < rng.to {
+		from = rec.To + 1
+	}
+	if from > rng.to {
+		return suffixRange{}, false, false
+	}
+	to := min(from+backfillChunk-1, rng.to)
+	return suffixRange{fromEpoch: rng.fromEpoch, from: from, toEpoch: rng.toEpoch, to: to}, to == rng.to, true
+}
+
+// failBackfill reports a failed attempt and schedules the next one.
+func (x *ConsensusManager) failBackfill(detail string, err error) {
+	x.setBackfillAttempt(detail)
+	x.backfillFailed(time.Now())
+	x.log.WarnContext(context.Background(), "the rounds a peer's commit QC carried this root over are not reconstructed", "error", err)
 }
 
 // judgeSuffixReplay holds a source's set to the range it must cover and to the head this root installed: the set starts exactly at the round
@@ -171,7 +334,7 @@ func (x *ConsensusManager) backfillSuffix(ctx context.Context, belowEpoch, below
 // with its shard certificate, and ends in the state the installed head certifies. Those bounds are what make the set a reconstruction of
 // this root's observation history rather than a claim about it.
 func (x *ConsensusManager) judgeSuffixReplay(set storage.ReplayInputs, rng suffixRange, head storage.ObservationInput,
-	target storage.ObservationProofTarget,
+	target storage.ObservationProofTarget, atHead bool,
 ) error {
 	if err := set.Validate(); err != nil {
 		return err
@@ -220,8 +383,9 @@ func (x *ConsensusManager) judgeSuffixReplay(set storage.ReplayInputs, rng suffi
 		}
 	}
 	// The end of the set is anchored by the head this root is about to install: an authenticated position whose certified shard state the
-	// last observation has to be.
-	if last.BlockHash != head.BlockHash || last.StateRoot != head.StateRoot || last.ShardRound != head.ShardRound {
+	// last observation has to be. A chunk below the head has no such anchor - it ends where the next chunk starts, and the certificates it
+	// carries are the only claim it makes.
+	if atHead && (last.BlockHash != head.BlockHash || last.StateRoot != head.StateRoot || last.ShardRound != head.ShardRound) {
 		return fmt.Errorf("%w: the replay ends at block %x, the installed head certifies block %x", storage.ErrSuffixReplay,
 			last.BlockHash, head.BlockHash)
 	}

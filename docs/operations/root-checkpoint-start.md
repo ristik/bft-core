@@ -86,13 +86,29 @@ round a jump installed, how many of those rounds a certified replay covered, how
 for the whole range:
 
 ```json
-"backfill": {"fromRound": 4337, "toRound": 4654, "replayedRound": 4654, "consumedRound": 4654, "state": "complete"}
+"backfill": {"fromRound": 4337, "toRound": 4654, "replayedThrough": 4654, "consumedThrough": 4654, "state": "complete"}
 ```
 
-A `replayedRound` below `toRound` means no source proved the rest, and `backfillAttempt` says which source was asked and why it was refused. The
+A `replayedThrough` below `toRound` means no source proved the rest, and `backfillAttempt` says which source was asked and why it was refused. A
+refused attempt records nothing and is not given up on: the range it owed is owed again on the next head this root installs — a jump or a head
+one round above the last installed one — from the first round of the gap rather than from the round it stands at, so a source that was
+unreachable, or had not committed the range yet, cannot leave the observer's history with a hole in it for good. Attempts back off from 1 s
+and double to at most 30 s apart, so an unavailable source costs an attempt per interval rather than one per commit; a restart clears the
+backoff.
+
+None of that runs on the commit path. The install names the range from positions this root holds and returns; the fetch, the certificate checks
+and the staging happen in one background worker, under a context and a per-request timeout, with the sources asked in order. A source that is
+slow, black-holed or answering with a backlog cannot slow the consensus loop, and a reconstruction that fails cannot abort a recovery. The
+source serves a bounded set: a gap deeper than one replay is reconstructed in chunks, each staged in order with the record advanced to its end,
+so a gap of hours is paged through instead of being requested as one set no root can answer. None of this blocks the install: the head is committed whether or not its rounds are reconstructed, and the duty
+that needs them stays `backfilling` until the whole range is covered. The
 range is bounded twice: below by the round the follower last executed, and above by the head the jump installed, so a source can name no more than
 the blocks between them. `state` is `pending` while nothing is reconstructed, `replayed` while the staged rounds are still being consumed, and
-`complete` once every round of the range has been consumed in order. It is a reconstruction of the observer's history, not an execution of those
+`complete` once every round of the range has been consumed in order - consumed meaning the observer acknowledged it from its queue, in commit
+order, not that a round number has been passed. The store holds the observations above an unreconstructed gap back (`PendingObservations` stops
+at the round the reconstruction covers), so the observer cannot step over the rounds of a gap: its own state is never built on a hole, and
+`consumedThrough` cannot run ahead of what it actually saw. While the gap is open the queue keeps growing (that is what the chain committed);
+only the read is bounded. It is a reconstruction of the observer's history, not an execution of those
 blocks: `contiguousRound` stays where it was. The gap is written to the store, so it survives a restart and no later progress, adjacent or not, moves
 `contiguousRound` past it: a value below `round` should be read as "this root installed a peer's head; it did not replay what led there". The
 record is committed together with the head it describes, in one transaction, so a crash cannot leave a head durable without it: either both
@@ -157,7 +173,6 @@ prove that no observation was left out between the replay's start and the bounda
 terminates the replay at the state the boundary's own input record follows, and why the live gate compares a checkpoint-started root with a
 full-replay reference.
 
-`missing` and `backfilling` are the states that keep voting closed. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
 `missing` and `backfilling` are the states that keep voting closed. A root started with signer custody asks for the report at its exact committed head, derives it again at every new head, and opens its `duties` prerequisite only when `records`, `vr` and `custody` are all `reconstructed`; its `voting` object names the first prerequisite still missing. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
 
 ## Limitations of this release
@@ -181,4 +196,7 @@ full-replay reference.
   `contiguousRound` below `round`. What is reconstructed is the observer's input for them: the observed shard's certified block at each root
   round, replayed from a source that committed them, bounded below by the follower's last executed round and above by the installed head, and
   verified per round against its shard certificate (`--checkpoint-suffix-source`). So the duty can be accounted for while the execution gap
-  stays open; closing the gap itself still needs a source of committed ancestry the protocol does not have today.
+  stays open; closing the gap itself still needs a source of committed ancestry the protocol does not have today. The gap record carries the
+  epoch it starts in, which is what lets a later install name the first round it owes; a store written before that field existed has it only in
+  the observer's cursor, and a gap whose start cannot be named that way is reported rather than guessed (restore such a home from an import or
+  from a peer's state to reconstruct it).

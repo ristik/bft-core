@@ -251,13 +251,14 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		if err := retainCommittedPrepare(tx, meta, block); err != nil {
 			return err
 		}
+		belowEpoch := rootBlockEpochTx(tx, below)
 		if err := writeBlockTx(tx, block, data, true); err != nil {
 			return err
 		}
 		if below == 0 {
 			return nil
 		}
-		return mergeReplayGapTx(tx, below, block.GetRound())
+		return mergeReplayGapTx(tx, belowEpoch, below, block.GetRound())
 	})
 }
 

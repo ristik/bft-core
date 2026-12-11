@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -35,17 +36,44 @@ type suffixObservationSource struct {
 	client *http.Client
 }
 
-func (s suffixObservationSource) Name() string { return s.url }
+func (s suffixObservationSource) Name() string { return redactURL(s.url) }
+
+// excerpt is a source's own error text, shortened and stripped of control characters: it goes into the status endpoint and the log, and it is
+// the one part of an answer that is not this root's.
+func excerpt(msg []byte) string {
+	const limit = 200
+	text := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(string(msg)))
+	if len(text) > limit {
+		return text[:limit] + "..."
+	}
+	return text
+}
+
+// redactURL is a source's locator without its userinfo: an operator RPC URL may carry credentials, and the status endpoint is read by
+// whoever can reach the local listener.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = url.User("redacted")
+	return u.String()
+}
 
 // SuffixObservations asks the root for one range and returns the set it served, validated as a replay input set. The judgement against this
 // root's own positions and certificates is the manager's.
-func (s suffixObservationSource) SuffixObservations(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+func (s suffixObservationSource) SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
 	var out storage.ReplayInputs
 	body, err := json.Marshal(checkpointObservationsRequest{FromEpoch: fromEpoch, FromRound: fromRound, ToEpoch: toEpoch, ToRound: toRound})
 	if err != nil {
 		return out, err
 	}
-	req, err := http.NewRequest(http.MethodPost, strings.TrimSuffix(s.url, "/")+"/api/v1/checkpoint/observations", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(s.url, "/")+"/api/v1/checkpoint/observations", bytes.NewReader(body))
 	if err != nil {
 		return out, err
 	}
@@ -57,7 +85,7 @@ func (s suffixObservationSource) SuffixObservations(fromEpoch, fromRound, toEpoc
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return out, fmt.Errorf("%s: %s: %s", s.url, resp.Status, strings.TrimSpace(string(msg)))
+		return out, fmt.Errorf("%s: %s: %s", redactURL(s.url), resp.Status, excerpt(msg))
 	}
 	var answer checkpointObservationsResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&answer); err != nil {
@@ -89,7 +117,11 @@ func (s suffixObservationSource) SuffixObservations(fromEpoch, fromRound, toEpoc
 // suffixSourcesOf builds the sources from operator RPC URLs. Each must be an http(s) URL; a malformed one is refused at startup rather than
 // at the moment a jump needs it.
 func suffixSourcesOf(urls []string) ([]consensus.SuffixSource, error) {
-	client := &http.Client{Timeout: suffixExportTimeout}
+	// Redirects are not followed: a source is a locator this operator configured, and a redirect would let it point the follower (and the
+	// certificate-shaped bytes it reads) at a host nobody named here.
+	client := &http.Client{Timeout: suffixExportTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	sources := make([]consensus.SuffixSource, 0, len(urls))
 	for _, raw := range urls {
 		if strings.TrimSpace(raw) == "" {

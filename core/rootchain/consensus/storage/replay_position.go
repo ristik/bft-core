@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -26,28 +27,71 @@ Gaps counts how often the store has jumped. Below is the lowest position the
 first jump left unexecuted, so it never moves.
 */
 type CheckpointReplayGap struct {
-	_     struct{} `cbor:",toarray"`
-	Below uint64   // the round the first jump left unexecuted from; never moves
-	Round uint64   // the highest round a jump installed
-	Gaps  uint64   // how many times the store has jumped
-	Last  uint64   // the round the most recent jump stood at, so a repeated install counts once
+	_          struct{} `cbor:",toarray"`
+	Below      uint64   // the round the first jump left unexecuted from; never moves
+	Round      uint64   // the highest round a jump installed
+	Gaps       uint64   // how many times the store has jumped
+	Last       uint64   // the round the most recent jump stood at, so a repeated install counts once
+	BelowEpoch uint64   // the epoch Below was committed in, so a retry can name the range's start; zero for a record written before it
 }
 
 // MergeCheckpointReplayGap returns the record after an install of Round over blocks the store did not execute, where Below is the round it
 // stood at. Installing the round immediately above Below is contiguous progress and changes nothing; once a gap is recorded a later adjacent
 // install does not clear it, and the first unexecuted round is the one that stays named. The bolt store and a store that keeps no record both
 // use this, so a report does not depend on where the store lives.
-func MergeCheckpointReplayGap(prior *CheckpointReplayGap, below, round uint64) *CheckpointReplayGap {
+func MergeCheckpointReplayGap(prior *CheckpointReplayGap, belowEpoch, below, round uint64) *CheckpointReplayGap {
 	if round <= below+1 {
 		return prior
 	}
 	if prior == nil {
-		return &CheckpointReplayGap{Below: below, Round: round, Gaps: 1, Last: below}
+		return &CheckpointReplayGap{Below: below, Round: round, Gaps: 1, Last: below, BelowEpoch: belowEpoch}
 	}
 	if prior.Last == below && prior.Round >= round {
 		return prior
 	}
-	return &CheckpointReplayGap{Below: prior.Below, Round: max(prior.Round, round), Gaps: prior.Gaps + 1, Last: below}
+	return &CheckpointReplayGap{Below: prior.Below, Round: max(prior.Round, round), Gaps: prior.Gaps + 1, Last: below, BelowEpoch: prior.BelowEpoch}
+}
+
+// decodeReplayGap reads a recorded gap, including one written before the record named its epoch: those are the same four fields in the same
+// order, so a shorter array decodes into them and the epoch stays zero ("not recorded"). A store that cannot name the epoch of its first
+// unexecuted round cannot retry the range from its start, and says so instead of guessing one.
+func decodeReplayGap(raw []byte) (*CheckpointReplayGap, error) {
+	var gap CheckpointReplayGap
+	if err := types.Cbor.Unmarshal(raw, &gap); err == nil {
+		return &gap, nil
+	}
+	var legacy struct {
+		_     struct{} `cbor:",toarray"`
+		Below uint64
+		Round uint64
+		Gaps  uint64
+		Last  uint64
+	}
+	if err := types.Cbor.Unmarshal(raw, &legacy); err != nil {
+		return nil, fmt.Errorf("reading the recorded replay gap: %w", err)
+	}
+	return &CheckpointReplayGap{Below: legacy.Below, Round: legacy.Round, Gaps: legacy.Gaps, Last: legacy.Last}, nil
+}
+
+// rootBlockEpochTx is the epoch of the block this store stands at, read before the install prunes it: the epoch a gap recorded at that round
+// is retried from. Zero when the store holds no block at that round (a genesis or handoff install, or a pruned head).
+func rootBlockEpochTx(tx *bbolt.Tx, round uint64) uint64 {
+	b := tx.Bucket(bucketBlocks)
+	if b == nil {
+		return 0
+	}
+	raw := b.Get(binary.BigEndian.AppendUint64(nil, round))
+	if raw == nil {
+		return 0
+	}
+	var block ExecutedBlock
+	if err := types.Cbor.Unmarshal(raw, &block); err != nil {
+		return 0
+	}
+	if block.BlockData == nil {
+		return 0
+	}
+	return block.BlockData.Epoch
 }
 
 // RecordCheckpointReplayGap records a recovery that installed Round over blocks this store did not execute, where Below is the round it stood
@@ -59,7 +103,7 @@ func (db BoltDB) RecordCheckpointReplayGap(below, round uint64) (*CheckpointRepl
 	}
 	var out *CheckpointReplayGap
 	err := db.db.Update(func(tx *bbolt.Tx) error {
-		gap, err := mergeReplayGapTxResult(tx, below, round)
+		gap, err := mergeReplayGapTxResult(tx, rootBlockEpochTx(tx, below), below, round)
 		if err != nil {
 			return err
 		}
@@ -74,12 +118,12 @@ func (db BoltDB) RecordCheckpointReplayGap(below, round uint64) (*CheckpointRepl
 var replayGapFault func() error
 
 // mergeReplayGapTx merges the position into the same transaction as the root block.
-func mergeReplayGapTx(tx *bbolt.Tx, below, round uint64) error {
-	_, err := mergeReplayGapTxResult(tx, below, round)
+func mergeReplayGapTx(tx *bbolt.Tx, belowEpoch, below, round uint64) error {
+	_, err := mergeReplayGapTxResult(tx, belowEpoch, below, round)
 	return err
 }
 
-func mergeReplayGapTxResult(tx *bbolt.Tx, below, round uint64) (*CheckpointReplayGap, error) {
+func mergeReplayGapTxResult(tx *bbolt.Tx, belowEpoch, below, round uint64) (*CheckpointReplayGap, error) {
 	if round <= below+1 {
 		return nil, nil
 	}
@@ -94,13 +138,15 @@ func mergeReplayGapTxResult(tx *bbolt.Tx, below, round uint64) (*CheckpointRepla
 	}
 	var prior *CheckpointReplayGap
 	if raw := b.Get(replayPositionKey); raw != nil {
-		var recorded CheckpointReplayGap
-		if err := types.Cbor.Unmarshal(raw, &recorded); err != nil {
-			return nil, fmt.Errorf("reading the recorded replay gap: %w", err)
+		recorded, err := decodeReplayGap(raw)
+		if err != nil {
+			return nil, err
 		}
-		prior = &recorded
+		prior = recorded
 	}
-	gap := MergeCheckpointReplayGap(prior, below, round)
+	// belowEpoch is the epoch the store stood in when it jumped, read from the head at Below before the install pruned it: a retry can only
+	// name the range's start with it.
+	gap := MergeCheckpointReplayGap(prior, belowEpoch, below, round)
 	if gap == nil {
 		return nil, nil
 	}
@@ -131,11 +177,11 @@ func (db BoltDB) ReadCheckpointReplayGap() (*CheckpointReplayGap, error) {
 		if raw == nil {
 			return nil
 		}
-		var gap CheckpointReplayGap
-		if err := types.Cbor.Unmarshal(raw, &gap); err != nil {
-			return fmt.Errorf("reading the recorded replay gap: %w", err)
+		gap, err := decodeReplayGap(raw)
+		if err != nil {
+			return err
 		}
-		out = &gap
+		out = gap
 		return nil
 	})
 	return out, err

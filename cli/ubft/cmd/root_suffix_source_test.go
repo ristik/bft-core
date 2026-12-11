@@ -3,6 +3,7 @@ package cmd
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -47,7 +48,7 @@ func TestSuffixSourceReadsTheExportOfOneRange(t *testing.T) {
 		asked = [4]uint64{fromEpoch, fromRound, toEpoch, toRound}
 		return set, nil
 	})
-	got, err := source.SuffixObservations(2, 448, 2, 449)
+	got, err := source.SuffixObservations(t.Context(), 2, 448, 2, 449)
 	require.NoError(t, err)
 	require.Equal(t, [4]uint64{2, 448, 2, 449}, asked, "exactly the range the jump left unexecuted")
 	require.Equal(t, set.Round, got.Round)
@@ -70,7 +71,7 @@ func TestSuffixSourceRefusesAnAnswerThatMismatchesItsObject(t *testing.T) {
 		}(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := suffixRPC(t, func(_, _, _, _ uint64) (storage.ReplayInputs, error) { return set, nil }).SuffixObservations(2, 448, 2, 449)
+			_, err := suffixRPC(t, func(_, _, _, _ uint64) (storage.ReplayInputs, error) { return set, nil }).SuffixObservations(t.Context(), 2, 448, 2, 449)
 			require.Error(t, err)
 		})
 	}
@@ -83,7 +84,7 @@ func TestSuffixSourceRefusesAnUnprovedSet(t *testing.T) {
 	unproved.Proof = nil
 	set := storage.ReplayInputs{Epoch: 2, Round: 449, Inputs: []storage.ObservationInput{{RootEpoch: 2, RootRound: 448, ParentRound: 447,
 		BlockHash: [32]byte{9}, StateRoot: [32]byte{8}, ShardRound: 1}, unproved}}
-	_, err := suffixRPC(t, func(_, _, _, _ uint64) (storage.ReplayInputs, error) { return set, nil }).SuffixObservations(2, 448, 2, 449)
+	_, err := suffixRPC(t, func(_, _, _, _ uint64) (storage.ReplayInputs, error) { return set, nil }).SuffixObservations(t.Context(), 2, 448, 2, 449)
 	require.ErrorIs(t, err, storage.ErrObservationUnproven)
 }
 
@@ -92,7 +93,7 @@ func TestSuffixSourceReportsTheSourcesRefusal(t *testing.T) {
 	_, err := suffixRPC(t, func(_, _, _, _ uint64) (storage.ReplayInputs, error) {
 		return storage.ReplayInputs{}, storage.ErrObservationHistory
 	}).
-		SuffixObservations(2, 448, 2, 449)
+		SuffixObservations(t.Context(), 2, 448, 2, 449)
 	require.ErrorContains(t, err, "the store does not retain that observation history")
 }
 
@@ -119,4 +120,45 @@ func TestSuffixSourcesComeFromOperatorRPCURLs(t *testing.T) {
 	require.Error(t, err)
 	_, err = checkSuffixSources([]string{""})
 	require.Error(t, err, "a list that names no source is refused rather than silently empty")
+}
+
+// A source is a locator this operator configured: a redirect is not followed, because it would let the source point the follower at a host nobody
+// named, and a refusal's text and URL are what the local status endpoint and the log show, so credentials in the URL are stripped and a long
+// answer is cut.
+func TestSuffixSourceDoesNotFollowRedirectsAndRedactsItsLocator(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "this should never be reached", http.StatusTeapot)
+	}))
+	t.Cleanup(target.Close)
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirector.Close)
+
+	sources, err := suffixSourcesOf([]string{redirector.URL})
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	plain := sources[0].(suffixObservationSource)
+	_, err = plain.SuffixObservations(t.Context(), 2, 448, 2, 449)
+	require.ErrorContains(t, err, "307")
+
+	sources, err = suffixSourcesOf([]string{"http://operator:secret@" + redirector.Listener.Addr().String()})
+	require.NoError(t, err)
+	withCredentials := sources[0].(suffixObservationSource)
+	require.NotContains(t, withCredentials.Name(), "secret")
+	require.Contains(t, withCredentials.Name(), "redacted")
+	_, err = withCredentials.SuffixObservations(t.Context(), 2, 448, 2, 449)
+	require.NotContains(t, err.Error(), "secret", "the status endpoint must not carry the source's credentials")
+
+	long := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(strings.Repeat("x", 4096)))
+	})
+	noisy := httptest.NewServer(long)
+	t.Cleanup(noisy.Close)
+	sources, err = suffixSourcesOf([]string{noisy.URL})
+	require.NoError(t, err)
+	_, err = sources[0].(suffixObservationSource).SuffixObservations(t.Context(), 2, 448, 2, 449)
+	require.Error(t, err)
+	require.Less(t, len(err.Error()), 400, "an answer's error text is an excerpt, not the whole body")
 }

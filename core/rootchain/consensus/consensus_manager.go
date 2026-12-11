@@ -114,11 +114,18 @@ type (
 		// duties derives the gate's duty report in the background, one committed head at a time; nil without custody (or with a test's own)
 		duties *dutyDeriver
 		follow checkpointFollow
-		// backfillMu guards the suffix sources and the outcome of the last reconstruction attempt; the sources are fixed at startup, the
-		// outcome is local (it is what the status endpoint reports, never a durable claim).
+		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the sources are fixed
+		// at startup, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
+		// first round it owes on the next install, backing off so an unreachable source costs one attempt per interval.
 		backfillMu      sync.Mutex
 		backfillSources []SuffixSource
 		backfillErr     string
+		backfillTries   int
+		backfillNext    time.Time
+		// backfillWork is the newest reconstruction the worker has not started, and backfillRunning says the worker is alive: the commit path
+		// only hands work over, so no fetch, judgement or staging runs on the consensus loop.
+		backfillWork    *backfillItem
+		backfillRunning bool
 		// dutiesMu guards custodyFacts and custodyProver, the certified EVM proof the checkpoint-started root reconciles its custody duty
 		// against and the reader that produces it.
 		dutiesMu           sync.Mutex
@@ -2552,15 +2559,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	// The round this store stands at before the head replaces it: the head's install commits it together with the fact that a head above
 	// below+1 was reached over rounds this store never executed, so a crash cannot separate the two and a restart cannot claim a jump was
 	// replayed. A failed write writes neither, and the recovery fails closed.
-	epoch, below := x.blockStore().CommittedPosition()
-	// A checkpoint follower that was carried over committed rounds reconstructs the observer's history for them before the head replaces the
-	// store: the rounds are still behind this root's acknowledged position, so the replay can be staged in the order the observer consumes it.
-	// A failed reconstruction stages nothing and does not stop the install: the duty stays backfilling on the gap, with the reason reported.
-	if x.IsCheckpointFollower() {
-		if err := x.backfillSuffix(ctx, epoch, below, rsp.CommittedHead); err != nil {
-			x.log.WarnContext(ctx, "recovery: the rounds this commit QC carried the follower over are not reconstructed", logger.Error(err))
-		}
-	}
+	_, below := x.blockStore().CommittedPosition()
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
 		blockStore, err = x.blockStore().NewFromAnchorStateAt(rsp.CommittedHead, below)
 	} else {
@@ -2629,6 +2628,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	x.storeRef.Store(blockStore)
 	x.irReqVerifier = reqVerifier
 	x.t2Timeouts = t2TimeoutGen
+	// A checkpoint follower that was carried over committed rounds reconstructs the observer's history for them. The install is in place at this
+	// point, so the range is bounded by what this root has now committed, and naming it costs nothing: the fetch, the certificate checks and the
+	// staging happen in the worker, and the observer's queue holds back the rounds above the gap's start until they are reconstructed
+	// (observationReachTx), so the order the head arrived in cannot make its history wrong.
+	installedEpoch, installedRound := blockStore.CommittedPosition()
+	x.requestBackfill(installedEpoch, installedRound, rsp.CommittedHead)
 	x.observeVR() // a recovered root re-learns its committed opening now
 	// nothing derived from the request history before the recovery is served after it without being derived again
 	if inv, ok := reqVerifier.RequestHistory().(interface{ Invalidate() }); ok {

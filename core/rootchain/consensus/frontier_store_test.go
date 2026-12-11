@@ -93,11 +93,45 @@ func TestFrontierProxyForwardsEveryHandoffMethodOfTheStore(t *testing.T) {
 	real, proxy := reflect.TypeOf(storage.BoltDB{}), reflect.TypeOf(&frontierPersistentStore{})
 	for i := 0; i < real.NumMethod(); i++ {
 		name := real.Method(i).Name
-		if !strings.Contains(name, "Handoff") && !strings.Contains(name, "NetworkProfile") {
+		if !strings.Contains(name, "Handoff") && !strings.Contains(name, "NetworkProfile") && !forwardedByAssertion(name) {
 			continue
 		}
 		_, ok := proxy.MethodByName(name)
 		require.Truef(t, ok, "frontierPersistentStore does not forward %s", name)
+	}
+}
+
+// forwardedByAssertion names the methods the consensus code reaches through an interface assertion on the store (`x.(interface{ M(...) })`):
+// the observation queue, the replay export the archive and the suffix backfill read, and the atomic staging of a reconstruction.
+func forwardedByAssertion(name string) bool {
+	switch name {
+	case "PendingObservations", "AckObservation", "ObservationHistory", "StageSuffixReplay", "SuffixReplay", "ObservationCursor":
+		return true
+	}
+	return false
+}
+
+// A forwarder is only a forwarder if its signature is the one it forwards. An assertion of the shape `x.(interface{ M(epoch, round) })` fails
+// silently on a store wrapped by this proxy when the proxy's M takes the arguments the real store took two commits ago: the capability then
+// looks absent at runtime, and every caller reports it as unavailability (the suffix backfill as ErrNoAtomicObservationCommit, the export as
+// "the store retains no observation history"). Comparing the signatures catches the drift at test time instead (review #1591b P2-3).
+func TestFrontierProxySignaturesMatchTheStoreItForwards(t *testing.T) {
+	real, proxy := reflect.TypeOf(storage.BoltDB{}), reflect.TypeOf(&frontierPersistentStore{})
+	for i := 0; i < real.NumMethod(); i++ {
+		m, ok := proxy.MethodByName(real.Method(i).Name)
+		if !ok {
+			continue
+		}
+		mine := real.Method(i).Type
+		require.Equalf(t, mine.IsVariadic(), m.Type.IsVariadic(), "frontierPersistentStore.%s variadic", m.Name)
+		require.Equalf(t, mine.NumIn(), m.Type.NumIn(), "frontierPersistentStore.%s argument count", m.Name)
+		for a := 1; a < mine.NumIn(); a++ {
+			require.Equalf(t, mine.In(a), m.Type.In(a), "frontierPersistentStore.%s argument %d", m.Name, a)
+		}
+		require.Equalf(t, mine.NumOut(), m.Type.NumOut(), "frontierPersistentStore.%s result count", m.Name)
+		for r := 0; r < mine.NumOut(); r++ {
+			require.Equalf(t, mine.Out(r), m.Type.Out(r), "frontierPersistentStore.%s result %d", m.Name, r)
+		}
 	}
 }
 

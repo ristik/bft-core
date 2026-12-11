@@ -5,7 +5,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"go.etcd.io/bbolt"
+
 	"github.com/stretchr/testify/require"
+
+	basetypes "github.com/unicitynetwork/bft-go-base/types"
 
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 )
@@ -22,6 +26,150 @@ func suffixStore(t *testing.T, below, round uint64) (BoltDB, *BlockStore) {
 		require.NoError(t, err)
 	}
 	return db, &BlockStore{storage: db, log: slog.New(slog.DiscardHandler)}
+}
+
+// The range an install owes is decided by what the reconstruction covers and by the gap, never by the round the install stands at: a failed
+// attempt is retried whole, and a head handed over one round at a time owes the same range as a jump.
+func TestOwedReplayNamesTheRangeAReconstructionStillOwes(t *testing.T) {
+	gap := &CheckpointReplayGap{Below: 41, Round: 200, Gaps: 1, Last: 41, BelowEpoch: 2}
+	for _, tc := range []struct {
+		name    string
+		replay  *SuffixReplay
+		gap     *CheckpointReplayGap
+		gapEp   uint64
+		below   uint64
+		headEp  uint64
+		head    uint64
+		owed    bool
+		want    SuffixRange
+		because string
+	}{
+		{
+			name: "a first attempt failed: the whole gap is owed, from its start",
+			gap:  gap, gapEp: 2, below: 200, headEp: 2, head: 260, owed: true,
+			want:    SuffixRange{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 260},
+			because: "a failed attempt leaves the record where it was, so the next install retries the rounds it still owes",
+		},
+		{
+			name: "a first attempt failed and the head is one round above the last install: the gap is still owed",
+			gap:  gap, gapEp: 2, below: 200, headEp: 2, head: 201, owed: true,
+			want:    SuffixRange{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 201},
+			because: "an adjacent install above an unreconstructed gap does not account for the rounds below it",
+		},
+		{
+			name:   "a reconstruction continues the gap: only what lies above it is owed",
+			replay: &SuffixReplay{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 240}, gap: gap, gapEp: 2, below: 240, headEp: 2, head: 300, owed: true,
+			want: SuffixRange{BelowEpoch: 2, Below: 240, ToEpoch: 2, To: 300},
+		},
+		{
+			name:   "a round installed one at a time above the reconstruction is owed again",
+			replay: &SuffixReplay{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 240}, gap: gap, gapEp: 2, below: 240, headEp: 2, head: 241, owed: true,
+			want: SuffixRange{BelowEpoch: 2, Below: 240, ToEpoch: 2, To: 241},
+		},
+		{
+			name:   "a reconstruction that reaches the head owes nothing",
+			replay: &SuffixReplay{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 240}, gap: gap, gapEp: 2, below: 240, headEp: 2, head: 240,
+		},
+		{
+			name:   "a reconstruction that starts above the gap does not account for the rounds below it",
+			replay: &SuffixReplay{BelowEpoch: 2, Below: 150, ToEpoch: 2, To: 240}, gap: gap, gapEp: 2, below: 240, headEp: 2, head: 260, owed: true,
+			want: SuffixRange{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 260},
+		},
+		{
+			name: "a gap whose epoch was not recorded is reported, not guessed",
+			gap:  gap, gapEp: 0, below: 200, headEp: 2, head: 260,
+		},
+		{
+			name: "a gap that starts in an earlier epoch is reconstructed from that epoch",
+			gap:  &CheckpointReplayGap{Below: 41, Round: 200, Gaps: 1, Last: 41, BelowEpoch: 1}, gapEp: 1, below: 200, headEp: 3, head: 260, owed: true,
+			want: SuffixRange{BelowEpoch: 1, Below: 41, ToEpoch: 3, To: 260},
+		},
+		{
+			name:  "an adjacent install with no gap owes nothing",
+			below: 41, headEp: 2, head: 42,
+		},
+		{
+			name:  "a jump whose gap is not recorded owes from the round this store stands at",
+			below: 41, headEp: 2, head: 60, owed: true,
+			want: SuffixRange{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 60},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, owed := OwedReplay(tc.replay, tc.gap, tc.gapEp, 2, tc.below, tc.headEp, tc.head)
+			require.Equal(t, tc.owed, owed, tc.because)
+			require.Equal(t, tc.want, got, tc.because)
+		})
+	}
+}
+
+// The observer may consume only up to what a certified reconstruction covers: the head an install queues above an unreconstructed gap is held
+// back, so the derived history is never built on a hole, and the rounds are released in order once a replay covers them (review #1591b P1-2).
+func TestTheObserverConsumesOnlyUpToTheReconstructedRange(t *testing.T) {
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	head := mockExecutedBlock(41, 42)
+	head.BlockData.Epoch = 2
+	head.CommitQc = head.BlockData.Qc
+	require.NoError(t, db.WriteBlock(&head, true))
+	_, err = db.RecordCheckpointReplayGap(41, 60)
+	require.NoError(t, err)
+	// The installs that jumped queued their own heads: rounds above a gap nothing has reconstructed.
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
+		return appendObservationsTx(tx.Bucket(bucketMetadata), []ObservationInput{observation(2, 45), observation(2, 60)})
+	}))
+	pending, cursor, err := db.PendingObservations(16)
+	require.NoError(t, err)
+	require.Empty(t, pending, "the observer may not step over the rounds of an unreconstructed gap")
+	require.False(t, cursor.Set)
+
+	// A reconstruction that covers through round 45 releases those rounds, and only those: the head at 60 still lies above what is covered.
+	_, err = db.StageSuffixReplay(2, 41, 2, 45, replaySet(2, 42, 45))
+	require.NoError(t, err)
+	pending, _, err = db.PendingObservations(16)
+	require.NoError(t, err)
+	require.Equal(t, replaySet(2, 42, 45), pending, "the reconstructed rounds come first, in commit order")
+
+	// Covering the rest releases the head the install queued, and the range is whole.
+	_, err = db.StageSuffixReplay(2, 45, 2, 60, replaySet(2, 46, 60))
+	require.NoError(t, err)
+	pending, _, err = db.PendingObservations(64)
+	require.NoError(t, err)
+	require.Len(t, pending, 19, "every round of the gap, then the head the install queued above it")
+	require.EqualValues(t, 42, pending[0].RootRound)
+	require.EqualValues(t, 60, pending[len(pending)-1].RootRound)
+	for i := 1; i < len(pending); i++ {
+		require.EqualValues(t, pending[i-1].RootRound+1, pending[i].RootRound, "the history has no hole")
+	}
+}
+
+// A gap keeps the epoch it started in, once, and the record read back from disk names it: it is the only way a later install can name the
+// first round it owes.
+func TestTheRecordedGapKeepsTheEpochItStartedIn(t *testing.T) {
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	head := mockExecutedBlock(41, 42)
+	head.BlockData.Epoch = 2
+	head.CommitQc = head.BlockData.Qc
+	require.NoError(t, db.WriteBlock(&head, true))
+	gap, err := db.RecordCheckpointReplayGap(41, 200)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), gap.BelowEpoch, "the epoch of the round the store stood at, read before the install pruned it")
+
+	// A second jump keeps the epoch the gap started in, however far the epoch of the install that records it has moved.
+	gap, err = db.RecordCheckpointReplayGap(200, 300)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), gap.BelowEpoch)
+
+	// A record written before the gap named its epoch decodes into the same four fields, with the epoch left unrecorded.
+	raw, err := basetypes.Cbor.Marshal([]uint64{41, 200, 1, 41})
+	require.NoError(t, err)
+	decoded, err := decodeReplayGap(raw)
+	require.NoError(t, err)
+	require.Equal(t, &CheckpointReplayGap{Below: 41, Round: 200, Gaps: 1, Last: 41}, decoded)
 }
 
 func replaySet(epoch, from, to uint64) []ObservationInput {

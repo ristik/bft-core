@@ -37,6 +37,13 @@ type SuffixReplay struct {
 	ToEpoch, To       uint64   // the last position the replay covers: the head the jump installed, or the head of the install that continued it
 }
 
+// SuffixRange is a range of rounds to reconstruct, (BelowEpoch, Below] .. (ToEpoch, To], both ends inclusive at To: the observer's history
+// for the rounds after Below, up to and including To.
+type SuffixRange struct {
+	BelowEpoch, Below uint64
+	ToEpoch, To       uint64
+}
+
 var keySuffixReplay = []byte("checkpoint/suffix-replay")
 
 // ErrSuffixReplay is the refusal of a reconstruction that does not name the range it covers.
@@ -66,6 +73,36 @@ func recordSuffixReplayTx(meta *bbolt.Bucket, rec SuffixReplay) error {
 		return err
 	}
 	return meta.Put(keySuffixReplay, raw)
+}
+
+// OwedReplay names the range this store still owes the observer: from the round after the reconstruction covers, or after the round the gap
+// starts at when no reconstruction continues it, up to the head an install is about to commit. gapEpoch is the epoch gap.Below was committed
+// in, which the caller resolves (a gap recorded before it named the epoch has it only in the observer's cursor); zero means the start of the
+// range cannot be named and nothing is owed, rather than guessed.
+//
+// The range is decided from the reconstruction, never from the last installed round: a failed attempt leaves the record where it was, so the
+// next install retries the whole range still owed instead of skipping the rounds the failure left behind. A gap nothing has reconstructed is
+// owed in full on every install, whether a jump or a head one round above the last installed one is what hands it over, because the rounds
+// between the gap and the head are the observer's history either way. A round installed one at a time above what a reconstruction covers is
+// owed again for the same reason.
+func OwedReplay(replay *SuffixReplay, gap *CheckpointReplayGap, gapEpoch, belowEpoch, below, headEpoch, headRound uint64) (SuffixRange, bool) {
+	fromEpoch, from := belowEpoch, below+1
+	switch {
+	case replay != nil && (gap == nil || replay.Below == gap.Below):
+		fromEpoch, from = replay.ToEpoch, replay.To+1
+	case gap != nil:
+		if gapEpoch == 0 {
+			return SuffixRange{}, false
+		}
+		fromEpoch, from = gapEpoch, gap.Below+1
+	case headRound <= below+1:
+		// No gap and an adjacent install: the round it installs is executed here, so nothing is owed.
+		return SuffixRange{}, false
+	}
+	if headEpoch < fromEpoch || (headEpoch == fromEpoch && headRound < from) {
+		return SuffixRange{}, false
+	}
+	return SuffixRange{BelowEpoch: fromEpoch, Below: from - 1, ToEpoch: headEpoch, To: headRound}, true
 }
 
 func readSuffixReplay(meta *bbolt.Bucket) (*SuffixReplay, error) {

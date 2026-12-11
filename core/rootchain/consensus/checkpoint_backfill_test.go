@@ -1,7 +1,9 @@
 package consensus
 
 import (
+	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,7 +44,7 @@ type suffixClusterSource struct {
 
 func (s suffixClusterSource) Name() string { return "cluster" }
 
-func (s suffixClusterSource) SuffixObservations(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+func (s suffixClusterSource) SuffixObservations(_ context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
 	if s.fail != nil {
 		return storage.ReplayInputs{}, s.fail
 	}
@@ -62,26 +64,50 @@ func (s suffixClusterSource) SuffixObservations(fromEpoch, fromRound, toEpoch, t
 type flakySource struct {
 	suffixClusterSource
 	fail atomic.Bool
+
+	mu    sync.Mutex
+	asked []suffixRange
 }
 
-func (s *flakySource) SuffixObservations(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+func (s *flakySource) SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	s.mu.Lock()
+	s.asked = append(s.asked, suffixRange{fromEpoch: fromEpoch, from: fromRound, toEpoch: toEpoch, to: toRound})
+	s.mu.Unlock()
 	if s.fail.Load() {
 		return storage.ReplayInputs{}, fmt.Errorf("%w: the source is not answering", storage.ErrObservationHistory)
 	}
-	return s.suffixClusterSource.SuffixObservations(fromEpoch, fromRound, toEpoch, toRound)
+	return s.suffixClusterSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
+}
+
+// asks is the ranges the source was asked for, oldest first.
+func (s *flakySource) asks() []suffixRange {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]suffixRange(nil), s.asked...)
 }
 
 // drainObservations consumes the follower's queue as the validator registry's coordinator does: in commit order, acknowledging each entry.
 // Without it nothing advances the observer's cursor, and the reconstruction of a jump could never be called consumed.
 func drainObservations(t *testing.T, cm *ConsensusManager) func() {
 	t.Helper()
-	stop := make(chan struct{})
+	stop, _ := drainObservationsRecording(t, cm)
+	return stop
+}
+
+// drainObservationsRecording is drainObservations that also keeps the acknowledged positions in order: the observer's history is only whole if
+// it consumed every round of the chain it claims to have seen, and a run of acknowledgements with a hole in it is exactly the false history the
+// duty gate must not accept.
+func drainObservationsRecording(t *testing.T, cm *ConsensusManager) (stop func(), acks func() []storage.ObservationID) {
+	t.Helper()
+	stopCh := make(chan struct{})
 	done := make(chan struct{})
+	var mu sync.Mutex
+	var seen []storage.ObservationID
 	go func() {
 		defer close(done)
 		for {
 			select {
-			case <-stop:
+			case <-stopCh:
 				return
 			default:
 			}
@@ -94,10 +120,17 @@ func drainObservations(t *testing.T, cm *ConsensusManager) func() {
 				if err := cm.blockStore().AckObservation(o.ID(), [32]byte{0x01}); err != nil {
 					break
 				}
+				mu.Lock()
+				seen = append(seen, o.ID())
+				mu.Unlock()
 			}
 		}
 	}()
-	return func() { close(stop); <-done }
+	return func() { close(stopCh); <-done }, func() []storage.ObservationID {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]storage.ObservationID(nil), seen...)
+	}
 }
 
 // backfillRun is the fixture a backfill test needs: a chain committing on the observed EVM shard, a boundary imported into a follower, and a
@@ -114,6 +147,14 @@ type backfillRun struct {
 
 // openBackfillFollower imports a boundary into a checkpoint follower of the running cluster, cuts it off from its peers and starts it.
 func openBackfillFollower(t *testing.T, c *rulesCluster, observed basetypes.PartitionShardID) *backfillRun {
+	t.Helper()
+	run, _ := openBackfillFollowerRecording(t, c, observed)
+	return run
+}
+
+// openBackfillFollowerRecording is openBackfillFollower that also reports the positions the follower's observer acknowledged, in order: what the
+// observer consumed is part of the claim a closed gap makes, so a test has to be able to read it.
+func openBackfillFollowerRecording(t *testing.T, c *rulesCluster, observed basetypes.PartitionShardID) (*backfillRun, func() []storage.ObservationID) {
 	t.Helper()
 	reference := c.roots[0]
 	c.run()
@@ -149,9 +190,9 @@ func openBackfillFollower(t *testing.T, c *rulesCluster, observed basetypes.Part
 		return false
 	}
 	c.runRoot(follower)
-	stopDrain := drainObservations(t, follower.cm)
+	stopDrain, acks := drainObservationsRecording(t, follower.cm)
 	t.Cleanup(func() { stopDrain(); follower.stop() })
-	return &backfillRun{cluster: c, follower: follower, key: observed, blocked: &blocked, signed: &signed, h: start, stopDrain: stopDrain}
+	return &backfillRun{cluster: c, follower: follower, key: observed, blocked: &blocked, signed: &signed, h: start, stopDrain: stopDrain}, acks
 }
 
 // letTheChainRunPast cuts the follower off from its peers, lets the reference commit past its position, and releases it: the next state the
@@ -284,7 +325,293 @@ func TestCheckpointFollowerRetriesTheRoundsAFailedAttemptOwed(t *testing.T) {
 	require.False(t, run.signed.Load())
 }
 
-// Without a source that can prove the range, the follower advances exactly as it did before: the jump is installed, the gap is reported by
+// A first attempt that fails leaves no record at all: the rounds the jump passed over are owed on every install that follows, whether a jump
+// or a head one round above the last install hands them over, and the source that comes back reconstructs the whole gap from its start.
+func TestCheckpointFollowerRetriesAGapNoAttemptCouldReconstruct(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
+	source.fail.Store(true)
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 8)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.BackfillAttempt != "" && st.Backfill != nil && st.Backfill.To > run.h+1
+	}, 60*time.Second, 20*time.Millisecond, "the first attempt fails and the head is installed anyway")
+	gapFrom := run.follower.cm.CheckpointStatus().Backfill.From
+	require.Equal(t, run.h+1, gapFrom, "the gap starts at the round after the last block the follower executed")
+	require.Zero(t, run.follower.cm.CheckpointStatus().Backfill.Replayed, "a failed first attempt records nothing")
+
+	// The chain keeps committing and the follower keeps installing heads above a gap nothing has reconstructed.
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.RecoveryJumps >= 2 && st.Backfill.State == "pending"
+	}, 60*time.Second, 20*time.Millisecond, "the follower installs more heads while the gap is unreconstructed")
+
+	// The source answers again: the next install retries the range from the gap's own start, not from the round it just installed.
+	source.fail.Store(false)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Replayed > 0 && st.Backfill.From == gapFrom
+	}, 90*time.Second, 20*time.Millisecond, "the retry reconstructs the gap from its first unexecuted round")
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete()
+	}, 60*time.Second, 20*time.Millisecond, "the reconstructed gap is consumed")
+	closed := run.follower.cm.CheckpointStatus()
+	require.Equal(t, gapFrom, closed.Backfill.From, "the reconstruction starts at the gap's first unexecuted round")
+	require.EqualValues(t, closed.Backfill.To, closed.Backfill.Replayed, "every owed round was reconstructed")
+	require.Empty(t, closed.BackfillAttempt, "the reason the first attempt failed is gone once one succeeded")
+	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// A source serves a bounded set - the replay's own bound, storage.MaxReplayInputs - so a gap deeper than one set is reconstructed in chunks, each
+// staged in order with the record advanced to its end. Without that, a gap of a few thousand rounds would be requested as one set that no source
+// can answer, and it would never close however long the follower ran.
+func TestCheckpointFollowerPagesAGapDeeperThanOneReplay(t *testing.T) {
+	full := backfillChunk
+	backfillChunk = 3
+	t.Cleanup(func() { backfillChunk = full })
+
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 8)
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete() && st.Backfill.Replayed == st.Backfill.To
+	}, 120*time.Second, 20*time.Millisecond, "the gap is reconstructed in chunks and consumed")
+	st := run.follower.cm.CheckpointStatus()
+	require.Equal(t, run.h+1, st.Backfill.From, "the first chunk starts at the gap's first unexecuted round")
+	require.Greater(t, st.Backfill.To-st.Backfill.From+1, uint64(6), "the gap is deeper than a couple of chunks")
+
+	// Every request covered at most one chunk, and each attempt's chunks ran on from the one before: the range was never requested as a whole.
+	asks := source.asks()
+	require.GreaterOrEqual(t, len(asks), 3, "the range was requested in chunks, not as one set")
+	served := make([]suffixRange, 0, len(asks))
+	for _, ask := range asks {
+		require.LessOrEqual(t, ask.to-ask.from+1, backfillChunk, "a request over one replay's bound is one no source can answer")
+		served = append(served, ask)
+	}
+	require.Equal(t, run.h+1, served[0].from)
+
+	// The store holds the whole range, round by round, and the record says it covers it.
+	history, err := run.follower.cm.blockStore().ObservationHistory(1, st.Backfill.From, st.Epoch, st.Backfill.To, storage.MaxReplayInputs)
+	require.NoError(t, err)
+	require.EqualValues(t, st.Backfill.To-st.Backfill.From+1, len(history))
+	for i := 1; i < len(history); i++ {
+		require.EqualValues(t, history[i-1].RootRound+1, history[i].RootRound)
+	}
+	require.Empty(t, run.follower.cm.CheckpointStatus().BackfillAttempt)
+}
+
+// blockingSource holds every request until released: it stands for a source that accepts the connection and answers slowly, which used to cost
+// the consensus loop its whole timeout before the head could be installed.
+type blockingSource struct {
+	suffixClusterSource
+	release chan struct{}
+	once    sync.Once
+	calls   atomic.Int64
+}
+
+func (s *blockingSource) SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	s.calls.Add(1)
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return storage.ReplayInputs{}, ctx.Err()
+	}
+	return s.suffixClusterSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
+}
+
+func (s *blockingSource) letGo() { s.once.Do(func() { close(s.release) }) }
+
+// The commit path never waits for a source: the range is named from what this root holds, and the fetch, the certificates and the staging happen
+// off it. A voting node stays responsive while a source is slow, black-holed or answering with a backlog (review #1591b P2-1).
+func TestTheCommitPathNeverWaitsForASuffixSource(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	source := &blockingSource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}, release: make(chan struct{})}
+	t.Cleanup(source.letGo)
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 8)
+	require.Eventually(t, func() bool {
+		return source.calls.Load() > 0
+	}, 60*time.Second, 20*time.Millisecond, "the worker asked the source for the gap")
+	// The head is installed and the follower keeps committing although the source has not answered yet: a fetch on the commit path would have
+	// held both.
+	require.Eventually(t, func() bool {
+		return run.follower.cm.CheckpointStatus().Round > run.h+1
+	}, 60*time.Second, 20*time.Millisecond, "the jump is installed while the source is still answering")
+	installed := run.follower.cm.CheckpointStatus()
+	require.Eventually(t, func() bool {
+		return run.follower.cm.CheckpointStatus().Round > installed.Round
+	}, 60*time.Second, 20*time.Millisecond, "the follower keeps committing while the source is still answering")
+	require.Greater(t, source.calls.Load(), int64(0), "the worker is holding the source's answer")
+	require.Zero(t, run.follower.cm.CheckpointStatus().Backfill.Replayed, "nothing is staged before the source answers")
+
+	// Released, the same source finishes the range.
+	source.letGo()
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete()
+	}, 60*time.Second, 20*time.Millisecond, "the range is reconstructed once the source answers")
+	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// A gap is closed for the duty only when the observer consumed every round of it. A head installed over an unreconstructed gap is not evidence
+// that the observer saw the rounds below it: acknowledging that head would build the observer's state on a hole and attribute a publication
+// first seen inside the hole to a later position, so the store holds the entries above the gap's start back until a certified replay covers the
+// range, and the range then goes through the queue in commit order like any other history.
+func TestCheckpointFollowerConsumesEveryRoundBeforeTheGapIsClosed(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run, acks := openBackfillFollowerRecording(t, c, observed)
+	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 8)
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete()
+	}, 60*time.Second, 20*time.Millisecond, "the first jump's range is reconstructed and consumed")
+	first := run.follower.cm.CheckpointStatus().Backfill.To
+
+	// The next jump's reconstruction fails: the head is installed over rounds nothing has reconstructed, and the observer must not consume it.
+	source.fail.Store(true)
+	run.letTheChainRunPast(t, 4)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.BackfillAttempt != "" && st.Backfill != nil && st.Backfill.To > first
+	}, 60*time.Second, 20*time.Millisecond, "the failed attempt is reported and the head is installed anyway")
+	failed := run.follower.cm.CheckpointStatus()
+	require.Equal(t, "replayed", failed.Backfill.State, "the rounds below the failed range are still accounted for")
+	require.EqualValues(t, first, failed.Backfill.Replayed)
+	require.False(t, failed.Backfill.Complete(), "the gap is not closed while the rounds above it are unconsumed")
+
+	// The source answers again: the range is reconstructed from where the record ends and consumed in order, and only then is it complete.
+	source.fail.Store(false)
+	run.letTheChainRunPast(t, 3)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Replayed > failed.Backfill.Replayed
+	}, 90*time.Second, 20*time.Millisecond, "the retry reconstructs the range the failed attempt owed")
+	// The chain keeps jumping the follower faster than the observer consumes, so the range is held once the retry staged it.
+	run.holdTheHead(t)
+	// Every round of the gap was consumed by the observer, once, in commit order, before the duty may call it complete: a completion that
+	// skipped the rounds between the failed attempt and the retry would show up here as a hole.
+	consumed := func(st CheckpointStatus, acked []storage.ObservationID) uint64 {
+		next := st.Backfill.From
+		for _, id := range acked {
+			if id.Epoch != st.Epoch || id.Round < st.Backfill.From || id.Round > st.Backfill.To {
+				continue
+			}
+			if id.Round != next {
+				return 0
+			}
+			next++
+		}
+		return next
+	}
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete() && st.Backfill.To > failed.Backfill.To &&
+			consumed(st, acks()) == st.Backfill.To+1
+	}, 90*time.Second, 20*time.Millisecond, "the range the failed attempt owed is reconstructed and consumed in order")
+	closed := run.follower.cm.CheckpointStatus()
+	require.EqualValues(t, closed.Backfill.To, closed.Backfill.Replayed)
+	require.Greater(t, closed.Backfill.To, failed.Backfill.To, "the record reached past the head the failed attempt installed")
+
+	// And over the whole run the observer never acknowledged a round above one it had not consumed: its history has no hole.
+	acked := acks()
+	for i := 1; i < len(acked); i++ {
+		prev, cur := acked[i-1], acked[i]
+		if cur.Epoch != prev.Epoch {
+			require.Greater(t, cur.Epoch, prev.Epoch, "the observer's positions move forward")
+			continue
+		}
+		require.Equal(t, prev.Round+1, cur.Round, "acknowledged %d after %d: the observer skipped a round", cur.Round, prev.Round)
+	}
+	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// A failed attempt followed by a second jump is retried from the gap's start, not from the round the second jump stood at: the rounds the
+// first jump passed over are what the observer is missing, and installing a head again does not reconstruct them.
+func TestCheckpointFollowerRetriesTheGapFromItsStartAfterASecondJump(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
+	source.fail.Store(true)
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 8)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.BackfillAttempt != "" && st.Backfill != nil && st.Backfill.To > run.h+1
+	}, 60*time.Second, 20*time.Millisecond, "the first attempt fails")
+	gapFrom := run.follower.cm.CheckpointStatus().Backfill.From
+	first := run.follower.cm.CheckpointStatus().Backfill.To
+
+	// A second jump, still with no source: the head is installed and the attempt is made for the gap as a whole.
+	run.letTheChainRunPast(t, 6)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill.To > first
+	}, 60*time.Second, 20*time.Millisecond, "the second jump is installed and recorded")
+	from := make([]uint64, 0, len(source.asks()))
+	for _, ask := range source.asks() {
+		from = append(from, ask.from)
+	}
+	require.Contains(t, from, gapFrom, "the second attempt covers the rounds from the gap's start, not from the head it stands at")
+	require.NotContains(t, from, first+1, "an attempt that starts after the last installed round leaves the gap behind")
+}
+
+// An unavailable source costs one attempt per backoff interval, not one per install: the follower keeps committing, stays pending on the whole
+// gap, and signs nothing.
+func TestCheckpointFollowerBacksOffAnUnavailableSource(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
+	source.fail.Store(true)
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 8)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.BackfillAttempt != "" && st.Backfill != nil && st.Backfill.To > run.h+1
+	}, 60*time.Second, 20*time.Millisecond, "the first attempt fails")
+
+	// The chain keeps committing: many heads are installed, and the reconstruction is attempted on the backoff, not on each one.
+	beforeIn, beforeJumps := len(source.asks()), run.follower.cm.CheckpointStatus().RecoveryJumps
+	require.Eventually(t, func() bool {
+		return run.follower.cm.CheckpointStatus().RecoveryJumps >= beforeJumps+4
+	}, 90*time.Second, 20*time.Millisecond, "the follower installs four more heads while the source is unavailable")
+	attempts := len(source.asks()) - beforeIn
+	require.LessOrEqual(t, attempts, 4, "the attempts back off (1 s, 2 s, 4 s, ...), so four installs are not four attempts")
+	require.GreaterOrEqual(t, attempts, 1, "an unavailable source is still retried")
+
+	st := run.follower.cm.CheckpointStatus()
+	require.Equal(t, "pending", st.Backfill.State, "nothing was reconstructed")
+	require.EqualValues(t, run.h+1, st.Backfill.From)
+	require.Zero(t, st.Backfill.Replayed)
+	require.NotEmpty(t, st.BackfillAttempt)
+	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// Without a source that can prove the range, the follower advances exactly as it did before// Without a source that can prove the range, the follower advances exactly as it did before// Without a source that can prove the range, the follower advances exactly as it did before: the jump is installed, the gap is reported by
 // range with the reason, and nothing is ever put in the observer's queue that the chain did not certify.
 func TestCheckpointFollowerReportsTheGapWhenNoSourceCanProveIt(t *testing.T) {
 	for name, source := range map[string]SuffixSource{
@@ -326,7 +653,7 @@ type suffixWrongRange struct{}
 
 func (suffixWrongRange) Name() string { return "shifted" }
 
-func (suffixWrongRange) SuffixObservations(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+func (suffixWrongRange) SuffixObservations(_ context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
 	set := storage.ReplayInputs{Epoch: toEpoch, Round: toRound + 1}
 	for round := fromRound + 1; round <= toRound+1; round++ {
 		set.Inputs = append(set.Inputs, storage.ObservationInput{RootEpoch: fromEpoch, RootRound: round, ParentRound: round - 1,

@@ -34,7 +34,7 @@ type unverifiedReplayStore interface {
 // suffixReplayStore is the atomic staging of a checkpoint follower's suffix backfill: the observations of the rounds a jump passed over,
 // written together with the record that says so.
 type suffixReplayStore interface {
-	StageSuffixReplay(below, to uint64, in []storage.ObservationInput) (int, error)
+	StageSuffixReplay(belowEpoch, below, toEpoch, to uint64, in []storage.ObservationInput) (int, error)
 	SuffixReplay() (*storage.SuffixReplay, error)
 }
 
@@ -462,12 +462,12 @@ func (s *frontierPersistentStore) ObservationHistory(fromEpoch, fromRound, toEpo
 
 // StageSuffixReplay and SuffixReplay forward the atomic staging of a suffix backfill and the record it writes: a checkpoint follower's
 // reconstruction of the rounds a QC jump passed over goes through the same store every commit does.
-func (s *frontierPersistentStore) StageSuffixReplay(below, to uint64, in []storage.ObservationInput) (int, error) {
+func (s *frontierPersistentStore) StageSuffixReplay(belowEpoch, below, toEpoch, to uint64, in []storage.ObservationInput) (int, error) {
 	stager, ok := s.PersistentStore.(suffixReplayStore)
 	if !ok {
 		return 0, storage.ErrNoAtomicObservationCommit
 	}
-	return stager.StageSuffixReplay(below, to, in)
+	return stager.StageSuffixReplay(belowEpoch, below, toEpoch, to, in)
 }
 
 func (s *frontierPersistentStore) SuffixReplay() (*storage.SuffixReplay, error) {
