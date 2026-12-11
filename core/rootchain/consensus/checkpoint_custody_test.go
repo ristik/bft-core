@@ -439,6 +439,27 @@ func TestCheckpointCustodyAdmission(t *testing.T) {
 	}
 	require.NoError(t, g.lock(3))
 
+	// a vote on an epoch's first block locks on the epoch's anchor, which carries no certificate: the anchor this root installed holds it
+	g.highQC = func() *drctypes.QuorumCert { return nil }
+	anchorAt := func(epoch, slot uint64) func() (*drctypes.EpochAnchor, error) {
+		return func() (*drctypes.EpochAnchor, error) { return &drctypes.EpochAnchor{Epoch: epoch, Slot: slot}, nil }
+	}
+	require.Equal(t, PrereqLock, closedOn(g.lock(3)), "no anchor: the lock at round 20 is not held")
+	g.anchor = anchorAt(3, 20)
+	require.NoError(t, g.lock(3), "the epoch's anchor at the lock's round holds it")
+	g.anchor = anchorAt(3, 19)
+	require.Equal(t, PrereqLock, closedOn(g.lock(3)), "an anchor below the lock does not hold it")
+	g.anchor = anchorAt(2, 20)
+	require.Equal(t, PrereqLock, closedOn(g.lock(3)), "another epoch's anchor does not hold it")
+	g.anchor = func() (*drctypes.EpochAnchor, error) { return nil, errors.New("unreadable") }
+	require.Equal(t, PrereqLock, closedOn(g.lock(3)), "an unreadable anchor does not hold it")
+	// a lock on a certificate is held only by the chain's certificates, whatever anchor is installed at its round
+	lockQC, err := types.Cbor.Marshal(&drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{Epoch: 3, RoundNumber: 22}})
+	require.NoError(t, err)
+	require.NoError(t, j.Raise(3, 0, 22, lockQC))
+	g.anchor = anchorAt(3, 22)
+	require.Equal(t, PrereqLock, closedOn(g.lock(3)), "a certificate lock is not held by an anchor")
+
 	require.NoError(t, j.Fault("test"))
 	require.Equal(t, PrereqCustody, closedOn(readiness()))
 }
@@ -612,6 +633,18 @@ func TestCheckpointDutiesCompleteNeedsEveryDutyReconstructed(t *testing.T) {
 }
 
 // votesIn counts the distinct vote slots of an epoch the identity released.
+func (l *signedLog) timeoutsIn(epoch uint64) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for key := range l.seen {
+		if strings.HasPrefix(key, fmt.Sprintf("timeout/%d/", epoch)) {
+			n++
+		}
+	}
+	return n
+}
+
 func (l *signedLog) votesIn(epoch uint64) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -711,6 +744,55 @@ func TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties(t *testing.T) {
 	gone.stop()
 	gone.stop = nil
 	c.roots = slices.Delete(c.roots, 2, 3)
+	require.True(t, c.commits(3, 5, 60*time.Second), "two incumbents and the returning key commit in epoch 3")
+	_, conflicts := log.snapshot()
+	require.Empty(t, conflicts, "no conflicting statement was released under the identity")
+}
+
+// A returning custody key that votes on the first block of an epoch locks on the epoch's anchor: that block extends the anchor, which carries
+// no certificate. Until the epoch's first certificate forms, the key's lock is the anchor the chain installed, and the gate must not close on
+// it. The CI failure of TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties: the incumbent stopped right after the switch collected
+// the first round's votes, no certificate of the epoch ever formed, the custody root's gate closed on its lock and it never timed out, and
+// two incumbents could not form a timeout certificate without it. One crashed root out of four deadlocked the chain. Dropping every vote of
+// the new epoch makes the window deterministic.
+func TestCheckpointCustodyKeepsSigningAfterVotingOnAnEpochsFirstBlock(t *testing.T) {
+	rc := startReturningCustody(t)
+	c, fresh, log := rc.c, rc.fresh, rc.log
+	require.NoError(t, rc.journal.SetGate(true, rc.generation))
+	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return log.votesIn(2) > 0 }, 20*time.Second, 20*time.Millisecond, "the returning key votes in epoch 2")
+
+	signers := map[string]abcrypto.Signer{}
+	for _, r := range c.roots {
+		signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	// no certificate of epoch 3 forms while this holds: every vote of the epoch is dropped (after the base filter has logged it)
+	base := c.net.getFilter()
+	var noQC atomic.Bool
+	noQC.Store(true)
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
+		drop := base != nil && base(from, to, msg)
+		if v, ok := msg.(*abdrc.VoteMsg); ok && noQC.Load() && v.VoteInfo != nil && v.VoteInfo.Epoch == 3 {
+			return true
+		}
+		return drop
+	})
+	c.certifyShard()
+	require.NoError(t, c.handoff(c.planNext(signers)))
+	c.all(60*time.Second, "every root, the custody root included, installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
+	require.Eventually(t, func() bool { return log.votesIn(3) > 0 }, 30*time.Second, 20*time.Millisecond,
+		"the returning key votes on the epoch's first block")
+	require.Eventually(t, func() bool { return log.timeoutsIn(3) > 0 }, 30*time.Second, 20*time.Millisecond,
+		"the key locked on the epoch's anchor still times out: %+v", fresh.cm.CheckpointVoting())
+	st := fresh.cm.CheckpointVoting()
+	require.NotEqual(t, PrereqLock, st.Missing, "the anchor the chain installed holds the key's lock: %+v", st)
+
+	// one incumbent crashes: the chain needs the custody root's timeouts and votes to go on in epoch 3
+	gone := c.roots[2]
+	gone.stop()
+	gone.stop = nil
+	c.roots = slices.Delete(c.roots, 2, 3)
+	noQC.Store(false)
 	require.True(t, c.commits(3, 5, 60*time.Second), "two incumbents and the returning key commit in epoch 3")
 	_, conflicts := log.snapshot()
 	require.Empty(t, conflicts, "no conflicting statement was released under the identity")
