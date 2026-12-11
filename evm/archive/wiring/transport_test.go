@@ -608,6 +608,21 @@ func TestPublicReadsServeFollowersAndRefuseTheirWrites(t *testing.T) {
 		t.Fatalf("a follower's write must be refused by name, got %v", err)
 	}
 
+	// The handlers above release their reservation after their reply is written, so the client can return while the last one still holds its
+	// slot of the public budget (Pending 2): wait until the server is idle before the budget is exercised directly.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		server.mu.Lock()
+		idle := server.publicPending == 0 && len(server.publicByPeer) == 0
+		server.mu.Unlock()
+		if idle {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the public reads' reservations were not released")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if err := server.reservePublic("f1"); err != nil {
 		t.Fatal(err)
 	}

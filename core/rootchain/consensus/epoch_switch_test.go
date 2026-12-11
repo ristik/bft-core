@@ -128,6 +128,10 @@ func TestInProcessSwitchStayersCommitTheSuccessorWithoutATimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := switchCluster(t, tc.o)
 			traffic := tapTraffic(c)
+			gen0 := make([]uint64, len(c.replicas)) // the context generation each member starts from
+			for i, r := range c.replicas {
+				gen0[i] = r.manager.contextGen()
+			}
 			start := time.Now()
 			for i := range c.replicas {
 				if !slices.Contains(tc.late, i) {
@@ -142,9 +146,10 @@ func TestInProcessSwitchStayersCommitTheSuccessorWithoutATimeout(t *testing.T) {
 					c.start(i)
 				}
 			}
-			took := awaitSuccessorCommit(t, c, start, LocalTimeout*time.Millisecond)
+			// The wait is generous (a loaded host is slower than the protocol); that no round of the successor timed out is the absence of a timeout
+			// vote of epoch 2 below, not a wall-clock bound, which only measures the host.
+			took := awaitSuccessorCommit(t, c, start, 3*LocalTimeout*time.Millisecond)
 			t.Logf("every member committed a successor block %v after the start", took)
-			require.Less(t, took, LocalTimeout*time.Millisecond/2, "no round of the successor timed out on the way")
 
 			traffic.mu.Lock()
 			require.Empty(t, traffic.timeouts[2], "no timeout vote of the successor epoch")
@@ -163,7 +168,8 @@ func TestInProcessSwitchStayersCommitTheSuccessorWithoutATimeout(t *testing.T) {
 					require.EqualValues(t, 2, s.Target, "member %d switched in process", i)
 					require.NotZero(t, s.Generation)
 					t.Logf("member %d switched in %v", i, s.Took)
-					require.Less(t, s.Took, time.Second, "the switch is one install, not a restart")
+					// one install, not a restart: one generation for the barrier and one for the publication (the host's speed is not asserted)
+					require.Equal(t, gen0[i]+2, s.Generation, "member %d: the switch is one install", i)
 				}
 				require.NoError(t, r.rt.Gate(context.Background(), c.f.Claim), "the journal admits the activation")
 			}
