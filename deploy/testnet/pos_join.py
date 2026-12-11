@@ -19,6 +19,7 @@ from pathlib import Path
 
 import handoff_ops
 import joiner as joiner_lib
+import pos_owner
 import root_keys
 
 BOND_UNIT = 100 * 10 ** 18
@@ -263,8 +264,9 @@ def pos_stake_change(r):
     keys = r.gen / pos['owner_keys'] / f'identity-{ident}'
     if r.balance(identity['owner']) < 10 ** 17:
         r.funder_send(identity['owner'], 10 ** 18)
-    status, out = r.relayer(keys / 'owner.key', 'join', 'bond', '--id', ident, '--value-wei', str(BOND_UNIT))
-    r.expect(status == 0, 'the owner bonds a second lot of one bond unit (lMax 2 in this rehearsal profile)', out.strip()[-400:])
+    # the seated owner's own transaction (the relayer's join path is for a joiner identity file; this is custody.bond(id) from the owner)
+    receipt = pos_owner.owner_tx(r, keys / 'owner.key', custody, 'bond(uint64)', ident, value=BOND_UNIT)
+    r.expect(receipt.get('status') == '0x1', 'the owner bonds a second lot of one bond unit (lMax 2 in this rehearsal profile)', json.dumps(receipt)[:300])
     r.wait('the custody holds two lots for the seated identity', lambda: len(lots()) == 2, 180)
     live = r.view(election, 'liveCount()(uint32)')[0]
     r.expect(live == r.n, 'the live index is unchanged: no identity joined, one member weighs more', f'{live} / {r.n}')
