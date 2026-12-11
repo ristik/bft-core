@@ -311,6 +311,12 @@ type lastTCMemo struct {
 
 const currentDBVersion uint64 = 1
 
+// supportedDBVersion reports the store versions this executable reads: a plain store, one bound to a signing rule, a checkpoint follower
+// and one whose signing state was transferred out. A store written by a newer executable is refused, never misinterpreted.
+func supportedDBVersion(v uint64) bool {
+	return v == currentDBVersion || v == boundDBVersion || v == checkpointFollowerDBVersion || v == signerTransferredDBVersion
+}
+
 // BoltOption configures a store opened by NewBoltStorage.
 type BoltOption func(*bbolt.DB)
 
@@ -355,7 +361,7 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
-	if ver != currentDBVersion && ver != boundDBVersion && ver != checkpointFollowerDBVersion && ver != signerTransferredDBVersion {
+	if !supportedDBVersion(ver) {
 		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
 	}
 	if _, err := db.CheckpointFollowerEntry(); err != nil {
@@ -1103,7 +1109,7 @@ func OpenBoltStorageReadOnlyContext(ctx context.Context, file string) (BoltDB, e
 	}
 	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
 	version, err := db.getVersion()
-	if err != nil || version != currentDBVersion {
+	if err != nil || !supportedDBVersion(version) {
 		_ = raw.Close()
 		return BoltDB{}, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
 	}
