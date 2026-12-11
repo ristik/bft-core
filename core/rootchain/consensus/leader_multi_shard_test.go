@@ -323,11 +323,11 @@ func gate9RescueTrace(t *testing.T, members int) {
 			forwardsMu.Unlock()
 		}
 	}
-	base := c.net.filter
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	base := c.net.getFilter()
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		tapForward(msg)
 		return base(from, to, msg)
-	}
+	})
 	first := c.except(returning...)
 	if transport != nil {
 		transport.tap = tapForward

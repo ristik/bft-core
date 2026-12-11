@@ -327,11 +327,11 @@ func newQ4BBase(t *testing.T, epoch uint64, f *q3fixture.Fixture) *q4bLive {
 	c := &q4bLive{t: t, epoch: epoch, net: newSkewedNet(t), cancel: map[int]context.CancelFunc{}, done: map[int]chan error{},
 		seen: map[int][]q4Commit{}, chains: map[int]map[uint64]q4Block{}, blocks: map[int]map[uint64]q4Block{}}
 	c.cfg = votesig.Config{Scheme: votesig.SchemeDomainBound, Network: q3fixture.Network, Genesis: f.Genesis}
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		_, a := c.offline.Load(from)
 		_, b := c.offline.Load(to)
 		return a || b
-	}
+	})
 	t.Cleanup(c.stopAll)
 	return c
 }

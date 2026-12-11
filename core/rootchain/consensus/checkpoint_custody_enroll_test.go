@@ -60,12 +60,12 @@ func TestFirstUseCustodyKeyEnrollsIsElectedAndVotes(t *testing.T) {
 	fifth := c.fifthMember()
 	id := fifth.PeerConf.ID
 	log := newSignedLog()
-	c.net.filter = func(from, _ peer.ID, msg any) bool {
+	c.net.setFilter(func(from, _ peer.ID, msg any) bool {
 		if from == id {
 			log.note(msg)
 		}
 		return false
-	}
+	})
 	c.run()
 	voter := c.roots[0]
 	generation, err := GenerationOf(voter.cm.utbStore)

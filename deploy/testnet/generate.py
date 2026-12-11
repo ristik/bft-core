@@ -37,6 +37,10 @@ FEE = '0x00000000000000000000000000000000000000fe'
 # (rootchain/consensus/storage ContinuityPolicy reads continuity_max_distance as "num/den").
 EVM_CONTINUITY_MAX_DISTANCE = '1/2'
 
+# How much historical state a VR lane's execution client keeps provable, and with it every validator container that later joins the lane: the
+# value and its reasoning live in vr_genesis.py, beside the vector it is part of (#1321).
+EVM_PROOF_WINDOW = vr_genesis.EVM_PROOF_WINDOW
+
 # The one B1 profile (`ubft engine-api b1-profile`) is the source of the registry genesis (permanent layout, format 2), the ureth --unicity.* bindings and the shard
 # nodes' Update admission, exactly as scripts/dnb-devnet.sh and the Q3 lanes use it. W_cert is the lanes' value.
 # B (epochs one block may install) and the P85 evidence/hold windows; certificate age no longer expires, so there is no W_cert.
@@ -500,7 +504,8 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         service('ureth%d'%i, node, ureth_key.entrypoint(['unicity-reth','node','--chain','/network/genesis.json','--datadir','/state','--p2p-secret-key',ureth_key.PATH,
             '--authrpc.jwtsecret','/jwt/jwt.hex','--authrpc.addr',execution_bind,'--authrpc.port','8551',
             '--http','--http.addr',execution_bind,'--http.port','8545','--http.api','eth,net,web3,debug',   # the paired shard reads debug_getRawHeader for the parent registry witness
-            *(['--unicity.archive-state-proofs'] if vr_pos else ['--rpc.eth-proof-window','64']), '--disable-discovery','--ipcdisable',
+            *([f'--rpc.eth-proof-window={EVM_PROOF_WINDOW}', f'--prune.account-history.distance={EVM_PROOF_WINDOW}',
+               f'--prune.storage-history.distance={EVM_PROOF_WINDOW}'] if vr_pos else ['--rpc.eth-proof-window','64']), '--disable-discovery','--ipcdisable',
             # bft-core#1362: ureth's transaction gossip connects trusted peers only (ristik/ureth#34); without them every pool is an island and a
             # transaction sent to one execution client is mined only in a round that client's own shard node leads. The service names resolve on the
             # validators network (the pod's alias under --vr-pos); the devp2p port is not published.

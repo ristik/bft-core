@@ -55,8 +55,8 @@ func TestTauOfAnUnknownLeaderRound(t *testing.T) {
 	}
 	c := newPhaseLockLive(t, 2*time.Second)
 	var drop atomic.Bool
-	base := c.net.filter
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	base := c.net.getFilter()
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if drop.Load() {
 			switch msg.(type) {
 			case *abdrc.ProposalMsg, *abdrc.VoteMsg:
@@ -64,7 +64,7 @@ func TestTauOfAnUnknownLeaderRound(t *testing.T) {
 			}
 		}
 		return base(from, to, msg)
-	}
+	})
 	resolvers := make([]*onLoopResolver, len(c.nodes))
 	for i, n := range c.nodes {
 		resolvers[i] = &onLoopResolver{ViewResolver: n.r.manager.resolver()}

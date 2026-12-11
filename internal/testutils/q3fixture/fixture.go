@@ -187,14 +187,17 @@ type Fixture struct {
 	Successor       *types.PartitionDescriptionRecord // the EVM assignment it activates (before the activation round is set)
 	FrozenParent    []byte
 	CommitSealRound uint64
-	EVMSigners      map[string]abcrypto.Signer
-	Identities      []assignment.Identity     // the successor's frozen identity records
-	Incumbent       []assignment.Identity     // the fabricated last acknowledged committee (K)
-	BaseAssignment  [32]byte                  // its assignment hash
-	Authorization   *assignment.Authorization // the recovery authorization the candidate carries
-	Prev            *Fixture                  // the first activation this one follows, with Options.After
-	History         *q3format.History         // the verified history through this activation, when it is a valid one
-	GenesisEVM      []*testutils.TestNode     // the EVM validators of the genesis configuration (K's EVM members, which the primary keeps three of)
+	// OldEpoch and OldSigning are the epoch whose committee commits this handoff and its signing configuration (CertifyBlock signs under them).
+	OldEpoch       uint64
+	OldSigning     votesig.Config
+	EVMSigners     map[string]abcrypto.Signer
+	Identities     []assignment.Identity     // the successor's frozen identity records
+	Incumbent      []assignment.Identity     // the fabricated last acknowledged committee (K)
+	BaseAssignment [32]byte                  // its assignment hash
+	Authorization  *assignment.Authorization // the recovery authorization the candidate carries
+	Prev           *Fixture                  // the first activation this one follows, with Options.After
+	History        *q3format.History         // the verified history through this activation, when it is a valid one
+	GenesisEVM     []*testutils.TestNode     // the EVM validators of the genesis configuration (K's EVM members, which the primary keeps three of)
 
 	// seed is Options.DeterministicSeed and then the last seed handed out; zero means random key material.
 	seed uint64
@@ -318,6 +321,47 @@ func (f *Fixture) certify(t *testing.T, cfg votesig.Config, epoch, round uint64,
 	message, err := seal.SigBytes()
 	require.NoError(t, err)
 	for _, n := range f.OldNodes[:signedBy] {
+		qc.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(message)
+		require.NoError(t, err)
+	}
+	return qc
+}
+
+// CertifyBlock is the old committee's certificate (every member signing) of a block of its epoch at round, with the parent round, time and
+// execution root given: the certificate a duty replay observation of that block carries. Unlike certify it signs the block's time under
+// either scheme, as live votes do.
+func (f *Fixture) CertifyBlock(t *testing.T, round, parent, stamp uint64, root []byte) *rctypes.QuorumCert {
+	t.Helper()
+	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: round, ParentRoundNumber: parent, Epoch: f.OldEpoch, Timestamp: stamp, CurrentRootHash: root}
+	seal := &types.UnicitySeal{Version: 1}
+	qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}}
+	switch {
+	case f.UTBFinal:
+		qc.Envelope = votesig.EnvelopeUTBFinal
+	case f.UTB:
+		qc.Envelope = votesig.EnvelopeUTB
+	}
+	if f.OldSigning.Scheme == votesig.SchemeDomainBound {
+		vi := votesig.VoteInfo{Epoch: vote.Epoch, Round: vote.RoundNumber, Parent: vote.ParentRoundNumber, Timestamp: stamp}
+		copy(vi.Exec[:], vote.CurrentRootHash)
+		vh, err := f.OldSigning.VoteInfoHash(vi)
+		require.NoError(t, err)
+		seal.PreviousHash = vh[:]
+		pv, _, _, err := rctypes.DomainBoundStatement(f.OldSigning, vote, seal, false)
+		require.NoError(t, err)
+		qc.Scheme = votesig.SchemeDomainBound
+		for _, n := range f.OldNodes {
+			qc.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(pv)
+			require.NoError(t, err)
+		}
+		return qc
+	}
+	voteHash, err := vote.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	seal.PreviousHash = voteHash
+	message, err := seal.SigBytes()
+	require.NoError(t, err)
+	for _, n := range f.OldNodes {
 		qc.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(message)
 		require.NoError(t, err)
 	}
@@ -619,6 +663,7 @@ func New(t *testing.T, o Options) *Fixture {
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	stamp := types.NewTimestamp() - o.Age
+	f.OldEpoch, f.OldSigning = oldEpoch, oldCfg
 	qc := f.certify(t, oldCfg, oldEpoch, o.CommitSealRound+1, o.SignedBy, stamp, tree.RootHash())
 	f.Proof = handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
 	if f.UTB { // the old committee endorses the successor entry the committed handoff implies, with the same signers as the certificate

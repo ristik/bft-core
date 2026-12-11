@@ -68,7 +68,7 @@ func TestReplayInputsRefuseAGapOrASubstitution(t *testing.T) {
 	t.Run("an omitted middle observation", func(t *testing.T) {
 		_, err := db.StageObservations([]ObservationInput{observation(3, 8), observation(3, 10)})
 		require.ErrorIs(t, err, ErrReplayGap)
-		require.Contains(t, err.Error(), "[9,9]")
+		require.Contains(t, err.Error(), "child of round 9")
 	})
 
 	t.Run("one block carrying two state roots", func(t *testing.T) {
@@ -168,4 +168,15 @@ func TestDecodeReplayInputsRefusesAnOversizedObjectBeforeAllocating(t *testing.T
 	small := make([]byte, MaxReplayInputs*maxObservationBytes)
 	_, err = DecodeReplayInputs(small)
 	require.ErrorIs(t, err, ErrReplayBounds)
+}
+
+// Review round 5, P3: a set's byte bound is fixed, and every observation carries a QC with one signature per signer, so a large committee
+// pages in smaller sets instead of failing on the bound for good. A small committee keeps the full replay bound.
+func TestReplayChunkShrinksWithTheCommittee(t *testing.T) {
+	require.Equal(t, MaxReplayInputs, ReplayChunkFor(4))
+	require.Equal(t, MaxReplayInputs, ReplayChunkFor(0))
+	large := ReplayChunkFor(256)
+	require.Less(t, large, MaxReplayInputs)
+	require.LessOrEqual(t, large*(observationOverhead+signerBytes*256), MaxReplayInputs*maxObservationBytes, "a full chunk fits the set bound")
+	require.GreaterOrEqual(t, ReplayChunkFor(1<<20), 1)
 }

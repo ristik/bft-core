@@ -759,6 +759,13 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// The reader itself is a binding of the process (the CLI installs it once at startup), so the successor must keep it or the custody
 		// duty would go missing on every epoch switch; its cooldown clock is per-process and is reset by nothing.
 		"dutiesMu", "custodyFacts", "custodyProver", "custodyFailedAt", "custodyFailedHead",
+		// the suffix backfill's sources are operator configuration installed once at startup (like the custody reader), and its attempt
+		// report, backoff and pending work are per-process state that the next install overwrites: a follower stays one across epochs and
+		// keeps all of them. The worker runs under Run's context (backfillCtx), so it dies with the process, not with the epoch: a
+		// reconstruction in flight at a switch goes on (TestCheckpointFollowerBackfillInFlightSurvivesAnInProcessSwitch), and its item, gap
+		// and anchor are durable or fixed when named. backfillActivation is a test seam, nil in production.
+		"backfillMu", "backfillSources", "backfillErr", "backfillTries", "backfillNext", "backfillWork", "backfillCtx", "backfillRunning",
+		"backfillActivation",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",

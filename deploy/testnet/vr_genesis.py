@@ -61,6 +61,19 @@ POS_LIMITS = '4,5,5'   # nMin,nTarget,nMax: nTarget 5 so the fifth identity (the
 # round it leads time out. The persistence threshold is the genesis ureths'.
 PERSISTENCE_THRESHOLD = 64
 
+# How much historical state a lane's execution client keeps provable. It is one value, and every validator of a generation runs it: generate.py
+# starts the genesis ureths with it, validate-pos.py checks it on every generation, and the validator container (validator.py PROOF_WINDOW) runs
+# it when it joins them - a joiner with a wider or narrower window than the ureths it replaces would either prune state the shard still asks
+# proofs for or keep state the generation decided to bound.
+#
+# A root queues one observation per committed round and retains ObservationHistoryLimit (8192, storage.ObservationHistoryLimit) acknowledged
+# observations for a checkpoint archive; a checkpoint follower reads the same window while it replays a boundary's suffix. One EVM block per
+# root round at most, so twice the observation window covers the oldest boundary an archive may still be exported for, plus the head race (the
+# client executes a block a round or two after the root certifies it). Beyond that distance reth prunes account and storage history: bounded
+# retention, not archive mode. The old flag (--unicity.archive-state-proofs) set the proof window to u64::MAX and refused to run with any
+# pruning, so the state grew without bound.
+EVM_PROOF_WINDOW = 2 * 8192
+
 
 def ureth_runtime_flags(flags, max_gas):
     """The one source of the chain-bound ureth vector: what ureth-flags.txt ships (the validator container and the host package read it) and

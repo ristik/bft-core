@@ -45,8 +45,8 @@ import (
 type skewedNet struct {
 	mu     sync.Mutex
 	boxes  map[peer.ID]*skewedBox
-	filter func(from, to peer.ID, msg any) (drop bool)
-	sched  *q4Sched // optional Q4 fault adapter (q4_delivery_test.go); nil: every send is delivered, as before
+	filter atomic.Pointer[netFilter] // read by every sender's goroutine, replaced by tests while the cluster runs
+	sched  *q4Sched                  // optional Q4 fault adapter (q4_delivery_test.go); nil: every send is delivered, as before
 	done   chan struct{}
 }
 
@@ -117,10 +117,31 @@ func (c *skewedConn) Send(ctx context.Context, msg any, receivers ...peer.ID) er
 	return nil
 }
 
+// netFilter decides, at send time, whether a message is dropped.
+type netFilter func(from, to peer.ID, msg any) (drop bool)
+
+// setFilter replaces the send-time filter; nil drops nothing. Tests replace it while the roots send, so it is swapped atomically.
+func (n *skewedNet) setFilter(f func(from, to peer.ID, msg any) bool) {
+	if f == nil {
+		n.filter.Store(nil)
+		return
+	}
+	nf := netFilter(f)
+	n.filter.Store(&nf)
+}
+
+// getFilter is the current send-time filter, or nil.
+func (n *skewedNet) getFilter() netFilter {
+	if f := n.filter.Load(); f != nil {
+		return *f
+	}
+	return nil
+}
+
 // deliver applies the send-time filter and, when the message passes, queues it at the receiver. It reports whether the message was
 // queued: the filter dropping it (an offline party) is not an error.
 func (n *skewedNet) deliver(from, to peer.ID, msg any) (bool, error) {
-	if n.filter != nil && n.filter(from, to, msg) {
+	if f := n.getFilter(); f != nil && f(from, to, msg) {
 		return false, nil
 	}
 	n.mu.Lock()
@@ -413,7 +434,7 @@ func newClusterOf(t *testing.T, spec clusterSpec, syncNodes ...int) *skewedClust
 		c.nodes = append(c.nodes, node)
 		t.Cleanup(func() { c.closeStores(node) })
 	}
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		_, f := c.offline.Load(from)
 		_, o := c.offline.Load(to)
 		if f || o {
@@ -427,7 +448,7 @@ func newClusterOf(t *testing.T, spec clusterSpec, syncNodes ...int) *skewedClust
 			}
 		}
 		return false
-	}
+	})
 	for _, n := range c.nodes {
 		c.offline.Store(n.id, struct{}{}) // nobody is online until started
 	}

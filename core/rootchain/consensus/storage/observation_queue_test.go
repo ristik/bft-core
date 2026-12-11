@@ -23,7 +23,7 @@ func TestTheObservationQueueRetainsThePublishingRoundAcrossABacklog(t *testing.T
 	require.NoError(t, err)
 	prior, publication := obsFor(10), obsFor(11)
 	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
-		return appendObservationsTx(tx.Bucket(bucketMetadata), []ObservationInput{prior, publication})
+		return appendObservationsTx(tx.Bucket(bucketMetadata), obsReach{}, []ObservationInput{prior, publication})
 	}))
 	require.NoError(t, db.AckObservation(prior.ID(), [32]byte{}))
 
@@ -35,7 +35,7 @@ func TestTheObservationQueueRetainsThePublishingRoundAcrossABacklog(t *testing.T
 		later = append(later, entry)
 	}
 	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
-		return appendObservationsTx(tx.Bucket(bucketMetadata), later)
+		return appendObservationsTx(tx.Bucket(bucketMetadata), obsReach{}, later)
 	}))
 	require.NoError(t, db.Close())
 
@@ -76,7 +76,7 @@ func TestAnOldEpochAcknowledgementKeepsTheSuccessorAtTheReusedRound(t *testing.T
 	anchor := &rctypes.EpochAnchor{Epoch: 2, Slot: 12, GenesisID: bytes.Repeat([]byte{2}, 32), StateRoot: bytes.Repeat([]byte{3}, 32)}
 	root := &ExecutedBlock{BlockData: &rctypes.BlockData{Version: 3, Epoch: anchor.Epoch, Round: anchor.Slot,
 		Payload: &rctypes.Payload{Version: 3}, Anchor: anchor}}
-	require.NoError(t, db.InstallEpochAnchorRoot(root, anchor))
+	require.NoError(t, db.InstallEpochAnchorRoot(root, anchor, nil))
 	successor := old
 	successor.RootEpoch, successor.BlockHash, successor.StateRoot = 2, [32]byte{99}, [32]byte{100}
 	commit(successor)
@@ -158,6 +158,13 @@ func TestRecoveryQueuesTheCertifiedHeadAndReplayedCommits(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, donor, 2)
 	require.Equal(t, donor, got)
+	// every queued observation carries the certificate of its own root block, the recovered head's included: a replay from this queue is
+	// judged by them
+	for _, o := range got {
+		require.NotNil(t, o.QC, "(%d,%d)", o.RootEpoch, o.RootRound)
+		vi := o.QC.VoteInfo
+		require.Equal(t, []uint64{o.RootEpoch, o.RootRound, o.ParentRound, o.RootUCTime}, []uint64{vi.Epoch, vi.RoundNumber, vi.ParentRoundNumber, vi.Timestamp})
+	}
 	blocks, err := db.LoadBlocks()
 	require.NoError(t, err)
 	require.Equal(t, head+1, got[1].RootRound)

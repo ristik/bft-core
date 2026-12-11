@@ -47,6 +47,9 @@ type rulesRoot struct {
 	custody                       *CheckpointCustody // a checkpoint-started root's signer custody
 	rt                            *q3active.Runtime
 	stop                          func()
+	// fetch, when set before open, lets the root acquire an activation it does not hold the commit of from a root peer, as a lagging
+	// checkpoint follower does in production
+	fetch func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error)
 }
 
 // rulesCluster is four live roots that run a whole root-only epoch change (Prepare, endorsements, Freeze, commit record, in-process switch
@@ -63,6 +66,10 @@ type rulesCluster struct {
 	fromGenesis bool
 	// shard is the EVM shard's one validator, which certifyShard signs with
 	shard *testutils.TestNode
+	// followersAcquire wires every follow-only root opened after it is set to acquire the next activation from the cluster's roots
+	followersAcquire bool
+	// importUnfinished leaves the import of every follow-only root opened after it is set without its last write, as a crash would
+	importUnfinished bool
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -243,7 +250,8 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	if marker != ([32]byte{}) {
 		link, signer = connection, nil
 	}
-	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt), WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own})}
+	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt),
+		WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own, Fetch: r.fetch})}
 	if r.custody != nil {
 		opts = append(opts, WithCheckpointCustody(*r.custody))
 	}
@@ -351,25 +359,41 @@ func (c *rulesCluster) plan(change func(*q3format.BodyV3)) abdrc.HandoffApproval
 	return c.planWith(nil, "", change)
 }
 
+// planEpoch is plan for the successor of the epoch the cluster is in: epoch 2 is the first change, epoch 3 the change that follows it (the
+// committee's weights are the ones the previous plan installed, which is what a checkpoint-profile chain retains).
+func (c *rulesCluster) planEpoch(epoch uint64, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planEpochWith(epoch, nil, "", change)
+}
+
 // planWith is plan with a fifth member (weight 1) under the given node ID.
 func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planEpochWith(2, fifth, id, change)
+}
+
+// planEpochWith is planWith for a named successor epoch.
+func (c *rulesCluster) planEpochWith(epoch uint64, fifth *testutils.TestNode, id string, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
 	c.t.Helper()
 	if fifth == nil {
-		return c.planWithKey("", nil, nil, change)
+		return c.planEpochWithKey(epoch, "", nil, nil, change)
 	}
 	v, err := fifth.Signer.Verifier()
 	require.NoError(c.t, err)
 	key, err := v.MarshalPublicKey()
 	require.NoError(c.t, err)
-	return c.planWithKey(id, key, fifth.Signer, change)
+	return c.planEpochWithKey(epoch, id, key, fifth.Signer, change)
 }
 
 // planWithKey is plan with a fifth member (weight 1) of the given node ID and key, whose receipt signer signs its readiness receipt.
 func (c *rulesCluster) planWithKey(id string, key []byte, receiptSigner abcrypto.Signer, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planEpochWithKey(2, id, key, receiptSigner, change)
+}
+
+// planEpochWithKey is planWithKey for a named successor epoch.
+func (c *rulesCluster) planEpochWithKey(epoch uint64, id string, key []byte, receiptSigner abcrypto.Signer, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
 	t := c.t
 	t.Helper()
 	next := *c.old
-	next.Epoch, next.RootNodes = 2, nil
+	next.Epoch, next.RootNodes = epoch, nil
 	signers := map[string]abcrypto.Signer{}
 	for i, n := range c.old.RootNodes {
 		stake := n.Stake
@@ -534,7 +558,7 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 	lagging, holder := c.roots[3], c.roots[0]
 	id := lagging.node.PeerConf.ID
 	var online atomic.Bool
-	c.net.filter = func(_, to peer.ID, _ any) bool { return to == id && !online.Load() }
+	c.net.setFilter(func(_, to peer.ID, _ any) bool { return to == id && !online.Load() })
 	plan := c.plan(nil)
 	body, err := q3format.DecodeBody(plan.Body)
 	require.NoError(t, err)

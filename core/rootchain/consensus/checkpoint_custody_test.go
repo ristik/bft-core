@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,19 +109,34 @@ type returningCustody struct {
 	binding    signerjournal.Binding
 	pub        []byte
 	dir        string
+	// cut drops every message to the identity while set: the returning root falls behind the chain and is handed a peer's head when it is
+	// released, the jump a lagging or restarted validator makes.
+	cut *atomic.Bool
 }
 
-func startReturningCustody(t *testing.T) *returningCustody {
+// custodyHooks let a test prepare the cluster before it runs and the returning root before it starts.
+type custodyHooks struct {
+	cluster func(c *rulesCluster)
+	fresh   func(c *rulesCluster, fresh *rulesRoot)
+}
+
+func startReturningCustody(t *testing.T, hooks ...custodyHooks) *returningCustody {
 	c := newRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	for _, h := range hooks {
+		if h.cluster != nil {
+			h.cluster(c)
+		}
+	}
 	old := c.roots[3]
 	id := old.node.PeerConf.ID
 	log := newSignedLog()
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	cut := &atomic.Bool{}
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if from == id {
 			log.note(msg)
 		}
-		return false
-	}
+		return cut.Load() && to == id
+	})
 	c.run()
 	require.NoError(t, c.handoff(c.plan(nil)))
 	c.all(30*time.Second, "incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
@@ -203,6 +219,11 @@ func startReturningCustody(t *testing.T) *returningCustody {
 	permitCheckpointVoting(t, generation)
 	c.open(fresh)
 	require.NoError(t, fresh.rt.Activate(t.Context(), bundle))
+	for _, h := range hooks {
+		if h.fresh != nil {
+			h.fresh(c, fresh)
+		}
+	}
 	c.roots = append(c.roots, fresh)
 	c.runRoot(fresh)
 	t.Cleanup(func() {
@@ -212,7 +233,7 @@ func startReturningCustody(t *testing.T) *returningCustody {
 	})
 
 	return &returningCustody{c: c, old: old, fresh: fresh, id: id, log: log, journal: journal, generation: generation, entryID: entryID,
-		bundle: bundle, genesis: genesis, state: state, binding: binding, pub: pub, dir: dir}
+		bundle: bundle, genesis: genesis, state: state, binding: binding, pub: pub, dir: dir, cut: cut}
 }
 
 // TestCheckpointCustodyReturningValidatorAfterHostReplacement replaces an incumbent's host: the old instance stops, its root store is fenced and

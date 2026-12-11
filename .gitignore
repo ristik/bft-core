@@ -36,3 +36,7 @@ artifacts/
 .scan-inputs/
 /dnb-tool
 __pycache__/
+
+# locally built operator binaries at the repository root
+/ubft
+/checkpoint-archive
