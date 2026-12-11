@@ -8,6 +8,8 @@
 #   AGG=<clean aggregator-go source at the package's aggregator-go pin>  CONTRACTS=<unicity-pos-contracts checkout at the pin>
 #   EVIDENCE=<dir>  OWNER=<lock owner>  [SLOT=3] [NAME=tn-cp-live-<time>] [STAGES=up,...,cp-gate-off] [BUILDER=tn1-builder:bookworm]
 #   [RUN_SECONDS=14400: the stages' bound] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
+#   [PRE_BACKFILL=1: the build is expected to lack --checkpoint-suffix-source (integration before the suffix-backfill work); a stage that needs
+#    it then fails as the product gap, and a build that has it fails as a mislabelled run]
 #   [GO_MOD=$HOME/go/pkg/mod: the module cache the builder container reuses (GOPROXY=off)]
 #   [CARGO_TARGET_DIR=<dir>: a cargo target directory to reuse for the reth build (warm across runs; mounted into the builder container)]
 #   scripts/checkpoint-live-gate.sh
@@ -32,6 +34,14 @@ BUILDER=${BUILDER:-tn1-builder:bookworm}; GO_MOD=${GO_MOD:-$HOME/go/pkg/mod}
 here=$(cd "$(dirname "$0")" && pwd)
 TN=$TREE/deploy/testnet; GEN=/srv/testnet/$NAME; PINOUT=/srv/testnet/$NAME-pin; KEYS=/srv/testnet/$NAME-keys
 E=$EVIDENCE/$NAME; OFF=$((SLOT * 1000)); A=$TN/artifacts; bin=$E/bin
+# NAME is free-form and is also the compose project teardown runs `docker compose down -v` in: it must name this gate's own generation, and that
+# generation must not exist yet. Teardown is armed (gen_created) only once this run has started writing it, so a NAME that names someone else's
+# generation is refused here instead of being torn down by the trap.
+case "$NAME" in tn-cp-live-*) ;; *) echo "NAME '$NAME' is not tn-cp-live-*: it names a compose project, and teardown runs docker compose down -v in it" >&2; exit 2;; esac
+for p in "$GEN" "$PINOUT" "$KEYS"; do
+  [ ! -e "$p" ] || { echo "$p exists: this run will not adopt (or tear down) another generation" >&2; exit 2; }
+done
+gen_created=0
 mkdir -p "$E"; exec > >(tee -a "$E/driver.log") 2>&1
 export LC_ALL=C LANG=C
 [ -d "$HOME/.foundry/bin" ] && export PATH=$HOME/.foundry/bin:$PATH
@@ -43,11 +53,9 @@ read -r slot token <<<"$claim"
 # runs under sudo), so that user's tmux sees it; it lives until the slot is released.
 hold_user=${SUDO_USER:-$(id -un)}
 as_user() { if [ "$(id -un)" = "$hold_user" ]; then "$@"; else sudo -n -u "$hold_user" "$@"; fi; }
-as_user tmux has-session -t "=$hold" 2>/dev/null || as_user tmux new-session -d -s "$hold" 'sleep infinity'
-echo "slot $slot token $token generation $NAME"
 cleanup() {
   trap '' INT TERM HUP
-  if [ -n "${KEEP:-}" ] && [ -f "$GEN/compose.yaml" ]; then
+  if [ -n "${KEEP:-}" ] && [ "$gen_created" = 1 ] && [ -f "$GEN/compose.yaml" ]; then
     # the generation stays up on the slot's ports, so the slot stays claimed: the next claimant would collide with it. Keep the hold
     # session named in the lock alive until this is torn down.
     echo "KEEP: generation $NAME is up and slot $slot stays claimed by $OWNER (hold session cp-live-hold-$SLOT). Tear down and release with:"
@@ -56,16 +64,21 @@ cleanup() {
     echo "  sudo env HOME=$HOME $here/lane-slot.sh release $slot --owner $OWNER --token $token; tmux kill-session -t =$hold"
     return
   fi
-  if [ -f "$GEN/compose.yaml" ]; then
+  if [ "$gen_created" = 1 ] && [ -f "$GEN/compose.yaml" ]; then
     for c in "$NAME-root4-replacement" "$NAME-root4-twin" "$NAME-root5-fresh" "$NAME-suffix-source"{1,2,3}; do docker rm -f "$c" >/dev/null 2>&1 || true; done
     (cd "$GEN" && timeout 600 docker compose down -v --remove-orphans) || true
   fi
-  rm -rf "$KEYS" "$PINOUT"   # the node keys the generation was built from
-  "$here/lane-slot.sh" release --owner "$OWNER" --token "$token" || true
+  rm -rf "$KEYS" "$PINOUT"   # the node keys the generation was built from (the run refused to start over existing ones)
+  # the hold session goes first: releasing the slot while it still exists would let the next claimant of this slot find a session it did not
+  # create and have it killed here
   as_user tmux kill-session -t "=$hold" 2>/dev/null || true
+  "$here/lane-slot.sh" release --owner "$OWNER" --token "$token" || true
 }
+# armed before the hold session exists: a tmux or sudo failure here must release the slot, not leak it
 trap cleanup EXIT
 trap 'exit 143' INT TERM HUP
+as_user tmux has-session -t "=$hold" 2>/dev/null || as_user tmux new-session -d -s "$hold" 'sleep infinity'
+echo "slot $slot token $token generation $NAME"
 
 chain=$((RANDOM * 32768 + RANDOM + 1000000000))
 secret=$E/captcha-secret; echo not-a-secret > "$secret"; chown 10001 "$secret"; chmod 0400 "$secret"
@@ -131,7 +144,9 @@ assert recorded == [gid] == reported, (recorded, reported, gid)
 print('allowlist', reported, 'recorded', recorded)
 PY
 
-# 3. the generation, from the same keys, with the shipped ubft (generate.py refuses a permit of another generation or a plain build).
+# 3. the generation, from the same keys, with the shipped ubft (generate.py refuses a permit of another generation or a plain build). From here
+# on $GEN is this run's: the trap may tear its compose project down.
+gen_created=1
 echo "== generate $NAME"
 PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 python3 -B "$TN/generate.py" --out "$GEN" --keys-dir "$KEYS" --checkpoint-voting-generation "$gid" \
   --ubft "$A/ubft" --b1genesis "$bin/b1genesis" --keygen "$bin/tn-keygen" --images "$A/images.json" "${genargs[@]}" </dev/null
@@ -139,7 +154,7 @@ PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 python3 -B "$TN/generate.py" --out "$GE
 # 4. the stages
 public=127.0.0.1:$((8545 + OFF))
 rc=0
-TN_PUBLIC_RPC=$public PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 timeout "${RUN_SECONDS:-14400}" python3 -B "$TN/rehearse.py" --generation "$GEN" \
+TN_PUBLIC_RPC=$public CHECKPOINT_LIVE_PRE_BACKFILL=${PRE_BACKFILL:-0} PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 timeout "${RUN_SECONDS:-14400}" python3 -B "$TN/rehearse.py" --generation "$GEN" \
   --evidence "$E/rehearsal" --ubft "$A/ubft" --checkpoint-evidence "$bin/checkpoint-evidence" \
   --checkpoint-archive "$bin/checkpoint-archive" --stages "$STAGES" || rc=$?
 date -u

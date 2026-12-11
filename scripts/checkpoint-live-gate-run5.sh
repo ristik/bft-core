@@ -17,6 +17,8 @@ set -euo pipefail
 : "${BFT_HEAD:?}" "${REPO:?}" "${URETH:?}" "${AGG:?}" "${CONTRACTS:?}"
 here=$(cd "$(dirname "$0")" && pwd)
 SCRATCH=${SCRATCH:-$HOME/dev/cp-live-run5}; EVIDENCE=${EVIDENCE:-$HOME/evidence/checkpoint-live}
+# the worktrees are created with rm -rf and git worktree remove: SCRATCH must be a directory under $HOME, never $HOME itself or /
+case "$SCRATCH" in "$HOME"/?*) ;; *) echo "SCRATCH '$SCRATCH' is not a directory under $HOME" >&2; exit 2;; esac
 SLOT=${SLOT:-3}; NAME=${NAME:-tn-cp-live-$(date -u +%m%d%H%M)}; OWNER=${OWNER:-checkpoint-live-gate}
 gitb() { git -c safe.directory='*' -C "$REPO" "$@"; }
 head=$(gitb rev-parse --verify --quiet "$BFT_HEAD^{commit}") || { echo "BFT_HEAD $BFT_HEAD is not a commit in $REPO (fetch it first)" >&2; exit 2; }

@@ -80,6 +80,25 @@ EQUIVOCATION_LINE = 'equivocating vote'
 # seconds apart on a chain that commits about a round a second, so the stage brackets the status read between two incumbent reads and allows
 # this many rounds of slack on either end; the sample's real content is the duties and the vote, not the arithmetic.
 REFERENCE_TOLERANCE = 2
+# ... and a sample is only a bracket when the status and both incumbent reads agree on the epoch, so cp-reference also needs a count: a
+# replacement stuck in an epoch the incumbents left yields no bracket at all, and one usable sample out of ten must not pass the stage.
+REFERENCE_MIN_SAMPLES = 7
+# the build under test is expected to lack --checkpoint-suffix-source (integration before the suffix-backfill work): the returning stage then
+# fails on the missing reconstruction, as the product gap, and a build that does have the flag fails the run as mislabelled.
+PRE_BACKFILL = os.environ.get('CHECKPOINT_LIVE_PRE_BACKFILL') == '1'
+
+
+def suffix_expectation(flag, pre_backfill=PRE_BACKFILL):
+    """(passes, detail) of the returning stage's check on the build's --checkpoint-suffix-source. It fails closed both ways: a run that is not
+    marked PRE_BACKFILL needs the flag (the reconstruction is the property under test), and a run that is marked must not have it (otherwise
+    the marker would excuse a stage that never exercised the flag)."""
+    if flag and not pre_backfill:
+        return True, "the shipped ubft's root-node run --help names it"
+    if pre_backfill and not flag:
+        return True, 'the build has no such flag (PRE_BACKFILL=1: the expected product gap)'
+    if flag:
+        return False, 'PRE_BACKFILL=1 but the build has the flag: this run is mislabelled'
+    return False, "the shipped ubft's root-node run --help names no --checkpoint-suffix-source"
 
 
 def reference_lag(sample):
@@ -90,6 +109,17 @@ def reference_lag(sample):
     if round_ is None or not before or not after or before[0] != epoch or after[0] != epoch:
         return None
     return before[1] - round_, round_ - after[1]
+
+
+def reference_verdict(samples):
+    """(passes, detail) of cp-reference's position check. The brackets are what pass, so the stage needs a count as well as the tolerance: a
+    replacement that is stuck in an epoch the incumbents left yields no bracket at all, and one usable sample out of ten must not pass."""
+    lags = [lag for lag in map(reference_lag, samples) if lag is not None]
+    behind = max((lag[0] for lag in lags), default=None)
+    ahead = max((lag[1] for lag in lags), default=None)
+    ok = len(lags) >= REFERENCE_MIN_SAMPLES and behind is not None and behind <= REFERENCE_TOLERANCE and ahead <= REFERENCE_TOLERANCE
+    return ok, (f'{len(lags)} of {len(samples)} brackets usable (need {REFERENCE_MIN_SAMPLES}), worst (behind, ahead) {(behind, ahead)} in '
+                f'rounds, tolerance {REFERENCE_TOLERANCE}: {lags}')
 
 
 class LiveGate:
@@ -206,6 +236,8 @@ class LiveGate:
     def wait_progress(self, seconds=120):
         start, _ = self.chain_position()
         self.r.expect(start is not None, 'an incumbent serves its committed certificate')
+        if start is None:   # the expectation above fails the stage; do not compare with None inside the probe
+            return None, None
         at = self.r.wait('the incumbents keep committing', lambda: (p := self.chain_position()[0]) and p > start and p, seconds, every=3)
         return start, at
 
@@ -215,7 +247,15 @@ class LiveGate:
         return done.stdout + done.stderr
 
     def compose_logs(self, service, since):
-        return self.rec.dc('logs', '--no-color', '--timestamps', '--since', since, service, check=False).stdout
+        """One service's logs since a time. A read that fails is the stage's failure, not an empty log: the equivocation check counts what it
+        is given, and a silently empty read would pass it."""
+        done = self.rec.dc('logs', '--no-color', '--timestamps', '--since', since, service, check=False)
+        if done.returncode:
+            raise RuntimeError(f'logs of {service} since {since}: exit {done.returncode}: '
+                               f'{self.r.scrub((done.stdout + done.stderr).strip()[-400:])}')
+        if not done.stdout.strip():
+            raise RuntimeError(f'logs of {service} since {since} are empty: the incumbents log every round they commit')
+        return done.stdout
 
     def remove(self, role):
         """Stop and remove one container this stage started (by its exact name)."""
@@ -381,13 +421,16 @@ class LiveGate:
         return urls
 
     def suffix_flag(self):
-        """Whether the shipped ubft's `root-node run` takes --checkpoint-suffix-source (it arrives with the suffix-backfill work). The harness
-        names the flag only when the build has it: a run on a build without it has to fail on the missing reconstruction, not on an unknown
-        flag that stops the replacement at its own command line."""
+        """Whether the shipped ubft's `root-node run` takes --checkpoint-suffix-source (it arrives with the suffix-backfill work). The probe
+        fails closed: a help page that cannot be read, or exits non-zero, is not "no flag", and the decision is an expectation of the returning
+        stage (PRE_BACKFILL names a run that is *expected* to lack it), so a stage cannot pass without exercising the reconstruction."""
         if getattr(self, '_suffix_flag', None) is None:
             done = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'ubft', self.image, 'root-node', 'run', '--help'],
                                   text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
-            self._suffix_flag = '--checkpoint-suffix-source' in done.stdout
+            if done.returncode:
+                raise RuntimeError(f'the shipped ubft\'s root-node run --help: exit {done.returncode}: '
+                                   f'{self.r.scrub((done.stdout + done.stderr).strip()[-400:])}')
+            self._suffix_flag = '--checkpoint-suffix-source' in (done.stdout + done.stderr)
         return self._suffix_flag
 
     def launch(self, role, home, sources=True, **kw):
@@ -467,8 +510,8 @@ class LiveGate:
             self.mark('sources-served')
             r.say(f'  the first attempt failed ({r.scrub(str(failed))[-200:]}); the sources are served from now on')
         else:
-            r.expect(True, 'the QC jump reconstruction source', 'the build takes --checkpoint-suffix-source and the relay serves it' if self.suffix_flag()
-                     else 'this build takes no --checkpoint-suffix-source (the suffix-backfill work): a QC jump cannot be reconstructed from the incumbents')
+            ok, detail = suffix_expectation(self.suffix_flag())
+            r.expect(ok, 'the build takes --checkpoint-suffix-source: a QC jump cannot be reconstructed without it', detail)
         at = self.wait_signed('a committed certificate carries the returning signer\'s signature' +
                               (' after a failed first backfill attempt (expected to fail before the #1591 retry fix)' if hold_sources else ''),
                               900, after=start)
@@ -582,8 +625,20 @@ class LiveGate:
 
     def require_running(self):
         r = self.r
-        r.expect(subprocess.run(['docker', 'inspect', self.container('replacement')], capture_output=True).returncode == 0,
-                 'cp-returning left the replacement running')
+        state = subprocess.run(['docker', 'inspect', '--format', '{{.State.Running}}', self.container('replacement')],
+                               text=True, capture_output=True, timeout=30)
+        r.expect(state.returncode == 0 and state.stdout.strip() == 'true', 'cp-returning left the replacement running',
+                 f'inspect exit {state.returncode}' + (f': {self.r.scrub(state.stderr.strip()[-200:])}' if state.returncode else ''))
+
+    def kill(self, role):
+        """`docker kill` (no clean stop) of a container this stage runs, checked: a kill that killed nothing is not a crash test, so a
+        container that is not running before the kill fails the stage rather than turning it into a plain restart."""
+        name = self.container(role)
+        state = subprocess.run(['docker', 'inspect', '--format', '{{.State.Running}}', name], text=True, capture_output=True, timeout=30)
+        if state.returncode or state.stdout.strip() != 'true':
+            raise RuntimeError(f'{name} is not running before the kill (inspect exit {state.returncode}): '
+                               f'{self.r.scrub(state.stderr.strip()[-300:])}')
+        subprocess.run(['docker', 'kill', name], check=True, capture_output=True, timeout=60)
 
     def first_vote_after_start(self, what, seconds):
         """Restart-to-first-signed-certificate time of the replacement."""
@@ -627,7 +682,7 @@ class LiveGate:
         since = utc()
         at, _ = self.chain_position()
         new = self.r.wait(f'the next epoch after {at[0]} activates', lambda: (p := self.chain_position()[0]) and p[0] > at[0] and p, 1500, every=1)
-        subprocess.run(['docker', 'kill', self.container('replacement')], capture_output=True, timeout=60)
+        self.kill('replacement')
         self.mark('activation-crash-killed')
         progress = self.wait_progress()
         self.start('replacement')
@@ -664,10 +719,8 @@ class LiveGate:
             time.sleep(6)
         (self.ev / 'reference.json').write_text(json.dumps(samples, indent=1) + '\n')
         last = samples[-1]
-        lags = [lag for lag in map(reference_lag, samples) if lag is not None]
-        r.expect(bool(lags) and max(behind for behind, _ in lags) <= REFERENCE_TOLERANCE and max(ahead for _, ahead in lags) <= REFERENCE_TOLERANCE,
-                 'the replacement holds the incumbents\' committed position (full-replay reference)',
-                 f'(behind, ahead) brackets {lags} in rounds, tolerance {REFERENCE_TOLERANCE}')
+        ok, detail = reference_verdict(samples)
+        r.expect(ok, 'the replacement holds the incumbents\' committed position (full-replay reference)', detail)
         r.expect(bool(last['duties']) and all(state == 'reconstructed' for _, state in last['duties']), 'every duty is reconstructed at the head',
                  json.dumps(last['duties']))
         r.expect(last['voting'] is True and any(s['signed'] for s in samples), 'the replacement votes', json.dumps(last))

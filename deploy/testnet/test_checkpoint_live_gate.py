@@ -125,6 +125,27 @@ class SuffixSource(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertIn(g.image, run.call_args.args[0])
 
+    def test_a_flag_printed_on_stderr_is_still_found_and_a_failed_probe_fails_the_stage(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        done = mock.Mock(returncode=0, stdout='', stderr=self.help_text(True))
+        with mock.patch('subprocess.run', return_value=done):
+            self.assertTrue(g.suffix_flag())
+        g = gate(tempfile.mkdtemp())
+        done = mock.Mock(returncode=1, stdout='', stderr='no such image')
+        with mock.patch('subprocess.run', return_value=done):
+            with self.assertRaisesRegex(RuntimeError, 'no such image'):
+                g.suffix_flag()
+
+    def test_the_marker_and_the_build_must_agree(self):
+        # fail closed both ways: an unmarked run needs the flag, and a marked run must not have it
+        cases = {(True, False): True, (False, True): True, (False, False): False, (True, True): False}
+        for (flag, marked), passes in cases.items():
+            with self.subTest(flag=flag, marked=marked):
+                ok, detail = checkpoint_live_gate.suffix_expectation(flag, marked)
+                self.assertEqual(ok, passes, detail)
+                self.assertTrue(detail)
+
 
 class ReferenceBracket(unittest.TestCase):
     """cp-reference brackets the status read between two incumbent reads: the chain commits a round a second and each read is a container run."""
@@ -154,6 +175,81 @@ class ReferenceBracket(unittest.TestCase):
                        {'replacement': [4, 1]}):
             with self.subTest(sample=sample):
                 self.assertIsNone(checkpoint_live_gate.reference_lag(sample))
+
+    def run_verdict(self, samples):
+        return checkpoint_live_gate.reference_verdict(samples)
+
+    def test_the_samples_that_sit_inside_their_bracket_pass(self):
+        samples = [self.sample((4, 1000 + 10 * k), (4, 995 + 10 * k), (4, 1007 + 10 * k)) for k in range(10)]
+        ok, detail = self.run_verdict(samples)
+        self.assertTrue(ok, detail)
+
+    def test_one_usable_sample_out_of_ten_does_not_pass(self):
+        # nine samples where the replacement names an epoch the incumbents left: no bracket, and a count is required
+        samples = [self.sample((3, 900), (4, 1723 + 10 * k), (4, 1739 + 10 * k)) for k in range(9)]
+        samples.append(self.sample((4, 1800), (4, 1799), (4, 1810)))
+        ok, detail = self.run_verdict(samples)
+        self.assertFalse(ok, detail)
+        self.assertIn('1 of 10 brackets usable', detail)
+
+    def test_a_replacement_that_lags_in_most_samples_fails(self):
+        samples = [self.sample((4, 1700 + 10 * k), (4, 1723 + 10 * k), (4, 1739 + 10 * k)) for k in range(10)]
+        ok, _ = self.run_verdict(samples)
+        self.assertFalse(ok)
+
+
+class EquivocationReads(unittest.TestCase):
+    """The equivocation check counts lines from the incumbents' logs: a read that fails must fail the stage, not count 0."""
+
+    class Rec:
+        def __init__(self, done):
+            self.done = done
+
+        def dc(self, *args, check=True, timeout=None):
+            assert check is False   # the gate inspects the result itself
+            return self.done
+
+    def equivocations(self, done):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        g.rec = self.Rec(done)
+        g.node_id = 'node-4'
+        return g.equivocations('2026-12-11T00:00:00Z')
+
+    def test_a_failed_log_read_fails_the_stage(self):
+        done = mock.Mock(returncode=1, stdout='', stderr='no such service: root1')
+        with self.assertRaisesRegex(RuntimeError, 'no such service'):
+            self.equivocations(done)
+
+    def test_an_empty_log_read_fails_the_stage(self):
+        with self.assertRaisesRegex(RuntimeError, 'empty'):
+            self.equivocations(mock.Mock(returncode=0, stdout='\n', stderr=''))
+
+    def test_the_lines_that_name_the_identity_are_counted(self):
+        done = mock.Mock(returncode=0, stdout='2026-12-11T00:00:00Z equivocating vote node-4\n2026-12-11T00:00:01Z committing\n',
+                         stderr='')
+        self.assertEqual(self.equivocations(done), {1: 1, 2: 1, 3: 1})
+
+
+class CrashAtActivation(unittest.TestCase):
+    """cp-activation-crash kills the replacement at the first certificate of a new epoch: a kill that kills nothing must fail the stage, not
+    turn it into a plain restart."""
+
+    def test_a_container_that_is_not_running_is_not_a_crash_test(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        with mock.patch('subprocess.run', return_value=mock.Mock(returncode=0, stdout='false\n', stderr='')) as run:
+            with self.assertRaisesRegex(RuntimeError, 'not running before the kill'):
+                g.kill('replacement')
+        self.assertEqual(run.call_count, 1)   # the kill was never issued
+
+    def test_a_running_container_is_killed_with_docker_kill(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        with mock.patch('subprocess.run', side_effect=[mock.Mock(returncode=0, stdout='true\n', stderr=''),
+                                                       mock.Mock(returncode=0, stdout='', stderr='')]) as run:
+            g.kill('replacement')
+        self.assertEqual(run.call_args.args[0][:3], ['docker', 'kill', 'tn-test-root4-replacement'])
 
 
 class QualificationBuild(unittest.TestCase):
