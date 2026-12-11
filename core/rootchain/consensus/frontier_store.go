@@ -36,7 +36,6 @@ type unverifiedReplayStore interface {
 type suffixReplayStore interface {
 	StageSuffixReplay(below, to uint64, in []storage.ObservationInput) (int, error)
 	SuffixReplay() (*storage.SuffixReplay, error)
-	ClearSuffixReplay() error
 }
 
 var _ interface {
@@ -469,13 +468,6 @@ func (s *frontierPersistentStore) StageSuffixReplay(below, to uint64, in []stora
 		return 0, storage.ErrNoAtomicObservationCommit
 	}
 	return stager.StageSuffixReplay(below, to, in)
-}
-
-func (s *frontierPersistentStore) ClearSuffixReplay() error {
-	if stager, ok := s.PersistentStore.(suffixReplayStore); ok {
-		return stager.ClearSuffixReplay()
-	}
-	return nil
 }
 
 func (s *frontierPersistentStore) SuffixReplay() (*storage.SuffixReplay, error) {

@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,6 +55,20 @@ func (s suffixClusterSource) SuffixObservations(fromEpoch, fromRound, toEpoch, t
 		lastErr = err
 	}
 	return storage.ReplayInputs{}, lastErr
+}
+
+// flakySource refuses while fail is set and answers as the cluster export otherwise: a root that has not committed the range yet, or a source
+// that is briefly unreachable, must not cost the observer the rounds of that jump.
+type flakySource struct {
+	suffixClusterSource
+	fail atomic.Bool
+}
+
+func (s *flakySource) SuffixObservations(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	if s.fail.Load() {
+		return storage.ReplayInputs{}, fmt.Errorf("%w: the source is not answering", storage.ErrObservationHistory)
+	}
+	return s.suffixClusterSource.SuffixObservations(fromEpoch, fromRound, toEpoch, toRound)
 }
 
 // drainObservations consumes the follower's queue as the validator registry's coordinator does: in commit order, acknowledging each entry.
@@ -201,6 +216,60 @@ func TestCheckpointFollowerBackfillsTheRoundsAJumpSkipped(t *testing.T) {
 		require.NotNil(t, o.Proof, "round %d of the reconstructed range carries its certificate", o.RootRound)
 	}
 	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// An attempt that fails does not cost the observer the rounds it owed: the record stays where it was, so the next jump's reconstruction starts
+// at the round after the last one accounted for and covers the failed range again, and the gap closes once a source answers.
+func TestCheckpointFollowerRetriesTheRoundsAFailedAttemptOwed(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 8)
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete()
+	}, 60*time.Second, 20*time.Millisecond, "the first reconstruction reaches the head it was carried to")
+	first := run.follower.cm.CheckpointStatus().Backfill.To
+
+	// The next jump's reconstruction fails: the follower still installs the head, and the range it owes stays reported.
+	source.fail.Store(true)
+	run.letTheChainRunPast(t, 4)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.BackfillAttempt != "" && st.Backfill != nil && st.Backfill.To > first
+	}, 60*time.Second, 20*time.Millisecond, "the failed attempt is reported and the head is installed anyway")
+	failed := run.follower.cm.CheckpointStatus()
+	require.Equal(t, "replayed", failed.Backfill.State, "what was reconstructed is still accounted for")
+	require.EqualValues(t, first, failed.Backfill.Replayed, "the failed range is not claimed")
+
+	// The source answers again: the next jump retries from the round after the last one accounted for, so the rounds the failure left behind
+	// are reconstructed too, and the gap closes.
+	source.fail.Store(false)
+	run.letTheChainRunPast(t, 3)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Replayed > failed.Backfill.Replayed
+	}, 60*time.Second, 20*time.Millisecond, "the retry reconstructs the range the failed attempt owed")
+	// The chain keeps jumping the follower faster than the observer consumes, so the range is held once the retry staged it: what is left to
+	// prove is that the rounds the failure owed were reconstructed and consumed, not that the chain stops.
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete() && st.Backfill.To > failed.Backfill.To
+	}, 60*time.Second, 20*time.Millisecond, "the range the failed attempt owed is reconstructed and consumed")
+	st := run.follower.cm.CheckpointStatus()
+	require.Empty(t, st.BackfillAttempt)
+	require.Equal(t, run.h+1, st.Backfill.From, "the reconstruction still starts at the first unexecuted round")
+	// The rounds the failed attempt owed were answered from certificates on the retry, and the record no longer stops below them: the range
+	// the follower owes is the whole gap again, reconstructed to the head the last jump installed.
+	require.Equal(t, run.h+1, st.Backfill.From, "the reconstruction still starts at the first unexecuted round")
+	require.Greater(t, st.Backfill.To, failed.Backfill.To, "the record reached past the head the failed attempt installed")
+	require.EqualValues(t, st.Backfill.To, st.Backfill.Replayed)
+	require.False(t, run.signed.Load())
 }
 
 // Without a source that can prove the range, the follower advances exactly as it did before: the jump is installed, the gap is reported by

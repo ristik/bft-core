@@ -158,18 +158,19 @@ func (x *BoltDB) StageObservations(in []ObservationInput) (int, error) {
 // rounds a QC jump passed over. The two are one write because either alone is a lie: staged observations without the record leave the
 // observer's duty reading the jump as unreconstructed, and the record without the observations would let a consumed head pass the range off
 // as reconstructed. The caller has already verified every observation against its shard certificate.
-func (db BoltDB) StageSuffixReplay(below, to uint64, in []ObservationInput) (int, error) {
-	if to <= below {
-		return 0, fmt.Errorf("%w: [%d,%d] is not a range", ErrSuffixReplay, below, to)
+func (db BoltDB) StageSuffixReplay(belowEpoch, below, toEpoch, to uint64, in []ObservationInput) (int, error) {
+	if toEpoch < belowEpoch || (toEpoch == belowEpoch && to <= below) {
+		return 0, fmt.Errorf("%w: (%d,%d)..(%d,%d) is not a range", ErrSuffixReplay, belowEpoch, below, toEpoch, to)
 	}
 	if len(in) == 0 {
-		return 0, fmt.Errorf("%w: no observations for [%d,%d]", ErrSuffixReplay, below+1, to)
+		return 0, fmt.Errorf("%w: no observations for (%d,%d)..(%d,%d)", ErrSuffixReplay, belowEpoch, below, toEpoch, to)
 	}
-	last := in[len(in)-1]
-	if in[0].RootRound != below+1 || last.RootRound != to {
-		return 0, fmt.Errorf("%w: the set covers [%d,%d], the range is [%d,%d]", ErrSuffixReplay, in[0].RootRound, last.RootRound, below+1, to)
+	first, last := in[0], in[len(in)-1]
+	if first.RootEpoch != belowEpoch || first.RootRound != below+1 || last.RootEpoch != toEpoch || last.RootRound != to {
+		return 0, fmt.Errorf("%w: the set covers (%d,%d)..(%d,%d), the range is (%d,%d)..(%d,%d)", ErrSuffixReplay,
+			first.RootEpoch, first.RootRound, last.RootEpoch, last.RootRound, belowEpoch, below+1, toEpoch, to)
 	}
-	return db.stageObservations(&SuffixReplay{Below: below, To: to}, in)
+	return db.stageObservations(&SuffixReplay{BelowEpoch: belowEpoch, Below: below, ToEpoch: toEpoch, To: to}, in)
 }
 
 func (x *BoltDB) stageObservations(replay *SuffixReplay, in []ObservationInput) (int, error) {
@@ -186,7 +187,7 @@ func (x *BoltDB) stageObservations(replay *SuffixReplay, in []ObservationInput) 
 			return errors.New("metadata bucket not found")
 		}
 		if replay != nil {
-			if err := recordSuffixReplayTx(meta, replay.Below, replay.To); err != nil {
+			if err := recordSuffixReplayTx(meta, *replay); err != nil {
 				return err
 			}
 		}
@@ -202,6 +203,12 @@ func (x *BoltDB) stageObservations(replay *SuffixReplay, in []ObservationInput) 
 			// The cursor is a position, not a key: once (epoch, round) is acknowledged, no block hash makes that round new again. Ordering
 			// by hash here would let a set stage a second observation of one position and feed the observer that round twice.
 			if cur.Set && !observationPositionAfter(o, cur) {
+				// A reconstruction may name rounds the observer already consumed: its set is the certified history of the range, and the
+				// cursor is the queue's own record that those rounds were accounted for. They are not staged again - that would feed the
+				// observer a round twice - but the set still covers them, which is what lets a retried range close the gap.
+				if replay != nil {
+					continue
+				}
 				return fmt.Errorf("%w: (%d,%d) at or below the acknowledged (%d,%d)", ErrReplayApplied,
 					o.RootEpoch, o.RootRound, cur.ID.Epoch, cur.ID.Round)
 			}
