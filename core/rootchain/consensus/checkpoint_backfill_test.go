@@ -1455,3 +1455,47 @@ func TestACheckpointFollowerWithNoGapOwesNothing(t *testing.T) {
 	require.False(t, owed)
 	require.False(t, x.backfillRunning, "no worker was started")
 }
+
+// A reconstruction in flight when the follower switches epochs in process keeps going and finishes after the switch: the consensus context
+// that named it ends at the switch, but the worker runs under the process's, so the fetch is not cancelled, nothing is left behind for an
+// install to name again, and what it stages is judged against durable state the switch keeps. The VR duty then reaches Reconstructed.
+func TestCheckpointFollowerBackfillInFlightSurvivesAnInProcessSwitch(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	c.followersAcquire = true
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	source := &blockingSource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}, release: make(chan struct{})}
+	t.Cleanup(source.letGo)
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 6)
+	require.Eventually(t, func() bool { return source.calls.Load() > 0 }, 60*time.Second, 20*time.Millisecond,
+		"the worker is fetching the gap the jump left in epoch 2")
+	gen := run.follower.cm.contextGen()
+
+	signers := map[string]abcrypto.Signer{}
+	for _, r := range c.roots {
+		signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	c.certifyShard()
+	require.NoError(t, c.handoff(c.planNext(signers)))
+	c.all(60*time.Second, "the incumbents install epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
+	require.Eventually(t, func() bool { return run.follower.cm.InstalledRootEpoch() == 3 }, 90*time.Second, 50*time.Millisecond,
+		"the follower acquires epoch 3's activation from a peer and switches")
+	require.Greater(t, run.follower.cm.contextGen(), gen, "the switch was in process: a new consensus context")
+	require.False(t, source.canceled.Load(), "the fetch in flight was not cancelled with the old epoch's context")
+	require.EqualValues(t, 1, source.calls.Load(), "the request in flight is the only one: nothing was retried or restarted by the switch")
+
+	source.letGo()
+	run.letTheChainRunPast(t, 6)
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete() && vrDutyOf(t, run.follower.cm).State == storage.DutyReconstructed
+	}, 2*backfillRetryMax+90*time.Second, 50*time.Millisecond, "the gap is reconstructed and consumed after the switch")
+	st := run.follower.cm.CheckpointStatus()
+	require.EqualValues(t, 3, st.Epoch)
+	require.Equal(t, run.h+1, st.Backfill.From)
+	require.Empty(t, st.BackfillAttempt)
+	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}

@@ -238,11 +238,19 @@ func (x *ConsensusManager) requestBackfill(ctx context.Context, belowEpoch, belo
 }
 
 // startBackfill hands an item to the worker, starting it when none runs. The newest item wins: it starts where the record ends, so it is what
-// an older item would have staged and more. The worker runs under the consensus context that named the work, so shutting that context down
-// ends it.
+// an older item would have staged and more.
+//
+// The worker runs under Run's context (backfillCtx), not the consensus context that named the work: that one ends at every in-process epoch
+// switch, and a worker cancelled there would leave its item behind until some later install named it again - a duty stalled by the switch.
+// Nothing the worker reads belongs to one epoch's context: the range, its anchor and its crossings are fixed when the item is named, the
+// certificates are judged against the durable, epoch-keyed trust base, and the store is read per chunk. Stopping the process ends it. Without
+// Run (a test that drives the manager directly) the naming context is used.
 func (x *ConsensusManager) startBackfill(ctx context.Context, item backfillItem) {
 	x.backfillMu.Lock()
-	x.backfillWork, x.backfillCtx = &item, ctx
+	x.backfillWork = &item
+	if x.backfillCtx != nil {
+		ctx = x.backfillCtx
+	}
 	// One worker per store: two would each record their own pending run over the other's and stage the same chunks forever.
 	start := !x.backfillRunning
 	x.backfillRunning = true
@@ -261,9 +269,17 @@ func (x *ConsensusManager) continueBackfill(ctx context.Context) {
 		return
 	}
 	x.backfillMu.Lock()
-	running := x.backfillRunning
+	running, left := x.backfillRunning, x.backfillWork
 	x.backfillMu.Unlock()
-	if running || x.backfillWait(time.Now()) > 0 {
+	if running {
+		return
+	}
+	if left != nil {
+		// work a worker left behind when its context ended: it is still owed, and the worker that takes it waits out the backoff itself
+		x.startBackfill(ctx, *left)
+		return
+	}
+	if x.backfillWait(time.Now()) > 0 {
 		return
 	}
 	item, owed, err := x.owedBackfill()
@@ -501,6 +517,9 @@ func (x *ConsensusManager) stageFromSource(ctx context.Context, source SuffixSou
 		// install - or the next attempt - names the range again.
 		if epoch, round := store.CommittedPosition(); c.epoch > epoch || (c.epoch == epoch && c.end > round) {
 			return fmt.Errorf("%w: the range ends at (%d,%d), past the committed (%d,%d)", storage.ErrSuffixReplay, c.epoch, c.end, epoch, round)
+		}
+		if err := ctx.Err(); err != nil {
+			return err // a stopping process stages nothing more
 		}
 		staged, err := store.StageSuffixReplay(after.Epoch, after.Round, c.epoch, c.end, set.Inputs)
 		if err != nil {

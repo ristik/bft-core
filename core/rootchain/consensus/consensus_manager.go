@@ -124,7 +124,9 @@ type (
 		backfillTries   int
 		backfillNext    time.Time
 		// backfillWork is the newest reconstruction the worker has not started, and backfillRunning says the worker is alive: the commit path
-		// only hands work over, so no fetch, judgement or staging runs on the consensus loop.
+		// only hands work over, so no fetch, judgement or staging runs on the consensus loop. backfillCtx is Run's context, the one the worker
+		// runs under: a consensus context ends at every in-process epoch switch, and the worker must outlive it (it judges against durable,
+		// epoch-keyed state only) but not the process.
 		backfillWork    *backfillItem
 		backfillCtx     context.Context
 		backfillRunning bool
@@ -765,6 +767,9 @@ func (x *ConsensusManager) Run(ctx context.Context) error {
 		}()
 	}
 	x.custodySelfCheck()
+	x.backfillMu.Lock()
+	x.backfillCtx = ctx // the reconstruction worker lives as long as Run, across every in-process epoch switch
+	x.backfillMu.Unlock()
 	if err := x.checkVRStartup(); err != nil {
 		return err
 	}
