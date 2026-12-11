@@ -16,6 +16,11 @@ ZKVERIFIER_AGGREGATOR_ZK_FFI ?= 0
 GO_BUILD_TAGS_LIST =
 GO_TEST_TAGS_LIST  =
 
+# Extra linker flags for the ubft build. A testnet package build that admits checkpoint-started voting in one generation
+# passes -X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=<id> here via
+# build-images.py --checkpoint-voting-generation; every other build leaves it empty.
+UBFT_LDFLAGS ?=
+
 ifeq ($(ZKVERIFIER_FFI),1)
 	GO_BUILD_TAGS_LIST += zkverifier_ffi
 	GO_TEST_TAGS_LIST  += zkverifier_ffi
@@ -65,7 +70,7 @@ test:
 build:
     # cd to directory where main.go exits, hack fix for go bug to embed version control data
     # https://github.com/golang/go/issues/51279
-	cd ./cli/ubft && go build $(GO_BUILD_TAGS) -o ../../build/ubft
+	cd ./cli/ubft && go build $(GO_BUILD_TAGS) -ldflags "$(UBFT_LDFLAGS)" -o ../../build/ubft
 
 # The Q4 fault-lane binary: ubft with the per-peer root fault shim (core/rootchain/consensus/faultshim) wired in. Never a production binary;
 # it is written to build/q4shim/ubft (the name stays ubft so the lanes' process matching and teardown see it) and only the Q4 live lane runs it.

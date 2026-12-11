@@ -81,6 +81,20 @@ func WithCheckpointCustody(c CheckpointCustody) Option {
 // -ldflags "-X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=<id>[,<id>]".
 var checkpointVotingGenerations = ""
 
+// CheckpointVotingGenerations lists the generations this build may sign from a checkpoint start in, as canonical
+// 0x-prefixed hex, in allowlist order. It is the build's report of its own allowlist: a package build and the generation
+// ceremony compare it with the generation they are building for. Production builds report none.
+func CheckpointVotingGenerations() []string {
+	list := []string{}
+	for _, id := range strings.Split(checkpointVotingGenerations, ",") {
+		raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(id), "0x"))
+		if err == nil && len(raw) == 32 {
+			list = append(list, "0x"+hex.EncodeToString(raw))
+		}
+	}
+	return list
+}
+
 // CheckpointVotingPermitted reports whether this build may sign from a checkpoint start in the generation.
 func CheckpointVotingPermitted(generation [32]byte) bool {
 	for _, id := range strings.Split(checkpointVotingGenerations, ",") {
