@@ -79,7 +79,12 @@ func newCustodyGen(t *testing.T, keys *KeyConf) custodyGen {
 // newCustodyHome builds a home of the generation: keys.json, the genesis trust base and a root database.
 func newCustodyHome(t *testing.T, keys *KeyConf, g custodyGen, o custodyOpts) string {
 	t.Helper()
-	home := t.TempDir()
+	return newCustodyHomeIn(t, t.TempDir(), keys, g, o)
+}
+
+// newCustodyHomeIn is newCustodyHome in an existing directory.
+func newCustodyHomeIn(t *testing.T, home string, keys *KeyConf, g custodyGen, o custodyOpts) string {
+	t.Helper()
 	kc := *keys
 	if o.kind == homeFollower {
 		kc.SigKey = Key{}

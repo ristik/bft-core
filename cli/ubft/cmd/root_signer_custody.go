@@ -19,6 +19,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	utbstore "github.com/unicitynetwork/bft-core/core/trustbase/store"
+	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
 	vrschedule "github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -41,6 +42,7 @@ type signerCustodyFlags struct {
 	out              string
 	pkg              string
 	statement        string
+	request          string
 	enable, disable  bool
 }
 
@@ -244,7 +246,7 @@ func rootSignerCustodyCmd(base *baseFlags) *cobra.Command {
 		Short: "Establish, move and gate the signer custody of a checkpoint-started root",
 	}
 	cmd.AddCommand(signerCustodyHomeIDCmd(base), signerCustodyImportPrepareCmd(base), signerCustodyExportCmd(base), signerCustodyImportCmd(base), signerCustodyFirstUseCmd(base),
-		signerCustodyGateCmd(base), signerCustodyStatusCmd(base))
+		signerCustodyGateCmd(base), signerCustodyStatusCmd(base), signerCustodySignEnrollmentCmd(base))
 	return cmd
 }
 
@@ -802,3 +804,78 @@ func openSignerCustody(base *baseFlags, keyConfFile string, keyConf *KeyConf, ne
 
 // custodyOpenWait bounds how long a starting root waits for an operator command that holds its signer custody files.
 var custodyOpenWait, custodyOpenRetry = 15 * time.Second, 250 * time.Millisecond
+
+func signerCustodySignEnrollmentCmd(base *baseFlags) *cobra.Command {
+	f := &signerCustodyFlags{base: base}
+	cmd := &cobra.Command{
+		Use:   "sign-enrollment",
+		Short: "Sign an enrollment statement (standing, VR registration, custody registration) with this home's fenced key",
+		Long: "The request is the file `ubft validator apply --root-proof/--custody-pop` writes. The statement is decoded as its typed fields and " +
+			"checked against this home's custody (its root node, key and network); the contract digest is rebuilt from those fields, and the " +
+			"request's digest must be that one. The signature is a journal decision at the statement's on-chain slot (the identity's binding " +
+			"version, the registration or custody nonce): recorded before it is written out, the same again for the same statement, refused for " +
+			"another statement at the same slot. The voting gate is not needed; transferred or faulted custody signs nothing. The root must be stopped.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			raw, err := os.ReadFile(f.request) // #nosec G304 -- operator supplied local file
+			if err != nil {
+				return err
+			}
+			var req enrollmentFile
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return fmt.Errorf("%s: %w", f.request, err)
+			}
+			kind, err := signerjournal.ParseEnrollmentKind(req.Kind)
+			if err != nil {
+				return err
+			}
+			e, err := signerjournal.DecodeEnrollment(kind, req.Statement)
+			if err != nil {
+				return err
+			}
+			if err := f.requireTransportOnly(); err != nil {
+				return err
+			}
+			binding, err := f.binding()
+			if err != nil {
+				return err
+			}
+			j, err := signerjournal.Open(f.dir(), binding)
+			if err != nil {
+				return err
+			}
+			defer j.Close()
+			b := binding
+			b.Key = j.PublicKey()
+			digest, err := signerjournal.EnrollmentDigest(b, e)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(req.Digest, digest[:]) || !bytes.Equal(req.Key, b.Key) {
+				return fmt.Errorf("%w: the request's digest or key is not the one its statement gives for this custody", signerjournal.ErrEnrollment)
+			}
+			sig, err := j.SignEnrollment(e)
+			if err != nil {
+				return err
+			}
+			if err := vrclient.VerifyProof(digest, b.Key, sig); err != nil {
+				return err
+			}
+			out := enrollmentFile{Kind: kind.String(), Statement: req.Statement, Digest: digest[:], Key: b.Key, Signature: sig, Summary: enrollmentSummary(e)}
+			data, err := json.MarshalIndent(out, "", "  ")
+			if err != nil {
+				return err
+			}
+			if err := writeFileAtomic(f.out, append(data, '\n'), true); err != nil {
+				return err
+			}
+			return printJSON(cmd, map[string]any{"kind": out.Kind, "proof": f.out, "statement": out.Summary})
+		},
+	}
+	f.add(cmd, true, false)
+	cmd.Flags().StringVar(&f.request, "request", "", "the enrollment request file")
+	cmd.Flags().StringVar(&f.out, "out", "", "the proof file to write")
+	_ = cmd.MarkFlagRequired("request")
+	_ = cmd.MarkFlagRequired("out")
+	return cmd
+}
