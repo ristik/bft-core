@@ -123,7 +123,10 @@ type votingGate struct {
 	installed func() uint64
 	committed func() (epoch, round uint64)
 	highQC    func() *drctypes.QuorumCert
-	duties    DutyCompleteness
+	// anchor is the epoch anchor this root installed (its durable safety record): the parent of an epoch's first block, which a vote on that
+	// block locks on
+	anchor func() (*drctypes.EpochAnchor, error)
+	duties DutyCompleteness
 }
 
 // custody is the part of the gate that does not depend on the chain: the journal is usable, the build permits the generation and the gate is
@@ -167,6 +170,15 @@ func (g *votingGate) suffixAndDuties(epoch uint64) error {
 	return nil
 }
 
+// anchorHolds reports whether the epoch anchor this root installed is the block at round of the epoch.
+func (g *votingGate) anchorHolds(epoch, round uint64) bool {
+	if g.anchor == nil {
+		return false
+	}
+	a, err := g.anchor()
+	return err == nil && a != nil && a.Epoch == epoch && a.Slot == round
+}
+
 // lock checks that the verified chain holds the key's lock in the epoch: the certificate the key last voted on top of, or one above it. A
 // root whose restored chain is below the lock would refuse every proposal it may vote for; a different certificate at the lock's round means
 // two certificates of one round, which this root does not resolve by voting.
@@ -180,6 +192,12 @@ func (g *votingGate) lock(epoch uint64) error {
 	}
 	local := g.highQC()
 	if local == nil || local.VoteInfo == nil || local.VoteInfo.Epoch != epoch || local.GetRound() < m.QCRound {
+		// A vote on an epoch's first block locks on the epoch's anchor: the block extends the anchor, which carries no certificate, so until
+		// the epoch's first certificate forms the chain holds the lock by the anchor it installed. Closing on it would silence the key until a
+		// certificate forms, and the certificate may need this key's timeout (the collector of the first round's votes crashed).
+		if len(m.QC) == 0 && g.anchorHolds(epoch, m.QCRound) {
+			return nil
+		}
 		return closed(PrereqLock, "the verified chain is below the key's lock at round %d of epoch %d", m.QCRound, epoch)
 	}
 	if local.GetRound() == m.QCRound && len(m.QC) != 0 {
@@ -479,7 +497,8 @@ func checkpointCustodyOf(c CheckpointCustody, nodeID string, network types.Netwo
 	if !ok {
 		return nil, nil, nil, errors.New("signer custody needs the root store's safety records")
 	}
-	gate := &votingGate{journal: c.Journal, binding: binding, trust: trust, installed: installed, committed: committed, highQC: highQC, duties: c.Duties}
+	gate := &votingGate{journal: c.Journal, binding: binding, trust: trust, installed: installed, committed: committed, highQC: highQC,
+		anchor: root.ReadEpochAnchorSafety, duties: c.Duties}
 	signer := &custodySigner{journal: c.Journal, admit: func() (uint64, error) {
 		epoch := installed()
 		return epoch, gate.admitVote(epoch)
