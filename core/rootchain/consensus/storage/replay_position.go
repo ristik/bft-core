@@ -8,6 +8,8 @@ import (
 	"go.etcd.io/bbolt"
 
 	"github.com/unicitynetwork/bft-go-base/types"
+
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
 var replayPositionKey = []byte("checkpoint/replay-position")
@@ -255,4 +257,71 @@ func (x *BlockStore) ObservedShardID() (types.PartitionID, types.ShardID, bool) 
 		return 0, types.ShardID{}, false
 	}
 	return si.PartitionID, si.ShardID, true
+}
+
+// AnchorOwed is what an epoch anchor install passes over. The store stood at (BelowEpoch, Below), below the old epoch's sealed snapshot
+// (Epoch, Sealed), and the install puts the successor's anchor in place of the rounds between: this root never executed them, and nothing
+// queues them, so they are owed to the observer exactly like the rounds a recovery jump passes over. The old epoch's tail after Sealed is
+// not owed: it repeats the sealed snapshot's shard state, and the crossing records it as such. Head is the observation at Sealed, as the
+// verified snapshot carries it, kept as the anchor the reconstruction of the owed rounds is judged against; nil when the store observes no
+// shard.
+type AnchorOwed struct {
+	BelowEpoch, Below uint64
+	Epoch, Sealed     uint64
+	Head              *ObservationInput
+}
+
+// oweAnchorTx records what an anchor install passed over, in the install's transaction: the gap is extended to the sealed snapshot (started
+// at the store's position when it records none), and the snapshot's observation is kept as the gap's head. Unlike a recovery install, the
+// round right above the store's is owed too: the anchor install queues no observation of it.
+//
+// An empty store's first anchor is where it starts: a checkpoint follower's import, or a fresh root's first epoch, installed over the
+// genesis root it never moved from. Nothing before that boundary is this store's history (an archive supplies it, or the duty starts from
+// the boundary), so nothing is owed then. Any later anchor, or one over a root that moved, owes what it passes over.
+func oweAnchorTx(tx *bbolt.Tx, owed *AnchorOwed, first bool) error {
+	if owed == nil || owed.Epoch < owed.BelowEpoch || owed.Epoch == owed.BelowEpoch && owed.Sealed <= owed.Below {
+		return nil
+	}
+	if first && owed.Below == rctypes.GenesisRootRound {
+		return nil
+	}
+	b := tx.Bucket(bucketSafety)
+	if b == nil {
+		return errNoSafetyBucket
+	}
+	gap := &CheckpointReplayGap{Below: owed.Below, Round: owed.Sealed, Gaps: 1, Last: owed.Below, BelowEpoch: owed.BelowEpoch, RoundEpoch: owed.Epoch}
+	if raw := b.Get(replayPositionKey); raw != nil {
+		prior, err := decodeReplayGap(raw)
+		if err != nil {
+			return err
+		}
+		if prior != nil {
+			if prior.Gaps == ^uint64(0) {
+				return errors.New("replay gap count overflow")
+			}
+			gap = &CheckpointReplayGap{Below: prior.Below, Round: prior.Round, Gaps: prior.Gaps + 1, Last: owed.Below, BelowEpoch: prior.BelowEpoch,
+				RoundEpoch: prior.RoundEpoch}
+			if epoch, round := prior.top(); epoch < owed.Epoch || epoch == owed.Epoch && round < owed.Sealed {
+				gap.Round, gap.RoundEpoch = owed.Sealed, owed.Epoch
+			}
+		}
+	}
+	encoded, err := types.Cbor.Marshal(gap)
+	if err != nil {
+		return err
+	}
+	if err := b.Put(replayPositionKey, encoded); err != nil {
+		return err
+	}
+	if owed.Head == nil || owed.Head.RootEpoch != owed.Epoch || owed.Head.RootRound != owed.Sealed {
+		return nil
+	}
+	if epoch, round := gap.top(); epoch != owed.Epoch || round != owed.Sealed {
+		return nil
+	}
+	head, err := types.Cbor.Marshal(*owed.Head)
+	if err != nil {
+		return err
+	}
+	return b.Put(replayGapHeadKey, head)
 }

@@ -13,6 +13,7 @@ import (
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
 // suffixStore is a store with a durable replay gap, the way a checkpoint follower records one when a peer's commit QC carries it over rounds
@@ -168,11 +169,26 @@ func TestTheObserverConsumesOnlyUpToTheReconstructedRange(t *testing.T) {
 // observation, the way the recovery path commits a jump (CommitBlockReplay), with commit committing the store's own blocks after it, one
 // round at a time, through the same commit path a root that follows consensus uses.
 func gatedStore(t *testing.T) (db BoltDB, commit func(round uint64), queued func() []ObservationInput) {
+	return gatedStoreFrom(t, false)
+}
+
+// gatedStoreFrom is gatedStore whose store, when imported is set, started from an imported boundary at epoch 2's anchor (slot 40), the way a
+// checkpoint import installs it before anything else.
+func gatedStoreFrom(t *testing.T, imported bool) (db BoltDB, commit func(round uint64), queued func() []ObservationInput) {
 	t.Helper()
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, db.MarkCheckpointFollower([32]byte{0x01}))
+	if imported {
+		a := &rctypes.EpochAnchor{Epoch: 2, Slot: 40, GenesisID: bytes.Repeat([]byte{1}, 32), StateRoot: bytes.Repeat([]byte{4}, 32)}
+		root := &ExecutedBlock{BlockData: &rctypes.BlockData{Version: 3, Epoch: 2, Round: 40, Payload: &rctypes.Payload{Version: 3}, Anchor: a}}
+		// the import's anchor passes over the empty store's genesis root, which is not this store's history
+		require.NoError(t, db.InstallEpochAnchorRoot(root, a, &AnchorOwed{BelowEpoch: 1, Below: 1, Epoch: 1, Sealed: 30}))
+		gap, err := db.ReadCheckpointReplayGap()
+		require.NoError(t, err)
+		require.Nil(t, gap, "a checkpoint store's import owes nothing before its boundary")
+	}
 	block := func(round uint64) *ExecutedBlock {
 		b := mockExecutedBlock(round, round-1)
 		b.BlockData.Epoch = 2
@@ -644,4 +660,67 @@ func TestVRDutyReadsTheSuffixBackfill(t *testing.T) {
 	got = VRDuty(vr, &VRObservation{Gap: store.CheckpointReplayGap(), Backfill: store.SuffixBackfill()})
 	require.Equal(t, DutyReconstructed, got.State, got.Detail)
 	require.Nil(t, got.Missing)
+}
+
+// An epoch anchor install puts the successor's anchor in place of the rounds between this root's position and the old epoch's sealed
+// snapshot, which it never executed and which nothing queues. Those rounds are owed in the install's own transaction, like a recovery jump's,
+// with the snapshot's observation as the gap's head: otherwise the observer would go from the store's last round straight into the new epoch
+// and the duty would call a run with a hole in it reconstructed (the -race stress run of ccb0d5289). The tail after the snapshot is not owed.
+func TestAnAnchorInstallOwesTheRoundsItPassesOver(t *testing.T) {
+	anchorAt := func(slot uint64) (*ExecutedBlock, *rctypes.EpochAnchor) {
+		a := &rctypes.EpochAnchor{Epoch: 3, Slot: slot, GenesisID: bytes.Repeat([]byte{2}, 32), StateRoot: bytes.Repeat([]byte{3}, 32)}
+		return &ExecutedBlock{BlockData: &rctypes.BlockData{Version: 3, Epoch: 3, Round: slot, Payload: &rctypes.Payload{Version: 3}, Anchor: a}}, a
+	}
+	sealed := observation(2, 160)
+	t.Run("a store below the sealed snapshot owes up to it", func(t *testing.T) {
+		db, _, _ := gatedStoreFrom(t, true) // imported at epoch 2's anchor, then a jump from 41 to 60
+		root, a := anchorAt(169)
+		require.NoError(t, db.InstallEpochAnchorRoot(root, a, &AnchorOwed{BelowEpoch: 2, Below: 60, Epoch: 2, Sealed: 160, Head: &sealed}))
+		gap, err := db.ReadCheckpointReplayGap()
+		require.NoError(t, err)
+		require.Equal(t, uint64(41), gap.Below, "the gap still starts where the first jump left the store")
+		require.EqualValues(t, 2, gap.RoundEpoch)
+		require.EqualValues(t, 160, gap.Round, "and now ends at the sealed snapshot, not in the tail or at the anchor")
+		head, err := db.ReadReplayGapHead()
+		require.NoError(t, err)
+		require.Equal(t, sealed, *head, "the snapshot's observation is what the owed rounds are judged against")
+
+		// a reconstruction to the head of the last jump no longer opens the gate: the rounds up to the snapshot are still owed
+		_, err = db.StageSuffixReplay(2, 41, 2, 60, replaySet(2, 42, 60))
+		require.NoError(t, err)
+		replay, err := db.SuffixReplay()
+		require.NoError(t, err)
+		owed, ok := OwedReplay(replay, gap, gap.BelowEpoch, gap.BelowEpoch, gap.Below, head.RootEpoch, head.RootRound)
+		require.True(t, ok)
+		require.Equal(t, SuffixRange{BelowEpoch: 2, Below: 60, ToEpoch: 2, To: 160}, owed)
+	})
+	t.Run("the round right above the store's is owed too", func(t *testing.T) {
+		db, _, _ := gatedStoreFrom(t, true)
+		root, a := anchorAt(169)
+		next := observation(2, 61)
+		require.NoError(t, db.InstallEpochAnchorRoot(root, a, &AnchorOwed{BelowEpoch: 2, Below: 60, Epoch: 2, Sealed: 61, Head: &next}))
+		gap, err := db.ReadCheckpointReplayGap()
+		require.NoError(t, err)
+		require.EqualValues(t, 61, gap.Round, "the anchor install queues no observation of the snapshot")
+	})
+	t.Run("a root that never jumped records the gap from its own position", func(t *testing.T) {
+		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		root, a := anchorAt(169)
+		require.NoError(t, db.InstallEpochAnchorRoot(root, a, &AnchorOwed{BelowEpoch: 2, Below: 137, Epoch: 2, Sealed: 160, Head: &sealed}))
+		gap, err := db.ReadCheckpointReplayGap()
+		require.NoError(t, err)
+		require.Equal(t, CheckpointReplayGap{Below: 137, Round: 160, Gaps: 1, Last: 137, BelowEpoch: 2, RoundEpoch: 2}, *gap)
+	})
+	t.Run("nothing is owed by an install without a passed-over range", func(t *testing.T) {
+		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		root, a := anchorAt(169)
+		require.NoError(t, db.InstallEpochAnchorRoot(root, a, nil))
+		gap, err := db.ReadCheckpointReplayGap()
+		require.NoError(t, err)
+		require.Nil(t, gap)
+	})
 }

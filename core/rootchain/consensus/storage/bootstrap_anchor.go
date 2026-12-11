@@ -70,17 +70,28 @@ func (x *BlockStore) InstallEpochAnchor(head *abdrc.CommittedBlock, v handoffmod
 	if err := x.checkInstalledOutput(a.GenesisID, g.Epoch, g.Start, v.Root); err != nil {
 		return nil, err
 	}
+	// What the anchor passes over: the rounds from this root's own position to the old epoch's sealed snapshot, which the snapshot's head is
+	// (VerifyHandoffSnapshot binds its round to CommitSealRound). They are owed to the observer in the install's own transaction, with the
+	// snapshot's observation as the anchor their reconstruction is judged against.
+	var owed *AnchorOwed
+	if current.BlockData.Epoch < v.Epoch || current.BlockData.Epoch == v.Epoch && current.BlockData.Round < v.CommitSealRound {
+		owed = &AnchorOwed{BelowEpoch: current.BlockData.Epoch, Below: current.BlockData.Round, Epoch: v.Epoch, Sealed: v.CommitSealRound}
+		sealed := *oldRoot
+		if obs := observationsOf([]*ExecutedBlock{&sealed}, x.observed.Load()); len(obs) == 1 {
+			owed.Head = &obs[0]
+		}
+	}
 	oldRoot.BlockData = &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: a.Epoch, Round: a.Slot,
 		// Preserve the old committed time across the synthetic epoch anchor.
 		Timestamp: head.Block.Timestamp, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}, Anchor: a}
 	oldRoot.Qc, oldRoot.CommitQc = nil, nil
 	installer, ok := x.storage.(interface {
-		InstallEpochAnchorRoot(*ExecutedBlock, *rctypes.EpochAnchor) error
+		InstallEpochAnchorRoot(*ExecutedBlock, *rctypes.EpochAnchor, *AnchorOwed) error
 	})
 	if !ok {
 		return nil, errors.New("atomic epoch anchor storage unavailable")
 	}
-	if err := installer.InstallEpochAnchorRoot(oldRoot, a); err != nil {
+	if err := installer.InstallEpochAnchorRoot(oldRoot, a, owed); err != nil {
 		return nil, err
 	}
 	root := newNode(oldRoot)

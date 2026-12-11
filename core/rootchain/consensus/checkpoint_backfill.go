@@ -262,8 +262,8 @@ func (x *ConsensusManager) startBackfill(ctx context.Context, item backfillItem)
 
 // continueBackfill names the rounds this store still owes when no install does, and hands them to the worker unless it already runs: a
 // checkpoint-started root that votes commits round after round by consensus, and the rounds owed past the gated queue's window, or a gap
-// left by a jump before a restart, would otherwise wait for an install that may never come. It is called after every commit and when a
-// context starts; the store read is all it costs while nothing is owed, and a failure waits for the backoff like the worker's own retries.
+// left by a jump before a restart, or the rounds an epoch anchor install passed over, would otherwise wait for an install that may never come.
+// It is called after every commit and when a context starts; the store read is all it costs while nothing is owed.
 func (x *ConsensusManager) continueBackfill(ctx context.Context) {
 	if !x.IsCheckpointFollower() {
 		return
@@ -279,14 +279,15 @@ func (x *ConsensusManager) continueBackfill(ctx context.Context) {
 		x.startBackfill(ctx, *left)
 		return
 	}
-	if x.backfillWait(time.Now()) > 0 {
-		return
-	}
 	item, owed, err := x.owedBackfill()
 	if err != nil {
-		x.failBackfill(fmt.Sprintf("the rounds this root owes up to its recorded gap's head are not reconstructed: %v", err), err)
+		if x.backfillWait(time.Now()) == 0 {
+			x.failBackfill(fmt.Sprintf("the rounds this root owes up to its recorded gap's head are not reconstructed: %v", err), err)
+		}
 		return
 	}
+	// The worker waits out the backoff itself: a store that owes rounds gets a worker now, even if no commit or install follows (a follower
+	// that switched epochs by an anchor install and receives nothing else must not wait for one).
 	if owed {
 		x.startBackfill(ctx, item)
 	}

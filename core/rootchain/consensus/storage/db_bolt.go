@@ -859,12 +859,14 @@ func (db BoltDB) InstallEpochAnchorSafety(a *rctypes.EpochAnchor) error {
 }
 
 // InstallEpochAnchorRoot atomically persists the successor root and its safety
-// record so restart sees either the prior epoch or the complete anchor.
-func (db BoltDB) InstallEpochAnchorRoot(block *ExecutedBlock, a *rctypes.EpochAnchor) error {
-	return db.installEpochAnchorRootWithFault(block, a, nil)
+// record so restart sees either the prior epoch or the complete anchor. owed,
+// when set, is what the install passes over: it is owed to the observer in the
+// same transaction (see AnchorOwed).
+func (db BoltDB) InstallEpochAnchorRoot(block *ExecutedBlock, a *rctypes.EpochAnchor, owed *AnchorOwed) error {
+	return db.installEpochAnchorRootWithFault(block, a, owed, nil)
 }
 
-func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctypes.EpochAnchor, afterWrite func(string) error) error {
+func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctypes.EpochAnchor, owed *AnchorOwed, afterWrite func(string) error) error {
 	if block == nil || block.BlockData == nil || a == nil || a.IsValid() != nil ||
 		!isEpochAnchorRoot(block) || block.BlockData.Round != a.Slot || block.BlockData.Epoch != a.Epoch ||
 		!bytes.Equal(block.BlockData.Anchor.GenesisID, a.GenesisID) || !bytes.Equal(block.BlockData.Anchor.StateRoot, a.StateRoot) {
@@ -960,7 +962,7 @@ func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctype
 				return err
 			}
 		}
-		return nil
+		return oweAnchorTx(tx, owed, installed == nil)
 	})
 }
 

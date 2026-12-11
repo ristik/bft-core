@@ -96,14 +96,14 @@ func TestEpochAnchorRootAdvancesOneEpochAndPersistsNewLock(t *testing.T) {
 		return &ExecutedBlock{BlockData: &rctypes.BlockData{Version: 3, Epoch: a.Epoch, Round: a.Slot, Payload: &rctypes.Payload{Version: 3}, Anchor: a}}
 	}
 	a2, a3 := anchor(2, 12), anchor(3, 22)
-	require.NoError(t, db.InstallEpochAnchorRoot(root(a2), a2))
+	require.NoError(t, db.InstallEpochAnchorRoot(root(a2), a2, nil))
 	require.NoError(t, db.SetHighestQcRound(19, 20))
 	bad := anchor(4, 32)
-	require.ErrorIs(t, db.InstallEpochAnchorRoot(root(bad), bad), rctypes.ErrEpochAnchor)
-	require.ErrorIs(t, db.InstallEpochAnchorRoot(root(anchor(3, 12)), anchor(3, 12)), rctypes.ErrEpochAnchor)
-	require.NoError(t, db.InstallEpochAnchorRoot(root(a3), a3))
-	require.NoError(t, db.InstallEpochAnchorRoot(root(a3), a3))
-	require.ErrorIs(t, db.InstallEpochAnchorRoot(root(a2), a2), rctypes.ErrEpochAnchor)
+	require.ErrorIs(t, db.InstallEpochAnchorRoot(root(bad), bad, nil), rctypes.ErrEpochAnchor)
+	require.ErrorIs(t, db.InstallEpochAnchorRoot(root(anchor(3, 12)), anchor(3, 12), nil), rctypes.ErrEpochAnchor)
+	require.NoError(t, db.InstallEpochAnchorRoot(root(a3), a3, nil))
+	require.NoError(t, db.InstallEpochAnchorRoot(root(a3), a3, nil))
+	require.ErrorIs(t, db.InstallEpochAnchorRoot(root(a2), a2, nil), rctypes.ErrEpochAnchor)
 	require.EqualValues(t, 22, db.GetHighestQcRound())
 	require.EqualValues(t, 22, db.GetHighestVotedRound())
 	require.NoError(t, db.Close())
@@ -157,7 +157,7 @@ func TestEpochAnchorRootInstallRollsBackAtEveryWriteAndRestarts(t *testing.T) {
 			anchor := &rctypes.EpochAnchor{GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 6, StateRoot: bytes.Repeat([]byte{2}, 32)}
 			root := &ExecutedBlock{BlockData: &rctypes.BlockData{Version: 3, Epoch: 2, Round: 6, Payload: &rctypes.Payload{Version: 3}, Anchor: anchor}}
 			crash := errors.New("injected crash")
-			err = db.installEpochAnchorRootWithFault(root, anchor, func(step string) error {
+			err = db.installEpochAnchorRootWithFault(root, anchor, nil, func(step string) error {
 				if step == failAt {
 					return crash
 				}
@@ -191,7 +191,7 @@ func TestEpochAnchorRootInstallRollsBackAtEveryWriteAndRestarts(t *testing.T) {
 			installed, err = db.ReadEpochAnchorSafety()
 			require.NoError(t, err)
 			require.Nil(t, installed)
-			require.NoError(t, db.InstallEpochAnchorRoot(root, anchor))
+			require.NoError(t, db.InstallEpochAnchorRoot(root, anchor, nil))
 			require.NoError(t, db.Close())
 
 			db, err = NewBoltStorage(path)

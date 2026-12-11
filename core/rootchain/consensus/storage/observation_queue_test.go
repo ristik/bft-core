@@ -76,7 +76,7 @@ func TestAnOldEpochAcknowledgementKeepsTheSuccessorAtTheReusedRound(t *testing.T
 	anchor := &rctypes.EpochAnchor{Epoch: 2, Slot: 12, GenesisID: bytes.Repeat([]byte{2}, 32), StateRoot: bytes.Repeat([]byte{3}, 32)}
 	root := &ExecutedBlock{BlockData: &rctypes.BlockData{Version: 3, Epoch: anchor.Epoch, Round: anchor.Slot,
 		Payload: &rctypes.Payload{Version: 3}, Anchor: anchor}}
-	require.NoError(t, db.InstallEpochAnchorRoot(root, anchor))
+	require.NoError(t, db.InstallEpochAnchorRoot(root, anchor, nil))
 	successor := old
 	successor.RootEpoch, successor.BlockHash, successor.StateRoot = 2, [32]byte{99}, [32]byte{100}
 	commit(successor)

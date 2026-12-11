@@ -80,7 +80,7 @@ func TestFrontierProxyKeepsTheHandoffStoreCapabilities(t *testing.T) {
 	require.Equal(t, bytes.Repeat([]byte{2}, 32), output)
 
 	_, ok = proxy.(interface {
-		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
+		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor, *storage.AnchorOwed) error
 	})
 	require.True(t, ok)
 	_, ok = proxy.(epochAnchorSafetyStore)
@@ -160,10 +160,10 @@ func TestFrontierProxyOverAStoreWithoutHandoffCapabilities(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, bundle)
 	anchor, ok := proxy.(interface {
-		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
+		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor, *storage.AnchorOwed) error
 	})
 	require.True(t, ok)
-	require.Error(t, anchor.InstallEpochAnchorRoot(nil, nil), "the atomic anchor install has no fallback")
+	require.Error(t, anchor.InstallEpochAnchorRoot(nil, nil, nil), "the atomic anchor install has no fallback")
 }
 
 // The proxy forwards the record log of the real store (a root that runs the frontier sampler is every root in default startup), and a

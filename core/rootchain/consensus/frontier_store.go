@@ -56,7 +56,7 @@ var _ interface {
 	HandoffEndorsement(uint64) ([]byte, error)
 	handoffBundleArchive
 	epochAnchorSafetyStore
-	InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
+	InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor, *storage.AnchorOwed) error
 	storage.RecordStore
 	storage.CutStore
 	storage.BlockCommitter
@@ -425,14 +425,14 @@ func (s *frontierPersistentStore) HandoffBundle(epoch uint64) ([]byte, error) {
 }
 
 // InstallEpochAnchorRoot replaces the stored committed root, so its failure is a persistence fault.
-func (s *frontierPersistentStore) InstallEpochAnchorRoot(block *storage.ExecutedBlock, a *drctypes.EpochAnchor) error {
+func (s *frontierPersistentStore) InstallEpochAnchorRoot(block *storage.ExecutedBlock, a *drctypes.EpochAnchor, owed *storage.AnchorOwed) error {
 	store, ok := s.PersistentStore.(interface {
-		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
+		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor, *storage.AnchorOwed) error
 	})
 	if !ok {
 		return errors.New("atomic epoch anchor storage unavailable")
 	}
-	return s.fault(store.InstallEpochAnchorRoot(block, a))
+	return s.fault(store.InstallEpochAnchorRoot(block, a, owed))
 }
 
 // PendingObservations and AckObservation forward the durable observation queue of the real store.

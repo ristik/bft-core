@@ -1499,3 +1499,59 @@ func TestCheckpointFollowerBackfillInFlightSurvivesAnInProcessSwitch(t *testing.
 	require.Empty(t, st.BackfillAttempt)
 	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
 }
+
+// A follower whose last jump stopped below the old epoch's sealed snapshot S_2, and which then switches by installing epoch 3's anchor with
+// nothing else installed, never executed the rounds up to S_2: the anchor install owes them, and they are reconstructed - with no further
+// install - before the VR duty is reconstructed. Without that, the observer went from the jump's head straight into epoch 3 and the duty
+// called a run with a hole in it reconstructed (seen only under -race timing on ccb0d5289; cutting the follower off makes it deterministic).
+func TestCheckpointFollowerOwesTheRoundsAnAnchorInstallPassesOver(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	c.followersAcquire = true
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	run.follower.cm.SetSuffixSources(suffixClusterSource{roots: c.roots[1:]})
+	run.letTheChainRunPast(t, 6)
+	run.holdTheHead(t) // no state reaches the follower from here on: only the activation it acquires moves it
+	store := run.follower.cm.blockStore()
+	_, stood := store.CommittedPosition()
+
+	signers := map[string]abcrypto.Signer{}
+	for _, r := range c.roots {
+		signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	c.certifyShard()
+	require.NoError(t, c.handoff(c.planNext(signers)))
+	c.all(60*time.Second, "the incumbents install epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
+	require.Eventually(t, func() bool { return run.follower.cm.InstalledRootEpoch() == 3 }, 90*time.Second, 50*time.Millisecond,
+		"the follower acquires epoch 3's activation from a peer and installs its anchor")
+	crossing, err := run.follower.cm.suffixCrossings(suffixRange{fromEpoch: 2, from: 1, toEpoch: 3, to: 1})
+	require.NoError(t, err)
+	sealed := crossing[0].sealed
+	require.Less(t, stood, sealed, "the follower stood below S_2 when the anchor replaced its root")
+	epoch, round := store.CommittedPosition()
+	require.Equal(t, [2]uint64{3, crossing[0].anchor}, [2]uint64{epoch, round}, "and nothing but the anchor moved it")
+
+	gap := store.CheckpointReplayGap()
+	require.NotNil(t, gap)
+	require.Equal(t, [2]uint64{2, sealed}, [2]uint64{gap.RoundEpoch, gap.Round}, "the anchor install owes the rounds up to S_2")
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete() && st.Backfill.To == sealed &&
+			vrDutyOf(t, run.follower.cm).State == storage.DutyReconstructed
+	}, 2*backfillRetryMax+60*time.Second, 50*time.Millisecond, "the rounds up to S_2 are reconstructed and consumed with no further install")
+	epoch, round = store.CommittedPosition()
+	require.Equal(t, [2]uint64{3, crossing[0].anchor}, [2]uint64{epoch, round}, "no install named them")
+
+	history, err := store.ObservationHistory(2, run.h+1, 2, sealed, storage.MaxReplayInputs)
+	require.NoError(t, err)
+	require.NotEmpty(t, history)
+	require.Equal(t, run.h, history[0].ParentRound)
+	for i := 1; i < len(history); i++ {
+		require.Equal(t, history[i-1].RootRound, history[i].ParentRound, "round %d is linked to its parent", history[i].RootRound)
+	}
+	require.Equal(t, sealed, history[len(history)-1].RootRound, "the observer's epoch-2 history ends exactly at S_2")
+	cursor, err := store.ObservationCursor()
+	require.NoError(t, err)
+	require.Equal(t, storage.ObservationID{Epoch: 2, Round: sealed}, storage.ObservationID{Epoch: cursor.ID.Epoch, Round: cursor.ID.Round})
+	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
