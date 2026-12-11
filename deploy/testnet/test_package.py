@@ -1564,7 +1564,7 @@ class ProofOfStake(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             class Fake:
-                gen, evidence, n, target, election, calls = root / 'gen', root / 'ev', 4, 2, '0xe', []
+                gen, evidence, n, target, calls = root / 'gen', root / 'ev', 4, 2, []
                 def view_text(self, *args):
                     return '[(1, 1, 1, 1, 0xaa), (2, 1, 1, 1, 0xbb), (3, 1, 1, 1, 0xcc), (4, 1, 2, 2, 0xdd)]'
                 def expect(self, cond, what, detail=''):
@@ -1579,6 +1579,7 @@ class ProofOfStake(unittest.TestCase):
             Fake.elected_weights, Fake.next_trust_base = rehearse.Rehearsal.elected_weights, rehearse.Rehearsal.next_trust_base
             fake = Fake()
             (fake.gen / 'network').mkdir(parents=True)
+            (fake.gen / 'network' / 'pos-deployment.json').write_text(json.dumps({'election': '0xe', 'custody': '0xc'}))
             (fake.gen / 'network' / 'pos-plan.json').write_text(json.dumps({'identities': [{'stakingId': i} for i in (1, 2, 3, 4)]}))
             fake.evidence.mkdir()
             fake.next_trust_base('result')

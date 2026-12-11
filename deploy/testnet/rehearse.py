@@ -881,7 +881,8 @@ class Rehearsal:
         """{entity: weight} the result froze for each member: the registry's committed weight, read from frozenMembers (never assumed 1). Identity k of the
         genesis plan is entity k; a joiner of the run is the entity after the plan's identities."""
         import handoff_drive   # handoff_drive imports this module: imported here, not at the top
-        members = self.view_text(self.election, 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', result)
+        election = json.loads((self.gen / 'network' / 'pos-deployment.json').read_text())['election']
+        members = self.view_text(election, 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', result)
         rows = handoff_drive.frozen_members(members)
         plan = json.loads((self.gen / 'network' / 'pos-plan.json').read_text())['identities']
         mapping = {int(ident['stakingId']): k for k, ident in enumerate(plan, 1)}
