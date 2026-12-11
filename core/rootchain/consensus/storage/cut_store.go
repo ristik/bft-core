@@ -224,7 +224,13 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 				return err
 			}
 		}
-		if err := appendObservationsTx(meta, obs); err != nil {
+		// How far the observer may consume, before this install replaces the store: a store that owes a reconstruction queues nothing past the
+		// range it has covered.
+		reach, err := observationReachTx(tx)
+		if err != nil {
+			return err
+		}
+		if err := appendObservationsTx(meta, reach, obs); err != nil {
 			return err
 		}
 		var pruneEpoch, pruneAttempt uint64

@@ -23,7 +23,7 @@ func TestTheObservationQueueRetainsThePublishingRoundAcrossABacklog(t *testing.T
 	require.NoError(t, err)
 	prior, publication := obsFor(10), obsFor(11)
 	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
-		return appendObservationsTx(tx.Bucket(bucketMetadata), []ObservationInput{prior, publication})
+		return appendObservationsTx(tx.Bucket(bucketMetadata), obsReach{}, []ObservationInput{prior, publication})
 	}))
 	require.NoError(t, db.AckObservation(prior.ID(), [32]byte{}))
 
@@ -35,7 +35,7 @@ func TestTheObservationQueueRetainsThePublishingRoundAcrossABacklog(t *testing.T
 		later = append(later, entry)
 	}
 	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
-		return appendObservationsTx(tx.Bucket(bucketMetadata), later)
+		return appendObservationsTx(tx.Bucket(bucketMetadata), obsReach{}, later)
 	}))
 	require.NoError(t, db.Close())
 

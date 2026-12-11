@@ -82,27 +82,15 @@ func (x *ConsensusManager) suffixOwed(belowEpoch, below uint64, head *abdrc.Comm
 		return suffixRange{}, false, err
 	}
 	gap := store.CheckpointReplayGap()
-	var gapEpoch uint64
-	if gap != nil {
-		gapEpoch = gap.BelowEpoch
-		if gapEpoch == 0 && (replay == nil || replay.Below != gap.Below) {
-			// A gap recorded before it named its epoch, with no reconstruction that starts at it. The observer's cursor names the epoch of its
-			// last consumed round, which is the gap's start whenever this root executed everything below it; otherwise the range cannot be named
-			// and the failure is reported, never guessed.
-			cursor, curErr := store.ObservationCursor()
-			switch {
-			case curErr != nil:
-				return suffixRange{}, false, curErr
-			case !cursor.Set || cursor.ID.Round != gap.Below:
-				x.setBackfillAttempt(fmt.Sprintf("the rounds [%d,%d] were reached over unexecuted blocks, and the epoch of round %d was not "+
-					"recorded with them: restore this home from an import or a peer's state to reconstruct them",
-					gap.Below+1, gap.Round, gap.Below))
-				return suffixRange{}, false, nil
-			}
-			gapEpoch = cursor.ID.Epoch
-		}
+	if gap != nil && gap.BelowEpoch == 0 {
+		// A gap recorded before it named the epoch of the round it starts after: its range cannot be named, so nothing is owed and the store is
+		// reported as needing a re-import rather than reconstructed from a guess. The observer is not held back on such a store either
+		// (observationReachTx), so its duty is the only thing that says the history is short.
+		x.setBackfillAttempt(fmt.Sprintf("the rounds [%d,%d] were reached over unexecuted blocks, and the epoch of round %d was not recorded "+
+			"with them: restore this home from an import or a peer's state to reconstruct them", gap.Below+1, gap.Round, gap.Below))
+		return suffixRange{}, false, nil
 	}
-	rng, owed := storage.OwedReplay(replay, gap, gapEpoch, belowEpoch, below, head.Block.Epoch, head.Block.Round)
+	rng, owed := storage.OwedReplay(replay, gap, gap.BelowEpoch, belowEpoch, below, head.Block.Epoch, head.Block.Round)
 	if !owed {
 		return suffixRange{}, false, nil
 	}
@@ -116,14 +104,6 @@ const (
 	backfillRetryBase = 1 * time.Second
 	backfillRetryMax  = 30 * time.Second
 )
-
-// backfillDue reports whether a failed attempt's backoff has elapsed. It never blocks: it reads the timer under the same lock the attempt
-// report uses.
-func (x *ConsensusManager) backfillDue(now time.Time) bool {
-	x.backfillMu.Lock()
-	defer x.backfillMu.Unlock()
-	return !now.Before(x.backfillNext)
-}
 
 // backfillFailed records a failed attempt and the next time one may run: exponential from backfillRetryBase, capped at backfillRetryMax.
 func (x *ConsensusManager) backfillFailed(now time.Time) {
@@ -228,7 +208,7 @@ var errNoSuffixSource = errors.New("no suffix source is configured")
 // requestBackfill names the range this install still owes and hands it to the worker. Nothing here touches the network: the range comes from
 // the store's own positions, the head's anchor from the message being installed, and the commit path returns to the install. A voting node
 // is never slowed by a source that is slow, black-holed or answering with a backlog, and a failed reconstruction cannot abort a recovery.
-func (x *ConsensusManager) requestBackfill(belowEpoch, below uint64, head *abdrc.CommittedBlock) {
+func (x *ConsensusManager) requestBackfill(ctx context.Context, belowEpoch, below uint64, head *abdrc.CommittedBlock) {
 	if !x.IsCheckpointFollower() {
 		return
 	}
@@ -237,7 +217,7 @@ func (x *ConsensusManager) requestBackfill(belowEpoch, below uint64, head *abdrc
 		x.log.WarnContext(context.Background(), "the rounds this commit QC carried the follower over are not reconstructed", "error", err)
 		return
 	}
-	if !owed || !x.backfillDue(time.Now()) {
+	if !owed {
 		return
 	}
 	item, err := x.backfillItem(rng, head)
@@ -249,13 +229,14 @@ func (x *ConsensusManager) requestBackfill(belowEpoch, below uint64, head *abdrc
 		return
 	}
 	x.backfillMu.Lock()
-	// The newest install's range wins: it starts where the record ends, so it is what an older item would have staged and more.
-	x.backfillWork = &item
+	// The newest install's range wins: it starts where the record ends, so it is what an older item would have staged and more. The worker
+	// runs under the context of the consensus context that named the work, so shutting that context down ends it.
+	x.backfillWork, x.backfillCtx = &item, ctx
 	start := !x.backfillRunning
 	x.backfillRunning = start
 	x.backfillMu.Unlock()
 	if start {
-		go x.runBackfill()
+		go x.runBackfill(ctx)
 	}
 }
 
@@ -281,9 +262,11 @@ func (x *ConsensusManager) backfillItem(rng suffixRange, head *abdrc.CommittedBl
 	return backfillItem{rng: rng, want: want, target: target, size: uint64(storage.ReplayChunkFor(signers))}, nil
 }
 
-// runBackfill is the single worker: it takes the newest item, reconstructs as much of it as one attempt allows, and exits when nothing is
-// pending. A signal that arrives while it runs leaves an item behind, which it picks up rather than a second worker starting.
-func (x *ConsensusManager) runBackfill() {
+// runBackfill is the single worker: it takes the newest item, reconstructs it, and retries what it still owes on the backoff until it succeeds
+// or its context ends. It retries on its own instead of waiting for another install to ask again - a follower that receives no further state
+// response would otherwise stay pending for as long as the chain is quiet, and a range a source refused once is owed just the same. The worker
+// runs under the consensus context that named the work, so shutting it down ends the worker too.
+func (x *ConsensusManager) runBackfill(ctx context.Context) {
 	for {
 		x.backfillMu.Lock()
 		item := x.backfillWork
@@ -294,12 +277,21 @@ func (x *ConsensusManager) runBackfill() {
 			return
 		}
 		x.backfillMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), backfillAttemptTimeout)
-		err := x.stageBackfill(ctx, *item)
-		// Read the attempt's own deadline before cancelling it: a range that ran out of time has staged chunks and is continued below, while a
-		// range a source refused is not retried until the backoff says so.
-		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+		if wait := x.backfillWait(time.Now()); wait > 0 {
+			select {
+			case <-ctx.Done():
+				x.abandonBackfill(item)
+				return
+			case <-time.After(wait):
+			}
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, backfillAttemptTimeout)
+		err := x.stageBackfill(attemptCtx, *item)
 		cancel()
+		if ctx.Err() != nil {
+			x.abandonBackfill(item)
+			return
+		}
 		if err == nil {
 			x.setBackfillAttempt("")
 			x.backfillStaged()
@@ -307,16 +299,36 @@ func (x *ConsensusManager) runBackfill() {
 		}
 		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks and no suffix source could reconstruct them: %v",
 			item.rng.from, item.rng.to, err), err)
-		if timedOut {
-			// The attempt ran out of time with chunks staged: what it owes is the rest of the same range, so it continues rather than
-			// waiting for the next install to name it again.
-			x.backfillMu.Lock()
-			if x.backfillWork == nil {
-				x.backfillWork = item
-			}
-			x.backfillMu.Unlock()
+		// The range is still owed: keep it for the retry, unless a newer install already named the work to do.
+		x.backfillMu.Lock()
+		if x.backfillWork == nil {
+			x.backfillWork = item
 		}
+		x.backfillMu.Unlock()
 	}
+}
+
+// abandonBackfill leaves the work for the next install that names it and marks the worker gone, so the next signal starts a new one.
+func (x *ConsensusManager) abandonBackfill(item *backfillItem) {
+	x.backfillMu.Lock()
+	if x.backfillWork == nil {
+		x.backfillWork = item
+	}
+	x.backfillRunning = false
+	x.backfillMu.Unlock()
+}
+
+// backfillWait is how long the worker has to wait before the next attempt is due.
+func (x *ConsensusManager) backfillWait(now time.Time) time.Duration {
+	x.backfillMu.Lock()
+	defer x.backfillMu.Unlock()
+	if x.backfillNext.IsZero() {
+		return 0
+	}
+	if wait := x.backfillNext.Sub(now); wait > 0 {
+		return wait
+	}
+	return 0
 }
 
 // stageBackfill reconstructs one item's range from the first source that can prove it, in chunks of at most backfillChunk rounds, each staged

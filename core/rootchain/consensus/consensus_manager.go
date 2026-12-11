@@ -126,6 +126,7 @@ type (
 		// backfillWork is the newest reconstruction the worker has not started, and backfillRunning says the worker is alive: the commit path
 		// only hands work over, so no fetch, judgement or staging runs on the consensus loop.
 		backfillWork    *backfillItem
+		backfillCtx     context.Context
 		backfillRunning bool
 		// backfillActivation replaces the verified history's lookup of an activation a reconstruction crosses into; nil in production. A test
 		// sets it (setBackfillActivation) to withhold an activation the follower would otherwise hold.
@@ -2637,7 +2638,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	// staging happen in the worker, and the observer's queue holds back the rounds above the gap's start until they are reconstructed
 	// (observationReachTx), so the order the head arrived in cannot make its history wrong.
 	installedEpoch, installedRound := blockStore.CommittedPosition()
-	x.requestBackfill(installedEpoch, installedRound, rsp.CommittedHead)
+	x.requestBackfill(ctx, installedEpoch, installedRound, rsp.CommittedHead)
 	x.observeVR() // a recovered root re-learns its committed opening now
 	// nothing derived from the request history before the recovery is served after it without being derived again
 	if inv, ok := reqVerifier.RequestHistory().(interface{ Invalidate() }); ok {
