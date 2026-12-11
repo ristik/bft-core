@@ -7,7 +7,7 @@
 #   ARTIFACTS=<dir with ubft, images.json (build-images.py, node image from that ubft)>  BASE=<dir with b1genesis, tn-keygen from the same source>
 #   CONTRACTS=<unicity-pos-contracts checkout at the pin>  EVIDENCE=<dir>  OWNER=<lock owner>  [SLOT=3] [NAME=tn-cp-live-<time>]
 #   [SRC=<the clean source the package's ubft was built from; default TREE>]
-#   [STAGES=up,cp-returning,cp-twin,cp-gate-off; also cp-reference, cp-late-seat, cp-activation-crash after cp-returning; cp-fresh-identity (a fifth entity) before cp-gate-off] [BUILDER=tn1-builder:bookworm] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
+#   [STAGES=up,cp-returning,cp-twin,cp-gate-off; also cp-reference, cp-late-seat, cp-activation-crash after cp-returning; cp-fresh-identity (a fifth entity) before cp-gate-off] [BUILDER=tn1-builder:bookworm] [RUN_SECONDS=14400: the stages' bound] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
 #   scripts/checkpoint-live-gate.sh
 #
 # The qualification build is `go build -ldflags -X ...checkpointVotingGenerations=<this generation's UTB genesis id>`
@@ -75,7 +75,7 @@ docker run --rm --network host -v "$SRC:/src:ro" -v "$bin:/out" -v "$HOME/go/pkg
 (cd "$SRC" && go build -o "$bin/checkpoint-evidence" ./deploy/testnet/checkpoint-evidence && go build -o "$bin/checkpoint-archive" ./deploy/testnet/checkpoint-archive)
 public=127.0.0.1:$((8545 + OFF))
 rc=0
-TN_PUBLIC_RPC=$public PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 timeout 10800 python3 -B "$TN/rehearse.py" --generation "$GEN" --evidence "$E/rehearsal" \
+TN_PUBLIC_RPC=$public PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 timeout "${RUN_SECONDS:-14400}" python3 -B "$TN/rehearse.py" --generation "$GEN" --evidence "$E/rehearsal" \
   --ubft "$ARTIFACTS/ubft" --qual-ubft "$bin/ubft-qual" --checkpoint-evidence "$bin/checkpoint-evidence" \
   --checkpoint-archive "$bin/checkpoint-archive" --stages "$STAGES" || rc=$?
 date -u; echo "rehearse EXIT $rc"
