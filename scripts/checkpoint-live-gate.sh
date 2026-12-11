@@ -72,13 +72,21 @@ secret=$E/captcha-secret; echo not-a-secret > "$secret"; chown 10001 "$secret"; 
 mkdir -p "$bin"
 
 # The builder container: the same clean sources at the same paths, the host module cache, the docker socket (build-images.py builds images).
+# A source may be a git worktree whose repository lives elsewhere: go's VCS stamping and build-images.py's pin/cleanliness checks read the
+# repository, so each tree's common git directory is mounted at its own path too.
 # CARGO_TARGET_DIR (optional) is mounted as-is, so a warm reth target directory makes the rust build incremental across runs.
+gitmount=()
+for tree in "$TREE" "$SRC" "$URETH" "$AGG"; do
+  g=$(git -c safe.directory='*' -C "$tree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+  [ -n "$g" ] && [ ! -d "$g" ] && g=$tree/$g
+  case " ${gitmount[*]-} " in *" -v $g:$g "*) ;; *) gitmount+=(-v "$g:$g") ;; esac
+done
 builder() {
   local work=$1; shift
   local cargo=(); [ -n "${CARGO_TARGET_DIR:-}" ] && cargo=(-v "$CARGO_TARGET_DIR:$CARGO_TARGET_DIR" -e "CARGO_TARGET_DIR=$CARGO_TARGET_DIR")
   docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock \
     -v "$SRC:$SRC" -v "$URETH:$URETH" -v "$AGG:$AGG" -v "$TREE:$TREE" -v "$E:$E" -v "$GO_MOD:/root/go/pkg/mod" \
-    -v "$HOME/.docker:/root/.docker:ro" "${cargo[@]}" -e CARGO_BUILD_JOBS=4 -e GOFLAGS="-p=4" -e GOPROXY=off \
+    -v "$HOME/.docker:/root/.docker:ro" "${gitmount[@]}" "${cargo[@]}" -e CARGO_BUILD_JOBS=4 -e GOFLAGS="-p=4" -e GOPROXY=off \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' -w "$work" \
     "$BUILDER" sh -c 'git config --global --add safe.directory "*"; exec nice -n 10 "$@"' sh "$@"
 }
@@ -90,7 +98,8 @@ for tool in "scripts/b1genesis:b1genesis" "deploy/testnet/keygen:tn-keygen" "dep
             "deploy/testnet/checkpoint-archive:checkpoint-archive"; do
   builder "$SRC" go build -o "$bin/${tool#*:}" "./${tool%%:*}"
 done
-go version -m "$bin/ubft-plain" | grep -E "vcs\.(revision|modified)"
+go version -m "$bin/ubft-plain" | grep -E "vcs\.(revision|modified)" || {
+  echo "the plain ubft carries no source revision: generate.py refuses a pre-pass ubft that is not built from the pinned source" >&2; exit 1; }
 
 # The generation arguments, shared by the pin pre-pass and the real generation.
 genargs=(--validators 4 --chain-id "$chain" --port-offset "$OFF" --first-generation
