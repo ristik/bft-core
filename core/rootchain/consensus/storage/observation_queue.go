@@ -115,7 +115,7 @@ func readObservationCursor(meta *bbolt.Bucket) (cur ObservationCursor, err error
 
 // appendObservationsTx retains every pending input until acknowledgement. The worker bounds its reads, and a slow
 // execution client may grow the on-disk backlog without losing an unobserved publication boundary.
-func appendObservationsTx(meta *bbolt.Bucket, obs []ObservationInput) error {
+func appendObservationsTx(meta *bbolt.Bucket, reach obsReach, obs []ObservationInput) error {
 	if len(obs) == 0 {
 		return nil
 	}
@@ -126,6 +126,12 @@ func appendObservationsTx(meta *bbolt.Bucket, obs []ObservationInput) error {
 	for _, o := range obs {
 		// Recovery can reinstall a head already observed. Keep the cursor monotonic within each epoch.
 		if cur.Set && (o.RootEpoch < cur.ID.Epoch || (o.RootEpoch == cur.ID.Epoch && o.RootRound <= cur.ID.Round)) {
+			continue
+		}
+		// Nothing past the reach is queued on a gated store: the observer cannot consume it, and the reconstruction that releases the range
+		// stages those rounds itself, from the certificates. Without this a follower whose sources never answer would grow the queue by one
+		// certified observation per committed round, forever (R2-P2); the range it may consume stays bounded by the gap it owes.
+		if reach.above(o) {
 			continue
 		}
 		raw, err := basetypes.Cbor.Marshal(o)
@@ -139,51 +145,77 @@ func appendObservationsTx(meta *bbolt.Bucket, obs []ObservationInput) error {
 	return nil
 }
 
+// obsReach is how far the observer may consume from the queue, and whether that bound applies at all.
+type obsReach struct {
+	epoch, round uint64
+	gated        bool
+}
+
+// above reports whether an observation lies past the reach.
+func (r obsReach) above(o ObservationInput) bool {
+	return r.gated && (o.RootEpoch > r.epoch || (o.RootEpoch == r.epoch && o.RootRound > r.round))
+}
+
 // observationReachTx is how far the observer may consume: the rounds a certified reconstruction has covered, or the round the store stood at
 // before its first jump when nothing covers them yet.
 //
-// A jump leaves the rounds between the last executed block and the head unobserved, but the head's own observation is queued by the install
-// that makes it the root. Without a reach the observer would acknowledge that entry and step over the rounds below it: its derived state would
-// be built on a hole, and a publication first seen inside the hole would be attributed to a later position - which is what the duty exists to
-// prevent. So the entries above the reach are held back until a certified replay covers the range; staging inserts the missing rounds ahead of
-// the head in commit order, and the observer then walks the whole range rather than skipping it. The queue keeps growing meanwhile (it is the
-// durable record of what the chain committed); only the read is bounded.
-func observationReachTx(tx *bbolt.Tx) (epoch, round uint64, gated bool, err error) {
+// It applies to a store started from a checkpoint, and only while the rounds its jumps passed over are still unreconstructed. There, the head
+// an install queues above an unreconstructed gap would otherwise be acknowledged and step over the rounds below it: the observer's derived state
+// would be built on a hole, and a publication first seen inside the hole would be attributed to a later position. Holding it back until a
+// certified replay covers the range is what makes "consumed" mean seen, and staging inserts the missing rounds ahead of the head in commit order
+// so the observer then walks the whole range.
+//
+// Every other store observes exactly as before. A root that is not checkpoint-started (R2-P1) writes the same gap record when its recovery
+// installs a peer's head, but it has no reconstruction to wait for: freezing it would stop its own duty derivation for good, and it has always
+// observed past the rounds a jump passed over. A checkpoint-started store whose gap a reconstruction covers is not held back either: the range
+// is whole, and the rounds above it were executed in order by adjacent installs.
+func observationReachTx(tx *bbolt.Tx) (obsReach, error) {
+	meta := tx.Bucket(bucketMetadata)
+	if meta == nil {
+		return obsReach{}, errors.New("metadata bucket not found")
+	}
+	if meta.Get(checkpointEntryKey) == nil {
+		return obsReach{}, nil
+	}
 	safety := tx.Bucket(bucketSafety)
 	if safety == nil {
-		return 0, 0, false, nil
+		return obsReach{}, nil
 	}
 	raw := safety.Get(replayPositionKey)
 	if raw == nil {
-		return 0, 0, false, nil
+		return obsReach{}, nil
 	}
 	gap, err := decodeReplayGap(raw)
 	if err != nil || gap == nil {
-		return 0, 0, false, err
+		return obsReach{}, err
 	}
 	if gap.BelowEpoch == 0 {
-		// A gap recorded before it named its epoch: its position cannot be compared with an observation across epochs, and holding the observer
-		// back on a guess would freeze a store that otherwise works. Such a gap is reported by the duty (and by the backfill) instead; a home
-		// restored from an import or from a peer's state records the epoch and is gated like any other.
-		return 0, 0, false, nil
-	}
-	meta := tx.Bucket(bucketMetadata)
-	if meta == nil {
-		return 0, 0, false, errors.New("metadata bucket not found")
+		// A gap recorded before it named its epoch cannot be reconstructed, and the backfill reports it as needing a re-import: holding the
+		// observer back at a position no record can ever cover would only freeze a store whose duty already says so.
+		return obsReach{}, nil
 	}
 	rec, err := readSuffixReplay(meta)
 	if err != nil {
-		return 0, 0, false, err
+		return obsReach{}, err
 	}
 	if rec != nil && rec.BelowEpoch == gap.BelowEpoch && rec.Below == gap.Below {
-		return rec.ToEpoch, rec.To, true, nil
+		if replayCoversGap(rec, gap) {
+			return obsReach{}, nil
+		}
+		return obsReach{epoch: rec.ToEpoch, round: rec.To, gated: true}, nil
 	}
-	return gap.BelowEpoch, gap.Below, true, nil
+	return obsReach{epoch: gap.BelowEpoch, round: gap.Below, gated: true}, nil
 }
 
-// aboveObservationReach reports whether an observation lies past the position the observer may consume.
-func aboveObservationReach(o ObservationInput, epoch, round uint64) bool {
-	return o.RootEpoch > epoch || (o.RootEpoch == epoch && o.RootRound > round)
+// replayCoversGap reports whether a reconstruction covers every round of the gap's own range, so that what lies above it was executed in order
+// by the installs that followed. A record written before the gap named the epoch of its highest round is compared by round, both ends belonging
+// to the epoch the gap started in for any gap a store records today.
+func replayCoversGap(rec *SuffixReplay, gap *CheckpointReplayGap) bool {
+	roundEpoch := gap.RoundEpoch
+	if roundEpoch == 0 {
+		roundEpoch = gap.BelowEpoch
+	}
+	return rec.ToEpoch > roundEpoch || (rec.ToEpoch == roundEpoch && rec.To >= gap.Round)
 }
 
 // PendingObservations implements ObservationQueue.
@@ -198,7 +230,7 @@ func (db BoltDB) PendingObservations(max int) (out []ObservationInput, cur Obser
 			return err
 		}
 		// The queue is ordered by position, so the entries past the reach are the ones after the first one: stop reading there.
-		reachEpoch, reachRound, gated, err := observationReachTx(tx)
+		reach, err := observationReachTx(tx)
 		if err != nil {
 			return err
 		}
@@ -214,7 +246,7 @@ func (db BoltDB) PendingObservations(max int) (out []ObservationInput, cur Obser
 			if !bytes.Equal(k, obsKey(o.ID())) {
 				return errors.New("observation queue key does not match its entry")
 			}
-			if gated && aboveObservationReach(o, reachEpoch, reachRound) {
+			if reach.above(o) {
 				break
 			}
 			out = append(out, o)

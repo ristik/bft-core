@@ -33,44 +33,61 @@ type CheckpointReplayGap struct {
 	Gaps       uint64   // how many times the store has jumped
 	Last       uint64   // the round the most recent jump stood at, so a repeated install counts once
 	BelowEpoch uint64   // the epoch Below was committed in, so a retry can name the range's start; zero for a record written before it
+	RoundEpoch uint64   // the epoch the highest installed round belongs to, so coverage of the range can be read across an epoch boundary
 }
 
 // MergeCheckpointReplayGap returns the record after an install of Round over blocks the store did not execute, where Below is the round it
 // stood at. Installing the round immediately above Below is contiguous progress and changes nothing; once a gap is recorded a later adjacent
 // install does not clear it, and the first unexecuted round is the one that stays named. The bolt store and a store that keeps no record both
 // use this, so a report does not depend on where the store lives.
-func MergeCheckpointReplayGap(prior *CheckpointReplayGap, belowEpoch, below, round uint64) *CheckpointReplayGap {
+func MergeCheckpointReplayGap(prior *CheckpointReplayGap, belowEpoch, below, roundEpoch, round uint64) *CheckpointReplayGap {
 	if round <= below+1 {
 		return prior
 	}
 	if prior == nil {
-		return &CheckpointReplayGap{Below: below, Round: round, Gaps: 1, Last: below, BelowEpoch: belowEpoch}
+		return &CheckpointReplayGap{Below: below, Round: round, Gaps: 1, Last: below, BelowEpoch: belowEpoch, RoundEpoch: roundEpoch}
 	}
 	if prior.Last == below && prior.Round >= round {
 		return prior
 	}
-	return &CheckpointReplayGap{Below: prior.Below, Round: max(prior.Round, round), Gaps: prior.Gaps + 1, Last: below, BelowEpoch: prior.BelowEpoch}
+	merged := &CheckpointReplayGap{Below: prior.Below, Round: max(prior.Round, round), Gaps: prior.Gaps + 1, Last: below,
+		BelowEpoch: prior.BelowEpoch, RoundEpoch: prior.RoundEpoch}
+	if round > prior.Round {
+		merged.RoundEpoch = roundEpoch
+	}
+	return merged
 }
 
-// decodeReplayGap reads a recorded gap, including one written before the record named its epoch: those are the same four fields in the same
-// order, so a shorter array decodes into them and the epoch stays zero ("not recorded"). A store that cannot name the epoch of its first
-// unexecuted round cannot retry the range from its start, and says so instead of guessing one.
+// decodeReplayGap reads a recorded gap, including one written by an earlier version: the fields were added at the end, in the order a record
+// can be read without them, so a shorter array decodes into the fields it has and the rest stay zero ("not recorded"). A store that cannot name
+// the epoch of its first unexecuted round cannot reconstruct the range, and says so instead of guessing one.
 func decodeReplayGap(raw []byte) (*CheckpointReplayGap, error) {
 	var gap CheckpointReplayGap
 	if err := types.Cbor.Unmarshal(raw, &gap); err == nil {
 		return &gap, nil
 	}
-	var legacy struct {
+	var five struct {
+		_          struct{} `cbor:",toarray"`
+		Below      uint64
+		Round      uint64
+		Gaps       uint64
+		Last       uint64
+		BelowEpoch uint64
+	}
+	if err := types.Cbor.Unmarshal(raw, &five); err == nil {
+		return &CheckpointReplayGap{Below: five.Below, Round: five.Round, Gaps: five.Gaps, Last: five.Last, BelowEpoch: five.BelowEpoch}, nil
+	}
+	var four struct {
 		_     struct{} `cbor:",toarray"`
 		Below uint64
 		Round uint64
 		Gaps  uint64
 		Last  uint64
 	}
-	if err := types.Cbor.Unmarshal(raw, &legacy); err != nil {
+	if err := types.Cbor.Unmarshal(raw, &four); err != nil {
 		return nil, fmt.Errorf("reading the recorded replay gap: %w", err)
 	}
-	return &CheckpointReplayGap{Below: legacy.Below, Round: legacy.Round, Gaps: legacy.Gaps, Last: legacy.Last}, nil
+	return &CheckpointReplayGap{Below: four.Below, Round: four.Round, Gaps: four.Gaps, Last: four.Last}, nil
 }
 
 // rootBlockEpochTx is the epoch of the block this store stands at, read before the install prunes it: the epoch a gap recorded at that round
@@ -145,8 +162,8 @@ func mergeReplayGapTxResult(tx *bbolt.Tx, belowEpoch, below, round uint64) (*Che
 		prior = recorded
 	}
 	// belowEpoch is the epoch the store stood in when it jumped, read from the head at Below before the install pruned it: a retry can only
-	// name the range's start with it.
-	gap := MergeCheckpointReplayGap(prior, belowEpoch, below, round)
+	// name the range's start with it. roundEpoch is the epoch of the head the jump installed, which the transaction has just written.
+	gap := MergeCheckpointReplayGap(prior, belowEpoch, below, rootBlockEpochTx(tx, round), round)
 	if gap == nil {
 		return nil, nil
 	}

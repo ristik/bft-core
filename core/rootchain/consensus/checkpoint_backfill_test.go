@@ -300,7 +300,7 @@ func TestCheckpointFollowerRetriesTheRoundsAFailedAttemptOwed(t *testing.T) {
 	run.holdTheHead(t)
 	require.Eventually(t, func() bool {
 		st := run.follower.cm.CheckpointStatus()
-		return st.Backfill != nil && st.Backfill.Complete() && st.Backfill.To > failed.Backfill.To
+		return st.Backfill != nil && st.Backfill.Complete()
 	}, 60*time.Second, 20*time.Millisecond, "the range the failed attempt owed is reconstructed and consumed")
 	st := run.follower.cm.CheckpointStatus()
 	require.Empty(t, st.BackfillAttempt)
@@ -308,12 +308,12 @@ func TestCheckpointFollowerRetriesTheRoundsAFailedAttemptOwed(t *testing.T) {
 	// The rounds the failed attempt owed were answered from certificates on the retry, and the record no longer stops below them: the range
 	// the follower owes is the whole gap again, reconstructed to the head the last jump installed.
 	require.Equal(t, run.h+1, st.Backfill.From, "the reconstruction still starts at the first unexecuted round")
-	require.Greater(t, st.Backfill.To, failed.Backfill.To, "the record reached past the head the failed attempt installed")
+	require.GreaterOrEqual(t, st.Backfill.To, failed.Backfill.To, "the record reached the head the failed attempt installed")
 	require.EqualValues(t, st.Backfill.To, st.Backfill.Replayed)
 
-	// The rounds the retry covered were kept, including those the observer's cursor had already passed while no source answered for them:
-	// a record that claims them is only honest if the store holds them.
-	history, err := run.follower.cm.blockStore().ObservationHistory(1, failed.Backfill.Replayed+1, st.Epoch, st.Backfill.To, storage.MaxReplayInputs)
+	// The rounds the retry covered were kept, including those the observer consumed while no source answered for them: a record that claims
+	// them is only honest if the store holds them.
+	history, err := run.follower.cm.blockStore().ObservationHistory(1, st.Backfill.From, st.Epoch, st.Backfill.To, storage.MaxReplayInputs)
 	require.NoError(t, err)
 	require.NotEmpty(t, history)
 	require.EqualValues(t, st.Backfill.To-st.Backfill.From+1, len(history),
@@ -416,9 +416,10 @@ func TestCheckpointFollowerPagesAGapDeeperThanOneReplay(t *testing.T) {
 // the consensus loop its whole timeout before the head could be installed.
 type blockingSource struct {
 	suffixClusterSource
-	release chan struct{}
-	once    sync.Once
-	calls   atomic.Int64
+	release  chan struct{}
+	once     sync.Once
+	calls    atomic.Int64
+	canceled atomic.Bool
 }
 
 func (s *blockingSource) SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
@@ -426,12 +427,43 @@ func (s *blockingSource) SuffixObservations(ctx context.Context, fromEpoch, from
 	select {
 	case <-s.release:
 	case <-ctx.Done():
+		s.canceled.Store(true)
 		return storage.ReplayInputs{}, ctx.Err()
 	}
 	return s.suffixClusterSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
 }
 
 func (s *blockingSource) letGo() { s.once.Do(func() { close(s.release) }) }
+
+// A retry does not wait for another install: the worker retries what it owes on its own backoff, so a follower whose chain goes quiet after a
+// failed attempt still reconstructs the range once a source answers (review #1591b R2-P3-3).
+func TestCheckpointFollowerRetriesWithoutAnotherInstall(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
+	source.fail.Store(true)
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 8)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.BackfillAttempt != "" && st.Backfill != nil && st.Backfill.To > run.h+1
+	}, 60*time.Second, 20*time.Millisecond, "the first attempt fails and the head is installed")
+	gapFrom := run.follower.cm.CheckpointStatus().Backfill.From
+
+	// The follower is cut off from its peers' state: nothing installs another head, so only the worker's own schedule can retry the range.
+	run.blocked.Store(true)
+	source.fail.Store(false)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete()
+	}, 90*time.Second, 20*time.Millisecond, "the range is retried without another install")
+	st := run.follower.cm.CheckpointStatus()
+	require.Equal(t, gapFrom, st.Backfill.From, "the retry starts at the gap's first unexecuted round")
+	require.Empty(t, st.BackfillAttempt)
+	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
 
 // The commit path never waits for a source: the range is named from what this root holds, and the fetch, the certificates and the staging happen
 // off it. A voting node stays responsive while a source is slow, black-holed or answering with a backlog (review #1591b P2-1).
@@ -467,6 +499,98 @@ func TestTheCommitPathNeverWaitsForASuffixSource(t *testing.T) {
 		return st.Backfill != nil && st.Backfill.Complete()
 	}, 60*time.Second, 20*time.Millisecond, "the range is reconstructed once the source answers")
 	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// A root that is not started from a checkpoint has no reconstruction to wait for, and a jump it caught up over by a peer's commit QC must not
+// hold its observer back: its observer keeps consuming, across a restart too. The gap record such a root writes is the same one a follower
+// writes, so the hold has to be asked of the store's checkpoint marker, not of the record (review #1591b R2-P1).
+func TestAnOrdinaryRootKeepsObservingAfterAJumpAndARestart(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	c.run()
+	require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
+	lagging := c.roots[2]
+	require.False(t, lagging.cm.IsCheckpointFollower(), "the fixture root is genesis-started")
+	drain := func() func() []storage.ObservationID {
+		stopDrain, acks := drainObservationsRecording(t, lagging.cm)
+		t.Cleanup(stopDrain)
+		return acks
+	}
+	acks := drain()
+
+	// A restart of a lagging validator: the root is down while the chain commits, and comes back to a head above its own - the jump every
+	// recovery over a peer's state makes.
+	stop := lagging.stop
+	lagging.stop = func() {}
+	stop()
+	_, start := lagging.cm.blockStore().CommittedPosition()
+	reference := c.roots[0]
+	require.Eventually(t, func() bool {
+		_, round := reference.cm.blockStore().CommittedPosition()
+		return round >= start+8
+	}, 30*time.Second, 10*time.Millisecond, "the chain commits past the root's position while it is down")
+	c.open(lagging)
+	lagging.cm.blockStore().SetObservedShard(observed)
+	c.runRoot(lagging)
+	acks = drain()
+
+	// The jump is installed and recorded, and the observer keeps advancing past it.
+	require.Eventually(t, func() bool {
+		gap := lagging.cm.blockStore().CheckpointReplayGap()
+		return gap != nil && gap.Round > start+1
+	}, 60*time.Second, 20*time.Millisecond, "the restarted root caught up over a jump")
+	jumped := lagging.cm.blockStore().CheckpointReplayGap()
+	require.Eventually(t, func() bool {
+		cursor, err := lagging.cm.blockStore().ObservationCursor()
+		return err == nil && cursor.Set && (cursor.ID.Epoch > jumped.BelowEpoch ||
+			(cursor.ID.Epoch == jumped.BelowEpoch && cursor.ID.Round > jumped.Below))
+	}, 60*time.Second, 20*time.Millisecond, "an ordinary root keeps observing past the rounds a jump passed over")
+
+	// And after another restart the same store keeps observing: nothing about the jump, or about having restarted, freezes the observer.
+	before := len(acks())
+	stop = lagging.stop
+	lagging.stop = func() {}
+	stop()
+	c.open(lagging)
+	lagging.cm.blockStore().SetObservedShard(observed)
+	c.runRoot(lagging)
+	drain()
+	require.Eventually(t, func() bool {
+		return len(acks()) > before
+	}, 60*time.Second, 20*time.Millisecond, "a restarted ordinary root keeps observing")
+	cursor, err := lagging.cm.blockStore().ObservationCursor()
+	require.NoError(t, err)
+	require.True(t, cursor.Set)
+	require.Greater(t, cursor.ID.Round, jumped.Below, "the restarted root's observer is not held back at the jump")
+}
+
+// The worker runs under the consensus context that named its work, so a root that stops does not keep fetching for up to one attempt's
+// timeout: the request is abandoned and the worker exits with the context it was started for (review #1591b R2-P3-1).
+func TestTheBackfillWorkerStopsWithTheManager(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	source := &blockingSource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}, release: make(chan struct{})}
+	t.Cleanup(source.letGo)
+	run.follower.cm.SetSuffixSources(source)
+
+	run.letTheChainRunPast(t, 8)
+	require.Eventually(t, func() bool {
+		return source.calls.Load() > 0
+	}, 60*time.Second, 20*time.Millisecond, "the worker is fetching the gap")
+
+	// The root stops: its run context is cancelled, which is the worker's context too.
+	stop := run.follower.stop
+	run.follower.stop = func() {}
+	stop()
+	require.Eventually(t, func() bool {
+		return source.canceled.Load()
+	}, 30*time.Second, 20*time.Millisecond, "the fetch is abandoned with the consensus context")
+
+	// And the worker does not start another attempt: nothing else is asked for.
+	asked := source.calls.Load()
+	time.Sleep(time.Second)
+	require.Equal(t, asked, source.calls.Load(), "a stopped root asks its sources nothing more")
 }
 
 // A gap is closed for the duty only when the observer consumed every round of it. A head installed over an unreconstructed gap is not evidence
@@ -526,12 +650,11 @@ func TestCheckpointFollowerConsumesEveryRoundBeforeTheGapIsClosed(t *testing.T) 
 	}
 	require.Eventually(t, func() bool {
 		st := run.follower.cm.CheckpointStatus()
-		return st.Backfill != nil && st.Backfill.Complete() && st.Backfill.To > failed.Backfill.To &&
+		return st.Backfill != nil && st.Backfill.Complete() && st.Backfill.To >= failed.Backfill.To &&
 			consumed(st, acks()) == st.Backfill.To+1
 	}, 90*time.Second, 20*time.Millisecond, "the range the failed attempt owed is reconstructed and consumed in order")
 	closed := run.follower.cm.CheckpointStatus()
 	require.EqualValues(t, closed.Backfill.To, closed.Backfill.Replayed)
-	require.Greater(t, closed.Backfill.To, failed.Backfill.To, "the record reached past the head the failed attempt installed")
 
 	// And over the whole run the observer never acknowledged a round above one it had not consumed: its history has no hole.
 	acked := acks()

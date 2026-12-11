@@ -104,7 +104,67 @@ func TestOwedReplayNamesTheRangeAReconstructionStillOwes(t *testing.T) {
 
 // The observer may consume only up to what a certified reconstruction covers: the head an install queues above an unreconstructed gap is held
 // back, so the derived history is never built on a hole, and the rounds are released in order once a replay covers them (review #1591b P1-2).
+// Nothing is queued past the reach either, so a follower whose sources never answer does not grow its queue by one observation per committed
+// round (R2-P2), and a store whose gap is covered observes exactly as before (R2-P1).
 func TestTheObserverConsumesOnlyUpToTheReconstructedRange(t *testing.T) {
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	// The hold applies to a store started from a checkpoint: it is the one that reconstructs the rounds its jumps passed over.
+	require.NoError(t, db.MarkCheckpointFollower([32]byte{0x01}))
+
+	head := mockExecutedBlock(41, 42)
+	head.BlockData.Epoch = 2
+	head.CommitQc = head.BlockData.Qc
+	require.NoError(t, db.WriteBlock(&head, true))
+	_, err = db.RecordCheckpointReplayGap(41, 60)
+	require.NoError(t, err)
+	// An install queues under the same reach the commit path reads.
+	appendObs := func(in ...ObservationInput) error {
+		return db.db.Update(func(tx *bbolt.Tx) error {
+			reach, err := observationReachTx(tx)
+			if err != nil {
+				return err
+			}
+			return appendObservationsTx(tx.Bucket(bucketMetadata), reach, in)
+		})
+	}
+	queued := func() []ObservationInput {
+		t.Helper()
+		out, _, err := db.PendingObservations(64)
+		require.NoError(t, err)
+		return out
+	}
+	// The installs that jumped queued their own heads: rounds above a gap nothing has reconstructed. They are not queued at all - the
+	// reconstruction stages them, from the certificates - so the queue cannot grow past what this store may consume.
+	require.NoError(t, appendObs(observation(2, 45), observation(2, 60)))
+	require.Empty(t, queued(), "the observer may not step over the rounds of an unreconstructed gap, and nothing below it was staged yet")
+
+	// A reconstruction that covers through round 45 releases those rounds, and only those: the head at 60 still lies above what is covered.
+	_, err = db.StageSuffixReplay(2, 41, 2, 45, replaySet(2, 42, 45))
+	require.NoError(t, err)
+	require.Equal(t, replaySet(2, 42, 45), queued(), "the reconstructed rounds come first, in commit order")
+
+	// Covering the rest releases the range, and the range is whole: the head the installs carried in is staged by the replay, not by them.
+	_, err = db.StageSuffixReplay(2, 45, 2, 60, replaySet(2, 46, 60))
+	require.NoError(t, err)
+	pending := queued()
+	require.Len(t, pending, 19, "every round of the gap, round by round")
+	require.EqualValues(t, 42, pending[0].RootRound)
+	require.EqualValues(t, 60, pending[len(pending)-1].RootRound)
+	for i := 1; i < len(pending); i++ {
+		require.EqualValues(t, pending[i-1].RootRound+1, pending[i].RootRound, "the history has no hole")
+	}
+
+	// With the gap covered, the next install is queued and consumed exactly as on a store that never jumped: the rounds above the gap's range
+	// were executed in order, and the hold does not reach them.
+	require.NoError(t, appendObs(observation(2, 61)))
+	require.Len(t, queued(), 20, "a store whose owed range is reconstructed keeps observing")
+}
+
+// The same gap record on a store that is not checkpoint-started is not a reason to hold its observer back: such a root has no reconstruction to
+// wait for, and it has always observed past the rounds a recovery install jumped over (review #1591b R2-P1).
+func TestAnOrdinaryRootIsNotHeldBackByAJump(t *testing.T) {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -115,36 +175,20 @@ func TestTheObserverConsumesOnlyUpToTheReconstructedRange(t *testing.T) {
 	require.NoError(t, db.WriteBlock(&head, true))
 	_, err = db.RecordCheckpointReplayGap(41, 60)
 	require.NoError(t, err)
-	// The installs that jumped queued their own heads: rounds above a gap nothing has reconstructed.
 	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
-		return appendObservationsTx(tx.Bucket(bucketMetadata), []ObservationInput{observation(2, 45), observation(2, 60)})
+		reach, err := observationReachTx(tx)
+		if err != nil {
+			return err
+		}
+		require.False(t, reach.gated, "a genesis-started root keeps observing after a jump")
+		return appendObservationsTx(tx.Bucket(bucketMetadata), reach, []ObservationInput{observation(2, 60), observation(2, 61)})
 	}))
-	pending, cursor, err := db.PendingObservations(16)
+	pending, _, err := db.PendingObservations(64)
 	require.NoError(t, err)
-	require.Empty(t, pending, "the observer may not step over the rounds of an unreconstructed gap")
-	require.False(t, cursor.Set)
-
-	// A reconstruction that covers through round 45 releases those rounds, and only those: the head at 60 still lies above what is covered.
-	_, err = db.StageSuffixReplay(2, 41, 2, 45, replaySet(2, 42, 45))
-	require.NoError(t, err)
-	pending, _, err = db.PendingObservations(16)
-	require.NoError(t, err)
-	require.Equal(t, replaySet(2, 42, 45), pending, "the reconstructed rounds come first, in commit order")
-
-	// Covering the rest releases the head the install queued, and the range is whole.
-	_, err = db.StageSuffixReplay(2, 45, 2, 60, replaySet(2, 46, 60))
-	require.NoError(t, err)
-	pending, _, err = db.PendingObservations(64)
-	require.NoError(t, err)
-	require.Len(t, pending, 19, "every round of the gap, then the head the install queued above it")
-	require.EqualValues(t, 42, pending[0].RootRound)
-	require.EqualValues(t, 60, pending[len(pending)-1].RootRound)
-	for i := 1; i < len(pending); i++ {
-		require.EqualValues(t, pending[i-1].RootRound+1, pending[i].RootRound, "the history has no hole")
-	}
+	require.Equal(t, []ObservationInput{observation(2, 60), observation(2, 61)}, pending)
 }
 
-// A gap keeps the epoch it started in, once, and the record read back from disk names it: it is the only way a later install can name the
+// A gap keeps the epoch it started in, once, and the record read back from disk names it// A gap keeps the epoch it started in, once, and the record read back from disk names it: it is the only way a later install can name the
 // first round it owes.
 func TestTheRecordedGapKeepsTheEpochItStartedIn(t *testing.T) {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))

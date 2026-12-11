@@ -105,10 +105,13 @@ that needs them stays `backfilling` until the whole range is covered. The
 range is bounded twice: below by the round the follower last executed, and above by the head the jump installed, so a source can name no more than
 the blocks between them. `state` is `pending` while nothing is reconstructed, `replayed` while the staged rounds are still being consumed, and
 `complete` once every round of the range has been consumed in order - consumed meaning the observer acknowledged it from its queue, in commit
-order, not that a round number has been passed. The store holds the observations above an unreconstructed gap back (`PendingObservations` stops
-at the round the reconstruction covers), so the observer cannot step over the rounds of a gap: its own state is never built on a hole, and
-`consumedThrough` cannot run ahead of what it actually saw. While the gap is open the queue keeps growing (that is what the chain committed);
-only the read is bounded. It is a reconstruction of the observer's history, not an execution of those
+order, not that a round number has been passed. A store started from a checkpoint holds the observations above an unreconstructed gap back
+(`PendingObservations` stops at the round the reconstruction covers), so its observer cannot step over the rounds of a gap: its own state is
+never built on a hole, and `consumedThrough` cannot run ahead of what it actually saw. Nothing past that point is queued either - the
+reconstruction stages those rounds from the certificates, so a follower whose sources never answer does not grow its queue by one observation
+per committed round - and once the range is reconstructed the store observes exactly as any other. A root that was not started from a
+checkpoint is never held back: it has no reconstruction to wait for, and it has always observed past the rounds a recovery install jumped
+over. It is a reconstruction of the observer's history, not an execution of those
 blocks: `contiguousRound` stays where it was. The gap is written to the store, so it survives a restart and no later progress, adjacent or not, moves
 `contiguousRound` past it: a value below `round` should be read as "this root installed a peer's head; it did not replay what led there". The
 record is committed together with the head it describes, in one transaction, so a crash cannot leave a head durable without it: either both

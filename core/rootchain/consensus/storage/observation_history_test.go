@@ -19,7 +19,7 @@ func obsAt(epoch, round uint64) ObservationInput {
 func queueObservations(t *testing.T, db BoltDB, in []ObservationInput) {
 	t.Helper()
 	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
-		return appendObservationsTx(tx.Bucket(bucketMetadata), in)
+		return appendObservationsTx(tx.Bucket(bucketMetadata), obsReach{}, in)
 	}))
 }
 
