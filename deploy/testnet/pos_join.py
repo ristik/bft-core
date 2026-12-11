@@ -262,8 +262,9 @@ def pos_stake_change(r):
         return [] if text == '[]' else [int(x) for x in text.strip('[]').replace(',', ' ').split()]
     r.expect(len(lots()) == 1, 'the seated identity has its one genesis lot', str(lots()))
     keys = r.gen / pos['owner_keys'] / f'identity-{ident}'
-    if r.balance(identity['owner']) < 10 ** 17:
-        r.funder_send(identity['owner'], 10 ** 18)
+    if r.balance(identity['owner']) < BOND_UNIT + 10 ** 18:   # the second lot's bond value AND its gas
+        r.funder_send(identity['owner'], BOND_UNIT + 10 ** 18)
+    r.wait('the seated owner holds the second bond unit and the gas for it', lambda: r.balance(identity['owner']) >= BOND_UNIT, 180)
     # the seated owner's own transaction (the relayer's join path is for a joiner identity file; this is custody.bond(id) from the owner)
     receipt = pos_owner.owner_tx(r, keys / 'owner.key', custody, 'bond(uint64)', ident, value=BOND_UNIT)
     r.expect(receipt.get('status') == '0x1', 'the owner bonds a second lot of one bond unit (lMax 2 in this rehearsal profile)', json.dumps(receipt)[:300])
@@ -332,3 +333,32 @@ def pos_weight_quorum(r):
     finally:
         r.compose('start', f'root{heavy}')
     r.wait('the heavy root is back and the weighted quorum certifies again', lambda: (signers(1) or {}).get('round', 0) > start + 2, 240)
+
+
+def pos_weighted_election(r):
+    """The election's first attempt after pos-stake-change's bond froze the weights it saw before the bond (an attempt already due when the second lot was
+    mined uses the last certified UC). After one handoff at the old weights, the next attempt is the weighted one: this stage waits for the reserved result,
+    reads the frozen weights from the election (not from any file) and requires them unequal, with the weight-2 member's row. Evidence:
+    evidence/weighted-election.json. Run it in place of pos-election before the handoff stages."""
+    pos = r.manifest.get('pos')
+    r.expect(bool(pos), 'the manifest carries a pos block (this generation was made with --pos)')
+    deployment = json.loads((r.gen / 'network' / 'pos-deployment.json').read_text())
+    election = deployment['election']
+    zero = '0x' + '00' * 32
+    r.wait('the election reserves the weighted result',
+           lambda: r.view_text(election, 'openResult()(bytes32)').strip() != zero, 1500)
+    result = r.view_text(election, 'openResult()(bytes32)').strip()
+    state = r.result_state(election, result)
+    members = r.view_text(election, 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', result)
+    rows = [{'stakingId': int(m.group(1)), 'generation': int(m.group(2)), 'weight': int(m.group(3)), 'raw': int(m.group(4))}
+            for m in re.finditer(r'\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*0x', members)]
+    total = sum(x['weight'] for x in rows)
+    heavy = max(rows, key=lambda x: x['weight'])
+    (r.evidence / 'weighted-election.json').write_text(json.dumps({'result': result, 'state': state, 'frozen': rows, 'totalWeight': total,
+                                                                   'threshold': 2 * total // 3 + 1}, indent=1) + '\n')
+    r.say(f'  result {result}, state {state}, frozen {( [ (x["stakingId"], x["weight"]) for x in rows ])}, total {total}, threshold {2*total//3+1}')
+    r.expect(state == 1, 'the weighted result is Reserved (state 1)', str(state))
+    weights = sorted(x['weight'] for x in rows)
+    r.expect(len(set(weights)) > 1, 'the frozen weights are unequal: the registry weight of the seated top-up is in the election result', str(weights))
+    r.expect(heavy['weight'] > 1, 'the topped-up identity is frozen at its new weight (the result read the live lot count, not the genesis one)', str(heavy))
+    r.expect(total == sum(weights) and total > len(weights), 'total weight exceeds the member count', f'{total} over {len(weights)}')
