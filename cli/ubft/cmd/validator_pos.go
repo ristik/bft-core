@@ -144,6 +144,14 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	if err != nil {
 		return err
 	}
+	if c := keys.RootCustody; c != nil && (c.rootProof == "" || (!standing && c.custodyPoP == "")) {
+		// before anything is sent: every root key proof of this apply is a file the custody makes
+		need := "--root-proof FILE (the standing statement's root proof)"
+		if !standing {
+			need = "--root-proof FILE (the VR registration proof) and --custody-pop FILE (the custody registration proof)"
+		}
+		return fmt.Errorf("%w: the root node's key is in the signer custody of %s: pass %s; apply writes each request next to its file", ErrEnrollmentProof, c.dir, need)
+	}
 	var standingDeployment vrregistration.StandingDeployment
 	if standing {
 		if standingDeployment, err = ch.vr.StandingDeployment(ctx); err != nil {
@@ -325,11 +333,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "registerNonce", &nonce, owner); err != nil {
 			return nil, err
 		}
-		d, err := vrclient.CustodyRegisterDigest(network, chainID, custody, owner, withdrawal, root.Public(), nonce)
-		if err != nil {
-			return nil, err
-		}
-		pop, err := vrclient.SignDigest(root.Key, d)
+		pop, err := root.custodyRegister(network, chainID, custody, owner, withdrawal, nonce)
 		if err != nil {
 			return nil, err
 		}
@@ -678,9 +682,9 @@ func confirmApplyBond(ctx context.Context, ch *validatorChain, s vrclient.Sender
 }
 
 // posKeys are the operator's node keys and payee.
-func posKeys(v *loadedValidator, keys *validatorKeys) (root, evm vrclient.NodeKeys, payee common.Address, err error) {
+func posKeys(v *loadedValidator, keys *validatorKeys) (root rootKeys, evm vrclient.NodeKeys, payee common.Address, err error) {
 	var e1, e2, e3 error
-	root, e1 = nodeKeys(keys.Root)
+	root, e1 = keys.rootNode()
 	if keys.EVMAuth == nil { // a signing authority holds the EVM key: there is no key file to load
 		evm, e2 = nodeKeys(keys.EVM)
 	}

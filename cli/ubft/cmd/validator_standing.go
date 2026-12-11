@@ -50,14 +50,14 @@ func (k *validatorKeys) standingProofs(ctx context.Context, st vrclient.Standing
 	var p vrclient.StandingProofs
 	digest := st.Digest()
 	r := st.Registration
-	root, err := nodeKeys(k.Root)
+	root, err := k.rootNode()
 	if err != nil {
 		return p, err
 	}
 	if root.NodeID != r.RootNodeID || !bytes.Equal(root.Public(), r.RootKey) {
 		return p, fmt.Errorf("%w: the statement names another root node or key than this validator's", ErrValidator)
 	}
-	if p.Root, err = vrclient.SignDigest(root.Key, digest); err != nil {
+	if p.Root, err = root.standing(st); err != nil {
 		return p, err
 	}
 	rootTransport, signRootTransport, err := transportSigner(k.Root)
@@ -243,7 +243,7 @@ func applyGeneration(pos custodyPosition, owner common.Address) (uint64, error) 
 // sign o once authorized (its standing pin is the registry's deployment, its key healthy, its fence or standing record admits o; o.ID is 0
 // before the allocation); and the EVM node's transport key is at hand when it is not the EVM key.
 func (k *validatorKeys) standingReady(ctx context.Context, d vrregistration.StandingDeployment, o vrregistration.StandingOffer, r vrclient.Registration) error {
-	root, err := nodeKeys(k.Root)
+	root, err := k.rootNode()
 	if err != nil {
 		return err
 	}
