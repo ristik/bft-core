@@ -596,6 +596,7 @@ def main():
     p.add_argument('--rpc-bind',default=operator_rpc.DEFAULT_BIND,help='bind address of the root and shard operator RPC listeners; loopback only (default 127.0.0.1): they have no authentication')
     p.add_argument('--pos-weights',default=None,help='proof-of-stake genesis weights, comma separated, one per validator (default all 1; the genesis rules accept only 1, see pos.genesis_weights)')
     p.add_argument('--pos-lots',type=int,default=None,help='rehearsal only: the election\'s lMax (bond lots per identity; package default 1). Above 1 a seated identity can bond a second lot, which is the only way this profile reaches unequal weights through a real election; it changes the measured election and hook caps, so a generation made with it is not the release package profile')
+    p.add_argument('--hook-record-gas',type=int,default=None,help=f'the b1-profile per-record hook reservation (default {pos.HOOK_RECORD_GAS}, measured at the package caps). A higher lMax costs more per record: the cold recovery record grows with the lots, so a generation with --pos-lots above 1 must name the reservation its own measurement admits')
     p.add_argument('--pos-cadence-rounds',type=int,
         help=f'election cadence in ordinary root rounds (default {VR_POS_CADENCE_ROUNDS} with --vr-pos, {pos.CADENCE_ROUNDS} with --pos)')
     p.add_argument('--pos-cadence-seconds',type=int,
@@ -700,6 +701,8 @@ def main():
     caps=(pos.CAPS[0],a.pos_lots or pos.CAPS[1],pos.CAPS[2])
     if a.pos_lots is not None and not a.pos: p.error('--pos-lots needs --pos')
     if a.pos_lots is not None and not 1 <= a.pos_lots <= 8: p.error(f'--pos-lots must be 1..8 (the contracts\' lot ceilings), got {a.pos_lots}')
+    if (a.pos_lots or 1) > 1 and a.hook_record_gas is None: p.error('--pos-lots above 1 changes the worst hook record (the cold recovery applies an exposure per incumbent member per lot): measure script/measure-hook-gas.sh 16 L 6 recovery at the new caps and pass --hook-record-gas, at least the measurement plus a quarter')
+    if a.hook_record_gas is not None and not a.pos: p.error('--hook-record-gas needs --pos')
     if a.pos and a.validators > caps[2]:   # the hook gas and the election were measured for at most nMax members: more genesis identities are outside what the guard checked
         p.error(f'--pos with {a.validators} validators: the caps (vMax,lMax,nMax = {",".join(map(str,caps))}) cover at most {caps[2]} genesis identities; the hook-gas guard measured nothing above that')
     if not 3 <= a.validators <= 16:
@@ -955,7 +958,7 @@ def main():
                 genesis.plan(trust,home/'shard-conf-8_0.json',owners,weights)
                 genesis.prepare(home/'shard-conf-8_0.json',provisional=True)
             profile_args=['--vr-hook-measurement',a.measurement] if a.vr_pos else (
-                pos.profile_args(genesis.deployment,{'election':genesis.dir/'elect-measurement.json','hook':genesis.dir/'hook-measurement.jsonl'},caps=caps) if genesis else [])
+                pos.profile_args(genesis.deployment,{'election':genesis.dir/'elect-measurement.json','hook':genesis.dir/'hook-measurement.jsonl'},caps=caps,hook_record_gas=a.hook_record_gas or pos.HOOK_RECORD_GAS) if genesis else [])
             profile_out=cli('engine-api','b1-profile','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--max-epochs-per-update',MAX_EPOCHS,'--delta-ev',DELTA_EV,'--delta-hold',DELTA_HOLD,'--out',home/'b1-profile.json',*profile_args)
             if genesis: print(genesis.check_hook_gas(home/'b1-profile.json'))
             flags=ureth_flags_of(profile_out)

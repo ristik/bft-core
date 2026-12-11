@@ -1586,6 +1586,21 @@ class ProofOfStake(unittest.TestCase):
             generate_call = [c for c in fake.calls if c[:2] == ('trust-base', 'generate')][0]
             self.assertEqual(generate_call[generate_call.index('--root-weights') + 1], '1,1,1,2')
             self.assertEqual(fake.elected_weights('result'), {1: 1, 2: 1, 3: 1, 4: 2})
+    def test_a_higher_lots_cap_must_name_the_hook_reservation_its_measurement_admits(self):
+        """At (16,2,6) the cold recovery record measures 2,897,998 gas (script/measure-hook-gas.sh), so the package's 3,500,000 is below the 25% margin
+        (3,622,498): a --pos-lots above 1 generation must name its own reservation instead of silently keeping the pin."""
+        d = {'custody': '0xc', 'election': '0xe'}
+        args = pos.profile_args(d, {'election': '/m.json', 'hook': '/h.jsonl'}, caps=(16, 2, 6), hook_record_gas=3_700_000)
+        self.assertEqual(args[args.index('--hook-record-gas') + 1], '3700000')
+        default = pos.profile_args(d, {'election': '/m.json', 'hook': '/h.jsonl'})
+        self.assertEqual(default[default.index('--hook-record-gas') + 1], str(pos.HOOK_RECORD_GAS))
+        base = [sys.executable, str(Path(__file__).parent / 'generate.py'), '--out', '/nonexistent/tn-x', '--validators', '4', '--ubft', 'x', '--keygen', 'x',
+                '--b1genesis', 'x', '--images', 'x', '--captcha-sitekey', 'a', '--captcha-secret-file', 'x', '--first-generation', '--pos', '--pos-contracts', 'x']
+        done = subprocess.run([*base, '--pos-lots', '2'], text=True, capture_output=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('measure script/measure-hook-gas.sh', done.stderr)
+        done = subprocess.run([*base, '--hook-record-gas', '3700000'], text=True, capture_output=True)
+        self.assertNotIn('measure script/measure-hook-gas.sh', done.stderr)
     def test_the_rehearsal_lots_change_the_caps_the_measurement_is_taken_at(self):
         """--pos-lots (rehearsal only) raises lMax: the profile's caps follow it, so b1-profile's AtCaps check is taken at the same caps. The package's own
         caps stay (16,1,6) and the genesis-weight rule stays unit: unequal weights are elected, never a genesis."""

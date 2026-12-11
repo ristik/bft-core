@@ -26,7 +26,7 @@ BOND_UNIT = 100 * 10**18               # 100 UCT in base units: one weight unit
 GENESIS_UNITS = 1                      # bond units per genesis identity (unit weights)
 HOOK_RECORDS = ('ack', 'stage', 'closure', 'recovery')   # the records of script/measure-hook-gas.sh: the hook's worst record is the largest of them
 H_RECORDS = 2
-HOOK_RECORD_GAS = 3_500_000
+HOOK_RECORD_GAS = 3_500_000            # the per-record reservation measured at CAPS (cold recovery 3,174,198 + 25% margin); --pos-lots above 1 needs its own measurement
 CADENCE_ROUNDS = 400
 CADENCE_SECONDS = 300
 REGISTRY = '0xff00000000000000000000000000000000000002'
@@ -92,10 +92,10 @@ def network_word(generation):
     return '0x' + hashlib.sha256(('unicity.testnet.pos.' + generation).encode()).hexdigest()
 
 
-def profile_args(deployment, measurements, shadow=False, caps=CAPS):
+def profile_args(deployment, measurements, shadow=False, caps=CAPS, hook_record_gas=HOOK_RECORD_GAS):
     """The b1-profile flags that pin the hooks and the election to the deployed contracts. `shadow` (X4): the records hook and no authoritative election.
     `caps` (vMax,lMax,nMax) is the profile's caps: the measurement must be taken at exactly these (b1state.ElectMeasurement.AtCaps)."""
-    args = ['--records-custody', deployment['custody'], '--h-records', str(H_RECORDS), '--hook-record-gas', str(HOOK_RECORD_GAS),
+    args = ['--records-custody', deployment['custody'], '--h-records', str(H_RECORDS), '--hook-record-gas', str(hook_record_gas),
             '--hook-measurement', str(measurements['hook']), '--elect-caps', ','.join(map(str, caps))]
     if not shadow:
         args += ['--election', deployment['election'], '--elect-measurement', str(measurements['election'])]
