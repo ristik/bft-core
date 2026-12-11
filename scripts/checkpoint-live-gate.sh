@@ -7,7 +7,7 @@
 #   ARTIFACTS=<dir with ubft, images.json (build-images.py, node image from that ubft)>  BASE=<dir with b1genesis, tn-keygen from the same source>
 #   CONTRACTS=<unicity-pos-contracts checkout at the pin>  EVIDENCE=<dir>  OWNER=<lock owner>  [SLOT=3] [NAME=tn-cp-live-<time>]
 #   [SRC=<the clean source the package's ubft was built from; default TREE>]
-#   [STAGES=up,cp-returning,cp-twin,cp-gate-off] [BUILDER=tn1-builder:bookworm] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
+#   [STAGES=up,cp-returning,cp-twin,cp-gate-off; also cp-reference, cp-late-seat, cp-activation-crash after cp-returning] [BUILDER=tn1-builder:bookworm] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
 #   scripts/checkpoint-live-gate.sh
 #
 # The qualification build is `go build -ldflags -X ...checkpointVotingGenerations=<this generation's UTB genesis id>`
@@ -23,8 +23,14 @@ TN=$TREE/deploy/testnet; GEN=/srv/testnet/$NAME; E=$EVIDENCE/$NAME; OFF=$((SLOT 
 mkdir -p "$E"; exec > >(tee -a "$E/driver.log") 2>&1
 export LC_ALL=C LANG=C
 
-claim=$("$here/lane-slot.sh" acquire --slot "$SLOT" --owner "$OWNER" --tmux "cp-live-hold-$SLOT" --tree "$TREE" --profile testnet-package)
+hold=cp-live-hold-$SLOT
+claim=$("$here/lane-slot.sh" acquire --slot "$SLOT" --owner "$OWNER" --tmux "$hold" --tree "$TREE" --profile testnet-package)
 read -r slot token <<<"$claim"
+# the lock names the hold session: `lane-slot.sh status` flags a lock whose session is gone as stale. Hold it as the invoking user (the script
+# runs under sudo), so that user's tmux sees it; it lives until the slot is released.
+hold_user=${SUDO_USER:-$(id -un)}
+as_user() { if [ "$(id -un)" = "$hold_user" ]; then "$@"; else sudo -n -u "$hold_user" "$@"; fi; }
+as_user tmux has-session -t "=$hold" 2>/dev/null || as_user tmux new-session -d -s "$hold" 'sleep infinity'
 echo "slot $slot token $token generation $NAME"
 cleanup() {
   trap '' INT TERM HUP
@@ -33,7 +39,7 @@ cleanup() {
     # session named in the lock alive until this is torn down.
     echo "KEEP: generation $NAME is up and slot $slot stays claimed by $OWNER (hold session cp-live-hold-$SLOT). Tear down and release with:"
     echo "  docker rm -f $NAME-root4-replacement $NAME-root4-twin; (cd $GEN && docker compose down -v --remove-orphans)"
-    echo "  $here/lane-slot.sh release --owner $OWNER --token $token"
+    echo "  $here/lane-slot.sh release --owner $OWNER --token $token; tmux kill-session -t =$hold"
     return
   fi
   if [ -f "$GEN/compose.yaml" ]; then
@@ -41,6 +47,7 @@ cleanup() {
     (cd "$GEN" && timeout 600 docker compose down -v --remove-orphans) || true
   fi
   "$here/lane-slot.sh" release --owner "$OWNER" --token "$token" || true
+  as_user tmux kill-session -t "=$hold" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 143' INT TERM HUP

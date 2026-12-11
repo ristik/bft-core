@@ -465,6 +465,111 @@ class LiveGate:
         r.expect(True, 'the chain changed epoch with the signer fenced', f'epoch {epoch_at[0]} round {epoch_at[1]}')
         self.remove('replacement')
 
+    # --- post-#1581 stages: the replacement keeps voting through outages and activations ----------------------------------------------
+    def equivocations(self, since):
+        """The incumbents' equivocation lines that name the replacement's identity, since a time."""
+        return {j: sum(EQUIVOCATION_LINE in l and self.node_id in l for l in self.compose_logs(f'root{j}', since).splitlines())
+                for j in self.incumbents()}
+
+    def require_running(self):
+        r = self.r
+        r.expect(subprocess.run(['docker', 'inspect', self.container('replacement')], capture_output=True).returncode == 0,
+                 'cp-returning left the replacement running')
+
+    def first_vote_after_start(self, what, seconds):
+        """Restart-to-first-signed-certificate time of the replacement."""
+        start, _ = self.chain_position()
+        t0 = time.time()
+        at = self.wait_signed(what, seconds, after=start)
+        return at, time.time() - t0
+
+    def late_seat(self):
+        """One seat late: the replacement is stopped across two epoch changes (three seats keep the chain going), then restarted from its
+        own store with no newer archive. It must catch up and vote again without a re-import, with no conflicting statement."""
+        r = self.r
+        self.require_running()
+        since = utc()
+        self.stop('replacement')
+        self.mark('late-seat-stopped')
+        at, _ = self.chain_position()
+        first = self.wait_epoch_after(at[0], 1500)
+        second = self.wait_epoch_after(first[0], 1500)
+        self.mark('late-seat-two-rotations')
+        r.expect(True, 'the three incumbents changed epoch twice without the seat', f'epoch {at[0]} -> {first[0]} -> {second[0]}')
+        self.start('replacement')
+        self.mark('late-seat-restarted')
+        signed, latency = self.first_vote_after_start('the late seat votes again from its own store (no newer archive)', 1800)
+        self.mark('late-seat-first-signed')
+        status = self.checkpoint_status(8002)
+        (self.ev / 'late-seat-status.json').write_text(json.dumps(status, indent=1) + '\n')
+        eq = self.equivocations(since)
+        (self.ev / 'late-seat.json').write_text(json.dumps({'rotations': [list(at), list(first), list(second)], 'signed': list(signed),
+                                                            'firstVoteSeconds': latency, 'equivocationLines': eq,
+                                                            'recoveryJumps': (status or {}).get('recoveryJumps'),
+                                                            'contiguousRound': (status or {}).get('contiguousRound')}, indent=1) + '\n')
+        r.expect(sum(eq.values()) == 0, 'no incumbent saw a conflicting statement of the identity', json.dumps(eq))
+        r.expect(True, 'the late seat catches up and votes', f'epoch {signed[0]} round {signed[1]}, {latency:.1f} s after the restart')
+
+    def activation_crash(self):
+        """A crash at an epoch activation: the replacement is killed (no clean stop) the moment the chain's first certificate of a new epoch
+        is seen, and restarted. It must vote in the new epoch, with no conflicting statement and no epoch lockup."""
+        r = self.r
+        self.require_running()
+        since = utc()
+        at, _ = self.chain_position()
+        new = self.r.wait(f'the next epoch after {at[0]} activates', lambda: (p := self.chain_position()[0]) and p[0] > at[0] and p, 1500, every=1)
+        subprocess.run(['docker', 'kill', self.container('replacement')], capture_output=True, timeout=60)
+        self.mark('activation-crash-killed')
+        progress = self.wait_progress()
+        self.start('replacement')
+        self.mark('activation-crash-restarted')
+        signed, latency = self.first_vote_after_start('the replacement votes again after the crash at the activation', 1200)
+        self.mark('activation-crash-first-signed')
+        eq = self.equivocations(since)
+        (self.ev / 'activation-crash.json').write_text(json.dumps({'killedAt': list(new), 'signed': list(signed), 'firstVoteSeconds': latency,
+                                                                  'progress': [list(progress[0]), list(progress[1])], 'equivocationLines': eq},
+                                                                 indent=1) + '\n')
+        r.expect(progress[1] > progress[0], 'the incumbents kept committing across the crash', f'{progress[0]} -> {progress[1]}')
+        r.expect(signed[0] >= new[0], 'the replacement votes in the activated epoch', f'killed at {new}, signed at {signed}')
+        r.expect(sum(eq.values()) == 0, 'no incumbent saw a conflicting statement of the identity', json.dumps(eq))
+        later = self.wait_epoch_after(signed[0], 1500)
+        r.expect(True, 'the next epoch change completes (no lockup)', f'epoch {later[0]} round {later[1]}')
+
+    def reference(self):
+        """The checkpoint-started replacement against the full-replay incumbents: the same committed position, the replacement's duties all
+        reconstructed at that position, and whether it reached it contiguously or by recovery jumps."""
+        r = self.r
+        self.require_running()
+        samples = []
+        for _ in range(10):
+            status = self.checkpoint_status(8002) or {}
+            at, signed = self.chain_position()
+            samples.append({'replacement': [status.get('epoch'), status.get('round')], 'incumbents': list(at) if at else None, 'signed': signed,
+                            'contiguousRound': status.get('contiguousRound'), 'recoveryJumps': status.get('recoveryJumps'),
+                            'duties': [(d.get('Kind'), d.get('State')) for d in ((status.get('duties') or {}).get('Duties') or [])],
+                            'voting': (status.get('voting') or {}).get('voting')})
+            time.sleep(6)
+        (self.ev / 'reference.json').write_text(json.dumps(samples, indent=1) + '\n')
+        last = samples[-1]
+        lag = [s['incumbents'][1] - s['replacement'][1] for s in samples
+               if s['incumbents'] and s['replacement'][1] is not None and s['incumbents'][0] == s['replacement'][0]]
+        r.expect(bool(lag) and max(lag) <= 5, 'the replacement holds the incumbents\' committed position (full-replay reference)', f'round lag {lag}')
+        r.expect(all(state == 'reconstructed' for _, state in last['duties']), 'every duty is reconstructed at the head', json.dumps(last['duties']))
+        r.expect(last['voting'] is True and any(s['signed'] for s in samples), 'the replacement votes', json.dumps(last))
+        r.expect(True, 'how the replacement reached the head', f'contiguous to round {last["contiguousRound"]}, {last["recoveryJumps"]} recovery jumps')
+
+
+def cp_late_seat(r):
+    LiveGate(r).late_seat()
+
+
+def cp_activation_crash(r):
+    LiveGate(r).activation_crash()
+
+
+def cp_reference(r):
+    LiveGate(r).reference()
+
 
 def cp_returning(r):
     LiveGate(r).returning()

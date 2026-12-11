@@ -651,6 +651,21 @@ class Rehearsal:
         import checkpoint_live_gate
         checkpoint_live_gate.cp_gate_off(self)
 
+    def cp_late_seat(self):
+        """Checkpoint live gate: the replacement one seat late across two epoch changes, restarted without a newer archive."""
+        import checkpoint_live_gate
+        checkpoint_live_gate.cp_late_seat(self)
+
+    def cp_activation_crash(self):
+        """Checkpoint live gate: the replacement killed at an epoch activation and restarted."""
+        import checkpoint_live_gate
+        checkpoint_live_gate.cp_activation_crash(self)
+
+    def cp_reference(self):
+        """Checkpoint live gate: the replacement's position and duties against the full-replay incumbents."""
+        import checkpoint_live_gate
+        checkpoint_live_gate.cp_reference(self)
+
     def vr_ack_progress(self):
         """The healthy progress from an election's H to J's acknowledgement, with two supported perturbations (vr_ack_progress.py; manual)."""
         import vr_ack_progress
@@ -2190,7 +2205,8 @@ VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-memb
 UTB_STAGES = (('utb-live', 'utb_live'),)
 # Manual and opt-in: the checkpoint live gate's custody parts, in this order on one fresh private VR/UTB generation, with a qualification ubft
 # built for that generation (checkpoint_live_gate.py, scripts/checkpoint-live-gate.sh). Production packages never carry that build.
-CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-twin', 'cp_twin'), ('cp-gate-off', 'cp_gate_off'))
+CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-reference', 'cp_reference'), ('cp-late-seat', 'cp_late_seat'),
+                          ('cp-activation-crash', 'cp_activation_crash'), ('cp-twin', 'cp_twin'), ('cp-gate-off', 'cp_gate_off'))
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
 VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'))
 
