@@ -223,6 +223,19 @@ def image_sources_error(records, variant):
     return None
 
 
+def load_image_records(a, error):
+    """The image records a run requires: {} for a --prepare-only pre-pass (that pass derives the pin the package is then built for, so it runs
+    before the images exist), else the records of --images, checked against the pins. `error` prints a refusal the way argparse does."""
+    if a.prepare_only:
+        return {}
+    records = json.loads(a.images.read_text())
+    sources = image_sources_error(records, a.utb_aggregator)
+    if sources:
+        error(sources)
+    if any(not re.fullmatch(r'sha256:[0-9a-f]{64}', records['images'].get(k, '')) for k in ('node','guard','signer','rpc')):
+        error('images must be immutable local image IDs from build-images.py')
+    return records
+
 def require_pinned_bft_tools(ubft, b1genesis):
     for tool in (ubft, b1genesis):
         version = subprocess.check_output(['go', 'version', '-m', str(tool)], text=True, timeout=30)
@@ -717,14 +730,11 @@ def main():
             retired|=root_keys.load(prior)
     except (OSError,ValueError,KeyError,root_keys.RetiredKeyError) as error:
         p.error(f'--prior-generation: {error}')
-    records=json.loads(a.images.read_text())
+    records=load_image_records(a, p.error)
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
     if a.utb_rule and not a.utb:
         p.error(f'{a.utb_rule} needs --utb')
-    if image_sources_error(records, a.utb_aggregator): p.error(image_sources_error(records, a.utb_aggregator))
-    if any(not re.fullmatch(r'sha256:[0-9a-f]{64}',records['images'].get(k,'')) for k in ('node','guard','signer','rpc')):
-        p.error('images must be immutable local image IDs from build-images.py')
-    if a.vr_pos and not a.offline_validation:
+    if a.vr_pos and not a.offline_validation and not a.prepare_only:
         participant_runtime = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python3',
                                               records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)
         if participant_runtime.returncode:
