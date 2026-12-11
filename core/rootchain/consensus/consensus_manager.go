@@ -111,6 +111,8 @@ type (
 		checkpointEntry [32]byte
 		// voting is the checkpoint-voting gate of a checkpoint-started root with signer custody; nil: such a root signs nothing
 		voting *votingGate
+		// duties derives the gate's duty report in the background, one committed head at a time; nil without custody (or with a test's own)
+		duties *dutyDeriver
 		follow checkpointFollow
 		// dutiesMu guards custodyFacts and custodyProver, the certified EVM proof the checkpoint-started root reconciles its custody duty
 		// against and the reader that produces it.
@@ -502,12 +504,11 @@ func NewConsensusManager(
 	}
 	var safetyStore SafetyStorage = store
 	var voting *votingGate
+	var duties *dutyDeriver
 	if optional.Custody != nil {
-		if optional.Custody.Duties == nil {
-			// the duties are this root's own reconstruction (PR 2), asked at the exact committed position
-			optional.Custody.Duties = committedDuties{manager: func() *ConsensusManager { return manager }}
-		}
-		voting, signer, safetyStore, err = checkpointCustodyOf(*optional.Custody, nodeID.String(), trustBase.GetNetworkID(), store, trustBaseStore,
+		var custody CheckpointCustody
+		custody, duties = custodyOf(optional.Custody, func() *ConsensusManager { return manager })
+		voting, signer, safetyStore, err = checkpointCustodyOf(custody, nodeID.String(), trustBase.GetNetworkID(), store, trustBaseStore,
 			optional.UTBStore, func() uint64 { return manager.InstalledRootEpoch() }, func() (uint64, uint64) { return manager.blockStore().CommittedPosition() },
 			func() *drctypes.QuorumCert { return manager.blockStore().GetHighQc() })
 		if err != nil {
@@ -556,6 +557,7 @@ func NewConsensusManager(
 		id:               nodeID,
 		checkpointEntry:  checkpointEntry,
 		voting:           voting,
+		duties:           duties,
 		net:              net,
 		pacemaker:        pm,
 		leaderSelector:   chosenLeader,
@@ -1852,6 +1854,9 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 		}
 	}
 	certs, err := x.blockStore().ProcessQc(qc)
+	if x.duties != nil {
+		x.duties.kick() // a new committed head: derive its duties off the signing path, before the gate asks
+	}
 	if err != nil {
 		if x.frontier != nil && errors.Is(err, storage.ErrPersistenceUncertain) {
 			x.frontier.latchFault(fmt.Errorf("QC of round %d: %w", qc.GetRound(), err))
