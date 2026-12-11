@@ -39,7 +39,7 @@ cleanup() {
     # session named in the lock alive until this is torn down.
     echo "KEEP: generation $NAME is up and slot $slot stays claimed by $OWNER (hold session cp-live-hold-$SLOT). Tear down and release with:"
     echo "  docker rm -f $NAME-root4-replacement $NAME-root4-twin $NAME-root5-fresh $NAME-suffix-source{1,2,3}; (cd $GEN && docker compose down -v --remove-orphans)"
-    echo "  $here/lane-slot.sh release --owner $OWNER --token $token; tmux kill-session -t =$hold"
+    echo "  sudo env HOME=$HOME $here/lane-slot.sh release $slot --owner $OWNER --token $token; tmux kill-session -t =$hold"
     return
   fi
   if [ -f "$GEN/compose.yaml" ]; then
