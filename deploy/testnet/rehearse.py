@@ -641,6 +641,11 @@ class Rehearsal:
         import checkpoint_live_gate
         checkpoint_live_gate.cp_returning(self)
 
+    def cp_returning_retry(self):
+        """Checkpoint live gate: cp-returning with the first backfill attempt failing (expected to fail until #1591's retry fix)."""
+        import checkpoint_live_gate
+        checkpoint_live_gate.cp_returning_retry(self)
+
     def cp_twin(self):
         """Checkpoint live gate: the original and a whole-home copy running with both gates on (checkpoint_live_gate.py)."""
         import checkpoint_live_gate
@@ -2211,7 +2216,7 @@ VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-memb
 UTB_STAGES = (('utb-live', 'utb_live'),)
 # Manual and opt-in: the checkpoint live gate's custody parts, in this order on one fresh private VR/UTB generation, with a qualification ubft
 # built for that generation (checkpoint_live_gate.py, scripts/checkpoint-live-gate.sh). Production packages never carry that build.
-CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-reference', 'cp_reference'), ('cp-late-seat', 'cp_late_seat'),
+CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-returning-retry', 'cp_returning_retry'), ('cp-reference', 'cp_reference'), ('cp-late-seat', 'cp_late_seat'),
                           ('cp-activation-crash', 'cp_activation_crash'), ('cp-twin', 'cp_twin'),
                           ('cp-fresh-identity', 'cp_fresh_identity'), ('cp-gate-off', 'cp_gate_off'))
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
@@ -2256,6 +2261,8 @@ def main():
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
+    if {'cp-returning', 'cp-returning-retry'} <= set(wanted):
+        p.error('cp-returning-retry runs instead of cp-returning, not with it')
     if (r.manifest.get('pos') or {}).get('profile') == 'vr-pos16':
         unsupported = (set(wanted) & POS_STAGE_NAMES) - {'pos-smoke', 'pos-observe'}
         if unsupported:

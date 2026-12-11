@@ -7,7 +7,7 @@
 #   ARTIFACTS=<dir with ubft, images.json (build-images.py, node image from that ubft)>  BASE=<dir with b1genesis, tn-keygen from the same source>
 #   CONTRACTS=<unicity-pos-contracts checkout at the pin>  EVIDENCE=<dir>  OWNER=<lock owner>  [SLOT=3] [NAME=tn-cp-live-<time>]
 #   [SRC=<the clean source the package's ubft was built from; default TREE>]
-#   [STAGES=up,cp-returning,cp-twin,cp-gate-off; also cp-reference, cp-late-seat, cp-activation-crash after cp-returning; cp-fresh-identity (a fifth entity) before cp-gate-off] [BUILDER=tn1-builder:bookworm] [RUN_SECONDS=14400: the stages' bound] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
+#   [STAGES=up,cp-returning,cp-twin,cp-gate-off; also cp-reference, cp-late-seat, cp-activation-crash after cp-returning; cp-returning-retry instead of cp-returning (expected to fail before the #1591 retry fix); cp-fresh-identity (a fifth entity) before cp-gate-off] [BUILDER=tn1-builder:bookworm] [RUN_SECONDS=14400: the stages' bound] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
 #   scripts/checkpoint-live-gate.sh
 #
 # The qualification build is `go build -ldflags -X ...checkpointVotingGenerations=<this generation's UTB genesis id>`

@@ -15,6 +15,9 @@ and every one-off operator command but `gate --enable`, run the generation's pro
                 `signer-custody import-prepare` there, the old root stopped, `signer-custody export` from its ordinary home, `import`, the gate
                 turned on with the qualification build (the production build must refuse), the new home started with --signer-custody. Passes
                 when the incumbents' committed certificates carry the returning signer's signature, in its epoch and after the next epoch change.
+  cp-returning-retry  cp-returning with the suffix sources unreachable at the replacement's first QC jump, then served: the vr duty has to
+                reconstruct the range the failed attempt owed. Instead of cp-returning, not with it. Expected to fail until #1591 retries a failed
+                first attempt (its suffixOwed fix).
   cp-twin       a whole-home copy of the running replacement started beside it with both gates on, after the original went on signing: records
                 the time to the copy's fault, the conflicting slots of the two journals, the leaders' "equivocating vote" lines and whether the
                 original faulted (a conflicting statement of the copy in a certificate the original verified). Passes when the copy faults or
@@ -341,15 +344,16 @@ class LiveGate:
                 skip = 1
         return out + ['--signer-custody']
 
-    def suffix_sources(self):
-        """The --checkpoint-suffix-source URLs: a relay of the observations route in each genesis entity's pod that this gate never replaces."""
+    def suffix_sources(self, start=True):
+        """The --checkpoint-suffix-source URLs: a relay of the observations route in each genesis entity's pod that this gate never replaces.
+        With start=False the URLs are named and nothing serves them yet (cp-returning-retry)."""
         image = self.compose['services']['rpc']['image']
         urls = []
         for j in range(1, self.r.n):
             if j == self.i:
                 continue
             name = f'{self.project}-suffix-source{j}'
-            if subprocess.run(['docker', 'inspect', name], capture_output=True).returncode != 0:
+            if start and subprocess.run(['docker', 'inspect', name], capture_output=True).returncode != 0:
                 subprocess.run(['docker', 'run', '-d', '--name', name, '--network', f'container:{self.transport.holder(j)}', '--restart', 'no',
                                 '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                                 '--memory', '64m', '--entrypoint', 'python3', image, '-c', SUFFIX_RELAY, str(SUFFIX_PORT)],
@@ -357,7 +361,7 @@ class LiveGate:
             urls.append(f'http://root{j}:{SUFFIX_PORT}')
         return urls
 
-    def launch(self, role, home, **kw):
+    def launch(self, role, home, sources=True, **kw):
         member = kw.get('member', True)
         mounts = ['-v', f'{self.work}:/w', '-v', f'{self.gen / "network"}:/network:ro', '-v', f'{self.gen / f"validator{self.i}/jwt"}:/jwt:ro']
         if member:
@@ -366,7 +370,7 @@ class LiveGate:
                    '--restart', 'no', '--user', '10001:10001', '--read-only', '--tmpfs', '/tmp:size=64m,mode=1777', '--cap-drop', 'ALL',
                    '--security-opt', 'no-new-privileges:true', '--memory', '384m', '--pids-limit', '128', *mounts,
                    '-v', f'{self.r.qual_ubft}:/qual/ubft:ro', '--entrypoint', '/qual/ubft', self.image, 'root-node', 'run',
-                   *self.run_args(home, **kw), *[a for url in self.suffix_sources() for a in ('--checkpoint-suffix-source', url)]]
+                   *self.run_args(home, **kw), *[a for url in self.suffix_sources(sources) for a in ('--checkpoint-suffix-source', url)]]
         subprocess.run(command, check=True, capture_output=True, timeout=120)
         self.mark(f'{role}-started')
 
@@ -386,7 +390,7 @@ class LiveGate:
         self.mark('checkpoint-imported')
 
     # --- stages ---------------------------------------------------------------------------------------------------------------------------
-    def returning(self):
+    def returning(self, hold_sources=False):
         r = self.r
         r.expect(self.gid and self.config_id, 'the generation runs the signed trust-base profile (a UTB genesis id and protocol configuration id)')
         r.expect(bool(r.qual_ubft and r.checkpoint_evidence and r.checkpoint_archive and r.ubft),
@@ -418,8 +422,20 @@ class LiveGate:
         (self.ev / 'gate-on.json').write_text(gate.stdout)
         self.mark('gate-on')
         start, _ = self.chain_position()
-        self.launch('replacement', '/w/home')
-        at = self.wait_signed('a committed certificate carries the returning signer\'s signature', 900, after=start)
+        self.launch('replacement', '/w/home', sources=not hold_sources)
+        if hold_sources:
+            # cp-returning-retry: the sources are named but unreachable at the first jump, then served. The duty must reconstruct the
+            # range that attempt owed (EXPECTED TO FAIL before #1591's fix of the retry of a failed first attempt).
+            failed = r.wait('the first backfill attempt fails with no source reachable',
+                            lambda: (self.checkpoint_status(8002) or {}).get('backfillAttempt'), 900, every=3)
+            (self.ev / 'retry-first-attempt.json').write_text(json.dumps({'backfillAttempt': failed}, indent=1) + '\n')
+            self.mark('first-attempt-failed')
+            self.suffix_sources()
+            self.mark('sources-served')
+            r.say(f'  the first attempt failed ({r.scrub(str(failed))[-200:]}); the sources are served from now on')
+        at = self.wait_signed('a committed certificate carries the returning signer\'s signature' +
+                              (' after a failed first backfill attempt (expected to fail before the #1591 retry fix)' if hold_sources else ''),
+                              900, after=start)
         self.mark('first-signed-certificate')
         r.expect(True, 'the returning signer votes from the checkpoint-started home',
                  f'epoch {at[0]} round {at[1]}, {self.times["first-signed-certificate"] - self.times["replacement-started"]:.1f} s after start')
@@ -814,6 +830,10 @@ def cp_reference(r):
 
 def cp_returning(r):
     LiveGate(r).returning()
+
+
+def cp_returning_retry(r):
+    LiveGate(r).returning(hold_sources=True)
 
 
 def cp_twin(r):
