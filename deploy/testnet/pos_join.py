@@ -288,30 +288,45 @@ def pos_stake_change(r):
 
 
 def pos_weight_quorum(r):
-    """The weighted quorum of pos-stake-change's epoch, after pos-install/pos-advance (run it before pos-join-heavy or any other stage that outlasts an
-    election): four members at weights 1,1,1,2 have total weight 5 and threshold floor(2*5/3)+1 = 4. With the weight-2 member's root stopped, the three unit
-    roots hold weight 3 < 4 and must NOT certify (a count rule would certify 3 of 4); the round then advances once the heavy root is back. This is the
-    check that the threshold followed the weight, not the member count."""
+    """The weighted quorum of the epoch pos-stake-change produced, after pos-install/pos-advance: the roots report the threshold of the trust base's
+    weights, not of the member count, and with the weight-2 member's root stopped the remaining weight is below the threshold so the round must not advance
+    (a count rule would certify). The trust base of the current epoch is read from network/handoff/trust-base-epoch<epoch>.json (or the genesis trust-base.json),
+    so the stage holds for the four-member weighted epoch and for the five-member one after a join."""
     transport = handoff_ops.DockerTransport(r.gen)
-    members = list(range(1, r.n + 1))
-    r.expect(r.n == 4, 'precondition: the four genesis members (the stake change does not add or drop an entity)', str(members))
-    r.expect(all(r.root_epoch(i, transport) == r.target for i in members), f'all four roots certify at epoch {r.target}')
-    heavy = max(int(x) for x in json.loads((r.evidence / 'stake-change.json').read_text())['frozen'])
+    candidates = sorted((r.gen / 'network' / 'handoff').glob('trust-base-epoch*.json'), key=lambda p: int(p.stem.split('epoch')[-1]))
+    current = [p for p in candidates if int(p.stem.split('epoch')[-1]) <= r.target]
+    source = current[-1] if current else r.gen / 'network' / 'trust-base.json'
+    nodes = json.loads(source.read_text())['rootNodes']
+    weights = {i: node.get('stake', 1) for i, node in enumerate(nodes, 1)}
+    total = sum(weights.values())
+    threshold = 2 * total // 3 + 1
+    count_threshold = 2 * len(nodes) // 3 + 1
+    heavy = max(weights, key=lambda i: weights[i])
+    r.say(f'  {source.name}: weights {sorted(weights.values())}, total {total}, threshold {threshold} (count rule would give {count_threshold})')
+    r.expect(weights[heavy] > 1, 'at least one member weighs more than one unit', str(weights))
+    r.expect(len(set(weights.values())) > 1, 'the weights are unequal, so the threshold is not a count', str(weights))
     def signers(i):
         code, body = transport.post(i, '/api/v1/q3/signers', b'{}')
         return json.loads(body) if code == 200 else None
     before = signers(1)
-    r.expect(before is not None and before['threshold'] == 4, 'weights 1,1,1,2: the quorum threshold the roots report is 4 (weight 5, not count 4)', json.dumps(before))
-    r.say(f'  threshold {before["threshold"]}, signers {len(before.get("signers") or [])}')
+    r.expect(before is not None and before['threshold'] == threshold, f'the roots report the weighted threshold {threshold}', json.dumps(before))
+    r.expect(all(r.root_epoch(i, transport) == r.target for i in weights), f'every root certifies at epoch {r.target}')
     r.compose('stop', f'root{heavy}')
     try:
         start = signers(1)['round']
-        time.sleep(20)
-        stalled = signers(1)
-        r.say(f'  with root {heavy} (weight 2) stopped: round {start} -> {stalled["round"]}, signers {len(stalled.get("signers") or [])}')
-        r.expect(stalled['round'] <= start, 'three unit roots (weight 3 < 4) do not advance the round: a count rule would have certified 3 of 4', json.dumps(stalled))
+        remaining = total - weights[heavy]
+        r.say(f'  with root {heavy} (weight {weights[heavy]}) stopped: remaining weight {remaining} < {threshold}')
+        r.expect(remaining < threshold, 'the remaining roots cannot reach the weighted threshold', f'{remaining} / {threshold}')
+        r.expect(len(nodes) - 1 >= count_threshold, 'a count rule WOULD have certified without it (the contrast that makes this a test)', f'{len(nodes) - 1} / {count_threshold}')
+        # a stall is a negative check: sample the round over a window instead of one sleep (load may delay the last certificate)
+        best = start
+        for _ in range(6):
+            time.sleep(5)
+            now = signers(1)
+            r.expect(now is not None, 'the remaining roots still answer while the heavy root is down', 'no signers view')
+            best = max(best, now['round'])
+        r.say(f'  round over the 30 s window: {start} -> {best}')
+        r.expect(best <= start, 'the round did not advance without the weight to reach the threshold', f'{start} -> {best}')
     finally:
         r.compose('start', f'root{heavy}')
-    def advanced():
-        return signers(1)['round'] > start + 2
-    r.wait('the heavy root is back and the weighted quorum certifies again', advanced, 180)
+    r.wait('the heavy root is back and the weighted quorum certifies again', lambda: (signers(1) or {}).get('round', 0) > start + 2, 240)
