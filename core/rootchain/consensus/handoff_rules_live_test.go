@@ -61,6 +61,8 @@ type rulesCluster struct {
 	// fromGenesis starts every root on its genesis state instead of the round-40 certified seed: the whole root chain is then executed from
 	// genesis (a genesis-replay reference), which a differential against a checkpoint-started follower is judged on
 	fromGenesis bool
+	// shard is the EVM shard's one validator, which certifyShard signs with
+	shard *testutils.TestNode
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -152,8 +154,8 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	for id, s := range signers {
 		require.NoError(t, old.Sign(id, s))
 	}
-	_, shardNodes := testutils.CreateTestNodes(t, 1)
-	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis}
+	shardSigners, shardNodes := testutils.CreateTestNodes(t, 1)
+	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis, shard: shardSigners[0]}
 	c.tuple, err = q3format.ConfigOf(old, tuple)
 	require.NoError(t, err)
 	for _, n := range nodes {

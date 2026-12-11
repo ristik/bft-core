@@ -1,0 +1,171 @@
+package consensus
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+)
+
+// dutyWait bounds how long the voting gate waits for the duty report of the exact committed head when its derivation is still running. The
+// report is derived off the signing path (a commit starts it), so the wait normally ends at once; a slow custody proof (eth_getProof, up to
+// custodyProveTimeout) closes the gate for this ask instead of stalling the consensus loop, and the result is cached for the next ask at the
+// same head.
+const dutyWait = 250 * time.Millisecond
+
+// dutyRecheck is how long an incomplete duty report at one committed position is reused before it is derived again (a backfill or a custody
+// proof can complete without a commit). A complete report holds only for the exact committed position it was derived at.
+const dutyRecheck = 2 * time.Second
+
+// dutyPos is a committed position of one block store: a recovery that swaps the store is another position even at the same round.
+type dutyPos struct {
+	store        *storage.BlockStore
+	epoch, round uint64
+}
+
+// dutyResult is the duty completeness derived at one committed position: nil err is complete.
+type dutyResult struct {
+	at  dutyPos
+	err error
+	t   time.Time
+}
+
+// dutyDeriver derives a checkpoint-started root's duty report in the background, one derivation at a time, and keeps the newest result bound
+// to the exact position it was derived at. The voting gate reads it through DutiesComplete: a result of another position, or none, is no
+// answer, and after at most dutyWait it is a closed gate, never a blocked consensus loop.
+type dutyDeriver struct {
+	// head is the current committed position; derive derives the report at the current head and returns the position it is of, or false
+	// when the head moved while it was derived.
+	head    func() (dutyPos, error)
+	derive  func() (dutyResult, bool)
+	wait    time.Duration
+	recheck time.Duration
+
+	mu      sync.Mutex
+	last    *dutyResult
+	changed chan struct{} // closed and replaced whenever last changes
+	running bool
+	again   bool // a kick arrived while a derivation was running: derive once more when it ends
+	// waited is the position an ask already waited for without an answer: later asks about it do not wait again, so the consensus loop
+	// spends at most one wait per committed head however often it asks
+	waited dutyPos
+}
+
+func newDutyDeriver(head func() (dutyPos, error), derive func() (dutyResult, bool)) *dutyDeriver {
+	return &dutyDeriver{head: head, derive: derive, wait: dutyWait, recheck: dutyRecheck, changed: make(chan struct{})}
+}
+
+// kick starts a derivation at the current head unless the newest result is already of it (and complete, or recent). It never blocks.
+func (d *dutyDeriver) kick() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.kickLocked()
+}
+
+func (d *dutyDeriver) kickLocked() {
+	if d.running {
+		d.again = true
+		return
+	}
+	if pos, err := d.head(); err == nil && d.last != nil && d.last.at == pos && (d.last.err == nil || time.Since(d.last.t) < d.recheck) {
+		return
+	}
+	d.running = true
+	go d.run()
+}
+
+func (d *dutyDeriver) run() {
+	res, ok := d.derive()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ok {
+		d.last = &res
+		close(d.changed)
+		d.changed = make(chan struct{})
+	}
+	d.running = false
+	if d.again {
+		// asked again while deriving: derive once more only if the head has moved past the result (kickLocked checks). A derivation whose
+		// head moved publishes nothing; the commit that moved it, or the gate's next ask, starts the next one.
+		d.again = false
+		d.kickLocked()
+	}
+}
+
+// DutiesComplete is the gate's DutyCompleteness: the cached result of exactly (epoch, round) at the current store, waiting at most d.wait for
+// a derivation of it to finish. A missing or stale result is an error, so the gate stays closed.
+func (d *dutyDeriver) DutiesComplete(epoch, round uint64) error {
+	pos, err := d.head()
+	if err != nil {
+		return err
+	}
+	if pos.epoch != epoch || pos.round != round {
+		return fmt.Errorf("the committed head moved to epoch %d round %d", pos.epoch, pos.round)
+	}
+	pending := fmt.Errorf("the duties at epoch %d round %d are still being derived", epoch, round)
+	timer := time.NewTimer(d.wait)
+	defer timer.Stop()
+	for {
+		d.mu.Lock()
+		last, changed := d.last, d.changed
+		if last != nil && last.at == pos {
+			if last.err != nil && time.Since(last.t) >= d.recheck {
+				d.kickLocked() // derive the incomplete report again; this ask answers with the one it has
+			}
+			d.mu.Unlock()
+			return last.err
+		}
+		d.kickLocked()
+		if d.waited == pos {
+			d.mu.Unlock()
+			return pending
+		}
+		d.mu.Unlock()
+		select {
+		case <-changed:
+		case <-timer.C:
+			d.mu.Lock()
+			d.waited = pos
+			d.mu.Unlock()
+			return pending
+		}
+	}
+}
+
+// managerDuties is the manager's own duty deriver: PR 2's reconstruction (CheckpointDuties) at the committed head, accepted as a result of
+// that head only when the head did not move and the store was not swapped while it was derived. The manager is read through a function: the
+// gate is built before the manager is assigned.
+func managerDuties(manager func() *ConsensusManager) *dutyDeriver {
+	head := func() (dutyPos, error) {
+		x := manager()
+		if x == nil {
+			return dutyPos{}, fmt.Errorf("the consensus manager is not constructed yet")
+		}
+		store := x.blockStore()
+		if store == nil {
+			return dutyPos{}, fmt.Errorf("no block store")
+		}
+		e, r := store.CommittedPosition()
+		return dutyPos{store: store, epoch: e, round: r}, nil
+	}
+	derive := func() (dutyResult, bool) {
+		before, err := head()
+		if err != nil {
+			return dutyResult{}, false
+		}
+		report := manager().checkpointDutiesOf(before.store)
+		after, err := head()
+		if err != nil || after != before {
+			return dutyResult{}, false
+		}
+		res := dutyResult{at: before, t: time.Now()}
+		if report.Round != before.round {
+			res.err = fmt.Errorf("the duty report is of round %d, not the committed round %d", report.Round, before.round)
+		} else {
+			res.err = dutiesComplete(report)
+		}
+		return res, true
+	}
+	return newDutyDeriver(head, derive)
+}
