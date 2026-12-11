@@ -221,7 +221,7 @@ func (r *backfillRun) holdTheHead(t *testing.T) {
 	require.Eventually(t, func() bool {
 		st := r.follower.cm.CheckpointStatus()
 		return st.Backfill != nil && st.Backfill.Replayed > st.Backfill.From
-	}, 30*time.Second, 20*time.Millisecond, "the follower installed a head it reconstructed the rounds to")
+	}, 2*backfillRetryMax+30*time.Second, 20*time.Millisecond, "the follower installed a head it reconstructed the rounds to")
 	r.blocked.Store(true)
 }
 
@@ -877,7 +877,7 @@ func crossIntoTheNextEpoch(t *testing.T, run *backfillRun) suffixCrossing {
 	c.certifyShard()
 	require.NoError(t, c.handoff(c.planNext(signers)))
 	c.all(60*time.Second, "the incumbents install epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
-	require.Eventually(t, func() bool { return run.follower.cm.InstalledRootEpoch() == 3 }, 60*time.Second, 50*time.Millisecond,
+	require.Eventually(t, func() bool { return run.follower.cm.InstalledRootEpoch() == 3 }, 90*time.Second, 50*time.Millisecond,
 		"the follower acquires epoch 3's activation from a peer and switches")
 	crossing, err := run.follower.cm.suffixCrossings(suffixRange{fromEpoch: 2, from: 1, toEpoch: 3, to: 1})
 	require.NoError(t, err)

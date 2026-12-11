@@ -29,9 +29,13 @@ type SuffixSource interface {
 
 // SetSuffixSources installs the sources a checkpoint follower reconstructs the rounds a QC jump passed over from. Off by default: a follower
 // without sources behaves as before - it installs the head it was carried to, and the gap stays reported and unfilled.
+//
+// Sources set anew are tried at the next install: the backoff a failed attempt left (no source, or one that refused) is about the sources
+// it asked, not these.
 func (x *ConsensusManager) SetSuffixSources(sources ...SuffixSource) {
 	x.backfillMu.Lock()
 	x.backfillSources = slices.Clone(sources)
+	x.backfillTries, x.backfillNext = 0, time.Time{}
 	x.backfillMu.Unlock()
 }
 
@@ -204,6 +208,7 @@ func (x *ConsensusManager) q3Activated(epoch uint64) (q3format.Entry, bool) {
 func (x *ConsensusManager) setBackfillActivation(f func(epoch uint64) (q3format.Entry, bool)) {
 	x.backfillMu.Lock()
 	x.backfillActivation = f
+	x.backfillTries, x.backfillNext = 0, time.Time{}
 	x.backfillMu.Unlock()
 }
 
