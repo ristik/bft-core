@@ -1557,6 +1557,34 @@ class ProofOfStake(unittest.TestCase):
         self.assertEqual((args[args.index('--records-custody')+1],args[args.index('--hook-measurement')+1],args[args.index('--elect-caps')+1]),('0xc','/h.jsonl','16,1,6'))
         full=pos.profile_args(d,{'election':'/m.json','hook':'/h.jsonl'})
         self.assertEqual(sorted(set(full)-set(args)),sorted(['--election','--elect-measurement','0xe','/m.json']))
+    def test_the_rehearsal_trust_base_carries_the_elected_weights(self):
+        """The rehearsal's own handoff stages (#1505): next_trust_base reads the result's frozen weights and passes them as --root-weights, so a weighted
+        election becomes a weighted successor trust base (the candidate and the shard configuration carry the same weights)."""
+        import rehearse
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            class Fake:
+                gen, evidence, n, target, election, calls = root / 'gen', root / 'ev', 4, 2, '0xe', []
+                def view_text(self, *args):
+                    return '[(1, 1, 1, 1, 0xaa), (2, 1, 1, 1, 0xbb), (3, 1, 1, 1, 0xcc), (4, 1, 2, 2, 0xdd)]'
+                def expect(self, cond, what, detail=''):
+                    assert cond, f'{what}: {detail}'
+                def host_ubft(self, *args):
+                    self.calls.append(args)
+                    return ''
+                def previous_trust_base(self):
+                    path = self.gen / 'network' / 'trust-base.json'
+                    path.write_text('{}')
+                    return path
+            Fake.elected_weights, Fake.next_trust_base = rehearse.Rehearsal.elected_weights, rehearse.Rehearsal.next_trust_base
+            fake = Fake()
+            (fake.gen / 'network').mkdir(parents=True)
+            (fake.gen / 'network' / 'pos-plan.json').write_text(json.dumps({'identities': [{'stakingId': i} for i in (1, 2, 3, 4)]}))
+            fake.evidence.mkdir()
+            fake.next_trust_base('result')
+            generate_call = [c for c in fake.calls if c[:2] == ('trust-base', 'generate')][0]
+            self.assertEqual(generate_call[generate_call.index('--root-weights') + 1], '1,1,1,2')
+            self.assertEqual(fake.elected_weights('result'), {1: 1, 2: 1, 3: 1, 4: 2})
     def test_the_rehearsal_lots_change_the_caps_the_measurement_is_taken_at(self):
         """--pos-lots (rehearsal only) raises lMax: the profile's caps follow it, so b1-profile's AtCaps check is taken at the same caps. The package's own
         caps stay (16,1,6) and the genesis-weight rule stays unit: unequal weights are elected, never a genesis."""
@@ -5184,7 +5212,7 @@ class PosAbort(unittest.TestCase):
         run.compose = lambda *args: 'root1 root2 root3 ureth1 authority1 authority2 authority3 authority4'
         run.view_text = lambda *args: 'reserved-result'
         run.entity_ids = lambda: [(f'id{i}', f'evm{i}') for i in range(1, 5)]
-        run.next_trust_base = lambda: (self.gen / 'network/handoff/trust-base-epoch2.json').write_text('{}')
+        run.next_trust_base = lambda result=None: (self.gen / 'network/handoff/trust-base-epoch2.json').write_text('{}')
 
         def build_assignment(tag, work, result, ids, reserved, evm_pops=None, *, root):
             self.assertEqual(root, 'root1')
