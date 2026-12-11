@@ -301,7 +301,7 @@ func runGenesisDifferential(t *testing.T, opts differentialOptions) differential
 	follower := c.openFollowOnlyRoot(t, reference, bundle, entryID)
 	id := follower.node.PeerConf.ID
 	var signed atomic.Bool
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if from == id {
 			switch msg.(type) {
 			case *abdrc.ProposalMsg, *abdrc.VoteMsg, *abdrc.TimeoutMsg, *abdrc.HandoffApprovalMsg, *abdrc.HandoffAbortApprovalMsg:
@@ -309,7 +309,7 @@ func runGenesisDifferential(t *testing.T, opts differentialOptions) differential
 			}
 		}
 		return false
-	}
+	})
 	c.runRoot(follower)
 	t.Cleanup(follower.stop)
 

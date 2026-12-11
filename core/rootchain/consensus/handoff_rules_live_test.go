@@ -558,7 +558,7 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 	lagging, holder := c.roots[3], c.roots[0]
 	id := lagging.node.PeerConf.ID
 	var online atomic.Bool
-	c.net.filter = func(_, to peer.ID, _ any) bool { return to == id && !online.Load() }
+	c.net.setFilter(func(_, to peer.ID, _ any) bool { return to == id && !online.Load() })
 	plan := c.plan(nil)
 	body, err := q3format.DecodeBody(plan.Body)
 	require.NoError(t, err)

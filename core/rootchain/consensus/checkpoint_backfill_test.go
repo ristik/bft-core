@@ -186,7 +186,7 @@ func openBackfillFollowerRecording(t *testing.T, c *rulesCluster, observed baset
 
 	var blocked, signed atomic.Bool
 	id := follower.node.PeerConf.ID
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if from == id {
 			switch msg.(type) {
 			case *abdrc.ProposalMsg, *abdrc.VoteMsg, *abdrc.TimeoutMsg, *abdrc.HandoffApprovalMsg, *abdrc.HandoffAbortApprovalMsg:
@@ -199,7 +199,7 @@ func openBackfillFollowerRecording(t *testing.T, c *rulesCluster, observed baset
 			}
 		}
 		return false
-	}
+	})
 	c.runRoot(follower)
 	stopDrain, acks := drainObservationsRecording(t, follower.cm)
 	t.Cleanup(func() { stopDrain(); follower.stop() })
@@ -1642,7 +1642,7 @@ func TestACheckpointImportPastEpochTwoOwesNoArchiveHistory(t *testing.T) {
 
 			var signed, held atomic.Bool
 			id := follower.node.PeerConf.ID
-			c.net.filter = func(from, to peer.ID, msg any) bool {
+			c.net.setFilter(func(from, to peer.ID, msg any) bool {
 				if from == id {
 					switch msg.(type) {
 					case *abdrc.ProposalMsg, *abdrc.VoteMsg, *abdrc.TimeoutMsg, *abdrc.HandoffApprovalMsg, *abdrc.HandoffAbortApprovalMsg:
@@ -1651,7 +1651,7 @@ func TestACheckpointImportPastEpochTwoOwesNoArchiveHistory(t *testing.T) {
 				}
 				_, state := msg.(*abdrc.StateMsg)
 				return held.Load() && to == id && state
-			}
+			})
 			c.runRoot(follower)
 			stopDrain, acks := drainObservationsRecording(t, follower.cm)
 			t.Cleanup(func() { stopDrain(); follower.stop() })

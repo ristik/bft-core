@@ -131,12 +131,12 @@ func startReturningCustody(t *testing.T, hooks ...custodyHooks) *returningCustod
 	id := old.node.PeerConf.ID
 	log := newSignedLog()
 	cut := &atomic.Bool{}
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if from == id {
 			log.note(msg)
 		}
 		return cut.Load() && to == id
-	}
+	})
 	c.run()
 	require.NoError(t, c.handoff(c.plan(nil)))
 	c.all(30*time.Second, "incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })

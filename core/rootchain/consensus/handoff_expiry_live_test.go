@@ -269,14 +269,14 @@ func TestLiveRootsCommitTheExpiryAbortPastAFaultyLeader(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var proposals []proposal
-	c.net.filter = func(_, _ peer.ID, msg any) bool {
+	c.net.setFilter(func(_, _ peer.ID, msg any) bool {
 		if p, ok := msg.(*abdrc.ProposalMsg); ok && p.Block != nil && p.Block.Payload != nil {
 			mu.Lock()
 			proposals = append(proposals, proposal{p.Block.Author, p.Block.Round, len(p.Block.Payload.HandoffRecords)})
 			mu.Unlock()
 		}
 		return false
-	}
+	})
 	c.run()
 
 	// done once every root has committed the Abort and both protected blocks
@@ -402,12 +402,12 @@ func TestLeaderReconstructsHFromTheAuthenticatedFreezeBeforeExpiry(t *testing.T)
 			require.Zero(t, stallCount(t, cm, handoffStallCommitBuild))
 
 			sent := make(chan *abdrc.ProposalMsg, 8)
-			c.net.filter = func(_, _ peer.ID, msg any) bool {
+			c.net.setFilter(func(_, _ peer.ID, msg any) bool {
 				if p, ok := msg.(*abdrc.ProposalMsg); ok {
 					sent <- p
 				}
 				return true // nobody else runs
-			}
+			})
 			if refused {
 				cm.handoffTrial = func(*rctypes.BlockData) error { return errors.New("forced Commit refusal") }
 			}
