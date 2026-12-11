@@ -27,6 +27,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	trustactivation "github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
@@ -389,13 +390,24 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 	// "observations" is a claim, and consecutive round numbers prove nothing about whether those blocks were ever certified. The install
 	// loop collects what the authenticated snapshots certify, and verifyReplayAgainstChain refuses the rest.
 	anchors := map[[2]uint64]replayAnchor{}
+	ends := map[uint64]storage.SegmentEnd{}
 	var boundary storage.ObservationID
-	activationID, boundary, err = installRootArchiveActivations(ctx, root, inputs, rt, cm, entries, i.history, opened, anchors, orch)
+	activationID, boundary, err = installRootArchiveActivations(ctx, root, inputs, rt, cm, entries, i.history, opened, anchors, ends, orch)
 	if err != nil {
 		return [32]byte{}, err
 	}
 	if inputs.replay != nil {
-		verified, withheld, err := verifyReplayAgainstChain(anchors, boundary, *inputs.replay)
+		// every epoch's committee and start are authenticated by now: the activations installed them from the verified history
+		rng := storage.ReplayRange{Starts: map[uint64]uint64{}, Ends: ends, Final: boundary.Epoch}
+		for _, o := range inputs.replay.Inputs {
+			if _, ok := rng.Starts[o.RootEpoch]; ok {
+				continue
+			}
+			if tb, err := tbs.GetByEpoch(o.RootEpoch); err == nil {
+				rng.Starts[o.RootEpoch] = tb.GetEpochStart()
+			}
+		}
+		verified, withheld, err := verifyReplayAgainstChain(anchors, rng, boundary, *inputs.replay, func(qc *rctypes.QuorumCert) error { return qc.VerifyWith(tbs) })
 		if err != nil {
 			return [32]byte{}, err
 		}
@@ -445,19 +457,61 @@ type replayAnchor struct {
 // What is refused outright is a claim the chain contradicts: an observation after the boundary (a replay is the past), a block repeated with
 // another state root, shard round or block hash, time or shard round running backwards across the set, a new block at a shard round not later
 // than the one it replaced, and a set whose last state is neither the boundary's own state nor the state it followed.
-func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, boundary storage.ObservationID, set storage.ReplayInputs) (verified []storage.ObservationInput, withheld *storage.UnverifiedReplay, err error) {
+//
+// Before any of that, the set has to be the committed chain over its range (storage.JudgeReplayRange): every observation's position,
+// parent and time are certified by its own block's certificate under its epoch's committee, each epoch the set enters begins at the epoch's
+// anchor, each epoch's part contains the committed end its activation's sealed snapshot authenticates (the boundary for the last), and
+// nothing follows the boundary. An old epoch's outgoing tail, past its sealed snapshot, has no authenticated end: it is withheld, as a gap
+// of the range even where the archive supplied none of it.
+func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, rng storage.ReplayRange, boundary storage.ObservationID, set storage.ReplayInputs,
+	verify func(*rctypes.QuorumCert) error,
+) (verified []storage.ObservationInput, withheld *storage.UnverifiedReplay, err error) {
 	if len(set.Inputs) == 0 {
 		return nil, nil, fmt.Errorf("%w: no inputs", storage.ErrReplayBounds)
 	}
 	if boundary.Epoch == 0 {
 		return nil, nil, fmt.Errorf("%w: no authenticated snapshot names the boundary", checkpoint.ErrConflict)
 	}
-	seen := make(map[[32]byte]storage.ObservationInput, len(set.Inputs))
-	for i, o := range set.Inputs {
-		at := [2]uint64{o.RootEpoch, o.RootRound}
+	for _, o := range set.Inputs {
 		if o.RootEpoch > boundary.Epoch || (o.RootEpoch == boundary.Epoch && o.RootRound > boundary.Round) {
 			return nil, nil, fmt.Errorf("%w: observation (%d,%d) is after the boundary (%d,%d)", checkpoint.ErrConflict,
 				o.RootEpoch, o.RootRound, boundary.Epoch, boundary.Round)
+		}
+	}
+	_, gaps, err := storage.JudgeReplayRange(set.Inputs, verify, rng)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", checkpoint.ErrConflict, err)
+	}
+	// withheld is one covering range: the earliest and the latest position anything withheld names
+	withhold := func(u storage.UnverifiedReplay) {
+		if withheld == nil {
+			withheld = &storage.UnverifiedReplay{FromEpoch: u.FromEpoch, FromRound: u.FromRound, ToEpoch: u.ToEpoch, ToRound: u.ToRound}
+		}
+		if u.FromEpoch < withheld.FromEpoch || (u.FromEpoch == withheld.FromEpoch && u.FromRound < withheld.FromRound) {
+			withheld.FromEpoch, withheld.FromRound = u.FromEpoch, u.FromRound
+		}
+		if u.ToEpoch > withheld.ToEpoch || (u.ToEpoch == withheld.ToEpoch && u.ToRound > withheld.ToRound) {
+			withheld.ToEpoch, withheld.ToRound = u.ToEpoch, u.ToRound
+		}
+		withheld.Count += u.Count
+	}
+	// an old epoch's outgoing tail is a gap of the range whether or not the archive supplied any of it, and what it supplied is not staged
+	inGap := func(o storage.ObservationInput) bool {
+		for _, g := range gaps {
+			if o.RootEpoch == g.FromEpoch && o.RootRound >= g.FromRound && o.RootRound <= g.ToRound {
+				return true
+			}
+		}
+		return false
+	}
+	for _, g := range gaps {
+		withhold(g)
+	}
+	seen := make(map[[32]byte]storage.ObservationInput, len(set.Inputs))
+	for i, o := range set.Inputs {
+		at := [2]uint64{o.RootEpoch, o.RootRound}
+		if inGap(o) {
+			continue
 		}
 		// Where the import holds the authenticated block, the observation has to be that block. The check does not depend on whether the
 		// block was seen before: a repeat at an anchored position is held to the same evidence as its first occurrence.
@@ -474,11 +528,7 @@ func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, boundary stora
 			}
 			verified = append(verified, o)
 		} else {
-			if withheld == nil {
-				withheld = &storage.UnverifiedReplay{FromEpoch: o.RootEpoch, FromRound: o.RootRound, ToEpoch: o.RootEpoch, ToRound: o.RootRound}
-			}
-			withheld.ToEpoch, withheld.ToRound = o.RootEpoch, o.RootRound
-			withheld.Count++
+			withhold(storage.UnverifiedReplay{FromEpoch: o.RootEpoch, FromRound: o.RootRound, ToEpoch: o.RootEpoch, ToRound: o.RootRound, Count: 1})
 		}
 		// A repeat is the same certified block: same state root, same shard round, same identity. Its root commit time is not part of it.
 		if prev, ok := seen[o.BlockHash]; ok {
@@ -502,21 +552,13 @@ func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, boundary stora
 				o.RootEpoch, o.RootRound, o.ShardRound, prev.ShardRound)
 		}
 	}
-	// The end of the set is anchored by the boundary itself: the authenticated snapshot there names the state it followed, and the set ends in
-	// that state (or in the boundary's own, when the shard did not advance).
-	last := set.Inputs[len(set.Inputs)-1]
-	if anchor, ok := anchors[[2]uint64{boundary.Epoch, boundary.Round}]; ok {
-		if last.StateRoot != anchor.Previous && last.StateRoot != anchor.StateRoot {
-			return nil, nil, fmt.Errorf("%w: the replay ends at state %x, the boundary's input record follows %x", checkpoint.ErrConflict, last.StateRoot, anchor.Previous)
-		}
-	} else if len(verified) == 0 {
-		return nil, nil, fmt.Errorf("%w: no authenticated snapshot at (%d,%d)", checkpoint.ErrConflict, boundary.Epoch, boundary.Round)
-	}
+	// The end of the set is the boundary's position itself (JudgeReplayRange), not a state the boundary's record follows: a quiet shard
+	// repeats one state across rounds, so a state match would let the set stop early.
 	return verified, withheld, nil
 }
 
 func installRootArchiveActivations(ctx context.Context, root *os.Root, inputs rootCheckpointInputs, rt *q3active.Runtime, cm *consensus.ConsensusManager,
-	entries *utbstore.Store, history *checkpoint.History, opened checkpoint.Audited, anchors map[[2]uint64]replayAnchor,
+	entries *utbstore.Store, history *checkpoint.History, opened checkpoint.Audited, anchors map[[2]uint64]replayAnchor, ends map[uint64]storage.SegmentEnd,
 	orch *partitions.Orchestration,
 ) ([32]byte, storage.ObservationID, error) {
 	var activationID [32]byte
@@ -560,6 +602,9 @@ func installRootArchiveActivations(ctx context.Context, root *os.Root, inputs ro
 		if err != nil {
 			return [32]byte{}, storage.ObservationID{}, err
 		}
+		// the sealed snapshot is the committed end of its epoch's part of a replay: its position is authenticated (its parent is not: the
+		// observation of it proves that with its own certificate)
+		ends[position.Epoch] = storage.SegmentEnd{Round: position.Round}
 		if epoch == opened.Descriptor.NextEpoch {
 			boundary = position
 		}

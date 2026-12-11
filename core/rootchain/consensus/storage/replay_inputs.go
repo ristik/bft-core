@@ -7,6 +7,7 @@ import (
 
 	"go.etcd.io/bbolt"
 
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -25,8 +26,12 @@ var (
 	// ErrReplayBounds reports inputs that cannot be one bounded, ordered replay.
 	ErrReplayBounds = errors.New("the duty replay inputs are out of bounds")
 	// ErrReplayGap reports inputs that skip a committed round: an omitted middle observation would make the replay prove less than the
-	// chain did, so it is refused rather than replayed.
+	// chain did, so it is refused rather than replayed. Committed rounds are not consecutive numbers (a round that ends by timeout commits
+	// no block): the chain is the parent links, so a gap is an observation whose parent is not the previous one.
 	ErrReplayGap = errors.New("the duty replay inputs skip a committed round")
+	// ErrObservationPosition reports an observation whose root position (epoch, round, parent round, time) is not what the certificate of
+	// its own root block certifies: the parent links of a set are judged only where a quorum signed them.
+	ErrObservationPosition = errors.New("the observation's root position is not proven by its block's certificate")
 	// ErrReplayApplied reports inputs that name a position the observer has already acknowledged or passed: replaying them would feed
 	// the observer an observation out of commit order.
 	ErrReplayApplied = errors.New("the duty replay inputs precede the acknowledged observation cursor")
@@ -43,10 +48,10 @@ type ReplayInputs struct {
 // Encode is the canonical encoding of a replay input set.
 func (r ReplayInputs) Encode() ([]byte, error) { return basetypes.Cbor.Marshal(r) }
 
-// maxObservationBytes bounds the encoded size of one observation with headroom over its widest form (two 32-byte hashes and seven
-// integers), so a set that cannot be bounded is refused before its CBOR is allocated: decoding an oversized object to count its elements
-// would allocate what the bound exists to refuse.
-const maxObservationBytes = 256
+// maxObservationBytes bounds the encoded size of one observation with headroom over its widest form (two 32-byte hashes, seven integers
+// and the quorum certificate of its root block, with one signature per member of a large committee), so a set that cannot be bounded is
+// refused before its CBOR is allocated: decoding an oversized object to count its elements would allocate what the bound exists to refuse.
+const maxObservationBytes = 4 << 10
 
 // DecodeReplayInputs decodes and validates a replay input set.
 func DecodeReplayInputs(raw []byte) (ReplayInputs, error) {
@@ -67,8 +72,11 @@ func DecodeReplayInputs(raw []byte) (ReplayInputs, error) {
 	return r, nil
 }
 
-// validateReplayInputs requires a bounded set of complete observations, strictly ordered by (epoch, round) and contiguous within an epoch.
-// A gap is the one thing a replay may not do: it would let a missing observation pass as replayed.
+// validateReplayInputs requires a bounded set of complete observations, strictly ordered by (epoch, round) and contiguous within an epoch:
+// each observation's parent round is the previous observation's round, as the observer's own run requires (schedule.Observer: a run is
+// unbroken only while each block is the child of the previously observed one). A gap is the one thing a replay may not do: it would let a
+// missing observation pass as replayed. Rounds that ended by timeout commit no block and are skipped by the parent links, never by the
+// set. This is the set's own consistency; that the links are the chain's is JudgeReplayRange's, from each block's certificate.
 func validateReplayInputs(in []ObservationInput) error {
 	if len(in) == 0 {
 		return fmt.Errorf("%w: no inputs", ErrReplayBounds)
@@ -87,6 +95,9 @@ func validateReplayInputs(in []ObservationInput) error {
 			return fmt.Errorf("%w: block %x carries state root %x and %x", ErrReplayBounds, o.BlockHash, seen, o.StateRoot)
 		}
 		states[o.BlockHash] = o.StateRoot
+		if o.ParentRound >= o.RootRound {
+			return fmt.Errorf("%w: (%d,%d) names parent round %d", ErrReplayBounds, o.RootEpoch, o.RootRound, o.ParentRound)
+		}
 		if i == 0 {
 			continue
 		}
@@ -98,8 +109,10 @@ func validateReplayInputs(in []ObservationInput) error {
 			return fmt.Errorf("%w: (%d,%d) appears twice with different blocks", ErrReplayBounds, o.RootEpoch, o.RootRound)
 		case o.RootEpoch == prev.RootEpoch && o.RootRound < prev.RootRound:
 			return fmt.Errorf("%w: round %d follows %d", ErrReplayBounds, o.RootRound, prev.RootRound)
-		case o.RootEpoch == prev.RootEpoch && o.RootRound != prev.RootRound+1:
-			return fmt.Errorf("%w: [%d,%d] of epoch %d", ErrReplayGap, prev.RootRound+1, o.RootRound-1, o.RootEpoch)
+		case o.RootEpoch == prev.RootEpoch && o.ParentRound != prev.RootRound:
+			// the committed block at (epoch, ParentRound) is not in the set, or the set's previous one is not this block's parent
+			return fmt.Errorf("%w: (%d,%d) is the child of round %d, the set's previous observation is round %d", ErrReplayGap,
+				o.RootEpoch, o.RootRound, o.ParentRound, prev.RootRound)
 		}
 	}
 	return nil
@@ -119,6 +132,9 @@ func (x *BoltDB) StageObservations(in []ObservationInput) (int, error) {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {
 			return errors.New("metadata bucket not found")
+		}
+		if err := markReplayFormat(meta); err != nil {
+			return err
 		}
 		cur, err := readObservationCursor(meta)
 		if err != nil {
@@ -200,10 +216,28 @@ type UnverifiedReplay struct {
 // keyUnverifiedReplay is where the withheld range lives: one marker per store, replaced by a later, covering delivery.
 var keyUnverifiedReplay = []byte("vr/obs-unverified-window")
 
-// MarkUnverifiedReplay records a withheld range in one transaction. It is a report, not history: nothing it names is staged.
+// keyReplayFormat marks a store whose foreign replay (a staged set, a withheld range) was judged by the certified-parent rules
+// (JudgeReplayRange). A store holding foreign replay without it was replayed by an older binary: what its observer consumed from that replay
+// (its cursor, its sources, its awaited witnesses) was never judged, so its VR duty is not reported complete; such a follower is re-imported
+// into a fresh store.
+var keyReplayFormat = []byte("vr/replay-format")
+
+const replayFormat = 3
+
+func markReplayFormat(meta *bbolt.Bucket) error {
+	return meta.Put(keyReplayFormat, []byte{replayFormat})
+}
+
+func replayFormatMarked(meta *bbolt.Bucket) bool {
+	v := meta.Get(keyReplayFormat)
+	return len(v) == 1 && v[0] == replayFormat
+}
+
+// MarkUnverifiedReplay records a withheld range in one transaction. It is a report, not history: nothing it names is staged. Count is the
+// number of observations the source supplied in it, which may be none: a gap of the range is one whatever the source sent.
 func (x *BoltDB) MarkUnverifiedReplay(u UnverifiedReplay) error {
-	if u.Count <= 0 {
-		return fmt.Errorf("%w: no unverified observations to report", ErrReplayBounds)
+	if u.Count < 0 || u.FromEpoch == 0 || u.ToEpoch < u.FromEpoch || (u.ToEpoch == u.FromEpoch && u.ToRound < u.FromRound) {
+		return fmt.Errorf("%w: (%d,%d)..(%d,%d) is not a range to report", ErrReplayBounds, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
 	}
 	raw, err := basetypes.Cbor.Marshal(u)
 	if err != nil {
@@ -213,6 +247,9 @@ func (x *BoltDB) MarkUnverifiedReplay(u UnverifiedReplay) error {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {
 			return errors.New("metadata bucket not found")
+		}
+		if err := markReplayFormat(meta); err != nil {
+			return err
 		}
 		return meta.Put(keyUnverifiedReplay, raw)
 	})
@@ -260,6 +297,17 @@ func (x *BlockStore) UnverifiedReplay() (UnverifiedReplay, bool, error) {
 	return store.UnverifiedReplay()
 }
 
+// ReplayFormatMarked reports whether the store's foreign replay was judged by the certified-parent rules (keyReplayFormat).
+func (x *BoltDB) ReplayFormatMarked() (marked bool) {
+	_ = x.db.View(func(tx *bbolt.Tx) error {
+		if meta := tx.Bucket(bucketMetadata); meta != nil {
+			marked = replayFormatMarked(meta)
+		}
+		return nil
+	})
+	return marked
+}
+
 // ReplayStatus is the observer's backlog: what was staged, and what is still unacknowledged or could not be verified.
 type ReplayStatus struct {
 	Staged    bool   `json:"staged"`
@@ -268,6 +316,8 @@ type ReplayStatus struct {
 	Remaining int    `json:"remaining"`
 	// Unverified are the ranges an archive delivered that could not be verified round by round: withheld, never staged.
 	Unverified []UnverifiedReplay `json:"unverified,omitempty"`
+	// Legacy says the store holds foreign replay that an older binary staged without the certified-parent judgment (keyReplayFormat).
+	Legacy bool `json:"legacy,omitempty"`
 }
 
 // ObservationBacklog reports up to max unacknowledged observations and the cursor of the last acknowledged one.
@@ -287,6 +337,168 @@ func (x *BlockStore) ReplayStatus(max int) (ReplayStatus, error) {
 	// reads the backlog must not call itself reconstructed over it.
 	if u, ok, uerr := x.UnverifiedReplay(); uerr == nil && ok {
 		status.Unverified = []UnverifiedReplay{u}
+		if store, ok := x.storage.(interface{ ReplayFormatMarked() bool }); ok {
+			status.Legacy = !store.ReplayFormatMarked()
+		}
 	}
 	return status, nil
+}
+
+// VerifyObservationPosition checks that an observation's root position is the one the certificate of its own root block certifies: verify
+// is the caller's verification of a quorum certificate by the rule of the certificate's epoch (its trust base and signing configuration),
+// and the certificate's vote info must be the observation's round, epoch, parent round and time. A verified QC of round r proves that a
+// block at (epoch, r) whose parent is that round was certified; at most one block per round can be, so the round names the block.
+func VerifyObservationPosition(o ObservationInput, verify func(*rctypes.QuorumCert) error) error {
+	qc := o.QC
+	if qc == nil || qc.VoteInfo == nil {
+		return fmt.Errorf("%w: observation (%d,%d) carries no certificate of its root block", ErrObservationPosition, o.RootEpoch, o.RootRound)
+	}
+	vi := qc.VoteInfo
+	if vi.Timestamp == 0 {
+		// both signing schemes leave a zero timestamp out of the signed vote info: such a certificate proves no time
+		return fmt.Errorf("%w: observation (%d,%d): its certificate signs no time", ErrObservationPosition, o.RootEpoch, o.RootRound)
+	}
+	if vi.RoundNumber != o.RootRound || vi.Epoch != o.RootEpoch || vi.ParentRoundNumber != o.ParentRound || vi.Timestamp != o.RootUCTime {
+		return fmt.Errorf("%w: observation (%d,%d) says parent %d at time %d, its certificate (%d,%d) parent %d at time %d", ErrObservationPosition,
+			o.RootEpoch, o.RootRound, o.ParentRound, o.RootUCTime, vi.Epoch, vi.RoundNumber, vi.ParentRoundNumber, vi.Timestamp)
+	}
+	if verify == nil {
+		return fmt.Errorf("%w: no verifier for the certificate of epoch %d", ErrObservationPosition, o.RootEpoch)
+	}
+	if err := verify(qc); err != nil {
+		return fmt.Errorf("%w: observation (%d,%d): %v", ErrObservationPosition, o.RootEpoch, o.RootRound, err)
+	}
+	return nil
+}
+
+// SegmentEnd is the authenticated committed position a replay set's segment of one epoch has to reach exactly: the block at Round (an
+// activation's sealed snapshot, the installed head). Only the position is taken from the authentication; the block's parent is what the
+// observation of it certifies with its own QC, never what a snapshot's unauthenticated block data says.
+type SegmentEnd struct {
+	Round uint64
+}
+
+// ReplayRange is what the judge of a replay set holds authenticated about the range the set covers.
+type ReplayRange struct {
+	// Below is the committed position the set continues from (the last round the follower executed or already reconstructed). Nil for a
+	// set with no trusted predecessor, an archive: the observer starts unprimed, so the set's first observation only primes it.
+	Below *ObservationID
+	// Starts is the authenticated start round of every epoch the set enters.
+	Starts map[uint64]uint64
+	// Ends is the authenticated committed end of every epoch the set covers: the sealed snapshot of the activation that closed an old
+	// epoch, and the boundary or installed head of the final one.
+	Ends map[uint64]SegmentEnd
+	// Final is the epoch the range ends in.
+	Final uint64
+}
+
+// JudgeReplayRange proves a replay set is the committed chain over its range, and returns the observations that may be staged and, as
+// explicit gaps, the parts of the range no authenticated end covers. Every observation's position, parent and time are certified by its
+// own block's certificate (VerifyObservationPosition), so each link within an epoch is a certified parent link; following them back from
+// a committed end walks exactly the committed chain, so a set that drops a committed block or inserts one the chain did not commit is
+// refused. The rules:
+//
+//   - the set continues from Below (its first observation is Below's certified child, whatever timeout rounds lie between) or, with no
+//     Below, starts where it starts;
+//   - its epochs step by one, and the first observation of every epoch it enters is the child of that epoch's anchor (start-1);
+//   - each epoch's segment contains its committed end exactly, and the final epoch's segment ends there;
+//   - what follows an old epoch's end up to the next epoch's start (its outgoing tail) has no committed end that anything authenticates: a
+//     source can truncate it or end it on a certified orphan. It is a gap of the range, recorded from the trusted bounds whether or not the
+//     source supplied any of it; its observations are never staged, so the observer's run breaks at the next epoch's head and nothing in
+//     the tail can become, or date, a publication.
+func JudgeReplayRange(set []ObservationInput, verify func(*rctypes.QuorumCert) error, rng ReplayRange) (accepted []ObservationInput, gaps []UnverifiedReplay, err error) {
+	if err := validateReplayInputs(set); err != nil {
+		return nil, nil, err
+	}
+	first, last := set[0], set[len(set)-1]
+	if rng.Below != nil {
+		b := *rng.Below
+		switch {
+		case first.RootEpoch == b.Epoch:
+			if first.ParentRound != b.Round {
+				return nil, nil, fmt.Errorf("%w: the set continues from (%d,%d), its first observation (%d,%d) is the child of round %d", ErrReplayGap,
+					b.Epoch, b.Round, first.RootEpoch, first.RootRound, first.ParentRound)
+			}
+		case first.RootEpoch == b.Epoch+1:
+			end, ok := rng.Ends[b.Epoch]
+			if !ok || b.Round < end.Round {
+				return nil, nil, fmt.Errorf("%w: the set enters epoch %d from (%d,%d), before epoch %d's committed end", ErrReplayGap,
+					first.RootEpoch, b.Epoch, b.Round, b.Epoch)
+			}
+		default:
+			return nil, nil, fmt.Errorf("%w: the set starts in epoch %d, it continues from (%d,%d)", ErrReplayGap, first.RootEpoch, b.Epoch, b.Round)
+		}
+	}
+	if last.RootEpoch != rng.Final {
+		return nil, nil, fmt.Errorf("%w: the set ends in epoch %d, the range in epoch %d", ErrReplayGap, last.RootEpoch, rng.Final)
+	}
+	for i, o := range set {
+		if err := VerifyObservationPosition(o, verify); err != nil {
+			return nil, nil, err
+		}
+		if i == 0 || o.RootEpoch == set[i-1].RootEpoch {
+			continue
+		}
+		if o.RootEpoch != set[i-1].RootEpoch+1 {
+			return nil, nil, fmt.Errorf("%w: the set steps from epoch %d to %d", ErrReplayGap, set[i-1].RootEpoch, o.RootEpoch)
+		}
+		if err := enteredAtAnchor(o, rng.Starts); err != nil {
+			return nil, nil, err
+		}
+	}
+	if rng.Below != nil && first.RootEpoch == rng.Below.Epoch+1 {
+		if err := enteredAtAnchor(first, rng.Starts); err != nil {
+			return nil, nil, err
+		}
+	}
+	// segment by segment: the part up to the epoch's committed end is accepted when it contains that end; the rest of an old epoch is a gap
+	for lo := 0; lo < len(set); {
+		epoch := set[lo].RootEpoch
+		hi := lo
+		for hi < len(set) && set[hi].RootEpoch == epoch {
+			hi++
+		}
+		end, ok := rng.Ends[epoch]
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: no committed end of epoch %d is authenticated", ErrReplayGap, epoch)
+		}
+		cut := lo
+		for cut < hi && set[cut].RootRound <= end.Round {
+			cut++
+		}
+		switch {
+		case cut > lo && set[cut-1].RootRound != end.Round:
+			return nil, nil, fmt.Errorf("%w: epoch %d's observations end at round %d, its committed end is round %d", ErrReplayGap,
+				epoch, set[cut-1].RootRound, end.Round)
+		case cut == lo && (lo > 0 || rng.Below != nil):
+			// an entered or continued segment begins at a committed position before its end, so it cannot lie wholly past it; only a set
+			// with no trusted predecessor may begin inside an old epoch's tail
+			return nil, nil, fmt.Errorf("%w: epoch %d's observations start after its committed end, round %d", ErrReplayGap, epoch, end.Round)
+		}
+		accepted = append(accepted, set[lo:cut]...)
+		if epoch == rng.Final {
+			if cut < hi {
+				return nil, nil, fmt.Errorf("%w: observation (%d,%d) is after the range's end, round %d", ErrReplayBounds, epoch, set[cut].RootRound, end.Round)
+			}
+		} else {
+			// the outgoing tail, from the trusted bounds: after the end, before the next epoch's anchor (which the entry rule required)
+			gaps = append(gaps, UnverifiedReplay{FromEpoch: epoch, FromRound: end.Round + 1, ToEpoch: epoch, ToRound: rng.Starts[epoch+1] - 1, Count: hi - cut})
+		}
+		lo = hi
+	}
+	return accepted, gaps, nil
+}
+
+// enteredAtAnchor is the entry rule: the first observation of an epoch is the child of the epoch's anchor, the slot (start-1) its tree is
+// rooted at.
+func enteredAtAnchor(o ObservationInput, starts map[uint64]uint64) error {
+	start, ok := starts[o.RootEpoch]
+	if !ok || start == 0 {
+		return fmt.Errorf("%w: the set enters epoch %d and its start is not authenticated", ErrReplayGap, o.RootEpoch)
+	}
+	if o.ParentRound != start-1 {
+		return fmt.Errorf("%w: epoch %d starts at round %d, its first observation (%d,%d) is the child of round %d", ErrReplayGap,
+			o.RootEpoch, start, o.RootEpoch, o.RootRound, o.ParentRound)
+	}
+	return nil
 }

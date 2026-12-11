@@ -416,6 +416,13 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	if vr.StagedBody != ([32]byte{}) {
 		status.Detail += fmt.Sprintf(", staged primary %x", vr.StagedBody)
 	}
+	// Replay an older binary staged without the certified-parent judgment: whatever the observer consumed from it (its cursor, sources and
+	// awaited witnesses) is unjudged, so nothing it established counts; the follower is re-imported into a fresh store.
+	if obs.Backlog.Legacy {
+		status.State = DutyMissing
+		status.Detail += "; the store holds duty replay an older binary staged without certified parent links: re-import into a fresh store"
+		return status
+	}
 	// An open intent is outstanding work whose source has to be established: without it the observer cannot say which certified block made the
 	// result publishable, and the expiry rule reads exactly that. A staged primary additionally has to be the publication the observer saw.
 	if vr.OpenUCTime != 0 || vr.StagedBody != ([32]byte{}) {

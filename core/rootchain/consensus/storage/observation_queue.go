@@ -8,6 +8,7 @@ import (
 
 	"go.etcd.io/bbolt"
 
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -30,6 +31,12 @@ type ObservationInput struct {
 	BlockHash, StateRoot                          [32]byte
 	// ShardRound is the certified block's shard round (IR.RoundNumber): a label, never a block height.
 	ShardRound uint64
+	// QC is the quorum certificate that certified the root block this observation was taken from (QC_r). Its vote info is the block's
+	// round information: round, epoch, time and parent round, signed by the epoch's committee. It is what makes RootRound and ParentRound
+	// evidence rather than a claim, so a replay set's parent links can be judged (VerifyObservationPosition): a set that drops a
+	// committed block would need a certified block whose parent is not its real one. The local observer never needs it for its own
+	// commits; a replay from anyone else does. Nil on an entry an older binary queued.
+	QC *rctypes.QuorumCert `cbor:",omitempty" json:"-"`
 }
 
 func (o ObservationInput) ID() ObservationID {
@@ -177,8 +184,11 @@ func (x *BlockStore) AckObservation(id ObservationID, prev [32]byte) error {
 }
 
 // observationsOf are the certified EVM observations of a commit path (newest block first), oldest first, of the observed shard; a block
-// whose shard state carries no complete certified block contributes nothing (as the in-memory notification skipped it).
-func observationsOf(path []*ExecutedBlock, key *basetypes.PartitionShardID) []ObservationInput {
+// whose shard state carries no complete certified block contributes nothing (as the in-memory notification skipped it). Each carries the
+// certificate of its own root block: the block's QC, or, where the block was committed before its own QC was attached (a recovery that
+// replays a stale certificate), the QC its child carries for it. certified is the block the commit QC certifies (the newest block's child),
+// nil where there is none (a recovered head carries its own).
+func observationsOf(path []*ExecutedBlock, key *basetypes.PartitionShardID, certified ...*ExecutedBlock) []ObservationInput {
 	if key == nil {
 		return nil
 	}
@@ -192,8 +202,20 @@ func observationsOf(path []*ExecutedBlock, key *basetypes.PartitionShardID) []Ob
 		if si == nil || si.IR == nil || len(si.IR.BlockHash) != 32 || len(si.IR.Hash) != 32 {
 			continue
 		}
+		qc := b.Qc
+		if qc == nil {
+			var child *ExecutedBlock
+			if i > 0 {
+				child = path[i-1]
+			} else if len(certified) > 0 {
+				child = certified[0]
+			}
+			if child != nil && child.BlockData != nil && child.BlockData.Qc != nil && child.BlockData.Qc.GetRound() == b.GetRound() {
+				qc = child.BlockData.Qc
+			}
+		}
 		out = append(out, ObservationInput{RootEpoch: b.BlockData.Epoch, RootRound: b.GetRound(), ParentRound: b.BlockData.GetParentRound(), RootUCTime: b.BlockData.Timestamp,
-			BlockHash: [32]byte(si.IR.BlockHash), StateRoot: [32]byte(si.IR.Hash), ShardRound: si.IR.RoundNumber})
+			BlockHash: [32]byte(si.IR.BlockHash), StateRoot: [32]byte(si.IR.Hash), ShardRound: si.IR.RoundNumber, QC: qc})
 	}
 	return out
 }

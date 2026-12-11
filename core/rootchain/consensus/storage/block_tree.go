@@ -561,7 +561,11 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 	if bt.observed != nil {
 		observed = bt.observed.Load()
 	}
-	if err := bt.persistCommit(commitNode.data, committedRecords(path), observationsOf(path, observed), freezes...); err != nil {
+	var certified *ExecutedBlock
+	if n, ok := bt.roundToNode[commitQc.GetRound()]; ok {
+		certified = n.data
+	}
+	if err := bt.persistCommit(commitNode.data, committedRecords(path), observationsOf(path, observed, certified), freezes...); err != nil {
 		return nil, persistenceUncertain(err)
 	}
 

@@ -68,7 +68,7 @@ func TestReplayInputsRefuseAGapOrASubstitution(t *testing.T) {
 	t.Run("an omitted middle observation", func(t *testing.T) {
 		_, err := db.StageObservations([]ObservationInput{observation(3, 8), observation(3, 10)})
 		require.ErrorIs(t, err, ErrReplayGap)
-		require.Contains(t, err.Error(), "[9,9]")
+		require.Contains(t, err.Error(), "child of round 9")
 	})
 
 	t.Run("one block carrying two state roots", func(t *testing.T) {

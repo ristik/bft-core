@@ -17,6 +17,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 )
@@ -203,7 +204,7 @@ func TestRootCheckpointImportStagesTheDutyReplayInputs(t *testing.T) {
 	// boundary's input record names, and nothing in the set reaches the position the import starts at. Only the observation the import
 	// holds the authenticated block of is staged: the one at the boundary snapshot's own position.
 	boundary := c.fixture.Snapshot.ShardInfo[0].IR
-	c.replay = replayEndingAt(boundary, 3)
+	c.replay = c.certified(t, append(replayEndingAt(boundary, 2), c.snapshotObservation()))
 	c.export(t, c.bundle, c.records)
 	target := filepath.Join(c.dir, "follower")
 	require.NoError(t, c.importHome(t, target))
@@ -212,18 +213,18 @@ func TestRootCheckpointImportStagesTheDutyReplayInputs(t *testing.T) {
 	db, err := storage.NewBoltStorage(filepath.Join(target, rootDBFileName))
 	require.NoError(t, err)
 	defer db.Close()
-	// No observation of this set is at a position the import holds an authenticated block of, so none of them is certified history: the queue
-	// stays empty and the set is reported by range, which is what keeps the observer's backlog — and its duty — backfilling.
+	// Only the boundary's own observation is at a position the import holds an authenticated block of; the others are not certified history:
+	// they are not queued and the set is reported by range, which is what keeps the observer's backlog — and its duty — backfilling.
 	pending, cursor, err := db.PendingObservations(16)
 	require.NoError(t, err)
-	require.Empty(t, pending, "an observation without a per-round proof is not queued")
+	require.Equal(t, c.replay[2:], pending, "an observation without a per-round proof is not queued")
 	require.False(t, cursor.Set, "nothing is acknowledged before the observer consumes it")
 
 	withheld, ok, err := db.UnverifiedReplay()
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, 3, withheld.Count)
-	require.EqualValues(t, 1, withheld.FromRound)
+	require.Equal(t, 2, withheld.Count)
+	require.EqualValues(t, 2, withheld.FromRound)
 	require.EqualValues(t, 3, withheld.ToRound)
 }
 
@@ -234,8 +235,9 @@ func TestRootCheckpointImportStagesTheObservationTheSnapshotProves(t *testing.T)
 	boundary := c.fixture.Snapshot.ShardInfo[0].IR
 	at := c.fixture.Snapshot.Block
 	// Every field the observer reads is the authenticated block's: its shard record, its parent round and its commit time.
-	c.replay = []storage.ObservationInput{{RootEpoch: at.Epoch, RootRound: at.Round, ParentRound: at.GetParentRound(),
-		RootUCTime: at.Timestamp, BlockHash: [32]byte(boundary.BlockHash), StateRoot: [32]byte(boundary.Hash), ShardRound: boundary.RoundNumber}}
+	require.Equal(t, storage.ObservationInput{RootEpoch: at.Epoch, RootRound: at.Round, ParentRound: at.GetParentRound(), RootUCTime: at.Timestamp,
+		BlockHash: [32]byte(boundary.BlockHash), StateRoot: [32]byte(boundary.Hash), ShardRound: boundary.RoundNumber}, c.snapshotObservation())
+	c.replay = c.certified(t, []storage.ObservationInput{c.snapshotObservation()})
 	c.export(t, c.bundle, c.records)
 	target := filepath.Join(c.dir, "follower")
 	require.NoError(t, c.importHome(t, target))
@@ -253,16 +255,20 @@ func TestRootCheckpointImportStagesTheObservationTheSnapshotProves(t *testing.T)
 	require.False(t, ok, "nothing is withheld when every observation is proved")
 }
 
-// replayEndingAt is a well-formed historical set of n observations whose last one is the state the boundary's input record follows: the
-// block chain is contiguous, time and shard round advance with every new block, and the final state root is the boundary's.
+// replayEndingAt is a well-formed historical set of n observations before the boundary: the root chain is contiguous and time advances.
+// The shard is quiet: every observation repeats the block the boundary certifies (a new block would need a lower shard round than the
+// boundary's first one). Its rounds start at 2 (round 1 is the genesis block, whose certificate is the local genesis QC), so with n = 2 it
+// ends at the boundary snapshot's parent round, 3; the boundary's own observation completes it.
 func replayEndingAt(boundary *types.InputRecord, n int) []storage.ObservationInput {
 	out := make([]storage.ObservationInput, 0, n)
-	for i := 0; i < n; i++ {
+	for i := 1; i <= n; i++ {
 		out = append(out, storage.ObservationInput{RootEpoch: 1, RootRound: uint64(i + 1), ParentRound: uint64(i),
-			RootUCTime: 100 + uint64(i), BlockHash: [32]byte{byte(i + 1)}, StateRoot: [32]byte{byte(i + 1), 0x5a}, ShardRound: uint64(i + 1)})
+			RootUCTime: 100 + uint64(i), BlockHash: [32]byte{byte(i + 1)}, StateRoot: [32]byte{byte(i + 1), 0x5a}, ShardRound: uint64(i)})
 	}
-	if boundary != nil && len(boundary.Hash) == 32 {
-		copy(out[len(out)-1].StateRoot[:], boundary.Hash)
+	if boundary != nil {
+		for i := range out {
+			out[i].BlockHash, out[i].StateRoot, out[i].ShardRound = [32]byte(boundary.BlockHash), [32]byte(boundary.Hash), boundary.RoundNumber
+		}
 	}
 	return out
 }
@@ -272,13 +278,13 @@ func TestRootCheckpointImportRefusesAReplayWithAGap(t *testing.T) {
 	c := newCheckpointImportFixture(t)
 	c.replay = []storage.ObservationInput{
 		{RootEpoch: 1, RootRound: 1, BlockHash: [32]byte{1}, StateRoot: [32]byte{1, 0x5a}},
-		{RootEpoch: 1, RootRound: 3, BlockHash: [32]byte{3}, StateRoot: [32]byte{3, 0x5a}},
+		{RootEpoch: 1, RootRound: 3, ParentRound: 2, BlockHash: [32]byte{3}, StateRoot: [32]byte{3, 0x5a}},
 	}
 	c.export(t, c.bundle, c.records)
 	err := c.importHome(t, filepath.Join(c.dir, "follower"))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "inventory is malformed")
-	require.Contains(t, err.Error(), "skip a committed round: [2,2] of epoch 1")
+	require.Contains(t, err.Error(), "skip a committed round: (1,3) is the child of round 2")
 }
 
 // A replay that reaches past the verified boundary is refused: the archive cannot hand a follower history the boundary never committed.
@@ -391,17 +397,17 @@ func mustGlob(t *testing.T, pattern string) []string {
 	return matches
 }
 
-// An archive's list of observations is a claim, and consecutive round numbers prove nothing: a set whose end is not the state the boundary's
-// input record follows is history the boundary never committed, and it is refused before a single entry is queued.
+// An archive's list of observations is a claim: a set has to contain the boundary's own position, the one the sealed snapshot authenticates
+// (its parent is not authenticated by the snapshot). One that stops a committed block earlier is refused before a single entry is queued,
+// even where it ends in the state the boundary's record follows (a quiet shard repeats its state across rounds).
 func TestRootCheckpointImportRefusesAReplayTheBoundaryDoesNotFollow(t *testing.T) {
 	c := newCheckpointImportFixture(t)
 	boundary := c.fixture.Snapshot.ShardInfo[0].IR
-	c.replay = replayEndingAt(boundary, 3)
-	c.replay[len(c.replay)-1].StateRoot = [32]byte{0xab, 0xcd}
+	c.replay = c.certified(t, replayEndingAt(boundary, 2))
 	c.export(t, c.bundle, c.records)
 	err := c.importHome(t, filepath.Join(c.dir, "follower"))
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "the replay ends at state")
+	require.Contains(t, err.Error(), "end at round 3, its committed end is round 4")
 }
 
 // One block observed twice is one block: a second state root or shard round for it is a substitution, and the set is refused rather than fed to
@@ -410,11 +416,12 @@ func TestRootCheckpointImportRefusesAReplayTheBoundaryDoesNotFollow(t *testing.T
 func TestRootCheckpointImportRefusesARedatedRepeat(t *testing.T) {
 	c := newCheckpointImportFixture(t)
 	boundary := c.fixture.Snapshot.ShardInfo[0].IR
-	c.replay = replayEndingAt(boundary, 3)
+	c.replay = replayEndingAt(boundary, 2)
 	c.replay[1] = c.replay[0]
-	c.replay[1].RootRound, c.replay[1].ParentRound = 2, 1
+	c.replay[1].RootRound, c.replay[1].ParentRound = 3, 2
 	c.replay[1].RootUCTime++
 	c.replay[1].ShardRound++
+	c.replay = c.certified(t, append(c.replay, c.snapshotObservation()))
 	c.export(t, c.bundle, c.records)
 	err := c.importHome(t, filepath.Join(c.dir, "follower"))
 	require.Error(t, err)
@@ -428,21 +435,56 @@ func TestRootCheckpointImportRefusesAnObservationWithItsOwnParentOrTime(t *testi
 		name string
 		set  func(o *storage.ObservationInput)
 	}{
-		{"parent round", func(o *storage.ObservationInput) { o.ParentRound++ }},
+		{"parent round", func(o *storage.ObservationInput) { o.ParentRound-- }},
 		{"commit time", func(o *storage.ObservationInput) { o.RootUCTime++ }},
 	} {
 		t.Run(mutate.name, func(t *testing.T) {
 			c := newCheckpointImportFixture(t)
-			boundary := c.fixture.Snapshot.ShardInfo[0].IR
-			at := c.fixture.Snapshot.Block
-			o := storage.ObservationInput{RootEpoch: at.Epoch, RootRound: at.Round, ParentRound: at.GetParentRound(),
-				RootUCTime: at.Timestamp, BlockHash: [32]byte(boundary.BlockHash), StateRoot: [32]byte(boundary.Hash), ShardRound: boundary.RoundNumber}
+			o := c.snapshotObservation()
 			mutate.set(&o)
-			c.replay = []storage.ObservationInput{o}
+			// the committee's certificate of what the archive says: the import still holds it to the authenticated snapshot
+			c.replay = c.certified(t, []storage.ObservationInput{o})
 			c.export(t, c.bundle, c.records)
 			err := c.importHome(t, filepath.Join(c.dir, "follower"))
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "the certified snapshot says")
 		})
 	}
+}
+
+// Across an earlier activation, the archive's part of the old epoch is accepted up to that activation's H; what follows H in the old epoch
+// (its outgoing tail) has no authenticated end and is withheld, never staged, while the anchored observations are staged.
+func TestVerifyReplayAgainstChainWithholdsAnOldEpochsTail(t *testing.T) {
+	obs := func(epoch, round, parent uint64) storage.ObservationInput {
+		o := storage.ObservationInput{RootEpoch: epoch, RootRound: round, ParentRound: parent, RootUCTime: 1000 + round,
+			BlockHash: [32]byte{byte(epoch), byte(round)}, StateRoot: [32]byte{byte(epoch), byte(round), 0x5a}, ShardRound: round}
+		o.QC = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{Epoch: epoch, RoundNumber: round, ParentRoundNumber: parent, Timestamp: o.RootUCTime}}
+		return o
+	}
+	h1, b := obs(1, 12, 11), obs(2, 21, 20)
+	set := []storage.ObservationInput{obs(1, 11, 10), h1, obs(1, 13, 12), obs(1, 14, 13), obs(2, 20, 19), b}
+	anchor := func(o storage.ObservationInput) replayAnchor {
+		return replayAnchor{ShardRound: o.ShardRound, UCTime: o.RootUCTime, ParentRound: o.ParentRound, StateRoot: o.StateRoot, BlockHash: o.BlockHash}
+	}
+	anchors := map[[2]uint64]replayAnchor{{1, 12}: anchor(h1), {2, 21}: anchor(b)}
+	rng := storage.ReplayRange{Starts: map[uint64]uint64{2: 20}, Ends: map[uint64]storage.SegmentEnd{1: {Round: 12}, 2: {Round: 21}}, Final: 2}
+	verify := func(*rctypes.QuorumCert) error { return nil } // the signatures are the storage judge's tests'; here the position rules matter
+	verified, withheld, err := verifyReplayAgainstChain(anchors, rng, storage.ObservationID{Epoch: 2, Round: 21}, storage.ReplayInputs{Epoch: 2, Round: 21, Inputs: set}, verify)
+	require.NoError(t, err)
+	require.Equal(t, []storage.ObservationInput{h1, b}, verified)
+	require.NotNil(t, withheld)
+	require.Equal(t, 4, withheld.Count, "11 and 20 have no anchor, 13 and 14 are the tail")
+	require.Equal(t, []uint64{1, 11, 2, 20}, []uint64{withheld.FromEpoch, withheld.FromRound, withheld.ToEpoch, withheld.ToRound})
+
+	// the tail is a gap of the range even where the archive supplies none of it
+	_, withheld, err = verifyReplayAgainstChain(anchors, rng, storage.ObservationID{Epoch: 2, Round: 21},
+		storage.ReplayInputs{Epoch: 2, Round: 21, Inputs: []storage.ObservationInput{h1, obs(2, 20, 19), b}}, verify)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{1, 13, 2, 20}, []uint64{withheld.FromEpoch, withheld.FromRound, withheld.ToEpoch, withheld.ToRound})
+	require.Equal(t, 1, withheld.Count, "20 has no anchor; the gap supplied nothing")
+
+	// an old segment that stops before its sealed snapshot is short of its committed end, even at the snapshot's parent
+	_, _, err = verifyReplayAgainstChain(anchors, rng, storage.ObservationID{Epoch: 2, Round: 21},
+		storage.ReplayInputs{Epoch: 2, Round: 21, Inputs: []storage.ObservationInput{obs(1, 10, 9), obs(1, 11, 10), obs(2, 20, 19), b}}, verify)
+	require.ErrorIs(t, err, storage.ErrReplayGap)
 }

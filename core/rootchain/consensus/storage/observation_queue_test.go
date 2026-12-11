@@ -158,6 +158,13 @@ func TestRecoveryQueuesTheCertifiedHeadAndReplayedCommits(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, donor, 2)
 	require.Equal(t, donor, got)
+	// every queued observation carries the certificate of its own root block, the recovered head's included: a replay from this queue is
+	// judged by them
+	for _, o := range got {
+		require.NotNil(t, o.QC, "(%d,%d)", o.RootEpoch, o.RootRound)
+		vi := o.QC.VoteInfo
+		require.Equal(t, []uint64{o.RootEpoch, o.RootRound, o.ParentRound, o.RootUCTime}, []uint64{vi.Epoch, vi.RoundNumber, vi.ParentRoundNumber, vi.Timestamp})
+	}
 	blocks, err := db.LoadBlocks()
 	require.NoError(t, err)
 	require.Equal(t, head+1, got[1].RootRound)
