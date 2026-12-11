@@ -879,6 +879,8 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 	}
 	x.log.InfoContext(ctx, fmt.Sprintf("CM starting, leader is %s", leader))
 	x.observeVR() // a (re)started context learns its committed opening at its start, never earlier than a restart
+	// a gap a jump left before a restart is reconstructed without waiting for another install
+	x.continueBackfill(ctx)
 	return nil
 }
 
@@ -1900,6 +1902,8 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	x.forgetOrderedRetirements()
 	x.forgetResolvedRejections()
 	x.observeVR() // the residence rule's clock starts when this root first holds a committed opening
+	// a checkpoint-started root that follows consensus names the rounds it owes from its own commits, not only from installs
+	x.continueBackfill(ctx)
 	if shouldSendCertificateBatch(x.params.NetworkProfileVersion, certs) {
 		select {
 		case <-ctx.Done():

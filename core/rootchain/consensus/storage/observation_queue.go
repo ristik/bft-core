@@ -136,10 +136,10 @@ func appendObservationsTx(meta *bbolt.Bucket, reach obsReach, obs []ObservationI
 		if cur.Set && (o.RootEpoch < cur.ID.Epoch || (o.RootEpoch == cur.ID.Epoch && o.RootRound <= cur.ID.Round)) {
 			continue
 		}
-		// Nothing past the reach is queued on a gated store: the observer cannot consume it, and the reconstruction that releases the range
-		// stages those rounds itself, from the certificates. Without this a follower whose sources never answer would grow the queue by one
-		// certified observation per committed round, forever (R2-P2); the range it may consume stays bounded by the gap it owes.
-		if reach.above(o) {
+		// A gated store queues what it commits above the reach - the observer reaches it in order once the reconstruction covers the gap -
+		// but only within a window: past it nothing is queued, and the rounds are owed instead (oweSkippedObservationsTx), so a follower
+		// whose sources never answer does not grow its queue by one certified observation per committed round, forever (R2-P2).
+		if reach.skips(o) {
 			continue
 		}
 		raw, err := basetypes.Cbor.Marshal(o)
@@ -162,6 +162,18 @@ type obsReach struct {
 // above reports whether an observation lies past the reach.
 func (r obsReach) above(o ObservationInput) bool {
 	return r.gated && (o.RootEpoch > r.epoch || (o.RootEpoch == r.epoch && o.RootRound > r.round))
+}
+
+// GatedQueueWindow is how many rounds above the reach a gated store still queues what it commits. A voting follower commits one round after
+// another while its jump's range is being reconstructed: queued, those rounds are reached in order as soon as the range is staged, and
+// nothing above it has to be fetched. Past the window the store owes the rounds instead, and its worker reconstructs them from the store's
+// own anchor (ReadReplayGapHead), which bounds the queue of a store whose sources never answer. Root rounds increase across epochs, so the
+// window is a round distance whatever epoch the reach is in. A var so a test, in this package or a cluster test, can overflow it; nothing else sets it.
+var GatedQueueWindow = uint64(MaxReplayInputs)
+
+// skips reports whether a gated store leaves an observation out of the queue: it lies past the window above the reach.
+func (r obsReach) skips(o ObservationInput) bool {
+	return r.above(o) && o.RootRound > r.round+GatedQueueWindow
 }
 
 // observationReachTx is how far the observer may consume: the rounds a certified reconstruction has covered, or the round the store stood at
@@ -219,11 +231,8 @@ func observationReachTx(tx *bbolt.Tx) (obsReach, error) {
 // by the installs that followed. A record written before the gap named the epoch of its highest round is compared by round, both ends belonging
 // to the epoch the gap started in for any gap a store records today.
 func replayCoversGap(rec *SuffixReplay, gap *CheckpointReplayGap) bool {
-	roundEpoch := gap.RoundEpoch
-	if roundEpoch == 0 {
-		roundEpoch = gap.BelowEpoch
-	}
-	return rec.ToEpoch > roundEpoch || (rec.ToEpoch == roundEpoch && rec.To >= gap.Round)
+	roundEpoch, round := gap.top()
+	return rec.ToEpoch > roundEpoch || (rec.ToEpoch == roundEpoch && rec.To >= round)
 }
 
 // PendingObservations implements ObservationQueue.

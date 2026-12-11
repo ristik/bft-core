@@ -266,18 +266,23 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 				return err
 			}
 		}
-		return oweSkippedObservationsTx(tx, reach, obs)
+		if err := oweSkippedObservationsTx(tx, reach, obs); err != nil {
+			return err
+		}
+		return recordReplayGapHeadTx(tx, obs)
 	})
 }
 
-// oweSkippedObservationsTx extends the gap over the observations a gated store did not queue (appendObservationsTx): those rounds are owed to
-// the observer exactly like the ones a jump passed over, and only a reconstruction stages them. Without this the gate would be released once
-// the reconstruction reached the last jump's round, and the observer would step from there to the next queued commit, over the rounds committed
-// while it was gated: they would land in the history only, and the duty would call a broken run complete.
+// oweSkippedObservationsTx extends the gap over the observations a gated store did not queue (appendObservationsTx: the ones past the window
+// above the reach): those rounds are owed to the observer exactly like the ones a jump passed over, and only a reconstruction stages them.
+// Without this the gate would be released once the reconstruction reached the last jump's round, and the observer would step from there to
+// the next queued commit, over the rounds committed while it was gated: they would land nowhere, and the duty would call a broken run
+// complete. The worker names the rounds owed this way itself (recordReplayGapHeadTx keeps the anchor it judges them against), so they are
+// reconstructed without waiting for an install.
 func oweSkippedObservationsTx(tx *bbolt.Tx, reach obsReach, obs []ObservationInput) error {
 	var last *ObservationInput
 	for i := range obs {
-		if reach.above(obs[i]) && (last == nil || obs[i].RootEpoch > last.RootEpoch ||
+		if reach.skips(obs[i]) && (last == nil || obs[i].RootEpoch > last.RootEpoch ||
 			obs[i].RootEpoch == last.RootEpoch && obs[i].RootRound > last.RootRound) {
 			last = &obs[i]
 		}
@@ -297,11 +302,7 @@ func oweSkippedObservationsTx(tx *bbolt.Tx, reach obsReach, obs []ObservationInp
 	if err != nil || gap == nil {
 		return err
 	}
-	roundEpoch := gap.RoundEpoch
-	if roundEpoch == 0 {
-		roundEpoch = gap.BelowEpoch
-	}
-	if last.RootEpoch < roundEpoch || last.RootEpoch == roundEpoch && last.RootRound <= gap.Round {
+	if roundEpoch, round := gap.top(); last.RootEpoch < roundEpoch || last.RootEpoch == roundEpoch && last.RootRound <= round {
 		return nil
 	}
 	gap.Round, gap.RoundEpoch = last.RootRound, last.RootEpoch
@@ -310,6 +311,71 @@ func oweSkippedObservationsTx(tx *bbolt.Tx, reach obsReach, obs []ObservationInp
 		return err
 	}
 	return b.Put(replayPositionKey, encoded)
+}
+
+// replayGapHeadKey holds the observation at the top of the recorded gap: the committed state of the round the gap ends at, as this store
+// committed it. It is what a reconstruction of the gap is judged against when no install names the range (the head of the last jump, or the
+// last round owed past the window), so the worker can name the rounds a store owes from the store alone.
+var replayGapHeadKey = []byte("checkpoint/replay-gap-head")
+
+// recordReplayGapHeadTx keeps the observation at the gap's top when this commit is what put the top there. A top set without one (a head
+// whose block carries no certified state of the observed shard) leaves the previous entry, which no longer matches the gap and is not used.
+func recordReplayGapHeadTx(tx *bbolt.Tx, obs []ObservationInput) error {
+	if len(obs) == 0 {
+		return nil
+	}
+	b := tx.Bucket(bucketSafety)
+	if b == nil {
+		return nil
+	}
+	raw := b.Get(replayPositionKey)
+	if raw == nil {
+		return nil
+	}
+	gap, err := decodeReplayGap(raw)
+	if err != nil || gap == nil {
+		return err
+	}
+	epoch, round := gap.top()
+	for i := len(obs) - 1; i >= 0; i-- {
+		if obs[i].RootEpoch == epoch && obs[i].RootRound == round {
+			encoded, err := basetypes.Cbor.Marshal(obs[i])
+			if err != nil {
+				return err
+			}
+			return b.Put(replayGapHeadKey, encoded)
+		}
+	}
+	return nil
+}
+
+// ReadReplayGapHead returns the observation at the recorded gap's top, or nil when the store holds none for the gap it records now.
+func (db BoltDB) ReadReplayGapHead() (*ObservationInput, error) {
+	var out *ObservationInput
+	err := db.db.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketSafety)
+		if b == nil {
+			return nil
+		}
+		rawGap, rawHead := b.Get(replayPositionKey), b.Get(replayGapHeadKey)
+		if rawGap == nil || rawHead == nil {
+			return nil
+		}
+		gap, err := decodeReplayGap(rawGap)
+		if err != nil || gap == nil {
+			return err
+		}
+		var head ObservationInput
+		if err := basetypes.Cbor.Unmarshal(rawHead, &head); err != nil {
+			return fmt.Errorf("reading the replay gap's head: %w", err)
+		}
+		if epoch, round := gap.top(); head.RootEpoch != epoch || head.RootRound != round {
+			return nil
+		}
+		out = &head
+		return nil
+	})
+	return out, err
 }
 
 var (

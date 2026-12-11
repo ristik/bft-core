@@ -36,6 +36,14 @@ type CheckpointReplayGap struct {
 	RoundEpoch uint64   // the epoch the highest installed round belongs to, so coverage of the range can be read across an epoch boundary
 }
 
+// top is the gap's highest owed position. A record written before it named that round's epoch has both ends in the epoch it started in.
+func (g *CheckpointReplayGap) top() (epoch, round uint64) {
+	if g.RoundEpoch == 0 {
+		return g.BelowEpoch, g.Round
+	}
+	return g.RoundEpoch, g.Round
+}
+
 // MergeCheckpointReplayGap returns the record after an install of Round over blocks the store did not execute, where Below is the round it
 // stood at. Installing the round immediately above Below is contiguous progress and changes nothing; once a gap is recorded a later adjacent
 // install does not clear it, and the first unexecuted round is the one that stays named. The bolt store and a store that keeps no record both
@@ -221,4 +229,30 @@ func (x *BlockStore) CheckpointReplayGap() *CheckpointReplayGap {
 		return nil
 	}
 	return gap
+}
+
+// ReplayGapHead returns the observation at the recorded gap's top, as this store committed it, or nil when it holds none for the gap it
+// records now: the anchor a reconstruction of the owed rounds is judged against when no install names them.
+func (x *BlockStore) ReplayGapHead() (*ObservationInput, error) {
+	s, ok := x.storage.(interface {
+		ReadReplayGapHead() (*ObservationInput, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return s.ReadReplayGapHead()
+}
+
+// ObservedShardID is the shard identifier of the observed shard in the committed block's shard state, when the store observes one and the
+// block carries it.
+func (x *BlockStore) ObservedShardID() (types.PartitionID, types.ShardID, bool) {
+	key := x.observed.Load()
+	if key == nil {
+		return 0, types.ShardID{}, false
+	}
+	si := x.tree().Root().ShardState.States[*key]
+	if si == nil {
+		return 0, types.ShardID{}, false
+	}
+	return si.PartitionID, si.ShardID, true
 }

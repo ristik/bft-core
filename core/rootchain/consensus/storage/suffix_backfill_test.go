@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -104,8 +105,9 @@ func TestOwedReplayNamesTheRangeAReconstructionStillOwes(t *testing.T) {
 
 // The observer may consume only up to what a certified reconstruction covers: the head an install queues above an unreconstructed gap is held
 // back, so the derived history is never built on a hole, and the rounds are released in order once a replay covers them (review #1591b P1-2).
-// Nothing is queued past the reach either, so a follower whose sources never answer does not grow its queue by one observation per committed
-// round (R2-P2), and a store whose gap is covered observes exactly as before (R2-P1).
+// What is queued above the reach is bounded by a window (TestAGatedStoreOwesTheRoundsPastTheWindowAndKeepsTheirAnchor), so a follower whose
+// sources never answer does not grow its queue by one observation per committed round (R2-P2), and a store whose gap is covered observes
+// exactly as before (R2-P1).
 func TestTheObserverConsumesOnlyUpToTheReconstructedRange(t *testing.T) {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
 	require.NoError(t, err)
@@ -135,8 +137,8 @@ func TestTheObserverConsumesOnlyUpToTheReconstructedRange(t *testing.T) {
 		require.NoError(t, err)
 		return out
 	}
-	// The installs that jumped queued their own heads: rounds above a gap nothing has reconstructed. They are not queued at all - the
-	// reconstruction stages them, from the certificates - so the queue cannot grow past what this store may consume.
+	// The installs that jumped queued their own heads: rounds above a gap nothing has reconstructed. The observer cannot reach them until
+	// the reconstruction stages the rounds below them, from the certificates.
 	require.NoError(t, appendObs(observation(2, 45), observation(2, 60)))
 	require.Empty(t, queued(), "the observer may not step over the rounds of an unreconstructed gap, and nothing below it was staged yet")
 
@@ -162,55 +164,129 @@ func TestTheObserverConsumesOnlyUpToTheReconstructedRange(t *testing.T) {
 	require.Len(t, queued(), 20, "a store whose owed range is reconstructed keeps observing")
 }
 
-// Review round 5 (the #1591 merge): the rounds a gated store commits but does not queue are owed like the ones a jump passed over. Otherwise
-// the gate is released once the reconstruction reaches the last jump's round, and the observer steps from there to the next commit queued after
-// the release, over the rounds committed while it was gated: they would land in the history only, behind the cursor, and the duty would call a
-// broken run complete.
-func TestTheRoundsAGatedStoreDidNotQueueAreOwed(t *testing.T) {
+// gatedStore is a checkpoint-started store that stood at round 41 of epoch 2 and jumped to round 60 by an install that carried the head's
+// observation, the way the recovery path commits a jump (CommitBlockReplay), with commit committing the store's own blocks after it, one
+// round at a time, through the same commit path a root that follows consensus uses.
+func gatedStore(t *testing.T) (db BoltDB, commit func(round uint64), queued func() []ObservationInput) {
+	t.Helper()
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, db.MarkCheckpointFollower([32]byte{0x01}))
-	head := mockExecutedBlock(41, 42)
-	head.BlockData.Epoch = 2
-	head.CommitQc = head.BlockData.Qc
-	require.NoError(t, db.WriteBlock(&head, true))
-	_, err = db.RecordCheckpointReplayGap(41, 60)
-	require.NoError(t, err)
-	// an adjacent commit through the store's own commit path, with the observations of its block
-	commit := func(in ...ObservationInput) {
-		t.Helper()
-		last := in[len(in)-1]
-		block := mockExecutedBlock(last.RootRound, last.RootRound-1)
-		block.BlockData.Epoch = 2
-		block.CommitQc = block.BlockData.Qc
-		require.NoError(t, db.CommitBlock(&block, nil, nil, in))
+	block := func(round uint64) *ExecutedBlock {
+		b := mockExecutedBlock(round, round-1)
+		b.BlockData.Epoch = 2
+		b.CommitQc = b.BlockData.Qc
+		return &b
 	}
-	queued := func() []ObservationInput {
+	require.NoError(t, db.WriteBlock(block(41), true))
+	require.NoError(t, db.CommitBlockReplay(block(60), 41, []ObservationInput{observation(2, 60)}))
+	commit = func(round uint64) {
 		t.Helper()
-		out, _, err := db.PendingObservations(64)
+		require.NoError(t, db.CommitBlock(block(round), nil, nil, []ObservationInput{observation(2, round)}))
+	}
+	queued = func() []ObservationInput {
+		t.Helper()
+		out, _, err := db.PendingObservations(MaxReplayInputs)
 		require.NoError(t, err)
 		return out
 	}
-	commit(observation(2, 61), observation(2, 62))
-	gap, err := db.ReadCheckpointReplayGap()
-	require.NoError(t, err)
-	require.EqualValues(t, 62, gap.Round, "the rounds committed while gated are owed")
+	return db, commit, queued
+}
 
-	_, err = db.StageSuffixReplay(2, 41, 2, 60, replaySet(2, 42, 60))
-	require.NoError(t, err)
-	commit(observation(2, 63))
-	require.EqualValues(t, 60, queued()[len(queued())-1].RootRound, "the gate holds until the rounds committed while gated are staged")
-
-	_, err = db.StageSuffixReplay(2, 60, 2, 63, replaySet(2, 61, 63))
-	require.NoError(t, err)
-	commit(observation(2, 64))
-	pending := queued()
-	require.EqualValues(t, 42, pending[0].RootRound)
-	require.EqualValues(t, 64, pending[len(pending)-1].RootRound)
+// requireWholeRun checks the observer's queue is the committed chain from the round after from to to, one round after another.
+func requireWholeRun(t *testing.T, pending []ObservationInput, from, to uint64) {
+	t.Helper()
+	require.NotEmpty(t, pending)
+	require.EqualValues(t, from+1, pending[0].RootRound)
+	require.EqualValues(t, to, pending[len(pending)-1].RootRound, "the observer reaches the head")
 	for i := 1; i < len(pending); i++ {
 		require.EqualValues(t, pending[i-1].RootRound+1, pending[i].RootRound, "the history has no hole")
 	}
+}
+
+// Review round 5 confirmation: a checkpoint-started root that follows consensus keeps committing while the range its jump passed over is
+// reconstructed, and nothing installs another head. The rounds it commits are executed in order above the jump's head, so they are queued and
+// held behind the gate - not owed - and once the jump's range is staged the observer walks it and then every round committed since, up to
+// the head. Owing them instead would extend the gap with every commit, and with no install to name the range the gate would never reopen.
+func TestAGatedStoreQueuesTheRoundsItCommitsInOrder(t *testing.T) {
+	db, commit, queued := gatedStore(t)
+	commit(61)
+	require.Empty(t, queued(), "nothing above the gap's start is consumable before the range is reconstructed")
+
+	_, err := db.StageSuffixReplay(2, 41, 2, 60, replaySet(2, 42, 60))
+	require.NoError(t, err)
+	for round := uint64(62); round <= 200; round++ {
+		commit(round)
+	}
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.EqualValues(t, 60, gap.Round, "the rounds committed in order above the jump's head are not owed")
+	requireWholeRun(t, queued(), 41, 200)
+	ackThrough(t, db, 200)
+	_, cursor, err := db.PendingObservations(1)
+	require.NoError(t, err)
+	require.EqualValues(t, 200, cursor.ID.Round, "the observer catches up with the head without another install")
+}
+
+// Past the window a gated store queues nothing more (R2-P2): the rounds are owed, the gap is extended over them, and the store keeps the
+// observation at the gap's new top - the anchor its worker reconstructs them against, with no install to name them. Once they are staged,
+// the observer walks the whole chain to the head, and the rounds queued after the reach moved up follow without a hole.
+func TestAGatedStoreOwesTheRoundsPastTheWindowAndKeepsTheirAnchor(t *testing.T) {
+	prior := GatedQueueWindow
+	GatedQueueWindow = 5
+	t.Cleanup(func() { GatedQueueWindow = prior })
+	db, commit, queued := gatedStore(t)
+	head, err := db.ReadReplayGapHead()
+	require.NoError(t, err)
+	require.Equal(t, observation(2, 60), *head, "the jump's head is the gap's anchor")
+
+	for round := uint64(61); round <= 70; round++ {
+		commit(round)
+	}
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.EqualValues(t, 70, gap.Round, "the rounds past the window are owed")
+	head, err = db.ReadReplayGapHead()
+	require.NoError(t, err)
+	require.Equal(t, observation(2, 70), *head, "and the last of them is the anchor they are reconstructed against")
+	countQueued := func() int {
+		n := 0
+		require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
+			c := tx.Bucket(bucketMetadata).Cursor()
+			for k, _ := c.Seek(keyObsPrefix); bytes.HasPrefix(k, keyObsPrefix); k, _ = c.Next() {
+				n++
+			}
+			return nil
+		}))
+		return n
+	}
+	require.Equal(t, 1, countQueued(), "past the window nothing is queued: only the jump's own head is")
+
+	// The jump's range is staged; the store still owes (60, 70], which is exactly what the worker names from the store alone.
+	_, err = db.StageSuffixReplay(2, 41, 2, 60, replaySet(2, 42, 60))
+	require.NoError(t, err)
+	commit(71) // past the window above the reconstructed round 60: owed too
+	gap, err = db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	replay, err := db.SuffixReplay()
+	require.NoError(t, err)
+	head, err = db.ReadReplayGapHead()
+	require.NoError(t, err)
+	owed, ok := OwedReplay(replay, gap, gap.BelowEpoch, gap.BelowEpoch, gap.Below, head.RootEpoch, head.RootRound)
+	require.True(t, ok)
+	require.Equal(t, SuffixRange{BelowEpoch: 2, Below: 60, ToEpoch: 2, To: 71}, owed)
+	require.EqualValues(t, 60, queued()[len(queued())-1].RootRound, "the gate holds until the owed rounds are staged")
+
+	_, err = db.StageSuffixReplay(2, 60, 2, 71, replaySet(2, 61, 71))
+	require.NoError(t, err)
+	for round := uint64(72); round <= 80; round++ {
+		commit(round)
+	}
+	gap, err = db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.EqualValues(t, 71, gap.Round, "with the gap covered the store observes as before")
+	requireWholeRun(t, queued(), 41, 80)
 }
 
 // The same gap record on a store that is not checkpoint-started is not a reason to hold its observer back: such a root has no reconstruction to

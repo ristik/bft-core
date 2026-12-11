@@ -228,16 +228,87 @@ func (x *ConsensusManager) requestBackfill(ctx context.Context, belowEpoch, belo
 		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks: %v", rng.from, rng.to, err), err)
 		return
 	}
+	x.startBackfill(ctx, item)
+}
+
+// startBackfill hands an item to the worker, starting it when none runs. The newest item wins: it starts where the record ends, so it is what
+// an older item would have staged and more. The worker runs under the consensus context that named the work, so shutting that context down
+// ends it.
+func (x *ConsensusManager) startBackfill(ctx context.Context, item backfillItem) {
 	x.backfillMu.Lock()
-	// The newest install's range wins: it starts where the record ends, so it is what an older item would have staged and more. The worker
-	// runs under the context of the consensus context that named the work, so shutting that context down ends it.
 	x.backfillWork, x.backfillCtx = &item, ctx
+	// One worker per store: two would each record their own pending run over the other's and stage the same chunks forever.
 	start := !x.backfillRunning
-	x.backfillRunning = start
+	x.backfillRunning = true
 	x.backfillMu.Unlock()
 	if start {
 		go x.runBackfill(ctx)
 	}
+}
+
+// continueBackfill names the rounds this store still owes when no install does, and hands them to the worker unless it already runs: a
+// checkpoint-started root that votes commits round after round by consensus, and the rounds owed past the gated queue's window, or a gap
+// left by a jump before a restart, would otherwise wait for an install that may never come. It is called after every commit and when a
+// context starts; the store read is all it costs while nothing is owed, and a failure waits for the backoff like the worker's own retries.
+func (x *ConsensusManager) continueBackfill(ctx context.Context) {
+	if !x.IsCheckpointFollower() {
+		return
+	}
+	x.backfillMu.Lock()
+	running := x.backfillRunning
+	x.backfillMu.Unlock()
+	if running || x.backfillWait(time.Now()) > 0 {
+		return
+	}
+	item, owed, err := x.owedBackfill()
+	if err != nil {
+		x.failBackfill(fmt.Sprintf("the rounds this root owes up to its recorded gap's head are not reconstructed: %v", err), err)
+		return
+	}
+	if owed {
+		x.startBackfill(ctx, item)
+	}
+}
+
+// owedBackfill is the item for the rounds this store owes as the store alone records them: from where the reconstruction ends (or the gap's
+// start) to the gap's top, judged against the observation this store committed there (storage.ReplayGapHead). That anchor is this root's own
+// committed state, as authoritative for the range's end as an installed head's commit QC; without one nothing is named here, and the range
+// waits for an install that brings its own.
+func (x *ConsensusManager) owedBackfill() (backfillItem, bool, error) {
+	store := x.blockStore()
+	head, err := store.ReplayGapHead()
+	if err != nil || head == nil {
+		return backfillItem{}, false, err
+	}
+	gap := store.CheckpointReplayGap()
+	if gap == nil || gap.BelowEpoch == 0 {
+		return backfillItem{}, false, nil
+	}
+	replay, err := store.SuffixReplay()
+	if err != nil {
+		return backfillItem{}, false, err
+	}
+	owed, ok := storage.OwedReplay(replay, gap, gap.BelowEpoch, gap.BelowEpoch, gap.Below, head.RootEpoch, head.RootRound)
+	if !ok {
+		return backfillItem{}, false, nil
+	}
+	rng := suffixRange{fromEpoch: owed.BelowEpoch, from: owed.Below + 1, toEpoch: owed.ToEpoch, to: owed.To}
+	partition, shard, ok := store.ObservedShardID()
+	if !ok {
+		return backfillItem{}, false, errors.New("the committed block names no state of the observed shard: the owed rounds cannot be judged")
+	}
+	trust := x.trustBase.Load()
+	if trust == nil {
+		return backfillItem{}, false, errors.New("no verified trust base: an observation's certificate cannot be judged")
+	}
+	want := *head
+	want.Proof, want.QC = nil, nil
+	item := backfillItem{rng: rng, want: want, size: uint64(storage.ReplayChunkFor(len(trust.RootNodes))),
+		target: storage.ObservationProofTarget{Partition: partition, Shard: shard, Network: uint64(trust.GetNetworkID())}}
+	if item.crossings, err = x.suffixCrossings(rng); err != nil {
+		return backfillItem{}, false, err
+	}
+	return item, true, nil
 }
 
 // backfillItem resolves the head's anchor and the proof target the worker judges under.
@@ -295,6 +366,7 @@ func (x *ConsensusManager) runBackfill(ctx context.Context) {
 		if err == nil {
 			x.setBackfillAttempt("")
 			x.backfillStaged()
+			x.continueOwed(item)
 			continue
 		}
 		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks and no suffix source could reconstruct them: %v",
@@ -306,6 +378,34 @@ func (x *ConsensusManager) runBackfill(ctx context.Context) {
 		}
 		x.backfillMu.Unlock()
 	}
+}
+
+// continueOwed names, after an item is staged and no newer one waits, what the store still owes: the rounds a voting root committed past the
+// gated queue's window while the item was being fetched. Those are judged against the store's own anchor (owedBackfill). The same range
+// named again after it was staged is not progress: it is retried on the backoff, never in a hot loop.
+func (x *ConsensusManager) continueOwed(done *backfillItem) {
+	x.backfillMu.Lock()
+	waiting := x.backfillWork != nil
+	x.backfillMu.Unlock()
+	if waiting {
+		return
+	}
+	next, owed, err := x.owedBackfill()
+	switch {
+	case err != nil:
+		x.failBackfill(fmt.Sprintf("the rounds this root owes up to its recorded gap's head are not reconstructed: %v", err), err)
+		return
+	case !owed:
+		return
+	case next.rng == done.rng:
+		err = fmt.Errorf("%w: the range %s is owed after it was staged", storage.ErrSuffixReplay, next.rng)
+		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks: %v", next.rng.from, next.rng.to, err), err)
+	}
+	x.backfillMu.Lock()
+	if x.backfillWork == nil {
+		x.backfillWork = &next
+	}
+	x.backfillMu.Unlock()
 }
 
 // abandonBackfill leaves the work for the next install that names it and marks the worker gone, so the next signal starts a new one.

@@ -408,7 +408,13 @@ func TestCheckpointFollowerPagesAGapDeeperThanOneReplay(t *testing.T) {
 		require.LessOrEqual(t, ask.to-ask.from+1, backfillChunk, "a request over one replay's bound is one no source can answer")
 		served = append(served, ask)
 	}
-	require.Equal(t, run.h+1, served[0].from)
+	// The chunks are planned from the head down, so which request reached the gap's first round depends on how far the first install
+	// jumped; that one of them did does not.
+	lowest := served[0].from
+	for _, ask := range served {
+		lowest = min(lowest, ask.from)
+	}
+	require.Equal(t, run.h+1, lowest, "the range was requested down to the gap's first unexecuted round")
 
 	// The store holds the whole range, round by round, and the record says it covers it.
 	history, err := run.follower.cm.blockStore().ObservationHistory(1, st.Backfill.From, st.Epoch, st.Backfill.To, storage.MaxReplayInputs)
@@ -1272,4 +1278,151 @@ func TestCheckpointFollowerKeepsAGapAcrossAnUnverifiedActivationOutstanding(t *t
 		st := cm.CheckpointStatus()
 		return st.Backfill != nil && st.Backfill.Complete() && vrDutyOf(t, run.follower.cm).State == storage.DutyReconstructed
 	}, 120*time.Second, 50*time.Millisecond, "with the activation held the range is reconstructed")
+}
+
+// votingFollower is a checkpoint-started root with signer custody and its gate on, observing the EVM shard and reconstructing from its peers,
+// in a cluster that also observes it: a returning validator that votes in the chain it follows.
+type votingFollower struct {
+	rc     *returningCustody
+	source *flakySource
+	acks   func() []storage.ObservationID
+}
+
+func startVotingFollower(t *testing.T) *votingFollower {
+	t.Helper()
+	var key basetypes.PartitionShardID
+	v := &votingFollower{}
+	v.rc = startReturningCustody(t, custodyHooks{
+		cluster: func(c *rulesCluster) { key = observeEVMShard(t, c, c.roots...) },
+		fresh: func(c *rulesCluster, fresh *rulesRoot) {
+			fresh.cm.blockStore().SetObservedShard(key)
+			v.source = &flakySource{suffixClusterSource: suffixClusterSource{roots: slices.Clone(c.roots)}}
+			fresh.cm.SetSuffixSources(v.source)
+			var stop func()
+			stop, v.acks = drainObservationsRecording(t, fresh.cm)
+			t.Cleanup(stop)
+		},
+	})
+	require.NoError(t, v.rc.journal.SetGate(true, v.rc.generation))
+	require.Eventually(t, func() bool { return v.rc.fresh.cm.CheckpointVoting().Voting }, 30*time.Second, 20*time.Millisecond)
+	return v
+}
+
+// jump cuts the root off while the chain commits past it and releases it: it is handed a peer's head, and the gap that install records is
+// returned. It keeps following consensus from there, committing by the certificates it receives.
+func (v *votingFollower) jump(t *testing.T) *storage.CheckpointReplayGap {
+	t.Helper()
+	fresh, reference := v.rc.fresh, v.rc.c.roots[0]
+	jumps := fresh.cm.CheckpointStatus().RecoveryJumps
+	_, at := fresh.cm.blockStore().CommittedPosition()
+	v.rc.cut.Store(true)
+	require.Eventually(t, func() bool {
+		_, round := reference.cm.blockStore().CommittedPosition()
+		return round >= at+10
+	}, 30*time.Second, 10*time.Millisecond, "three incumbents commit past the cut-off root")
+	v.rc.cut.Store(false)
+	require.Eventually(t, func() bool { return fresh.cm.CheckpointStatus().RecoveryJumps > jumps }, 60*time.Second, 20*time.Millisecond,
+		"the released root is handed a peer's head")
+	gap := fresh.cm.blockStore().CheckpointReplayGap()
+	require.NotNil(t, gap)
+	return gap
+}
+
+// atTheHead reports whether the root's VR duty is reconstructed and its observer has consumed its committed head.
+func (v *votingFollower) atTheHead(t *testing.T) bool {
+	store := v.rc.fresh.cm.blockStore()
+	epoch, round := store.CommittedPosition()
+	cursor, err := store.ObservationCursor()
+	if err != nil || !cursor.Set || cursor.ID.Epoch != epoch || cursor.ID.Round < round {
+		return false
+	}
+	return vrDutyOf(t, v.rc.fresh.cm).State == storage.DutyReconstructed
+}
+
+// requireWholeHistory checks the observer's history is the committed chain from the gap's start to its cursor, every round linked to its
+// certified parent: nothing the root committed while it was gated, and nothing the jump passed over, is missing.
+func (v *votingFollower) requireWholeHistory(t *testing.T, gap *storage.CheckpointReplayGap) {
+	t.Helper()
+	store := v.rc.fresh.cm.blockStore()
+	cursor, err := store.ObservationCursor()
+	require.NoError(t, err)
+	history, err := store.ObservationHistory(gap.BelowEpoch, gap.Below+1, cursor.ID.Epoch, cursor.ID.Round, storage.MaxReplayInputs)
+	require.NoError(t, err)
+	require.NotEmpty(t, history)
+	require.Equal(t, gap.Below, history[0].ParentRound, "the history continues from the round the root stood at when it jumped")
+	for i := 1; i < len(history); i++ {
+		require.Equal(t, history[i-1].RootRound, history[i].ParentRound, "round %d is linked to its parent", history[i].RootRound)
+	}
+	require.Equal(t, cursor.ID.Round, history[len(history)-1].RootRound)
+}
+
+// Review round 5 confirmation: a checkpoint-started root that votes is handed a peer's head once and then keeps following and voting,
+// committing by consensus with no further install. The rounds it commits meanwhile are queued behind the gate, the jump's range is
+// reconstructed, and the gate opens: its VR duty ends reconstructed and its observer at the head. Owing those rounds instead would extend the
+// gap with every commit and leave the duty backfilling for good.
+func TestACheckpointVoterReconstructsAJumpWhileItKeepsVoting(t *testing.T) {
+	v := startVotingFollower(t)
+	// The sources answer only once the root has committed past the jump's head by consensus: the order a remote source makes likely, and
+	// the one that left the gate shut for good when those commits were owed.
+	v.source.fail.Store(true)
+	gap := v.jump(t)
+	require.Eventually(t, func() bool {
+		_, round := v.rc.fresh.cm.blockStore().CommittedPosition()
+		return round > gap.Round+5
+	}, 60*time.Second, 20*time.Millisecond, "the root commits past the jump's head while its range is not reconstructed")
+	v.source.fail.Store(false)
+	signed, _ := v.rc.log.snapshot()
+	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+60*time.Second, 50*time.Millisecond,
+		"the voting root's duty is reconstructed and its observer reaches the head without another install")
+	require.Eventually(t, func() bool { n, _ := v.rc.log.snapshot(); return n > signed }, 30*time.Second, 20*time.Millisecond,
+		"the root keeps voting after the jump")
+	st := v.rc.fresh.cm.CheckpointStatus()
+	require.NotNil(t, st.Backfill)
+	require.True(t, st.Backfill.Complete(), "the jump's range is reconstructed: %+v", st.Backfill)
+	after := v.rc.fresh.cm.blockStore().CheckpointReplayGap()
+	require.Equal(t, gap.Below, after.Below)
+	require.Equal(t, gap.Round, after.Round, "the rounds committed in order above the jump's head were queued, not owed")
+	v.requireWholeHistory(t, gap)
+	_, conflicts := v.rc.log.snapshot()
+	require.Empty(t, conflicts)
+}
+
+// The rounds a voting root commits past the gated queue's window are owed, and nothing installs a head that names them: the root's own worker
+// names them from the store's anchor once the jump's range is staged. The root is cut off while the sources recover, so no install can be
+// what reconstructs them.
+func TestACheckpointVoterReconstructsTheRoundsOwedPastTheWindowWithoutAnInstall(t *testing.T) {
+	prior := storage.GatedQueueWindow
+	storage.GatedQueueWindow = 4
+	t.Cleanup(func() { storage.GatedQueueWindow = prior })
+	v := startVotingFollower(t)
+	v.source.fail.Store(true)
+	gap := v.jump(t)
+	store := v.rc.fresh.cm.blockStore()
+	require.Eventually(t, func() bool {
+		owed := store.CheckpointReplayGap()
+		head, err := store.ReplayGapHead()
+		return err == nil && head != nil && owed.Round > gap.Round+2*storage.GatedQueueWindow
+	}, 60*time.Second, 20*time.Millisecond, "the root keeps committing past the window and owes those rounds")
+
+	v.rc.cut.Store(true)
+	jumps := v.rc.fresh.cm.CheckpointStatus().RecoveryJumps
+	v.source.fail.Store(false)
+	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+60*time.Second, 50*time.Millisecond,
+		"the owed rounds are reconstructed and consumed while nothing installs a head")
+	require.Equal(t, jumps, v.rc.fresh.cm.CheckpointStatus().RecoveryJumps, "no install named the range")
+	v.requireWholeHistory(t, gap)
+	v.rc.cut.Store(false)
+}
+
+// Only one worker reconstructs a store's gap: an item handed over while the worker runs replaces the work it has not started, and it never
+// starts a second worker. Two of them would each record their own pending run over the other's and stage the same chunks forever (seen under
+// load on the paging test, where installs arrive faster than a slow attempt finishes).
+func TestAnItemHandedOverWhileTheWorkerRunsStartsNoSecondWorker(t *testing.T) {
+	x := &ConsensusManager{}
+	x.backfillRunning = true // a worker is reconstructing
+	for i := range 3 {
+		x.startBackfill(t.Context(), backfillItem{rng: suffixRange{fromEpoch: 2, from: 42, toEpoch: 2, to: 60 + uint64(i)}})
+		require.True(t, x.backfillRunning, "the running worker stays the only one, after %d handovers", i+1)
+	}
+	require.EqualValues(t, 62, x.backfillWork.rng.to, "the newest item waits for the running worker")
 }
