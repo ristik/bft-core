@@ -162,6 +162,57 @@ func TestTheObserverConsumesOnlyUpToTheReconstructedRange(t *testing.T) {
 	require.Len(t, queued(), 20, "a store whose owed range is reconstructed keeps observing")
 }
 
+// Review round 5 (the #1591 merge): the rounds a gated store commits but does not queue are owed like the ones a jump passed over. Otherwise
+// the gate is released once the reconstruction reaches the last jump's round, and the observer steps from there to the next commit queued after
+// the release, over the rounds committed while it was gated: they would land in the history only, behind the cursor, and the duty would call a
+// broken run complete.
+func TestTheRoundsAGatedStoreDidNotQueueAreOwed(t *testing.T) {
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, db.MarkCheckpointFollower([32]byte{0x01}))
+	head := mockExecutedBlock(41, 42)
+	head.BlockData.Epoch = 2
+	head.CommitQc = head.BlockData.Qc
+	require.NoError(t, db.WriteBlock(&head, true))
+	_, err = db.RecordCheckpointReplayGap(41, 60)
+	require.NoError(t, err)
+	// an adjacent commit through the store's own commit path, with the observations of its block
+	commit := func(in ...ObservationInput) {
+		t.Helper()
+		last := in[len(in)-1]
+		block := mockExecutedBlock(last.RootRound, last.RootRound-1)
+		block.BlockData.Epoch = 2
+		block.CommitQc = block.BlockData.Qc
+		require.NoError(t, db.CommitBlock(&block, nil, nil, in))
+	}
+	queued := func() []ObservationInput {
+		t.Helper()
+		out, _, err := db.PendingObservations(64)
+		require.NoError(t, err)
+		return out
+	}
+	commit(observation(2, 61), observation(2, 62))
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.EqualValues(t, 62, gap.Round, "the rounds committed while gated are owed")
+
+	_, err = db.StageSuffixReplay(2, 41, 2, 60, replaySet(2, 42, 60))
+	require.NoError(t, err)
+	commit(observation(2, 63))
+	require.EqualValues(t, 60, queued()[len(queued())-1].RootRound, "the gate holds until the rounds committed while gated are staged")
+
+	_, err = db.StageSuffixReplay(2, 60, 2, 63, replaySet(2, 61, 63))
+	require.NoError(t, err)
+	commit(observation(2, 64))
+	pending := queued()
+	require.EqualValues(t, 42, pending[0].RootRound)
+	require.EqualValues(t, 64, pending[len(pending)-1].RootRound)
+	for i := 1; i < len(pending); i++ {
+		require.EqualValues(t, pending[i-1].RootRound+1, pending[i].RootRound, "the history has no hole")
+	}
+}
+
 // The same gap record on a store that is not checkpoint-started is not a reason to hold its observer back: such a root has no reconstruction to
 // wait for, and it has always observed past the rounds a recovery install jumped over (review #1591b R2-P1).
 func TestAnOrdinaryRootIsNotHeldBackByAJump(t *testing.T) {
@@ -188,7 +239,7 @@ func TestAnOrdinaryRootIsNotHeldBackByAJump(t *testing.T) {
 	require.Equal(t, []ObservationInput{observation(2, 60), observation(2, 61)}, pending)
 }
 
-// A gap keeps the epoch it started in, once, and the record read back from disk names it// A gap keeps the epoch it started in, once, and the record read back from disk names it: it is the only way a later install can name the
+// A gap keeps the epoch it started in, once, and the record read back from disk names it: it is the only way a later install can name the
 // first round it owes.
 func TestTheRecordedGapKeepsTheEpochItStartedIn(t *testing.T) {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))

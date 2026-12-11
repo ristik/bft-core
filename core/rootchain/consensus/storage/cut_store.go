@@ -261,11 +261,55 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		if err := writeBlockTx(tx, block, data, true); err != nil {
 			return err
 		}
-		if below == 0 {
-			return nil
+		if below != 0 {
+			if err := mergeReplayGapTx(tx, belowEpoch, below, block.GetRound()); err != nil {
+				return err
+			}
 		}
-		return mergeReplayGapTx(tx, belowEpoch, below, block.GetRound())
+		return oweSkippedObservationsTx(tx, reach, obs)
 	})
+}
+
+// oweSkippedObservationsTx extends the gap over the observations a gated store did not queue (appendObservationsTx): those rounds are owed to
+// the observer exactly like the ones a jump passed over, and only a reconstruction stages them. Without this the gate would be released once
+// the reconstruction reached the last jump's round, and the observer would step from there to the next queued commit, over the rounds committed
+// while it was gated: they would land in the history only, and the duty would call a broken run complete.
+func oweSkippedObservationsTx(tx *bbolt.Tx, reach obsReach, obs []ObservationInput) error {
+	var last *ObservationInput
+	for i := range obs {
+		if reach.above(obs[i]) && (last == nil || obs[i].RootEpoch > last.RootEpoch ||
+			obs[i].RootEpoch == last.RootEpoch && obs[i].RootRound > last.RootRound) {
+			last = &obs[i]
+		}
+	}
+	if last == nil {
+		return nil
+	}
+	b := tx.Bucket(bucketSafety)
+	if b == nil {
+		return errNoSafetyBucket
+	}
+	raw := b.Get(replayPositionKey)
+	if raw == nil {
+		return nil // gated means a gap is recorded; nothing to extend otherwise
+	}
+	gap, err := decodeReplayGap(raw)
+	if err != nil || gap == nil {
+		return err
+	}
+	roundEpoch := gap.RoundEpoch
+	if roundEpoch == 0 {
+		roundEpoch = gap.BelowEpoch
+	}
+	if last.RootEpoch < roundEpoch || last.RootEpoch == roundEpoch && last.RootRound <= gap.Round {
+		return nil
+	}
+	gap.Round, gap.RoundEpoch = last.RootRound, last.RootEpoch
+	encoded, err := basetypes.Cbor.Marshal(gap)
+	if err != nil {
+		return err
+	}
+	return b.Put(replayPositionKey, encoded)
 }
 
 var (
