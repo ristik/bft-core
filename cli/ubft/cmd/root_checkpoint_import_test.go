@@ -452,39 +452,51 @@ func TestRootCheckpointImportRefusesAnObservationWithItsOwnParentOrTime(t *testi
 	}
 }
 
-// Across an earlier activation, the archive's part of the old epoch is accepted up to that activation's H; what follows H in the old epoch
-// (its outgoing tail) has no authenticated end and is withheld, never staged, while the anchored observations are staged.
-func TestVerifyReplayAgainstChainWithholdsAnOldEpochsTail(t *testing.T) {
+// Across an earlier activation, the archive's part of the old epoch is accepted up to that activation's sealed snapshot S_1; what follows S_1
+// in the old epoch (its outgoing tail) has no authenticated end and is never staged. With S_1 staged the tail is frozen (it repeats S_1's
+// state): reported apart from, and never merged with, the ranges the import could not prove, which stay withheld.
+func TestVerifyReplayAgainstChainFreezesAnOldEpochsTail(t *testing.T) {
 	obs := func(epoch, round, parent uint64) storage.ObservationInput {
 		o := storage.ObservationInput{RootEpoch: epoch, RootRound: round, ParentRound: parent, RootUCTime: 1000 + round,
 			BlockHash: [32]byte{byte(epoch), byte(round)}, StateRoot: [32]byte{byte(epoch), byte(round), 0x5a}, ShardRound: round}
 		o.QC = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{Epoch: epoch, RoundNumber: round, ParentRoundNumber: parent, Timestamp: o.RootUCTime}}
 		return o
 	}
-	h1, b := obs(1, 12, 11), obs(2, 21, 20)
-	set := []storage.ObservationInput{obs(1, 11, 10), h1, obs(1, 13, 12), obs(1, 14, 13), obs(2, 20, 19), b}
+	s1, b := obs(1, 12, 11), obs(2, 21, 20)
+	set := []storage.ObservationInput{obs(1, 11, 10), s1, obs(1, 13, 12), obs(1, 14, 13), obs(2, 20, 19), b}
 	anchor := func(o storage.ObservationInput) replayAnchor {
 		return replayAnchor{ShardRound: o.ShardRound, UCTime: o.RootUCTime, ParentRound: o.ParentRound, StateRoot: o.StateRoot, BlockHash: o.BlockHash}
 	}
-	anchors := map[[2]uint64]replayAnchor{{1, 12}: anchor(h1), {2, 21}: anchor(b)}
+	anchors := map[[2]uint64]replayAnchor{{1, 12}: anchor(s1), {2, 21}: anchor(b)}
 	rng := storage.ReplayRange{Starts: map[uint64]uint64{2: 20}, Ends: map[uint64]storage.SegmentEnd{1: {Round: 12}, 2: {Round: 21}}, Final: 2}
 	verify := func(*rctypes.QuorumCert) error { return nil } // the signatures are the storage judge's tests'; here the position rules matter
-	verified, withheld, err := verifyReplayAgainstChain(anchors, rng, storage.ObservationID{Epoch: 2, Round: 21}, storage.ReplayInputs{Epoch: 2, Round: 21, Inputs: set}, verify)
+	boundary := storage.ObservationID{Epoch: 2, Round: 21}
+	verified, withheld, frozen, err := verifyReplayAgainstChain(anchors, rng, boundary, storage.ReplayInputs{Epoch: 2, Round: 21, Inputs: set}, verify)
 	require.NoError(t, err)
-	require.Equal(t, []storage.ObservationInput{h1, b}, verified)
+	require.Equal(t, []storage.ObservationInput{s1, b}, verified)
+	require.Equal(t, []storage.UnverifiedReplay{{FromEpoch: 1, FromRound: 13, ToEpoch: 1, ToRound: 19, Count: 2}}, frozen, "S_1 is staged: its tail is frozen")
 	require.NotNil(t, withheld)
-	require.Equal(t, 4, withheld.Count, "11 and 20 have no anchor, 13 and 14 are the tail")
+	require.Equal(t, 2, withheld.Count, "11 and 20 carry no per-round proof: withheld, not merged with the tail")
 	require.Equal(t, []uint64{1, 11, 2, 20}, []uint64{withheld.FromEpoch, withheld.FromRound, withheld.ToEpoch, withheld.ToRound})
 
 	// the tail is a gap of the range even where the archive supplies none of it
-	_, withheld, err = verifyReplayAgainstChain(anchors, rng, storage.ObservationID{Epoch: 2, Round: 21},
-		storage.ReplayInputs{Epoch: 2, Round: 21, Inputs: []storage.ObservationInput{h1, obs(2, 20, 19), b}}, verify)
+	_, withheld, frozen, err = verifyReplayAgainstChain(anchors, rng, boundary,
+		storage.ReplayInputs{Epoch: 2, Round: 21, Inputs: []storage.ObservationInput{s1, obs(2, 20, 19), b}}, verify)
 	require.NoError(t, err)
-	require.Equal(t, []uint64{1, 13, 2, 20}, []uint64{withheld.FromEpoch, withheld.FromRound, withheld.ToEpoch, withheld.ToRound})
-	require.Equal(t, 1, withheld.Count, "20 has no anchor; the gap supplied nothing")
+	require.Equal(t, []storage.UnverifiedReplay{{FromEpoch: 1, FromRound: 13, ToEpoch: 1, ToRound: 19}}, frozen)
+	require.Equal(t, 1, withheld.Count, "20 has no anchor")
+
+	// without S_1 accounted for (no authenticated content for it, so it is not staged) the tail is not frozen: it is withheld and blocks
+	unanchored := map[[2]uint64]replayAnchor{{2, 21}: anchor(b)}
+	verified, withheld, frozen, err = verifyReplayAgainstChain(unanchored, rng, boundary, storage.ReplayInputs{Epoch: 2, Round: 21, Inputs: set}, verify)
+	require.NoError(t, err)
+	require.Equal(t, []storage.ObservationInput{b}, verified)
+	require.Empty(t, frozen)
+	require.Equal(t, []uint64{1, 11, 2, 20}, []uint64{withheld.FromEpoch, withheld.FromRound, withheld.ToEpoch, withheld.ToRound})
+	require.Equal(t, 5, withheld.Count, "11, 12 and 20 without proof, and the two tail observations")
 
 	// an old segment that stops before its sealed snapshot is short of its committed end, even at the snapshot's parent
-	_, _, err = verifyReplayAgainstChain(anchors, rng, storage.ObservationID{Epoch: 2, Round: 21},
+	_, _, _, err = verifyReplayAgainstChain(anchors, rng, boundary,
 		storage.ReplayInputs{Epoch: 2, Round: 21, Inputs: []storage.ObservationInput{obs(1, 10, 9), obs(1, 11, 10), obs(2, 20, 19), b}}, verify)
 	require.ErrorIs(t, err, storage.ErrReplayGap)
 }

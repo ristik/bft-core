@@ -253,7 +253,7 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 	if gap := x.CheckpointReplayGap(); gap != nil && vr.Gap == nil {
 		vr.Gap = gap
 	}
-	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 {
+	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 && len(vr.Backlog.FrozenTails) == 0 && !vr.Backlog.Legacy {
 		vr.Backlog = replayStatusOf(x)
 	}
 	report.Duties = []DutyStatus{records, VRDuty(control.VR, vr), CustodyDutyAt(control.Pos, records, custody, head, headKnown)}
@@ -463,6 +463,11 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 		status.Missing = &DutyRange{From: u.FromRound, To: u.ToRound}
 		status.Detail += fmt.Sprintf("; %d observations between (%d,%d) and (%d,%d) carry no per-round proof yet", u.Count, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
 		return status
+	}
+	// An old epoch's tail after its accounted sealed snapshot repeats that snapshot's shard state (the committed handoff suffix): it can
+	// neither create a publication nor hide a witness, so it is reported and does not keep the duty outstanding.
+	for _, f := range obs.Backlog.FrozenTails {
+		status.Detail += fmt.Sprintf("; epoch %d's frozen tail [%d,%d] after its sealed snapshot is not replayed", f.FromEpoch, f.FromRound, f.ToRound)
 	}
 	return status
 }

@@ -407,7 +407,7 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 				rng.Starts[o.RootEpoch] = tb.GetEpochStart()
 			}
 		}
-		verified, withheld, err := verifyReplayAgainstChain(anchors, rng, boundary, *inputs.replay, func(qc *rctypes.QuorumCert) error { return qc.VerifyWith(tbs) })
+		verified, withheld, frozen, err := verifyReplayAgainstChain(anchors, rng, boundary, *inputs.replay, func(qc *rctypes.QuorumCert) error { return qc.VerifyWith(tbs) })
 		if err != nil {
 			return [32]byte{}, err
 		}
@@ -421,6 +421,12 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 				return [32]byte{}, fmt.Errorf("staging the duty replay inputs: %w", err)
 			}
 			log.Info("staged the duty replay inputs", "count", staged, "of", len(inputs.replay.Inputs))
+		}
+		// an old epoch's tail after its staged sealed snapshot repeats that snapshot's state: reported, not outstanding
+		for _, f := range frozen {
+			if err := rootDB.MarkFrozenTail(f); err != nil {
+				return [32]byte{}, fmt.Errorf("recording a frozen epoch tail: %w", err)
+			}
 		}
 		if withheld != nil {
 			if err := rootDB.MarkUnverifiedReplay(*withheld); err != nil {
@@ -461,26 +467,27 @@ type replayAnchor struct {
 // Before any of that, the set has to be the committed chain over its range (storage.JudgeReplayRange): every observation's position,
 // parent and time are certified by its own block's certificate under its epoch's committee, each epoch the set enters begins at the epoch's
 // anchor, each epoch's part contains the committed end its activation's sealed snapshot authenticates (the boundary for the last), and
-// nothing follows the boundary. An old epoch's outgoing tail, past its sealed snapshot, has no authenticated end: it is withheld, as a gap
-// of the range even where the archive supplied none of it.
+// nothing follows the boundary. An old epoch's outgoing tail, past its sealed snapshot, has no authenticated end and is never staged: it is a
+// gap of the range even where the archive supplied none of it, frozen (reported, not outstanding) when its snapshot is staged, withheld
+// otherwise.
 func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, rng storage.ReplayRange, boundary storage.ObservationID, set storage.ReplayInputs,
 	verify func(*rctypes.QuorumCert) error,
-) (verified []storage.ObservationInput, withheld *storage.UnverifiedReplay, err error) {
+) (verified []storage.ObservationInput, withheld *storage.UnverifiedReplay, frozen []storage.UnverifiedReplay, err error) {
 	if len(set.Inputs) == 0 {
-		return nil, nil, fmt.Errorf("%w: no inputs", storage.ErrReplayBounds)
+		return nil, nil, nil, fmt.Errorf("%w: no inputs", storage.ErrReplayBounds)
 	}
 	if boundary.Epoch == 0 {
-		return nil, nil, fmt.Errorf("%w: no authenticated snapshot names the boundary", checkpoint.ErrConflict)
+		return nil, nil, nil, fmt.Errorf("%w: no authenticated snapshot names the boundary", checkpoint.ErrConflict)
 	}
 	for _, o := range set.Inputs {
 		if o.RootEpoch > boundary.Epoch || (o.RootEpoch == boundary.Epoch && o.RootRound > boundary.Round) {
-			return nil, nil, fmt.Errorf("%w: observation (%d,%d) is after the boundary (%d,%d)", checkpoint.ErrConflict,
+			return nil, nil, nil, fmt.Errorf("%w: observation (%d,%d) is after the boundary (%d,%d)", checkpoint.ErrConflict,
 				o.RootEpoch, o.RootRound, boundary.Epoch, boundary.Round)
 		}
 	}
 	_, gaps, err := storage.JudgeReplayRange(set.Inputs, verify, rng)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", checkpoint.ErrConflict, err)
+		return nil, nil, nil, fmt.Errorf("%w: %w", checkpoint.ErrConflict, err)
 	}
 	// withheld is one covering range: the earliest and the latest position anything withheld names
 	withhold := func(u storage.UnverifiedReplay) {
@@ -504,9 +511,6 @@ func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, rng storage.Re
 		}
 		return false
 	}
-	for _, g := range gaps {
-		withhold(g)
-	}
 	seen := make(map[[32]byte]storage.ObservationInput, len(set.Inputs))
 	for i, o := range set.Inputs {
 		at := [2]uint64{o.RootEpoch, o.RootRound}
@@ -517,13 +521,13 @@ func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, rng storage.Re
 		// block was seen before: a repeat at an anchored position is held to the same evidence as its first occurrence.
 		if anchor, ok := anchors[at]; ok {
 			if anchor.StateRoot != o.StateRoot || anchor.BlockHash != o.BlockHash || anchor.ShardRound != o.ShardRound {
-				return nil, nil, fmt.Errorf("%w: observation (%d,%d) says block %x at state %x, the certified snapshot says block %x at state %x",
+				return nil, nil, nil, fmt.Errorf("%w: observation (%d,%d) says block %x at state %x, the certified snapshot says block %x at state %x",
 					checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.BlockHash, o.StateRoot, anchor.BlockHash, anchor.StateRoot)
 			}
 			// The rest of the queued record comes from the same authenticated block: the observer reads the parent round to establish
 			// continuity and stores the commit time as the publication time, so neither may be the archive's own word.
 			if o.ParentRound != anchor.ParentRound || o.RootUCTime != anchor.UCTime {
-				return nil, nil, fmt.Errorf("%w: observation (%d,%d) says it follows round %d at time %d, the certified snapshot says %d at %d",
+				return nil, nil, nil, fmt.Errorf("%w: observation (%d,%d) says it follows round %d at time %d, the certified snapshot says %d at %d",
 					checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.ParentRound, o.RootUCTime, anchor.ParentRound, anchor.UCTime)
 			}
 			verified = append(verified, o)
@@ -533,7 +537,7 @@ func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, rng storage.Re
 		// A repeat is the same certified block: same state root, same shard round, same identity. Its root commit time is not part of it.
 		if prev, ok := seen[o.BlockHash]; ok {
 			if prev.StateRoot != o.StateRoot || prev.ShardRound != o.ShardRound {
-				return nil, nil, fmt.Errorf("%w: block %x is observed at (%d,%d) and again at (%d,%d) with another state root or shard round",
+				return nil, nil, nil, fmt.Errorf("%w: block %x is observed at (%d,%d) and again at (%d,%d) with another state root or shard round",
 					checkpoint.ErrConflict, o.BlockHash, prev.RootEpoch, prev.RootRound, o.RootEpoch, o.RootRound)
 			}
 			continue
@@ -545,16 +549,29 @@ func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, rng storage.Re
 		prev := set.Inputs[i-1]
 		// The set's own order: root commit time never runs backwards, and a new block is a later shard round than the one it replaces.
 		if o.RootUCTime < prev.RootUCTime {
-			return nil, nil, fmt.Errorf("%w: (%d,%d) is observed at %d, after %d", checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.RootUCTime, prev.RootUCTime)
+			return nil, nil, nil, fmt.Errorf("%w: (%d,%d) is observed at %d, after %d", checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.RootUCTime, prev.RootUCTime)
 		}
 		if o.BlockHash != prev.BlockHash && o.ShardRound <= prev.ShardRound {
-			return nil, nil, fmt.Errorf("%w: (%d,%d) names a new block at shard round %d, after %d", checkpoint.ErrConflict,
+			return nil, nil, nil, fmt.Errorf("%w: (%d,%d) names a new block at shard round %d, after %d", checkpoint.ErrConflict,
 				o.RootEpoch, o.RootRound, o.ShardRound, prev.ShardRound)
+		}
+	}
+	// An old epoch's tail is frozen when the snapshot it follows is staged (the observer accounts for it): every legal block after it repeats
+	// its shard state. Otherwise it is withheld like any range the import could not prove, kept apart from the frozen ones.
+	staged := map[[2]uint64]bool{}
+	for _, o := range verified {
+		staged[[2]uint64{o.RootEpoch, o.RootRound}] = true
+	}
+	for _, g := range gaps {
+		if staged[[2]uint64{g.After.Epoch, g.After.Round}] {
+			frozen = append(frozen, g.UnverifiedReplay)
+		} else {
+			withhold(g.UnverifiedReplay)
 		}
 	}
 	// The end of the set is the boundary's position itself (JudgeReplayRange), not a state the boundary's record follows: a quiet shard
 	// repeats one state across rounds, so a state match would let the set stop early.
-	return verified, withheld, nil
+	return verified, withheld, frozen, nil
 }
 
 func installRootArchiveActivations(ctx context.Context, root *os.Root, inputs rootCheckpointInputs, rt *q3active.Runtime, cm *consensus.ConsensusManager,

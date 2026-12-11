@@ -12,6 +12,7 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
+	"go.etcd.io/bbolt"
 
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -140,12 +141,14 @@ func TestReplayRangeFollowsTheParentLinksOverTimeoutRounds(t *testing.T) {
 	accepted, tails, err := JudgeReplayRange(chain, verifierOf(e1, e2), rng)
 	require.NoError(t, err)
 	require.Equal(t, []uint64{520, 521, 524, 525, 530, 531, 532}, observedRounds(accepted))
-	require.Equal(t, []UnverifiedReplay{{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529, Count: 1}}, tails, "the tail, to the next epoch's anchor")
+	require.Equal(t, []ReplayGap{{UnverifiedReplay: UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529, Count: 1},
+		After: ObservationID{Epoch: 1, Round: 525}}}, tails, "the tail after S_1, to the next epoch's anchor")
 
 	// the gap is the range's, not the source's: a source that supplies none of the tail leaves the same gap
 	_, quiet, err := JudgeReplayRange(without(chain, 526), verifierOf(e1, e2), rng)
 	require.NoError(t, err)
-	require.Equal(t, []UnverifiedReplay{{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529}}, quiet)
+	require.Equal(t, []ReplayGap{{UnverifiedReplay: UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529},
+		After: ObservationID{Epoch: 1, Round: 525}}}, quiet)
 
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
 	require.NoError(t, err)
@@ -339,23 +342,82 @@ func TestObservationPositionNeedsItsOwnBlocksCertificate(t *testing.T) {
 	require.ErrorIs(t, VerifyObservationPosition(untimed, verifierOf(e1)), ErrObservationPosition)
 }
 
-// A store whose foreign replay an older binary staged (no replay format mark) is legacy: its observer consumed unjudged history, so the VR
-// duty is not reported complete, whatever source it established. A range-derived gap with nothing supplied in it is still a gap to record.
-func TestLegacyReplayKeepsTheVRDutyMissing(t *testing.T) {
+// A store an older binary replayed into (foreign replay without the format mark) is legacy: no later replay transaction may write to it, so
+// nothing stamps it and clears the classification while its unjudged cursor and sources stay; its VR duty is Missing.
+func TestLegacyStoreRefusesForeignReplayAndIsNeverStamped(t *testing.T) {
+	_, _, chain, _ := contiguityChain(t)
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	require.False(t, db.ReplayFormatMarked())
-	require.NoError(t, db.MarkUnverifiedReplay(UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529}))
-	require.True(t, db.ReplayFormatMarked(), "a range judged by this binary is marked with it")
-	require.Error(t, db.MarkUnverifiedReplay(UnverifiedReplay{FromEpoch: 1, FromRound: 9, ToEpoch: 1, ToRound: 8}))
+	require.False(t, db.ReplayLegacy(), "a fresh store")
+	raw, err := types.Cbor.Marshal(UnverifiedReplay{FromEpoch: 1, FromRound: 2, ToEpoch: 1, ToRound: 3, Count: 2})
+	require.NoError(t, err)
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketMetadata).Put(keyUnverifiedReplay, raw) }), "what an older binary left")
+	require.True(t, db.ReplayLegacy())
+
+	_, err = db.StageObservations(chain[:2])
+	require.ErrorIs(t, err, ErrLegacyReplay)
+	require.ErrorIs(t, db.MarkUnverifiedReplay(UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529}), ErrLegacyReplay)
+	require.ErrorIs(t, db.MarkFrozenTail(UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529}), ErrLegacyReplay)
+	require.True(t, db.ReplayLegacy(), "never stamped")
+	pending, _, err := db.PendingObservations(8)
+	require.NoError(t, err)
+	require.Empty(t, pending, "nothing staged")
 
 	vr, err := rootregistry.RootState{Backoff: vrBackoffOf(), Acknowledged: [32]byte{0x01}}.Encode()
 	require.NoError(t, err)
-	settled := &VRObservation{Source: &VRSource{Result: [32]byte{0x03}, AnchorRound: 41}}
-	require.Equal(t, DutyReconstructed, VRDuty(vr, settled).State)
-	settled.Backlog.Legacy = true
-	got := VRDuty(vr, settled)
+	got := VRDuty(vr, &VRObservation{Source: &VRSource{Result: [32]byte{0x03}, AnchorRound: 41}, Backlog: ReplayStatus{Legacy: true}})
 	require.Equal(t, DutyMissing, got.State)
 	require.Contains(t, got.Detail, "re-import into a fresh store")
+
+	fresh, err := NewBoltStorage(filepath.Join(t.TempDir(), "fresh.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, fresh.Close()) })
+	require.NoError(t, fresh.MarkUnverifiedReplay(UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529}), "a range with nothing supplied")
+	require.NoError(t, fresh.MarkFrozenTail(UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529}))
+	require.NoError(t, fresh.MarkFrozenTail(UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529}), "idempotent")
+	tails, err := fresh.FrozenTails()
+	require.NoError(t, err)
+	require.Len(t, tails, 1)
+	require.False(t, fresh.ReplayLegacy())
+	require.Error(t, fresh.MarkUnverifiedReplay(UnverifiedReplay{FromEpoch: 1, FromRound: 9, ToEpoch: 1, ToRound: 8}))
+}
+
+// An old epoch's tail after its accounted sealed snapshot is frozen: it repeats the snapshot's shard state, so it is reported and the VR
+// duty can still reach Reconstructed over it, an open intent included. A withheld range (a tail whose snapshot is not accounted for, or
+// a range without per-round proof), a missing or mismatched source and an owed witness still keep the duty outstanding.
+func TestFrozenTailDoesNotBlockTheVRDuty(t *testing.T) {
+	openBackoff := vrBackoffOf()
+	openBackoff.LastView = 1
+	vr, err := rootregistry.RootState{Backoff: openBackoff, Acknowledged: [32]byte{0x01}, OpenUCTime: 900,
+		StagedBody: [32]byte{0x02}, StagedResult: [32]byte{0x03}}.Encode()
+	require.NoError(t, err)
+	tail := UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529}
+	source := func() *VRSource { return &VRSource{Result: [32]byte{0x03}, AnchorRound: 41} }
+
+	got := VRDuty(vr, &VRObservation{Source: source(), Backlog: ReplayStatus{FrozenTails: []UnverifiedReplay{tail}}})
+	require.Equal(t, DutyReconstructed, got.State, got.Detail)
+	require.Contains(t, got.Detail, "frozen tail [526,529]")
+
+	got = VRDuty(vr, &VRObservation{Source: source(), Backlog: ReplayStatus{Unverified: []UnverifiedReplay{tail}}})
+	require.Equal(t, DutyBackfilling, got.State, "a tail whose snapshot is not accounted for is withheld, and blocks")
+	got = VRDuty(vr, &VRObservation{Source: source(), Backlog: ReplayStatus{Unverified: []UnverifiedReplay{{FromEpoch: 1, FromRound: 2, ToEpoch: 1, ToRound: 3, Count: 2}},
+		FrozenTails: []UnverifiedReplay{tail}}})
+	require.Equal(t, DutyBackfilling, got.State, "a missing-proof range blocks whatever tails are frozen")
+	got = VRDuty(vr, &VRObservation{Backlog: ReplayStatus{FrozenTails: []UnverifiedReplay{tail}}})
+	require.Equal(t, DutyMissing, got.State, "a missing source still blocks")
+	got = VRDuty(vr, &VRObservation{Source: &VRSource{Result: [32]byte{0x09}}, Backlog: ReplayStatus{FrozenTails: []UnverifiedReplay{tail}}})
+	require.Equal(t, DutyMissing, got.State, "a mismatched source still blocks")
+}
+
+// A range that crosses from the follower's own position straight into the next epoch still names the rest of that position's epoch as a
+// tail, from the trusted bounds, after the position it continues from.
+func TestReplayRangeCrossingFromBelowNamesTheTail(t *testing.T) {
+	e1, e2, chain, rng := contiguityChain(t)
+	r := rng
+	r.Below = &ObservationID{Epoch: 1, Round: 525}
+	_, gaps, err := JudgeReplayRange(chain[5:], verifierOf(e1, e2), r)
+	require.NoError(t, err)
+	require.Equal(t, []ReplayGap{{UnverifiedReplay: UnverifiedReplay{FromEpoch: 1, FromRound: 526, ToEpoch: 1, ToRound: 529},
+		After: ObservationID{Epoch: 1, Round: 525}}}, gaps)
 }
