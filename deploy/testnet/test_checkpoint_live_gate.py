@@ -252,6 +252,80 @@ class CrashAtActivation(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][:3], ['docker', 'kill', 'tn-test-root4-replacement'])
 
 
+class ReferenceVotes(unittest.TestCase):
+    """cp-reference's vote check: a bounded wait on the replacement's own status, failing with the status's own reason."""
+
+    class Strict(FakeRun):
+        def expect(self, ok, what, detail=''):
+            if not ok:
+                raise AssertionError(f'{what}: {detail}')
+            super().expect(ok, what, detail)
+
+    def status(self, voting, missing='duties', detail=''):
+        return {'epoch': 4, 'round': 1700, 'voting': {'voting': voting, 'missing': missing, 'detail': detail, 'state': 'active'}}
+
+    def test_a_voting_status_is_returned(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        g.r = self.Strict()
+        g.checkpoint_status = lambda port: self.status(True, missing=None)
+        self.assertEqual(g.wait_voting(0)['voting']['voting'], True)
+
+    def test_a_closed_status_fails_with_the_status_s_reason(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        g.r = self.Strict()
+        g.checkpoint_status = lambda port: self.status(False, missing='duties',
+                                                      detail='vr: missing: acknowledged result 0xab; the open intent\'s first certified '
+                                                             'publication is not established')
+        with self.assertRaisesRegex(AssertionError, 'first certified publication'):
+            g.wait_voting(0)
+
+    def test_no_status_at_all_fails_the_stage(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        g.r = self.Strict()
+        g.checkpoint_status = lambda port: None
+        with self.assertRaisesRegex(AssertionError, 'no status'):
+            g.wait_voting(0)
+
+
+class WaitSigned(unittest.TestCase):
+    """A timed-out vote wait records the replacement's own status: why it was not voting is the evidence the stage exists to produce."""
+
+    class Wait:
+        def __init__(self, outcome):
+            self.outcome = outcome
+
+        def wait(self, what, probe, seconds, every=1):
+            if isinstance(self.outcome, Exception):
+                raise self.outcome
+            return self.outcome
+
+    def test_a_timeout_writes_the_status_and_reraises(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        g.r = self.Wait(RuntimeError('not within 900 s (last: None)'))
+        g.r.scrub = lambda text, tail=False: text
+        g.logs = lambda name, since=None: 'the replacement\'s log'
+        g.container = lambda role: f'tn-test-root4-{role}'
+        g.checkpoint_status = lambda port: {'epoch': 8, 'round': 1900,
+                                            'voting': {'voting': False, 'missing': 'duties', 'detail': 'vr: missing: …'}}
+        with self.assertRaisesRegex(RuntimeError, 'not within 900 s'):
+            g.wait_signed('a committed certificate carries the returning signer', 1)
+        written = json.loads((g.ev / 'status-at-timeout.json').read_text())
+        self.assertEqual(written['voting']['missing'], 'duties')
+        self.assertIn('log', (g.ev / 'replacement-at-timeout.log').read_text())
+
+    def test_a_signature_returns_without_writing_anything(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        g.r = self.Wait((4, 1739))
+        g.checkpoint_status = lambda port: self.fail('no status read on the happy path')
+        self.assertEqual(g.wait_signed('a committed certificate', 1), (4, 1739))
+        self.assertFalse((g.ev / 'status-at-timeout.json').exists())
+
+
 class QualificationBuild(unittest.TestCase):
     """The allowlist comes from the package build: the harness checks it and mounts nothing of its own."""
 

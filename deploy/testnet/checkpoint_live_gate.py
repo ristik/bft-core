@@ -83,6 +83,10 @@ REFERENCE_TOLERANCE = 2
 # ... and a sample is only a bracket when the status and both incumbent reads agree on the epoch, so cp-reference also needs a count: a
 # replacement stuck in an epoch the incumbents left yields no bracket at all, and one usable sample out of ten must not pass the stage.
 REFERENCE_MIN_SAMPLES = 7
+# cp-reference's vote check is a bounded wait on the replacement's own status, not one instant of the ten samples: the status's `voting` is a
+# readiness indicator, and a stage must not call it closed on a single reading, but a replacement that stays closed for this long has stopped
+# voting (run 5 before #1597's merge: `vr: missing … the open intent's first certified publication is not established`, for 20 minutes).
+REFERENCE_VOTE_SECONDS = 300
 # the build under test is expected to lack --checkpoint-suffix-source (integration before the suffix-backfill work): the returning stage then
 # fails on the missing reconstruction, as the product gap, and a build that does have the flag fails the run as mislabelled.
 PRE_BACKFILL = os.environ.get('CHECKPOINT_LIVE_PRE_BACKFILL') == '1'
@@ -221,11 +225,19 @@ class LiveGate:
         return best, signed
 
     def wait_signed(self, what, seconds, after=None):
-        """The first committed certificate (above `after`) that carries the returning signer's signature, as an incumbent serves it."""
+        """The first committed certificate (above `after`) that carries the returning signer's signature, as an incumbent serves it. A timeout
+        records the replacement's own status first: why it was not voting is the evidence, and a failed wait used to leave none."""
         def probe():
             at, signed = self.chain_position()
             return at if signed and at and (after is None or at > after) else None
-        return self.r.wait(what, probe, seconds, every=2)
+        try:
+            return self.r.wait(what, probe, seconds, every=2)
+        except Exception:
+            status = self.checkpoint_status(8002)
+            if status:
+                (self.ev / 'status-at-timeout.json').write_text(json.dumps(status, indent=1) + '\n')
+            (self.ev / 'replacement-at-timeout.log').write_text(self.r.scrub(self.logs(self.container('replacement')), True))
+            raise
 
     def wait_epoch_after(self, epoch, seconds):
         def probe():
@@ -699,6 +711,20 @@ class LiveGate:
         later = self.wait_epoch_after(signed[0], 1500)
         r.expect(True, 'the next epoch change completes (no lockup)', f'epoch {later[0]} round {later[1]}')
 
+    def wait_voting(self, seconds):
+        """The replacement's own status saying it votes now, within `seconds`; the stage fails with the status's own reason if it does not.
+        (cp-reference's position check samples the status ten times; the vote is not one of those instants.)"""
+        deadline = time.time() + seconds
+        while True:
+            status = self.checkpoint_status(8002)
+            voting = (status or {}).get('voting') or {}
+            if voting.get('voting') is True:
+                return status
+            if time.time() > deadline or not status:
+                self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
+                              f'missing {voting.get("missing")!r}: {voting.get("detail")}' if status else 'no status from the operator listener')
+            time.sleep(3)
+
     def reference(self):
         """The checkpoint-started replacement against the full-replay incumbents: the same committed position, the replacement's duties all
         reconstructed at that position, and whether it reached it contiguously or by recovery jumps."""
@@ -715,7 +741,7 @@ class LiveGate:
                             'incumbentsBefore': list(before) if before else None, 'incumbentsAfter': list(after) if after else None,
                             'signed': signed, 'contiguousRound': status.get('contiguousRound'), 'recoveryJumps': status.get('recoveryJumps'),
                             'duties': [(d.get('Kind'), d.get('State')) for d in ((status.get('duties') or {}).get('Duties') or [])],
-                            'voting': (status.get('voting') or {}).get('voting')})
+                            'voting': status.get('voting')})
             time.sleep(6)
         (self.ev / 'reference.json').write_text(json.dumps(samples, indent=1) + '\n')
         last = samples[-1]
@@ -723,7 +749,12 @@ class LiveGate:
         r.expect(ok, 'the replacement holds the incumbents\' committed position (full-replay reference)', detail)
         r.expect(bool(last['duties']) and all(state == 'reconstructed' for _, state in last['duties']), 'every duty is reconstructed at the head',
                  json.dumps(last['duties']))
-        r.expect(last['voting'] is True and any(s['signed'] for s in samples), 'the replacement votes', json.dumps(last))
+        voted = self.wait_voting(REFERENCE_VOTE_SECONDS)
+        (self.ev / 'reference-vote.json').write_text(json.dumps(voted, indent=1) + '\n')
+        r.expect(any(s['signed'] for s in samples), 'a committed certificate in the samples carries the replacement\'s signature',
+                 f'{sum(1 for s in samples if s["signed"])} of {len(samples)}')
+        r.expect(True, 'the replacement votes', f'{json.dumps((voted.get("voting") or {}).get("missing"))} missing, '
+                 f'{(voted.get("voting") or {}).get("state")} at epoch {voted.get("epoch")} round {voted.get("round")}')
         r.expect(True, 'how the replacement reached the head', f'contiguous to round {last["contiguousRound"]}, {last["recoveryJumps"]} recovery jumps')
 
 
