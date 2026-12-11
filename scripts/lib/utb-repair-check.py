@@ -12,7 +12,15 @@ if not st: raise SystemExit("no catch-up started after the restart")
 first = lines[st[0]]["from"]
 if any(l["msg"] == "dropping an invalid trust-base update" for l in lines): raise SystemExit("the aggregator dropped an invalid trust-base update")
 pages = [l for l in lines[st[0]:] if l["msg"] == "trust-base catch-up page" and l.get("status") == "OK" and l.get("entries", 0) >= 1]
-if not pages: raise SystemExit("no OK catch-up page with entries from a root after the catch-up started")
+if not pages:
+    # A catch-up whose pages are all empty or refused has nothing to add. When every page was answered OK and a certification response had already appended entries,
+    # the response won the race (the history is served up to its tip, so the roots have nothing newer): the same lost race as below, and the one the U3b retry keys on.
+    # A page that was refused or errored is a finding, not a lost race.
+    refused = [l for l in lines[st[0]:] if l["msg"] == "trust-base catch-up page" and l.get("status") != "OK"]
+    raced = any(l["msg"] == "trust-base entries appended from certification response" for l in lines)
+    if raced and not refused:
+        raise SystemExit("no OK catch-up page with entries from a root after the catch-up started (a response raised the tip first: no successful catch-up raised the tip)")
+    raise SystemExit("no OK catch-up page with entries from a root after the catch-up started")
 
 seen = first - 1  # the tip held at the restart
 raising, tip, by_catchup, by_response = [], 0, 0, 0
