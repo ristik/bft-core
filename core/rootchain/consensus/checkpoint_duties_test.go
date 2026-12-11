@@ -137,3 +137,25 @@ func TestDutyDeriverKickDerivesAheadOfTheAsk(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	require.EqualValues(t, 1, h.derived.Load(), "a kick at a head whose complete result is cached derives nothing")
 }
+
+// Review r4 P3: a construction does not change the caller's custody option, so a second construction from it gets its own deriver.
+func TestCustodyOptionIsNotChangedByAConstruction(t *testing.T) {
+	opts := []Option{WithCheckpointCustody(CheckpointCustody{})}
+	first, err := LoadConf(opts)
+	require.NoError(t, err)
+	custody, duties := custodyOf(first.Custody, func() *ConsensusManager { return nil })
+	require.NotNil(t, duties)
+	require.Same(t, duties, custody.Duties)
+	again, err := LoadConf(opts)
+	require.NoError(t, err)
+	require.Nil(t, again.Custody.Duties, "the option still names no duties")
+	_, other := custodyOf(again.Custody, func() *ConsensusManager { return nil })
+	require.NotSame(t, duties, other, "a second construction gets its own deriver")
+
+	own := dutiesFunc(func(uint64, uint64) error { return nil })
+	withOwn, err := LoadConf([]Option{WithCheckpointCustody(CheckpointCustody{Duties: own})})
+	require.NoError(t, err)
+	custody, duties = custodyOf(withOwn.Custody, func() *ConsensusManager { return nil })
+	require.Nil(t, duties, "a test's own duties are kept")
+	require.NotNil(t, custody.Duties)
+}

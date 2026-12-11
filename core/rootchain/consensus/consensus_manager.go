@@ -506,13 +506,8 @@ func NewConsensusManager(
 	var voting *votingGate
 	var duties *dutyDeriver
 	if optional.Custody != nil {
-		// a copy: the caller's option is not this manager's to change (a second construction from it gets its own deriver)
-		custody := *optional.Custody
-		if custody.Duties == nil {
-			// the duties are this root's own reconstruction (PR 2), derived in the background per committed head
-			duties = managerDuties(func() *ConsensusManager { return manager })
-			custody.Duties = duties
-		}
+		var custody CheckpointCustody
+		custody, duties = custodyOf(optional.Custody, func() *ConsensusManager { return manager })
 		voting, signer, safetyStore, err = checkpointCustodyOf(custody, nodeID.String(), trustBase.GetNetworkID(), store, trustBaseStore,
 			optional.UTBStore, func() uint64 { return manager.InstalledRootEpoch() }, func() (uint64, uint64) { return manager.blockStore().CommittedPosition() },
 			func() *drctypes.QuorumCert { return manager.blockStore().GetHighQc() })

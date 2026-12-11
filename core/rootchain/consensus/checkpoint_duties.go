@@ -169,3 +169,16 @@ func managerDuties(manager func() *ConsensusManager) *dutyDeriver {
 	}
 	return newDutyDeriver(head, derive)
 }
+
+// custodyOf is the custody a manager signs with: a copy of the caller's option (which is not this manager's to change, so a second
+// construction from it gets its own deriver), with the manager's own duty deriver when the option names none.
+func custodyOf(option *CheckpointCustody, manager func() *ConsensusManager) (CheckpointCustody, *dutyDeriver) {
+	custody := *option
+	if custody.Duties != nil {
+		return custody, nil
+	}
+	// the duties are this root's own reconstruction (PR 2), derived in the background per committed head
+	duties := managerDuties(manager)
+	custody.Duties = duties
+	return custody, duties
+}

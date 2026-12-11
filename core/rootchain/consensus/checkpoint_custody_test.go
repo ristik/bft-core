@@ -663,6 +663,7 @@ func TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties(t *testing.T) {
 	rc := startReturningCustody(t)
 	c, fresh, log := rc.c, rc.fresh, rc.log
 	require.Nil(t, fresh.custody.Duties, "the root's own reconstruction, not a stand-in")
+	require.NotNil(t, fresh.cm.duties)
 	require.NoError(t, rc.journal.SetGate(true, rc.generation))
 	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
 	require.Eventually(t, func() bool { return log.votesIn(2) > 0 }, 20*time.Second, 20*time.Millisecond, "the returning key votes in epoch 2")
