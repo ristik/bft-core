@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
-	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
