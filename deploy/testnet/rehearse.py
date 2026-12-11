@@ -893,13 +893,25 @@ class Rehearsal:
         self.expect(not missing, 'every elected identity maps to an entity of this run', str(missing))
         return {mapping[r['stakingId']]: r['weight'] for r in rows}
 
+    def entity_node_ids(self):
+        """{entity: root node id} from each root's node-info.json, the file --node-info is given: the trust base names node ids, not entity numbers.
+        A joiner of the run is an entity too (n+1): its root node id is the one its identity file carries."""
+        ids = {i: json.loads((self.gen / f'validator{i}' / 'root' / 'node-info.json').read_text())['nodeId'] for i in range(1, self.n + 1)}
+        joiner = self.evidence / 'joiner.json'
+        if joiner.is_file() and json.loads(joiner.read_text()).get('rootNodeId'):
+            ids[self.n + 1] = json.loads(joiner.read_text())['rootNodeId']
+        return ids
+
     def next_trust_base(self, result=None):
         """The root trust base of epoch `self.target` over every entity at the weights `result` froze for them (unit weights only where no result is read:
         the pre-built file a joiner needs before the election), signed by every root."""
         work = self.gen / 'network' / 'handoff'
         work.mkdir(parents=True, exist_ok=True)
         elected = self.elected_weights(result) if result else {}
-        self.expect(not elected or set(elected) == set(range(1, self.n + 1)), 'the result elects exactly this run\'s entities', str(elected))
+        # the roots of the new epoch are this run's n validators; a joiner of the run is an entity too (n+1) and is named by the file a joiner flow
+        # builds (pos-joiner), never by this generator, which only ever holds the n roots' node-info
+        ok = set(range(1, self.n + 1)) | ({self.n + 1} if self.joiners else set())
+        self.expect(not elected or set(elected) == ok, 'the result elects exactly this run\'s entities', str(elected))
         weights = ','.join(str(elected.get(i, 1)) for i in range(1, self.n + 1))
         self.host_ubft('trust-base', 'generate', '--home', work, '--network-id', '3', '--epoch', str(self.target), '--epoch-start', str(200000 * (self.target - 1)), '--previous-trust-base', self.previous_trust_base(),
                        '--root-weights', weights, '--output-file-name', f'trust-base-epoch{self.target}.json',
@@ -959,10 +971,15 @@ class Rehearsal:
             self.expect(elected == wanted, 'the election elected exactly the genesis identities and the joiner (the pre-built trust base names them)', f'{elected} / {wanted}')
             # the pre-built file must carry the weights the result froze: a unit-weight file over a weighted result is not the successor committee
             frozen = self.elected_weights(result)
-            named = {node['nodeId']: node.get('stake', 1) for node in json.loads((work / f'trust-base-epoch{self.target}.json').read_text())['rootNodes']}
-            by_node = {self.host_ubft('node-id', '--home', self.gen / f'validator{i}' / 'root').strip().splitlines()[-1]: i for i in range(1, self.n + 1)}
-            mismatch = {i: (named[by_node[i]] if by_node.get(i) in named else None, w) for i, w in frozen.items() if named.get(by_node.get(i)) != w}
-            self.expect(not mismatch, 'the pre-built trust base carries the weights the result froze', str(mismatch))
+            file = work / f'trust-base-epoch{self.target}.json'
+            named = {node['nodeId']: node.get('stake', 1) for node in json.loads(file.read_text())['rootNodes']}
+            mismatch = trust_base_weight_mismatch(frozen, named, self.entity_node_ids())
+            # A joiner's file is made in pos-joiner, before the election, so it can only be unit weight. A stake change and a join are therefore
+            # exclusive scenarios in one run: after pos-stake-change the pre-built file is refused here (never silently reused), and the run either
+            # rehearses the join or the unequal weights, not both. Rebuilding it would need the joiner's node-info and a fresh root-signing round,
+            # which is the pos-joiner stage's job; the message says so.
+            self.expect(not mismatch, 'the pre-built trust base carries the weights the result froze (a joiner file is made before the election, so a '
+                        'stake change and a join are separate runs: rerun pos-joiner after the weights are settled, or drop the stake change)', str(mismatch))
         else:
             self.next_trust_base(result)
         # 2-3 the assignment with its reserved proofs, the candidate, every authority's proof over it
@@ -2213,7 +2230,17 @@ Rehearsal.pos_joiner = pos_join.pos_joiner   # the joiner stages live in pos_joi
 Rehearsal.pos_owner = pos_owner.pos_owner   # the owner-key stage lives in pos_owner.py
 Rehearsal.pos_reject = pos_reject.pos_reject   # the automatic RejectResult (#857), opt-in: it waits out a reservation lifetime
 # The order here is the order they run in: --stages only selects. pos-join-heavy is before pos-restart: it needs the next election attempt, and a slow pos-restart can outlast the cadence, leaving an attempt open that never sees the joiner.
-POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-rewards', 'pos_rewards'), ('pos-joiner', 'pos_joiner'), ('pos-election', 'pos_election'), ('pos-stake-change', 'pos_stake_change'), ('pos-weighted-election', 'pos_weighted_election'), ('pos-reject', 'pos_reject'), ('pos-proposal', 'pos_proposal'), ('pos-abort', 'pos_abort'), ('pos-propose', 'pos_propose'), ('pos-too-late', 'pos_too_late'), ('pos-install', 'pos_install'), ('pos-advance', 'pos_advance'), ('pos-join-heavy', 'pos_join_heavy'), ('pos-restore-repeat', 'pos_restore_repeat'), ('pos-join-signs', 'pos_join_signs'), ('pos-restart', 'pos_restart'), ('pos-stale', 'pos_stale'), ('pos-handoff-2', 'pos_handoff_2'), ('pos-restart-2', 'pos_restart_2'), ('pos-recreate', 'pos_recreate'), *pos_crash.STAGES, ('pos-resources', 'pos_resources'), ('pos-weight-quorum', 'pos_weight_quorum'), ('pos-owner', 'pos_owner'))
+def trust_base_weight_mismatch(frozen, named, node_ids):
+    """The entities whose weight in a trust base differs from the one the election result froze, as {entity: (in the file, frozen)}.
+
+    `frozen` is {entity: weight} (rehearse.elected_weights), `named` is {nodeId: stake} (the trust base's rootNodes), and `node_ids` is
+    {entity: nodeId} (`entity_node_ids`: each root's node-info). The two are joined by node id, never by position: the entity number is
+    this run's own numbering, while the file names node ids (a joiner's pre-built file lists a fifth one). A file that does not name the
+    entity at all is a mismatch too, reported as None rather than KeyError: the caller then says the file is not this committee."""
+    return {i: (named.get(node_ids.get(i)), w) for i, w in frozen.items() if named.get(node_ids.get(i)) != w}
+
+
+POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-rewards', 'pos_rewards'), ('pos-joiner', 'pos_joiner'), ('pos-election', 'pos_election'), ('pos-stake-change', 'pos_stake_change'), ('pos-reject', 'pos_reject'), ('pos-proposal', 'pos_proposal'), ('pos-abort', 'pos_abort'), ('pos-propose', 'pos_propose'), ('pos-too-late', 'pos_too_late'), ('pos-install', 'pos_install'), ('pos-advance', 'pos_advance'), ('pos-join-heavy', 'pos_join_heavy'), ('pos-restore-repeat', 'pos_restore_repeat'), ('pos-join-signs', 'pos_join_signs'), ('pos-restart', 'pos_restart'), ('pos-stale', 'pos_stale'), ('pos-weighted-election', 'pos_weighted_election'), ('pos-handoff-2', 'pos_handoff_2'), ('pos-restart-2', 'pos_restart_2'), ('pos-recreate', 'pos_recreate'), *pos_crash.STAGES, ('pos-resources', 'pos_resources'), ('pos-weight-quorum', 'pos_weight_quorum'), ('pos-owner', 'pos_owner'))
 POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
 # Stages of the package built with --utb (the signed trust-base history, either aggregator): not in the hosted-runner rehearsal, whose package is the one without it. They run after the PoS stages.
 VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))

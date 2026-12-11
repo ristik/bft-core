@@ -11,6 +11,47 @@ import handoff
 import handoff_drive as hd
 
 
+class FakeDrive:
+    """The parts of handoff_drive.Drive that ensure_trust_base uses, over a temporary generation: node-info files whose nodeId is `node<i>`,
+    and a `host_ubft` that writes what `trust-base generate`/`sign` write (so the real method runs, not a stub of it)."""
+    def __init__(self, weights, new=(1, 2, 3, 4), target=2):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.gen = Path(self._tmp.name)
+        self.work = self.gen / 'network' / 'handoff'
+        self.work.mkdir(parents=True)
+        self.target, self.new, self.weights, self.remote, self.old = target, list(new), weights, {}, list(new)
+        self.calls = []
+        for i in self.new:
+            (self.gen / f'validator{i}' / 'root').mkdir(parents=True)
+            (self.gen / f'validator{i}' / 'root' / 'node-info.json').write_text(json.dumps({'nodeId': f'node{i}'}))
+    def close(self):
+        self._tmp.cleanup()
+    def root_node_id(self, i):
+        return f'node{i}'
+    def node_info(self, i):
+        return self.gen / f'validator{i}' / 'root' / 'node-info.json'
+    def trust_base_file(self, epoch):
+        return self.gen / 'network' / ('trust-base.json' if epoch == 1 else f'handoff/trust-base-epoch{epoch}.json')
+    def root_info(self, i):
+        return {'round': 100}
+    def host_ubft(self, *args):
+        args = [str(a) for a in args]
+        self.calls.append(args)
+        if args[1] == 'generate':
+            out = self.work / args[args.index('--output-file-name') + 1]
+            ids = [json.loads(Path(args[k + 1]).read_text())['nodeId'] for k, a in enumerate(args) if a == '--node-info']
+            stakes = [int(x) for x in args[args.index('--root-weights') + 1].split(',')]
+            out.write_text(json.dumps({'rootNodes': [{'nodeId': n, 'stake': s} for n, s in zip(ids, stakes)], 'signatures': {}, 'epochStartRound': 200000}))
+            return ''
+        if args[1] == 'sign':
+            tb = self.work / args[args.index('--trust-base') + 1]
+            d = json.loads(tb.read_text())
+            d.setdefault('signatures', {})[Path(args[args.index('--home') + 1]).parent.name] = 'sig'
+            tb.write_text(json.dumps(d))
+            return ''
+        raise AssertionError(f'unexpected ubft call {args}')
+
+
 class Rules(unittest.TestCase):
     def test_the_window_is_the_reservation_lifetime_from_the_reservation(self):
         self.assertEqual(hd.window(402, 2554, 2.0), (402 + 16384 - 2554, (402 + 16384 - 2554) / 2.0))
@@ -53,11 +94,38 @@ class Rules(unittest.TestCase):
                          {'stakingId': 4, 'generation': 2, 'weight': 5, 'raw': 6, 'bindingHash': 'deadbeef'})
 
     def test_an_unweighted_trust_base_is_not_reused_over_a_weighted_result(self):
-        """The reuse check compares stakes: a unit-weight file (made before the result, e.g. a joiner's) would authorise a committee the candidate contradicts."""
-        source = (Path(hd.__file__).parent / 'handoff_drive.py').read_text()
-        self.assertLess(source.index("stakes = {node['nodeId']: node.get('stake', 1)"), source.index("signed = json.loads(path.read_text()).get('signatures')"))
-        self.assertIn("root_weights(self.new, self.weights)", source)
-        self.assertNotIn("','.join(['1'] * len(self.new))", source)
+        """The reuse check compares stakes: a unit-weight file (made before the result, e.g. a joiner's) would authorise a committee the candidate
+        contradicts, so it is refused. Behaviour, not source text: the drive is run against a file on disk."""
+        drive = FakeDrive(weights={1: 1, 2: 1, 3: 1, 4: 2})
+        path = drive.trust_base_file(2)
+        path.write_text(json.dumps({'rootNodes': [{'nodeId': f'node{i}'} for i in range(1, 5)], 'signatures': {f'node{i}': 'sig' for i in range(1, 5)}}))
+        with self.assertRaises(hd.Refused) as refused:
+            hd.Drive.ensure_trust_base(drive)
+        self.assertIn('(1, 2)', str(refused.exception), 'the refusal names the entity, the stake in the file and the elected weight')
+        self.assertEqual(drive.calls, [], 'a refused file is not signed and nothing is generated over it')
+
+    def test_a_trust_base_at_the_elected_weights_is_reused(self):
+        drive = FakeDrive(weights={1: 1, 2: 1, 3: 1, 4: 2})
+        drive.trust_base_file(2).write_text(json.dumps({'rootNodes': [{'nodeId': f'node{i}', 'stake': s} for i, s in ((1, 1), (2, 1), (3, 1), (4, 2))],
+                                                        'signatures': {f'node{i}': 'sig' for i in range(1, 5)}, 'epochStartRound': 200000}))
+        self.assertEqual(hd.Drive.ensure_trust_base(drive)['reused'], str(drive.trust_base_file(2)))
+        self.assertEqual(drive.calls, [], 'a file that already carries the elected weights and every signature is not regenerated')
+
+    def test_the_generated_trust_base_carries_the_elected_weights(self):
+        """The hardcode this guards against (`--root-weights 1,1,1,1`) is only visible in the argument the drive generates with."""
+        drive = FakeDrive(weights={1: 1, 2: 1, 3: 1, 4: 2})
+        (drive.gen / 'network' / 'trust-base.json').write_text(json.dumps({'networkId': 3, 'epochStartRound': 100}))
+        detail = hd.Drive.ensure_trust_base(drive)
+        generate = next(c for c in drive.calls if c[1] == 'generate')
+        self.assertEqual(generate[generate.index('--root-weights') + 1], '1,1,1,2')
+        self.assertEqual(detail['signatures'], 4, 'every member signed the file it generated')
+
+    def test_a_trust_base_of_other_roots_is_refused(self):
+        drive = FakeDrive(weights={1: 1, 2: 1, 3: 1, 4: 1})
+        drive.trust_base_file(2).write_text(json.dumps({'rootNodes': [{'nodeId': f'node{i}'} for i in (1, 2, 3, 5)], 'signatures': {}}))
+        with self.assertRaises(hd.Refused) as refused:
+            hd.Drive.ensure_trust_base(drive)
+        self.assertIn('other roots', str(refused.exception))
 
     def test_joiner_arguments(self):
         self.assertEqual(hd.parse_joiners(['5=5', '9=6']), {'5': 5, '9': 6})

@@ -844,7 +844,7 @@ class UtbProfile(unittest.TestCase):
         pin=self.PIN
         def tip_id(t): return '0x'+('%02x'%t)*32
         class Fake(rehearse.Rehearsal):
-            def __init__(self): self.n,self.manifest,self.ubft,self.gen,self.evidence=4,{'utb':{'genesis_id':pin,'aggregator':'integration'}},'/bin/ubft',ev,ev
+            def __init__(self): self.n,self.manifest,self.ubft,self.gen,self.evidence,self.joiners=4,{'utb':{'genesis_id':pin,'aggregator':'integration'}},'/bin/ubft',ev,ev,set()
             def say(self,*a): pass
             def evh(self): return ev
             def compose(self,*a,**k): return ''
@@ -1564,7 +1564,7 @@ class ProofOfStake(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             class Fake:
-                gen, evidence, n, target, calls = root / 'gen', root / 'ev', 4, 2, []
+                gen, evidence, n, target, calls, joiners = root / 'gen', root / 'ev', 4, 2, [], set()
                 def view_text(self, *args):
                     return '[(1, 1, 1, 1, 0xaa), (2, 1, 1, 1, 0xbb), (3, 1, 1, 1, 0xcc), (4, 1, 2, 2, 0xdd)]'
                 def expect(self, cond, what, detail=''):
@@ -4170,6 +4170,69 @@ class Joiner(unittest.TestCase):
         src=Path(pos_join.__file__).read_text()
         body=src[src.index('def pos_join_heavy'):]
         self.assertLess(body.index("'openResult()(bytes32)'"),body.index('cursor_before = '),'the cursor is read with no result open')
+    # --- the joiner-reuse branch of pos_proposal (review of #1598, P1): the weight check joined entities to node ids backwards and every entity
+    # "mismatched", so the existing join path failed even with unit weights. It is exercised here, not stubbed: the branch, its file, and the
+    # failure it raises when the file is stale.
+    def _reuse_branch(self, file_stakes, frozen, joiner_weight=1):
+        """A Rehearsal over a temporary generation with the reuse branch's inputs: a pre-built trust base of five entities, a five-member frozen result."""
+        import rehearse
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        gen, evidence = Path(tmp.name), Path(tmp.name) / 'ev'
+        (gen / 'network' / 'handoff').mkdir(parents=True)
+        (gen / 'network' / 'pos-deployment.json').write_text(json.dumps({'election': '0x' + 'e' * 40, 'custody': '0x' + 'c' * 40}))
+        (gen / 'network' / 'pos-plan.json').write_text(json.dumps({'identities': [{'stakingId': i, 'owner': '0x' + str(i) * 40} for i in (1, 2, 3, 4)]}))
+        evidence.mkdir()
+        (evidence / 'joiner.json').write_text(json.dumps({'stakingId': 5, 'rootNodeId': 'node5'}))
+        for i in range(1, 5):
+            (gen / f'validator{i}' / 'root').mkdir(parents=True)
+            (gen / f'validator{i}' / 'root' / 'node-info.json').write_text(json.dumps({'nodeId': f'node{i}'}))
+        (gen / 'network' / 'handoff' / 'trust-base-epoch2.json').write_text(json.dumps({'rootNodes': [{'nodeId': f'node{i}', 'stake': w} for i, w in file_stakes.items()]}))
+        r = object.__new__(rehearse.Rehearsal)
+        r.gen, r.evidence, r.n, r.target, r.joiners, r.manifest = gen, evidence, 4, 2, {5}, {'pos': {'owner_keys': 'pos-owner-keys'}}
+        r.log = open(os.devnull, 'w')
+        self.addCleanup(r.log.close)
+        members = '[' + ', '.join(f'({i}, 1, {w}, {w}, 0x{ i:02x})' for i, w in frozen.items()) + ']'
+        r.view_text = lambda *a: members if 'frozenMembers' in a[1] else '0x' + 'aa' * 32
+        r.compose = lambda *a: ' '.join(f'{role}{i}' for i in range(1, 5) for role in ('pod', 'root', 'shard', 'authority', 'ureth'))
+        r.root_certifies = lambda transport, i: True
+        r.members = lambda: [1, 2, 3, 4]
+        r.entity_ids = lambda: {i: (f'node{i}', f'evm{i}') for i in range(1, 6)}
+        reached = []
+        r.build_assignment = lambda *a, **k: (reached.append(a[0]), (_ for _ in ()).throw(RuntimeError('stop here')))[1]
+        return r, reached
+
+    def test_the_joiner_reuse_branch_accepts_the_weights_the_result_froze(self):
+        import handoff_ops
+        r, reached = self._reuse_branch({1: 1, 2: 1, 3: 1, 4: 2, 5: 1}, {1: 1, 2: 1, 3: 1, 4: 2, 5: 1})
+        with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: object()), self.assertRaises(RuntimeError) as stopped:
+            r.pos_proposal()
+        self.assertEqual(str(stopped.exception), 'stop here', 'the branch passed its weight check and went on to the assignment')
+        self.assertEqual(reached, ['reserved'])
+
+    def test_the_joiner_reuse_branch_refuses_a_unit_weight_file_over_a_weighted_result(self):
+        import handoff_ops, rehearse
+        r, reached = self._reuse_branch({1: 1, 2: 1, 3: 1, 4: 1, 5: 1}, {1: 1, 2: 1, 3: 1, 4: 2, 5: 1})
+        with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: object()), self.assertRaises(rehearse.Failure) as refused:
+            r.pos_proposal()
+        self.assertIn('(1, 2)', str(refused.exception), 'the refusal names the entity, the file\'s stake and the frozen weight')
+        self.assertIn('separate runs', str(refused.exception), 'and says a stake change and a join cannot be one run')
+        self.assertEqual(reached, [], 'nothing is built over a stale file')
+
+    def test_the_quorum_probe_is_never_the_root_it_stops(self):
+        """P2 of the #1598 review: the stage read root 1 while stopping the heaviest member, and entity 1 is the heaviest in a four-member run when
+        only it weighs 2 (ties would also pick 1). The probe must be another root, and a one-root set must be refused rather than read."""
+        self.assertEqual(pos_join.heavy_and_probe({1: 1, 2: 1, 3: 1, 4: 2}), (4, 1))
+        self.assertEqual(pos_join.heavy_and_probe({1: 2, 2: 1, 3: 1, 4: 1}), (1, 2), 'the heaviest is entity 1: the probe is not')
+        self.assertEqual(pos_join.heavy_and_probe({2: 3, 1: 1}), (2, 1))
+        self.assertEqual(pos_join.heavy_and_probe({1: 2}), (1, None), 'nothing to read with the only root stopped')
+
+    def test_the_weight_mismatch_joins_by_node_id_not_by_entity_position(self):
+        import rehearse
+        self.assertEqual(rehearse.trust_base_weight_mismatch({1: 2, 2: 1}, {'n1': 2, 'n2': 1}, {1: 'n1', 2: 'n2'}), {})
+        self.assertEqual(rehearse.trust_base_weight_mismatch({2: 2}, {'n1': 2, 'n2': 1}, {1: 'n1', 2: 'n2'}), {2: (1, 2)})
+        self.assertEqual(rehearse.trust_base_weight_mismatch({3: 1}, {'n1': 1}, {3: 'n3'}), {3: (None, 1)}, 'a file that omits the entity is a mismatch, not a KeyError')
+
     def test_the_pos_stage_boundaries_log_the_election_state(self):
         import rehearse
         gen=Path(tempfile.mkdtemp()); (gen/'network').mkdir(); (gen/'network'/'pos-deployment.json').write_text(json.dumps({'election':'0xe'}))

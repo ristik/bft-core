@@ -273,82 +273,132 @@ def pos_stake_change(r):
     r.expect(live == r.n, 'the live index is unchanged: no identity joined, one member weighs more', f'{live} / {r.n}')
     r.say(f'  identity {ident} now has lots {lots()}: its registry weight is 2')
 
-    r.wait('the election reserves a result for the now unequal weights',
+    # An attempt that was already due when the bond was mined reads the last certified UC, so it reserves the pre-bond weights (1,1,1,1). That is not a
+    # failure of the stake change: the handoff stages publish that result, and the next attempt is the weighted one (pos-weighted-election waits for
+    # it). Both outcomes are recorded; the registry weight is the thing this stage proves.
+    r.wait('the election reserves a result (after the bond, either the attempt that was already due or the weighted one)',
            lambda: r.view_text(election, 'openResult()(bytes32)').strip() != zero, 1500)
     result = r.view_text(election, 'openResult()(bytes32)').strip()
     state = r.result_state(election, result)
     members = r.view_text(election, 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', result)
     rows = [{'stakingId': int(m.group(1)), 'weight': int(m.group(3)), 'raw': int(m.group(4))}
             for m in re.finditer(r'\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*0x', members)]
-    (r.evidence / 'stake-change.json').write_text(json.dumps({'stakingId': int(ident), 'result': result, 'state': state, 'frozen': rows,
-                                                               'totalWeight': sum(x['weight'] for x in rows),
-                                                               'threshold': 2 * sum(x['weight'] for x in rows) // 3 + 1}, indent=1) + '\n')
-    r.say(f'  result {result}, state {state}, frozen weights {[ (x["stakingId"], x["weight"]) for x in rows ]}')
-    r.expect(state == 1, 'the weighted result is Reserved (state 1): the 1/2 weight-distance bound admitted the seated 1 -> 2', str(state))
     weights = sorted(x['weight'] for x in rows)
-    r.expect(weights == [1, 1, 1, 2], 'the frozen weights are 1,1,1,2: unequal, and read from the result rather than assumed', str(weights))
-    r.expect(sum(weights) == 5, 'the total weight is 5 (threshold 4), not the member count 4 (threshold 3)', str(weights))
+    weighted = len(set(weights)) > 1 and max(weights) == 2
+    (r.evidence / 'stake-change.json').write_text(json.dumps({'stakingId': int(ident), 'result': result, 'state': state, 'frozen': rows,
+                                                               'totalWeight': sum(x['weight'] for x in rows), 'registryWeight': 2,
+                                                               'threshold': 2 * sum(x['weight'] for x in rows) // 3 + 1,
+                                                               'frozeThePostBondWeights': weighted}, indent=1) + '\n')
+    r.say(f'  result {result}, state {state}, frozen weights {[ (x["stakingId"], x["weight"]) for x in rows ]}')
+    r.expect(state == 1, 'the reserved result is Reserved (state 1): the 1/2 weight-distance bound admits the seated 1 -> 2', str(state))
+    if weighted:
+        r.say('  the attempt after the bond froze the post-bond weights: unequal, read from the result rather than assumed')
+        r.expect(sum(weights) == 5, 'the total weight is 5 (threshold 4), not the member count 4 (threshold 3)', str(weights))
+    else:
+        r.say('  an attempt that was already due froze the pre-bond weights: hand this result off (pos-proposal..pos-advance), then run '
+              'pos-weighted-election for the weighted reservation')
+
+
+def heavy_and_probe(weights):
+    """The member to stop and the root to read with it stopped, from {entity: weight}: the heaviest (ties to the smallest entity) and the first
+    other one. The stopped root must never be the one asked (review of #1598, P2: `signers(1)` read a stopped root when entity 1 was the heaviest)."""
+    heavy = max(weights, key=lambda i: (weights[i], -i))
+    return heavy, next((i for i in sorted(weights) if i != heavy), None)
 
 
 def pos_weight_quorum(r):
-    """The weighted quorum of the epoch pos-stake-change produced, after pos-install/pos-advance: the roots report the threshold of the trust base's
-    weights, not of the member count, and with the weight-2 member's root stopped the remaining weight is below the threshold so the round must not advance
-    (a count rule would certify). The trust base of the current epoch is read from network/handoff/trust-base-epoch<epoch>.json (or the genesis trust-base.json),
-    so the stage holds for the four-member weighted epoch and for the five-member one after a join."""
+    """The readiness threshold follows the trust base's WEIGHTS, not the member count. The epoch's trust base is read from
+    network/handoff/trust-base-epoch<epoch>.json (or the genesis trust-base.json), its node ids are joined to this run's entities through each root's
+    node-info.json (never by position: a gapped set after an exit or a join has no entity i for every root index), and the roots' own /api/v1/q3/signers
+    answer is required to carry the weighted threshold. Then the heaviest member's root is stopped: the remaining weight is below the threshold while a
+    count rule would still certify, so the round must not advance.
+
+    Load must not fail the stage: every wait is a bounded condition poll, the negative window is sampled (30 s, every 2 s) with a tolerated failure rate,
+    the round is only read once stable (two equal samples), and a certificate already in flight may close one round (start + 1). The stopped root is never
+    the one queried."""
     transport = handoff_ops.DockerTransport(r.gen)
     candidates = sorted((r.gen / 'network' / 'handoff').glob('trust-base-epoch*.json'), key=lambda p: int(p.stem.split('epoch')[-1]))
     current = [p for p in candidates if int(p.stem.split('epoch')[-1]) <= r.target]
     source = current[-1] if current else r.gen / 'network' / 'trust-base.json'
-    nodes = json.loads(source.read_text())['rootNodes']
-    weights = {i: node.get('stake', 1) for i, node in enumerate(nodes, 1)}
-    total = sum(weights.values())
+    stakes = {node['nodeId']: node.get('stake', 1) for node in json.loads(source.read_text())['rootNodes']}
+    node_ids = r.entity_node_ids()
+    weights = {i: stakes[nid] for i, nid in sorted(node_ids.items()) if nid in stakes}
+    unnamed = sorted(set(stakes) - set(node_ids.values()))   # a member this run holds no root for: counted in the total, never stopped
+    total = sum(weights.values()) + sum(stakes[n] for n in unnamed)
     threshold = 2 * total // 3 + 1
-    count_threshold = 2 * len(nodes) // 3 + 1
-    heavy = max(weights, key=lambda i: weights[i])
-    r.say(f'  {source.name}: weights {sorted(weights.values())}, total {total}, threshold {threshold} (count rule would give {count_threshold})')
+    count_threshold = 2 * len(stakes) // 3 + 1
+    r.expect(len(set(weights.values())) > 1 or unnamed, 'the weights are unequal, so the threshold is not a count', str(weights))
+    heavy, probe = heavy_and_probe(weights)   # the probe is never the root this stage stops
+    r.expect(probe is not None, 'the stage needs a second root to read with the heaviest stopped', str(weights))
+    r.say(f'  {source.name}: entities {weights}, unnamed {unnamed}, total {total}, threshold {threshold} (count rule would give {count_threshold})')
     r.expect(weights[heavy] > 1, 'at least one member weighs more than one unit', str(weights))
-    r.expect(len(set(weights.values())) > 1, 'the weights are unequal, so the threshold is not a count', str(weights))
     def signers(i):
         code, body = transport.post(i, '/api/v1/q3/signers', b'{}')
         return json.loads(body) if code == 200 else None
-    before = signers(1)
-    r.expect(before is not None and before['threshold'] == threshold, f'the roots report the weighted threshold {threshold}', json.dumps(before))
-    r.expect(all(r.root_epoch(i, transport) == r.target for i in weights), f'every root certifies at epoch {r.target}')
+    before = r.wait(f'the roots report the weighted threshold {threshold}', lambda: (lambda s: s if s and s.get('threshold') == threshold else None)(signers(probe)), 120)
+    r.say(f'  root {probe} reports threshold {before["threshold"]} over signed total {before.get("signedTotal")}')
+    for i in sorted(weights):
+        r.expect(r.root_epoch(i, transport) == r.target, f'root {i} certifies at epoch {r.target}', str(r.root_epoch(i, transport)))
+    def stable(i, seconds=90):
+        """The round once two consecutive samples agree: a certificate in flight must not be read as the round advancing after the stop."""
+        last, same = None, 0
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            now = signers(i)
+            if now is not None:
+                same = same + 1 if now['round'] == last else 0
+                last = now['round']
+                if same >= 1:
+                    return last
+            time.sleep(2)
+        r.expect(False, f'the round of root {i} settles (two equal samples) within {seconds} s', str(last))
+    start = stable(probe)
     r.compose('stop', f'root{heavy}')
     try:
-        start = signers(1)['round']
         remaining = total - weights[heavy]
         r.say(f'  with root {heavy} (weight {weights[heavy]}) stopped: remaining weight {remaining} < {threshold}')
         r.expect(remaining < threshold, 'the remaining roots cannot reach the weighted threshold', f'{remaining} / {threshold}')
-        r.expect(len(nodes) - 1 >= count_threshold, 'a count rule WOULD have certified without it (the contrast that makes this a test)', f'{len(nodes) - 1} / {count_threshold}')
-        # a stall is a negative check: sample the round over a window instead of one sleep (load may delay the last certificate)
-        best = start
-        for _ in range(6):
-            time.sleep(5)
-            now = signers(1)
-            r.expect(now is not None, 'the remaining roots still answer while the heavy root is down', 'no signers view')
+        r.expect(len(stakes) - 1 >= count_threshold, 'a count rule WOULD have certified without it (the contrast that makes this a test)', f'{len(stakes) - 1} / {count_threshold}')
+        best, samples = start, 0
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:   # a negative check: sampled over a window, failures tolerated (load must not fail it)
+            time.sleep(2)
+            now = signers(probe)
+            if now is None:
+                continue
+            samples += 1
             best = max(best, now['round'])
-        r.say(f'  round over the 30 s window: {start} -> {best}')
-        r.expect(best <= start, 'the round did not advance without the weight to reach the threshold', f'{start} -> {best}')
+        r.say(f'  round over the 30 s window ({samples} samples): {start} -> {best}')
+        r.expect(samples >= 5, 'the probe root answered through the window', str(samples))
+        r.expect(best <= start + 1, 'the round did not advance without the weight to reach the threshold (a certificate already in flight may close one round)', f'{start} -> {best}')
     finally:
         r.compose('start', f'root{heavy}')
-    r.wait('the heavy root is back and the weighted quorum certifies again', lambda: (signers(1) or {}).get('round', 0) > start + 2, 240)
+    r.wait('the heavy root is back and the weighted quorum certifies again', lambda: (lambda s: s if s and s['round'] > start + 2 else None)(signers(probe)), 240)
 
 
 def pos_weighted_election(r):
     """The election's first attempt after pos-stake-change's bond froze the weights it saw before the bond (an attempt already due when the second lot was
     mined uses the last certified UC). After one handoff at the old weights, the next attempt is the weighted one: this stage waits for the reserved result,
     reads the frozen weights from the election (not from any file) and requires them unequal, with the weight-2 member's row. Evidence:
-    evidence/weighted-election.json. Run it in place of pos-election before the handoff stages (it must precede them: the reservation is what the
-    handoff certifies)."""
+    evidence/weighted-election.json. It sits after pos-stale and before pos-handoff-2, i.e. after the handoff of the pre-bond result: the reservation
+    it waits for is the one pos-handoff-2 certifies (a wait of up to 50 minutes, one cadence per attempt, and it tolerates an attempt that was already
+    due when the stake changed)."""
     pos = r.manifest.get('pos')
     r.expect(bool(pos), 'the manifest carries a pos block (this generation was made with --pos)')
     deployment = json.loads((r.gen / 'network' / 'pos-deployment.json').read_text())
     election = deployment['election']
     zero = '0x' + '00' * 32
-    r.wait('the election reserves the weighted result',
-           lambda: r.view_text(election, 'openResult()(bytes32)').strip() != zero, 1500)
-    result = r.view_text(election, 'openResult()(bytes32)').strip()
+    def frozen_now():
+        # An attempt that was already due can still be the pre-bond one (pos-stake-change says so); wait for the reservation whose weights are unequal
+        # rather than for the first non-zero one.
+        open_result = r.view_text(election, 'openResult()(bytes32)').strip()
+        if open_result == zero:
+            return None
+        text = r.view_text(election, 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', open_result)
+        return open_result, [int(m.group(3)) for m in re.finditer(r'\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*0x', text)]
+    pending = r.wait('the election reserves a result with unequal frozen weights (the attempt after the bond)',
+                     lambda: (lambda f: f if f and len(set(f[1])) > 1 and max(f[1]) > 1 else None)(frozen_now()), 3000)
+    result = pending[0]
     state = r.result_state(election, result)
     members = r.view_text(election, 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', result)
     rows = [{'stakingId': int(m.group(1)), 'generation': int(m.group(2)), 'weight': int(m.group(3)), 'raw': int(m.group(4))}
