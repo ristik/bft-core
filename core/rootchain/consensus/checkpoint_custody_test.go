@@ -671,8 +671,15 @@ func (c *rulesCluster) certifyShard() {
 		SummaryValue: []byte{1}, RoundNumber: last.Technical.Round, Epoch: last.Technical.Epoch, Timestamp: last.UC.UnicitySeal.Timestamp}
 	req := testutils.CreateBlockCertificationRequest(t, ir, 8, c.shard)
 	for _, r := range c.roots {
-		err := r.cm.RequestCertification(t.Context(), IRChangeRequest{Partition: 8, Reason: Quorum, RootEpoch: r.cm.InstalledRootEpoch(),
-			Requests: []*certification.BlockCertificationRequest{req}})
+		// a root in recovery refuses the request, and the shard's validator sends it again, as a shard node does
+		var err error
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			err = r.cm.RequestCertification(t.Context(), IRChangeRequest{Partition: 8, Reason: Quorum, RootEpoch: r.cm.InstalledRootEpoch(),
+				Requests: []*certification.BlockCertificationRequest{req}})
+			if err == nil || !strings.Contains(err.Error(), "node is in recovery") || time.Now().After(deadline) {
+				break
+			}
+		}
 		require.NoError(t, err)
 	}
 	c.all(30*time.Second, "every root commits the shard's new block", func(r *rulesRoot) bool {

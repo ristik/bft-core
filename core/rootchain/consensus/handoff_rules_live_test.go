@@ -493,17 +493,16 @@ func planned(first abdrc.HandoffApprovalMsg, replan func() abdrc.HandoffApproval
 	}
 }
 
-// handoffAttempt hands every root the plan and endorses it at every root in parallel once the plan's own Prepare is committed.
+// handoffAttempt hands every root the plan, and endorses it at every root in parallel once that root has committed the plan's own Prepare,
+// as the operator tool does: each root waits for its own commit, so a root that lags does not hold the others' endorsements back. A root
+// whose chain already froze the plan without its endorsement is fine (nothing is left for it to endorse), provided a quorum of the roots
+// endorsed; any other refusal is the error.
 func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
 	for _, r := range c.roots {
 		if err := r.cm.AcceptHandoffIntent(plan); err != nil {
 			return err
 		}
 	}
-	c.all(30*time.Second, "every root commits the plan's Prepare", func(r *rulesRoot) bool {
-		_, _, control := r.head()
-		return control.Phase == "prepared" && control.Attempt == plan.Attempt
-	})
 	if c.beforeEndorse != nil {
 		c.beforeEndorse(plan)
 	}
@@ -513,16 +512,34 @@ func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs[i] = r.cm.EndorseHandoff(context.Background(), plan)
+			for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				errs[i] = r.cm.EndorseHandoff(context.Background(), plan)
+				if !errors.Is(errs[i], ErrEndorseBeforePrepare) || time.Now().After(deadline) {
+					return
+				}
+			}
 		}()
 	}
 	wg.Wait()
-	for _, err := range errs {
-		if errors.Is(err, ErrPrepareLapsed) {
+	endorsed := 0
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			endorsed++
+		case errors.Is(err, ErrPrepareLapsed):
 			return err
+		case errors.Is(err, ErrEndorseAfterFreeze):
+			c.t.Logf("handoff: root %d found attempt %d frozen before it endorsed", i, plan.Attempt)
+			errs[i] = nil
 		}
 	}
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if quorum := len(c.roots)*2/3 + 1; endorsed < quorum {
+		return fmt.Errorf("handoff: %d of %d roots endorsed attempt %d, a quorum is %d", endorsed, len(c.roots), plan.Attempt, quorum)
+	}
+	return nil
 }
 
 // The harness's operator step re-plans an attempt whose Prepare lapsed before it was endorsed, as the operator tool does, and gives up
