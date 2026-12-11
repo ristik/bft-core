@@ -168,6 +168,28 @@ func TestSuffixReplayReplacesARecordItDoesNotContinue(t *testing.T) {
 	require.EqualValues(t, 60, status.To)
 }
 
+// A reconstruction of rounds the observer's cursor already passed is retained, not queued again: the head a jump installed was staged and
+// acknowledged, so the rounds below it cannot go back into the queue, but the record's claim is only honest if the store keeps them.
+func TestSuffixReplayRetainsTheRoundsTheCursorPassed(t *testing.T) {
+	db, store := suffixStore(t, 40, 44)
+	_, err := db.StageObservations(replaySet(3, 44, 44))
+	require.NoError(t, err)
+	ackThrough(t, db, 44)
+
+	_, err = db.StageSuffixReplay(3, 40, 3, 44, replaySet(3, 41, 44))
+	require.NoError(t, err)
+	pending, _, err := db.PendingObservations(64)
+	require.NoError(t, err)
+	require.Empty(t, pending, "an acknowledged round is not fed to the observer twice")
+	history, err := db.ObservationHistory(3, 41, 3, 44, 16)
+	require.NoError(t, err)
+	require.Len(t, history, 4, "every reconstructed round below the cursor is retained")
+	for i, o := range history {
+		require.EqualValues(t, 41+uint64(i), o.RootRound)
+	}
+	require.Equal(t, "complete", store.SuffixBackfill().State)
+}
+
 // A reconstruction may cover the gap exactly and nothing else: a set that starts late, ends past the head, or names no round is refused
 // before anything is written, and the store keeps reporting the whole range.
 func TestSuffixReplayIsBoundedToTheGap(t *testing.T) {

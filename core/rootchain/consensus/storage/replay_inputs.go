@@ -203,10 +203,31 @@ func (x *BoltDB) stageObservations(replay *SuffixReplay, in []ObservationInput) 
 			// The cursor is a position, not a key: once (epoch, round) is acknowledged, no block hash makes that round new again. Ordering
 			// by hash here would let a set stage a second observation of one position and feed the observer that round twice.
 			if cur.Set && !observationPositionAfter(o, cur) {
-				// A reconstruction may name rounds the observer already consumed: its set is the certified history of the range, and the
-				// cursor is the queue's own record that those rounds were accounted for. They are not staged again - that would feed the
-				// observer a round twice - but the set still covers them, which is what lets a retried range close the gap.
+				// A reconstruction may name rounds at or below the cursor: the jumps in a failed attempt install their heads, and the
+				// observer acknowledges those, so the cursor can stand above rounds no source had reconstructed. They are not put back in
+				// the queue - that would feed the observer a round twice - but they are retained in the history, where the record's claim
+				// can be read back: what a reconstruction covers, the store keeps.
 				if replay != nil {
+					entry, err := basetypes.Cbor.Marshal(o)
+					if err != nil {
+						return fmt.Errorf("serializing an observation: %w", err)
+					}
+					if existing := meta.Get(obsHistoryKey(o.ID())); existing != nil {
+						var seen ObservationInput
+						if err := basetypes.Cbor.Unmarshal(existing, &seen); err != nil {
+							return fmt.Errorf("reading a retained observation: %w", err)
+						}
+						if seen.StateRoot != o.StateRoot || seen.BlockHash != o.BlockHash {
+							return fmt.Errorf("%w: (%d,%d) is retained with another block", ErrReplayBounds, o.RootEpoch, o.RootRound)
+						}
+						continue
+					}
+					if err := meta.Put(obsHistoryKey(o.ID()), entry); err != nil {
+						return err
+					}
+					if err := retainObservationHistoryTx(meta); err != nil {
+						return err
+					}
 					continue
 				}
 				return fmt.Errorf("%w: (%d,%d) at or below the acknowledged (%d,%d)", ErrReplayApplied,

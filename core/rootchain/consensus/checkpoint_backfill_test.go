@@ -269,6 +269,18 @@ func TestCheckpointFollowerRetriesTheRoundsAFailedAttemptOwed(t *testing.T) {
 	require.Equal(t, run.h+1, st.Backfill.From, "the reconstruction still starts at the first unexecuted round")
 	require.Greater(t, st.Backfill.To, failed.Backfill.To, "the record reached past the head the failed attempt installed")
 	require.EqualValues(t, st.Backfill.To, st.Backfill.Replayed)
+
+	// The rounds the retry covered were kept, including those the observer's cursor had already passed while no source answered for them:
+	// a record that claims them is only honest if the store holds them.
+	history, err := run.follower.cm.blockStore().ObservationHistory(1, failed.Backfill.Replayed+1, st.Epoch, st.Backfill.To, storage.MaxReplayInputs)
+	require.NoError(t, err)
+	require.NotEmpty(t, history)
+	require.EqualValues(t, st.Backfill.To-st.Backfill.From+1, len(history),
+		"every round of the reconstructed range is retained, from the first unexecuted round to the head")
+	for i := 1; i < len(history); i++ {
+		require.EqualValues(t, history[i-1].RootRound+1, history[i].RootRound,
+			"the reconstructed rounds come in commit order without a hole: %d then %d", history[i-1].RootRound, history[i].RootRound)
+	}
 	require.False(t, run.signed.Load())
 }
 
