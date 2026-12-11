@@ -29,7 +29,10 @@ successor entry's state hash, and the header against the frozen block, and write
 
 `deploy/testnet/checkpoint-archive` writes the two files the manifest names that no other command exports: the record pages of the boundary's
 prefix, from a copy of a root's `rootchain.db`, and the history file from the per-epoch entry files. `pos --bundle activation.cbor` prints the
-record count the boundary commits; a boundary with an empty prefix needs no page.
+boundary's record position: `count` is the exact prefix the archive must carry, `tip` the identifier its last record must have, and
+`firstRound` the first round of the boundary's epoch (a progress value, not a record index). `records --bundle activation.cbor` derives both
+from the boundary and refuses a copy that retains fewer records or whose prefix ends at another tip; a boundary with an empty prefix writes
+no page.
 
 For example, write the manifest for a first handoff archive with one record page.
 
@@ -44,7 +47,7 @@ Repeat `--file` for each additional evidence file or record page. An archive wit
 
 A boundary must carry one activation per epoch from 2 to its own epoch, and one signed entry per epoch from genesis. Far enough from genesis that
 no longer fits in one file per epoch within the manifest's 1,024-file bound, so both inventories have a paged form; an archive uses either the
-single file or the pages of an inventory, never both. `checkpoint-archive` writes the pages: `records --count N --out pages/` writes
+single file or the pages of an inventory, never both. `checkpoint-archive` writes the pages: `records --db rootchain.db --bundle activation.cbor --out pages/` writes
 `records-000.cbor` onwards, `history --entries DIR --per-page 4096 --out history` writes `history-000.cbor` onwards, and
 `activations --dir DIR --pattern proof-envelope-%d.cbor --from 2 --to N --out activations` packs the per-epoch bundles that
 `ubft q3 proof-envelope` produced.
