@@ -490,13 +490,19 @@ func replayProofTarget(anchors map[[2]uint64]replayAnchor, confs []*types.Partit
 // shard record's own time is deliberately not here: it is the shard's reference time, not the root round's, and the two are comparable only
 // through the certificate that was issued by that very round.
 type replayAnchor struct {
-	Partition  types.PartitionID
-	Shard      types.ShardID
-	ShardRound uint64
-	StateRoot  [32]byte
-	BlockHash  [32]byte
-	Previous   [32]byte
-	ConfHash   [32]byte
+	// The shard the snapshot's input record belongs to and the configuration it was certified under: what a certificate carried by an
+	// observation has to be issued over (verifyObservation).
+	Partition types.PartitionID
+	Shard     types.ShardID
+	ConfHash  [32]byte
+	// ShardRound and UCTime are the shard record's round and the root block's own commit time: two different clocks, both authenticated by
+	// this snapshot. ParentRound is the round the queued observation has to name as the one it follows.
+	ShardRound  uint64
+	UCTime      uint64
+	ParentRound uint64
+	StateRoot   [32]byte
+	BlockHash   [32]byte
+	Previous    [32]byte
 }
 
 // verifyReplayAgainstChain judges an archive's observation set against what the authenticated snapshots certify and against the shard
@@ -561,6 +567,12 @@ func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, start storage.
 				return nil, nil, nil, fmt.Errorf("%w: observation (%d,%d) says block %x at state %x, the certified snapshot says block %x at state %x",
 					checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.BlockHash, o.StateRoot, anchor.BlockHash, anchor.StateRoot)
 			}
+			// The rest of the queued record comes from the same authenticated block: the observer reads the parent round to establish
+			// continuity and stores the commit time as the publication time, so neither may be the archive's own word.
+			if o.ParentRound != anchor.ParentRound || o.RootUCTime != anchor.UCTime {
+				return nil, nil, nil, fmt.Errorf("%w: observation (%d,%d) says it follows round %d at time %d, the certified snapshot says %d at %d",
+					checkpoint.ErrConflict, o.RootEpoch, o.RootRound, o.ParentRound, o.RootUCTime, anchor.ParentRound, anchor.UCTime)
+			}
 		}
 		if i > 0 {
 			prev := set.Inputs[i-1]
@@ -588,6 +600,10 @@ func verifyReplayAgainstChain(anchors map[[2]uint64]replayAnchor, start storage.
 				ToEpoch: set.Inputs[len(set.Inputs)-1].RootEpoch, ToRound: set.Inputs[len(set.Inputs)-1].RootRound}
 			withhold(o)
 			continue
+		}
+		if o.Proof == nil || o.Proof.UC == nil || o.Proof.UC.UnicitySeal == nil {
+			// A set whose certificate is malformed is not history: refused, never staged, and never read past this point.
+			return nil, nil, nil, fmt.Errorf("%w: observation (%d,%d) carries no complete certificate", storage.ErrObservationProof, o.RootEpoch, o.RootRound)
 		}
 		seal := o.Proof.UC.UnicitySeal
 		if len(verified) > 0 && (seal.Epoch < certEpoch || (seal.Epoch == certEpoch && seal.RootChainRoundNumber < certRound)) {
@@ -706,7 +722,8 @@ func recordReplayAnchor(anchors map[[2]uint64]replayAnchor, snapshot *abdrc.Comm
 		return position, nil
 	}
 	ir := info.IR
-	anchor := replayAnchor{Partition: info.Partition, Shard: info.Shard, ShardRound: ir.RoundNumber}
+	anchor := replayAnchor{Partition: info.Partition, Shard: info.Shard, ShardRound: ir.RoundNumber,
+		UCTime: snapshot.Block.Timestamp, ParentRound: snapshot.Block.GetParentRound()}
 	copy(anchor.StateRoot[:], ir.Hash)
 	copy(anchor.BlockHash[:], ir.BlockHash)
 	if len(ir.PreviousHash) == 32 {

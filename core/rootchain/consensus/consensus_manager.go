@@ -109,7 +109,9 @@ type (
 		genesis         storage.GenesisPins
 		id              peer.ID
 		checkpointEntry [32]byte
-		follow          checkpointFollow
+		// voting is the checkpoint-voting gate of a checkpoint-started root with signer custody; nil: such a root signs nothing
+		voting *votingGate
+		follow checkpointFollow
 		// backfillMu guards the suffix sources and the outcome of the last reconstruction attempt; the sources are fixed at startup, the
 		// outcome is local (it is what the status endpoint reports, never a durable claim).
 		backfillMu      sync.Mutex
@@ -120,7 +122,7 @@ type (
 		dutiesMu           sync.Mutex
 		custodyFacts       *storage.CustodyFacts
 		custodyProver      CustodyProver
-		custodyProvedAt    time.Time
+		custodyFailedAt    time.Time
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
@@ -292,13 +294,27 @@ func NewConsensusManager(
 			return nil, fmt.Errorf("read checkpoint follower marker: %w", err)
 		}
 	}
+	var transferredTo [32]byte
+	if marked, ok := rcDB.(interface{ SignerTransferred() ([32]byte, error) }); ok {
+		if transferredTo, err = marked.SignerTransferred(); err != nil {
+			return nil, fmt.Errorf("read signer transfer marker: %w", err)
+		}
+	}
 	if checkpointEntry != ([32]byte{}) {
-		if signer != nil || optional.FrontierSigning || optional.VRAutoRecoveryAfter != 0 {
-			return nil, ErrCheckpointSigningDisabled
+		if err := checkpointSigningConfig(signer, optional); err != nil {
+			return nil, err
+		}
+		if optional.Custody != nil && transferredTo != ([32]byte{}) {
+			return nil, storage.ErrSignerTransferred
 		}
 		signer = checkpointFollowerSigner{}
+	} else if optional.Custody != nil {
+		return nil, errors.New("signer custody is for a checkpoint-started root")
 	} else if signer == nil {
 		return nil, errors.New("root consensus signer is required")
+	} else if transferredTo != ([32]byte{}) {
+		// the signing state left this store: the key signs from the journal it was transferred into, never from here
+		return nil, storage.ErrSignerTransferred
 	}
 
 	cParams := optional.Params
@@ -489,7 +505,22 @@ func NewConsensusManager(
 		// validator after its removal) is a follower and signs nothing
 		safetyOptions = append(safetyOptions, WithMembership(committeeMembership{store: trustBaseStore, id: nodeID.String()}))
 	}
-	safetyModule, err := NewSafetyModule(trustBase.GetNetworkID(), nodeID.String(), signer, store, safetyOptions...)
+	var safetyStore SafetyStorage = store
+	var voting *votingGate
+	if optional.Custody != nil {
+		if optional.Custody.Duties == nil {
+			// the duties are this root's own reconstruction (PR 2), asked at the exact committed position
+			optional.Custody.Duties = committedDuties{manager: func() *ConsensusManager { return manager }}
+		}
+		voting, signer, safetyStore, err = checkpointCustodyOf(*optional.Custody, nodeID.String(), trustBase.GetNetworkID(), store, trustBaseStore,
+			optional.UTBStore, func() uint64 { return manager.InstalledRootEpoch() }, func() (uint64, uint64) { return manager.blockStore().CommittedPosition() },
+			func() *drctypes.QuorumCert { return manager.blockStore().GetHighQc() })
+		if err != nil {
+			return nil, err
+		}
+		safetyOptions = append(safetyOptions, withVotingGate(voting))
+	}
+	safetyModule, err := NewSafetyModule(trustBase.GetNetworkID(), nodeID.String(), signer, safetyStore, safetyOptions...)
 	if err != nil {
 		return nil, err
 	}
@@ -529,6 +560,7 @@ func NewConsensusManager(
 		genesis:          genesis.Clone(),
 		id:               nodeID,
 		checkpointEntry:  checkpointEntry,
+		voting:           voting,
 		net:              net,
 		pacemaker:        pm,
 		leaderSelector:   chosenLeader,
@@ -717,6 +749,7 @@ func (x *ConsensusManager) Run(ctx context.Context) error {
 			x.frontier.stopOnce.Do(func() { close(x.frontier.stopped) })
 		}()
 	}
+	x.custodySelfCheck()
 	if err := x.checkVRStartup(); err != nil {
 		return err
 	}
@@ -1084,7 +1117,7 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 
 // sendTimeoutVote signs, stores and broadcasts the node's timeout vote of the current round, or sends the one it holds.
 func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) {
-	if x.IsCheckpointFollower() {
+	if x.checkpointSilent() {
 		return
 	}
 	// has the validator voted in this round, if true send the same (timeout)vote
@@ -1419,6 +1452,7 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 	if err := vote.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid vote: %w", err)
 	}
+	x.noteOwnVote(vote)
 	// The author was authenticated under the trust base of the vote's epoch; its weight is taken from the current one.
 	if err := x.checkWeightEpoch(vote.VoteInfo.Epoch); err != nil {
 		return err
@@ -1569,6 +1603,7 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 		if err := x.verifyTimeoutVote(vote); err != nil {
 			return fmt.Errorf("invalid timeout vote: %w", err)
 		}
+		x.noteOwnTimeout(vote)
 	}
 	if err := x.checkWeightEpoch(vote.Timeout.Epoch); err != nil {
 		return err
@@ -1682,11 +1717,17 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	if err := proposal.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid proposal: %w", err)
 	}
+	x.noteOwnProposal(proposal)
 	if err := x.validateProposalParent(proposal.Block); err != nil {
 		return err
 	}
 	if err := x.validateTimeoutCert(proposal.LastRoundTc); err != nil {
 		return err
+	}
+	// the proposal's certificate is judged here too, before a recovery request can return early, but only in the installed epoch, as
+	// processQC judges it
+	if qc := proposal.Block.Qc; qc != nil && (x.epochAnchor == nil || qc.VoteInfo != nil && qc.VoteInfo.Epoch == x.epochAnchor.Epoch) {
+		x.noteOwnQC(qc)
 	}
 	// Check current state against new QC
 	if proposal.Block.Qc != nil {
@@ -1766,7 +1807,7 @@ func (x *ConsensusManager) WouldVote(block *drctypes.BlockData, execStateID []by
 }
 
 func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockData, execStateId []byte) error {
-	if x.IsCheckpointFollower() {
+	if x.checkpointSilent() {
 		return nil
 	}
 	voteMsg, err := x.safety.MakeVote(block, execStateId, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
@@ -1805,6 +1846,7 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	if x.epochAnchor != nil && (qc.VoteInfo == nil || qc.VoteInfo.Epoch != x.epochAnchor.Epoch) {
 		return fmt.Errorf("QC is not of the epoch %d of the installed anchor", x.epochAnchor.Epoch)
 	}
+	x.noteOwnQC(qc)
 	if parent, err := x.blockStore().Block(qc.GetRound()); err == nil && parent.BlockData.Anchor == nil {
 		if err := drctypes.VerifyTimestampProof(parent.BlockData, qc); err != nil {
 			x.log.WarnContext(ctx, "QC timestamp differs from executed block", logger.Error(err))
@@ -2087,7 +2129,7 @@ func (x *ConsensusManager) refreshProposers() {
 }
 
 func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
-	if x.IsCheckpointFollower() {
+	if x.checkpointSilent() {
 		return
 	}
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.processNewRoundEvent")
@@ -2757,7 +2799,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	if err != nil {
 		return fmt.Errorf("recovery failed to execute proposal: %w", err)
 	}
-	if x.IsCheckpointFollower() {
+	if x.checkpointSilent() {
 		return nil
 	}
 	// the residence rule applies after recovery as well; a recovered root re-learns the view at its re-learning time
@@ -3176,4 +3218,14 @@ func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg, target *dr
 			}
 			return x.recoveryVerifier(bs)
 		})
+}
+
+// checkpointSigningConfig refuses a checkpoint-started root any signing that does not pass its voting gate: a key of its own, frontier
+// signing, or automatic recovery without signer custody. A root with signer custody takes part in automatic exact recovery: the recovery's
+// proposals and votes are the ordinary ones, signed through the same gate as every other.
+func checkpointSigningConfig(signer abcrypto.Signer, optional *Optional) error {
+	if signer != nil || optional.FrontierSigning || (optional.VRAutoRecoveryAfter != 0 && optional.Custody == nil) {
+		return ErrCheckpointSigningDisabled
+	}
+	return nil
 }

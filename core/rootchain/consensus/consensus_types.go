@@ -67,6 +67,9 @@ type (
 		// operator. Zero turns the automation off; the operator's early request (`root handoff propose --vr-recovery`) works either way. A policy
 		// value only: validity, voting, replay and the protocol tuple never read it.
 		VRAutoRecoveryAfter uint64
+		// Custody, set, is the signer custody of a checkpoint-started root (WithCheckpointCustody): the root signs only through its voting
+		// gate. Without it a checkpoint-started root follows and signs nothing.
+		Custody *CheckpointCustody
 	}
 
 	Option func(c *Optional)

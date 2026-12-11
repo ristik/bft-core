@@ -98,7 +98,8 @@ blocks: `contiguousRound` stays where it was. The gap is written to the store, s
 record is committed together with the head it describes, in one transaction, so a crash cannot leave a head durable without it: either both
 are there or the recovery failed.
 
-Restart from the same home to reopen the store and recover its install journal. There is no flag that enables voting from this store.
+Restart from the same home to reopen the store and recover its install journal. Voting from this store needs signer custody: see
+[Root signer custody](root-signer-custody.md). Production builds permit it in no generation.
 
 ## Read the duty report
 
@@ -157,6 +158,7 @@ terminates the replay at the state the boundary's own input record follows, and 
 full-replay reference.
 
 `missing` and `backfilling` are the states that keep voting closed. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
+`missing` and `backfilling` are the states that keep voting closed. A root started with signer custody asks for the report at its exact committed head, derives it again at every new head, and opens its `duties` prerequisite only when `records`, `vr` and `custody` are all `reconstructed`; its `voting` object names the first prerequisite still missing. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
 
 ## Limitations of this release
 

@@ -485,3 +485,62 @@ func TestRootCheckpointImportLeavesAnUnprovedRangeOutOfTheQueue(t *testing.T) {
 	require.EqualValues(t, 3, gap.ToRound)
 	require.EqualValues(t, c.replay[1].RootEpoch, gap.FromEpoch)
 }
+
+// The observation's parent round and commit time are read by the observer (continuity and the persisted publication time), so they are part
+// of what the authenticated block has to say: an archive that writes its own is refused rather than queued. The check is made at every
+// position the archive carries an activation for, which is where the import holds the block itself.
+func TestRootCheckpointImportRefusesAnObservationWithItsOwnParentOrTime(t *testing.T) {
+	var blockHash, stateRoot, previous [32]byte
+	for i := range blockHash {
+		blockHash[i], stateRoot[i], previous[i] = 0x11, 0x22, 0x33
+	}
+	anchor := replayAnchor{ShardRound: 7, UCTime: 1_000, ParentRound: 6, StateRoot: stateRoot, BlockHash: blockHash, Previous: previous}
+	// The archive carries an activation for the position before the boundary, which is where the import holds the block itself; the boundary's
+	// own activation anchors the end of the set.
+	// The set ends in the state the boundary's block follows, which is the boundary anchor's Previous.
+	anchors := map[[2]uint64]replayAnchor{{1, 7}: anchor, {1, 8}: {ShardRound: 8, StateRoot: blockHash, BlockHash: previous, Previous: stateRoot}}
+	start := storage.ObservationID{Epoch: 1, Round: 8}
+	observation := storage.ObservationInput{RootEpoch: 1, RootRound: 7, ParentRound: 6, RootUCTime: 1_000,
+		BlockHash: blockHash, StateRoot: stateRoot, ShardRound: 7}
+	verify := func(o storage.ObservationInput) error {
+		if o.Proof == nil {
+			return storage.ErrObservationUnproven
+		}
+		return nil
+	}
+	for _, mutate := range []struct {
+		name string
+		set  func(o *storage.ObservationInput)
+	}{
+		{"parent round", func(o *storage.ObservationInput) { o.ParentRound++ }},
+		{"commit time", func(o *storage.ObservationInput) { o.RootUCTime++ }},
+	} {
+		t.Run(mutate.name, func(t *testing.T) {
+			o := observation
+			mutate.set(&o)
+			_, _, _, err := verifyReplayAgainstChain(anchors, start, storage.ReplayInputs{Epoch: 1, Round: 7, Inputs: []storage.ObservationInput{o}}, verify)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "the certified snapshot says")
+		})
+	}
+	// Without the change the same set passes the anchor: an observation the import holds no certificate for is withheld, not refused, so the
+	// rule here is the equality and not a blanket refusal of the position.
+	verified, withheld, _, err := verifyReplayAgainstChain(anchors, start,
+		storage.ReplayInputs{Epoch: 1, Round: 7, Inputs: []storage.ObservationInput{observation}}, verify)
+	require.NoError(t, err)
+	require.Empty(t, verified)
+	require.NotNil(t, withheld)
+}
+
+// A replay is the past: the boundary's own position is not history an archive may rewrite, so an observation of it is refused before anything
+// is read.
+func TestRootCheckpointImportRefusesAnObservationAtTheBoundary(t *testing.T) {
+	var blockHash, stateRoot [32]byte
+	anchors := map[[2]uint64]replayAnchor{{1, 8}: {ShardRound: 8, UCTime: 1_001, ParentRound: 7, StateRoot: stateRoot, BlockHash: blockHash}}
+	start := storage.ObservationID{Epoch: 1, Round: 8}
+	at := storage.ObservationInput{RootEpoch: 1, RootRound: 8, ParentRound: 7, RootUCTime: 1_001,
+		BlockHash: blockHash, StateRoot: stateRoot, ShardRound: 8}
+	_, _, _, err := verifyReplayAgainstChain(anchors, start, storage.ReplayInputs{Epoch: 1, Round: 8, Inputs: []storage.ObservationInput{at}},
+		func(storage.ObservationInput) error { return nil })
+	require.ErrorContains(t, err, "is not before the start")
+}
