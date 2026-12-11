@@ -46,6 +46,36 @@ from vr_recover import Recovery, utc
 NETWORK_ID = 3
 STOP_SECONDS = 30
 FAULT_LINE = 'signer custody faulted'
+SUFFIX_PORT = 18002
+# The suffix source a checkpoint-started root reconstructs a QC jump's rounds from (--checkpoint-suffix-source): an incumbent's operator RPC
+# listens on its pod's loopback only, so a relay in that pod serves exactly one route of it, POST /api/v1/checkpoint/observations, on the
+# generation's internal network. Standard library only (the package's rpc image).
+SUFFIX_RELAY = r"""
+import http.server, sys, urllib.error, urllib.request
+ROUTE = '/api/v1/checkpoint/observations'
+class Relay(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        if self.path != ROUTE or n > 65536:
+            self.send_error(404 if self.path != ROUTE else 413)
+            return
+        request = urllib.request.Request('http://127.0.0.1:8002' + ROUTE, self.rfile.read(n), {'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as r:
+                code, data, kind = r.status, r.read(), r.headers.get('Content-Type', 'application/json')
+        except urllib.error.HTTPError as e:
+            code, data, kind = e.code, e.read(), e.headers.get('Content-Type', 'text/plain')
+        except OSError as e:
+            code, data, kind = 502, str(e).encode(), 'text/plain'
+        self.send_response(code)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def log_message(self, *a):
+        pass
+http.server.ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), Relay).serve_forever()
+"""
 EQUIVOCATION_LINE = 'equivocating vote'
 
 
@@ -311,6 +341,22 @@ class LiveGate:
                 skip = 1
         return out + ['--signer-custody']
 
+    def suffix_sources(self):
+        """The --checkpoint-suffix-source URLs: a relay of the observations route in each genesis entity's pod that this gate never replaces."""
+        image = self.compose['services']['rpc']['image']
+        urls = []
+        for j in range(1, self.r.n):
+            if j == self.i:
+                continue
+            name = f'{self.project}-suffix-source{j}'
+            if subprocess.run(['docker', 'inspect', name], capture_output=True).returncode != 0:
+                subprocess.run(['docker', 'run', '-d', '--name', name, '--network', f'container:{self.transport.holder(j)}', '--restart', 'no',
+                                '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                                '--memory', '64m', '--entrypoint', 'python3', image, '-c', SUFFIX_RELAY, str(SUFFIX_PORT)],
+                               check=True, capture_output=True, timeout=120)
+            urls.append(f'http://root{j}:{SUFFIX_PORT}')
+        return urls
+
     def launch(self, role, home, **kw):
         member = kw.get('member', True)
         mounts = ['-v', f'{self.work}:/w', '-v', f'{self.gen / "network"}:/network:ro', '-v', f'{self.gen / f"validator{self.i}/jwt"}:/jwt:ro']
@@ -320,7 +366,7 @@ class LiveGate:
                    '--restart', 'no', '--user', '10001:10001', '--read-only', '--tmpfs', '/tmp:size=64m,mode=1777', '--cap-drop', 'ALL',
                    '--security-opt', 'no-new-privileges:true', '--memory', '384m', '--pids-limit', '128', *mounts,
                    '-v', f'{self.r.qual_ubft}:/qual/ubft:ro', '--entrypoint', '/qual/ubft', self.image, 'root-node', 'run',
-                   *self.run_args(home, **kw)]
+                   *self.run_args(home, **kw), *[a for url in self.suffix_sources() for a in ('--checkpoint-suffix-source', url)]]
         subprocess.run(command, check=True, capture_output=True, timeout=120)
         self.mark(f'{role}-started')
 
