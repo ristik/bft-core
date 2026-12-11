@@ -126,6 +126,36 @@ class SuffixSource(unittest.TestCase):
         self.assertIn(g.image, run.call_args.args[0])
 
 
+class ReferenceBracket(unittest.TestCase):
+    """cp-reference brackets the status read between two incumbent reads: the chain commits a round a second and each read is a container run."""
+
+    def sample(self, replacement, before, after):
+        return {'replacement': list(replacement), 'incumbentsBefore': list(before) if before else None,
+                'incumbentsAfter': list(after) if after else None}
+
+    def test_a_slow_read_does_not_look_like_a_lag(self):
+        # the run-5-c shape: the incumbent positions are 16 rounds apart, the status sits between them
+        behind, ahead = checkpoint_live_gate.reference_lag(self.sample((4, 1723), (4, 1723), (4, 1739)))
+        self.assertLessEqual(behind, checkpoint_live_gate.REFERENCE_TOLERANCE)   # not behind the earlier read
+        self.assertLessEqual(ahead, checkpoint_live_gate.REFERENCE_TOLERANCE)    # not ahead of the later one (negative: it is behind it)
+
+    def test_a_replacement_behind_the_earlier_read_fails_the_bound(self):
+        behind, _ = checkpoint_live_gate.reference_lag(self.sample((4, 1700), (4, 1723), (4, 1739)))
+        self.assertGreater(behind, checkpoint_live_gate.REFERENCE_TOLERANCE)
+
+    def test_a_replacement_ahead_of_the_later_read_fails_the_bound(self):
+        _, ahead = checkpoint_live_gate.reference_lag(self.sample((4, 1790), (4, 1723), (4, 1739)))
+        self.assertGreater(ahead, checkpoint_live_gate.REFERENCE_TOLERANCE)
+
+    def test_a_failed_or_rotating_read_yields_no_bracket(self):
+        for sample in (self.sample((4, 1730), None, (4, 1739)), self.sample((4, 1730), (4, 1723), None),
+                       self.sample((5, 1730), (4, 1723), (4, 1739)), self.sample((4, 1730), (4, 1730), (5, 1)),
+                       {'replacement': [4, None], 'incumbentsBefore': [4, 1], 'incumbentsAfter': [4, 2]},
+                       {'replacement': [4, 1]}):
+            with self.subTest(sample=sample):
+                self.assertIsNone(checkpoint_live_gate.reference_lag(sample))
+
+
 class QualificationBuild(unittest.TestCase):
     """The allowlist comes from the package build: the harness checks it and mounts nothing of its own."""
 

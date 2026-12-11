@@ -76,6 +76,20 @@ class Relay(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), Relay).serve_forever()
 """
 EQUIVOCATION_LINE = 'equivocating vote'
+# cp-reference compares the replacement's own round with the incumbents' served committed certificate. Both reads are container runs a few
+# seconds apart on a chain that commits about a round a second, so the stage brackets the status read between two incumbent reads and allows
+# this many rounds of slack on either end; the sample's real content is the duties and the vote, not the arithmetic.
+REFERENCE_TOLERANCE = 2
+
+
+def reference_lag(sample):
+    """(behind, ahead) of one cp-reference sample: rounds the replacement is behind the incumbents' position read before its own status, and
+    ahead of the position read after it. None when a read failed or the epochs differ (the chain rotated between two reads)."""
+    epoch, round_ = sample['replacement']
+    before, after = sample.get('incumbentsBefore'), sample.get('incumbentsAfter')
+    if round_ is None or not before or not after or before[0] != epoch or after[0] != epoch:
+        return None
+    return before[1] - round_, round_ - after[1]
 
 
 class LiveGate:
@@ -637,19 +651,25 @@ class LiveGate:
         self.require_running()
         samples = []
         for _ in range(10):
+            # the incumbents' position before and after the replacement's own status: each of these is a separate container run a few seconds
+            # apart on a chain that commits about a round a second, so a single pair of reads cannot be compared across that gap.
+            before, _ = self.chain_position()
             status = self.checkpoint_status(8002) or {}
-            at, signed = self.chain_position()
-            samples.append({'replacement': [status.get('epoch'), status.get('round')], 'incumbents': list(at) if at else None, 'signed': signed,
-                            'contiguousRound': status.get('contiguousRound'), 'recoveryJumps': status.get('recoveryJumps'),
+            after, signed = self.chain_position()
+            samples.append({'replacement': [status.get('epoch'), status.get('round')],
+                            'incumbentsBefore': list(before) if before else None, 'incumbentsAfter': list(after) if after else None,
+                            'signed': signed, 'contiguousRound': status.get('contiguousRound'), 'recoveryJumps': status.get('recoveryJumps'),
                             'duties': [(d.get('Kind'), d.get('State')) for d in ((status.get('duties') or {}).get('Duties') or [])],
                             'voting': (status.get('voting') or {}).get('voting')})
             time.sleep(6)
         (self.ev / 'reference.json').write_text(json.dumps(samples, indent=1) + '\n')
         last = samples[-1]
-        lag = [s['incumbents'][1] - s['replacement'][1] for s in samples
-               if s['incumbents'] and s['replacement'][1] is not None and s['incumbents'][0] == s['replacement'][0]]
-        r.expect(bool(lag) and max(lag) <= 5, 'the replacement holds the incumbents\' committed position (full-replay reference)', f'round lag {lag}')
-        r.expect(all(state == 'reconstructed' for _, state in last['duties']), 'every duty is reconstructed at the head', json.dumps(last['duties']))
+        lags = [lag for lag in map(reference_lag, samples) if lag is not None]
+        r.expect(bool(lags) and max(behind for behind, _ in lags) <= REFERENCE_TOLERANCE and max(ahead for _, ahead in lags) <= REFERENCE_TOLERANCE,
+                 'the replacement holds the incumbents\' committed position (full-replay reference)',
+                 f'(behind, ahead) brackets {lags} in rounds, tolerance {REFERENCE_TOLERANCE}')
+        r.expect(bool(last['duties']) and all(state == 'reconstructed' for _, state in last['duties']), 'every duty is reconstructed at the head',
+                 json.dumps(last['duties']))
         r.expect(last['voting'] is True and any(s['signed'] for s in samples), 'the replacement votes', json.dumps(last))
         r.expect(True, 'how the replacement reached the head', f'contiguous to round {last["contiguousRound"]}, {last["recoveryJumps"]} recovery jumps')
 
