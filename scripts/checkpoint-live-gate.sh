@@ -7,7 +7,7 @@
 #   ARTIFACTS=<dir with ubft, images.json (build-images.py, node image from that ubft)>  BASE=<dir with b1genesis, tn-keygen from the same source>
 #   CONTRACTS=<unicity-pos-contracts checkout at the pin>  EVIDENCE=<dir>  OWNER=<lock owner>  [SLOT=3] [NAME=tn-cp-live-<time>]
 #   [SRC=<the clean source the package's ubft was built from; default TREE>]
-#   [STAGES=up,cp-returning,cp-twin,cp-gate-off; also cp-reference, cp-late-seat, cp-activation-crash after cp-returning] [BUILDER=tn1-builder:bookworm] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
+#   [STAGES=up,cp-returning,cp-twin,cp-gate-off; also cp-reference, cp-late-seat, cp-activation-crash after cp-returning; cp-fresh-identity (a fifth entity) before cp-gate-off] [BUILDER=tn1-builder:bookworm] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
 #   scripts/checkpoint-live-gate.sh
 #
 # The qualification build is `go build -ldflags -X ...checkpointVotingGenerations=<this generation's UTB genesis id>`
@@ -38,12 +38,12 @@ cleanup() {
     # the generation stays up on the slot's ports, so the slot stays claimed: the next claimant would collide with it. Keep the hold
     # session named in the lock alive until this is torn down.
     echo "KEEP: generation $NAME is up and slot $slot stays claimed by $OWNER (hold session cp-live-hold-$SLOT). Tear down and release with:"
-    echo "  docker rm -f $NAME-root4-replacement $NAME-root4-twin; (cd $GEN && docker compose down -v --remove-orphans)"
+    echo "  docker rm -f $NAME-root4-replacement $NAME-root4-twin $NAME-root5-fresh; (cd $GEN && docker compose down -v --remove-orphans)"
     echo "  $here/lane-slot.sh release --owner $OWNER --token $token; tmux kill-session -t =$hold"
     return
   fi
   if [ -f "$GEN/compose.yaml" ]; then
-    for c in "$NAME-root4-replacement" "$NAME-root4-twin"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+    for c in "$NAME-root4-replacement" "$NAME-root4-twin" "$NAME-root5-fresh"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
     (cd "$GEN" && timeout 600 docker compose down -v --remove-orphans) || true
   fi
   "$here/lane-slot.sh" release --owner "$OWNER" --token "$token" || true

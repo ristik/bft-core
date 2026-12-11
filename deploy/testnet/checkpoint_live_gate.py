@@ -21,10 +21,16 @@ and every one-off operator command but `gate --enable`, run the generation's pro
                 signs nothing, the chain keeps committing and the epoch keeps changing.
   cp-gate-off   the gate turned off on the stopped replacement: after a restart it signs nothing (no new journal decision, its node id in no
                 committed certificate), the journal is kept, and the chain keeps committing and changing epochs with three of four.
+  cp-fresh-identity  a fifth entity (joiner.py) whose root home is imported from the newest boundary and whose consensus key is a first-use
+                key generated in that home's fence (`signer-custody init-first-use`). `validator apply` reads no root key: it stops for each root
+                proof, `signer-custody sign-enrollment` signs the typed statement, apply runs again. The entity's own pos-publish takes part in
+                the elections. Passes when an activation names it, a committed certificate carries its signature, no incumbent saw a conflicting
+                statement of it, and the next epoch change completes.
 
 What waits for duty reconstruction (#1581) is listed in docs/operations/root-signer-custody.md ("Live qualification").
 """
 
+import hashlib
 import json
 import os
 import re
@@ -34,6 +40,7 @@ import time
 from pathlib import Path
 
 import handoff_ops
+import vr_recover
 from vr_recover import Recovery, utc
 
 NETWORK_ID = 3
@@ -43,9 +50,9 @@ EQUIVOCATION_LINE = 'equivocating vote'
 
 
 class LiveGate:
-    def __init__(self, r):
+    def __init__(self, r, index=None, evidence='checkpoint-live'):
         self.r, self.gen = r, r.gen
-        self.i = r.n   # the entity whose host is replaced
+        self.i = index or r.n   # the entity whose host is replaced (cp-fresh-identity: the fifth entity)
         self.rec = Recovery(r, self.i)
         self.compose = self.rec.compose
         self.project = self.compose['name']
@@ -53,7 +60,7 @@ class LiveGate:
         self.transport = self.rec.transport
         utb = r.manifest.get('utb') or {}
         self.gid, self.config_id = utb.get('genesis_id'), utb.get('protocol_config_id')
-        self.ev = r.evidence / 'checkpoint-live'
+        self.ev = r.evidence / evidence
         self.ev.mkdir(parents=True, exist_ok=True)
         # the new host's directory: the imported home, its archive copy, the transfer package and the copy of the home (cp-twin)
         self.work = self.gen / f'validator{self.i}' / 'checkpoint-live'
@@ -317,12 +324,8 @@ class LiveGate:
         subprocess.run(command, check=True, capture_output=True, timeout=120)
         self.mark(f'{role}-started')
 
-    # --- stages ---------------------------------------------------------------------------------------------------------------------------
-    def returning(self):
-        r = self.r
-        r.expect(self.gid and self.config_id, 'the generation runs the signed trust-base profile (a UTB genesis id and protocol configuration id)')
-        r.expect(bool(r.qual_ubft and r.checkpoint_evidence and r.checkpoint_archive and r.ubft),
-                 'the stage has the qualification build (--qual-ubft), --checkpoint-evidence, --checkpoint-archive and --ubft')
+    def checkpoint_home(self):
+        """A new home at /w/home from the newest boundary's archive (`root-node checkpoint-import`)."""
         if self.work.exists():
             shutil.rmtree(self.work)
         self.work.mkdir(mode=0o700)
@@ -335,6 +338,14 @@ class LiveGate:
                   '--shard-conf', '/network/full-shard-conf.json,/network/aggregator-conf.json',
                   '--genesis-identities', '/network/genesis-identities.json', '--vr-deployment', '/network/vr-deployment.json', timeout=1800)
         self.mark('checkpoint-imported')
+
+    # --- stages ---------------------------------------------------------------------------------------------------------------------------
+    def returning(self):
+        r = self.r
+        r.expect(self.gid and self.config_id, 'the generation runs the signed trust-base profile (a UTB genesis id and protocol configuration id)')
+        r.expect(bool(r.qual_ubft and r.checkpoint_evidence and r.checkpoint_archive and r.ubft),
+                 'the stage has the qualification build (--qual-ubft), --checkpoint-evidence, --checkpoint-archive and --ubft')
+        self.checkpoint_home()
         dest = self.ubft('root-node', 'signer-custody', 'import-prepare', '--home', '/w/home').stdout.strip()
         r.expect(re.fullmatch(r'0x[0-9a-f]{64}', dest) is not None, 'the new home prepared its one-time receiving key', dest[:18])
         # the old host stops; its ordinary home transfers the key and the signing state and is fenced
@@ -559,6 +570,190 @@ class LiveGate:
         r.expect(True, 'how the replacement reached the head', f'contiguous to round {last["contiguousRound"]}, {last["recoveryJumps"]} recovery jumps')
 
 
+    # --- stage 1: a fresh fifth identity whose first-use key lives only in a checkpoint-started custody home ------------------------------
+    def fresh_identity(self, info):
+        """The joiner entity `info` (joiner.prepare) with a checkpoint-started custody home and a first-use key: `validator apply` takes its
+        root proof from the custody (`sign-enrollment`), the election admits it, and its root votes."""
+        import pos_join
+        import vr_late_joiner
+        r, gen, j = self.r, self.gen, self.i
+        val = gen / f'validator{j}'
+        rec = vr_recover.Recovery(r, 1)
+        standing = vr_recover.standing_pin(gen)
+        since = utc()
+        # the generated root keys: only the transport key (authKey) is kept, so the entity's Compose root service cannot run a second key
+        for keys in (val / 'root' / 'keys.json',):
+            kc = json.loads(keys.read_text())
+            kc.pop('sigKey', None)
+            keys.write_text(json.dumps(kc, indent=2) + '\n')
+        shipped = (gen / 'network' / 'ureth-flags.txt').read_text().split()
+        override_path = gen / handoff_ops.JOINER_OVERRIDE
+        override = json.loads(override_path.read_text())
+        services = override['services']
+        services[f'ureth{j}']['entrypoint'] = vr_late_joiner.release_ureth_entry(services[f'ureth{j}']['entrypoint'], shipped)
+        override_path.write_text(json.dumps(override, indent=1, sort_keys=True) + '\n')
+        vr_recover.chown(val)
+        r.rescan()
+        rec.dc('up', '-d', '--no-deps', f'pod{j}', f'ureth{j}')
+        self.mark('fresh-pod-up')
+
+        # 1. the custody home: the newest boundary imported, the transport key, a first-use key generated inside the fence, the gate on
+        self.checkpoint_home()
+        home = self.host_home()
+        shutil.copyfile(val / 'root' / 'keys.json', home / 'keys.json')
+        os.chmod(home / 'keys.json', 0o600)
+        wallet = pos_join.new_wallet(r)
+        owner, owner_key = wallet['address'], wallet['private_key']
+        (self.work / 'first-use.json').write_text(json.dumps({'purpose': 'checkpoint live gate: a fresh identity', 'owner': owner,
+                                                               'generation': self.gid}) + '\n')
+        self.chown(self.work)
+        first = json.loads(self.ubft('root-node', 'signer-custody', 'init-first-use', '--home', '/w/home', '--statement', '/w/first-use.json',
+                                     '--utb-genesis-id', self.gid, '--utb-genesis', '/network/utb-genesis.cbor').stdout)
+        (self.ev / 'first-use.json').write_text(json.dumps(first, indent=1) + '\n')
+        key = first.get('key', '')
+        r.expect(re.fullmatch(r'0x[0-9a-f]{66}', key) is not None, 'the custody home generated a first-use key', key[:20])
+        gate = self.ubft('root-node', 'signer-custody', 'gate', '--enable', '--home', '/w/home', '--utb-genesis-id', self.gid, qual=True)
+        (self.ev / 'gate-on.json').write_text(gate.stdout)
+        self.mark('fresh-first-use')
+
+        # 2. its signing authority at the current scope (vr-late-joiner), its shard node following the genesis shard nodes
+        epoch = rec.root_view(1)['activeEpoch']
+        certified = json.loads(rec.exec('root1', 'ubft', 'validator', 'last-signed-uc', '--execution', 'http://127.0.0.1:8545',
+                                        '--root-rpc', rec.root_rpc, '--epoch', str(epoch)).stdout)
+        auth = val / 'auth'
+        (auth / 'pop').mkdir(mode=0o700, exist_ok=True)
+        (auth / 'client').mkdir(mode=0o700, exist_ok=True)
+        subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True, capture_output=True)
+        (auth / 'current-trust.json').write_bytes(rec.fetch('root1', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', str(epoch)))
+        vr = json.loads((gen / 'network' / 'vr-deployment.json').read_text())
+        policy = {'network': vr['networkWord'], 'chainId': r.manifest['chain_id'], 'registry': rec.deployment['registry'],
+                  'authorized': [{'action': 'register', 'owner': owner, 'payee': owner, 'rootNodeId': self.node_id, 'rootKey': key}]}
+        if standing is not None:
+            policy = {**policy, 'authorized': [], 'standing': {**standing, 'authorized': []}}
+        (auth / 'registration.json').write_text(json.dumps(policy) + '\n')
+        (auth / 'lifetime').write_text('fail-stop\n')
+        (auth / 'pos-policy-template.json').write_text(json.dumps({'network': vr['networkWord'], 'chainId': r.manifest['chain_id'],
+                                                                   'election': rec.deployment['election']}) + '\n')
+        override = json.loads(override_path.read_text())
+        services = override['services']
+        services[f'authority{j}']['entrypoint'] = vr_recover.authority_entrypoint(services[f'authority{j}']['entrypoint'], info['evm'], epoch,
+            certified['shardEpoch'] + 1, '/authority/current-trust.json', r.manifest['genesis_hash']) + ['--pending-join-scope']
+        override_path.write_text(json.dumps(override, indent=1, sort_keys=True) + '\n')
+        vr_recover.chown(val)
+        r.rescan()
+        rec.dc('up', '-d', '--no-deps', f'authority{j}')
+        r.wait('the fresh identity\'s authority answers', lambda: rec.auth_status(j), 120)
+        rec.exec(f'authority{j}', 'ubft', 'signing-authority', 'node-info', *vr_recover.OPERATOR, '--out', '/authority/node-info.json')
+        rec.dc('up', '-d', '--no-deps', f'shard{j}')
+        vr_recover.chown(auth)
+        self.mark('fresh-authority-up')
+
+        # 3. the operator home: the custody home's keys.json is its root key file, so `validator apply` reads no root signing key
+        op = val / 'fresh-operator'
+        shutil.rmtree(op, ignore_errors=True)
+        op.mkdir(mode=0o700)
+        for rel in ('jwt/jwt.hex', 'ureth-key/p2p-secret'):
+            (op / rel).parent.mkdir(mode=0o700, exist_ok=True)
+            shutil.copyfile(val / rel, op / rel)
+        for d in ('root', 'authority', 'operator'):
+            (op / d).mkdir(mode=0o700, exist_ok=True)
+        (op / 'operator/owner.key').write_text(owner_key + '\n')
+        config = vr_recover.operator_config(r.manifest, rec.deployment, owner, 0)
+        if standing is not None:
+            config['evmTransportKeys'] = 'evm-node/keys.json'
+        (op / 'validator.json').write_text(json.dumps(config) + '\n')
+        proofs = self.work / 'proofs'
+        proofs.mkdir(mode=0o700, exist_ok=True)
+        self.chown(self.work)
+        vr_recover.chown(op)
+        r.rescan()
+        r.funder_send(owner, 200 * 10**18)
+        mounts = [(auth, '/home/authority'), (home, '/home/root'), (proofs, '/home/proofs')]
+        if standing is not None:
+            mounts.append((val / 'evm', '/home/evm-node:ro'))
+        flags = ['--root-proof', '/home/proofs/root.json'] + ([] if standing is not None else ['--custody-pop', '/home/proofs/custody.json'])
+        signed_requests, requests = set(), []
+        for attempt in range(1, 7):
+            applied = rec.cli(1, op, 'validator', 'apply', '--wait', '5m', '--pin-pos-policy', '/home/authority/pos-policy-template.json', *flags,
+                              mounts=mounts, check=False)
+            text = applied.stdout + applied.stderr
+            r.keep_redacted(self.ev / f'apply-{attempt}.log', text)
+            if applied.returncode == 0:
+                break
+            pending = [f for f in sorted(proofs.glob('*.request.json')) if hashlib.sha256(f.read_bytes()).hexdigest() not in signed_requests]
+            r.expect(bool(pending), f'validator apply (run {attempt}) stopped for a custody proof it has not been given', r.scrub(text.strip()[-500:]))
+            for f in pending:
+                signed_requests.add(hashlib.sha256(f.read_bytes()).hexdigest())
+                out = f.name[:-len('.request.json')]
+                request = json.loads(f.read_text())
+                signed = self.ubft('root-node', 'signer-custody', 'sign-enrollment', '--home', '/w/home', '--request', f'/w/proofs/{f.name}',
+                                   '--out', f'/w/proofs/{out}', '--utb-genesis-id', self.gid)
+                requests.append({'run': attempt, 'kind': request.get('kind'), 'summary': request.get('summary'), 'out': out})
+                r.say(f'  apply run {attempt}: the custody signed a {request.get("kind")} statement ({out}): {signed.stdout.strip()[-200:]}')
+        else:
+            raise RuntimeError('validator apply did not complete after six runs')
+        ident = json.loads((op / 'validator.json').read_text()).get('id')
+        r.expect(bool(ident) and bool(requests), 'validator apply enrolled the fresh identity with proofs from the custody only',
+                 f'identity {ident}, {len(requests)} proof(s): {[q["kind"] for q in requests]}')
+        decisions = self.custody_status('/w/home')
+        (self.ev / 'enrollment-decisions.json').write_text(json.dumps({'requests': requests, 'status': decisions}, indent=1) + '\n')
+        self.mark('fresh-applied')
+
+        # 4. the custody root, a follower of the checkpoint until an activation names it
+        self.launch('fresh', '/w/home')
+        parts = {j: (ident, op, auth)}
+        activated, joined = None, None
+        deadline = time.monotonic() + 5400
+        signed_at = None
+        while time.monotonic() < deadline:
+            at, signed = self.chain_position()
+            if signed:
+                signed_at = at
+                break
+            try:
+                e = rec.root_view(1)['activeEpoch']
+                status = rec.auth_status(j)
+                if activated is None:
+                    uc = rec.newest_uc(1, epoch=e)
+                    conf = json.loads(rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', rec.root_rpc, '--epoch', str(uc['shardEpoch'])))
+                    if any(v['nodeId'] == info['evm'] for v in conf['validators']):
+                        activated = (e, uc['shardEpoch'])
+                        self.mark('fresh-activated')
+                        (self.ev / f'shard-conf-{uc["shardEpoch"]}.json').write_text(json.dumps(conf, indent=1) + '\n')
+                        (auth / 'activated-shard.json').write_text(json.dumps(conf))
+                        vr_recover.chown(auth)
+                        rec.exec(f'authority{j}', 'ubft', 'signing-authority', 'complete-enrollment', *vr_recover.OPERATOR,
+                                 '--shard-conf', '/authority/activated-shard.json')
+                        joined = vr_late_joiner.advance_joiner(rec, j, auth, e, 1)
+                        r.say(f'  fresh identity {ident}: a member from root epoch {e} (shard epoch {uc["shardEpoch"]}); authority {joined}')
+                    elif status['rootEpoch'] < e:
+                        vr_late_joiner.advance_joiner(rec, j, auth, e, 1, scope_only=True)
+                elif status['rootEpoch'] < e:
+                    vr_late_joiner.advance_joiner(rec, j, auth, e, 1)
+                rec.participate_once(parts, pods={j: 1})
+            except (RuntimeError, handoff_ops.HandoffError, subprocess.CalledProcessError, subprocess.TimeoutExpired, KeyError, ValueError) as error:
+                r.say(f'  fresh identity: {r.scrub(str(error))[-300:]}')
+            time.sleep(10)
+        status = self.checkpoint_status(8002)
+        (self.ev / 'fresh-status.json').write_text(json.dumps(status, indent=1) + '\n')
+        r.keep_redacted(self.ev / 'fresh-root.log', self.logs(self.container('fresh')))
+        r.expect(activated is not None, 'an election admitted the fresh identity (its EVM node in the activated shard configuration)', str(activated))
+        r.expect(signed_at is not None, 'a committed certificate carries the fresh identity\'s signature',
+                 f'activated {activated}, voting {json.dumps((status or {}).get("voting"))}')
+        self.mark('fresh-identity-signed')
+        latency = self.times['fresh-identity-signed'] - self.times['fresh-activated']
+        eq = self.equivocations(since)
+        later = self.wait_epoch_after(signed_at[0], 1500)
+        again, _ = self.chain_position()
+        result = {'identity': ident, 'key': key, 'activated': list(activated), 'firstSigned': list(signed_at), 'firstVoteSecondsAfterActivation': latency,
+                  'requests': requests, 'equivocationLines': eq, 'nextEpoch': list(later), 'joinedAuthority': joined}
+        (self.ev / 'fresh-identity.json').write_text(json.dumps(result, indent=1) + '\n')
+        r.expect(sum(eq.values()) == 0, 'no incumbent saw a conflicting statement of the fresh identity', json.dumps(eq))
+        r.expect(True, 'the fresh identity votes from its first-use custody key',
+                 f'activated in root epoch {activated[0]}, first signed certificate {signed_at}, {latency:.1f} s after the activation was seen')
+        r.expect(True, 'the next epoch change completes with the fresh identity (no lockup)', f'epoch {later[0]} round {later[1]}')
+
+
 def cp_late_seat(r):
     LiveGate(r).late_seat()
 
@@ -581,3 +776,10 @@ def cp_twin(r):
 
 def cp_gate_off(r):
     LiveGate(r).gate_off()
+
+
+def cp_fresh_identity(r):
+    import joiner as joiner_lib
+    info = joiner_lib.prepare(r.gen, r.ubft)
+    r.rescan()
+    LiveGate(r, info['index'], 'checkpoint-live/fresh-identity').fresh_identity(info)
