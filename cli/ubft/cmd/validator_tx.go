@@ -119,6 +119,15 @@ type txFlags struct {
 	// ShardRPC overrides the config's shardRpc (see checkEnrollment). takesShardDuty (apply, rejoin) makes openTx ask before anything is sent.
 	ShardRPC       string
 	takesShardDuty bool
+	// RootProof and CustodyPoP are the proof files of a signer custody home's root key (apply): see rootCustody.
+	RootProof, CustodyPoP string
+}
+
+// addRootProofs is the flags of the root key proofs that a signer custody home hands over as files.
+func (f *txFlags) addRootProofs(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.RootProof, "root-proof", "", "signer custody home only: the root key's proof file for the standing statement or the VR registration "+
+		"(missing or stale: the request is written to FILE.request.json for `ubft root-node signer-custody sign-enrollment`)")
+	cmd.Flags().StringVar(&f.CustodyPoP, "custody-pop", "", "signer custody home only: the root key's proof file for StakeCustody.register (as --root-proof)")
 }
 
 // addShardRPC is the flag of the commands that give this validator's shard node duty.
@@ -242,6 +251,11 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 	if err != nil {
 		return nil, nil, nil, vrclient.Sender{}, err
 	}
+	if c := keys.RootCustody; c != nil {
+		c.rootProof, c.custodyPoP = f.RootProof, f.CustodyPoP
+	} else if f.RootProof != "" || f.CustodyPoP != "" {
+		return nil, nil, nil, vrclient.Sender{}, fmt.Errorf("%w: --root-proof and --custody-pop are for a signer custody home; this root node's keys.json holds its consensus key", ErrValidator)
+	}
 	if f.takesShardDuty {
 		if err := f.checkEnrollment(cmd.Context(), cmd.ErrOrStderr(), v, true); err != nil {
 			return nil, nil, nil, vrclient.Sender{}, err
@@ -249,7 +263,7 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 	}
 	// enrollment and rotation use the configured root key: never one of an earlier root history
 	if list := f.retiredRootKeys(v); list != "" {
-		root, err := nodeKeys(keys.Root)
+		root, err := keys.rootNode()
 		if err != nil {
 			return nil, nil, nil, vrclient.Sender{}, err
 		}
@@ -321,8 +335,8 @@ func findID(ctx context.Context, v *loadedValidator, ch *validatorChain, owner c
 }
 
 // registration is this validator's registration from its keys and payee.
-func registration(v *loadedValidator, keys *validatorKeys, nonce uint64) (vrclient.Registration, vrclient.NodeKeys, vrclient.Prover, error) {
-	root, err1 := nodeKeys(keys.Root)
+func registration(v *loadedValidator, keys *validatorKeys, nonce uint64) (vrclient.Registration, rootKeys, vrclient.Prover, error) {
+	root, err1 := keys.rootNode()
 	var evm vrclient.Prover
 	var err2 error
 	if keys.EVMAuth != nil {
@@ -401,6 +415,7 @@ multisig admits the validator (ModuleAction Admit), and it joins at a later boun
 	}
 	f.add(cmd)
 	f.addShardRPC(cmd)
+	f.addRootProofs(cmd)
 	pf.add(cmd)
 	return cmd
 }
@@ -419,6 +434,9 @@ func validatorApply(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 	module, err := ch.poa()
 	if err != nil {
 		return err
+	}
+	if c := keys.RootCustody; c != nil && c.rootProof == "" {
+		return fmt.Errorf("%w: the root node's key is in the signer custody of %s: pass --root-proof FILE (the VR registration proof); apply writes the request next to it", ErrEnrollmentProof, c.dir)
 	}
 	owner := s.From()
 	id, have, err := findID(ctx, v, ch, owner)

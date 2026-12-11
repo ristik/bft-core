@@ -24,7 +24,7 @@ import (
 // imported once. The source erases the key when it seals it.
 
 const (
-	packageVersion = 1
+	packageVersion = 2
 	packageDomain  = "unicity/signer-transfer/2"
 	sealInfo       = "unicity/signer-transfer/2/seal"
 )
@@ -68,6 +68,13 @@ type AssemblyEntry struct {
 	Record AssemblyRecord
 }
 
+// EnrollmentEntry is one enrollment decision at its slot.
+type EnrollmentEntry struct {
+	_      struct{} `cbor:",toarray"`
+	Slot   [32]byte
+	Record EnrollmentRecord
+}
+
 // Source is where a package comes from: a journal at its identity, position and session, or a fenced root store.
 type Source struct {
 	_         struct{} `cbor:",toarray"`
@@ -101,6 +108,7 @@ type Package struct {
 	Raw           []RawEntry
 	Views         []ViewEntry
 	Assemblies    []AssemblyEntry
+	Enrollments   []EnrollmentEntry
 	Sealed        sealed
 }
 
@@ -293,6 +301,17 @@ func (p Package) check() error {
 			return bad("an empty assembly record")
 		}
 	}
+	prev = nil
+	for _, e := range p.Enrollments {
+		k := enrollmentKey(e.Record.Kind, e.Slot)
+		if prev != nil && bytes.Compare(prev, k) >= 0 {
+			return bad("enrollments out of order")
+		}
+		prev = k
+		if e.Record.Kind < EnrollStanding || e.Record.Kind > EnrollCustodyRegister || len(e.Record.Statement) == 0 || e.Record.Digest == ([32]byte{}) {
+			return bad("an empty or unknown enrollment record")
+		}
+	}
 	if p.Proposal.Round != 0 && p.Proposal.Epoch > p.MaxEpoch {
 		return bad("a proposal reservation past the package's history")
 	}
@@ -360,7 +379,7 @@ func readState(tx *bbolt.Tx, p *Package) error {
 	}); err != nil {
 		return err
 	}
-	return tx.Bucket(bucketAssemblies).ForEach(func(k, v []byte) error {
+	if err := tx.Bucket(bucketAssemblies).ForEach(func(k, v []byte) error {
 		if len(k) != 40 {
 			return fmt.Errorf("%w: assembly key", ErrCorrupt)
 		}
@@ -369,6 +388,22 @@ func readState(tx *bbolt.Tx, p *Package) error {
 			return fmt.Errorf("%w: assembly: %w", ErrCorrupt, err)
 		}
 		p.Assemblies = append(p.Assemblies, e)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return tx.Bucket(bucketEnrollments).ForEach(func(k, v []byte) error {
+		if len(k) != 33 {
+			return fmt.Errorf("%w: enrollment key", ErrCorrupt)
+		}
+		e := EnrollmentEntry{Slot: [32]byte(k[1:])}
+		if err := types.Cbor.Unmarshal(v, &e.Record); err != nil {
+			return fmt.Errorf("%w: enrollment: %w", ErrCorrupt, err)
+		}
+		if e.Record.Kind != EnrollmentKind(k[0]) {
+			return fmt.Errorf("%w: an enrollment record under another kind", ErrCorrupt)
+		}
+		p.Enrollments = append(p.Enrollments, e)
 		return nil
 	})
 }
@@ -417,6 +452,11 @@ func writeState(tx *bbolt.Tx, p Package) error {
 	}
 	for _, a := range p.Assemblies {
 		if err := put(bucketAssemblies, viewKey(a.Intent, a.Slot), a.Record); err != nil {
+			return err
+		}
+	}
+	for _, e := range p.Enrollments {
+		if err := put(bucketEnrollments, enrollmentKey(e.Record.Kind, e.Slot), e.Record); err != nil {
 			return err
 		}
 	}

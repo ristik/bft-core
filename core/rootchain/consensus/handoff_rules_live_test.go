@@ -351,6 +351,19 @@ func (c *rulesCluster) plan(change func(*q3format.BodyV3)) abdrc.HandoffApproval
 
 // planWith is plan with a fifth member (weight 1) under the given node ID.
 func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	c.t.Helper()
+	if fifth == nil {
+		return c.planWithKey("", nil, nil, change)
+	}
+	v, err := fifth.Signer.Verifier()
+	require.NoError(c.t, err)
+	key, err := v.MarshalPublicKey()
+	require.NoError(c.t, err)
+	return c.planWithKey(id, key, fifth.Signer, change)
+}
+
+// planWithKey is plan with a fifth member (weight 1) of the given node ID and key, whose receipt signer signs its readiness receipt.
+func (c *rulesCluster) planWithKey(id string, key []byte, receiptSigner abcrypto.Signer, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
 	t := c.t
 	t.Helper()
 	next := *c.old
@@ -367,16 +380,12 @@ func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change fun
 		signers[r.node.PeerConf.ID.String()] = r.node.Signer
 	}
 	var extra *types.NodeInfo
-	if fifth != nil {
-		v, err := fifth.Signer.Verifier()
-		require.NoError(t, err)
-		key, err := v.MarshalPublicKey()
-		require.NoError(t, err)
+	if key != nil {
 		extra = &types.NodeInfo{NodeID: id, SigKey: key, Stake: 1}
 		if !c.tuple.Derived() {
 			next.RootNodes = append(next.RootNodes, extra)
 		}
-		signers[id] = fifth.Signer
+		signers[id] = receiptSigner
 	}
 	state, err := c.roots[0].cm.blockStore().GetState()
 	require.NoError(t, err)

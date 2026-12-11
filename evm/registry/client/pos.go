@@ -13,6 +13,8 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -144,16 +146,15 @@ type DelegationRequest struct {
 // NodeIDWord is keccak256(utf8(nodeID)), the word VR and the election keep for a node id.
 func NodeIDWord(nodeID string) [32]byte { return [32]byte(ethcrypto.Keccak256([]byte(nodeID))) }
 
-// CustodyRegisterDigest is the digest the root key signs to register in custody.
+// CustodyRegisterDigest is the digest the root key signs to register in custody (vrregistration.CustodyRegisterDigest; a signer custody
+// home rebuilds the same digest from the same typed fields).
 func CustodyRegisterDigest(network [32]byte, chainID *big.Int, custody, owner, withdrawal ethcommon.Address, rootKey []byte, nonce uint64) ([32]byte, error) {
-	args := abi.Arguments{{Type: mustT("bytes32")}, {Type: mustT("bytes32")}, {Type: mustT("uint256")}, {Type: mustT("address")}, {Type: mustT("address")},
-		{Type: mustT("address")}, {Type: mustT("bytes32")}, {Type: mustT("uint64")}}
-	b, err := args.Pack([32]byte(ethcrypto.Keccak256([]byte("unicity.p85.pop.register"))), network, chainID, custody, owner, withdrawal,
-		[32]byte(ethcrypto.Keccak256(rootKey)), nonce)
-	if err != nil {
-		return [32]byte{}, err
+	if chainID == nil || chainID.Sign() < 0 || chainID.BitLen() > 256 {
+		return [32]byte{}, fmt.Errorf("%w: chain id", ErrVR)
 	}
-	return [32]byte(ethcrypto.Keccak256(b)), nil
+	var chain vrword.Word
+	chainID.FillBytes(chain[:])
+	return vrregistration.CustodyRegisterDigest(network, chain, custody, owner, withdrawal, rootKey, nonce), nil
 }
 
 func mustT(t string) abi.Type {

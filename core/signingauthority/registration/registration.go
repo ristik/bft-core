@@ -131,3 +131,13 @@ func RegistrationDigest(binding bool, network, chainID vrword.Word, registry, se
 	return vrword.Keccak(vrword.Encode(d, network, chainID, addressWord(registry), addressWord(sender), vrword.U64(id), vrword.Keccak([]byte(r.RootNodeID)), vrword.Keccak(r.RootKey),
 		vrword.Keccak([]byte(r.EVMNodeID)), vrword.Keccak(r.EVMKey), addressWord(r.Payee), vrword.U64(r.Nonce)))
 }
+
+// CustodyRegisterDomainText is the domain of the root key's custody registration proof (StakeCustody.register).
+const CustodyRegisterDomainText = "unicity.p85.pop.register"
+
+// CustodyRegisterDigest is the digest the root key signs to register in custody: keccak256(abi.encode(keccak256("unicity.p85.pop.register"),
+// network, chainid, custody, owner, withdrawal, keccak256(rootKey), nonce)).
+func CustodyRegisterDigest(network, chainID vrword.Word, custody, owner, withdrawal [20]byte, rootKey []byte, nonce uint64) vrword.Word {
+	return vrword.Keccak(vrword.Encode(vrword.Keccak([]byte(CustodyRegisterDomainText)), network, chainID, addressWord(custody), addressWord(owner),
+		addressWord(withdrawal), vrword.Keccak(rootKey), vrword.U64(nonce)))
+}

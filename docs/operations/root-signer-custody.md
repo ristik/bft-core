@@ -53,10 +53,32 @@ All commands take `--home`; run them while the root is stopped. A root started w
 | `root-node signer-custody export --to <destination> --out <file> --utb-genesis-id <id> --utb-genesis <entry>` | Transfer the home's custody to one destination and write the package. Resume an interrupted export with the same destination. |
 | `root-node signer-custody import --package <file> --utb-genesis-id <id>` | Install a package into a checkpoint-started home. The gate starts off. |
 | `root-node signer-custody init-first-use --statement <file> --utb-genesis-id <id> --utb-genesis <entry>` | Generate a new consensus key inside the fence. Enroll the printed key through the membership process. |
+| `root-node signer-custody sign-enrollment --request <file> --out <file> --utb-genesis-id <id>` | Sign one enrollment statement that `validator apply` requested (see below). |
 | `root-node signer-custody gate --enable \| --disable --utb-genesis-id <id>` | Turn the generation's voting gate on or off. |
 | `root-node signer-custody status [--decisions]` | Print the fence and journal; `--decisions` lists every recorded decision with the SHA-256 of its statement. |
 
 Run the root with `root-node run --signer-custody`.
+
+### Enrolling a first-use key
+
+The membership process needs root key proofs over contract statements: the standing statement's root proof on a registry with standing
+consent, or the VR registration proof and the custody registration proof without it. In a custody home `validator apply` never reads a root
+signing key (keys.json has none). It takes each proof from a file:
+
+1. Run `validator apply --root-proof <file>` (without standing consent also `--custody-pop <file>`). When a proof is missing, or is the proof
+   of a statement the chain no longer asks for, apply writes the request to `<file>.request.json` and stops. With standing consent the
+   identity is allocated before the statement is requested, since the statement names it.
+2. Stop the root, if it runs, and run `sign-enrollment --request <file>.request.json --out <file>`. The command decodes the typed
+   statement, checks it names this home's root node, key and network, rebuilds the contract digest from those fields and refuses a request
+   whose digest differs. It never signs a digest it is given.
+3. Run apply again with the same flags. Repeat for the next request.
+
+Each signature is a journal decision at the statement's on-chain slot: the identity's binding version for a standing statement, the
+sender's (or identity's) VR nonce, the owner's custody registration nonce. It is recorded before it is written out. The same statement gets
+the recorded signature again; another statement at a recorded slot is refused. The slots, not the gate's history, bound what the key signs,
+because a key that already voted signs standing statements again (a replace or resume offer at the next binding version). Enrollment needs
+no gate, since the key does not vote yet. Custody that was transferred out or faulted signs nothing, and a transfer package carries these
+decisions to the destination.
 
 ### Moving a key to a new host
 
