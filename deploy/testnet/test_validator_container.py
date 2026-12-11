@@ -1401,6 +1401,17 @@ class JoinerUrethFlags(unittest.TestCase):
         missing = {k for k in genesis[1].keys() - joiner.keys() if k not in LOCAL_URETH_FLAGS}
         self.assertEqual(missing, {'--builder.gaslimit', '--engine.persistence-threshold'})
 
+    def test_the_joiner_runs_the_generation_s_proof_window(self):
+        """#1321/#1322: the bounded retention is one value. The container restates it (vr_genesis is not shipped with the image), so the two are
+        held equal here, and a joiner runs the window and the pruning distances of the ureths it replaces."""
+        import vr_genesis
+        self.assertEqual(validator.PROOF_WINDOW, vr_genesis.EVM_PROOF_WINDOW)
+        joiner, genesis = self.joiner_and_genesis(lambda g: ' '.join(g.ureth_runtime_flags(self.PROFILE, self.MAX_GAS)))
+        self.assertEqual(joiner['--rpc.eth-proof-window'], genesis[1]['--rpc.eth-proof-window'])
+        for flag in ('--prune.account-history.distance', '--prune.storage-history.distance'):
+            self.assertEqual(joiner[flag], genesis[1][flag], flag)
+        self.assertNotIn('--unicity.archive-state-proofs', joiner, 'the old flag keeps state forever and refuses any pruning')
+
     def test_the_generator_refuses_a_compose_that_does_not_run_the_shipped_vector(self):
         import vr_genesis
         images = {role:'sha256:' + '0'*64 for role in ('node', 'rpc', 'signer', 'guard')}

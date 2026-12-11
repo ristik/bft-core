@@ -36,13 +36,9 @@ FEE = '0x00000000000000000000000000000000000000fe'
 # (rootchain/consensus/storage ContinuityPolicy reads continuity_max_distance as "num/den").
 EVM_CONTINUITY_MAX_DISTANCE = '1/2'
 
-# How much historical state a VR lane's execution client keeps provable. A root queues one observation per committed round and retains
-# ObservationHistoryLimit (8192, storage.ObservationHistoryLimit) acknowledged observations for a checkpoint archive; a checkpoint follower
-# reads the same window while it replays a boundary's suffix. One EVM block per root round at most, so twice the observation window covers the
-# oldest boundary an archive may still be exported for, plus the head race (the client executes a block a round or two after the root
-# certifies it). Beyond that distance reth prunes account and storage history: bounded retention, not archive mode. The old flags
-# (--unicity.archive-state-proofs) set the proof window to u64::MAX and refuse to run with any pruning, so the state grew without bound.
-EVM_PROOF_WINDOW = 2 * 8192
+# How much historical state a VR lane's execution client keeps provable, and with it every validator container that later joins the lane: the
+# value and its reasoning live in vr_genesis.py, beside the vector it is part of (#1321).
+EVM_PROOF_WINDOW = vr_genesis.EVM_PROOF_WINDOW
 
 # The one B1 profile (`ubft engine-api b1-profile`) is the source of the registry genesis (permanent layout, format 2), the ureth --unicity.* bindings and the shard
 # nodes' Update admission, exactly as scripts/dnb-devnet.sh and the Q3 lanes use it. W_cert is the lanes' value.

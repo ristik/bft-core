@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -135,7 +136,7 @@ func VerifyObservationProof(o ObservationInput, tb basetypes.RootTrustBase, targ
 	}
 	// The certificate's own proof: the shard tree path to the unicity tree root the seal signs, and that seal's quorum signatures of the
 	// root epoch. The configuration hash it carries was checked for membership above.
-	if err := uc.Verify(tb, crypto.SHA256, target.Partition, target.Shard, nil); err != nil {
+	if err := uc.Verify(quorumweight.Checked(tb), crypto.SHA256, target.Partition, target.Shard, nil); err != nil {
 		return fmt.Errorf("%w: %v", ErrObservationProof, err)
 	}
 	return nil
