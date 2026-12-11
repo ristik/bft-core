@@ -21,6 +21,8 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	testlogger "github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
@@ -1425,4 +1427,31 @@ func TestAnItemHandedOverWhileTheWorkerRunsStartsNoSecondWorker(t *testing.T) {
 		require.True(t, x.backfillRunning, "the running worker stays the only one, after %d handovers", i+1)
 	}
 	require.EqualValues(t, 62, x.backfillWork.rng.to, "the newest item waits for the running worker")
+}
+
+// A checkpoint follower whose store records no gap - nothing was ever passed over, as when a custody root's recovery installs the round right
+// above its own - asks for no reconstruction, and handing its install to the backfill must not fault the consensus loop that does it (CI on
+// #1597: a nil gap was dereferenced on the recovery path of TestFirstUseCustodyKeyEnrollsIsElectedAndVotes). The other entry point, the
+// store-named continuation, sees the same store and owes nothing either.
+func TestACheckpointFollowerWithNoGapOwesNothing(t *testing.T) {
+	x := &ConsensusManager{checkpointEntry: [32]byte{0x01}, log: testlogger.New(t)}
+	x.storeRef.Store(&storage.BlockStore{})
+	head := func(round uint64) *abdrc.CommittedBlock {
+		return &abdrc.CommittedBlock{Block: &drctypes.BlockData{Epoch: 2, Round: round}}
+	}
+	for _, round := range []uint64{60, 61} {
+		_, owed, err := x.suffixOwed(2, 60, head(round))
+		require.NoError(t, err)
+		require.False(t, owed, "an install at or right above this root's round passed nothing over")
+		x.requestBackfill(t.Context(), 2, 60, head(round))
+	}
+	rng, owed, err := x.suffixOwed(2, 60, head(70))
+	require.NoError(t, err)
+	require.True(t, owed, "a jump whose gap the store could not record still owes the rounds it passed over")
+	require.Equal(t, suffixRange{fromEpoch: 2, from: 61, toEpoch: 2, to: 70}, rng)
+	x.continueBackfill(t.Context())
+	_, owed, err = x.owedBackfill()
+	require.NoError(t, err)
+	require.False(t, owed)
+	require.False(t, x.backfillRunning, "no worker was started")
 }

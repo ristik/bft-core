@@ -81,7 +81,13 @@ func (x *ConsensusManager) suffixOwed(belowEpoch, below uint64, head *abdrc.Comm
 	if err != nil {
 		return suffixRange{}, false, err
 	}
+	// No gap is the common case of a recovery that installs the round right above this root's own (an adjacent install, as a custody root's
+	// first catch-up often is): nothing was passed over, and OwedReplay owes nothing unless the install itself jumped.
 	gap := store.CheckpointReplayGap()
+	var gapEpoch uint64
+	if gap != nil {
+		gapEpoch = gap.BelowEpoch
+	}
 	if gap != nil && gap.BelowEpoch == 0 {
 		// A gap recorded before it named the epoch of the round it starts after: its range cannot be named, so nothing is owed and the store is
 		// reported as needing a re-import rather than reconstructed from a guess. The observer is not held back on such a store either
@@ -90,7 +96,7 @@ func (x *ConsensusManager) suffixOwed(belowEpoch, below uint64, head *abdrc.Comm
 			"with them: restore this home from an import or a peer's state to reconstruct them", gap.Below+1, gap.Round, gap.Below))
 		return suffixRange{}, false, nil
 	}
-	rng, owed := storage.OwedReplay(replay, gap, gap.BelowEpoch, belowEpoch, below, head.Block.Epoch, head.Block.Round)
+	rng, owed := storage.OwedReplay(replay, gap, gapEpoch, belowEpoch, below, head.Block.Epoch, head.Block.Round)
 	if !owed {
 		return suffixRange{}, false, nil
 	}
@@ -365,7 +371,6 @@ func (x *ConsensusManager) runBackfill(ctx context.Context) {
 		}
 		if err == nil {
 			x.setBackfillAttempt("")
-			x.backfillStaged()
 			x.continueOwed(item)
 			continue
 		}
@@ -381,13 +386,15 @@ func (x *ConsensusManager) runBackfill(ctx context.Context) {
 }
 
 // continueOwed names, after an item is staged and no newer one waits, what the store still owes: the rounds a voting root committed past the
-// gated queue's window while the item was being fetched. Those are judged against the store's own anchor (owedBackfill). The same range
-// named again after it was staged is not progress: it is retried on the backoff, never in a hot loop.
+// gated queue's window while the item was being fetched. Those are judged against the store's own anchor (owedBackfill). The backoff is
+// reset only by progress: the same range named again after it was staged is a failure, and it keeps backing off, never cycling at the base
+// interval.
 func (x *ConsensusManager) continueOwed(done *backfillItem) {
 	x.backfillMu.Lock()
 	waiting := x.backfillWork != nil
 	x.backfillMu.Unlock()
 	if waiting {
+		x.backfillStaged()
 		return
 	}
 	next, owed, err := x.owedBackfill()
@@ -396,10 +403,13 @@ func (x *ConsensusManager) continueOwed(done *backfillItem) {
 		x.failBackfill(fmt.Sprintf("the rounds this root owes up to its recorded gap's head are not reconstructed: %v", err), err)
 		return
 	case !owed:
+		x.backfillStaged()
 		return
 	case next.rng == done.rng:
 		err = fmt.Errorf("%w: the range %s is owed after it was staged", storage.ErrSuffixReplay, next.rng)
 		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks: %v", next.rng.from, next.rng.to, err), err)
+	default:
+		x.backfillStaged()
 	}
 	x.backfillMu.Lock()
 	if x.backfillWork == nil {
