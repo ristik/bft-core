@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -70,6 +72,8 @@ type rulesCluster struct {
 	followersAcquire bool
 	// importUnfinished leaves the import of every follow-only root opened after it is set without its last write, as a crash would
 	importUnfinished bool
+	// beforeEndorse, when set, runs in handoff after the plan's Prepare is committed and before the roots endorse it
+	beforeEndorse func(abdrc.HandoffApprovalMsg)
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -450,21 +454,111 @@ func (c *rulesCluster) planEpochWithKey(epoch uint64, id string, key []byte, rec
 		Attempt: cand.Attempt, Receipts: raw}
 }
 
-// handoff is the operators' part of the epoch change: every root accepts the plan, and endorses it once its Prepare is committed. It
-// returns the first error of an honest root.
-func (c *rulesCluster) handoff(plan abdrc.HandoffApprovalMsg) error {
+// handoffAttempts is how many attempts handoff plans, the operator tool's --max-attempts default.
+const handoffAttempts = 3
+
+// handoff is the operators' part of the epoch change, as the operator tool (`ubft root handoff propose`) does it: every root accepts the
+// plan, and every root endorses it at once when the plan's Prepare is committed. A Prepare whose freeze lapses before the endorsements
+// land (no Freeze within its window of rounds: on a loaded host the rounds can outrun the endorsements) makes the attempt dead, and
+// the operator re-plans the next attempt once the lapsed one's cooldown has passed. Each lapse is logged, and running out of attempts
+// is the error: a defect that lapses every Prepare still fails. plan is called once per attempt. It returns the first error of an
+// honest root.
+func (c *rulesCluster) handoff(plan func() abdrc.HandoffApprovalMsg) error {
+	for attempt := 1; ; attempt++ {
+		p := plan()
+		err := c.handoffAttempt(p)
+		if !errors.Is(err, ErrPrepareLapsed) {
+			return err
+		}
+		if attempt >= handoffAttempts {
+			return fmt.Errorf("handoff: gave up after %d attempts: %w", attempt, err)
+		}
+		c.t.Logf("handoff: the Prepare of attempt %d lapsed before it was endorsed (%v); re-planning after its cooldown", p.Attempt, err)
+		c.all(60*time.Second, "the lapsed attempt's cooldown passes", func(r *rulesRoot) bool {
+			_, round, control := r.head()
+			return storage.PrepareMayFollowLapse(&control, round)
+		})
+	}
+}
+
+// planned is a planner whose first attempt is the given plan, made earlier, and whose later attempts are re-planned.
+func planned(first abdrc.HandoffApprovalMsg, replan func() abdrc.HandoffApprovalMsg) func() abdrc.HandoffApprovalMsg {
+	used := false
+	return func() abdrc.HandoffApprovalMsg {
+		if used {
+			return replan()
+		}
+		used = true
+		return first
+	}
+}
+
+// handoffAttempt hands every root the plan and endorses it at every root in parallel once the plan's own Prepare is committed.
+func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
 	for _, r := range c.roots {
 		if err := r.cm.AcceptHandoffIntent(plan); err != nil {
 			return err
 		}
 	}
-	c.awaitPhase("prepared")
-	for _, r := range c.roots {
-		if err := r.cm.EndorseHandoff(context.Background(), plan); err != nil {
+	c.all(30*time.Second, "every root commits the plan's Prepare", func(r *rulesRoot) bool {
+		_, _, control := r.head()
+		return control.Phase == "prepared" && control.Attempt == plan.Attempt
+	})
+	if c.beforeEndorse != nil {
+		c.beforeEndorse(plan)
+	}
+	errs := make([]error, len(c.roots))
+	var wg sync.WaitGroup
+	for i, r := range c.roots {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = r.cm.EndorseHandoff(context.Background(), plan)
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if errors.Is(err, ErrPrepareLapsed) {
 			return err
 		}
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// The harness's operator step re-plans an attempt whose Prepare lapsed before it was endorsed, as the operator tool does, and gives up
+// after handoffAttempts: a Prepare that always lapses fails the test.
+func TestHandoffReplansALapsedPrepare(t *testing.T) {
+	lapse := func(c *rulesCluster) func(abdrc.HandoffApprovalMsg) {
+		return func(plan abdrc.HandoffApprovalMsg) {
+			c.all(60*time.Second, "the attempt's Prepare lapses", func(r *rulesRoot) bool {
+				_, round, control := r.head()
+				return control.Attempt == plan.Attempt && storage.PrepareLapsed(&control, round)
+			})
+		}
+	}
+	t.Run("one lapse", func(t *testing.T) {
+		c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+		c.run()
+		var attempts []uint64
+		c.beforeEndorse = func(plan abdrc.HandoffApprovalMsg) {
+			if attempts = append(attempts, plan.Attempt); len(attempts) == 1 {
+				lapse(c)(plan)
+			}
+		}
+		require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
+		require.Len(t, attempts, 2)
+		require.Greater(t, attempts[1], attempts[0], "the re-plan is the next attempt")
+		c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	})
+	t.Run("every attempt lapses", func(t *testing.T) {
+		c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+		c.run()
+		c.beforeEndorse = lapse(c)
+		err := c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) })
+		require.ErrorIs(t, err, ErrPrepareLapsed)
+		require.ErrorContains(t, err, fmt.Sprintf("gave up after %d attempts", handoffAttempts))
+		require.EqualValues(t, 1, c.roots[0].cm.InstalledRootEpoch())
+	})
 }
 
 // planV2 is the operators' plan of a version 2 successor body: the same four keys, unit weights.
@@ -485,7 +579,7 @@ func TestLiveEpochChange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := newRulesClusterOf(t, tuple)
 			c.run()
-			require.NoError(t, c.handoff(c.plan(nil)))
+			require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 			require.True(t, c.commits(2, 3, 30*time.Second))
 			// ruling 5: in revision 4 each root staged what the final check derived for H and promoted it with the checkpoint, and its
@@ -737,7 +831,7 @@ func TestLiveOneLeaderCannotPrepareASuccessorNoRootInstalls(t *testing.T) {
 			}
 			c.fault.Store(fault)
 			c.run()
-			require.NoError(t, c.handoff(good))
+			require.NoError(t, c.handoff(planned(good, func() abdrc.HandoffApprovalMsg { return c.plan(nil) })))
 			require.NotNil(t, fault.by.Load(), "the faulty proposal was sent")
 			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 			require.True(t, c.commits(2, 3, 30*time.Second))
@@ -769,7 +863,7 @@ func TestLiveOneLeaderCannotChooseTheActivationRound(t *testing.T) {
 				fault := activationFault(kind, activation)
 				c.fault.Store(fault)
 				c.run()
-				require.NoError(t, c.handoff(c.plan(nil)))
+				require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 				c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 				require.True(t, c.commits(2, 3, 30*time.Second))
 				require.NotNil(t, fault.by.Load(), "the faulty proposal was sent")
@@ -931,7 +1025,7 @@ func TestLiveEpochChangeWithAFifthMember(t *testing.T) {
 	c := newRulesCluster(t)
 	c.run()
 	fifth := c.fifthMember()
-	require.NoError(t, c.handoff(c.planWith(fifth, fifth.PeerConf.ID.String(), nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planWith(fifth, fifth.PeerConf.ID.String(), nil) }))
 	c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	require.True(t, c.commits(2, 3, 30*time.Second))
 }

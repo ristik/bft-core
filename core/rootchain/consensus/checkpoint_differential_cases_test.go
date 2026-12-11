@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 )
 
 // TestLiveCheckpointQuietShardWithAnOlderLastCR is the quiet-shard differential: the EVM shard certifies nothing for many root rounds before the
@@ -77,7 +78,7 @@ func TestLiveEpochChangeRefusedWhileTheBoundaryAckIsOpen(t *testing.T) {
 	reference := c.roots[0]
 	c.run()
 	require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks")
-	require.NoError(t, c.handoff(c.plan(nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 	c.all(30*time.Second, "the incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	require.True(t, c.commits(2, 3, 30*time.Second), "the chain commits in the successor epoch")
 	bundle, ok, err := reference.rt.StagedBundle(2)

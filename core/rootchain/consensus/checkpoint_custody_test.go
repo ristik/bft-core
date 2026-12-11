@@ -138,7 +138,7 @@ func startReturningCustody(t *testing.T, hooks ...custodyHooks) *returningCustod
 		return cut.Load() && to == id
 	})
 	c.run()
-	require.NoError(t, c.handoff(c.plan(nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 	c.all(30*time.Second, "incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	require.Eventually(t, func() bool { n, _ := log.snapshot(); return n > 0 }, 10*time.Second, 20*time.Millisecond)
 
@@ -728,8 +728,7 @@ func TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties(t *testing.T) {
 	}
 	// the previous handoff was root-only: the EVM shard certifies a block after its frozen parent before the next Prepare may bind one
 	c.certifyShard()
-	plan := c.planNext(signers)
-	require.NoError(t, c.handoff(plan))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
 	c.all(60*time.Second, "every root, the custody root included, installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
 	require.Eventually(t, func() bool {
 		s := fresh.cm.CheckpointVoting()
