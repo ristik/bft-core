@@ -256,36 +256,8 @@ func replayExportRange(fromEpoch, fromRound, toEpoch, toRound, committedEpoch, c
 	return nil
 }
 
-// committedDuties is the voting gate's duty completeness of a checkpoint-started root: PR 2's reconstruction, derived at the committed head
-// and accepted only when it is a report of exactly the position the gate asks about and names every observer duty reconstructed. A commit or
-// a store swap while the report is derived makes it a report of another position, which is no answer: the gate derives it again.
-// The manager is read through a function: the gate is built before the manager is assigned.
-type committedDuties struct{ manager func() *ConsensusManager }
-
 // dutyKinds are the observer duties a complete report names, each exactly once.
 var dutyKinds = []storage.DutyKind{storage.DutyRecords, storage.DutyVR, storage.DutyCustody}
-
-func (d committedDuties) DutiesComplete(epoch, round uint64) error {
-	x := d.manager()
-	if x == nil {
-		return errors.New("the consensus manager is not constructed yet")
-	}
-	store := x.blockStore()
-	if store == nil {
-		return errors.New("no block store")
-	}
-	if e, r := store.CommittedPosition(); e != epoch || r != round {
-		return fmt.Errorf("the committed head moved to epoch %d round %d", e, r)
-	}
-	report := x.checkpointDutiesOf(store)
-	if e, r := store.CommittedPosition(); e != epoch || r != round || x.blockStore() != store {
-		return fmt.Errorf("the committed head moved while the duties were derived (epoch %d round %d)", e, r)
-	}
-	if report.Round != round {
-		return fmt.Errorf("the duty report is of round %d, not the committed round %d", report.Round, round)
-	}
-	return dutiesComplete(report)
-}
 
 // dutiesComplete is nil exactly when the report names every observer duty once, each reconstructed. A missing kind is incomplete: a report
 // that does not mention a duty has not accounted for it.
