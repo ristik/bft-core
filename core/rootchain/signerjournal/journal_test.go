@@ -512,3 +512,42 @@ func TestReadDecisionsListsEveryRecordedDecision(t *testing.T) {
 	_, err = ReadDecisions(t.TempDir())
 	require.ErrorIs(t, err, ErrNoJournal)
 }
+
+// A decision and the raises recorded with it are one transaction: all of it is durable after a restart, and a decision the journal refuses (a
+// conflict, a round below the voted mark, a closed gate) raises nothing.
+func TestDecisionAndItsRaisesAreOneTransaction(t *testing.T) {
+	j, dir, b := newCustody(t)
+	lock := []byte("qc of round 4")
+	seq := func() uint64 {
+		h, err := j.Header()
+		require.NoError(t, err)
+		return h.Seq
+	}
+	before := seq()
+	require.NoError(t, j.RecordSignedDecisionRaising(DecisionVote, 2, 5, []byte("a"), []byte("msg-a"),
+		MarkRaise{Voted: 5, QCRound: 4}, MarkRaise{QCRound: 4, QC: lock}))
+	require.Equal(t, before+1, seq(), "one write")
+	require.NoError(t, j.Close())
+	j, err := Open(dir, b)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = j.Close() })
+	m, err := j.Marks(2)
+	require.NoError(t, err)
+	require.Equal(t, Marks{Voted: 5, QCRound: 4, QC: lock}, m)
+
+	// refused decisions raise nothing
+	require.ErrorIs(t, j.RecordSignedDecisionRaising(DecisionVote, 2, 5, []byte("b"), []byte("msg-b"), MarkRaise{Voted: 9, QCRound: 8}), ErrDecisionConflict)
+	require.ErrorIs(t, j.RecordSignedDecisionRaising(DecisionVote, 2, 3, []byte("c"), []byte("msg-c"), MarkRaise{Voted: 9, QCRound: 8}), ErrBelowMark)
+	require.NoError(t, j.SetGate(false, b.Generation))
+	require.ErrorIs(t, j.RecordSignedDecisionRaising(DecisionVote, 2, 7, []byte("d"), []byte("msg-d"), MarkRaise{Voted: 9, QCRound: 8}), ErrGateClosed)
+	require.NoError(t, j.SetGate(true, b.Generation))
+	m, err = j.Marks(2)
+	require.NoError(t, err)
+	require.Equal(t, Marks{Voted: 5, QCRound: 4, QC: lock}, m)
+
+	// the same statement again still applies its raises, and a mark never goes down
+	require.NoError(t, j.RecordSignedDecisionRaising(DecisionVote, 2, 5, []byte("a"), []byte("msg-a"), MarkRaise{QCRound: 3}, MarkRaise{Voted: 6}))
+	m, err = j.Marks(2)
+	require.NoError(t, err)
+	require.Equal(t, Marks{Voted: 6, QCRound: 4, QC: lock}, m)
+}
