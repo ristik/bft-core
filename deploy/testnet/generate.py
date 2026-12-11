@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fresh disposable genesis and N-validator Compose package; never reuses a home."""
 import argparse
+import atexit
 from decimal import Decimal, InvalidOperation
 import hashlib
 import ipaddress
@@ -231,6 +232,58 @@ def require_pinned_bft_tools(ubft, b1genesis):
         version = subprocess.check_output(['go', 'version', '-m', str(tool)], text=True, timeout=30)
         if 'vcs.revision='+PINS['bft'] not in version or 'vcs.modified=true' in version:
             raise ValueError(f'{Path(tool).name} must be built from clean pinned BFT source')
+
+
+def build_checkpoint_voting_generations(ubft):
+    """The checkpoint-voting build allowlist the pinned ubft reports (0x-prefixed UTB genesis entry IDs, allowlist order)."""
+    report = json.loads(subprocess.check_output([str(ubft), 'build-info', '--json'], text=True, timeout=60, stdin=subprocess.DEVNULL))
+    return report['checkpointVotingGenerations']
+
+def image_checkpoint_voting_generations(image):
+    """The allowlist of the ubft inside the node image (its entrypoint is ubft): what actually ships, whatever the host --ubft is."""
+    out = subprocess.check_output(['docker', 'run', '--rm', '--network', 'none', image, 'build-info', '--json'],
+                                  text=True, timeout=120, stdin=subprocess.DEVNULL)
+    return json.loads(out)['checkpointVotingGenerations']
+
+def shipped_checkpoint_voting_generations(records, ubft, host_permitted, image_permitted):
+    """The allowlist of the exact ubft that ships, or SystemExit on any mismatch. `image_permitted` is the node image's own report
+    (None in an offline validation, whose fixture images run nothing). The host --ubft must be the recorded binary (its sha256 in
+    images.json), and the recorded, the host and the image allowlists must all agree."""
+    recorded = records.get('checkpoint_voting_generations', [])
+    if host_permitted != recorded:
+        raise SystemExit(f'--ubft reports checkpoint-voting generations {host_permitted}, images.json records {recorded}: use the ubft the images were built with')
+    if image_permitted is None:
+        return recorded
+    if image_permitted != recorded:
+        raise SystemExit(f'the node image\'s ubft reports checkpoint-voting generations {image_permitted}, images.json records {recorded}')
+    want = records.get('binary_sha256', {}).get('ubft')
+    if want != hashlib.sha256(Path(ubft).read_bytes()).hexdigest():
+        raise SystemExit('--ubft is not the binary recorded in images.json (binary_sha256.ubft): use the ubft the images were built with')
+    return image_permitted
+
+def scrub_keys_dir(home, validators):
+    """Leave only the root and shard node homes in a --keys-dir: every other file is public or secret material of one run."""
+    keep = {f'{kind}{i}' for i in range(1, validators + 1) for kind in ('root', 'evm')}
+    if home.is_dir():
+        for entry in home.iterdir():
+            if entry.name in keep: continue
+            if entry.is_dir() and not entry.is_symlink(): shutil.rmtree(entry, ignore_errors=True)
+            else: entry.unlink(missing_ok=True)
+
+def check_checkpoint_voting(utb_pin, requested, permitted):
+    """Fail closed in both directions. A generation built for a checkpoint-voting trial passes the generation's UTB genesis entry ID as
+    `requested`; its pinned ubft must permit exactly that one, and the generation must be it. A generation made without `requested` may
+    only use a build that permits nothing (a production build), so a production `ubft` can never start a checkpoint-started voter."""
+    if requested is not None:
+        if utb_pin != requested:
+            raise SystemExit(f'the generation\'s UTB genesis id {utb_pin} is not the allowlisted {requested}: this package build admits '
+                             'checkpoint-started voting only in the generation it was built for')
+        if permitted != [requested]:
+            raise SystemExit(f'the pinned ubft admits checkpoint-started voting in {permitted}, not exactly {requested}: rebuild the package '
+                             f'with build-images.py --checkpoint-voting-generation {requested}')
+    elif permitted:
+        raise SystemExit(f'the pinned ubft admits checkpoint-started voting in {permitted}: a generation made without '
+                         '--checkpoint-voting-generation cannot run such a package build')
 
 def aggregator_environment(root_boot, rpc_bind, utb=None, utb_aggregator='integration'):
     """aggregator-go reads its configuration from the environment. One full-range shard runs SHARDING_MODE=standalone with BFT (aggregator-go refuses
@@ -534,6 +587,9 @@ def main():
     p.add_argument('--keygen',type=Path,default=REPO/'build/tn-keygen')
     p.add_argument('--images',type=Path,default=HERE/'artifacts/images.json')
     p.add_argument('--offline-validation',action='store_true',help='native ceremony with fixture images; output CANNOT be deployed')
+    p.add_argument('--keys-dir',type=Path,help='keep the root and shard node homes here (mode 0700) instead of a temporary directory. A `--prepare-only` pass writes them; a real generation reuses them only with --checkpoint-voting-generation, and only if every home is present. Everything else in it is removed when the run ends. Delete it when the generation is live: it holds the roots\' node keys')
+    p.add_argument('--prepare-only',action='store_true',help='derive the node keys, the trust base and the UTB genesis id, write them under --out, and stop before the EVM genesis and any container. The pin pre-pass of a build-time allowlisted package: build the images for that pin, then generate for real with the same --keys-dir')
+    p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--vr-pos',action='store_true',help='VR/P85 with the #1215 sixteen-seat profile, four genesis validators and UTB')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
@@ -589,6 +645,13 @@ def main():
         a.pos_cadence_seconds = VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS
     if a.vr_freeze_commit_release_digest is not None and not a.vr_pos:
         p.error('--vr-freeze-commit-release-digest requires --vr-pos')
+    if a.checkpoint_voting_generation is not None and not re.fullmatch(r'0x[0-9a-f]{64}', a.checkpoint_voting_generation):
+        p.error('--checkpoint-voting-generation must be 0x followed by 64 lowercase hex digits')
+    if a.checkpoint_voting_generation is not None and not a.utb:
+        p.error('--checkpoint-voting-generation names a UTB genesis entry ID: it needs the UTB profile')
+    if a.prepare_only:
+        if not a.keys_dir: p.error('--prepare-only needs --keys-dir: the pin is derived from the keys it keeps')
+        if not a.utb: p.error('--prepare-only derives the UTB genesis id: it needs the UTB profile (the default)')
     if a.vr_freeze_commit_release_digest is not None:
         try:
             vr_genesis.check_freeze_commit_ureth(PINS['ureth'])
@@ -699,7 +762,7 @@ def main():
         authority_help = subprocess.check_output([ubft, 'signing-authority', 'run', '--help'], text=True)
         if '--follow-root-activations' in authority_help:
             vr_authority_follow = 'http://' + operator_rpc.listen(a.rpc_bind, operator_rpc.ROOT_PORT)
-    if not a.offline_validation:
+    if not a.offline_validation and not a.prepare_only:
         if os.geteuid()!=0: p.error('live generation must run as root on Linux to assign UID 10001 ownership')
         subprocess.run(['docker','info'],check=True,stdout=subprocess.DEVNULL)
         for image in records['images'].values():
@@ -710,17 +773,32 @@ def main():
     os.umask(0o077)
     processes=[]
     with tempfile.TemporaryDirectory(prefix='tn-',dir='/tmp') as tmp:
-        home=Path(tmp)
+        # --keys-dir keeps the node homes (the identities the trust base and the UTB genesis derive from) across a
+        # --prepare-only pin pre-pass and the real generation, so a package built after the pre-pass can carry the pin's
+        # allowlist and still generate the same generation. Without it the homes live in this temporary directory only.
+        home = a.keys_dir.resolve() if a.keys_dir else Path(tmp)
+        home.mkdir(parents=True, exist_ok=True)
+        home.chmod(0o700)
+        if a.keys_dir:
+            homes = [home/f'{kind}{i}'/'keys.json' for i in range(1,a.validators+1) for kind in ('root','evm')]
+            present = [h.exists() for h in homes]
+            if any(present) and not all(present):
+                p.error(f'--keys-dir {home} holds some node homes but not all {len(homes)}: remove it and run the pre-pass again')
+            if all(present) and not a.prepare_only and not a.checkpoint_voting_generation:
+                p.error(f'--keys-dir {home} already holds node homes: only a --checkpoint-voting-generation run reuses them (a generation always has fresh root keys)')
+            scrub_keys_dir(home, a.validators)
+            if not a.prepare_only: atexit.register(scrub_keys_dir, home, a.validators)   # a failed run keeps no faucet, funder or deployer key, and can be retried
         def cli(*args):
             return subprocess.check_output([ubft,*map(str,args)],text=True)
         try:
             roots=[]; evms=[]
             for i in range(1,a.validators+1):
                 for kind in ('root','evm'):
-                    cli('root-node' if kind=='root' else 'shard-node','init','--home',home/f'{kind}{i}','--generate')
+                    if not (home/f'{kind}{i}'/'keys.json').exists():
+                        cli('root-node' if kind=='root' else 'shard-node','init','--home',home/f'{kind}{i}','--generate')
                 roots += [cli('node-id','--home',home/f'root{i}').strip().splitlines()[-1]]
                 evms += [cli('node-id','--home',home/f'evm{i}').strip().splitlines()[-1]]
-            # fresh root keys, never a reused home: refuse any key of an earlier root history (#1297: the seal bytes bind N, not the root genesis)
+            # fresh root keys unless a --keys-dir pre-pass of the allowlisted generation made them: refuse any key of an earlier root history (#1297: the seal bytes bind N, not the root genesis)
             root_signing=[root_keys.node_info_key(home/f'root{i}/node-info.json') for i in range(1,a.validators+1)]
             try:
                 root_keys.check_fresh(root_signing,retired,'generate')
@@ -756,6 +834,23 @@ def main():
                     shutil.copy2(home/'utb/utb-bundle.cbor',out/'network/utb-bundle.cbor')
                 else:
                     (out/'aggregator-utb').mkdir()   # the aggregator's append-only history store (its other mount is read-only)
+            # The build-time allowlist is the testnet package's voting trial: the package is built for exactly one
+            # generation, and this generation must be that one. Both directions fail closed, so a production build (empty
+            # allowlist) can never start a checkpoint-started voter and an allowlisted build cannot run another generation.
+            host_permitted = build_checkpoint_voting_generations(ubft)
+            # a pre-pass runs before the images exist; a real generation checks the ubft the node image ships
+            if a.prepare_only: permitted = host_permitted
+            else: permitted = shipped_checkpoint_voting_generations(records, ubft, host_permitted,
+                                  None if a.offline_validation else image_checkpoint_voting_generations(records['images']['node']))
+            check_checkpoint_voting(utb_pin, a.checkpoint_voting_generation, permitted)
+            if a.prepare_only:
+                pin = {'utb_genesis_id':utb_pin,'utb_genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),
+                       'protocol_config_id':protocol_pin,
+                       'retired_root_keys_sha256':hashlib.sha256((out/'network'/root_keys.FILE).read_bytes()).hexdigest()}
+                write(out/'utb-pin.json',pin)
+                print(json.dumps(pin,indent=2))
+                print(f'UTB pin pre-pass only: node keys are in {home}; the EVM genesis and the containers were not started')
+                return 0
             (out/'aggregator-conf').mkdir()   # the aggregator's shard configuration checkpoint (its /state is read-only)
             cli('shard-node','init','--home',out/'aggregator','--generate')
             for i in range(1,a.validators+1):
