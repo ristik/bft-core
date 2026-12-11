@@ -51,6 +51,9 @@ func (db BoltDB) RecordReplayProofGap(gap ReplayProofGap) error {
 		if meta == nil {
 			return errors.New("metadata bucket not found")
 		}
+		if err := admitForeignReplay(meta); err != nil {
+			return err
+		}
 		if raw := meta.Get(replayProofGapKey); raw != nil {
 			var prior ReplayProofGap
 			if err := basetypes.Cbor.Unmarshal(raw, &prior); err != nil {

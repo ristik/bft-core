@@ -263,7 +263,7 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 	if vr.Gap != nil && vr.Backfill == nil {
 		vr.Backfill = x.SuffixBackfill()
 	}
-	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 {
+	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 && len(vr.Backlog.FrozenTails) == 0 && !vr.Backlog.Legacy {
 		vr.Backlog = replayStatusOf(x)
 	}
 	report.Duties = []DutyStatus{records, VRDuty(control.VR, vr), CustodyDutyAt(control.Pos, records, custody, head, headKnown)}
@@ -426,6 +426,13 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	if vr.StagedBody != ([32]byte{}) {
 		status.Detail += fmt.Sprintf(", staged primary %x", vr.StagedBody)
 	}
+	// Replay an older binary staged without the certified-parent judgment: whatever the observer consumed from it (its cursor, sources and
+	// awaited witnesses) is unjudged, so nothing it established counts; the follower is re-imported into a fresh store.
+	if obs.Backlog.Legacy {
+		status.State = DutyMissing
+		status.Detail += "; the store holds duty replay an older binary staged without certified parent links: re-import into a fresh store"
+		return status
+	}
 	// An open intent is outstanding work whose source has to be established: without it the observer cannot say which certified block made the
 	// result publishable, and the expiry rule reads exactly that. A staged primary additionally has to be the publication the observer saw.
 	if vr.OpenUCTime != 0 || vr.StagedBody != ([32]byte{}) {
@@ -481,6 +488,11 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 		status.Missing = &DutyRange{From: u.FromRound, To: u.ToRound}
 		status.Detail += fmt.Sprintf("; %d observations between (%d,%d) and (%d,%d) carry no per-round proof yet", u.Count, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
 		return status
+	}
+	// An old epoch's tail after its accounted sealed snapshot repeats that snapshot's shard state (the committed handoff suffix): it can
+	// neither create a publication nor hide a witness, so it is reported and does not keep the duty outstanding.
+	for _, f := range obs.Backlog.FrozenTails {
+		status.Detail += fmt.Sprintf("; epoch %d's frozen tail [%d,%d] after its sealed snapshot is not replayed", f.FromEpoch, f.FromRound, f.ToRound)
 	}
 	return status
 }

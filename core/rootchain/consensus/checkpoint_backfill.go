@@ -9,14 +9,15 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
 // SuffixSource serves the duty replay inputs of a root position range: every certified EVM observation a root that committed that range
 // derived, in commit order and with repeats, as the archive's own object (storage.ReplayInputs). The object is the one
 // `POST /api/v1/checkpoint/observations` answers with, so a source is the export a checkpoint archive already consumes, and its observations
-// are judged here the way the import judges them: each one against the shard certificate it carries, under the authenticated entry of the
-// epoch that issued it.
+// are judged here the way the import judges them: each one's position by its own root block's certificate, its shard state by the path to
+// that block's unicity tree root, and the set as a whole as the committed chain between authenticated ends (storage.JudgeReplayRange).
 type SuffixSource interface {
 	// SuffixObservations returns the observations of the inclusive range (fromEpoch, fromRound)..(toEpoch, toRound). A source that cannot
 	// answer the whole range answers nothing: a shortened set would leave a hole the observer would read as history. The context bounds the
@@ -260,66 +261,113 @@ func (x *ConsensusManager) stageBackfill(ctx context.Context, item backfillItem)
 	return fmt.Errorf("%v", failures)
 }
 
-// stageFromSource stages one item's chunks from one source until it reaches the head.
+// stageFromSource stages one item's chunks from one source until the range is covered. Each chunk is judged against an authenticated end
+// before it is staged: the first against the installed head, and each one below it against the certified parent of the run above it. A run
+// that does not reach the bottom of the range yet is staged but not reachable by the observer (storage: the pending run), so nothing it
+// stages is consumed before the whole range is proved to be the committed chain.
 func (x *ConsensusManager) stageFromSource(ctx context.Context, source SuffixSource, item backfillItem) error {
 	for {
 		// The store is read again per chunk: an install replaces it, and both the record the range continues from and the position it may be
 		// staged up to belong to the store that is current now.
 		store := x.blockStore()
-		rng, atHead, more := item.chunk(store)
-		if !more {
-			return nil
+		c, more, err := item.chunk(store)
+		if err != nil || !more {
+			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		set, err := source.SuffixObservations(ctx, rng.fromEpoch, rng.from, rng.toEpoch, rng.to)
+		set, err := source.SuffixObservations(ctx, c.epoch, c.from, c.epoch, c.end)
 		if err != nil {
 			return err
 		}
-		if err := x.judgeSuffixReplay(set, rng, item.want, item.target, atHead); err != nil {
+		below, err := x.judgeSuffixReplay(set, c, item.want, item.target)
+		if err != nil {
 			return err
 		}
 		// The range may only be staged up to the position this root has committed: it is named for the head an install carries, and the worker
-		// runs beside that install, so a head this root has not reached (yet, or at all) would stage rounds above its own position and let the
-		// observer consume them. The next install - or the next attempt - names the range again.
-		if epoch, round := store.CommittedPosition(); rng.toEpoch > epoch || (rng.toEpoch == epoch && rng.to > round) {
-			return fmt.Errorf("%w: the range ends at (%d,%d), past the committed (%d,%d)", storage.ErrSuffixReplay,
-				rng.toEpoch, rng.to, epoch, round)
+		// runs beside that install, so a head this root has not reached (yet, or at all) would stage rounds above its own position. The next
+		// install - or the next attempt - names the range again.
+		if epoch, round := store.CommittedPosition(); c.epoch > epoch || (c.epoch == epoch && c.end > round) {
+			return fmt.Errorf("%w: the range ends at (%d,%d), past the committed (%d,%d)", storage.ErrSuffixReplay, c.epoch, c.end, epoch, round)
 		}
-		staged, err := store.StageSuffixReplay(rng.fromEpoch, rng.from-1, rng.toEpoch, rng.to, set.Inputs)
+		staged, err := store.StageSuffixReplay(c.epoch, below, c.epoch, c.end, set.Inputs)
 		if err != nil {
 			return fmt.Errorf("staging the replay: %w", err)
 		}
 		x.log.InfoContext(ctx, "reconstructed the rounds a peer's commit QC carried this root over",
-			"from", rng.from, "to", rng.to, "observations", staged, "source", sourceName(source), "atHead", atHead)
-		if atHead {
-			return nil
-		}
+			"epoch", c.epoch, "after", below, "to", c.end, "observations", staged, "source", sourceName(source), "atHead", c.atHead)
 	}
 }
 
-// chunk names the next chunk of the item's range from what the store's record covers, whether it reaches the head, and whether there is one. It
-// starts at the record's end where that lies inside the range, so a range continued after an attempt ran out of time picks up exactly where the
-// staged chunks stopped. A range that spans epochs is served as one request: an epoch's first round is not known here, so a chunk boundary inside
-// it cannot be named.
-func (item backfillItem) chunk(store *storage.BlockStore) (suffixRange, bool, bool) {
-	rng := item.rng
-	if rng.fromEpoch != rng.toEpoch {
-		if rec, err := store.SuffixReplay(); err == nil && rec != nil && rec.ToEpoch >= rng.toEpoch && rec.To >= rng.to {
-			return suffixRange{}, false, false
+// suffixChunk is one export request of a reconstruction: the rounds [from, end] of one epoch. end is an authenticated committed position -
+// the installed head, or the certified parent of the lowest observation of a run already staged - and the chunk has to contain it. below,
+// when set, is the round the chunk continues from (the bottom of the range, or the end of the run below it), which its first observation has
+// to be the certified child of.
+type suffixChunk struct {
+	epoch, from, end uint64
+	below            *uint64
+	atHead           bool
+}
+
+// chunk names the next chunk of the item's range from what the store's record covers, and whether there is one. A range deeper than one
+// export is reconstructed from the head down, so that each chunk is judged against an end the chunk above it proved: a chunk that ended
+// where a source chose would let it end on a certified block the chain never committed, and nothing below could tell. A range that crosses
+// an epoch switch is not reconstructed: the old epoch's outgoing tail after its sealed snapshot has no end this root authenticates, and the
+// duty stays backfilling on it.
+func (item backfillItem) chunk(store *storage.BlockStore) (suffixChunk, bool, error) {
+	var runs []storage.SuffixSegment
+	if rec, err := store.SuffixReplay(); err == nil && rec != nil {
+		runs = append(runs, storage.SuffixSegment{BelowEpoch: rec.BelowEpoch, Below: rec.Below, ToEpoch: rec.ToEpoch, To: rec.To})
+		if rec.Pending != nil {
+			runs = append(runs, *rec.Pending)
 		}
-		return rng, true, true
 	}
-	from := rng.from
-	if rec, err := store.SuffixReplay(); err == nil && rec != nil && rec.ToEpoch == rng.fromEpoch && rec.To >= from && rec.To < rng.to {
-		from = rec.To + 1
+	return planSuffixChunk(item.rng, runs, backfillChunk)
+}
+
+// planSuffixChunk is chunk's decision, from the range still owed and the runs the record holds: the highest run inside the range is extended
+// up to the head when the head is within one chunk of it, and otherwise the next chunk ends at the head (a new run) or, once a run reaches the
+// head, exactly at that run's start, which its first observation's certificate proved committed.
+func planSuffixChunk(rng suffixRange, runs []storage.SuffixSegment, size uint64) (suffixChunk, bool, error) {
+	if rng.fromEpoch != rng.toEpoch {
+		return suffixChunk{}, false, fmt.Errorf("%w: the range %s crosses an epoch switch, whose outgoing tail has no authenticated end here",
+			storage.ErrSuffixReplay, rng)
 	}
-	if from > rng.to {
-		return suffixRange{}, false, false
+	epoch, base, head := rng.toEpoch, rng.from-1, rng.to
+	var top *storage.SuffixSegment
+	for i := range runs {
+		run := runs[i]
+		if run.BelowEpoch != epoch || run.ToEpoch != epoch || run.To <= base || run.To > head {
+			continue
+		}
+		if top == nil || run.To > top.To {
+			top = &run
+		}
 	}
-	to := min(from+backfillChunk-1, rng.to)
-	return suffixRange{fromEpoch: rng.fromEpoch, from: from, toEpoch: rng.toEpoch, to: to}, to == rng.to, true
+	c := suffixChunk{epoch: epoch, end: head, atHead: true}
+	switch {
+	case top == nil:
+	case top.To < head:
+		if head-top.To <= size {
+			below := top.To
+			c.from, c.below = top.To+1, &below
+			return c, true, nil
+		}
+	case top.Below <= base:
+		return suffixChunk{}, false, nil
+	default:
+		c.end, c.atHead = top.Below, false
+	}
+	c.from = base + 1
+	if c.end >= size && c.end-size+1 > c.from {
+		c.from = c.end - size + 1
+	}
+	if c.from == base+1 {
+		below := base
+		c.below = &below
+	}
+	return c, true, nil
 }
 
 // failBackfill reports a failed attempt and schedules the next one.
@@ -329,67 +377,74 @@ func (x *ConsensusManager) failBackfill(detail string, err error) {
 	x.log.WarnContext(context.Background(), "the rounds a peer's commit QC carried this root over are not reconstructed", "error", err)
 }
 
-// judgeSuffixReplay holds a source's set to the range it must cover and to the head this root installed: the set starts exactly at the round
-// after the last block this root executed, ends exactly at the head, carries one observation per round in commit order, proves each of them
-// with its shard certificate, and ends in the state the installed head certifies. Those bounds are what make the set a reconstruction of
-// this root's observation history rather than a claim about it.
-func (x *ConsensusManager) judgeSuffixReplay(set storage.ReplayInputs, rng suffixRange, head storage.ObservationInput,
-	target storage.ObservationProofTarget, atHead bool,
-) error {
+// judgeSuffixReplay holds a source's set to the chunk it was asked for and returns the round the set continues from. The set is the committed
+// chain over the chunk (storage.JudgeReplayRange): every observation's position, parent and time are certified by its own root block's QC,
+// its shard state is the observed shard's leaf of that block's unicity tree, the parent links run unbroken from the chunk's continuation
+// round (or from below its first requested round, where the chunk does not reach the bottom of the range) to exactly the chunk's
+// authenticated end, and at the head the last observation is the head's own certified shard state.
+func (x *ConsensusManager) judgeSuffixReplay(set storage.ReplayInputs, c suffixChunk, head storage.ObservationInput,
+	target storage.ObservationProofTarget,
+) (uint64, error) {
 	if err := set.Validate(); err != nil {
-		return err
+		return 0, err
 	}
 	first, last := set.Inputs[0], set.Inputs[len(set.Inputs)-1]
-	if first.RootEpoch != rng.fromEpoch || first.RootRound != rng.from || last.RootEpoch != rng.toEpoch || last.RootRound != rng.to {
-		return fmt.Errorf("%w: the set covers (%d,%d)..(%d,%d), the jump left (%d,%d)..(%d,%d) unexecuted", storage.ErrSuffixReplay,
-			first.RootEpoch, first.RootRound, last.RootEpoch, last.RootRound, rng.fromEpoch, rng.from, rng.toEpoch, rng.to)
+	if first.RootEpoch != c.epoch || last.RootEpoch != c.epoch || first.RootRound < c.from || last.RootRound != c.end {
+		return 0, fmt.Errorf("%w: the set covers (%d,%d)..(%d,%d), the chunk is rounds [%d,%d] of epoch %d", storage.ErrSuffixReplay,
+			first.RootEpoch, first.RootRound, last.RootEpoch, last.RootRound, c.from, c.end, c.epoch)
 	}
-	var certEpoch, certRound uint64
+	below := first.ParentRound
+	rng := storage.ReplayRange{Starts: map[uint64]uint64{}, Ends: map[uint64]storage.SegmentEnd{c.epoch: {Round: c.end}}, Final: c.epoch,
+		Target: &target}
+	if c.below != nil {
+		rng.Below = &storage.ObservationID{Epoch: c.epoch, Round: *c.below}
+		below = *c.below
+	} else if first.ParentRound >= c.from {
+		// The first committed block of the requested rounds is the child of a round below them: a set whose first observation's parent is
+		// inside the rounds stops short of them.
+		return 0, fmt.Errorf("%w: the set starts at (%d,%d), the child of round %d, inside the requested rounds [%d,%d]", storage.ErrSuffixReplay,
+			first.RootEpoch, first.RootRound, first.ParentRound, c.from, c.end)
+	}
+	if x.trustBaseStore == nil {
+		return 0, fmt.Errorf("%w: no trust base store to verify the observations' certificates", storage.ErrObservationUnproven)
+	}
+	verify := func(qc *drctypes.QuorumCert) error { return qc.VerifyWith(x.trustBaseStore) }
+	accepted, gaps, err := storage.JudgeReplayRange(set.Inputs, verify, rng)
+	if err != nil {
+		return 0, err
+	}
+	if len(gaps) != 0 || len(accepted) != len(set.Inputs) {
+		return 0, fmt.Errorf("%w: the set leaves part of the chunk unproved", storage.ErrSuffixReplay)
+	}
 	for i, o := range set.Inputs {
-		if o.Proof == nil || o.Proof.UC == nil || o.Proof.UC.UnicitySeal == nil {
-			return fmt.Errorf("%w: observation (%d,%d) of block %x", storage.ErrObservationUnproven, o.RootEpoch, o.RootRound, o.BlockHash)
-		}
-		seal := o.Proof.UC.UnicitySeal
-		entry, err := x.suffixEntry(seal.Epoch)
-		if err != nil {
-			return err
-		}
-		if err := storage.VerifyObservationProof(o, entry, target); err != nil {
-			return err
+		if o.Proof == nil {
+			return 0, fmt.Errorf("%w: observation (%d,%d) of block %x", storage.ErrObservationUnproven, o.RootEpoch, o.RootRound, o.BlockHash)
 		}
 		if err := x.checkSuffixShardConf(o, target); err != nil {
-			return err
+			return 0, err
 		}
-		// The certificates come in commit order too: one issued later than its successor's would let a round be proved by a certificate the
-		// chain issued after it had already moved on.
-		if i > 0 && (seal.Epoch < certEpoch || (seal.Epoch == certEpoch && seal.RootChainRoundNumber < certRound)) {
-			return fmt.Errorf("%w: observation (%d,%d) carries a certificate of (%d,%d), after (%d,%d)", storage.ErrObservationProof,
-				o.RootEpoch, o.RootRound, seal.Epoch, seal.RootChainRoundNumber, certEpoch, certRound)
-		}
-		certEpoch, certRound = seal.Epoch, seal.RootChainRoundNumber
 		if i == 0 {
 			continue
 		}
 		prev := set.Inputs[i-1]
-		// The set's own order, as the import holds an archive's: root commit time never runs backwards, and a new block is a later shard round
-		// than the one it replaced. A quiet shard repeats one block, whose repeats keep the same shard round.
+		// The set's own order: root commit time never runs backwards, and a new block is a later shard round than the one it replaced. A quiet
+		// shard repeats one block, whose repeats keep the same shard round.
 		if o.RootUCTime < prev.RootUCTime {
-			return fmt.Errorf("%w: (%d,%d) is observed at %d, after %d", storage.ErrSuffixReplay,
-				o.RootEpoch, o.RootRound, o.RootUCTime, prev.RootUCTime)
+			return 0, fmt.Errorf("%w: (%d,%d) is observed at %d, after %d", storage.ErrSuffixReplay, o.RootEpoch, o.RootRound, o.RootUCTime, prev.RootUCTime)
 		}
 		if o.BlockHash != prev.BlockHash && o.ShardRound <= prev.ShardRound {
-			return fmt.Errorf("%w: (%d,%d) names a new block at shard round %d, after %d", storage.ErrSuffixReplay,
+			return 0, fmt.Errorf("%w: (%d,%d) names a new block at shard round %d, after %d", storage.ErrSuffixReplay,
 				o.RootEpoch, o.RootRound, o.ShardRound, prev.ShardRound)
 		}
 	}
-	// The end of the set is anchored by the head this root is about to install: an authenticated position whose certified shard state the
-	// last observation has to be. A chunk below the head has no such anchor - it ends where the next chunk starts, and the certificates it
-	// carries are the only claim it makes.
-	if atHead && (last.BlockHash != head.BlockHash || last.StateRoot != head.StateRoot || last.ShardRound != head.ShardRound) {
-		return fmt.Errorf("%w: the replay ends at block %x, the installed head certifies block %x", storage.ErrSuffixReplay,
+	// At the head the last observation is the head's own: the installed head's certified shard state. Below it, the chunk's end is a position
+	// the run above proved, and its observation is judged like every other.
+	if c.atHead && (last.BlockHash != head.BlockHash || last.StateRoot != head.StateRoot || last.ShardRound != head.ShardRound ||
+		last.ParentRound != head.ParentRound) {
+		return 0, fmt.Errorf("%w: the replay ends at block %x, the installed head certifies block %x", storage.ErrSuffixReplay,
 			last.BlockHash, head.BlockHash)
 	}
-	return nil
+	return below, nil
 }
 
 // suffixProofTarget names the shard and the network a source's certificates are accepted under. The shard's identifier comes from the head's
@@ -416,19 +471,6 @@ func (x *ConsensusManager) checkSuffixShardConf(o storage.ObservationInput, targ
 			storage.ErrObservationProof, o.RootEpoch, o.RootRound, o.Proof.UC.ShardConfHash, err)
 	}
 	return nil
-}
-
-// suffixEntry is the authenticated trust-base entry of the epoch that issued an observation's certificate. It is the seal's own epoch, never
-// the successor's: a quiet shard's certificate may have been issued several epochs before the round that repeated it.
-func (x *ConsensusManager) suffixEntry(epoch uint64) (basetypes.RootTrustBase, error) {
-	if x.utbStore == nil {
-		return nil, fmt.Errorf("%w: this deployment holds no authenticated trust-base history", storage.ErrObservationUnproven)
-	}
-	entry, err := x.utbStore.Entry(epoch)
-	if err != nil || entry == nil {
-		return nil, fmt.Errorf("%w: the certificate's epoch %d is not an authenticated entry: %v", storage.ErrObservationUnproven, epoch, err)
-	}
-	return entry, nil
 }
 
 // suffixHeadShard is the head's own state of the observed shard, and the observation the replay's last round must be: the certified block the

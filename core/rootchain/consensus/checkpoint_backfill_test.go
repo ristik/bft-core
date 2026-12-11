@@ -1,8 +1,10 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -660,4 +662,117 @@ func (suffixWrongRange) SuffixObservations(_ context.Context, fromEpoch, fromRou
 			BlockHash: [32]byte{byte(round)}, StateRoot: [32]byte{byte(round), 0xaa}})
 	}
 	return set, nil
+}
+
+// A range deeper than one export is reconstructed from the head down: each chunk ends at a position already proved committed (the installed
+// head, or the start of the run above it), so no chunk ends where a source chose. A run near the head is extended up to it; a range that
+// crosses an epoch switch is not reconstructed at all.
+func TestSuffixChunksEndAtAuthenticatedPositions(t *testing.T) {
+	rng := suffixRange{fromEpoch: 2, from: 41, toEpoch: 2, to: 100}
+	run := func(below, to uint64) storage.SuffixSegment {
+		return storage.SuffixSegment{BelowEpoch: 2, Below: below, ToEpoch: 2, To: to}
+	}
+	below := func(c suffixChunk) any {
+		if c.below == nil {
+			return nil
+		}
+		return *c.below
+	}
+	type want struct {
+		from, end uint64
+		below     any
+		atHead    bool
+	}
+	for name, tc := range map[string]struct {
+		runs []storage.SuffixSegment
+		want *want
+	}{
+		"nothing staged: the top chunk ends at the head":             {nil, &want{from: 91, end: 100, atHead: true}},
+		"a run from the head down: the next chunk ends at its start": {[]storage.SuffixSegment{run(83, 100)}, &want{from: 74, end: 83}},
+		"the bottom chunk continues from the range's start":          {[]storage.SuffixSegment{run(47, 100)}, &want{from: 41, end: 47, below: uint64(40)}},
+		"a run near the head is extended to it":                      {[]storage.SuffixSegment{run(60, 95)}, &want{from: 96, end: 100, below: uint64(95), atHead: true}},
+		"a run far below the head starts a new one at the head":      {[]storage.SuffixSegment{run(60, 70)}, &want{from: 91, end: 100, atHead: true}},
+		"the highest run decides":                                    {[]storage.SuffixSegment{run(50, 60), run(85, 100)}, &want{from: 76, end: 85}},
+		"a run that reaches the start covers the range":              {[]storage.SuffixSegment{run(40, 100)}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, more, err := planSuffixChunk(rng, tc.runs, 10)
+			require.NoError(t, err)
+			if tc.want == nil {
+				require.False(t, more)
+				return
+			}
+			require.True(t, more)
+			require.Equal(t, *tc.want, want{from: c.from, end: c.end, below: below(c), atHead: c.atHead})
+		})
+	}
+
+	_, _, err := planSuffixChunk(suffixRange{fromEpoch: 2, from: 41, toEpoch: 3, to: 100}, nil, 10)
+	require.ErrorIs(t, err, storage.ErrSuffixReplay, "an epoch's outgoing tail has no authenticated end: the crossing is not reconstructed")
+}
+
+// suffixTampered answers with the cluster's own export, altered: the follower must refuse every alteration that would make the set something
+// other than the committed chain over the range, however well-formed the result is.
+type suffixTampered struct {
+	suffixClusterSource
+	name   string
+	mutate func(*storage.ReplayInputs)
+}
+
+func (s suffixTampered) Name() string { return s.name }
+
+func (s suffixTampered) SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	set, err := s.suffixClusterSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
+	if err != nil || len(set.Inputs) < 3 {
+		return set, err
+	}
+	set.Inputs = slices.Clone(set.Inputs)
+	s.mutate(&set)
+	return set, nil
+}
+
+// A source that omits a committed round and bridges the parent link, or presents another shard state at a round, is refused: the omitted
+// block's child carries its own certificate naming its real parent, and the shard state's path no longer leads to the root its block's
+// certificate signs. Nothing it sent reaches the observer's queue.
+func TestCheckpointFollowerRefusesASourceThatRewritesTheChain(t *testing.T) {
+	for name, mutate := range map[string]func(*storage.ReplayInputs){
+		"an omitted round, its child re-parented": func(set *storage.ReplayInputs) {
+			mid := len(set.Inputs) / 2
+			set.Inputs[mid+1].ParentRound = set.Inputs[mid-1].RootRound
+			set.Inputs = slices.Delete(set.Inputs, mid, mid+1)
+		},
+		"another shard state at a round": func(set *storage.ReplayInputs) {
+			mid := len(set.Inputs) / 2
+			o := set.Inputs[mid]
+			proof := *o.Proof
+			ir := *proof.IR
+			ir.Hash = bytes.Repeat([]byte{0xee}, 32)
+			proof.IR = &ir
+			uc := *proof.UC
+			uc.InputRecord = &ir
+			proof.UC = &uc
+			o.Proof, o.StateRoot = &proof, [32]byte(ir.Hash)
+			set.Inputs[mid] = o
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+			observed := observeEVMShard(t, c, c.roots...)
+			run := openBackfillFollower(t, c, observed)
+			run.follower.cm.SetSuffixSources(suffixTampered{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}, name: name, mutate: mutate})
+			run.letTheChainRunPast(t, 8)
+
+			require.Eventually(t, func() bool {
+				st := run.follower.cm.CheckpointStatus()
+				return st.Round > run.h+1 && st.RecoveryJumps >= 1 && st.BackfillAttempt != ""
+			}, 30*time.Second, 20*time.Millisecond, "the follower installs the far head and reports the refused attempt")
+
+			st := run.follower.cm.CheckpointStatus()
+			require.Equal(t, "pending", st.Backfill.State, "nothing was reconstructed")
+			require.Zero(t, st.Backfill.Replayed)
+			replay, err := run.follower.cm.blockStore().SuffixReplay()
+			require.NoError(t, err)
+			require.Nil(t, replay, "nothing the source sent was staged")
+		})
+	}
 }

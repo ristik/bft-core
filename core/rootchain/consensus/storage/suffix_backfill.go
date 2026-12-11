@@ -35,6 +35,17 @@ type SuffixReplay struct {
 	_                 struct{} `cbor:",toarray"`
 	BelowEpoch, Below uint64   // the position the replay starts after: the last round this root executed, or the one it reconstructed to
 	ToEpoch, To       uint64   // the last position the replay covers: the head the jump installed, or the head of the install that continued it
+	// Pending is a reconstructed run that does not yet join the one above: a gap deeper than one replay is reconstructed from the head down,
+	// each chunk ending exactly at a position the chunk above proved committed (its first observation's certified parent), so every chunk is
+	// judged against an authenticated end. Until it joins (Below, To] it is staged but not reachable: the observer's reach is the joined run.
+	Pending *SuffixSegment `cbor:",omitempty"`
+}
+
+// SuffixSegment is a reconstructed run (Below, To] that is not joined to the main one yet.
+type SuffixSegment struct {
+	_                 struct{} `cbor:",toarray"`
+	BelowEpoch, Below uint64
+	ToEpoch, To       uint64
 }
 
 // SuffixRange is a range of rounds to reconstruct, (BelowEpoch, Below] .. (ToEpoch, To], both ends inclusive at To: the observer's history
@@ -52,27 +63,69 @@ var ErrSuffixReplay = errors.New("the suffix replay does not name the rounds it 
 // recordSuffixReplayTx merges a staged replay into the store, in the transaction that stages its observations: a crash cannot leave the
 // observations staged without the fact that they reconstruct the rounds a jump passed over, nor the record without them.
 //
-// A replay that starts exactly where the covered range ends continues the same reconstruction; one that starts anywhere else replaces it.
-// The rounds between the covered range and a later start were never reconstructed - a reconstruction is only ever attempted from the position
-// the record names, so a start above it means an attempt failed and the range it owed was retried from the last round this store covered,
-// leaving nothing unreconstructed that the record could claim.
+// Every staged run is judged against authenticated ends, so two runs that meet or overlap are runs of the one committed chain and join. A
+// run that continues the main one at its end, or ends where it starts, extends it; one that does neither is the pending run, joined to the
+// main one once the chunks below it reach it. A run that meets neither replaces the pending one: its chunks were staged, and staging them
+// again is idempotent.
 func recordSuffixReplayTx(meta *bbolt.Bucket, rec SuffixReplay) error {
-	if rec.ToEpoch < rec.BelowEpoch || (rec.ToEpoch == rec.BelowEpoch && rec.To <= rec.Below) {
+	if !posBefore(rec.BelowEpoch, rec.Below, rec.ToEpoch, rec.To) {
 		return fmt.Errorf("%w: (%d,%d)..(%d,%d) is not a range", ErrSuffixReplay, rec.BelowEpoch, rec.Below, rec.ToEpoch, rec.To)
 	}
 	prior, err := readSuffixReplay(meta)
 	if err != nil {
 		return err
 	}
-	merged := rec
-	if prior != nil && prior.ToEpoch == rec.BelowEpoch && prior.To == rec.Below {
-		merged = SuffixReplay{BelowEpoch: prior.BelowEpoch, Below: prior.Below, ToEpoch: rec.ToEpoch, To: rec.To}
+	run := SuffixSegment{BelowEpoch: rec.BelowEpoch, Below: rec.Below, ToEpoch: rec.ToEpoch, To: rec.To}
+	var merged SuffixReplay
+	switch {
+	case prior == nil:
+		merged = SuffixReplay{BelowEpoch: run.BelowEpoch, Below: run.Below, ToEpoch: run.ToEpoch, To: run.To}
+	default:
+		main := SuffixSegment{BelowEpoch: prior.BelowEpoch, Below: prior.Below, ToEpoch: prior.ToEpoch, To: prior.To}
+		pending := prior.Pending
+		if joined, ok := joinSegments(main, run); ok {
+			main = joined
+		} else if pending != nil {
+			if joined, ok := joinSegments(*pending, run); ok {
+				pending = &joined
+			} else {
+				pending = &run
+			}
+		} else {
+			pending = &run
+		}
+		if pending != nil {
+			if joined, ok := joinSegments(main, *pending); ok {
+				main, pending = joined, nil
+			}
+		}
+		merged = SuffixReplay{BelowEpoch: main.BelowEpoch, Below: main.Below, ToEpoch: main.ToEpoch, To: main.To, Pending: pending}
 	}
 	raw, err := basetypes.Cbor.Marshal(merged)
 	if err != nil {
 		return err
 	}
 	return meta.Put(keySuffixReplay, raw)
+}
+
+// posBefore reports whether position (ae, ar) is strictly before (be, br).
+func posBefore(ae, ar, be, br uint64) bool {
+	return ae < be || (ae == be && ar < br)
+}
+
+// joinSegments joins two runs that meet or overlap: (a.Below, a.To] and (b.Below, b.To] with neither starting past the other's end.
+func joinSegments(a, b SuffixSegment) (SuffixSegment, bool) {
+	if posBefore(a.ToEpoch, a.To, b.BelowEpoch, b.Below) || posBefore(b.ToEpoch, b.To, a.BelowEpoch, a.Below) {
+		return SuffixSegment{}, false
+	}
+	out := a
+	if posBefore(b.BelowEpoch, b.Below, out.BelowEpoch, out.Below) {
+		out.BelowEpoch, out.Below = b.BelowEpoch, b.Below
+	}
+	if posBefore(out.ToEpoch, out.To, b.ToEpoch, b.To) {
+		out.ToEpoch, out.To = b.ToEpoch, b.To
+	}
+	return out, true
 }
 
 // OwedReplay names the range this store still owes the observer: from the round after the reconstruction covers, or after the round the gap

@@ -271,9 +271,9 @@ func TestSuffixReplayContinuesWhereTheRecordEnds(t *testing.T) {
 	require.Equal(t, "complete", store.SuffixBackfill().State)
 }
 
-// A continuation is not bound to one epoch: the record keeps the position it starts after and the position it reaches, so a reconstruction
-// that crosses an epoch boundary still continues the one below it.
-func TestSuffixReplayContinuesAcrossAnEpochBoundary(t *testing.T) {
+// A reconstruction never crosses an epoch: the old epoch's outgoing tail after its sealed snapshot has no end the follower authenticates, so
+// a run that spans the switch is refused before anything is written, and the record stays where it was.
+func TestSuffixReplayDoesNotCrossAnEpochBoundary(t *testing.T) {
 	db, store := suffixStore(t, 40, 44)
 	_, err := db.StageSuffixReplay(2, 40, 2, 44, replaySet(2, 41, 44))
 	require.NoError(t, err)
@@ -284,36 +284,46 @@ func TestSuffixReplayContinuesAcrossAnEpochBoundary(t *testing.T) {
 	require.NoError(t, err)
 	set := append(replaySet(2, 45, 46), observation(3, 47), observation(3, 48))
 	_, err = db.StageSuffixReplay(2, 44, 3, 48, set)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrSuffixReplay)
 	replay, err := store.SuffixReplay()
 	require.NoError(t, err)
-	require.EqualValues(t, 2, replay.BelowEpoch)
-	require.EqualValues(t, 40, replay.Below)
-	require.EqualValues(t, 3, replay.ToEpoch)
-	require.EqualValues(t, 48, replay.To)
-	require.EqualValues(t, 48, store.SuffixBackfill().Replayed)
+	require.Equal(t, []uint64{2, 40, 2, 44}, []uint64{replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To})
+	require.Nil(t, replay.Pending)
 }
 
-// A replay that does not continue the covered range replaces the record: the rounds between them were not reconstructed, so the gap stays
-// reported as not reconstructed however much is covered above it.
-func TestSuffixReplayReplacesARecordItDoesNotContinue(t *testing.T) {
+// A run that does not continue the covered range is kept apart, as the pending run: it is staged but not reachable, and the gap stays
+// reported as not reconstructed above the covered range until the chunk below joins the two. Then the record is one run again.
+func TestSuffixReplayKeepsARunItDoesNotContinuePending(t *testing.T) {
 	db, store := suffixStore(t, 40, 44)
 	_, err := db.StageSuffixReplay(3, 40, 3, 44, replaySet(3, 41, 44))
 	require.NoError(t, err)
 	ackThrough(t, db, 44)
 	require.True(t, store.SuffixBackfill().Complete())
 
-	// The next reconstruction starts above the covered range: the record may not join the two, and what was covered stays reported as one
-	// range it does not start at.
-	_, err = db.RecordCheckpointReplayGap(44, 60)
+	// A deeper jump is reconstructed from its head down: the top chunk (60,61] does not meet the covered range.
+	_, err = db.RecordCheckpointReplayGap(44, 61)
 	require.NoError(t, err)
 	_, err = db.StageSuffixReplay(3, 60, 3, 61, replaySet(3, 61, 61))
 	require.NoError(t, err)
 	status := store.SuffixBackfill()
-	require.Equal(t, "pending", status.State)
-	require.Zero(t, status.Replayed, "the rounds between the first jump and this one were never reconstructed")
+	require.Equal(t, "replayed", status.State)
+	require.EqualValues(t, 44, status.Replayed, "the joined run still ends at 44: the pending run is not reachable")
 	require.EqualValues(t, 41, status.From)
-	require.EqualValues(t, 60, status.To)
+	require.EqualValues(t, 61, status.To)
+	replay, err := store.SuffixReplay()
+	require.NoError(t, err)
+	require.Equal(t, &SuffixSegment{BelowEpoch: 3, Below: 60, ToEpoch: 3, To: 61}, replay.Pending)
+	require.Equal(t, []uint64{3, 40, 3, 44}, []uint64{replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To},
+		"the reach (observationReachTx) reads the joined run only")
+
+	// The chunk below it ends exactly where the pending run starts: the record joins into one run, and the observer reaches the head.
+	_, err = db.StageSuffixReplay(3, 44, 3, 60, replaySet(3, 45, 60))
+	require.NoError(t, err)
+	replay, err = store.SuffixReplay()
+	require.NoError(t, err)
+	require.Equal(t, []uint64{3, 40, 3, 61}, []uint64{replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To})
+	require.Nil(t, replay.Pending)
+	require.EqualValues(t, 61, store.SuffixBackfill().Replayed)
 }
 
 // A reconstruction of rounds the observer's cursor already passed is retained, not queued again: the head a jump installed was staged and

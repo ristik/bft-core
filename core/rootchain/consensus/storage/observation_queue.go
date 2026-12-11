@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"crypto"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -37,6 +39,12 @@ type ObservationInput struct {
 	// response is still the one the record came with; nil means the position is known but no certificate proves it, and an archive's
 	// importer will not stage it as certified.
 	Proof *ObservationProof `cbor:",omitempty" json:"-"`
+	// QC is the quorum certificate that certified the root block this observation was taken from (QC_r). Its vote info is the block's
+	// round information: round, epoch, time and parent round, signed by the epoch's committee. It is what makes RootRound and ParentRound
+	// evidence rather than a claim, so a replay set's parent links can be judged (VerifyObservationPosition): a set that drops a
+	// committed block would need a certified block whose parent is not its real one. The local observer never needs it for its own
+	// commits; a replay from anyone else does. Nil on an entry an older binary queued.
+	QC *rctypes.QuorumCert `cbor:",omitempty" json:"-"`
 }
 
 // ObservationProof is the evidence that one observation occurred on the committed chain: the shard's input record as the shard state
@@ -398,8 +406,11 @@ func (x *BlockStore) AckObservation(id ObservationID, prev [32]byte) error {
 }
 
 // observationsOf are the certified EVM observations of a commit path (newest block first), oldest first, of the observed shard; a block
-// whose shard state carries no complete certified block contributes nothing (as the in-memory notification skipped it).
-func observationsOf(path []*ExecutedBlock, key *basetypes.PartitionShardID) []ObservationInput {
+// whose shard state carries no complete certified block contributes nothing (as the in-memory notification skipped it). Each carries the
+// certificate of its own root block: the block's QC, or, where the block was committed before its own QC was attached (a recovery that
+// replays a stale certificate), the QC its child carries for it. certified is the block the commit QC certifies (the newest block's child),
+// nil where there is none (a recovered head carries its own).
+func observationsOf(path []*ExecutedBlock, key *basetypes.PartitionShardID, certified ...*ExecutedBlock) []ObservationInput {
 	if key == nil {
 		return nil
 	}
@@ -413,23 +424,58 @@ func observationsOf(path []*ExecutedBlock, key *basetypes.PartitionShardID) []Ob
 		if si == nil || si.IR == nil || len(si.IR.BlockHash) != 32 || len(si.IR.Hash) != 32 {
 			continue
 		}
+		qc := b.Qc
+		if qc == nil {
+			var child *ExecutedBlock
+			if i > 0 {
+				child = path[i-1]
+			} else if len(certified) > 0 {
+				child = certified[0]
+			}
+			if child != nil && child.BlockData != nil && child.BlockData.Qc != nil && child.BlockData.Qc.GetRound() == b.GetRound() {
+				qc = child.BlockData.Qc
+			}
+		}
 		out = append(out, ObservationInput{RootEpoch: b.BlockData.Epoch, RootRound: b.GetRound(), ParentRound: b.BlockData.GetParentRound(), RootUCTime: b.BlockData.Timestamp,
-			BlockHash: [32]byte(si.IR.BlockHash), StateRoot: [32]byte(si.IR.Hash), ShardRound: si.IR.RoundNumber, Proof: observationProofOf(si)})
+			BlockHash: [32]byte(si.IR.BlockHash), StateRoot: [32]byte(si.IR.Hash), ShardRound: si.IR.RoundNumber, Proof: observationProofOf(b, *key, si), QC: qc})
 	}
 	return out
 }
 
-// observationProofOf is the shard's own certificate of the input record its state carries: the certified response whose input record is that
-// record. A state whose latest response certifies an older record (a change committed but not yet certified, or a recovered intermediate
-// block) contributes no proof, and its observation stays unverified rather than being presented as certified by a certificate of another
-// block.
-func observationProofOf(si *ShardInfo) *ObservationProof {
-	if si == nil || si.IR == nil || si.LastCR == nil || si.LastCR.UC.InputRecord == nil || si.LastCR.Technical.Round == 0 {
+// observationProofOf is the observed shard's leaf in the block's own unicity tree, with its paths: the input record and technical record the
+// block's shard state carries and the configuration hash the leaf commits, under the shard and unicity tree certificates that lead from that
+// leaf to the root the block's QC signs (verifyObservationInclusion). It is computed from the block itself, so a quiet shard's repeat is proved
+// by the round that repeated it, not by the seal that first certified it. nil when the tree cannot be built (the observation then travels
+// unproven, and an importer reports it rather than staging it).
+func observationProofOf(b *ExecutedBlock, key basetypes.PartitionShardID, si *ShardInfo) *ObservationProof {
+	if b == nil || si == nil || si.IR == nil {
 		return nil
 	}
-	equal, err := basetypes.EqualIR(si.LastCR.UC.InputRecord, si.IR)
-	if err != nil || !equal {
+	hashAlgo := b.HashAlgo
+	if hashAlgo == 0 {
+		hashAlgo = crypto.SHA256
+	}
+	ut, shardTrees, err := b.ShardState.UnicityTree(hashAlgo)
+	if err != nil || !bytes.Equal(ut.RootHash(), b.RootHash) {
 		return nil
 	}
-	return &ObservationProof{IR: si.IR, UC: &si.LastCR.UC, TR: &si.LastCR.Technical}
+	utc, err := ut.Certificate(key.PartitionID)
+	if err != nil {
+		return nil
+	}
+	tree, ok := shardTrees[key.PartitionID]
+	if !ok {
+		return nil
+	}
+	stc, err := tree.Certificate(si.ShardID)
+	if err != nil {
+		return nil
+	}
+	trHash, err := si.TR.Hash()
+	if err != nil {
+		return nil
+	}
+	tr := si.TR
+	return &ObservationProof{IR: si.IR, TR: &tr, UC: &basetypes.UnicityCertificate{Version: 1, InputRecord: si.IR, TRHash: trHash,
+		ShardConfHash: si.ShardConfHash, ShardTreeCertificate: stc, UnicityTreeCertificate: utc}}
 }
