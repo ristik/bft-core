@@ -492,3 +492,85 @@ func TestRecordedTimeoutIsInertInALegacyEpoch(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, msg)
 }
+
+// WouldVote is the decision a root makes without the vote: the same checks a vote runs, and nothing recorded, advanced or signed. It is the
+// handle a checkpoint-started root's differential needs on "the next legal vote", before PR 3 lets it cast one.
+func TestWouldVoteDecidesWithoutRecordingOrSigning(t *testing.T) {
+	r := newDecisionRig(t)
+	m, db := r.open(r.signer, r.scheme2())
+
+	block := r.committingBlock(5)
+	beforeVoted, beforeQc := db.GetHighestVotedRound(), db.GetHighestQcRound()
+	require.NoError(t, m.WouldVote(block, r.executed.RootHash, nil, nil))
+	require.Equal(t, beforeVoted, db.GetHighestVotedRound(), "the decision is not recorded")
+	require.Equal(t, beforeQc, db.GetHighestQcRound(), "no voting round is advanced")
+
+	// The real vote still decides and records: the dry run left no trace that would refuse it.
+	vote, err := m.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, vote)
+	require.Equal(t, uint64(5), db.GetHighestVotedRound())
+
+	// The same stored vote gets the same answer from both: the recorded vote is not a second vote, so the decision is the accepted one
+	// MakeVote returns, not a refusal.
+	require.NoError(t, m.WouldVote(block, r.executed.RootHash, nil, nil), "the recorded vote is accepted by the decision too")
+	// A different statement for the same round (the block's own timestamp is part of it) is the conflict MakeVote refuses, and the decision
+	// refuses it the same way.
+	other := *block
+	other.Timestamp = block.Timestamp + 1
+	require.ErrorIs(t, m.WouldVote(&other, r.executed.RootHash, nil, nil), storage.ErrDecisionConflict)
+	// A nil block and a round below the highest voted one record nothing.
+	require.Error(t, m.WouldVote(nil, nil, nil, nil))
+	require.Equal(t, uint64(5), db.GetHighestVotedRound(), "a refused decision records nothing")
+	older := r.committingBlock(3)
+	require.ErrorIs(t, m.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
+}
+
+// A stored vote and the decision over the same block are one answer: the recorded message is returned to a vote and accepted by the decision,
+// and neither path can turn a recorded vote into a refusal of itself.
+func TestTheStoredVoteAnswersTheDecisionTheSameWay(t *testing.T) {
+	r := newDecisionRig(t)
+	m, db := r.open(r.signer, r.scheme2())
+	block := r.committingBlock(5)
+	require.NoError(t, m.WouldVote(block, r.executed.RootHash, nil, nil), "nothing is recorded yet")
+	vote, err := m.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.NoError(t, err)
+	stored, _, err := db.SignedDecision(storage.DecisionVote, block.Epoch, block.Round)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.NoError(t, m.WouldVote(block, r.executed.RootHash, nil, nil))
+	again, err := m.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, vote.LedgerCommitInfo, again.LedgerCommitInfo, "the same stored vote is returned, not a second one")
+}
+
+// A checkpoint follower decides even though it may not sign: the switch fence and its own non-membership stop the vote, not the decision the
+// differential compares against an incumbent. The parity is exact — the same block, the same stored decision, the same answers — and the vote
+// itself still refuses.
+func TestACheckpointFollowerReachesTheDecisionItCannotCast(t *testing.T) {
+	r := newDecisionRig(t)
+	validator, db := r.open(r.signer, r.scheme2())
+	block := r.committingBlock(5)
+	require.NoError(t, validator.WouldVote(block, r.executed.RootHash, nil, nil))
+	_, err := validator.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.NoError(t, err)
+
+	// The follower: a module whose signer refuses, and the same store, so it sees the very same durable decision.
+	follower := r.module(db, checkpointFollowerSigner{}, r.scheme2())
+	_, err = follower.MakeVote(block, r.executed.RootHash, nil, nil)
+	require.ErrorIs(t, err, ErrCheckpointSigningDisabled, "a follower signs nothing")
+	require.NoError(t, follower.WouldVote(block, r.executed.RootHash, nil, nil),
+		"the decision over the recorded vote is the accepted one, exactly as the signing root decided it")
+
+	// A conflicting statement for the recorded round is refused by both, with the same reason: the follower's decision is not weaker.
+	other := *block
+	other.Timestamp = block.Timestamp + 1
+	require.ErrorIs(t, follower.WouldVote(&other, r.executed.RootHash, nil, nil), storage.ErrDecisionConflict)
+	require.ErrorIs(t, validator.WouldVote(&other, r.executed.RootHash, nil, nil), storage.ErrDecisionConflict)
+
+	// The safety rule is reached too: a round below the highest voted one is refused by both, and nothing is recorded by either decision.
+	older := r.committingBlock(3)
+	require.ErrorIs(t, follower.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
+	require.ErrorIs(t, validator.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
+	require.Equal(t, uint64(5), db.GetHighestVotedRound(), "the decisions record nothing")
+}

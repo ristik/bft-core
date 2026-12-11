@@ -2210,7 +2210,7 @@ def main():
     p.add_argument('--vr-recover-validator', type=int, help='vr-pos-recover: the genesis validator whose authority is lost (default: the last)')
     p.add_argument('--checkpoint-evidence', type=Path, help='vr-exactk-recover and vr-exactk-member: the helper built with go build -o BIN ./deploy/testnet/checkpoint-evidence')
     p.add_argument('--checkpoint-archive', type=Path, help='cp-returning: the helper built with go build -o BIN ./deploy/testnet/checkpoint-archive')
-    p.add_argument('--qual-ubft', type=Path, help='cp-*: the qualification ubft (-tags checkpointqual, the generation allowlisted); never a release binary')
+    p.add_argument('--qual-ubft', type=Path, help='cp-*: the qualification ubft (the generation allowlisted); never a release binary')
     p.add_argument('--restore-controls', default='24,16', help='pos-restore-repeat: deliberately low pid limits, the control; the lowest must reproduce pthread_create failed')
     p.add_argument('--stages', default=','.join(s for s, _ in STAGES),
                    help='comma-separated stage names in catalogue order (defaults to the PoA stages). Run vr-reject alone on a clean VR/P85 generation and allow several hours.')

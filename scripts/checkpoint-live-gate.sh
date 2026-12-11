@@ -10,7 +10,7 @@
 #   [STAGES=up,cp-returning,cp-twin,cp-gate-off] [BUILDER=tn1-builder:bookworm] [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
 #   scripts/checkpoint-live-gate.sh
 #
-# The qualification build is `go build -tags checkpointqual -ldflags -X ...checkpointVotingGenerations=<this generation's UTB genesis id>`
+# The qualification build is `go build -ldflags -X ...checkpointVotingGenerations=<this generation's UTB genesis id>`
 # from the same clean source, built after the generation exists (the allowlist names it) and used only by the replacement root and its copy.
 # Teardown removes this generation's containers and volumes (docker compose down for its own project) and releases the slot.
 set -euo pipefail
@@ -60,10 +60,10 @@ PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 python3 -B "$TN/generate.py" --out "$GE
 gid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["utb"]["genesis_id"])' "$GEN/manifest.json")
 echo "generation UTB genesis id $gid"
 bin=$E/bin; mkdir -p "$bin"
-# the qualification build: same clean source as the package's ubft, the checkpointqual tag and this generation in the allowlist
+# the qualification build: same clean source as the package's ubft, with this generation in the allowlist
 docker run --rm --network host -v "$SRC:/src:ro" -v "$bin:/out" -v "$HOME/go/pkg/mod:/root/go/pkg/mod:ro" -e GOFLAGS="-p=4 -buildvcs=false" -e GOPROXY=off \
   -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' -w /src/cli/ubft "$BUILDER" \
-  go build -tags checkpointqual -ldflags "-X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=$gid" \
+  go build -ldflags "-X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=$gid" \
   -o /out/ubft-qual .
 (cd "$SRC" && go build -o "$bin/checkpoint-evidence" ./deploy/testnet/checkpoint-evidence && go build -o "$bin/checkpoint-archive" ./deploy/testnet/checkpoint-archive)
 public=127.0.0.1:$((8545 + OFF))

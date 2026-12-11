@@ -180,7 +180,8 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	require.NoError(t, err)
 	fresh.orch.EnableHandoffProfile()
 	require.NoError(t, fresh.orch.InitGenesisShardConfigs(slices.Collect(maps.Values(genesis))...))
-	fresh.custody = &CheckpointCustody{Journal: journal, Duties: dutiesFunc(func(uint64, uint64) error { return nil })}
+	// the duties prerequisite is the root's own reconstruction at the committed head (nil Duties), not a stand-in
+	fresh.custody = &CheckpointCustody{Journal: journal}
 	permitCheckpointVoting(t, generation)
 	c.open(fresh)
 	require.NoError(t, fresh.rt.Activate(t.Context(), bundle))
@@ -205,6 +206,12 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	// gate on: the new instance votes, and the chain needs it once a second incumbent is gone
 	require.NoError(t, journal.SetGate(true, generation))
 	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
+	report := fresh.cm.CheckpointDuties()
+	require.NoError(t, dutiesComplete(report), "the gate opened on a reconstructed duty report: %s", report.Summary())
+	duties := committedDuties{manager: func() *ConsensusManager { return fresh.cm }}
+	headEpoch, headRound := fresh.cm.blockStore().CommittedPosition()
+	require.Error(t, duties.DutiesComplete(headEpoch, headRound+1000), "a report is an answer only for the committed position it is asked about")
+	require.Error(t, duties.DutiesComplete(headEpoch+1, headRound), "a report is an answer only for the committed position it is asked about")
 	require.Eventually(t, func() bool { n, _ := log.snapshot(); return n > after }, 20*time.Second, 20*time.Millisecond, "the returning key votes")
 	gone := c.roots[2]
 	gone.stop()
@@ -533,4 +540,24 @@ func TestCheckpointCustodyWitnessComparesCertificates(t *testing.T) {
 	require.NoError(t, j.Usable(), "below the mark, no record: not judged")
 	x.noteOwnQC(witnessQC(id, 3, 310, 2))
 	require.ErrorIs(t, j.Usable(), signerjournal.ErrFaulted, "this key's vote for another block at a released round")
+}
+
+// TestCheckpointDutiesCompleteNeedsEveryDutyReconstructed checks the gate's reading of a duty report: every observer duty, once, reconstructed.
+func TestCheckpointDutiesCompleteNeedsEveryDutyReconstructed(t *testing.T) {
+	done := func(kind storage.DutyKind) storage.DutyStatus {
+		return storage.DutyStatus{Kind: kind, State: storage.DutyReconstructed}
+	}
+	all := []storage.DutyStatus{done(storage.DutyRecords), done(storage.DutyVR), done(storage.DutyCustody)}
+	require.NoError(t, dutiesComplete(storage.Duties{Epoch: 2, Round: 9, Duties: all}))
+	require.ErrorContains(t, dutiesComplete(storage.Duties{}), "not derived", "an empty report accounts for nothing")
+	require.ErrorContains(t, dutiesComplete(storage.Duties{Duties: all[:2]}), "custody: not derived")
+	require.ErrorContains(t, dutiesComplete(storage.Duties{Duties: append(slices.Clone(all), done(storage.DutyVR))}), "twice")
+	require.ErrorContains(t, dutiesComplete(storage.Duties{Duties: append(slices.Clone(all), done("other"))}), "4 duties")
+	for _, state := range []storage.DutyState{storage.DutyBackfilling, storage.DutyMissing, ""} {
+		for i := range all {
+			report := slices.Clone(all)
+			report[i].State, report[i].Missing = state, &storage.DutyRange{From: 3, To: 7}
+			require.ErrorContains(t, dutiesComplete(storage.Duties{Duties: report}), "[3,7]", "%s %s", report[i].Kind, state)
+		}
+	}
 }

@@ -1,0 +1,696 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/hex"
+	"fmt"
+	"sort"
+
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+// The duty reconstruction of a checkpoint-started root (PR 2 of the checkpoint voting design). A root that starts at a verified boundary
+// inherits no observer memory: the VR source observer's committed sources, the custody contract's consumed cursor and the record log's
+// outstanding obligations are all work the incumbents accumulated block by block. Each is either provable from the authenticated state the
+// boundary carries, or it is not, and then the report names the exact range or obligation that is missing. Voting stays closed on any
+// incomplete duty; nothing here decides readiness.
+//
+// The authenticated sources are the committed control state: Control.Pos is the canonical encoding of the root's P85 source state (the
+// progress tracker, the handoffs awaiting their EVM acknowledgement, the closed epochs awaiting liability closure, the retirement markers,
+// the resolved elections and the record log's cursor), and Control.VR is the canonical encoding of the validator-registry root state (the
+// acknowledged result, the staged primary, the open intent and the support table). Both are committed by the state's digest, so the
+// boundary's certificate fixes them. What the state does NOT carry is what the contract on the other side remembers: custody's consumed
+// record cursor and its reservations are only provable at a certified EVM state root, so a custody duty with outstanding work stays
+// missing until such a proof is supplied.
+
+// DutyKind names the observer a duty belongs to.
+type DutyKind string
+
+const (
+	DutyRecords DutyKind = "records"
+	DutyVR      DutyKind = "vr"
+	DutyCustody DutyKind = "custody"
+)
+
+// DutyState is the completeness of one duty.
+type DutyState string
+
+const (
+	// DutyReconstructed means the duty is accounted for from authenticated state: every carried obligation is named, and nothing needs
+	// history the root does not hold.
+	DutyReconstructed DutyState = "reconstructed"
+	// DutyBackfilling means the derivation is under way and bounded: Missing names the range that is not yet accounted for.
+	DutyBackfilling DutyState = "backfilling"
+	// DutyMissing means the duty cannot be accounted for from what the root holds. Missing names the range, or Detail the obligation.
+	DutyMissing DutyState = "missing"
+)
+
+// DutyRange is an inclusive range of positions (record indexes or rounds) a duty is missing.
+type DutyRange struct {
+	From uint64
+	To   uint64
+}
+
+// String renders the range as [from,to].
+func (r DutyRange) String() string { return fmt.Sprintf("[%d,%d]", r.From, r.To) }
+
+// DutyStatus is one observer's completeness report.
+type DutyStatus struct {
+	Kind DutyKind
+	// State is the completeness: reconstructed, backfilling or missing.
+	State DutyState
+	// Detail names what the reconstruction proved, or the obligation it is missing.
+	Detail string `json:",omitempty"`
+	// Missing is the exact range the duty still lacks, when it is a range.
+	Missing *DutyRange `json:",omitempty"`
+	// Work is the outstanding work the reconstruction accounts for, by name. Zero-valued kinds are omitted.
+	Work map[string]uint64 `json:",omitempty"`
+}
+
+// Duties is the per-observer completeness report at one committed position.
+type Duties struct {
+	Epoch, Round uint64
+	Duties       []DutyStatus
+}
+
+// RecordsBackfillBudget bounds the records one derivation replays. A source log longer than this is reported as backfilling with the range
+// that is still unaccounted for: the caller may derive again (the pages it already verified are the store's) or keep following.
+const RecordsBackfillBudget = 4096
+
+// CustodyKey is one custody identity generation: the (id, generation) key of a retirement marker and of its exposure chain. Holder is the
+// holder scope of a validator-registry generation (0 for a custody-scoped retirement, and for every pre-VR state).
+type CustodyKey struct {
+	Holder         uint8
+	ID, Generation uint64
+}
+
+// The custody layouts a proof can be read from. A P85 deployment keeps custody's own contract (the cursor, the exposure chains and the
+// session table); a validator-registry deployment keeps the record log on its SealRegistry instead, where the cursor is the sealed record
+// count and a retirement is the v2 dedup key. The reconciliation keeps them apart: a proof says which contract it was read from.
+const (
+	CustodyLayoutP85      = "custody"
+	CustodyLayoutRegistry = "registry"
+)
+
+// CustodyObligations names what the committed source state commits and a custody proof must cover: the record log's cursor ceiling, the
+// retired generations and the resolved Election results. Custody's tables are mappings, and an inclusion proof covers only its own keys,
+// so the committed state is the enumeration: what it does not name is not custody's work at this boundary.
+type CustodyObligations struct {
+	// Count is the record log's committed count, the value the proven cursor is judged against.
+	Count   uint64
+	Retired []CustodyKey
+	Results [][32]byte
+	// Pending are the committed handoffs still awaiting their EVM acknowledgement, by successor body id. Each one is an obligation the
+	// contract has to hold: the assignment it installed is reserved and its session open, and a handoff the state names pending that the
+	// contract has already acknowledged is a mismatch, not a completion.
+	Pending [][32]byte
+	// Awaiting are the closed epochs whose signing liability has no closure yet. The closure is a record of the log, so what custody has to
+	// prove is that no closure of one of them is already applied on chain: the proof covers each epoch, and a closure the contract carries
+	// while the state still awaits it is a mismatch.
+	Awaiting []uint64
+}
+
+// Keys is the number of per-key proofs the obligations need; a prover bounds its witness by it.
+func (o CustodyObligations) Keys() int { return len(o.Retired) + len(o.Results) }
+
+// CustodyObligationsOf decodes the committed source state into the custody keys a proof must cover.
+func CustodyObligationsOf(pos []byte) (CustodyObligations, error) {
+	var out CustodyObligations
+	if len(pos) == 0 {
+		return out, nil
+	}
+	src, err := rootrecords.DecodeState(pos)
+	if err != nil {
+		return out, fmt.Errorf("the committed source state does not decode: %w", err)
+	}
+	out.Count = src.Count
+	for _, r := range src.Retired {
+		out.Retired = append(out.Retired, CustodyKey{ID: r.ID, Generation: r.Generation})
+	}
+	for _, p := range src.Pending {
+		out.Pending = append(out.Pending, p.BodyID)
+	}
+	for _, a := range src.Awaiting {
+		out.Awaiting = append(out.Awaiting, a.Epoch)
+	}
+	for _, h := range src.HolderRetired {
+		out.Retired = append(out.Retired, CustodyKey{Holder: h.Holder, ID: h.ID, Generation: h.Generation})
+	}
+	out.Results = append(out.Results, src.Resolved...)
+	return out, nil
+}
+
+// CustodyFacts is what a certified EVM state root proves of the custody contract, for the reconciliation of the root's custody-bound
+// obligations. Absent (Present false) the duty cannot be reconciled: a peer's or an operator's assertion is no proof. A cursor alone is
+// not enough either: with obligations carried by the state the proof must cover each of their keys, because the contract's tables are
+// mappings and one inclusion proof says nothing about the keys it does not cover.
+type CustodyFacts struct {
+	Present bool
+	// Layout names the contract the facts were read from (CustodyLayoutP85 or CustodyLayoutRegistry). Empty is a P85 custody proof.
+	Layout string `json:",omitempty"`
+	// StateRoot is the certified EVM state root the facts were proven at, and BlockHash the certified block they belong to. A proof at
+	// an older state root than the head's is a stale proof, and the duty stays missing.
+	StateRoot [32]byte
+	BlockHash [32]byte
+	// RecordCursor is the record index custody has consumed: every record below it has been applied on chain.
+	RecordCursor uint64
+	// RecordTip is the identity of the last record the contract consumed. The cursor alone is a length, and two prefixes of one length are
+	// indistinguishable; with the tip the consumed position is the prefix the source state commits. Zero when the deployment's contract does
+	// not commit a tip, and then a generation whose state commits records can never be reconstructed from it.
+	RecordTip [32]byte
+	// Pending are the handoffs the contract itself proves, by body id: the assignment is installed and reserved, and its session is open
+	// (a reserved handoff whose session is already open is a handoff the contract holds; one it has acknowledged is a contradiction with a
+	// state that names it pending).
+	Pending []CustodyPending
+	// Awaiting is the per-epoch closure the contract proves, by epoch: Closed is false while the log has not carried the closure, and the
+	// state must agree.
+	Awaiting []CustodyClosure
+	// Retired are the proven facts of each retired generation, and Results those of each resolved result. A key the proof does not
+	// cover is a key the duty is missing.
+	Retired []CustodyRetirement
+	Results []CustodyResult
+}
+
+// CustodyRetirement is what the contract proves of one retired generation: that the retirement is applied on chain (Retired), its exposure
+// chain digest and that no live exposure remains.
+type CustodyRetirement struct {
+	CustodyKey
+	Retired       bool
+	RefDigest     [32]byte
+	LiveExposures uint64
+}
+
+// CustodyPending is what the contract proves of one committed handoff awaiting its acknowledgement: the assignment it installed is
+// reserved, its session is open, and the handoff is not yet acknowledged. Reservation and acknowledgement are separate facts, and only the
+// first is the one the duty needs: comparing the last acknowledged assignment to a successor body id proves nothing about a reservation.
+type CustodyPending struct {
+	BodyID      [32]byte
+	Reserved    bool
+	SessionOpen bool
+	Acked       bool
+}
+
+// CustodyClosure is what the contract proves of one closed epoch whose closure the state still awaits.
+type CustodyClosure struct {
+	Epoch  uint64
+	Closed bool
+}
+
+// CustodyResult is what custody proves of one resolved Election result: its session is no longer open.
+type CustodyResult struct {
+	ResultID    [32]byte
+	SessionOpen bool
+}
+
+// VRObservation is what the derivation knows beyond the committed VR state, and none of it is assumed: a checkpoint-started root inherits
+// no observer memory, so the first certified publication of an open intent and the witness still owed for a published result have to be
+// established before the VR duty can be called reconstructed. A nil VRObservation says nothing is established, which is the honest answer for
+// a root that has not derived them; an incumbent's caller passes what its own observer holds.
+type VRObservation struct {
+	// Source is the observer's verified publication: the result it recorded and the root position whose certified EVM block first showed it.
+	// nil means the source is not established at this head.
+	Source *VRSource
+	// Awaiting are the witnesses still owed for published results, as the observer persisted them (nil when none is owed).
+	Awaiting [][32]byte
+	// Gap is the durable replay gap of the store: rounds reached over unexecuted blocks. The first certified observation of a result can be
+	// one of them, and then the source is not established.
+	Gap *CheckpointReplayGap
+	// Backlog is the observer's unacknowledged history: staged observations it has not consumed yet.
+	Backlog ReplayStatus
+}
+
+// VRSource is one publication the observer verified: the result, the root position whose certified EVM block first showed it, and the
+// witness it published with it. It is a fact of the observer's own history, never of the committed state alone.
+type VRSource struct {
+	Result      [32]byte
+	AnchorEpoch uint64
+	AnchorRound uint64
+}
+
+// Duties derives the completeness of every observer's duty at the store's committed position and stages what it can from the store: the
+// record log's missing pages are read into the report, never written (the store's records are the importer's verified prefix). custody may
+// be nil, and a generation that projects no source state at all reports each duty as reconstructed with the reason.
+func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, error) {
+	control, round := x.CommittedControl()
+	report := Duties{Round: round}
+	if control == nil {
+		return report, nil
+	}
+	report.Epoch = control.Epoch
+	page, err := x.Records(0, RecordsBackfillBudget)
+	if err != nil {
+		return report, fmt.Errorf("reading the record log: %w", err)
+	}
+	records := RecordsDuty(control.Pos, page)
+	head, _, headKnown := x.CertifiedEVMHead(control.FrozenParent)
+	if vr == nil {
+		// Without the observer's own inputs nothing beyond the committed state is established, and the VR duty says so rather than assuming
+		// an open intent's source.
+		vr = &VRObservation{}
+	}
+	if gap := x.CheckpointReplayGap(); gap != nil && vr.Gap == nil {
+		vr.Gap = gap
+	}
+	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 {
+		vr.Backlog = replayStatusOf(x)
+	}
+	report.Duties = []DutyStatus{records, VRDuty(control.VR, vr), CustodyDutyAt(control.Pos, records, custody, head, headKnown)}
+	return report, nil
+}
+
+// CertifiedEVMHead is the state and block the committed head certifies for its coupled EVM shard: the input record's Hash is the EVM state
+// root and its BlockHash the EVM block, both authenticated as part of the head's shard state. A proof of custody is only worth what it says
+// at this root, and only when it was read at this block. ok is false when the head has no sole certified EVM shard (a generation not
+// coupled to an EVM chain).
+//
+// It reads the store's committed head, not a scanned round: a follower reports the highest verified QC, which can be ahead of the block it
+// last committed, and that round is not in its tree.
+func (x *BlockStore) CertifiedEVMHead(frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
+	committed := x.tree().Root()
+	if committed == nil {
+		return stateRoot, blockHash, false
+	}
+	configs, configErr := x.orchestration.ShardConfigs(committed.GetRound())
+	if configErr != nil {
+		return stateRoot, blockHash, false
+	}
+	key, found := certifiedEVMShard(committed.ShardState.States, configs, frozenParent)
+	if !found {
+		return stateRoot, blockHash, false
+	}
+	si := committed.ShardState.States[key]
+	if si == nil || si.IR == nil || len(si.IR.Hash) != 32 {
+		return stateRoot, blockHash, false
+	}
+	copy(stateRoot[:], si.IR.Hash)
+	if len(si.IR.BlockHash) == 32 {
+		copy(blockHash[:], si.IR.BlockHash)
+	}
+	return stateRoot, blockHash, true
+}
+
+// certifiedEVMShard names the head's EVM shard: the shard of the states whose configuration is of the EVM partition type, and the only one,
+// because a head that carries two EVM states does not name one. The frozen parent the handoff wrote only has to not name a different EVM
+// shard: past the boundary the EVM shard's block advances every round, so it no longer equals the frozen parent there.
+func certifiedEVMShard(state map[types.PartitionShardID]*ShardInfo, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, frozenParent []byte) (types.PartitionShardID, bool) {
+	var key types.PartitionShardID
+	found := false
+	for candidate, shard := range state {
+		if shard == nil || shard.IR == nil {
+			continue
+		}
+		conf := configs[candidate]
+		if conf == nil || conf.PartitionTypeID != evmPartitionTypeID {
+			continue
+		}
+		if found {
+			return key, false // more than one EVM shard: the head does not name one
+		}
+		key, found = candidate, true
+	}
+	if !found {
+		return key, false
+	}
+	if len(frozenParent) != 32 {
+		return key, true
+	}
+	for candidate, shard := range state {
+		if candidate == key || shard == nil || shard.IR == nil || !bytes.Equal(shard.IR.BlockHash, frozenParent) {
+			continue
+		}
+		if conf := configs[candidate]; conf != nil && conf.PartitionTypeID == evmPartitionTypeID {
+			return key, false // the frozen parent names another EVM shard
+		}
+	}
+	return key, true
+}
+
+// recordsDuty replays the retained record prefix against the committed source state. The state is authenticated by the control digest; the
+// prefix is verified link by link, page by page, up to the budget. Nothing is written: a short prefix is a range to fetch, and a prefix that
+// does not verify is a refusal, never a silent zero.
+func RecordsDuty(pos []byte, page []rootrecords.Record) DutyStatus {
+	status := DutyStatus{Kind: DutyRecords}
+	if len(pos) == 0 {
+		// A generation that does not project records (a pre-P85 chain) owes no such duty: this is a fact of the configuration, not a gap.
+		status.State, status.Detail = DutyReconstructed, "the generation projects no P85 source state"
+		return status
+	}
+	src, err := rootrecords.DecodeState(pos)
+	if err != nil {
+		status.State = DutyMissing
+		status.Detail = fmt.Sprintf("the committed source state does not decode: %v", err)
+		return status
+	}
+	work := map[string]uint64{
+		"records":           src.Count,
+		"pendingAcks":       uint64(len(src.Pending)),
+		"closures":          uint64(len(src.Awaiting)),
+		"retirements":       uint64(len(src.Retired)),
+		"holderRetirements": uint64(len(src.HolderRetired)),
+		"resolvedElections": uint64(len(src.Resolved)),
+	}
+	status.Work = work
+	if uint64(len(page)) > src.Count {
+		status.State = DutyMissing
+		status.Detail = fmt.Sprintf("the store holds %d records of a state that commits %d", len(page), src.Count)
+		return status
+	}
+	// The prefix must verify link by link against the state: the state is what a reader of the log authenticates against, and a record
+	// whose kind or payload the state's rules do not allow is a refusal, not a zero.
+	if err := rootrecords.VerifyAfter(nil, page); err != nil {
+		status.State = DutyMissing
+		status.Detail = fmt.Sprintf("the retained prefix does not verify: %v", err)
+		return status
+	}
+	if uint64(len(page)) < src.Count {
+		status.State = DutyBackfilling
+		status.Missing = &DutyRange{From: uint64(len(page)), To: src.Count - 1}
+		status.Detail = fmt.Sprintf("the retained prefix ends at %d of %d records", len(page), src.Count)
+		return status
+	}
+	if n := len(page); n > 0 && page[n-1].ID != src.Tip {
+		status.State = DutyMissing
+		status.Detail = fmt.Sprintf("the prefix ends at %x, the state commits %x", page[n-1].ID, src.Tip)
+		return status
+	}
+	status.State = DutyReconstructed
+	status.Detail = fmt.Sprintf("%d records, tip %x", src.Count, src.Tip)
+	return status
+}
+
+// VRDuty decodes the root's validator-registry state and reconciles it against what the observer has actually established: the acknowledged
+// result, the staged primary and the open intent are committed by the boundary's control digest, but the source behind an open intent — the
+// first certified publication — and the witness a published result still owes are facts of the observer's own history, and a root started at
+// a boundary inherits neither. While either is unaccounted for, or while the observer's history is incomplete (a durable replay gap or a
+// staged backlog), the duty is missing or backfilling, never reconstructed.
+func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
+	status := DutyStatus{Kind: DutyVR}
+	if len(raw) == 0 {
+		status.State, status.Detail = DutyReconstructed, "the generation projects no validator-registry source"
+		return status
+	}
+	vr, err := rootregistry.DecodeRootState(raw)
+	if err != nil {
+		status.State = DutyMissing
+		status.Detail = fmt.Sprintf("the committed VR state does not decode: %v", err)
+		return status
+	}
+	if obs == nil {
+		obs = &VRObservation{}
+	}
+	work := map[string]uint64{
+		"schedule":       uint64(len(vr.Schedule)),
+		"stagedSchedule": uint64(len(vr.StagedSchedule)),
+	}
+	if vr.OpenUCTime != 0 {
+		work["openIntent"] = 1
+	}
+	if vr.StagedBody != ([32]byte{}) {
+		work["stagedPrimary"] = 1
+	}
+	status.Work = work
+	status.State = DutyReconstructed
+	status.Detail = fmt.Sprintf("acknowledged result %s", hex.EncodeToString(vr.Acknowledged[:]))
+	if vr.StagedBody != ([32]byte{}) {
+		status.Detail += fmt.Sprintf(", staged primary %x", vr.StagedBody)
+	}
+	// An open intent is outstanding work whose source has to be established: without it the observer cannot say which certified block made the
+	// result publishable, and the expiry rule reads exactly that. A staged primary additionally has to be the publication the observer saw.
+	if vr.OpenUCTime != 0 || vr.StagedBody != ([32]byte{}) {
+		if obs.Source == nil {
+			status.State = DutyMissing
+			status.Detail += "; the open intent's first certified publication is not established"
+			return status
+		}
+		if vr.StagedBody != ([32]byte{}) && obs.Source.Result != vr.StagedResult {
+			status.State = DutyMissing
+			status.Detail += fmt.Sprintf("; the observer published %x, the staged primary's result is %x", obs.Source.Result, vr.StagedResult)
+			return status
+		}
+	}
+	if len(obs.Awaiting) > 0 {
+		status.State = DutyMissing
+		status.Detail += fmt.Sprintf("; %d published result(s) still owe their witness, the first %x", len(obs.Awaiting), obs.Awaiting[0])
+		return status
+	}
+	// Incomplete history: the observer cannot be said to have seen every certified observation the parity needs. A gap is reported by range
+	// (it is work a replay can still fill), a staged backlog by the rounds it holds.
+	if obs.Gap != nil {
+		status.State = DutyBackfilling
+		status.Missing = &DutyRange{From: obs.Gap.Below, To: obs.Gap.Round}
+		status.Detail += fmt.Sprintf("; rounds [%d,%d] were reached over unexecuted blocks", obs.Gap.Below, obs.Gap.Round)
+		return status
+	}
+	if obs.Backlog.Remaining > 0 {
+		status.State = DutyBackfilling
+		status.Missing = &DutyRange{From: obs.Backlog.From, To: obs.Backlog.To}
+		status.Detail += fmt.Sprintf("; %d staged observations are not consumed yet", obs.Backlog.Remaining)
+		return status
+	}
+	// A range the import could not verify round by round is not history: it is withheld from the observer, and the duty reports it as
+	// outstanding work rather than counting it as observed.
+	for _, u := range obs.Backlog.Unverified {
+		status.State = DutyBackfilling
+		status.Missing = &DutyRange{From: u.FromRound, To: u.ToRound}
+		status.Detail += fmt.Sprintf("; %d observations between (%d,%d) and (%d,%d) carry no per-round proof yet", u.Count, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
+		return status
+	}
+	return status
+}
+
+// replayStatusOf reports the store's observer backlog, empty when the store keeps no queue.
+func replayStatusOf(x *BlockStore) ReplayStatus {
+	status, err := x.ReplayStatus(64)
+	if err != nil {
+		return ReplayStatus{}
+	}
+	return status
+}
+
+// custodyDuty reconciles the root's custody-bound obligations (the handoffs awaiting their EVM acknowledgement and the closed epochs
+// awaiting liability closure, both committed by the state) against what the custody contract proves. With no outstanding obligation and no
+// retired generation or resolved result there is nothing to reconcile. Otherwise a proof at the certified EVM state root of the head is
+// required, and it must cover every key the state commits: the cursor must have consumed exactly the records the state commits (so an
+// unapplied record or a substituted cursor is refused instead of assumed), every retired generation must show its own exposure chain with
+// no live exposure left, and every resolved result must show its session closed.
+func CustodyDuty(pos []byte, status DutyStatus, custody *CustodyFacts) DutyStatus {
+	return CustodyDutyAt(pos, status, custody, [32]byte{}, false)
+}
+
+// CustodyDutyAt is CustodyDuty with the certified EVM state root of the head the duty is derived at: a proof at any other root is stale
+// and completes nothing. headKnown false means the store cannot name the head's EVM state root (a generation whose shards are not coupled
+// to an EVM chain), and then the root check is skipped.
+func CustodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [32]byte, headKnown bool) DutyStatus {
+	duty := DutyStatus{Kind: DutyCustody}
+	if len(pos) == 0 {
+		duty.State, duty.Detail = DutyReconstructed, "the generation projects no custody-bound source state"
+		return duty
+	}
+	src, err := rootrecords.DecodeState(pos)
+	if err != nil {
+		duty.State, duty.Detail = DutyMissing, "the committed source state does not decode"
+		return duty
+	}
+	keys, _ := CustodyObligationsOf(pos) // src decoded above, so this cannot fail
+	outstanding := uint64(len(src.Pending) + len(src.Awaiting))
+	duty.Work = map[string]uint64{"pendingAcks": uint64(len(src.Pending)), "closures": uint64(len(src.Awaiting)),
+		"retirements": uint64(len(keys.Retired)), "resolvedElections": uint64(len(keys.Results))}
+	if custody == nil {
+		if outstanding == 0 && keys.Keys() == 0 {
+			duty.State = DutyReconstructed
+			duty.Detail = "nothing outstanding at the boundary; no custody proof is needed"
+			return duty
+		}
+		duty.State = DutyMissing
+		duty.Detail = fmt.Sprintf("custody's record cursor and per-key facts at the certified state root of the head: %d obligations, %d retired generations and %d resolved results to prove", outstanding, len(keys.Retired), len(keys.Results))
+		return duty
+	}
+	if !custody.Present {
+		duty.State = DutyMissing
+		duty.Detail = "the custody facts are not proven at a certified state root"
+		return duty
+	}
+	duty.Detail = fmt.Sprintf("custody has consumed %d records at state root %x", custody.RecordCursor, custody.StateRoot)
+	if headKnown && custody.StateRoot != head {
+		duty.State = DutyMissing
+		duty.Detail = fmt.Sprintf("the proof is at state root %x, the head certifies %x", custody.StateRoot, head)
+		return duty
+	}
+	if custody.RecordCursor > src.Count {
+		duty.State = DutyMissing
+		duty.Detail = fmt.Sprintf("custody consumed %d records of a log that commits %d", custody.RecordCursor, src.Count)
+		return duty
+	}
+	if custody.RecordCursor < src.Count {
+		// Unapplied records: the log commits more than the contract has consumed. The range names exactly which.
+		duty.State = DutyMissing
+		duty.Missing = &DutyRange{From: custody.RecordCursor, To: src.Count - 1}
+		duty.Detail = fmt.Sprintf("custody has applied %d of %d records", custody.RecordCursor, src.Count)
+		return duty
+	}
+	if status.State != DutyReconstructed {
+		duty.State = DutyMissing
+		duty.Detail += fmt.Sprintf("; the record prefix is %s", status.State)
+		return duty
+	}
+	registryLayout := custody.Layout == CustodyLayoutRegistry
+	proven := map[CustodyKey]CustodyRetirement{}
+	for _, r := range custody.Retired {
+		proven[CustodyKey{Holder: r.Holder, ID: r.ID, Generation: r.Generation}] = r
+	}
+	for _, want := range keys.Retired {
+		got, ok := proven[want]
+		if !ok {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("no custody proof for retirement (%d,%d)", want.ID, want.Generation)
+			return duty
+		}
+		if !got.Retired {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("the contract has not applied the retirement of (%d,%d)", want.ID, want.Generation)
+			return duty
+		}
+		if registryLayout {
+			// The SealRegistry proves the retirement by its v2 dedup key; the exposure digest stays in the record log, which the records
+			// duty already verifies, so there is nothing further to compare here.
+			continue
+		}
+		var committed [32]byte
+		for _, r := range src.Retired {
+			if r.ID == want.ID && r.Generation == want.Generation {
+				committed = r.RefDigest
+			}
+		}
+		for _, r := range src.HolderRetired {
+			if r.ID == want.ID && r.Generation == want.Generation {
+				committed = r.RefDigest
+			}
+		}
+		if got.RefDigest != committed {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("custody proves exposure chain %x for (%d,%d), the state commits %x", got.RefDigest, want.ID, want.Generation, committed)
+			return duty
+		}
+		if got.LiveExposures != 0 {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("custody still holds %d live exposures for the retired (%d,%d)", got.LiveExposures, want.ID, want.Generation)
+			return duty
+		}
+	}
+	if registryLayout {
+		// A resolved result in a validator-registry generation is a record of the log, and the proven cursor is what says the log was
+		// applied; the SealRegistry keeps no per-result session to prove.
+		return custodyObligations(duty, src, keys, custody, status)
+	}
+	sessions := map[[32]byte]CustodyResult{}
+	for _, r := range custody.Results {
+		sessions[r.ResultID] = r
+	}
+	for _, want := range keys.Results {
+		got, ok := sessions[want]
+		if !ok {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("no custody proof for the resolved result %x", want)
+			return duty
+		}
+		if got.SessionOpen {
+			duty.State = DutyMissing
+			duty.Detail = fmt.Sprintf("custody still holds the session of the resolved result %x open", want)
+			return duty
+		}
+	}
+	return custodyObligations(duty, src, keys, custody, status)
+}
+
+// custodyObligations is the part of the custody duty that is about the obligations a valid proof can still leave unproven: the identity of
+// the consumed prefix (the cursor is a length, two prefixes of one length are indistinguishable, and the obligations the log carries could
+// have been applied from a log this root never committed), and each committed handoff the state names as awaiting its acknowledgement.
+func custodyObligations(duty DutyStatus, src rootrecords.State, keys CustodyObligations, custody *CustodyFacts, status DutyStatus) DutyStatus {
+	switch {
+	case src.Count == 0:
+		// No record to bind: an empty prefix has one identity.
+	case custody.RecordTip == ([32]byte{}):
+		duty.State = DutyMissing
+		duty.Detail += "; the contract proves the consumed count, not the identity of the prefix (no record tip)"
+		return duty
+	case custody.RecordTip != src.Tip:
+		duty.State = DutyMissing
+		duty.Detail += fmt.Sprintf("; the contract consumed the prefix ending %x, the state commits %x", custody.RecordTip, src.Tip)
+		return duty
+	}
+	held := make(map[[32]byte]CustodyPending, len(custody.Pending))
+	for _, p := range custody.Pending {
+		held[p.BodyID] = p
+	}
+	for _, body := range keys.Pending {
+		proof, ok := held[body]
+		if !ok {
+			duty.State = DutyMissing
+			duty.Detail += fmt.Sprintf("; no custody proof for the pending handoff %x", body)
+			return duty
+		}
+		if proof.Acked {
+			duty.State = DutyMissing
+			duty.Detail += fmt.Sprintf("; the contract has acknowledged the handoff %x the state still names pending", body)
+			return duty
+		}
+		if !proof.Reserved || !proof.SessionOpen {
+			duty.State = DutyMissing
+			duty.Detail += fmt.Sprintf("; the contract holds no reserved, open assignment for the pending handoff %x (reserved %t, session open %t)",
+				body, proof.Reserved, proof.SessionOpen)
+			return duty
+		}
+	}
+	closures := make(map[uint64]bool, len(custody.Awaiting))
+	for _, c := range custody.Awaiting {
+		closures[c.Epoch] = c.Closed
+	}
+	for _, epoch := range keys.Awaiting {
+		closed, ok := closures[epoch]
+		if !ok {
+			duty.State = DutyMissing
+			duty.Detail += fmt.Sprintf("; no custody proof for the closure of epoch %d", epoch)
+			return duty
+		}
+		if closed {
+			duty.State = DutyMissing
+			duty.Detail += fmt.Sprintf("; the contract already carries the closure of epoch %d the state still awaits", epoch)
+			return duty
+		}
+	}
+	if status.State != DutyReconstructed {
+		duty.State = DutyMissing
+		duty.Detail += fmt.Sprintf("; the record prefix is %s", status.State)
+		return duty
+	}
+	duty.State = DutyReconstructed
+	return duty
+}
+
+// DutiesOrZero is Duties without the error: for an observer that records a report and must not fail the commit it observes.
+func (x *BlockStore) DutiesOrZero() []DutyStatus {
+	report, err := x.Duties(nil, nil)
+	if err != nil {
+		return []DutyStatus{{Kind: DutyRecords, State: DutyMissing, Detail: err.Error()}}
+	}
+	return report.Duties
+}
+
+// DutySummary renders the report as one word per duty for a log line or a status field: "<kind>=<state>@<detail>".
+func (d Duties) Summary() string {
+	parts := make([]string, 0, len(d.Duties))
+	for _, x := range d.Duties {
+		parts = append(parts, string(x.Kind)+"="+string(x.State))
+	}
+	sort.Strings(parts)
+	out := ""
+	for i, p := range parts {
+		if i > 0 {
+			out += " "
+		}
+		out += p
+	}
+	return out
+}

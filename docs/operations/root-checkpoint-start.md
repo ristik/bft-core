@@ -87,6 +87,32 @@ are there or the recovery failed.
 Restart from the same home to reopen the store and recover its install journal. Voting from this store needs signer custody: see
 [Root signer custody](root-signer-custody.md). Production builds permit it in no generation.
 
+## Read the duty report
+
+A root that starts at a boundary inherits no observer memory, so the report says for each observer whether its obligations are accounted for:
+
+```json
+"duties": {"Epoch": 5, "Round": 2432, "Duties": [
+  {"Kind": "records", "State": "reconstructed", "Detail": "12 records, tip 44912c2a…",
+   "Work": {"records": 12, "resolvedElections": 4, "pendingAcks": 0, "closures": 0, "retirements": 0, "holderRetirements": 0}},
+  {"Kind": "vr", "State": "reconstructed", "Detail": "acknowledged result 2715018a…", "Work": {"schedule": 2, "stagedSchedule": 0}},
+  {"Kind": "custody", "State": "reconstructed", "Detail": "nothing outstanding at the boundary; no custody proof is needed"}]}
+```
+
+`records` is the root's P85 source state: the handoffs awaiting their EVM acknowledgement, the closed epochs awaiting liability closure, the retirement markers, the resolved elections and the record log cursor. They are derivable because the boundary's control state commits them; the report replays the retained prefix against that state and refuses a prefix that does not verify. A prefix longer than the replay budget (4096 records) is reported `backfilling` with the exact range still to account for, and deriving again completes it.
+
+`vr` is the root's validator-registry state: the acknowledged result, the staged primary and the open intent, all committed by the control digest. An empty duty means the generation projects no such source.
+
+`custody` reconciles the work that goes to the custody contract against what the contract proves. The boundary's committed source state is the enumeration: it names every retired generation and every resolved Election result, so those are exactly the keys a proof must cover (custody's tables are mappings and an inclusion proof says nothing about the keys it omits). The follower proves them over `--pos-evm-rpc` at the EVM state root and block its committed head certifies: on a P85 deployment the contract's record cursor, the exposure chain and live-exposure count of each retired generation and the session state of each resolved result; on a validator-registry deployment the SealRegistry's sealed record count and the v2 dedup key of each retirement. A cursor below the committed record count is unapplied records and names the range, a cursor above it is a substitution, a proof at another state root than the head's is stale, a live exposure under a retired generation or an open session of a resolved result is a failure, and a retirement with no proof is `missing` by name. Without an execution client, a generation that names custody work stays `missing`; a peer's or an operator's assertion is never a proof. `root-node run` gives every checkpoint-started root of a VR-mode deployment the reader over `--pos-evm-rpc` when its VR services are installed; a P85 deployment gets it with `--pos-deployment`. The proof is read at the block the store has committed, not at the round the status reports: a follower reports the highest QC it verified, which can be ahead of the last block it committed, and that round is not in its tree.
+
+A duty that needs history the boundary's state does not carry is backfilled from the archive's `duty-input` object: a bounded, ordered set of the parent chain's certified EVM observations, staged in the observer's own durable queue ahead of the live ones, which the observer consumes in commit order with repeats included. A set with a gap, an out-of-order round, two state roots for one block, or a position past the verified boundary is refused; `replay` in the status endpoint reports the backlog the observer has not acknowledged yet:
+
+```json
+"replay": {"staged": true, "fromRound": 2100, "toRound": 2432, "remaining": 12}
+```
+
+`missing` and `backfilling` are the states that keep voting closed. A root started with signer custody asks for the report at its exact committed head, derives it again at every new head, and opens its `duties` prerequisite only when `records`, `vr` and `custody` are all `reconstructed`; its `voting` object names the first prerequisite still missing. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
+
 ## Limitations of this release
 
 - **A boundary below the trusted watermark is refused.** Import can choose an earlier eligible archive, but a boundary that does not reach the

@@ -2,6 +2,8 @@ package consensus
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -56,6 +58,9 @@ type rootReplay struct {
 	Count        uint64
 	Tip          [32]byte
 	Records      []rootrecords.Record
+	// Duties is what the store could prove of every observer's duty at that commit: the reference's own report, taken as it committed, so
+	// the comparison with the follower's is of the same position and not of a report read later.
+	Duties []storage.DutyStatus
 }
 
 // prefixOf reads the record prefix a store retains.
@@ -95,6 +100,7 @@ func captureCommits(store *storage.BlockStore) *replayCapture {
 				continue
 			}
 			replay := replayOf(store, block, block.ShardState.Control.Digest())
+			replay.Duties = store.DutiesOrZero()
 			c.mu.Lock()
 			c.by[block.BlockData.Round] = replay
 			c.mu.Unlock()
@@ -159,6 +165,18 @@ func (c *replayCapture) at(round uint64) (rootReplay, bool) {
 	return replay, ok
 }
 
+// requireSameDuties holds two duty reports equal at a position, naming it.
+func requireSameDuties(t *testing.T, want, got []storage.DutyStatus, at string) {
+	t.Helper()
+	require.Equal(t, len(want), len(got), "duty kinds at %s", at)
+	for i := range want {
+		require.Equal(t, want[i].Kind, got[i].Kind, "duty %d kind at %s", i, at)
+		require.Equal(t, want[i].State, got[i].State, "duty %s state at %s", want[i].Kind, at)
+		require.Equal(t, want[i].Work, got[i].Work, "duty %s work at %s", want[i].Kind, at)
+		require.Equal(t, want[i].Missing, got[i].Missing, "duty %s missing range at %s", want[i].Kind, at)
+	}
+}
+
 // requireSameReplay holds every part of two committed states equal, naming the round they were committed at.
 func requireSameReplay(t *testing.T, want, got rootReplay) {
 	t.Helper()
@@ -169,6 +187,9 @@ func requireSameReplay(t *testing.T, want, got rootReplay) {
 	require.Equal(t, want.Count, got.Count, "record count at round %d", want.Round)
 	require.Equal(t, want.Tip, got.Tip, "record tip at round %d", want.Round)
 	require.Equal(t, len(want.Records), len(got.Records), "record prefix length at round %d", want.Round)
+	if want.Duties != nil || got.Duties != nil {
+		requireSameDuties(t, want.Duties, got.Duties, fmt.Sprintf("round %d", want.Round))
+	}
 	for i := range want.Records {
 		require.Equal(t, want.Records[i], got.Records[i], "record %d of the prefix at round %d", i, want.Round)
 	}
@@ -193,6 +214,7 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 	entryID, err := entry.EntryID()
 	require.NoError(t, err)
 	boundary := prefixOf(reference.cm.blockStore())
+	boundary.Duties = reference.cm.CheckpointDuties().Duties
 	follower := c.openFollowOnlyRoot(t, reference, bundle, entryID)
 	id := follower.node.PeerConf.ID
 	var signed atomic.Bool
@@ -225,6 +247,17 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 	require.Equal(t, boundary.Tip, gotH.Tip, "the import installs the reference's record tip at the boundary")
 	require.Equal(t, boundary.Records, gotH.Records, "the import installs the reference's record prefix at the boundary")
 
+	// The duties: the follower derives what the boundary's state proves, and the report must be the reference's own at H — the incumbents
+	// accumulated the same obligations block by block, the follower derives them from the committed state. A difference is a duty the
+	// follower cannot account for, which closes voting.
+	// The follower's report at H is exactly what the boundary's committed state proves: the same control state the reference committed at H
+	// (the check above), derived on the follower's side.
+	gotH.Duties = follower.cm.CheckpointDuties().Duties
+	requireSameDuties(t, boundary.Duties, gotH.Duties, "H")
+	for _, duty := range gotH.Duties {
+		require.NotEqual(t, storage.DutyMissing, duty.State, "duty %s is accounted for at H: %s", duty.Kind, duty.Detail)
+	}
+
 	// the suffix: every head the follower installs after H is the reference's commit at that round, in every part
 	const suffix = 6
 	last := h
@@ -244,7 +277,10 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 		block, err := follower.cm.blockStore().Block(round)
 		require.NoError(t, err, "the follower holds the block it committed at round %d", round)
 		require.NotNil(t, block.ShardState.Control)
-		requireSameReplay(t, want, replayOf(follower.cm.blockStore(), block, block.ShardState.Control.Digest()))
+		got := replayOf(follower.cm.blockStore(), block, block.ShardState.Control.Digest())
+		got.Duties = follower.cm.CheckpointDuties().Duties
+		requireSameReplay(t, want, got)
+		requireSameDuties(t, want.Duties, got.Duties, fmt.Sprintf("round %d", round))
 		// The follower's own accounting of what it executed must agree with the heads it installed: a head installed over blocks it never
 		// executed is counted, and the contiguous round stops at the gap, so the follow path cannot pass a jump off as verified replay.
 		installed = append(installed, round)
@@ -253,4 +289,75 @@ func TestLiveCheckpointFollowerMatchesAGenesisReplay(t *testing.T) {
 	}
 	requireFollowerAccounting(t, follower.cm, installed, h, last)
 	require.False(t, signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// proverFunc adapts a function to the manager's CustodyProver.
+type proverFunc func(ctx context.Context, stateRoot, blockHash [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error)
+
+func (f proverFunc) ProveCustody(ctx context.Context, stateRoot, blockHash [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+	return f(ctx, stateRoot, blockHash, want)
+}
+
+// dutyOf selects one observer's duty from a report.
+func dutyOf(report storage.Duties, kind storage.DutyKind) storage.DutyStatus {
+	for _, d := range report.Duties {
+		if d.Kind == kind {
+			return d
+		}
+	}
+	return storage.DutyStatus{}
+}
+
+// A checkpoint follower's custody duty is proved against the head's certified EVM state, never assumed: a substituted cursor leaves it
+// missing with the range it names, the committed cursor completes it, and an unchanged head does not re-prove.
+func TestCheckpointFollowerCustodyDutyIsProvedNotAssumed(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	reference := c.roots[0]
+	c.run()
+	require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
+	require.NoError(t, c.handoff(c.plan(nil)))
+	c.all(30*time.Second, "the incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	bundle, ok, err := reference.rt.StagedBundle(2)
+	require.NoError(t, err)
+	require.True(t, ok)
+	entry, err := reference.cm.utbStore.Entry(2)
+	require.NoError(t, err)
+	entryID, err := entry.EntryID()
+	require.NoError(t, err)
+	follower := c.openFollowOnlyRoot(t, reference, bundle, entryID)
+
+	// The proof is only meaningful against a certified EVM state; the harness chain certifies one at its boundary.
+	control, _ := follower.cm.blockStore().CommittedControl()
+	require.NotNil(t, control)
+	stateRoot, blockHash, ok := follower.cm.blockStore().CertifiedEVMHead(control.FrozenParent)
+	require.True(t, ok, "the boundary commits a certified EVM state")
+
+	var calls atomic.Int32
+	follower.cm.SetCustodyProver(proverFunc(func(_ context.Context, root, block [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+		calls.Add(1)
+		require.Equal(t, stateRoot, root, "the reader is asked for the head's certified state root")
+		require.Equal(t, blockHash, block, "and for the block that root belongs to")
+		return storage.CustodyFacts{Present: true, RecordCursor: want.Count + 1}, nil
+	}))
+	missing := dutyOf(follower.cm.CheckpointDuties(), storage.DutyCustody)
+	require.Equal(t, storage.DutyMissing, missing.State, missing.Detail)
+	require.Contains(t, missing.Detail, "consumed")
+	require.EqualValues(t, 1, calls.Load())
+
+	// The head has not moved, so the cached proof is the head's: the reader is not asked again, and the report is the same.
+	require.Equal(t, missing, dutyOf(follower.cm.CheckpointDuties(), storage.DutyCustody))
+	require.EqualValues(t, 1, calls.Load(), "an unchanged head does not re-prove")
+
+	// A proof of the committed cursor completes the duty.
+	follower.cm.SetCustodyFacts(&storage.CustodyFacts{Present: true, StateRoot: stateRoot, BlockHash: blockHash, RecordCursor: dutyWanted(t, control.Pos).Count})
+	proved := dutyOf(follower.cm.CheckpointDuties(), storage.DutyCustody)
+	require.Equal(t, storage.DutyReconstructed, proved.State, proved.Detail)
+}
+
+// dutyWanted is the custody obligation set of a committed source state.
+func dutyWanted(t *testing.T, pos []byte) storage.CustodyObligations {
+	t.Helper()
+	want, err := storage.CustodyObligationsOf(pos)
+	require.NoError(t, err)
+	return want
 }

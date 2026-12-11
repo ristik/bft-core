@@ -60,7 +60,7 @@ func closed(prerequisite, format string, args ...any) error {
 }
 
 // DutyCompleteness reports whether every observer duty of this root is reconstructed at its committed head (epoch, round): nil when it is,
-// otherwise the duty that is not. PR 2's duty report (CheckpointDuties) satisfies it; a root without one keeps voting closed.
+// otherwise the duty that is not. The manager's own is PR 2's duty report (CheckpointDuties) at exactly that position.
 type DutyCompleteness interface {
 	DutiesComplete(epoch, round uint64) error
 }
@@ -68,7 +68,8 @@ type DutyCompleteness interface {
 // CheckpointCustody is the signer custody of a checkpoint-started root: its open journal, which holds the consensus key.
 type CheckpointCustody struct {
 	Journal *signerjournal.Journal
-	// Duties is the duty completeness of the committed head; nil keeps voting closed.
+	// Duties is the duty completeness of the committed head; nil is the manager's own reconstruction (committedDuties). A test may put
+	// another in its place; no production path does.
 	Duties DutyCompleteness
 }
 

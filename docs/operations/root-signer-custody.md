@@ -82,7 +82,8 @@ not, even when it passes these checks; exporting one can make the key sign twice
 - Handoff freeze and abort endorsements and proof-of-stake submissions are deduplicated by their exact bytes, not reserved per slot, as on an
   ordinary root. An ordinary root's handoff assemblies are not carried by its export.
 - Each journal write commits two files. Measure the first-vote latency on slow disks before relying on a custody root for liveness.
-- Duty reconstruction is not wired in this release, so the duties prerequisite keeps voting closed.
+- The duties prerequisite is the root's own duty reconstruction (`checkpoint status` shows it) at the exact committed head: records, VR
+  and custody must each be `reconstructed`. The custody duty needs a proof at the head's certified EVM state, read over `--pos-evm-rpc`.
 - A lock certificate that only the journal holds is not fed to the block store; a returning key whose lock certificate no online peer serves
   stays closed until a newer certificate reaches its lock.
 - Possible future hardening: a hardware monotonic counter or a remote fence would make a whole-home restore detectable locally.
@@ -90,8 +91,7 @@ not, even when it passes these checks; exporting one can make the key sign twice
 ## Live qualification
 
 `scripts/checkpoint-live-gate.sh` runs the live gate's custody parts on one private four-seat generation on a dev-host lane slot (never slot 0):
-it generates the package, builds the qualification `ubft` for that generation alone (`-tags checkpointqual` and the generation's UTB genesis ID
-in the allowlist), and runs the rehearsal stages of `deploy/testnet/checkpoint_live_gate.py`:
+it generates the package, builds the qualification `ubft` for that generation alone (the generation's UTB genesis ID in the allowlist), and runs the rehearsal stages of `deploy/testnet/checkpoint_live_gate.py`:
 
 - `cp-returning`: the newest boundary's archive, `checkpoint-import` into a new home, the last validator's key moved there with
   `import-prepare`, `export` and `import`, the gate turned on (the production build must refuse), and the returning signer's signature in the
@@ -101,7 +101,7 @@ in the allowlist), and runs the rehearsal stages of `deploy/testnet/checkpoint_l
 - `cp-gate-off`: the gate turned off; after a restart the root records and releases nothing, its journal is kept, and the chain keeps
   committing and changing epochs.
 
-The `checkpointqual` tag reports observer duties complete. It exists only for this qualification, and no package is built with it. These
-parts wait for duty reconstruction to be wired: a fresh fifth identity elected through a real election and casting its first vote; one seat
+The qualification build differs from a release build only in the allowlist; its duties prerequisite is the real reconstruction. These parts
+come next: a fresh fifth identity elected through a real election and casting its first vote; one seat
 late with the newest archive withheld across two rotations; a crash at activation; and the comparison with a full-replay reference
 (positions, duty backlog, catch-up rate, first-vote latency, fallback used).

@@ -110,8 +110,14 @@ type (
 		id              peer.ID
 		checkpointEntry [32]byte
 		// voting is the checkpoint-voting gate of a checkpoint-started root with signer custody; nil: such a root signs nothing
-		voting             *votingGate
-		follow             checkpointFollow
+		voting *votingGate
+		follow checkpointFollow
+		// dutiesMu guards custodyFacts and custodyProver, the certified EVM proof the checkpoint-started root reconciles its custody duty
+		// against and the reader that produces it.
+		dutiesMu           sync.Mutex
+		custodyFacts       *storage.CustodyFacts
+		custodyProver      CustodyProver
+		custodyFailedAt    time.Time
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
@@ -497,6 +503,10 @@ func NewConsensusManager(
 	var safetyStore SafetyStorage = store
 	var voting *votingGate
 	if optional.Custody != nil {
+		if optional.Custody.Duties == nil {
+			// the duties are this root's own reconstruction (PR 2), asked at the exact committed position
+			optional.Custody.Duties = committedDuties{manager: func() *ConsensusManager { return manager }}
+		}
 		voting, signer, safetyStore, err = checkpointCustodyOf(*optional.Custody, nodeID.String(), trustBase.GetNetworkID(), store, trustBaseStore,
 			optional.UTBStore, func() uint64 { return manager.InstalledRootEpoch() }, func() (uint64, uint64) { return manager.blockStore().CommittedPosition() },
 			func() *drctypes.QuorumCert { return manager.blockStore().GetHighQc() })
@@ -1785,6 +1795,12 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 }
 
 // castVote signs, stores and sends the vote for an executed proposal.
+// WouldVote reports the vote decision this root would make for block, computed but never recorded or signed: the differential handle on
+// "the next legal vote" for a checkpoint-started root, which may not cast it until its duties and signer custody are complete (PR 3).
+func (x *ConsensusManager) WouldVote(block *drctypes.BlockData, execStateID []byte) error {
+	return x.safety.WouldVote(block, execStateID, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
+}
+
 func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockData, execStateId []byte) error {
 	if x.checkpointSilent() {
 		return nil

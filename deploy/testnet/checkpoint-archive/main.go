@@ -9,6 +9,7 @@
 //	checkpoint-archive history --entries entries --out history.cbor
 //	checkpoint-archive history --entries entries --per-page 4096 --out history
 //	checkpoint-archive activations --dir parts --pattern proof-envelope-%d.cbor --from 2 --to 1024 --out activations
+//	checkpoint-archive duty-input --in observations.cbor --out duty-input.cbor
 package main
 
 import (
@@ -61,9 +62,33 @@ func main() {
 		perPage := fs.Uint("per-page", 0, "the bundles one page carries (default and bound: 256)")
 		_ = fs.Parse(args)
 		activations(*dir, *pattern, *from, *to, *out, *perPage)
+	case "duty-input":
+		fs := flag.NewFlagSet("duty-input", flag.ExitOnError)
+		in, out := fs.String("in", "", "the replay input set (CBOR: epoch, round, certified observations)"), fs.String("out", "", "the archive object to write")
+		_ = fs.Parse(args)
+		dutyInput(*in, *out)
 	default:
 		fail("unknown subcommand " + os.Args[1])
 	}
+}
+
+// dutyInput validates a replay input set and writes it as the archive's duty-input object. The set is what a checkpoint-started root feeds
+// its observer before the live suffix: every certified EVM block of the boundary's parent chain, in commit order, repeats included. A set
+// with a gap, an out-of-order round or two state roots for one block is refused here, and again by the importer.
+func dutyInput(in, out string) {
+	if in == "" || out == "" {
+		fail("duty-input needs --in and --out")
+	}
+	raw, err := os.ReadFile(in)
+	must(err, "read replay inputs")
+	replay, err := storage.DecodeReplayInputs(raw)
+	must(err, "decode replay inputs")
+	encoded, err := replay.Encode()
+	must(err, "encode replay inputs")
+	must(os.WriteFile(out, encoded, 0o644), "write duty-input")
+	var first, last = replay.Inputs[0], replay.Inputs[len(replay.Inputs)-1]
+	fmt.Printf("duty-input: %d certified observations, (%d,%d) to (%d,%d)\n", len(replay.Inputs),
+		first.RootEpoch, first.RootRound, last.RootEpoch, last.RootRound)
 }
 
 func fail(format string, args ...any) {

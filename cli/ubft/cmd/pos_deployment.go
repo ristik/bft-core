@@ -220,6 +220,15 @@ func enablePosClosure(ctx context.Context, cm *consensus.ConsensusManager, orche
 			return err
 		}
 	}
+	if cm.IsCheckpointFollower() && evmRPC != "" {
+		// The custody duty of a checkpoint-started root is proved, never assumed: the reader answers from the exact EVM block the committed
+		// head certifies and every proof is verified against the head's certified state root.
+		client, err := rpc.Dial(evmRPC)
+		if err != nil {
+			return errors.Join(ErrPosDeployment, err)
+		}
+		cm.SetCustodyProver(evmstate.RPCCustodyProver{Client: client, Pins: pins})
+	}
 	cm.SetPosServices(&storage.PosServices{
 		Primary:     primary,
 		Deployment:  dep,

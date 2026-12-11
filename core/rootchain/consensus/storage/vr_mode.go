@@ -194,6 +194,13 @@ type VRIntents interface {
 	Intent(q VRIntentQuery) (VRIntent, bool, error)
 }
 
+// VRAwaiting is the observer's durable pending-publication set: the results whose witness it has published but not yet seen acknowledged.
+// A root that starts at a boundary inherits none of it, and a published result that still owes its witness is not reconstructed whatever
+// the committed VR state says.
+type VRAwaiting interface {
+	AwaitingResults() [][32]byte
+}
+
 // VRServices are the collaborators of the VR-mode executor. Deployment names the VR generation (root network, VR's network and chain id
 // words, its address and code hash). State verifies the witnesses; Intents reads committed history (the committed schedule is the root state's own, RootState.Schedule). A nil Intents refuses every HandoffView and Freeze v5 (fail closed).
 type VRServices struct {

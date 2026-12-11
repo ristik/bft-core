@@ -3,12 +3,12 @@
 The rehearsal stages here run on a fresh, private revision-4 VR generation (`generate.py --vr-pos --successor-derivation --utb`) with a
 qualification `ubft` built from the same clean source:
 
-    go build -tags checkpointqual \
+    go build \
       -ldflags "-X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=<the generation's UTB genesis id>" \
       -o ubft-qual ./cli/ubft
 
-That build permits checkpoint-started signing in this one generation only, and the `checkpointqual` tag reports observer duties complete
-(cli/ubft/cmd/checkpoint_qual_duties_stub.go) until duty reconstruction is wired. Only the replacement root and its copy run it; the incumbents,
+That build permits checkpoint-started signing in this one generation only; its duties prerequisite is the root's own duty reconstruction at
+the committed head, as in every build. Only the replacement root and its copy run it; the incumbents,
 and every one-off operator command but `gate --enable`, run the generation's production image.
 
   cp-returning  a host replacement of the last validator: archive of the newest boundary, `root-node checkpoint-import` into a new home,

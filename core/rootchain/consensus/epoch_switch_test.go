@@ -748,6 +748,10 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// and its poll state: the in-flight request and its deadline expire within one checkpoint-state interval, and the next poll overwrites
 		// both (as the recovery request bookkeeping is kept)
 		"follow",
+		// the duty report's guard and the certified custody proof: per-process state, derived from the store and re-derivable after a switch.
+		// The reader itself is a binding of the process (the CLI installs it once at startup), so the successor must keep it or the custody
+		// duty would go missing on every epoch switch; its cooldown clock is per-process and is reset by nothing.
+		"dutiesMu", "custodyFacts", "custodyProver", "custodyFailedAt",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",

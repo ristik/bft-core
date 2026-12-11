@@ -388,41 +388,85 @@ func (s *SafetyModule) validateVoteTimestamp(block *drctypes.BlockData) error {
 	return nil
 }
 
-func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert) (*abdrc.VoteMsg, error) {
+// voteChecks is everything a vote decision needs before anything is written or signed: the block has to be there, name a parent or an anchor,
+// be of this root's epoch, carry a timestamp that follows its parent, resolve an admitted signing configuration for its epoch, and — with a
+// UTB scheme — derive the entry the vote would carry. The durable decisions this root already made are read by isSafeToVote, which the
+// decision adds; the signing fence is s.signer, which only the vote itself touches. MakeVote and WouldVote share this, so a check cannot be
+// present in one and missing from the other.
+func (s *SafetyModule) voteChecks(block *drctypes.BlockData, cast bool, name string) (votesig.Config, []byte, error) {
 	if block == nil {
-		return nil, fmt.Errorf("block is nil")
+		return votesig.Config{}, nil, fmt.Errorf("block is nil")
 	}
-	if err := s.fenced(block.Epoch); err != nil {
-		return nil, err
+	// The switch fence and the membership gate say whether this root may sign, and the decision is not the signature: a root that may not
+	// sign still decides, and WouldVote asks for that decision. They therefore stop a vote, never the checks a vote runs.
+	//
+	// A checkpoint-started root — without signer custody, or with it and its voting gate — may not be a committee member yet (verifying its
+	// membership with its exact key is the gate's precondition for voting at all), so a membership check would end the dry run before the
+	// shared checks — the safety rule and the durable decision — which is exactly what that work has to compare against an incumbent. Its
+	// cast passes the gate (member), which checks the roster itself. Any other root's dry run keeps the gate: a vote it would not be named in
+	// is no vote either.
+	_, follower := s.signer.(checkpointFollowerSigner)
+	follower = follower || s.voting != nil
+	if cast {
+		if s.fence != nil {
+			if err := s.fence(block.Epoch); err != nil {
+				return votesig.Config{}, nil, err
+			}
+		}
+		if err := s.member(block.Epoch); err != nil {
+			return votesig.Config{}, nil, err
+		}
+	} else if !follower && s.members != nil {
+		if err := s.members.Member(block.Epoch); err != nil {
+			return votesig.Config{}, nil, err
+		}
 	}
 	// The overall validity of the block must be checked prior to calling this method
 	// However since we are de-referencing QC make sure it is not nil
 	if block.Qc == nil && block.Anchor == nil {
-		return nil, fmt.Errorf("make vote error, block is missing quorum certificate")
+		return votesig.Config{}, nil, fmt.Errorf("%s, block is missing quorum certificate", name)
 	}
 	if err := s.validateVoteTimestamp(block); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNotSafeToVote, err)
+		return votesig.Config{}, nil, fmt.Errorf("%w: %w", ErrNotSafeToVote, err)
 	}
-	qcRound := block.GetParentRound()
-	votingRound := block.Round
 	cfg, err := s.config(block.Epoch)
 	if err != nil {
-		return nil, fmt.Errorf("signing configuration of epoch %d: %w", block.Epoch, err)
+		return votesig.Config{}, nil, fmt.Errorf("signing configuration of epoch %d: %w", block.Epoch, err)
 	}
 	var unsigned []byte
 	if cfg.UTB {
 		if unsigned, err = s.utbEntry(cfg, block); err != nil {
-			return nil, err
+			return votesig.Config{}, nil, err
 		}
 	}
+	return cfg, unsigned, nil
+}
+
+func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert) (*abdrc.VoteMsg, error) {
+	return s.vote(block, execStateID, highQC, lastRoundTC, true)
+}
+
+// vote is the one decision-and-cast path: every check, the durable decision this root already recorded, the safety rule, and — only when
+// asked to cast — the record, the round bookkeeping and the signature. WouldVote asks without casting, so the two cannot disagree about a
+// stored vote or skip a check the other runs.
+func (s *SafetyModule) vote(block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert, cast bool) (*abdrc.VoteMsg, error) {
+	cfg, unsigned, err := s.voteChecks(block, cast, "make vote error")
+	if err != nil {
+		return nil, err
+	}
+	qcRound := block.GetParentRound()
+	votingRound := block.Round
 	if cfg.Scheme == votesig.SchemeDomainBound {
-		return s.makeVoteDomainBound(cfg, block, execStateID, highQC, lastRoundTC, unsigned)
+		return s.makeVoteDomainBound(cfg, block, execStateID, highQC, lastRoundTC, unsigned, cast)
 	}
 	if cfg.UTB {
-		return s.makeVoteLegacyUTB(cfg, block, execStateID, highQC, lastRoundTC, unsigned)
+		return s.makeVoteLegacyUTB(cfg, block, execStateID, highQC, lastRoundTC, unsigned, cast)
 	}
 	if err := s.isSafeToVote(block, lastRoundTC); err != nil {
 		return nil, fmt.Errorf("%w, %w", ErrNotSafeToVote, err)
+	}
+	if !cast {
+		return nil, nil
 	}
 	if err := s.storage.SetHighestQcRound(qcRound, votingRound); err != nil {
 		return nil, fmt.Errorf("persisting voting rounds: %w", err)
@@ -454,6 +498,17 @@ func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, h
 		return nil, err
 	}
 	return voteMsg, nil
+}
+
+// WouldVote runs the checks a vote for this block would run, without recording a decision, advancing the voting rounds or signing
+// anything: the vote decision a root that may not sign still makes, computed but never cast (PR 2 of the checkpoint voting design). It
+// reports the refusal a vote would meet, including one that only follows from what this root already voted; it is no signing path and
+// grants no vote.
+func (s *SafetyModule) WouldVote(block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert) error {
+	// The decision MakeVote makes, computed with the same inputs and read from the same durable record: a stored vote is answered exactly as
+	// MakeVote answers it (accepted when the statement matches, refused when it does not), and nothing is recorded, advanced or signed.
+	_, err := s.vote(block, execStateID, highQC, lastRoundTC, false)
+	return err
 }
 
 func (s *SafetyModule) SignTimeout(tmoVote *abdrc.TimeoutMsg, lastRoundTC *drctypes.TimeoutCert) error {
@@ -579,7 +634,7 @@ func (s *SafetyModule) isCommitCandidate(block *drctypes.BlockData) *drctypes.Ro
 // on disk, so a crash earlier leaves no decision and a retry is free; a crash later, or a restart, finds the decision and
 // returns the recorded message itself, never a re-signed one. A different statement for the same (epoch, round) is refused
 // with ErrDecisionConflict.
-func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert, unsigned []byte) (*abdrc.VoteMsg, error) {
+func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert, unsigned []byte, cast bool) (*abdrc.VoteMsg, error) {
 	decisions, err := s.decisions()
 	if err != nil {
 		return nil, err
@@ -624,6 +679,9 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 		if voteMsg.VoteInfo == nil || voteMsg.VoteInfo.Epoch != block.Epoch || voteMsg.VoteInfo.RoundNumber != block.Round || voteMsg.Author != s.peerID {
 			return nil, fmt.Errorf("%w: vote epoch %d round %d", ErrStoredMessage, block.Epoch, block.Round)
 		}
+		if !cast {
+			return nil, nil
+		}
 		if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
 			return nil, fmt.Errorf("persisting voting rounds: %w", err)
 		}
@@ -631,6 +689,9 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 	}
 	if err := s.isSafeToVote(block, lastRoundTC); err != nil {
 		return nil, fmt.Errorf("%w, %w", ErrNotSafeToVote, err)
+	}
+	if !cast {
+		return nil, nil
 	}
 	voteMsg := &abdrc.VoteMsg{VoteInfo: info, LedgerCommitInfo: seal, HighQc: highQC, Anchor: block.Anchor, Author: s.peerID}
 	if err := voteMsg.SignDomainBound(s.signer, cfg); err != nil {
@@ -675,7 +736,7 @@ func (s *SafetyModule) endorse(v *abdrc.VoteMsg, cfg votesig.Config, unsigned []
 // makeVoteLegacyUTB is the scheme 1 vote of an epoch configured with Config.UTB. Its statement (the native seal bytes and the endorsed entry) is
 // recorded durably with the complete signed vote before the vote is returned, exactly as a scheme 2 vote is, so a restart returns the recorded
 // message and a different endorsement for the same (epoch, round) is refused. Scheme 1 votes of other epochs keep their unchanged path.
-func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert, unsigned []byte) (*abdrc.VoteMsg, error) {
+func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert, unsigned []byte, cast bool) (*abdrc.VoteMsg, error) {
 	decisions, err := s.decisions()
 	if err != nil {
 		return nil, err
@@ -710,6 +771,9 @@ func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.Blo
 		if voteMsg.VoteInfo == nil || voteMsg.VoteInfo.Epoch != block.Epoch || voteMsg.VoteInfo.RoundNumber != block.Round || voteMsg.Author != s.peerID {
 			return nil, fmt.Errorf("%w: vote epoch %d round %d", ErrStoredMessage, block.Epoch, block.Round)
 		}
+		if !cast {
+			return nil, nil
+		}
 		if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
 			return nil, fmt.Errorf("persisting voting rounds: %w", err)
 		}
@@ -717,6 +781,9 @@ func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.Blo
 	}
 	if err := s.isSafeToVote(block, lastRoundTC); err != nil {
 		return nil, fmt.Errorf("%w, %w", ErrNotSafeToVote, err)
+	}
+	if !cast {
+		return nil, nil
 	}
 	voteMsg := &abdrc.VoteMsg{VoteInfo: voteInfo, LedgerCommitInfo: seal, HighQc: highQC, Anchor: block.Anchor, Author: s.peerID}
 	if err := voteMsg.Sign(s.signer); err != nil {
