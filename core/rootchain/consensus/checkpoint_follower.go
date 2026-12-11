@@ -96,11 +96,17 @@ func (x *ConsensusManager) SetCustodyFacts(f *storage.CustodyFacts) {
 	x.dutiesMu.Unlock()
 }
 
-// custodyProveTimeout bounds one certified-state read, and custodyProveCooldown bounds how often a failing read is retried: a status
-// endpoint polled by an operator must not turn into a stream of eth_getProof calls.
-const (
+// custodyProveTimeout bounds one proof of a head, custodyProveCooldown bounds how often a head whose proof failed is tried again: a status
+// endpoint polled by an operator must not turn into a stream of eth_getProof calls. A new certified head is proven at once.
+//
+// custodyHeadRace is the paired execution client's import lag: it executes a block a round or two after the root certifies it, so the
+// head's certified block may not be readable yet when the head commits. A failed read is retried within the proof, custodyHeadRetries
+// times custodyHeadRace apart, before the head counts as failed; a miss is never latched, the duty only stays missing meanwhile.
+var (
 	custodyProveTimeout  = 5 * time.Second
 	custodyProveCooldown = 10 * time.Second
+	custodyHeadRace      = 400 * time.Millisecond
+	custodyHeadRetries   = 5
 )
 
 // custodyFactsAtHead returns the custody facts proven at the committed head's certified EVM state, proving them with the installed reader
@@ -129,25 +135,42 @@ func (x *ConsensusManager) custodyFactsAtHead(store *storage.BlockStore) *storag
 	if err != nil {
 		return nil
 	}
-	// The cooldown follows a failed read only: a new certified head is proven at once, because the voting gate asks for the duties at every
-	// committed position and a proof of the previous head is not one of this head.
+	if facts := x.proveCustodyHead(prover, stateRoot, blockHash, want); facts != nil {
+		return facts
+	}
+	return cached
+}
+
+// proveCustodyHead proves the custody facts at one certified head, retrying through the head race; nil when the head's proof failed, or
+// failed within the cooldown. The cooldown follows a failed read of this head only: a new certified head is proven at once, because the
+// voting gate asks for the duties at every committed position and a proof of the previous head is not one of this head.
+func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, stateRoot, blockHash [32]byte, want storage.CustodyObligations) *storage.CustodyFacts {
+	head := [2][32]byte{stateRoot, blockHash}
 	x.dutiesMu.Lock()
-	if time.Since(x.custodyFailedAt) < custodyProveCooldown {
+	if x.custodyFailedHead == head && time.Since(x.custodyFailedAt) < custodyProveCooldown {
 		x.dutiesMu.Unlock()
-		return cached
+		return nil
 	}
 	x.dutiesMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), custodyProveTimeout)
 	defer cancel()
 	facts, err := prover.ProveCustody(ctx, stateRoot, blockHash, want)
+	for try := 0; err != nil && try < custodyHeadRetries && ctx.Err() == nil; try++ {
+		// the head race: the execution client has not imported the just-certified block yet
+		select {
+		case <-ctx.Done():
+		case <-time.After(custodyHeadRace):
+			facts, err = prover.ProveCustody(ctx, stateRoot, blockHash, want)
+		}
+	}
 	if err != nil {
-		// The duty stays missing and the read is retried after the cooldown; the error is what tells an operator whether the chain or
-		// the deployment is at fault.
+		// The duty stays missing and this head is tried again after the cooldown (a newer head at once); the error is what tells an
+		// operator whether the chain or the deployment is at fault.
 		x.dutiesMu.Lock()
-		x.custodyFailedAt = time.Now()
+		x.custodyFailedAt, x.custodyFailedHead = time.Now(), head
 		x.dutiesMu.Unlock()
 		x.log.Warn("the custody facts could not be proven at the head's certified EVM state", "err", err, "stateRoot", stateRoot, "block", blockHash)
-		return cached
+		return nil
 	}
 	facts.Present, facts.StateRoot, facts.BlockHash = true, stateRoot, blockHash
 	x.SetCustodyFacts(&facts)

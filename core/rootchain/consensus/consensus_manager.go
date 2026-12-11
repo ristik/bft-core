@@ -125,6 +125,7 @@ type (
 		custodyFacts       *storage.CustodyFacts
 		custodyProver      CustodyProver
 		custodyFailedAt    time.Time
+		custodyFailedHead  [2][32]byte
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader

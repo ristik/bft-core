@@ -40,23 +40,27 @@ import (
 // FileName is the journal's file name in a root home.
 const FileName = "signer-journal.db"
 
-// formatVersion is the journal's on-disk format.
-const formatVersion = 2
+// formatVersion is the journal's on-disk format. Format 3 adds the enrollment decisions; a format-2 journal (which held none) is upgraded
+// when it is opened.
+const formatVersion = 3
+
+const formatVersionNoEnrollments = 2
 
 // lockTimeout bounds the wait for a file lock: custody held by another process is refused, not waited for.
 const lockTimeout = time.Second
 
 var (
-	bucketMeta       = []byte("meta")
-	bucketMarks      = []byte("marks")
-	bucketDecisions  = []byte("decisions")
-	bucketRaw        = []byte("raw")
-	bucketViews      = []byte("views")
-	bucketAssemblies = []byte("assemblies")
-	keyHeader        = []byte("header")
-	keyProposal      = []byte("proposal")
+	bucketMeta        = []byte("meta")
+	bucketMarks       = []byte("marks")
+	bucketDecisions   = []byte("decisions")
+	bucketRaw         = []byte("raw")
+	bucketViews       = []byte("views")
+	bucketAssemblies  = []byte("assemblies")
+	bucketEnrollments = []byte("enrollments")
+	keyHeader         = []byte("header")
+	keyProposal       = []byte("proposal")
 
-	allBuckets = [][]byte{bucketMeta, bucketMarks, bucketDecisions, bucketRaw, bucketViews, bucketAssemblies}
+	allBuckets = [][]byte{bucketMeta, bucketMarks, bucketDecisions, bucketRaw, bucketViews, bucketAssemblies, bucketEnrollments}
 )
 
 var (
@@ -265,6 +269,14 @@ func (j *Journal) Close() error {
 }
 
 func readHeader(tx *bbolt.Tx) (Header, error) {
+	h, err := readAnyHeader(tx)
+	if err == nil && h.Version != formatVersion {
+		err = fmt.Errorf("%w: format version %d", ErrCorrupt, h.Version)
+	}
+	return h, err
+}
+
+func readAnyHeader(tx *bbolt.Tx) (Header, error) {
 	var h Header
 	meta := tx.Bucket(bucketMeta)
 	if meta == nil {
@@ -277,10 +289,26 @@ func readHeader(tx *bbolt.Tx) (Header, error) {
 	if err := types.Cbor.Unmarshal(raw, &h); err != nil {
 		return h, fmt.Errorf("%w: header: %w", ErrCorrupt, err)
 	}
-	if h.Version != formatVersion {
-		return h, fmt.Errorf("%w: format version %d", ErrCorrupt, h.Version)
-	}
 	return h, nil
+}
+
+// upgrade brings a format-2 journal to the current format: it held no enrollment decisions, so it gains an empty set of them. The write
+// position does not move (the content is the same), so the fence still pins it.
+func upgrade(db *bbolt.DB) error {
+	return db.Update(func(tx *bbolt.Tx) error {
+		h, err := readAnyHeader(tx)
+		if err != nil || h.Version != formatVersionNoEnrollments {
+			return err
+		}
+		if tx.Bucket(bucketEnrollments) != nil {
+			return fmt.Errorf("%w: a format-%d journal with enrollment records", ErrCorrupt, h.Version)
+		}
+		if _, err := tx.CreateBucket(bucketEnrollments); err != nil {
+			return err
+		}
+		h.Version = formatVersion
+		return writeHeader(tx, h)
+	})
 }
 
 func writeHeader(tx *bbolt.Tx, h Header) error {
@@ -397,10 +425,9 @@ func openWith(dir string, f *fence, b Binding) (*Journal, error) {
 	}
 	var h Header
 	err = db.View(func(tx *bbolt.Tx) (err error) {
-		if err := checkBuckets(tx); err != nil {
-			return err
+		if h, err = readAnyHeader(tx); err == nil && h.Version != formatVersion && h.Version != formatVersionNoEnrollments {
+			err = fmt.Errorf("%w: format version %d", ErrCorrupt, h.Version)
 		}
-		h, err = readHeader(tx)
 		return err
 	})
 	if err == nil && (h.ID != r.JournalID || h.Seq < r.Seq || h.Seq > r.Seq+1) {
@@ -408,6 +435,19 @@ func openWith(dir string, f *fence, b Binding) (*Journal, error) {
 	}
 	if err == nil && (!h.Binding.Equal(b) || h.Home != home) {
 		err = ErrBinding
+	}
+	if err == nil {
+		// only the journal this fence pins is upgraded, and only once it is known to be that journal at its pinned position
+		err = upgrade(db)
+	}
+	if err == nil {
+		err = db.View(func(tx *bbolt.Tx) error {
+			if err := checkBuckets(tx); err != nil {
+				return err
+			}
+			_, err := readHeader(tx)
+			return err
+		})
 	}
 	if err == nil && h.Seq == r.Seq+1 {
 		// the journal committed a write whose fence update was interrupted: the fence catches up
@@ -1169,7 +1209,10 @@ func readHeaderAt(path string) (Header, error) {
 	}
 	defer db.Close()
 	var h Header
-	err = db.View(func(tx *bbolt.Tx) (err error) { h, err = readHeader(tx); return err })
+	err = db.View(func(tx *bbolt.Tx) (err error) { h, err = readAnyHeader(tx); return err })
+	if err == nil && h.Version != formatVersion && h.Version != formatVersionNoEnrollments {
+		err = fmt.Errorf("%w: format version %d", ErrCorrupt, h.Version) // a format-2 journal is read as it is, and upgraded when opened
+	}
 	return h, err
 }
 

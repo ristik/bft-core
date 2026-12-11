@@ -43,6 +43,7 @@ type Prover interface {
 // ProofRequest is the typed registration a prover signs: the digest's inputs, with the digest the caller computed for them. A prover that
 // holds the key itself signs Digest; one that does not (an authority) ignores it and computes its own, which the caller then verifies.
 type ProofRequest struct {
+	Domain       Domain
 	Binding      bool
 	Sender       ethcommon.Address
 	ID           uint64
@@ -66,8 +67,8 @@ type Domain struct {
 }
 
 // NewRegistration builds a registration of the root node and the EVM shard node with payee and nonce, checked as VR checks its shape.
-func NewRegistration(root NodeKeys, evm Prover, payee ethcommon.Address, nonce uint64) (Registration, error) {
-	r := Registration{RootNodeID: root.NodeID, RootKey: root.Public(), EvmNodeID: evm.Node(), EvmKey: evm.Public(), Payee: payee, Nonce: nonce}
+func NewRegistration(root, evm Prover, payee ethcommon.Address, nonce uint64) (Registration, error) {
+	r := Registration{RootNodeID: root.Node(), RootKey: root.Public(), EvmNodeID: evm.Node(), EvmKey: evm.Public(), Payee: payee, Nonce: nonce}
 	if err := toSchema(r).ValidShape(); err != nil {
 		return r, fmt.Errorf("%w: %v", ErrVR, err)
 	}
@@ -98,11 +99,11 @@ func Sign(d Domain, sender ethcommon.Address, binding bool, id uint64, r Registr
 	return Signed{Registration: r, RootPoP: rp, EvmPoP: ep, Digest: digest}, nil
 }
 
-// SignWith is Sign with the EVM key behind a Prover (a signing authority). The root key signs here; the EVM proof is the prover's, made over
-// the same typed registration. Both proofs are then verified against the digest this function computed (each recovers its registration key),
+// SignWith is Sign with the keys behind Provers: the EVM key in a signing authority, the root key in a signer custody home (or either in this
+// process, NodeKeys). Each proof is the prover's, made over the same typed registration. Both proofs are then verified against the digest this function computed (each recovers its registration key),
 // so a prover that signed another digest, or another key's, is caught before anything is submitted.
-func SignWith(ctx context.Context, d Domain, sender ethcommon.Address, binding bool, id uint64, r Registration, root NodeKeys, evm Prover) (Signed, error) {
-	if !bytes.Equal(root.Public(), r.RootKey) || !bytes.Equal(evm.Public(), r.EvmKey) || evm.Node() != r.EvmNodeID {
+func SignWith(ctx context.Context, d Domain, sender ethcommon.Address, binding bool, id uint64, r Registration, root, evm Prover) (Signed, error) {
+	if !bytes.Equal(root.Public(), r.RootKey) || root.Node() != r.RootNodeID || !bytes.Equal(evm.Public(), r.EvmKey) || evm.Node() != r.EvmNodeID {
 		return Signed{}, fmt.Errorf("%w: the signing keys are not the registration's keys", ErrVR)
 	}
 	if d.ChainID == nil || d.ChainID.Sign() < 0 || d.ChainID.BitLen() > 256 {
@@ -111,11 +112,11 @@ func SignWith(ctx context.Context, d Domain, sender ethcommon.Address, binding b
 	var chain vrword.Word
 	d.ChainID.FillBytes(chain[:])
 	digest := vrregistration.RegistrationDigest(binding, d.Network, chain, d.Registry, sender, id, toSchema(r))
-	rp, err := root.Prove(ctx, ProofRequest{Binding: binding, Sender: sender, ID: id, Registration: r, Digest: digest})
+	rp, err := root.Prove(ctx, ProofRequest{Domain: d, Binding: binding, Sender: sender, ID: id, Registration: r, Digest: digest})
 	if err != nil {
-		return Signed{}, fmt.Errorf("%w: the root node's proof: %v", ErrVR, err)
+		return Signed{}, fmt.Errorf("%w: the root node's proof: %w", ErrVR, err)
 	}
-	ep, err := evm.Prove(ctx, ProofRequest{Binding: binding, Sender: sender, ID: id, Registration: r, Digest: digest})
+	ep, err := evm.Prove(ctx, ProofRequest{Domain: d, Binding: binding, Sender: sender, ID: id, Registration: r, Digest: digest})
 	if err != nil {
 		return Signed{}, fmt.Errorf("%w: the EVM shard node's proof: %w", ErrVR, err)
 	}

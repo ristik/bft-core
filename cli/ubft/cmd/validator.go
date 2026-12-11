@@ -367,7 +367,9 @@ func (v *loadedValidator) payee() (common.Address, error) {
 
 // validatorKeys are the entity's keys: one per service, plus the operator account that owns the VR identity.
 type validatorKeys struct {
-	Root *KeyConf
+	// Root is the root node's key file; in a signer custody home it holds the transport key only, and RootCustody the consensus key.
+	Root        *KeyConf
+	RootCustody *rootCustody
 	// EVM is the EVM shard node's key file; nil when a signing authority holds the key (EVMAuth).
 	EVM     *KeyConf
 	EVMAuth *evmAuthority
@@ -454,7 +456,13 @@ func (v *loadedValidator) loadKeys(lostEVM bool) (*validatorKeys, error) {
 	var k validatorKeys
 	var errs []error
 	var err error
-	if k.Root, err = readKeyConf(v.abs(v.cfg.RootKeys)); err != nil {
+	if kc, custody, ok, cerr := loadRootCustody(v.abs(v.cfg.RootKeys)); ok || cerr != nil {
+		// a signer custody home: the consensus key is in the fence, never read from keys.json
+		k.Root, k.RootCustody = kc, custody
+		if cerr != nil {
+			errs = append(errs, fmt.Errorf("root node keys: %w", cerr))
+		}
+	} else if k.Root, err = readKeyConf(v.abs(v.cfg.RootKeys)); err != nil {
 		errs = append(errs, fmt.Errorf("root node keys: %w", err))
 	}
 	if a := v.cfg.EVMAuthority; a != nil {
@@ -513,13 +521,22 @@ func (k *validatorKeys) distinct() error {
 	}
 	if k.EVMAuth != nil && k.Root != nil {
 		// the authority's key is public here: it must not be the root node's signing key
-		if rn, err := nodeKeys(k.Root); err == nil && bytes.Equal(rn.Public(), k.EVMAuth.pub) {
+		if rn, err := k.rootNode(); err == nil && bytes.Equal(rn.Public(), k.EVMAuth.pub) {
 			return fmt.Errorf("%w: the EVM authority's key is the root node's signing key", ErrValidator)
+		}
+	}
+	if c := k.RootCustody; c != nil && k.EVM != nil {
+		// the root consensus key is in the custody fence: only its public key is here
+		if evm, err := nodeKeys(k.EVM); err == nil && bytes.Equal(evm.Public(), c.pub) {
+			return fmt.Errorf("%w: the EVM shard node's signing key is the root node's signing key", ErrValidator)
 		}
 	}
 	var errs []error
 	for i := range all {
 		for j := i + 1; j < len(all); j++ {
+			if len(all[i].key) == 0 || len(all[j].key) == 0 {
+				continue // a key that is not in this process (the root consensus key of a signer custody home)
+			}
 			if bytes.Equal(all[i].key, all[j].key) {
 				errs = append(errs, fmt.Errorf("the %s is the %s", all[i].name, all[j].name))
 			}
