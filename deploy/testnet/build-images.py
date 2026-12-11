@@ -38,6 +38,17 @@ def checkpoint_voting_ldflags(values):
     return '-X ' + CHECKPOINT_VOTING_VARIABLE + '=' + ','.join(generation[2:] for generation in generations)
 
 
+def require_reported_allowlist(reported, requested, what):
+    """SystemExit unless the build-info report of a binary is exactly the allowlist that was asked for."""
+    if reported != requested:
+        raise SystemExit(f'{what} reports checkpoint-voting generations {reported}, not {requested}')
+
+
+def reported_allowlist(*command):
+    """The checkpointVotingGenerations a `ubft build-info --json` command prints (a binary path, or a docker run of the image)."""
+    return json.loads(run(*command, 'build-info', '--json'))['checkpointVotingGenerations']
+
+
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
 
@@ -75,9 +86,7 @@ def main():
             path = src / 'build/ubft'
             # The package carries this allowlist into the node image and the validator release. Read it back from the
             # binary: a build that ignores the flag would otherwise ship an empty allowlist unnoticed.
-            reported = json.loads(run(str(path), 'build-info', '--json'))['checkpointVotingGenerations']
-            if reported != a.checkpoint_voting_generation:
-                raise SystemExit(f'ubft reports checkpoint-voting generations {reported}, not {a.checkpoint_voting_generation}')
+            require_reported_allowlist(reported_allowlist(str(path)), a.checkpoint_voting_generation, 'ubft')
         elif name == 'aggregator-go':
             # cgo for secp256k1; no rocksdb tag: the package runs the memory SMT backend, its state in MongoDB (as scripts/lib/utb-lib.sh builds it)
             path = src / 'build/aggregator'
@@ -96,6 +105,9 @@ def main():
     images['node'], tags['node'] = build('node', pin, str(artifacts))
     for binary in ('ubft', 'unicity-reth'):
         subprocess.run(['docker', 'run', '--rm', '--entrypoint', binary, images['node'], '--help'], check=True, stdout=subprocess.DEVNULL)
+    # the binary inside the image is the one that ships: it must report the requested allowlist too
+    require_reported_allowlist(reported_allowlist('docker', 'run', '--rm', '--network', 'none', images['node']),
+                               a.checkpoint_voting_generation, 'the node image\'s ubft')
     # aggregator-go has no --help: it reads its environment and starts; ldd shows its cgo libraries resolve in the image
     subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'ldd', images['node'], '/usr/local/bin/aggregator'], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(['docker', 'pull', PINS['mongo']], check=True, stdout=subprocess.DEVNULL)

@@ -4,6 +4,7 @@ The allowlist is security-relevant: a ubft built with a generation in the list m
 binary must permit none and a testnet package binary must permit exactly the generation it was built for. These tests cover the
 build side (`build-images.py`) and the generation side (`generate.py`) without building anything.
 """
+import hashlib
 import importlib.util
 import pathlib
 import sys
@@ -56,6 +57,24 @@ class BuildSide(unittest.TestCase):
         self.assertIn('checkpointVotingGenerations', source, 'the consensus package declares the variable this build sets')
 
 
+class ReadBack(unittest.TestCase):
+    def test_the_report_of_a_binary_is_read_and_compared(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = pathlib.Path(directory) / 'ubft'
+            binary.write_text('#!/bin/sh\necho \'{"checkpointVotingGenerations":["' + ONE + '"]}\'\n')
+            binary.chmod(0o755)
+            reported = build_images.reported_allowlist(str(binary))
+            self.assertEqual(reported, [ONE])
+            build_images.require_reported_allowlist(reported, [ONE], 'ubft')
+            for wrong in ([], [TWO], [ONE, TWO]):
+                with self.assertRaises(SystemExit):
+                    build_images.require_reported_allowlist(reported, wrong, 'ubft')
+
+    def test_the_build_checks_the_binary_and_the_image(self):
+        source = (HERE / 'build-images.py').read_text()
+        self.assertEqual(source.count('require_reported_allowlist('), 3)   # the definition and both call sites
+
+
 class GenerationSide(unittest.TestCase):
     """generate.py fails closed in both directions."""
 
@@ -88,6 +107,64 @@ class GenerationSide(unittest.TestCase):
             binary.write_text('#!/bin/sh\ncat <<\'JSON\'\n{"checkpointVotingGenerations":["' + ONE + '"]}\nJSON\n')
             binary.chmod(0o755)
             self.assertEqual(generate.build_checkpoint_voting_generations(binary), [ONE])
+
+
+
+class ShippedBinary(unittest.TestCase):
+    """generate.py checks the ubft that ships (images.json and the node image), not just the host --ubft."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.ubft = pathlib.Path(self.directory.name) / 'ubft'
+        self.ubft.write_bytes(b'ubft binary')
+        self.sha = hashlib.sha256(b'ubft binary').hexdigest()
+
+    def records(self, generations, sha=None):
+        return {'binary_sha256': {'ubft': sha or self.sha}, 'checkpoint_voting_generations': generations}
+
+    def test_matching_records_host_and_image_are_accepted(self):
+        self.assertEqual(generate.shipped_checkpoint_voting_generations(self.records([ONE]), self.ubft, [ONE], [ONE]), [ONE])
+        self.assertEqual(generate.shipped_checkpoint_voting_generations(self.records([]), self.ubft, [], []), [])
+
+    def test_a_plain_host_ubft_with_an_allowlisted_image_is_refused(self):
+        with self.assertRaises(SystemExit):
+            generate.shipped_checkpoint_voting_generations(self.records([ONE]), self.ubft, [], [ONE])
+
+    def test_an_allowlisted_image_that_the_records_do_not_name_is_refused(self):
+        with self.assertRaises(SystemExit):
+            generate.shipped_checkpoint_voting_generations(self.records([]), self.ubft, [], [ONE])
+
+    def test_an_image_that_differs_from_the_records_is_refused(self):
+        with self.assertRaises(SystemExit):
+            generate.shipped_checkpoint_voting_generations(self.records([ONE]), self.ubft, [ONE], [])
+
+    def test_a_host_ubft_that_is_not_the_recorded_binary_is_refused(self):
+        with self.assertRaises(SystemExit):
+            generate.shipped_checkpoint_voting_generations(self.records([ONE], sha='0' * 64), self.ubft, [ONE], [ONE])
+
+    def test_an_offline_validation_compares_the_host_with_the_records(self):
+        self.assertEqual(generate.shipped_checkpoint_voting_generations({}, self.ubft, [], None), [])
+        with self.assertRaises(SystemExit):
+            generate.shipped_checkpoint_voting_generations({}, self.ubft, [ONE], None)
+
+    def test_main_runs_the_check_on_the_shipped_binary(self):
+        source = (HERE / 'generate.py').read_text()
+        self.assertIn('shipped_checkpoint_voting_generations(records, ubft, host_permitted,', source)
+        self.assertIn('check_checkpoint_voting(utb_pin, a.checkpoint_voting_generation, permitted)', source)
+
+
+class KeysDir(unittest.TestCase):
+    def test_scrub_keeps_only_the_node_homes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = pathlib.Path(directory)
+            for name in ('root1', 'evm1', 'faucet-secrets', 'pos'):
+                (home / name).mkdir()
+                (home / name / 'f').write_text('x')
+            (home / 'trust-base.json').write_text('x')
+            generate.scrub_keys_dir(home, 1)
+            self.assertEqual(sorted(p.name for p in home.iterdir()), ['evm1', 'root1'])
+            self.assertTrue((home / 'root1' / 'f').exists())
 
 
 if __name__ == '__main__':

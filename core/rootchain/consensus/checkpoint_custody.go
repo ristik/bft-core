@@ -79,27 +79,36 @@ func WithCheckpointCustody(c CheckpointCustody) Option {
 // checkpointVotingGenerations names, as comma-separated hex UTB genesis entry IDs, the generations this build may sign in from a checkpoint
 // start. It is empty in every production package; a qualification build sets it with
 // -ldflags "-X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=<id>[,<id>]".
-var checkpointVotingGenerations = ""
+var checkpointVotingGenerations = "" // CI (go-ci "default build allowlist") fails the build if this default is not empty
 
 // CheckpointVotingGenerations lists the generations this build may sign from a checkpoint start in, as canonical
 // 0x-prefixed hex, in allowlist order. It is the build's report of its own allowlist: a package build and the generation
 // ceremony compare it with the generation they are building for. Production builds report none.
 func CheckpointVotingGenerations() []string {
 	list := []string{}
-	for _, id := range strings.Split(checkpointVotingGenerations, ",") {
-		raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(id), "0x"))
-		if err == nil && len(raw) == 32 {
-			list = append(list, "0x"+hex.EncodeToString(raw))
-		}
+	for _, id := range parseCheckpointVotingGenerations(checkpointVotingGenerations) {
+		list = append(list, "0x"+hex.EncodeToString(id[:]))
 	}
 	return list
 }
 
+// parseCheckpointVotingGenerations is the one parser of the allowlist: the report and the gate both read it, so they cannot drift.
+// Malformed entries (not 32 bytes of hex, with an optional 0x) are skipped and permit nothing.
+func parseCheckpointVotingGenerations(value string) [][32]byte {
+	var ids [][32]byte
+	for _, id := range strings.Split(value, ",") {
+		raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(id), "0x"))
+		if err == nil && len(raw) == 32 {
+			ids = append(ids, [32]byte(raw))
+		}
+	}
+	return ids
+}
+
 // CheckpointVotingPermitted reports whether this build may sign from a checkpoint start in the generation.
 func CheckpointVotingPermitted(generation [32]byte) bool {
-	for _, id := range strings.Split(checkpointVotingGenerations, ",") {
-		raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(id), "0x"))
-		if err == nil && len(raw) == 32 && [32]byte(raw) == generation {
+	for _, id := range parseCheckpointVotingGenerations(checkpointVotingGenerations) {
+		if id == generation {
 			return true
 		}
 	}
