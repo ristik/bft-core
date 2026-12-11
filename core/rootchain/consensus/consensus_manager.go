@@ -110,6 +110,11 @@ type (
 		id              peer.ID
 		checkpointEntry [32]byte
 		follow          checkpointFollow
+		// backfillMu guards the suffix sources and the outcome of the last reconstruction attempt; the sources are fixed at startup, the
+		// outcome is local (it is what the status endpoint reports, never a durable claim).
+		backfillMu      sync.Mutex
+		backfillSources []SuffixSource
+		backfillErr     string
 		// dutiesMu guards custodyFacts and custodyProver, the certified EVM proof the checkpoint-started root reconciles its custody duty
 		// against and the reader that produces it.
 		dutiesMu           sync.Mutex
@@ -2499,7 +2504,15 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	// The round this store stands at before the head replaces it: the head's install commits it together with the fact that a head above
 	// below+1 was reached over rounds this store never executed, so a crash cannot separate the two and a restart cannot claim a jump was
 	// replayed. A failed write writes neither, and the recovery fails closed.
-	_, below := x.blockStore().CommittedPosition()
+	epoch, below := x.blockStore().CommittedPosition()
+	// A checkpoint follower that was carried over committed rounds reconstructs the observer's history for them before the head replaces the
+	// store: the rounds are still behind this root's acknowledged position, so the replay can be staged in the order the observer consumes it.
+	// A failed reconstruction stages nothing and does not stop the install: the duty stays backfilling on the gap, with the reason reported.
+	if x.IsCheckpointFollower() {
+		if err := x.backfillSuffix(ctx, epoch, below, rsp.CommittedHead); err != nil {
+			x.log.WarnContext(ctx, "recovery: the rounds this commit QC carried the follower over are not reconstructed", logger.Error(err))
+		}
+	}
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
 		blockStore, err = x.blockStore().NewFromAnchorStateAt(rsp.CommittedHead, below)
 	} else {

@@ -31,6 +31,13 @@ type unverifiedReplayStore interface {
 	UnverifiedReplay() (storage.UnverifiedReplay, bool, error)
 }
 
+// suffixReplayStore is the atomic staging of a checkpoint follower's suffix backfill: the observations of the rounds a jump passed over,
+// written together with the record that says so.
+type suffixReplayStore interface {
+	StageSuffixReplay(below, to uint64, in []storage.ObservationInput) (int, error)
+	SuffixReplay() (*storage.SuffixReplay, error)
+}
+
 var _ interface {
 	StoreHandoffBody([]byte, []byte) error
 	HandoffBody([]byte) ([]byte, error)
@@ -56,6 +63,7 @@ var _ interface {
 	storage.ObservationHistorySource
 	unverifiedReplayStore
 	replayProofStore
+	suffixReplayStore
 	storage.FreezeCommitter
 	storage.FreezeEvidenceStore
 	storage.LastTCRounder
@@ -450,6 +458,24 @@ func (s *frontierPersistentStore) ObservationHistory(fromEpoch, fromRound, toEpo
 		return h.ObservationHistory(fromEpoch, fromRound, toEpoch, toRound, max)
 	}
 	return nil, fmt.Errorf("%w: the persistent store retains no observation history", storage.ErrObservationHistory)
+}
+
+// StageSuffixReplay and SuffixReplay forward the atomic staging of a suffix backfill and the record it writes: a checkpoint follower's
+// reconstruction of the rounds a QC jump passed over goes through the same store every commit does.
+func (s *frontierPersistentStore) StageSuffixReplay(below, to uint64, in []storage.ObservationInput) (int, error) {
+	stager, ok := s.PersistentStore.(suffixReplayStore)
+	if !ok {
+		return 0, storage.ErrNoAtomicObservationCommit
+	}
+	return stager.StageSuffixReplay(below, to, in)
+}
+
+func (s *frontierPersistentStore) SuffixReplay() (*storage.SuffixReplay, error) {
+	stager, ok := s.PersistentStore.(suffixReplayStore)
+	if !ok {
+		return nil, nil
+	}
+	return stager.SuffixReplay()
 }
 
 // MarkUnverifiedReplay and UnverifiedReplay forward the withheld-window report of an import.

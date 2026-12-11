@@ -421,7 +421,7 @@ func TestVRDutyNeedsTheOpenIntentsSourceAndACompleteHistory(t *testing.T) {
 	gapped.Gap = &CheckpointReplayGap{Below: 40, Round: 44, Gaps: 1}
 	got = VRDuty(vr, &gapped)
 	require.Equal(t, DutyBackfilling, got.State)
-	require.Equal(t, &DutyRange{From: 40, To: 44}, got.Missing)
+	require.Equal(t, &DutyRange{From: 41, To: 44}, got.Missing, "the range owed starts at the first round the jump did not execute")
 
 	backlogged := *source
 	backlogged.Backlog = ReplayStatus{Staged: true, From: 41, To: 44, Remaining: 3}

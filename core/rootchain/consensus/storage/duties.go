@@ -217,6 +217,10 @@ type VRObservation struct {
 	// Gap is the durable replay gap of the store: rounds reached over unexecuted blocks. The first certified observation of a result can be
 	// one of them, and then the source is not established.
 	Gap *CheckpointReplayGap
+	// Backfill is the reconstruction of that gap: the rounds a certified replay has staged, and how far the observer has consumed them. A
+	// gap whose backfill is complete is history the observer has seen after all - reconstructed round by round from certificates, not
+	// executed - so the duty reads the backfill, never the gap record alone.
+	Backfill *SuffixBackfillStatus
 	// Backlog is the observer's unacknowledged history: staged observations it has not consumed yet.
 	Backlog ReplayStatus
 	// ProofGap is the replay range the archive could not prove: observations left out of the queue because no shard certificate showed the
@@ -255,6 +259,9 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 	}
 	if gap := x.CheckpointReplayGap(); gap != nil && vr.Gap == nil {
 		vr.Gap = gap
+	}
+	if vr.Gap != nil && vr.Backfill == nil {
+		vr.Backfill = x.SuffixBackfill()
 	}
 	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 {
 		vr.Backlog = replayStatusOf(x)
@@ -440,10 +447,17 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	}
 	// Incomplete history: the observer cannot be said to have seen every certified observation the parity needs. A gap is reported by range
 	// (it is work a replay can still fill), a staged backlog by the rounds it holds.
-	if obs.Gap != nil {
+	if obs.Gap != nil && (obs.Backfill == nil || !obs.Backfill.Complete()) {
 		status.State = DutyBackfilling
-		status.Missing = &DutyRange{From: obs.Gap.Below, To: obs.Gap.Round}
+		from := obs.Gap.Below + 1
+		if obs.Backfill != nil && obs.Backfill.Consumed >= from {
+			from = obs.Backfill.Consumed + 1
+		}
+		status.Missing = &DutyRange{From: from, To: obs.Gap.Round}
 		status.Detail += fmt.Sprintf("; rounds [%d,%d] were reached over unexecuted blocks", obs.Gap.Below, obs.Gap.Round)
+		if obs.Backfill != nil && obs.Backfill.Replayed > 0 {
+			status.Detail += fmt.Sprintf(", and the certified replay covers them through round %d", obs.Backfill.Replayed)
+		}
 		return status
 	}
 	if obs.ProofGap != nil {

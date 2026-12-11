@@ -151,6 +151,28 @@ func validateReplayInputs(in []ObservationInput) error {
 // StageObservations queues historical observations ahead of the live ones in one transaction. Staging the same set twice adds nothing (an
 // interrupted import resumes), and a set that precedes the acknowledged cursor is refused: the observer would see it out of order.
 func (x *BoltDB) StageObservations(in []ObservationInput) (int, error) {
+	return x.stageObservations(nil, in)
+}
+
+// StageSuffixReplay stages the certified observations of a suffix backfill and, in the same transaction, the fact that they reconstruct the
+// rounds a QC jump passed over. The two are one write because either alone is a lie: staged observations without the record leave the
+// observer's duty reading the jump as unreconstructed, and the record without the observations would let a consumed head pass the range off
+// as reconstructed. The caller has already verified every observation against its shard certificate.
+func (db BoltDB) StageSuffixReplay(below, to uint64, in []ObservationInput) (int, error) {
+	if to <= below {
+		return 0, fmt.Errorf("%w: [%d,%d] is not a range", ErrSuffixReplay, below, to)
+	}
+	if len(in) == 0 {
+		return 0, fmt.Errorf("%w: no observations for [%d,%d]", ErrSuffixReplay, below+1, to)
+	}
+	last := in[len(in)-1]
+	if in[0].RootRound != below+1 || last.RootRound != to {
+		return 0, fmt.Errorf("%w: the set covers [%d,%d], the range is [%d,%d]", ErrSuffixReplay, in[0].RootRound, last.RootRound, below+1, to)
+	}
+	return db.stageObservations(&SuffixReplay{Below: below, To: to}, in)
+}
+
+func (x *BoltDB) stageObservations(replay *SuffixReplay, in []ObservationInput) (int, error) {
 	if len(in) == 0 {
 		return 0, nil
 	}
@@ -162,6 +184,11 @@ func (x *BoltDB) StageObservations(in []ObservationInput) (int, error) {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {
 			return errors.New("metadata bucket not found")
+		}
+		if replay != nil {
+			if err := recordSuffixReplayTx(meta, replay.Below, replay.To); err != nil {
+				return err
+			}
 		}
 		cur, err := readObservationCursor(meta)
 		if err != nil {

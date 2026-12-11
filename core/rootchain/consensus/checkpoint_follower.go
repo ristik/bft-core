@@ -63,6 +63,13 @@ type CheckpointStatus struct {
 	// ReplayProofGap names the replay range the import could not prove: observations the archive carried without a shard certificate. The
 	// observer never consumed them, so a duty that needs that history reports backfilling on the range until a proved replay arrives.
 	ReplayProofGap *storage.ReplayProofGap `json:"replayProofGap,omitempty"`
+	// Backfill reports the rounds a peer's commit QC carried this root over and how far their reconstruction got. The gap is closed for the
+	// observer's duty only when every one of those rounds was replayed from certificates and consumed in order; ContiguousRound still stops
+	// at the gap, because the blocks themselves were not executed.
+	Backfill *storage.SuffixBackfillStatus `json:"backfill,omitempty"`
+	// BackfillAttempt is the local outcome of the latest reconstruction attempt: empty when the last attempt staged the whole range, and
+	// otherwise the reason it could not (a source that could not answer, or an observation it could not prove).
+	BackfillAttempt string `json:"backfillAttempt,omitempty"`
 }
 
 // CustodyProver proves what the custody contract holds at the EVM state and block the committed head certifies: its consumed record cursor
@@ -189,7 +196,8 @@ func (x *ConsensusManager) vrAwaiting() [][32]byte {
 func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 	store := x.blockStore()
 	facts := x.custodyFactsAtHead(store)
-	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store), Awaiting: x.vrAwaiting(), ProofGap: store.ReplayProofGap()})
+	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store), Awaiting: x.vrAwaiting(), ProofGap: store.ReplayProofGap(),
+		Backfill: store.SuffixBackfill()})
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,
 			Detail: fmt.Sprintf("deriving the duties failed: %v", err)}}}
@@ -275,6 +283,6 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	return CheckpointStatus{
 		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
 		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: x.CheckpointDuties(),
-		Replay: replayStatus(store),
+		Replay: replayStatus(store), Backfill: store.SuffixBackfill(), BackfillAttempt: x.backfillAttempt(),
 	}
 }

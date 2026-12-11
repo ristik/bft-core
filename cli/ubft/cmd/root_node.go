@@ -100,8 +100,11 @@ type (
 		// RecordsPublicReads serves record reads (never cuts) of the records feed to any peer under recordsfeed.DefaultPublicLimits (#1048)
 		RecordsPublicReads     bool
 		CheckpointWitnessPeers []string
-		Q3Lane                 bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
-		Q3JournalDBFile        string
+		// CheckpointSuffixSources are operator RPC URLs of roots of the same chain that serve the duty replay export: a checkpoint follower
+		// reconstructs the rounds a peer's commit QC carried it over from them (--checkpoint-suffix-source)
+		CheckpointSuffixSources []string
+		Q3Lane                  bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
+		Q3JournalDBFile         string
 
 		BlockRate uint32
 		// TargetBlockInterval is this node's local, non-consensus target round length (--target-block-interval): it feeds only the
@@ -209,6 +212,9 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		"that is not a member of this root's committees (one that catches up several epochs behind) completes its checkpoints' record prefixes from it (--profile-3)")
 	cmd.Flags().StringSliceVar(&flags.CheckpointWitnessPeers, "checkpoint-witness-peer", nil,
 		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following")
+	cmd.Flags().StringSliceVar(&flags.CheckpointSuffixSources, "checkpoint-suffix-source", nil,
+		"operator RPC URL of a root of the same chain (repeatable): a checkpoint follower reconstructs the duty observations of the rounds a peer's "+
+			"commit QC carried it over from the first source that can prove them, instead of reporting them as a gap")
 	cmd.Flags().BoolVar(&flags.Q3Lane, "q3-lane", false, "run the Q3 acceptance lane: verified Q3 history, install journal and V3 handoffs (requires --profile-3)")
 	cmd.Flags().StringVar(&flags.Q3JournalDBFile, "q3-journal-db", "",
 		fmt.Sprintf("Q3 install journal database (default: %s)", filepath.Join("$UBFT_HOME", q3JournalDBFileName)))
@@ -588,6 +594,16 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return fmt.Errorf("failed initiate distributed consensus manager: %w", err)
 	}
 	if checkpointFollower {
+		// A jump's rounds are reconstructed from the first source that can prove them; without a source the follower installs the head it was
+		// carried to and the duty stays backfilling on the gap, as before.
+		suffixSources, err := checkSuffixSources(flags.CheckpointSuffixSources)
+		if err != nil {
+			return err
+		}
+		if len(suffixSources) > 0 {
+			cm.SetSuffixSources(suffixSources...)
+			log.Info("checkpoint follower reconstructs the rounds a jump passes over", "sources", flags.CheckpointSuffixSources)
+		}
 		// The duties the boundary's state proves (PR 2): reconstructed, backfilling or missing per observer, at the start position.
 		log.Info("checkpoint follower duties", "summary", cm.CheckpointDuties().Summary(), "report", cm.CheckpointDuties())
 	}
