@@ -151,6 +151,9 @@ type backfillItem struct {
 	// crossings are the epoch switches the range crosses, one per old epoch from rng.fromEpoch up to rng.toEpoch-1, in order: each old epoch's
 	// sealed snapshot S_e and the next epoch's anchor, from the follower's own verified activation.
 	crossings []suffixCrossing
+	// size is how many rounds one export may cover for this committee: every observation carries its root block's QC, one signature per
+	// signer, and a set has a byte bound (storage.ReplayChunkFor).
+	size uint64
 }
 
 // suffixCrossing is one epoch switch a reconstruction crosses, as the follower's verified history authenticates it: the old epoch's sealed
@@ -271,7 +274,11 @@ func (x *ConsensusManager) backfillItem(rng suffixRange, head *abdrc.CommittedBl
 	if err != nil {
 		return backfillItem{}, err
 	}
-	return backfillItem{rng: rng, want: want, target: target}, nil
+	signers := 0
+	if trust := x.trustBase.Load(); trust != nil {
+		signers = len(trust.RootNodes)
+	}
+	return backfillItem{rng: rng, want: want, target: target, size: uint64(storage.ReplayChunkFor(signers))}, nil
 }
 
 // runBackfill is the single worker: it takes the newest item, reconstructs as much of it as one attempt allows, and exits when nothing is
@@ -337,11 +344,22 @@ func (x *ConsensusManager) stageBackfill(ctx context.Context, item backfillItem)
 // that does not reach the bottom of the range yet is staged but not reachable by the observer (storage: the pending run), so nothing it
 // stages is consumed before the whole range is proved to be the committed chain.
 func (x *ConsensusManager) stageFromSource(ctx context.Context, source SuffixSource, item backfillItem) error {
+	discarded := 0
 	for {
 		// The store is read again per chunk: an install replaces it, and both the record the range continues from and the position it may be
 		// staged up to belong to the store that is current now.
 		store := x.blockStore()
 		c, more, err := item.chunk(store)
+		var unfit *unfitRunError
+		if errors.As(err, &unfit) && discarded < 2 {
+			// A recorded run the plan cannot continue from: dropping it costs only work, and the range is planned again without it.
+			x.log.WarnContext(ctx, "dropping a reconstructed run the plan cannot continue from", "pending", unfit.pending, "error", err)
+			if err := store.DiscardSuffixRun(unfit.pending); err != nil {
+				return err
+			}
+			discarded++
+			continue
+		}
 		if err != nil || !more {
 			return err
 		}
@@ -446,7 +464,11 @@ func (item backfillItem) chunk(store *storage.BlockStore) (suffixChunk, bool, er
 			runs = append(runs, *rec.Pending)
 		}
 	}
-	return planSuffixChunk(item.rng, item.crossings, runs, backfillChunk)
+	size := backfillChunk
+	if item.size > 0 {
+		size = min(size, item.size)
+	}
+	return planSuffixChunk(item.rng, item.crossings, runs, size)
 }
 
 // planSuffixChunk is chunk's decision, from the range still owed, the crossings it spans and the runs the record holds. In the lowest epoch
@@ -467,22 +489,37 @@ func planSuffixChunk(rng suffixRange, crossings []suffixCrossing, runs []storage
 	return suffixChunk{}, false, nil
 }
 
-// planSpan plans one epoch's part: no chunk when a run already covers it.
+// unfitRunError is a recorded run a plan cannot continue from. The record is this root's own, so no reconstruction writes such a run; should
+// one be there, the worker drops it (DiscardSuffixRun) and plans again, so that no recorded state blocks the range for good.
+type unfitRunError struct {
+	pending bool
+	err     error
+}
+
+func (e *unfitRunError) Error() string { return e.err.Error() }
+func (e *unfitRunError) Unwrap() error { return e.err }
+
+// planSpan plans one epoch's part: no chunk when a run already covers it. runs are the record's main run and its pending run, in that order.
 func planSpan(span suffixSpan, runs []storage.SuffixSegment, size uint64) (suffixChunk, bool, error) {
 	lo, hi := span.after, storage.ObservationID{Epoch: span.epoch, Round: span.end}
 	var top *storage.SuffixSegment
+	topIndex := 0
 	for i := range runs {
 		run := runs[i]
 		below, to := storage.ObservationID{Epoch: run.BelowEpoch, Round: run.Below}, storage.ObservationID{Epoch: run.ToEpoch, Round: run.To}
-		if !idBefore(below, hi) || !idBefore(lo, to) {
-			continue // the run does not reach into the part
+		if !idBefore(below, hi) || !idBefore(lo, to) || to.Epoch < span.epoch {
+			// The run does not reach into the part. One that ends in an earlier epoch ended at or before the old epoch's part (which its own
+			// span plans) or in that epoch's tail, which nothing reconstructs: a head installed in the tail is judged against itself and
+			// recorded there, and the crossing does not need it.
+			continue
 		}
-		// Every run was judged against authenticated ends: one that ends in the part ends in its epoch (never in the old epoch's tail), and
-		// one that starts inside the part starts in its epoch. A record that says otherwise is not continued from, and the range stays owed.
-		if idBefore(to, hi) && to.Epoch != span.epoch || idBefore(lo, below) && (below.Epoch != span.epoch || below.Round < span.base) ||
-			hi.Epoch == to.Epoch && idBefore(hi, to) && span.sealed != nil {
-			return suffixChunk{}, false, fmt.Errorf("%w: the recorded run (%d,%d)..(%d,%d) does not fit epoch %d's part (%d,%d)..(%d,%d)",
-				storage.ErrSuffixReplay, run.BelowEpoch, run.Below, run.ToEpoch, run.To, span.epoch, lo.Epoch, lo.Round, hi.Epoch, hi.Round)
+		// Every run was judged against authenticated ends. One that starts inside the part starts in its epoch, past its anchor: a crossing
+		// is only ever recorded after the part's own start. A run of the old epoch that reaches into its tail is on the committed chain
+		// through S_e, so it covers the part up to S_e and is clipped there (below); the tail beyond is not part of the range.
+		if idBefore(lo, below) && (below.Epoch != span.epoch || below.Round < span.base) {
+			return suffixChunk{}, false, &unfitRunError{pending: i == 1, err: fmt.Errorf("%w: the recorded run (%d,%d)..(%d,%d) does not fit "+
+				"epoch %d's part (%d,%d)..(%d,%d)", storage.ErrSuffixReplay, run.BelowEpoch, run.Below, run.ToEpoch, run.To, span.epoch,
+				lo.Epoch, lo.Round, hi.Epoch, hi.Round)}
 		}
 		if idBefore(hi, to) {
 			run.ToEpoch, run.To = hi.Epoch, hi.Round
@@ -491,7 +528,7 @@ func planSpan(span suffixSpan, runs []storage.SuffixSegment, size uint64) (suffi
 			run.BelowEpoch, run.Below = lo.Epoch, lo.Round
 		}
 		if top == nil || idBefore(storage.ObservationID{Epoch: top.ToEpoch, Round: top.To}, storage.ObservationID{Epoch: run.ToEpoch, Round: run.To}) {
-			top = &run
+			top, topIndex = &run, i
 		}
 	}
 	c := suffixChunk{epoch: span.epoch, end: span.end, atHead: span.atHead, sealed: span.sealed, base: span.base, after: span.after,
@@ -509,8 +546,8 @@ func planSpan(span suffixSpan, runs []storage.SuffixSegment, size uint64) (suffi
 	default:
 		if top.Below <= span.base {
 			// a run that reaches the anchor without the crossing recorded: it was not staged by this reconstruction
-			return suffixChunk{}, false, fmt.Errorf("%w: the recorded run (%d,%d)..(%d,%d) reaches epoch %d's anchor without its crossing",
-				storage.ErrSuffixReplay, top.BelowEpoch, top.Below, top.ToEpoch, top.To, span.epoch)
+			return suffixChunk{}, false, &unfitRunError{pending: topIndex == 1, err: fmt.Errorf("%w: the recorded run (%d,%d)..(%d,%d) "+
+				"reaches epoch %d's anchor without its crossing", storage.ErrSuffixReplay, top.BelowEpoch, top.Below, top.ToEpoch, top.To, span.epoch)}
 		}
 		c.end, c.atHead, c.sealed = top.Below, false, nil
 	}

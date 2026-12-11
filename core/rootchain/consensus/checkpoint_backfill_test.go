@@ -3,7 +3,9 @@ package consensus
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -760,10 +762,167 @@ func TestSuffixChunksCrossAnEpochAtItsSealedSnapshot(t *testing.T) {
 
 	_, _, err := planSuffixChunk(rng, nil, nil, 10)
 	require.ErrorIs(t, err, errCrossingUnverified, "without the activation the old epoch's end is not authenticated: nothing is planned")
-	_, _, err = planSuffixChunk(rng, cross, []storage.SuffixSegment{seg(2, 40, 2, 62)}, 10)
-	require.ErrorIs(t, err, storage.ErrSuffixReplay, "a run that ends in the old epoch's tail is not continued from")
 	_, _, err = planSuffixChunk(rng, cross, []storage.SuffixSegment{seg(2, 40, 2, 60), seg(3, 63, 3, 100)}, 10)
-	require.ErrorIs(t, err, storage.ErrSuffixReplay, "a run that reaches the anchor without its crossing is not continued from")
+	var unfit *unfitRunError
+	require.ErrorAs(t, err, &unfit, "a run that reaches the anchor without its crossing is not continued from: the worker drops it")
+	require.True(t, unfit.pending)
+	require.ErrorIs(t, err, storage.ErrSuffixReplay)
+}
+
+// Review round 5, P1: a head installed in the old epoch's tail is judged against itself, so a failed attempt can leave a run that ends past
+// S_e and does not reach the gap. Every ordering of that with the crossing has to be planned on - a run through S_e covers the old part up to
+// S_e, and a run wholly in the tail is not part of the range - and the planner must never refuse a state its own staging produced.
+func TestSuffixChunksContinueFromARunInTheOldEpochsTail(t *testing.T) {
+	cross := []suffixCrossing{{epoch: 2, sealed: 60, root: []byte{1}, anchor: 63}}
+	rng := suffixRange{fromEpoch: 2, from: 41, toEpoch: 3, to: 100}
+	seg := func(be, below, te, to uint64) storage.SuffixSegment {
+		return storage.SuffixSegment{BelowEpoch: be, Below: below, ToEpoch: te, To: to}
+	}
+	// the reviewer's probe: the head chunk [53,62] of a range that ended in the tail, then a range into epoch 3
+	c, more, err := planSuffixChunk(rng, cross, []storage.SuffixSegment{seg(2, 52, 2, 62)}, 10)
+	require.NoError(t, err)
+	require.True(t, more)
+	require.Equal(t, []uint64{2, 43, 52}, []uint64{c.epoch, c.from, c.end}, "the old part continues below the run, which covers it up to S_e")
+	require.Nil(t, c.sealed, "the chunk ends at the run's start, not at S_e")
+
+	c, more, err = planSuffixChunk(rng, cross, []storage.SuffixSegment{seg(2, 40, 2, 62)}, 10)
+	require.NoError(t, err)
+	require.True(t, more)
+	require.Equal(t, []uint64{3, 91, 100}, []uint64{c.epoch, c.from, c.end}, "a run from the gap through S_e covers the old part")
+	require.Equal(t, storage.ObservationID{Epoch: 2, Round: 60}, c.after)
+
+	c, more, err = planSuffixChunk(rng, cross, []storage.SuffixSegment{seg(2, 40, 2, 55), seg(2, 61, 2, 62)}, 10)
+	require.NoError(t, err)
+	require.True(t, more)
+	require.Equal(t, []uint64{2, 56, 60}, []uint64{c.epoch, c.from, c.end}, "a pending run wholly in the tail is not part of the range")
+	require.NotNil(t, c.sealed)
+}
+
+// replayRun is a run of committed observations of one epoch, rounds [from, to], each the child of the round before: what a source answers
+// for a chunk when no round in it is a timeout.
+func replayRun(epoch, from, to uint64) []storage.ObservationInput {
+	var out []storage.ObservationInput
+	for round := from; round <= to; round++ {
+		out = append(out, storage.ObservationInput{RootEpoch: epoch, RootRound: round, ParentRound: round - 1,
+			BlockHash: [32]byte{byte(round), byte(epoch)}, StateRoot: [32]byte{byte(round), byte(epoch), 0xaa}})
+	}
+	return out
+}
+
+// planToTheEnd runs the worker's loop over a real store with a source that answers every chunk with the committed chain: plan, stage what
+// the judge would accept, plan again. A plan that cannot continue drops the unfit run, as the worker does. It returns the record once the
+// plan says the range is covered, with how many runs it dropped, and fails if it never does.
+func planToTheEnd(t *testing.T, db storage.BoltDB, rng suffixRange, cross []suffixCrossing) (*storage.SuffixReplay, int) {
+	t.Helper()
+	dropped := 0
+	for range 100 {
+		rec, err := db.SuffixReplay()
+		require.NoError(t, err)
+		var runs []storage.SuffixSegment
+		if rec != nil {
+			runs = append(runs, storage.SuffixSegment{BelowEpoch: rec.BelowEpoch, Below: rec.Below, ToEpoch: rec.ToEpoch, To: rec.To})
+			if rec.Pending != nil {
+				runs = append(runs, *rec.Pending)
+			}
+		}
+		c, more, err := planSuffixChunk(rng, cross, runs, 10)
+		var unfit *unfitRunError
+		if errors.As(err, &unfit) {
+			require.NoError(t, db.DiscardSuffixRun(unfit.pending))
+			dropped++
+			continue
+		}
+		require.NoError(t, err)
+		if !more {
+			return rec, dropped
+		}
+		set := replayRun(c.epoch, c.from, c.end)
+		after := storage.ObservationID{Epoch: c.epoch, Round: c.from - 1}
+		if c.from-1 == c.base {
+			after = c.after
+		}
+		_, err = db.StageSuffixReplay(after.Epoch, after.Round, c.epoch, c.end, set)
+		require.NoError(t, err, "staging the chunk %d [%d,%d] after (%d,%d)", c.epoch, c.from, c.end, after.Epoch, after.Round)
+	}
+	t.Fatal("the plan never covered the range")
+	return nil, dropped
+}
+
+// The safety net: a record this code does not write (a run at an entered epoch's anchor without its crossing) is dropped and the range is
+// planned again, so even a state the plan cannot continue from has a way forward.
+func TestSuffixReconstructionDropsARunItCannotContinue(t *testing.T) {
+	cross := []suffixCrossing{{epoch: 2, sealed: 60, root: []byte{1}, anchor: 63}}
+	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.StageSuffixReplay(2, 40, 2, 60, replayRun(2, 41, 60))
+	require.NoError(t, err)
+	_, err = db.StageSuffixReplay(3, 63, 3, 100, replayRun(3, 64, 100))
+	require.NoError(t, err, "a single-epoch run from the anchor, which a crossing range never records")
+	rec, dropped := planToTheEnd(t, db, suffixRange{fromEpoch: 2, from: 61, toEpoch: 3, to: 100}, cross)
+	require.Equal(t, 1, dropped)
+	require.Equal(t, []uint64{2, 40, 3, 100}, []uint64{rec.BelowEpoch, rec.Below, rec.ToEpoch, rec.To})
+}
+
+// The same orderings over a real store, through to the covered range: every one ends in one run from the range's start into epoch 3, with
+// epoch 2's tail recorded. Before the fix the first ordering was refused on every install and retry, and only a re-import cleared it.
+func TestSuffixReconstructionRecoversFromEveryTailOrdering(t *testing.T) {
+	cross := []suffixCrossing{{epoch: 2, sealed: 60, root: []byte{1}, anchor: 63}}
+	for name, tc := range map[string]struct {
+		before func(t *testing.T, db storage.BoltDB) // what earlier attempts staged
+		rng    suffixRange
+		below  uint64 // the run the range ends in starts after this round of epoch 2
+		tail   storage.UnverifiedReplay
+	}{
+		"a failed attempt left an unjoined run ending in the tail": {
+			before: func(t *testing.T, db storage.BoltDB) {
+				_, err := db.StageSuffixReplay(2, 52, 2, 62, replayRun(2, 53, 62))
+				require.NoError(t, err)
+			},
+			rng: suffixRange{fromEpoch: 2, from: 41, toEpoch: 3, to: 100}, below: 40,
+			tail: storage.UnverifiedReplay{FromEpoch: 2, FromRound: 61, ToEpoch: 2, ToRound: 63},
+		},
+		"a pending run lies wholly in the tail": {
+			before: func(t *testing.T, db storage.BoltDB) {
+				_, err := db.StageSuffixReplay(2, 40, 2, 55, replayRun(2, 41, 55))
+				require.NoError(t, err)
+				_, err = db.StageSuffixReplay(2, 61, 2, 62, replayRun(2, 62, 62))
+				require.NoError(t, err)
+			},
+			rng: suffixRange{fromEpoch: 2, from: 56, toEpoch: 3, to: 100}, below: 40,
+			tail: storage.UnverifiedReplay{FromEpoch: 2, FromRound: 61, ToEpoch: 2, ToRound: 63},
+		},
+		"the attempt failed after the crossing started": {
+			before: func(t *testing.T, db storage.BoltDB) {
+				_, err := db.StageSuffixReplay(2, 40, 2, 60, replayRun(2, 41, 60))
+				require.NoError(t, err)
+				_, err = db.StageSuffixReplay(3, 89, 3, 100, replayRun(3, 90, 100))
+				require.NoError(t, err)
+			},
+			rng: suffixRange{fromEpoch: 2, from: 61, toEpoch: 3, to: 120}, below: 40,
+			tail: storage.UnverifiedReplay{FromEpoch: 2, FromRound: 61, ToEpoch: 2, ToRound: 63},
+		},
+		"the gap's run ended in the tail before the crossing": {
+			before: func(t *testing.T, db storage.BoltDB) {
+				_, err := db.StageSuffixReplay(2, 40, 2, 62, replayRun(2, 41, 62))
+				require.NoError(t, err)
+			},
+			rng: suffixRange{fromEpoch: 2, from: 63, toEpoch: 3, to: 100}, below: 40,
+			tail: storage.UnverifiedReplay{FromEpoch: 2, FromRound: 63, ToEpoch: 2, ToRound: 63},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			tc.before(t, db)
+			rec, dropped := planToTheEnd(t, db, tc.rng, cross)
+			require.Zero(t, dropped, "a run this reconstruction staged is continued from, never dropped")
+			require.NotNil(t, rec)
+			require.Equal(t, []uint64{2, tc.below, 3, tc.rng.to}, []uint64{rec.BelowEpoch, rec.Below, rec.ToEpoch, rec.To}, "one run into epoch 3")
+			require.Contains(t, rec.Tails, tc.tail)
+		})
+	}
 }
 
 // suffixTampered answers with the cluster's own export, altered: the follower must refuse every alteration that would make the set something

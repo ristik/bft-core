@@ -227,6 +227,46 @@ func readSuffixReplay(meta *bbolt.Bucket) (*SuffixReplay, error) {
 	return &out, nil
 }
 
+// DiscardSuffixRun drops one run of the record: the pending run, or the main one (the pending run, when there is one, takes its place). The
+// observations stay staged: staging them again is idempotent, and only the claim that they reconstruct a run goes. A reconstruction does this
+// with a run its plan cannot continue from, so that no recorded state blocks it for good; the observer's reach shrinks to what the record
+// still covers, which only holds it back.
+func (db BoltDB) DiscardSuffixRun(pending bool) error {
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("metadata bucket not found")
+		}
+		rec, err := readSuffixReplay(meta)
+		if err != nil || rec == nil {
+			return err
+		}
+		switch {
+		case pending:
+			rec.Pending = nil
+		case rec.Pending != nil:
+			p := *rec.Pending
+			rec.BelowEpoch, rec.Below, rec.ToEpoch, rec.To, rec.Pending = p.BelowEpoch, p.Below, p.ToEpoch, p.To, nil
+		default:
+			return meta.Delete(keySuffixReplay)
+		}
+		raw, err := basetypes.Cbor.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		return meta.Put(keySuffixReplay, raw)
+	})
+}
+
+// DiscardSuffixRun drops one run of the store's record, when the store keeps one.
+func (x *BlockStore) DiscardSuffixRun(pending bool) error {
+	store, ok := x.storage.(interface{ DiscardSuffixRun(bool) error })
+	if !ok {
+		return nil
+	}
+	return store.DiscardSuffixRun(pending)
+}
+
 // SuffixReplay reads the reconstruction this store staged, if it staged one.
 func (db BoltDB) SuffixReplay() (*SuffixReplay, error) {
 	var out *SuffixReplay
