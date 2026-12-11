@@ -271,24 +271,86 @@ func TestSuffixReplayContinuesWhereTheRecordEnds(t *testing.T) {
 	require.Equal(t, "complete", store.SuffixBackfill().State)
 }
 
-// A reconstruction never crosses an epoch: the old epoch's outgoing tail after its sealed snapshot has no end the follower authenticates, so
-// a run that spans the switch is refused before anything is written, and the record stays where it was.
-func TestSuffixReplayDoesNotCrossAnEpochBoundary(t *testing.T) {
-	db, store := suffixStore(t, 40, 44)
-	_, err := db.StageSuffixReplay(2, 40, 2, 44, replaySet(2, 41, 44))
-	require.NoError(t, err)
-	ackThrough(t, db, 44)
-	require.True(t, store.SuffixBackfill().Complete())
+// epochGapStore is suffixStore with the gap's epoch recorded, as a follower records it from the head it stood at: the observer's reach is
+// then gated on the reconstructed run (observationReachTx).
+func epochGapStore(t *testing.T, belowEpoch, below, round uint64) (BoltDB, *BlockStore) {
+	t.Helper()
+	db, store := suffixStore(t, 0, 0)
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return mergeReplayGapTx(tx, belowEpoch, below, round) }))
+	return db, store
+}
 
-	_, err = db.RecordCheckpointReplayGap(44, 48)
-	require.NoError(t, err)
-	set := append(replaySet(2, 45, 46), observation(3, 47), observation(3, 48))
-	_, err = db.StageSuffixReplay(2, 44, 3, 48, set)
-	require.ErrorIs(t, err, ErrSuffixReplay)
+// A run that crosses an epoch switch continues from a position of the old epoch: its sealed snapshot S_e (here round 50; epoch 3 is anchored
+// at 53, so its first block is the child of 53 and 51..53 is epoch 2's tail). The store records it only when the observer has accounted for
+// that position - consumed it, or holds it queued - so the observer never enters the new epoch without having seen the end of the old one.
+// The tail is reported as frozen once the observer has consumed S_e; until then it is inside the gap, which keeps the duty backfilling.
+func TestSuffixReplayCrossesAnEpochOnlyFromAnAccountedPosition(t *testing.T) {
+	db, store := epochGapStore(t, 2, 40, 70)
+	crossing := replaySet(3, 54, 70)
+
+	_, err := db.StageSuffixReplay(2, 50, 3, 70, crossing)
+	require.ErrorIs(t, err, ErrSuffixReplay, "S_e is neither consumed nor queued: the crossing is refused")
 	replay, err := store.SuffixReplay()
 	require.NoError(t, err)
-	require.Equal(t, []uint64{2, 40, 2, 44}, []uint64{replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To})
-	require.Nil(t, replay.Pending)
+	require.Nil(t, replay, "nothing of the refused run is recorded")
+
+	_, err = db.StageSuffixReplay(2, 40, 2, 50, replaySet(2, 41, 50))
+	require.NoError(t, err)
+	_, err = db.StageSuffixReplay(2, 50, 3, 70, crossing)
+	require.NoError(t, err, "S_e is queued: the observer consumes it before anything of epoch 3")
+	replay, err = store.SuffixReplay()
+	require.NoError(t, err)
+	require.Equal(t, []uint64{2, 40, 3, 70}, []uint64{replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To}, "one run across the switch")
+	tail := UnverifiedReplay{FromEpoch: 2, FromRound: 51, ToEpoch: 2, ToRound: 53}
+	require.Equal(t, []UnverifiedReplay{tail}, replay.Tails)
+
+	pending, _, err := db.PendingObservations(64)
+	require.NoError(t, err)
+	require.Len(t, pending, 10+17, "epoch 2's part and epoch 3's, and nothing of the tail")
+	status, err := store.ReplayStatus(64)
+	require.NoError(t, err)
+	require.Empty(t, status.FrozenTails, "S_e is not consumed yet: the tail is not frozen")
+	require.False(t, store.SuffixBackfill().Complete())
+
+	ackThrough(t, db, 50)
+	status, err = store.ReplayStatus(64)
+	require.NoError(t, err)
+	require.Equal(t, []UnverifiedReplay{tail}, status.FrozenTails, "S_e consumed: the tail after it is frozen")
+	require.False(t, store.SuffixBackfill().Complete(), "epoch 3's part is still owed")
+	ackThrough(t, db, 70)
+	require.True(t, store.SuffixBackfill().Complete())
+
+	_, err = db.StageSuffixReplay(2, 50, 3, 70, crossing)
+	require.NoError(t, err, "restaging a recorded crossing is idempotent")
+
+	// a set whose first block is not past the position it claims to continue from, or that skips an epoch, is not a crossing
+	_, err = db.StageSuffixReplay(2, 60, 3, 70, crossing)
+	require.ErrorIs(t, err, ErrSuffixReplay)
+	_, err = db.StageSuffixReplay(1, 50, 3, 70, crossing)
+	require.ErrorIs(t, err, ErrSuffixReplay)
+}
+
+// A range that starts at or past S_e crosses from its own start: the position the follower stood at. It is accounted for only when the
+// observer has consumed it (or holds it queued); a cursor in an earlier position is not enough.
+func TestSuffixReplayCrossesFromTheRangeStartOnlyWhenConsumed(t *testing.T) {
+	db, store := epochGapStore(t, 2, 52, 70)
+	crossing := replaySet(3, 54, 70)
+	_, err := db.StageSuffixReplay(2, 52, 3, 70, crossing)
+	require.ErrorIs(t, err, ErrSuffixReplay, "the observer has not seen round 52")
+
+	_, err = db.StageObservations([]ObservationInput{observation(2, 51), observation(2, 52)})
+	require.NoError(t, err)
+	ackThrough(t, db, 51)
+	_, err = db.StageSuffixReplay(2, 52, 3, 70, crossing)
+	require.NoError(t, err, "round 52 is queued: it is consumed before epoch 3")
+	replay, err := store.SuffixReplay()
+	require.NoError(t, err)
+	require.Equal(t, []UnverifiedReplay{{FromEpoch: 2, FromRound: 53, ToEpoch: 2, ToRound: 53}}, replay.Tails)
+	ackThrough(t, db, 70)
+	require.True(t, store.SuffixBackfill().Complete())
+	status, err := store.ReplayStatus(64)
+	require.NoError(t, err)
+	require.Len(t, status.FrozenTails, 1)
 }
 
 // A run that does not continue the covered range is kept apart, as the pending run: it is staged but not reachable, and the gap stays

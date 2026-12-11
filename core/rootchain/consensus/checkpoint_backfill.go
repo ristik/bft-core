@@ -1,12 +1,14 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -142,6 +144,67 @@ type backfillItem struct {
 	rng    suffixRange
 	want   storage.ObservationInput
 	target storage.ObservationProofTarget
+	// crossings are the epoch switches the range crosses, one per old epoch from rng.fromEpoch up to rng.toEpoch-1, in order: each old epoch's
+	// sealed snapshot S_e and the next epoch's anchor, from the follower's own verified activation.
+	crossings []suffixCrossing
+}
+
+// suffixCrossing is one epoch switch a reconstruction crosses, as the follower's verified history authenticates it: the old epoch's sealed
+// snapshot (the committed block of the handoff's commit seal, whose root the activation proved) and the anchor the next epoch's tree is
+// rooted at (its start - 1). The old epoch's run ends exactly at sealed, the next epoch's run starts at the anchor's child, and the rounds
+// between are the old epoch's outgoing tail: empty handoff-suffix blocks that repeat the sealed snapshot's shard state.
+type suffixCrossing struct {
+	epoch  uint64 // the old epoch
+	sealed uint64 // its sealed snapshot's round, S_e
+	root   []byte // the sealed snapshot's root, which the certificate of the observation at S_e has to certify
+	anchor uint64 // the next epoch's anchor slot, Start(e+1)-1
+}
+
+// errCrossingUnverified is the refusal of a range that crosses into an epoch whose activation this root has not verified: the old epoch's end
+// is not authenticated, so nothing of the range is reconstructed and the duty stays backfilling until the activation is held.
+var errCrossingUnverified = errors.New("the activation of an epoch the range crosses into is not verified here")
+
+// suffixCrossings resolves every epoch switch the range crosses from the follower's verified activations. It refuses, rather than guesses,
+// when one of them is not held: a range whose old epoch end is not authenticated stays owed.
+func (x *ConsensusManager) suffixCrossings(rng suffixRange) ([]suffixCrossing, error) {
+	if rng.toEpoch < rng.fromEpoch {
+		return nil, fmt.Errorf("%w: the range %s runs backwards", storage.ErrSuffixReplay, rng)
+	}
+	lookup := x.q3Activated
+	x.backfillMu.Lock()
+	if x.backfillActivation != nil {
+		lookup = x.backfillActivation
+	}
+	x.backfillMu.Unlock()
+	var out []suffixCrossing
+	for e := rng.fromEpoch; e < rng.toEpoch; e++ {
+		entry, ok := lookup(e + 1)
+		if !ok {
+			return nil, fmt.Errorf("%w: epoch %d", errCrossingUnverified, e+1)
+		}
+		v, g, ok := entry.Handoff()
+		if !ok || v.Epoch != e || g.Epoch != e+1 || entry.Epoch() != e+1 || g.Start != entry.Start() || v.CommitSealRound == 0 ||
+			g.Start <= v.CommitSealRound || len(v.Root) == 0 {
+			return nil, fmt.Errorf("%w: the verified activation of epoch %d names no sealed end of epoch %d", errCrossingUnverified, e+1, e)
+		}
+		out = append(out, suffixCrossing{epoch: e, sealed: v.CommitSealRound, root: slices.Clone(v.Root), anchor: g.Start - 1})
+	}
+	return out, nil
+}
+
+// q3Activated is the verified history's activation of an epoch, when this root holds the history.
+func (x *ConsensusManager) q3Activated(epoch uint64) (q3format.Entry, bool) {
+	if x.q3 == nil {
+		return q3format.Entry{}, false
+	}
+	return x.q3.Activated(epoch)
+}
+
+// setBackfillActivation replaces the activation lookup of the reconstruction (a test's withheld activation); nil restores the verified history.
+func (x *ConsensusManager) setBackfillActivation(f func(epoch uint64) (q3format.Entry, bool)) {
+	x.backfillMu.Lock()
+	x.backfillActivation = f
+	x.backfillMu.Unlock()
 }
 
 // backfillChunk is how many rounds one export may cover. It is the replay's own bound (storage.MaxReplayInputs): the export refuses more, so
@@ -170,6 +233,9 @@ func (x *ConsensusManager) requestBackfill(belowEpoch, below uint64, head *abdrc
 		return
 	}
 	item, err := x.backfillItem(rng, head)
+	if err == nil {
+		item.crossings, err = x.suffixCrossings(rng)
+	}
 	if err != nil {
 		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks: %v", rng.from, rng.to, err), err)
 		return
@@ -281,7 +347,7 @@ func (x *ConsensusManager) stageFromSource(ctx context.Context, source SuffixSou
 		if err != nil {
 			return err
 		}
-		below, err := x.judgeSuffixReplay(set, c, item.want, item.target)
+		after, err := x.judgeSuffixReplay(set, c, item.want, item.target)
 		if err != nil {
 			return err
 		}
@@ -291,30 +357,82 @@ func (x *ConsensusManager) stageFromSource(ctx context.Context, source SuffixSou
 		if epoch, round := store.CommittedPosition(); c.epoch > epoch || (c.epoch == epoch && c.end > round) {
 			return fmt.Errorf("%w: the range ends at (%d,%d), past the committed (%d,%d)", storage.ErrSuffixReplay, c.epoch, c.end, epoch, round)
 		}
-		staged, err := store.StageSuffixReplay(c.epoch, below, c.epoch, c.end, set.Inputs)
+		staged, err := store.StageSuffixReplay(after.Epoch, after.Round, c.epoch, c.end, set.Inputs)
 		if err != nil {
 			return fmt.Errorf("staging the replay: %w", err)
 		}
-		x.log.InfoContext(ctx, "reconstructed the rounds a peer's commit QC carried this root over",
-			"epoch", c.epoch, "after", below, "to", c.end, "observations", staged, "source", sourceName(source), "atHead", c.atHead)
+		x.log.InfoContext(ctx, "reconstructed the rounds a peer's commit QC carried this root over", "epoch", c.epoch, "afterEpoch", after.Epoch,
+			"after", after.Round, "to", c.end, "observations", staged, "source", sourceName(source), "atHead", c.atHead, "sealed", c.sealed != nil)
 	}
 }
 
 // suffixChunk is one export request of a reconstruction: the rounds [from, end] of one epoch. end is an authenticated committed position -
-// the installed head, or the certified parent of the lowest observation of a run already staged - and the chunk has to contain it. below,
-// when set, is the round the chunk continues from (the bottom of the range, or the end of the run below it), which its first observation has
-// to be the certified child of.
+// the installed head, the sealed snapshot S_e of an old epoch the range crosses, or the certified parent of the lowest observation of a run
+// already staged - and the chunk has to contain it. below, when set, is the round the chunk's first observation has to be the certified
+// child of: the bottom of its epoch's part of the range, or the end of the run below it.
 type suffixChunk struct {
 	epoch, from, end uint64
 	below            *uint64
 	atHead           bool
+	// sealed is the crossing whose sealed snapshot end is: the old epoch's run ends there exactly, certified by its own QC.
+	sealed *suffixCrossing
+	// base is the round the epoch's part of the range continues from: the range's start in its first epoch, the anchor in an entered one.
+	// after is the position a run that reaches base is recorded after: the range's start, or the end of the old epoch's part (S_e, or the
+	// range's start when that is at or past S_e). entering is the crossing into this epoch, nil in the range's first epoch.
+	base     uint64
+	after    storage.ObservationID
+	entering *suffixCrossing
 }
 
-// chunk names the next chunk of the item's range from what the store's record covers, and whether there is one. A range deeper than one
-// export is reconstructed from the head down, so that each chunk is judged against an end the chunk above it proved: a chunk that ended
-// where a source chose would let it end on a certified block the chain never committed, and nothing below could tell. A range that crosses
-// an epoch switch is not reconstructed: the old epoch's outgoing tail after its sealed snapshot has no end this root authenticates, and the
-// duty stays backfilling on it.
+// suffixSpan is one epoch's part of a range: (after, (epoch, end)], continued from round base of the epoch.
+type suffixSpan struct {
+	epoch, base, end uint64
+	after            storage.ObservationID
+	atHead           bool
+	sealed, entering *suffixCrossing
+}
+
+// suffixSpans splits a range into its epochs' parts. The first epoch's part starts after the range's start and ends at its sealed snapshot
+// (or the head, when the range does not cross); an entered epoch's part starts at its anchor and is recorded after the part below it, so
+// the parts chain into one run; the last ends at the head. A range that starts at or past its first epoch's sealed snapshot has nothing of
+// that epoch to reconstruct: the next part continues from the range's start, and the rest of that epoch is its tail.
+func suffixSpans(rng suffixRange, crossings []suffixCrossing) ([]suffixSpan, error) {
+	if rng.from == 0 || rng.toEpoch < rng.fromEpoch || len(crossings) != int(rng.toEpoch-rng.fromEpoch) {
+		return nil, fmt.Errorf("%w: the range %s and its %d crossings do not match", errCrossingUnverified, rng, len(crossings))
+	}
+	after := storage.ObservationID{Epoch: rng.fromEpoch, Round: rng.from - 1}
+	base := rng.from - 1
+	var entering *suffixCrossing
+	var out []suffixSpan
+	for e := rng.fromEpoch; e <= rng.toEpoch; e++ {
+		span := suffixSpan{epoch: e, base: base, after: after, entering: entering, end: rng.to, atHead: e == rng.toEpoch}
+		if !span.atHead {
+			c := crossings[e-rng.fromEpoch]
+			if c.epoch != e || c.anchor < c.sealed {
+				return nil, fmt.Errorf("%w: the crossing out of epoch %d is not in order", errCrossingUnverified, e)
+			}
+			span.sealed, span.end = &c, c.sealed
+			entering, base = &c, c.anchor
+		}
+		switch {
+		case span.end > span.base:
+			out = append(out, span)
+			after = storage.ObservationID{Epoch: e, Round: span.end}
+		case e == rng.fromEpoch && !span.atHead:
+			// the range starts at or past the sealed snapshot: the next epoch's part continues from the range's start
+		default:
+			return nil, fmt.Errorf("%w: epoch %d's part of %s ends at round %d, at or before round %d it continues from", storage.ErrSuffixReplay,
+				e, rng, span.end, span.base)
+		}
+	}
+	return out, nil
+}
+
+// chunk names the next chunk of the item's range from what the store's record covers, and whether there is one. The range is reconstructed
+// one epoch's part at a time, the lowest first, so the old epoch's sealed snapshot is staged (or already consumed) when the run that enters
+// the next epoch from it is recorded. Within a part, a range deeper than one export is reconstructed from the part's authenticated end down,
+// so that each chunk is judged against an end the chunk above it proved: a chunk that ended where a source chose would let it end on a
+// certified block the chain never committed, and nothing below could tell.
 func (item backfillItem) chunk(store *storage.BlockStore) (suffixChunk, bool, error) {
 	var runs []storage.SuffixSegment
 	if rec, err := store.SuffixReplay(); err == nil && rec != nil {
@@ -323,51 +441,88 @@ func (item backfillItem) chunk(store *storage.BlockStore) (suffixChunk, bool, er
 			runs = append(runs, *rec.Pending)
 		}
 	}
-	return planSuffixChunk(item.rng, runs, backfillChunk)
+	return planSuffixChunk(item.rng, item.crossings, runs, backfillChunk)
 }
 
-// planSuffixChunk is chunk's decision, from the range still owed and the runs the record holds: the highest run inside the range is extended
-// up to the head when the head is within one chunk of it, and otherwise the next chunk ends at the head (a new run) or, once a run reaches the
-// head, exactly at that run's start, which its first observation's certificate proved committed.
-func planSuffixChunk(rng suffixRange, runs []storage.SuffixSegment, size uint64) (suffixChunk, bool, error) {
-	if rng.fromEpoch != rng.toEpoch {
-		return suffixChunk{}, false, fmt.Errorf("%w: the range %s crosses an epoch switch, whose outgoing tail has no authenticated end here",
-			storage.ErrSuffixReplay, rng)
+// planSuffixChunk is chunk's decision, from the range still owed, the crossings it spans and the runs the record holds. In the lowest epoch
+// part the runs do not cover yet, the highest run inside the part is extended up to the part's end when that is within one chunk of it, and
+// otherwise the next chunk ends at the part's end (a new run) or, once a run reaches the end, exactly at that run's start, which its first
+// observation's certificate proved committed.
+func planSuffixChunk(rng suffixRange, crossings []suffixCrossing, runs []storage.SuffixSegment, size uint64) (suffixChunk, bool, error) {
+	spans, err := suffixSpans(rng, crossings)
+	if err != nil {
+		return suffixChunk{}, false, err
 	}
-	epoch, base, head := rng.toEpoch, rng.from-1, rng.to
+	for _, span := range spans {
+		c, more, err := planSpan(span, runs, size)
+		if err != nil || more {
+			return c, more, err
+		}
+	}
+	return suffixChunk{}, false, nil
+}
+
+// planSpan plans one epoch's part: no chunk when a run already covers it.
+func planSpan(span suffixSpan, runs []storage.SuffixSegment, size uint64) (suffixChunk, bool, error) {
+	lo, hi := span.after, storage.ObservationID{Epoch: span.epoch, Round: span.end}
 	var top *storage.SuffixSegment
 	for i := range runs {
 		run := runs[i]
-		if run.BelowEpoch != epoch || run.ToEpoch != epoch || run.To <= base || run.To > head {
-			continue
+		below, to := storage.ObservationID{Epoch: run.BelowEpoch, Round: run.Below}, storage.ObservationID{Epoch: run.ToEpoch, Round: run.To}
+		if !idBefore(below, hi) || !idBefore(lo, to) {
+			continue // the run does not reach into the part
 		}
-		if top == nil || run.To > top.To {
+		// Every run was judged against authenticated ends: one that ends in the part ends in its epoch (never in the old epoch's tail), and
+		// one that starts inside the part starts in its epoch. A record that says otherwise is not continued from, and the range stays owed.
+		if idBefore(to, hi) && to.Epoch != span.epoch || idBefore(lo, below) && (below.Epoch != span.epoch || below.Round < span.base) ||
+			hi.Epoch == to.Epoch && idBefore(hi, to) && span.sealed != nil {
+			return suffixChunk{}, false, fmt.Errorf("%w: the recorded run (%d,%d)..(%d,%d) does not fit epoch %d's part (%d,%d)..(%d,%d)",
+				storage.ErrSuffixReplay, run.BelowEpoch, run.Below, run.ToEpoch, run.To, span.epoch, lo.Epoch, lo.Round, hi.Epoch, hi.Round)
+		}
+		if idBefore(hi, to) {
+			run.ToEpoch, run.To = hi.Epoch, hi.Round
+		}
+		if idBefore(below, lo) {
+			run.BelowEpoch, run.Below = lo.Epoch, lo.Round
+		}
+		if top == nil || idBefore(storage.ObservationID{Epoch: top.ToEpoch, Round: top.To}, storage.ObservationID{Epoch: run.ToEpoch, Round: run.To}) {
 			top = &run
 		}
 	}
-	c := suffixChunk{epoch: epoch, end: head, atHead: true}
+	c := suffixChunk{epoch: span.epoch, end: span.end, atHead: span.atHead, sealed: span.sealed, base: span.base, after: span.after,
+		entering: span.entering}
 	switch {
 	case top == nil:
-	case top.To < head:
-		if head-top.To <= size {
+	case top.To < span.end:
+		if span.end-top.To <= size {
 			below := top.To
 			c.from, c.below = top.To+1, &below
 			return c, true, nil
 		}
-	case top.Below <= base:
+	case top.BelowEpoch == lo.Epoch && top.Below == lo.Round:
 		return suffixChunk{}, false, nil
 	default:
-		c.end, c.atHead = top.Below, false
+		if top.Below <= span.base {
+			// a run that reaches the anchor without the crossing recorded: it was not staged by this reconstruction
+			return suffixChunk{}, false, fmt.Errorf("%w: the recorded run (%d,%d)..(%d,%d) reaches epoch %d's anchor without its crossing",
+				storage.ErrSuffixReplay, top.BelowEpoch, top.Below, top.ToEpoch, top.To, span.epoch)
+		}
+		c.end, c.atHead, c.sealed = top.Below, false, nil
 	}
-	c.from = base + 1
+	c.from = span.base + 1
 	if c.end >= size && c.end-size+1 > c.from {
 		c.from = c.end - size + 1
 	}
-	if c.from == base+1 {
-		below := base
+	if c.from == span.base+1 {
+		below := span.base
 		c.below = &below
 	}
 	return c, true, nil
+}
+
+// idBefore reports whether position a is strictly before b, by epoch and round.
+func idBefore(a, b storage.ObservationID) bool {
+	return a.Epoch < b.Epoch || (a.Epoch == b.Epoch && a.Round < b.Round)
 }
 
 // failBackfill reports a failed attempt and schedules the next one.
@@ -377,51 +532,76 @@ func (x *ConsensusManager) failBackfill(detail string, err error) {
 	x.log.WarnContext(context.Background(), "the rounds a peer's commit QC carried this root over are not reconstructed", "error", err)
 }
 
-// judgeSuffixReplay holds a source's set to the chunk it was asked for and returns the round the set continues from. The set is the committed
-// chain over the chunk (storage.JudgeReplayRange): every observation's position, parent and time are certified by its own root block's QC,
-// its shard state is the observed shard's leaf of that block's unicity tree, the parent links run unbroken from the chunk's continuation
-// round (or from below its first requested round, where the chunk does not reach the bottom of the range) to exactly the chunk's
-// authenticated end, and at the head the last observation is the head's own certified shard state.
+// judgeSuffixReplay holds a source's set to the chunk it was asked for and returns the position the set continues from, which is what the run
+// is recorded after. The set is the committed chain over the chunk (storage.JudgeReplayRange): every observation's position, parent and time
+// are certified by its own root block's QC, its shard state is the observed shard's leaf of that block's unicity tree, the parent links run
+// unbroken from the chunk's continuation round (or from below its first requested round, where the chunk does not reach the bottom of its
+// epoch's part) to exactly the chunk's authenticated end. At the head the last observation is the head's own certified shard state; at an
+// old epoch's sealed snapshot it is certified by the snapshot's own QC, whose root is the one the follower's verified activation proved. A set
+// that reaches the bottom of an entered epoch starts at the child of that epoch's anchor and is recorded after the old epoch's sealed end:
+// the rounds between are that epoch's outgoing tail.
 func (x *ConsensusManager) judgeSuffixReplay(set storage.ReplayInputs, c suffixChunk, head storage.ObservationInput,
 	target storage.ObservationProofTarget,
-) (uint64, error) {
+) (storage.ObservationID, error) {
+	var after storage.ObservationID
 	if err := set.Validate(); err != nil {
-		return 0, err
+		return after, err
 	}
 	first, last := set.Inputs[0], set.Inputs[len(set.Inputs)-1]
 	if first.RootEpoch != c.epoch || last.RootEpoch != c.epoch || first.RootRound < c.from || last.RootRound != c.end {
-		return 0, fmt.Errorf("%w: the set covers (%d,%d)..(%d,%d), the chunk is rounds [%d,%d] of epoch %d", storage.ErrSuffixReplay,
+		return after, fmt.Errorf("%w: the set covers (%d,%d)..(%d,%d), the chunk is rounds [%d,%d] of epoch %d", storage.ErrSuffixReplay,
 			first.RootEpoch, first.RootRound, last.RootEpoch, last.RootRound, c.from, c.end, c.epoch)
 	}
-	below := first.ParentRound
 	rng := storage.ReplayRange{Starts: map[uint64]uint64{}, Ends: map[uint64]storage.SegmentEnd{c.epoch: {Round: c.end}}, Final: c.epoch,
 		Target: &target}
-	if c.below != nil {
-		rng.Below = &storage.ObservationID{Epoch: c.epoch, Round: *c.below}
-		below = *c.below
-	} else if first.ParentRound >= c.from {
-		// The first committed block of the requested rounds is the child of a round below them: a set whose first observation's parent is
-		// inside the rounds stops short of them.
-		return 0, fmt.Errorf("%w: the set starts at (%d,%d), the child of round %d, inside the requested rounds [%d,%d]", storage.ErrSuffixReplay,
-			first.RootEpoch, first.RootRound, first.ParentRound, c.from, c.end)
+	switch {
+	case first.ParentRound == c.base && (c.below == nil || *c.below == c.base):
+		// the bottom of the epoch's part: the set continues from the part's start, across the old epoch's tail when the part is entered
+		after = c.after
+		rng.Below = &after
+		if c.entering != nil && after.Epoch != c.epoch {
+			rng.Ends[after.Epoch] = storage.SegmentEnd{Round: c.entering.sealed}
+			rng.Starts[c.epoch] = c.entering.anchor + 1
+		}
+	case c.below != nil:
+		if first.ParentRound != *c.below {
+			return after, fmt.Errorf("%w: the set continues from round %d, the chunk from round %d", storage.ErrSuffixReplay, first.ParentRound, *c.below)
+		}
+		after = storage.ObservationID{Epoch: c.epoch, Round: *c.below}
+		rng.Below = &after
+	case first.ParentRound > c.base && first.ParentRound < c.from:
+		// The first committed block of the requested rounds is the child of a round below them and above the part's start: the run is
+		// recorded after that round, which the chunk below it has to end at.
+		after = storage.ObservationID{Epoch: c.epoch, Round: first.ParentRound}
+	default:
+		return after, fmt.Errorf("%w: the set starts at (%d,%d), the child of round %d, outside rounds (%d,%d) the chunk may continue from",
+			storage.ErrSuffixReplay, first.RootEpoch, first.RootRound, first.ParentRound, c.base, c.from)
 	}
 	if x.trustBaseStore == nil {
-		return 0, fmt.Errorf("%w: no trust base store to verify the observations' certificates", storage.ErrObservationUnproven)
+		return after, fmt.Errorf("%w: no trust base store to verify the observations' certificates", storage.ErrObservationUnproven)
 	}
 	verify := func(qc *drctypes.QuorumCert) error { return qc.VerifyWith(x.trustBaseStore) }
 	accepted, gaps, err := storage.JudgeReplayRange(set.Inputs, verify, rng)
 	if err != nil {
-		return 0, err
+		return after, err
 	}
-	if len(gaps) != 0 || len(accepted) != len(set.Inputs) {
-		return 0, fmt.Errorf("%w: the set leaves part of the chunk unproved", storage.ErrSuffixReplay)
+	if len(accepted) != len(set.Inputs) {
+		return after, fmt.Errorf("%w: the set leaves part of the chunk unproved", storage.ErrSuffixReplay)
+	}
+	for _, g := range gaps {
+		// the only gap a chunk may leave is the old epoch's tail it crosses, from the position it continues from up to the anchor
+		if c.entering == nil || after.Epoch == c.epoch || g.After != after || g.FromEpoch != after.Epoch || g.FromRound != after.Round+1 ||
+			g.ToRound != c.entering.anchor {
+			return after, fmt.Errorf("%w: the set leaves (%d,%d)..(%d,%d) of the chunk unproved", storage.ErrSuffixReplay,
+				g.FromEpoch, g.FromRound, g.ToEpoch, g.ToRound)
+		}
 	}
 	for i, o := range set.Inputs {
 		if o.Proof == nil {
-			return 0, fmt.Errorf("%w: observation (%d,%d) of block %x", storage.ErrObservationUnproven, o.RootEpoch, o.RootRound, o.BlockHash)
+			return after, fmt.Errorf("%w: observation (%d,%d) of block %x", storage.ErrObservationUnproven, o.RootEpoch, o.RootRound, o.BlockHash)
 		}
 		if err := x.checkSuffixShardConf(o, target); err != nil {
-			return 0, err
+			return after, err
 		}
 		if i == 0 {
 			continue
@@ -430,21 +610,27 @@ func (x *ConsensusManager) judgeSuffixReplay(set storage.ReplayInputs, c suffixC
 		// The set's own order: root commit time never runs backwards, and a new block is a later shard round than the one it replaced. A quiet
 		// shard repeats one block, whose repeats keep the same shard round.
 		if o.RootUCTime < prev.RootUCTime {
-			return 0, fmt.Errorf("%w: (%d,%d) is observed at %d, after %d", storage.ErrSuffixReplay, o.RootEpoch, o.RootRound, o.RootUCTime, prev.RootUCTime)
+			return after, fmt.Errorf("%w: (%d,%d) is observed at %d, after %d", storage.ErrSuffixReplay, o.RootEpoch, o.RootRound, o.RootUCTime, prev.RootUCTime)
 		}
 		if o.BlockHash != prev.BlockHash && o.ShardRound <= prev.ShardRound {
-			return 0, fmt.Errorf("%w: (%d,%d) names a new block at shard round %d, after %d", storage.ErrSuffixReplay,
+			return after, fmt.Errorf("%w: (%d,%d) names a new block at shard round %d, after %d", storage.ErrSuffixReplay,
 				o.RootEpoch, o.RootRound, o.ShardRound, prev.ShardRound)
 		}
 	}
-	// At the head the last observation is the head's own: the installed head's certified shard state. Below it, the chunk's end is a position
-	// the run above proved, and its observation is judged like every other.
+	// At the head the last observation is the head's own: the installed head's certified shard state. At an old epoch's sealed snapshot it is
+	// the snapshot's: its own certificate certifies the root the verified activation proved. Below either, the chunk's end is a position the
+	// run above proved, and its observation is judged like every other.
 	if c.atHead && (last.BlockHash != head.BlockHash || last.StateRoot != head.StateRoot || last.ShardRound != head.ShardRound ||
 		last.ParentRound != head.ParentRound) {
-		return 0, fmt.Errorf("%w: the replay ends at block %x, the installed head certifies block %x", storage.ErrSuffixReplay,
+		return after, fmt.Errorf("%w: the replay ends at block %x, the installed head certifies block %x", storage.ErrSuffixReplay,
 			last.BlockHash, head.BlockHash)
 	}
-	return below, nil
+	if c.sealed != nil && (c.end != c.sealed.sealed || last.QC == nil || last.QC.VoteInfo == nil ||
+		!bytes.Equal(last.QC.VoteInfo.CurrentRootHash, c.sealed.root)) {
+		return after, fmt.Errorf("%w: epoch %d's run ends at round %d, which does not certify its sealed snapshot's root %x", storage.ErrSuffixReplay,
+			c.epoch, last.RootRound, c.sealed.root)
+	}
+	return after, nil
 }
 
 // suffixProofTarget names the shard and the network a source's certificates are accepted under. The shard's identifier comes from the head's

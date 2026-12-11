@@ -19,6 +19,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/prometheus/client_golang/prometheus"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
@@ -126,6 +127,9 @@ type (
 		// only hands work over, so no fetch, judgement or staging runs on the consensus loop.
 		backfillWork    *backfillItem
 		backfillRunning bool
+		// backfillActivation replaces the verified history's lookup of an activation a reconstruction crosses into; nil in production. A test
+		// sets it (setBackfillActivation) to withhold an activation the follower would otherwise hold.
+		backfillActivation func(epoch uint64) (q3format.Entry, bool)
 		// dutiesMu guards custodyFacts and custodyProver, the certified EVM proof the checkpoint-started root reconciles its custody duty
 		// against and the reader that produces it.
 		dutiesMu           sync.Mutex

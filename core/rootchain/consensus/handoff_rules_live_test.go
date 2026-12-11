@@ -47,6 +47,9 @@ type rulesRoot struct {
 	custody                       *CheckpointCustody // a checkpoint-started root's signer custody
 	rt                            *q3active.Runtime
 	stop                          func()
+	// fetch, when set before open, lets the root acquire an activation it does not hold the commit of from a root peer, as a lagging
+	// checkpoint follower does in production
+	fetch func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error)
 }
 
 // rulesCluster is four live roots that run a whole root-only epoch change (Prepare, endorsements, Freeze, commit record, in-process switch
@@ -63,6 +66,8 @@ type rulesCluster struct {
 	fromGenesis bool
 	// shard is the EVM shard's one validator, which certifyShard signs with
 	shard *testutils.TestNode
+	// followersAcquire wires every follow-only root opened after it is set to acquire the next activation from the cluster's roots
+	followersAcquire bool
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -243,7 +248,8 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	if marker != ([32]byte{}) {
 		link, signer = connection, nil
 	}
-	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt), WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own})}
+	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt),
+		WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own, Fetch: r.fetch})}
 	if r.custody != nil {
 		opts = append(opts, WithCheckpointCustody(*r.custody))
 	}

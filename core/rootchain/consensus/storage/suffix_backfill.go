@@ -3,6 +3,7 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.etcd.io/bbolt"
 
@@ -39,6 +40,12 @@ type SuffixReplay struct {
 	// each chunk ending exactly at a position the chunk above proved committed (its first observation's certified parent), so every chunk is
 	// judged against an authenticated end. Until it joins (Below, To] it is staged but not reachable: the observer's reach is the joined run.
 	Pending *SuffixSegment `cbor:",omitempty"`
+	// Tails are the outgoing tails of the old epochs a run crossed: each one the rounds after the position the run continued from (its
+	// epoch's sealed snapshot S_e, or a position at or past it) up to the next epoch's anchor. The crossing run was judged against S_e from the
+	// follower's verified activation, and that position was consumed or queued when the run was recorded, so the observer reaches the next
+	// epoch only through it. A tail is reported as frozen once the observer's cursor has passed that position (ReplayStatus); until then it is
+	// inside the gap, which keeps the duty backfilling.
+	Tails []UnverifiedReplay `cbor:",omitempty"`
 }
 
 // SuffixSegment is a reconstructed run (Below, To] that is not joined to the main one yet.
@@ -75,6 +82,9 @@ func recordSuffixReplayTx(meta *bbolt.Bucket, rec SuffixReplay) error {
 	if err != nil {
 		return err
 	}
+	if err := crossingAccountedTx(meta, prior, rec.Tails); err != nil {
+		return err
+	}
 	run := SuffixSegment{BelowEpoch: rec.BelowEpoch, Below: rec.Below, ToEpoch: rec.ToEpoch, To: rec.To}
 	var merged SuffixReplay
 	switch {
@@ -99,13 +109,60 @@ func recordSuffixReplayTx(meta *bbolt.Bucket, rec SuffixReplay) error {
 				main, pending = joined, nil
 			}
 		}
-		merged = SuffixReplay{BelowEpoch: main.BelowEpoch, Below: main.Below, ToEpoch: main.ToEpoch, To: main.To, Pending: pending}
+		merged = SuffixReplay{BelowEpoch: main.BelowEpoch, Below: main.Below, ToEpoch: main.ToEpoch, To: main.To, Pending: pending, Tails: prior.Tails}
+	}
+	for _, tail := range rec.Tails {
+		if !slices.ContainsFunc(merged.Tails, func(t UnverifiedReplay) bool { return t.FromEpoch == tail.FromEpoch }) {
+			merged.Tails = append(merged.Tails, tail)
+		}
 	}
 	raw, err := basetypes.Cbor.Marshal(merged)
 	if err != nil {
 		return err
 	}
 	return meta.Put(keySuffixReplay, raw)
+}
+
+// crossingAccountedTx refuses a run that crosses an epoch switch unless the observer has accounted for the position it continues from: the
+// old epoch's sealed snapshot S_e (or a later position of that epoch the run continues from). Every legal block of the old epoch after S_e is
+// an empty handoff-suffix block that repeats S_e's shard state, so its tail can be left out of the observer's history only when the observer
+// sees S_e itself: the cursor stands at or past it in that epoch (consumed), or an observation of exactly that position is queued (it is
+// consumed before anything of the next epoch, which the queue orders after it). A crossing recorded before is accepted again, so restaging
+// is idempotent after the observer has moved on. Anything else is refused, and the duty stays backfilling: the observer would otherwise
+// enter the next epoch without having seen the end of the old one.
+func crossingAccountedTx(meta *bbolt.Bucket, prior *SuffixReplay, tails []UnverifiedReplay) error {
+	if len(tails) == 0 {
+		return nil
+	}
+	cur, err := readObservationCursor(meta)
+	if err != nil {
+		return err
+	}
+	var queued map[[2]uint64][32]byte
+	for _, tail := range tails {
+		if tail.FromRound == 0 || tail.FromEpoch != tail.ToEpoch {
+			return fmt.Errorf("%w: the tail (%d,%d)..(%d,%d) names no position it follows", ErrSuffixReplay,
+				tail.FromEpoch, tail.FromRound, tail.ToEpoch, tail.ToRound)
+		}
+		after := tail.FromRound - 1
+		if prior != nil && slices.Contains(prior.Tails, tail) {
+			continue
+		}
+		if cur.Set && cur.ID.Epoch == tail.FromEpoch && cur.ID.Round >= after {
+			continue
+		}
+		if queued == nil {
+			if queued, err = queuedObservationPositions(meta); err != nil {
+				return err
+			}
+		}
+		if _, ok := queued[[2]uint64{tail.FromEpoch, after}]; ok {
+			continue
+		}
+		return fmt.Errorf("%w: the run enters epoch %d from (%d,%d), which the observer has neither consumed nor queued", ErrSuffixReplay,
+			tail.FromEpoch+1, tail.FromEpoch, after)
+	}
+	return nil
 }
 
 // posBefore reports whether position (ae, ar) is strictly before (be, br).

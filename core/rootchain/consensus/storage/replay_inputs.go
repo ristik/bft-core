@@ -179,14 +179,24 @@ func (db BoltDB) StageSuffixReplay(belowEpoch, below, toEpoch, to uint64, in []O
 	if len(in) == 0 {
 		return 0, fmt.Errorf("%w: no observations for (%d,%d)..(%d,%d)", ErrSuffixReplay, belowEpoch, below, toEpoch, to)
 	}
-	// The run covers (below, to]: its first observation is the certified child of below (timeout rounds between commit nothing), and its last
-	// is the position to. A run never crosses an epoch here: an epoch's outgoing tail has no authenticated end a reconstruction could reach.
+	// The run covers (below, to] of one epoch's observations: its last is the position to, and its first is the certified child of below
+	// (timeout rounds between commit nothing). A run that crosses an epoch switch continues from a position of the epoch before (the old
+	// epoch's sealed snapshot S_e, or a position at or past it): its first observation is the child of its own epoch's anchor, and the rounds
+	// between are the old epoch's outgoing tail, recorded with the run. The caller judged the crossing (JudgeReplayRange, with S_e and the
+	// anchor from the verified activation); the store refuses it unless the observer has accounted for the position it continues from.
 	first, last := in[0], in[len(in)-1]
-	if first.RootEpoch != belowEpoch || first.ParentRound != below || last.RootEpoch != toEpoch || last.RootRound != to || belowEpoch != toEpoch {
+	crossing := belowEpoch+1 == toEpoch && first.ParentRound >= below
+	if first.RootEpoch != toEpoch || last.RootEpoch != toEpoch || last.RootRound != to ||
+		(belowEpoch != toEpoch || first.ParentRound != below) && !crossing {
 		return 0, fmt.Errorf("%w: the set covers (%d,%d)..(%d,%d) after round %d, the range is (%d,%d]..(%d,%d)", ErrSuffixReplay,
 			first.RootEpoch, first.RootRound, last.RootEpoch, last.RootRound, first.ParentRound, belowEpoch, below, toEpoch, to)
 	}
-	return db.stageObservations(&SuffixReplay{BelowEpoch: belowEpoch, Below: below, ToEpoch: toEpoch, To: to}, in)
+	rec := &SuffixReplay{BelowEpoch: belowEpoch, Below: below, ToEpoch: toEpoch, To: to}
+	if crossing {
+		// the tail may be empty (the position is the old epoch's last round), but the position still has to be accounted for
+		rec.Tails = []UnverifiedReplay{{FromEpoch: belowEpoch, FromRound: below + 1, ToEpoch: belowEpoch, ToRound: first.ParentRound}}
+	}
+	return db.stageObservations(rec, in)
 }
 
 func (x *BoltDB) stageObservations(replay *SuffixReplay, in []ObservationInput) (int, error) {
@@ -530,7 +540,28 @@ func (x *BlockStore) ReplayStatus(max int) (ReplayStatus, error) {
 		}
 		status.Legacy = store.ReplayLegacy()
 	}
+	status.FrozenTails = append(status.FrozenTails, x.consumedCrossings()...)
 	return status, nil
+}
+
+// consumedCrossings are the old epochs' tails a live reconstruction crossed (SuffixReplay.Tails) whose preceding position the observer has
+// consumed: frozen now. One it has not consumed yet is not reported here; it lies inside the replay gap, which keeps the duty backfilling.
+func (x *BlockStore) consumedCrossings() []UnverifiedReplay {
+	rec, err := x.SuffixReplay()
+	if err != nil || rec == nil || len(rec.Tails) == 0 {
+		return nil
+	}
+	cur, err := x.ObservationCursor()
+	if err != nil || !cur.Set {
+		return nil
+	}
+	var out []UnverifiedReplay
+	for _, tail := range rec.Tails {
+		if !posBefore(cur.ID.Epoch, cur.ID.Round, tail.FromEpoch, tail.FromRound-1) {
+			out = append(out, tail)
+		}
+	}
+	return out
 }
 
 // VerifyObservationPosition checks that an observation's root position is the one the certificate of its own root block certifies: verify

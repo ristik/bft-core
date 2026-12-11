@@ -44,6 +44,22 @@ func (c *rulesCluster) openFollowOnlyRoot(t *testing.T, oracle *rulesRoot, bundl
 	require.NoError(t, err)
 	follower.orch.EnableHandoffProfile()
 	require.NoError(t, follower.orch.InitGenesisShardConfigs(slices.Collect(maps.Values(genesis))...))
+	if c.followersAcquire {
+		roots := slices.Clone(c.roots)
+		follower.fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
+			for _, r := range roots {
+				if r.node.PeerConf.ID != from {
+					continue
+				}
+				b, ok, err := r.rt.StagedBundleAt(ctx, epoch)
+				if err != nil || !ok {
+					return q3active.Bundle{}, fmt.Errorf("root %s does not serve epoch %d yet: %v", from, epoch, err)
+				}
+				return b, nil
+			}
+			return q3active.Bundle{}, fmt.Errorf("unknown root %s", from)
+		}
+	}
 	c.open(follower)
 	require.NoError(t, follower.rt.Activate(t.Context(), bundle))
 	return follower

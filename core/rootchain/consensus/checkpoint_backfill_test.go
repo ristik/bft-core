@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,8 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -665,18 +669,11 @@ func (suffixWrongRange) SuffixObservations(_ context.Context, fromEpoch, fromRou
 }
 
 // A range deeper than one export is reconstructed from the head down: each chunk ends at a position already proved committed (the installed
-// head, or the start of the run above it), so no chunk ends where a source chose. A run near the head is extended up to it; a range that
-// crosses an epoch switch is not reconstructed at all.
+// head, or the start of the run above it), so no chunk ends where a source chose. A run near the head is extended up to it.
 func TestSuffixChunksEndAtAuthenticatedPositions(t *testing.T) {
 	rng := suffixRange{fromEpoch: 2, from: 41, toEpoch: 2, to: 100}
 	run := func(below, to uint64) storage.SuffixSegment {
 		return storage.SuffixSegment{BelowEpoch: 2, Below: below, ToEpoch: 2, To: to}
-	}
-	below := func(c suffixChunk) any {
-		if c.below == nil {
-			return nil
-		}
-		return *c.below
 	}
 	type want struct {
 		from, end uint64
@@ -696,19 +693,77 @@ func TestSuffixChunksEndAtAuthenticatedPositions(t *testing.T) {
 		"a run that reaches the start covers the range":              {[]storage.SuffixSegment{run(40, 100)}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, more, err := planSuffixChunk(rng, tc.runs, 10)
+			c, more, err := planSuffixChunk(rng, nil, tc.runs, 10)
 			require.NoError(t, err)
 			if tc.want == nil {
 				require.False(t, more)
 				return
 			}
 			require.True(t, more)
-			require.Equal(t, *tc.want, want{from: c.from, end: c.end, below: below(c), atHead: c.atHead})
+			require.Equal(t, *tc.want, want{from: c.from, end: c.end, below: chunkBelow(c), atHead: c.atHead})
+		})
+	}
+}
+
+func chunkBelow(c suffixChunk) any {
+	if c.below == nil {
+		return nil
+	}
+	return *c.below
+}
+
+// A range that crosses an epoch switch is reconstructed one epoch's part at a time, the lowest first. The old epoch's part ends exactly at its
+// sealed snapshot S_e from the verified activation; the new epoch's part starts at the child of its anchor and is recorded after S_e, so the
+// parts chain into one run and the tail between them is left out. A range without the crossing's activation is not planned at all.
+func TestSuffixChunksCrossAnEpochAtItsSealedSnapshot(t *testing.T) {
+	// epoch 2 from round 41, sealed at 60, epoch 3 anchored at 63 (the tail is 61..63), the head at (3, 100)
+	cross := []suffixCrossing{{epoch: 2, sealed: 60, root: []byte{1}, anchor: 63}}
+	rng := suffixRange{fromEpoch: 2, from: 41, toEpoch: 3, to: 100}
+	seg := func(be, below, te, to uint64) storage.SuffixSegment {
+		return storage.SuffixSegment{BelowEpoch: be, Below: below, ToEpoch: te, To: to}
+	}
+	type want struct {
+		epoch, from, end uint64
+		below            any
+		after            storage.ObservationID
+		atHead, sealed   bool
+	}
+	for name, tc := range map[string]struct {
+		rng  suffixRange
+		runs []storage.SuffixSegment
+		want *want
+	}{
+		"the old epoch first, from its sealed snapshot down": {rng, nil,
+			&want{epoch: 2, from: 51, end: 60, after: storage.ObservationID{Epoch: 2, Round: 40}, sealed: true}},
+		"the old epoch's bottom chunk continues from the range's start": {rng, []storage.SuffixSegment{seg(2, 48, 2, 60)},
+			&want{epoch: 2, from: 41, end: 48, below: uint64(40), after: storage.ObservationID{Epoch: 2, Round: 40}}},
+		"the old epoch done: the new one from its head down": {rng, []storage.SuffixSegment{seg(2, 40, 2, 60)},
+			&want{epoch: 3, from: 91, end: 100, after: storage.ObservationID{Epoch: 2, Round: 60}, atHead: true}},
+		"the new epoch's bottom chunk starts at its anchor, after S_e": {rng, []storage.SuffixSegment{seg(2, 40, 2, 60), seg(3, 70, 3, 100)},
+			&want{epoch: 3, from: 64, end: 70, below: uint64(63), after: storage.ObservationID{Epoch: 2, Round: 60}}},
+		"the crossing joined: the range is covered": {rng, []storage.SuffixSegment{seg(2, 40, 3, 100)}, nil},
+		"a range that starts past S_e crosses from its start": {suffixRange{fromEpoch: 2, from: 62, toEpoch: 3, to: 70}, nil,
+			&want{epoch: 3, from: 64, end: 70, below: uint64(63), after: storage.ObservationID{Epoch: 2, Round: 61}, atHead: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, more, err := planSuffixChunk(tc.rng, cross, tc.runs, 10)
+			require.NoError(t, err)
+			if tc.want == nil {
+				require.False(t, more)
+				return
+			}
+			require.True(t, more)
+			require.Equal(t, *tc.want, want{epoch: c.epoch, from: c.from, end: c.end, below: chunkBelow(c), after: c.after, atHead: c.atHead,
+				sealed: c.sealed != nil})
 		})
 	}
 
-	_, _, err := planSuffixChunk(suffixRange{fromEpoch: 2, from: 41, toEpoch: 3, to: 100}, nil, 10)
-	require.ErrorIs(t, err, storage.ErrSuffixReplay, "an epoch's outgoing tail has no authenticated end: the crossing is not reconstructed")
+	_, _, err := planSuffixChunk(rng, nil, nil, 10)
+	require.ErrorIs(t, err, errCrossingUnverified, "without the activation the old epoch's end is not authenticated: nothing is planned")
+	_, _, err = planSuffixChunk(rng, cross, []storage.SuffixSegment{seg(2, 40, 2, 62)}, 10)
+	require.ErrorIs(t, err, storage.ErrSuffixReplay, "a run that ends in the old epoch's tail is not continued from")
+	_, _, err = planSuffixChunk(rng, cross, []storage.SuffixSegment{seg(2, 40, 2, 60), seg(3, 63, 3, 100)}, 10)
+	require.ErrorIs(t, err, storage.ErrSuffixReplay, "a run that reaches the anchor without its crossing is not continued from")
 }
 
 // suffixTampered answers with the cluster's own export, altered: the follower must refuse every alteration that would make the set something
@@ -775,4 +830,164 @@ func TestCheckpointFollowerRefusesASourceThatRewritesTheChain(t *testing.T) {
 			require.Nil(t, replay, "nothing the source sent was staged")
 		})
 	}
+}
+
+// vrDutyOf is the follower's VR duty as a generation that projects a validator registry derives it: the harness chain projects none, so
+// its own report calls the duty reconstructed whatever the history holds. The duty is derived here from a committed registry state with an
+// acknowledged result and nothing open, over the follower's own store - its replay gap, its reconstruction and its backlog, the inputs
+// Duties assembles - so what decides it is exactly the observer's history.
+func vrDutyOf(t *testing.T, cm *ConsensusManager) storage.DutyStatus {
+	t.Helper()
+	store := cm.blockStore()
+	backlog, err := store.ReplayStatus(64)
+	if err != nil {
+		return storage.DutyStatus{Kind: storage.DutyVR, State: storage.DutyMissing, Detail: err.Error()}
+	}
+	return storage.VRDuty(quietVRState, &storage.VRObservation{Gap: store.CheckpointReplayGap(), Backfill: store.SuffixBackfill(),
+		Backlog: backlog, ProofGap: store.ReplayProofGap()})
+}
+
+// quietVRState is a committed registry state with an acknowledged result and no open intent, staged primary or owed witness.
+var quietVRState = func() []byte {
+	raw, err := rootregistry.RootState{Backoff: backoff.HandoffBackoff{Epoch: 1, N: 4, Intent: make([]byte, 32)}, Acknowledged: [32]byte{0x01}}.Encode()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}()
+
+// crossIntoTheNextEpoch leaves the follower a gap in epoch 2 that no source reconstructs (none is configured yet), then hands the chain off to
+// epoch 3: the follower, which does not hold the commit of the handoff, acquires the activation from a root peer and switches. Its gap
+// still starts in epoch 2. It returns epoch 2's sealed snapshot and epoch 3's anchor from the follower's own verified activation.
+func crossIntoTheNextEpoch(t *testing.T, run *backfillRun) suffixCrossing {
+	t.Helper()
+	c := run.cluster
+	run.letTheChainRunPast(t, 6)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.BackfillAttempt != ""
+	}, 30*time.Second, 20*time.Millisecond, "the jump in epoch 2 leaves a gap no source reconstructs")
+	require.EqualValues(t, 2, run.follower.cm.blockStore().CheckpointReplayGap().BelowEpoch)
+
+	signers := map[string]abcrypto.Signer{}
+	for _, r := range c.roots {
+		signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	// the previous handoff was root-only: the EVM shard certifies a block after its frozen parent before the next Prepare may bind one
+	c.certifyShard()
+	require.NoError(t, c.handoff(c.planNext(signers)))
+	c.all(60*time.Second, "the incumbents install epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
+	require.Eventually(t, func() bool { return run.follower.cm.InstalledRootEpoch() == 3 }, 60*time.Second, 50*time.Millisecond,
+		"the follower acquires epoch 3's activation from a peer and switches")
+	crossing, err := run.follower.cm.suffixCrossings(suffixRange{fromEpoch: 2, from: 1, toEpoch: 3, to: 1})
+	require.NoError(t, err)
+	require.Len(t, crossing, 1)
+	require.Greater(t, crossing[0].sealed, run.h, "the gap starts before epoch 2's sealed snapshot: the range crosses it")
+	return crossing[0]
+}
+
+// The case the testnet's 20-minute epochs make routine: a checkpoint follower falls behind, is carried over rounds by a QC jump, and catches
+// up across an epoch switch. Its gap starts in the old epoch and ends in the new one. It is reconstructed in two runs that chain into one:
+// epoch 2's ends exactly at the sealed snapshot S_2 its verified activation names (certified by S_2's own QC, which certifies the snapshot's
+// root), and epoch 3's starts at the child of its anchor. The tail between is left out, and frozen once the observer has consumed S_2. The
+// VR duty then reaches Reconstructed: the follower's history is whole again.
+func TestCheckpointFollowerReconstructsAGapAcrossAnEpochSwitch(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	c.followersAcquire = true
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	crossing := crossIntoTheNextEpoch(t, run)
+	duty := vrDutyOf(t, run.follower.cm)
+	require.Equal(t, storage.DutyBackfilling, duty.State, "the gap across the switch keeps the duty outstanding: %s", duty.Detail)
+
+	run.follower.cm.SetSuffixSources(suffixClusterSource{roots: c.roots[1:]})
+	run.letTheChainRunPast(t, 6)
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete() && vrDutyOf(t, run.follower.cm).State == storage.DutyReconstructed
+	}, 120*time.Second, 50*time.Millisecond, "the gap across the switch is reconstructed and consumed, and the VR duty is reconstructed")
+
+	st := run.follower.cm.CheckpointStatus()
+	require.EqualValues(t, 3, st.Epoch)
+	require.Equal(t, run.h+1, st.Backfill.From, "the range starts in epoch 2, at the round after the last block the follower executed")
+	require.Greater(t, st.Backfill.To, crossing.anchor, "and ends in epoch 3")
+	require.Empty(t, st.BackfillAttempt)
+	require.Nil(t, vrDutyOf(t, run.follower.cm).Missing)
+
+	store := run.follower.cm.blockStore()
+	replay, err := store.SuffixReplay()
+	require.NoError(t, err)
+	require.EqualValues(t, 2, replay.BelowEpoch)
+	require.Equal(t, run.h, replay.Below)
+	require.EqualValues(t, 3, replay.ToEpoch)
+	require.Nil(t, replay.Pending)
+	tail := storage.UnverifiedReplay{FromEpoch: 2, FromRound: crossing.sealed + 1, ToEpoch: 2, ToRound: crossing.anchor}
+	require.Equal(t, []storage.UnverifiedReplay{tail}, replay.Tails, "epoch 2's tail after S_2 is the one part left out")
+	require.Contains(t, st.Replay.FrozenTails, tail, "and it is frozen: the observer consumed S_2")
+
+	// Epoch 2's part is the committed chain from the gap to exactly S_2, and epoch 3's starts at the child of its anchor.
+	old, err := store.ObservationHistory(2, run.h+1, 2, crossing.anchor, storage.MaxReplayInputs)
+	require.NoError(t, err)
+	require.NotEmpty(t, old)
+	require.Equal(t, run.h, old[0].ParentRound)
+	sealedAt := slices.IndexFunc(old, func(o storage.ObservationInput) bool { return o.RootRound == crossing.sealed })
+	require.GreaterOrEqual(t, sealedAt, 0, "S_2 is in the observer's history")
+	for i := 1; i <= sealedAt; i++ {
+		require.Equal(t, old[i-1].RootRound, old[i].ParentRound, "epoch 2's part links round %d to its parent", old[i].RootRound)
+	}
+	entered, err := store.ObservationHistory(3, crossing.anchor+1, 3, st.Backfill.To, storage.MaxReplayInputs)
+	require.NoError(t, err)
+	require.NotEmpty(t, entered)
+	require.Equal(t, crossing.anchor, entered[0].ParentRound, "epoch 3's part starts at the child of its anchor")
+	for i := 1; i < len(entered); i++ {
+		require.Equal(t, entered[i-1].RootRound, entered[i].ParentRound, "epoch 3's part links round %d to its parent", entered[i].RootRound)
+	}
+	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
+}
+
+// A follower that does not hold the verified activation of the epoch its range crosses into has no authenticated end for the old epoch: it
+// reconstructs nothing of the range, and the VR duty stays outstanding on it - never reconstructed by default. Once the activation is held the
+// next install reconstructs the range.
+func TestCheckpointFollowerKeepsAGapAcrossAnUnverifiedActivationOutstanding(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	c.followersAcquire = true
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	crossIntoTheNextEpoch(t, run)
+
+	cm := run.follower.cm
+	cm.setBackfillActivation(func(epoch uint64) (q3format.Entry, bool) {
+		if epoch == 3 {
+			return q3format.Entry{}, false
+		}
+		return cm.q3Activated(epoch)
+	})
+	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
+	cm.SetSuffixSources(source)
+	run.letTheChainRunPast(t, 6)
+	require.Eventually(t, func() bool {
+		return strings.Contains(cm.CheckpointStatus().BackfillAttempt, errCrossingUnverified.Error())
+	}, 30*time.Second, 20*time.Millisecond, "the range is refused for the missing activation")
+	run.letTheChainRunPast(t, 3)
+	st := cm.CheckpointStatus()
+	require.Contains(t, st.BackfillAttempt, errCrossingUnverified.Error(), "every later install refuses it again")
+	duty := vrDutyOf(t, cm)
+	require.Equal(t, storage.DutyBackfilling, duty.State, "the VR duty stays outstanding: %s", duty.Detail)
+	require.NotNil(t, duty.Missing)
+	require.Equal(t, run.h+1, duty.Missing.From)
+	require.False(t, st.Backfill.Complete())
+	require.Empty(t, source.asks(), "nothing of the range was asked for: no part of it has an authenticated end")
+	replay, err := cm.blockStore().SuffixReplay()
+	require.NoError(t, err)
+	require.Nil(t, replay, "nothing was staged")
+
+	// The activation is held again: the next install reconstructs the range across the switch.
+	cm.setBackfillActivation(nil)
+	run.letTheChainRunPast(t, 3)
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete() && vrDutyOf(t, run.follower.cm).State == storage.DutyReconstructed
+	}, 120*time.Second, 50*time.Millisecond, "with the activation held the range is reconstructed")
 }
