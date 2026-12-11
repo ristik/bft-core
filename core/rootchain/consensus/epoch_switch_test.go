@@ -749,6 +749,9 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// The reader itself is a binding of the process (the CLI installs it once at startup), so the successor must keep it or the custody
 		// duty would go missing on every epoch switch; its cooldown clock is per-process and is reset by nothing.
 		"dutiesMu", "custodyFacts", "custodyProver", "custodyProvedAt",
+		// the suffix backfill's sources are operator configuration installed once at startup (like the custody reader), and its attempt
+		// report is per-process state that the next install overwrites: a follower stays one across epochs and keeps all three
+		"backfillMu", "backfillSources", "backfillErr",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",
