@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -68,8 +66,8 @@ type DutyCompleteness interface {
 // CheckpointCustody is the signer custody of a checkpoint-started root: its open journal, which holds the consensus key.
 type CheckpointCustody struct {
 	Journal *signerjournal.Journal
-	// Duties is the duty completeness of the committed head; nil is the manager's own reconstruction (committedDuties). A test may put
-	// another in its place; no production path does.
+	// Duties is the duty completeness of the committed head; nil is the manager's own reconstruction (managerDuties), derived in the
+	// background per committed head. A test may put another in its place; no production path does.
 	Duties DutyCompleteness
 }
 
@@ -94,10 +92,6 @@ func CheckpointVotingPermitted(generation [32]byte) bool {
 	return false
 }
 
-// dutyRecheck is how long an incomplete duty report at one committed position is reused before it is derived again. A complete report holds
-// only for the exact committed position it was derived at.
-const dutyRecheck = 2 * time.Second
-
 // votingGate decides, for one checkpoint-started root, whether it may sign now.
 type votingGate struct {
 	journal   *signerjournal.Journal
@@ -107,11 +101,6 @@ type votingGate struct {
 	committed func() (epoch, round uint64)
 	highQC    func() *drctypes.QuorumCert
 	duties    DutyCompleteness
-
-	mu      sync.Mutex
-	dutyAt  [2]uint64 // the committed (epoch, round) the report is of
-	dutyT   time.Time
-	dutyErr error
 }
 
 // custody is the part of the gate that does not depend on the chain: the journal is usable, the build permits the generation and the gate is
@@ -148,16 +137,9 @@ func (g *votingGate) suffixAndDuties(epoch uint64) error {
 	if g.duties == nil {
 		return closed(PrereqDuties, "no duty reconstruction is available")
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	at := [2]uint64{committedEpoch, round}
-	// a report is of one committed position: a commit or a recovery jump derives it again; an incomplete one is also derived again after
-	// dutyRecheck at the same position (a backfill completes without a commit)
-	if g.dutyAt != at || g.dutyT.IsZero() || (g.dutyErr != nil && time.Since(g.dutyT) >= dutyRecheck) {
-		g.dutyAt, g.dutyT, g.dutyErr = at, time.Now(), g.duties.DutiesComplete(committedEpoch, round)
-	}
-	if g.dutyErr != nil {
-		return closed(PrereqDuties, "%v", g.dutyErr)
+	// the answer is of exactly this committed position; the manager's own derives it off the signing path and never blocks for long
+	if err := g.duties.DutiesComplete(committedEpoch, round); err != nil {
+		return closed(PrereqDuties, "%v", err)
 	}
 	return nil
 }

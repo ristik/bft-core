@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,8 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -27,6 +30,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	test "github.com/unicitynetwork/bft-core/internal/testutils"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -88,11 +92,25 @@ func (l *signedLog) snapshot() (count int, conflicts []string) {
 	return l.count, slices.Clone(l.conflicts)
 }
 
-// TestCheckpointCustodyReturningValidatorAfterHostReplacement replaces an incumbent's host: the old instance stops, its root store is fenced and
-// its signing state transferred into a fresh checkpoint-started home of the same key. The new instance follows and signs nothing while its gate
-// is off, votes once the gate opens (the chain then needs its vote: a second incumbent is stopped), stops signing when the gate is turned off,
-// and no two different statements are ever released under the identity by the two instances together.
-func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
+// returningCustody is a cluster in epoch 2 whose last incumbent's host was replaced: the old instance is stopped and fenced, and its key
+// runs in a fresh checkpoint-started home with signer custody, its gate still off and its duties its own reconstruction.
+type returningCustody struct {
+	c          *rulesCluster
+	old, fresh *rulesRoot
+	id         peer.ID
+	log        *signedLog
+	journal    *signerjournal.Journal
+	generation [32]byte
+	entryID    [32]byte
+	bundle     q3active.Bundle
+	genesis    map[types.PartitionShardID]*types.PartitionDescriptionRecord
+	state      storage.SigningState
+	binding    signerjournal.Binding
+	pub        []byte
+	dir        string
+}
+
+func startReturningCustody(t *testing.T) *returningCustody {
 	c := newRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
 	old := c.roots[3]
 	id := old.node.PeerConf.ID
@@ -193,6 +211,20 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 		}
 	})
 
+	return &returningCustody{c: c, old: old, fresh: fresh, id: id, log: log, journal: journal, generation: generation, entryID: entryID,
+		bundle: bundle, genesis: genesis, state: state, binding: binding, pub: pub, dir: dir}
+}
+
+// TestCheckpointCustodyReturningValidatorAfterHostReplacement replaces an incumbent's host: the old instance stops, its root store is fenced and
+// its signing state transferred into a fresh checkpoint-started home of the same key. The new instance follows and signs nothing while its gate
+// is off, votes once the gate opens (the chain then needs its vote: a second incumbent is stopped), stops signing when the gate is turned off,
+// and no two different statements are ever released under the identity by the two instances together.
+func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
+	rc := startReturningCustody(t)
+	c, old, fresh, id, log, journal, generation := rc.c, rc.old, rc.fresh, rc.id, rc.log, rc.journal, rc.generation
+	entryID, bundle, genesis, state, binding, pub, dir := rc.entryID, rc.bundle, rc.genesis, rc.state, rc.binding, rc.pub, rc.dir
+	var err error
+	var header signerjournal.Header
 	// gate off: the new instance follows and signs nothing
 	before, _ := log.snapshot()
 	status := fresh.cm.CheckpointVoting()
@@ -208,10 +240,10 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
 	report := fresh.cm.CheckpointDuties()
 	require.NoError(t, dutiesComplete(report), "the gate opened on a reconstructed duty report: %s", report.Summary())
-	duties := committedDuties{manager: func() *ConsensusManager { return fresh.cm }}
+	require.NotNil(t, fresh.cm.duties, "the manager derives its own duties")
 	headEpoch, headRound := fresh.cm.blockStore().CommittedPosition()
-	require.Error(t, duties.DutiesComplete(headEpoch, headRound+1000), "a report is an answer only for the committed position it is asked about")
-	require.Error(t, duties.DutiesComplete(headEpoch+1, headRound), "a report is an answer only for the committed position it is asked about")
+	require.Error(t, fresh.cm.duties.DutiesComplete(headEpoch, headRound+1000), "a report is an answer only for the committed position it is asked about")
+	require.Error(t, fresh.cm.duties.DutiesComplete(headEpoch+1, headRound), "a report is an answer only for the committed position it is asked about")
 	require.Eventually(t, func() bool { n, _ := log.snapshot(); return n > after }, 20*time.Second, 20*time.Millisecond, "the returning key votes")
 	gone := c.roots[2]
 	gone.stop()
@@ -368,18 +400,14 @@ func TestCheckpointCustodyAdmission(t *testing.T) {
 	require.NoError(t, j.SetGate(true, generation))
 	require.Equal(t, PrereqHistory, closedOn(g.admitVote(2)), "a first-use key never signs at or before the epoch it was admitted at")
 	require.Equal(t, PrereqDuties, closedOn(readiness()), "readiness needs the duties")
-	calls := 0
-	g.duties = dutiesFunc(func(uint64, uint64) error { calls++; return nil })
+	var asked [][2]uint64
+	g.duties = dutiesFunc(func(e, r uint64) error { asked = append(asked, [2]uint64{e, r}); return nil })
 	require.NoError(t, readiness(), "readiness needs no membership")
-	require.NoError(t, readiness())
-	require.Equal(t, 1, calls, "a complete duty report holds for its committed position")
 	g.committed = func() (uint64, uint64) { return 3, 11 }
 	require.NoError(t, readiness())
-	require.Equal(t, 2, calls, "a new committed position derives the duty report again (review P2: duty success bound to the exact position)")
+	require.Equal(t, [][2]uint64{{3, 10}, {3, 11}}, asked, "the gate asks for the duties of exactly the committed position, every time")
 	g.duties = dutiesFunc(func(uint64, uint64) error { return errors.New("backfilling") })
-	require.NoError(t, readiness(), "the position did not move")
-	g.committed = func() (uint64, uint64) { return 3, 12 }
-	require.Equal(t, PrereqDuties, closedOn(readiness()), "an incomplete report at the new position closes readiness at once")
+	require.Equal(t, PrereqDuties, closedOn(readiness()), "an incomplete report closes readiness at once")
 
 	// the lock: a journal whose lock is above the verified chain stays closed until the chain reaches it
 	g.duties = dutiesFunc(func(uint64, uint64) error { return nil })
@@ -560,4 +588,109 @@ func TestCheckpointDutiesCompleteNeedsEveryDutyReconstructed(t *testing.T) {
 			require.ErrorContains(t, dutiesComplete(storage.Duties{Duties: report}), "[3,7]", "%s %s", report[i].Kind, state)
 		}
 	}
+}
+
+// votesIn counts the distinct vote slots of an epoch the identity released.
+func (l *signedLog) votesIn(epoch uint64) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for key := range l.seen {
+		if strings.HasPrefix(key, fmt.Sprintf("vote/%d/", epoch)) {
+			n++
+		}
+	}
+	return n
+}
+
+// certifyShard has the EVM shard's validator certify one new block on top of the shard's current certificate, at every running root, and
+// waits until every root has committed it.
+func (c *rulesCluster) certifyShard() {
+	t := c.t
+	t.Helper()
+	cm := c.roots[0].cm
+	si, err := cm.ShardInfo(8, types.ShardID{})
+	require.NoError(t, err)
+	last := si.LastCR
+	require.NotNil(t, last)
+	ir := &types.InputRecord{Version: 1, PreviousHash: last.UC.InputRecord.Hash, Hash: test.RandomBytes(32), BlockHash: test.RandomBytes(32),
+		SummaryValue: []byte{1}, RoundNumber: last.Technical.Round, Epoch: last.Technical.Epoch, Timestamp: last.UC.UnicitySeal.Timestamp}
+	req := testutils.CreateBlockCertificationRequest(t, ir, 8, c.shard)
+	for _, r := range c.roots {
+		err := r.cm.RequestCertification(t.Context(), IRChangeRequest{Partition: 8, Reason: Quorum, RootEpoch: r.cm.InstalledRootEpoch(),
+			Requests: []*certification.BlockCertificationRequest{req}})
+		require.NoError(t, err)
+	}
+	c.all(30*time.Second, "every root commits the shard's new block", func(r *rulesRoot) bool {
+		si, err := r.cm.ShardInfo(8, types.ShardID{})
+		return err == nil && si.LastCR != nil && bytes.Equal(si.LastCR.UC.InputRecord.BlockHash, ir.BlockHash)
+	})
+}
+
+// planNext is plan for the epoch after the one the first root has installed: the same members and weights, each receipt signed by its key.
+func (c *rulesCluster) planNext(signers map[string]abcrypto.Signer) abdrc.HandoffApprovalMsg {
+	t := c.t
+	t.Helper()
+	cm := c.roots[0].cm
+	cur, err := cm.trustBaseStore.GetByEpoch(cm.InstalledRootEpoch())
+	require.NoError(t, err)
+	next := *cur
+	next.Epoch, next.RootNodes = cur.Epoch+1, nil
+	for _, n := range cur.RootNodes {
+		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: n.NodeID, SigKey: n.SigKey, Stake: n.Stake})
+	}
+	state, err := cm.blockStore().GetState()
+	require.NoError(t, err)
+	cand, err := cm.v3CandidateFromState(&next, state, nil)
+	require.NoError(t, err)
+	var receipts []q3format.Receipt
+	for _, m := range cand.Body.Members {
+		require.Contains(t, signers, m.NodeID)
+		receipt, err := q3format.SignReceipt(q3format.ContextFor(cand.Body, cand.Attempt, cand.Candidate), m.NodeID, signers[m.NodeID])
+		require.NoError(t, err)
+		receipts = append(receipts, receipt)
+	}
+	raw, err := q3format.EncodeReceipts(receipts)
+	require.NoError(t, err)
+	return abdrc.HandoffApprovalMsg{Body: cand.Body.Encode(), Candidate: bytes.Clone(cand.Candidate[:]), ActivationRound: cand.ActivationRound,
+		Attempt: cand.Attempt, Receipts: raw}
+}
+
+// Review r4 P3: a returning custody root votes across an in-process epoch switch with its own duty reconstruction (no injected duties). The
+// switch must not lock its gate: the successor's anchor carries the predecessor head's control and EVM state, so the duties derive there, the
+// gate opens in the new epoch, and the chain then needs the custody root's vote to commit (one incumbent stopped).
+func TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties(t *testing.T) {
+	rc := startReturningCustody(t)
+	c, fresh, log := rc.c, rc.fresh, rc.log
+	require.Nil(t, fresh.custody.Duties, "the root's own reconstruction, not a stand-in")
+	require.NotNil(t, fresh.cm.duties)
+	require.NoError(t, rc.journal.SetGate(true, rc.generation))
+	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return log.votesIn(2) > 0 }, 20*time.Second, 20*time.Millisecond, "the returning key votes in epoch 2")
+
+	signers := map[string]abcrypto.Signer{}
+	for _, r := range c.roots {
+		signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	// the previous handoff was root-only: the EVM shard certifies a block after its frozen parent before the next Prepare may bind one
+	c.certifyShard()
+	plan := c.planNext(signers)
+	require.NoError(t, c.handoff(plan))
+	c.all(60*time.Second, "every root, the custody root included, installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
+	require.Eventually(t, func() bool {
+		s := fresh.cm.CheckpointVoting()
+		return s != nil && s.Voting
+	}, 30*time.Second, 20*time.Millisecond, "the gate opens in the successor epoch")
+	require.Eventually(t, func() bool { return log.votesIn(3) > 0 }, 30*time.Second, 20*time.Millisecond, "the returning key votes in epoch 3")
+	report := fresh.cm.CheckpointDuties()
+	require.NoError(t, dutiesComplete(report), "epoch 3: %s", report.Summary())
+
+	// the chain needs the custody root's vote: two incumbents and the returning key commit epoch 3
+	gone := c.roots[2]
+	gone.stop()
+	gone.stop = nil
+	c.roots = slices.Delete(c.roots, 2, 3)
+	require.True(t, c.commits(3, 5, 60*time.Second), "two incumbents and the returning key commit in epoch 3")
+	_, conflicts := log.snapshot()
+	require.Empty(t, conflicts, "no conflicting statement was released under the identity")
 }
