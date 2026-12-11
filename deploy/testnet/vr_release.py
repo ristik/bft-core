@@ -46,15 +46,17 @@ def copy_regular(source, name, destination):
 def stage_wallet_files(source, stage, manifest):
     for name in ('nb2-release.json', 'trust-base.bundle.cbor', 'trust-base.genesis.entryid'):
         copy_regular(source, name, stage / name)
-    profile = source / 'issuer-network.json'
-    if not (profile.exists() or profile.is_symlink()):
+    profiles = [source / name for name in ('issuer-network.json', 'issuer-network-batches.json')]
+    profiles = [profile for profile in profiles if profile.exists() or profile.is_symlink()]
+    if not profiles:
         return
-    copy_regular(source, profile.name, stage / profile.name)
-    network = json.loads((stage / profile.name).read_bytes())
-    if (network.get('schema') != 'unicity-nb2-issuer-network-v1' or network.get('realValueAuthorized') is not False or
-            network.get('executionGenesis') != manifest['genesis_hash'] or network.get('chainId') != str(manifest['chain_id']) or
-            network.get('blockProfileSha256') != digest(stage / 'b1-profile.json')):
-        raise ValueError('issuer network profile differs from this release')
+    for profile in profiles:
+        copy_regular(source, profile.name, stage / profile.name)
+        network = json.loads((stage / profile.name).read_bytes())
+        if (network.get('schema') != 'unicity-nb2-issuer-network-v1' or network.get('realValueAuthorized') is not False or
+                network.get('executionGenesis') != manifest['genesis_hash'] or network.get('chainId') != str(manifest['chain_id']) or
+                network.get('blockProfileSha256') != digest(stage / 'b1-profile.json')):
+            raise ValueError(f'{profile.name} differs from this release')
     for filename, (_, pin) in ISSUER_INITCODE_FILES.items():
         target = stage / filename
         copy_regular(source, filename, target)
