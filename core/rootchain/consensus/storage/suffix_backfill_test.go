@@ -99,6 +99,52 @@ func TestSuffixBackfillFollowsALaterJump(t *testing.T) {
 	require.EqualValues(t, 45, status.Next())
 }
 
+// Rounds installed one at a time above the last jump stage their own observation, so a later replay of the next jump continues the same
+// reconstruction across them instead of starting a new one above the gap.
+func TestSuffixReplayContinuesAcrossContiguousInstalls(t *testing.T) {
+	db, store := suffixStore(t, 40, 44)
+	_, err := db.StageSuffixReplay(40, 44, replaySet(3, 41, 44))
+	require.NoError(t, err)
+	ackThrough(t, db, 44)
+	require.True(t, store.SuffixBackfill().Complete())
+
+	// The chain advances four rounds one at a time, then jumps again: the jump's replay starts above the installed rounds.
+	_, err = db.RecordCheckpointReplayGap(44, 48)
+	require.NoError(t, err)
+	_, err = db.StageSuffixReplay(48, 49, replaySet(3, 49, 49))
+	require.NoError(t, err)
+	status := store.SuffixBackfill()
+	require.Equal(t, "replayed", status.State)
+	require.EqualValues(t, 41, status.From, "the reconstruction still starts at the first unexecuted round")
+	require.EqualValues(t, 48, status.Replayed, "the replayed range is clamped to the gap's own end")
+	require.EqualValues(t, 48, status.To)
+
+	ackThrough(t, db, 49)
+	require.Equal(t, "complete", store.SuffixBackfill().State)
+}
+
+// A range that could not be reconstructed is withdrawn: a later replay may not extend a record across the rounds nobody reconstructed.
+func TestSuffixReplayIsWithdrawnWhenAReconstructionFails(t *testing.T) {
+	db, store := suffixStore(t, 40, 44)
+	_, err := db.StageSuffixReplay(40, 44, replaySet(3, 41, 44))
+	require.NoError(t, err)
+	ackThrough(t, db, 44)
+	require.True(t, store.SuffixBackfill().Complete())
+
+	// The next jump's reconstruction fails (no source can prove it), which withdraws the record; the gap stays reported as not
+	// reconstructed even though a much later replay succeeds.
+	_, err = db.RecordCheckpointReplayGap(44, 60)
+	require.NoError(t, err)
+	require.NoError(t, store.ClearSuffixReplay())
+	_, err = db.StageSuffixReplay(60, 61, replaySet(3, 61, 61))
+	require.NoError(t, err)
+	status := store.SuffixBackfill()
+	require.Equal(t, "pending", status.State)
+	require.Zero(t, status.Replayed, "the rounds between the first jump and this one were never reconstructed")
+	require.EqualValues(t, 41, status.From)
+	require.EqualValues(t, 60, status.To)
+}
+
 // A reconstruction may cover the gap exactly and nothing else: a set that starts late, ends past the head, or names no round is refused
 // before anything is written, and the store keeps reporting the whole range.
 func TestSuffixReplayIsBoundedToTheGap(t *testing.T) {

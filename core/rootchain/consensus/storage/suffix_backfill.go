@@ -58,11 +58,17 @@ func recordSuffixReplayTx(meta *bbolt.Bucket, below, to uint64) error {
 		case below == prior.To:
 			// The replay continues exactly where the covered range ends: one reconstruction, extended.
 			merged = SuffixReplay{Below: prior.Below, To: to}
+		case below > prior.To:
+			// The rounds between the covered range and this replay were installed one at a time, above the head of the last jump: a
+			// contiguous install stages its own observation, so the history is whole across them and the reconstruction continues. A jump in
+			// that window would have either extended this record or, when its reconstruction failed, cleared it (ClearSuffixReplay), so a
+			// record that is still here never spans an unreconstructed jump.
+			merged = SuffixReplay{Below: prior.Below, To: to}
 		case below >= prior.Below && below < prior.To:
 			// The replay overlaps the covered range: it is the same reconstruction, staged again or staged further.
 			merged = SuffixReplay{Below: prior.Below, To: max(prior.To, to)}
 		}
-		// Anything else starts above the covered range: those rounds were not reconstructed, so the record may not claim them. It is
+		// Anything else starts below the covered range: those rounds were not reconstructed, so the record may not claim them. It is
 		// replaced rather than merged, and the gap's whole range stays reported as not reconstructed (SuffixBackfill).
 	}
 	raw, err := basetypes.Cbor.Marshal(merged)
@@ -82,6 +88,19 @@ func readSuffixReplay(meta *bbolt.Bucket) (*SuffixReplay, error) {
 		return nil, fmt.Errorf("reading the suffix replay: %w", err)
 	}
 	return &out, nil
+}
+
+// ClearSuffixReplay forgets the reconstruction: a range that could not be reconstructed leaves nothing that a later replay could extend
+// across, so the record says so by not being there. The observations already staged stay in the queue (the observer consumes what it was
+// given); what is withdrawn is the claim that the gap's rounds are accounted for.
+func (db BoltDB) ClearSuffixReplay() error {
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return nil
+		}
+		return meta.Delete(keySuffixReplay)
+	})
 }
 
 // SuffixReplay reads the reconstruction this store staged, if it staged one.
@@ -140,6 +159,15 @@ func (s *SuffixBackfillStatus) Next() uint64 {
 		return s.From
 	}
 	return s.Consumed + 1
+}
+
+// ClearSuffixReplay forgets the reconstruction of the rounds a jump passed over, when the store keeps one.
+func (x *BlockStore) ClearSuffixReplay() error {
+	stager, ok := x.storage.(interface{ ClearSuffixReplay() error })
+	if !ok {
+		return nil
+	}
+	return stager.ClearSuffixReplay()
 }
 
 // SuffixBackfill reports the rounds this store's QC jumps passed over and how far the reconstruction of them got. A store that never

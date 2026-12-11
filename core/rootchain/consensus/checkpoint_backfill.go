@@ -85,26 +85,33 @@ func (x *ConsensusManager) backfillSuffix(ctx context.Context, belowEpoch, below
 	if !skipped || !x.IsCheckpointFollower() {
 		return nil
 	}
+	store := x.blockStore()
+	// Every failure withdraws the reconstruction rather than leaving it to be extended across this jump by a later replay: a record that
+	// spans rounds nobody reconstructed would report the gap closed.
+	fail := func(detail string, err error) error {
+		if clearErr := store.ClearSuffixReplay(); clearErr != nil {
+			detail = fmt.Sprintf("%s (and the reconstruction could not be withdrawn: %v)", detail, clearErr)
+		}
+		x.setBackfillAttempt(detail)
+		return err
+	}
 	sources := x.suffixSources()
 	if len(sources) == 0 {
-		x.setBackfillAttempt(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks and no suffix source is configured",
-			rng.from, rng.to))
-		return nil
+		return fail(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks and no suffix source is configured",
+			rng.from, rng.to), nil)
 	}
-	store := x.blockStore()
 	key, ok := store.ObservedShard()
 	if !ok {
-		return errors.New("the store designates no observed shard: a jump's rounds cannot be reconstructed")
+		return fail("the store designates no observed shard: a jump's rounds cannot be reconstructed",
+			errors.New("the store designates no observed shard: a jump's rounds cannot be reconstructed"))
 	}
 	shard, want, err := suffixHeadShard(head, key)
 	if err != nil {
-		x.setBackfillAttempt(err.Error())
-		return err
+		return fail(err.Error(), err)
 	}
 	target, err := x.suffixProofTarget(shard)
 	if err != nil {
-		x.setBackfillAttempt(err.Error())
-		return err
+		return fail(err.Error(), err)
 	}
 	var failures []string
 	for _, source := range sources {
@@ -129,10 +136,9 @@ func (x *ConsensusManager) backfillSuffix(ctx context.Context, belowEpoch, below
 	}
 	detail := fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks and no suffix source could reconstruct them: %v",
 		rng.from, rng.to, failures)
-	x.setBackfillAttempt(detail)
 	x.log.WarnContext(ctx, "the rounds a peer's commit QC carried this root over are not reconstructed", "from", rng.from, "to", rng.to,
 		"failures", failures)
-	return fmt.Errorf("%s", detail)
+	return fail(detail, fmt.Errorf("%s", detail))
 }
 
 // judgeSuffixReplay holds a source's set to the range it must cover and to the head this root installed: the set starts exactly at the round
