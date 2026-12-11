@@ -21,7 +21,7 @@ import sys
 # Measure the election and records hook at the same limits (vMax, lMax, nMax). CI measured a minimum of
 # 3,174,198 gas per record after margin at these caps. Keep 3,500,000 for the legacy ceremony and let
 # b1-profile reject any future measurement that exceeds it. The VR profile uses its own measurements.
-CAPS = (16, 1, 6)
+CAPS = (16, 1, 6)               # vMax, lMax, nMax the election and the records hook are measured at; lMax 1 is the package's one-lot-per-identity profile
 BOND_UNIT = 100 * 10**18               # 100 UCT in base units: one weight unit
 GENESIS_UNITS = 1                      # bond units per genesis identity (unit weights)
 HOOK_RECORDS = ('ack', 'stage', 'closure', 'recovery')   # the records of script/measure-hook-gas.sh: the hook's worst record is the largest of them
@@ -92,10 +92,11 @@ def network_word(generation):
     return '0x' + hashlib.sha256(('unicity.testnet.pos.' + generation).encode()).hexdigest()
 
 
-def profile_args(deployment, measurements, shadow=False):
-    """The b1-profile flags that pin the hooks and the election to the deployed contracts. `shadow` (X4): the records hook and no authoritative election."""
+def profile_args(deployment, measurements, shadow=False, caps=CAPS):
+    """The b1-profile flags that pin the hooks and the election to the deployed contracts. `shadow` (X4): the records hook and no authoritative election.
+    `caps` (vMax,lMax,nMax) is the profile's caps: the measurement must be taken at exactly these (b1state.ElectMeasurement.AtCaps)."""
     args = ['--records-custody', deployment['custody'], '--h-records', str(H_RECORDS), '--hook-record-gas', str(HOOK_RECORD_GAS),
-            '--hook-measurement', str(measurements['hook']), '--elect-caps', ','.join(map(str, CAPS))]
+            '--hook-measurement', str(measurements['hook']), '--elect-caps', ','.join(map(str, caps))]
     if not shadow:
         args += ['--election', deployment['election'], '--elect-measurement', str(measurements['election'])]
     return args
@@ -132,9 +133,9 @@ def root_flags(i, ureth_rpc_host='ureth'):
 class Genesis:
     """The contracts genesis of one generation. `ubft` is the pinned tool; `contracts` a clean unicity-pos-contracts checkout at the pin."""
 
-    def __init__(self, work, ubft, contracts, repo, generation, chain_id, dist, cadence=(CADENCE_ROUNDS, CADENCE_SECONDS)):
+    def __init__(self, work, ubft, contracts, repo, generation, chain_id, dist, cadence=(CADENCE_ROUNDS, CADENCE_SECONDS), caps=CAPS):
         self.work, self.ubft, self.contracts, self.repo = Path(work), str(ubft), Path(contracts), Path(repo)
-        self.generation, self.chain_id, self.dist, self.cadence = generation, chain_id, dist, cadence
+        self.generation, self.chain_id, self.dist, self.cadence, self.caps = generation, chain_id, dist, cadence, tuple(caps)
         self.dir = self.work / 'pos'
         self.dir.mkdir(parents=True, exist_ok=False)
         self.assignment = self.first = None
@@ -203,13 +204,13 @@ class Genesis:
             self.first = self.assignment
         env = dict(clean_environ(), P85_NETWORK_WORD=network_word(self.generation), P85_CHAIN_ID=str(self.chain_id), P85_ROOTS=REGISTRY, P85_TREASURY=TREASURY,
                    P85_GOVERNANCE_AUTHORITY=GOVERNANCE_AUTHORITY, P85_REWARD_FUNDING=str(REWARD_FUNDING), P85_REWARD_RATE=str(REWARD_RATE),
-                   P85_V_MAX=str(CAPS[0]), P85_L_MAX=str(CAPS[1]), P85_N_MAX=str(CAPS[2]), P85_CADENCE_ROUNDS=str(self.cadence[0]),
+                   P85_V_MAX=str(self.caps[0]), P85_L_MAX=str(self.caps[1]), P85_N_MAX=str(self.caps[2]), P85_CADENCE_ROUNDS=str(self.cadence[0]),
                    P85_CADENCE_SECONDS=str(self.cadence[1]), P85_DIST_NUM=str(self.dist[0]), P85_DIST_DEN=str(self.dist[1]),
                    P85_PROFILE='testnet')   # #1298: reportWindow 1,800 + settlementMargin 1,800 <= timeFloor 3,600 (older contracts ignore it)
         if self.contracts_take_root_identity():   # contracts#46 and later; an older pinned checkout does not know the variables
             env['P85_ROOT_NETWORK'], env['P85_ROOT_GENESIS'] = self.root_identity()
         self._run(self.contracts / 'script/p85-genesis.sh', self.dir / 'contracts-genesis.json', self.dir / 'genesis', env=env)
-        measured = self._run(self.contracts / 'script/measure-elect.sh', *map(str, CAPS), env=env, cwd=self.contracts)
+        measured = self._run(self.contracts / 'script/measure-elect.sh', *map(str, self.caps), env=env, cwd=self.contracts)
         (self.dir / 'elect-measurement.json').write_text(measured.stdout)
         (self.dir / 'hook-measurement.jsonl').write_text(self.measure_hooks(env))
         deployment = json.loads((self.dir / 'genesis/deployment.json').read_text())
@@ -224,7 +225,7 @@ class Genesis:
 
     def measure_hooks(self, env):
         """The cold measurement of the records hook's records at the deployment's caps (contracts script/measure-hook-gas.sh): JSON lines."""
-        return self._run(self.contracts / 'script/measure-hook-gas.sh', *map(str, CAPS), *HOOK_RECORDS, env=env, cwd=self.contracts).stdout
+        return self._run(self.contracts / 'script/measure-hook-gas.sh', *map(str, self.caps), *HOOK_RECORDS, env=env, cwd=self.contracts).stdout
 
     def check_hook_gas(self, profile):
         """The profile's per-record reservation against a FRESH cold measurement at the caps: refused when the contracts grew past the margin

@@ -232,3 +232,86 @@ def pos_join_heavy(r):
     zero = '0x' + '00' * 32
     r.expect(r.view_text(election, 'openResult()(bytes32)').strip() == zero, 'no result is open: nothing was reserved')
     r.expect(all(r.root_epoch(i, transport) == r.target for i in range(1, 6)), 'the committee of five still certifies at the same epoch')
+
+
+def pos_stake_change(r):
+    """Unequal weights through a real election and handoff (#1505): the owner of a seated identity bonds a SECOND lot. The package profile has lMax 1
+    ("one lifetime lot per identity generation": a second bond reverts with LotCapacity, asserted by pos-election), so this stage needs a generation made with
+    `generate.py --pos-lots 2`: the rehearsal profile that admits the top-up, with the election and the records hook measured at the same caps (16,2,6).
+
+    The registry's committed weight of that identity then becomes 2 (two lots of one bond unit), and the next election reserves a result with unequal weights.
+    The 1/2 weight-distance bound admits a seated 1 -> 2 in a four-member committee: D = 3*|1/4-1/5| + |1/4-2/5| = 0.3, where the same bound refuses a joiner
+    of weight 2 (five members: D = 2/3, the pos-join-heavy refusal). The handoff stages that follow (pos-proposal, pos-propose, pos-install, pos-advance) carry
+    the weights: their trust base reads each member's frozen weight (handoff_drive.frozen_members), never 1. Precondition: the genesis committee at one epoch,
+    no open result.
+
+    Beyond the reservation, pos-weight-quorum proves the quorum followed the weight: four unit members and one of weight 2 have threshold 4, so three unit
+    roots live cannot certify (a count rule would certify 3 of 4)."""
+    pos = r.manifest.get('pos')
+    r.expect(bool(pos), 'the manifest carries a pos block (this generation was made with --pos)')
+    deployment = json.loads((r.gen / 'network' / 'pos-deployment.json').read_text())
+    custody, election = deployment['custody'], deployment['election']
+    identity = json.loads((r.gen / 'network' / 'pos-plan.json').read_text())['identities'][-1]
+    ident = str(identity['stakingId'])
+    zero = '0x' + '00' * 32
+    open_result = r.view_text(election, 'openResult()(bytes32)').strip()
+    r.expect(open_result == zero, 'no result is open when the stake change is made (an open result stops further attempts)', open_result)
+    def lots():
+        text = r.view_text(custody, 'generationLots(uint64,uint64)(uint256[])', ident, '1').strip()
+        return [] if text == '[]' else [int(x) for x in text.strip('[]').replace(',', ' ').split()]
+    r.expect(len(lots()) == 1, 'the seated identity has its one genesis lot', str(lots()))
+    keys = r.gen / pos['owner_keys'] / f'identity-{ident}'
+    if r.balance(identity['owner']) < 10 ** 17:
+        r.funder_send(identity['owner'], 10 ** 18)
+    status, out = r.relayer(keys / 'owner.key', 'join', 'bond', '--id', ident, '--value-wei', str(BOND_UNIT))
+    r.expect(status == 0, 'the owner bonds a second lot of one bond unit (lMax 2 in this rehearsal profile)', out.strip()[-400:])
+    r.wait('the custody holds two lots for the seated identity', lambda: len(lots()) == 2, 180)
+    live = r.view(election, 'liveCount()(uint32)')[0]
+    r.expect(live == r.n, 'the live index is unchanged: no identity joined, one member weighs more', f'{live} / {r.n}')
+    r.say(f'  identity {ident} now has lots {lots()}: its registry weight is 2')
+
+    r.wait('the election reserves a result for the now unequal weights',
+           lambda: r.view_text(election, 'openResult()(bytes32)').strip() != zero, 1500)
+    result = r.view_text(election, 'openResult()(bytes32)').strip()
+    state = r.result_state(election, result)
+    members = r.view_text(election, 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', result)
+    rows = [{'stakingId': int(m.group(1)), 'weight': int(m.group(3)), 'raw': int(m.group(4))}
+            for m in re.finditer(r'\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*0x', members)]
+    (r.evidence / 'stake-change.json').write_text(json.dumps({'stakingId': int(ident), 'result': result, 'state': state, 'frozen': rows,
+                                                               'totalWeight': sum(x['weight'] for x in rows),
+                                                               'threshold': 2 * sum(x['weight'] for x in rows) // 3 + 1}, indent=1) + '\n')
+    r.say(f'  result {result}, state {state}, frozen weights {[ (x["stakingId"], x["weight"]) for x in rows ]}')
+    r.expect(state == 1, 'the weighted result is Reserved (state 1): the 1/2 weight-distance bound admitted the seated 1 -> 2', str(state))
+    weights = sorted(x['weight'] for x in rows)
+    r.expect(weights == [1, 1, 1, 2], 'the frozen weights are 1,1,1,2: unequal, and read from the result rather than assumed', str(weights))
+    r.expect(sum(weights) == 5, 'the total weight is 5 (threshold 4), not the member count 4 (threshold 3)', str(weights))
+
+
+def pos_weight_quorum(r):
+    """The weighted quorum of pos-stake-change's epoch, after pos-install/pos-advance (run it before pos-join-heavy or any other stage that outlasts an
+    election): four members at weights 1,1,1,2 have total weight 5 and threshold floor(2*5/3)+1 = 4. With the weight-2 member's root stopped, the three unit
+    roots hold weight 3 < 4 and must NOT certify (a count rule would certify 3 of 4); the round then advances once the heavy root is back. This is the
+    check that the threshold followed the weight, not the member count."""
+    transport = handoff_ops.DockerTransport(r.gen)
+    members = list(range(1, r.n + 1))
+    r.expect(r.n == 4, 'precondition: the four genesis members (the stake change does not add or drop an entity)', str(members))
+    r.expect(all(r.root_epoch(i, transport) == r.target for i in members), f'all four roots certify at epoch {r.target}')
+    heavy = max(int(x) for x in json.loads((r.evidence / 'stake-change.json').read_text())['frozen'])
+    def signers(i):
+        code, body = transport.post(i, '/api/v1/q3/signers', b'{}')
+        return json.loads(body) if code == 200 else None
+    before = signers(1)
+    r.expect(before is not None and before['threshold'] == 4, 'weights 1,1,1,2: the quorum threshold the roots report is 4 (weight 5, not count 4)', json.dumps(before))
+    r.say(f'  threshold {before["threshold"]}, signers {len(before.get("signers") or [])}')
+    r.compose('stop', f'root{heavy}')
+    try:
+        start = signers(1)['round']
+        time.sleep(20)
+        stalled = signers(1)
+        r.say(f'  with root {heavy} (weight 2) stopped: round {start} -> {stalled["round"]}, signers {len(stalled.get("signers") or [])}')
+        r.expect(stalled['round'] <= start, 'three unit roots (weight 3 < 4) do not advance the round: a count rule would have certified 3 of 4', json.dumps(stalled))
+    finally:
+        r.compose('start', f'root{heavy}')
+    def advanced():
+        return signers(1)['round'] > start + 2
+    r.wait('the heavy root is back and the weighted quorum certifies again', advanced, 180)

@@ -1557,6 +1557,23 @@ class ProofOfStake(unittest.TestCase):
         self.assertEqual((args[args.index('--records-custody')+1],args[args.index('--hook-measurement')+1],args[args.index('--elect-caps')+1]),('0xc','/h.jsonl','16,1,6'))
         full=pos.profile_args(d,{'election':'/m.json','hook':'/h.jsonl'})
         self.assertEqual(sorted(set(full)-set(args)),sorted(['--election','--elect-measurement','0xe','/m.json']))
+    def test_the_rehearsal_lots_change_the_caps_the_measurement_is_taken_at(self):
+        """--pos-lots (rehearsal only) raises lMax: the profile's caps follow it, so b1-profile's AtCaps check is taken at the same caps. The package's own
+        caps stay (16,1,6) and the genesis-weight rule stays unit: unequal weights are elected, never a genesis."""
+        d={'custody':'0xc','election':'0xe'}
+        args=pos.profile_args(d,{'election':'/m.json','hook':'/h.jsonl'},caps=(16,2,6))
+        self.assertEqual(args[args.index('--elect-caps')+1],'16,2,6')
+        self.assertEqual(pos.CAPS,(16,1,6))
+        with tempfile.TemporaryDirectory() as tmp:
+            g=pos.Genesis(Path(tmp)/'w','x','x',Path(tmp),'tn-x',31337,(1,2),caps=(16,2,6))
+            self.assertEqual(g.caps,(16,2,6))
+    def test_pos_lots_needs_pos_and_stays_in_the_contracts_ceiling(self):
+        base=[sys.executable,str(Path(__file__).parent/'generate.py'),'--out','/nonexistent/tn-x','--validators','4','--ubft','x','--keygen','x','--b1genesis','x',
+              '--images','x','--captcha-sitekey','a','--captcha-secret-file','x','--first-generation']
+        done=subprocess.run([*base,'--pos-lots','2'],text=True,capture_output=True)
+        self.assertEqual(done.returncode,2);self.assertIn('--pos-lots needs --pos',done.stderr)
+        done=subprocess.run([*base,'--pos','--pos-contracts','x','--pos-lots','9'],text=True,capture_output=True)
+        self.assertEqual(done.returncode,2);self.assertIn('--pos-lots must be 1..8',done.stderr)
     def test_the_caps_are_covered_by_the_per_record_reservation(self):
         # Hosted CI reported 3,174,198 after margin for the cold RecoveryAck at the legacy caps.
         self.assertEqual(pos.CAPS,(16,1,6))

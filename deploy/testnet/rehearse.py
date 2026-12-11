@@ -794,7 +794,12 @@ class Rehearsal:
         error = json.loads(text).get('error', {}) if status == 200 else {}
         selector = self.cast_run('sig', 'LotCapacity()')
         self.say(f'  second bond by the owner of identity {identity["stakingId"]}: {error.get("message")} {str(error.get("data"))[:40]}')
-        self.expect(str(error.get('data', '')).startswith(selector), 'a second lot is refused with LotCapacity at lMax 1 (no top-up, no unequal weight without a joiner)', text[:200])
+        if str(error.get('data', '')).startswith(selector):
+            self.expect(True, 'a second lot is refused with LotCapacity at lMax 1 (no top-up, no unequal weight without a joiner)')
+        else:
+            # --pos-lots above 1 (a rehearsal profile): the same call would create a second lot, which is pos-stake-change's step; here it only says so
+            self.say('  lMax is above 1 in this generation: the seated stake change is the pos-stake-change stage')
+            self.expect('error' not in json.loads(text), 'the bond call is admissible at this profile\'s lMax (pos-stake-change makes it for real)', text[:200])
         def clock():
             return ' '.join(f'{k}={self.view(to, sig)[0]}' for k, to, sig in (('progress', self.REGISTRY, 'progress()(uint64)'), ('ucTime', self.REGISTRY, 'ucTime()(uint64)'),
                                                                                 ('records', self.REGISTRY, 'recordCount()(uint64)'), ('cursor', custody, 'recordCursor()(uint64)')))
@@ -872,11 +877,29 @@ class Rehearsal:
                        *(['--evm-pops', proposal / 'evm-pops.json'] if evm_pops else []), '--out', assignment)
         return assignment, proposal, context
 
-    def next_trust_base(self):
-        """The root trust base of epoch `self.target` over every entity (the previous one's successor, unit weights), signed by every root."""
+    def elected_weights(self, result):
+        """{entity: weight} the result froze for each member: the registry's committed weight, read from frozenMembers (never assumed 1). Identity k of the
+        genesis plan is entity k; a joiner of the run is the entity after the plan's identities."""
+        import handoff_drive   # handoff_drive imports this module: imported here, not at the top
+        members = self.view_text(self.election, 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', result)
+        rows = handoff_drive.frozen_members(members)
+        plan = json.loads((self.gen / 'network' / 'pos-plan.json').read_text())['identities']
+        mapping = {int(ident['stakingId']): k for k, ident in enumerate(plan, 1)}
+        joiner = self.evidence / 'joiner.json'
+        if joiner.is_file():
+            mapping[int(json.loads(joiner.read_text())['stakingId'])] = len(plan) + 1
+        missing = [r['stakingId'] for r in rows if r['stakingId'] not in mapping]
+        self.expect(not missing, 'every elected identity maps to an entity of this run', str(missing))
+        return {mapping[r['stakingId']]: r['weight'] for r in rows}
+
+    def next_trust_base(self, result=None):
+        """The root trust base of epoch `self.target` over every entity at the weights `result` froze for them (unit weights only where no result is read:
+        the pre-built file a joiner needs before the election), signed by every root."""
         work = self.gen / 'network' / 'handoff'
         work.mkdir(parents=True, exist_ok=True)
-        weights = ','.join(['1'] * self.n)
+        elected = self.elected_weights(result) if result else {}
+        self.expect(not elected or set(elected) == set(range(1, self.n + 1)), 'the result elects exactly this run\'s entities', str(elected))
+        weights = ','.join(str(elected.get(i, 1)) for i in range(1, self.n + 1))
         self.host_ubft('trust-base', 'generate', '--home', work, '--network-id', '3', '--epoch', str(self.target), '--epoch-start', str(200000 * (self.target - 1)), '--previous-trust-base', self.previous_trust_base(),
                        '--root-weights', weights, '--output-file-name', f'trust-base-epoch{self.target}.json',
                        *[x for i in range(1, self.n + 1) for x in ('--node-info', self.gen / f'validator{i}' / 'root' / 'node-info.json')])
@@ -933,8 +956,14 @@ class Rehearsal:
             wanted = sorted([int(x['stakingId']) for x in json.loads((net / 'pos-plan.json').read_text())['identities']]
                             + [json.loads((self.evidence / 'joiner.json').read_text())['stakingId']])
             self.expect(elected == wanted, 'the election elected exactly the genesis identities and the joiner (the pre-built trust base names them)', f'{elected} / {wanted}')
+            # the pre-built file must carry the weights the result froze: a unit-weight file over a weighted result is not the successor committee
+            frozen = self.elected_weights(result)
+            named = {node['nodeId']: node.get('stake', 1) for node in json.loads((work / f'trust-base-epoch{self.target}.json').read_text())['rootNodes']}
+            by_node = {self.host_ubft('node-id', '--home', self.gen / f'validator{i}' / 'root').strip().splitlines()[-1]: i for i in range(1, self.n + 1)}
+            mismatch = {i: (named[by_node[i]] if by_node.get(i) in named else None, w) for i, w in frozen.items() if named.get(by_node.get(i)) != w}
+            self.expect(not mismatch, 'the pre-built trust base carries the weights the result froze', str(mismatch))
         else:
-            self.next_trust_base()
+            self.next_trust_base(result)
         # 2-3 the assignment with its reserved proofs, the candidate, every authority's proof over it
         assignment, proposal, context = self.build_assignment('reserved', work, result, ids, True, root=root)
         attempt = (proposal / 'attempt.txt').read_text().strip()
@@ -2175,12 +2204,14 @@ Rehearsal.pos_observe = pos_sample.pos_observe   # the sampler smoke lives in po
 for _method, _stage in pos_crash.METHODS.items():   # the OPT-IN crash-recovery stages live in pos_crash.py (bft-core #843)
     setattr(Rehearsal, _method, _stage)
 Rehearsal.pos_join_heavy = pos_join.pos_join_heavy
+Rehearsal.pos_stake_change = pos_join.pos_stake_change   # #1505: a seated second lot makes the weights unequal through a real election
+Rehearsal.pos_weight_quorum = pos_join.pos_weight_quorum
 Rehearsal.pos_join_signs = pos_join.pos_join_signs
 Rehearsal.pos_joiner = pos_join.pos_joiner   # the joiner stages live in pos_join.py; they are not in the default list of the main generation (the join has its own)
 Rehearsal.pos_owner = pos_owner.pos_owner   # the owner-key stage lives in pos_owner.py
 Rehearsal.pos_reject = pos_reject.pos_reject   # the automatic RejectResult (#857), opt-in: it waits out a reservation lifetime
 # The order here is the order they run in: --stages only selects. pos-join-heavy is before pos-restart: it needs the next election attempt, and a slow pos-restart can outlast the cadence, leaving an attempt open that never sees the joiner.
-POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-rewards', 'pos_rewards'), ('pos-joiner', 'pos_joiner'), ('pos-election', 'pos_election'), ('pos-reject', 'pos_reject'), ('pos-proposal', 'pos_proposal'), ('pos-abort', 'pos_abort'), ('pos-propose', 'pos_propose'), ('pos-too-late', 'pos_too_late'), ('pos-install', 'pos_install'), ('pos-advance', 'pos_advance'), ('pos-join-heavy', 'pos_join_heavy'), ('pos-restore-repeat', 'pos_restore_repeat'), ('pos-join-signs', 'pos_join_signs'), ('pos-restart', 'pos_restart'), ('pos-stale', 'pos_stale'), ('pos-handoff-2', 'pos_handoff_2'), ('pos-restart-2', 'pos_restart_2'), ('pos-recreate', 'pos_recreate'), *pos_crash.STAGES, ('pos-resources', 'pos_resources'), ('pos-owner', 'pos_owner'))
+POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-rewards', 'pos_rewards'), ('pos-joiner', 'pos_joiner'), ('pos-election', 'pos_election'), ('pos-stake-change', 'pos_stake_change'), ('pos-weight-quorum', 'pos_weight_quorum'), ('pos-reject', 'pos_reject'), ('pos-proposal', 'pos_proposal'), ('pos-abort', 'pos_abort'), ('pos-propose', 'pos_propose'), ('pos-too-late', 'pos_too_late'), ('pos-install', 'pos_install'), ('pos-advance', 'pos_advance'), ('pos-join-heavy', 'pos_join_heavy'), ('pos-restore-repeat', 'pos_restore_repeat'), ('pos-join-signs', 'pos_join_signs'), ('pos-restart', 'pos_restart'), ('pos-stale', 'pos_stale'), ('pos-handoff-2', 'pos_handoff_2'), ('pos-restart-2', 'pos_restart_2'), ('pos-recreate', 'pos_recreate'), *pos_crash.STAGES, ('pos-resources', 'pos_resources'), ('pos-owner', 'pos_owner'))
 POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
 # Stages of the package built with --utb (the signed trust-base history, either aggregator): not in the hosted-runner rehearsal, whose package is the one without it. They run after the PoS stages.
 VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))

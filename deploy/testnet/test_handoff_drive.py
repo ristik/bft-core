@@ -36,6 +36,29 @@ class Rules(unittest.TestCase):
         plan = {'identities': [{'stakingId': 1}, {'stakingId': 2}]}
         self.assertEqual(hd.identity_entities(plan, {'7': 5}), {1: 1, 2: 2, 7: 5})
 
+    def test_the_elected_weights_are_read_never_assumed(self):
+        """bft-core#1505: a weighted result's frozen weight is the registry's committed weight; the trust base must carry it, not 1."""
+        text = '[\n  (1, 1, 1, 1, 0xab),\n  (2, 1, 2, 2, 0xcd),\n  (7, 1, 3, 3, 0xef)\n]'
+        rows = hd.frozen_members(text)
+        self.assertEqual([(r['stakingId'], r['weight'], r['raw']) for r in rows], [(1, 1, 1), (2, 2, 2), (7, 3, 3)])
+        self.assertEqual(hd.root_weights([1, 2, 7], {1: 1, 2: 2, 7: 3}), '1,2,3')
+        self.assertEqual(hd.root_weights([2, 1], {1: 1, 2: 2}), '2,1', 'the list follows the entities order, not the result order')
+        with self.assertRaises(ValueError):
+            hd.root_weights([1, 9], {1: 1})
+        with self.assertRaises(ValueError):
+            hd.root_weights([1], {1: 0})
+
+    def test_a_frozen_member_is_id_generation_weight_raw_binding(self):
+        self.assertEqual(hd.frozen_members('[(4, 2, 5, 6, 0xdeadbeef)]')[0],
+                         {'stakingId': 4, 'generation': 2, 'weight': 5, 'raw': 6, 'bindingHash': 'deadbeef'})
+
+    def test_an_unweighted_trust_base_is_not_reused_over_a_weighted_result(self):
+        """The reuse check compares stakes: a unit-weight file (made before the result, e.g. a joiner's) would authorise a committee the candidate contradicts."""
+        source = (Path(hd.__file__).parent / 'handoff_drive.py').read_text()
+        self.assertLess(source.index("stakes = {node['nodeId']: node.get('stake', 1)"), source.index("signed = json.loads(path.read_text()).get('signatures')"))
+        self.assertIn("root_weights(self.new, self.weights)", source)
+        self.assertNotIn("','.join(['1'] * len(self.new))", source)
+
     def test_joiner_arguments(self):
         self.assertEqual(hd.parse_joiners(['5=5', '9=6']), {'5': 5, '9': 6})
         with self.assertRaises(Exception):
