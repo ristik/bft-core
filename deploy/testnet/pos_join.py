@@ -339,7 +339,8 @@ def pos_weighted_election(r):
     """The election's first attempt after pos-stake-change's bond froze the weights it saw before the bond (an attempt already due when the second lot was
     mined uses the last certified UC). After one handoff at the old weights, the next attempt is the weighted one: this stage waits for the reserved result,
     reads the frozen weights from the election (not from any file) and requires them unequal, with the weight-2 member's row. Evidence:
-    evidence/weighted-election.json. Run it in place of pos-election before the handoff stages."""
+    evidence/weighted-election.json. Run it in place of pos-election before the handoff stages (it must precede them: the reservation is what the
+    handoff certifies)."""
     pos = r.manifest.get('pos')
     r.expect(bool(pos), 'the manifest carries a pos block (this generation was made with --pos)')
     deployment = json.loads((r.gen / 'network' / 'pos-deployment.json').read_text())
