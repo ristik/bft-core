@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -12,6 +13,30 @@ from imagetag import build   # noqa: E402  per-pin immutable tags (bft-core#1092
 
 HERE = pathlib.Path(__file__).resolve().parent
 PINS = json.loads((HERE / 'pins.json').read_text())
+
+# The one linker-set value CheckpointVotingGenerations() reads (core/rootchain/consensus/checkpoint_custody.go). The build
+# records the list here and the binary reports it back through `ubft build-info`, so neither an ignored flag nor a foreign
+# allowlist can ship unnoticed. A bare build leaves it empty: production permits no checkpoint-started voter.
+CHECKPOINT_VOTING_VARIABLE = 'github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations'
+
+
+def checkpoint_voting_generations(values):
+    """Validate a requested allowlist: canonical 0x-prefixed lowercase hex, each generation once, in the given order."""
+    for generation in values:
+        if not re.fullmatch(r'0x[0-9a-f]{64}', generation):
+            raise SystemExit('--checkpoint-voting-generation must be 0x followed by 64 lowercase hex digits: ' + generation)
+    if len(set(values)) != len(values):
+        raise SystemExit('--checkpoint-voting-generation repeats a generation')
+    return list(values)
+
+
+def checkpoint_voting_ldflags(values):
+    """The -ldflags value that makes a ubft admit checkpoint-started voting in exactly these generations ('' for none)."""
+    generations = checkpoint_voting_generations(values)
+    if not generations:
+        return ''
+    return '-X ' + CHECKPOINT_VOTING_VARIABLE + '=' + ','.join(generation[2:] for generation in generations)
+
 
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
@@ -23,7 +48,13 @@ def main():
         p.add_argument('--' + name + '-source', required=True, type=pathlib.Path)
     p.add_argument('--aggregator-variant', choices=('integration', 'upstream'), default='integration',
                    help='which aggregator the aggregator-go source must be: the integration aggregator (pin aggregator-go) or the upstream-facing one (pin aggregator-go-upstream: Mongo trust-base history, UTB_BUNDLE_FILE)')
+    p.add_argument('--checkpoint-voting-generation', action='append', default=[], metavar='0xUTBGENESIS',
+                   help='allow checkpoint-started voting in this UTB genesis entry ID in the ubft this build produces (repeatable). '
+                        'The testnet package build passes the generation it is built for; a production build passes nothing and '
+                        'the allowlist stays empty. Every requested ID must be 0x followed by 64 lowercase hex digits, and the '
+                        'built binary must report exactly this list back (build-info)')
     a = p.parse_args()
+    ubft_ldflags = checkpoint_voting_ldflags(a.checkpoint_voting_generation)
     sources = dict(PINS)
     if a.aggregator_variant == 'upstream':
         sources['aggregator-go'] = PINS['aggregator-go-upstream']
@@ -40,8 +71,13 @@ def main():
             raise SystemExit(name + ' dirty source')
         # Build here rather than accepting a binary with unverifiable provenance.
         if name == 'bft':
-            subprocess.run(['make', 'build'], cwd=src, check=True, env=go_env)
+            subprocess.run(['make', 'build'], cwd=src, check=True, env={**go_env, 'UBFT_LDFLAGS': ubft_ldflags})
             path = src / 'build/ubft'
+            # The package carries this allowlist into the node image and the validator release. Read it back from the
+            # binary: a build that ignores the flag would otherwise ship an empty allowlist unnoticed.
+            reported = json.loads(run(str(path), 'build-info', '--json'))['checkpointVotingGenerations']
+            if reported != a.checkpoint_voting_generation:
+                raise SystemExit(f'ubft reports checkpoint-voting generations {reported}, not {a.checkpoint_voting_generation}')
         elif name == 'aggregator-go':
             # cgo for secp256k1; no rocksdb tag: the package runs the memory SMT backend, its state in MongoDB (as scripts/lib/utb-lib.sh builds it)
             path = src / 'build/aggregator'
@@ -67,7 +103,8 @@ def main():
         context = HERE if kind == 'guard' else HERE / 'faucet'
         images[kind], tags[kind] = build(kind, pin, '-f', str(HERE / 'faucet' / dockerfile), str(context))
     images['rpc'], tags['rpc'] = build('rpc', pin, '-f', str(HERE / 'Dockerfile.rpc'), str(HERE))
-    (artifacts / 'images.json').write_text(json.dumps({'sources': sources, 'binary_sha256': records, 'images': images, 'tags': tags}, indent=2) + '\n')
+    (artifacts / 'images.json').write_text(json.dumps({'sources': sources, 'binary_sha256': records, 'images': images, 'tags': tags,
+                                                      'checkpoint_voting_generations': a.checkpoint_voting_generation}, indent=2) + '\n')
     print(artifacts / 'images.json')
 
 if __name__ == '__main__':
