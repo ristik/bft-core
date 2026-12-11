@@ -125,6 +125,11 @@ jobs:
       - name: Build (without FFI)
         if: needs.changes.outputs.go == 'true'
         run: make build
+      - name: Default build allowlist is empty
+        if: needs.changes.outputs.go == 'true'
+        run: |
+          set -eu
+          test "$(build/ubft build-info --json | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["checkpointVotingGenerations"]))')" = '[]'
 
   vet:
     needs: changes

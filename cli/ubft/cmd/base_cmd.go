@@ -57,6 +57,7 @@ func (a *UnicityBFTApp) AddSubcommands() {
 	a.baseCmd.AddCommand(newShardNodeCmd(a.baseConfig))
 	a.baseCmd.AddCommand(newShardConfCmd(a.baseConfig))
 	a.baseCmd.AddCommand(newNodeIDCmd(a.baseConfig))
+	a.baseCmd.AddCommand(newBuildInfoCmd())
 	a.baseCmd.AddCommand(newEngineAPICmd(a.baseConfig))
 	a.baseCmd.AddCommand(newSigningAuthorityCmd(a.baseConfig))
 	a.baseCmd.AddCommand(newVRChangeCmd())
