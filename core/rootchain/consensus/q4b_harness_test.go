@@ -644,8 +644,9 @@ func (c *q4bLive) requireStalled(names ...string) {
 		require.Equal(c.t, before[n].Committed, after.Committed, "%s committed during the stall", n)
 		require.Equal(c.t, before[n].HighQC, after.HighQC, "%s formed or adopted a QC during the stall", n)
 	}
+	to := q4bWindowEnd()
 	c.mu.Lock()
-	c.windows = append(c.windows, q4replay.Window{Name: "stall", Expect: "stall", Nodes: names, StartMs: from.UnixMilli(), EndMs: time.Now().UnixMilli()})
+	c.windows = append(c.windows, q4replay.Window{Name: "stall", Expect: "stall", Nodes: names, StartMs: from.UnixMilli(), EndMs: to.UnixMilli()})
 	c.mu.Unlock()
 }
 
@@ -657,6 +658,16 @@ func q4bWindowStart() time.Time {
 	from := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
 	time.Sleep(time.Until(from))
 	return from
+}
+
+// q4bWindowEnd closes a stall window at the current millisecond and returns only once that millisecond has passed. The heal that
+// follows a stall can make a commit within the same millisecond (an in-process release, the next leader's QC and a tmpfs commit take
+// well under one); the checker's window bound is inclusive at millisecond precision, so a window closed in that millisecond would
+// count the healed commit as made inside it.
+func q4bWindowEnd() time.Time {
+	to := time.Now().Truncate(time.Millisecond)
+	time.Sleep(time.Until(to.Add(time.Millisecond)))
+	return to
 }
 
 // requireChainsAgree: no two nodes committed different blocks for a common round, and the observer itself saw no conflict.
