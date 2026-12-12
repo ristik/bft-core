@@ -257,21 +257,22 @@ type VRSource struct {
 // record log's missing pages are read into the report, never written (the store's records are the importer's verified prefix). custody may
 // be nil, and a generation that projects no source state at all reports each duty as reconstructed with the reason.
 func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, error) {
-	// One read of the committed root: the report's position is that block's (epoch, round). The control state's epoch is not it - the
-	// rounds of two epochs overlap when an old epoch's suffix runs at or past the next epoch's anchor, so the round needs the block's own epoch.
-	root := x.tree().Root()
-	report := Duties{Epoch: root.BlockData.Epoch, Round: root.BlockData.Round}
-	if root.ShardState.Control == nil {
+	return x.dutiesAt(x.tree().Root(), custody, vr)
+}
+
+func (x *BlockStore) dutiesAt(root *ExecutedBlock, custody *CustodyFacts, vr *VRObservation) (Duties, error) {
+	// Use the block's epoch: the old epoch's suffix can reach or pass the next epoch's anchor round.
+	control, round := committedControl(root)
+	report := Duties{Epoch: root.BlockData.Epoch, Round: round}
+	if control == nil {
 		return report, nil
 	}
-	controlCopy := *root.ShardState.Control
-	control := &controlCopy
 	page, err := x.Records(0, RecordsBackfillBudget)
 	if err != nil {
 		return report, fmt.Errorf("reading the record log: %w", err)
 	}
 	records := RecordsDuty(control.Pos, page)
-	head, _, headKnown := x.CertifiedEVMHead(control.FrozenParent)
+	head, _, headKnown := x.certifiedEVMHead(root, control.FrozenParent)
 	if vr == nil {
 		// Without the observer's own inputs nothing beyond the committed state is established, and the VR duty says so rather than assuming
 		// an open intent's source.
@@ -298,7 +299,10 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 // It reads the store's committed head, not a scanned round: a follower reports the highest verified QC, which can be ahead of the block it
 // last committed, and that round is not in its tree.
 func (x *BlockStore) CertifiedEVMHead(frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
-	committed := x.tree().Root()
+	return x.certifiedEVMHead(x.tree().Root(), frozenParent)
+}
+
+func (x *BlockStore) certifiedEVMHead(committed *ExecutedBlock, frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
 	if committed == nil {
 		return stateRoot, blockHash, false
 	}

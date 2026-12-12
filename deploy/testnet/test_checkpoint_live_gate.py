@@ -430,23 +430,17 @@ class Boundary(unittest.TestCase):
         with self.assertRaises(ValueError):
             checkpoint_live_gate.boundary_epoch('newest', 7, 7)
 
-    def test_a_fresh_boundary_stays_inside_one_epoch(self):
-        ok, detail = checkpoint_live_gate.boundary_verdict('fresh', 7, 7)
-        self.assertTrue(ok, detail)
-        self.assertIn('stays inside', detail)
-        # run 5 merged: boundary at the start of epoch 2, head already in epoch 3 — the jump crossed, and with `fresh` that is the harness's
-        # own failure, not the product's
-        ok, detail = checkpoint_live_gate.boundary_verdict('fresh', 2, 3)
-        self.assertFalse(ok)
-        self.assertIn('crosses', detail)
+    def test_a_switch_between_within_epoch_installs_does_not_count_as_a_crossing(self):
+        jumps = [dict(jump=1, fromEpoch=2, fromRound=443, toEpoch=2, toRound=487),
+                 dict(jump=2, fromEpoch=3, fromRound=510, toEpoch=3, toRound=550)]
+        self.assertTrue(checkpoint_live_gate.jump_sequence_verified(jumps, 2, 2, (3, 551)))
+        self.assertTrue(checkpoint_live_gate.returning_caught_up((3, 520), (3, 554),
+                        {'epoch': 3, 'round': 551, 'recoveryJumps': 2}, (3, 556)))
+        self.assertFalse(checkpoint_live_gate.boundary_crossed(2, jumps))
 
-    def test_the_crossing_variant_must_cross(self):
-        ok, detail = checkpoint_live_gate.boundary_verdict('previous', 6, 7)
-        self.assertTrue(ok, detail)
-        self.assertIn('crosses', detail)
-        ok, detail = checkpoint_live_gate.boundary_verdict('previous', 7, 7)   # a lane so slow the jump stayed inside: the stage did not test it
-        self.assertFalse(ok)
-        self.assertIn('wants it to cross', detail)
+        jumps[1] = {**jumps[1], 'fromEpoch': 2}
+        self.assertTrue(checkpoint_live_gate.jump_sequence_verified(jumps, 2, 2, (3, 551)))
+        self.assertTrue(checkpoint_live_gate.boundary_crossed(2, jumps))
 
     def test_the_stages_choose_their_mode(self):
         calls = []
@@ -696,12 +690,21 @@ class GateOffAndFirstJump(unittest.TestCase):
         old = {(8, 900 + n) for n in range(10)}
         self.assertLess(len(checkpoint_live_gate.advancing_at_or_beyond(old, (9, 480))), checkpoint_live_gate.GATE_OFF_MIN_READS)
 
-    def test_the_shard_conf_loop_is_bounded_per_epoch_and_resets_its_bytes(self):
-        source = (HERE / 'checkpoint_live_gate.py').read_text()
-        body = source[source.index('confs = 0'):source.index("r.expect(confs >= 1")]
-        self.assertIn('content, deadline = None, time.monotonic() + ENVELOPE_SECONDS', body)   # a deadline per epoch, not one shared
-        self.assertIn('if content is None or not content:', body)   # a failed fetch writes nothing under the next epoch's name
-        self.assertLess(body.index('content, deadline = None'), body.index('write_bytes(content)'))
+    def test_fetch_only_the_shard_epoch_named_by_the_snapshot(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            raw = pathlib.Path(directory)
+            g = gate(raw)
+            g.r.checkpoint_evidence = 'checkpoint-evidence'
+            g.r.wait = mock.Mock(side_effect=lambda what, probe, seconds, every: probe())
+            g.tool = mock.Mock(return_value='{"partition":8,"shard":"0x80","epoch":1}')
+            g.rec = mock.Mock(root_rpc='http://127.0.0.1:8002')
+            g.rec.fetch = mock.Mock(return_value=b'{"epoch":1}')
+            g.fetch_boundary_shard_config(11, raw)
+            g.tool.assert_called_once_with('checkpoint-evidence', 'shard-config', '--epoch', 11, '--raw', raw)
+            g.rec.fetch.assert_called_once_with('root1', 'q3', 'shard-conf', '--root-rpc', g.rec.root_rpc,
+                                                '--partition', '8', '--shard', '0x80', '--epoch', '1')
+            self.assertEqual(list(raw.glob('shard-conf-*.json')), [raw / 'shard-conf-1.json'])
 
     def test_a_status_timeout_is_a_failed_read_not_the_end_of_the_wait(self):
         import subprocess, tempfile
@@ -751,34 +754,29 @@ class GateOffAndFirstJump(unittest.TestCase):
         self.assertIn('seen |= advancing_at_or_beyond({at}, epoch_at)', body)
         self.assertIn('if len(seen) >= GATE_OFF_MIN_READS:', body)
 
-    def test_a_status_that_reached_the_baseline_round_verifies_no_jump(self):
-        self.assertFalse(checkpoint_live_gate.jump_shape_verified({'round': 495, 'contiguousRound': 444}))
-        self.assertFalse(checkpoint_live_gate.jump_shape_verified(None))
-        # a status already reporting two jumps means the first install was missed: the shape is not verified
-        self.assertFalse(checkpoint_live_gate.jump_shape_verified({'round': 911, 'recoveryJumps': 2}))
-        self.assertTrue(checkpoint_live_gate.jump_shape_verified({'round': 495, 'recoveryJumps': 1}))
-        # and the position has to sit between the head it started from and the head it caught up to (review 5): a count alone does not say
-        # which epoch the install landed in
-        self.assertFalse(checkpoint_live_gate.jump_shape_verified({'epoch': 2, 'round': 495, 'recoveryJumps': 1}, start=(2, 495), at_head={'epoch': 3, 'round': 12}))
-        self.assertTrue(checkpoint_live_gate.jump_shape_verified({'epoch': 2, 'round': 500, 'recoveryJumps': 1}, start=(2, 495), at_head={'epoch': 3, 'round': 12}))
-        self.assertFalse(checkpoint_live_gate.jump_shape_verified({'epoch': 3, 'round': 30, 'recoveryJumps': 1}, start=(2, 495), at_head={'epoch': 3, 'round': 12}))
+    def test_two_verified_installs_between_samples(self):
+        first = {'jump': 1, 'fromEpoch': 2, 'fromRound': 900, 'toEpoch': 3, 'toRound': 40}
+        second = {'jump': 2, 'fromEpoch': 3, 'fromRound': 50, 'toEpoch': 4, 'toRound': 10}
+        later = {**second, 'jump': 3, 'toRound': 20}
+        log = '\n'.join('2026-12-12T16:31:53.508161805Z ' + json.dumps({'message': checkpoint_live_gate.JUMP_INSTALLED, **jump})
+                        for jump in (first, second, later))
+        jumps = checkpoint_live_gate.checkpoint_jumps(log, 2)
+        self.assertEqual(jumps, [first, second])
+        self.assertTrue(checkpoint_live_gate.jump_sequence_verified(jumps, 2, 2, (4, 12)))
+        self.assertFalse(checkpoint_live_gate.jump_sequence_verified([second], 2, 2, (4, 12)))
+        self.assertFalse(checkpoint_live_gate.jump_sequence_verified([first, first], 2, 2, (4, 12)))
+        self.assertFalse(checkpoint_live_gate.jump_sequence_verified([first, {**second, 'fromRound': 39}], 2, 2, (4, 12)))
+        self.assertFalse(checkpoint_live_gate.jump_sequence_verified([first, {**second, 'toRound': 13}], 2, 2, (4, 12)))
 
-    def test_the_stage_waits_for_the_first_install_not_the_current_head(self):
-        source = (HERE / 'checkpoint_live_gate.py').read_text()
-        body = source[source.index('def returning(self'):source.index('def twin(self):')]
-        self.assertIn("installs its first recovery", body)
-        self.assertLess(body.index("installs its first recovery"), body.index('jump_shape_verified(landed, start, at_head)'))
-        self.assertIn("(st.get('recoveryJumps') or 0) >= 1", body)
-        self.assertIn('every=1', body)   # polled fast enough to see the first install itself
-
-    def test_the_stage_reports_the_install_as_verified_or_not(self):
-        source = (HERE / 'checkpoint_live_gate.py').read_text()
-        body = source[source.index('def returning(self'):source.index('def twin(self):')]
-        self.assertIn("'verifiedInstall': verified", body)
-        self.assertLess(body.index("r.expect(caught_up, 'the replacement reached the head position"),
-                        body.index("r.expect(ok, 'the first jump"))   # the positions the install sits between are reported first
-        self.assertLess(body.index("r.expect(verified, 'the first install is a recovery install between"),
-                        body.index("r.expect(ok, 'the first jump"))   # unverified is the first thing the stage reports
+    def test_a_replacement_catches_up_to_a_stable_incumbent_epoch(self):
+        start = (2, 900)
+        before, after = (4, 9), (4, 12)
+        status = {'epoch': 4, 'round': 10, 'recoveryJumps': 2}
+        self.assertTrue(checkpoint_live_gate.returning_caught_up(start, before, status, after))
+        self.assertFalse(checkpoint_live_gate.returning_caught_up(start, before, {**status, 'recoveryJumps': 0}, after))
+        self.assertFalse(checkpoint_live_gate.returning_caught_up(start, before, {**status, 'epoch': 3, 'round': 1000}, after))
+        self.assertFalse(checkpoint_live_gate.returning_caught_up(start, before, status, (5, 1)))
+        self.assertFalse(checkpoint_live_gate.returning_caught_up((4, 11), before, status, after))
 
 
 class CrossingDispatch(unittest.TestCase):

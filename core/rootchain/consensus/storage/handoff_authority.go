@@ -169,7 +169,9 @@ func (x *BlockStore) ConfigureHandoffAuthority(tb *types.RootTrustBaseV1) error 
 	if err != nil {
 		return err
 	}
+	x.controlMu.Lock()
 	x.handoffAuth = &v1HandoffAuthority{trust: &owned, predecessor: predecessor, link: link, priorVersion: 1}
+	x.controlMu.Unlock()
 	return nil
 }
 
@@ -203,7 +205,9 @@ func (x *BlockStore) ConfigureHandoffV2Authority(tb *types.RootTrustBaseV1, prio
 		}
 	}
 	predecessor := bytes.Clone(prior.BodyID[:])
+	x.controlMu.Lock()
 	x.handoffAuth = &v1HandoffAuthority{trust: projection, predecessor: predecessor, link: predecessor, priorVersion: 2}
+	x.controlMu.Unlock()
 	return nil
 }
 

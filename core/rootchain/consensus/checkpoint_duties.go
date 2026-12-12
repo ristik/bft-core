@@ -3,6 +3,7 @@ package consensus
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -43,7 +44,7 @@ type dutyDeriver struct {
 	recheck time.Duration
 
 	mu      sync.Mutex
-	last    *dutyResult
+	last    atomic.Pointer[dutyResult]
 	changed chan struct{} // closed and replaced whenever last changes
 	running bool
 	again   bool // a kick arrived while a derivation was running: derive once more when it ends
@@ -68,7 +69,8 @@ func (d *dutyDeriver) kickLocked() {
 		d.again = true
 		return
 	}
-	if pos, err := d.head(); err == nil && d.last != nil && d.last.at == pos && (d.last.err == nil || time.Since(d.last.t) < d.recheck) {
+	last := d.last.Load()
+	if pos, err := d.head(); err == nil && last != nil && last.at == pos && (last.err == nil || time.Since(last.t) < d.recheck) {
 		return
 	}
 	d.running = true
@@ -80,7 +82,7 @@ func (d *dutyDeriver) run() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if ok {
-		d.last = &res
+		d.last.Store(&res)
 		close(d.changed)
 		d.changed = make(chan struct{})
 	}
@@ -108,7 +110,7 @@ func (d *dutyDeriver) DutiesComplete(epoch, round uint64) error {
 	defer timer.Stop()
 	for {
 		d.mu.Lock()
-		last, changed := d.last, d.changed
+		last, changed := d.last.Load(), d.changed
 		if last != nil && last.at == pos {
 			if last.err != nil && time.Since(last.t) >= d.recheck {
 				d.kickLocked() // derive the incomplete report again; this ask answers with the one it has
