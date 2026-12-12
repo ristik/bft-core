@@ -850,18 +850,23 @@ class LiveGate:
             before, _ = self.chain_position()
             status = self.checkpoint_status(8002)
             after, _ = self.chain_position()
-            return (status, before, after) if returning_caught_up(start, before, status, after) else None
+            if not returning_caught_up(start, before, status, after):
+                return None
+            count = status['recoveryJumps']
+            jumps = checkpoint_jumps(self.logs(self.container('replacement')), count)
+            if len(jumps) < count:
+                return None
+            # The durable count and the reported head are read separately.
+            # If an install raced the status read, sample both again.
+            last_install = (jumps[-1]['toEpoch'], jumps[-1]['toRound'])
+            if last_install > (status['epoch'], status['round']):
+                return None
+            return status, before, after, jumps
 
-        status, before, after = r.wait('the replacement recovers past the starting head in the incumbents\' epoch',
-                                       caught_up, JUMP_SECONDS, every=3)
+        status, before, after, jumps = r.wait("the replacement's verified recovery reaches the incumbents' epoch",
+                                             caught_up, JUMP_SECONDS, every=3)
         head = (status['epoch'], status['round'])
         count = status['recoveryJumps']
-
-        def installed_jumps():
-            jumps = checkpoint_jumps(self.logs(self.container('replacement')), count)
-            return jumps if len(jumps) >= count else None
-
-        jumps = r.wait('the replacement reports every verified recovery jump', installed_jumps, ENVELOPE_SECONDS, every=2)
         verified = jump_sequence_verified(jumps, count, self.boundary_epoch, head)
         ok, detail = boundary_verdict(boundary, self.boundary_epoch, jumps[-1]['toEpoch'])
         (self.ev / 'recovery-jumps.json').write_text(json.dumps(
