@@ -99,22 +99,33 @@ type witnessWarning struct {
 
 var errOpenOutputMismatch = errors.New("posreject: discovery disagrees with the certified open output")
 
+// attempt is one context's work: first waiting for its certified EVM block, then collecting the witness. The generation is what keeps a
+// cancelled attempt's cleanup from erasing the attempt that replaced it.
+type attempt struct {
+	gen    uint64
+	cancel context.CancelFunc
+	proof  bool // the wait is over and this attempt owns a proof slot
+}
+
 // Service implements storage.RejectProposer.
 type Service struct {
 	cfg Config
 	log *slog.Logger
 
-	mu       sync.Mutex
-	cache    []*entry
-	negative []storage.RejectionContext
-	inflight map[storage.RejectionContext]struct{}
-	resolved [][32]byte
-	roots    map[[32]byte][32]byte
-	rootsOrd [][32]byte
-	warnings map[witnessWarning]time.Time
-	waits    map[storage.RejectionContext]context.CancelFunc
-	slots    chan struct{}
-	wg       sync.WaitGroup
+	mu         sync.Mutex
+	cache      []*entry
+	negative   []storage.RejectionContext
+	inflight   map[storage.RejectionContext]struct{}
+	resolved   [][32]byte
+	roots      map[[32]byte][32]byte
+	rootsOrd   [][32]byte
+	warnings   map[witnessWarning]time.Time
+	attempts   map[storage.RejectionContext]*attempt
+	waitsOrd   []storage.RejectionContext
+	nextGen    uint64
+	collecting int
+	slots      chan struct{}
+	wg         sync.WaitGroup
 }
 
 var _ storage.RejectProposer = (*Service)(nil)
@@ -141,7 +152,7 @@ func New(cfg Config) (*Service, error) {
 		cfg.Now = time.Now
 	}
 	return &Service{cfg: cfg, log: cfg.Log.With("component", "posreject"), inflight: map[storage.RejectionContext]struct{}{},
-		roots: map[[32]byte][32]byte{}, warnings: map[witnessWarning]time.Time{}, waits: map[storage.RejectionContext]context.CancelFunc{},
+		roots: map[[32]byte][32]byte{}, warnings: map[witnessWarning]time.Time{}, attempts: map[storage.RejectionContext]*attempt{},
 		slots: make(chan struct{}, MaxInflight)}, nil
 }
 
@@ -196,56 +207,101 @@ func (s *Service) Prepare(ctx storage.RejectionContext) {
 		}
 		return
 	}
-	defer s.mu.Unlock()
-	if _, busy := s.inflight[ctx]; busy || slices.Contains(s.negative, ctx) {
+	if _, busy := s.attempts[ctx]; busy || slices.Contains(s.negative, ctx) {
+		s.mu.Unlock()
 		return
 	}
-	if len(s.inflight) >= MaxInflight+MaxWaiting {
-		// Only the context of the parent the next proposal names can be used (Ready matches it exactly), so a newer parent supersedes a
-		// waiter that is still looking for its own block: the slot goes to the newer one.
-		for older, cancel := range s.waits {
-			if older == ctx {
-				continue
-			}
-			cancel()
-			delete(s.waits, older)
-			delete(s.inflight, older)
-		}
-		if len(s.inflight) >= MaxInflight+MaxWaiting {
-			return
-		}
+	// Only the context of the parent the next proposal names can be used (Ready matches it exactly), so a wait for an older parent is
+	// wasted work: the oldest waiter gives up its place to the newer parent. Collectors are never evicted: a proof slot is already spent on
+	// them and their contexts do not wait for anything.
+	for s.waitingLocked() >= MaxWaiting && len(s.waitsOrd) > 0 {
+		s.evictOldestWaiterLocked()
 	}
-	s.inflight[ctx] = struct{}{}
+	if s.waitingLocked() >= MaxWaiting {
+		s.mu.Unlock()
+		return // MaxWaiting contexts are already waiting for their block: a later parent tries again
+	}
+	s.nextGen++
+	a := &attempt{gen: s.nextGen}
 	// the wait is created here, under the lock, so that a newer parent can give up this one before its goroutine ever runs
 	vctx, vdone := context.WithTimeout(context.Background(), s.visibilityBudget())
-	s.waits[ctx] = vdone
+	a.cancel = vdone
+	s.attempts[ctx] = a
+	s.waitsOrd = append(s.waitsOrd, ctx)
+	s.mu.Unlock()
 	s.wg.Add(1)
-	go s.collect(vctx, vdone, ctx, fetchAt)
+	go s.collect(vctx, ctx, a.gen, fetchAt)
+}
+
+// waitingLocked counts the attempts that are still waiting for their block.
+func (s *Service) waitingLocked() int {
+	n := 0
+	for _, a := range s.attempts {
+		if !a.proof {
+			n++
+		}
+	}
+	return n
+}
+
+// evictOldestWaiterLocked cancels the oldest attempt that is still waiting for its block (never one that owns a proof slot).
+func (s *Service) evictOldestWaiterLocked() {
+	for len(s.waitsOrd) > 0 {
+		oldest := s.waitsOrd[0]
+		s.waitsOrd = s.waitsOrd[1:]
+		a := s.attempts[oldest]
+		if a == nil || a.proof {
+			continue // gone or already collecting: its cleanup is nobody else's
+		}
+		a.cancel()
+		delete(s.attempts, oldest)
+		return
+	}
 }
 
 // collect discovers the open result at the parent's EVM state and, when the witness shows it due, caches and offers the rejection. A source
 // that fails leaves nothing behind (the next Prepare of the same context tries again); a result that is not due, or no result, is remembered
 // for the context only: a newer EVM state is a new context.
-func (s *Service) collect(vctx context.Context, vdone context.CancelFunc, ctx storage.RejectionContext, fetchAt [32]byte) {
+func (s *Service) collect(vctx context.Context, ctx storage.RejectionContext, gen uint64, fetchAt [32]byte) {
 	defer s.wg.Done()
-	defer func() {
-		vdone()
-		s.mu.Lock()
-		delete(s.waits, ctx)
-		delete(s.inflight, ctx)
+	visible := s.awaitBlock(vctx, ctx, fetchAt)
+
+	s.mu.Lock()
+	a := s.attempts[ctx]
+	if a == nil || a.gen != gen {
 		s.mu.Unlock()
-	}()
-	if !s.awaitBlock(vctx, ctx, fetchAt) {
+		return // superseded: whatever replaced this attempt owns the context now, and its cleanup is not ours
+	}
+	if !visible || vctx.Err() != nil {
+		delete(s.attempts, ctx)
+		s.mu.Unlock()
+		a.cancel()
 		return
 	}
-	cctx, cancel := context.WithTimeout(context.Background(), ProofBudget)
-	defer cancel()
 	select {
 	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
+		a.proof = true
+		s.collecting++
 	default:
+		delete(s.attempts, ctx)
+		s.mu.Unlock()
+		a.cancel()
 		return // MaxInflight collections are running: a later parent tries again
 	}
+	s.mu.Unlock()
+	defer func() {
+		<-s.slots
+		s.mu.Lock()
+		s.collecting--
+		if a2 := s.attempts[ctx]; a2 == a {
+			delete(s.attempts, ctx)
+		}
+		s.mu.Unlock()
+		a.cancel()
+	}()
+
+	cctx, cancel := context.WithTimeout(context.Background(), ProofBudget)
+	defer cancel()
 	src := s.cfg.Proofs(fetchAt)
 	prepared, negative, err := s.build(cctx, src, ctx)
 

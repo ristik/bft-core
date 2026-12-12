@@ -361,8 +361,7 @@ func TestABlockThatNeverBecomesVisibleIsGivenUpAndRetriedAtALaterParent(t *testi
 	require.True(t, ok, "the later parent collects its own witness")
 }
 
-// A wait is only useful for the parent the next proposal names, so it must not pile up: a newer parent cancels the waiters that are still
-// looking for their own block, and the work stays bounded however fast the chain adds blocks.
+// A wait is only useful for the parent the next proposal names, so waiving a wait must not touch the attempts that already own a proof slot.
 func TestANewerParentSupersedesAWaitForAnOlderOne(t *testing.T) {
 	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
 	svc, err := New(Config{Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
@@ -370,23 +369,113 @@ func TestANewerParentSupersedesAWaitForAnOlderOne(t *testing.T) {
 		VisibilityBudget: time.Minute})
 	require.NoError(t, err)
 	var contexts []storage.RejectionContext
-	for i := range MaxInflight + MaxWaiting + 4 {
+	for i := range MaxWaiting + 2 {
 		rc := contextAt(r, uint64(i), byte(0xb0+i))
 		contexts = append(contexts, rc)
 		svc.Prepare(rc)
+		svc.mu.Lock()
+		waiting := svc.waitingLocked()
+		svc.mu.Unlock()
+		require.LessOrEqual(t, waiting, MaxWaiting, "after %d submissions", i+1)
 	}
 	newest := contexts[len(contexts)-1]
-	require.Eventually(t, func() bool {
-		svc.mu.Lock()
-		defer svc.mu.Unlock()
-		_, waiting := svc.waits[newest]
-		return waiting && len(svc.waits) <= MaxWaiting && len(svc.inflight) <= MaxInflight+MaxWaiting
-	}, 3*time.Second, 10*time.Millisecond, "the newest context waits, the older ones were given up")
-
 	svc.mu.Lock()
-	for _, cancel := range svc.waits {
-		cancel()
+	_, waiting := svc.attempts[newest]
+	orders := len(svc.waitsOrd)
+	svc.mu.Unlock()
+	require.True(t, waiting, "the newest context waits")
+	require.LessOrEqual(t, orders, MaxWaiting+2, "the order list keeps no more than the attempts it can still evict")
+	svc.stopWaiting(t)
+}
+
+// Evicting a waiter must leave an attempt that already owns a proof slot alone: its read is independent of the war on waiters.
+func TestEvictionNeverCancelsAnAttemptThatOwnsAProofSlot(t *testing.T) {
+	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var proofs atomic.Int32
+	svc, err := New(Config{Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
+		Visible:          func(_ context.Context, block [32]byte) (bool, error) { return block[0] == 0xa1, nil },
+		VisibilityBudget: time.Minute,
+		Build: func(ctx context.Context, src evmstate.ProofSource, pins evmstate.Pins, id [32]byte) ([]byte, storage.RejectFacts, error) {
+			proofs.Add(1)
+			started <- struct{}{}
+			<-release
+			return evmstate.BuildRejectWitness(ctx, src, pins, id)
+		}})
+	require.NoError(t, err)
+	visible := contextAt(r, 1, 0xa1)
+	svc.Prepare(visible) // this one's block is visible: it takes the proof slot and blocks inside the build
+	<-started
+	for i := range MaxWaiting + 2 {
+		svc.Prepare(contextAt(r, uint64(i+2), byte(0xc0+i)))
+	}
+	svc.mu.Lock()
+	active := 0
+	for _, a := range svc.attempts {
+		if a.proof {
+			active++
+		}
 	}
 	svc.mu.Unlock()
-	svc.Wait()
+	require.Equal(t, 1, active, "the collecting attempt is still there after every eviction")
+	require.EqualValues(t, 1, proofs.Load())
+	close(release)
+	svc.stopWaiting(t)
+}
+
+// A resubmitted context that replaced an evicted one must survive the evicted attempt's cleanup.
+func TestAResubmittedContextSurvivesTheEvictedAttemptsCleanup(t *testing.T) {
+	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
+	var slow atomic.Bool
+	svc, err := New(Config{Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
+		Visible: func(context.Context, [32]byte) (bool, error) {
+			if slow.Load() {
+				time.Sleep(300 * time.Millisecond) // the evicted attempt notices the cancellation late
+			}
+			return false, nil
+		},
+		VisibilityBudget: time.Minute})
+	require.NoError(t, err)
+	old := contextAt(r, 1, 0xa1)
+	slow.Store(true)
+	svc.Prepare(old)
+	svc.mu.Lock()
+	oldGen := svc.attempts[old].gen
+	svc.mu.Unlock()
+	slow.Store(false)
+	for i := range MaxWaiting {
+		svc.Prepare(contextAt(r, uint64(i+2), byte(0xc0+i)))
+	}
+	svc.Prepare(contextAt(r, 9, 0xd9)) // one more than the cap: the oldest (old) is evicted
+	svc.mu.Lock()
+	_, gone := svc.attempts[old]
+	svc.mu.Unlock()
+	require.False(t, gone, "premise: the oldest waiter was evicted")
+
+	slow.Store(true)
+	svc.Prepare(old) // resubmitted before the evicted attempt's goroutine has finished
+	svc.mu.Lock()
+	firstGen := svc.attempts[old].gen
+	svc.mu.Unlock()
+	require.Greater(t, firstGen, oldGen, "the resubmitted context is a new attempt")
+	time.Sleep(600 * time.Millisecond) // the evicted attempt has now run its cleanup
+	svc.mu.Lock()
+	kept, ok := svc.attempts[old]
+	svc.mu.Unlock()
+	require.True(t, ok, "the evicted attempt's cleanup left the replacement alone")
+	require.Equal(t, firstGen, kept.gen, "and it is still the resubmitted attempt, not a half-deleted one")
+	slow.Store(false)
+	svc.stopWaiting(t)
+}
+
+// stopWaiting ends the test without waiting out a visibility budget.
+func (s *Service) stopWaiting(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	for _, a := range s.attempts {
+		a.cancel()
+	}
+	s.mu.Unlock()
+	s.Wait()
 }
