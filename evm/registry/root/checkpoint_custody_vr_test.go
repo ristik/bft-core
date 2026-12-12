@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	trustactivation "github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	trusthistory "github.com/unicitynetwork/bft-core/core/trustbase/history"
@@ -133,6 +135,19 @@ func (r *checkpointVRRoot) head() (uint64, uint64, *handoffstate.ControlState) {
 	return state.CommittedHead.Block.Epoch, state.CommittedHead.Block.Round, state.CommittedHead.Control
 }
 
+type checkpointVRProofSource struct {
+	world *evmstatetest.World
+	pins  vrstate.Pins
+	block [32]byte
+}
+
+func (p checkpointVRProofSource) ProveCustody(ctx context.Context, stateRoot, blockHash [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+	if blockHash != p.block {
+		return storage.CustodyFacts{}, fmt.Errorf("unknown certified EVM block %x", blockHash)
+	}
+	return vrstate.ProveCustody(ctx, p.world, p.pins, stateRoot, want)
+}
+
 func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	f := vrhandofffix.New(t)
 	f.Dep.StandingConsent = true
@@ -145,11 +160,36 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	f.J[3] = f.Identity(4)
 	f.J[3].Generation++
 	f.Out = f.Output(f.J, nil)
+	out := &f.Out.State.Output
+	out.ModuleTag = vrschema.DomainWord("unicity.vr.pos-p85.v1")
+	out.OutputCommit = vrschema.OutputCommit(vrschema.OutputCommitInput{Network: f.Dep.NetworkWord, ChainID: f.Dep.ChainID, Registry: f.Dep.Registry,
+		ResultID: f.R, Predecessor: out.Predecessor, Attempt: out.Attempt, ModuleTag: out.ModuleTag, SnapshotDigest: out.SnapshotDigest,
+		PolicyDigest: out.PolicyDigest, MembersDigest: out.MembersDigest, KDigest: out.KDigest, ChangesDigest: out.ChangesDigest})
+	f.Out.State.Status.HolderCount = 1
 	f.Src.OutputCommit, f.Src.CertRootRound = bytes.Clone(f.Out.State.Output.OutputCommit[:]), 5
 	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,
 		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak([]byte("seal code"))}
 	registry, seal := vrhandofffix.OutputContracts(t, pins, f.Out.State, 500)
-	registry.Storage[vrschema.VRSlot(vrschema.SlotStandingCustody)] = vrword.AddrWord([20]byte{1})
+	stakeCustody := evmstatetest.Contract{Addr: [20]byte{1}, CodeHash: vrword.Keccak([]byte("StakeCustody"))}
+	registry.Storage[vrschema.VRSlot(vrschema.SlotStandingCustody)] = vrword.AddrWord(stakeCustody.Addr)
+	registry.Storage[vrschema.VRSlot(vrschema.SlotActiveModule)] = vrword.AddrWord(out.SourceModule)
+	holder, err := (vrschema.Holder{Holder: stakeCustody.Addr, CodeHash: stakeCustody.CodeHash, Module: out.SourceModule}).Words()
+	require.NoError(t, err)
+	for i, word := range holder {
+		registry.Storage[vrschema.HolderSlot(0, uint64(i))] = word
+	}
+	assignmentID := possign.PrimaryAssignmentID(f.R)
+	incumbent := vrword.Keccak([]byte("genesis custody assignment"))
+	session := vrschema.MapSlot(f.R, vrword.U64(35))
+	stakeCustody.Storage = map[[32]byte][32]byte{
+		vrword.U64(4):                f.Dep.NetworkWord,
+		vrword.U64(14):               incumbent,
+		session:                      vrword.U64(1),
+		vrschema.SlotAdd(session, 1): assignmentID,
+		vrschema.SlotAdd(session, 3): vrword.U64(out.Attempt),
+		vrschema.SlotAdd(session, 4): incumbent,
+		vrschema.MapSlot(assignmentID, vrword.U64(32)): vrword.U64(1),
+	}
 	members, err := vradmit.MembersOf(f.J)
 	require.NoError(t, err)
 	roster := vrword.Keccak([]byte("UNICITY_STANDING_ROSTER_V1"))
@@ -163,7 +203,7 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		roster = vrword.Keccak(roster[:], id[:], offer[:])
 	}
 	registry.Storage[vrschema.StandingRosterSlot(f.R)] = roster
-	world := evmstatetest.NewWorld(t, registry, seal)
+	world := evmstatetest.NewWorld(t, registry, seal, stakeCustody)
 	witness, err := vrstate.BuildStandingOutputWitness(t.Context(), world, pins, f.R, members)
 	require.NoError(t, err)
 	f.Out.State, err = vrstate.VerifyStandingOutput(witness, world.Root(), pins, f.R, members)
@@ -327,6 +367,7 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		fresh.pins, storage.ProfileHandoff)
 	require.NoError(t, err)
 	fresh.open(t, net, genesis, nil, journal)
+	fresh.cm.SetCustodyProver(checkpointVRProofSource{world: world, pins: pins, block: [32]byte(f.Src.EVMBlockHash)})
 	sources, err := vrschedule.NewSources(filepath.Join(dir, "vr-sources.json"))
 	require.NoError(t, err)
 	intents := wireVR(fresh, sources)
@@ -338,18 +379,6 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	require.Equal(t, f.R, stateAtAnchor.StagedResult)
 	require.Equal(t, plan.Body.Identity(), stateAtAnchor.StagedBody)
 	require.EqualValues(t, 1, stateAtAnchor.Backoff.Epoch)
-	wantCustody, err := storage.CustodyObligationsOf(control.Pos)
-	require.NoError(t, err)
-	require.Equal(t, [][32]byte{plan.Body.Identity()}, wantCustody.Pending)
-	custodyWitness, _, err := vrstate.BuildCustodyWitness(t.Context(), world, pins, wantCustody)
-	require.NoError(t, err)
-	custody, err := (vrstate.Authority{Pins: pins}).VerifyCustody(custodyWitness, world.Root(), wantCustody)
-	require.NoError(t, err)
-	// Supply the fixture's independent reservation fact explicitly: the production SealRegistry reader has no
-	// per-handoff reservation proof. The actual voting gate still verifies the duties and the exact boundary.
-	custody.Pending = []storage.CustodyPending{{BodyID: plan.Body.Identity(), Reserved: true, SessionOpen: true}}
-	custody.Present, custody.StateRoot, custody.BlockHash = true, world.Root(), [32]byte(f.Src.EVMBlockHash)
-	fresh.cm.SetCustodyFacts(&custody)
 	query, on, err := fresh.cm.VRStore().CommittedVRQuery()
 	require.NoError(t, err)
 	require.True(t, on)
@@ -360,8 +389,16 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	fresh.run(t)
 	hold.Store(false)
 	require.Eventually(t, successorTraffic.Load, 30*time.Second, 20*time.Millisecond)
-	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Missing == consensus.PrereqDuties }, 5*time.Second, 20*time.Millisecond)
-	require.Contains(t, fresh.cm.CheckpointVoting().Detail, "staged result's first certified publication")
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		status := fresh.cm.CheckpointVoting()
+		require.Equal(t, consensus.PrereqDuties, status.Missing)
+		require.Contains(t, status.Detail, "staged result's first certified publication")
+	}, 10*time.Second, 20*time.Millisecond)
+	for _, duty := range fresh.cm.CheckpointDuties().Duties {
+		if duty.Kind == storage.DutyCustody {
+			require.Equal(t, storage.DutyReconstructed, duty.State, duty.Detail)
+		}
+	}
 	for _, r := range []*checkpointVRRoot{roots[0], roots[1], fresh} {
 		e, h, _ := r.head()
 		require.EqualValues(t, 2, e)

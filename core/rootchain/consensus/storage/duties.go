@@ -123,10 +123,17 @@ type CustodyObligations struct {
 	// contract has to hold: the assignment it installed is reserved and its session open, and a handoff the state names pending that the
 	// contract has already acknowledged is a mismatch, not a completion.
 	Pending [][32]byte
+	// VRReservation binds a pending successor body to its result and acknowledged predecessor in the committed VR state.
+	VRReservation VRReservation
 	// Awaiting are the closed epochs whose signing liability has no closure yet. The closure is a record of the log, so what custody has to
 	// prove is that no closure of one of them is already applied on chain: the proof covers each epoch, and a closure the contract carries
 	// while the state still awaits it is a mismatch.
 	Awaiting []uint64
+}
+
+// VRReservation is the staged primary authorized by the committed Freeze.
+type VRReservation struct {
+	BodyID, ResultID, Acknowledged [32]byte
 }
 
 // Keys is the number of per-key proofs the obligations need; a prover bounds its witness by it.
