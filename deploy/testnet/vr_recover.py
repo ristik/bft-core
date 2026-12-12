@@ -282,7 +282,8 @@ class Recovery:
         try:
             self.exec(service, 'ubft', *args, '--out', remote)
             return compose_guard.exec_(self.gen, service, ('cat', remote), extra_files=handoff_ops.overrides(self.gen),
-                                  stdin=subprocess.DEVNULL, check=True, capture_output=True, timeout=DOCKER_TIMEOUT).stdout
+                                       stdin=subprocess.DEVNULL, check=True, text=False, capture_output=True,
+                                       timeout=DOCKER_TIMEOUT).stdout
         finally:
             self.exec(service, 'rm', '-f', '--', remote, check=False)
 
