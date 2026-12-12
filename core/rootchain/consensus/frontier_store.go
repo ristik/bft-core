@@ -105,36 +105,48 @@ func (s *frontierPersistentStore) SignedDecision(kind storage.DecisionKind, epoc
 	}
 	return store.SignedDecision(kind, epoch, round)
 }
-func (s *frontierPersistentStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
+func (s *frontierPersistentStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {
 	store, ok := s.PersistentStore.(DecisionStorage)
 	if !ok {
-		return s.fault(errors.New("durable decision store unavailable"))
+		return nil, s.fault(errors.New("durable decision store unavailable"))
 	}
-	err := store.RecordSignedDecision(kind, epoch, round, statement, message)
+	recorded, err := store.RecordSignedDecision(kind, epoch, round, statement, message)
 	if errors.Is(err, storage.ErrDecisionConflict) {
-		return err // a refusal, not a storage fault
+		return nil, err // a refusal, not a storage fault
 	}
-	return s.fault(err)
+	if err != nil {
+		return nil, s.fault(err)
+	}
+	return recorded, nil
 }
 
 // RecordSignedDecisionWithRounds forwards the real store's one-write decision, its rounds and its last vote; a real store without it gets the
 // decision and the rounds written in turn (the safety module's own fallback order), and its last vote when the message is sent.
-func (s *frontierPersistentStore) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) error {
+func (s *frontierPersistentStore) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) ([]byte, error) {
 	store, ok := s.PersistentStore.(RoundsDecisionStorage)
 	if !ok {
-		if err := s.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
-			return err
+		recorded, err := s.RecordSignedDecision(kind, epoch, round, statement, message)
+		if err != nil {
+			return nil, err
 		}
 		if kind != storage.DecisionVote {
-			return s.SetHighestVotedRound(votedRound)
+			err = s.SetHighestVotedRound(votedRound)
+		} else {
+			err = s.SetHighestQcRound(qcRound, votedRound)
 		}
-		return s.SetHighestQcRound(qcRound, votedRound)
+		if err != nil {
+			return nil, err
+		}
+		return recorded, nil
 	}
-	err := store.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
+	recorded, err := store.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
 	if errors.Is(err, storage.ErrDecisionConflict) {
-		return err // a refusal, not a storage fault
+		return nil, err // a refusal, not a storage fault
 	}
-	return s.fault(err)
+	if err != nil {
+		return nil, s.fault(err)
+	}
+	return recorded, nil
 }
 
 // The P85 record log is retained by the block store when a block commits; the proxy forwards it, latching a fault on a failed append,

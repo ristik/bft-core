@@ -714,7 +714,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if srvErr != nil {
 			return srvErr
 		}
-		server.Register(host)
+		server.WithLogger(log).Register(host)
 	}
 	if frontierServing {
 		stopFrontier, serveErr := serveRootFrontier(ctx, log, host, cm, shardConfs)
