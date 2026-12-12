@@ -6,7 +6,6 @@ bft-core#1287). The release is written only after
 readback of the five contracts and the native seal registry. Publish the release
 and its trust files together through the authenticated operator channel.
 """
-import compose_guard
 import argparse
 import fcntl
 import hashlib
@@ -24,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
 from deploy_bridge import image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
+import compose_guard   # noqa: E402  (deploy/testnet: the one way this repository runs Compose)
 from handoff_ops import compose_files, overrides   # noqa: E402
 import release_nb2   # noqa: E402
 from release_nb2 import seal_spacing   # noqa: E402

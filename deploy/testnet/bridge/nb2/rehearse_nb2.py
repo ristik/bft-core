@@ -46,7 +46,6 @@ PoS sequence's first invocation (deploy,fund,pos-deposit) keeps them, and its la
                 PoS lane only, after the second handoff: the public JS, Rust and Java SDKs' trust-base sessions against the roots' served history
                 (sdk_clients.py; needs --ubft, the offline verifier of that history)
 """
-import compose_guard
 import argparse
 import json
 import os
@@ -61,6 +60,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
+import compose_guard   # noqa: E402  (deploy/testnet: the one way this repository runs Compose)
 from rehearse import PROXY_IPS, PUBLIC_RPC, Failure, Rehearsal   # noqa: E402
 import release_nb2   # noqa: E402
 from sdk_clients import SdkClients   # noqa: E402

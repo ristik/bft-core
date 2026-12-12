@@ -11,12 +11,16 @@
 This module deploys nothing itself. The protocol 6/7 bridge it used to deploy (BridgeVault, TokenVerifier, the lock-proof endpoint, the tester) was
 removed by bft-core#1106 and #1139; the native bridge v2 deploy is nb2/deploy_nb2.py.
 """
-import compose_guard
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
-from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))   # deploy/testnet: compose_guard, the one way this repository runs Compose
+import compose_guard   # noqa: E402
 
 ARTIFACTS = Path(__file__).resolve().parent.parent / 'artifacts'
 RECORD = 'bridge/bridge-image.json'   # the generation's own record of its bridge image, written by its deploy

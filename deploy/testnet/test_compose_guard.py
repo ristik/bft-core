@@ -149,6 +149,55 @@ class OnlyHelper(unittest.TestCase):
             self.assertNotRegex(python_code(prose), WORDS.pattern)
 
 
+class ImportedFromRepoRoot(unittest.TestCase):
+    """CI runs the entry points as `python3 deploy/testnet/<script>.py` from the repository root: only the script's own directory is on
+    sys.path, so a script in a subdirectory has to put deploy/testnet there itself before it imports the helper (preflight failed on
+    bridge/nb2/deploy_nb2.py importing compose_guard before its path inserts)."""
+
+    def importers(self):
+        # deploy/testnet only: the lane drivers under scripts/ run with PYTHONPATH=deploy/testnet (scripts/h6/expiry/run.sh), which is how their
+        # sibling imports of handoff_ops and rehearse resolve too
+        return sorted(p for p in HERE.rglob('*.py')
+                      if 'import compose_guard' in p.read_text() and p != HELPER and '__pycache__' not in p.parts)
+
+    def test_every_importer_can_reach_the_helper_from_its_own_directory(self):
+        importers = self.importers()
+        self.assertIn(HERE / 'generate.py', importers)
+        self.assertIn(HERE / 'bridge' / 'nb2' / 'deploy_nb2.py', importers)
+        for path in importers:
+            parent = path.parent
+            if parent == HERE:
+                continue   # the script's own directory is deploy/testnet
+            text = path.read_text()
+            at = text.index('import compose_guard')
+            before = text[:at]
+            # a path insert of the deploy/testnet directory (an ancestor) has to come before the import
+            reachable = False
+            for line in before.splitlines():
+                if 'sys.path.insert' not in line:
+                    continue
+                if 'parent.parent' in line or 'HERE.parent' in line or 'HERE' in line or 'deploy/testnet' in line:
+                    reachable = True
+            self.assertTrue(reachable, f'{path.relative_to(REPO)}: put deploy/testnet on sys.path before importing compose_guard '
+                                         '(CI runs it as `python3 <path>` from the repository root)')
+
+    def test_the_path_insert_is_what_the_import_needs(self):
+        # the failure itself: the nb2 script's imports run before a path insert from the repository root
+        import subprocess
+        import sys
+        done = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, "deploy/testnet/bridge/nb2"); import deploy_nb2'],
+                              cwd=REPO, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr.strip()[-400:])
+
+    def test_the_nb2_entry_points_start_from_the_repository_root(self):
+        import subprocess
+        import sys
+        for name in ('deploy/testnet/bridge/nb2/deploy_nb2.py', 'deploy/testnet/bridge/nb2/rehearse_nb2.py'):
+            done = subprocess.run([sys.executable, name, '--help'], cwd=REPO, capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, f'{name}: {done.stderr.strip()[-400:]}')
+            self.assertIn('usage:', done.stdout)
+
+
 class ResetValidatesBeforeTeardown(unittest.TestCase):
     """reset.py destroys a generation: both targets are validated before it tears anything down, and its teardown runs in the verified project
     (bft-core#1589 review 4 — an inherited project could otherwise select the public stack before the generator's checks ran)."""
