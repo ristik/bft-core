@@ -476,7 +476,7 @@ func TestOpenSignerCustodyRefusesAKeyInKeyConf(t *testing.T) {
 	g := newCustodyGen(t, keys)
 	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
 	base := &baseFlags{HomeDir: home}
-	_, err := openSignerCustody(base, "", keys, 5, g.id)
+	_, err := openSignerCustody(base, "", keys, 5, g.id, true)
 	require.ErrorIs(t, err, ErrCustodyKeyInKeyConf)
 }
 
@@ -502,7 +502,7 @@ func TestOpenSignerCustodyWaitsForAShortHolder(t *testing.T) {
 	}
 
 	hold(1500 * time.Millisecond) // longer than the files' own one-second lock wait
-	j, err := openSignerCustody(base, "", keys, 5, g.id)
+	j, err := openSignerCustody(base, "", keys, 5, g.id, true)
 	require.NoError(t, err)
 	require.NoError(t, j.Close())
 
@@ -510,7 +510,7 @@ func TestOpenSignerCustodyWaitsForAShortHolder(t *testing.T) {
 	custodyOpenWait = 500 * time.Millisecond
 	t.Cleanup(func() { custodyOpenWait = wait })
 	hold(4 * time.Second)
-	_, err = openSignerCustody(base, "", keys, 5, g.id)
+	_, err = openSignerCustody(base, "", keys, 5, g.id, true)
 	require.ErrorIs(t, err, signerjournal.ErrLocked)
 }
 

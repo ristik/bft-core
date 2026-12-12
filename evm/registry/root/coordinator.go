@@ -66,6 +66,7 @@ type VRHandoffConfig struct {
 	ShardStaged func(ctx context.Context, shardEpoch, stamp uint64, ids []string) error
 	// ShardStampPath persists the generation stamp counter: stamps stay monotonic across restarts and backward clock adjustments (empty: in memory)
 	ShardStampPath string
+	BoundaryWrites *vrschedule.DeferredBoundaryWrites
 	// Member, when set, makes this node do every successor-member step itself (VT-09, design 5.3.3): its sticky possession proof, its
 	// readiness over a verified assembly with the support commitments, the staging and the pre-connection; no host-side drive.
 	Member *VRMemberConfig
@@ -254,7 +255,8 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 			rootSigner = nil
 		}
 		m, err := vrschedule.NewMember(v.svc, vrschedule.MemberConfig{Self: x.VRNodeID().String(), RootSigner: rootSigner, Custody: cfg.Member.Custody, EVMSigner: cfg.Member.EVMSigner, EVMPoP: cfg.Member.EVMPoP,
-			Path: cfg.Member.Path, Send: func(m vrschedule.Message) { v.send(ctx, m) }, Supports: cfg.Member.Supports, Hold: cfg.Member.Hold, ShardDuty: cfg.Member.ShardDuty, EVMNodeID: cfg.Member.EVMNodeID, Stage: v.stageVRCandidate, Log: cfg.Log})
+			BoundaryWrites: cfg.BoundaryWrites,
+			Path:           cfg.Member.Path, Send: func(m vrschedule.Message) { v.send(ctx, m) }, Supports: cfg.Member.Supports, Hold: cfg.Member.Hold, ShardDuty: cfg.Member.ShardDuty, EVMNodeID: cfg.Member.EVMNodeID, Stage: v.stageVRCandidate, Log: cfg.Log})
 		if err != nil {
 			return nil, err
 		}
@@ -1232,7 +1234,7 @@ func (v *Coordinator) shardStagedRun(ctx context.Context) {
 		// the generation is durable before it is sent: a restart never issues a stamp at or below one the shard accepted. A failed write sends
 		// nothing and is retried at the next tick (an unchanged set does not skip it: persisted lags the stamp until a write succeeds).
 		if v.cfg.ShardStampPath != "" && persisted < stamp {
-			if err := writeStamp(v.cfg.ShardStampPath, stamp); err != nil {
+			if err := v.persistShardStamp(stamp); err != nil {
 				v.cfg.Log.Warn("VR handoff: the staging generation counter could not be persisted; nothing is sent until it is (retried)", "error", err)
 				continue
 			}
@@ -1257,6 +1259,13 @@ func (v *Coordinator) shardStagedRun(ctx context.Context) {
 			v.cfg.Log.Info("VR handoff: the paired shard node holds the staged successor", "evmNodes", len(ids), monitoring.Event(monitoring.EvVRHandoffShardStage))
 		}
 	}
+}
+
+func (v *Coordinator) persistShardStamp(stamp uint64) error {
+	if v.cfg.BoundaryWrites == nil {
+		return writeStamp(v.cfg.ShardStampPath, stamp)
+	}
+	return v.cfg.BoundaryWrites.Replace(v.cfg.ShardStampPath, []byte(strconv.FormatUint(stamp, 10)+"\n"))
 }
 
 // readStamp is the persisted generation counter. A missing file is a fresh install (zero, no error); a file that exists but cannot be read or

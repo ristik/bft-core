@@ -32,9 +32,17 @@ var errNotFound = errors.New("db entry not found")
 // New creates a new Bolt DB
 // todo: add options and make it possible to use other encode/decode methods
 func New(dbFile string) (*BoltDB, error) {
+	return NewWithSync(dbFile, true)
+}
+
+// NewWithSync opens a database that syncs either on each write or at Close.
+func NewWithSync(dbFile string, syncWrites bool) (*BoltDB, error) {
 	db, err := bolt.Open(dbFile, 0600, &bolt.Options{Timeout: 3 * time.Second})
 	if err != nil {
 		return nil, err
+	}
+	if !syncWrites {
+		db.NoSync, db.NoGrowSync = true, true
 	}
 	s := &BoltDB{
 		db:      db,
@@ -43,7 +51,7 @@ func New(dbFile string) (*BoltDB, error) {
 		decoder: types.Cbor.Unmarshal,
 	}
 	if err = s.createBuckets(); err != nil {
-		return nil, err
+		return nil, errors.Join(err, db.Close())
 	}
 	return s, err
 }
@@ -138,6 +146,9 @@ func (db *BoltDB) StartTx() (keyvaluedb.DBTransaction, error) {
 func (db *BoltDB) Close() error {
 	if db.db == nil {
 		return nil
+	}
+	if db.db.NoSync {
+		return errors.Join(db.db.Sync(), db.db.Close())
 	}
 	return db.db.Close()
 }

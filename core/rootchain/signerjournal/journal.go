@@ -261,11 +261,17 @@ func (j *Journal) Verifier() (abcrypto.Verifier, error) { return j.key.Verifier(
 func (j *Journal) Close() error {
 	j.sections.Lock()
 	defer j.sections.Unlock()
-	err := j.db.Close()
-	if ferr := j.fence.close(); err == nil {
-		err = ferr
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	var flushErr error
+	if j.db.NoSync {
+		// Preserve the journal-before-fence ordering when making queued writes durable.
+		flushErr = j.db.Sync()
+		if flushErr == nil {
+			flushErr = j.fence.db.Sync()
+		}
 	}
-	return err
+	return errors.Join(flushErr, j.db.Close(), j.fence.close())
 }
 
 func readHeader(tx *bbolt.Tx) (Header, error) {
@@ -341,9 +347,20 @@ func checkBuckets(tx *bbolt.Tx) error {
 // Open opens a home's custody for signing (a binding without a key takes the fenced key): the fence must hold the key of this binding and pin exactly this journal at its current write
 // position, the journal must be active, and the session is advanced durably before anything is signed.
 func Open(dir string, b Binding) (*Journal, error) {
+	return OpenWithSigningSync(dir, b, true)
+}
+
+// OpenWithSigningSync lets a running validator defer the journal and fence
+// syncs to Close. With syncWrites false an unclean shutdown can lose signing
+// decisions even after their messages were sent.
+func OpenWithSigningSync(dir string, b Binding, syncWrites bool) (*Journal, error) {
 	j, err := open(dir, b)
 	if err != nil {
 		return nil, err
+	}
+	if !syncWrites {
+		j.db.NoSync, j.db.NoGrowSync = true, true
+		j.fence.db.NoSync, j.fence.db.NoGrowSync = true, true
 	}
 	if err := j.write(func(h Header) error { return h.Usable() }, func(_ *bbolt.Tx, h *Header) error {
 		h.Session++

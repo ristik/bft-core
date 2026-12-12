@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -64,6 +66,61 @@ func (q *fakeObsQueue) AckObservation(id storage.ObservationID, prev [32]byte) e
 }
 
 func (q *fakeObsQueue) len() int { q.mu.Lock(); defer q.mu.Unlock(); return len(q.entries) }
+
+type interruptedObserverAck struct {
+	*fakeObsQueue
+	err error
+}
+
+func (q *interruptedObserverAck) AckObservation(id storage.ObservationID, prev [32]byte) error {
+	if q.err != nil {
+		return q.err
+	}
+	return q.fakeObsQueue.AckObservation(id, prev)
+}
+
+func TestObserverRestartOnEachSideOfAcknowledgement(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sources")
+	path := filepath.Join(dir, "root.json")
+	result := vrword.Word{0x52}
+	reader := recordingReader{out: map[[32]byte]*vrhandoff.Output{{2}: publishedOutput(result)}}
+	q := &interruptedObserverAck{fakeObsQueue: &fakeObsQueue{}}
+	sources, err := vrschedule.NewSources(path)
+	require.NoError(t, err)
+	v := newObsWorker(t, reader, sources, q)
+	q.add(obs(10, 9, 1000, 1, 1))
+	_, err = v.drain(t.Context())
+	require.NoError(t, err)
+
+	// A disk failure writing the publication prevents its acknowledgement.
+	require.NoError(t, os.WriteFile(dir, []byte("parent unavailable"), 0600))
+	q.add(obs(11, 10, 1011, 2, 2))
+	_, err = v.drain(t.Context())
+	require.Error(t, err)
+	require.EqualValues(t, 10, q.cursor.ID.Round)
+	require.Equal(t, 1, q.len())
+	require.NoError(t, os.Remove(dir))
+
+	// The file sync succeeded but the process did not durably acknowledge it.
+	q.err = errors.New("stop before acknowledgement")
+	_, err = v.drain(t.Context())
+	require.ErrorIs(t, err, q.err)
+	var wanted vrschedule.SourceEntry
+	for range 2 {
+		// First restart after the interrupted acknowledgement, then restart
+		// again after it completes. Both see the original publication.
+		sources, err = vrschedule.NewSources(path)
+		require.NoError(t, err)
+		wanted, _ = sources.Get(result)
+		require.EqualValues(t, 11, wanted.CertRootRound)
+		require.EqualValues(t, 1011, wanted.CertUCTime)
+		q.err = nil
+		_, err = newObsWorker(t, reader, sources, q).drain(t.Context())
+		require.NoError(t, err)
+		require.EqualValues(t, 11, q.cursor.ID.Round)
+		require.Zero(t, q.len())
+	}
+}
 
 // obs is the queued observation of a committed block that certifies EVM block hash {evmBlock}: the fixture's reader maps output state root
 // {root} to the output and block hash {b} to the EVM height 100+b.

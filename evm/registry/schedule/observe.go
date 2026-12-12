@@ -65,10 +65,11 @@ const maxSources = 8
 // from an unbroken run, a wrong entry needs a tampered or foreign file; removing the file (or the entry) makes the result unavailable here,
 // never wrong. The order and the map change together, under one lock, in one helper (insertLocked).
 type Sources struct {
-	mu    sync.RWMutex
-	path  string
-	order []vrword.Word
-	by    map[vrword.Word]SourceEntry
+	mu     sync.RWMutex
+	path   string
+	writes *DeferredBoundaryWrites
+	order  []vrword.Word
+	by     map[vrword.Word]SourceEntry
 	// awaiting are the durable work items (see sourcesFileV3.Awaiting), oldest first, bounded by maxSources.
 	awaiting []SourceEntry
 }
@@ -76,7 +77,11 @@ type Sources struct {
 // NewSources reads path (if it exists); an empty path keeps the sources in memory. A file of version 1 or 2 makes it fail with
 // ErrLegacySources: no file at all is fine, as on a fresh generation.
 func NewSources(path string) (*Sources, error) {
-	s := &Sources{path: path, by: map[vrword.Word]SourceEntry{}}
+	return NewSourcesWithBoundaryWrites(path, nil)
+}
+
+func NewSourcesWithBoundaryWrites(path string, writes *DeferredBoundaryWrites) (*Sources, error) {
+	s := &Sources{path: path, writes: writes, by: map[vrword.Word]SourceEntry{}}
 	if path == "" {
 		return s, nil
 	}
@@ -210,7 +215,7 @@ func (s *Sources) persistAwaiting(order []vrword.Word, by func(vrword.Word) Sour
 	for _, e := range awaiting {
 		aw = append(aw, sourceFile{ResultID: e.ResultID, EVMBlockHash: e.EVMBlockHash, CertRootRound: e.CertRootRound, OutputCommit: e.OutputCommit, CertUCTime: e.CertUCTime})
 	}
-	return writeDurable(s.path, mustSourcesJSON(fs, aw))
+	return s.writes.Replace(s.path, mustSourcesJSON(fs, aw))
 }
 
 // Await durably records a publication whose header is not resolved yet (before any resolution is attempted), so a restart retries the
@@ -264,7 +269,7 @@ func (s *Sources) AwaitingResults() [][32]byte {
 
 // writeDurable replaces path with data atomically and durably: the data is synced in a temporary file, renamed over path, and the directory
 // is synced, so a crash leaves the old file or the new one, never a torn one.
-func writeDurable(path string, data []byte) error {
+func writeDurable(path string, data []byte, syncWrites bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
@@ -278,16 +283,25 @@ func writeDurable(path string, data []byte) error {
 		_ = f.Close()
 		return err
 	}
-	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+	var syncErr error
+	if syncWrites {
+		syncErr = f.Sync()
+	}
+	if err := errors.Join(syncErr, f.Close()); err != nil {
 		return err
 	}
-	if err := syncDir(dir); err != nil {
-		return err
+	if syncWrites {
+		if err := syncDir(dir); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	return syncDir(dir)
+	if syncWrites {
+		return syncDir(dir)
+	}
+	return nil
 }
 
 func syncDir(dir string) error {

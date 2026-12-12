@@ -58,7 +58,7 @@ const vrSourcesFileName = "vr-sources.json"
 // enableVRHandoff wires the VR handoff root side of a VR-mode manager: the observer over the execution client at rpcURL (eth_getProof
 // and eth_call at the certified block hashes), the persisted sources, the intent provider and the Freeze witness builder.
 func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep rootregistry.Deployment, pins vrstate.Pins, shardConfs []*types.PartitionDescriptionRecord,
-	rpcURL, home, evmKeys, shardRPC string, signer abcrypto.Signer, host *network.Peer, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
+	rpcURL, home, evmKeys, shardRPC string, signer abcrypto.Signer, host *network.Peer, writes *vrschedule.DeferredBoundaryWrites, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
 	if rpcURL == "" {
 		return nil, fmt.Errorf("%w: a VR generation's roots read VR through --pos-evm-rpc", ErrVRHandoffCmd)
 	}
@@ -75,7 +75,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrVRHandoffCmd, err)
 	}
-	sources, err := vrschedule.NewSources(filepath.Join(home, vrSourcesFileName))
+	sources, err := vrschedule.NewSourcesWithBoundaryWrites(filepath.Join(home, vrSourcesFileName), writes)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +122,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		HoldFreeze:      devFreezeHold(home),
 		ShardStaged:     shard,
 		ShardStampPath:  filepath.Join(home, "vr-shard-stamp"),
+		BoundaryWrites:  writes,
 	})
 	if err != nil {
 		return nil, err
@@ -172,12 +173,12 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 // script (handoff_drive.py) there. A root outside VR mode is unchanged. It must run after the VR services are installed (enableVRServices);
 // checkVRHandoffWired, before the root starts, refuses a VR-mode root whose root side is off. It reports whether the root side is on.
 func enableVRHandoffInVRMode(ctx context.Context, cm *consensus.ConsensusManager, shardConfs []*types.PartitionDescriptionRecord, rpcURL, home, evmKeys, shardRPC string,
-	signer abcrypto.Signer, host *network.Peer, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
+	signer abcrypto.Signer, host *network.Peer, writes *vrschedule.DeferredBoundaryWrites, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
 	dep, pins, on, err := vrHandoffWiring(cm.VRServices(), rpcURL)
 	if err != nil || !on {
 		return nil, err
 	}
-	return enableVRHandoff(ctx, cm, dep, pins, shardConfs, rpcURL, home, evmKeys, shardRPC, signer, host, authority...)
+	return enableVRHandoff(ctx, cm, dep, pins, shardConfs, rpcURL, home, evmKeys, shardRPC, signer, host, writes, authority...)
 }
 
 // vrEVMAuthority is the node's signing authority as the member reaches it: its possession-proof socket and the member's credential.

@@ -53,6 +53,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/pos/witness"
+	vrschedule "github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
@@ -88,6 +89,8 @@ type (
 		UTBGenesisFile           string // the canonical genesis entry of the signed trust-base chain (utb-genesis); enables the UTB profile
 		UTBGenesisID             string // its EntryID, the pin
 		SignerCustody            bool   // a checkpoint-started home signs through its signer journal
+		NoSigningSync            bool
+		NoBoundarySync           bool
 		UTBEntriesDBFile         string
 		UTBProtocolConfigID      string // the pinned identity of the deployment's protocol tuple (pinnedProtocol)
 		EvidenceJournalFile      string // the root vote evidence journal (S3); empty disables the observer
@@ -157,6 +160,7 @@ func rootNodeInitCmd(baseFlags *baseFlags) *cobra.Command {
 
 func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	flags := &rootNodeRunFlags{baseFlags: baseFlags}
+	var signingSync, boundarySync bool
 	var cmd = &cobra.Command{
 		Use:   "run",
 		Short: "Run a node",
@@ -165,6 +169,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 			if err := consensus.ValidateTargetBlockInterval(flags.TargetBlockInterval, consensus.NewConsensusParams().LocalTimeout); err != nil {
 				return fmt.Errorf("--target-block-interval: %w", err)
 			}
+			flags.NoSigningSync = !signingSync
+			flags.NoBoundarySync = !boundarySync
 			return rootNodeRun(cmd.Context(), flags)
 		},
 	}
@@ -173,6 +179,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	flags.addTrustBaseFlags(cmd)
 	flags.addShardConfFlags(cmd, true)
 	flags.addP2PFlags(cmd)
+	cmd.Flags().BoolVar(&signingSync, "signing-durability", true, "Sync root signing decisions and custody before releasing signatures")
+	cmd.Flags().BoolVar(&boundarySync, "boundary-durability", true, "Sync root handoff, install, and replay boundary data before publishing progress")
 
 	cmd.Flags().UintVar(&flags.MaxRequests, "max-requests", 1000, "request buffer capacity")
 	cmd.Flags().StringVar(&flags.RPCServerAddress, "rpc-server-address", "",
@@ -271,7 +279,7 @@ func getBootStrapNodes(bootNodesStr []string) ([]peer.AddrInfo, error) {
 	return bootNodes, nil
 }
 
-func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
+func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	// the command checks the flag at entry (an explicit 0 is refused there); a zero value here only comes from a unit test that drives
 	// this function directly without the command, and keeps the genesis-derived BlockRate/2
 	if flags.TargetBlockInterval != 0 {
@@ -282,6 +290,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	operatorLog := slog.Default() // (a unit test drives this function with no base flags)
 	if flags.baseFlags != nil {
 		operatorLog = operatorLogger(flags.observe)
+	}
+	if flags.NoSigningSync {
+		operatorLog.Warn("root signing durability is disabled: a crash can lead to double-signing",
+			"flag", "--signing-durability=false")
 	}
 	if err := configureOperatorSources(operatorLog, flags.OperatorAllowedSources); err != nil {
 		return err
@@ -305,11 +317,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return err
 		}
 	}
-	rootStore, err := storage.OpenRootBoltStorage(flags.PathWithDefault(flags.RootDBFile, rootDBFileName))
+	rootStore, err := storage.OpenRootBoltStorageWithDurability(flags.PathWithDefault(flags.RootDBFile, rootDBFileName),
+		storage.RootDurability{NoSigningSync: flags.NoSigningSync, NoBoundarySync: flags.NoBoundarySync})
 	if err != nil {
 		return err
 	}
-	defer rootStore.Close()
+	defer func() { runErr = errors.Join(runErr, rootStore.Close()) }()
 	// a store an older binary replayed into or started from a checkpoint never runs: there is no migration, the home is re-imported
 	if err := rootStore.CheckReplayFormat(); err != nil {
 		return fmt.Errorf("root store %s: %w", flags.PathWithDefault(flags.RootDBFile, rootDBFileName), err)
@@ -374,9 +387,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return err
 	}
 
-	trustBaseDB, err := flags.initDB(flags.TrustBaseDBFile, trustBaseDBFileName)
+	trustBaseDB, err := flags.initDBWithSync(flags.TrustBaseDBFile, trustBaseDBFileName, !flags.NoBoundarySync)
 	if err != nil {
 		return err
+	}
+	if closer, ok := trustBaseDB.(io.Closer); ok {
+		defer func() { runErr = errors.Join(runErr, closer.Close()) }()
 	}
 	trustBaseStore, err := trustbase.NewTrustBaseStore(trustBaseDB, log)
 	if err != nil {
@@ -398,10 +414,15 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	}
 
 	orchestrationStorePath := flags.PathWithDefault(flags.OrchestrationDBFile, orchestrationDBFileName)
-	orchestration, err := partitions.NewOrchestration(trustBase.GetNetworkID(), orchestrationStorePath, log)
+	var orchestrationOptions []partitions.StoreOption
+	if flags.NoBoundarySync {
+		orchestrationOptions = append(orchestrationOptions, partitions.WithSyncOnClose())
+	}
+	orchestration, err := partitions.NewOrchestration(trustBase.GetNetworkID(), orchestrationStorePath, log, orchestrationOptions...)
 	if err != nil {
 		return fmt.Errorf("creating orchestration: %w", err)
 	}
+	defer func() { runErr = errors.Join(runErr, orchestration.Close()) }()
 
 	shardConfs, err := flags.loadShardConfs(flags.baseFlags)
 	if err != nil {
@@ -470,12 +491,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	}
 	var q3rt *q3active.Runtime
 	if flags.Q3Lane {
-		journalDB, openErr := flags.initDB(flags.Q3JournalDBFile, q3JournalDBFileName)
+		journalDB, openErr := flags.initDBWithSync(flags.Q3JournalDBFile, q3JournalDBFileName, !flags.NoBoundarySync)
 		if openErr != nil {
 			return openErr
 		}
 		if closer, ok := journalDB.(io.Closer); ok {
-			defer closer.Close()
+			defer func() { runErr = errors.Join(runErr, closer.Close()) }()
 		}
 		if q3rt, err = newRootQ3Runtime(journalDB, trustBase, protocol); err != nil {
 			return err
@@ -495,12 +516,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	}
 	if flags.HandoffProfile {
 		consensusParams.NetworkProfileVersion = storage.ProfileHandoff
-		rootHistoryDB, openErr := flags.initDB(flags.TrustHistoryDBFile, rootTrustHistoryDBFileName)
+		rootHistoryDB, openErr := flags.initDBWithSync(flags.TrustHistoryDBFile, rootTrustHistoryDBFileName, !flags.NoBoundarySync)
 		if openErr != nil {
 			return openErr
 		}
 		if closer, ok := rootHistoryDB.(io.Closer); ok {
-			defer closer.Close()
+			defer func() { runErr = errors.Join(runErr, closer.Close()) }()
 		}
 		anchorHash, hashErr := trustBase.Hash(crypto.SHA256)
 		if hashErr != nil {
@@ -605,11 +626,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if flags.UTBGenesisID == "" {
 			return errors.New("--signer-custody needs --utb-genesis-id: the generation the journal is bound to")
 		}
-		journal, custodyErr := openSignerCustody(flags.baseFlags, flags.KeyConfFile, keyConf, trustBase.GetNetworkID(), flags.UTBGenesisID)
+		journal, custodyErr := openSignerCustody(flags.baseFlags, flags.KeyConfFile, keyConf, trustBase.GetNetworkID(),
+			flags.UTBGenesisID, !flags.NoSigningSync)
 		if custodyErr != nil {
 			return fmt.Errorf("signer custody: %w", custodyErr)
 		}
-		defer journal.Close()
+		defer func() { runErr = errors.Join(runErr, journal.Close()) }()
 		// The duties prerequisite is the manager's own reconstruction (CheckpointDuties) at the exact committed head: voting stays closed until
 		// every observer duty is reconstructed there.
 		options = append(options, consensus.WithCheckpointCustody(consensus.CheckpointCustody{Journal: journal}))
@@ -670,7 +692,17 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	}
 	// VT-05b: the VR handoff root side of a VR-mode root (observer, intent, the staged protocol, the leader path), after its VR services
 	// a root with signer custody signs its handoff statements only through the custody's typed operations (the coordinator sets them)
-	vrCoordinator, err := enableVRHandoffInVRMode(ctx, cm, shardConfs, flags.PosEVMRPC, flags.PathWithDefault("", ""), flags.VRMemberEVMKeys, flags.VRShardRPC, signer, host, flags.VRMemberAuthority)
+	var deferredBoundaryWrites *vrschedule.DeferredBoundaryWrites
+	if flags.NoBoundarySync {
+		deferredBoundaryWrites = new(vrschedule.DeferredBoundaryWrites)
+	}
+	vrContext, stopVR := context.WithCancel(ctx)
+	defer func() {
+		stopVR()
+		runErr = errors.Join(runErr, deferredBoundaryWrites.Close())
+	}()
+	vrCoordinator, err := enableVRHandoffInVRMode(vrContext, cm, shardConfs, flags.PosEVMRPC,
+		flags.PathWithDefault("", ""), flags.VRMemberEVMKeys, flags.VRShardRPC, signer, host, deferredBoundaryWrites, flags.VRMemberAuthority)
 	if err != nil {
 		return err
 	}

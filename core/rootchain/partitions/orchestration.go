@@ -65,6 +65,13 @@ type StoreOption func(*bolt.DB)
 // exists (#127). Production callers never pass it, and TestNewOrchestration_Sync pins that the default syncs.
 func WithNoSync() StoreOption { return func(db *bolt.DB) { db.NoSync = true } }
 
+// WithSyncOnClose defers syncs until the orchestration database is closed.
+func WithSyncOnClose() StoreOption {
+	return func(db *bolt.DB) {
+		db.NoSync, db.NoGrowSync = true, true
+	}
+}
+
 func NewOrchestration(networkID types.NetworkID, dbFile string, log *slog.Logger, opts ...StoreOption) (*Orchestration, error) {
 	db, err := bolt.Open(dbFile, 0600, &bolt.Options{Timeout: 3 * time.Second})
 	if err != nil {
@@ -670,6 +677,9 @@ func (o *Orchestration) DerivedProvenance(conf *types.PartitionDescriptionRecord
 }
 
 func (o *Orchestration) Close() error {
+	if o.db.NoGrowSync {
+		return errors.Join(o.db.Sync(), o.db.Close())
+	}
 	return o.db.Close()
 }
 
