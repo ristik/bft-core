@@ -430,15 +430,17 @@ class Boundary(unittest.TestCase):
         with self.assertRaises(ValueError):
             checkpoint_live_gate.boundary_epoch('newest', 7, 7)
 
-    def test_a_fresh_boundary_accepts_a_verified_crossing(self):
-        for end in (7, 8, 10):
-            ok, detail = checkpoint_live_gate.boundary_verdict('fresh', 7, end)
-            self.assertTrue(ok, detail)
-        self.assertFalse(checkpoint_live_gate.boundary_verdict('fresh', 7, 6)[0])
+    def test_a_switch_between_within_epoch_installs_does_not_count_as_a_crossing(self):
+        jumps = [dict(jump=1, fromEpoch=2, fromRound=443, toEpoch=2, toRound=487),
+                 dict(jump=2, fromEpoch=3, fromRound=510, toEpoch=3, toRound=550)]
+        self.assertTrue(checkpoint_live_gate.jump_sequence_verified(jumps, 2, 2, (3, 551)))
+        self.assertTrue(checkpoint_live_gate.returning_caught_up((3, 520), (3, 554),
+                        {'epoch': 3, 'round': 551, 'recoveryJumps': 2}, (3, 556)))
+        self.assertFalse(checkpoint_live_gate.boundary_crossed(2, jumps))
 
-    def test_the_crossing_variant_must_cross(self):
-        self.assertTrue(checkpoint_live_gate.boundary_verdict('previous', 6, 7)[0])
-        self.assertFalse(checkpoint_live_gate.boundary_verdict('previous', 7, 7)[0])
+        jumps[1] = {**jumps[1], 'fromEpoch': 2}
+        self.assertTrue(checkpoint_live_gate.jump_sequence_verified(jumps, 2, 2, (3, 551)))
+        self.assertTrue(checkpoint_live_gate.boundary_crossed(2, jumps))
 
     def test_the_stages_choose_their_mode(self):
         calls = []

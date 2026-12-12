@@ -318,13 +318,9 @@ def boundary_epoch(mode, fresh_epoch, live_epoch):
     raise ValueError(f'boundary mode {mode!r}: one of {BOUNDARY_MODES}')
 
 
-def boundary_verdict(mode, boundary_epoch_, head_epoch):
-    """The crossing variant must exercise a crossing. Other modes accept a verified later epoch."""
-    crosses = head_epoch > boundary_epoch_
-    detail = f'boundary epoch {boundary_epoch_}, last recovery jump into epoch {head_epoch}'
-    if head_epoch < boundary_epoch_ or mode == 'previous' and not crosses:
-        return False, detail
-    return True, detail
+def boundary_crossed(boundary_epoch, jumps):
+    """The crossing must be part of an install, not ordinary progress between installs."""
+    return any(jump['fromEpoch'] == boundary_epoch and jump['toEpoch'] == boundary_epoch + 1 for jump in jumps)
 
 
 def timing_summary(samples):
@@ -870,13 +866,15 @@ class LiveGate:
         head = (status['epoch'], status['round'])
         count = status['recoveryJumps']
         verified = jump_sequence_verified(jumps, count, self.boundary_epoch, head)
-        ok, detail = boundary_verdict(boundary, self.boundary_epoch, jumps[-1]['toEpoch'])
+        crossed = verified and boundary_crossed(self.boundary_epoch, jumps)
         (self.ev / 'recovery-jumps.json').write_text(json.dumps(
             {'mode': boundary, 'boundaryEpoch': self.boundary_epoch, 'headAtStart': start, 'replacement': head,
              'incumbentsBefore': before, 'incumbentsAfter': after, 'recoveryJumps': count, 'installs': jumps,
-             'verifiedInstalls': verified, 'detail': detail}, indent=1) + '\n')
+             'verifiedInstalls': verified, 'crossedArchiveBoundary': crossed}, indent=1) + '\n')
         r.expect(verified, 'every recovery jump is verified and advances by (epoch, round)', f'{count} jumps, head at {head}')
-        r.expect(ok, 'the recovered range exercises the requested boundary', detail)
+        if boundary == 'previous':
+            r.expect(crossed, 'a verified recovery jump crosses the archive boundary',
+                     f'from epoch {self.boundary_epoch} into epoch {self.boundary_epoch + 1}')
         if hold_sources:
             # cp-returning-retry: the sources are named but unreachable at the first jump, then served. The duty must reconstruct the
             # range that attempt owed (EXPECTED TO FAIL before #1591's fix of the retry of a failed first attempt).

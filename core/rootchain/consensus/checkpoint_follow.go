@@ -29,6 +29,7 @@ type checkpointFollow struct {
 
 type checkpointJumpPosition struct {
 	epoch, round, jumps uint64
+	err                 error
 }
 
 func (x *ConsensusManager) checkpointJumpPosition() checkpointJumpPosition {
@@ -37,8 +38,9 @@ func (x *ConsensusManager) checkpointJumpPosition() checkpointJumpPosition {
 	}
 	store := x.blockStore()
 	epoch, round := store.CommittedPosition()
-	position := checkpointJumpPosition{epoch: epoch, round: round}
-	if gap := store.CheckpointReplayGap(); gap != nil {
+	gap, err := store.ReadCheckpointReplayGap()
+	position := checkpointJumpPosition{epoch: epoch, round: round, err: err}
+	if gap != nil {
 		position.jumps = gap.Gaps
 	}
 	return position
@@ -52,6 +54,10 @@ func (x *ConsensusManager) logCheckpointJump(ctx context.Context, before checkpo
 		return
 	}
 	after := x.checkpointJumpPosition()
+	if err := errors.Join(before.err, after.err); err != nil {
+		x.log.WarnContext(ctx, "reading the checkpoint jump count", logger.Error(err))
+		return
+	}
 	if after.jumps > before.jumps {
 		x.log.InfoContext(ctx, "installed verified checkpoint recovery jump", "jump", after.jumps,
 			"fromEpoch", before.epoch, "fromRound", before.round, "toEpoch", after.epoch, "toRound", after.round)
