@@ -1390,6 +1390,65 @@ func TestACheckpointVoterReconstructsAJumpWhileItKeepsVoting(t *testing.T) {
 	require.Empty(t, conflicts)
 }
 
+// The live run's sequence (#1589 run 5, a returning signer): the first jump is reconstructed, so the observer is no longer held back and
+// consumes what the root then commits by consensus - across the switch, S_2 and epoch 2's tail included, into epoch 3. A second jump in epoch 3
+// reopens the range above what the record covers. Epoch 2's part up to S_2 is all at or below the cursor, and the run that crosses from S_2
+// continues from a position the observer consumed on its way into epoch 3: it is accounted for, the range is reconstructed and consumed, and
+// the VR duty is reconstructed again. The observer's history is the committed chain from the first gap's start to its cursor, every round
+// linked to its parent across the switch: what it consumed while it was not held back is what the root committed, with no position skipped.
+func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch(t *testing.T) {
+	v := startVotingFollower(t)
+	c, fresh := v.rc.c, v.rc.fresh
+	gap := v.jump(t)
+	require.EqualValues(t, 2, gap.BelowEpoch)
+	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+60*time.Second, 50*time.Millisecond,
+		"the first jump is reconstructed and the observer reaches the head")
+
+	// No source answers while the root commits across the switch: nothing is staged, and the observer, no longer held back, consumes the
+	// rounds the root commits by consensus into epoch 3.
+	v.source.fail.Store(true)
+	signers := map[string]abcrypto.Signer{}
+	for _, r := range c.roots {
+		signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	c.certifyShard()
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
+	c.all(60*time.Second, "every root, the custody root included, installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
+	store := fresh.cm.blockStore()
+	require.Eventually(t, func() bool {
+		cur, err := store.ObservationCursor()
+		return err == nil && cur.Set && cur.ID.Epoch == 3
+	}, 60*time.Second, 20*time.Millisecond, "the observer consumes past S_2 into epoch 3")
+	crossing, err := fresh.cm.suffixCrossings(suffixRange{fromEpoch: 2, from: 1, toEpoch: 3, to: 1})
+	require.NoError(t, err)
+	require.Len(t, crossing, 1)
+	replay, err := store.SuffixReplay()
+	require.NoError(t, err)
+	require.EqualValues(t, 2, replay.ToEpoch, "nothing of epoch 3 was staged: the observer crossed on the rounds the root committed")
+	require.Less(t, replay.To, crossing[0].sealed, "and the record ends below S_2, as the live run's did")
+
+	// the second jump, in epoch 3; the sources answer again
+	second := v.jump(t)
+	require.Equal(t, gap.Below, second.Below, "the range reopens from the first gap's start")
+	require.EqualValues(t, 3, second.RoundEpoch)
+	v.source.fail.Store(false)
+	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+90*time.Second, 50*time.Millisecond,
+		"the second jump is reconstructed across the switch: %+v %q", fresh.cm.CheckpointStatus().Backfill, fresh.cm.CheckpointStatus().BackfillAttempt)
+
+	replay, err = store.SuffixReplay()
+	require.NoError(t, err)
+	require.EqualValues(t, 3, replay.ToEpoch, "the record crosses into epoch 3")
+	require.Equal(t, []storage.UnverifiedReplay{{FromEpoch: 2, FromRound: crossing[0].sealed + 1, ToEpoch: 2, ToRound: crossing[0].anchor}},
+		replay.Tails)
+	v.requireWholeHistory(t, gap)
+	acks := v.acks()
+	for i := 1; i < len(acks); i++ {
+		require.True(t, idBefore(acks[i-1], acks[i]), "the observer consumed in position order: %v then %v", acks[i-1], acks[i])
+	}
+	_, conflicts := v.rc.log.snapshot()
+	require.Empty(t, conflicts)
+}
+
 // The rounds a voting root commits past the gated queue's window are owed, and nothing installs a head that names them: the root's own worker
 // names them from the store's anchor once the jump's range is staged. The root is cut off while the sources recover, so no install can be
 // what reconstructs them.
