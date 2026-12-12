@@ -19,12 +19,29 @@ log=${2:?usage: mongo-up.sh up|down LOG_DIR}
 mkdir -p "$log"
 # This run's ownership token, not this tool's (bft-core#1623 review, P1): two jobs whose effective container name collides must not agree on
 # ownership, or the second would reuse the first's data volume. The token names the CI run and attempt plus a random suffix, is written before
-# anything is created, and is read back by `down`, so a teardown acts on exactly what `up` made (a retry of the same job keeps the same log
-# directory, and with it the same token, which is what makes reusing the volume of an earlier attempt intentional rather than accidental).
+# anything is created, and is read back by `down`, so a teardown acts on exactly what `up` made.
+# The token is written once and never adopted (round 2 of the same review): a log directory is reused across runs (`lane-slot.sh mongo` defaults
+# to one per slot), so a file left by another run's up would otherwise hand this run that run's ownership — and its volume. A file that names
+# another run or attempt is refused unless this run asks for it by name (MONGO_UP_RESUME=1), and then only as the same token.
+run_tag="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
 owner_token() {
-  if [ -s "$log/owner" ]; then cat "$log/owner"; return 0; fi
+  if [ -s "$log/owner" ]; then
+    local token; token=$(cat "$log/owner")
+    case "$token" in
+      "mongo-up-$run_tag-"*) ;;
+      *)
+        if [ "${MONGO_UP_RESUME:-}" = 1 ]; then
+          echo "mongo-up: adopting $log/owner ($token) for run $run_tag at this run's request (MONGO_UP_RESUME=1)" >&2
+        else
+          echo "mongo-up: $log/owner holds $token, which is not this run's ($run_tag): refusing to take over its ownership. Give this run its own LOG_DIR, remove the file if that run is finished, or set MONGO_UP_RESUME=1 to resume that run's objects." >&2
+          exit 2
+        fi ;;
+    esac
+    printf '%s\n' "$token"
+    return 0
+  fi
   if [ "${1:-}" = up ]; then
-    local token="mongo-up-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+    local token="mongo-up-$run_tag-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
     printf '%s\n' "$token" >"$log/owner"
     printf '%s\n' "$token"
     return 0

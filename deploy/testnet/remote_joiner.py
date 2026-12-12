@@ -346,13 +346,16 @@ class Laptop:
         return self.one(self.node_image, args, mounts, network=network).stdout
 
     def vol_owned(self, volume):
-        """The volume, proven this project's before a writable use: an existing object is reused by name, so its label is checked on every use,
-        not only at creation (a same-named volume of another project is refused, never written through)."""
+        """The volume, proven this project's and present before a writable use: an existing object is reused by name, so its label is checked on
+        every use, not only at creation (a same-named volume of another project is refused, never written through). An absent volume is refused
+        too: docker would create it empty and the write would land in whichever name was mistyped, not in this project's state."""
         name = self.vol(volume)
         try:
-            docker_guard.verify('volume', name, owner=self.project, label=JOINER_LABEL, public=self.public)
+            found = docker_guard.verify('volume', name, owner=self.project, label=JOINER_LABEL, public=self.public)
         except docker_guard.Refused as error:
             raise Failure(f'volume {name}: {error}') from None
+        if found is None:
+            raise Failure(f'volume {name} does not exist: install creates this project\'s volume set, so a writable use cannot be its first')
         return name
 
     def vol_write(self, volume, rel, data, mode=0o644):
@@ -472,7 +475,8 @@ class Laptop:
         if self.state['rootNodeId'] not in named:
             raise Failure('the trust base does not name this root: not signed')
         self.vol_write('work', 'tb.json', data, 0o644)
-        self.ubft(['trust-base', 'sign', '--home', '/state', '--trust-base', '/work/tb.json'], [f'{self.vol("root")}:/state:ro', f'{self.vol("work")}:/work'])
+        self.ubft(['trust-base', 'sign', '--home', '/state', '--trust-base', '/work/tb.json'],
+                  [f'{self.vol("root")}:/state:ro', f'{self.vol_owned("work")}:/work'])
         return {'trust_base_b64': base64.b64encode(self.vol_read('work', 'tb.json')).decode()}
 
     def op_evm_pop(self, context_b64, validators_b64, identities_b64):
@@ -683,8 +687,9 @@ class Laptop:
         s = self.state
         source = subprocess.Popen(['ssh', '-o', 'BatchMode=yes', s['host'], f'sudo python3 {s["hostDir"]}/testnet/remote_entity.py archive-tar {s["hostGeneration"]} | gzip -1'],
                                   stdout=subprocess.PIPE)
+        archive = self.vol_owned('archive')   # writes into it: verified before the stream is consumed
         gunzip = subprocess.Popen(['gunzip'], stdin=source.stdout, stdout=subprocess.PIPE)
-        done = subprocess.run(['docker', 'run', '--rm', '-i', '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '-v', f'{self.vol("archive")}:/a',
+        done = subprocess.run(['docker', 'run', '--rm', '-i', '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '-v', f'{archive}:/a',
                                '--entrypoint', 'python3', self.rpc_image, '-c', SEED], stdin=gunzip.stdout, capture_output=True, text=True)
         source.wait()
         gunzip.wait()
@@ -702,8 +707,11 @@ class Laptop:
         if not re.fullmatch(r'0x[0-9a-fA-F]+', body_id):
             raise Failure('bad body id')
         j = self.entity
+        # verified before the services are stopped: a foreign or absent volume leaves this joiner running and says so, rather than taking the
+        # node down for a wipe that would land in someone else's state
+        mounts = [f'{self.vol_owned(v)}:/{v}' for v in COLD_RESTORE_VOLUMES]
         self.dc('stop', f'shard{j}', f'ureth{j}')
-        self.one(self.node_image, ['-c', COLD_RESTORE_WIPE], [f'{self.vol(v)}:/{v}' for v in COLD_RESTORE_VOLUMES], entrypoint='sh')
+        self.one(self.node_image, ['-c', COLD_RESTORE_WIPE], mounts, entrypoint='sh')
         seeded = None   # NOT seeded here: `shard-node restore` refuses an archive directory that is not empty (it fetches every record itself, from peers)
         self.dc('up', '-d', '--no-deps', f'ureth{j}')
         self.wait(f'the execution client {j} answers', lambda: self.ureth_head() is not None, 180)
@@ -767,7 +775,7 @@ class Laptop:
         mounts = [f'{self.vol("wallet")}:/wallet:ro', f'{self.vol("network")}:/network:ro']
         if step == 'admit':
             args += ['--joiner', '/wallet/identity.json', '--evm-authority-socket', '/auth/operator.sock', '--evm-authority-credential', '/auth/operator.cred']
-            mounts.append(f'{self.vol("auth")}:/auth')
+            mounts.append(f'{self.vol_owned("auth")}:/auth')
         else:
             args += ['--joiner', '/wallet/identity-preadmit.json']
         if id is not None:

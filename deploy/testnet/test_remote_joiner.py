@@ -1777,9 +1777,9 @@ class ColdRestoreScope(unittest.TestCase):
             self.assertNotIn(kept, rj.COLD_RESTORE_VOLUMES)
         lap = rj.Laptop.__new__(rj.Laptop)
         lap.entity, lap.node_image, lap.home = 5, 'img', Path(tempfile.mkdtemp())
-        mounts = []
-        lap.vol = lambda name: f'p_{name}'
-        lap.dc = lambda *a, **k: ''
+        mounts, order = [], []
+        lap.vol_owned = lambda name: order.append(('verify', name)) or f'p_{name}'
+        lap.dc = lambda *a, **k: order.append(('dc',) + a)
         lap.one = lambda image, cmd, volumes=(), **k: mounts.append(list(volumes))
         lap.wait = lambda *a, **k: None
         lap.ureth_head = lambda: 1
@@ -1789,6 +1789,9 @@ class ColdRestoreScope(unittest.TestCase):
         with unittest.mock.patch.object(rj.time, 'sleep'):
             lap.op_restore_start('AA==', 'AA==', '0xab')
         self.assertEqual(mounts, [['p_evm:/evm', 'p_archive:/archive', 'p_ureth:/ureth']], 'one wipe, of these three volumes only')
+        # round 2 of the #1623 review: the wipe mounts volumes it writes through, so each is verified — and before the services are stopped, so a
+        # foreign or absent one leaves the joiner running
+        self.assertEqual(order[:4], [('verify', 'evm'), ('verify', 'archive'), ('verify', 'ureth'), ('dc', 'stop', 'shard5', 'ureth5')], order)
 
     def test_the_wipe_keeps_the_keys_and_touches_nothing_else(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1997,6 +2000,14 @@ class WritableReuseIsVerified(unittest.TestCase):
         self.assertEqual(('volume', 'tn-x-joiner5_network'), seen[0][:2])
         self.assertEqual({'owner': 'tn-x-joiner5', 'label': rj.JOINER_LABEL, 'public': False}, seen[0][2])
         self.assertEqual([['tn-x-joiner5_network:/v']], lap.written)
+
+    def test_an_absent_volume_is_refused_rather_than_created_by_the_write(self):
+        # review round 2: docker creates a volume it is asked to mount, so an absent one would take the write into a volume nobody made
+        lap = self.laptop()
+        with unittest.mock.patch.object(rj.docker_guard, 'verify', return_value=None):
+            with self.assertRaisesRegex(rj.Failure, 'does not exist'):
+                lap.vol_write('network', 'genesis.json', b'{}')
+        self.assertEqual([], lap.written, 'the write never ran')
 
     def test_another_project_s_volume_is_refused_without_writing_through_it(self):
         lap = self.laptop()

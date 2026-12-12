@@ -9,6 +9,7 @@ import ast
 import contextlib
 import io
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -389,6 +390,92 @@ class TheInventoriesAreReads(unittest.TestCase):
             self.assertEqual('tn-x_validators', docker_guard.network('tn-x_validators')['Name'], 'no project named: the description as is')
 
 
+class TheOwnerFileIsThisRunS(unittest.TestCase):
+    """Round 2 of the #1623 review: a log directory outlives a run, so the owner written into it must not be adopted by the next run that finds it.
+    `lane-slot.sh mongo` still defaults to one directory per slot, and a directory shared by two GitHub runs made them agree on ownership."""
+
+    STUB = r"""#!/usr/bin/env python3
+import json, os, sys
+argv = sys.argv[1:]
+open(os.environ['DOCKER_CALLS'], 'a').write(json.dumps(argv) + '\n')
+def absent(text):
+    sys.stderr.write('Error: ' + text + '\n'); sys.exit(1)
+if argv[:2] == ['image', 'inspect']:
+    print('mongo@sha256:' + 'a' * 64); sys.exit(0)
+if argv[:1] == ['pull']:
+    sys.exit(0)
+if argv[:2] == ['volume', 'inspect']:
+    absent('No such volume: ' + argv[-1])
+if argv[:2] == ['inspect', '--format']:
+    absent('No such object: ' + argv[-1])
+if argv[:1] == ['exec']:
+    text = ' '.join(argv)
+    print('1' if 'ping' in text else 'true' if 'isWritablePrimary' in text else '')
+    sys.exit(0)
+sys.exit(0)
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = pathlib.Path(self.tmp.name)
+        self.stub = root / 'bin'
+        self.stub.mkdir()
+        (self.stub / 'docker').write_text(self.STUB)
+        (self.stub / 'docker').chmod(0o755)
+        self.calls = root / 'docker-calls'
+        self.calls.write_text('')
+        self.log = root / 'log'
+
+    def up(self, run, attempt='1', **extra):
+        self.env = dict(os.environ, PATH=f'{self.stub}:{os.environ["PATH"]}', DOCKER_CALLS=str(self.calls),
+                        GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT=attempt, LANE_SLOT='0', **extra)
+        return subprocess.run(['bash', 'scripts/ci/mongo-up.sh', 'up', str(self.log)], cwd=REPO, env=self.env,
+                              capture_output=True, text=True, timeout=120)
+
+    def owner(self):
+        return (self.log / 'owner').read_text().strip()
+
+    def creates(self):
+        return [c for c in self.calls.read_text().splitlines() if '"run"' in c or '"create"' in c]
+
+    def test_two_runs_sharing_a_directory_do_not_share_an_owner(self):
+        first = self.up('1000')
+        token = self.owner()
+        self.assertEqual(0, first.returncode, first.stderr)
+        self.assertRegex(self.owner(), r'^mongo-up-1000-1-[0-9a-f]{8}$')
+        labelled = [c for c in self.creates() if 'bft-core.owner=' in c]
+        self.assertTrue(labelled and all(f'bft-core.owner={self.owner()}' in c for c in labelled), labelled)
+        made = len(self.creates())
+        second = self.up('2000')
+        self.assertEqual(2, second.returncode, 'a run that finds another run\'s owner refuses instead of adopting it')
+        self.assertIn('mongo-up-1000-1-', second.stderr)
+        self.assertIn('MONGO_UP_RESUME=1', second.stderr, 'the way out is named')
+        self.assertEqual(token, self.owner(), 'the stored claim is untouched')
+        self.assertEqual(made, len(self.creates()), 'nothing was created under the other run\'s ownership')
+
+    def test_a_deliberate_resume_adopts_the_stored_claim(self):
+        self.up('1000')
+        token = self.owner()
+        resumed = self.up('2000', MONGO_UP_RESUME='1')
+        self.assertEqual(0, resumed.returncode, resumed.stderr)
+        self.assertIn('adopting', resumed.stderr)
+        self.assertEqual(token, self.owner())
+
+    def test_separate_directories_are_separate_owners(self):
+        self.up('1000')
+        elsewhere = pathlib.Path(self.tmp.name) / 'other'
+        subprocess.run(['bash', 'scripts/ci/mongo-up.sh', 'up', str(elsewhere)], cwd=REPO, env=self.env,
+                       capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(self.owner(), (elsewhere / 'owner').read_text().strip())
+
+    def test_the_slot_default_directory_names_the_run(self):
+        # lane-slot.sh mongo: one directory per slot is shared by the host, so the default carries the run and attempt
+        line = [l for l in (REPO / 'scripts/lane-slot.sh').read_text().splitlines() if '"$here/ci/mongo-up.sh"' in l][0]
+        self.assertIn('GITHUB_RUN_ID', line)
+        self.assertIn('GITHUB_RUN_ATTEMPT', line)
+
+
 class TheCommandLine(unittest.TestCase):
     """The shell scripts have no python: the guard is also a command line, and its exit status is what a `set -e` script reads."""
 
@@ -485,7 +572,9 @@ class TheCallersUseIt(unittest.TestCase):
         mongo = self.source('scripts/ci/mongo-up.sh')
         self.assertNotIn('owner=mongo-up\n', mongo)
         self.assertIn('$log/owner', mongo)
-        self.assertIn('mongo-up-${GITHUB_RUN_ID', mongo)     # the run and attempt, plus a random suffix
+        self.assertIn('run_tag="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"', mongo)   # the run and attempt
+        self.assertIn('"mongo-up-$run_tag-"*', mongo)     # an existing claim is adopted only when it names this run
+        self.assertIn('MONGO_UP_RESUME', mongo)           # ... or when this run asks for it, explicitly
         self.assertIn('token_hex', mongo)
         monitor = self.source('scripts/vt12-monitoring.sh')
         self.assertNotIn('OWNER=vt12-monitoring\n', monitor)
