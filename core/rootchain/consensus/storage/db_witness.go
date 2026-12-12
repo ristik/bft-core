@@ -53,11 +53,7 @@ func (db BoltDB) StoreWitness(hash [32]byte, data []byte) error {
 	if len(data) == 0 || len(data) > MaxWitnessBytes || sha256.Sum256(data) != hash {
 		return fmt.Errorf("%w: %d bytes do not hash to %x", ErrWitnessStore, len(data), hash)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return db.updateReplica(func(_ *bbolt.Tx, b metadataBucket) error {
 		if b.Get(witnessKey(hash)) != nil {
 			return nil // the key is the hash of the bytes: the same witness
 		}

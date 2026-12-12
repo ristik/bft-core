@@ -129,7 +129,7 @@ func sameCut(a, b DurableCut) (bool, error) {
 
 // putCutTx stores a cut inside an open transaction; a stored cut equal in control and path is idempotent (a replayed commit may carry
 // another valid signature subset of the same certificate), any other is a conflict.
-func putCutTx(meta *bbolt.Bucket, e CutEntry) error {
+func putCutTx(meta metadataBucket, e CutEntry) error {
 	if err := VerifyDurableCut(e.Key, e.Cut); err != nil {
 		return err
 	}
@@ -162,11 +162,7 @@ func putCutTx(meta *bbolt.Bucket, e CutEntry) error {
 
 // PutCut retains a cut.
 func (db BoltDB) PutCut(e CutEntry) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return db.updateReplica(func(_ *bbolt.Tx, b metadataBucket) error {
 		return putCutTx(b, e)
 	})
 }
@@ -211,8 +207,7 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
 	}
-	write := func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
+	write := func(tx *bbolt.Tx, meta metadataBucket) error {
 		if meta == nil {
 			return errors.New("metadata bucket not found")
 		}
@@ -271,10 +266,13 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		}
 		return recordReplayGapHeadTx(tx, obs)
 	}
-	if replay || len(recs) != 0 || len(freezes) != 0 || ordersHandoffBoundary(block) {
-		return db.updateRootBoundary(write)
+	if replay || len(freezes) != 0 || ordersHandoffBoundary(block) {
+		return db.updateRootBoundary(func(tx *bbolt.Tx) error { return write(tx, tx.Bucket(bucketMetadata)) })
 	}
-	return db.db.Update(write)
+	if len(recs) != 0 {
+		return db.updateRecordBoundary(write)
+	}
+	return db.updateReplica(write)
 }
 
 func ordersHandoffBoundary(block *ExecutedBlock) bool {
@@ -488,11 +486,7 @@ func RestoreCuts(store CutStore, page []CutEntry, authority func(CutEntry) error
 
 // putCuts stores a page in one transaction.
 func (db BoltDB) putCuts(page []CutEntry) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return db.updateReplica(func(_ *bbolt.Tx, b metadataBucket) error {
 		for _, e := range page {
 			if err := putCutTx(b, e); err != nil {
 				return err

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-go-base/types"
 	"go.etcd.io/bbolt"
 )
 
@@ -22,7 +25,7 @@ func cacheBlock(round uint64) *ExecutedBlock {
 }
 
 func TestRootChainLossPreservesTheExactLocalDecision(t *testing.T) {
-	for _, failure := range []string{"removed", "corrupt file", "corrupt block"} {
+	for _, failure := range []string{"removed", "corrupt file", "corrupt block", "empty replica", "inconsistent head"} {
 		t.Run(failure, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "root.db")
 			opts := RootDurability{}
@@ -43,11 +46,25 @@ func TestRootChainLossPreservesTheExactLocalDecision(t *testing.T) {
 				require.NoError(t, os.Remove(chainPath(path)))
 			case "corrupt file":
 				require.NoError(t, os.WriteFile(chainPath(path), []byte("unreadable replica"), 0600))
-			case "corrupt block":
+			case "corrupt block", "empty replica", "inconsistent head":
 				raw, err := bbolt.Open(chainPath(path), 0600, nil)
 				require.NoError(t, err)
 				require.NoError(t, raw.Update(func(tx *bbolt.Tx) error {
-					return tx.Bucket(bucketBlocks).Put(binary.BigEndian.AppendUint64(nil, 5), []byte{0xff})
+					key := binary.BigEndian.AppendUint64(nil, 5)
+					switch failure {
+					case "empty replica":
+						require.NoError(t, tx.DeleteBucket(bucketBlocks))
+						_, err := tx.CreateBucket(bucketBlocks)
+						return err
+					case "inconsistent head":
+						replacement := cacheBlock(5)
+						replacement.RootHash = []byte{9}
+						data, err := types.Cbor.Marshal(replacement)
+						require.NoError(t, err)
+						return tx.Bucket(bucketBlocks).Put(key, data)
+					default:
+						return tx.Bucket(bucketBlocks).Put(key, []byte{0xff})
+					}
 				}))
 				require.NoError(t, raw.Close())
 			}
@@ -65,6 +82,119 @@ func TestRootChainLossPreservesTheExactLocalDecision(t *testing.T) {
 			require.Equal(t, message, replay)
 			_, err = db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, []byte("different statement"), message, 5, 6)
 			require.ErrorIs(t, err, ErrDecisionConflict)
+		})
+	}
+}
+
+func TestRootChainAnchorRecoveryRestoresReplayTargetAndClearsMigratedTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := NewBoltStorage(path)
+	require.NoError(t, err)
+	require.NoError(t, db.WriteBlock(cacheBlock(4), true))
+	require.NoError(t, db.WriteTC(&rctypes.TimeoutCert{Timeout: &rctypes.Timeout{Epoch: 1, Round: 5}}))
+	require.NoError(t, db.Close())
+
+	db, err = OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	anchor := &rctypes.EpochAnchor{
+		GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 14, StateRoot: bytes.Repeat([]byte{2}, 32),
+	}
+	root := cacheBlock(anchor.Slot)
+	root.BlockData.Epoch, root.BlockData.Anchor, root.CommitQc = anchor.Epoch, anchor, nil
+	target := ObservationInput{
+		RootEpoch: 1, RootRound: 10, ParentRound: 4, RootUCTime: 99,
+		BlockHash: [32]byte{3}, StateRoot: [32]byte{4}, ShardRound: 7,
+	}
+	require.NoError(t, db.InstallEpochAnchorRoot(root, anchor, &AnchorOwed{
+		BelowEpoch: 1, Below: 4, Epoch: 1, Sealed: 10, Head: &target,
+	}))
+	require.NoError(t, db.Close())
+	require.NoError(t, os.Remove(chainPath(path)))
+
+	db, err = OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	got, err := db.ReadReplayGapHead()
+	require.NoError(t, err)
+	require.Equal(t, &target, got)
+	tc, err := db.ReadLastTC()
+	require.NoError(t, err)
+	require.Nil(t, tc)
+	_, err = db.StageSuffixReplay(1, 4, 1, 10, []ObservationInput{target})
+	require.NoError(t, err)
+	replay, err := db.SuffixReplay()
+	require.NoError(t, err)
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.True(t, replayCoversGap(replay, gap))
+}
+
+func TestRootChainRecordBoundaryProjectsPendingMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	require.NoError(t, db.WriteBlock(cacheBlock(4), true))
+	first := ObservationInput{RootEpoch: 1, RootRound: 5, BlockHash: [32]byte{5}}
+	require.NoError(t, db.CommitBlock(cacheBlock(5), nil, nil, []ObservationInput{first}))
+	require.NoError(t, db.AckObservation(first.ID(), [32]byte{1}))
+	require.NoError(t, db.Close())
+
+	db, err = OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	// A nonprojected local cache key must not reach the durable image.
+	volatile := []byte("test/volatile")
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(bucketMetadata).Put(volatile, []byte{1})
+	}))
+	second := ObservationInput{RootEpoch: 1, RootRound: 6, BlockHash: [32]byte{6}}
+	rec := chainTraceRecord(0, [32]byte{})
+	require.NoError(t, db.CommitBlock(cacheBlock(6), []rootrecords.Record{rec}, nil, []ObservationInput{second}))
+	require.NoError(t, db.Close())
+	require.NoError(t, os.Remove(chainPath(path)))
+
+	db, err = OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
+		require.Nil(t, tx.Bucket(bucketMetadata).Get(volatile))
+		return nil
+	}))
+	entries, cursor, err := db.PendingObservations(8)
+	require.NoError(t, err)
+	require.Equal(t, []ObservationInput{second}, entries)
+	require.Equal(t, first.ID(), cursor.ID)
+	recs, err := db.Records(0, 1)
+	require.NoError(t, err)
+	require.Equal(t, []rootrecords.Record{rec}, recs)
+}
+
+func chainTraceRecord(index uint64, prior [32]byte) rootrecords.Record {
+	r := rootrecords.Record{Index: index, Predecessor: prior, Progress: index + 1, UCTime: index + 10, Data: []byte("record")}
+	r.ID = rootrecords.RecordID(r.Index, r.Predecessor, r.Kind, r.Progress, r.UCTime, r.Data)
+	return r
+}
+
+func BenchmarkRecordBearingBoundary(b *testing.B) {
+	for _, count := range []int{1, 8192} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			path := filepath.Join(b.TempDir(), "root.db")
+			db, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+			require.NoError(b, err)
+			b.Cleanup(func() { require.NoError(b, db.Close()) })
+			recs := make([]rootrecords.Record, count)
+			var tip [32]byte
+			for i := range recs {
+				recs[i] = chainTraceRecord(uint64(i), tip)
+				tip = recs[i].ID
+			}
+			require.NoError(b, db.AppendRecords(recs))
+			require.NoError(b, db.WriteBlock(cacheBlock(4), true))
+			b.ResetTimer()
+			for i := range b.N {
+				rec := chainTraceRecord(uint64(count+i), tip)
+				require.NoError(b, db.CommitBlock(cacheBlock(uint64(5+i)), []rootrecords.Record{rec}, nil, nil))
+				tip = rec.ID
+			}
 		})
 	}
 }

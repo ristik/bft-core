@@ -112,7 +112,7 @@ func obsKeyIn(prefix []byte, id ObservationID) []byte {
 	return append(k, id.BlockHash[:]...)
 }
 
-func readObservationCursor(meta *bbolt.Bucket) (cur ObservationCursor, err error) {
+func readObservationCursor(meta metadataBucket) (cur ObservationCursor, err error) {
 	if raw := meta.Get(keyObsCursor); raw != nil {
 		if err := basetypes.Cbor.Unmarshal(raw, &cur); err != nil {
 			return cur, fmt.Errorf("reading the observation cursor: %w", err)
@@ -123,7 +123,7 @@ func readObservationCursor(meta *bbolt.Bucket) (cur ObservationCursor, err error
 
 // appendObservationsTx retains every pending input until acknowledgement. The worker bounds its reads, and a slow
 // execution client may grow the on-disk backlog without losing an unobserved publication boundary.
-func appendObservationsTx(meta *bbolt.Bucket, reach obsReach, obs []ObservationInput) error {
+func appendObservationsTx(meta metadataBucket, reach obsReach, obs []ObservationInput) error {
 	if len(obs) == 0 {
 		return nil
 	}
@@ -283,11 +283,7 @@ func (db BoltDB) AckObservation(id ObservationID, prev [32]byte) error {
 	if err != nil {
 		return err
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		if meta == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return db.updateReplica(func(_ *bbolt.Tx, meta metadataBucket) error {
 		key := obsKey(id)
 		first, _ := meta.Cursor().Seek(keyObsPrefix)
 		if !bytes.Equal(first, key) {
@@ -313,7 +309,7 @@ func (db BoltDB) AckObservation(id ObservationID, prev [32]byte) error {
 // retainObservationHistoryTx counts the entry just retained and evicts the oldest ones beyond the window. The keys sort by (epoch, round,
 // block hash), so eviction is always the bucket's prefix: the count is kept beside the entries in the same transaction, which makes the
 // eviction a handful of cursor steps per acknowledgement instead of a walk of the window.
-func retainObservationHistoryTx(meta *bbolt.Bucket) error {
+func retainObservationHistoryTx(meta metadataBucket) error {
 	count := uint64(0)
 	if raw := meta.Get(keyObsHistoryCount); raw != nil {
 		if len(raw) != 8 {

@@ -226,11 +226,7 @@ func (x *BoltDB) stageObservations(replay *SuffixReplay, in []ObservationInput) 
 		return 0, err
 	}
 	added := 0
-	err := x.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		if meta == nil {
-			return errors.New("metadata bucket not found")
-		}
+	err := x.updateReplica(func(_ *bbolt.Tx, meta metadataBucket) error {
 		if err := admitForeignReplay(meta); err != nil {
 			return err
 		}
@@ -320,7 +316,7 @@ func observationPositionAfter(o ObservationInput, cur ObservationCursor) bool {
 
 // queuedObservationPositions indexes the queue by position: one observation per committed round, so the position, not the key, is what a
 // second observation of it collides with.
-func queuedObservationPositions(meta *bbolt.Bucket) (map[[2]uint64][32]byte, error) {
+func queuedObservationPositions(meta metadataBucket) (map[[2]uint64][32]byte, error) {
 	out := map[[2]uint64][32]byte{}
 	c := meta.Cursor()
 	for k, v := c.Seek(keyObsPrefix); bytes.HasPrefix(k, keyObsPrefix); k, v = c.Next() {
@@ -362,7 +358,7 @@ const replayFormat = 4
 // ErrLegacyReplay refuses a store an older binary replayed into or started from a checkpoint: foreign replay into it, and running it.
 var ErrLegacyReplay = errors.New("the store holds duty replay an older binary staged without certified parent links: re-import into a fresh store")
 
-func replayFormatMarked(meta *bbolt.Bucket) bool {
+func replayFormatMarked(meta metadataBucket) bool {
 	v := meta.Get(keyReplayFormat)
 	return len(v) == 1 && v[0] == replayFormat
 }
@@ -380,7 +376,7 @@ func replayFormatMarked(meta *bbolt.Bucket) bool {
 // Testnet generations need no backward compatibility, so nothing here migrates: such a store is refused, and re-imported into a fresh one.
 // A store that never imported or reconstructed anything (a genesis-started root) has none of these and is not touched. Startup, admission
 // and the duty's legacy status all apply this one rule, so none of them accepts a store another refuses.
-func replayFormatTx(meta *bbolt.Bucket) error {
+func replayFormatTx(meta metadataBucket) error {
 	c := meta.Cursor()
 	for k, _ := c.Seek(keyObsPrefix); bytes.HasPrefix(k, keyObsPrefix); k, _ = c.Next() {
 		if len(k) == len(keyObsPrefix)+8 {
@@ -417,14 +413,14 @@ func (db BoltDB) CheckReplayFormat() error {
 // foreignReplayHeld reports whether the store records foreign replay it can still recognize as such: a withheld range, a frozen tail, a
 // suffix reconstruction's record or an unproved archive range. A QC jump's gap record is not foreign replay: every root that recovers by a
 // jump writes one, and it says only that rounds were not executed here.
-func foreignReplayHeld(meta *bbolt.Bucket) bool {
+func foreignReplayHeld(meta metadataBucket) bool {
 	return meta.Get(keyUnverifiedReplay) != nil || meta.Get(keyFrozenTails) != nil || meta.Get(keySuffixReplay) != nil ||
 		meta.Get(replayProofGapKey) != nil
 }
 
 // admitForeignReplay is the first step of every transaction that writes foreign replay: a legacy store (replayFormatTx) is refused before
 // anything is written, and any other store is marked in the same transaction.
-func admitForeignReplay(meta *bbolt.Bucket) error {
+func admitForeignReplay(meta metadataBucket) error {
 	if err := replayFormatTx(meta); err != nil {
 		return err
 	}
@@ -467,7 +463,7 @@ func (x *BoltDB) MarkFrozenTail(u UnverifiedReplay) error {
 	})
 }
 
-func readFrozenTails(meta *bbolt.Bucket) (out []UnverifiedReplay, err error) {
+func readFrozenTails(meta metadataBucket) (out []UnverifiedReplay, err error) {
 	if raw := meta.Get(keyFrozenTails); raw != nil {
 		err = basetypes.Cbor.Unmarshal(raw, &out)
 	}

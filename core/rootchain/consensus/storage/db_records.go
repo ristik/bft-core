@@ -35,7 +35,7 @@ func recordKey(index uint64) []byte {
 	return binary.BigEndian.AppendUint64(append([]byte(nil), keyRecord...), index)
 }
 
-func readRecordCount(b *bbolt.Bucket) (uint64, error) {
+func readRecordCount(b metadataBucket) (uint64, error) {
 	if b.Get(keyRecordCount) == nil {
 		return 0, nil
 	}
@@ -48,17 +48,13 @@ func (db BoltDB) AppendRecords(recs []rootrecords.Record) error {
 	if len(recs) == 0 {
 		return nil
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return db.updateReplica(func(_ *bbolt.Tx, b metadataBucket) error {
 		return appendRecordsTx(b, recs)
 	})
 }
 
 // appendRecordsTx is AppendRecords inside an open transaction on the metadata bucket.
-func appendRecordsTx(b *bbolt.Bucket, recs []rootrecords.Record) error {
+func appendRecordsTx(b metadataBucket, recs []rootrecords.Record) error {
 	if len(recs) == 0 {
 		return nil
 	}
