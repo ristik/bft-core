@@ -102,13 +102,14 @@ def unpack(source, paths):
             info = out('go', 'version', '-m', str(d / 'bin' / name))
             if 'vcs.revision=' + pins['bft'] not in info or 'vcs.modified=true' in info:
                 fail(f'{name} is not built from the clean pinned BFT source')
+        # The registry used to build the bundle may be unavailable on this runner.
+        record['images']['mongo'] = out(sys.executable, TESTNET / 'ci_images.py', '--pull', pins['mongo'])
         for name, path in paths.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(d / 'bin' / name, path)
             path.chmod(0o755)
         RECORD.parent.mkdir(exist_ok=True)
-        shutil.copy2(d / 'images.json', RECORD)
-    subprocess.run(['docker', 'pull', pins['mongo']], check=True, stdout=subprocess.DEVNULL)   # as build-images.py does
+        RECORD.write_text(json.dumps(record, indent=2) + '\n')
     print(f'verified and loaded: {", ".join(record["images"][k] for k in KINDS)}')
 
 
@@ -116,7 +117,7 @@ def build_inputs():
     """The files the images and the pinned tools are built from, besides the pinned sources themselves (named by pins.json): the build scripts,
     the Dockerfiles and their COPY sources. Dockerfile.node uses artifacts built from the pins. The faucet images use faucet/ and evm_keys.py.
     Dockerfile.rpc's COPY sources are read from the Dockerfile (fail closed on a form this does not parse)."""
-    files = ['deploy/testnet/pins.json', 'deploy/testnet/build-images.py', 'deploy/testnet/imagetag.py', 'deploy/testnet/Dockerfile.node',
+    files = ['deploy/testnet/pins.json', 'deploy/testnet/build-images.py', 'deploy/testnet/ci_images.py', 'deploy/testnet/imagetag.py', 'deploy/testnet/Dockerfile.node',
              'deploy/testnet/Dockerfile.rpc', 'deploy/testnet/evm_keys.py', 'scripts/ci/rehearsal-bundle.py',
              'go.mod', 'scripts/ci/lane-pins.json']
     files += out('git', '-C', str(REPO), 'ls-files', 'deploy/testnet/faucet').splitlines()

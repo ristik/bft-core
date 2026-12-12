@@ -1,15 +1,43 @@
+from contextlib import redirect_stdout
+from functools import partial
 import io
 from pathlib import Path
+import re
 import subprocess
 import unittest
 from unittest.mock import Mock, call, patch
 
-from ci_images import build, pull_pinned_image
+from ci_images import build, main, pull_pinned_image
 
 
 DIGEST = 'sha256:' + 'a' * 64
 PROMETHEUS = f'prom/prometheus:v3.2.1@{DIGEST}'
 PROMETHEUS_MIRROR = f'mirror.gcr.io/prom/prometheus@{DIGEST}'
+
+
+class ImagePullSourceTest(unittest.TestCase):
+    def test_explicit_pulls_go_through_ci_images(self):
+        repo = Path(__file__).resolve().parents[2]
+        paths = subprocess.check_output(
+            ['git', '-C', str(repo), 'ls-files', '-z', '--', 'deploy/testnet', 'scripts', '.github'],
+        ).decode().split('\0')
+        whitespace = r'(?:[ \t]|\\\r?\n)+'
+        bare_pull = re.compile(
+            rf"""\bdocker{whitespace}(?:image{whitespace})?pull\b|"""
+            r"""['"]docker['"]\s*,\s*(?:['"]image['"]\s*,\s*)?['"]pull['"]""",
+        )
+        violations = []
+        for path in filter(None, paths):
+            source = repo / path
+            if source in (Path(__file__).resolve(), Path(__file__).with_name('ci_images.py').resolve()):
+                continue
+            if source.is_symlink() or not source.is_file():
+                continue
+            content = source.read_text(encoding='utf-8', errors='replace')
+            for hit in bare_pull.finditer(content):
+                line = content.count('\n', 0, hit.start()) + 1
+                violations.append(f'{path}:{line}')
+        self.assertFalse(violations, 'Use ci_images.py for image pulls:\n' + '\n'.join(violations))
 
 
 class ImagePullTest(unittest.TestCase):
@@ -71,6 +99,19 @@ class ImagePullTest(unittest.TestCase):
         self.assertEqual(self.pull(PROMETHEUS), PROMETHEUS_MIRROR)
         self.assertEqual(self.pulled_refs(), [PROMETHEUS] * 4 + [PROMETHEUS_MIRROR] * 2)
         self.assertEqual(self.sleep.call_args_list, [call(2), call(4), call(8), call(2)])
+
+    def test_pull_command_prints_only_the_resolved_reference(self):
+        def fake_docker(command, *, check, timeout, stdout):
+            print('Docker pull output', file=stdout)
+            if command[-1] == PROMETHEUS:
+                raise self.failed
+
+        stdout = io.StringIO()
+        pull = partial(pull_pinned_image, sleep=self.sleep, monotonic=self.monotonic)
+        with redirect_stdout(stdout), patch('ci_images.subprocess.run', side_effect=fake_docker), \
+                patch('ci_images.pull_pinned_image', side_effect=pull):
+            main(['--pull', PROMETHEUS])
+        self.assertEqual(stdout.getvalue(), PROMETHEUS_MIRROR + '\n')
 
     def test_mirror_uses_library_namespace(self):
         image = f'docker.io/python:3-alpine@{DIGEST}'

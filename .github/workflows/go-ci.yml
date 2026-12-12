@@ -103,6 +103,9 @@ jobs:
         run: |
           scripts/check-no-global-kill.sh --selftest
           scripts/check-no-global-kill.sh
+      - name: Check that explicit image pulls use the retry helper
+        if: needs.changes.outputs.go == 'true'
+        run: python3 -m unittest discover -s deploy/testnet -p test_ci_images.py -k ImagePullSourceTest -v
 
   build:
     needs: changes
