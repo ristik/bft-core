@@ -121,7 +121,7 @@ func (c *anchorCluster) state() *abdrc.StateMsg {
 }
 
 // pastTheFirstSuccessor advances until the committed head is neither the anchor nor its first successor: the first state a restarting root
-// can install directly, and one that still contains QCs that commit nothing.
+// can recover from, and one that still contains QCs that commit nothing.
 func (c *anchorCluster) pastTheFirstSuccessor() *abdrc.StateMsg {
 	c.t.Helper()
 	for i := 0; i < 8; i++ {
@@ -132,38 +132,6 @@ func (c *anchorCluster) pastTheFirstSuccessor() *abdrc.StateMsg {
 	}
 	c.t.Fatal("the committed head never moved past the first successor of the anchor")
 	return nil
-}
-
-func TestRecoveryReplaysTheFirstCommittedSuccessorOverTheLocalAnchor(t *testing.T) {
-	c := newAnchorCluster(t)
-	root := restartedRoot(t, firstReplica(c.replicas))
-	state := c.state()
-	for i := 0; i < 4 && state.CommittedHead.Anchor != nil; i++ {
-		c.advance()
-		state = c.state()
-	}
-	require.Nil(t, state.CommittedHead.Anchor)
-	require.NotNil(t, state.CommittedHead.Block.Anchor)
-	require.Equal(t, c.anchor.Slot+1, state.CommittedHead.GetRound())
-	trigger := c.proposals[len(c.proposals)-1].Block.Qc
-	require.NoError(t, root.sendRecoveryRequests(t.Context(), trigger))
-	t.Cleanup(func() { root.recovery.Clear() })
-
-	bad := clone(t, state)
-	bad.CommittedHead.Block.Anchor.StateRoot[0] ^= 1
-	before := root.blockStore()
-	require.ErrorIs(t, root.onStateResponse(t.Context(), bad), abdrc.ErrRecoveryEpoch)
-	require.Same(t, before, root.blockStore())
-	require.True(t, root.recovery.InRecovery())
-
-	bad = clone(t, state)
-	bad.CommittedHead.Block.Timestamp++
-	require.Error(t, root.onStateResponse(t.Context(), bad))
-	require.Same(t, before, root.blockStore())
-
-	require.NoError(t, root.onStateResponse(t.Context(), state))
-	require.False(t, root.recovery.InRecovery())
-	require.Equal(t, trigger.GetRound(), root.blockStore().GetHighQc().GetRound())
 }
 
 // commitsNothing is the commit info of a QC that commits nothing (SafetyModule.constructCommitInfo).

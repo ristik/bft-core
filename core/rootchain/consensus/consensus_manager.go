@@ -2507,7 +2507,6 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if x.recoveryHistory == nil {
 			return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrHistoricalTrustBase)
 		}
-		rsp = x.replayFirstSuccessorFromLocalAnchor(rsp)
 		verifyErr = rsp.VerifyWithAnchorSigning(x.params.HashAlgorithm, x.trustBase.Load(), x.stateHistory(), x.blockStore(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
 	} else {
 		verifyErr = rsp.VerifySigning(x.params.HashAlgorithm, x.trustBase.Load(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
@@ -2705,29 +2704,6 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	}
 	x.replayVoteBuffer(ctx)
 	return err
-}
-
-// A rebuilt store may still be at the anchor while the available quorum
-// cannot move beyond its first successor without this voter. Replay the peer's
-// blocks over the locally verified anchor. The peer's claimed committed state
-// is discarded. The usual anchor recovery checks the link, signatures, block
-// execution and trigger QC before it can persist anything.
-func (x *ConsensusManager) replayFirstSuccessorFromLocalAnchor(rsp *abdrc.StateMsg) *abdrc.StateMsg {
-	if rsp == nil || rsp.CommittedHead == nil || rsp.CommittedHead.Anchor != nil {
-		return rsp
-	}
-	first := rsp.CommittedHead.Block
-	if first == nil || first.Anchor == nil || first.Qc != nil {
-		return rsp
-	}
-	local, err := x.blockStore().GetState()
-	if err != nil || local.CommittedHead.Anchor == nil {
-		return rsp
-	}
-	pending := make([]*drctypes.BlockData, 0, len(rsp.Pending)+1)
-	pending = append(pending, first)
-	pending = append(pending, rsp.Pending...)
-	return &abdrc.StateMsg{CommittedHead: local.CommittedHead, Pending: pending}
 }
 
 // dropStaleBufferedVotes removes the buffered votes of rounds before the current one.

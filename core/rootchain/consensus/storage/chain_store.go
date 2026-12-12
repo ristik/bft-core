@@ -24,6 +24,7 @@ var (
 	keyBoundarySequence   = []byte("boundary-sequence")
 	keyChainSession       = []byte("active-replicated-chain-session")
 	keyCleanReplicaHead   = []byte("clean-replica-head")
+	keyAnchorRecovery     = []byte("anchor-recovery-window")
 	bucketBoundaryChanges = []byte("boundary-metadata-changes")
 )
 
@@ -189,6 +190,26 @@ func (db *BoltDB) startChainSession() error {
 	if db.boundary == nil {
 		return nil
 	}
+	// Derive the window from the verified local replica on startup as well
+	// as during root commits. Older stores may not have its marker yet.
+	if err := db.db.Update(func(tx *bbolt.Tx) error {
+		blocks := tx.Bucket(bucketBlocks).Cursor()
+		for key, raw := blocks.Last(); key != nil; key, raw = blocks.Prev() {
+			var block ExecutedBlock
+			if err := types.Cbor.Unmarshal(raw, &block); err != nil {
+				return err
+			}
+			if block.CommitQc != nil || isEpochAnchorRoot(&block) {
+				if block.BlockData.Anchor != nil {
+					return db.projectChangedRoot(tx)
+				}
+				break
+			}
+		}
+		return tx.Bucket(bucketMetadata).Delete(keyAnchorRecovery)
+	}); err != nil {
+		return err
+	}
 	if err := db.boundary.Update(func(tx *bbolt.Tx) error {
 		return tx.Bucket(bucketMetadata).Put(keyChainSession, []byte{1})
 	}); err != nil {
@@ -326,19 +347,48 @@ func (db BoltDB) updateRootBoundary(update func(*bbolt.Tx) error) error {
 	})
 }
 
-// updateRecordBoundary projects only metadata touched since the last durable
-// root. Its index is updated with each ordinary replica transaction, so an
-// orderly restart cannot lose pending changes to the queue or record prefix.
-func (db BoltDB) updateRecordBoundary(update func(*bbolt.Tx, metadataBucket) error) error {
+// updateCommittedReplica projects dirty metadata for a record-bearing commit
+// and any commit that changes the local anchor recovery window.
+func (db BoltDB) updateCommittedReplica(update func(*bbolt.Tx, metadataBucket) error, boundary bool) error {
 	return db.updateReplica(func(current *bbolt.Tx, meta metadataBucket) error {
-		if err := update(current, meta); err != nil || db.boundary == nil {
+		if err := update(current, meta); err != nil {
 			return err
 		}
+		if db.boundary == nil || (!boundary && meta.Get(keyAnchorRecovery) == nil) {
+			return nil
+		}
+		return db.projectChangedRoot(current)
+	})
+}
+
+func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
+	return db.projectRootBoundary(current, func(durable *bbolt.Tx) error {
 		changes := current.Bucket(bucketBoundaryChanges)
-		return db.projectRootBoundary(current, func(durable *bbolt.Tx) error {
-			return changes.ForEach(func(key, _ []byte) error {
-				return copyBoundaryValue(current, durable, bucketMetadata, key)
-			})
+		if changes == nil {
+			return nil
+		}
+		return changes.ForEach(func(key, _ []byte) error {
+			return copyBoundaryValue(current, durable, bucketMetadata, key)
+		})
+	})
+}
+
+// An exact-quorum peer can only serve a head that recovery has to refuse
+// while the validator's committed root is the anchor's first successor.
+// Retain the local blocks and QCs needed to restart through that window.
+func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) error {
+	if db.boundary == nil {
+		return db.db.Update(write)
+	}
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		if err := write(tx); err != nil {
+			return err
+		}
+		if tx.Bucket(bucketMetadata).Get(keyAnchorRecovery) == nil {
+			return nil
+		}
+		return db.recordBoundary(tx, func(durable *bbolt.Tx) error {
+			return copyBoundaryValue(tx, durable, bucketBlocks, key)
 		})
 	})
 }
@@ -349,6 +399,9 @@ func (db BoltDB) projectRootBoundary(current *bbolt.Tx, projectMetadata func(*bb
 			return err
 		}
 		if err := projectMetadata(durable); err != nil {
+			return err
+		}
+		if err := copyBoundaryValue(current, durable, bucketMetadata, keyAnchorRecovery); err != nil {
 			return err
 		}
 		for _, key := range [][]byte{keyEpochAnchor, replayPositionKey, replayGapHeadKey} {
@@ -444,15 +497,28 @@ func copyCommittedRoot(src, dst *bbolt.Tx) error {
 	if err != nil {
 		return err
 	}
+	meta := src.Bucket(bucketMetadata)
 	blocks := src.Bucket(bucketBlocks).Cursor()
 	for key, raw := blocks.Last(); key != nil; key, raw = blocks.Prev() {
 		var block ExecutedBlock
 		if err := types.Cbor.Unmarshal(raw, &block); err != nil {
 			return err
 		}
-		if block.CommitQc != nil || isEpochAnchorRoot(&block) {
-			return out.Put(key, raw)
+		if block.CommitQc == nil && !isEpochAnchorRoot(&block) {
+			continue
 		}
+		if err := out.Put(key, raw); err != nil {
+			return err
+		}
+		if block.BlockData.Anchor == nil {
+			break
+		}
+		for key, raw = blocks.Next(); key != nil; key, raw = blocks.Next() {
+			if err := out.Put(key, raw); err != nil {
+				return err
+			}
+		}
+		return meta.Put(keyAnchorRecovery, []byte{1})
 	}
-	return nil
+	return meta.Delete(keyAnchorRecovery)
 }
