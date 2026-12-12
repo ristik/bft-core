@@ -334,8 +334,9 @@ func TestNewPeerKnowsItsBootstrapPeersAddressesOnReturn(t *testing.T) {
 }
 
 func TestBootstrap_OneBootStrapConnectionFails_StillOK(t *testing.T) {
+	const wait = 2 * test.WaitDuration
 	log := logger.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	bootStrapPeer1Conf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), nil, nil)
 	require.NoError(t, err)
 	bootstrap1NodeAddr, err := ma.NewMultiaddr("/ip4/127.0.0.2/tcp/10")
@@ -357,20 +358,41 @@ func TestBootstrap_OneBootStrapConnectionFails_StillOK(t *testing.T) {
 
 	peer1, err := NewPeer(ctx, peerConf1, log, nil)
 	require.NoError(t, err)
-	defer func() { _ = peer1.Close() }()
-	require.Eventually(t, func() bool { return peer1.dht.RoutingTable().Size() == 1 }, 2*test.WaitDuration, test.WaitTick)
+	t.Cleanup(func() { _ = peer1.Close() })
+	all := map[string]*Peer{"bootstrap": bootstrapNode2, "peer1": peer1}
+	requireRoutingTable(t, peer1, "peer1", 1, wait, all)
+	requireRoutingTable(t, bootstrapNode2, "bootstrap", 1, wait, all)
+	require.Equal(t, bootstrapNode2.ID(), peer1.dht.RoutingTable().Find(bootstrapNode2.ID()))
 
 	peerConf2, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), bootstrapNodeAddrInfo, nil)
 	require.NoError(t, err)
 
 	peer2, err := NewPeer(ctx, peerConf2, log, nil)
 	require.NoError(t, err)
-	defer func() { _ = peer2.Close() }()
+	t.Cleanup(func() { _ = peer2.Close() })
+	all["peer2"] = peer2
+	requireRoutingTable(t, bootstrapNode2, "bootstrap", 2, wait, all)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.Equal(c, bootstrapNode2.ID(), peer2.dht.RoutingTable().Find(bootstrapNode2.ID()), "peer2 reached the healthy bootstrap")
+		assert.Subset(c, bootstrapNode2.host.Peerstore().Addrs(peer1.ID()), peer1.host.Network().ListenAddresses(), "the bootstrap knows peer1's listen address")
+		assert.Subset(c, bootstrapNode2.host.Peerstore().Addrs(peer2.ID()), peer2.host.Network().ListenAddresses(), "the bootstrap knows peer2's listen address")
+	}, wait, test.WaitTick)
 
-	require.Eventually(t, func() bool { return peer2.dht.RoutingTable().Size() == 2 }, 2*test.WaitDuration, test.WaitTick)
-	require.Eventually(t, func() bool { return peer1.dht.RoutingTable().Size() == 2 }, 2*test.WaitDuration, test.WaitTick)
-	require.Eventually(t, func() bool { return peer2.dht.RoutingTable().Find(peer1.dht.Host().ID()) != "" }, 2*test.WaitDuration, test.WaitTick)
-	require.Eventually(t, func() bool { return peer1.dht.RoutingTable().Find(peer2.dht.Host().ID()) != "" }, 2*test.WaitDuration, test.WaitTick)
+	// An automatic refresh can run before the bootstrap has both peers' addresses. Once
+	// both peers can route through the bootstrap, exercise discovery on demand.
+	lookupCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	closest, err := peer2.dht.GetClosestPeers(lookupCtx, string(peer1.ID()))
+	require.NoError(t, err)
+	require.Contains(t, closest, peer1.ID())
+	closest, err = peer1.dht.GetClosestPeers(lookupCtx, string(peer2.ID()))
+	require.NoError(t, err)
+	require.Contains(t, closest, peer2.ID())
+
+	requireRoutingTable(t, peer2, "peer2", 2, wait, all)
+	requireRoutingTable(t, peer1, "peer1", 2, wait, all)
+	require.ElementsMatch(t, []peer.ID{bootstrapNode2.ID(), peer1.ID()}, peer2.dht.RoutingTable().ListPeers())
+	require.ElementsMatch(t, []peer.ID{bootstrapNode2.ID(), peer2.ID()}, peer1.dht.RoutingTable().ListPeers())
 }
 
 func TestBootstrap_AllConnectionsFail(t *testing.T) {
