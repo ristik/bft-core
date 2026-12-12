@@ -702,8 +702,14 @@ func splitDecision(v []byte) (statement, message []byte, err error) {
 	return bytes.Clone(v[4 : 4+n]), bytes.Clone(v[4+n:]), nil
 }
 
-// SignedDecision returns the statement and the signed message recorded for (kind, epoch, round), or nils.
+// SignedDecision returns the statement and the signed message recorded for (kind, epoch, round), or nils. Its result may be released, so it is
+// fenced: it waits for a write in progress to finish its fence update, and an instance whose fence did not follow reads nothing.
 func (j *Journal) SignedDecision(kind DecisionKind, epoch, round uint64) (statement, message []byte, err error) {
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	if j.broken != nil {
+		return nil, nil, j.broken
+	}
 	err = j.db.View(func(tx *bbolt.Tx) error {
 		v := tx.Bucket(bucketDecisions).Get(decisionKey(kind, epoch, round))
 		if v == nil {
@@ -877,7 +883,7 @@ func RawDigest(data []byte, hash bool) [32]byte {
 func (j *Journal) SignConsensus(admit Admit, data []byte, hash bool) (sig []byte, err error) {
 	digest := RawDigest(data, hash)
 	err = j.section(admit, func(epoch uint64) error {
-		if r, ok, err := j.RawRecord(digest); err != nil {
+		if r, ok, err := j.fencedRawRecord(digest); err != nil {
 			return err
 		} else if ok {
 			sig = r.Signature
@@ -913,6 +919,23 @@ func (j *Journal) SignConsensus(admit Admit, data []byte, hash bool) (sig []byte
 		return nil, err
 	}
 	return sig, nil
+}
+
+// beforeFencedRead, when set (by this package's tests only), runs as a raw lookup is admitted, before it waits for the writer.
+var beforeFencedRead func()
+
+// fencedRawRecord is RawRecord for a result that may be released: it waits for a write in progress to finish its fence update, and an
+// instance whose fence did not follow reads nothing.
+func (j *Journal) fencedRawRecord(digest [32]byte) (RawSignature, bool, error) {
+	if beforeFencedRead != nil {
+		beforeFencedRead()
+	}
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	if j.broken != nil {
+		return RawSignature{}, false, j.broken
+	}
+	return j.RawRecord(digest)
 }
 
 // RawRecord returns what the journal holds for the bytes with this digest.
