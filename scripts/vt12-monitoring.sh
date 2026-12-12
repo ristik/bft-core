@@ -27,15 +27,42 @@ NAME=${MON_NAME:-vt12-$(basename "$PWD" | tr -c 'a-zA-Z0-9\n' '-')}
 # testnet's and a container another stack made. The token is not the tool's name: two stacks with the same effective container name (another
 # checkout of the same basename, another host user) must not agree on ownership (bft-core#1623 review, P1).
 GUARD=${MON_GUARD:-$PWD/deploy/testnet/docker_guard.py}
-owner_token() {   # this directory's token; `start` creates it, `stop` must find it
-  if [ -s "$MON/owner" ]; then cat "$MON/owner"; return 0; fi
+# The claim is a *run's*, not a directory's (bft-core#1623 review, round 3): the monitoring directory can be shared (a temporary one, or one
+# checkout's test-nodes/monitoring across CI runs), and a token found in it must not become this run's ownership just because it is there. A run
+# identity — the CI run and attempt, or a fresh local one — is written next to the token by `start`, and a directory holding another run's claim is
+# refused unless this run asks for it with MON_RESUME=1. `stop` acts on the stored claim, and only when the caller's own identity is that claim.
+run_id() {
+  if [ -n "${GITHUB_RUN_ID:-}" ]; then printf '%s-%s' "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-0}"
+  else printf 'local-%s' "$(python3 -c 'import secrets; print(secrets.token_hex(4))')"; fi
+}
+claim_id() { [ -s "$MON/run-id" ] && cat "$MON/run-id"; }
+owner_token() {   # `start` (create) claims the directory for this run; `stop` reads the claim it holds
+  local stored mine; mine=$(run_id)
   if [ "${1:-}" = create ]; then
-    local token="vt12-monitoring-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+    stored=$(claim_id) || true
+    if [ -z "$stored" ]; then
+      stored=$mine; printf '%s\n' "$stored" >"$MON/run-id"
+    elif [ "$stored" != "$mine" ]; then
+      if [ "${MON_RESUME:-}" = 1 ]; then
+        echo "vt12-monitoring: resuming the claim of run $stored in $MON (MON_RESUME=1)" >&2
+      else
+        echo "vt12-monitoring: $MON/run-id holds run $stored, not this run's ($mine): refusing to take over its containers. Use another MON_DIR, remove $MON/run-id and owner if that run is finished, or set MON_RESUME=1 to resume its claim." >&2
+        exit 2
+      fi
+    fi
+    if [ -s "$MON/owner" ]; then cat "$MON/owner"; return 0; fi
+    local token="vt12-monitoring-$stored-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
     printf '%s\n' "$token" >"$MON/owner"
     printf '%s\n' "$token"
     return 0
   fi
-  return 1
+  stored=$(claim_id) || return 1
+  [ -n "${GITHUB_RUN_ID:-}" ] && [ "$stored" != "$mine" ] && [ "${MON_RESUME:-}" != 1 ] && {
+    echo "vt12-monitoring: $MON holds run $stored's claim, not this run's ($mine): refusing to remove its containers (MON_RESUME=1 to resume it)" >&2
+    exit 2
+  }
+  [ -s "$MON/owner" ] || return 1
+  cat "$MON/owner"
 }
 RULES=${MON_RULES:-deploy/testnet/monitoring/validator-alerts.yml}
 STORAGE_RULES=${MON_STORAGE_RULES:-deploy/testnet/monitoring/validator-storage-alerts.yml}

@@ -2001,6 +2001,17 @@ class WritableReuseIsVerified(unittest.TestCase):
         self.assertEqual({'owner': 'tn-x-joiner5', 'label': rj.JOINER_LABEL, 'public': False}, seen[0][2])
         self.assertEqual([['tn-x-joiner5_network:/v']], lap.written)
 
+    def test_the_archive_seed_verifies_before_it_launches_the_ssh_process(self):
+        # round 3: the stream was started before the destination was checked, so a refusal left a process nobody waited for
+        lap = self.laptop()
+        lap.state = {'host': 'somewhere', 'hostDir': '/srv', 'hostGeneration': 'tn-x'}
+        launched = []
+        with unittest.mock.patch.object(rj.subprocess, 'Popen', side_effect=lambda *a, **k: launched.append(a) or unittest.mock.Mock()), \
+             unittest.mock.patch.object(rj.docker_guard, 'verify', side_effect=rj.docker_guard.Refused('another project')):
+            with self.assertRaisesRegex(rj.Failure, 'another project'):
+                lap.seed_archive()
+        self.assertEqual([], launched, 'nothing was launched')
+
     def test_an_absent_volume_is_refused_rather_than_created_by_the_write(self):
         # review round 2: docker creates a volume it is asked to mount, so an absent one would take the write into a volume nobody made
         lap = self.laptop()

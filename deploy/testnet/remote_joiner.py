@@ -684,10 +684,10 @@ class Laptop:
 
     def seed_archive(self):
         """The host survivor's archive records this node lacks, streamed over this machine's own ssh (remote_entity.py archive-tar): its node walks them locally."""
+        archive = self.vol_owned('archive')   # writes into it: verified before the ssh process exists, so a refusal launches nothing
         s = self.state
         source = subprocess.Popen(['ssh', '-o', 'BatchMode=yes', s['host'], f'sudo python3 {s["hostDir"]}/testnet/remote_entity.py archive-tar {s["hostGeneration"]} | gzip -1'],
                                   stdout=subprocess.PIPE)
-        archive = self.vol_owned('archive')   # writes into it: verified before the stream is consumed
         gunzip = subprocess.Popen(['gunzip'], stdin=source.stdout, stdout=subprocess.PIPE)
         done = subprocess.run(['docker', 'run', '--rm', '-i', '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '-v', f'{archive}:/a',
                                '--entrypoint', 'python3', self.rpc_image, '-c', SEED], stdin=gunzip.stdout, capture_output=True, text=True)

@@ -23,25 +23,41 @@ mkdir -p "$log"
 # The token is written once and never adopted (round 2 of the same review): a log directory is reused across runs (`lane-slot.sh mongo` defaults
 # to one per slot), so a file left by another run's up would otherwise hand this run that run's ownership — and its volume. A file that names
 # another run or attempt is refused unless this run asks for it by name (MONGO_UP_RESUME=1), and then only as the same token.
-run_tag="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
+# The run identity is stored with the claim (round 3): a local run has no id of its own, and every local run sharing a directory and the identity
+# "local-0" would have made the second one think the first one's claim was its own. A local `up` mints a fresh identity; `down` reads the one the
+# claim holds, and a GitHub run whose id is not the claim's refuses.
+run_id() {
+  if [ -n "${GITHUB_RUN_ID:-}" ]; then printf '%s-%s' "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-0}"
+  else printf 'local-%s' "$(python3 -c 'import secrets; print(secrets.token_hex(4))')"; fi
+}
+claim_id() { [ -s "$log/run-id" ] && cat "$log/run-id"; }
 owner_token() {
+  local stored mine; mine=$(run_id)   # once per invocation: a local identity is minted, so calling it twice would disagree with itself
+  stored=$(claim_id) || true
+  if [ "${1:-}" = up ] && [ -z "$stored" ]; then
+    stored=$mine; printf '%s\n' "$stored" >"$log/run-id"
+  fi
+  if [ -z "$stored" ]; then return 1; fi
+  if [ "${1:-}" = up ] || [ -n "${GITHUB_RUN_ID:-}" ]; then
+    if [ "$stored" != "$mine" ]; then
+      if [ "${MONGO_UP_RESUME:-}" = 1 ]; then
+        echo "mongo-up: resuming the claim of run $stored in $log (MONGO_UP_RESUME=1)" >&2
+      else
+        echo "mongo-up: $log/run-id holds run $stored, not this run's ($mine): refusing to take over its ownership. Give this run its own LOG_DIR, remove $log/run-id and owner if that run is finished, or set MONGO_UP_RESUME=1 to resume that run's objects." >&2
+        exit 2
+      fi
+    fi
+  fi
   if [ -s "$log/owner" ]; then
     local token; token=$(cat "$log/owner")
     case "$token" in
-      "mongo-up-$run_tag-"*) ;;
-      *)
-        if [ "${MONGO_UP_RESUME:-}" = 1 ]; then
-          echo "mongo-up: adopting $log/owner ($token) for run $run_tag at this run's request (MONGO_UP_RESUME=1)" >&2
-        else
-          echo "mongo-up: $log/owner holds $token, which is not this run's ($run_tag): refusing to take over its ownership. Give this run its own LOG_DIR, remove the file if that run is finished, or set MONGO_UP_RESUME=1 to resume that run's objects." >&2
-          exit 2
-        fi ;;
+      "mongo-up-$stored-"*) printf '%s\n' "$token"; return 0 ;;
     esac
-    printf '%s\n' "$token"
-    return 0
+    echo "mongo-up: $log/owner holds $token, which does not name the claim in $log/run-id ($stored): refusing to act on it" >&2
+    exit 2
   fi
   if [ "${1:-}" = up ]; then
-    local token="mongo-up-$run_tag-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+    local token="mongo-up-$stored-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
     printf '%s\n' "$token" >"$log/owner"
     printf '%s\n' "$token"
     return 0

@@ -428,8 +428,10 @@ sys.exit(0)
         self.log = root / 'log'
 
     def up(self, run, attempt='1', **extra):
-        self.env = dict(os.environ, PATH=f'{self.stub}:{os.environ["PATH"]}', DOCKER_CALLS=str(self.calls),
-                        GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT=attempt, LANE_SLOT='0', **extra)
+        self.env = dict(os.environ, PATH=f'{self.stub}:{os.environ["PATH"]}', DOCKER_CALLS=str(self.calls), LANE_SLOT='0', **extra)
+        self.env.pop('GITHUB_RUN_ID', None); self.env.pop('GITHUB_RUN_ATTEMPT', None)
+        if run is not None:
+            self.env.update(GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT=attempt)
         return subprocess.run(['bash', 'scripts/ci/mongo-up.sh', 'up', str(self.log)], cwd=REPO, env=self.env,
                               capture_output=True, text=True, timeout=120)
 
@@ -449,7 +451,7 @@ sys.exit(0)
         made = len(self.creates())
         second = self.up('2000')
         self.assertEqual(2, second.returncode, 'a run that finds another run\'s owner refuses instead of adopting it')
-        self.assertIn('mongo-up-1000-1-', second.stderr)
+        self.assertIn('holds run 1000-1', second.stderr)
         self.assertIn('MONGO_UP_RESUME=1', second.stderr, 'the way out is named')
         self.assertEqual(token, self.owner(), 'the stored claim is untouched')
         self.assertEqual(made, len(self.creates()), 'nothing was created under the other run\'s ownership')
@@ -459,7 +461,7 @@ sys.exit(0)
         token = self.owner()
         resumed = self.up('2000', MONGO_UP_RESUME='1')
         self.assertEqual(0, resumed.returncode, resumed.stderr)
-        self.assertIn('adopting', resumed.stderr)
+        self.assertIn('resuming the claim of run 1000-1', resumed.stderr)
         self.assertEqual(token, self.owner())
 
     def test_separate_directories_are_separate_owners(self):
@@ -468,6 +470,66 @@ sys.exit(0)
         subprocess.run(['bash', 'scripts/ci/mongo-up.sh', 'up', str(elsewhere)], cwd=REPO, env=self.env,
                        capture_output=True, text=True, timeout=120)
         self.assertNotEqual(self.owner(), (elsewhere / 'owner').read_text().strip())
+
+    def test_local_runs_share_no_identity_through_a_directory(self):
+        # round 3: a local run has no id of its own, so one shared directory and one "local" identity made every local run believe the first
+        # run's claim was its own
+        first = self.up_local()
+        self.assertEqual(0, first.returncode, first.stderr)
+        token = self.owner()
+        self.assertRegex(token, r'^mongo-up-local-[0-9a-f]{8}-[0-9a-f]{8}$')
+        claimed = (self.log / 'run-id').read_text().strip()
+        self.assertRegex(claimed, r'^local-[0-9a-f]{8}$')
+        made = len(self.creates())
+        second = self.up_local()
+        self.assertEqual(2, second.returncode, 'a second local run does not inherit the first run\'s claim')
+        self.assertIn("not this run's", second.stderr)
+        self.assertEqual(token, self.owner(), 'the claim is untouched')
+        self.assertEqual(made, len(self.creates()), 'nothing was created')
+        self.assertEqual(claimed, (self.log / 'run-id').read_text().strip())
+        # and the claim is what `down` acts on, with no identity of this invocation to offer
+        self.env.pop('GITHUB_RUN_ID', None)
+        teardown = self.down()
+        self.assertEqual(0, teardown.returncode, teardown.stderr)
+
+    def up_local(self):
+        return self.up(None)
+
+    def down(self):
+        return subprocess.run(['bash', 'scripts/ci/mongo-up.sh', 'down', str(self.log)], cwd=REPO, env=self.env,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_a_shared_monitoring_directory_is_one_run_s(self):
+        # round 3: the monitoring helper read whatever token it found, so two runs that shared a temporary monitoring directory shared an owner
+        mon = pathlib.Path(self.tmp.name) / 'mon'
+        mon.mkdir()
+        def helper(action, run, **extra):
+            env = dict(os.environ, MON_DIR=str(mon), MON_NAME='tn-guard-mon', VT12_SOURCE_ONLY='1', **extra)
+            env.pop('GITHUB_RUN_ID', None); env.pop('GITHUB_RUN_ATTEMPT', None)
+            if run is not None:
+                env.update(GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT='1')
+            return subprocess.run(['bash', '-c', f'source scripts/vt12-monitoring.sh; owner_token {action}'], cwd=REPO, env=env,
+                                  capture_output=True, text=True, timeout=120)
+        first = helper('create', '1000')
+        self.assertEqual(0, first.returncode, first.stderr)
+        token = (mon / 'owner').read_text().strip()
+        self.assertRegex(token, r'^vt12-monitoring-1000-1-[0-9a-f]{8}$')
+        self.assertEqual('1000-1', (mon / 'run-id').read_text().strip())
+        second = helper('create', '2000')
+        self.assertEqual(2, second.returncode, 'a second run does not inherit the claim')
+        self.assertIn('holds run 1000-1', second.stderr)
+        self.assertEqual(token, (mon / 'owner').read_text().strip(), 'the claim is untouched')
+        resumed = helper('create', '2000', MON_RESUME='1')
+        self.assertEqual(0, resumed.returncode, resumed.stderr)
+        self.assertIn('resuming the claim of run 1000-1', resumed.stderr)
+        self.assertEqual(token, resumed.stdout.strip())
+        # `stop` acts on the stored claim and only when the caller's own identity is that claim
+        foreign = helper('', '2000')
+        self.assertEqual(2, foreign.returncode)
+        self.assertIn("not this run's", foreign.stderr)
+        same = helper('', '1000')
+        self.assertEqual(0, same.returncode, same.stderr)
+        self.assertEqual(token, same.stdout.strip())
 
     def test_the_slot_default_directory_names_the_run(self):
         # lane-slot.sh mongo: one directory per slot is shared by the host, so the default carries the run and attempt
@@ -572,8 +634,9 @@ class TheCallersUseIt(unittest.TestCase):
         mongo = self.source('scripts/ci/mongo-up.sh')
         self.assertNotIn('owner=mongo-up\n', mongo)
         self.assertIn('$log/owner', mongo)
-        self.assertIn('run_tag="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"', mongo)   # the run and attempt
-        self.assertIn('"mongo-up-$run_tag-"*', mongo)     # an existing claim is adopted only when it names this run
+        self.assertIn("printf '%s-%s' \"$GITHUB_RUN_ID\" \"${GITHUB_RUN_ATTEMPT:-0}\"", mongo)   # the run and attempt
+        self.assertIn("local-%s", mongo)                  # a local run mints one, stored with the claim
+        self.assertIn("\"mongo-up-$stored-\"*", mongo)     # a token must name the claim in the directory
         self.assertIn('MONGO_UP_RESUME', mongo)           # ... or when this run asks for it, explicitly
         self.assertIn('token_hex', mongo)
         monitor = self.source('scripts/vt12-monitoring.sh')
