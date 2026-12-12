@@ -40,7 +40,8 @@ including the check that a token is unique across all slots; the kernel drops it
 A claim is written to `slot-N.txt.tmp.PID` and renamed into place, so an acquire interrupted at any point leaves no partial claim (a temp file at most, which the next `acquire` or `status` removes under the lock), and the slow children of the helper run with the lock fd closed. `acquire` generates the claim token (a uuid; `--token` gives one), prints `SLOT TOKEN`, picks the lowest free slot (or `--slot N`) and refuses an occupied slot.
 `release` needs the same `--owner` and the claim's `--token`, so a delayed duplicate release cannot remove a newer claim; `--force` skips both after you checked the
 owner's processes. A slot named on the command line (or in `LANE_SLOT`) is the one released: the token is looked up to *find* a slot only when none is given, and a
-`--token` of another slot's claim is refused for a named slot, forced or not, instead of redirecting the release. `status` also flags a lock whose tmux session (exact name) is gone. Needs `flock` (util-linux), i.e. Linux.
+`--token` of another slot's claim is refused for a named slot instead of redirecting the release. `--force` releases the slot it names, whatever token
+the environment carries. `status` also flags a lock whose tmux session (exact name) is gone. Needs `flock` (util-linux), i.e. Linux.
 
 Launcher: the same owner and token on acquire and release, an aborting acquire, the assignment apart from the `export`, the lane as a child that a TERM, INT or HUP
 of the launcher is forwarded to and waited for (further signals during that cleanup are ignored) (a background lane ignores SIGINT, so the launcher sends it TERM), and the Mongo teardown and the release only after the
