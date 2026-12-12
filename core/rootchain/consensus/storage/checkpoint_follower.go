@@ -110,7 +110,8 @@ func markCheckpointFollowerTx(tx *bbolt.Tx, entry [32]byte) error {
 	}
 	if old := meta.Get(checkpointEntryKey); old != nil || version == checkpointFollowerDBVersion {
 		if version == checkpointFollowerDBVersion && bytes.Equal(old, entry[:]) {
-			return nil
+			// the same binding again: it stamps nothing, and a follower an older binary bound is refused here as it is at startup
+			return replayFormatTx(meta)
 		}
 		return errors.New("checkpoint follower entry ID is already bound")
 	}

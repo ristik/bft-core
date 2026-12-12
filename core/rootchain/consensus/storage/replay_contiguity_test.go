@@ -503,6 +503,30 @@ func TestAStoreAnOlderBinaryReplayedIntoRefusesToStart(t *testing.T) {
 		put(t, db, keyReplayFormat, []byte{2})
 		refused(t, db, "replay format 02")
 	})
+	t.Run("a drained follower a format-3 binary imported and later reconstructed into", func(t *testing.T) {
+		// what an intermediate binary left: it bound the follower and staged the whole archive without judging it, the observer drained the
+		// queue (a cursor, no entry left), and a later suffix replay stamped format 3 without looking at any of that
+		db := open(t)
+		require.NoError(t, db.MarkCheckpointImport([32]byte{1}, 3))
+		require.NoError(t, db.FinishCheckpointImport())
+		in := []ObservationInput{observation(2, 41), observation(2, 42)}
+		_, err := db.StageObservations(in)
+		require.NoError(t, err)
+		for _, o := range in {
+			require.NoError(t, db.AckObservation(o.ID(), [32]byte{0x01}))
+		}
+		pending, cursor, err := db.PendingObservations(8)
+		require.NoError(t, err)
+		require.Empty(t, pending)
+		require.True(t, cursor.Set, "the observer consumed the archive")
+		raw, err := types.Cbor.Marshal(SuffixReplay{BelowEpoch: 2, Below: 42, ToEpoch: 2, To: 44})
+		require.NoError(t, err)
+		put(t, db, keySuffixReplay, raw)
+		put(t, db, keyReplayFormat, []byte{3})
+		refused(t, db, "replay format 03")
+		require.Error(t, db.MarkCheckpointImport([32]byte{1}, 3), "a finished import is not bound again")
+		require.ErrorIs(t, db.MarkCheckpointFollower([32]byte{1}), ErrLegacyReplay, "binding the same entry again does not accept it")
+	})
 	t.Run("foreign replay without the mark", func(t *testing.T) {
 		db := open(t)
 		raw, err := types.Cbor.Marshal(UnverifiedReplay{FromEpoch: 1, FromRound: 2, ToEpoch: 1, ToRound: 3, Count: 2})
@@ -511,10 +535,19 @@ func TestAStoreAnOlderBinaryReplayedIntoRefusesToStart(t *testing.T) {
 		refused(t, db, "foreign replay without a format mark")
 	})
 	t.Run("an observation queued under a round-only key", func(t *testing.T) {
+		roundOnly := binary.BigEndian.AppendUint64(slices.Clone(keyObsPrefix), 7)
+		// unmarked: no metadata write stamps it, so it cannot pass at startup later
 		db := open(t)
-		put(t, db, binary.BigEndian.AppendUint64(slices.Clone(keyObsPrefix), 7), []byte{0xa0})
-		err := db.CheckReplayFormat()
-		require.ErrorIs(t, err, ErrLegacyReplay)
-		require.Contains(t, err.Error(), "round-only key")
+		put(t, db, roundOnly, []byte{0xa0})
+		refused(t, db, "round-only key")
+		require.ErrorIs(t, db.RecordReplayProofGap(ReplayProofGap{FromEpoch: 1, FromRound: 45, ToEpoch: 1, ToRound: 46}), ErrLegacyReplay)
+		require.ErrorIs(t, db.CheckReplayFormat(), ErrLegacyReplay, "still refused: nothing was stamped")
+		// marked by this binary, then queued into by an older one: the mark does not hide it
+		marked := open(t)
+		require.NoError(t, marked.MarkCheckpointImport([32]byte{1}, 3))
+		require.NoError(t, marked.FinishCheckpointImport())
+		require.NoError(t, marked.CheckReplayFormat())
+		put(t, marked, roundOnly, []byte{0xa0})
+		refused(t, marked, "round-only key")
 	})
 }
