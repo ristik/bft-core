@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -352,6 +353,24 @@ func TestTheStartGateHoldsWhateverTheStartWasAskedToDo(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
 			require.ErrorIs(t, gateSigningAtStart(ctx, slog.New(slog.DiscardHandler), state, log, ""), context.DeadlineExceeded)
+		})
+	}
+}
+
+// A state that cannot be read yet is no evidence of a conflict: a start with nothing to install must not hold itself on it, or a healthy node never
+// becomes ready. The wait for that read belongs where it decides something -- before every signature, and in every installation and resume.
+func TestTheStartGateDoesNotHoldAStateItCannotRead(t *testing.T) {
+	log := openSigningFaultLog(t.TempDir())
+	for name, err := range map[string]error{
+		"a state that cannot be read yet": consensus.ErrSigningUnavailable,
+		"a state with no signing history": fmt.Errorf("%w: this root has no signing history", consensus.ErrSigningUnavailable),
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := &fakeSigningState{key: "node1", continuity: err}
+			signs, gerr := startMaySign(state, log)
+			require.NoError(t, gerr)
+			require.True(t, signs)
+			require.Equal(t, 1, state.checked, "it was read, and the answer was not a conflict")
 		})
 	}
 }

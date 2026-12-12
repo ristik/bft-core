@@ -73,7 +73,10 @@ func startMaySign(cm signingState, faults *signingFaultLog) (bool, error) {
 	case err == nil:
 		return true, nil
 	case !errors.Is(err, consensus.ErrSigningConflict):
-		return false, nil
+		// The retained state cannot be read yet, which is no evidence of a conflict: a start that holds itself on it would hold a healthy node that
+		// has nothing to install for ever. It is re-read where it decides something -- before every signature, and by every installation and resume
+		// wait -- and those do wait for it.
+		return true, nil
 	}
 	decided, derr := faults.Decided(faultFromState(cm, err))
 	if derr != nil {
