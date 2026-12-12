@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"crypto"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -397,6 +398,25 @@ func TestSignerCustodyInitFirstUse(t *testing.T) {
 	require.NoError(t, util.WriteJsonFile(filepath.Join(incumbent, keyConfFileName), &kc))
 	_, err = first(incumbent, "--utb-genesis", g.file)
 	require.ErrorContains(t, err, "checkpoint-started")
+
+	// a follower home the root refuses to run is not given custody: an older binary's replay format, or an import that did not finish
+	setMeta := func(home string, key, value []byte) {
+		t.Helper()
+		raw, err := bbolt.Open(filepath.Join(home, rootDBFileName), 0o600, nil)
+		require.NoError(t, err)
+		require.NoError(t, raw.Update(func(tx *bbolt.Tx) error { return tx.Bucket([]byte("metadata")).Put(key, value) }))
+		require.NoError(t, raw.Close())
+	}
+	legacy := newCustodyHome(t, testKeys(t), g, custodyOpts{kind: homeFollower})
+	setMeta(legacy, []byte("vr/replay-format"), []byte{3})
+	_, err = first(legacy, "--utb-genesis", g.file)
+	require.ErrorIs(t, err, storage.ErrLegacyReplay)
+	require.NoFileExists(t, filepath.Join(legacy, signerjournal.FileName))
+	unfinished := newCustodyHome(t, testKeys(t), g, custodyOpts{kind: homeFollower})
+	setMeta(unfinished, []byte("checkpoint/import-through"), binary.BigEndian.AppendUint64(nil, 2))
+	_, err = first(unfinished, "--utb-genesis", g.file)
+	require.ErrorIs(t, err, storage.ErrCheckpointImportUnfinished)
+	require.NoFileExists(t, filepath.Join(unfinished, signerjournal.FileName))
 }
 
 func TestSignerCustodyGate(t *testing.T) {
