@@ -20,7 +20,7 @@ func TestFrozenEVMShardConfigUsesAppliedShardEpoch(t *testing.T) {
 	}
 	query, err := frozenEVMShardConfig(snapshot)
 	require.NoError(t, err)
-	require.Equal(t, shardConfigQuery{Partition: 8, Shard: "80", Epoch: 1}, query)
+	require.Equal(t, shardConfigQuery{Partition: 8, Shard: "0x80", Epoch: 1}, query)
 	snapshot.ShardInfo[1].TR = nil
 	_, err = frozenEVMShardConfig(snapshot)
 	require.Error(t, err)

@@ -27,6 +27,37 @@ type checkpointFollow struct {
 	until           time.Time
 }
 
+type checkpointJumpPosition struct {
+	epoch, round, jumps uint64
+}
+
+func (x *ConsensusManager) checkpointJumpPosition() checkpointJumpPosition {
+	if !x.IsCheckpointFollower() {
+		return checkpointJumpPosition{}
+	}
+	store := x.blockStore()
+	epoch, round := store.CommittedPosition()
+	position := checkpointJumpPosition{epoch: epoch, round: round}
+	if gap := store.CheckpointReplayGap(); gap != nil {
+		position.jumps = gap.Gaps
+	}
+	return position
+}
+
+// logCheckpointJump runs only after a verified install publishes its store or
+// epoch. The durable count ties the individual installs to an operator status
+// sample even when several installs take place between two reads.
+func (x *ConsensusManager) logCheckpointJump(ctx context.Context, before checkpointJumpPosition) {
+	if before.epoch == 0 {
+		return
+	}
+	after := x.checkpointJumpPosition()
+	if after.jumps > before.jumps {
+		x.log.InfoContext(ctx, "installed verified checkpoint recovery jump", "jump", after.jumps,
+			"fromEpoch", before.epoch, "fromRound", before.round, "toEpoch", after.epoch, "toRound", after.round)
+	}
+}
+
 // SetCheckpointActivationPeers gives a follower alternate locators for the
 // next activation when every root of its installed epoch has gone away.
 // Bundles fetched from these peers still pass normal journal authentication.

@@ -432,6 +432,7 @@ func (x *ConsensusManager) switchEpoch(ctx context.Context, sw *errEpochSwitch) 
 		return fmt.Errorf("epoch %d: %w", sw.to, err)
 	}
 	x.resetVolatile()
+	checkpointBefore := x.checkpointJumpPosition()
 	if err := sw.captured.Install(ctx); err != nil {
 		return fmt.Errorf("in-process install of epoch %d: %w", sw.to, err)
 	}
@@ -448,6 +449,7 @@ func (x *ConsensusManager) switchEpoch(ctx context.Context, sw *errEpochSwitch) 
 		phase = SwitchFollowing
 	}
 	x.publishSwitch(sw, phase)
+	x.logCheckpointJump(ctx, checkpointBefore)
 	return nil
 }
 

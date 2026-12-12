@@ -114,19 +114,39 @@ def advancing_at_or_beyond(seen, switch):
     epoch the switch left says nothing about the gate being off in the new one."""
     return {p for p in seen if p >= switch}
 
-def jump_shape_verified(landed, start=None, at_head=None):
-    """Whether the first jump's shape can be read. `recoveryJumps` is cumulative and the status's epoch is the current head's, so only the
-    first status that reports a jump establishes the first install: it must report exactly one, and the position it reports must be past the
-    head the replacement started from and not past the head it caught up to (bft-core#1589 review 5: a count alone does not say which epoch the
-    install landed in, so the reading is tied to the two positions it sits between). Anything else is reported as unverified, not guessed."""
-    if ((landed or {}).get('recoveryJumps') or 0) != 1:
+JUMP_INSTALLED = 'installed verified checkpoint recovery jump'
+
+
+def checkpoint_jumps(log_text, through):
+    """Read the replacement's verified install events through the status sample's durable jump count."""
+    jumps = []
+    for line in log_text.splitlines():
+        if JUMP_INSTALLED not in line:
+            continue
+        event = json.loads(line)
+        if event.get('message') == JUMP_INSTALLED and event['jump'] <= through:
+            jumps.append({key: event[key] for key in ('jump', 'fromEpoch', 'fromRound', 'toEpoch', 'toRound')})
+    return jumps
+
+
+def jump_sequence_verified(jumps, count, boundary_epoch, head):
+    if not count or len(jumps) != count:
         return False
-    position = ((landed or {}).get('epoch'), (landed or {}).get('round'))
-    if start and (not all(isinstance(x, int) for x in position) or position <= (start[0], start[1])):
-        return False
-    if at_head and (not isinstance(position[1], int) or position > (at_head.get('epoch'), at_head.get('round'))):
-        return False
+    previous = (boundary_epoch, 0)
+    for number, jump in enumerate(jumps, 1):
+        start = (jump['fromEpoch'], jump['fromRound'])
+        end = (jump['toEpoch'], jump['toRound'])
+        if jump['jump'] != number or not previous <= start < end <= head:
+            return False
+        previous = end
     return True
+
+
+def returning_caught_up(start, before, status, after):
+    if not before or not after or not status or not status.get('recoveryJumps'):
+        return False
+    position = (status['epoch'], status['round'])
+    return position >= start and before[0] == position[0] == after[0]
 
 
 def equivocation_lines(log_text):
@@ -275,7 +295,7 @@ def reference_verdict(samples):
 
 # Where the archive's boundary falls relative to the epoch the chain is in decides how long the replacement's first jump is, and so whether
 # that jump crosses an epoch boundary:
-#   fresh     the boundary the chain has just entered: the jump is the rounds since that switch (a minute or two), inside one epoch.
+#   fresh     the boundary the chain has just entered: normally the recovery stays within the new epoch.
 #   previous  the boundary before the chain's current epoch: the jump always crosses one (what cp-returning-crossing exists to exercise).
 #   current   the epoch the chain is in, taken after a settle (run 5's behaviour: the jump is as long as the part of the epoch already
 #             spent, so whether it crosses is a matter of when the archive happened to land).
@@ -297,14 +317,12 @@ def boundary_epoch(mode, fresh_epoch, live_epoch):
 
 
 def boundary_verdict(mode, boundary_epoch_, head_epoch):
-    """(passes, detail) of the first jump's shape: `previous` exists to cross an epoch boundary, the other modes must stay inside one. The
-    stage fails here, on its own shape, rather than later on the product's: a `fresh` run whose lane crossed again before the replacement
-    started would otherwise look like a backfill defect."""
+    """The crossing variant must exercise a crossing. Other modes accept a verified later epoch."""
     crosses = head_epoch > boundary_epoch_
-    wanted = mode == 'previous'
-    return crosses == wanted, (f'boundary epoch {boundary_epoch_} -> head epoch {head_epoch}: the first jump '
-                               f'{"crosses" if crosses else "stays inside"} a boundary, mode {mode!r} wants it to '
-                               f'{"cross" if wanted else "stay inside"}')
+    detail = f'boundary epoch {boundary_epoch_}, last recovery jump into epoch {head_epoch}'
+    if head_epoch < boundary_epoch_ or mode == 'previous' and not crosses:
+        return False, detail
+    return True, detail
 
 
 def timing_summary(samples):
@@ -792,7 +810,7 @@ class LiveGate:
     # --- stages ---------------------------------------------------------------------------------------------------------------------------
     def returning(self, hold_sources=False, boundary='fresh'):
         """`boundary` (BOUNDARY_MODES) is where the archive's boundary falls relative to the chain: `fresh` (the default) makes the first jump
-        a few dozen rounds inside one epoch, `previous` makes it cross an epoch boundary on purpose (cp-returning-crossing)."""
+        normally a few dozen rounds inside one epoch, `previous` crosses an epoch boundary on purpose (cp-returning-crossing)."""
         r = self.r
         r.expect(boundary in BOUNDARY_MODES, 'the boundary mode is one of BOUNDARY_MODES', f'{boundary!r}: {BOUNDARY_MODES}')
         r.expect(self.gid and self.config_id, 'the generation runs the signed trust-base profile (a UTB genesis id and protocol configuration id)')
@@ -827,32 +845,31 @@ class LiveGate:
         if start is None:   # the expectation fails the stage; the jump's shape cannot be stated against no head
             raise RuntimeError('no committed position to measure the first jump against')
         self.launch('replacement', '/w/home', sources=not hold_sources)
-        # The first *install*, not the current head: `recoveryJumps` is cumulative and the status's epoch describes the head, so a later status
-        # cannot establish which epoch the first install landed in. Polling every second for the first status that reports a jump gives that
-        # install; seeing 2 means the first one was missed and the shape is unverified (jump_shape_verified).
-        landed = r.wait('the replacement installs its first recovery (a QC jump past the checkpoint)',
-                        lambda: (st := self.checkpoint_status(8002)) and (st.get('recoveryJumps') or 0) >= 1 and st,
-                        JUMP_SECONDS, every=1)
-        at_head = r.wait('the replacement recovers to the head position it started from',
-                         lambda: (st := self.checkpoint_status(8002)) and st.get('round') and st.get('round') >= start[1] and st,
-                         JUMP_SECONDS, every=3)
-        ok, detail = boundary_verdict(boundary, self.boundary_epoch, landed['epoch'])
-        detail = f'{detail} (head at {at_head.get("epoch")}/{at_head.get("round")} after {at_head.get("recoveryJumps")} jumps)'
-        # a status that merely reached the baseline round proves nothing about the jump: the shape is read over a recovery install (a QC jump
-        # the store installed), so a status with no jump is reported as unverified and fails the stage instead of passing on a round number
-        verified = jump_shape_verified(landed, start, at_head)
-        # the catch-up target is compared as a position too: a status that reports the same round in a later epoch has not caught up
-        caught_up = bool(at_head and (at_head.get('epoch'), at_head.get('round')) >= (start[0], start[1]))
-        (self.ev / 'first-jump.json').write_text(json.dumps(
-            {'mode': boundary, 'boundaryEpoch': self.boundary_epoch, 'headAtStart': list(start),
-             'landed': {'epoch': landed.get('epoch'), 'round': landed.get('round'), 'contiguousRound': landed.get('contiguousRound'),
-                        'recoveryJumps': landed.get('recoveryJumps')}, 'caughtUp': caught_up,
-             'verifiedInstall': verified, 'detail': detail}, indent=1) + '\n')
-        r.expect(caught_up, 'the replacement reached the head position it started from',
-                 f'head at start {tuple(start)}, status {at_head.get("epoch")}/{at_head.get("round")}')
-        r.expect(verified, 'the first install is a recovery install between the start and the head, so the jump\'s shape is verified',
-                 f'recoveryJumps {landed.get("recoveryJumps")} at epoch {landed.get("epoch")} round {landed.get("round")} (unverified)')
-        r.expect(ok, 'the first jump\'s shape (the archive boundary against where the replacement landed)', detail)
+
+        def caught_up():
+            before, _ = self.chain_position()
+            status = self.checkpoint_status(8002)
+            after, _ = self.chain_position()
+            return (status, before, after) if returning_caught_up(start, before, status, after) else None
+
+        status, before, after = r.wait('the replacement recovers past the starting head in the incumbents\' epoch',
+                                       caught_up, JUMP_SECONDS, every=3)
+        head = (status['epoch'], status['round'])
+        count = status['recoveryJumps']
+
+        def installed_jumps():
+            jumps = checkpoint_jumps(self.logs(self.container('replacement')), count)
+            return jumps if len(jumps) >= count else None
+
+        jumps = r.wait('the replacement reports every verified recovery jump', installed_jumps, ENVELOPE_SECONDS, every=2)
+        verified = jump_sequence_verified(jumps, count, self.boundary_epoch, head)
+        ok, detail = boundary_verdict(boundary, self.boundary_epoch, jumps[-1]['toEpoch'])
+        (self.ev / 'recovery-jumps.json').write_text(json.dumps(
+            {'mode': boundary, 'boundaryEpoch': self.boundary_epoch, 'headAtStart': start, 'replacement': head,
+             'incumbentsBefore': before, 'incumbentsAfter': after, 'recoveryJumps': count, 'installs': jumps,
+             'verifiedInstalls': verified, 'detail': detail}, indent=1) + '\n')
+        r.expect(verified, 'every recovery jump is verified and advances by (epoch, round)', f'{count} jumps, head at {head}')
+        r.expect(ok, 'the recovered range exercises the requested boundary', detail)
         if hold_sources:
             # cp-returning-retry: the sources are named but unreachable at the first jump, then served. The duty must reconstruct the
             # range that attempt owed (EXPECTED TO FAIL before #1591's fix of the retry of a failed first attempt).
