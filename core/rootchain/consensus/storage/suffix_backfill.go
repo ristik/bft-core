@@ -135,8 +135,9 @@ func recordSuffixReplayTx(meta *bbolt.Bucket, rec SuffixReplay) error {
 // cursor only ever moves by acknowledging the queue in position order, and every queued position is a round this store executed, a round a
 // judged reconstruction staged, or a jump's head, which the reach holds back until a reconstruction covers the rounds below it (the head and
 // its gap record are one transaction). A position a jump passed over is never in the queue, and the cursor cannot pass it before the
-// reconstruction that stages it. The one store this does not hold for is one whose gap names no epoch: it is never held back
-// (observationReachTx), so its cursor may stand past rounds it never saw, and there only the cursor's own epoch counts, as before.
+// reconstruction that stages it. It does not hold for a store that was not started from a checkpoint, or whose gap names no epoch: neither
+// is held back (observationReachTx), so its cursor may stand past rounds it never saw. There only the cursor's own epoch counts, as before
+// (observerHeldBackTx).
 func crossingAccountedTx(meta *bbolt.Bucket, prior *SuffixReplay, tails []UnverifiedReplay) error {
 	if len(tails) == 0 {
 		return nil
@@ -180,8 +181,8 @@ func crossingAccountedTx(meta *bbolt.Bucket, prior *SuffixReplay, tails []Unveri
 }
 
 // observerHeldBackTx reports whether this store's observer is held back over the rounds its jumps passed over (observationReachTx): a store
-// started from a checkpoint whose gap names its epoch, or that never jumped. Only there does a cursor position vouch for every position below
-// it.
+// started from a checkpoint that records a gap naming its epoch. Only there does a cursor position vouch for every position between the gap's
+// start and the cursor. A store with no gap record stages no reconstruction, and it is answered as not held back, so nothing is assumed of it.
 func observerHeldBackTx(meta *bbolt.Bucket) (bool, error) {
 	if meta.Get(checkpointEntryKey) == nil {
 		return false, nil
@@ -193,7 +194,7 @@ func observerHeldBackTx(meta *bbolt.Bucket) (bool, error) {
 	}
 	raw := safety.Get(replayPositionKey)
 	if raw == nil {
-		return true, nil
+		return false, nil
 	}
 	gap, err := decodeReplayGap(raw)
 	if err != nil {

@@ -580,6 +580,19 @@ func TestSuffixReplayTrustsALaterEpochCursorOnlyWhereTheObserverIsHeldBack(t *te
 		require.Zero(t, gap.BelowEpoch)
 		require.ErrorIs(t, stage(t, db), ErrSuffixReplay)
 	})
+	t.Run("held back only with a gap that names its epoch", func(t *testing.T) {
+		held := func(db BoltDB) bool {
+			var h bool
+			require.NoError(t, db.db.View(func(tx *bbolt.Tx) (err error) { h, err = observerHeldBackTx(tx.Bucket(bucketMetadata)); return err }))
+			return h
+		}
+		db, _ := suffixStore(t, 0, 0)
+		require.False(t, held(db), "an ordinary root")
+		require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
+		require.False(t, held(db), "a checkpoint store that never jumped stages nothing, and nothing is assumed of it")
+		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return mergeReplayGapTx(tx, 2, 40, 70) }))
+		require.True(t, held(db), "a checkpoint store whose gap names its epoch")
+	})
 }
 
 // A range that starts at or past S_e crosses from its own start: the position the follower stood at. It is accounted for only when the
