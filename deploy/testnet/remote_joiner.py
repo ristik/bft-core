@@ -345,10 +345,21 @@ class Laptop:
     def ubft(self, args, mounts=(), network=None):
         return self.one(self.node_image, args, mounts, network=network).stdout
 
+    def vol_owned(self, volume):
+        """The volume, proven this project's before a writable use: an existing object is reused by name, so its label is checked on every use,
+        not only at creation (a same-named volume of another project is refused, never written through)."""
+        name = self.vol(volume)
+        try:
+            docker_guard.verify('volume', name, owner=self.project, label=JOINER_LABEL, public=self.public)
+        except docker_guard.Refused as error:
+            raise Failure(f'volume {name}: {error}') from None
+        return name
+
     def vol_write(self, volume, rel, data, mode=0o644):
         code = ('import os,sys;p=os.path.join("/v",sys.argv[1]);os.makedirs(os.path.dirname(p),exist_ok=True);t=p+".tmp";'
                 'open(t,"wb").write(sys.stdin.buffer.read());os.chmod(t,int(sys.argv[2],8));os.replace(t,p)')
-        self.one(self.rpc_image, ['-c', code, rel, oct(mode)[2:]], [f'{self.vol(volume)}:/v'], entrypoint='python3', input=data if isinstance(data, bytes) else data.encode(), text=False)
+        self.one(self.rpc_image, ['-c', code, rel, oct(mode)[2:]], [f'{self.vol_owned(volume)}:/v'], entrypoint='python3',
+                 input=data if isinstance(data, bytes) else data.encode(), text=False)
 
     def vol_read(self, volume, rel):
         return self.one(self.node_image, [f'/v/{rel}'], [f'{self.vol(volume)}:/v:ro'], entrypoint='cat', text=False).stdout
@@ -609,11 +620,16 @@ class Laptop:
         override = self.home / f'compose.install-epoch-{epoch}.json'
         if not override.exists():
             override.write_text(json.dumps(handoff.install_override(self.compose(), epoch), indent=1) + '\n')
-        self.dc('stop', f'root{j}')
         backup = self.vol(f'root-pre-epoch-{epoch}')
         # a volume of that name that is not this project's is refused, not adopted (docker volume create silently reuses one), bft-core#1623;
+        # the refusal is raised before the root is stopped, so a foreign volume leaves the joiner running rather than stopped for nothing
+        try:
+            docker_guard.verify('volume', backup, owner=self.project, label=JOINER_LABEL, public=self.public)
+        except docker_guard.Refused as error:
+            raise Failure(f'volume {backup}: {error}') from None
+        self.dc('stop', f'root{j}')
         # the copy runs only when the volume is new
-        if docker_guard.create('volume', backup, owner=self.project, label=JOINER_LABEL):
+        if docker_guard.create('volume', backup, owner=self.project, label=JOINER_LABEL, public=self.public):
             self.one(self.node_image, ['-c', 'cp -a /state/. /backup/'], [f'{self.vol("root")}:/state:ro', f'{backup}:/backup'], user='0:0', entrypoint='sh')
         self.dc('up', '-d', '--no-deps', '--force-recreate', f'root{j}', extra=[override])
         # an install of many epochs fetches every activation bundle through the tunnel before the operator listener starts
@@ -890,7 +906,9 @@ def init(host, generation, home, mac_host, allow_dirty=False, public_project=Fal
 
     # volumes in the VM: private ones 0700 for uid 10001; network/ and tools/ readable
     for v in VOLUMES:
-        docker_guard.create('volume', lap.vol(v), owner=project, label=JOINER_LABEL)   # this project's, never another one's volume of that name
+        # this project's volume, never another one's of that name; the caller's public opt-in (validated above) is forwarded, so an authorised
+        # public generation's volumes are creatable (bft-core#1623 review)
+        docker_guard.create('volume', lap.vol(v), owner=project, label=JOINER_LABEL, public=public_project)
     lap.one(lap.node_image, ['-c', 'for d in /v/*; do chown 10001:10001 $d; done; chmod 700 ' + ' '.join(f'/v/{p}' for p in PRIVATE) + '; chmod 755 /v/network /v/tools'],
             [f'{lap.vol(v)}:/v/{v}' for v in VOLUMES], user='0:0', entrypoint='sh')
     # the public network files (network/ is mounted read-only into every service, as on the host)
@@ -1043,8 +1061,10 @@ def background_stop(lap):
 
 def bridge_of(lap):
     """The Linux bridge interface of this project's validators network: its com.docker.network.bridge.name option when the network sets one,
-    else docker's default name, br-<the network id's first 12 hex digits>."""
-    info = docker_guard.network(f'{lap.state["project"]}_validators')
+    else docker's default name, br-<the network id's first 12 hex digits>. The network is verified as this project's Compose network before its
+    bridge is used: the isolation rules and the netem delay go on it (bft-core#1623 review)."""
+    project = lap.project
+    info = docker_guard.network(f'{project}_validators', project=project)
     return (info.get('Options') or {}).get('com.docker.network.bridge.name') or 'br-' + info['Id'][:12]
 
 

@@ -3547,8 +3547,8 @@ class NB2DriverKeys(unittest.TestCase):
                 gen=self.generation(tmp);r=m.NB2Rehearsal(gen,Path(tmp)/'ev','/bin/false')
                 ran=[]
                 def run(cmd,*a,kill=kill,**kw):
-                    if cmd[1:4]==['inspect','--format','{{json .Config.Labels}}']:   # the guard's owner check before the kill
-                        return subprocess.CompletedProcess(cmd,0,json.dumps({docker_guard.OWNER_LABEL: 'nb2-driver'}),'')
+                    if cmd[1:3]==['inspect','--format']:   # the guard's identity and owner check before the kill
+                        return subprocess.CompletedProcess(cmd,0,f'{cmd[-1]}-id\t'+json.dumps({docker_guard.OWNER_LABEL: 'nb2-driver'}),'')
                     ran.append((cmd,kw.get('timeout')))
                     if cmd[:2]==['docker','kill']: return kill(cmd,kw)
                     raise subprocess.TimeoutExpired(cmd,kw['timeout'],output=b'polling the aggregator',stderr=b'')
@@ -3558,7 +3558,7 @@ class NB2DriverKeys(unittest.TestCase):
                     with self.assertRaisesRegex(m.Failure,'the driver failed'): r.driver('ledger','big','g0c','1006',timeout=240)   # checked: the stage stops
                 self.assertEqual(code,124);self.assertIn('polling the aggregator',text);self.assertIn(f'cleanup: {cleanup}]',text)
                 container=ran[0][0][ran[0][0].index('--name')+1]
-                self.assertEqual(ran[0][1],240);self.assertEqual(ran[1],(['docker','kill',container],30),'the kill runs under its own timeout')
+                self.assertEqual(ran[0][1],240);self.assertEqual(ran[1],(['docker','kill',container+'-id'],30),'the kill runs under its own timeout, on the inspected id')
                 self.assertEqual(r.timeouts[0],{'command':['ledger','big','g0c','1006'],'container':container,'timeout':240,'cleanup':cleanup})
         # in the stage: the probe's entry keeps the timed-out command and its cleanup, the probe is contradicted, the rest is not executed
         with tempfile.TemporaryDirectory() as tmp:

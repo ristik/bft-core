@@ -107,73 +107,99 @@ def _inspect(kind, name, field=None):
     return (*argv, name)
 
 
+# The identity an action addresses, and the labels the ownership check reads, in one inspect: the object that is checked is the object that is
+# acted on, even if a same-named one is created in between (a volume has no id; `docker volume rm` takes its name).
+IDENT_FIELD = {'container': '{{.Id}}', 'volume': '{{.Name}}', 'network': '{{.Id}}'}
 LABELS_FIELD = {'container': '{{json .Config.Labels}}', 'volume': '{{json .Labels}}', 'network': '{{json .Labels}}'}
 
 
-def labels(kind, name, *, timeout=TIMEOUT):
-    """The object's labels; None when it does not exist. A daemon that cannot be read raises: an unreadable object is not an absent one."""
+def probe(kind, name, *, timeout=TIMEOUT):
+    """(identity, labels) of the object, or None when docker says there is no such object. A daemon that cannot be read raises: an unreadable
+    object is not an absent one."""
     _check_name(name)
     if kind not in LABELS_FIELD:
         raise Refused(f'{kind!r} is not a docker object kind')
-    done = call(*_inspect(kind, name, LABELS_FIELD[kind]), check=False, timeout=timeout)
+    done = call(*_inspect(kind, name, f'{IDENT_FIELD[kind]}\t{LABELS_FIELD[kind]}'), check=False, timeout=timeout)
     if done.returncode:
         if _absent(kind, done.stderr):
             return None
         raise DockerError(f'docker {kind} inspect {name}: exit {done.returncode}: {(done.stderr or "").strip()[-400:]}', done=done)
+    ident, _, labels = (done.stdout or '').partition('\t')
     try:
-        return json.loads(done.stdout or '{}') or {}
+        return ident.strip(), (json.loads(labels or '{}') or {})
     except ValueError as error:
         raise DockerError(f'docker {kind} inspect {name}: labels are not JSON: {error}') from error
 
 
+def labels(kind, name, *, timeout=TIMEOUT):
+    """The object's labels; None when it does not exist."""
+    found = probe(kind, name, timeout=timeout)
+    return None if found is None else found[1]
+
+
 def exists(kind, name, *, timeout=TIMEOUT):
-    return labels(kind, name, timeout=timeout) is not None
+    return probe(kind, name, timeout=timeout) is not None
 
 
-def _verify(kind, name, owner, label, public, timeout):
+def verify(kind, name, *, owner, label=OWNER_LABEL, public=False, timeout=TIMEOUT):
+    """(identity, labels) of an object proven to be this owner's, or None when it does not exist; another owner's object is refused. This is the
+    check every *use* of an existing object makes, not only its creation: a name is not an ownership claim."""
     _check_name(name)
     if kind not in KINDS:
         raise Refused(f'{kind!r} is not a docker object kind')
     check_public(name, public)
     if not owner:
         raise Refused(f'{kind} {name!r}: an owner is required to verify who may touch it')
-    have = labels(kind, name, timeout=timeout)
-    if have is None:
+    found = probe(kind, name, timeout=timeout)
+    if found is None:
         return None
+    ident, have = found
     if have.get(label) != owner:
         raise Refused(f'{kind} {name!r} carries {label}={have.get(label)!r}, not {owner!r}: refusing another run\'s object')
-    return have
+    return ident or name, have
 
 
 def owned(kind, name, *, owner, label=OWNER_LABEL, public=False, timeout=TIMEOUT):
-    """The verified name. Refused when the object does not exist (a stop or a kill of nothing is not a success)."""
-    if _verify(kind, name, owner, label, public, timeout) is None:
+    """The identity to act on, for an object this owner made. Refused when the object does not exist (a stop or a kill of nothing is not a
+    success) and when it is another run's."""
+    found = verify(kind, name, owner=owner, label=label, public=public, timeout=timeout)
+    if found is None:
         raise Refused(f'{kind} {name!r} does not exist')
-    return name
+    return found[0]
 
 
 def remove(kind, name, *, owner, label=OWNER_LABEL, public=False, force=True, timeout=TIMEOUT):
-    """`docker rm` / `docker volume rm` / `docker network rm` of an object this run owns. An object that is already gone is not an error — a
-    teardown runs more than once — but an object this run does not own is refused, never removed. Returns whether something was removed."""
-    if _verify(kind, name, owner, label, public, timeout) is None:
+    """`docker rm` / `docker volume rm` / `docker network rm` of an object this run owns, addressed by its inspected identity. An object that
+    is already gone is not an error — a teardown runs more than once — but an object this run does not own is refused, never removed. Returns
+    whether something was removed."""
+    found = verify(kind, name, owner=owner, label=label, public=public, timeout=timeout)
+    if found is None:
         return False
+    ident = found[0]
     if kind == 'container':
-        call('rm', *(('-f',) if force else ()), name, timeout=timeout)
+        call('rm', *(('-f',) if force else ()), ident, timeout=timeout)
     elif kind == 'volume':
-        call('volume', 'rm', name, timeout=timeout)
+        call('volume', 'rm', ident, timeout=timeout)
     else:
-        call('network', 'rm', name, timeout=timeout)
+        call('network', 'rm', ident, timeout=timeout)
     return True
 
 
 def stop(name, *, owner, label=OWNER_LABEL, public=False, seconds=30, timeout=None):
-    owned('container', name, owner=owner, label=label, public=public, timeout=timeout or seconds + 120)
-    return call('stop', '-t', str(seconds), name, timeout=timeout or seconds + 120)
+    ident = owned('container', name, owner=owner, label=label, public=public, timeout=timeout or seconds + 120)
+    return call('stop', '-t', str(seconds), ident, timeout=timeout or seconds + 120)
 
 
 def kill(name, *, owner, label=OWNER_LABEL, public=False, timeout=TIMEOUT):
-    owned('container', name, owner=owner, label=label, public=public, timeout=timeout)
-    return call('kill', name, timeout=timeout)
+    ident = owned('container', name, owner=owner, label=label, public=public, timeout=timeout)
+    return call('kill', ident, timeout=timeout)
+
+
+def start(name, *, owner, label=OWNER_LABEL, public=False, timeout=TIMEOUT):
+    """`docker start` of a container this run owns: a restart is a use of an existing object, so it is verified like a stop, and addressed by
+    the inspected identity."""
+    ident = owned('container', name, owner=owner, label=label, public=public, timeout=timeout)
+    return call('start', ident, timeout=timeout)
 
 
 def create(kind, name, *, owner, label=OWNER_LABEL, public=False, extra=(), timeout=TIMEOUT):
@@ -211,10 +237,15 @@ def networks(*, prefix='', project=None, timeout=TIMEOUT):
     return [n for n in infos if str(n.get('Name', '')).startswith(prefix)]
 
 
-def network(name, *, timeout=TIMEOUT):
-    """One network as docker describes it."""
+def network(name, *, project=None, timeout=TIMEOUT):
+    """One network as docker describes it; with PROJECT, only when that Compose project made it. The joiner opens its own networking on this
+    bridge, so a same-named network of another project is refused rather than used."""
     _check_name(name)
-    return json.loads(call('network', 'inspect', name, timeout=timeout).stdout)[0]
+    info = json.loads(call('network', 'inspect', name, timeout=timeout).stdout)[0]
+    made_by = (info.get('Labels') or {}).get(COMPOSE_OWNER_LABEL)
+    if project is not None and made_by != project:
+        raise Refused(f'network {name!r} was made by {COMPOSE_OWNER_LABEL}={made_by!r}, not {project!r}: refusing another project\'s network')
+    return info
 
 
 def container_ids(*, project=None, name=None, timeout=TIMEOUT):

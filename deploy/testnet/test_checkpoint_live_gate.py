@@ -267,13 +267,14 @@ class CrashAtActivation(unittest.TestCase):
     turn it into a plain restart."""
 
     def docker(self, *answers):
-        """subprocess.run as the guard asks: the owner-label inspect (docker_guard checks it before a kill) answers with this gate's project,
-        then the given answers in order."""
+        """subprocess.run as the guard asks: the inspect that reads the identity and the owner label (docker_guard checks it before a kill)
+        answers with this gate's project, then the given answers in order."""
         queue = list(answers)
         def run(argv, **kwargs):
             run.calls.append(argv)
-            if argv[:4] == ['docker', 'inspect', '--format', '{{json .Config.Labels}}']:
-                return mock.Mock(returncode=0, stdout=json.dumps({docker_guard.OWNER_LABEL: 'tn-test'}), stderr='')
+            if argv[:3] == ['docker', 'inspect', '--format'] and 'Config.Labels' in argv[3]:
+                name = argv[-1]
+                return mock.Mock(returncode=0, stdout=f'{name}-id\t{json.dumps({docker_guard.OWNER_LABEL: "tn-test"})}', stderr='')
             return queue.pop(0)
         run.calls = []
         return run
@@ -293,20 +294,51 @@ class CrashAtActivation(unittest.TestCase):
         with mock.patch('subprocess.run', side_effect=self.docker(mock.Mock(returncode=0, stdout='true\n', stderr=''),
                                                                   mock.Mock(returncode=0, stdout='', stderr=''))) as run:
             g.kill('replacement')
-        self.assertEqual(run.call_args.args[0][:3], ['docker', 'kill', 'tn-test-root4-replacement'])
+        self.assertEqual(run.call_args.args[0][:3], ['docker', 'kill', 'tn-test-root4-replacement-id'], 'the action addresses the inspected id')
 
     def test_a_container_of_another_generation_is_never_killed(self):
         # bft-core#1623: the kill checks the owner label the launch set, so a same-named container of another run is refused, not killed
         import tempfile
         g = gate(tempfile.mkdtemp())
         def wrong_owner(argv, **kwargs):
-            if argv[:4] == ['docker', 'inspect', '--format', '{{json .Config.Labels}}']:
-                return mock.Mock(returncode=0, stdout=json.dumps({docker_guard.OWNER_LABEL: 'tn-other'}), stderr='')
+            if argv[:3] == ['docker', 'inspect', '--format'] and 'Config.Labels' in argv[3]:
+                return mock.Mock(returncode=0, stdout=f'{argv[-1]}-id\t{json.dumps({docker_guard.OWNER_LABEL: "tn-other"})}', stderr='')
             return mock.Mock(returncode=0, stdout='true\n', stderr='')   # it is running; it is just not this run's
         with mock.patch('subprocess.run', side_effect=wrong_owner) as run:
             with self.assertRaisesRegex(docker_guard.Refused, 'tn-other'):
                 g.kill('replacement')
         self.assertNotEqual(run.call_args.args[0][:2], ['docker', 'kill'], 'the kill was never issued')
+
+
+class RestartIsVerified(unittest.TestCase):
+    """bft-core#1623 review: a restart is a use of an existing container, so it is checked and the action names the object that was checked."""
+
+    def test_a_restart_goes_through_the_guard_by_identity(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        seen = []
+        def run(argv, **kwargs):
+            seen.append(argv)
+            if argv[:3] == ['docker', 'inspect', '--format'] and 'Config.Labels' in argv[3]:
+                return mock.Mock(returncode=0, stdout=f'{argv[-1]}-id\t{json.dumps({docker_guard.OWNER_LABEL: "tn-test"})}', stderr='')
+            if argv[:3] == ['docker', 'inspect', '--format']:
+                return mock.Mock(returncode=0, stdout='true\n', stderr='')
+            return mock.Mock(returncode=0, stdout='', stderr='')
+        with mock.patch('subprocess.run', side_effect=run):
+            g.start('replacement')
+        self.assertIn(['docker', 'start', 'tn-test-root4-replacement-id'], seen)
+
+    def test_a_container_of_another_generation_is_never_restarted(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        def run(argv, **kwargs):
+            if argv[:3] == ['docker', 'inspect', '--format'] and 'Config.Labels' in argv[3]:
+                return mock.Mock(returncode=0, stdout=f'{argv[-1]}-id\t{json.dumps({docker_guard.OWNER_LABEL: "tn-other"})}', stderr='')
+            return mock.Mock(returncode=0, stdout='true\n', stderr='')
+        with mock.patch('subprocess.run', side_effect=run) as calls:
+            with self.assertRaisesRegex(docker_guard.Refused, 'tn-other'):
+                g.start('replacement')
+        self.assertNotIn('start', [a for call in [calls.call_args.args[0]] for a in call[:2]])
 
 
 class ReferenceVotes(unittest.TestCase):

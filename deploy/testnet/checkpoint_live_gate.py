@@ -568,12 +568,14 @@ class LiveGate:
             raise RuntimeError(f'stopping {name}: exit {done.returncode}, still running: {self.r.scrub((done.stderr or "")[-300:])}')
 
     def start(self, role):
+        # a restart is a use of an existing container, so it goes through the guard like a stop: verified as this generation's, and addressed by
+        # the inspected identity (bft-core#1623 review)
         name = self.container(role)
-        done = subprocess.run(['docker', 'start', name], capture_output=True, timeout=120)
+        done = docker_guard.start(name, owner=self.project)   # verified as this generation's, and started by its inspected identity
         state = subprocess.run(['docker', 'inspect', '--format', '{{.State.Running}}', name], text=True, capture_output=True, timeout=30)
         if done.returncode or state.stdout.strip() != 'true':
             raise RuntimeError(f'starting {name}: exit {done.returncode}, running {state.stdout.strip()!r}: '
-                               f'{self.r.scrub((done.stderr + state.stderr.encode()).decode(errors="replace")[-300:])}')
+                               f'{self.r.scrub(((done.stderr or "") + (state.stderr or ""))[-300:])}')
 
     def host_home(self):
         """The imported home's directory on the host: the published home is a link to the completed directory beside it, written in the

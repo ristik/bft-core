@@ -4,12 +4,11 @@
 #   scripts/ci/mongo-up.sh down LOG_DIR    save the logs, remove only this job's container and volume
 # The container and volume are named from the job (CI_MONGO_NAME, default lane-mongo-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT); nothing else is touched.
 # Every create and every removal goes through deploy/testnet/docker_guard.py (bft-core#1623): a name of the public testnet's is refused, and the
-# container and volume carry this tool's owner label, so a name that belongs to another run is refused rather than removed or reused.
+# container and volume carry this RUN's owner label, so a name that belongs to another run is refused rather than removed or reused.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$here/../lib/lane-slot.sh"   # LANE_SLOT shifts the port: one replica set per slot
 guard=$here/../../deploy/testnet/docker_guard.py
-owner=mongo-up
 pins=$here/lane-pins.json
 image=$(jq -r '.images.mongo.image' "$pins"); digest=$(jq -r '.images.mongo.digest' "$pins")
 ref=${image%%:*}@$digest
@@ -18,8 +17,28 @@ vol=$name-data
 port=$((27117 + LANE_PORT_OFFSET))   # slot 0: 27117
 log=${2:?usage: mongo-up.sh up|down LOG_DIR}
 mkdir -p "$log"
+# This run's ownership token, not this tool's (bft-core#1623 review, P1): two jobs whose effective container name collides must not agree on
+# ownership, or the second would reuse the first's data volume. The token names the CI run and attempt plus a random suffix, is written before
+# anything is created, and is read back by `down`, so a teardown acts on exactly what `up` made (a retry of the same job keeps the same log
+# directory, and with it the same token, which is what makes reusing the volume of an earlier attempt intentional rather than accidental).
+owner_token() {
+  if [ -s "$log/owner" ]; then cat "$log/owner"; return 0; fi
+  if [ "${1:-}" = up ]; then
+    local token="mongo-up-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+    printf '%s\n' "$token" >"$log/owner"
+    printf '%s\n' "$token"
+    return 0
+  fi
+  return 1
+}
+object_present() {   # anything but the guard's "absent" (exit 3) counts as present: unreadable is not absent, and neither is refused
+  local rc=0
+  python3 "$guard" exists "$1" "$2" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 3 ]
+}
 case "${1:-}" in
   up)
+    owner=$(owner_token up)
     docker pull -q "$ref" >/dev/null
     got=$(docker image inspect "$ref" --format '{{index .RepoDigests 0}}'); echo "mongo image $got" | tee "$log/mongo-image.txt"
     python3 "$guard" --owner "$owner" create volume "$vol" >/dev/null
@@ -35,8 +54,17 @@ case "${1:-}" in
     done
     docker logs "$name" >"$log/mongo.log" 2>&1 || true; echo "mongo: no writable primary within 60 s" >&2; exit 1 ;;
   down)
+    owner=$(owner_token) || {
+      # nothing this invocation can prove its own. An object of the name is reported, never touched: the run that made it may be another one.
+      if object_present container "$name" || object_present volume "$vol"; then
+        echo "mongo-up: $name or $vol exists and there is no owner token in $log/owner to prove it this run's: leaving it alone" >&2
+        exit 2
+      fi
+      echo "mongo-up: no owner token in $log/owner and no object of the name: nothing to tear down" >&2
+      exit 0
+    }
     docker logs "$name" >"$log/mongo.log" 2>&1 || true
-    # a container or volume of this name that is not this tool's is refused here (exit 2) instead of removed
+    # a container or volume of this name that is not this run's is refused here (exit 2) instead of removed
     python3 "$guard" --owner "$owner" rm container "$name" >/dev/null
     python3 "$guard" --owner "$owner" rm volume "$vol" >/dev/null ;;
   *) echo "usage: $0 up|down LOG_DIR" >&2; exit 2 ;;

@@ -22,6 +22,8 @@ import docker_guard
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 ROOTS = (HERE, REPO / 'scripts')
+# the workflows run shell steps too (a `run:` block is a script), so they are scanned as shell
+WORKFLOWS = tuple(sorted((REPO / '.github/workflows').glob('*.yml')))
 HELPER = HERE / 'docker_guard.py'
 # the docker subcommands that name an object this repository could destroy or create in the public testnet's namespace
 VERBS = r'(?:rm|stop|kill|volume|network|container)'
@@ -30,8 +32,8 @@ PAIR = re.compile(r"""['"]docker['"]\s*,\s*['"]""" + VERBS + r"""['"]""")
 # that merely mentions one (`'(`docker stop <node>`)'`) is not an invocation
 QUOTED = re.compile(r"""['"]docker\s+""" + VERBS + r'\b')
 WORDS = re.compile(r'(?<![\w-])docker\s+' + VERBS + r'\b')
-# lines that *print* a command rather than run it (the driver's teardown hints, operator advice)
-MESSAGE = re.compile(r'\b(?:echo|printf|print)\b')
+# the commands that *print* a command rather than run it (the driver's teardown hints, operator advice)
+PRINT = re.compile(r'\b(?:echo|printf)\b')
 
 
 def python_code(path):
@@ -62,34 +64,61 @@ def python_code(path):
     return re.sub(r'\bprint\s*\((?:[^()]|\([^()]*\))*\)', 'print()', code, flags=re.S)
 
 
+def strip_print_arguments(line):
+    """The line without the arguments of its echo/printf commands, up to the next unquoted command separator: a message that mentions a
+    command is not an invocation, and a command after the message on the same line is still seen."""
+    out, i = [], 0
+    while True:
+        found = PRINT.search(line, i)
+        if not found:
+            break
+        out.append(line[i:found.end()])
+        j, quote = found.end(), None
+        while j < len(line):
+            ch = line[j]
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in '"\'':
+                quote = ch
+            elif line.startswith(('&&', '||'), j) or ch in ';|':
+                break
+            j += 1
+        i = j
+    out.append(line[i:])
+    return ''.join(out)
+
+
 def shell_code(path):
-    """The script's command lines: `#` comments and the arguments of echo/printf are removed."""
+    """The script's command lines: `#` comments and the arguments of echo/printf are removed. A heredoc with other code in it (a `python3 -`
+    block) is not a shell command line, so the text is also scanned for the argv and one-string forms by `offenders`."""
     kept = []
     for line in path.read_text().splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith('#'):
             continue
-        if MESSAGE.search(stripped.split('#')[0]):
-            continue
-        kept.append(stripped)
+        kept.append(strip_print_arguments(stripped))
     return '\n'.join(kept)
 
 
 def offenders():
-    """Every production file that names a guarded docker subcommand itself."""
+    """Every production file that names a guarded docker subcommand itself: Python in either form, a shell script (or a workflow's steps) as
+    command lines, and a shell script's embedded Python (a heredoc) in either form."""
     found = []
+    shell_files = [path for root in ROOTS for path in sorted(root.rglob('*.sh'))] + list(WORKFLOWS)
     for root in ROOTS:
         for path in sorted(root.rglob('*')):
             if not path.is_file() or path == HELPER or path.name.startswith('test_') or '__pycache__' in path.parts:
                 continue
-            if path.suffix == '.py':
-                code = python_code(path)
-                if PAIR.search(code) or QUOTED.search(code):
-                    found.append(path)
-            elif path.suffix == '.sh':
-                code = shell_code(path)
-                if WORDS.search(code):
-                    found.append(path)
+            if path.suffix != '.py':
+                continue
+            code = python_code(path)
+            if PAIR.search(code) or QUOTED.search(code):
+                found.append(path)
+    for path in shell_files:
+        code = shell_code(path)
+        if WORDS.search(code) or PAIR.search(code) or QUOTED.search(code):
+            found.append(path)
     return found
 
 
@@ -125,10 +154,37 @@ class OnlyTheGuard(unittest.TestCase):
             shell.write_text('#!/bin/sh\n# docker rm -f x\necho "docker volume rm y"\ndocker rm -f "$name"\n')
             self.assertRegex(shell_code(shell), WORDS.pattern)
 
+    def test_the_probe_reads_what_a_looser_scan_would_miss(self):
+        # review of #1627: a command after a message on the same line, a Python argv in a shell heredoc, and a workflow step are all invocations
+        with tempfile.TemporaryDirectory() as d:
+            same_line = pathlib.Path(d) / 'same.sh'
+            same_line.write_text('#!/bin/sh\necho "removing it" && docker rm -f "$name"\nprintf "%s\\n" start; docker volume rm "$v"\n')
+            code = shell_code(same_line)
+            self.assertRegex(code, WORDS.pattern)
+            self.assertIn('docker volume rm', code)
+            message_only = pathlib.Path(d) / 'message.sh'
+            message_only.write_text('#!/bin/sh\necho "run docker rm -f $name by hand; then docker volume rm $v"\n'
+                                    "printf 'docker stop %s\\n' \"$n\"\n")
+            self.assertNotRegex(shell_code(message_only), WORDS.pattern)
+            heredoc = pathlib.Path(d) / 'heredoc.sh'
+            heredoc.write_text('#!/bin/sh\npython3 - "$1" <<\'PY\'\nimport subprocess\nsubprocess.run([\'docker\', \'stop\', \'x\'])\nPY\n')
+            code = shell_code(heredoc)   # a heredoc's lines are not shell command lines
+            self.assertNotRegex(code, WORDS.pattern)
+            self.assertRegex(code, PAIR.pattern)   # ...but they are still scanned for what they are
+            workflow = pathlib.Path(d) / 'lane.yml'
+            workflow.write_text('jobs:\n  lane:\n    steps:\n      # docker rm -f x\n      - run: docker network rm "$net"\n')
+            self.assertRegex(shell_code(workflow), WORDS.pattern)
+
+
+def object_id(kind, name):
+    """The identity docker would report for this object: a volume has no id, so its name is its identity."""
+    return name if kind == 'volume' else f'{name}-id'
+
 
 class FakeDocker:
-    """A fake docker for the guard: `inspect` answers from a table of (kind, name) -> labels (a missing key is "no such object"), `ls` from a
-    listing, everything else succeeds. Used as a context manager; `calls` is every argv it was asked for.
+    """A fake docker for the guard: `inspect` answers from a table of (kind, name) -> labels (a missing key is "no such object") with the object's
+    identity and labels in one line, as the guard reads them; `ls` from a listing; everything else succeeds. Used as a context manager; `calls`
+    is every argv it was asked for.
 
     The patch is on the module object (`docker_guard.subprocess.run` is `subprocess.run`), so it is scoped to the `with` block and never leaks
     into another test."""
@@ -148,7 +204,10 @@ class FakeDocker:
                 return subprocess.CompletedProcess(argv, 1, stdout='', stderr='Error response from daemon: driver failed')
             if (kind, name) not in self.objects:
                 return subprocess.CompletedProcess(argv, 1, stdout='', stderr=f'Error: No such object: {name}')
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.objects[(kind, name)]), stderr='')
+            if '--format' not in argv:   # an inventory's whole-object read
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([{'Id': f'{name}-id', 'Name': name,
+                                                                               'Labels': self.objects[(kind, name)]}]), stderr='')
+            return subprocess.CompletedProcess(argv, 0, stdout=f'{object_id(kind, name)}\t{json.dumps(self.objects[(kind, name)])}', stderr='')
         if 'ls' in argv:
             return subprocess.CompletedProcess(argv, 0, stdout='\n'.join(self.listing) + '\n', stderr='')
         return subprocess.CompletedProcess(argv, 0, stdout='', stderr='')
@@ -171,7 +230,7 @@ class TheGuardItself(unittest.TestCase):
                 docker_guard.remove('container', 'tn-public-regen10', owner='me')
             self.assertEqual([], fake.calls, 'a refused name is refused before docker is asked')
             self.assertTrue(docker_guard.remove('container', 'tn-public-regen10', owner='me', public=True))
-            self.assertEqual(fake.calls[-1], ['docker', 'rm', '-f', 'tn-public-regen10'])
+            self.assertEqual(fake.calls[-1], ['docker', 'rm', '-f', 'tn-public-regen10-id'], 'the action addresses the inspected id')
             with self.assertRaisesRegex(docker_guard.Refused, 'accidental opt-in'):
                 docker_guard.remove('container', 'lane-mongo-1', owner='me', public=True)
 
@@ -190,7 +249,29 @@ class TheGuardItself(unittest.TestCase):
             docker_guard.remove('container', 'tn-x-authority1', owner='tn-x', label=docker_guard.COMPOSE_OWNER_LABEL)
             docker_guard.remove('volume', 'tn-x-joiner5_root', owner='tn-x-joiner5', label='unicity.joiner')
         self.assertEqual([c for c in fake.calls if 'inspect' not in c],
-                         [['docker', 'rm', '-f', 'tn-x-authority1'], ['docker', 'volume', 'rm', 'tn-x-joiner5_root']])
+                         [['docker', 'rm', '-f', 'tn-x-authority1-id'], ['docker', 'volume', 'rm', 'tn-x-joiner5_root']])
+
+    def test_a_restart_is_verified_like_a_stop_and_addressed_by_identity(self):
+        # review of #1627: a start is a use of an existing container, so it is checked, and the action names the object that was checked
+        with FakeDocker({('container', 'c1'): {docker_guard.OWNER_LABEL: 'me'}}) as fake:
+            docker_guard.start('c1', owner='me')
+        self.assertEqual([c for c in fake.calls if 'inspect' not in c], [['docker', 'start', 'c1-id']])
+        with FakeDocker({('container', 'c1'): {docker_guard.OWNER_LABEL: 'another'}}):
+            with self.assertRaisesRegex(docker_guard.Refused, 'refusing another run'):
+                docker_guard.start('c1', owner='me')
+        with FakeDocker():
+            with self.assertRaisesRegex(docker_guard.Refused, 'does not exist'):
+                docker_guard.start('c1', owner='me')
+
+    def test_a_use_of_an_existing_object_is_verified_not_only_its_creation(self):
+        with FakeDocker({('volume', 'v1'): {docker_guard.OWNER_LABEL: 'me'}}) as fake:
+            self.assertEqual('v1', docker_guard.verify('volume', 'v1', owner='me')[0])
+        self.assertEqual([c for c in fake.calls if 'inspect' not in c], [], 'a check touches nothing')
+        with FakeDocker():
+            self.assertIsNone(docker_guard.verify('volume', 'gone', owner='me'))
+        with FakeDocker({('container', 'c1'): {docker_guard.OWNER_LABEL: 'another'}}):
+            with self.assertRaisesRegex(docker_guard.Refused, 'refusing another run'):
+                docker_guard.verify('container', 'c1', owner='me')
 
     def test_this_run_s_object_is_removed_by_kind(self):
         objects = {('container', 'c1'): {docker_guard.OWNER_LABEL: 'me'}, ('volume', 'v1'): {docker_guard.OWNER_LABEL: 'me'},
@@ -200,7 +281,7 @@ class TheGuardItself(unittest.TestCase):
             self.assertTrue(docker_guard.remove('volume', 'v1', owner='me'))
             self.assertTrue(docker_guard.remove('network', 'n1', owner='me'))
         self.assertEqual([c for c in fake.calls if 'inspect' not in c],
-                         [['docker', 'rm', '-f', 'c1'], ['docker', 'volume', 'rm', 'v1'], ['docker', 'network', 'rm', 'n1']])
+                         [['docker', 'rm', '-f', 'c1-id'], ['docker', 'volume', 'rm', 'v1'], ['docker', 'network', 'rm', 'n1-id']])
 
     def test_an_absent_object_is_gone_for_a_removal_and_missing_for_a_stop(self):
         with FakeDocker() as fake:
@@ -220,7 +301,7 @@ class TheGuardItself(unittest.TestCase):
         with FakeDocker({('container', 'c1'): {docker_guard.OWNER_LABEL: 'me'}}) as fake:
             docker_guard.stop('c1', owner='me', seconds=5)
             docker_guard.kill('c1', owner='me')
-        self.assertEqual([c for c in fake.calls if 'inspect' not in c], [['docker', 'stop', '-t', '5', 'c1'], ['docker', 'kill', 'c1']])
+        self.assertEqual([c for c in fake.calls if 'inspect' not in c], [['docker', 'stop', '-t', '5', 'c1-id'], ['docker', 'kill', 'c1-id']])
 
     def test_creation_refuses_another_run_s_object_and_reuses_this_run_s(self):
         with FakeDocker({('volume', 'v1'): {docker_guard.OWNER_LABEL: 'another'}}):
@@ -296,6 +377,17 @@ class TheInventoriesAreReads(unittest.TestCase):
         self.assertEqual(calls[0], ['docker', 'network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=tn-x'])
         self.assertEqual(calls[-1], ['docker', 'network', 'inspect', 'tn-x_validators'])
 
+    def test_a_network_of_another_project_is_refused(self):
+        # review of #1627: the joiner opens its own networking on this bridge, so the name alone is not enough to use it
+        given = [{'Name': 'tn-x_validators', 'Id': 'a' * 12, 'Labels': {'com.docker.compose.project': 'tn-x'}, 'Options': {}}]
+        def run(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(given), stderr='')
+        with unittest.mock.patch.object(docker_guard.subprocess, 'run', side_effect=run):
+            self.assertEqual('a' * 12, docker_guard.network('tn-x_validators', project='tn-x')['Id'])
+            with self.assertRaisesRegex(docker_guard.Refused, 'refusing another project'):
+                docker_guard.network('tn-x_validators', project='tn-y')
+            self.assertEqual('tn-x_validators', docker_guard.network('tn-x_validators')['Name'], 'no project named: the description as is')
+
 
 class TheCommandLine(unittest.TestCase):
     """The shell scripts have no python: the guard is also a command line, and its exit status is what a `set -e` script reads."""
@@ -314,7 +406,7 @@ class TheCommandLine(unittest.TestCase):
 
     def test_a_removal_reports_removed_absent_and_refused(self):
         code, calls = self.run_cli(['--owner', 'me', 'rm', 'container', 'c1'], {('container', 'c1'): {'bft-core.owner': 'me'}})
-        self.assertEqual((code, calls[-1]), (0, ['docker', 'rm', '-f', 'c1']))
+        self.assertEqual((code, calls[-1]), (0, ['docker', 'rm', '-f', 'c1-id']))
         code, calls = self.run_cli(['--owner', 'me', 'rm', 'container', 'c1'])
         self.assertEqual(code, 0)   # absent: a teardown runs twice
         code, calls = self.run_cli(['--owner', 'me', 'rm', 'container', 'tn-public-regen10'])
@@ -387,6 +479,19 @@ class TheCallersUseIt(unittest.TestCase):
         self.assertIn('rm container', script)
         self.assertNotRegex(shell_code(REPO / 'scripts/vt12-monitoring.sh'), WORDS.pattern)
 
+    def test_the_owner_is_the_run_s_and_not_the_tool_s(self):
+        # review of #1627 (P1): a constant owner makes two jobs with the same effective name agree on ownership, so the second reuses the first's
+        # volume. Each script keeps a token with the run (its log or evidence directory) and reads it back at teardown.
+        mongo = self.source('scripts/ci/mongo-up.sh')
+        self.assertNotIn('owner=mongo-up\n', mongo)
+        self.assertIn('$log/owner', mongo)
+        self.assertIn('mongo-up-${GITHUB_RUN_ID', mongo)     # the run and attempt, plus a random suffix
+        self.assertIn('token_hex', mongo)
+        monitor = self.source('scripts/vt12-monitoring.sh')
+        self.assertNotIn('OWNER=vt12-monitoring\n', monitor)
+        self.assertIn('$MON/owner', monitor)
+        self.assertIn('token_hex', monitor)
+
     def test_the_live_gate_driver_and_stage_share_the_owner(self):
         driver = self.source('scripts/checkpoint-live-gate.sh')
         self.assertIn('docker_guard.py', driver)
@@ -401,7 +506,23 @@ class TheCallersUseIt(unittest.TestCase):
         joiner = self.source('deploy/testnet/remote_joiner.py')
         self.assertIn("docker_guard.create('volume'", joiner)
         self.assertIn('JOINER_LABEL', joiner)
-        self.assertIn('docker_guard.network(', joiner)   # the bridge name, from the network the project's Compose created
+        # review of #1627: the bridge name comes from the project's own Compose network, verified as such, and every create of an authorised
+        # public generation forwards the caller's flag
+        self.assertIn('docker_guard.network(f\'{project}_validators\', project=project)', joiner)
+        creates = [line for line in joiner.splitlines() if "docker_guard.create('volume'" in line]
+        self.assertEqual(2, len(creates), 'the volume set and the epoch backup')
+        for line in creates:
+            self.assertIn('public=', line, 'an authorised public generation\'s create receives the caller\'s flag')
+
+    def test_every_use_of_an_existing_object_verifies_it(self):
+        # review of #1627 (P2): a name is not an ownership claim; a writable reuse, a bridge change and a restart all re-check the label
+        joiner = self.source('deploy/testnet/remote_joiner.py')
+        self.assertIn('def vol_owned(self, volume):', joiner)
+        self.assertIn("docker_guard.verify('volume', name, owner=self.project, label=JOINER_LABEL, public=self.public)", joiner)
+        self.assertLess(joiner.index("docker_guard.verify('volume', backup"), joiner.index("self.dc('stop', f'root{j}')"))
+        stage = self.source('deploy/testnet/checkpoint_live_gate.py')
+        self.assertIn('done = docker_guard.start(name, owner=self.project)', stage)
+        self.assertNotIn("subprocess.run(['docker', 'start'", stage)
 
     def test_the_stages_that_remove_a_compose_container_use_the_compose_owner(self):
         recover = self.source('deploy/testnet/vr_recover.py')

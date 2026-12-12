@@ -22,10 +22,21 @@ PROM_IMAGE=${MON_PROM_IMAGE:-prom/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd
 GRAFANA_IMAGE=${MON_GRAFANA_IMAGE:-grafana/grafana:11.4.0}
 RENDERER_IMAGE=${MON_RENDERER_IMAGE:-grafana/grafana-image-renderer:3.11.6}
 NAME=${MON_NAME:-vt12-$(basename "$PWD" | tr -c 'a-zA-Z0-9\n' '-')}
-# The three containers are this script's, and only this script's: they carry its owner label, and every creation and removal goes through
-# deploy/testnet/docker_guard.py (bft-core#1623), which refuses a name of the public testnet's and a container another run made.
+# The three containers are this monitoring directory's, and only this directory's: they carry an owner token generated here once and kept in
+# $MON/owner, and every creation and removal goes through deploy/testnet/docker_guard.py (bft-core#1623), which refuses a name of the public
+# testnet's and a container another stack made. The token is not the tool's name: two stacks with the same effective container name (another
+# checkout of the same basename, another host user) must not agree on ownership (bft-core#1623 review, P1).
 GUARD=${MON_GUARD:-$PWD/deploy/testnet/docker_guard.py}
-OWNER=vt12-monitoring
+owner_token() {   # this directory's token; `start` creates it, `stop` must find it
+  if [ -s "$MON/owner" ]; then cat "$MON/owner"; return 0; fi
+  if [ "${1:-}" = create ]; then
+    local token="vt12-monitoring-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+    printf '%s\n' "$token" >"$MON/owner"
+    printf '%s\n' "$token"
+    return 0
+  fi
+  return 1
+}
 RULES=${MON_RULES:-deploy/testnet/monitoring/validator-alerts.yml}
 STORAGE_RULES=${MON_STORAGE_RULES:-deploy/testnet/monitoring/validator-storage-alerts.yml}
 DASH=${MON_DASH:-deploy/testnet/monitoring/grafana-validator.json}
@@ -128,6 +139,7 @@ PY
 case "${1:-}" in
   start)
     mkdir -p "$MON"
+    OWNER=$(owner_token create)
     start_exporters
     VT12_SOURCE_ONLY=1 render_prometheus
     python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" >/dev/null
@@ -154,7 +166,11 @@ case "${1:-}" in
     ;;
   stop)
     for f in "$MON"/exporter*.pid; do stop_pidfile "$f" 'ubft validator exporter'; done
-    python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" "$NAME-grafana" "$NAME-renderer" >/dev/null
+    if OWNER=$(owner_token); then
+      python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" "$NAME-grafana" "$NAME-renderer" >/dev/null
+    else
+      echo "vt12-monitoring: no owner token in $MON/owner, so the containers of $NAME cannot be proven this directory's: leaving them (a token written by an earlier start of this directory is what stop acts on)" >&2
+    fi
     ;;
   status)
     curl -s "127.0.0.1:$PROM_PORT/api/v1/targets" | python3 -c "
