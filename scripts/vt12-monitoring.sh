@@ -2,8 +2,9 @@
 # VT-12 (bft-core#1152): the monitoring pack on a running development generation (a paired-devnet lane started with MONITORING=1).
 #
 #   scripts/vt12-monitoring.sh start    VR exporters (one per validator), Prometheus with the alert pack, optionally Grafana
-#   scripts/vt12-monitoring.sh stop
+#   scripts/vt12-monitoring.sh stop     only with the claim this run started it under (CLAIM_ID, or RESUME=<id>)
 #   scripts/vt12-monitoring.sh status
+#   scripts/vt12-monitoring.sh forget   drop a claim left by an earlier version, or one whose containers are already gone
 #
 # Run it from the lane's checkout (the directory holding test-nodes/ and build/ubft). Run on lane slot 0. Ports follow the lane's fixed ports (root RPC 25866+i-1, shard RPC
 # 28311+i-1, authority metrics 29301+i-1, reth 18545+i-1); the exporters take 29401+i-1, Prometheus MON_PROM_PORT (default 19090), Grafana MON_GRAFANA_PORT
@@ -27,43 +28,11 @@ NAME=${MON_NAME:-vt12-$(basename "$PWD" | tr -c 'a-zA-Z0-9\n' '-')}
 # testnet's and a container another stack made. The token is not the tool's name: two stacks with the same effective container name (another
 # checkout of the same basename, another host user) must not agree on ownership (bft-core#1623 review, P1).
 GUARD=${MON_GUARD:-$PWD/deploy/testnet/docker_guard.py}
-# The claim is a *run's*, not a directory's (bft-core#1623 review, round 3): the monitoring directory can be shared (a temporary one, or one
-# checkout's test-nodes/monitoring across CI runs), and a token found in it must not become this run's ownership just because it is there. A run
-# identity — the CI run and attempt, or a fresh local one — is written next to the token by `start`, and a directory holding another run's claim is
-# refused unless this run asks for it with MON_RESUME=1. `stop` acts on the stored claim, and only when the caller's own identity is that claim.
-run_id() {
-  if [ -n "${GITHUB_RUN_ID:-}" ]; then printf '%s-%s' "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-0}"
-  else printf 'local-%s' "$(python3 -c 'import secrets; print(secrets.token_hex(4))')"; fi
-}
-claim_id() { [ -s "$MON/run-id" ] && cat "$MON/run-id"; }
-owner_token() {   # `start` (create) claims the directory for this run; `stop` reads the claim it holds
-  local stored mine; mine=$(run_id)
-  if [ "${1:-}" = create ]; then
-    stored=$(claim_id) || true
-    if [ -z "$stored" ]; then
-      stored=$mine; printf '%s\n' "$stored" >"$MON/run-id"
-    elif [ "$stored" != "$mine" ]; then
-      if [ "${MON_RESUME:-}" = 1 ]; then
-        echo "vt12-monitoring: resuming the claim of run $stored in $MON (MON_RESUME=1)" >&2
-      else
-        echo "vt12-monitoring: $MON/run-id holds run $stored, not this run's ($mine): refusing to take over its containers. Use another MON_DIR, remove $MON/run-id and owner if that run is finished, or set MON_RESUME=1 to resume its claim." >&2
-        exit 2
-      fi
-    fi
-    if [ -s "$MON/owner" ]; then cat "$MON/owner"; return 0; fi
-    local token="vt12-monitoring-$stored-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
-    printf '%s\n' "$token" >"$MON/owner"
-    printf '%s\n' "$token"
-    return 0
-  fi
-  stored=$(claim_id) || return 1
-  [ -n "${GITHUB_RUN_ID:-}" ] && [ "$stored" != "$mine" ] && [ "${MON_RESUME:-}" != 1 ] && {
-    echo "vt12-monitoring: $MON holds run $stored's claim, not this run's ($mine): refusing to remove its containers (MON_RESUME=1 to resume it)" >&2
-    exit 2
-  }
-  [ -s "$MON/owner" ] || return 1
-  cat "$MON/owner"
-}
+# Ownership is a claim (scripts/lib/claim.sh), the same protocol the lane's Mongo uses: this run's, minted once (CLAIM_ID) and passed to `start` and
+# `stop`, published atomically in $MON/claim with its owner token. `start` refuses another run's claim (RESUME=<id> takes one over deliberately);
+# `stop` validates the claim before it signals an exporter or removes a container, and retires it when the teardown succeeded. A monitoring directory
+# left by an earlier version of this script (an `owner` file and no claim) is never adopted: `stop` refuses, `forget` removes it.
+source "$PWD/scripts/lib/claim.sh"
 RULES=${MON_RULES:-deploy/testnet/monitoring/validator-alerts.yml}
 STORAGE_RULES=${MON_STORAGE_RULES:-deploy/testnet/monitoring/validator-storage-alerts.yml}
 DASH=${MON_DASH:-deploy/testnet/monitoring/grafana-validator.json}
@@ -166,7 +135,7 @@ PY
 case "${1:-}" in
   start)
     mkdir -p "$MON"
-    OWNER=$(owner_token create)
+    OWNER=$(claim_open "$MON" vt12-monitoring up) || exit $?
     start_exporters
     VT12_SOURCE_ONLY=1 render_prometheus
     python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" >/dev/null
@@ -192,13 +161,26 @@ case "${1:-}" in
     echo "monitoring up: Prometheus http://127.0.0.1:$PROM_PORT, exporters 29401.."
     ;;
   stop)
-    for f in "$MON"/exporter*.pid; do stop_pidfile "$f" 'ubft validator exporter'; done
-    if OWNER=$(owner_token); then
-      python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" "$NAME-grafana" "$NAME-renderer" >/dev/null
-    else
-      echo "vt12-monitoring: no owner token in $MON/owner, so the containers of $NAME cannot be proven this directory's: leaving them (a token written by an earlier start of this directory is what stop acts on)" >&2
+    # the claim is validated before anything is signalled or removed (bft-core#1623 review, round 4): a refused run must not be able to stop this
+    # checkout's exporters, and its refusal is an error, not a warning
+    rc=0; OWNER=$(claim_open "$MON" vt12-monitoring act) || rc=$?
+    if [ "$rc" -eq 1 ]; then
+      echo "vt12-monitoring: no claim in $MON/claim, so the containers of $NAME cannot be proven this run's: leaving them and their exporters" >&2
+      exit 2
     fi
-    ;;
+    [ "$rc" -eq 0 ] || exit "$rc"
+    for f in "$MON"/exporter*.pid; do stop_pidfile "$f" 'ubft validator exporter'; done
+    python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" "$NAME-grafana" "$NAME-renderer" >/dev/null
+    claim_retire "$MON"
+    echo "monitoring down: the containers of $NAME are removed and the claim in $MON is retired" ;;
+  forget)   # the recovery command for a claim left by an earlier version, or one whose containers are already gone
+    for c in "$NAME-prom" "$NAME-grafana" "$NAME-renderer"; do
+      if python3 "$GUARD" exists container "$c" >/dev/null 2>&1; then
+        echo "vt12-monitoring: $c still exists: remove it through $GUARD with the owner in $MON's claim (or $MON/owner), then forget" >&2
+        exit 2
+      fi
+    done
+    claim_retire "$MON"; echo "vt12-monitoring: removed the stale claim files in $MON; nothing of $NAME remains" ;;
   status)
     curl -s "127.0.0.1:$PROM_PORT/api/v1/targets" | python3 -c "
 import json,sys
@@ -206,5 +188,5 @@ d=json.load(sys.stdin)['data']['activeTargets']
 for t in sorted(d,key=lambda t:(t['labels']['job'],t['labels'].get('validator',''))): print(t['labels']['job'],t['labels'].get('validator'),t['health'],t.get('lastError',''))"
     ;;
   "") [ -n "${VT12_SOURCE_ONLY:-}" ] || { echo "usage: $0 start|stop|status" >&2; exit 2; } ;;
-  *) echo "usage: $0 start|stop|status" >&2; exit 2 ;;
+  *) echo "usage: $0 start|stop|status|forget" >&2; exit 2 ;;
 esac

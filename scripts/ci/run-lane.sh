@@ -21,6 +21,9 @@ head=$(git rev-parse HEAD)
 export AGRE_ROOT=$work/agre DEVNET_LOCK_DIR=$work/agre/.devnet-lock
 mkdir -p "$AGRE_ROOT/builds" "$AGRE_ROOT/briefs/devnet-runs"
 rc=0; lane_rc=; finalized=0
+# The Mongo container's claim belongs to this run, not to its log directory: one id is minted here and passed to both halves, so the teardown in the
+# exit path proves it is tearing down what this run started (bft-core#1623 review). A directory left behind by an earlier run keeps that run's claim.
+export CLAIM_ID=$(scripts/lane-slot.sh claim-id)
 
 finalize() {
   [ "$finalized" = 0 ] || return 0; finalized=1

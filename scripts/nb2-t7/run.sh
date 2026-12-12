@@ -145,6 +145,8 @@ if [[ "${NB2_QUALIFY_ERC20:-0}" = 1 ]]; then
   source scripts/nb2-t7/erc20-build.sh
 fi
 lane_token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen)
+# the lane's Mongo container belongs to this lane's claim, not to its log directory: one id, passed to `up` and `down` (bft-core#1623)
+export CLAIM_ID=$(scripts/lane-slot.sh claim-id)
 # Bash defers the launcher's signal trap until this foreground acquisition finishes.
 # Let the helper finish even when the terminal signals the whole process group.
 acquire() (

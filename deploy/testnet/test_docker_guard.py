@@ -390,9 +390,10 @@ class TheInventoriesAreReads(unittest.TestCase):
             self.assertEqual('tn-x_validators', docker_guard.network('tn-x_validators')['Name'], 'no project named: the description as is')
 
 
-class TheOwnerFileIsThisRunS(unittest.TestCase):
-    """Round 2 of the #1623 review: a log directory outlives a run, so the owner written into it must not be adopted by the next run that finds it.
-    `lane-slot.sh mongo` still defaults to one directory per slot, and a directory shared by two GitHub runs made them agree on ownership."""
+class TheClaimIsThisRunS(unittest.TestCase):
+    """Rounds 2-4 of the #1623 review. A directory outlives the run that used it (`lane-slot.sh mongo` defaults to one per slot; a monitoring dir can be
+    temporary or shared), so ownership is a claim the launcher mints once (`CLAIM_ID`) and passes to both halves — never something read out of the
+    directory, which would let the second run clean up the first run's objects."""
 
     STUB = r"""#!/usr/bin/env python3
 import json, os, sys
@@ -426,116 +427,135 @@ sys.exit(0)
         self.calls = root / 'docker-calls'
         self.calls.write_text('')
         self.log = root / 'log'
+        self.env = dict(os.environ, PATH=f'{self.stub}:{os.environ["PATH"]}', DOCKER_CALLS=str(self.calls), LANE_SLOT='0')
+        for stale in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'CLAIM_ID', 'RESUME'):
+            self.env.pop(stale, None)
 
-    def up(self, run, attempt='1', **extra):
-        self.env = dict(os.environ, PATH=f'{self.stub}:{os.environ["PATH"]}', DOCKER_CALLS=str(self.calls), LANE_SLOT='0', **extra)
-        self.env.pop('GITHUB_RUN_ID', None); self.env.pop('GITHUB_RUN_ATTEMPT', None)
-        if run is not None:
-            self.env.update(GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT=attempt)
-        return subprocess.run(['bash', 'scripts/ci/mongo-up.sh', 'up', str(self.log)], cwd=REPO, env=self.env,
+    def run_lane(self, *args, **extra):
+        env = dict(self.env, **extra)
+        return subprocess.run(['bash', 'scripts/ci/mongo-up.sh', *map(str, args)], cwd=REPO, env=env,
                               capture_output=True, text=True, timeout=120)
 
-    def owner(self):
-        return (self.log / 'owner').read_text().strip()
+    def up(self, **extra):
+        return self.run_lane('up', self.log, **extra)
+
+    def down(self, **extra):
+        return self.run_lane('down', self.log, **extra)
+
+    def claim(self):
+        text = (self.log / 'claim').read_text()
+        return dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
 
     def creates(self):
         return [c for c in self.calls.read_text().splitlines() if '"run"' in c or '"create"' in c]
 
-    def test_two_runs_sharing_a_directory_do_not_share_an_owner(self):
-        first = self.up('1000')
-        token = self.owner()
+    def test_the_launcher_s_claim_id_is_the_owner_and_retires_after_cleanup(self):
+        first = self.up(CLAIM_ID='lane-1-abc12345')
         self.assertEqual(0, first.returncode, first.stderr)
-        self.assertRegex(self.owner(), r'^mongo-up-1000-1-[0-9a-f]{8}$')
+        self.assertEqual({'id': 'lane-1-abc12345', 'run': 'local-0', 'token': 'mongo-up-lane-1-abc12345'}, self.claim())
         labelled = [c for c in self.creates() if 'bft-core.owner=' in c]
-        self.assertTrue(labelled and all(f'bft-core.owner={self.owner()}' in c for c in labelled), labelled)
-        made = len(self.creates())
-        second = self.up('2000')
-        self.assertEqual(2, second.returncode, 'a run that finds another run\'s owner refuses instead of adopting it')
-        self.assertIn('holds run 1000-1', second.stderr)
-        self.assertIn('MONGO_UP_RESUME=1', second.stderr, 'the way out is named')
-        self.assertEqual(token, self.owner(), 'the stored claim is untouched')
-        self.assertEqual(made, len(self.creates()), 'nothing was created under the other run\'s ownership')
-
-    def test_a_deliberate_resume_adopts_the_stored_claim(self):
-        self.up('1000')
-        token = self.owner()
-        resumed = self.up('2000', MONGO_UP_RESUME='1')
-        self.assertEqual(0, resumed.returncode, resumed.stderr)
-        self.assertIn('resuming the claim of run 1000-1', resumed.stderr)
-        self.assertEqual(token, self.owner())
-
-    def test_separate_directories_are_separate_owners(self):
-        self.up('1000')
-        elsewhere = pathlib.Path(self.tmp.name) / 'other'
-        subprocess.run(['bash', 'scripts/ci/mongo-up.sh', 'up', str(elsewhere)], cwd=REPO, env=self.env,
-                       capture_output=True, text=True, timeout=120)
-        self.assertNotEqual(self.owner(), (elsewhere / 'owner').read_text().strip())
-
-    def test_local_runs_share_no_identity_through_a_directory(self):
-        # round 3: a local run has no id of its own, so one shared directory and one "local" identity made every local run believe the first
-        # run's claim was its own
-        first = self.up_local()
-        self.assertEqual(0, first.returncode, first.stderr)
-        token = self.owner()
-        self.assertRegex(token, r'^mongo-up-local-[0-9a-f]{8}-[0-9a-f]{8}$')
-        claimed = (self.log / 'run-id').read_text().strip()
-        self.assertRegex(claimed, r'^local-[0-9a-f]{8}$')
-        made = len(self.creates())
-        second = self.up_local()
-        self.assertEqual(2, second.returncode, 'a second local run does not inherit the first run\'s claim')
-        self.assertIn("not this run's", second.stderr)
-        self.assertEqual(token, self.owner(), 'the claim is untouched')
-        self.assertEqual(made, len(self.creates()), 'nothing was created')
-        self.assertEqual(claimed, (self.log / 'run-id').read_text().strip())
-        # and the claim is what `down` acts on, with no identity of this invocation to offer
-        self.env.pop('GITHUB_RUN_ID', None)
-        teardown = self.down()
+        self.assertTrue(labelled and all('bft-core.owner=mongo-up-lane-1-abc12345' in c for c in labelled), labelled)
+        teardown = self.down(CLAIM_ID='lane-1-abc12345')
         self.assertEqual(0, teardown.returncode, teardown.stderr)
+        self.assertFalse((self.log / 'claim').exists(), 'a successful teardown retires the claim, so the next run starts clean')
 
-    def up_local(self):
-        return self.up(None)
+    def test_another_run_s_claim_is_refused_and_only_resume_takes_it_over(self):
+        self.up(CLAIM_ID='lane-1-abc12345')
+        made = len(self.creates())
+        second = self.up(CLAIM_ID='lane-2-def67890')
+        self.assertEqual(2, second.returncode, second.stderr)
+        self.assertIn("holds claim 'lane-1-abc12345'", second.stderr)
+        self.assertIn('RESUME=lane-1-abc12345', second.stderr, 'the way out is named')
+        self.assertEqual(made, len(self.creates()), 'nothing was created under the other claim')
+        resumed = self.up(CLAIM_ID='lane-2-def67890', RESUME='lane-1-abc12345')
+        self.assertEqual(0, resumed.returncode, resumed.stderr)
+        self.assertIn('resuming claim \'lane-1-abc12345\'', resumed.stderr)
+        self.assertEqual('lane-1-abc12345', self.claim()['id'], 'the claim is taken over as the id it has, not replaced')
 
-    def down(self):
-        return subprocess.run(['bash', 'scripts/ci/mongo-up.sh', 'down', str(self.log)], cwd=REPO, env=self.env,
-                              capture_output=True, text=True, timeout=120)
+    def test_a_second_local_up_then_an_unbound_down_leaves_the_first_run_s_objects(self):
+        # astra's reproduction: two local runs in the slot's default directory, then a teardown that names no claim. `down` used to read the claim
+        # from the directory and remove whatever it found.
+        first = self.up()   # no CLAIM_ID: this run mints one
+        self.assertEqual(0, first.returncode, first.stderr)
+        token = self.claim()['id']
+        self.assertEqual(f'mongo-up-{token}', self.claim()['token'])
+        made = len(self.creates())
+        second = self.up()
+        self.assertEqual(2, second.returncode, 'a second local run does not inherit the first run\'s claim')
+        self.assertEqual(made, len(self.creates()))
+        removals = len(self.calls.read_text().splitlines())
+        unbound = self.down()   # no CLAIM_ID
+        self.assertEqual(2, unbound.returncode, unbound.stderr)
+        self.assertIn('CLAIM_ID', unbound.stderr)
+        self.assertIn('docs/lane-slots.md', unbound.stderr, 'the recovery is documented where the refusal points')
+        self.assertEqual(removals, len(self.calls.read_text().splitlines()), 'no docker command ran: nothing was stopped or removed')
+        self.assertEqual(token, self.claim()['id'], 'the claim is untouched')
+        # the run that minted it can still tear it down
+        self.assertEqual(0, self.down(CLAIM_ID=token).returncode)
+
+    def test_a_claim_left_by_an_earlier_version_is_never_adopted(self):
+        # astra's reproduction: an `owner` file and no claim file. The token was returned unchanged and used for removal.
+        self.log.mkdir()
+        (self.log / 'owner').write_text('mongo-up-1000-1-75125c13\n')
+        for call in (self.up(CLAIM_ID='lane-2-def67890'), self.down(CLAIM_ID='lane-2-def67890'),
+                     self.up(CLAIM_ID='lane-2-def67890', RESUME='mongo-up-1000-1-75125c13')):
+            self.assertEqual(2, call.returncode, call.stderr)
+            self.assertIn('incomplete or legacy claim', call.stderr)
+            self.assertIn('forget', call.stderr, 'the documented recovery command is named')
+        self.assertEqual('mongo-up-1000-1-75125c13\n', (self.log / 'owner').read_text())
+        self.assertFalse((self.log / 'claim').exists())
+        self.assertEqual([], [c for c in self.calls.read_text().splitlines() if '"rm"' in c], 'nothing was removed')
+
+    def test_the_claim_is_published_atomically_under_a_lock(self):
+        # a claim is one file written by rename: a reader sees a complete claim or none, never half of one
+        self.log.mkdir()
+        (self.log / 'claim.lock').mkdir()   # another invocation is mid-claim
+        held = self.up(CLAIM_ID='lane-1-abc12345', CLAIM_LOCK_TRIES='2')
+        self.assertEqual(2, held.returncode)
+        self.assertIn('is claiming the directory', held.stderr)
+        (self.log / 'claim.lock').rmdir()
+        self.assertEqual(0, self.up(CLAIM_ID='lane-1-abc12345').returncode)
+        self.assertEqual(['id', 'run', 'token'], sorted(self.claim()))
+        self.assertEqual([], [p.name for p in self.log.iterdir() if p.name.startswith('claim.tmp')], 'no temp file is left behind')
 
     def test_a_shared_monitoring_directory_is_one_run_s(self):
-        # round 3: the monitoring helper read whatever token it found, so two runs that shared a temporary monitoring directory shared an owner
         mon = pathlib.Path(self.tmp.name) / 'mon'
         mon.mkdir()
-        def helper(action, run, **extra):
-            env = dict(os.environ, MON_DIR=str(mon), MON_NAME='tn-guard-mon', VT12_SOURCE_ONLY='1', **extra)
-            env.pop('GITHUB_RUN_ID', None); env.pop('GITHUB_RUN_ATTEMPT', None)
-            if run is not None:
-                env.update(GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT='1')
-            return subprocess.run(['bash', '-c', f'source scripts/vt12-monitoring.sh; owner_token {action}'], cwd=REPO, env=env,
-                                  capture_output=True, text=True, timeout=120)
-        first = helper('create', '1000')
+        def helper(*args, **extra):
+            env = dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', VT12_SOURCE_ONLY='1', **extra)
+            return subprocess.run(['bash', '-c', f'source scripts/vt12-monitoring.sh; claim_open "$MON" vt12-monitoring {args[0]}'],
+                                  cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
+        first = helper('up', CLAIM_ID='1000-1-aaaa1111')
         self.assertEqual(0, first.returncode, first.stderr)
-        token = (mon / 'owner').read_text().strip()
-        self.assertRegex(token, r'^vt12-monitoring-1000-1-[0-9a-f]{8}$')
-        self.assertEqual('1000-1', (mon / 'run-id').read_text().strip())
-        second = helper('create', '2000')
+        self.assertEqual('vt12-monitoring-1000-1-aaaa1111', first.stdout.strip())
+        self.assertEqual('1000-1-aaaa1111', (mon / 'claim').read_text().split('id=')[1].split()[0])
+        second = helper('up', CLAIM_ID='2000-1-bbbb2222')
         self.assertEqual(2, second.returncode, 'a second run does not inherit the claim')
-        self.assertIn('holds run 1000-1', second.stderr)
-        self.assertEqual(token, (mon / 'owner').read_text().strip(), 'the claim is untouched')
-        resumed = helper('create', '2000', MON_RESUME='1')
+        self.assertIn("holds claim '1000-1-aaaa1111'", second.stderr)
+        resumed = helper('up', CLAIM_ID='2000-1-bbbb2222', RESUME='1000-1-aaaa1111')
         self.assertEqual(0, resumed.returncode, resumed.stderr)
-        self.assertIn('resuming the claim of run 1000-1', resumed.stderr)
-        self.assertEqual(token, resumed.stdout.strip())
-        # `stop` acts on the stored claim and only when the caller's own identity is that claim
-        foreign = helper('', '2000')
+        self.assertEqual('vt12-monitoring-1000-1-aaaa1111', resumed.stdout.strip())
+        # a teardown that names another claim, or none, refuses before acting
+        foreign = helper('act', CLAIM_ID='2000-1-bbbb2222')
         self.assertEqual(2, foreign.returncode)
         self.assertIn("not this run's", foreign.stderr)
-        same = helper('', '1000')
-        self.assertEqual(0, same.returncode, same.stderr)
-        self.assertEqual(token, same.stdout.strip())
+        self.assertEqual(2, helper('act').returncode)
+        self.assertEqual('vt12-monitoring-1000-1-aaaa1111', helper('act', CLAIM_ID='1000-1-aaaa1111').stdout.strip())
 
-    def test_the_slot_default_directory_names_the_run(self):
-        # lane-slot.sh mongo: one directory per slot is shared by the host, so the default carries the run and attempt
-        line = [l for l in (REPO / 'scripts/lane-slot.sh').read_text().splitlines() if '"$here/ci/mongo-up.sh"' in l][0]
-        self.assertIn('GITHUB_RUN_ID', line)
-        self.assertIn('GITHUB_RUN_ATTEMPT', line)
+    def test_a_refused_monitoring_stop_does_not_stop_the_exporters(self):
+        # astra's reproduction: the exporter pids were signalled before the claim was checked, and the refusal then exited successfully
+        mon = pathlib.Path(self.tmp.name) / 'mon'
+        mon.mkdir()
+        exporter = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(lambda: (exporter.kill(), exporter.wait()))
+        (mon / 'exporter0.pid').write_text(f'{exporter.pid}\n')
+        env = dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon')
+        refused = subprocess.run(['bash', 'scripts/vt12-monitoring.sh', 'stop'], cwd=REPO, env=dict(env, GITHUB_RUN_ID='2000', GITHUB_RUN_ATTEMPT='1'),
+                                 capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(0, refused.returncode, 'a refusal is an error, not a warning')
+        self.assertIn('holds no claim for this run', refused.stderr)
+        self.assertIsNone(exporter.poll(), 'the exporter was not signalled')
+        self.assertTrue((mon / 'exporter0.pid').exists(), 'and its pid file is still there')
 
 
 class TheCommandLine(unittest.TestCase):
@@ -628,21 +648,23 @@ class TheCallersUseIt(unittest.TestCase):
         self.assertIn('rm container', script)
         self.assertNotRegex(shell_code(REPO / 'scripts/vt12-monitoring.sh'), WORDS.pattern)
 
-    def test_the_owner_is_the_run_s_and_not_the_tool_s(self):
-        # review of #1627 (P1): a constant owner makes two jobs with the same effective name agree on ownership, so the second reuses the first's
-        # volume. Each script keeps a token with the run (its log or evidence directory) and reads it back at teardown.
+    def test_the_scripts_share_one_claim_protocol(self):
+        # rounds 2-4 of the review: one helper, not one hand-rolled token per script
+        for relative in ('scripts/ci/mongo-up.sh', 'scripts/vt12-monitoring.sh', 'scripts/lane-slot.sh'):
+            self.assertIn('scripts/lib/claim.sh', self.source(relative).replace("$here/../lib/claim.sh", 'scripts/lib/claim.sh')
+                          .replace("$PWD/scripts/lib/claim.sh", 'scripts/lib/claim.sh').replace("$here/lib/claim.sh", 'scripts/lib/claim.sh'), relative)
         mongo = self.source('scripts/ci/mongo-up.sh')
-        self.assertNotIn('owner=mongo-up\n', mongo)
-        self.assertIn('$log/owner', mongo)
-        self.assertIn("printf '%s-%s' \"$GITHUB_RUN_ID\" \"${GITHUB_RUN_ATTEMPT:-0}\"", mongo)   # the run and attempt
-        self.assertIn("local-%s", mongo)                  # a local run mints one, stored with the claim
-        self.assertIn("\"mongo-up-$stored-\"*", mongo)     # a token must name the claim in the directory
-        self.assertIn('MONGO_UP_RESUME', mongo)           # ... or when this run asks for it, explicitly
-        self.assertIn('token_hex', mongo)
+        self.assertIn('claim_open "$log" mongo-up up', mongo)
+        self.assertIn('claim_open "$log" mongo-up act', mongo)   # validated before any removal
+        self.assertIn('claim_retire "$log"', mongo)
         monitor = self.source('scripts/vt12-monitoring.sh')
-        self.assertNotIn('OWNER=vt12-monitoring\n', monitor)
-        self.assertIn('$MON/owner', monitor)
-        self.assertIn('token_hex', monitor)
+        stop = monitor[monitor.index('  stop)'):monitor.index('  status)')]
+        self.assertLess(stop.index('claim_open "$MON" vt12-monitoring act'), stop.index('stop_pidfile'),
+                        'the claim is validated before an exporter is signalled')
+        self.assertIn('claim_retire "$MON"', monitor)
+        # a launcher mints one id and passes it to both halves
+        self.assertIn('CLAIM_ID=$(scripts/lane-slot.sh claim-id)', self.source('scripts/ci/run-lane.sh'))
+        self.assertIn('scripts/lane-slot.sh claim-id', self.source('scripts/nb2-t7/run.sh'))
 
     def test_the_live_gate_driver_and_stage_share_the_owner(self):
         driver = self.source('scripts/checkpoint-live-gate.sh')
