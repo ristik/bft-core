@@ -108,6 +108,7 @@ func markCheckpointFollowerTx(tx *bbolt.Tx, entry [32]byte) error {
 	if err != nil {
 		return err
 	}
+	version &^= splitSigningVersionBit
 	if old := meta.Get(checkpointEntryKey); old != nil || version == checkpointFollowerDBVersion {
 		if version == checkpointFollowerDBVersion && bytes.Equal(old, entry[:]) {
 			// the same binding again: it stamps nothing, and a follower an older binary bound is refused here as it is at startup
@@ -143,6 +144,7 @@ func (db BoltDB) CheckpointFollowerEntry() (entry [32]byte, err error) {
 		if err != nil {
 			return err
 		}
+		version &^= splitSigningVersionBit
 		raw := meta.Get(checkpointEntryKey)
 		if raw == nil && version != checkpointFollowerDBVersion {
 			return nil

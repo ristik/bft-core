@@ -27,7 +27,7 @@ const boundDBVersion = currentDBVersion + 1
 // Without a rule (nil: a chain that never names one) nothing is written, and only a database that is bound to one is refused.
 func (db BoltDB) BindSigningRule(rule []byte) error {
 	var bound []byte
-	if err := db.db.View(func(tx *bbolt.Tx) error {
+	if err := db.signingDB().View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -43,11 +43,16 @@ func (db BoltDB) BindSigningRule(rule []byte) error {
 	case bound != nil:
 		return fmt.Errorf("%w: it is bound to the rule of protocol tuple %X, not %X", ErrSigningRule, bound, rule)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		if used, err := signingStateUsed(tx); err != nil {
+	// The legacy rule cannot be changed after this root has stored chain
+	// data, even when its signing state is now in a different file.
+	if db.signing != nil {
+		if err := db.db.View(func(tx *bbolt.Tx) error { return requireUnusedSigningState(tx, rule) }); err != nil {
 			return err
-		} else if used != "" {
-			return fmt.Errorf("%w: it is bound to no rule and holds %s, the rule of protocol tuple %X needs a fresh database", ErrSigningRule, used, rule)
+		}
+	}
+	return db.signingDB().Update(func(tx *bbolt.Tx) error {
+		if err := requireUnusedSigningState(tx, rule); err != nil {
+			return err
 		}
 		if err := tx.Bucket(bucketSafety).Put(keySigningRule, rule); err != nil {
 			return err
@@ -57,6 +62,14 @@ func (db BoltDB) BindSigningRule(rule []byte) error {
 		}
 		return setVersion(tx, boundDBVersion)
 	})
+}
+
+func requireUnusedSigningState(tx *bbolt.Tx, rule []byte) error {
+	used, err := signingStateUsed(tx)
+	if err == nil && used != "" {
+		return fmt.Errorf("%w: it is bound to no rule and holds %s, the rule of protocol tuple %X needs a fresh database", ErrSigningRule, used, rule)
+	}
+	return err
 }
 
 // signingStateUsed names what a root has left in the database, empty for one that no root has run with.
