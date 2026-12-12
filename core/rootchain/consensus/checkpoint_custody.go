@@ -430,25 +430,32 @@ func (s *custodySafetyStore) SignedDecision(kind storage.DecisionKind, epoch, ro
 	return s.root.SignedDecision(kind, epoch, round)
 }
 
-func (s *custodySafetyStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
-	if err := s.journal.RecordSignedDecision(signerjournal.DecisionKind(kind), epoch, round, statement, message); err != nil {
+// RecordSignedDecision records the decision in the journal first and then in the root store. The message it returns, and the one the root
+// store is given, is the journal's: the message first recorded for the statement, which is the only one that may leave the node.
+func (s *custodySafetyStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {
+	recorded, err := s.journal.RecordSignedDecision(signerjournal.DecisionKind(kind), epoch, round, statement, message)
+	if err != nil {
 		if errors.Is(err, signerjournal.ErrDecisionConflict) {
-			return fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
+			return nil, fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
 		}
-		return err
+		return nil, err
 	}
-	return s.root.RecordSignedDecision(kind, epoch, round, statement, message)
+	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
+		return nil, err
+	}
+	return recorded, nil
 }
 
 // RecordSignedDecisionMarked records the decision and raises its marks — the voted round, a vote's QC round and its lock certificate — in one
 // journal transaction (one fsync) before anything is written to the root store, so the journal holds the decision and its marks together or
 // neither. A crash after that transaction leaves the root store behind the journal, which every read already covers by taking the higher of
 // the two. The marks are those of the root store's epoch, as the epoch-less SafetyStorage writes them: a decision of another epoch is written
-// in turn instead.
-func (s *custodySafetyStore) RecordSignedDecisionMarked(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) error {
+// in turn instead. The root store's half is one write too when the root store offers it (RoundsDecisionStorage): the decision, its rounds and
+// the message as the last vote. The message returned, and the one the root store is given, is the journal's recorded message.
+func (s *custodySafetyStore) RecordSignedDecisionMarked(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) ([]byte, error) {
 	current, err := s.epoch()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current != epoch {
 		return s.recordInTurn(kind, epoch, round, statement, message, marks)
@@ -457,38 +464,53 @@ func (s *custodySafetyStore) RecordSignedDecisionMarked(kind storage.DecisionKin
 	if kind == storage.DecisionVote && marks.Lock != nil && marks.Lock.VoteInfo != nil {
 		raw, err := types.Cbor.Marshal(marks.Lock)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		raises = append(raises, signerjournal.MarkRaise{QCRound: marks.Lock.GetRound(), QC: raw})
 	}
-	if err := s.journal.RecordSignedDecisionRaising(signerjournal.DecisionKind(kind), epoch, round, statement, message, raises...); err != nil {
+	recorded, err := s.journal.RecordSignedDecisionRaising(signerjournal.DecisionKind(kind), epoch, round, statement, message, raises...)
+	if err != nil {
 		if errors.Is(err, signerjournal.ErrDecisionConflict) {
-			return fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
+			return nil, fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
 		}
-		return err
+		return nil, err
 	}
-	if err := s.root.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
-		return err
+	if r, ok := s.root.(RoundsDecisionStorage); ok {
+		if _, err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, recorded, marks.QCRound, marks.Voted); err != nil {
+			return nil, err
+		}
+		return recorded, nil
+	}
+	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
+		return nil, err
 	}
 	if kind == storage.DecisionVote {
-		return s.root.SetHighestQcRound(marks.QCRound, marks.Voted)
+		err = s.root.SetHighestQcRound(marks.QCRound, marks.Voted)
+	} else {
+		err = s.root.SetHighestVotedRound(marks.Voted)
 	}
-	return s.root.SetHighestVotedRound(marks.Voted)
+	if err != nil {
+		return nil, err
+	}
+	return recorded, nil
 }
 
 // recordInTurn writes a decision and its marks one after the other, the decision first, as the safety module does for a store that cannot
 // write them together.
-func (s *custodySafetyStore) recordInTurn(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) error {
-	if err := s.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
-		return err
+func (s *custodySafetyStore) recordInTurn(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) ([]byte, error) {
+	recorded, err := s.RecordSignedDecision(kind, epoch, round, statement, message)
+	if err != nil {
+		return nil, err
 	}
 	if kind != storage.DecisionVote {
-		return s.SetHighestVotedRound(marks.Voted)
+		err = s.SetHighestVotedRound(marks.Voted)
+	} else if err = s.SetHighestQcRound(marks.QCRound, marks.Voted); err == nil {
+		err = s.RecordLock(epoch, marks.Lock)
 	}
-	if err := s.SetHighestQcRound(marks.QCRound, marks.Voted); err != nil {
-		return err
+	if err != nil {
+		return nil, err
 	}
-	return s.RecordLock(epoch, marks.Lock)
+	return recorded, nil
 }
 
 func (s *custodySafetyStore) ReadProposalRecord() (storage.ProposalRecord, error) {

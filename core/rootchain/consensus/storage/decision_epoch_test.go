@@ -21,9 +21,9 @@ func TestFourWeekSigningDecisionsAccumulateAndReplayAtRound2419200(t *testing.T)
 	for day := uint64(0); day <= 28; day++ {
 		round := max(1, day*epochclock.RoundsPerDay)
 		statement, reply := killStatement(round), killMessage(round)
-		require.NoError(t, db.RecordSignedDecision(DecisionVote, epoch, round, statement, reply))
+		require.NoError(t, errOf(db.RecordSignedDecision(DecisionVote, epoch, round, statement, reply)))
 		require.NoError(t, db.SetHighestQcRound(round-1, round))
-		require.NoError(t, db.RecordSignedDecision(DecisionVote, epoch, round, statement, []byte("recomputed signature")))
+		require.NoError(t, errOf(db.RecordSignedDecision(DecisionVote, epoch, round, statement, []byte("recomputed signature"))))
 		rounds = append(rounds, round)
 		logicalBytes += len(decisionKey(DecisionVote, epoch, round)) + len(decisionValue(statement, reply))
 		require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
@@ -49,7 +49,7 @@ func TestFourWeekSigningDecisionsAccumulateAndReplayAtRound2419200(t *testing.T)
 		require.Equal(t, killStatement(round), statement)
 		require.Equal(t, killMessage(round), reply)
 	}
-	require.ErrorIs(t, db.RecordSignedDecision(DecisionVote, epoch, 1, []byte("conflicting vote"), []byte("reply")), ErrDecisionConflict)
-	require.ErrorIs(t, db.RecordSignedDecision(DecisionVote, epoch, epochclock.Rounds, []byte("conflicting vote"), []byte("reply")), ErrDecisionConflict)
+	require.ErrorIs(t, errOf(db.RecordSignedDecision(DecisionVote, epoch, 1, []byte("conflicting vote"), []byte("reply"))), ErrDecisionConflict)
+	require.ErrorIs(t, errOf(db.RecordSignedDecision(DecisionVote, epoch, epochclock.Rounds, []byte("conflicting vote"), []byte("reply"))), ErrDecisionConflict)
 	t.Logf("%d daily decisions occupy %d logical bytes with the fixture replies. One vote per round would retain %d decisions in four weeks.", len(rounds), logicalBytes, epochclock.Rounds)
 }
