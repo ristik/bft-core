@@ -298,16 +298,15 @@ class ReferenceVotes(unittest.TestCase):
         import tempfile
         g = gate(tempfile.mkdtemp())
         g.r = self.Strict()
-        g.checkpoint_status = lambda port: self.status(True, missing=None)
+        g.checkpoint_status = lambda port, *, deadline: self.status(True, missing=None)
         self.assertEqual(g.wait_voting(5)['voting']['voting'], True)
 
     def test_a_closed_status_fails_with_the_status_s_reason(self):
         import tempfile
         g = gate(tempfile.mkdtemp())
         g.r = self.Strict()
-        g.checkpoint_status = lambda port: self.status(False, missing='duties',
-                                                      detail='vr: missing: acknowledged result 0xab; the open intent\'s first certified '
-                                                             'publication is not established')
+        g.checkpoint_status = lambda port, *, deadline: self.status(
+            False, missing='duties', detail='vr: missing: acknowledged result 0xab; the open intent\'s first certified publication is not established')
         with mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: None), \
                 self.assertRaisesRegex(AssertionError, 'first certified publication'):
             g.wait_voting(0.5)
@@ -316,10 +315,31 @@ class ReferenceVotes(unittest.TestCase):
         import tempfile
         g = gate(tempfile.mkdtemp())
         g.r = self.Strict()
-        g.checkpoint_status = lambda port: None
+        g.checkpoint_status = lambda port, *, deadline: None
         with mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: None), \
                 self.assertRaisesRegex(AssertionError, 'no status'):
             g.wait_voting(0.5)
+
+    def test_namespace_lookup_and_status_subprocess_share_the_remaining_budget(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            g = gate(directory)
+            g.transport = object.__new__(handoff_ops.DockerTransport)
+            g.transport.generation, g.transport.overrides = g.gen, []
+            g.transport.root_rpc, g.transport.image = 'http://127.0.0.1:8002', g.image
+            clock = [0.0]
+
+            def lookup(*args, timeout, **kwargs):
+                self.assertEqual(timeout, 5)
+                clock[0] += 2
+                return mock.Mock(returncode=0, stdout='pod-id\n')
+
+            response = mock.Mock(returncode=0, stdout=b'200\n{"voting":{"voting":true}}')
+            with mock.patch.object(handoff_ops.compose_guard, 'run', side_effect=lookup), \
+                    mock.patch.object(checkpoint_live_gate.time, 'monotonic', lambda: clock[0]), \
+                    mock.patch('subprocess.run', return_value=response) as run:
+                self.assertTrue(g.wait_voting(5)['voting']['voting'])
+            self.assertEqual(run.call_args.kwargs['timeout'], 3)
 
 
 class WaitSigned(unittest.TestCase):
@@ -710,7 +730,7 @@ class GateOffAndFirstJump(unittest.TestCase):
         import subprocess, tempfile
         g = gate(tempfile.mkdtemp())
         calls = []
-        def status(port):
+        def status(port, *, deadline):
             calls.append(1)
             if len(calls) < 3:
                 raise subprocess.TimeoutExpired('curl', 5)
@@ -721,20 +741,22 @@ class GateOffAndFirstJump(unittest.TestCase):
             self.assertTrue(g.wait_voting(5)['voting']['voting'])
         self.assertEqual(len(calls), 3)
 
-    def test_a_vote_reported_after_the_deadline_is_not_a_success(self):
+    def test_a_vote_reported_after_the_deadline_preserves_the_last_closed_reason(self):
         import tempfile
         g = gate(tempfile.mkdtemp())
         g.r = ReferenceVotes.Strict()
         clock = [0.0]
 
-        def status(port):
+        def status(port, *, deadline):
+            if clock[0] == 0:
+                return {'voting': {'voting': False, 'missing': 'duties', 'detail': 'VR observation pending'}}
             clock[0] += 60   # the read itself outlasts the whole budget and then reports a vote
             return {'voting': {'voting': True, 'missing': None}}
 
         with mock.patch.object(g, 'checkpoint_status', side_effect=status), \
                 mock.patch.object(checkpoint_live_gate.time, 'monotonic', lambda: clock[0]), \
                 mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
-            with self.assertRaisesRegex(AssertionError, 'reports itself voting'):
+            with self.assertRaisesRegex(AssertionError, 'VR observation pending'):
                 g.wait_voting(30)
 
     def test_a_confirmed_fault_does_not_require_the_silence_interval(self):
