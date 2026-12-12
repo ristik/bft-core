@@ -330,12 +330,12 @@ func (run *q4Run) requireStalled(names ...string) map[int]q4State {
 		}
 		return time.Since(stableSince) >= q4Quiesce
 	}, 60*time.Second, 50*time.Millisecond, "pre-issued evidence drains")
-	from := time.Now()
+	from := q4bWindowStart()
 	time.Sleep(q4StallWindow)
 	for _, i := range indices {
 		require.Equal(run.t, last[i], run.state(i), "%s: no fresh QC, TC advance or commit below the quorum", run.r.Entities[i].Name)
 	}
-	run.recordWindow(q4replay.Window{Name: "stall", Expect: "stall", Nodes: names, StartMs: from.UnixMilli(), EndMs: time.Now().UnixMilli()})
+	run.recordWindow(q4replay.Window{Name: "stall", Expect: "stall", Nodes: names, StartMs: from.UnixMilli(), EndMs: q4bWindowEnd().UnixMilli()})
 	return last
 }
 
