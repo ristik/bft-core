@@ -247,6 +247,27 @@ class TheGuardItself(unittest.TestCase):
             with self.assertRaises(docker_guard.Refused, msg=bad):
                 docker_guard.remove('container', bad, owner='me')
 
+    def test_absence_is_read_from_the_wording_docker_uses_for_each_kind(self):
+        # container: "No such object: x"; volume: "get x: no such volume"; network: "network x not found" — and nothing else is an absence
+        for kind, stderr in (('container', 'Error: No such object: x'), ('volume', 'Error response from daemon: get x: no such volume'),
+                             ('network', 'Error response from daemon: network x not found')):
+            with self.subTest(kind):
+                class Says(FakeDocker):
+                    def run(self, argv, **kwargs):
+                        return subprocess.CompletedProcess(argv, 1, '', stderr)
+                with Says():
+                    self.assertFalse(docker_guard.exists(kind, 'x'))
+        for stderr in ('docker: permission denied while trying to connect to the Docker daemon socket',
+                       'Error response from daemon: plugin "x" not found',
+                       'Error response from daemon: network plugin x is not found in the registry'):
+            with self.subTest(stderr):
+                class Says(FakeDocker):
+                    def run(self, argv, **kwargs):
+                        return subprocess.CompletedProcess(argv, 1, '', stderr)
+                with Says():
+                    with self.assertRaises(docker_guard.DockerError):
+                        docker_guard.exists('network', 'x')
+
     def test_the_inventories_filter_by_a_plain_prefix(self):
         with FakeDocker(listing=['tn-x-a', 'tn-x-b', 'other']) as fake:   # docker volume ls / network ls share the fake's answer
             self.assertEqual(['tn-x-a', 'tn-x-b'], docker_guard.volumes(prefix='tn-x'))

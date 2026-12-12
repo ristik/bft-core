@@ -89,10 +89,15 @@ def call(*args, check=True, timeout=TIMEOUT):
     return done
 
 
-def _absent(stderr):
-    """docker's 'there is no such object' (engine and volume/network plugins word it differently): the only error that means absent."""
-    text = (stderr or '').lower()
-    return 'no such' in text
+# docker's "there is no such object", as each kind words it (an inspect of a missing network says "network X not found"): the only error that means
+# absent. Anything else is an error, not an absence.
+ABSENT_RE = {'container': re.compile(r'no such (object|container)'),
+             'volume': re.compile(r'no such volume|no such object'),
+             'network': re.compile(r'network \S+ not found|no such network|no such object')}
+
+
+def _absent(kind, stderr):
+    return bool(ABSENT_RE[kind].search((stderr or '').lower()))
 
 
 def _inspect(kind, name, field=None):
@@ -112,7 +117,7 @@ def labels(kind, name, *, timeout=TIMEOUT):
         raise Refused(f'{kind!r} is not a docker object kind')
     done = call(*_inspect(kind, name, LABELS_FIELD[kind]), check=False, timeout=timeout)
     if done.returncode:
-        if _absent(done.stderr):
+        if _absent(kind, done.stderr):
             return None
         raise DockerError(f'docker {kind} inspect {name}: exit {done.returncode}: {(done.stderr or "").strip()[-400:]}', done=done)
     try:
