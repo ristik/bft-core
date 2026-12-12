@@ -374,7 +374,9 @@ func (db BoltDB) projectRootBoundary(current *bbolt.Tx, projectMetadata func(*bb
 				return err
 			}
 		}
-		return copyBoundaryValue(current, durable, bucketCertificates, keyTimeoutCert)
+		// A migrated image may still hold a timeout certificate. The root
+		// boundary never carries this replica cache forward across an install.
+		return durable.Bucket(bucketCertificates).Delete(keyTimeoutCert)
 	}); err != nil {
 		return err
 	}

@@ -127,6 +127,14 @@ func TestRootChainAnchorRecoveryRestoresReplayTargetAndClearsMigratedTimeout(t *
 	gap, err := db.ReadCheckpointReplayGap()
 	require.NoError(t, err)
 	require.True(t, replayCoversGap(replay, gap))
+	observations, _, err := db.PendingObservations(1)
+	require.NoError(t, err)
+	require.Equal(t, []ObservationInput{target}, observations)
+	require.NoError(t, db.AckObservation(target.ID(), [32]byte{}))
+	observations, cursor, err := db.PendingObservations(1)
+	require.NoError(t, err)
+	require.Empty(t, observations)
+	require.Equal(t, target.ID(), cursor.ID)
 }
 
 func TestRootChainRecordBoundaryProjectsPendingMetadata(t *testing.T) {
