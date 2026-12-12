@@ -94,6 +94,16 @@ func (a *acquisition) resetAttempts() {
 // started to install the epoch and had to start in an earlier one (#1493), and is called before Run.
 func (x *ConsensusManager) AwaitEpoch(epoch uint64) { x.acq.awaited = epoch }
 
+// IsMemberOfInstalledEpoch reports whether this root's key is in the roster of the epoch it runs in. A member may vote in that epoch, so a start
+// that holds nothing to install for the successor can run there and let the in-process switch install it instead of stopping (#1611); a root that
+// is not a member has nothing to resume, and its start must say why it cannot go on.
+func (x *ConsensusManager) IsMemberOfInstalledEpoch() bool {
+	if x.safety != nil && x.safety.member(x.InstalledRootEpoch()) == nil {
+		return true
+	}
+	return x.isCommitteeMember()
+}
+
 // EndorsesNextEpoch reports whether this root is a voter of the epoch it has installed, and that epoch signs the next trust-base entry once its handoff is
 // final (#1493). The next epoch then needs the votes of such a root until the entry has its quorum.
 func (x *ConsensusManager) EndorsesNextEpoch() bool {

@@ -1108,6 +1108,17 @@ A node stops at the start with `the stored activation package is refused` when i
 - **Shard node whose signing authority is still running:** leave the authority running and use `shard-node restore` with a fresh data directory, as in [section 3](#3-verify-the-seed-and-start-as-a-follower).
 - **Shard node with a local key, or whose authority is lost:** `shard-node restore` refuses it. Follow the key replacement in [authority loss](h6/authority-loss.md), section 1, and for a lost authority container [Authority loss](#authority-loss) above.
 
+### Signing conflict
+
+A root can confirm that its own retained signing state and a certificate a peer served disagree: the certificate names this root's key at a round above the highest round its store says it signed, or the same `(epoch, round)` carries a different statement than the one it retained. That is the mark of a role running on a home that lost later decisions, and the root treats it as final until an operator acts.
+
+- The root records the conflict durably in `q3-signing-conflicts.jsonl` beside its journal, logs it once with the evidence and stays up **signing nothing**: it does not vote, does not retransmit and does not install an activation, including one it already holds or a peer finally serves. A restart reads the record before anything else and does not clear it.
+- `ubft root-node signing-fault --dir <home>` prints the record; `POST /api/v1/q3/status` reports it as `signingFault` for as long as it exists.
+- `ubft root-node signing-fault --dir <home> --clear --reason "<why this state is the original one>"` is the only way to let the root sign again. The file keeps both records. Clear it only when the data directory is known to be the original one: a restored, cloned or hand-edited copy is not, and the reason is what the next incident review reads.
+- Never restore an older copy of a root's home to get past this. The home is the only record of what that key has signed; re-provision from the operator's records as [Refused activation package](#refused-activation-package) says.
+
+A root that is merely behind closes the gap by itself: it asks its peers for the activation, and an eligible incumbent resumes in the epoch it installed and lets the in-process switch install the successor.
+
 ### Recover from an archive gap above the catch-up limit
 
 **Outage target.** At the mainnet planning cadence of 0.1 finalized EVM blocks per second, plan for a voting validator to rejoin from its existing data after up to 28 days offline (241,920 missed finalized blocks), with continuous verified archive coverage and the needed activation proofs. One catch-up plan can walk at most 262,144 blocks, about 30.34 days at that cadence. The difference is margin for new blocks finalized during recovery. Use the actual finalized height gap, especially on faster testnets. Keep enough overlapping verified snapshots and certified archive history to cover this window independently of the epoch boundary.

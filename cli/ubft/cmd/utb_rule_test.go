@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -165,15 +166,30 @@ func TestAStartThatAwaitsTheEndorsementDoesNotWaitForItsPeers(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, wait)
 	require.Zero(t, asked.wait)
+	// a refusal that says this root holds something wrong is terminal: no peer is asked, whatever the role and the switch (#1611)
+	for name, tc := range map[string]struct {
+		own error
+	}{
+		"damaged evidence": {consensus.ErrNoQ3Evidence},
+		"a retained certificate that does not verify": {consensus.ErrQ3CertificateInvalid},
+		"a journal that cannot be read":               {none},
+	} {
+		asked.wait = 0
+		_, wait, err = q3InstallBundle(ctx, log, 2, own(tc.own), long, true, true, peers(none))
+		require.NotErrorIs(t, err, errNoQ3Bundle, name)
+		require.ErrorIs(t, err, tc.own, name)
+		require.False(t, wait, name)
+		require.Zero(t, asked.wait, "%s: a terminal refusal asks no peer", name)
+	}
+	// absence is a state, not a verdict: both of these are fetched for, whatever the role and the switch
 	for name, tc := range map[string]struct {
 		own             error
 		voter, inSwitch bool
 	}{
 		"a joiner":                      {consensus.ErrQ3EvidenceAbsent, false, true},
 		"without the in-process switch": {consensus.ErrQ3EvidenceAbsent, true, false},
-		"damaged evidence":              {consensus.ErrNoQ3Evidence, true, true},
-		"a journal that cannot be read": {none, true, true},
 	} {
+		asked.wait = 0
 		_, wait, err = q3InstallBundle(ctx, log, 2, own(tc.own), long, tc.voter, tc.inSwitch, peers(none))
 		require.ErrorIs(t, err, errNoQ3Bundle, name)
 		require.False(t, wait, name)
@@ -195,4 +211,64 @@ func TestAStartThatAwaitsTheEndorsementDoesNotWaitForItsPeers(t *testing.T) {
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.False(t, wait)
 	})
+}
+
+// A peer's activation is installed whatever this root's role is and whether or not it switches in process: an installation is authenticated against this
+// root's own history before anything is staged, so taking it early is right for a joiner and for a root that runs in the old epoch (#1611).
+func TestAPeersActivationIsInstalledWhateverTheRole(t *testing.T) {
+	own := func(err error) func(context.Context, uint64) (q3active.Bundle, error) {
+		return func(context.Context, uint64) (q3active.Bundle, error) { return q3active.Bundle{}, err }
+	}
+	served := func(context.Context, installRetry) (q3active.Bundle, error) {
+		return q3active.Bundle{Candidate: []byte{7}}, nil
+	}
+	for name, tc := range map[string]struct{ voter, inSwitch bool }{
+		"a joiner":                             {false, true},
+		"a joiner without the switch":          {false, false},
+		"an eligible voter without the switch": {true, false},
+	} {
+		b, wait, err := q3InstallBundle(context.Background(), slog.New(slog.DiscardHandler), 2, own(consensus.ErrQ3EvidenceAbsent), installRetry{}, tc.voter, tc.inSwitch, served)
+		require.NoError(t, err, name)
+		require.False(t, wait, name)
+		require.Equal(t, []byte{7}, b.Candidate, name)
+	}
+}
+
+// A terminal refusal never asks a peer, however many there are and whatever they would serve.
+func TestATerminalRefusalIsNeverFetchedAround(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"a retained certificate that does not verify": consensus.ErrQ3CertificateInvalid,
+		"damaged evidence": fmt.Errorf("%w: the retained body is not the committed one", consensus.ErrNoQ3Evidence),
+		"the journal":      errors.New("journal: input/output error"),
+	} {
+		calls := 0
+		fromPeers := func(context.Context, installRetry) (q3active.Bundle, error) {
+			calls++
+			return q3active.Bundle{Candidate: []byte{7}}, nil
+		}
+		own := func(context.Context, uint64) (q3active.Bundle, error) { return q3active.Bundle{}, refusal }
+		_, wait, err := q3InstallBundle(context.Background(), slog.New(slog.DiscardHandler), 2, own, installRetry{wait: time.Hour}, true, true, fromPeers)
+		require.Error(t, err, name)
+		require.ErrorIs(t, err, refusal, name)
+		require.False(t, wait, name)
+		require.Zero(t, calls, "%s: a healthy peer is not asked", name)
+	}
+}
+
+// The classification is the whole decision of what a start does with its own refusal.
+func TestQ3EvidenceClassification(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want q3EvidenceClass
+	}{
+		"this root's own evidence":            {nil, q3EvidenceHeld},
+		"no committed handoff yet":            {fmt.Errorf("%w: no committed checkpoint into epoch 2", consensus.ErrQ3EvidenceAbsent), q3EvidenceAbsent},
+		"the endorsement is still pending":    {fmt.Errorf("%w: epoch 2: %w", consensus.ErrQ3EvidenceAbsent, handoff.ErrNotEndorsed), q3EvidenceAbsent},
+		"a certificate that does not verify":  {consensus.ErrQ3CertificateInvalid, q3EvidenceTerminal},
+		"a certificate that is also absent":   {fmt.Errorf("%w: %w", consensus.ErrQ3EvidenceAbsent, consensus.ErrQ3CertificateInvalid), q3EvidenceTerminal},
+		"a retained body that is not the one": {fmt.Errorf("%w: the retained body is not the committed one", consensus.ErrNoQ3Evidence), q3EvidenceTerminal},
+		"an unreadable journal":               {errors.New("journal: input/output error"), q3EvidenceTerminal},
+	} {
+		require.Equal(t, tc.want, classifyQ3Evidence(tc.err), name)
+	}
 }

@@ -9,7 +9,6 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
-	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
@@ -78,7 +77,8 @@ func TestASurplusInvalidVoteDoesNotSpoilThePackage(t *testing.T) {
 	}
 }
 
-// An unusable stored copy is no endorsement, and the next certificate of the suffix takes its place. A usable one stays.
+// An unusable stored copy is no endorsement, and it is terminal: a certificate that is present and does not verify is this root's own fault, so the
+// root neither goes on in the old epoch nor asks its peers for one (#1611). The next certificate of the suffix still takes its place. A usable one stays.
 func TestAnUnusableStoredEndorsementIsReplaced(t *testing.T) {
 	w := suffixWorld(t, votesig.SchemeLegacy)
 	w.requireEndorsed()
@@ -95,7 +95,8 @@ func TestAnUnusableStoredEndorsementIsReplaced(t *testing.T) {
 		break
 	}
 	require.NoError(t, r.cm.blockStore().StoreHandoffEndorsement(&bad))
-	require.ErrorIs(t, r.installable(), handoff.ErrNotEndorsed, "the root goes on in the old epoch, and asks its peers")
+	require.ErrorIs(t, r.installable(), ErrQ3CertificateInvalid, "a retained certificate that does not verify is terminal: no peer is asked")
+	require.NotErrorIs(t, r.installable(), ErrQ3EvidenceAbsent, "it is not absence")
 
 	high := r.cm.blockStore().GetHighQc().GetRound()
 	require.True(t, w.runUntil(func() bool { return r.installable() == nil }), "a later certificate replaces it")

@@ -721,17 +721,23 @@ func (db BoltDB) lastVoteIsRecordedDecision(kind DecisionKind, epoch, round uint
 	return same, err
 }
 
+// ErrCorruptVote is a retained last vote that is present and does not decode. It is a state this store read and refused, not an I/O error.
+var ErrCorruptVote = errors.New("the retained last vote cannot be decoded")
+
+// ErrNoLastVote is ReadLastVote of a store that never wrote one: nothing retained, which is not an error of the store.
+var ErrNoLastVote = errors.New("no last vote recorded")
+
 func (db BoltDB) ReadLastVote() (msg any, err error) {
 	return msg, db.db.View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketVotes)
 		if b == nil {
-			return errNoVoteBucket
+			return fmt.Errorf("%w: %w", ErrNoLastVote, errNoVoteBucket)
 		}
 
 		voteInfo := VoteStore{}
 		if k, v := b.Cursor().Seek(keyVote); bytes.Equal(k, keyVote) {
 			if err := types.Cbor.Unmarshal(v, &voteInfo); err != nil {
-				return fmt.Errorf("deserializing vote info: %w", err)
+				return fmt.Errorf("%w: %v", ErrCorruptVote, err)
 			}
 		} else {
 			return nil
@@ -743,10 +749,10 @@ func (db BoltDB) ReadLastVote() (msg any, err error) {
 		case TimeoutVoteMsg:
 			msg = &abdrc.TimeoutMsg{}
 		default:
-			return fmt.Errorf("unsupported vote kind: %d", voteInfo.VoteType)
+			return fmt.Errorf("%w: unsupported vote kind %d", ErrCorruptVote, voteInfo.VoteType)
 		}
 		if err := types.Cbor.Unmarshal(voteInfo.VoteMsg, msg); err != nil {
-			return fmt.Errorf("deserializing vote message (%T): %w", msg, err)
+			return fmt.Errorf("%w: %v (%T)", ErrCorruptVote, err, msg)
 		}
 		return nil
 	})

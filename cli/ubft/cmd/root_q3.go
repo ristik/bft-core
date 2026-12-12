@@ -20,6 +20,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -93,46 +94,234 @@ func (p q3BundleProvider) Q3Bundle(ctx context.Context, epoch uint64) (q3active.
 //
 // A voter of an epoch that endorses final handoffs (#1493) does not wait here: every old member that waits is a vote less for the endorsement, or for the
 // certificate that makes the handoff final, and all of them may have been restarted with the same target. It asks its peers once, and with the in-process
-// switch it then starts in the installed epoch, installs when it has the package itself or a peer serves it, and goes on to the target. A root that does not
-// vote in the installed epoch waits, and so does one whose own stored evidence is damaged.
-func installQ3Epochs(ctx context.Context, log *slog.Logger, host handoffdelivery.Host, peers []peer.AddrInfo, rt *q3active.Runtime, cm *consensus.ConsensusManager, target uint64, retry installRetry, inProcessSwitch bool) error {
+// switch it then starts in the installed epoch, installs when it has the package itself or a peer serves it, and goes on to the target (#1611).
+//
+// Nothing is installed and nothing is signed while this root's own signing history says it must not be, and that fence is checked before every epoch and
+// before every resume -- never only where a fetch failed, because a bundle that arrives later would otherwise walk straight past a conflict that was
+// already confirmed.
+func installQ3Epochs(ctx context.Context, log *slog.Logger, host handoffdelivery.Host, peers []peer.AddrInfo, rt *q3active.Runtime, cm *consensus.ConsensusManager,
+	target uint64, retry installRetry, inProcessSwitch bool, faults *signingFaultLog) error {
 	provider := q3BundleProvider{cm: cm, rt: rt}
-	for epoch := cm.InstalledRootEpoch() + 1; epoch <= target; epoch++ {
-		bundle, wait, err := q3InstallBundle(ctx, log, epoch, provider.Q3Bundle, retry, cm.EndorsesNextEpoch(), inProcessSwitch, func(ctx context.Context, retry installRetry) (q3active.Bundle, error) {
+	return installQ3EpochsInto(ctx, log, host, peers, q3installTarget{cm: cm, rt: rt}, provider.Q3Bundle, target, retry, inProcessSwitch, faults)
+}
+
+// q3Installer is everything the installation loop drives, so that its ordering -- the fence, then the evidence, then the install, then the fence
+// again before it resumes -- is testable without a runtime and a consensus manager.
+type q3Installer interface {
+	signingState
+	// InstalledEpoch is the epoch this root runs in now.
+	InstalledEpoch() uint64
+	// MayResumeInInstalledEpoch says this root's key is in the installed epoch's roster, so it can run there and vote while the successor is
+	// fetched: waiting for the successor would keep back votes the chain needs (#1493, #1611).
+	MayResumeInInstalledEpoch() bool
+	// Authenticate verifies a peer's activation against this root's own history without staging anything.
+	Authenticate(q3active.Bundle) error
+	// Activate installs a chosen activation through the runtime's journal.
+	Activate(context.Context, q3active.Bundle) error
+	// Await blocks until the in-process switch has installed the target.
+	Await(uint64)
+}
+
+// q3installTarget is the manager and the runtime of a start, as the installation loop drives them.
+type q3installTarget struct {
+	cm *consensus.ConsensusManager
+	rt *q3active.Runtime
+}
+
+func (t q3installTarget) CheckSigningContinuity() error { return t.cm.CheckSigningContinuity() }
+func (t q3installTarget) SigningConflict(c *drctypes.QuorumCert) error {
+	return t.cm.SigningConflict(c)
+}
+func (t q3installTarget) HighestSignedRound() uint64           { return t.cm.HighestSignedRound() }
+func (t q3installTarget) CommittedPosition() (uint64, uint64)  { return t.cm.CommittedPosition() }
+func (t q3installTarget) InstalledEpoch() uint64               { return t.cm.InstalledRootEpoch() }
+func (t q3installTarget) MayResumeInInstalledEpoch() bool      { return t.cm.IsMemberOfInstalledEpoch() }
+func (t q3installTarget) Authenticate(b q3active.Bundle) error { return t.rt.Authenticate(b) }
+func (t q3installTarget) Activate(ctx context.Context, b q3active.Bundle) error {
+	return t.rt.Activate(ctx, b)
+}
+func (t q3installTarget) Await(target uint64) { t.cm.AwaitEpoch(target) }
+
+func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdelivery.Host, peers []peer.AddrInfo, target q3Installer,
+	own func(context.Context, uint64) (q3active.Bundle, error), want uint64, retry installRetry, inProcessSwitch bool, faults *signingFaultLog) error {
+	installed := target.InstalledEpoch()
+	for epoch := installed + 1; epoch <= want; epoch++ {
+		// before this root can sign in any epoch: a conflict confirmed earlier is durable, so a restart with a bundle in hand is no way around it
+		if err := holdSigning(ctx, log, target, faults, retry); err != nil {
+			return err
+		}
+		bundle, wait, err := q3InstallBundle(ctx, log, epoch, own, retry, target.MayResumeInInstalledEpoch(), inProcessSwitch, func(ctx context.Context, retry installRetry) (q3active.Bundle, error) {
 			// each answer is authenticated against this root's history and install checks before it is chosen (Authenticate stages
 			// nothing), so one peer serving an invalid bundle cannot mask a later honest one; Activate then re-verifies the chosen one
 			return awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (q3active.Bundle, error) {
 				return q3delivery.Request(ctx, host, id, epoch)
-			}, rt.Authenticate, installWaitLogger(log, "activation", epoch))
+			}, target.Authenticate, installWaitLogger(log, "activation", epoch))
 		})
 		if err != nil {
 			return err
 		}
 		if wait {
-			cm.AwaitEpoch(target)
+			// the temporary fence: the epoch to vote in is chosen, but nothing may be signed until the retained signing state is intact and no
+			// certificate this root has seen contradicts it
+			if err := holdSigning(ctx, log, target, faults, retry); err != nil {
+				return err
+			}
+			target.Await(want)
 			return nil
 		}
-		if err := rt.Activate(ctx, bundle); err != nil {
+		if err := conflictOnInstallation(ctx, log, target, faults, epoch, bundle); err != nil {
+			return err
+		}
+		if err := target.Activate(ctx, bundle); err != nil {
 			return fmt.Errorf("install activation of epoch %d: %w", epoch, err)
 		}
 	}
 	return nil
 }
 
+// signingState is what the start asks of the consensus manager about this root's own signing history before it may sign again (#1611).
+type signingState interface {
+	// CheckSigningContinuity reads the retained state: nil when it may sign, consensus.ErrSigningConflict when it must not, and
+	// consensus.ErrSigningUnavailable when it cannot be read yet.
+	CheckSigningContinuity() error
+	// SigningConflict compares a certificate a peer served with the retained state.
+	SigningConflict(*drctypes.QuorumCert) error
+	HighestSignedRound() uint64
+	CommittedPosition() (epoch, round uint64)
+}
+
+// signingFaultAction is the operator instruction recorded with a conflict.
+const signingFaultAction = "keep this root stopped and re-provision it from the operator's records; do not restore an older copy of its home. " +
+	"Clearing the conflict lets it sign again, so clear it only when the retained signing state is the original one"
+
+// holdSigning refuses to go on while this root's own signing history says it must not sign: a conflict an operator has not cleared is durable (#1611),
+// and a retained state that cannot be read is retried rather than trusted. It returns when the root may go on, and the error of the process when this
+// root stops first.
+func holdSigning(ctx context.Context, log *slog.Logger, cm signingState, faults *signingFaultLog, retry installRetry) error {
+	if faults == nil {
+		return errors.New("the signing conflict record is not open: this root cannot establish that it may sign")
+	}
+	for attempt := 1; ; attempt++ {
+		active, err := faults.Active()
+		if err != nil {
+			log.Error("the signing conflict record cannot be read: this root signs nothing", "path", faults.Path(), "error", err)
+			if err := retryBackoff(ctx, retry, attempt); err != nil {
+				return err
+			}
+			continue
+		}
+		if active != nil {
+			log.Error("a signing conflict is recorded for this root: it signs nothing until an operator clears it", "epoch", active.Epoch,
+				"round", active.Round, "highestSignedRound", active.HighestSignedRound, "evidence", active.Evidence, "action", active.Action,
+				"path", faults.Path())
+			if err := faults.awaitClear(ctx, log, active); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := cm.CheckSigningContinuity(); err != nil {
+			if errors.Is(err, consensus.ErrSigningConflict) {
+				f := faultFromState(cm, err)
+				if rerr := faults.Record(f); rerr != nil {
+					return fmt.Errorf("recording the signing conflict: %w", rerr)
+				}
+				log.Error("this root's retained signing state cannot be used: it signs nothing until an operator clears it", "error", err, "path", faults.Path())
+				continue
+			}
+			log.Warn("this root's retained signing state cannot be read yet: it signs nothing while that lasts", "attempt", attempt, "error", err)
+			if err := retryBackoff(ctx, retry, attempt); err != nil {
+				return err
+			}
+			continue
+		}
+		return nil
+	}
+}
+
+// conflictOnInstallation compares the certificate of the activation this root is about to install with its retained signing state, before the
+// installation makes it a signer of the new epoch. A conflict is recorded and fenced, and nothing is installed.
+func conflictOnInstallation(ctx context.Context, log *slog.Logger, cm signingState, faults *signingFaultLog, epoch uint64, bundle q3active.Bundle) error {
+	if bundle.Snapshot == nil || bundle.Snapshot.CommitQc == nil || faults == nil {
+		return nil
+	}
+	err := cm.SigningConflict(bundle.Snapshot.CommitQc)
+	switch {
+	case err == nil:
+		return nil
+	case !errors.Is(err, consensus.ErrSigningConflict):
+		// a retained state that cannot be read is retried before the next step; this installation has no evidence against it
+		log.Warn("the certificate of the activation cannot be compared with the retained signing state yet", "epoch", epoch, "error", err)
+		return nil
+	}
+	f := faultFromCertificate(cm, epoch, bundle.Snapshot.CommitQc, err)
+	if rerr := faults.Record(f); rerr != nil {
+		return fmt.Errorf("recording the signing conflict: %w", rerr)
+	}
+	// the conflict is durable before anything is logged or retried; holdSigning reports it once with the evidence and the operator action
+	return holdSigning(ctx, log, cm, faults, installRetry{first: time.Second, max: time.Minute})
+}
+
+// faultFromState is the durable record of a conflict this root found in its own retained state.
+func faultFromState(cm signingState, err error) rootSigningFault {
+	epoch, round := cm.CommittedPosition()
+	return rootSigningFault{Kind: "retained state", Epoch: epoch, Round: round, HighestSignedRound: cm.HighestSignedRound(), Evidence: err.Error(),
+		Action: signingFaultAction}
+}
+
+// faultFromCertificate is the durable record of a conflict between a certificate a peer served and this root's retained signing state.
+func faultFromCertificate(cm signingState, epoch uint64, cert *drctypes.QuorumCert, err error) rootSigningFault {
+	round, evidence := uint64(0), err.Error()
+	if cert != nil && cert.VoteInfo != nil {
+		round = cert.VoteInfo.RoundNumber
+		evidence = fmt.Sprintf("%s: a certificate for epoch %d round %d names this root", err, cert.VoteInfo.Epoch, cert.VoteInfo.RoundNumber)
+	}
+	return rootSigningFault{Kind: "peer certificate", Epoch: epoch, Round: round, HighestSignedRound: cm.HighestSignedRound(), Evidence: evidence,
+		Action: signingFaultAction}
+}
+
+// retryBackoff waits before the next attempt of a start that may not go on yet.
+func retryBackoff(ctx context.Context, retry installRetry, attempt int) error {
+	d := retry.first
+	if d <= 0 {
+		d = time.Second
+	}
+	for i := 1; i < attempt && (retry.max <= 0 || d < retry.max); i++ {
+		d *= 2
+	}
+	if retry.max > 0 && d > retry.max {
+		d = retry.max
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // neededVoterFetch bounds the one time a voter of the installed epoch asks its peers before it starts, so that slow peers do not keep its votes back.
 const neededVoterFetch = 10 * time.Second
 
-// q3InstallBundle is the bundle a start installs epoch from: this root's own, else a peer's. wait is true when there is none yet and this root is a voter of
-// the installed epoch that the next one may need (ConsensusManager.EndorsesNextEpoch): it then starts in the installed epoch and the in-process switch installs
-// the next one. Any other root asks its peers for as long as it was told to. Without the in-process switch, only a voter that lacks nothing but the endorsement
-// does not wait: it must run in the old epoch.
-func q3InstallBundle(ctx context.Context, log *slog.Logger, epoch uint64, own func(context.Context, uint64) (q3active.Bundle, error), retry installRetry, voter, inProcessSwitch bool,
+// q3InstallBundle is the bundle a start installs epoch from: this root's own, else a peer's. wait is true when there is none yet, this root's key is in the
+// installed epoch's roster and it switches in process: it then starts in the installed epoch and votes there, and the switch installs the successor when the
+// evidence exists (ConsensusManager.IsMemberOfInstalledEpoch, #1611).
+//
+// The three outcomes are separate. A bundle this root holds is installed whatever its role. A refusal that says this root holds nothing for the epoch is
+// absence: the peers are asked, whatever the role and whether or not the switch is on, because an activation a peer serves is authenticated against this
+// root's own history before anything is staged. A refusal that says something this root holds is wrong is terminal, and no peer is asked (#1611): the
+// local state wins, and the start reports it.
+func q3InstallBundle(ctx context.Context, log *slog.Logger, epoch uint64, own func(context.Context, uint64) (q3active.Bundle, error), retry installRetry, member, inProcessSwitch bool,
 	fromPeers func(context.Context, installRetry) (q3active.Bundle, error)) (bundle q3active.Bundle, wait bool, err error) {
-	bundle, err = own(ctx, epoch)
-	if err == nil {
+	if bundle, err = own(ctx, epoch); classifyQ3Evidence(err) != q3EvidenceAbsent {
+		if err != nil {
+			return q3active.Bundle{}, false, fmt.Errorf("this root's own evidence of the activation of epoch %d cannot be used: %w", epoch, err)
+		}
 		return bundle, false, nil
 	}
-	needed := voter && (errors.Is(err, handoff.ErrNotEndorsed) || inProcessSwitch && errors.Is(err, consensus.ErrQ3EvidenceAbsent))
+	ownErr := err
+	needed := member && inProcessSwitch
 	fetch := ctx
 	if needed {
 		var done context.CancelFunc
@@ -144,13 +333,40 @@ func q3InstallBundle(ctx context.Context, log *slog.Logger, epoch uint64, own fu
 	switch {
 	case fetchErr == nil:
 		return bundle, false, nil
-	case needed && inProcessSwitch && ctx.Err() == nil:
-		log.Warn("no complete activation is available yet: starting in the installed epoch, which needs this root's votes; the switch follows in process", "target", epoch, "error", errors.Join(err, fetchErr))
+	case needed && ctx.Err() == nil:
+		log.Warn("no complete activation is available yet: starting in the installed epoch, which needs this root's votes; the switch follows in process",
+			"target", epoch, "error", errors.Join(ownErr, fetchErr))
 		return q3active.Bundle{}, true, nil
-	case needed:
-		fetchErr = errors.Join(fetchErr, fmt.Errorf("this root must run in the old epoch until the endorsement exists (start it without --install-handoff-epoch): %w", err))
+	case member && !inProcessSwitch:
+		fetchErr = errors.Join(fetchErr, fmt.Errorf("this root must run in the old epoch until the activation exists (start it without --install-handoff-epoch): %w", ownErr))
 	}
-	return q3active.Bundle{}, false, fmt.Errorf("no root peer served verified activation of epoch %d: %w", epoch, errors.Join(fetchErr, errNoQ3Bundle))
+	return q3active.Bundle{}, false, fmt.Errorf("no root peer served verified activation of epoch %d: %w", epoch, errors.Join(fetchErr, ownErr, errNoQ3Bundle))
+}
+
+// q3EvidenceClass is what this root's own answer to an installation says: it holds the evidence, it holds nothing yet, or something it holds is wrong.
+type q3EvidenceClass int
+
+const (
+	q3EvidenceHeld q3EvidenceClass = iota
+	q3EvidenceAbsent
+	q3EvidenceTerminal
+)
+
+// classifyQ3Evidence separates a refusal that a peer can make good from one that it cannot. Absence is a state of this root's store, not a verdict on
+// the epoch: no committed handoff into it yet, a codec 4 endorsement that is still pending, or nothing retained at all. Everything else -- a retained
+// certificate that does not verify, a committed record that does not decode, a body or receipt set that is not the committed one, an I/O error, a
+// configuration the start cannot read -- is this root's own fault, and fetching from a peer would only hide it.
+func classifyQ3Evidence(err error) q3EvidenceClass {
+	switch {
+	case err == nil:
+		return q3EvidenceHeld
+	case errors.Is(err, consensus.ErrQ3CertificateInvalid):
+		return q3EvidenceTerminal
+	case errors.Is(err, consensus.ErrQ3EvidenceAbsent), errors.Is(err, handoff.ErrNotEndorsed):
+		return q3EvidenceAbsent
+	default:
+		return q3EvidenceTerminal
+	}
 }
 
 var errNoQ3Bundle = errors.New("activation bundle unavailable")

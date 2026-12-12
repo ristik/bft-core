@@ -136,6 +136,7 @@ func newRootNodeCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.AddCommand(rootCheckpointExportCmd())
 	cmd.AddCommand(rootCheckpointImportCmd(baseFlags))
 	cmd.AddCommand(rootSignerCustodyCmd(baseFlags))
+	cmd.AddCommand(rootSigningFaultCmd(baseFlags))
 	return cmd
 }
 
@@ -465,7 +466,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		trustBaseStore.EnableUTBProfile()
 	}
 	var q3rt *q3active.Runtime
+	var signingFaults *signingFaultLog
 	if flags.Q3Lane {
+		// the durable record of a confirmed signing conflict lives beside the journal: it is read before any signature can be released (#1611)
+		signingFaults = openSigningFaultLog(filepath.Dir(flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName)))
 		journalDB, openErr := flags.initDB(flags.Q3JournalDBFile, q3JournalDBFileName)
 		if openErr != nil {
 			return openErr
@@ -746,7 +750,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		}
 		retry := defaultInstallRetry(flags.InstallHandoffWait)
 		if q3rt != nil {
-			if err := installQ3Epochs(ctx, log, host, peers, q3rt, cm, flags.InstallHandoffEpoch, retry, flags.InProcessSwitch); err != nil {
+			if err := installQ3Epochs(ctx, log, host, peers, q3rt, cm, flags.InstallHandoffEpoch, retry, flags.InProcessSwitch, signingFaults); err != nil {
 				return err
 			}
 		}
@@ -866,7 +870,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			if q3rt != nil {
 				mux.HandleFunc("POST /api/v1/handoff/q3-candidate", rootQ3CandidateHandler(cm))
 				mux.HandleFunc("POST /api/v1/handoff/q3-stage", rootQ3StageHandler(cm))
-				rootQ3API{Status: cm.Q3Status, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetState,
+				rootQ3API{Status: cm.Q3Status, SigningFault: signingFaults.Active, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetState,
 					Trust: func(epoch uint64) (*types.RootTrustBaseV1, error) { return trustBaseStore.GetByEpoch(epoch) },
 					ShardConfig: func(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
 						return orchestration.ShardConfigByEpoch(partition, shard, epoch)
