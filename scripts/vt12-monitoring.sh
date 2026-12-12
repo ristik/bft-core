@@ -69,7 +69,8 @@ start_exporter() {
     custody=$(jq -r '.custody // empty' "${VR_DIR:-test-nodes/vr}/contracts/deployment.json") || return 1
     [ -z "$custody" ] || extra+=(--custody "$custody")
   fi
-  nohup build/ubft validator exporter --validator-config "$MON/v$i.json" --listen "127.0.0.1:$port" --interval 5s \
+  # claim_spawn: the exporter must not inherit the claim lock, or it would hold the directory against its own `stop` (bft-core#1623 review, round 6)
+  claim_spawn build/ubft validator exporter --validator-config "$MON/v$i.json" --listen "127.0.0.1:$port" --interval 5s \
     --root-metrics "http://127.0.0.1:$(lane_port "$((25865 + i))")/api/v1/metrics" --disk-path "ureth=test-nodes/reth$i" "${extra[@]}" \
     --log-format text --log-level info >"$MON/exporter$i.log" 2>&1 </dev/null &
   pid=$!

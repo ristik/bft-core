@@ -393,15 +393,30 @@ class TheInventoriesAreReads(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which('flock'), 'the claim protocol needs flock(1): Linux, as the lanes are')
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+@unittest.skipUnless(shutil.which('flock'), 'the claim protocol needs flock(1): Linux, as the lanes are')
 class TheClaimIsThisRunS(unittest.TestCase):
     """Rounds 2-5 of the #1623 review. A directory outlives the run that used it (`lane-slot.sh mongo` defaults to one per slot; a monitoring dir can be
     temporary or shared), so ownership is a claim the launcher mints once (`CLAIM_ID`) and passes to both halves — never something read out of the
     directory. The claim is validated, used and retired under one flock on the directory, so a teardown cannot act with the token a newer run wrote."""
 
+    # A stub that keeps the objects it was asked to create: the guard's inspect returns their identity and labels, so a removal is a real one and the
+    # owner it carries can be asserted (review round 5, non-blocking note: an always-absent stub made the removal assertions vacuous).
     STUB = r"""#!/usr/bin/env python3
 import json, os, sys, time
 argv = sys.argv[1:]
 open(os.environ['DOCKER_CALLS'], 'a').write(json.dumps(argv) + '\n')
+state = os.environ['DOCKER_STATE']
+objects = json.load(open(state)) if os.path.exists(state) else {}
+def save():
+    json.dump(objects, open(state, 'w'))
 def absent(text):
     sys.stderr.write('Error: ' + text + '\n'); sys.exit(1)
 if os.environ.get('STUB_ERROR'):
@@ -410,12 +425,39 @@ if argv[:2] == ['image', 'inspect']:
     print('mongo@sha256:' + 'a' * 64); sys.exit(0)
 if argv[:1] == ['pull']:
     sys.exit(0)
+def labels_of(values):
+    out = {}
+    for i, v in enumerate(values):
+        if v == '--label' and i + 1 < len(values):
+            k, _, val = values[i + 1].partition('=')
+            out[k] = val
+    return out
+if argv[:1] == ['volume'] and argv[1] == 'create':
+    name = argv[-1]
+    objects.setdefault('volume:' + name, {'Id': name, 'Labels': labels_of(argv)})
+    save(); print(name); sys.exit(0)
+if argv[:1] == ['run']:
+    name = argv[argv.index('--name') + 1]
+    objects.setdefault('container:' + name, {'Id': name + '-id', 'Labels': labels_of(argv)})
+    save(); sys.exit(0)
 if argv[:2] == ['volume', 'inspect']:
-    absent('No such volume: ' + argv[-1])
+    found = objects.get('volume:' + argv[-1])
+    if not found: absent('No such volume: ' + argv[-1])
+    print(found['Id'] + '\t' + json.dumps(found['Labels'])); sys.exit(0)
 if argv[:2] == ['inspect', '--format']:
-    absent('No such object: ' + argv[-1])
-if argv[:1] == ['logs'] and os.environ.get('STUB_SLOW_LOGS'):
-    time.sleep(float(os.environ['STUB_SLOW_LOGS']))
+    found = objects.get('container:' + argv[-1])
+    if not found: absent('No such object: ' + argv[-1])
+    print(found['Id'] + '\t' + json.dumps(found['Labels'])); sys.exit(0)
+if argv[:1] == ['logs']:
+    if os.environ.get('STUB_SLOW_LOGS'):
+        time.sleep(float(os.environ['STUB_SLOW_LOGS']))
+    sys.exit(0)
+if argv[:2] in (['container', 'rm'], ['volume', 'rm']) or argv[:1] == ['rm']:
+    for name in argv[2:] if argv[1] == 'rm' else argv[2:]:
+        for kind in ('container', 'volume'):
+            for key in [k for k in objects if k.startswith(kind + ':') and objects[k]['Id'] == name]:
+                objects.pop(key)
+    save(); sys.exit(0)
 if argv[:1] == ['exec']:
     text = ' '.join(argv)
     print('1' if 'ping' in text else 'true' if 'isWritablePrimary' in text else '')
@@ -433,9 +475,10 @@ sys.exit(0)
         (self.stub / 'docker').chmod(0o755)
         self.calls = root / 'docker-calls'
         self.calls.write_text('')
+        self.state = root / 'docker-state.json'
         self.log = root / 'log'
-        self.env = dict(os.environ, PATH=f'{self.stub}:{os.environ["PATH"]}', DOCKER_CALLS=str(self.calls), LANE_SLOT='0',
-                        CLAIM_LOCK_WAIT_SECONDS='20')
+        self.env = dict(os.environ, PATH=f'{self.stub}:{os.environ["PATH"]}', DOCKER_CALLS=str(self.calls), DOCKER_STATE=str(self.state),
+                        LANE_SLOT='0', CLAIM_LOCK_WAIT_SECONDS='20')
         for stale in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'CLAIM_ID', 'RESUME', 'STUB_ERROR', 'STUB_SLOW_LOGS'):
             self.env.pop(stale, None)
 
@@ -457,7 +500,11 @@ sys.exit(0)
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
 
     def removals(self):
-        return [c for c in self.calls_made() if c[:2] == ['container', 'rm'] or c[:2] == ['volume', 'rm'] or c[:1] == ['rm']]
+        """The docker removals that actually ran, by the id the stub gave the object."""
+        return [c for c in self.calls_made() if c[:2] in (['container', 'rm'], ['volume', 'rm'])]
+
+    def objects(self):
+        return json.loads(self.state.read_text()) if self.state.exists() else {}
 
     def test_the_whole_lifecycle_of_one_claim(self):
         first = self.up(CLAIM_ID='lane-1-aaaa1111')
@@ -472,10 +519,13 @@ sys.exit(0)
         resumed = self.up(CLAIM_ID='lane-1-aaaa1111', RESUME='lane-1-aaaa1111')
         self.assertEqual(0, resumed.returncode, resumed.stderr)
         self.assertIn("resuming claim 'lane-1-aaaa1111'", resumed.stderr)
+        self.assertEqual(2, len(self.objects()), 'the volume and the container exist under this claim')
+        self.assertTrue(all(o['Labels']['bft-core.owner'] == 'mongo-up-lane-1-aaaa1111' for o in self.objects().values()), self.objects())
         teardown = self.down(CLAIM_ID='lane-1-aaaa1111')
         self.assertEqual(0, teardown.returncode, teardown.stderr)
         self.assertFalse((self.log / 'claim').exists(), 'a successful teardown retires the claim')
-        self.assertTrue(all('--owner' in c and 'mongo-up-lane-1-aaaa1111' in c for c in self.removals()), self.removals())
+        self.assertEqual(2, len(self.removals()), self.removals())
+        self.assertEqual({}, self.objects(), 'both objects were removed, by id')
         self.assertEqual(0, self.up(CLAIM_ID='lane-2-bbbb2222').returncode, 'and the next run starts clean')
 
     def test_a_new_id_that_resumes_a_claim_tears_it_down_with_the_resumed_id(self):
@@ -486,8 +536,8 @@ sys.exit(0)
         self.assertEqual('lane-1-aaaa1111', self.claim()['id'], 'the resumed claim keeps its id')
         teardown = self.down(CLAIM_ID='lane-2-bbbb2222', RESUME='lane-1-aaaa1111')
         self.assertEqual(0, teardown.returncode, 'the same environment can tear down what it resumed: ' + teardown.stderr)
-        self.assertTrue(all('mongo-up-lane-1-aaaa1111' in c for c in self.removals()), self.removals())
-        self.assertFalse((self.log / 'claim').exists())
+        self.assertEqual(2, len(self.removals()), self.removals())
+        self.assertEqual({}, self.objects(), 'removed through the claim it resumed, not the id it minted')
 
     def test_a_second_local_up_then_an_unbound_down_leaves_the_first_run_s_objects(self):
         first = self.up()   # no CLAIM_ID: this run mints one
@@ -519,12 +569,12 @@ sys.exit(0)
             if teardown.poll() is None:
                 teardown.kill(); teardown.wait()
         self.assertEqual(0, teardown.returncode, err)
-        # the restart waited on the lock, then found no claim and started cleanly: the teardown retired only its own
+        # the restart waited on the lock, then found the claim retired and started cleanly: the teardown removed only its own objects
         self.assertEqual(0, restart.returncode, restart.stderr)
-        self.assertEqual('lane-2-bbbb2222', self.claim()['id'], 'the newer run holds its own claim after the older teardown')
-        self.assertTrue(all('mongo-up-lane-1-aaaa1111' in c for c in self.removals()), self.removals())
-        self.assertFalse([c for c in self.removals() if 'lane-2-bbbb2222' in c], 'the newer run\'s token was never used')
-        self.assertEqual('mongo-up-lane-2-bbbb2222', self.claim()['token'], 'nor was the newer run\'s claim retired by the older teardown')
+        self.assertEqual(2, len(self.removals()), 'the old container and volume were removed: ' + str(self.calls_made()))
+        self.assertEqual('lane-2-bbbb2222', self.claim()['id'], 'the newer run holds its own claim')
+        self.assertTrue(self.objects(), 'and the objects it made are there')
+        self.assertTrue(all(o['Labels']['bft-core.owner'] == 'mongo-up-lane-2-bbbb2222' for o in self.objects().values()), self.objects())
 
     def test_an_interrupted_run_leaves_no_stale_lock(self):
         # round 5, P2 4: the mkdir lock had no owner, so a killed run blocked every later start
@@ -596,6 +646,52 @@ sys.exit(0)
         self.assertEqual(0, self.helper_mon(mon, 'up', CLAIM_ID='2000-1-bbbb2222', RESUME='1000-1-aaaa1111').returncode)
         self.assertEqual(2, self.helper_mon(mon, 'act', CLAIM_ID='2000-1-bbbb2222').returncode)
         self.assertEqual(0, self.helper_mon(mon, 'act', CLAIM_ID='1000-1-aaaa1111').returncode)
+
+    def test_a_matching_stop_reaches_the_exporters_while_they_run(self):
+        # round 6, P2: the exporters inherited the claim's lock, so a matching `stop` could not take it until they exited
+        mon = pathlib.Path(self.tmp.name) / 'mon'
+        mon.mkdir()
+        started = subprocess.run(['bash', '-c', 'source scripts/vt12-monitoring.sh; claim_open "$MON" vt12-monitoring up; '
+                                                'claim_spawn sleep 90 >"$MON/exporter1.log" 2>&1 </dev/null & echo $! >"$MON/exporter1.pid"; '
+                                                'echo "started"'],
+                                 cwd=REPO, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111'),
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, started.returncode, started.stderr)   # the launcher is gone: its lock must be free
+        exporter = int((mon / 'exporter1.pid').read_text())
+        self.addCleanup(lambda: (os.kill(exporter, 9) if _alive(exporter) else None))
+        self.assertTrue(_alive(exporter), 'the stub exporter outlives the launcher')
+        stopped = self.stop_monitoring(mon, '1000-1-aaaa1111')
+        self.assertEqual(0, stopped.returncode, 'the matching stop takes the lock while the exporter still runs: ' + stopped.stderr)
+        self.assertIn('removed and the claim', stopped.stdout)
+
+    def test_a_matching_stop_reaches_the_exporters_after_the_launcher_is_killed(self):
+        mon = pathlib.Path(self.tmp.name) / 'mon'
+        mon.mkdir()
+        launcher = subprocess.Popen(['bash', '-c', 'source scripts/vt12-monitoring.sh; claim_open "$MON" vt12-monitoring up; '
+                                                    'claim_spawn sleep 90 >"$MON/exporter1.log" 2>&1 </dev/null & echo $! >"$MON/exporter1.pid"; '
+                                                    'sleep 90'],
+                                    cwd=REPO, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111'),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for _ in range(100):
+                if (mon / 'exporter1.pid').exists():
+                    break
+                time.sleep(0.05)
+            launcher.kill(); launcher.wait()
+        finally:
+            if launcher.poll() is None:
+                launcher.kill(); launcher.wait()
+        exporter = int((mon / 'exporter1.pid').read_text())
+        self.addCleanup(lambda: (os.kill(exporter, 9) if _alive(exporter) else None))
+        self.assertTrue(_alive(exporter), 'the stub exporter outlives the killed launcher')
+        stopped = self.stop_monitoring(mon, '1000-1-aaaa1111')
+        self.assertEqual(0, stopped.returncode, 'the kernel released the dead launcher\'s lock: ' + stopped.stderr)
+
+    def stop_monitoring(self, mon, claim):
+        return subprocess.run(['bash', 'scripts/vt12-monitoring.sh', 'stop'], cwd=REPO,
+                              env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID=claim,
+                                       CLAIM_LOCK_WAIT_SECONDS='5'),
+                              capture_output=True, text=True, timeout=120)
 
     def test_a_refused_monitoring_stop_does_not_stop_the_exporters(self):
         mon = pathlib.Path(self.tmp.name) / 'mon'

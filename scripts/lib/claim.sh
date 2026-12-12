@@ -50,6 +50,13 @@ claim_hold() {
 
 claim_close() { [ -z "${CLAIM_FD:-}" ] || { exec {CLAIM_FD}>&-; CLAIM_FD=; }; }
 
+# claim_spawn CMD...: start CMD as a background child that does not inherit the claim lock (used as `claim_spawn CMD ... >log 2>&1 &`). The lock is the
+# launcher's: a long-lived child holding it would block its own teardown (round 6, P2 — monitoring's exporters held the claim against their own stop).
+claim_spawn() {
+  [ -z "${CLAIM_FD:-}" ] || exec {CLAIM_FD}>&-
+  exec nohup "$@"   # survives the launcher's exit, as the exporters it starts always have
+}
+
 # claim_snapshot DIR TOOL: "state<TAB>id<TAB>token" from one read of the claim file (never two: the token the caller acts with is the token that was
 # validated). state: none | ok (the id is CLAIM_ID's) | other (an intact claim of some id) | broken (incomplete, inconsistent, or legacy).
 claim_snapshot() {
