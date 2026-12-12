@@ -248,7 +248,7 @@ func TestLeaderRingTravelsWithWhatTheStoreProduces(t *testing.T) {
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
 	epoch := s.tree().Root().BlockData.Epoch
 
-	state, err := s.tree().CurrentState()
+	state, err := s.GetState()
 	require.NoError(t, err)
 	require.NotNil(t, state.CommittedHead.Leader, "the state message carries the ring")
 	restored, err := NewRootBlock(state.CommittedHead, crypto.SHA256, s.orchestration, ProfileHandoff)
