@@ -214,7 +214,9 @@ func TestCheckpointFollowerReconstructsAcrossAnOverlappedSwitchAndTheNext(t *tes
 	require.ElementsMatch(t, []storage.UnverifiedReplay{overlapTail, storage.OutgoingTail(3, s3.sealed, s3.anchor+1)}, replay.Tails)
 
 	// The history from the gap's start to the cursor is the committed chain across both switches, and the observer consumed it in position
-	// order, each sealed end before anything of the next epoch.
+	// order, each sealed end before anything of the next epoch. The drain stops first, so the cursor and the recorded acknowledgements are
+	// read at one point: an acknowledgement is durable a moment before the recorder appends it.
+	run.stopDrain()
 	cur, err = store.ObservationCursor()
 	require.NoError(t, err)
 	history, err := store.ObservationHistory(gap.BelowEpoch, gap.Below+1, cur.ID.Epoch, cur.ID.Round, storage.MaxReplayInputs)
