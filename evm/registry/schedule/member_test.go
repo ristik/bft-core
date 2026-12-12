@@ -1061,9 +1061,11 @@ func TestMembersSupportAFullScheduleThroughSuccessorAdmission(t *testing.T) {
 		require.NotEmpty(t, plan.RuleSupport.KReadiness)
 	}
 
-	// the fence: a member that lacks one due rule signs no readiness, so that view does not complete without it
+	// the fence: a member that lacks one due rule signs no readiness, so that view does not complete without it. The members' clock is
+	// frozen: the count is of first sends, and a slow run (race detector, a loaded host) must not turn ResendEvery re-sends into extra ones.
 	w2 := newWorld(t)
 	s2 := w2.swarm(t, sch)
+	frozen := time.Now()
 	lacking := w2.Members[1].Root
 	missing := sch[len(sch)-1].RuleID
 	for id := range s2.members {
@@ -1073,7 +1075,7 @@ func TestMembersSupportAFullScheduleThroughSuccessorAdmission(t *testing.T) {
 			supports = func(a rules.Activation) bool { return a.RuleID != missing }
 		}
 		m, err := NewMember(s2.svcs[id], MemberConfig{Self: id, RootSigner: x.RK.Signer, EVMSigner: x.EK.Signer, Send: func(msg Message) { s2.record(id, msg) },
-			Supports: supports})
+			Supports: supports, Now: func() time.Time { return frozen }})
 		require.NoError(t, err)
 		s2.members[id] = m
 	}
