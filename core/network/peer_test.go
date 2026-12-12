@@ -371,11 +371,14 @@ func TestBootstrap_OneBootStrapConnectionFails_StillOK(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = peer2.Close() })
 	all["peer2"] = peer2
+	peer1Addrs, peer2Addrs := peer1.MultiAddresses(), peer2.MultiAddresses()
+	require.NotEmpty(t, peer1Addrs)
+	require.NotEmpty(t, peer2Addrs)
 	requireRoutingTable(t, bootstrapNode2, "bootstrap", 2, wait, all)
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		assert.Equal(c, bootstrapNode2.ID(), peer2.dht.RoutingTable().Find(bootstrapNode2.ID()), "peer2 reached the healthy bootstrap")
-		assert.Subset(c, bootstrapNode2.host.Peerstore().Addrs(peer1.ID()), peer1.host.Network().ListenAddresses(), "the bootstrap knows peer1's listen address")
-		assert.Subset(c, bootstrapNode2.host.Peerstore().Addrs(peer2.ID()), peer2.host.Network().ListenAddresses(), "the bootstrap knows peer2's listen address")
+		assert.Subset(c, bootstrapNode2.host.Peerstore().Addrs(peer1.ID()), peer1Addrs, "the bootstrap knows peer1's advertised addresses")
+		assert.Subset(c, bootstrapNode2.host.Peerstore().Addrs(peer2.ID()), peer2Addrs, "the bootstrap knows peer2's advertised addresses")
 	}, wait, test.WaitTick)
 
 	// An automatic refresh can run before the bootstrap has both peers' addresses. Once
