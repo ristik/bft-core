@@ -308,6 +308,11 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		defer cancel()
 		return reader.OpenOutput(c, blockHash, stateRoot)
 	}
+	cfg.Intents.PublicationWitness = func(blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error) {
+		c, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return cfg.Witness(c, blockHash, stateRoot, result)
+	}
 	previousIntents := svc.Registry.Intents
 	svc.Registry.Intents = cfg.Intents
 	if err := x.EnableVRHandoff(leaderState, v.PlanVRRecordsForRound); err != nil {

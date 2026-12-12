@@ -226,7 +226,14 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 			TrustBases: r.tb, Orchestration: poshistory.OrchestrationHistory{Orchestration: r.orch}})
 		services.Authority = closures
 		services.Proposer = posclosure.Proposer{Source: r.cm, Authority: closures, Deployment: services.Deployment, Registry: true}
-		intents := &vrschedule.Intents{Deployment: f.Dep, Pins: pins, Config: r.rt.ProtocolConfig, Sources: sources, Outputs: outputs}
+		intents := &vrschedule.Intents{Deployment: f.Dep, Pins: pins, Config: r.rt.ProtocolConfig, Sources: sources, Outputs: outputs,
+			PublicationWitness: func(blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error) {
+				if blockHash != [32]byte(f.Src.EVMBlockHash) || stateRoot != world.Root() {
+					return nil, fmt.Errorf("unknown certified EVM head %x at %x", stateRoot, blockHash)
+				}
+				raw, _, err := vrstate.BuildOutputWitness(t.Context(), world, pins, result)
+				return raw, err
+			}}
 		services.Registry.Intents = intents
 		r.cm.SetPosServices(services)
 		require.NoError(t, r.cm.EnableVRHandoff(&handoffview.LeaderState{}, func(round uint64, parent *storage.ExecutedBlock, _ *rctypes.QuorumCert) ([][]byte, error) {
@@ -379,6 +386,59 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	require.Equal(t, f.R, stateAtAnchor.StagedResult)
 	require.Equal(t, plan.Body.Identity(), stateAtAnchor.StagedBody)
 	require.EqualValues(t, 1, stateAtAnchor.Backoff.Epoch)
+	checkVRDuty := func(t *testing.T, want storage.DutyState, detail string) {
+		t.Helper()
+		for _, duty := range fresh.cm.CheckpointDuties().Duties {
+			if duty.Kind == storage.DutyVR {
+				require.Equal(t, want, duty.State, duty.Detail)
+				require.Contains(t, duty.Detail, detail)
+				return
+			}
+		}
+		t.Fatal("the manager did not report the VR duty")
+	}
+	reopenWith := func(t *testing.T, source vrschedule.SourceEntry, waiting *vrschedule.SourceEntry) *vrschedule.Sources {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "vr-sources.json")
+		saved, err := vrschedule.NewSources(path)
+		require.NoError(t, err)
+		_, err = saved.Record(source)
+		require.NoError(t, err)
+		if waiting != nil {
+			require.NoError(t, saved.Await(*waiting))
+		}
+		reopened, err := vrschedule.NewSources(path)
+		require.NoError(t, err)
+		// Swap complete service snapshots while the fixture is stopped, so any background
+		// derivation holding an earlier snapshot still sees its original durable source set.
+		original := fresh.cm.VRStore().PosServices()
+		services, registry := *original, *original.Registry
+		registry.Intents = &vrschedule.Intents{Deployment: f.Dep, Pins: pins, Config: fresh.rt.ProtocolConfig,
+			Sources: reopened, Outputs: intents.Outputs, PublicationWitness: intents.PublicationWitness}
+		services.Registry = &registry
+		fresh.cm.SetPosServices(&services)
+		t.Cleanup(func() { fresh.cm.SetPosServices(original) })
+		return reopened
+	}
+	t.Run("wrong durable output commitment", func(t *testing.T) {
+		wrong := pub
+		wrong.OutputCommit = bytes.Clone(pub.OutputCommit)
+		wrong.OutputCommit[0] ^= 1
+		reopenWith(t, wrong, nil)
+		checkVRDuty(t, storage.DutyMissing, "staged result's first certified publication")
+	})
+	t.Run("durable awaiting publication stays fenced until resolved", func(t *testing.T) {
+		waiting := pub
+		waiting.ResultID = bytes.Repeat([]byte{0xfa}, 32)
+		reopened := reopenWith(t, pub, &waiting)
+		require.Len(t, reopened.AwaitingResults(), 1)
+		checkVRDuty(t, storage.DutyMissing, "still owe their witness")
+		_, err := reopened.Record(waiting)
+		require.NoError(t, err)
+		require.Empty(t, reopened.AwaitingResults())
+		checkVRDuty(t, storage.DutyReconstructed, "")
+	})
+
 	query, on, err := fresh.cm.VRStore().CommittedVRQuery()
 	require.NoError(t, err)
 	require.True(t, on)

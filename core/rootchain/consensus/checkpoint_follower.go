@@ -230,7 +230,11 @@ func vrSourceAtHead(head checkpointDutyHead, intents storage.VRIntents) *storage
 		if !ok {
 			return nil
 		}
-		source, found := publications.VerifiedPublication(vrState.StagedResult)
+		stateRoot, blockHash, certified := head.CertifiedEVMHead(control.FrozenParent)
+		if !certified {
+			return nil
+		}
+		source, found := publications.VerifiedPublication(vrState.StagedResult, stateRoot, blockHash)
 		if !found || source.Result != vrState.StagedResult || source.AnchorRound == 0 {
 			return nil
 		}
