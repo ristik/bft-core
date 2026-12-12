@@ -54,6 +54,27 @@ func (p *Intents) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, error
 	return d.VRIntent, true, nil
 }
 
+// VerifiedPublication reads the observer's durable first publication, independently of whether that result is still open or a new
+// attempt can be derived. Sources records completed observations and sources established by the incumbent fetch protocol.
+func (p *Intents) VerifiedPublication(result [32]byte) (storage.VRSource, bool) {
+	if p.Sources == nil || result == ([32]byte{}) {
+		return storage.VRSource{}, false
+	}
+	source, found := p.Sources.Get(result)
+	if !found {
+		if p.MissingSource != nil {
+			p.MissingSource(result)
+		}
+		return storage.VRSource{}, false
+	}
+	if !bytes.Equal(source.ResultID, result[:]) || source.CertRootRound == 0 ||
+		len(source.EVMBlockHash) != 32 || [32]byte(source.EVMBlockHash) == ([32]byte{}) ||
+		len(source.OutputCommit) != 32 || [32]byte(source.OutputCommit) == ([32]byte{}) {
+		return storage.VRSource{}, false
+	}
+	return storage.VRSource{Result: [32]byte(source.ResultID), AnchorRound: source.CertRootRound}, true
+}
+
 // Derived is everything one derivation yields: the executor's view (digest, anchor and, for a Freeze, the body and trust base), the intent
 // itself, and the context a successor body of it is derived over.
 type Derived struct {

@@ -46,6 +46,7 @@ type rulesRoot struct {
 	trustDB, historyDB, journalDB *memorydb.MemoryDB
 	utbDB                         *memorydb.MemoryDB
 	cm                            *ConsensusManager
+	pins                          storage.GenesisPins
 	custody                       *CheckpointCustody // a checkpoint-started root's signer custody
 	rt                            *q3active.Runtime
 	stop                          func()
@@ -262,7 +263,7 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	if c.tuple.UTB() {
 		opts = append(opts, WithUTBStore(openGenesisUTBStore(t, r.utbDB, c.old)))
 	}
-	r.cm, err = NewConsensusManager(r.node.PeerConf.ID, trust, r.orch, link, signer, r.db, obs, storage.GenesisPins{}, opts...)
+	r.cm, err = NewConsensusManager(r.node.PeerConf.ID, trust, r.orch, link, signer, r.db, obs, r.pins, opts...)
 	require.NoError(t, err)
 	require.NoError(t, r.rt.Attach(q3active.Participants{Root: r.cm, Safety: r.cm.safety, Shard: r.rt.Trust(nil), Authority: r.rt.Trust(nil)}))
 	require.NoError(t, r.rt.Recover(context.Background()))

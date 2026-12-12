@@ -194,6 +194,11 @@ type VRIntents interface {
 	Intent(q VRIntentQuery) (VRIntent, bool, error)
 }
 
+// VRPublications reads verified historical publications by result ID. A pending observation or an unverified claim is not a publication.
+type VRPublications interface {
+	VerifiedPublication(result [32]byte) (VRSource, bool)
+}
+
 // VRAwaiting is the observer's durable pending-publication set: the results whose witness it has published but not yet seen acknowledged.
 // A root that starts at a boundary inherits none of it, and a published result that still owes its witness is not reconstructed whatever
 // the committed VR state says.

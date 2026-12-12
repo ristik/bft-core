@@ -462,7 +462,11 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	if vr.OpenUCTime != 0 || vr.StagedBody != ([32]byte{}) {
 		if obs.Source == nil {
 			status.State = DutyMissing
-			status.Detail += "; the open intent's first certified publication is not established"
+			if vr.StagedBody != ([32]byte{}) {
+				status.Detail += "; the staged result's first certified publication is not established"
+			} else {
+				status.Detail += "; the open intent's first certified publication is not established"
+			}
 			return status
 		}
 		if vr.StagedBody != ([32]byte{}) && obs.Source.Result != vr.StagedResult {
