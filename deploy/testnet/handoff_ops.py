@@ -131,8 +131,8 @@ class DockerTransport:
         self.root_rpc = operator_rpc.common_urls(compose)[0]   # the listener the generated Compose file configured, the same on every root
         self.entities = sorted(int(n[3:]) for n in compose['services'] if n.startswith('pod') and n[3:].isdigit())
 
-    def holder(self, i):
-        done = compose_guard.run(self.generation, 'ps', '-q', f'pod{i}', extra_files=self.overrides, check=False, timeout=10)
+    def holder(self, i, timeout=10):
+        done = compose_guard.run(self.generation, 'ps', '-q', f'pod{i}', extra_files=self.overrides, check=False, timeout=timeout)
         cid = done.stdout.strip()
         if done.returncode != 0 or not cid:
             raise HandoffError(f'pod{i} is not running: {done.stderr.strip()}')
@@ -141,9 +141,9 @@ class DockerTransport:
     def root_node_id(self, i):
         return json.loads((self.generation / f'validator{i}' / 'root' / 'node-info.json').read_text())['nodeId']
 
-    def command(self, i, path, timeout):
+    def command(self, i, path, timeout, *, holder_timeout=10):
         # a one-node sidecar of that entity's namespace: read-only, no capabilities, no mounts, the helper script on stdin of python -c
-        return ['docker', 'run', '--rm', '-i', '--network', f'container:{self.holder(i)}', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+        return ['docker', 'run', '--rm', '-i', '--network', f'container:{self.holder(i, timeout=holder_timeout)}', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                 '--user', '10001:10001', '--entrypoint', 'python3', self.image, '-c', HELPER, self.root_rpc + path, str(timeout)]
 
     def shard_health(self, i, timeout=10):

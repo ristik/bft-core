@@ -274,8 +274,8 @@ func vrAwaiting(intents storage.VRIntents) [][32]byte {
 	return a.AwaitingResults()
 }
 
-// CheckpointDuties derives the completeness of every observer's duty at the committed position. It is bounded: the record prefix it
-// replays is capped at RecordsBackfillBudget and a longer log is reported as backfilling with the range still to account for.
+// CheckpointDuties derives the completeness of every observer's duty at the committed position. It reads the retained record log in pages
+// through the committed count and reports any missing records as a range.
 func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 	return x.checkpointDutiesOf(x.blockStore())
 }

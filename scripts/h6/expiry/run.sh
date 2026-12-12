@@ -82,7 +82,7 @@ cleanup() {
             fi
         done
         if ! remaining=$(sudo -n docker ps -aq --filter "label=com.docker.compose.project=$name" &&
-                         sudo -n docker network ls -q --filter "label=com.docker.compose.project=$name"); then
+                         sudo -n python3 "$pkg/docker_guard.py" networks --project "$name"); then
             claimed=0
             status=1
         elif [[ -n "$remaining" ]]; then
