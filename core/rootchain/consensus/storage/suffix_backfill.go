@@ -126,15 +126,26 @@ func recordSuffixReplayTx(meta *bbolt.Bucket, rec SuffixReplay) error {
 // crossingAccountedTx refuses a run that crosses an epoch switch unless the observer has accounted for the position it continues from: the
 // old epoch's sealed snapshot S_e (or a later position of that epoch the run continues from). Every legal block of the old epoch after S_e is
 // an empty handoff-suffix block that repeats S_e's shard state, so its tail can be left out of the observer's history only when the observer
-// sees S_e itself: the cursor stands at or past it in that epoch (consumed), or an observation of exactly that position is queued (it is
-// consumed before anything of the next epoch, which the queue orders after it). A crossing recorded before is accepted again, so restaging
-// is idempotent after the observer has moved on. Anything else is refused, and the duty stays backfilling: the observer would otherwise
-// enter the next epoch without having seen the end of the old one.
+// sees S_e itself: the cursor stands at or past it (consumed), or an observation of exactly that position is queued (it is consumed before
+// anything of the next epoch, which the queue orders after it). A crossing recorded before is accepted again, so restaging is idempotent after
+// the observer has moved on. Anything else is refused, and the duty stays backfilling: the observer would otherwise enter the next epoch
+// without having seen the end of the old one.
+//
+// "At or past" is position order, (epoch, round), as consumedCrossings reads it: a cursor in a later epoch passed S_e. That holds because the
+// cursor only ever moves by acknowledging the queue in position order, and every queued position is a round this store executed, a round a
+// judged reconstruction staged, or a jump's head, which the reach holds back until a reconstruction covers the rounds below it (the head and
+// its gap record are one transaction). A position a jump passed over is never in the queue, and the cursor cannot pass it before the
+// reconstruction that stages it. The one store this does not hold for is one whose gap names no epoch: it is never held back
+// (observationReachTx), so its cursor may stand past rounds it never saw, and there only the cursor's own epoch counts, as before.
 func crossingAccountedTx(meta *bbolt.Bucket, prior *SuffixReplay, tails []UnverifiedReplay) error {
 	if len(tails) == 0 {
 		return nil
 	}
 	cur, err := readObservationCursor(meta)
+	if err != nil {
+		return err
+	}
+	held, err := observerHeldBackTx(meta)
 	if err != nil {
 		return err
 	}
@@ -151,6 +162,9 @@ func crossingAccountedTx(meta *bbolt.Bucket, prior *SuffixReplay, tails []Unveri
 		if cur.Set && cur.ID.Epoch == tail.FromEpoch && cur.ID.Round >= after {
 			continue
 		}
+		if cur.Set && held && posBefore(tail.FromEpoch, after, cur.ID.Epoch, cur.ID.Round) {
+			continue // consumed on the way into a later epoch
+		}
 		if queued == nil {
 			if queued, err = queuedObservationPositions(meta); err != nil {
 				return err
@@ -163,6 +177,29 @@ func crossingAccountedTx(meta *bbolt.Bucket, prior *SuffixReplay, tails []Unveri
 			tail.FromEpoch+1, tail.FromEpoch, after)
 	}
 	return nil
+}
+
+// observerHeldBackTx reports whether this store's observer is held back over the rounds its jumps passed over (observationReachTx): a store
+// started from a checkpoint whose gap names its epoch, or that never jumped. Only there does a cursor position vouch for every position below
+// it.
+func observerHeldBackTx(meta *bbolt.Bucket) (bool, error) {
+	if meta.Get(checkpointEntryKey) == nil {
+		return false, nil
+	}
+	tx := meta.Tx()
+	safety := tx.Bucket(bucketSafety)
+	if safety == nil {
+		return false, nil
+	}
+	raw := safety.Get(replayPositionKey)
+	if raw == nil {
+		return true, nil
+	}
+	gap, err := decodeReplayGap(raw)
+	if err != nil {
+		return false, err
+	}
+	return gap != nil && gap.BelowEpoch != 0, nil
 }
 
 // posBefore reports whether position (ae, ar) is strictly before (be, br).
@@ -308,6 +345,10 @@ type SuffixBackfillStatus struct {
 	Consumed uint64 `json:"consumedThrough,omitempty"`
 	// State is "pending" (nothing replayed), "replayed" (staged, not fully consumed) or "complete" (every round consumed).
 	State string `json:"state"`
+	// CursorEpoch and CursorRound are the position the observer has acknowledged through, which may lie past the range: Consumed alone
+	// cannot say that the observer already stands in a later epoch.
+	CursorEpoch uint64 `json:"cursorEpoch,omitempty"`
+	CursorRound uint64 `json:"cursorRound,omitempty"`
 }
 
 // Complete reports whether the rounds the jump passed over were reconstructed and consumed in full: the one condition under which the
@@ -350,11 +391,15 @@ func (x *BlockStore) SuffixBackfill() *SuffixBackfillStatus {
 	if err != nil || !cursor.Set {
 		return status
 	}
-	consumed := status.From - 1
-	if cursor.ID.Round > consumed {
-		consumed = cursor.ID.Round
+	status.CursorEpoch, status.CursorRound = cursor.ID.Epoch, cursor.ID.Round
+	// by position: the cursor at or past the record's end has consumed all of it, whatever epoch it stands in; below it, the cursor's round
+	// is how far it got (root rounds increase across epochs)
+	switch {
+	case !posBefore(cursor.ID.Epoch, cursor.ID.Round, replay.ToEpoch, replay.To):
+		status.Consumed = status.Replayed
+	case cursor.ID.Round >= status.From:
+		status.Consumed = min(cursor.ID.Round, status.Replayed)
 	}
-	status.Consumed = min(consumed, status.Replayed)
 	if status.Complete() {
 		status.State = "complete"
 	}
