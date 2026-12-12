@@ -102,6 +102,19 @@ type (
 		RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error
 	}
 
+	// DecisionMarks are the marks a new signed decision raises: the round signed in, and for a vote the QC round and the certificate the vote
+	// locks on (nil when the block has none, as an epoch's first block).
+	DecisionMarks struct {
+		Voted, QCRound uint64
+		Lock           *drctypes.QuorumCert
+	}
+
+	// MarkedDecisionStorage records a new signed decision and the marks it raises with one durable write, so a decision costs one write
+	// instead of one per mark. A store without it gets the decision and each mark written in turn, the decision first.
+	MarkedDecisionStorage interface {
+		RecordSignedDecisionMarked(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) error
+	}
+
 	ProposalStorage interface {
 		ReadProposalRecord() (storage.ProposalRecord, error)
 		ReserveProposal(storage.ProposalRecord) error
@@ -704,17 +717,9 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 	if err != nil {
 		return nil, fmt.Errorf("encoding signed vote: %w", err)
 	}
-	if err := decisions.RecordSignedDecision(storage.DecisionVote, block.Epoch, block.Round, statement, message); err != nil {
-		return nil, fmt.Errorf("persisting signing decision: %w", err)
-	}
-	if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
-		return nil, fmt.Errorf("persisting voting rounds: %w", err)
-	}
-	if l, ok := s.storage.(lockRecorder); ok {
-		// the certificate the vote locks on, kept with the key's signing history
-		if err := l.RecordLock(block.Epoch, block.Qc); err != nil {
-			return nil, fmt.Errorf("persisting the lock certificate: %w", err)
-		}
+	if err := s.recordDecision(decisions, storage.DecisionVote, block.Epoch, block.Round, statement, message,
+		DecisionMarks{Voted: block.Round, QCRound: qcRound, Lock: block.Qc}); err != nil {
+		return nil, err
 	}
 	return voteMsg, nil
 }
@@ -796,17 +801,9 @@ func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.Blo
 	if err != nil {
 		return nil, fmt.Errorf("encoding signed vote: %w", err)
 	}
-	if err := decisions.RecordSignedDecision(storage.DecisionVote, block.Epoch, block.Round, statement, message); err != nil {
-		return nil, fmt.Errorf("persisting signing decision: %w", err)
-	}
-	if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
-		return nil, fmt.Errorf("persisting voting rounds: %w", err)
-	}
-	if l, ok := s.storage.(lockRecorder); ok {
-		// the certificate the vote locks on, kept with the key's signing history
-		if err := l.RecordLock(block.Epoch, block.Qc); err != nil {
-			return nil, fmt.Errorf("persisting the lock certificate: %w", err)
-		}
+	if err := s.recordDecision(decisions, storage.DecisionVote, block.Epoch, block.Round, statement, message,
+		DecisionMarks{Voted: block.Round, QCRound: qcRound, Lock: block.Qc}); err != nil {
+		return nil, err
 	}
 	return voteMsg, nil
 }
@@ -881,12 +878,39 @@ func (s *SafetyModule) signTimeoutDomainBound(cfg votesig.Config, tmoVote *abdrc
 		tmoVote.Signature = nil
 		return fmt.Errorf("encoding signed timeout: %w", err)
 	}
-	if err := decisions.RecordSignedDecision(storage.DecisionTimeout, epoch, round, statement, message); err != nil {
+	if err := s.recordDecision(decisions, storage.DecisionTimeout, epoch, round, statement, message, DecisionMarks{Voted: round}); err != nil {
 		tmoVote.Signature = nil // nothing signed is returned that is not on disk
+		return err
+	}
+	return nil
+}
+
+// recordDecision makes a new signed decision and the marks it raises durable before the message may leave: with one write where the store
+// records them together, else the decision, then the voting rounds, then (a vote) the lock certificate. An error releases nothing.
+func (s *SafetyModule) recordDecision(decisions DecisionStorage, kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) error {
+	if m, ok := decisions.(MarkedDecisionStorage); ok {
+		if err := m.RecordSignedDecisionMarked(kind, epoch, round, statement, message, marks); err != nil {
+			return fmt.Errorf("persisting signing decision: %w", err)
+		}
+		return nil
+	}
+	if err := decisions.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
 		return fmt.Errorf("persisting signing decision: %w", err)
 	}
-	if err := s.storage.SetHighestVotedRound(round); err != nil {
-		return fmt.Errorf("storing voted round: %w", err)
+	if kind != storage.DecisionVote {
+		if err := s.storage.SetHighestVotedRound(marks.Voted); err != nil {
+			return fmt.Errorf("storing voted round: %w", err)
+		}
+		return nil
+	}
+	if err := s.storage.SetHighestQcRound(marks.QCRound, marks.Voted); err != nil {
+		return fmt.Errorf("persisting voting rounds: %w", err)
+	}
+	if l, ok := s.storage.(lockRecorder); ok {
+		// the certificate the vote locks on, kept with the key's signing history
+		if err := l.RecordLock(epoch, marks.Lock); err != nil {
+			return fmt.Errorf("persisting the lock certificate: %w", err)
+		}
 	}
 	return nil
 }

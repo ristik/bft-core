@@ -440,6 +440,57 @@ func (s *custodySafetyStore) RecordSignedDecision(kind storage.DecisionKind, epo
 	return s.root.RecordSignedDecision(kind, epoch, round, statement, message)
 }
 
+// RecordSignedDecisionMarked records the decision and raises its marks — the voted round, a vote's QC round and its lock certificate — in one
+// journal transaction (one fsync) before anything is written to the root store, so the journal holds the decision and its marks together or
+// neither. A crash after that transaction leaves the root store behind the journal, which every read already covers by taking the higher of
+// the two. The marks are those of the root store's epoch, as the epoch-less SafetyStorage writes them: a decision of another epoch is written
+// in turn instead.
+func (s *custodySafetyStore) RecordSignedDecisionMarked(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) error {
+	current, err := s.epoch()
+	if err != nil {
+		return err
+	}
+	if current != epoch {
+		return s.recordInTurn(kind, epoch, round, statement, message, marks)
+	}
+	raises := []signerjournal.MarkRaise{{Voted: marks.Voted, QCRound: marks.QCRound}}
+	if kind == storage.DecisionVote && marks.Lock != nil && marks.Lock.VoteInfo != nil {
+		raw, err := types.Cbor.Marshal(marks.Lock)
+		if err != nil {
+			return err
+		}
+		raises = append(raises, signerjournal.MarkRaise{QCRound: marks.Lock.GetRound(), QC: raw})
+	}
+	if err := s.journal.RecordSignedDecisionRaising(signerjournal.DecisionKind(kind), epoch, round, statement, message, raises...); err != nil {
+		if errors.Is(err, signerjournal.ErrDecisionConflict) {
+			return fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
+		}
+		return err
+	}
+	if err := s.root.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
+		return err
+	}
+	if kind == storage.DecisionVote {
+		return s.root.SetHighestQcRound(marks.QCRound, marks.Voted)
+	}
+	return s.root.SetHighestVotedRound(marks.Voted)
+}
+
+// recordInTurn writes a decision and its marks one after the other, the decision first, as the safety module does for a store that cannot
+// write them together.
+func (s *custodySafetyStore) recordInTurn(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) error {
+	if err := s.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
+		return err
+	}
+	if kind != storage.DecisionVote {
+		return s.SetHighestVotedRound(marks.Voted)
+	}
+	if err := s.SetHighestQcRound(marks.QCRound, marks.Voted); err != nil {
+		return err
+	}
+	return s.RecordLock(epoch, marks.Lock)
+}
+
 func (s *custodySafetyStore) ReadProposalRecord() (storage.ProposalRecord, error) {
 	p, err := s.journal.ProposalReservation()
 	if err != nil {
