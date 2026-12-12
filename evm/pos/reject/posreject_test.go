@@ -381,10 +381,10 @@ func TestANewerParentSupersedesAWaitForAnOlderOne(t *testing.T) {
 	newest := contexts[len(contexts)-1]
 	svc.mu.Lock()
 	_, waiting := svc.attempts[newest]
-	orders := len(svc.waitsOrd)
+	live := len(svc.attempts)
 	svc.mu.Unlock()
 	require.True(t, waiting, "the newest context waits")
-	require.LessOrEqual(t, orders, MaxWaiting+2, "the order list keeps no more than the attempts it can still evict")
+	require.LessOrEqual(t, live, MaxWaiting, "no attempt outlives the waiting cap")
 	svc.stopWaiting(t)
 }
 
@@ -478,4 +478,65 @@ func (s *Service) stopWaiting(t *testing.T) {
 	}
 	s.mu.Unlock()
 	s.Wait()
+}
+
+// A context that stopped waiting leaves nothing behind: when A expires, B waits, and A retries, the next eviction must take the oldest live
+// waiter (B), not the retry of A whose stale entry used to be evicted ahead of it.
+func TestAnExpiredContextsRetryIsNotEvictedAheadOfOlderWaiters(t *testing.T) {
+	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
+	svc, err := New(Config{Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
+		Visible:          func(context.Context, [32]byte) (bool, error) { return false, nil },
+		VisibilityBudget: 500 * time.Millisecond})
+	require.NoError(t, err)
+	a := contextAt(r, 1, 0xa1)
+	svc.Prepare(a)
+	require.Eventually(t, func() bool { // A's wait runs out on its own
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		_, waiting := svc.attempts[a]
+		return !waiting
+	}, 3*time.Second, 20*time.Millisecond, "premise: A stopped waiting")
+
+	b := contextAt(r, 2, 0xb2)
+	svc.Prepare(b)
+	svc.Prepare(a) // A retries: its generation is now newer than B's
+	for i := range MaxWaiting - 2 {
+		svc.Prepare(contextAt(r, uint64(i+3), byte(0xc0+i)))
+	}
+	svc.mu.Lock()
+	genA, okA := svc.attempts[a]
+	_, okB := svc.attempts[b]
+	waiting := svc.waitingLocked()
+	svc.mu.Unlock()
+	require.True(t, okA && okB, "both waiters are live before the cap is reached")
+	require.Less(t, genA.gen, uint64(4), "the retry took a newer generation than B's")
+	require.Equal(t, MaxWaiting, waiting)
+
+	svc.Prepare(contextAt(r, 9, 0xd9)) // one more than the cap: the oldest live waiter goes
+	svc.mu.Lock()
+	_, keptA := svc.attempts[a]
+	_, keptB := svc.attempts[b]
+	svc.mu.Unlock()
+	require.True(t, keptA, "the retried context stays")
+	require.False(t, keptB, "the older waiter is the one evicted")
+	svc.stopWaiting(t)
+}
+
+// Ordinary unsaturated operation leaves nothing behind: every completed context is removed, and repeating it does not accumulate state.
+func TestCompletedContextsLeaveNothingBehindBelowTheCap(t *testing.T) {
+	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
+	svc, err := New(Config{Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
+		Visible: func(context.Context, [32]byte) (bool, error) { return true, nil }})
+	require.NoError(t, err)
+	for i := range MaxWaiting * 3 {
+		rc := contextAt(r, uint64(i+1), byte(0xa0+i))
+		svc.Prepare(rc)
+		svc.Wait()
+		svc.mu.Lock()
+		live, waiting, collecting := len(svc.attempts), svc.waitingLocked(), svc.collecting
+		svc.mu.Unlock()
+		require.Zero(t, live, "after completion %d", i)
+		require.Zero(t, waiting)
+		require.Zero(t, collecting)
+	}
 }

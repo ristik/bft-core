@@ -115,13 +115,11 @@ type Service struct {
 	mu         sync.Mutex
 	cache      []*entry
 	negative   []storage.RejectionContext
-	inflight   map[storage.RejectionContext]struct{}
 	resolved   [][32]byte
 	roots      map[[32]byte][32]byte
 	rootsOrd   [][32]byte
 	warnings   map[witnessWarning]time.Time
 	attempts   map[storage.RejectionContext]*attempt
-	waitsOrd   []storage.RejectionContext
 	nextGen    uint64
 	collecting int
 	slots      chan struct{}
@@ -151,7 +149,7 @@ func New(cfg Config) (*Service, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Service{cfg: cfg, log: cfg.Log.With("component", "posreject"), inflight: map[storage.RejectionContext]struct{}{},
+	return &Service{cfg: cfg, log: cfg.Log.With("component", "posreject"),
 		roots: map[[32]byte][32]byte{}, warnings: map[witnessWarning]time.Time{}, attempts: map[storage.RejectionContext]*attempt{},
 		slots: make(chan struct{}, MaxInflight)}, nil
 }
@@ -214,8 +212,7 @@ func (s *Service) Prepare(ctx storage.RejectionContext) {
 	// Only the context of the parent the next proposal names can be used (Ready matches it exactly), so a wait for an older parent is
 	// wasted work: the oldest waiter gives up its place to the newer parent. Collectors are never evicted: a proof slot is already spent on
 	// them and their contexts do not wait for anything.
-	for s.waitingLocked() >= MaxWaiting && len(s.waitsOrd) > 0 {
-		s.evictOldestWaiterLocked()
+	for s.waitingLocked() >= MaxWaiting && s.evictOldestWaiterLocked() {
 	}
 	if s.waitingLocked() >= MaxWaiting {
 		s.mu.Unlock()
@@ -227,7 +224,6 @@ func (s *Service) Prepare(ctx storage.RejectionContext) {
 	vctx, vdone := context.WithTimeout(context.Background(), s.visibilityBudget())
 	a.cancel = vdone
 	s.attempts[ctx] = a
-	s.waitsOrd = append(s.waitsOrd, ctx)
 	s.mu.Unlock()
 	s.wg.Add(1)
 	go s.collect(vctx, ctx, a.gen, fetchAt)
@@ -244,19 +240,25 @@ func (s *Service) waitingLocked() int {
 	return n
 }
 
-// evictOldestWaiterLocked cancels the oldest attempt that is still waiting for its block (never one that owns a proof slot).
-func (s *Service) evictOldestWaiterLocked() {
-	for len(s.waitsOrd) > 0 {
-		oldest := s.waitsOrd[0]
-		s.waitsOrd = s.waitsOrd[1:]
-		a := s.attempts[oldest]
-		if a == nil || a.proof {
-			continue // gone or already collecting: its cleanup is nobody else's
+// evictOldestWaiterLocked cancels the oldest attempt that is still waiting for its block (never one that owns a proof slot) and reports
+// whether it found one. The order is the attempt generation over the live waiters -- at most MaxWaiting of them -- so a context that stopped
+// waiting leaves nothing behind that could evict its own retry later.
+func (s *Service) evictOldestWaiterLocked() bool {
+	var oldest storage.RejectionContext
+	var gen uint64
+	found := false
+	for ctx, a := range s.attempts {
+		if a.proof || (found && a.gen >= gen) {
+			continue
 		}
-		a.cancel()
-		delete(s.attempts, oldest)
-		return
+		oldest, gen, found = ctx, a.gen, true
 	}
+	if !found {
+		return false
+	}
+	s.attempts[oldest].cancel()
+	delete(s.attempts, oldest)
+	return true
 }
 
 // collect discovers the open result at the parent's EVM state and, when the witness shows it due, caches and offers the rejection. A source
