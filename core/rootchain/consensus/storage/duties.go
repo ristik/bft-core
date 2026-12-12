@@ -240,7 +240,11 @@ type VRSource struct {
 // record log's missing pages are read into the report, never written (the store's records are the importer's verified prefix). custody may
 // be nil, and a generation that projects no source state at all reports each duty as reconstructed with the reason.
 func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, error) {
-	control, round := x.CommittedControl()
+	return x.dutiesAt(x.tree().Root(), custody, vr)
+}
+
+func (x *BlockStore) dutiesAt(root *ExecutedBlock, custody *CustodyFacts, vr *VRObservation) (Duties, error) {
+	control, round := committedControl(root)
 	report := Duties{Round: round}
 	if control == nil {
 		return report, nil
@@ -251,7 +255,7 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 		return report, fmt.Errorf("reading the record log: %w", err)
 	}
 	records := RecordsDuty(control.Pos, page)
-	head, _, headKnown := x.CertifiedEVMHead(control.FrozenParent)
+	head, _, headKnown := x.certifiedEVMHead(root, control.FrozenParent)
 	if vr == nil {
 		// Without the observer's own inputs nothing beyond the committed state is established, and the VR duty says so rather than assuming
 		// an open intent's source.
@@ -278,7 +282,10 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 // It reads the store's committed head, not a scanned round: a follower reports the highest verified QC, which can be ahead of the block it
 // last committed, and that round is not in its tree.
 func (x *BlockStore) CertifiedEVMHead(frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
-	committed := x.tree().Root()
+	return x.certifiedEVMHead(x.tree().Root(), frozenParent)
+}
+
+func (x *BlockStore) certifiedEVMHead(committed *ExecutedBlock, frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
 	if committed == nil {
 		return stateRoot, blockHash, false
 	}

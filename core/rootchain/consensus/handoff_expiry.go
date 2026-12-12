@@ -107,7 +107,7 @@ func (x *ConsensusManager) HandoffDeadline() *HandoffDeadline {
 	if store == nil {
 		return nil
 	}
-	state, err := store.GetState()
+	state, err := store.GetStatusState()
 	if err != nil || state == nil || state.CommittedHead == nil || state.CommittedHead.Block == nil || state.CommittedHead.Control == nil {
 		return nil
 	}

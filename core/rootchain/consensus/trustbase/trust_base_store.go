@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/logger"
@@ -24,10 +26,12 @@ var (
 )
 
 type TrustBaseStore struct {
-	db    keyvaluedb.KeyValueDB
-	mu    sync.RWMutex
-	log   *slog.Logger
-	cache map[uint64]*types.RootTrustBaseV1
+	db      keyvaluedb.KeyValueDB
+	mu      sync.RWMutex
+	log     *slog.Logger
+	cache   map[uint64]*types.RootTrustBaseV1
+	loads   singleflight.Group
+	writeMu sync.Mutex // serializes trust-base installs without locking cache readers during DB I/O
 	// genesis identifies the local genesis quorum certificate, the only round-1 QC the verifiers accept without signatures.
 	genesis *GenesisPin
 	// signing is the history of the epochs that activated the domain-bound signing scheme (signing.go).
@@ -80,32 +84,40 @@ func NewTrustBaseStore(db keyvaluedb.KeyValueDB, log *slog.Logger) (*TrustBaseSt
 
 // GetByEpoch returns trust base for the given epoch.
 func (s *TrustBaseStore) GetByEpoch(epoch uint64) (*types.RootTrustBaseV1, error) {
-	s.mu.RLock()
-	if tb, found := s.cache[epoch]; found {
-		s.mu.RUnlock()
+	if tb := s.cached(epoch); tb != nil {
 		return tb, nil
 	}
-
-	s.mu.RUnlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// double-check to see if someone else already loaded it while we acquired lock
-	if tb, found := s.cache[epoch]; found {
+	value, err, _ := s.loads.Do(strconv.FormatUint(epoch, 10), func() (any, error) {
+		if tb := s.cached(epoch); tb != nil {
+			return tb, nil
+		}
+		tb, err := s.load(epoch)
+		if err == nil {
+			sort.Slice(tb.RootNodes, func(i, j int) bool {
+				return tb.RootNodes[i].NodeID < tb.RootNodes[j].NodeID
+			})
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if installed := s.cache[epoch]; installed != nil {
+			return installed, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		s.cache[epoch] = tb
 		return tb, nil
-	}
-
-	tb, err := s.load(epoch)
+	})
 	if err != nil {
 		return nil, err
 	}
+	return value.(*types.RootTrustBaseV1), nil
+}
 
-	sort.Slice(tb.RootNodes, func(i, j int) bool {
-		return tb.RootNodes[i].NodeID < tb.RootNodes[j].NodeID
-	})
-
-	s.cache[epoch] = tb
-	return tb, nil
+func (s *TrustBaseStore) cached(epoch uint64) *types.RootTrustBaseV1 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cache[epoch]
 }
 
 // GetByRound returns the trust base for the given root round.
@@ -168,6 +180,8 @@ func (s *TrustBaseStore) LoadLast() (*types.RootTrustBaseV1, error) {
 
 // Store saves CBOR encoded trust base to db, indexed by the version and epoch.
 func (s *TrustBaseStore) Store(trustBase types.RootTrustBase) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	epoch := trustBase.GetEpoch()
 	version := uint64(trustBase.GetVersion())
 	mappedVersion := s.GetVersion(epoch)

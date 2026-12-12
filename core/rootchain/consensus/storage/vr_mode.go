@@ -838,9 +838,7 @@ func (x *BlockStore) committedVR(derive bool) (VROpening, bool, error) {
 		return VROpening{}, ok, err
 	}
 	o := VROpening{State: s, CommittedRound: round}
-	x.lock.RLock()
-	svc := x.pos
-	x.lock.RUnlock()
+	svc := x.PosServices()
 	if !derive || s.Backoff.LastView != 0 || svc == nil || svc.Registry == nil || svc.Registry.Intents == nil {
 		return o, true, nil
 	}
@@ -858,9 +856,9 @@ func (x *BlockStore) VRQueryAt(b *ExecutedBlock) (VRIntentQuery, bool, error) {
 	if err != nil {
 		return VRIntentQuery{}, false, err
 	}
-	x.lock.RLock()
+	x.controlMu.RLock()
 	svc, auth := x.pos, x.handoffAuth
-	x.lock.RUnlock()
+	x.controlMu.RUnlock()
 	confs, err := x.orchestration.ShardConfigs(b.GetRound())
 	if err != nil {
 		return VRIntentQuery{}, true, err
@@ -886,17 +884,20 @@ func (x *BlockStore) committedVRQuery() (VRIntentQuery, rootregistry.RootState, 
 	if x.profile != ProfileHandoff {
 		return VRIntentQuery{}, rootregistry.RootState{}, 0, false, nil
 	}
-	root := x.tree().Root()
-	if root == nil || root.ShardState.Control == nil || len(root.ShardState.Control.VR) == 0 {
+	return x.committedVRQueryAt(x.tree().Root())
+}
+
+func (x *BlockStore) committedVRQueryAt(root *ExecutedBlock) (VRIntentQuery, rootregistry.RootState, uint64, bool, error) {
+	if x.profile != ProfileHandoff || root == nil || root.ShardState.Control == nil || len(root.ShardState.Control.VR) == 0 {
 		return VRIntentQuery{}, rootregistry.RootState{}, 0, false, nil
 	}
 	s, err := rootregistry.DecodeRootState(root.ShardState.Control.VR)
 	if err != nil {
 		return VRIntentQuery{}, s, 0, false, err
 	}
-	x.lock.RLock()
+	x.controlMu.RLock()
 	svc, auth := x.pos, x.handoffAuth
-	x.lock.RUnlock()
+	x.controlMu.RUnlock()
 	confs, err := x.orchestration.ShardConfigs(root.GetRound())
 	if err != nil {
 		return VRIntentQuery{}, s, 0, true, err

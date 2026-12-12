@@ -197,7 +197,12 @@ func (x *ConsensusManager) Q3Status() (Q3Status, error) {
 	installed := x.InstalledRootEpoch()
 	follower := false
 	if x.safety != nil && x.safety.members != nil {
-		follower = x.safety.member(installed) != nil
+		if x.voting != nil {
+			store := x.blockStore()
+			follower = !x.checkpointVotingAt(store, store.CheckpointView()).Voting
+		} else {
+			follower = x.safety.member(installed) != nil
+		}
 	}
 	return Q3Status{Network: cfg.Network, Genesis: cfg.Genesis, Staged: x.q3Staged.Load(), ActiveEpoch: installed, Follower: follower,
 		Switch: x.SwitchState(), InProcessSwitch: x.switcher != nil, AcquiresActivations: x.acquirer() != nil, HandoffRefused: x.HandoffRefusals(), Handoff: x.HandoffDeadline()}, nil
