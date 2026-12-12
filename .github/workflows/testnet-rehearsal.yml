@@ -13,7 +13,7 @@ on:
     # integration/enshrined-evm: a change of what the images are built from runs the image build alone (no profile), so that pull requests into it
     # restore that build (scripts/ci/rehearsal-bundle.py key names the same inputs)
     branches: [integration/enshrined-evm]
-    paths: ['deploy/testnet/pins.json', 'deploy/testnet/build-images.py', 'deploy/testnet/imagetag.py', 'deploy/testnet/Dockerfile.*', 'deploy/testnet/faucet/**',
+    paths: ['deploy/testnet/pins.json', 'deploy/testnet/build-images.py', 'deploy/testnet/ci_images.py', 'deploy/testnet/imagetag.py', 'deploy/testnet/Dockerfile.*', 'deploy/testnet/faucet/**',
             'deploy/testnet/gateway.py', 'deploy/testnet/public_relay.py', 'deploy/testnet/metrics_relay.py', 'deploy/testnet/.dockerignore', 'deploy/testnet/*.dockerignore',
             'deploy/testnet/liveness_watch.py', 'deploy/testnet/handoff_ops.py', 'deploy/testnet/compose_guard.py', 'deploy/testnet/operator_rpc.py',
             'deploy/testnet/utb_protocol.py',

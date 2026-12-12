@@ -2596,6 +2596,19 @@ class PublicRPC(unittest.TestCase):
             self.assertEqual(call.call_count,1)
 
 class Topology(unittest.TestCase):
+    def test_mongo_uses_the_mirror_with_the_same_digest(self):
+        digest = generate.PINS['mongo'].partition('@')[2]
+        mirror = f'mirror.gcr.io/library/mongo@{digest}'
+        images = {k: 'sha256:' + 'a' * 64 for k in ('node', 'rpc', 'guard', 'signer')}
+        images['mongo'] = mirror
+        records = {'sources': generate.PINS, 'images': images}
+        self.assertIsNone(generate.image_sources_error(records, 'integration'))
+        ids = {'root': ['r0', 'r1', 'r2'], 'evm': ['e0', 'e1', 'e2']}
+        cfg = generate.topology(Path('/tmp/tn-fixture'), 3, ids, images, 'captcha')
+        self.assertEqual(cfg['services']['mongo']['image'], mirror)
+        images['mongo'] = 'mirror.gcr.io/library/mongo@sha256:' + '0' * 64
+        self.assertIn('does not match', generate.image_sources_error(records, 'integration'))
+
     def test_private_pods_and_limits(self):
         for n in [3,4,7]:
             with tempfile.TemporaryDirectory() as tmp:

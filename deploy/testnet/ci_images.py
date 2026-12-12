@@ -2,6 +2,7 @@
 """Pull pinned Docker Hub images for CI, with a Google registry fallback."""
 
 import argparse
+from functools import partial
 from pathlib import Path
 import re
 import subprocess
@@ -18,18 +19,23 @@ PULL_DELAYS = (0, 2, 4, 8)
 PULL_TIMEOUT = 300
 
 
-def pull_pinned_image(image, *, run=subprocess.run, sleep=time.sleep, monotonic=time.monotonic):
-    """Pull a Docker Hub pin and return the exact reference available to Docker."""
+def pinned_image_refs(image):
+    """Return the Docker Hub pin and its digest-preserving mirror reference."""
     match = DOCKER_HUB_PIN.fullmatch(image)
     if not match:
         raise ValueError(f'expected a digest-pinned Docker Hub image, got {image!r}')
     repository, digest = match.groups()
     if '/' not in repository:
         repository = f'library/{repository}'
-    mirror = f'mirror.gcr.io/{repository}@{digest}'
+    return image, f'mirror.gcr.io/{repository}@{digest}'
+
+
+def pull_pinned_image(image, *, run=subprocess.run, sleep=time.sleep, monotonic=time.monotonic):
+    """Pull a Docker Hub pin and return the exact reference available to Docker."""
+    primary, mirror = pinned_image_refs(image)
 
     last_error = None
-    for ref in (image, mirror):
+    for ref in (primary, mirror):
         deadline = monotonic() + PULL_TIMEOUT
         for attempt, delay in enumerate(PULL_DELAYS, start=1):
             if deadline - monotonic() <= delay:
@@ -60,10 +66,23 @@ def build(dockerfile, tag, context):
     subprocess.run([*command, context], check=True)
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pull', metavar='IMAGE', help='print the resolved pinned image reference')
+    parser.add_argument('-f', '--file', type=Path)
+    parser.add_argument('-t', '--tag')
+    parser.add_argument('context', nargs='?')
+    args = parser.parse_args(argv)
+    build_args = (args.file, args.tag, args.context)
+    if args.pull is not None:
+        if any(arg is not None for arg in build_args):
+            parser.error('--pull cannot be combined with build arguments')
+        print(pull_pinned_image(args.pull, run=partial(subprocess.run, stdout=sys.stderr)))
+        return
+    if any(arg is None for arg in build_args):
+        parser.error('building requires --file, --tag and a context')
+    build(*build_args)
+
+
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=build.__doc__)
-    parser.add_argument('-f', '--file', type=Path, required=True)
-    parser.add_argument('-t', '--tag', required=True)
-    parser.add_argument('context')
-    args = parser.parse_args()
-    build(args.file, args.tag, args.context)
+    main()
