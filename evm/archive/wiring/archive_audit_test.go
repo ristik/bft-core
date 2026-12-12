@@ -19,23 +19,31 @@ import (
 )
 
 func TestArchiveAuditBatchesVerifiedReadback(t *testing.T) {
+	const records = 12
 	ctx := t.Context()
-	x := newTwoOfThree(t, 12, [3]bool{true, true, true}, [3]bool{})
-	require.NoError(t, x.worker.Advance(ctx, 12))
+	x := newTwoOfThree(t, records, [3]bool{true, true, true}, [3]bool{})
+	require.NoError(t, x.worker.Advance(ctx, records))
 	r := x.worker.replicaReader()
-	var exchanges atomic.Int64
-	r.host = latencyHost{EvidenceHost: x.sender, rtt: 20 * time.Millisecond, exchanges: &exchanges}
-	singleStart := time.Now()
-	require.NoError(t, x.worker.audit(ctx, r, nil))
-	singleTime, singleCount := time.Since(singleStart), exchanges.Swap(0)
-	batchStart := time.Now()
-	require.NoError(t, x.worker.audit(ctx, r, new(ReadBackCache)))
-	batchTime, batchCount := time.Since(batchStart), exchanges.Load()
-	// Each height needs two exact reads. The third may open before cancellation,
-	// and a canceled read can be checked once during the optional phase.
-	require.GreaterOrEqual(t, singleCount, int64(24))
-	require.LessOrEqual(t, singleCount, int64(48))
-	require.EqualValues(t, 6, batchCount)
+	// Retained holders can verify copies without becoming repair targets.
+	r.retained, r.replicas = r.replicas, nil
+	state := configuredprogress.ArchiveAuditProgress{End: records}
+	measure := func(cache *ReadBackCache) (time.Duration, int64) {
+		var exchanges atomic.Int64
+		r.host = latencyHost{EvidenceHost: x.sender, rtt: 20 * time.Millisecond, exchanges: &exchanges}
+		start := time.Now()
+		checked, _, err := x.worker.auditRecords(ctx, r, cache, state)
+		elapsed := time.Since(start)
+		require.NoError(t, err)
+		require.EqualValues(t, records, checked)
+		return elapsed, exchanges.Load()
+	}
+	singleTime, singleCount := measure(nil)
+	batchTime, batchCount := measure(new(ReadBackCache))
+	// Each height needs two exact reads and can start one more before cancellation.
+	// Each batch needs one chain read from each holder.
+	require.GreaterOrEqual(t, singleCount, int64(records*replicaCopies))
+	require.LessOrEqual(t, singleCount, int64(records*len(r.retained)))
+	require.EqualValues(t, ((records+archiveAuditBatch-1)/archiveAuditBatch)*len(r.retained), batchCount)
 	t.Logf("12 records at 20 ms RTT: single reads %s (%d exchanges), batches %s (%d exchanges)", singleTime, singleCount, batchTime, batchCount)
 }
 
