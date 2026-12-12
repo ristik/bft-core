@@ -202,7 +202,9 @@ func (db BoltDB) StageSuffixReplay(belowEpoch, below, toEpoch, to uint64, in []O
 	// between are the old epoch's outgoing tail, recorded with the run. The caller judged the crossing (JudgeReplayRange, with S_e and the
 	// anchor from the verified activation); the store refuses it unless the observer has accounted for the position it continues from.
 	first, last := in[0], in[len(in)-1]
-	crossing := belowEpoch+1 == toEpoch && first.ParentRound >= below
+	// Whether the run crosses is a matter of epochs alone: the anchor's round is not ordered against the old epoch's (a seal at or past the
+	// anchor's round makes the two epochs' rounds overlap).
+	crossing := belowEpoch+1 == toEpoch
 	if first.RootEpoch != toEpoch || last.RootEpoch != toEpoch || last.RootRound != to ||
 		(belowEpoch != toEpoch || first.ParentRound != below) && !crossing {
 		return 0, fmt.Errorf("%w: the set covers (%d,%d)..(%d,%d) after round %d, the range is (%d,%d]..(%d,%d)", ErrSuffixReplay,
@@ -211,7 +213,7 @@ func (db BoltDB) StageSuffixReplay(belowEpoch, below, toEpoch, to uint64, in []O
 	rec := &SuffixReplay{BelowEpoch: belowEpoch, Below: below, ToEpoch: toEpoch, To: to}
 	if crossing {
 		// the tail may be empty (the position is the old epoch's last round), but the position still has to be accounted for
-		rec.Tails = []UnverifiedReplay{{FromEpoch: belowEpoch, FromRound: below + 1, ToEpoch: belowEpoch, ToRound: first.ParentRound}}
+		rec.Tails = []UnverifiedReplay{OutgoingTail(belowEpoch, below, first.ParentRound+1)}
 	}
 	return db.stageObservations(rec, in)
 }
@@ -344,20 +346,72 @@ type UnverifiedReplay struct {
 // keyUnverifiedReplay is where the withheld range lives: one marker per store, replaced by a later, covering delivery.
 var keyUnverifiedReplay = []byte("vr/obs-unverified-window")
 
-// keyReplayFormat marks a store whose foreign replay (a staged set, a withheld range, a frozen tail) was judged by the certified-parent rules
-// (JudgeReplayRange). A store holding foreign replay without it was replayed by an older binary: what its observer consumed from that replay
-// (its cursor, its sources, its awaited witnesses) was never judged, so its VR duty is not reported complete, and no later replay may stamp
-// it (that would clear the classification and keep the unjudged state): such a follower is re-imported into a fresh store.
+// keyReplayFormat marks a store whose replay state this binary's rules wrote: a follower bound fresh by this binary, whose import and every
+// later reconstruction were judged by the certified-parent rules (JudgeReplayRange), or a store that held no replay state when this binary
+// first admitted foreign replay into it. A store holding foreign replay without it was replayed by an older binary: what its observer
+// consumed from that replay (its cursor, its sources, its awaited witnesses) was never judged, so it does not run, and no later replay may
+// stamp it (that would clear the classification and keep the unjudged state): such a follower is re-imported into a fresh store.
 var keyReplayFormat = []byte("vr/replay-format")
 
-const replayFormat = 3
+// replayFormat is the mark's value. Format 3 is not enough: binaries from #1597 on wrote it, among them one whose import bound a follower and
+// staged a whole archive without judging it, and one whose suffix staging stamped an existing follower without looking at its entry, cursor
+// or earlier sources. A format-3 store can therefore hold exactly the unjudged state the mark is meant to exclude. Format 4 is written only by
+// a binary that judges the whole history: at a follower's fresh binding, and at admission into a store with no older replay state.
+const replayFormat = 4
 
-// ErrLegacyReplay refuses foreign replay into a store an older binary already replayed into.
+// ErrLegacyReplay refuses a store an older binary replayed into or started from a checkpoint: foreign replay into it, and running it.
 var ErrLegacyReplay = errors.New("the store holds duty replay an older binary staged without certified parent links: re-import into a fresh store")
 
 func replayFormatMarked(meta *bbolt.Bucket) bool {
 	v := meta.Get(keyReplayFormat)
 	return len(v) == 1 && v[0] == replayFormat
+}
+
+// replayFormatTx is the store's replay format, judged from what it holds: nil when this binary's rules wrote every replay state the store
+// has, and ErrLegacyReplay when an older binary may have. A store is legacy when it carries
+//   - an observation queue entry under a round-only key, from before observations named their epoch (checked whatever the mark says, so a
+//     store an older binary queued into after this one marked it is refused too, and the observer, which refuses the key, never meets it);
+//   - a format mark of another version (format 3 included: see replayFormat);
+//   - foreign replay without the mark (a withheld range, a frozen tail, a suffix record, an unproved range);
+//   - a checkpoint follower's entry without the mark: every follower this binary binds is marked in the same write (markCheckpointFollowerTx),
+//     and an unmarked one was imported by an older binary, whose observer may have consumed archive replay that nothing judged - its queue,
+//     cursor and derived sources look the same as judged ones, and queue entries it staged have no QC to judge them by now.
+//
+// Testnet generations need no backward compatibility, so nothing here migrates: such a store is refused, and re-imported into a fresh one.
+// A store that never imported or reconstructed anything (a genesis-started root) has none of these and is not touched. Startup, admission
+// and the duty's legacy status all apply this one rule, so none of them accepts a store another refuses.
+func replayFormatTx(meta *bbolt.Bucket) error {
+	c := meta.Cursor()
+	for k, _ := c.Seek(keyObsPrefix); bytes.HasPrefix(k, keyObsPrefix); k, _ = c.Next() {
+		if len(k) == len(keyObsPrefix)+8 {
+			return fmt.Errorf("%w (an observation queued under a round-only key)", ErrLegacyReplay)
+		}
+	}
+	if v := meta.Get(keyReplayFormat); v != nil {
+		if !replayFormatMarked(meta) {
+			return fmt.Errorf("%w (replay format %x, this binary writes %d)", ErrLegacyReplay, v, replayFormat)
+		}
+		return nil
+	}
+	if foreignReplayHeld(meta) {
+		return fmt.Errorf("%w (foreign replay without a format mark)", ErrLegacyReplay)
+	}
+	if meta.Get(checkpointEntryKey) != nil {
+		return fmt.Errorf("%w (a checkpoint-started store without a replay format mark)", ErrLegacyReplay)
+	}
+	return nil
+}
+
+// CheckReplayFormat refuses a store an older binary replayed into or started from a checkpoint (replayFormatTx). A root runs no store it
+// refuses: the root node checks it before anything else reads the store, and the consensus manager again when it is built.
+func (db BoltDB) CheckReplayFormat() error {
+	return db.db.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return nil
+		}
+		return replayFormatTx(meta)
+	})
 }
 
 // foreignReplayHeld reports whether the store records foreign replay it can still recognize as such: a withheld range, a frozen tail, a
@@ -368,11 +422,11 @@ func foreignReplayHeld(meta *bbolt.Bucket) bool {
 		meta.Get(replayProofGapKey) != nil
 }
 
-// admitForeignReplay is the first step of every transaction that writes foreign replay: a legacy store (foreign replay without the mark)
-// is refused before anything is written, and any other store is marked in the same transaction.
+// admitForeignReplay is the first step of every transaction that writes foreign replay: a legacy store (replayFormatTx) is refused before
+// anything is written, and any other store is marked in the same transaction.
 func admitForeignReplay(meta *bbolt.Bucket) error {
-	if !replayFormatMarked(meta) && foreignReplayHeld(meta) {
-		return ErrLegacyReplay
+	if err := replayFormatTx(meta); err != nil {
+		return err
 	}
 	return meta.Put(keyReplayFormat, []byte{replayFormat})
 }
@@ -432,11 +486,11 @@ func (x *BoltDB) FrozenTails() (out []UnverifiedReplay, err error) {
 	return out, err
 }
 
-// ReplayLegacy reports whether the store holds foreign replay an older binary wrote (no format mark).
+// ReplayLegacy reports whether an older binary replayed into this store or started it from a checkpoint (replayFormatTx).
 func (x *BoltDB) ReplayLegacy() (legacy bool) {
 	_ = x.db.View(func(tx *bbolt.Tx) error {
 		if meta := tx.Bucket(bucketMetadata); meta != nil {
-			legacy = !replayFormatMarked(meta) && foreignReplayHeld(meta)
+			legacy = replayFormatTx(meta) != nil
 		}
 		return nil
 	})
@@ -519,7 +573,9 @@ func (x *BlockStore) MarkFrozenTail(u UnverifiedReplay) error {
 // ReplayStatus is the observer's backlog: what was staged, and what is still unacknowledged or could not be verified.
 type ReplayStatus struct {
 	Staged    bool   `json:"staged"`
+	FromEpoch uint64 `json:"fromEpoch,omitempty"`
 	From      uint64 `json:"fromRound,omitempty"`
+	ToEpoch   uint64 `json:"toEpoch,omitempty"`
 	To        uint64 `json:"toRound,omitempty"`
 	Remaining int    `json:"remaining"`
 	// Unverified are the ranges an archive delivered that could not be verified round by round: withheld, never staged.
@@ -541,7 +597,9 @@ func (x *BlockStore) ReplayStatus(max int) (ReplayStatus, error) {
 	status := ReplayStatus{}
 	pending, _, err := x.ObservationBacklog(max)
 	if err == nil && len(pending) > 0 {
-		status = ReplayStatus{Staged: true, From: pending[0].RootRound, To: pending[len(pending)-1].RootRound, Remaining: len(pending)}
+		front, tail := pending[0], pending[len(pending)-1]
+		status = ReplayStatus{Staged: true, FromEpoch: front.RootEpoch, From: front.RootRound, ToEpoch: tail.RootEpoch, To: tail.RootRound,
+			Remaining: len(pending)}
 	}
 	// A withheld range is outstanding whether or not anything is staged: it is history this observer has not been given, and the duty that
 	// reads the backlog must not call itself reconstructed over it.
@@ -705,9 +763,8 @@ func JudgeReplayRange(set []ObservationInput, verify func(*rctypes.QuorumCert) e
 			return nil, nil, err
 		}
 		// the range crosses from Below straight into the next epoch: the rest of Below's epoch is its tail, from the trusted bounds
-		if next := rng.Starts[first.RootEpoch]; b.Round+1 < next {
-			gaps = append(gaps, ReplayGap{UnverifiedReplay: UnverifiedReplay{FromEpoch: b.Epoch, FromRound: b.Round + 1, ToEpoch: b.Epoch, ToRound: next - 1},
-				After: ObservationID{Epoch: b.Epoch, Round: b.Round}})
+		if tail := OutgoingTail(b.Epoch, b.Round, rng.Starts[first.RootEpoch]); !tail.Empty() {
+			gaps = append(gaps, ReplayGap{UnverifiedReplay: tail, After: ObservationID{Epoch: b.Epoch, Round: b.Round}})
 		}
 	}
 	// segment by segment: the part up to the epoch's committed end is accepted when it contains that end; the rest of an old epoch is a gap
@@ -740,13 +797,38 @@ func JudgeReplayRange(set []ObservationInput, verify func(*rctypes.QuorumCert) e
 				return nil, nil, fmt.Errorf("%w: observation (%d,%d) is after the range's end, round %d", ErrReplayBounds, epoch, set[cut].RootRound, end.Round)
 			}
 		} else {
-			// the outgoing tail, from the trusted bounds: after the end, before the next epoch's anchor (which the entry rule required)
-			gaps = append(gaps, ReplayGap{UnverifiedReplay: UnverifiedReplay{FromEpoch: epoch, FromRound: end.Round + 1, ToEpoch: epoch,
-				ToRound: rng.Starts[epoch+1] - 1, Count: hi - cut}, After: ObservationID{Epoch: epoch, Round: end.Round}})
+			// the outgoing tail, from the trusted bounds: after the end, through the next epoch's anchor round (which the entry rule required)
+			// or the epoch's last observation in the set, whichever is later - the two epochs' rounds are not ordered
+			tail := OutgoingTail(epoch, end.Round, rng.Starts[epoch+1])
+			if hi > cut {
+				tail.ToRound = max(tail.ToRound, set[hi-1].RootRound)
+			}
+			tail.Count = hi - cut
+			if !tail.Empty() {
+				gaps = append(gaps, ReplayGap{UnverifiedReplay: tail, After: ObservationID{Epoch: epoch, Round: end.Round}})
+			}
 		}
 		lo = hi
 	}
 	return accepted, gaps, nil
+}
+
+// OutgoingTail is the outgoing tail of an old epoch after the position (epoch, after) a crossing continues from, into an epoch that starts at
+// round next: the epoch's rounds from after+1 through the next epoch's anchor round next-1. The anchor is a position of the next epoch, so its
+// round is not ordered against the old epoch's: when the old epoch's sealed end lies at or past it (the 2-chain that seals the handoff lagged
+// its fixed activation), the tail names no round of its own, and it is empty (ToRound = after) - the position still has to be accounted for.
+func OutgoingTail(epoch, after, next uint64) UnverifiedReplay {
+	to := after
+	if next > 0 {
+		to = max(after, next-1)
+	}
+	return UnverifiedReplay{FromEpoch: epoch, FromRound: after + 1, ToEpoch: epoch, ToRound: to}
+}
+
+// Empty reports whether a tail names no round: its position was the old epoch's last one before the next epoch's anchor round, or at or
+// past it.
+func (u UnverifiedReplay) Empty() bool {
+	return u.ToEpoch == u.FromEpoch && u.ToRound < u.FromRound
 }
 
 // enteredAtAnchor is the entry rule: the first observation of an epoch is the child of the epoch's anchor, the slot (start-1) its tree is

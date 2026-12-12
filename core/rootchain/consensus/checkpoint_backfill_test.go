@@ -138,7 +138,8 @@ func drainObservationsRecording(t *testing.T, cm *ConsensusManager) (stop func()
 			}
 		}
 	}()
-	return func() { close(stopCh); <-done }, func() []storage.ObservationID {
+	var once sync.Once
+	return func() { once.Do(func() { close(stopCh); <-done }) }, func() []storage.ObservationID {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]storage.ObservationID(nil), seen...)
@@ -155,6 +156,16 @@ type backfillRun struct {
 	signed    *atomic.Bool
 	h         uint64
 	stopDrain func()
+}
+
+// jumpedFrom is the round the follower's first jump stood at: the last block it executed before rounds were installed over it. It is the
+// import's position unless the follower executed the first blocks after it in order before it fell behind, which a loaded machine can make it do.
+func (run *backfillRun) jumpedFrom(t *testing.T) uint64 {
+	t.Helper()
+	gap := run.follower.cm.blockStore().CheckpointReplayGap()
+	require.NotNil(t, gap, "the follower jumped")
+	require.GreaterOrEqual(t, gap.Below, run.h, "the jump stands at or above the import's position")
+	return gap.Below
 }
 
 // openBackfillFollower imports a boundary into a checkpoint follower of the running cluster, cuts it off from its peers and starts it.
@@ -251,9 +262,9 @@ func TestCheckpointFollowerBackfillsTheRoundsAJumpSkipped(t *testing.T) {
 	st := run.follower.cm.CheckpointStatus()
 	require.Less(t, st.ContiguousRound, st.Round, "the head was installed over rounds the follower did not execute")
 	require.GreaterOrEqual(t, st.RecoveryJumps, uint64(1))
-	require.Equal(t, run.h, st.ContiguousRound, "the contiguous round still stops at the jump")
+	require.Equal(t, run.jumpedFrom(t), st.ContiguousRound, "the contiguous round still stops at the jump")
 	require.Equal(t, "complete", st.Backfill.State)
-	require.Equal(t, uint64(run.h+1), st.Backfill.From, "the range starts at the round after the last block the follower executed")
+	require.Equal(t, run.jumpedFrom(t)+1, st.Backfill.From, "the range starts at the round after the last block the follower executed")
 	require.LessOrEqual(t, st.Backfill.To, st.Round, "it ends at the last head a jump installed, at or below where the follower now stands")
 	require.Equal(t, st.Backfill.To, st.Backfill.Replayed)
 	require.Equal(t, st.Backfill.To, st.Backfill.Consumed, "every reconstructed round was consumed in order")
@@ -316,10 +327,10 @@ func TestCheckpointFollowerRetriesTheRoundsAFailedAttemptOwed(t *testing.T) {
 	}, 60*time.Second, 20*time.Millisecond, "the range the failed attempt owed is reconstructed and consumed")
 	st := run.follower.cm.CheckpointStatus()
 	require.Empty(t, st.BackfillAttempt)
-	require.Equal(t, run.h+1, st.Backfill.From, "the reconstruction still starts at the first unexecuted round")
+	require.Equal(t, run.jumpedFrom(t)+1, st.Backfill.From, "the reconstruction still starts at the first unexecuted round")
 	// The rounds the failed attempt owed were answered from certificates on the retry, and the record no longer stops below them: the range
 	// the follower owes is the whole gap again, reconstructed to the head the last jump installed.
-	require.Equal(t, run.h+1, st.Backfill.From, "the reconstruction still starts at the first unexecuted round")
+	require.Equal(t, run.jumpedFrom(t)+1, st.Backfill.From, "the reconstruction still starts at the first unexecuted round")
 	require.GreaterOrEqual(t, st.Backfill.To, failed.Backfill.To, "the record reached the head the failed attempt installed")
 	require.EqualValues(t, st.Backfill.To, st.Backfill.Replayed)
 
@@ -353,7 +364,7 @@ func TestCheckpointFollowerRetriesAGapNoAttemptCouldReconstruct(t *testing.T) {
 		return st.BackfillAttempt != "" && st.Backfill != nil && st.Backfill.To > run.h+1
 	}, 60*time.Second, 20*time.Millisecond, "the first attempt fails and the head is installed anyway")
 	gapFrom := run.follower.cm.CheckpointStatus().Backfill.From
-	require.Equal(t, run.h+1, gapFrom, "the gap starts at the round after the last block the follower executed")
+	require.Equal(t, run.jumpedFrom(t)+1, gapFrom, "the gap starts at the round after the last block the follower executed")
 	require.Zero(t, run.follower.cm.CheckpointStatus().Backfill.Replayed, "a failed first attempt records nothing")
 
 	// The chain keeps committing and the follower keeps installing heads above a gap nothing has reconstructed.
@@ -401,7 +412,7 @@ func TestCheckpointFollowerPagesAGapDeeperThanOneReplay(t *testing.T) {
 		return st.Backfill != nil && st.Backfill.Complete() && st.Backfill.Replayed == st.Backfill.To
 	}, 120*time.Second, 20*time.Millisecond, "the gap is reconstructed in chunks and consumed")
 	st := run.follower.cm.CheckpointStatus()
-	require.Equal(t, run.h+1, st.Backfill.From, "the first chunk starts at the gap's first unexecuted round")
+	require.Equal(t, run.jumpedFrom(t)+1, st.Backfill.From, "the first chunk starts at the gap's first unexecuted round")
 	require.Greater(t, st.Backfill.To-st.Backfill.From+1, uint64(6), "the gap is deeper than a couple of chunks")
 
 	// Every request covered at most one chunk, and each attempt's chunks ran on from the one before: the range was never requested as a whole.
@@ -418,7 +429,7 @@ func TestCheckpointFollowerPagesAGapDeeperThanOneReplay(t *testing.T) {
 	for _, ask := range served {
 		lowest = min(lowest, ask.from)
 	}
-	require.Equal(t, run.h+1, lowest, "the range was requested down to the gap's first unexecuted round")
+	require.Equal(t, run.jumpedFrom(t)+1, lowest, "the range was requested down to the gap's first unexecuted round")
 
 	// The store holds the whole range, round by round, and the record says it covers it.
 	history, err := run.follower.cm.blockStore().ObservationHistory(1, st.Backfill.From, st.Epoch, st.Backfill.To, storage.MaxReplayInputs)
@@ -746,7 +757,7 @@ func TestCheckpointFollowerBacksOffAnUnavailableSource(t *testing.T) {
 
 	st := run.follower.cm.CheckpointStatus()
 	require.Equal(t, "pending", st.Backfill.State, "nothing was reconstructed")
-	require.EqualValues(t, run.h+1, st.Backfill.From)
+	require.EqualValues(t, run.jumpedFrom(t)+1, st.Backfill.From)
 	require.Zero(t, st.Backfill.Replayed)
 	require.NotEmpty(t, st.BackfillAttempt)
 	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
@@ -777,7 +788,7 @@ func TestCheckpointFollowerReportsTheGapWhenNoSourceCanProveIt(t *testing.T) {
 			st := run.follower.cm.CheckpointStatus()
 			require.NotNil(t, st.Backfill)
 			require.Equal(t, "pending", st.Backfill.State, "nothing was reconstructed")
-			require.EqualValues(t, run.h+1, st.Backfill.From)
+			require.EqualValues(t, run.jumpedFrom(t)+1, st.Backfill.From)
 			require.Greater(t, st.Backfill.To, run.h+1, "the gap names the head the jump installed")
 			require.LessOrEqual(t, st.Backfill.To, st.Round)
 			require.Zero(t, st.Backfill.Replayed)
@@ -1202,7 +1213,7 @@ func TestCheckpointFollowerReconstructsAGapAcrossAnEpochSwitch(t *testing.T) {
 
 	st := run.follower.cm.CheckpointStatus()
 	require.EqualValues(t, 3, st.Epoch)
-	require.Equal(t, run.h+1, st.Backfill.From, "the range starts in epoch 2, at the round after the last block the follower executed")
+	require.Equal(t, run.jumpedFrom(t)+1, st.Backfill.From, "the range starts in epoch 2, at the round after the last block the follower executed")
 	require.Greater(t, st.Backfill.To, crossing.anchor, "and ends in epoch 3")
 	require.Empty(t, st.BackfillAttempt)
 	require.Nil(t, vrDutyOf(t, run.follower.cm).Missing)
@@ -1267,7 +1278,7 @@ func TestCheckpointFollowerKeepsAGapAcrossAnUnverifiedActivationOutstanding(t *t
 	duty := vrDutyOf(t, cm)
 	require.Equal(t, storage.DutyBackfilling, duty.State, "the VR duty stays outstanding: %s", duty.Detail)
 	require.NotNil(t, duty.Missing)
-	require.Equal(t, run.h+1, duty.Missing.From)
+	require.Equal(t, run.jumpedFrom(t)+1, duty.Missing.From)
 	require.False(t, st.Backfill.Complete())
 	require.Empty(t, source.asks(), "nothing of the range was asked for: no part of it has an authenticated end")
 	replay, err := cm.blockStore().SuffixReplay()
