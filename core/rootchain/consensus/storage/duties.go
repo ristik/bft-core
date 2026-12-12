@@ -92,9 +92,8 @@ type Duties struct {
 	Duties       []DutyStatus
 }
 
-// RecordsBackfillBudget bounds the records one derivation replays. A source log longer than this is reported as backfilling with the range
-// that is still unaccounted for: the caller may derive again (the pages it already verified are the store's) or keep following.
-const RecordsBackfillBudget = 4096
+// recordDutyPageSize bounds each read of the record log.
+const recordDutyPageSize = 4096
 
 // CustodyKey is one custody identity generation: the (id, generation) key of a retirement marker and of its exposure chain. Holder is the
 // holder scope of a validator-registry generation (0 for a custody-scoped retirement, and for every pre-VR state).
@@ -257,21 +256,21 @@ type VRSource struct {
 // record log's missing pages are read into the report, never written (the store's records are the importer's verified prefix). custody may
 // be nil, and a generation that projects no source state at all reports each duty as reconstructed with the reason.
 func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, error) {
-	// One read of the committed root: the report's position is that block's (epoch, round). The control state's epoch is not it - the
-	// rounds of two epochs overlap when an old epoch's suffix runs at or past the next epoch's anchor, so the round needs the block's own epoch.
-	root := x.tree().Root()
-	report := Duties{Epoch: root.BlockData.Epoch, Round: root.BlockData.Round}
-	if root.ShardState.Control == nil {
+	return x.dutiesAt(x.tree().Root(), custody, vr)
+}
+
+func (x *BlockStore) dutiesAt(root *ExecutedBlock, custody *CustodyFacts, vr *VRObservation) (Duties, error) {
+	// Use the block's epoch: the old epoch's suffix can reach or pass the next epoch's anchor round.
+	control, round := committedControl(root)
+	report := Duties{Epoch: root.BlockData.Epoch, Round: round}
+	if control == nil {
 		return report, nil
 	}
-	controlCopy := *root.ShardState.Control
-	control := &controlCopy
-	page, err := x.Records(0, RecordsBackfillBudget)
+	records, err := x.recordsDuty(control.Pos)
 	if err != nil {
 		return report, fmt.Errorf("reading the record log: %w", err)
 	}
-	records := RecordsDuty(control.Pos, page)
-	head, _, headKnown := x.CertifiedEVMHead(control.FrozenParent)
+	head, _, headKnown := x.certifiedEVMHead(root, control.FrozenParent)
 	if vr == nil {
 		// Without the observer's own inputs nothing beyond the committed state is established, and the VR duty says so rather than assuming
 		// an open intent's source.
@@ -298,7 +297,10 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 // It reads the store's committed head, not a scanned round: a follower reports the highest verified QC, which can be ahead of the block it
 // last committed, and that round is not in its tree.
 func (x *BlockStore) CertifiedEVMHead(frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
-	committed := x.tree().Root()
+	return x.certifiedEVMHead(x.tree().Root(), frozenParent)
+}
+
+func (x *BlockStore) certifiedEVMHead(committed *ExecutedBlock, frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
 	if committed == nil {
 		return stateRoot, blockHash, false
 	}
@@ -357,23 +359,41 @@ func certifiedEVMShard(state map[types.PartitionShardID]*ShardInfo, configs map[
 	return key, true
 }
 
-// recordsDuty replays the retained record prefix against the committed source state. The state is authenticated by the control digest; the
-// prefix is verified link by link, page by page, up to the budget. Nothing is written: a short prefix is a range to fetch, and a prefix that
-// does not verify is a refusal, never a silent zero.
+// RecordsDuty verifies an already collected record prefix against the committed source state.
 func RecordsDuty(pos []byte, page []rootrecords.Record) DutyStatus {
+	src, status := recordDutyInput(pos)
+	if status.State != "" {
+		return status
+	}
+	if uint64(len(page)) > src.Count {
+		status.State = DutyMissing
+		status.Detail = fmt.Sprintf("the store holds %d records of a state that commits %d", len(page), src.Count)
+		return status
+	}
+	if err := rootrecords.VerifyAfter(nil, page); err != nil {
+		return badRecordPage(status, err)
+	}
+	var tip [32]byte
+	if len(page) != 0 {
+		tip = page[len(page)-1].ID
+	}
+	return recordDutyProgress(src, status, uint64(len(page)), tip)
+}
+
+func recordDutyInput(pos []byte) (rootrecords.State, DutyStatus) {
 	status := DutyStatus{Kind: DutyRecords}
 	if len(pos) == 0 {
 		// A generation that does not project records (a pre-P85 chain) owes no such duty: this is a fact of the configuration, not a gap.
 		status.State, status.Detail = DutyReconstructed, "the generation projects no P85 source state"
-		return status
+		return rootrecords.State{}, status
 	}
 	src, err := rootrecords.DecodeState(pos)
 	if err != nil {
 		status.State = DutyMissing
 		status.Detail = fmt.Sprintf("the committed source state does not decode: %v", err)
-		return status
+		return src, status
 	}
-	work := map[string]uint64{
+	status.Work = map[string]uint64{
 		"records":           src.Count,
 		"pendingAcks":       uint64(len(src.Pending)),
 		"closures":          uint64(len(src.Awaiting)),
@@ -381,33 +401,74 @@ func RecordsDuty(pos []byte, page []rootrecords.Record) DutyStatus {
 		"holderRetirements": uint64(len(src.HolderRetired)),
 		"resolvedElections": uint64(len(src.Resolved)),
 	}
-	status.Work = work
-	if uint64(len(page)) > src.Count {
-		status.State = DutyMissing
-		status.Detail = fmt.Sprintf("the store holds %d records of a state that commits %d", len(page), src.Count)
-		return status
-	}
-	// The prefix must verify link by link against the state: the state is what a reader of the log authenticates against, and a record
-	// whose kind or payload the state's rules do not allow is a refusal, not a zero.
-	if err := rootrecords.VerifyAfter(nil, page); err != nil {
-		status.State = DutyMissing
-		status.Detail = fmt.Sprintf("the retained prefix does not verify: %v", err)
-		return status
-	}
-	if uint64(len(page)) < src.Count {
+	return src, status
+}
+
+func badRecordPage(status DutyStatus, err error) DutyStatus {
+	status.State = DutyMissing
+	status.Detail = fmt.Sprintf("the retained prefix does not verify: %v", err)
+	return status
+}
+
+func recordDutyProgress(src rootrecords.State, status DutyStatus, count uint64, tip [32]byte) DutyStatus {
+	if count < src.Count {
 		status.State = DutyBackfilling
-		status.Missing = &DutyRange{From: uint64(len(page)), To: src.Count - 1}
-		status.Detail = fmt.Sprintf("the retained prefix ends at %d of %d records", len(page), src.Count)
+		status.Missing = &DutyRange{From: count, To: src.Count - 1}
+		status.Detail = fmt.Sprintf("the retained prefix ends at %d of %d records", count, src.Count)
 		return status
 	}
-	if n := len(page); n > 0 && page[n-1].ID != src.Tip {
+	if tip != src.Tip {
 		status.State = DutyMissing
-		status.Detail = fmt.Sprintf("the prefix ends at %x, the state commits %x", page[n-1].ID, src.Tip)
+		status.Detail = fmt.Sprintf("the prefix ends at %x, the state commits %x", tip, src.Tip)
 		return status
 	}
 	status.State = DutyReconstructed
 	status.Detail = fmt.Sprintf("%d records, tip %x", src.Count, src.Tip)
 	return status
+}
+
+// recordsDuty verifies the append-only log a page at a time. Cached links let a later derivation start at the first unread record.
+// Only a prefix that reaches the count and tip of this committed state completes the duty.
+func (x *BlockStore) recordsDuty(pos []byte) (DutyStatus, error) {
+	src, status := recordDutyInput(pos)
+	if status.State != "" {
+		return status, nil
+	}
+	var next uint64
+	var tip [32]byte
+	prev := x.recordDutyTip.Load()
+	if prev != nil && prev.Index < src.Count {
+		next, tip = prev.Index+1, prev.ID
+	} else {
+		// A status read may still hold an older snapshot. Verify that prefix without replacing newer progress.
+		prev = nil
+	}
+	for next < src.Count {
+		want := int(min(src.Count-next, recordDutyPageSize))
+		page, err := x.Records(next, want)
+		if err != nil {
+			return status, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		if len(page) > want {
+			return badRecordPage(status, fmt.Errorf("received %d records for a request of %d", len(page), want)), nil
+		}
+		if err := rootrecords.VerifyAfter(prev, page); err != nil {
+			return badRecordPage(status, err), nil
+		}
+		last := page[len(page)-1]
+		last.Data = nil // VerifyAfter only needs the index, ID and anchors of the previous record.
+		prev = &last
+		next, tip = last.Index+1, last.ID
+		for current := x.recordDutyTip.Load(); current == nil || current.Index < last.Index; current = x.recordDutyTip.Load() {
+			if x.recordDutyTip.CompareAndSwap(current, prev) {
+				break
+			}
+		}
+	}
+	return recordDutyProgress(src, status, next, tip), nil
 }
 
 // VRDuty decodes the root's validator-registry state and reconciles it against what the observer has actually established: the acknowledged

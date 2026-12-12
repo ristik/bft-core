@@ -33,11 +33,13 @@ type (
 		profile       uint64
 		genesis       GenesisPins
 		handoffAuth   handoffAuthority
+		controlMu     sync.RWMutex  // protects reads and updates of pos and the published handoff authority
 		pos           *PosServices  // the P85 control executor's collaborators; nil refuses every control
 		prefixSource  RecordFetcher // where a checkpoint's missing source-log prefix is fetched from
 		lock          sync.RWMutex
-		rootID        atomic.Pointer[committedRootID] // the identity of the last committed root block read, computed once per root
-		leaders       LeaderInputs                    // the epoch policy and committee the leader-state leaf is derived from (#886)
+		rootID        atomic.Pointer[committedRootID]    // the identity of the last committed root block read, computed once per root
+		recordDutyTip atomic.Pointer[rootrecords.Record] // last verified link of this store's append-only record log
+		leaders       LeaderInputs                       // the epoch policy and committee the leader-state leaf is derived from (#886)
 		log           *slog.Logger
 		utbBinding    UTBBinding   // nil unless the deployment has a UTB epoch; checked before a certificate is applied
 		utbRetain     UTBRetention // likewise; makes the endorsed entry durable before the certificate is applied
@@ -260,9 +262,7 @@ func (x *BlockStore) IsChangeInProgress(branch uint64, partition types.Partition
 // ClosureControls are the CloseLiability controls a block proposed at round on the parent round's state must carry: one for every epoch
 // whose closure is outstanding after that block's own ordinary-round effect, oldest first. A chain without the closure duty needs none.
 func (x *BlockStore) ClosureControls(parentRound, epoch, round uint64) ([]rctypes.PosControl, error) {
-	x.lock.RLock()
-	svc := x.pos
-	x.lock.RUnlock()
+	svc := x.PosServices()
 	if x.profile != ProfileHandoff {
 		return nil, nil
 	}
@@ -459,9 +459,7 @@ func (x *BlockStore) TrialExecute(block *rctypes.BlockData, verifier IRChangeReq
 	if err != nil {
 		return fmt.Errorf("trial: parent round %d: %w", block.GetParentRound(), err)
 	}
-	x.lock.RLock()
-	svc := x.pos
-	x.lock.RUnlock()
+	svc := x.PosServices()
 	_, err = parent.extendWithAuthority(block, verifier, x.orchestration, x.hash, x.log, x.handoffAuth, x, svc, x.leaders)
 	return err
 }
@@ -514,16 +512,16 @@ func (x *BlockStore) HasWitness(hash [32]byte) bool {
 // PosServices returns the installed control collaborators, nil when there are none. A store built by recovery inherits them from the one
 // it replaces.
 func (x *BlockStore) PosServices() *PosServices {
-	x.lock.RLock()
-	defer x.lock.RUnlock()
+	x.controlMu.RLock()
+	defer x.controlMu.RUnlock()
 	return x.pos
 }
 
 // SetPosServices installs the collaborators the P85 control executor verifies controls with. It must be set before the store executes a
 // block that carries a control.
 func (x *BlockStore) SetPosServices(s *PosServices) {
-	x.lock.Lock()
-	defer x.lock.Unlock()
+	x.controlMu.Lock()
+	defer x.controlMu.Unlock()
 	x.pos = s
 }
 
@@ -759,7 +757,7 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 		}
 	}
 	// Extend state from parent block
-	exeBlock, err := parentBlock.extendWithAuthority(block, verifier, x.orchestration, x.hash, x.log, x.handoffAuth, x, x.pos, x.leaders)
+	exeBlock, err := parentBlock.extendWithAuthority(block, verifier, x.orchestration, x.hash, x.log, x.handoffAuth, x, x.PosServices(), x.leaders)
 	if err != nil {
 		return nil, fmt.Errorf("error processing block round %v, %w", block.Round, err)
 	}
@@ -847,7 +845,10 @@ func (x *BlockStore) CommittedPosition() (epoch, round uint64) {
 // CommittedControl is a copy of the latest committed block's control state and that block's round (nil without one): a cheap read for a
 // policy that only looks, such as the automatic exact recovery's poll. Its slices are shared with the committed block and must not be modified.
 func (x *BlockStore) CommittedControl() (*handoffstate.ControlState, uint64) {
-	root := x.tree().Root()
+	return committedControl(x.tree().Root())
+}
+
+func committedControl(root *ExecutedBlock) (*handoffstate.ControlState, uint64) {
 	if root.ShardState.Control == nil {
 		return nil, root.BlockData.Round
 	}
@@ -983,7 +984,13 @@ func (x *BlockStore) committedID(root *ExecutedBlock) ([]byte, error) {
 	return bytes.Clone(id), nil
 }
 
+// GetState reads the live tree for recovery and consensus operations.
 func (x *BlockStore) GetState() (*abdrc.StateMsg, error) {
+	return x.tree().recoveryState()
+}
+
+// GetStatusState reads the published state for operator status endpoints.
+func (x *BlockStore) GetStatusState() (*abdrc.StateMsg, error) {
 	return x.tree().CurrentState()
 }
 

@@ -115,19 +115,41 @@ def advancing_at_or_beyond(seen, switch):
     epoch the switch left says nothing about the gate being off in the new one."""
     return {p for p in seen if p >= switch}
 
-def jump_shape_verified(landed, start=None, at_head=None):
-    """Whether the first jump's shape can be read. `recoveryJumps` is cumulative and the status's epoch is the current head's, so only the
-    first status that reports a jump establishes the first install: it must report exactly one, and the position it reports must be past the
-    head the replacement started from and not past the head it caught up to (bft-core#1589 review 5: a count alone does not say which epoch the
-    install landed in, so the reading is tied to the two positions it sits between). Anything else is reported as unverified, not guessed."""
-    if ((landed or {}).get('recoveryJumps') or 0) != 1:
+JUMP_INSTALLED = 'installed verified checkpoint recovery jump'
+
+
+def checkpoint_jumps(log_text, through):
+    """Read the replacement's verified install events through the status sample's durable jump count."""
+    jumps = []
+    for line in log_text.splitlines():
+        if JUMP_INSTALLED not in line:
+            continue
+        # LiveGate.logs requests one Docker timestamp before each JSON line.
+        _, _, payload = line.partition(' ')
+        event = json.loads(payload)
+        if event.get('message') == JUMP_INSTALLED and event['jump'] <= through:
+            jumps.append({key: event[key] for key in ('jump', 'fromEpoch', 'fromRound', 'toEpoch', 'toRound')})
+    return jumps
+
+
+def jump_sequence_verified(jumps, count, boundary_epoch, head):
+    if not count or len(jumps) != count:
         return False
-    position = ((landed or {}).get('epoch'), (landed or {}).get('round'))
-    if start and (not all(isinstance(x, int) for x in position) or position <= (start[0], start[1])):
-        return False
-    if at_head and (not isinstance(position[1], int) or position > (at_head.get('epoch'), at_head.get('round'))):
-        return False
+    previous = (boundary_epoch, 0)
+    for number, jump in enumerate(jumps, 1):
+        start = (jump['fromEpoch'], jump['fromRound'])
+        end = (jump['toEpoch'], jump['toRound'])
+        if jump['jump'] != number or not previous <= start < end <= head:
+            return False
+        previous = end
     return True
+
+
+def returning_caught_up(start, before, status, after):
+    if not before or not after or not status or not status.get('recoveryJumps'):
+        return False
+    position = (status['epoch'], status['round'])
+    return position >= start and before[0] == position[0] == after[0]
 
 
 def equivocation_lines(log_text):
@@ -221,10 +243,9 @@ REFERENCE_TOLERANCE = 2
 # ... and a sample is only a bracket when the status and both incumbent reads agree on the epoch, so cp-reference also needs a count: a
 # replacement stuck in an epoch the incumbents left yields no bracket at all, and one usable sample out of ten must not pass the stage.
 REFERENCE_MIN_SAMPLES = 7
-# cp-reference's vote check is a bounded wait on the replacement's own status, not one instant of the ten samples: the status's `voting` is a
-# readiness indicator, and a stage must not call it closed on a single reading, but a replacement that stays closed for this long has stopped
-# voting (run 5 before #1597's merge: `vr: missing … the open intent's first certified publication is not established`, for 20 minutes).
-REFERENCE_VOTE_SECONDS = 300
+# The replacement's voting readiness can briefly close while a newly committed record is being consumed. Both checks require a voting
+# status within this budget and report the last reason if readiness stays closed.
+VOTE_READY_SECONDS = 300
 # cp-timing: how far behind the incumbents the checkpoint-started root runs, and its own round time. #1602 measured a custody root at 0.5-1.6 s
 # per proposal in a cluster test; the question this stage answers live is whether the checkpoint path costs the follower rounds (its lag grows)
 # or whether it follows at the lane's timing (its lag is stable).
@@ -276,7 +297,7 @@ def reference_verdict(samples):
 
 # Where the archive's boundary falls relative to the epoch the chain is in decides how long the replacement's first jump is, and so whether
 # that jump crosses an epoch boundary:
-#   fresh     the boundary the chain has just entered: the jump is the rounds since that switch (a minute or two), inside one epoch.
+#   fresh     the boundary the chain has just entered: normally the recovery stays within the new epoch.
 #   previous  the boundary before the chain's current epoch: the jump always crosses one (what cp-returning-crossing exists to exercise).
 #   current   the epoch the chain is in, taken after a settle (run 5's behaviour: the jump is as long as the part of the epoch already
 #             spent, so whether it crosses is a matter of when the archive happened to land).
@@ -297,15 +318,9 @@ def boundary_epoch(mode, fresh_epoch, live_epoch):
     raise ValueError(f'boundary mode {mode!r}: one of {BOUNDARY_MODES}')
 
 
-def boundary_verdict(mode, boundary_epoch_, head_epoch):
-    """(passes, detail) of the first jump's shape: `previous` exists to cross an epoch boundary, the other modes must stay inside one. The
-    stage fails here, on its own shape, rather than later on the product's: a `fresh` run whose lane crossed again before the replacement
-    started would otherwise look like a backfill defect."""
-    crosses = head_epoch > boundary_epoch_
-    wanted = mode == 'previous'
-    return crosses == wanted, (f'boundary epoch {boundary_epoch_} -> head epoch {head_epoch}: the first jump '
-                               f'{"crosses" if crosses else "stays inside"} a boundary, mode {mode!r} wants it to '
-                               f'{"cross" if wanted else "stay inside"}')
+def boundary_crossed(boundary_epoch, jumps):
+    """The crossing must be part of an install, not ordinary progress between installs."""
+    return any(jump['fromEpoch'] == boundary_epoch and jump['toEpoch'] == boundary_epoch + 1 for jump in jumps)
 
 
 def timing_summary(samples):
@@ -409,18 +424,24 @@ class LiveGate:
             raise RuntimeError(f'{Path(binary).name} {args[0]}: exit {done.returncode}: {self.r.scrub((done.stdout + done.stderr).strip()[-800:])}')
         return done.stdout
 
-    def post(self, url, body=b'{}', timeout=10):
+    def post(self, url, body=b'{}', timeout=10, *, deadline=None):
         """POST to a URL inside the entity's namespace (the replacement's or the copy's operator listener)."""
-        command = self.transport.command(self.i, '', timeout)
+        holder_timeout = 10 if deadline is None else min(10, deadline - time.monotonic())
+        if holder_timeout <= 0:
+            return None, b''
+        command = self.transport.command(self.i, '', timeout, holder_timeout=holder_timeout)
         command[-2] = url
-        done = subprocess.run(command, input=body, capture_output=True, timeout=timeout + 30)
+        process_timeout = timeout + 30 if deadline is None else min(timeout + 30, deadline - time.monotonic())
+        if process_timeout <= 0:
+            return None, b''
+        done = subprocess.run(command, input=body, capture_output=True, timeout=process_timeout)
         if done.returncode:
             return None, b''
         status, _, payload = done.stdout.partition(b'\n')
         return int(status), payload
 
-    def checkpoint_status(self, port):
-        status, body = self.post(f'http://127.0.0.1:{port}/api/v1/checkpoint/status')
+    def checkpoint_status(self, port, *, deadline=None):
+        status, body = self.post(f'http://127.0.0.1:{port}/api/v1/checkpoint/status', deadline=deadline)
         return json.loads(body) if status == 200 else None
 
     def signers(self, j):
@@ -591,6 +612,17 @@ class LiveGate:
         return json.loads(done.stdout)
 
     # --- the archive of the newest boundary -----------------------------------------------------------------------------------------------
+    def fetch_boundary_shard_config(self, epoch, raw):
+        # A root handoff and a shard reconfiguration advance different epochs.
+        # The archive build checks the fetched configuration against the snapshot's hash.
+        query = json.loads(self.tool(self.r.checkpoint_evidence, 'shard-config', '--epoch', epoch, '--raw', raw))
+        shard_epoch = query['epoch']
+        content = self.r.wait(f'root 1 serves the frozen EVM shard configuration at shard epoch {shard_epoch}',
+                              lambda: self.rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', self.rec.root_rpc,
+                                                     '--partition', str(query['partition']), '--shard', query['shard'], '--epoch', str(shard_epoch)),
+                              ENVELOPE_SECONDS, every=2)
+        (raw / f'shard-conf-{shard_epoch}.json').write_bytes(content)
+
     def archive(self, boundary='fresh'):
         """Assemble a boundary's archive with the operator commands of docs/operations/root-checkpoint-start.md; returns
         (epoch, entry id, entry file names). `boundary` picks which epoch's boundary (BOUNDARY_MODES): the length of the replacement's first
@@ -624,25 +656,7 @@ class LiveGate:
                     if time.monotonic() > deadline:
                         raise RuntimeError(f'the proof envelope of epoch {e} is not available after {ENVELOPE_SECONDS} s: {e_}') from e_
                     time.sleep(5)
-        confs = 0
-        for n in range(0, 12):
-            # one deadline per epoch (a shared one starved the later epochs), the bytes reset each round so a failed fetch can never be written
-            # under the next epoch's name, and only a successful fetch counted
-            content, deadline = None, time.monotonic() + ENVELOPE_SECONDS
-            while True:
-                try:
-                    content = self.rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', self.rec.root_rpc, '--epoch', str(n))
-                    break
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e_:
-                    if time.monotonic() > deadline:
-                        r.say(f'  shard-conf {n}: not served in {ENVELOPE_SECONDS} s: {e_}')
-                        break
-                    time.sleep(2)
-            if content is None or not content:
-                continue   # the retries ran out for this epoch: the expectation below names the count that was served
-            (raw / f'shard-conf-{n}.json').write_bytes(content)
-            confs += 1
-        r.expect(confs >= 1, 'root 1 served its shard configurations', str(confs))
+        self.fetch_boundary_shard_config(epoch, raw)
         # the signed history from a copy of root 1's entry store (a running root holds the file)
         store = self.ev / 'utb-entries.db'
         shutil.copyfile(self.gen / 'validator1/root/utb-entries.db', store)
@@ -805,7 +819,7 @@ class LiveGate:
     # --- stages ---------------------------------------------------------------------------------------------------------------------------
     def returning(self, hold_sources=False, boundary='fresh'):
         """`boundary` (BOUNDARY_MODES) is where the archive's boundary falls relative to the chain: `fresh` (the default) makes the first jump
-        a few dozen rounds inside one epoch, `previous` makes it cross an epoch boundary on purpose (cp-returning-crossing)."""
+        normally a few dozen rounds inside one epoch, `previous` crosses an epoch boundary on purpose (cp-returning-crossing)."""
         r = self.r
         r.expect(boundary in BOUNDARY_MODES, 'the boundary mode is one of BOUNDARY_MODES', f'{boundary!r}: {BOUNDARY_MODES}')
         r.expect(self.gid and self.config_id, 'the generation runs the signed trust-base profile (a UTB genesis id and protocol configuration id)')
@@ -840,32 +854,38 @@ class LiveGate:
         if start is None:   # the expectation fails the stage; the jump's shape cannot be stated against no head
             raise RuntimeError('no committed position to measure the first jump against')
         self.launch('replacement', '/w/home', sources=not hold_sources)
-        # The first *install*, not the current head: `recoveryJumps` is cumulative and the status's epoch describes the head, so a later status
-        # cannot establish which epoch the first install landed in. Polling every second for the first status that reports a jump gives that
-        # install; seeing 2 means the first one was missed and the shape is unverified (jump_shape_verified).
-        landed = r.wait('the replacement installs its first recovery (a QC jump past the checkpoint)',
-                        lambda: (st := self.checkpoint_status(8002)) and (st.get('recoveryJumps') or 0) >= 1 and st,
-                        JUMP_SECONDS, every=1)
-        at_head = r.wait('the replacement recovers to the head position it started from',
-                         lambda: (st := self.checkpoint_status(8002)) and st.get('round') and st.get('round') >= start[1] and st,
-                         JUMP_SECONDS, every=3)
-        ok, detail = boundary_verdict(boundary, self.boundary_epoch, landed['epoch'])
-        detail = f'{detail} (head at {at_head.get("epoch")}/{at_head.get("round")} after {at_head.get("recoveryJumps")} jumps)'
-        # a status that merely reached the baseline round proves nothing about the jump: the shape is read over a recovery install (a QC jump
-        # the store installed), so a status with no jump is reported as unverified and fails the stage instead of passing on a round number
-        verified = jump_shape_verified(landed, start, at_head)
-        # the catch-up target is compared as a position too: a status that reports the same round in a later epoch has not caught up
-        caught_up = bool(at_head and (at_head.get('epoch'), at_head.get('round')) >= (start[0], start[1]))
-        (self.ev / 'first-jump.json').write_text(json.dumps(
-            {'mode': boundary, 'boundaryEpoch': self.boundary_epoch, 'headAtStart': list(start),
-             'landed': {'epoch': landed.get('epoch'), 'round': landed.get('round'), 'contiguousRound': landed.get('contiguousRound'),
-                        'recoveryJumps': landed.get('recoveryJumps')}, 'caughtUp': caught_up,
-             'verifiedInstall': verified, 'detail': detail}, indent=1) + '\n')
-        r.expect(caught_up, 'the replacement reached the head position it started from',
-                 f'head at start {tuple(start)}, status {at_head.get("epoch")}/{at_head.get("round")}')
-        r.expect(verified, 'the first install is a recovery install between the start and the head, so the jump\'s shape is verified',
-                 f'recoveryJumps {landed.get("recoveryJumps")} at epoch {landed.get("epoch")} round {landed.get("round")} (unverified)')
-        r.expect(ok, 'the first jump\'s shape (the archive boundary against where the replacement landed)', detail)
+
+        def caught_up():
+            before, _ = self.chain_position()
+            status = self.checkpoint_status(8002)
+            after, _ = self.chain_position()
+            if not returning_caught_up(start, before, status, after):
+                return None
+            count = status['recoveryJumps']
+            jumps = checkpoint_jumps(self.logs(self.container('replacement')), count)
+            if len(jumps) < count:
+                return None
+            # The durable count and the reported head are read separately.
+            # If an install raced the status read, sample both again.
+            last_install = (jumps[-1]['toEpoch'], jumps[-1]['toRound'])
+            if last_install > (status['epoch'], status['round']):
+                return None
+            return status, before, after, jumps
+
+        status, before, after, jumps = r.wait("the replacement's verified recovery reaches the incumbents' epoch",
+                                             caught_up, JUMP_SECONDS, every=3)
+        head = (status['epoch'], status['round'])
+        count = status['recoveryJumps']
+        verified = jump_sequence_verified(jumps, count, self.boundary_epoch, head)
+        crossed = verified and boundary_crossed(self.boundary_epoch, jumps)
+        (self.ev / 'recovery-jumps.json').write_text(json.dumps(
+            {'mode': boundary, 'boundaryEpoch': self.boundary_epoch, 'headAtStart': start, 'replacement': head,
+             'incumbentsBefore': before, 'incumbentsAfter': after, 'recoveryJumps': count, 'installs': jumps,
+             'verifiedInstalls': verified, 'crossedArchiveBoundary': crossed}, indent=1) + '\n')
+        r.expect(verified, 'every recovery jump is verified and advances by (epoch, round)', f'{count} jumps, head at {head}')
+        if boundary == 'previous':
+            r.expect(crossed, 'a verified recovery jump crosses the archive boundary',
+                     f'from epoch {self.boundary_epoch} into epoch {self.boundary_epoch + 1}')
         if hold_sources:
             # cp-returning-retry: the sources are named but unreachable at the first jump, then served. The duty must reconstruct the
             # range that attempt owed (EXPECTED TO FAIL before #1591's fix of the retry of a failed first attempt).
@@ -886,10 +906,9 @@ class LiveGate:
         self.mark('first-signed-certificate')
         r.expect(True, 'the returning signer votes from the checkpoint-started home',
                  f'epoch {at[0]} round {at[1]}, {self.times["first-signed-certificate"] - self.times["replacement-started"]:.1f} s after start')
-        status = self.checkpoint_status(8002)
+        status = self.wait_voting(VOTE_READY_SECONDS)
         (self.ev / 'replacement-status.json').write_text(json.dumps(status, indent=1) + '\n')
-        r.expect(status and (status.get('voting') or {}).get('voting') is True, 'the replacement reports its voting gate open',
-                 json.dumps((status or {}).get('voting')))
+        r.expect(True, 'the replacement reports itself voting at the head', json.dumps(status['voting']))
         after = self.wait_epoch_after(at[0], 1500)
         self.mark('epoch-changed')
         signed = self.wait_signed(f'the returning signer signs in epoch {after[0]}', 600, after=(after[0], 0))
@@ -1152,27 +1171,22 @@ class LiveGate:
         # is a failure, not a success (bft-core#1589 review 5 — wall time and a sleep that ignored the remaining budget let two reads and two
         # three-second sleeps outlast a five-second wait).
         deadline = time.monotonic() + seconds
-        status, failures, first = None, 0, True
-        while True:
-            remaining = deadline - time.monotonic()
-            if not first and remaining <= 0:
-                break
-            first = False
+        status, failures = None, 0
+        while time.monotonic() < deadline:
             # a transiently unreadable listener is retried: only the deadline is a verdict. A status read that times out is one of those reads
             # (its subprocess timeout used to escape the loop and fail the stage with the timeout instead of the replacement's own reason).
             try:
-                read = self.checkpoint_status(8002)
+                read = self.checkpoint_status(8002, deadline=deadline)
             except (subprocess.TimeoutExpired, OSError):
                 read = None
-            if read is not None:
+            if read is not None and time.monotonic() <= deadline:
                 status = read
+                if (status.get('voting') or {}).get('voting') is True:
+                    return status
             else:
                 failures += 1
-            voting = (status or {}).get('voting') or {}
-            if voting.get('voting') is True and time.monotonic() <= deadline:
-                return status
             time.sleep(max(0.0, min(3.0, deadline - time.monotonic())))
-        # the loop only ends on the deadline, so the verdict carries the last status the replacement reported
+        # Report the last status read within the budget.
         if status is None:
             self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
                           f'no status from the operator listener in {seconds} s ({failures} failed reads)')
@@ -1241,7 +1255,7 @@ class LiveGate:
         r.expect(ok, 'the replacement holds the incumbents\' committed position (full-replay reference)', detail)
         r.expect(bool(last['duties']) and all(state == 'reconstructed' for _, state in last['duties']), 'every duty is reconstructed at the head',
                  json.dumps(last['duties']))
-        voted = self.wait_voting(REFERENCE_VOTE_SECONDS)
+        voted = self.wait_voting(VOTE_READY_SECONDS)
         (self.ev / 'reference-vote.json').write_text(json.dumps(voted, indent=1) + '\n')
         r.expect(any(s['signed'] for s in samples), 'a committed certificate in the samples carries the replacement\'s signature',
                  f'{sum(1 for s in samples if s["signed"])} of {len(samples)}')

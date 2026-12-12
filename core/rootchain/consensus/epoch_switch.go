@@ -152,10 +152,11 @@ func WithEpochSwitch(s EpochSwitch) Option {
 
 // errEpochSwitch is how the loop hands a switch to Run: it is returned by the loop once the barrier is up.
 type errEpochSwitch struct {
-	from, to   uint64
-	activation []byte
-	captured   CapturedActivation
-	started    time.Time
+	from, to         uint64
+	activation       []byte
+	captured         CapturedActivation
+	started          time.Time
+	checkpointBefore checkpointJumpPosition
 }
 
 func (e *errEpochSwitch) Error() string {
@@ -406,6 +407,9 @@ func (x *ConsensusManager) acquirer() EpochAcquirer {
 // new generation, which refuses every signature (signingFence), every operator entry point and every completion of work started before
 // it. The barrier is held until the successor is published or the switch faults.
 func (x *ConsensusManager) enterSwitching(from, to uint64, id []byte, captured CapturedActivation) error {
+	// This is the serialized consensus path. Read the old store before
+	// taking the operator barrier and report any read error after publication.
+	checkpointBefore := x.checkpointJumpPosition()
 	started := time.Now()
 	x.stopAcquire() // a fetch in flight is of the context being left
 	x.ctxMu.Lock()
@@ -416,7 +420,7 @@ func (x *ConsensusManager) enterSwitching(from, to uint64, id []byte, captured C
 	x.switchCtx.Store(&switchContext{SwitchState: SwitchState{Phase: SwitchSwitching, Epoch: from, Target: to, Activation: id, Generation: gen},
 		done: make(chan struct{})})
 	x.log.Info("switching epoch in process at the committed activation", "epoch", from, "target", to, "activation", fmt.Sprintf("%X", id), monitoring.Event(monitoring.EvRootEpochSwitch))
-	return &errEpochSwitch{from: from, to: to, activation: id, captured: captured, started: started}
+	return &errEpochSwitch{from: from, to: to, activation: id, captured: captured, started: started, checkpointBefore: checkpointBefore}
 }
 
 // switchEpoch replaces the stopped worker's context with the successor's. It runs on Run's goroutine with the worker stopped and the
@@ -448,6 +452,7 @@ func (x *ConsensusManager) switchEpoch(ctx context.Context, sw *errEpochSwitch) 
 		phase = SwitchFollowing
 	}
 	x.publishSwitch(sw, phase)
+	x.logCheckpointJump(ctx, sw.checkpointBefore)
 	return nil
 }
 
