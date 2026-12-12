@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fresh disposable genesis and N-validator Compose package; never reuses a home."""
+import compose_guard
 import argparse
 import atexit
 from decimal import Decimal, InvalidOperation
@@ -29,6 +30,30 @@ from ci_images import pinned_image_refs
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+# the public testnet's Compose project prefix: a generation whose basename matches it selects the public project with -p
+PUBLIC_PROJECT_RE = re.compile(r'tn-public[a-z0-9._-]*')
+
+
+def output_target(out, *, public_project_name=False):
+    """The resolved output path, after every naming rule this generator enforces, or ValueError. Shared with reset.py: a reset validates the
+    replacement with the same rules before it tears anything down (bft-core#1589 review 4).
+
+    The Compose project every call selects (-p) is the output's basename, so a tn-public* basename would start — and a later teardown would
+    remove — the public testnet, from whatever directory the caller resolved to. The guard is here, in the generator, so it holds for every
+    caller and before the first Compose call. The published testnet is generated with --public-project-name, which records that this is the
+    public project on purpose. A generation inside another generation is refused too: the nested directory's basename would be the project, so
+    one generation could select (and a down -v remove) a subdirectory of another."""
+    out = Path(out).resolve()
+    if not re.fullmatch(r'tn-[a-z0-9][a-z0-9_-]*', out.name):
+        raise ValueError('generation directory name must be tn- followed by lowercase letters/digits/dashes')
+    if PUBLIC_PROJECT_RE.fullmatch(out.name) and not public_project_name:
+        raise ValueError('--out names the public Compose project (tn-public*): pass --public-project-name only when generating the published testnet')
+    if public_project_name and not PUBLIC_PROJECT_RE.fullmatch(out.name):
+        raise ValueError('--public-project-name needs a tn-public* --out: it records that the public project is generated on purpose')
+    if re.fullmatch(r'tn-[a-z0-9][a-z0-9_-]*', out.parent.name):
+        raise ValueError(f'output {out} is inside the generation {out.parent.name}: a generation is a direct child of the generations root, and '
+                         f'its project is its own name, not a subdirectory\'s')
+    return out
 PINS = json.loads((HERE / 'pins.json').read_text())
 FEE = '0x00000000000000000000000000000000000000fe'
 
@@ -230,6 +255,19 @@ def image_sources_error(records, variant):
     return None
 
 
+def load_image_records(a, error):
+    """The image records a run requires: {} for a --prepare-only pre-pass (that pass derives the pin the package is then built for, so it runs
+    before the images exist), else the records of --images, checked against the pins. `error` prints a refusal the way argparse does."""
+    if a.prepare_only:
+        return {}
+    records = json.loads(a.images.read_text())
+    sources = image_sources_error(records, a.utb_aggregator)
+    if sources:
+        error(sources)
+    if any(not re.fullmatch(r'sha256:[0-9a-f]{64}', records['images'].get(k, '')) for k in ('node','guard','signer','rpc')):
+        error('images must be immutable local image IDs from build-images.py')
+    return records
+
 def require_pinned_bft_tools(ubft, b1genesis):
     for tool in (ubft, b1genesis):
         version = subprocess.check_output(['go', 'version', '-m', str(tool)], text=True, timeout=30)
@@ -338,7 +376,7 @@ def write_monitoring(out, validators):
     shutil.copyfile(HERE/'monitoring'/STORAGE_ALERTS, monitoring/STORAGE_ALERTS)
     liveness = monitoring/'liveness'
     liveness.mkdir()
-    for name in ('liveness_watch.py', 'handoff_ops.py', 'operator_rpc.py', 'utb_protocol.py'):
+    for name in ('liveness_watch.py', 'handoff_ops.py', 'operator_rpc.py', 'utb_protocol.py', 'compose_guard.py'):
         shutil.copyfile(HERE/name, liveness/name)
     # The relay serves the root and shard metrics without exposing their loopback operator listeners.
     targets = [{'targets':[f'pod{i}:9102'],'labels':{'validator':str(i)}} for i in range(1, validators+1)]
@@ -580,9 +618,13 @@ def wallet_rpc_url(url, chain_id):
     return endpoint._replace(path=path).geturl()
 
 
-def main():
+def build_parser(require_all=True):
+    """The generator's command line, in one place. A caller that needs one option resolved exactly as the generator resolves it — reset.py, which
+    must know the directory the run will write before it tears anything down — builds the same parser with `require_all=False` and lets argparse
+    decide, instead of reading the arguments itself (bft-core#1589 review 6: a second reader disagreed with this one on `--ou tn-two`)."""
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--out',required=True,type=Path)
+    out=p.add_argument('--out',type=Path)
+    p.add_argument('--public-project-name',action='store_true',help='allow a tn-public* --out: the published testnet is generated this way, on purpose. Every other caller must use a tn-cp-live* name, because the Compose project (-p) is the output directory\'s basename')
     p.add_argument('--validators',type=int,default=4)
     p.add_argument('--chain-id',type=int,default=31337)
     p.add_argument('--ubft',type=Path,default=REPO/'build/ubft')
@@ -620,8 +662,8 @@ def main():
                         'and the union is published as network/retired-root-keys.json, which joiner, enrollment and rotation tooling refuses')
     p.add_argument('--first-generation',action='store_true',help='there is no earlier root history: start the retired-key inventory empty (otherwise '
                    '--prior-generation with the prior generation\'s UTB history keys is required)')
-    p.add_argument('--captcha-sitekey',required=True)
-    p.add_argument('--captcha-secret-file',required=True,type=Path)
+    sitekey=p.add_argument('--captcha-sitekey')
+    secret=p.add_argument('--captcha-secret-file',type=Path)
     p.add_argument('--public-p2p-ip', type=ipaddress.IPv4Address,
         help='public IPv4 assigned to this Docker host; publish and announce only VR root and shard P2P')
     p.add_argument('--public-rpc-url',help='public RPC origin or /rpc URL, advertised to wallets as /rpc/<chain-id>')
@@ -640,6 +682,13 @@ def main():
                    f'{bridge_receipts.MAX_RECEIPT_BYTES} B), latched at genesis with the NB2 emitters of a dedicated deployer pinned: needs --vr-pos and a '
                    'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); on by default for --vr-pos')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
+    if require_all:   # a caller that only resolves --out (reset.py) does not have to supply the ceremony's other inputs
+        out.required = sitekey.required = secret.required = True
+    return p
+
+
+def main():
+    p=build_parser()
     a=p.parse_args()
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
     if a.pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION:
@@ -717,8 +766,10 @@ def main():
         p.error(f'validators must be 3..16, got {a.validators}: the registry admits at most 16 committee members and a genesis with more fails')
     if not 0 < a.chain_id < 2**53:
         p.error('chain ID must be 1..2^53-1')
-    out=a.out.resolve()
-    if not re.fullmatch(r'tn-[a-z0-9][a-z0-9_-]*',out.name): p.error('generation directory name must be tn- followed by lowercase letters/digits/dashes')
+    try:
+        out=output_target(a.out, public_project_name=a.public_project_name)
+    except ValueError as error:
+        p.error(str(error))
     if out.exists(): p.error('output exists: choose a new generation directory')
     # the earlier root histories, read before any key exists (an unreadable or keyless prior manifest is refused, never skipped)
     retired=set()
@@ -732,14 +783,11 @@ def main():
             retired|=root_keys.load(prior)
     except (OSError,ValueError,KeyError,root_keys.RetiredKeyError) as error:
         p.error(f'--prior-generation: {error}')
-    records=json.loads(a.images.read_text())
+    records=load_image_records(a, p.error)
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
     if a.utb_rule and not a.utb:
         p.error(f'{a.utb_rule} needs --utb')
-    if image_sources_error(records, a.utb_aggregator): p.error(image_sources_error(records, a.utb_aggregator))
-    if any(not re.fullmatch(r'sha256:[0-9a-f]{64}',records['images'].get(k,'')) for k in ('node','guard','signer','rpc')):
-        p.error('images must be immutable local image IDs from build-images.py')
-    if a.vr_pos and not a.offline_validation:
+    if a.vr_pos and not a.offline_validation and not a.prepare_only:
         participant_runtime = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python3',
                                               records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)
         if participant_runtime.returncode:
@@ -898,14 +946,14 @@ def main():
                 if a.offline_validation:
                     return cli('signing-authority',*args)
                 translated=[str(x).replace(str(auth),'/authority').replace(str(home/'full-shard-conf.json'),'/network/full-shard-conf.json') for x in args]
-                return subprocess.check_output(['docker','compose','-f',str(out/'compose.yaml'),'exec','-T',f'authority{i}',
-                    'ubft','signing-authority',*translated],text=True,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL)
+                return compose_guard.exec_output(out, f'authority{i}', ('ubft','signing-authority',*translated), check=True,
+                                                 stderr=subprocess.STDOUT, public=a.public_project_name)
             if not a.offline_validation:
                 # Host-generated private files must be readable by the image's UID.
                 # Run generator as root on Linux, then all containers remain unprivileged.
                 for path in [out,*out.rglob('*')]: os.chown(path,10001,10001)
-                subprocess.run(['docker','compose','-f',str(out/'compose.yaml'),'up','-d',
-                    *[f'authority{i}' for i in range(1,a.validators+1)]],check=True)
+                compose_guard.run(out, 'up', '-d', *[f'authority{i}' for i in range(1,a.validators+1)], check=True,
+                                  public=a.public_project_name)
             for i in range(1,a.validators+1):
                 auth=out/f'validator{i}/auth'
                 if a.offline_validation:
@@ -1128,6 +1176,8 @@ def main():
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
             'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':shard_t2_ms},
             **({'vr_recovery_after':a.vr_recovery_after} if vr_info else {}),
+            # the package build's checkpoint-voting allowlist this generation was made for (#1589): a run refuses a generation that records none
+            **({'checkpoint_voting_generation':a.checkpoint_voting_generation} if a.checkpoint_voting_generation else {}),
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
                     'aggregator':a.utb_aggregator,
                     **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0]}

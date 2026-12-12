@@ -598,8 +598,13 @@ class UtbProfile(unittest.TestCase):
                     patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(compose))) as launch:
                 with self.assertRaisesRegex(ValueError, 'root2: mixed or missing'):
                     r.pos_install()
-            launch.assert_called_once_with(['docker', 'compose', '-f', str(path / 'compose.yaml'), '-f', str(stale),
-                                            'config', '--format', 'json'], check=True, stdin=subprocess.DEVNULL, text=True, capture_output=True)
+            # one validation before the first stop, through compose_guard: the project is pinned from the generation's file, the caller's
+            # COMPOSE_* variables are cleared, and the call is bounded
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[0], ['docker', 'compose', '-p', compose['name'], '-f', str((path / 'compose.yaml').resolve()),
+                                                        '-f', str(stale.resolve()), 'config', '--format', 'json'])
+            self.assertEqual((launch.call_args.kwargs['timeout'], launch.call_args.kwargs['check']), (600, True))
+            self.assertFalse({'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE', 'COMPOSE_PROFILES'} & set(launch.call_args.kwargs['env']))
 
     def test_revision4_refuses_standalone_pos_before_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -712,12 +717,14 @@ class UtbProfile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d); bin=d/'bin'; bin.mkdir(); spy=d/'docker-called'
             (bin/'docker').write_text('#!/bin/sh\necho "$@" >> %s\n'%spy); (bin/'docker').chmod(0o755)
-            old=d/'tn-old'; old.mkdir(); (old/'manifest.json').write_text(json.dumps({'genesis_hash':'0x1'})); (old/'compose.yaml').write_text('')
+            old=d/'tn-old'; old.mkdir(); (old/'manifest.json').write_text(json.dumps({'genesis_hash':'0x1'}))
+            (old/'compose.yaml').write_text(json.dumps({'name':'tn-old','services':{}}))
             integration=d/'integration.json'; integration.write_text(json.dumps({'sources':dict(generate.PINS),'images':{}}))
             upstream=d/'upstream.json'; upstream.write_text(json.dumps({'sources':{**generate.PINS,'aggregator-go':generate.PINS['aggregator-go-upstream']},'images':{}}))
             def reset(*gen):
                 return subprocess.run([sys.executable,str(here/'reset.py'),'--old',str(old),'--lose-all-assets','--','--out',str(d/'tn-new'),*gen],
-                                      env={**os.environ,'PATH':str(bin)+os.pathsep+os.environ['PATH']},capture_output=True,text=True)
+                                      env={**os.environ,'PATH':str(bin)+os.pathsep+os.environ['PATH'],
+                                           'CHECKPOINT_GENERATIONS_ROOT':str(d)},capture_output=True,text=True)
             for gen,why in ((('--no-utb','--images',str(upstream)),'legacy profile with upstream images'),
                             (('--utb','--utb-aggregator','upstream','--images',str(integration)),'upstream variant with integration images'),
                             (('--utb','--utb-aggregator','bogus','--images',str(integration)),'unknown variant'),
@@ -740,8 +747,11 @@ class UtbProfile(unittest.TestCase):
             done=reset_disposable('--no-utb','--images',str(integration),'--prior-generation',str(history))
             self.assertEqual(done.returncode,2,done.stderr); self.assertIn('fresh inventory',done.stderr); self.assertFalse(spy.exists())
             disposable=d/'tn-disposable'; shutil.copytree(old,disposable)
+            # a generation's project is its directory's name: the copy is its own generation, not the old one under another path
+            (disposable/'compose.yaml').write_text(json.dumps({'name':'tn-disposable','services':{}}))
             done=subprocess.run([sys.executable,str(here/'reset.py'),'--old',str(disposable),'--lose-all-assets','--disposable','--','--out',str(d/'tn-new'),'--no-utb','--images',str(integration)],
-                                env={**os.environ,'PATH':str(bin)+os.pathsep+os.environ['PATH']},capture_output=True,text=True)
+                                env={**os.environ,'PATH':str(bin)+os.pathsep+os.environ['PATH'],
+                                     'CHECKPOINT_GENERATIONS_ROOT':str(d)},capture_output=True,text=True)
             self.assertTrue(spy.exists(),'a disposable --no-utb generation reaches the teardown without a history'); spy.unlink()
             # astra r3: without a trusted root-genesis pin nothing binds the history to the old generation: refused before any teardown
             (old/'network/handoff').mkdir(parents=True)
@@ -1135,6 +1145,7 @@ class ProofOfStake(unittest.TestCase):
 
         class Fake(rehearse.Rehearsal):
             n, pods, chain_id = 4, [2], 1
+            rpc_host = '127.0.0.1:8545'   # the generation's gateway: an instance attribute since review 4, not a module constant
             manifest = {'funder_address': '0x' + '11' * 20}
 
             def __init__(self): pass
@@ -1859,7 +1870,7 @@ class EntityNamespace(unittest.TestCase):
                 self.assertEqual(cfg['services']['metrics%d'%i]['environment'],{'ROOT_RPC':'127.0.0.2:8002','SHARD_RPC':'127.0.0.2:9101'})
             # the wrapper reads the listener from the generated file, not from a constant
             self.assertEqual(handoff_ops.DockerTransport(out).root_rpc,'http://127.0.0.2:8002')
-            self.assertEqual(handoff_ops.abort_commands(out,[1],[])[1][-1],'http://127.0.0.2:8002')
+            self.assertEqual(handoff_ops.abort_commands(out,[1],[])[1][0][-1],'http://127.0.0.2:8002')
     def test_the_relay_takes_its_upstreams_from_the_environment(self):
         self.assertEqual(metrics_relay.routes({'ROOT_RPC':'127.0.0.2:8002','SHARD_RPC':'127.0.0.3:9101'}),{'/root/metrics':'http://127.0.0.2:8002/api/v1/metrics','/shard/metrics':'http://127.0.0.3:9101/api/v1/metrics'})
         with self.assertRaises(KeyError): metrics_relay.routes({})
@@ -1891,7 +1902,7 @@ class EntityNamespace(unittest.TestCase):
                 self.assertEqual(done.returncode,2,n);self.assertIn('validators must be 3..16, got %d'%n,done.stderr);self.assertIn('at most 16 committee members',done.stderr)
     def test_no_source_hardcodes_an_operator_listener_address(self):
         here=Path(__file__).parent
-        for name in ('generate.py','handoff_ops.py','metrics_relay.py','validate-pos.py','validate-aggregator.py','validate-handoff.py'):
+        for name in ('generate.py','handoff_ops.py','compose_guard.py','metrics_relay.py','validate-pos.py','validate-aggregator.py','validate-handoff.py'):
             text=(here/name).read_text()
             for literal in ("'127.0.0.1:8002'","'127.0.0.1:9101'","http://127.0.0.1:8002","http://127.0.0.1:9101","0.0.0.0:8002","0.0.0.0:9101"):
                 self.assertNotIn(literal,text,f'{name} hardcodes {literal}')
@@ -1921,7 +1932,9 @@ class EntityNamespace(unittest.TestCase):
     def test_compose_accepts_the_namespace_topology(self):
         if shutil.which('docker') is None: self.skipTest('no docker CLI')
         cfg,out=self.cfg(3);generate.write(out/'compose.yaml',cfg)
-        done=subprocess.run(['docker','compose','-f',str(out/'compose.yaml'),'config','--format','json'],capture_output=True,text=True)
+        import compose_guard
+        # every Compose call goes through the helper: the project is the generation's, pinned, and the caller's environment cannot select another
+        done=compose_guard.run(out,'config','--format','json',check=False)
         self.assertEqual(done.returncode,0,done.stderr)
         rendered=json.loads(done.stdout)['services']
         self.assertEqual(rendered['root1']['network_mode'],'service:pod1')
@@ -2160,10 +2173,15 @@ class HandoffWrapper(unittest.TestCase):
             self.assertIn('container:CID2',command);self.assertIn('--read-only',command);self.assertEqual(command[command.index('--cap-drop')+1],'ALL')
             self.assertNotIn('-v',command);self.assertNotIn('--volume',command);self.assertNotIn('--privileged',command)
             self.assertEqual(command[-2:],['http://127.0.0.1:8002/api/v1/handoff/intent','10'])   # the default bind
-            commands=handoff_ops.abort_commands(out,[1,2,3],['--network','3','--old-epoch','1'])
-            self.assertEqual(sorted(commands),[1,2,3])
-            self.assertEqual(commands[2][-2:],['--root-rpc','http://127.0.0.1:8002'])
-            self.assertIn('root2',commands[2]);self.assertEqual(commands[2].count('--root-rpc'),1)
+            calls=handoff_ops.abort_commands(out,[1,2,3],['--network','3','--old-epoch','1'])
+            self.assertEqual(sorted(calls),[1,2,3])
+            # a ready-to-run call: the argv and the cleared child environment (compose_guard.command, bft-core#1589 review 5)
+            command,child_env=calls[2]
+            self.assertEqual(command[-2:],['--root-rpc','http://127.0.0.1:8002'])
+            self.assertIn('root2',command);self.assertEqual(command.count('--root-rpc'),1)
+            self.assertEqual(command[:4],['docker','compose','-p',out.name])
+            import compose_guard
+            for cleared in compose_guard.CLEARED: self.assertNotIn(cleared,child_env)
 
 class HandoffHelper(unittest.TestCase):
     def test_the_helper_posts_json_and_reports_status_then_body_including_refusals(self):
@@ -2642,7 +2660,8 @@ class Topology(unittest.TestCase):
                 if os.environ.get('TN_REQUIRE_COMPOSE')=='1':
                     # config needs no daemon; do not silently skip this check in CI.
                     generate.write(out/'compose.yaml',cfg)
-                    subprocess.run(['docker','compose','-f',str(out/'compose.yaml'),'config','--quiet'],check=True)
+                    import compose_guard
+                    compose_guard.run(out,'config','--quiet')
                 self.assertTrue(cfg['networks']['validators']['internal'])
                 for i in range(1,n+1):
                     shard=cfg['services']['shard%d'%i]['entrypoint']
@@ -3640,22 +3659,29 @@ class NB2DriverKeys(unittest.TestCase):
                     m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
 
     def test_nb2_creation_and_readback_use_the_generated_rpc_layout(self):
+        import compose_guard
         m = self.deploy_module()
         receipt = {'status': '0x1', 'contractAddress': '0x1234', 'transactionHash': '0x5678', 'blockNumber': '0x8'}
         pod, ureth = 'a' * 64, 'b' * 64
         namespace = 'container:' + pod
+        def answer(text):
+            return type('R', (), {'stdout': text})()
         for vr_pos in (False, True):
             with self.subTest(vr_pos=vr_pos), tempfile.TemporaryDirectory() as tmp:
-                gen = Path(tmp)
+                gen = Path(tmp).resolve() / 'tn-nb2'
+                gen.mkdir()
                 compose = NB2Release.generated_layout(gen, vr_pos)
                 (gen / 'compose.yaml').write_text(json.dumps(compose))
                 svc = m.release_nb2.active_services(gen, vr_pos=vr_pos)['ureth2']
-                with patch.object(m.subprocess, 'check_output', side_effect=[pod + '\n', ureth + '\n', namespace + '\n']) as docker:
+                with patch.object(compose_guard, 'run', side_effect=[answer(pod + '\n'), answer(ureth + '\n')]) as ps, \
+                     patch.object(m.subprocess, 'check_output', side_effect=[namespace + '\n']) as docker:
                     target = m.execution_rpc(gen, 'ureth2', svc, vr_pos=vr_pos)
                 if vr_pos:
-                    prefix = ['docker', 'compose', '-f', str(gen / 'compose.yaml'), 'ps', '--status', 'running', '-q']
-                    self.assertEqual([c.args[0] for c in docker.call_args_list], [prefix + ['pod2'], prefix + ['ureth2'],
-                                     ['docker', 'inspect', '--format', '{{.HostConfig.NetworkMode}}', ureth]])
+                    # the service is read through compose_guard: the project is pinned from the generation's own file, never inherited
+                    self.assertEqual([(c.args[0], c.args[1:]) for c in ps.call_args_list],
+                                     [(gen, ('ps', '--status', 'running', '-q', 'pod2')), (gen, ('ps', '--status', 'running', '-q', 'ureth2'))])
+                    self.assertEqual([c.args[0] for c in docker.call_args_list],
+                                     [['docker', 'inspect', '--format', '{{.HostConfig.NetworkMode}}', ureth]])
                     self.assertEqual(target, m.ExecutionRPC('http://127.0.0.1:8545', namespace))
                 else:
                     docker.assert_not_called()
@@ -3668,6 +3694,7 @@ class NB2DriverKeys(unittest.TestCase):
                     self.assertEqual(invocation.kwargs, {'capture': True, 'network': namespace} if vr_pos else {'capture': True})
 
     def test_nb2_wallet_smoke_runs_with_a_plain_or_pod_execution_rpc(self):
+        import compose_guard
         nb2_dir = str(Path(__file__).parent / 'bridge/nb2')
         sys.path.insert(0, nb2_dir)
         self.addCleanup(sys.path.remove, nb2_dir)
@@ -3676,7 +3703,7 @@ class NB2DriverKeys(unittest.TestCase):
         pod = 'a' * 64
         for vr_pos in (False, True):
             with self.subTest(vr_pos=vr_pos), tempfile.TemporaryDirectory() as tmp:
-                gen = Path(tmp).resolve() / 'generation'
+                gen = Path(tmp).resolve() / 'tn-nb2'
                 (gen / 'bridge/nb2').mkdir(parents=True)
                 public = gen / 'bridge/nb2/public'
                 public.mkdir()
@@ -3688,20 +3715,25 @@ class NB2DriverKeys(unittest.TestCase):
                 argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]
                 network = 'container:' + pod if vr_pos else 'generation_validators'
                 authority = 'http://127.0.0.1:8545' if vr_pos else 'http://ureth1:8545'
-                lookup = iter([pod, 'b' * 64, network] if vr_pos else [])
+                lookup = iter([pod, 'b' * 64] if vr_pos else [])
+                inspect = iter([network] if vr_pos else [])
                 phases = iter(['0x1234', '{"stage":"mint"}', '{"stage":"return"}'])
 
                 def check_output(command, *, text):
                     # Apply subprocess's path-like argument contract to the generated argv.
                     for arg in command:
                         os.fsencode(arg)
-                    return next(phases) if command[:2] == ['docker', 'run'] else next(lookup)
+                    return next(phases) if command[:2] == ['docker', 'run'] else next(inspect)
+
+                def compose_out(*a, **k):
+                    return type('R', (), {'stdout': next(lookup)})()
 
                 with (patch.object(sys, 'argv', argv), patch.object(smoke_nb2.os, 'getuid', return_value=10001),
                       patch.object(smoke_nb2, 'image', return_value=NB2Release.IMAGE),
                       patch.object(smoke_nb2, 'validators_network', return_value='generation_validators') as validators,
                       patch.object(smoke_nb2, 'cast', return_value='1') as cast,
-                      patch.object(smoke_nb2.subprocess, 'check_output', side_effect=check_output) as docker):
+                      patch.object(smoke_nb2.subprocess, 'check_output', side_effect=check_output) as docker,
+                      patch.object(compose_guard, 'run', side_effect=compose_out)):
                     smoke_nb2.main()
 
                 commands = [c.args[0] for c in docker.call_args_list if c.args[0][:2] == ['docker', 'run']]
@@ -3715,16 +3747,24 @@ class NB2DriverKeys(unittest.TestCase):
                 cast.assert_called_once_with(gen, 'balance', '--rpc-url', 'http://rpc:8545', '0x1234')
 
     def test_nb2_vr_rpc_refuses_a_stopped_or_unpaired_container(self):
+        import compose_guard
         m = self.deploy_module()
+        def answer(text):
+            return type('R', (), {'stdout': text})()
         with tempfile.TemporaryDirectory() as tmp:
-            gen = Path(tmp)
-            svc = NB2Release.generated_layout(gen, True)['services']['ureth1']
+            gen = Path(tmp).resolve() / 'tn-nb2'
+            gen.mkdir()
+            compose = NB2Release.generated_layout(gen, True)
+            (gen / 'compose.yaml').write_text(json.dumps(compose))   # the compose project is pinned from it
+            svc = compose['services']['ureth1']
             for responses, error in (
                 ([''], 'pod1 must have exactly one running container'),
                 (['a' * 64, ''], 'ureth1 must have exactly one running container'),
                 (['a' * 64, 'b' * 64, 'container:' + 'c' * 64], 'outside its configured pod1'),
             ):
-                with self.subTest(error=error), patch.object(m.subprocess, 'check_output', side_effect=responses):
+                # the two Compose reads are the helper's; the third answer is the docker inspect
+                with self.subTest(error=error), patch.object(compose_guard, 'run', side_effect=[answer(x) for x in responses[:2]]), \
+                     patch.object(m.subprocess, 'check_output', side_effect=responses[2:]):
                     with self.assertRaisesRegex(SystemExit, error):
                         m.execution_rpc(gen, 'ureth1', svc, vr_pos=True)
 
@@ -4142,6 +4182,29 @@ class UrethKey(unittest.TestCase):
             self.assertFalse((gen/'validator5'/'ureth-key'/'p2p-secret').exists())
             ureth_key.create(gen/'k')
             with self.assertRaises(FileExistsError): ureth_key.create(gen/'k')
+    def test_a_public_generation_name_selects_the_public_project_only_when_asked(self):
+        """The Compose project is the output's basename, so the generator itself refuses a tn-public* output (bft-core#1589 review 3): a driver
+        that checks its own NAME first is not enough, because a nested path could reach the generator with a public basename."""
+        source=(Path(__file__).parent/'generate.py').read_text()
+        self.assertIn('--public-project-name',source)
+        self.assertLess(source.index('pass --public-project-name only when generating the published testnet'),
+                        source.index('compose_guard.'),'the refusal is before the first Compose call')
+        self.assertIn("if re.fullmatch(r'tn-[a-z0-9][a-z0-9_-]*', out.parent.name):",source)   # a generation inside a generation
+        with tempfile.TemporaryDirectory() as d:
+            secret=Path(d)/'secret';secret.write_text('x');secret.chmod(0o400)
+            cli=[sys.executable,str(Path(__file__).parent/'generate.py'),'--first-generation','--offline-validation',
+                 '--captcha-sitekey','s','--captcha-secret-file',str(secret)]
+            for out,extra,want in [(Path(d)/'tn-public-regen10',[],'public Compose project'),
+                                   (Path(d)/'tn-x'/'tn-public-regen10',[],'public Compose project'),      # the basename is what -p takes
+                                   (Path(d)/'tn-x'/'tn-public-regen10',['--public-project-name'],'inside the generation')]:
+                done=subprocess.run(cli+['--out',str(out)]+extra,capture_output=True,text=True,timeout=120)
+                self.assertNotEqual(0,done.returncode,out)
+                self.assertIn(want,done.stderr,done.stderr)
+            private=subprocess.run(cli+['--out',str(Path(d)/'tn-x'/'tn-private')],capture_output=True,text=True,timeout=120)
+            self.assertIn('inside the generation',private.stderr)   # nesting is refused whatever the name
+            ok=subprocess.run(cli+['--out',str(Path(d)/'tn-cp-live-x')],capture_output=True,text=True,timeout=120)
+            self.assertNotIn('public Compose project',ok.stderr);self.assertNotIn('inside the generation',ok.stderr)
+
     def test_generate_and_prepare_make_the_key_before_anything_starts(self):
         source=(Path(__file__).parent/'generate.py').read_text()
         self.assertIn("ureth_key.create(val/ureth_key.DIR)",source)
@@ -4264,12 +4327,13 @@ class Joiner(unittest.TestCase):
         self.assertIsNone(Fake(Path(tempfile.mkdtemp())).election_state(),'no election: nothing logged, nothing raised')
     def test_the_joiner_override_makes_its_services_part_of_every_compose_operation(self):
         with tempfile.TemporaryDirectory() as d:
-            gen=Path(d);compose=self.topology(4);(gen/'compose.yaml').write_text(json.dumps(compose))
+            compose=self.topology(4);compose['name']='tn-joiner';gen=Path(d).resolve()/'tn-joiner';gen.mkdir();(gen/'compose.yaml').write_text(json.dumps(compose))
             self.assertEqual(handoff_ops.DockerTransport(gen).entities,[1,2,3,4])
-            self.assertEqual(handoff_ops.compose_files(gen),['-f',str(gen/'compose.yaml')])
+            # the project is pinned from the generation's own file: an inherited COMPOSE_PROJECT_NAME must not select another one (#1589 review)
+            self.assertEqual(handoff_ops.compose_files(gen),['-p',compose['name'],'-f',str(gen/'compose.yaml')])
             override=gen/'compose.joiner.json';override.write_text(json.dumps({'services':joiner.joiner_services(compose,5,'r4','e4')}))
             self.assertEqual(handoff_ops.DockerTransport(gen).entities,[1,2,3,4,5])
-            self.assertEqual(handoff_ops.compose_files(gen),['-f',str(gen/'compose.yaml'),'-f',str(override)])
+            self.assertEqual(handoff_ops.compose_files(gen),['-p',compose['name'],'-f',str(gen/'compose.yaml'),'-f',str(override)])
             self.assertIn('root5',handoff_ops.load_compose(gen)['services']);self.assertEqual(handoff_ops.load_compose(gen)['name'],compose['name'])
     def test_prepare_makes_the_entity_private_to_its_owner_and_writes_the_override(self):
         import stat
@@ -4313,7 +4377,7 @@ class Joiner(unittest.TestCase):
                 if name!='authority5': self.assertEqual(got[name],services[name],name)
     def test_the_restore_override_changes_only_the_joiner_shard_entrypoint_and_only_while_it_exists(self):
         with tempfile.TemporaryDirectory() as d:
-            gen=Path(d);compose=self.topology(4);(gen/'compose.yaml').write_text(json.dumps(compose))
+            compose=self.topology(4);compose['name']='tn-joiner';gen=Path(d).resolve()/'tn-joiner';gen.mkdir();(gen/'compose.yaml').write_text(json.dumps(compose))
             services=joiner.joiner_services(compose,5,'r4','e4');(gen/'compose.joiner.json').write_text(json.dumps({'services':services}))
             plain=handoff_ops.load_compose(gen)['services']['shard5']
             entry=list(plain['entrypoint']);entry[entry.index('run')]='restore'
@@ -4387,8 +4451,8 @@ class Observe(unittest.TestCase):
             seen['headers']=headers;return 200,'{"result":"0x7"}'
         with patch.object(observe,'get',fake), patch.object(observe.shutil,'disk_usage',lambda p:type('U',(),{'used':1,'total':10})()), patch.object(observe.subprocess,'run',lambda *a,**k:type('R',(),{'stdout':''})()):
             with tempfile.TemporaryDirectory() as d:
-                Path(d,'compose.yaml').write_text(json.dumps({'name':'p','services':{}}))
-                sample=observe.collect(d,type('T',(),{'entities':[]})(),faucet=False)
+                g=Path(d).resolve()/'tn-p';g.mkdir();(g/'compose.yaml').write_text(json.dumps({'name':'tn-p','services':{}}))
+                sample=observe.collect(g,type('T',(),{'entities':[]})(),faucet=False)
         self.assertEqual(seen['headers'],{'X-Forwarded-For':observe.CLIENT_IP});self.assertEqual(sample['gateway']['block'],7)
     def test_a_service_with_no_container_is_an_alert_and_ps_is_read_in_both_forms(self):
         self.assertTrue(any('signer has no container' in a for a in observe.Watch().step(self.sample([1],missing=['signer']),0)))
@@ -4520,7 +4584,8 @@ class PosSample(unittest.TestCase):
         self.assertIn('429',str(e.exception));self.assertEqual(len(calls),pos_sample.RETRIES+1,'bounded retries')
     def test_not_healthy_lists_services_whose_healthcheck_has_not_reported_healthy(self):
         rows=[{'Service':'rpc','Health':'starting'},{'Service':'root1','Health':'healthy'},{'Service':'shard1','Health':''},{'Service':'x'},{'Service':'ureth1','Health':'unhealthy'}]
-        with patch.object(pos_sample.subprocess,'run',lambda *a,**k:type('R',(),{'stdout':'\n'.join(json.dumps(x) for x in rows)})()):
+        import compose_guard
+        with patch.object(compose_guard,'run',lambda *a,**k:type('R',(),{'stdout':'\n'.join(json.dumps(x) for x in rows)})()):
             self.assertEqual(pos_sample.not_healthy('/g'),{'rpc':'starting','ureth1':'unhealthy'})
     def test_the_observe_stage_waits_for_the_health_checks_and_names_what_never_reports(self):
         import rehearse
@@ -5138,7 +5203,9 @@ class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
 
     def run_install(self, statuses, signers):
         import rehearse
-        gen = Path(tempfile.mkdtemp())
+        gen = Path(tempfile.mkdtemp()).resolve() / 'tn-install'
+        gen.mkdir()
+        (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-install', 'services': {}}))
         (gen / 'network' / 'handoff').mkdir(parents=True)
         (gen / 'network' / 'handoff' / 'v3-body-id.txt').write_text('ab' * 32)
         asked, restarted = [], []
@@ -5198,7 +5265,8 @@ class PosAbort(unittest.TestCase):
     record = '0x' + 'ab' * 32
 
     def setUp(self):
-        self.gen = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.gen = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / 'tn-abort-fixture'
+        self.gen.mkdir()
         self.manifest = {'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}, 'pos': {'owner_keys': 'unused'}}
         generate.write(self.gen / 'manifest.json', self.manifest)
         network = self.gen / 'network'
@@ -5215,7 +5283,7 @@ class PosAbort(unittest.TestCase):
             services[f'pod{i}'] = {}
             for role, port in (('root', operator_rpc.ROOT_PORT), ('shard', operator_rpc.SHARD_PORT)):
                 services[f'{role}{i}'] = {'entrypoint': ['--rpc-server-address', operator_rpc.listen(operator_rpc.DEFAULT_BIND, port)]}
-        generate.write(self.gen / 'compose.yaml', {'name': 'abort-fixture', 'services': services})
+        generate.write(self.gen / 'compose.yaml', {'name': 'tn-abort-fixture', 'services': services})
         self.commands = []
         self.transport = handoff_ops.DockerTransport(self.gen)
 
@@ -5261,7 +5329,9 @@ class PosAbort(unittest.TestCase):
         output = []
         slow = [sys.executable, '-c', 'import time; time.sleep(20)']
         ready = [sys.executable, '-c', f'print("committed Abort record {self.record} ordered at round 12;")']
-        with patch.object(handoff_ops, 'abort_commands', return_value={1: slow, 2: ready, 3: ready}):
+        # abort_commands now returns ready-to-run calls (argv, env): the stub keeps that shape
+        calls = {i: (cmd, {'PATH': '/usr/bin'}) for i, cmd in {1: slow, 2: ready, 3: ready}.items()}
+        with patch.object(handoff_ops, 'abort_commands', return_value=calls):
             record, roots = handoff_ops.run_abort(self.gen, [], {1: 1, 2: 2, 3: 2}, 4, output.append, exec_timeout=5)
         self.assertEqual((record, roots), (self.record, [2, 3]))
         self.assertIn('root1: stopped waiting for Abort confirmation', output)
@@ -5270,7 +5340,7 @@ class PosAbort(unittest.TestCase):
     def test_abort_exec_deadline_applies_without_a_quorum(self):
         slow = [sys.executable, '-c', 'import time; time.sleep(20)']
         output = []
-        with patch.object(handoff_ops, 'abort_commands', return_value={1: slow}):
+        with patch.object(handoff_ops, 'abort_commands', return_value={1: (slow, {'PATH': '/usr/bin'})}):
             self.assertEqual(handoff_ops.run_abort(self.gen, [], {1: 1}, 1, output.append, exec_timeout=0.1), (None, []))
         self.assertIn('entity 1 (root1): Docker exec timed out after 0.1 s', output)
 

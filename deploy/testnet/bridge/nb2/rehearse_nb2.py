@@ -60,6 +60,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
+import compose_guard   # noqa: E402  (deploy/testnet: the one way this repository runs Compose)
 from rehearse import PROXY_IPS, PUBLIC_RPC, Failure, Rehearsal   # noqa: E402
 import release_nb2   # noqa: E402
 from sdk_clients import SdkClients   # noqa: E402
@@ -256,8 +257,7 @@ class NB2Rehearsal(SdkClients, Rehearsal):
                 'r=u.Request(sys.argv[1],b,{"Content-Type":"application/json"});'
                 'print(u.urlopen(r,timeout=60).read().decode())')
         body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': list(params)})
-        out = subprocess.run(['docker', 'compose', *self.compose_args(), 'exec', '-T', 'rpc', 'python3', '-c', code, f'http://ureth{i}:8545'], input=body, text=True,
-                             capture_output=True, check=True)
+        out = compose_guard.exec_(self.gen, 'rpc', ('python3', '-c', code, f'http://ureth{i}:8545'), input=body, check=True)
         return json.loads(out.stdout)
 
     def compose_args(self):

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
@@ -57,27 +58,43 @@ func TestVerifyFrontierCopiesCountsTwoConfiguredReplicas(t *testing.T) {
 // records the journal has already pruned, from the local archive.
 func TestAuditBackfillsAReplicaThatMissedHistory(t *testing.T) {
 	t.Parallel()
-	x := newTwoOfThree(t, 8, [3]bool{true, true, false}, [3]bool{})
-	for i := 0; i < 4; i++ {
-		require.NoError(t, x.worker.Pass(context.Background()))
-	}
-	anchor := x.anchor(t)
-	require.NotNil(t, anchor)
-	snap, err := x.f.store.LoadFrontier(context.Background(), x.f.context, x.f.limits)
+	const blocks = 8
+	x := newTwoOfThree(t, blocks, [3]bool{true, true, false}, [3]bool{})
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+
+	// Prune the full fixture before running any audit, with the third replica still empty.
+	require.NoError(t, x.worker.Advance(ctx, blocks))
+	snap, err := x.f.store.LoadFrontier(ctx, x.f.context, x.f.limits)
 	require.NoError(t, err)
-	require.Equal(t, anchor.Height, snap.Floor, "history is pruned from the journal")
-	missing := 0
-	for i, entry := range x.f.entries {
-		if entry.Candidate.Number > anchor.Height {
-			continue
-		}
-		q, _ := x.f.record(t, i)
-		if _, err := x.stores[2].Get(q); err != nil {
-			require.ErrorIs(t, err, archive.ErrUnavailable)
-			missing++
-		}
+	require.NotNil(t, snap.Anchor)
+	require.EqualValues(t, blocks, snap.Anchor.Height)
+	require.EqualValues(t, blocks, snap.Floor, "the promised history is pruned from the journal")
+	promises, err := x.f.store.LoadCoverage(ctx, x.f.context, x.f.limits, 0, blocks)
+	require.NoError(t, err)
+	require.Len(t, promises, blocks)
+	for _, r := range promises {
+		_, err := x.stores[2].GetExact(r.Subject, r.Acks[0].ManifestDigest)
+		require.ErrorIs(t, err, archive.ErrUnavailable, "the third replica starts without height %d", r.Height)
 	}
-	require.Zero(t, missing, "the returning replica holds every promised record")
+
+	// Backfill uses the time left after required checks, so progress per pass varies.
+	reader := x.worker.replicaReader()
+	for pass := 1; ; pass++ {
+		x.worker.runAudit(ctx, reader)
+		var missing []uint64
+		for _, r := range promises {
+			if _, err := x.stores[2].GetExact(r.Subject, r.Acks[0].ManifestDigest); err != nil {
+				require.ErrorIs(t, err, archive.ErrUnavailable, "height %d", r.Height)
+				missing = append(missing, r.Height)
+			}
+		}
+		if len(missing) == 0 {
+			t.Logf("backfilled %d exact pruned records in %d audit passes", blocks, pass)
+			return
+		}
+		require.NoError(t, ctx.Err(), "exact copies still missing at heights %v after %d audit passes", missing, pass)
+	}
 }
 
 func TestArchiveHealthReportsFrozenAndCapacity(t *testing.T) {

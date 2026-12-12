@@ -41,6 +41,7 @@ SKIPPED, before any step otherwise), so a join or a retirement stays an operator
 second drive started meanwhile exits 5 (BUSY) and changes nothing. --funder DIR (keystore.json, password) pays the owner's gas top-up from an operator
 account instead of the generation's funder account (funder-secrets/). Never from the faucet account: its nonces belong to the public faucet's signer (bft-core#1287).
 """
+import compose_guard
 import argparse
 import concurrent.futures
 import datetime
@@ -855,7 +856,7 @@ class Drive(rehearse.Rehearsal):
             switch = handoff.switched_in_process(lambda: self.q3_status(i), self.target, wait=wait) if wait is not None else None
         if switch is not None:
             return {'already': True, 'inProcess': True, 'switchMs': switch.get('tookMs')}
-        subprocess.run(['docker', 'compose', *base, 'stop', f'root{i}'], check=True, capture_output=True)
+        compose_guard.run(self.gen, 'stop', f'root{i}', extra_files=base, check=True)
         state, backup = self.gen / f'validator{i}' / 'root', self.gen / f'validator{i}' / f'root.pre-epoch-{self.target}'
         if not backup.exists():
             # copied under a temporary name and renamed when complete: an interrupted copy is never taken for the rollback copy
@@ -864,7 +865,7 @@ class Drive(rehearse.Rehearsal):
                 shutil.rmtree(partial)
             subprocess.run(['cp', '-a', str(state), str(partial)], check=True)
             os.rename(partial, backup)
-        run = subprocess.run(['docker', 'compose', *files, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}'], text=True, capture_output=True)
+        run = compose_guard.run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
         self.expect(run.returncode == 0, f'root {i} recreated with the install flag', run.stderr.strip()[-400:])
         self.wait(f'root {i} listens again', lambda: self.root_listens(i, self.transport), 120, every=0.2)
         return {'backup': str(backup)}
@@ -933,8 +934,9 @@ class Drive(rehearse.Rehearsal):
         override = self.gen / f'compose.install-epoch-{self.target}.json'
         if not override.exists():
             override.write_text(json.dumps(handoff.install_override(handoff_ops.load_compose(self.gen), self.target), indent=1) + '\n')
-        base = handoff_ops.compose_files(self.gen)
-        files = base + ['-f', str(override)]
+        # the override files, not a `-p`/`-f` argv prefix: compose_guard builds that from the generation and these files
+        base = handoff_ops.overrides(self.gen)
+        files = base + [override]
         roots = sorted(set(self.old) | set(self.new))
         def installed():
             return {j for j in roots if journal.done('install', f'root{j}')}

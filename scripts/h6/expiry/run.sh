@@ -59,7 +59,13 @@ gate=$work/overlay/commit-gate
 token=$(cat /proc/sys/kernel/random/uuid)
 claimed=0
 generate_started=0
-compose=(sudo -n docker compose --project-name "$name")
+# Compose through deploy/testnet/compose_guard.py, like every other script here: -p is the verified project (never the environment's), the public
+# project is refused inside it, and the child's COMPOSE_* environment is cleared. --plain names this experiment's own project and file (the
+# boot variant is a whole file, not an override).
+compose_timed() {   # compose_timed <seconds> <file> <args...>
+    local seconds=$1 file=$2; shift 2
+    sudo -n timeout "$seconds" python3 "$pkg/compose_guard.py" --plain "$name" --directory "$generation" --file "$file" -- "$@"
+}
 
 cleanup() {
     local status=$? cf remaining
@@ -69,10 +75,10 @@ cleanup() {
         for cf in "$generation/compose.yaml" "$generation/compose.boot.yaml"; do
             if sudo -n test -s "$cf"; then
                 if [[ $cf == "$generation/compose.yaml" ]]; then
-                    timeout 15s "${compose[@]}" -f "$cf" unpause shard1 shard2 shard3 shard4 >> "$evidence/teardown.log" 2>&1
+                    compose_timed 15s "$cf" unpause shard1 shard2 shard3 shard4 >> "$evidence/teardown.log" 2>&1
                 fi
-                timeout 45s "${compose[@]}" -f "$cf" logs --no-color --timestamps > "$evidence/$(basename "$cf").log" 2>&1
-                timeout -k 8s 120s "${compose[@]}" -f "$cf" down --remove-orphans --timeout 15 >> "$evidence/teardown.log" 2>&1
+                compose_timed 45s "$cf" logs --no-color --timestamps > "$evidence/$(basename "$cf").log" 2>&1
+                compose_timed 120s "$cf" down --remove-orphans --timeout 15 >> "$evidence/teardown.log" 2>&1
             fi
         done
         if ! remaining=$(sudo -n docker ps -aq --filter "label=com.docker.compose.project=$name" &&

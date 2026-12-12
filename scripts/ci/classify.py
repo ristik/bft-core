@@ -178,6 +178,7 @@ def selftest():
         ("the faucet probe the paired devnet runs", ["deploy/testnet/faucet/devnet_probe.py"], ["combined", "overbound", "abort"], True, True, True),
         ("the faucet probe's EVM key helper", ["deploy/testnet/evm_keys.py"], ["combined", "overbound", "abort"], True, True, True),
         ("the pinned-image helper used by lane builds", ["deploy/testnet/ci_images.py"], ["combined", "overbound", "abort"], True, True, True),
+        ("the Compose guard every generation script runs", ["deploy/testnet/compose_guard.py"], ["combined", "overbound", "abort"], True, True, True),
         ("an unreached deploy file selects nothing", ["deploy/testnet/package.json"], [], False, False, False),
         ("reth-pin.sh feeds the publisher", ["scripts/lib/reth-pin.sh"], ["combined"], False, False, True),
         ("an unnamed Go package selects the umbrella lane only", ["core/archive/frontier/service.go"], ["combined"], False, False, False),
