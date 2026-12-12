@@ -39,6 +39,7 @@
     "deploy/testnet/bridge_receipts.py",
     "deploy/testnet/evm_keys.py",
     "deploy/testnet/compose_guard.py",
+    "deploy/testnet/docker_guard.py",
     "deploy/testnet/faucet/**"
   ],
   "lanes": {
