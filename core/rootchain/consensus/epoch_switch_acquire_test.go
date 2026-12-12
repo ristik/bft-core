@@ -396,21 +396,21 @@ func TestInProcessSwitchAcquisitionTrigger(t *testing.T) {
 func TestInProcessSwitchAcquisitionReachesEveryPeer(t *testing.T) {
 	const others = acquirePeers + 4
 	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
-	var alive atomic.Pointer[peer.ID]
-	fetch := &peerFetch{serve: func(from peer.ID, _ uint64) (q3active.Bundle, error) {
-		if p := alive.Load(); p == nil || from != *p {
-			return q3active.Bundle{}, errors.New("unreachable")
-		}
-		return q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot}, nil
-	}}
+	fetch := &peerFetch{}
 	r := openAlone(t, f, joinerIndex, func(r *q3Replica) { r.noCheckpoint, r.switchFor = true, acquiringSwitch(fetch) })
 	m := r.manager
 	old, staged := *f.Old, &stagedEVMMembers{epoch: 2, roots: map[string]struct{}{r.id().String(): {}}}
 	old.RootNodes = slices.Clone(old.RootNodes)
+	lastRemote := ""
 	for i := range others {
 		old.RootNodes = append(old.RootNodes, &types.NodeInfo{NodeID: utbchain.Committee(t, 100+i)[0].ID, Stake: 1})
-		staged.roots[utbchain.Committee(t, 200+i)[0].ID] = struct{}{}
+		id := utbchain.Committee(t, 200+i)[0].ID
+		staged.roots[id] = struct{}{}
+		lastRemote = max(lastRemote, id)
 	}
+	last, err := peer.Decode(lastRemote)
+	require.NoError(t, err)
+	require.NotEqual(t, r.id(), last, "the serving peer must be remote")
 	m.trustBase.Store(&old)
 	m.q3StagedEVM.Store(staged)
 
@@ -420,19 +420,19 @@ func TestInProcessSwitchAcquisitionReachesEveryPeer(t *testing.T) {
 		require.NoError(t, err)
 		want[id] = true
 	}
-	last := peer.ID("")
 	for id := range staged.roots {
 		p, err := peer.Decode(id)
 		require.NoError(t, err)
-		want[p] = p != r.id()
-		if id > last.String() && p != r.id() || last == "" {
-			last = p
-		}
+		want[p] = true
 	}
 	delete(want, r.id())
 	first := m.acquirePeersFor(2)
 	require.Len(t, first, acquirePeers)
-	require.Contains(t, staged.roots, first[0].String(), "a successor before the old roots")
+	// The local ID can occupy the first successor slot, which acquisition skips.
+	require.True(t, slices.ContainsFunc(first[:2], func(p peer.ID) bool {
+		_, successor := staged.roots[p.String()]
+		return successor && p != r.id()
+	}), "a remote successor before most old roots")
 	require.NotContains(t, first, last, "premise: one fetch does not reach this one")
 	for range (len(want) + acquirePeers - 1) / acquirePeers {
 		for _, p := range m.acquirePeersFor(2) {
@@ -443,7 +443,12 @@ func TestInProcessSwitchAcquisitionReachesEveryPeer(t *testing.T) {
 	require.Empty(t, want, "every peer had its turn")
 
 	m.acq.attempts = 0
-	alive.Store(&last)
+	fetch.serve = func(from peer.ID, _ uint64) (q3active.Bundle, error) {
+		if from != last {
+			return q3active.Bundle{}, errors.New("unreachable")
+		}
+		return q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot}, nil
+	}
 	runAlone(t, r)
 	require.Eventually(t, func() bool { return m.SwitchState().Epoch == 2 }, 20*time.Second, 10*time.Millisecond)
 }
