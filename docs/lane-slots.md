@@ -118,6 +118,17 @@ Both `forget` commands treat only the guard's "no such object" (exit 3) as absen
 kept and the command fails, because discarding ownership of objects that may still exist loses them. The monitoring one also refuses while a live
 exporter pid is recorded (stop the exporters first).
 
+A directory an earlier version of these scripts claimed has a `claim.lock` *directory* (the old mkdir lock) where the current protocol wants a regular
+file; opening it as a file fails, so `forget` fails too until it is gone. The lock it held is not consulted any more, and an interrupted run cannot be
+holding it, so remove it and forget:
+
+```
+rmdir ~/lane-mongo/claim.lock        # empty; an interrupted old run left it so
+scripts/lane-slot.sh mongo forget ~/lane-mongo
+```
+
+The regular `claim.lock` file the current protocol uses is **not** removed: it is the lock, and a new file would be a new lock.
+
 If the container is still there, remove it through the guard with the owner named in the file, then forget:
 
 ```
