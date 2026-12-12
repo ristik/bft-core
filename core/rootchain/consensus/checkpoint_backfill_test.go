@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
@@ -1324,8 +1325,14 @@ func (v *votingFollower) jump(t *testing.T) *storage.CheckpointReplayGap {
 		return round >= at+10
 	}, 30*time.Second, 10*time.Millisecond, "three incumbents commit past the cut-off root")
 	v.rc.cut.Store(false)
-	require.Eventually(t, func() bool { return fresh.cm.CheckpointStatus().RecoveryJumps > jumps }, 60*time.Second, 20*time.Millisecond,
-		"the released root is handed a peer's head")
+	if !assert.Eventually(t, func() bool { return fresh.cm.CheckpointStatus().RecoveryJumps > jumps }, 60*time.Second, 20*time.Millisecond,
+		"the released root is handed a peer's head") {
+		epoch, round := fresh.cm.blockStore().CommittedPosition()
+		refEpoch, refRound := reference.cm.blockStore().CommittedPosition()
+		st := fresh.cm.CheckpointStatus()
+		t.Fatalf("no jump: the root stands at (%d,%d) from %d, the reference at (%d,%d); status epoch %d round %d contiguous %d jumps %d",
+			epoch, round, at, refEpoch, refRound, st.Epoch, st.Round, st.ContiguousRound, st.RecoveryJumps)
+	}
 	gap := fresh.cm.blockStore().CheckpointReplayGap()
 	require.NotNil(t, gap)
 	return gap
