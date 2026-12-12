@@ -767,6 +767,10 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		"backfillMu", "backfillSources", "backfillErr", "backfillTries", "backfillNext", "backfillWork", "backfillCtx", "backfillRunning",
 		"backfillActivation",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
+		// the durable signing-conflict fence (#1611) reads the operator's append-only record and nothing about the epoch: it is a binding of the
+		// process to durable state, so the successor keeps it. An epoch switch must never clear a conflict -- the record is about what this key
+		// signed, and that outlives every epoch.
+		"signingRefusal",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",
 		"autoRecoveryAfter", "autoRecoveryEvery", "autoRecoveryBeforeInstall"} // T_ack is the process's configuration; the other two are test seams
