@@ -184,47 +184,76 @@ func TestTheSecondCallerOfASameStatementTimeoutReleasesTheRecordedTimeout(t *tes
 	}
 }
 
-// The custody store: the journal keeps the first message, and both the released message and the root store's copy are the journal's.
+// The custody store hands the root store the journal's message. The first caller commits the journal's decision and then fails before the
+// root store's transaction (the one-shot "root decision" crash): its message is the journal's and nothing of it is in the root store, and it
+// released nothing. The second caller, with a different attachment, gets the journal's message back and must give that one to the root store
+// and release it. Given its own message, the root store would record the second caller's attachment as the decision.
 func TestTheCustodyStoreReleasesTheJournalsRecordedMessage(t *testing.T) {
 	t.Run("vote", func(t *testing.T) {
 		r := newCustodyRig(t)
-		firstModule := r.open("")
+		firstModule := r.open("root decision")
 		store := firstModule.storage.(*custodySafetyStore)
 		block := r.committingBlock(5)
-		var first *abdrc.VoteMsg
 		race := &recordRace{first: func() {
-			var err error
-			first, err = firstModule.MakeVote(block, hash32(1), block.Qc, nil)
-			require.NoError(t, err)
+			v, err := firstModule.MakeVote(block, hash32(1), block.Qc, nil)
+			require.ErrorIs(t, err, errCrash, "the first caller's root store write fails")
+			require.Nil(t, v, "and it releases nothing")
+			r.requireOnlyTheJournalHolds(storage.DecisionVote, 1, 5)
 		}}
 		second, err := r.module(&racedMarked{custodySafetyStore: store, race: race}, r.signer, r.scheme2()).MakeVote(block, hash32(1), otherQC(block.Qc), nil)
 		require.NoError(t, err)
 		require.True(t, race.fired)
-		r.requireRecorded(storage.DecisionVote, 1, 5, mustMarshal(t, first), mustMarshal(t, second))
+		journal := r.requireRecorded(storage.DecisionVote, 1, 5, mustMarshal(t, second))
+		var winner abdrc.VoteMsg
+		require.NoError(t, types.Cbor.Unmarshal(journal, &winner))
+		require.Equal(t, block.Qc, winner.HighQc, "the journal's vote is the first caller's")
 	})
 	t.Run("timeout", func(t *testing.T) {
 		r := newCustodyRig(t)
-		firstModule := r.open("")
+		firstModule := r.open("root decision")
 		store := firstModule.storage.(*custodySafetyStore)
 		_, tc := r.nonCommittingBlock(8)
 		firstMsg := abdrc.NewTimeoutMsg(&drctypes.Timeout{Epoch: 1, Round: 8, HighQc: tc.Timeout.HighQc}, "node1", tc)
 		secondTC := otherTC(tc)
 		secondMsg := abdrc.NewTimeoutMsg(&drctypes.Timeout{Epoch: 1, Round: 8, HighQc: otherQC(tc.Timeout.HighQc)}, "node1", secondTC)
-		race := &recordRace{first: func() { require.NoError(t, firstModule.SignTimeout(firstMsg, tc)) }}
+		race := &recordRace{first: func() {
+			require.ErrorIs(t, firstModule.SignTimeout(firstMsg, tc), errCrash, "the first caller's root store write fails")
+			require.Nil(t, firstMsg.Signature, "and it releases nothing")
+			r.requireOnlyTheJournalHolds(storage.DecisionTimeout, 1, 8)
+		}}
 		require.NoError(t, r.module(&racedMarked{custodySafetyStore: store, race: race}, r.signer, r.scheme2()).SignTimeout(secondMsg, secondTC))
 		require.True(t, race.fired)
-		r.requireRecorded(storage.DecisionTimeout, 1, 8, mustMarshal(t, firstMsg), mustMarshal(t, secondMsg))
+		journal := r.requireRecorded(storage.DecisionTimeout, 1, 8, mustMarshal(t, secondMsg))
+		var winner abdrc.TimeoutMsg
+		require.NoError(t, types.Cbor.Unmarshal(journal, &winner))
+		require.Equal(t, tc, winner.LastTC, "the journal's timeout is the first caller's")
+		require.Equal(t, tc, secondMsg.LastTC, "and the second caller's message is replaced whole by it")
 	})
 }
 
-// requireRecorded checks the first caller's message is the one the journal and the root store recorded, and the one the second caller released.
-func (r *custodyRig) requireRecorded(kind storage.DecisionKind, epoch, round uint64, first, second []byte) {
+// requireOnlyTheJournalHolds checks the journal holds the slot's decision and the root store does not.
+func (r *custodyRig) requireOnlyTheJournalHolds(kind storage.DecisionKind, epoch, round uint64) {
+	r.t.Helper()
+	statement, _, err := r.journal.SignedDecision(signerjournal.DecisionKind(kind), epoch, round)
+	require.NoError(r.t, err)
+	require.NotNil(r.t, statement, "the journal committed the first caller's decision")
+	statement, _, err = r.root.SignedDecision(kind, epoch, round)
+	require.NoError(r.t, err)
+	require.Nil(r.t, statement, "the root store's slot is empty")
+}
+
+// requireRecorded checks the root store recorded the journal's message, as its decision and as its last vote, and that the second caller
+// released it byte for byte. It returns the journal's message.
+func (r *custodyRig) requireRecorded(kind storage.DecisionKind, epoch, round uint64, second []byte) []byte {
 	r.t.Helper()
 	_, journal, err := r.journal.SignedDecision(signerjournal.DecisionKind(kind), epoch, round)
 	require.NoError(r.t, err)
 	_, root, err := r.root.SignedDecision(kind, epoch, round)
 	require.NoError(r.t, err)
-	require.Equal(r.t, journal, first, "the journal keeps the first caller's message")
 	require.Equal(r.t, journal, root, "the root store records the journal's message")
+	last, err := r.root.ReadLastVote()
+	require.NoError(r.t, err)
+	require.Equal(r.t, journal, mustMarshal(r.t, last), "and keeps it as its last vote")
 	require.Equal(r.t, journal, second, "the second caller releases it, byte for byte")
+	return journal
 }
