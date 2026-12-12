@@ -53,7 +53,7 @@ claim_close() { [ -z "${CLAIM_FD:-}" ] || { exec {CLAIM_FD}>&-; CLAIM_FD=; }; }
 # claim_snapshot DIR TOOL: "state<TAB>id<TAB>token" from one read of the claim file (never two: the token the caller acts with is the token that was
 # validated). state: none | ok (the id is CLAIM_ID's) | other (an intact claim of some id) | broken (incomplete, inconsistent, or legacy).
 claim_snapshot() {
-  local dir=$1 tool=$2 text id run token state=none
+  local dir=$1 tool=$2 text= id= run= token= state=none
   if [ -e "$dir/claim" ]; then
     text=$(cat "$dir/claim")
     id=$(printf '%s\n' "$text" | sed -n 's/^id=//p')
