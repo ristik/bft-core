@@ -19,19 +19,30 @@ here=$(cd "$(dirname "$0")" && pwd)
 SCRATCH=${SCRATCH:-$HOME/dev/cp-live-run5}; EVIDENCE=${EVIDENCE:-$HOME/evidence/checkpoint-live}
 # the worktrees are created with rm -rf and git worktree remove: SCRATCH must be a directory under $HOME, never $HOME itself or /
 case "$SCRATCH" in "$HOME"/?*) ;; *) echo "SCRATCH '$SCRATCH' is not a directory under $HOME" >&2; exit 2;; esac
-SLOT=${SLOT:-3}; NAME=${NAME:-tn-cp-live-$(date -u +%m%d%H%M)}; OWNER=${OWNER:-checkpoint-live-gate}
+SLOT=${SLOT:-3}; OWNER=${OWNER:-checkpoint-live-gate}
+case "$SLOT" in 1|2|3) ;; *) echo "SLOT '$SLOT' is not 1, 2 or 3: slot 0 is the public testnet" >&2; exit 2;; esac
+# Each run gets its own trees and its own generation name, and refuses paths that already exist: two runs (or a re-run while another run is
+# building) must not share, reuse or remove each other's working directories, and a minute-based name is not unique to one run.
+RUN=${RUN_ID:-$(date -u +%m%d%H%M%S)-${SLOT}$$}
+SLOT=${SLOT} NAME=${NAME:-tn-cp-live-$RUN}
+SCRATCH=$SCRATCH/$RUN
+[ ! -e "$SCRATCH" ] || { echo "$SCRATCH exists: this run never reuses or removes another run's trees (set RUN_ID, or SCRATCH, for a new run)" >&2; exit 2; }
+mkdir -p "$SCRATCH"
+reserved=0
+cleanup_run5() {
+  trap '' INT TERM HUP
+  [ "$reserved" = 1 ] && rmdir "$SCRATCH" 2>/dev/null || true   # only if this run created nothing in it
+}
+trap cleanup_run5 EXIT
 gitb() { git -c safe.directory='*' -C "$REPO" "$@"; }
 head=$(gitb rev-parse --verify --quiet "$BFT_HEAD^{commit}") || { echo "BFT_HEAD $BFT_HEAD is not a commit in $REPO (fetch it first)" >&2; exit 2; }
 uret=$(git -c safe.directory='*' -C "$URETH" rev-parse --verify --quiet "${URETH_HEAD:-HEAD}^{commit}") || { echo "URETH_HEAD $URETH_HEAD is not a commit in $URETH" >&2; exit 2; }
 [ -z "$(git -c safe.directory='*' -C "$URETH" status --porcelain --untracked-files=no)" ] || { echo "$URETH is dirty: build-images.py builds from a clean checkout" >&2; exit 2; }
 [ -z "$(git -c safe.directory='*' -C "$AGG" status --porcelain --untracked-files=no)" ] || { echo "$AGG is dirty: build-images.py builds from a clean checkout" >&2; exit 2; }
-mkdir -p "$SCRATCH"
 for tree in src package; do
-  # a re-run reuses the names: drop the previous worktree of this name, never another developer's
-  gitb worktree remove --force "$SCRATCH/$tree" 2>/dev/null || true
-  rm -rf "$SCRATCH/$tree"
   gitb worktree add --detach --quiet "$SCRATCH/$tree" "$head"
 done
+reserved=1
 # the package tree: this head, with the pin naming it and the ureth head (the source build-images.py builds and checks, and the pin generate.py
 # reads). Every other pin (aggregator-go, contracts, images) stays as the head has it.
 python3 - "$SCRATCH/package/deploy/testnet/pins.json" "$head" "$uret" <<'PY'
@@ -41,7 +52,7 @@ pins = pathlib.Path(path)
 pins.write_text(json.dumps({**json.loads(pins.read_text()), 'bft': head, 'ureth': ureth}, indent=1) + '\n')
 print('pins.bft', head, 'pins.ureth', ureth)
 PY
-echo "package tree $SCRATCH/package at $head; ureth $URETH at $uret; aggregator $AGG"
+echo "run $RUN: package tree $SCRATCH/package at $head; ureth $URETH at $uret; aggregator $AGG; generation $NAME"
 exec env TREE="$SCRATCH/package" SRC="$SCRATCH/src" URETH="$URETH" AGG="$AGG" CONTRACTS="$CONTRACTS" EVIDENCE="$EVIDENCE" \
   OWNER="$OWNER" SLOT="$SLOT" NAME="$NAME" ${STAGES:+STAGES="$STAGES"} ${RUN_SECONDS:+RUN_SECONDS="$RUN_SECONDS"} \
   ${KEEP:+KEEP="$KEEP"} ${BUILDER:+BUILDER="$BUILDER"} ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR="$CARGO_TARGET_DIR"} \

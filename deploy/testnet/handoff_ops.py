@@ -83,11 +83,20 @@ RESTORE_OVERRIDE = 'compose.joiner-restore.json'   # exists only while the joine
 RECOVER_OVERRIDE = 'compose.recover.json'   # vr_recover.py (#1286): a recovered entity's authority, root and shard node on its fresh node slot
 
 
+def compose_project(generation):
+    """The generation's own Compose project, read from its compose.yaml and never from the environment. An inherited COMPOSE_PROJECT_NAME
+    overrides the file's top-level `name` for every `docker compose` call, so a run in a fresh private directory could select another
+    generation's project — the public testnet's, whose `down -v --remove-orphans` would then remove its services."""
+    return json.loads((Path(generation) / 'compose.yaml').read_text())['name']
+
+
 def compose_files(generation):
-    """The `-f` arguments of the generation's Compose files: compose.yaml and, once joiner.py prepared an entity, its override (the joiner's pod, root, shard node,
-    authority and execution client are then entities of every operation like the genesis ones)."""
+    """The project and `-f` arguments of the generation's Compose files: the project pinned by its own compose.yaml (compose_project), and
+    compose.yaml plus, once joiner.py prepared an entity, its override (the joiner's pod, root, shard node, authority and execution client are
+    then entities of every operation like the genesis ones). `-p` wins over COMPOSE_PROJECT_NAME, so a foreign environment cannot select
+    another project through these calls."""
     generation = Path(generation)
-    files = ['-f', str(generation / 'compose.yaml')]
+    files = ['-p', compose_project(generation), '-f', str(generation / 'compose.yaml')]
     for name in (JOINER_OVERRIDE, RESTORE_OVERRIDE, RECOVER_OVERRIDE):
         if (generation / name).is_file():
             files += ['-f', str(generation / name)]

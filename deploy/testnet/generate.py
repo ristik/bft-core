@@ -893,13 +893,13 @@ def main():
                 if a.offline_validation:
                     return cli('signing-authority',*args)
                 translated=[str(x).replace(str(auth),'/authority').replace(str(home/'full-shard-conf.json'),'/network/full-shard-conf.json') for x in args]
-                return subprocess.check_output(['docker','compose','-f',str(out/'compose.yaml'),'exec','-T',f'authority{i}',
+                return subprocess.check_output(['docker','compose','-p',out.name,'-f',str(out/'compose.yaml'),'exec','-T',f'authority{i}',
                     'ubft','signing-authority',*translated],text=True,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL)
             if not a.offline_validation:
                 # Host-generated private files must be readable by the image's UID.
                 # Run generator as root on Linux, then all containers remain unprivileged.
                 for path in [out,*out.rglob('*')]: os.chown(path,10001,10001)
-                subprocess.run(['docker','compose','-f',str(out/'compose.yaml'),'up','-d',
+                subprocess.run(['docker','compose','-p',out.name,'-f',str(out/'compose.yaml'),'up','-d',
                     *[f'authority{i}' for i in range(1,a.validators+1)]],check=True)
             for i in range(1,a.validators+1):
                 auth=out/f'validator{i}/auth'
@@ -1123,6 +1123,8 @@ def main():
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
             'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':shard_t2_ms},
             **({'vr_recovery_after':a.vr_recovery_after} if vr_info else {}),
+            # the package build's checkpoint-voting allowlist this generation was made for (#1589): a run refuses a generation that records none
+            **({'checkpoint_voting_generation':a.checkpoint_voting_generation} if a.checkpoint_voting_generation else {}),
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
                     'aggregator':a.utb_aggregator,
                     **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0]}

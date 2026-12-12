@@ -83,7 +83,8 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(generation),'--validators','3',
             '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(images),
             '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),'--block-interval-ms','0',utb_flag],check=True,stdout=subprocess.DEVNULL)
-        subprocess.run(['docker','compose','-f',str(generation/'compose.yaml'),'--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet'],check=True)
+        subprocess.run(['docker','compose','-p',json.loads((generation/'compose.yaml').read_text())['name'],'-f',str(generation/'compose.yaml'),
+                        '--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet'],check=True)
         flags_ok(generation)
         liveness_ok(generation)
         if utb_flag == '--utb':
@@ -149,7 +150,8 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
             '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),
             '--vr-pos','--utb','--pos-contracts',str(a.pos_contracts.resolve()),'--vr-fresh-measurement',str(a.vr_fresh_measurement.resolve()),*utb_flags],
             check=True,stdout=subprocess.DEVNULL)
-        subprocess.run(['docker','compose','-f',str(generation/'compose.yaml'),'--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet'],check=True)
+        subprocess.run(['docker','compose','-p',json.loads((generation/'compose.yaml').read_text())['name'],'-f',str(generation/'compose.yaml'),
+                        '--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet'],check=True)
         flags_ok(generation)
         liveness_ok(generation)
         spec=importlib.util.spec_from_file_location('pos_probe',HERE/'validate-pos.py')

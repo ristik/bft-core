@@ -10,8 +10,9 @@ import tarfile
 
 
 def compose(generation,*args):
-    return subprocess.check_output(['docker','compose','-f',str(generation/'compose.yaml'),*args],
-                                   stdin=subprocess.DEVNULL, text=True)
+    # the project pinned by the generation's own file: an inherited COMPOSE_PROJECT_NAME would select another project's services
+    return subprocess.check_output(['docker','compose','-p',json.loads((generation/'compose.yaml').read_text())['name'],
+                                    '-f',str(generation/'compose.yaml'),*args], stdin=subprocess.DEVNULL, text=True)
 
 def status(generation):
     config=json.loads((generation/'compose.yaml').read_text())

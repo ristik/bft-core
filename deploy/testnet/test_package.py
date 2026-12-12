@@ -598,7 +598,7 @@ class UtbProfile(unittest.TestCase):
                     patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(compose))) as launch:
                 with self.assertRaisesRegex(ValueError, 'root2: mixed or missing'):
                     r.pos_install()
-            launch.assert_called_once_with(['docker', 'compose', '-f', str(path / 'compose.yaml'), '-f', str(stale),
+            launch.assert_called_once_with(['docker', 'compose', '-p', compose['name'], '-f', str(path / 'compose.yaml'), '-f', str(stale),
                                             'config', '--format', 'json'], check=True, stdin=subprocess.DEVNULL, text=True, capture_output=True)
 
     def test_revision4_refuses_standalone_pos_before_generation(self):
@@ -3579,7 +3579,7 @@ class NB2DriverKeys(unittest.TestCase):
                 with patch.object(m.subprocess, 'check_output', side_effect=[pod + '\n', ureth + '\n', namespace + '\n']) as docker:
                     target = m.execution_rpc(gen, 'ureth2', svc, vr_pos=vr_pos)
                 if vr_pos:
-                    prefix = ['docker', 'compose', '-f', str(gen / 'compose.yaml'), 'ps', '--status', 'running', '-q']
+                    prefix = ['docker', 'compose', '-p', compose['name'], '-f', str(gen / 'compose.yaml'), 'ps', '--status', 'running', '-q']
                     self.assertEqual([c.args[0] for c in docker.call_args_list], [prefix + ['pod2'], prefix + ['ureth2'],
                                      ['docker', 'inspect', '--format', '{{.HostConfig.NetworkMode}}', ureth]])
                     self.assertEqual(target, m.ExecutionRPC('http://127.0.0.1:8545', namespace))
@@ -3644,7 +3644,9 @@ class NB2DriverKeys(unittest.TestCase):
         m = self.deploy_module()
         with tempfile.TemporaryDirectory() as tmp:
             gen = Path(tmp)
-            svc = NB2Release.generated_layout(gen, True)['services']['ureth1']
+            compose = NB2Release.generated_layout(gen, True)
+            (gen / 'compose.yaml').write_text(json.dumps(compose))   # the compose project is pinned from it
+            svc = compose['services']['ureth1']
             for responses, error in (
                 ([''], 'pod1 must have exactly one running container'),
                 (['a' * 64, ''], 'ureth1 must have exactly one running container'),
@@ -4129,10 +4131,11 @@ class Joiner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             gen=Path(d);compose=self.topology(4);(gen/'compose.yaml').write_text(json.dumps(compose))
             self.assertEqual(handoff_ops.DockerTransport(gen).entities,[1,2,3,4])
-            self.assertEqual(handoff_ops.compose_files(gen),['-f',str(gen/'compose.yaml')])
+            # the project is pinned from the generation's own file: an inherited COMPOSE_PROJECT_NAME must not select another one (#1589 review)
+            self.assertEqual(handoff_ops.compose_files(gen),['-p',compose['name'],'-f',str(gen/'compose.yaml')])
             override=gen/'compose.joiner.json';override.write_text(json.dumps({'services':joiner.joiner_services(compose,5,'r4','e4')}))
             self.assertEqual(handoff_ops.DockerTransport(gen).entities,[1,2,3,4,5])
-            self.assertEqual(handoff_ops.compose_files(gen),['-f',str(gen/'compose.yaml'),'-f',str(override)])
+            self.assertEqual(handoff_ops.compose_files(gen),['-p',compose['name'],'-f',str(gen/'compose.yaml'),'-f',str(override)])
             self.assertIn('root5',handoff_ops.load_compose(gen)['services']);self.assertEqual(handoff_ops.load_compose(gen)['name'],compose['name'])
     def test_prepare_makes_the_entity_private_to_its_owner_and_writes_the_override(self):
         import stat

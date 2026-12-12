@@ -130,6 +130,14 @@ The generation's UTB genesis ID only exists after its node keys do, so the run i
 preparation: given the bft head and the ureth, aggregator-go and contract checkouts, it makes the clean source and package worktrees, sets the
 pin, runs the driver and prints one `RESULT` line.
 
+The run is bound to its own Compose project in three places, because the project is what a teardown's `down -v` acts on: the slot is 1, 2 or 3
+(slot 0 never reaches the port arithmetic); the project name is the generation's own, unique to the run, and an inherited `COMPOSE_PROJECT_NAME`
+(or `COMPOSE_FILE`, `COMPOSE_PROFILES`) is refused rather than obeyed; and `deploy/testnet/handoff_ops.compose_files` pins `-p <the
+generation's own name>` on every `docker compose` call, so the environment cannot select another project for a build, a stage or a teardown.
+The driver derives the project from the generated `compose.yaml`, checks that Compose resolves the same name, records the checkpoint-voting
+allowlist in the manifest, and the stage dispatch refuses a generation that is not a private `tn-cp-live*` run with that allowlist — before
+any stage starts a container.
+
 The stages of `deploy/testnet/checkpoint_live_gate.py`, in the order the driver runs them:
 
 - `cp-returning`: a boundary's archive, `checkpoint-import` into a new home, the last validator's key moved there with `import-prepare`,
