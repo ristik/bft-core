@@ -19,6 +19,25 @@ type frontierPersistentStore struct {
 
 // The optional store capabilities the root code asserts for on the block store or GetDB (`x.(...)`): the proxy must have each, or the
 // assertion fails silently and the feature behind it is a no-op. A compile error here is the loud form of that loss.
+// replayProofStore is the block store's capability assertion for the unproved replay record.
+type replayProofStore interface {
+	RecordReplayProofGap(storage.ReplayProofGap) error
+	ReadReplayProofGap() (*storage.ReplayProofGap, error)
+}
+
+// unverifiedReplayStore is the import's withheld-window report: without the forwarding, `rootDB.MarkUnverifiedReplay` fails silently.
+type unverifiedReplayStore interface {
+	MarkUnverifiedReplay(storage.UnverifiedReplay) error
+	UnverifiedReplay() (storage.UnverifiedReplay, bool, error)
+}
+
+// suffixReplayStore is the atomic staging of a checkpoint follower's suffix backfill: the observations of the rounds a jump passed over,
+// written together with the record that says so.
+type suffixReplayStore interface {
+	StageSuffixReplay(belowEpoch, below, toEpoch, to uint64, in []storage.ObservationInput) (int, error)
+	SuffixReplay() (*storage.SuffixReplay, error)
+}
+
 var _ interface {
 	StoreHandoffBody([]byte, []byte) error
 	HandoffBody([]byte) ([]byte, error)
@@ -37,13 +56,19 @@ var _ interface {
 	HandoffEndorsement(uint64) ([]byte, error)
 	handoffBundleArchive
 	epochAnchorSafetyStore
-	InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
+	InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor, *storage.AnchorOwed) error
 	storage.RecordStore
 	storage.CutStore
 	storage.BlockCommitter
+	storage.ObservationHistorySource
+	unverifiedReplayStore
+	replayProofStore
+	suffixReplayStore
 	storage.FreezeCommitter
 	storage.FreezeEvidenceStore
 	storage.LastTCRounder
+	DecisionStorage
+	RoundsDecisionStorage
 } = (*frontierPersistentStore)(nil)
 
 // LastTCRound forwards the cheap stored-TC round of the real store; otherwise it decodes the stored TC.
@@ -80,16 +105,48 @@ func (s *frontierPersistentStore) SignedDecision(kind storage.DecisionKind, epoc
 	}
 	return store.SignedDecision(kind, epoch, round)
 }
-func (s *frontierPersistentStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
+func (s *frontierPersistentStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {
 	store, ok := s.PersistentStore.(DecisionStorage)
 	if !ok {
-		return s.fault(errors.New("durable decision store unavailable"))
+		return nil, s.fault(errors.New("durable decision store unavailable"))
 	}
-	err := store.RecordSignedDecision(kind, epoch, round, statement, message)
+	recorded, err := store.RecordSignedDecision(kind, epoch, round, statement, message)
 	if errors.Is(err, storage.ErrDecisionConflict) {
-		return err // a refusal, not a storage fault
+		return nil, err // a refusal, not a storage fault
 	}
-	return s.fault(err)
+	if err != nil {
+		return nil, s.fault(err)
+	}
+	return recorded, nil
+}
+
+// RecordSignedDecisionWithRounds forwards the real store's one-write decision, its rounds and its last vote; a real store without it gets the
+// decision and the rounds written in turn (the safety module's own fallback order), and its last vote when the message is sent.
+func (s *frontierPersistentStore) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) ([]byte, error) {
+	store, ok := s.PersistentStore.(RoundsDecisionStorage)
+	if !ok {
+		recorded, err := s.RecordSignedDecision(kind, epoch, round, statement, message)
+		if err != nil {
+			return nil, err
+		}
+		if kind != storage.DecisionVote {
+			err = s.SetHighestVotedRound(votedRound)
+		} else {
+			err = s.SetHighestQcRound(qcRound, votedRound)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return recorded, nil
+	}
+	recorded, err := store.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
+	if errors.Is(err, storage.ErrDecisionConflict) {
+		return nil, err // a refusal, not a storage fault
+	}
+	if err != nil {
+		return nil, s.fault(err)
+	}
+	return recorded, nil
 }
 
 // The P85 record log is retained by the block store when a block commits; the proxy forwards it, latching a fault on a failed append,
@@ -401,15 +458,25 @@ func (s *frontierPersistentStore) HandoffBundle(epoch uint64) ([]byte, error) {
 	return nil, nil
 }
 
+// CheckpointImportPending forwards the real store's mark of an unfinished checkpoint import; a store without one has none.
+func (s *frontierPersistentStore) CheckpointImportPending() (uint64, bool, error) {
+	if store, ok := s.PersistentStore.(interface {
+		CheckpointImportPending() (uint64, bool, error)
+	}); ok {
+		return store.CheckpointImportPending()
+	}
+	return 0, false, nil
+}
+
 // InstallEpochAnchorRoot replaces the stored committed root, so its failure is a persistence fault.
-func (s *frontierPersistentStore) InstallEpochAnchorRoot(block *storage.ExecutedBlock, a *drctypes.EpochAnchor) error {
+func (s *frontierPersistentStore) InstallEpochAnchorRoot(block *storage.ExecutedBlock, a *drctypes.EpochAnchor, owed *storage.AnchorOwed) error {
 	store, ok := s.PersistentStore.(interface {
-		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
+		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor, *storage.AnchorOwed) error
 	})
 	if !ok {
 		return errors.New("atomic epoch anchor storage unavailable")
 	}
-	return s.fault(store.InstallEpochAnchorRoot(block, a))
+	return s.fault(store.InstallEpochAnchorRoot(block, a, owed))
 }
 
 // PendingObservations and AckObservation forward the durable observation queue of the real store.
@@ -425,4 +492,65 @@ func (s *frontierPersistentStore) AckObservation(id storage.ObservationID, prev 
 		return q.AckObservation(id, prev)
 	}
 	return storage.ErrAssignmentHistory
+}
+
+// ObservationHistory forwards the acknowledged window the replay export reads. Every root runs the sampler, so a method the proxy does not
+// forward is invisible to the `x.(ObservationHistorySource)` assertion in BlockStore.ObservationHistory, and the export then reports that the
+// store retains nothing — which is what a live checkpoint archive hit before this forwarder existed.
+func (s *frontierPersistentStore) ObservationHistory(fromEpoch, fromRound, toEpoch, toRound uint64, max int) ([]storage.ObservationInput, error) {
+	if h, ok := s.PersistentStore.(storage.ObservationHistorySource); ok {
+		return h.ObservationHistory(fromEpoch, fromRound, toEpoch, toRound, max)
+	}
+	return nil, fmt.Errorf("%w: the persistent store retains no observation history", storage.ErrObservationHistory)
+}
+
+// StageSuffixReplay and SuffixReplay forward the atomic staging of a suffix backfill and the record it writes: a checkpoint follower's
+// reconstruction of the rounds a QC jump passed over goes through the same store every commit does.
+func (s *frontierPersistentStore) StageSuffixReplay(belowEpoch, below, toEpoch, to uint64, in []storage.ObservationInput) (int, error) {
+	stager, ok := s.PersistentStore.(suffixReplayStore)
+	if !ok {
+		return 0, storage.ErrNoAtomicObservationCommit
+	}
+	return stager.StageSuffixReplay(belowEpoch, below, toEpoch, to, in)
+}
+
+func (s *frontierPersistentStore) SuffixReplay() (*storage.SuffixReplay, error) {
+	stager, ok := s.PersistentStore.(suffixReplayStore)
+	if !ok {
+		return nil, nil
+	}
+	return stager.SuffixReplay()
+}
+
+// MarkUnverifiedReplay and UnverifiedReplay forward the withheld-window report of an import.
+func (s *frontierPersistentStore) MarkUnverifiedReplay(u storage.UnverifiedReplay) error {
+	if r, ok := s.PersistentStore.(unverifiedReplayStore); ok {
+		return s.fault(r.MarkUnverifiedReplay(u))
+	}
+	return errors.New("the persistent store keeps no replay record")
+}
+
+func (s *frontierPersistentStore) UnverifiedReplay() (storage.UnverifiedReplay, bool, error) {
+	if r, ok := s.PersistentStore.(unverifiedReplayStore); ok {
+		return r.UnverifiedReplay()
+	}
+	return storage.UnverifiedReplay{}, false, nil
+}
+
+func (s *frontierPersistentStore) RecordReplayProofGap(gap storage.ReplayProofGap) error {
+	if r, ok := s.PersistentStore.(interface {
+		RecordReplayProofGap(storage.ReplayProofGap) error
+	}); ok {
+		return s.fault(r.RecordReplayProofGap(gap))
+	}
+	return errors.New("the persistent store keeps no replay record")
+}
+
+func (s *frontierPersistentStore) ReadReplayProofGap() (*storage.ReplayProofGap, error) {
+	if r, ok := s.PersistentStore.(interface {
+		ReadReplayProofGap() (*storage.ReplayProofGap, error)
+	}); ok {
+		return r.ReadReplayProofGap()
+	}
+	return nil, errors.New("the persistent store keeps no replay record")
 }

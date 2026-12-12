@@ -47,14 +47,30 @@ const (
 	DutyMissing DutyState = "missing"
 )
 
-// DutyRange is an inclusive range of positions (record indexes or rounds) a duty is missing.
+// DutyRange is an inclusive range of positions (record indexes or rounds) a duty is missing. A range of root rounds names the epoch of each
+// end too: a range can cross an epoch switch, and two epochs' rounds are not ordered, so a round alone does not name a position.
 type DutyRange struct {
-	From uint64
-	To   uint64
+	FromEpoch uint64 `json:",omitempty"`
+	From      uint64
+	ToEpoch   uint64 `json:",omitempty"`
+	To        uint64
 }
 
-// String renders the range as [from,to].
-func (r DutyRange) String() string { return fmt.Sprintf("[%d,%d]", r.From, r.To) }
+// positionText names a root position: (epoch,round), or a round of an epoch a record written before it named epochs does not name.
+func positionText(epoch, round uint64) string {
+	if epoch == 0 {
+		return fmt.Sprintf("round %d", round)
+	}
+	return fmt.Sprintf("(%d,%d)", epoch, round)
+}
+
+// String renders the range as [from,to], or [(epoch,from),(epoch,to)] for positions.
+func (r DutyRange) String() string {
+	if r.FromEpoch != 0 || r.ToEpoch != 0 {
+		return fmt.Sprintf("[(%d,%d),(%d,%d)]", r.FromEpoch, r.From, r.ToEpoch, r.To)
+	}
+	return fmt.Sprintf("[%d,%d]", r.From, r.To)
+}
 
 // DutyStatus is one observer's completeness report.
 type DutyStatus struct {
@@ -71,6 +87,7 @@ type DutyStatus struct {
 
 // Duties is the per-observer completeness report at one committed position.
 type Duties struct {
+	// Epoch and Round are the committed root block's position the report was derived at.
 	Epoch, Round uint64
 	Duties       []DutyStatus
 }
@@ -217,8 +234,15 @@ type VRObservation struct {
 	// Gap is the durable replay gap of the store: rounds reached over unexecuted blocks. The first certified observation of a result can be
 	// one of them, and then the source is not established.
 	Gap *CheckpointReplayGap
+	// Backfill is the reconstruction of that gap: the rounds a certified replay has staged, and how far the observer has consumed them. A
+	// gap whose backfill is complete is history the observer has seen after all - reconstructed round by round from certificates, not
+	// executed - so the duty reads the backfill, never the gap record alone.
+	Backfill *SuffixBackfillStatus
 	// Backlog is the observer's unacknowledged history: staged observations it has not consumed yet.
 	Backlog ReplayStatus
+	// ProofGap is the replay range the archive could not prove: observations left out of the queue because no shard certificate showed the
+	// chain committed them. An observation the observer never saw cannot be accounted for by any state, so the duty stays backfilling.
+	ProofGap *ReplayProofGap
 }
 
 // VRSource is one publication the observer verified: the result, the root position whose certified EVM block first showed it, and the
@@ -233,12 +257,15 @@ type VRSource struct {
 // record log's missing pages are read into the report, never written (the store's records are the importer's verified prefix). custody may
 // be nil, and a generation that projects no source state at all reports each duty as reconstructed with the reason.
 func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, error) {
-	control, round := x.CommittedControl()
-	report := Duties{Round: round}
-	if control == nil {
+	// One read of the committed root: the report's position is that block's (epoch, round). The control state's epoch is not it - the
+	// rounds of two epochs overlap when an old epoch's suffix runs at or past the next epoch's anchor, so the round needs the block's own epoch.
+	root := x.tree().Root()
+	report := Duties{Epoch: root.BlockData.Epoch, Round: root.BlockData.Round}
+	if root.ShardState.Control == nil {
 		return report, nil
 	}
-	report.Epoch = control.Epoch
+	controlCopy := *root.ShardState.Control
+	control := &controlCopy
 	page, err := x.Records(0, RecordsBackfillBudget)
 	if err != nil {
 		return report, fmt.Errorf("reading the record log: %w", err)
@@ -253,7 +280,10 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 	if gap := x.CheckpointReplayGap(); gap != nil && vr.Gap == nil {
 		vr.Gap = gap
 	}
-	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 {
+	if vr.Gap != nil && vr.Backfill == nil {
+		vr.Backfill = x.SuffixBackfill()
+	}
+	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 && len(vr.Backlog.FrozenTails) == 0 && !vr.Backlog.Legacy {
 		vr.Backlog = replayStatusOf(x)
 	}
 	report.Duties = []DutyStatus{records, VRDuty(control.VR, vr), CustodyDutyAt(control.Pos, records, custody, head, headKnown)}
@@ -416,6 +446,13 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	if vr.StagedBody != ([32]byte{}) {
 		status.Detail += fmt.Sprintf(", staged primary %x", vr.StagedBody)
 	}
+	// Replay an older binary staged without the certified-parent judgment: whatever the observer consumed from it (its cursor, sources and
+	// awaited witnesses) is unjudged, so nothing it established counts; the follower is re-imported into a fresh store.
+	if obs.Backlog.Legacy {
+		status.State = DutyMissing
+		status.Detail += "; the store holds duty replay an older binary staged without certified parent links: re-import into a fresh store"
+		return status
+	}
 	// An open intent is outstanding work whose source has to be established: without it the observer cannot say which certified block made the
 	// result publishable, and the expiry rule reads exactly that. A staged primary additionally has to be the publication the observer saw.
 	if vr.OpenUCTime != 0 || vr.StagedBody != ([32]byte{}) {
@@ -437,15 +474,35 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	}
 	// Incomplete history: the observer cannot be said to have seen every certified observation the parity needs. A gap is reported by range
 	// (it is work a replay can still fill), a staged backlog by the rounds it holds.
-	if obs.Gap != nil {
+	if obs.Gap != nil && (obs.Backfill == nil || !obs.Backfill.Complete()) {
 		status.State = DutyBackfilling
-		status.Missing = &DutyRange{From: obs.Gap.Below, To: obs.Gap.Round}
-		status.Detail += fmt.Sprintf("; rounds [%d,%d] were reached over unexecuted blocks", obs.Gap.Below, obs.Gap.Round)
+		toEpoch, to := obs.Gap.top()
+		fromEpoch, from := obs.Gap.BelowEpoch, obs.Gap.Below+1
+		if fromEpoch == 0 {
+			fromEpoch = toEpoch
+		}
+		if b := obs.Backfill; b != nil && b.Consumed > 0 && !posBefore(b.ConsumedEpoch, b.Consumed, fromEpoch, from) {
+			fromEpoch, from = b.ConsumedEpoch, b.Consumed+1
+		}
+		status.Missing = &DutyRange{FromEpoch: fromEpoch, From: from, ToEpoch: toEpoch, To: to}
+		status.Detail += fmt.Sprintf("; the rounds after %s through %s were reached over unexecuted blocks", positionText(obs.Gap.BelowEpoch, obs.Gap.Below),
+			positionText(toEpoch, to))
+		if b := obs.Backfill; b != nil && b.Replayed > 0 {
+			status.Detail += fmt.Sprintf(", and the certified replay covers them through %s", positionText(b.ReplayedEpoch, b.Replayed))
+		}
+		return status
+	}
+	if obs.ProofGap != nil {
+		// The archive carried part of the history without a certificate for it: the observer never saw those rounds, and no committed state
+		// names what it would have seen. This is work a proved replay can still fill, so it is backfilling by range, not a refusal.
+		status.State = DutyBackfilling
+		status.Missing = &DutyRange{FromEpoch: obs.ProofGap.FromEpoch, From: obs.ProofGap.FromRound, ToEpoch: obs.ProofGap.ToEpoch, To: obs.ProofGap.ToRound}
+		status.Detail += fmt.Sprintf("; the replay of %s is not proved, so those observations were not consumed", obs.ProofGap)
 		return status
 	}
 	if obs.Backlog.Remaining > 0 {
 		status.State = DutyBackfilling
-		status.Missing = &DutyRange{From: obs.Backlog.From, To: obs.Backlog.To}
+		status.Missing = &DutyRange{FromEpoch: obs.Backlog.FromEpoch, From: obs.Backlog.From, ToEpoch: obs.Backlog.ToEpoch, To: obs.Backlog.To}
 		status.Detail += fmt.Sprintf("; %d staged observations are not consumed yet", obs.Backlog.Remaining)
 		return status
 	}
@@ -453,9 +510,18 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	// outstanding work rather than counting it as observed.
 	for _, u := range obs.Backlog.Unverified {
 		status.State = DutyBackfilling
-		status.Missing = &DutyRange{From: u.FromRound, To: u.ToRound}
+		status.Missing = &DutyRange{FromEpoch: u.FromEpoch, From: u.FromRound, ToEpoch: u.ToEpoch, To: u.ToRound}
 		status.Detail += fmt.Sprintf("; %d observations between (%d,%d) and (%d,%d) carry no per-round proof yet", u.Count, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
 		return status
+	}
+	// An old epoch's tail after its accounted sealed snapshot repeats that snapshot's shard state (the committed handoff suffix): it can
+	// neither create a publication nor hide a witness, so it is reported and does not keep the duty outstanding.
+	for _, f := range obs.Backlog.FrozenTails {
+		if f.Empty() {
+			// the next epoch's anchor round is at or below the position: the crossing left no round of the old epoch out
+			continue
+		}
+		status.Detail += fmt.Sprintf("; epoch %d's frozen tail [%d,%d] after its sealed snapshot is not replayed", f.FromEpoch, f.FromRound, f.ToRound)
 	}
 	return status
 }

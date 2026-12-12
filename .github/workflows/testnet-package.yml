@@ -51,6 +51,7 @@ jobs:
           TN_REQUIRE_COMPOSE: '1'
           TN_PINNED_BFT: ${{ github.workspace }}/pinned-bft
           TN_PINNED_URETH: ${{ github.workspace }}/pinned-ureth
+      - run: python3 -m unittest discover -s deploy/testnet -p test_ci_images.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_public_relay.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_liveness_watch.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_bridge_receipts.py -v
@@ -100,6 +101,6 @@ jobs:
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
         env:
           FOUNDRY_THREADS: '4'
-      - run: docker build -f deploy/testnet/Dockerfile.rpc deploy/testnet -t testnet-rpc:test
+      - run: python3 deploy/testnet/ci_images.py -f deploy/testnet/Dockerfile.rpc -t testnet-rpc:test deploy/testnet
       - run: docker run --rm --entrypoint python3 testnet-rpc:test -c 'import gateway; assert "eth_sign" not in gateway.PUBLIC'
       - run: docker run --rm --entrypoint python3 testnet-rpc:test -B /app/liveness_watch.py --help

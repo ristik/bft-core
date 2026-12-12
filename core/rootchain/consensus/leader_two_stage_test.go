@@ -131,10 +131,10 @@ func twoStageRun(t *testing.T, c *q4bLive, x, d string, warm, hold uint64, trans
 		}
 		return false
 	}
-	base := c.net.filter
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	base := c.net.getFilter()
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		return intercept(from, msg) || base(from, to, msg)
-	}
+	})
 	first := c.except(x)
 	if transport != nil {
 		transport.drop = intercept

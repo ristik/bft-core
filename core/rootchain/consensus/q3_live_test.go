@@ -71,7 +71,7 @@ func newQ3LiveFrom(t *testing.T, f *q3fixture.Fixture, prepare func(int, *q3Repl
 		c.replicas = append(c.replicas, r)
 		c.offline.Store(n.PeerConf.ID, struct{}{}) // nobody is online until started
 	}
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if _, off := c.offline.Load(from); off {
 			return true
 		}
@@ -91,7 +91,7 @@ func newQ3LiveFrom(t *testing.T, f *q3fixture.Fixture, prepare func(int, *q3Repl
 		}
 		c.observe(msg)
 		return false
-	}
+	})
 	t.Cleanup(c.stopAll)
 	return c
 }

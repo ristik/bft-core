@@ -52,6 +52,8 @@ type CheckpointStatus struct {
 	Round    uint64 `json:"round"`
 	// ContiguousRound is the last round this root reached by executing every block in order. A recovery into a peer's committed head can
 	// pass over blocks the message did not carry: Round then runs ahead of ContiguousRound and RecoveryJumps counts how often it has.
+	// ContiguousEpoch is the epoch of ContiguousRound, which can be an earlier epoch than Epoch: two epochs' rounds are not ordered.
+	ContiguousEpoch uint64               `json:"contiguousEpoch,omitempty"`
 	ContiguousRound uint64               `json:"contiguousRound"`
 	RecoveryJumps   uint64               `json:"recoveryJumps"`
 	PeerQC          *drctypes.QuorumCert `json:"highestVerifiedPeerQc"`
@@ -62,6 +64,16 @@ type CheckpointStatus struct {
 	Replay storage.ReplayStatus `json:"replay"`
 	// Voting is the signer custody and checkpoint-voting gate of a root started with custody: the first missing prerequisite, if any.
 	Voting *VotingStatus `json:"voting,omitempty"`
+	// ReplayProofGap names the replay range the import could not prove: observations the archive carried without a shard certificate. The
+	// observer never consumed them, so a duty that needs that history reports backfilling on the range until a proved replay arrives.
+	ReplayProofGap *storage.ReplayProofGap `json:"replayProofGap,omitempty"`
+	// Backfill reports the rounds a peer's commit QC carried this root over and how far their reconstruction got. The gap is closed for the
+	// observer's duty only when every one of those rounds was replayed from certificates and consumed in order; ContiguousRound still stops
+	// at the gap, because the blocks themselves were not executed.
+	Backfill *storage.SuffixBackfillStatus `json:"backfill,omitempty"`
+	// BackfillAttempt is the local outcome of the latest reconstruction attempt: empty when the last attempt staged the whole range, and
+	// otherwise the reason it could not (a source that could not answer, or an observation it could not prove).
+	BackfillAttempt string `json:"backfillAttempt,omitempty"`
 }
 
 // CustodyProver proves what the custody contract holds at the EVM state and block the committed head certifies: its consumed record cursor
@@ -218,12 +230,55 @@ func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 
 func (x *ConsensusManager) checkpointDutiesOf(store *storage.BlockStore) storage.Duties {
 	facts := x.custodyFactsAtHead(store)
-	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store), Awaiting: x.vrAwaiting()})
+	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store), Awaiting: x.vrAwaiting(), ProofGap: store.ReplayProofGap(),
+		Backfill: store.SuffixBackfill()})
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,
 			Detail: fmt.Sprintf("deriving the duties failed: %v", err)}}}
 	}
 	return report
+}
+
+// CheckpointObservations exports the duty replay inputs of a root position range: every certified EVM observation this root committed
+// between from and to, in commit order and with repeats, as one bounded set. It is what an archive carries so a root started at a later
+// boundary can feed its observer the history instead of starting blind, and it is the same object the importer stages and validates.
+//
+// The export is bounded by the replay bound and by what the root has committed: a set that reaches past the committed position would name
+// observations this root never made, and one longer than a replay stages would be refused on import anyway. A store that retains no
+// observation history cannot serve it at all, which is an error rather than a shorter set.
+func (x *ConsensusManager) CheckpointObservations(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	var out storage.ReplayInputs
+	store := x.blockStore()
+	epoch, round := store.CommittedPosition()
+	if err := replayExportRange(fromEpoch, fromRound, toEpoch, toRound, epoch, round); err != nil {
+		return out, err
+	}
+	inputs, err := store.ObservationHistory(fromEpoch, fromRound, toEpoch, toRound, storage.MaxReplayInputs)
+	if err != nil {
+		return out, err
+	}
+	if len(inputs) == 0 {
+		return out, fmt.Errorf("%w: no observation between (%d,%d) and (%d,%d)", storage.ErrObservationHistory, fromEpoch, fromRound, toEpoch, toRound)
+	}
+	out = storage.ReplayInputs{Epoch: toEpoch, Round: toRound, Inputs: inputs}
+	if err := out.Validate(); err != nil {
+		// The last input has to be the position the set names: an export whose range ends between two observations, or in a gap, is
+		// refused here rather than by whoever imports it.
+		return storage.ReplayInputs{}, err
+	}
+	return out, nil
+}
+
+// replayExportRange is the bound an export satisfies before anything is read: a named epoch on both sides, and an end at or below the
+// committed position, because a set that reaches past it would name observations this root never made.
+func replayExportRange(fromEpoch, fromRound, toEpoch, toRound, committedEpoch, committedRound uint64) error {
+	if fromEpoch == 0 || toEpoch == 0 {
+		return fmt.Errorf("%w: the range names an epoch", storage.ErrObservationHistory)
+	}
+	if toEpoch > committedEpoch || (toEpoch == committedEpoch && toRound > committedRound) {
+		return fmt.Errorf("%w: the range ends at (%d,%d), past the committed (%d,%d)", storage.ErrObservationHistory, toEpoch, toRound, committedEpoch, committedRound)
+	}
+	return nil
 }
 
 // dutyKinds are the observer duties a complete report names, each exactly once.
@@ -286,9 +341,17 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	// every round above it was executed in order. One that jumped says where its contiguous progress stopped, and the record outlives a
 	// restart. The contiguous position is the store's committed round, not the reported one: the report also names the highest verified QC,
 	// which can be a round ahead of what this root has committed.
-	contiguous, jumps := committed, uint64(0)
+	// Both are positions: the gap can start in an epoch before the committed one, at a round above the committed round.
+	contiguousEpoch, contiguous, jumps := epoch, committed, uint64(0)
 	if gap := store.CheckpointReplayGap(); gap != nil {
-		contiguous, jumps = min(gap.Below, committed), gap.Gaps
+		jumps = gap.Gaps
+		belowEpoch := gap.BelowEpoch
+		if belowEpoch == 0 {
+			belowEpoch = epoch // a record written before it named its epoch
+		}
+		if belowEpoch < epoch || belowEpoch == epoch && gap.Below < committed {
+			contiguousEpoch, contiguous = belowEpoch, gap.Below
+		}
 	}
 	voting := x.CheckpointVoting()
 	switch {
@@ -298,8 +361,8 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 		signing = "follower (signer custody, voting closed: " + voting.Missing + ")"
 	}
 	return CheckpointStatus{
-		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
+		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousEpoch: contiguousEpoch, ContiguousRound: contiguous,
 		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: x.CheckpointDuties(),
-		Replay: replayStatus(store), Voting: voting,
+		Replay: replayStatus(store), Backfill: store.SuffixBackfill(), BackfillAttempt: x.backfillAttempt(), Voting: voting,
 	}
 }

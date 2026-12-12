@@ -44,10 +44,13 @@ func (c *crashingSigner) SignBytes(b []byte) ([]byte, error) {
 }
 
 // crashingStorage fails SetHighestQcRound (a vote) or SetHighestVotedRound (a timeout) once, after the decision and the signed
-// message were recorded and before the signed message was returned.
+// message were recorded and before the signed message was returned. It is a store that writes the decision and its rounds in turn
+// (a database left by a build before the one-write decision can hold that state): the field hides the BoltDB's one-write method.
 type crashingStorage struct {
 	storage.BoltDB
 	failQc, failVoted bool
+
+	RecordSignedDecisionWithRounds struct{}
 }
 
 func (c *crashingStorage) SetHighestVotedRound(round uint64) error {
@@ -468,12 +471,12 @@ func TestDomainBoundDecisionsThroughTheFrontierProxy(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrDecisionConflict)
 	require.True(t, sampler.eligible.Load() && !sampler.faulted.Load(), "a refused statement is not a storage fault")
 	// the proxy itself, asked for a conflicting statement directly, refuses without latching a fault
-	require.ErrorIs(t, proxy.RecordSignedDecision(storage.DecisionVote, 1, 5, []byte{1}, []byte{2}), storage.ErrDecisionConflict)
+	require.ErrorIs(t, errOf(proxy.RecordSignedDecision(storage.DecisionVote, 1, 5, []byte{1}, []byte{2})), storage.ErrDecisionConflict)
 	require.True(t, sampler.eligible.Load() && !sampler.faulted.Load())
 
 	// a real storage failure does latch the fault
 	r.closeDB()
-	require.ErrorIs(t, proxy.RecordSignedDecision(storage.DecisionVote, 1, 9, []byte{1}, []byte{2}), bbolt.ErrDatabaseNotOpen)
+	require.ErrorIs(t, errOf(proxy.RecordSignedDecision(storage.DecisionVote, 1, 9, []byte{1}, []byte{2})), bbolt.ErrDatabaseNotOpen)
 	require.True(t, sampler.faulted.Load())
 }
 
@@ -574,3 +577,6 @@ func TestACheckpointFollowerReachesTheDecisionItCannotCast(t *testing.T) {
 	require.ErrorIs(t, validator.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
 	require.Equal(t, uint64(5), db.GetHighestVotedRound(), "the decisions record nothing")
 }
+
+// errOf is the error of a record call, for an assertion about the error alone.
+func errOf(_ []byte, err error) error { return err }

@@ -99,7 +99,7 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 	}
 
 	// The endorsed state, built over the genesis state of the first root (every root has the same genesis).
-	checkpoint, shard := liveCheckpoint(t, c.managers[0], signers, head, func(shard *storage.ShardInfo) *handoffstate.ControlState {
+	checkpoint, shard := liveCheckpoint(t, c.managers[0], signers, head, func(shard *storage.ShardInfo, _ *handoffstate.ControlState) *handoffstate.ControlState {
 		pred, err := c.managers[0].handoffPredecessor()
 		require.NoError(t, err)
 		f := c.expiry - vrrules.FreezeCommitExpiryRounds - 1
@@ -134,8 +134,10 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 
 // liveCheckpoint is the committed checkpoint at round head of epoch 1 that live roots are restored from, signed by the given roots: a
 // certified shard over the genesis state of cm, and the control state the caller gives (nil keeps the genesis one).
+// liveCheckpoint stages a verified boundary at head: the seed block and its execution, then the head block with the shard's certificate. A
+// non-nil control hook rewrites the head's control state.
 func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcrypto.Signer, head uint64,
-	control func(*storage.ShardInfo) *handoffstate.ControlState) (*abdrc.CommittedBlock, *storage.ShardInfo) {
+	control func(*storage.ShardInfo, *handoffstate.ControlState) *handoffstate.ControlState) (*abdrc.CommittedBlock, *storage.ShardInfo) {
 	t.Helper()
 	// A seed block executed over the genesis picks up the configured shard (as the leader fixtures do); its state is the base.
 	seedStore := cm.blockStore()
@@ -162,7 +164,7 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	shard.IR, shard.RootHash = &ir, bytes.Clone(ir.Hash)
 	state.States = map[types.PartitionShardID]*storage.ShardInfo{key: &shard}
 	if control != nil {
-		state.Control = control(&shard)
+		state.Control = control(&shard, state.Control)
 	}
 	tree, shardTrees, err := state.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
@@ -267,14 +269,14 @@ func TestLiveRootsCommitTheExpiryAbortPastAFaultyLeader(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var proposals []proposal
-	c.net.filter = func(_, _ peer.ID, msg any) bool {
+	c.net.setFilter(func(_, _ peer.ID, msg any) bool {
 		if p, ok := msg.(*abdrc.ProposalMsg); ok && p.Block != nil && p.Block.Payload != nil {
 			mu.Lock()
 			proposals = append(proposals, proposal{p.Block.Author, p.Block.Round, len(p.Block.Payload.HandoffRecords)})
 			mu.Unlock()
 		}
 		return false
-	}
+	})
 	c.run()
 
 	// done once every root has committed the Abort and both protected blocks
@@ -400,12 +402,12 @@ func TestLeaderReconstructsHFromTheAuthenticatedFreezeBeforeExpiry(t *testing.T)
 			require.Zero(t, stallCount(t, cm, handoffStallCommitBuild))
 
 			sent := make(chan *abdrc.ProposalMsg, 8)
-			c.net.filter = func(_, _ peer.ID, msg any) bool {
+			c.net.setFilter(func(_, _ peer.ID, msg any) bool {
 				if p, ok := msg.(*abdrc.ProposalMsg); ok {
 					sent <- p
 				}
 				return true // nobody else runs
-			}
+			})
 			if refused {
 				cm.handoffTrial = func(*rctypes.BlockData) error { return errors.New("forced Commit refusal") }
 			}

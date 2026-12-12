@@ -63,6 +63,10 @@ FEE = '0x00000000000000000000000000000000000000fe'
 # (rootchain/consensus/storage ContinuityPolicy reads continuity_max_distance as "num/den").
 EVM_CONTINUITY_MAX_DISTANCE = '1/2'
 
+# How much historical state a VR lane's execution client keeps provable, and with it every validator container that later joins the lane: the
+# value and its reasoning live in vr_genesis.py, beside the vector it is part of (#1321).
+EVM_PROOF_WINDOW = vr_genesis.EVM_PROOF_WINDOW
+
 # The one B1 profile (`ubft engine-api b1-profile`) is the source of the registry genesis (permanent layout, format 2), the ureth --unicity.* bindings and the shard
 # nodes' Update admission, exactly as scripts/dnb-devnet.sh and the Q3 lanes use it. W_cert is the lanes' value.
 # B (epochs one block may install) and the P85 evidence/hold windows; certificate age no longer expires, so there is no W_cert.
@@ -538,7 +542,8 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         service('ureth%d'%i, node, ureth_key.entrypoint(['unicity-reth','node','--chain','/network/genesis.json','--datadir','/state','--p2p-secret-key',ureth_key.PATH,
             '--authrpc.jwtsecret','/jwt/jwt.hex','--authrpc.addr',execution_bind,'--authrpc.port','8551',
             '--http','--http.addr',execution_bind,'--http.port','8545','--http.api','eth,net,web3,debug',   # the paired shard reads debug_getRawHeader for the parent registry witness
-            *(['--unicity.archive-state-proofs'] if vr_pos else ['--rpc.eth-proof-window','64']), '--disable-discovery','--ipcdisable',
+            *([f'--rpc.eth-proof-window={EVM_PROOF_WINDOW}', f'--prune.account-history.distance={EVM_PROOF_WINDOW}',
+               f'--prune.storage-history.distance={EVM_PROOF_WINDOW}'] if vr_pos else ['--rpc.eth-proof-window','64']), '--disable-discovery','--ipcdisable',
             # bft-core#1362: ureth's transaction gossip connects trusted peers only (ristik/ureth#34); without them every pool is an island and a
             # transaction sent to one execution client is mined only in a round that client's own shard node leads. The service names resolve on the
             # validators network (the pod's alias under --vr-pos); the devp2p port is not published.
@@ -637,6 +642,8 @@ def build_parser(require_all=True):
     p.add_argument('--pos-contracts',type=Path,help='a clean unicity-pos-contracts checkout at the pinned commit (needs forge on PATH)')
     p.add_argument('--rpc-bind',default=operator_rpc.DEFAULT_BIND,help='bind address of the root and shard operator RPC listeners; loopback only (default 127.0.0.1): they have no authentication')
     p.add_argument('--pos-weights',default=None,help='proof-of-stake genesis weights, comma separated, one per validator (default all 1; the genesis rules accept only 1, see pos.genesis_weights)')
+    p.add_argument('--pos-lots',type=int,default=None,help='rehearsal only: the election\'s lMax (bond lots per identity; package default 1). Above 1 a seated identity can bond a second lot, which is the only way this profile reaches unequal weights through a real election; it changes the measured election and hook caps, so a generation made with it is not the release package profile')
+    p.add_argument('--hook-record-gas',type=int,default=None,help=f'the b1-profile per-record hook reservation (default {pos.HOOK_RECORD_GAS}, measured at the package caps). A higher lMax costs more per record: the cold recovery record grows with the lots, so a generation with --pos-lots above 1 must name the reservation its own measurement admits')
     p.add_argument('--pos-cadence-rounds',type=int,
         help=f'election cadence in ordinary root rounds (default {VR_POS_CADENCE_ROUNDS} with --vr-pos, {pos.CADENCE_ROUNDS} with --pos)')
     p.add_argument('--pos-cadence-seconds',type=int,
@@ -745,8 +752,13 @@ def main():
     if a.pos:
         try: weights=pos.genesis_weights(a.validators,None if a.pos_weights is None else a.pos_weights.split(','))   # refused before any key is generated
         except (pos.PosError,ValueError) as e: p.error(str(e))
-    if a.pos and a.validators > pos.CAPS[2]:   # the hook gas and the election were measured for at most nMax members: more genesis identities are outside what the guard checked
-        p.error(f'--pos with {a.validators} validators: the caps (vMax,lMax,nMax = {",".join(map(str,pos.CAPS))}) cover at most {pos.CAPS[2]} genesis identities; the hook-gas guard measured nothing above that')
+    caps=(pos.CAPS[0],a.pos_lots or pos.CAPS[1],pos.CAPS[2])
+    if a.pos_lots is not None and not a.pos: p.error('--pos-lots needs --pos')
+    if a.pos_lots is not None and not 1 <= a.pos_lots <= 8: p.error(f'--pos-lots must be 1..8 (the contracts\' lot ceilings), got {a.pos_lots}')
+    if (a.pos_lots or 1) > 1 and a.hook_record_gas is None: p.error('--pos-lots above 1 changes the worst hook record (the cold recovery applies an exposure per incumbent member per lot): measure script/measure-hook-gas.sh 16 L 6 recovery at the new caps and pass --hook-record-gas, at least the measurement plus a quarter')
+    if a.hook_record_gas is not None and not a.pos: p.error('--hook-record-gas needs --pos')
+    if a.pos and a.validators > caps[2]:   # the hook gas and the election were measured for at most nMax members: more genesis identities are outside what the guard checked
+        p.error(f'--pos with {a.validators} validators: the caps (vMax,lMax,nMax = {",".join(map(str,caps))}) cover at most {caps[2]} genesis identities; the hook-gas guard measured nothing above that')
     if not 3 <= a.validators <= 16:
         p.error(f'validators must be 3..16, got {a.validators}: the registry admits at most 16 committee members and a genesis with more fails')
     if not 0 < a.chain_id < 2**53:
@@ -992,14 +1004,14 @@ def main():
             vr_info=None
             if a.pos:
                 # The first pass runs on the base configuration (the full one does not exist yet): provisional, its id is replaced after the reconciling finalization.
-                genesis=pos.Genesis(home,ubft,a.pos_contracts.resolve(),REPO,out.name,a.chain_id,tuple(map(int,EVM_CONTINUITY_MAX_DISTANCE.split('/'))),(a.pos_cadence_rounds,a.pos_cadence_seconds))
+                genesis=pos.Genesis(home,ubft,a.pos_contracts.resolve(),REPO,out.name,a.chain_id,tuple(map(int,EVM_CONTINUITY_MAX_DISTANCE.split('/'))),(a.pos_cadence_rounds,a.pos_cadence_seconds),caps)
                 genesis.check_tools(PINS['contracts'])
                 # Owner, withdrawal and payee keys for every genesis identity, generated here and never shipped in network/ (the addresses are in pos-plan.json).
                 owners=json.loads(subprocess.check_output([str(a.keygen.resolve()),'owners',str(home/'pos-owner-keys'),str(a.validators)],text=True))
                 genesis.plan(trust,home/'shard-conf-8_0.json',owners,weights)
                 genesis.prepare(home/'shard-conf-8_0.json',provisional=True)
             profile_args=['--vr-hook-measurement',a.measurement] if a.vr_pos else (
-                pos.profile_args(genesis.deployment,{'election':genesis.dir/'elect-measurement.json','hook':genesis.dir/'hook-measurement.jsonl'}) if genesis else [])
+                pos.profile_args(genesis.deployment,{'election':genesis.dir/'elect-measurement.json','hook':genesis.dir/'hook-measurement.jsonl'},caps=caps,hook_record_gas=a.hook_record_gas or pos.HOOK_RECORD_GAS) if genesis else [])
             profile_out=cli('engine-api','b1-profile','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--max-epochs-per-update',MAX_EPOCHS,'--delta-ev',DELTA_EV,'--delta-hold',DELTA_HOLD,'--out',home/'b1-profile.json',*profile_args)
             if genesis: print(genesis.check_hook_gas(home/'b1-profile.json'))
             flags=ureth_flags_of(profile_out)

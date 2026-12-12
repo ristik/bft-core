@@ -1,6 +1,6 @@
 # Start a root from a checkpoint
 
-A revision 4 root can start at a verified handoff boundary and follow the chain. Its consensus signer is disabled for the lifetime of that store. It sends no proposals, votes, timeouts, or endorsements. If its transport identity occupies an elected seat, count that seat as absent when checking quorum. Duty reconstruction is unavailable in this release.
+A revision 4 root can start at a verified handoff boundary and follow the chain. Its consensus signer is disabled for the lifetime of that store. It sends no proposals, votes, timeouts, or endorsements. If its transport identity occupies an elected seat, count that seat as absent when checking quorum. Duty reconstruction starts from the boundary's committed state and, where the follower is carried over committed blocks by a peer's QC, from a certified replay of the rounds it passed over.
 
 ## Prepare the archive
 
@@ -29,7 +29,10 @@ successor entry's state hash, and the header against the frozen block, and write
 
 `deploy/testnet/checkpoint-archive` writes the two files the manifest names that no other command exports: the record pages of the boundary's
 prefix, from a copy of a root's `rootchain.db`, and the history file from the per-epoch entry files. `pos --bundle activation.cbor` prints the
-record count the boundary commits; a boundary with an empty prefix needs no page.
+boundary's record position: `count` is the exact prefix the archive must carry, `tip` the identifier its last record must have, and
+`firstRound` the first round of the boundary's epoch (a progress value, not a record index). `records --bundle activation.cbor` derives both
+from the boundary and refuses a copy that retains fewer records or whose prefix ends at another tip; a boundary with an empty prefix writes
+no page.
 
 For example, write the manifest for a first handoff archive with one record page.
 
@@ -44,7 +47,7 @@ Repeat `--file` for each additional evidence file or record page. An archive wit
 
 A boundary must carry one activation per epoch from 2 to its own epoch, and one signed entry per epoch from genesis. Far enough from genesis that
 no longer fits in one file per epoch within the manifest's 1,024-file bound, so both inventories have a paged form; an archive uses either the
-single file or the pages of an inventory, never both. `checkpoint-archive` writes the pages: `records --count N --out pages/` writes
+single file or the pages of an inventory, never both. `checkpoint-archive` writes the pages: `records --db rootchain.db --bundle activation.cbor --out pages/` writes
 `records-000.cbor` onwards, `history --entries DIR --per-page 4096 --out history` writes `history-000.cbor` onwards, and
 `activations --dir DIR --pattern proof-envelope-%d.cbor --from 2 --to N --out activations` packs the per-epoch bundles that
 `ubft q3 proof-envelope` produced.
@@ -75,11 +78,44 @@ The published home is a link to the completed directory beside it. Preserve both
 
 Start `ubft root-node run` with that home, the usual revision 4 deployment flags and the original genesis configurations. Enable profile 3, Q3, and in-process epoch switching. Give `--key-conf` a transport-only file containing its `authKey`. Provide reachable incumbent bootstrap peers. For a follower outside the committee, configure the serving roots with `--checkpoint-witness-peer` and the follower's transport PeerID so it can fetch control witnesses. Keep the peers' bounded record reads available for record-prefix catch-up.
 
+Add `--checkpoint-suffix-source` with the operator RPC URL of one or more roots of the same chain (repeatable) to reconstruct the commitments the follower is carried over rather than report them as a gap. A root answers for the rounds it observed at `POST /api/v1/checkpoint/observations`, the same bounded object an archive's `duty-input` carries and a follower's import stages; the follower asks the sources in order for exactly the range its jump left unexecuted, keeps the first set that proves round by round, and stages nothing it cannot verify. Without the flag the follower still installs the heads it is carried to and reports the gap, as before.
+
 The follower requests authenticated consensus state and successor activations from peers. With the local operator listener enabled, `POST /api/v1/checkpoint/status` returns the starting EntryID, verified epoch and round, highest verified peer QC, `signing` and `duties`. The peer QC can be absent while the follower holds an epoch anchor and has yet to verify a QC in that epoch.
 
 `round` is the committed position; `contiguousRound` is the last round this root reached by executing every block in order. A peer's commit QC
 alone can carry a follower over blocks it never executed: the round then runs ahead, `contiguousRound` stops at the gap and `recoveryJumps` counts
-how often that has happened. The gap is written to the store, so it survives a restart and no later progress, adjacent or not, moves
+how often that has happened. `backfill` reports the gap and what has been done about it — the first round the jump left unexecuted, the last
+round a jump installed, how many of those rounds a certified replay covered, how many the observer has since consumed, and whether that accounts
+for the whole range:
+
+```json
+"backfill": {"fromRound": 4337, "toRound": 4654, "replayedThrough": 4654, "consumedThrough": 4654, "state": "complete"}
+```
+
+A `replayedThrough` below `toRound` means no source proved the rest, and `backfillAttempt` says which source was asked and why it was refused. A
+refused attempt records nothing and is not given up on: the range it owed is owed again on the next head this root installs — a jump or a head
+one round above the last installed one — from the first round of the gap rather than from the round it stands at, so a source that was
+unreachable, or had not committed the range yet, cannot leave the observer's history with a hole in it for good. Attempts back off from 1 s
+and double to at most 30 s apart, so an unavailable source costs an attempt per interval rather than one per commit; a restart clears the
+backoff.
+
+None of that runs on the commit path. The install names the range from positions this root holds and returns; the fetch, the certificate checks
+and the staging happen in one background worker, under a context and a per-request timeout, with the sources asked in order. A source that is
+slow, black-holed or answering with a backlog cannot slow the consensus loop, and a reconstruction that fails cannot abort a recovery. The
+source serves a bounded set: a gap deeper than one replay is reconstructed in chunks, each staged in order with the record advanced to its end,
+so a gap of hours is paged through instead of being requested as one set no root can answer. None of this blocks the install: the head is committed whether or not its rounds are reconstructed, and the duty
+that needs them stays `backfilling` until the whole range is covered. The
+range is bounded twice: below by the round the follower last executed, and above by the head the jump installed, so a source can name no more than
+the blocks between them. `state` is `pending` while nothing is reconstructed, `replayed` while the staged rounds are still being consumed, and
+`complete` once every round of the range has been consumed in order - consumed meaning the observer acknowledged it from its queue, in commit
+order, not that a round number has been passed. A store started from a checkpoint holds the observations above an unreconstructed gap back
+(`PendingObservations` stops at the round the reconstruction covers), so its observer cannot step over the rounds of a gap: its own state is
+never built on a hole, and `consumedThrough` cannot run ahead of what it actually saw. Nothing past that point is queued either - the
+reconstruction stages those rounds from the certificates, so a follower whose sources never answer does not grow its queue by one observation
+per committed round - and once the range is reconstructed the store observes exactly as any other. A root that was not started from a
+checkpoint is never held back: it has no reconstruction to wait for, and it has always observed past the rounds a recovery install jumped
+over. It is a reconstruction of the observer's history, not an execution of those
+blocks: `contiguousRound` stays where it was. The gap is written to the store, so it survives a restart and no later progress, adjacent or not, moves
 `contiguousRound` past it: a value below `round` should be read as "this root installed a peer's head; it did not replay what led there". The
 record is committed together with the head it describes, in one transaction, so a crash cannot leave a head durable without it: either both
 are there or the recovery failed.
@@ -111,6 +147,38 @@ A duty that needs history the boundary's state does not carry is backfilled from
 "replay": {"staged": true, "fromRound": 2100, "toRound": 2432, "remaining": 12}
 ```
 
+The set is exported from a root that observed the range: `POST /api/v1/checkpoint/observations` on any root's operator RPC answers with the
+archive's own object (base64 CBOR) for an inclusive `{fromEpoch, fromRound, toEpoch, toRound}`, bounded by one replay and by what that root
+committed. Nothing has to be stopped and no store has to be copied, and the root's store keeps a bounded window of acknowledged
+observations for exactly this (`ObservationHistoryLimit`, twice the depth one replay may stage, oldest evicted first):
+
+```sh
+checkpoint-archive observations --rpc http://127.0.0.1:8002 --from 1:1 --to 2:449 --out duty-input.cbor
+```
+
+`checkpoint-archive duty-input --in observations.cbor --out duty-input.cbor` re-validates a hand-assembled set; the export already writes the
+object the archive carries, and the importer validates it again against the boundary.
+
+Each observation carries the shard's certificate for it: the input record the shard's state held and the unicity certificate that certified it,
+with its technical record. The import verifies every one of them under the authenticated entry of the epoch the certificate names (its own seal
+epoch, which for a quiet shard is older than the boundary), checks that the certificate was issued at or before the observation's position and
+over the shard the boundary names, and stages only what it proved. The certificates must arrive in commit order, and repeats of one EVM block
+must carry the same certificate; a repeat's root commit time is not compared with the certificate's, because a quiet shard repeats an unchanged
+block at a later round. `checkpoint-archive observations` prints how many observations carry no certificate, and so does the endpoint.
+
+An observation without a certificate is not refused and not staged: the observer must not see a round no authenticated evidence shows the chain
+committed. The range is recorded and reported, and a duty that needs that history stays `backfilling` on it:
+
+```json
+"replay": {"staged": true, "fromRound": 2100, "toRound": 2432, "remaining": 12},
+"replayProofGap": {"fromEpoch": 1, "fromRound": 1800, "toEpoch": 1, "toRound": 1803}
+```
+
+What the certificates prove, stated plainly: each staged observation was certified by the root committee of the epoch it names. They do not
+prove that no observation was left out between the replay's start and the boundary — no bounded set can — which is why the boundary anchor
+terminates the replay at the state the boundary's own input record follows, and why the live gate compares a checkpoint-started root with a
+full-replay reference.
+
 `missing` and `backfilling` are the states that keep voting closed. A root started with signer custody asks for the report at its exact committed head, derives it again at every new head, and opens its `duties` prerequisite only when `records`, `vr` and `custody` are all `reconstructed`; its `voting` object names the first prerequisite still missing. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
 
 ## Limitations of this release
@@ -129,6 +197,12 @@ A duty that needs history the boundary's state does not carry is backfilled from
   an array of bounded items, a record prefix that is not a chain): those are failures of that copy, and another copy of the same confirmed
   boundary can still install. An archive the trusted pins or authenticated evidence contradict still stops the import.
 - **A follower does not replay the blocks a peer's commit QC carries it over.** The recovery state message names a committed head and its
-  pending descendants, not the committed blocks between the follower's position and that head, so those blocks are neither fetched nor executed.
-  The store records the gap durably and reports `contiguousRound` below `round`; closing it needs a source of committed ancestry the protocol
-  does not have today.
+  pending descendants, not the committed blocks between the follower's position and that head; a root prunes each committed block at the next
+  commit and no request serves a round range, so those blocks are neither fetched nor executed and the store records the gap durably, reporting
+  `contiguousRound` below `round`. What is reconstructed is the observer's input for them: the observed shard's certified block at each root
+  round, replayed from a source that committed them, bounded below by the follower's last executed round and above by the installed head, and
+  verified per round against its shard certificate (`--checkpoint-suffix-source`). So the duty can be accounted for while the execution gap
+  stays open; closing the gap itself still needs a source of committed ancestry the protocol does not have today. The gap record carries the
+  epoch it starts in, which is what lets a later install name the first round it owes; a store written before that field existed has it only in
+  the observer's cursor, and a gap whose start cannot be named that way is reported rather than guessed (restore such a home from an import or
+  from a peer's state to reconstruct it).

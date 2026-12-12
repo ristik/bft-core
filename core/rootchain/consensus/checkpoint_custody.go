@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -123,7 +124,10 @@ type votingGate struct {
 	installed func() uint64
 	committed func() (epoch, round uint64)
 	highQC    func() *drctypes.QuorumCert
-	duties    DutyCompleteness
+	// anchor is the epoch anchor this root installed (its durable safety record): the parent of an epoch's first block, which a vote on that
+	// block locks on
+	anchor func() (*drctypes.EpochAnchor, error)
+	duties DutyCompleteness
 }
 
 // custody is the part of the gate that does not depend on the chain: the journal is usable, the build permits the generation and the gate is
@@ -167,6 +171,15 @@ func (g *votingGate) suffixAndDuties(epoch uint64) error {
 	return nil
 }
 
+// anchorHolds reports whether the epoch anchor this root installed is the block at round of the epoch.
+func (g *votingGate) anchorHolds(epoch, round uint64) bool {
+	if g.anchor == nil {
+		return false
+	}
+	a, err := g.anchor()
+	return err == nil && a != nil && a.Epoch == epoch && a.Slot == round
+}
+
 // lock checks that the verified chain holds the key's lock in the epoch: the certificate the key last voted on top of, or one above it. A
 // root whose restored chain is below the lock would refuse every proposal it may vote for; a different certificate at the lock's round means
 // two certificates of one round, which this root does not resolve by voting.
@@ -180,6 +193,12 @@ func (g *votingGate) lock(epoch uint64) error {
 	}
 	local := g.highQC()
 	if local == nil || local.VoteInfo == nil || local.VoteInfo.Epoch != epoch || local.GetRound() < m.QCRound {
+		// A vote on an epoch's first block locks on the epoch's anchor: the block extends the anchor, which carries no certificate, so until
+		// the epoch's first certificate forms the chain holds the lock by the anchor it installed. Closing on it would silence the key until a
+		// certificate forms, and the certificate may need this key's timeout (the collector of the first round's votes crashed).
+		if len(m.QC) == 0 && g.anchorHolds(epoch, m.QCRound) {
+			return nil
+		}
 		return closed(PrereqLock, "the verified chain is below the key's lock at round %d of epoch %d", m.QCRound, epoch)
 	}
 	if local.GetRound() == m.QCRound && len(m.QC) != 0 {
@@ -300,6 +319,11 @@ type custodySigner struct {
 	admit   signerjournal.Admit
 }
 
+// journalAdmit names the journal the signer signs through and its admission, for the journal's one-transaction decisions.
+func (s *custodySigner) journalAdmit() (*signerjournal.Journal, signerjournal.Admit) {
+	return s.journal, s.admit
+}
+
 func (s *custodySigner) SignBytes(data []byte) ([]byte, error) {
 	return s.journal.SignConsensus(s.admit, data, false)
 }
@@ -329,6 +353,9 @@ type custodyRoot interface {
 type custodySafetyStore struct {
 	root    custodyRoot
 	journal *signerjournal.Journal
+	// mu serializes every mark and decision writer of the store, and a decision's check with its commit (decideVote, decideTimeout): no mark
+	// of either store moves between the safety module's check and the commit of a decision made through the store.
+	mu sync.Mutex
 }
 
 // epoch is the epoch of the root store's safety record, which the epoch-less SafetyStorage methods refer to.
@@ -359,6 +386,12 @@ func (s *custodySafetyStore) GetHighestVotedRound() uint64 {
 }
 
 func (s *custodySafetyStore) SetHighestVotedRound(round uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.setHighestVotedRound(round)
+}
+
+func (s *custodySafetyStore) setHighestVotedRound(round uint64) error {
 	epoch, err := s.epoch()
 	if err != nil {
 		return err
@@ -382,6 +415,12 @@ func (s *custodySafetyStore) GetHighestQcRound() uint64 {
 }
 
 func (s *custodySafetyStore) SetHighestQcRound(qcRound, votedRound uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.setHighestQcRound(qcRound, votedRound)
+}
+
+func (s *custodySafetyStore) setHighestQcRound(qcRound, votedRound uint64) error {
 	epoch, err := s.epoch()
 	if err != nil {
 		return err
@@ -394,6 +433,12 @@ func (s *custodySafetyStore) SetHighestQcRound(qcRound, votedRound uint64) error
 
 // RecordLock keeps the certificate of the key's lock with its round, so a transfer carries it and admission can reconcile it with the chain.
 func (s *custodySafetyStore) RecordLock(epoch uint64, qc *drctypes.QuorumCert) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recordLock(epoch, qc)
+}
+
+func (s *custodySafetyStore) recordLock(epoch uint64, qc *drctypes.QuorumCert) error {
 	if qc == nil || qc.VoteInfo == nil {
 		return nil
 	}
@@ -412,14 +457,166 @@ func (s *custodySafetyStore) SignedDecision(kind storage.DecisionKind, epoch, ro
 	return s.root.SignedDecision(kind, epoch, round)
 }
 
-func (s *custodySafetyStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
-	if err := s.journal.RecordSignedDecision(signerjournal.DecisionKind(kind), epoch, round, statement, message); err != nil {
+// RecordSignedDecision records the decision in the journal first and then in the root store. The message it returns, and the one the root
+// store is given, is the journal's: the message first recorded for the statement, which is the only one that may leave the node.
+func (s *custodySafetyStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recordSignedDecision(kind, epoch, round, statement, message)
+}
+
+func (s *custodySafetyStore) recordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {
+	recorded, err := s.journal.RecordSignedDecision(signerjournal.DecisionKind(kind), epoch, round, statement, message)
+	if err != nil {
 		if errors.Is(err, signerjournal.ErrDecisionConflict) {
-			return fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
+			return nil, fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
 		}
-		return err
+		return nil, err
 	}
-	return s.root.RecordSignedDecision(kind, epoch, round, statement, message)
+	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
+		return nil, err
+	}
+	return recorded, nil
+}
+
+// RecordSignedDecisionMarked records the decision and raises its marks — the voted round, a vote's QC round and its lock certificate — in one
+// journal transaction (one fsync) before anything is written to the root store, so the journal holds the decision and its marks together or
+// neither. A crash after that transaction leaves the root store behind the journal, which every read already covers by taking the higher of
+// the two. The marks are those of the root store's epoch, as the epoch-less SafetyStorage writes them: a decision of another epoch is written
+// in turn instead. The root store's half is one write too when the root store offers it (RoundsDecisionStorage): the decision, its rounds and
+// the message as the last vote. The message returned, and the one the root store is given, is the journal's recorded message.
+func (s *custodySafetyStore) RecordSignedDecisionMarked(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.epoch()
+	if err != nil {
+		return nil, err
+	}
+	if current != epoch {
+		return s.recordInTurn(kind, epoch, round, statement, message, marks)
+	}
+	raises := []signerjournal.MarkRaise{{Voted: marks.Voted, QCRound: marks.QCRound}}
+	if kind == storage.DecisionVote && marks.Lock != nil && marks.Lock.VoteInfo != nil {
+		raw, err := types.Cbor.Marshal(marks.Lock)
+		if err != nil {
+			return nil, err
+		}
+		raises = append(raises, signerjournal.MarkRaise{QCRound: marks.Lock.GetRound(), QC: raw})
+	}
+	recorded, err := s.journal.RecordSignedDecisionRaising(signerjournal.DecisionKind(kind), epoch, round, statement, message, raises...)
+	if err != nil {
+		if errors.Is(err, signerjournal.ErrDecisionConflict) {
+			return nil, fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
+		}
+		return nil, err
+	}
+	if r, ok := s.root.(RoundsDecisionStorage); ok {
+		if _, err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, recorded, marks.QCRound, marks.Voted); err != nil {
+			return nil, err
+		}
+		return recorded, nil
+	}
+	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
+		return nil, err
+	}
+	if kind == storage.DecisionVote {
+		err = s.root.SetHighestQcRound(marks.QCRound, marks.Voted)
+	} else {
+		err = s.root.SetHighestVotedRound(marks.Voted)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return recorded, nil
+}
+
+// recordInTurn writes a decision and its marks one after the other, the decision first, as the safety module does for a store that cannot
+// write them together.
+func (s *custodySafetyStore) recordInTurn(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) ([]byte, error) {
+	recorded, err := s.recordSignedDecision(kind, epoch, round, statement, message)
+	if err != nil {
+		return nil, err
+	}
+	if kind != storage.DecisionVote {
+		err = s.setHighestVotedRound(marks.Voted)
+	} else if err = s.setHighestQcRound(marks.QCRound, marks.Voted); err == nil {
+		err = s.recordLock(epoch, marks.Lock)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return recorded, nil
+}
+
+func (s *custodySafetyStore) decisionJournal() *signerjournal.Journal { return s.journal }
+
+// errSlotBelowRootEpoch refuses, before anything is signed, a decision of an epoch older than the root store's safety epoch.
+var errSlotBelowRootEpoch = errors.New("the decision's epoch is older than the root store's safety epoch")
+
+// decideVote makes one vote through the journal's one-transaction decision (signerjournal.DecideVote): under the store's mutex, check runs
+// the safety module's vote rule, the journal signs and records the vote with its marks in one transaction, and then the root store's half is
+// written: the decision, its rounds and the message as the last vote in one transaction when the root store is in the vote's epoch, the
+// decision alone otherwise (its epoch-less marks are the root store's epoch's; every read takes the higher of the two stores). It returns the
+// recorded vote: the one signed, or the vote recorded first with the same statement.
+func (s *custodySafetyStore) decideVote(check func() error, admit signerjournal.Admit, in signerjournal.VoteInput) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	epoch, round := in.Vote.VoteInfo.Epoch, in.Vote.VoteInfo.RoundNumber
+	qcRound := in.Vote.VoteInfo.ParentRoundNumber
+	return s.decide(storage.DecisionVote, epoch, round, qcRound, check, func() ([]byte, []byte, error) { return s.journal.DecideVote(admit, in) })
+}
+
+// decideTimeout is decideVote for a timeout (signerjournal.DecideTimeout), whose journal transaction also re-checks the timeout's high QC
+// against the epoch's QC round.
+func (s *custodySafetyStore) decideTimeout(check func() error, admit signerjournal.Admit, in signerjournal.TimeoutInput) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	epoch, round := in.Timeout.Timeout.Epoch, in.Timeout.Timeout.Round
+	return s.decide(storage.DecisionTimeout, epoch, round, 0, check, func() ([]byte, []byte, error) { return s.journal.DecideTimeout(admit, in) })
+}
+
+func (s *custodySafetyStore) decide(kind storage.DecisionKind, epoch, round, qcRound uint64, check func() error, decide func() ([]byte, []byte, error)) ([]byte, error) {
+	current, err := s.epoch()
+	if err != nil {
+		return nil, err
+	}
+	if epoch < current {
+		return nil, fmt.Errorf("%w: %d, root store at %d", errSlotBelowRootEpoch, epoch, current)
+	}
+	if err := check(); err != nil {
+		return nil, err
+	}
+	statement, recorded, err := decide()
+	if err != nil {
+		if errors.Is(err, signerjournal.ErrDecisionConflict) {
+			return nil, fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
+		}
+		return nil, err
+	}
+	if epoch != current {
+		if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
+			return nil, err
+		}
+		return recorded, nil
+	}
+	if r, ok := s.root.(RoundsDecisionStorage); ok {
+		if _, err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, recorded, qcRound, round); err != nil {
+			return nil, err
+		}
+		return recorded, nil
+	}
+	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
+		return nil, err
+	}
+	if kind == storage.DecisionVote {
+		err = s.root.SetHighestQcRound(qcRound, round)
+	} else {
+		err = s.root.SetHighestVotedRound(round)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return recorded, nil
 }
 
 func (s *custodySafetyStore) ReadProposalRecord() (storage.ProposalRecord, error) {
@@ -479,7 +676,8 @@ func checkpointCustodyOf(c CheckpointCustody, nodeID string, network types.Netwo
 	if !ok {
 		return nil, nil, nil, errors.New("signer custody needs the root store's safety records")
 	}
-	gate := &votingGate{journal: c.Journal, binding: binding, trust: trust, installed: installed, committed: committed, highQC: highQC, duties: c.Duties}
+	gate := &votingGate{journal: c.Journal, binding: binding, trust: trust, installed: installed, committed: committed, highQC: highQC,
+		anchor: root.ReadEpochAnchorSafety, duties: c.Duties}
 	signer := &custodySigner{journal: c.Journal, admit: func() (uint64, error) {
 		epoch := installed()
 		return epoch, gate.admitVote(epoch)

@@ -124,9 +124,25 @@ func newCheckpointImportFixturePrefix(t *testing.T, prefix int) *checkpointImpor
 	out.extraConf = write("extra.json", jsonData(f.ExtraConfs[0]))
 	out.genesisID = fmt.Sprintf("%x", genesisID)
 	out.configID = fmt.Sprintf("%x", f.Protocol().Identity())
+	// the snapshot is H, a block of a chain: it extends the certificate of the round before it, so its parent round is that round
+	at := f.Snapshot.Block
+	at.Qc = f.CertifyBlock(t, at.Round-1, at.Round-2, at.Timestamp-1, bytes.Repeat([]byte{0x3c}, 32))
 	out.bundle = q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate}
 	out.history = out.genesisFile + "," + out.entryFile
 	return out
+}
+
+// inclusionProof is the boundary snapshot's EVM leaf with its paths, as a block that held that shard state carries it, and the unicity tree
+// root those paths lead to: the root a block's certificate has to sign for the proof to hold. Every block of these tests that holds the
+// boundary's shard state holds the snapshot's tree, so the root is the snapshot's own.
+func (c *checkpointImportFixture) inclusionProof(t *testing.T) (*storage.ObservationProof, []byte) {
+	t.Helper()
+	leaf := c.fixture.Snapshot.ShardInfo[0]
+	require.NotNil(t, leaf.UC)
+	require.NotNil(t, leaf.UC.UnicitySeal)
+	uc := *leaf.UC
+	uc.UnicitySeal = nil
+	return &storage.ObservationProof{IR: leaf.IR, UC: &uc, TR: leaf.TR}, bytes.Clone(leaf.UC.UnicitySeal.Hash)
 }
 
 // export fills the archive with an activation and the record pages of the boundary's prefix, as `root-node checkpoint-export` does: the import
@@ -248,4 +264,27 @@ func (c *checkpointImportFixture) requirePublishedHome(t *testing.T, home string
 	records, err := db.Records(0, len(c.records))
 	require.NoError(t, err)
 	require.Equal(t, c.records, records)
+}
+
+// certified gives each observation the certificate of its own root block, signed by the epoch's committee: the position, parent and time
+// the observation states, as an incumbent's queue carries them. An observation of the boundary's EVM block also gets that block's inclusion
+// proof, and its certificate signs the root the proof leads to; any other observation is left unproven.
+func (c *checkpointImportFixture) certified(t *testing.T, set []storage.ObservationInput) []storage.ObservationInput {
+	t.Helper()
+	proof, root := c.inclusionProof(t)
+	for i := range set {
+		blockRoot := bytes.Repeat([]byte{byte(set[i].RootRound)}, 32)
+		if bytes.Equal(set[i].BlockHash[:], proof.IR.BlockHash) && bytes.Equal(set[i].StateRoot[:], proof.IR.Hash) {
+			set[i].Proof, blockRoot = proof, root
+		}
+		set[i].QC = c.fixture.CertifyBlock(t, set[i].RootRound, set[i].ParentRound, set[i].RootUCTime, blockRoot)
+	}
+	return set
+}
+
+// snapshotObservation is the observation of the boundary's sealed snapshot block, every field from that block: an archive's set ends with it.
+func (c *checkpointImportFixture) snapshotObservation() storage.ObservationInput {
+	at, ir := c.fixture.Snapshot.Block, c.fixture.Snapshot.ShardInfo[0].IR
+	return storage.ObservationInput{RootEpoch: at.Epoch, RootRound: at.Round, ParentRound: at.GetParentRound(), RootUCTime: at.Timestamp,
+		BlockHash: [32]byte(ir.BlockHash), StateRoot: [32]byte(ir.Hash), ShardRound: ir.RoundNumber}
 }

@@ -685,17 +685,16 @@ class LiveGate:
             files += [f'activation-page={f.name}' for f in sorted(archive.glob('activations-*.cbor'))]
         pos = self.tool(r.checkpoint_archive, 'pos', '--bundle', raw / f'proof-envelope-{epoch}.cbor')
         (self.ev / 'pos.out').write_text(pos)
-        m = re.search(r'records epoch \d+ first (\d+) count (\d+)', pos)
+        m = re.search(r'records epoch \d+ firstRound \d+ count (\d+)', pos)
         r.expect(m is not None, 'the boundary\'s record position reads', pos.strip()[-200:])
-        count = int(m.group(1)) + int(m.group(2))   # the whole prefix through the boundary
-        if count:
-            db = self.ev / 'rootchain.db'
-            shutil.copyfile(self.gen / 'validator1/root/rootchain.db', db)
-            pages = archive / 'records'
-            pages.mkdir()
-            self.tool(r.checkpoint_archive, 'records', '--db', db, '--count', count,
-                      '--out', pages / 'records-000.cbor' if count <= 256 else pages)
-            files += [f'record-page=records/{f.name}' for f in sorted(pages.glob('records-*.cbor'))]
+        count = int(m.group(1))   # the boundary's own Count: the exact prefix through it (First is a round, not a record index)
+        db = self.ev / 'rootchain.db'
+        shutil.copyfile(self.gen / 'validator1/root/rootchain.db', db)
+        pages = archive / 'records'
+        pages.mkdir()
+        self.tool(r.checkpoint_archive, 'records', '--db', db, '--bundle', raw / f'proof-envelope-{epoch}.cbor',
+                  '--count', count, '--out', pages)
+        files += [f'record-page=records/{f.name}' for f in sorted(pages.glob('records-*.cbor'))]
         export = [r.ubft, 'root-node', 'checkpoint-export', '--dir', archive, '--network', NETWORK_ID, '--utb-genesis-id', self.gid,
                   '--config-id', self.config_id, '--entry-id', entry_id]
         for f in files:

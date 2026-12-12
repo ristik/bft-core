@@ -80,7 +80,7 @@ func TestFrontierProxyKeepsTheHandoffStoreCapabilities(t *testing.T) {
 	require.Equal(t, bytes.Repeat([]byte{2}, 32), output)
 
 	_, ok = proxy.(interface {
-		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
+		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor, *storage.AnchorOwed) error
 	})
 	require.True(t, ok)
 	_, ok = proxy.(epochAnchorSafetyStore)
@@ -93,11 +93,45 @@ func TestFrontierProxyForwardsEveryHandoffMethodOfTheStore(t *testing.T) {
 	real, proxy := reflect.TypeOf(storage.BoltDB{}), reflect.TypeOf(&frontierPersistentStore{})
 	for i := 0; i < real.NumMethod(); i++ {
 		name := real.Method(i).Name
-		if !strings.Contains(name, "Handoff") && !strings.Contains(name, "NetworkProfile") {
+		if !strings.Contains(name, "Handoff") && !strings.Contains(name, "NetworkProfile") && !forwardedByAssertion(name) {
 			continue
 		}
 		_, ok := proxy.MethodByName(name)
 		require.Truef(t, ok, "frontierPersistentStore does not forward %s", name)
+	}
+}
+
+// forwardedByAssertion names the methods the consensus code reaches through an interface assertion on the store (`x.(interface{ M(...) })`):
+// the observation queue, the replay export the archive and the suffix backfill read, and the atomic staging of a reconstruction.
+func forwardedByAssertion(name string) bool {
+	switch name {
+	case "PendingObservations", "AckObservation", "ObservationHistory", "StageSuffixReplay", "SuffixReplay", "ObservationCursor":
+		return true
+	}
+	return false
+}
+
+// A forwarder is only a forwarder if its signature is the one it forwards. An assertion of the shape `x.(interface{ M(epoch, round) })` fails
+// silently on a store wrapped by this proxy when the proxy's M takes the arguments the real store took two commits ago: the capability then
+// looks absent at runtime, and every caller reports it as unavailability (the suffix backfill as ErrNoAtomicObservationCommit, the export as
+// "the store retains no observation history"). Comparing the signatures catches the drift at test time instead (review #1591b P2-3).
+func TestFrontierProxySignaturesMatchTheStoreItForwards(t *testing.T) {
+	real, proxy := reflect.TypeOf(storage.BoltDB{}), reflect.TypeOf(&frontierPersistentStore{})
+	for i := 0; i < real.NumMethod(); i++ {
+		m, ok := proxy.MethodByName(real.Method(i).Name)
+		if !ok {
+			continue
+		}
+		mine := real.Method(i).Type
+		require.Equalf(t, mine.IsVariadic(), m.Type.IsVariadic(), "frontierPersistentStore.%s variadic", m.Name)
+		require.Equalf(t, mine.NumIn(), m.Type.NumIn(), "frontierPersistentStore.%s argument count", m.Name)
+		for a := 1; a < mine.NumIn(); a++ {
+			require.Equalf(t, mine.In(a), m.Type.In(a), "frontierPersistentStore.%s argument %d", m.Name, a)
+		}
+		require.Equalf(t, mine.NumOut(), m.Type.NumOut(), "frontierPersistentStore.%s result count", m.Name)
+		for r := 0; r < mine.NumOut(); r++ {
+			require.Equalf(t, mine.Out(r), m.Type.Out(r), "frontierPersistentStore.%s result %d", m.Name, r)
+		}
 	}
 }
 
@@ -126,10 +160,10 @@ func TestFrontierProxyOverAStoreWithoutHandoffCapabilities(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, bundle)
 	anchor, ok := proxy.(interface {
-		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
+		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor, *storage.AnchorOwed) error
 	})
 	require.True(t, ok)
-	require.Error(t, anchor.InstallEpochAnchorRoot(nil, nil), "the atomic anchor install has no fallback")
+	require.Error(t, anchor.InstallEpochAnchorRoot(nil, nil, nil), "the atomic anchor install has no fallback")
 }
 
 // The proxy forwards the record log of the real store (a root that runs the frontier sampler is every root in default startup), and a
@@ -250,4 +284,39 @@ func TestFrontierCommitRefusesObservationWithoutAtomicBackend(t *testing.T) {
 	// Any fallback write would dereference the missing underlying store.
 	proxy := &frontierPersistentStore{sampler: &frontierSampler{}}
 	require.ErrorIs(t, proxy.CommitBlock(nil, nil, nil, []storage.ObservationInput{{RootRound: 5}}), storage.ErrNoAtomicObservationCommit)
+}
+
+// Every observation and replay method the root asserts for on the store is forwarded by the proxy. A method the proxy does not carry makes
+// the `x.(...)` assertion in BlockStore fail silently: a live root answered a replay export with "the store retains no observation history"
+// even though its store had retained one, because this proxy did not forward ObservationHistory.
+func TestFrontierProxyForwardsTheObservationAndReplayMethods(t *testing.T) {
+	_, proxy := reflect.TypeOf(storage.BoltDB{}), reflect.TypeOf(&frontierPersistentStore{})
+	for _, name := range []string{"ObservationHistory", "PendingObservations", "AckObservation",
+		"MarkUnverifiedReplay", "UnverifiedReplay", "RecordReplayProofGap", "ReadReplayProofGap"} {
+		_, ok := proxy.MethodByName(name)
+		require.Truef(t, ok, "frontierPersistentStore does not forward %s", name)
+	}
+}
+
+// The export through the wrapped store answers what the store retained: the proxy is the path every root takes, so the capability has to
+// survive it, not only exist on the store below.
+func TestFrontierProxyServesTheRetainedObservationHistory(t *testing.T) {
+	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "p.db"), storage.WithNoSync())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	proxy := &frontierPersistentStore{PersistentStore: db, sampler: &frontierSampler{}, reader: db}
+	history, ok := PersistentStore(proxy).(storage.ObservationHistorySource)
+	require.True(t, ok, "the proxy keeps the history capability of the store it wraps")
+
+	in := storage.ObservationInput{RootEpoch: 1, RootRound: 1, ParentRound: 0, RootUCTime: 1001,
+		BlockHash: [32]byte{1}, StateRoot: [32]byte{2}, ShardRound: 4}
+	added, err := db.StageObservations([]storage.ObservationInput{in})
+	require.NoError(t, err)
+	require.Equal(t, 1, added)
+	require.NoError(t, PersistentStore(proxy).(interface {
+		AckObservation(storage.ObservationID, [32]byte) error
+	}).AckObservation(in.ID(), [32]byte{}))
+	exported, err := history.ObservationHistory(1, 1, 1, 1, 8)
+	require.NoError(t, err)
+	require.Equal(t, []storage.ObservationInput{in}, exported, "the proxy serves what the store retained")
 }

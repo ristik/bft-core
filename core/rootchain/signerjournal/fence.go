@@ -260,7 +260,15 @@ func (f *fence) read() (r fenceRecord, err error) {
 	return r, err
 }
 
+// beforeFenceUpdate, when set (by this package's tests only), runs before every fence update; an error fails the update as a failed write would.
+var beforeFenceUpdate func() error
+
 func (f *fence) update(fn func(r *fenceRecord) error) error {
+	if beforeFenceUpdate != nil {
+		if err := beforeFenceUpdate(); err != nil {
+			return err
+		}
+	}
 	return f.db.Update(func(tx *bbolt.Tx) error {
 		r, err := getFence(tx)
 		if err != nil {
