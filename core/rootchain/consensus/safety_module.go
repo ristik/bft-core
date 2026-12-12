@@ -892,8 +892,10 @@ func (s *SafetyModule) signTimeoutDomainBound(cfg votesig.Config, tmoVote *abdrc
 	return nil
 }
 
-// recordDecision makes a new signed decision and the marks it raises durable before the message may leave: with one write where the store
-// records them together, else the decision, then the voting rounds, then (a vote) the lock certificate. An error releases nothing.
+// recordDecision makes a new signed decision and the marks it raises durable before the message may leave, by the first of three paths the
+// store offers: a signer-custody store records the decision and every mark in one journal transaction (MarkedDecisionStorage); the root store
+// records the decision, its rounds and the message as the last vote in one bolt transaction (RoundsDecisionStorage), then the lock of a store
+// that keeps one; any other store gets the decision, then the voting rounds, then (a vote) the lock certificate. An error releases nothing.
 func (s *SafetyModule) recordDecision(decisions DecisionStorage, kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) error {
 	if m, ok := decisions.(MarkedDecisionStorage); ok {
 		if err := m.RecordSignedDecisionMarked(kind, epoch, round, statement, message, marks); err != nil {
