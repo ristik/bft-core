@@ -198,9 +198,161 @@ class ImportedFromRepoRoot(unittest.TestCase):
             self.assertIn('usage:', done.stdout)
 
 
+class ProjectSelectionIsNotData(unittest.TestCase):
+    """bft-core#1589 review 5: the project is the verified generation name, a suffix only as the caller's argument, the public opt-in only as the
+    caller's flag, and no second project or file selector in the arguments."""
+
+    def generation(self, directory, name):
+        import json
+        gen = pathlib.Path(directory) / name
+        gen.mkdir(parents=True)
+        (gen / 'compose.yaml').write_text(json.dumps({'name': name, 'services': {}}))
+        return gen
+
+    def test_a_derived_project_is_the_generation_plus_the_caller_s_suffix(self):
+        import tempfile
+        import compose_guard
+        self.assertEqual(compose_guard.derived_project('tn-cp-live-1', '-joiner5'), 'tn-cp-live-1-joiner5')
+        for suffix in ('', '-other', '-joiner', '-joiner0', '-joiner5-extra', '-joiner5 '):
+            if suffix == '':
+                continue   # the generation's own name is allowed: that is not a derived project
+            with self.assertRaises(compose_guard.Refused, msg=suffix):
+                compose_guard.derived_project('tn-cp-live-1', suffix)
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d) / 'tn-cp-live-1'
+            (home / 'run').mkdir(parents=True)
+            (home / 'compose.json').write_text('{"name": "tn-cp-live-1-joiner5", "services": {}}')
+            argv = compose_guard.derived_argv(home, 'tn-cp-live-1', '-joiner5', 'ps')
+            self.assertEqual(argv[:3], ['docker', 'compose', '-p'])
+            self.assertEqual(argv[3], 'tn-cp-live-1-joiner5')   # the project is computed, never read back from a state file
+            # a directory that is neither the generation nor its derived project is refused
+            other = pathlib.Path(d) / 'tn-cp-live-2'
+            other.mkdir()
+            (other / 'compose.json').write_text('{}')
+            with self.assertRaises(compose_guard.Refused):
+                compose_guard.derived_argv(other, 'tn-cp-live-1', '-joiner5', 'ps')
+
+    def test_the_public_opt_in_is_the_caller_s_flag_never_the_name(self):
+        import compose_guard
+        # a public generation does not grant the permission by being public: the derived project inherits the prefix, and the flag is required
+        with self.assertRaises(compose_guard.Refused):
+            compose_guard.derived_project('tn-public-regen10', '-joiner5')
+        self.assertEqual(compose_guard.derived_project('tn-public-regen10', '-joiner5', public=True), 'tn-public-regen10-joiner5')
+        # and the flag is not permission for a private project
+        with self.assertRaises(compose_guard.Refused):
+            compose_guard.derived_project('tn-cp-live-1', '-joiner5', public=True)
+
+    def test_a_second_project_or_file_selector_is_refused(self):
+        import tempfile
+        import compose_guard
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d, 'tn-cp-live-1')
+            for extra in (['-p', 'tn-public-regen10'], ['--project-name', 'x'], ['--project-name=tn-x'], ['-pother'],
+                          ['-f', 'other.yaml'], ['--file=other.yaml'], ['--project-directory', '/tmp'], ['--env-file', '/tmp/.env']):
+                with self.assertRaisesRegex(compose_guard.Refused, 'project|file', msg=str(extra)):
+                    compose_guard.argv(gen, 'ps', *extra)
+            # after the separator the words belong to an inner command and are kept
+            argv = compose_guard.argv(gen, 'exec', '-T', 'root1', 'ubft', 'root', 'handoff', 'abort', '--', '-p', '/tmp')
+            self.assertEqual(argv[-2:], ['-p', '/tmp'])
+
+    def test_the_command_line_reads_its_options_only_before_the_separator(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        import unittest.mock
+        import compose_guard
+        with tempfile.TemporaryDirectory() as d:
+            public = self.generation(d, 'tn-public-regen10')
+            seen = []
+            def record(argv_, **kwargs):
+                seen.append(argv_)
+                return __import__('subprocess').CompletedProcess(argv_, 0)
+            # `--public` after the separator is the inner command's flag, not the guard's: the public project stays refused
+            with unittest.mock.patch.object(compose_guard.subprocess, 'run', side_effect=record), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                code = compose_guard.main([str(public), '--', 'exec', '-T', 'root1', 'python3', '-c', 'print(1)', '--public'])
+            self.assertEqual(code, 2)
+            self.assertIn('public testnet', err.getvalue())
+            self.assertEqual(seen, [])
+            # before it, it is the guard's
+            with unittest.mock.patch.object(compose_guard.subprocess, 'run', side_effect=record):
+                self.assertEqual(compose_guard.main(['--public', str(public), '--', 'config']), 0)
+            self.assertEqual(seen[-1][:4], ['docker', 'compose', '-p', 'tn-public-regen10'])
+            self.assertEqual(seen[-1][-1], 'config')
+
+
+class ReadyToRunCalls(unittest.TestCase):
+    """A caller that builds the argv itself must run it with the helper's environment (review 5, P2 11)."""
+
+    def generation(self, directory, name):
+        import json
+        gen = pathlib.Path(directory) / name
+        gen.mkdir(parents=True)
+        (gen / 'compose.yaml').write_text(json.dumps({'name': name, 'services': {}}))
+        return gen
+
+    def test_the_command_carries_the_cleared_environment_with_the_argv(self):
+        import os
+        import tempfile
+        import unittest.mock
+        import compose_guard
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d, 'tn-cp-live-1')
+            with unittest.mock.patch.dict('os.environ', {'COMPOSE_PROJECT_NAME': 'tn-public-regen10', 'COMPOSE_FILE': '/tmp/x.yaml', 'KEEP': '1'}):
+                argv, child_env = compose_guard.command(gen, 'ps')
+                plain, plain_env = compose_guard.plain_command(d, project='tn-cp-live-1', file=gen / 'compose.yaml', )
+            self.assertEqual(argv[:4], ['docker', 'compose', '-p', 'tn-cp-live-1'])
+            self.assertEqual(child_env.get('KEEP'), '1')
+            for cleared in compose_guard.CLEARED:
+                self.assertNotIn(cleared, child_env)
+                self.assertNotIn(cleared, plain_env)
+            self.assertIn('-p', plain)
+
+    def test_a_caller_s_environment_cannot_re_introduce_a_selector(self):
+        import compose_guard
+        # the helper's own runner filters a caller-supplied environment the same way: it is where every subprocess call is built
+        call = compose_guard.call_for({'env': {'COMPOSE_PROJECT_NAME': 'tn-public-regen10', 'COMPOSE_FILE': '/tmp/x', 'KEEP': '1'}})
+        self.assertEqual(call['env'].get('KEEP'), '1')
+        for cleared in compose_guard.CLEARED:
+            self.assertNotIn(cleared, call['env'])
+
+    def test_every_caller_that_runs_an_argv_itself_passes_the_environment(self):
+        # the sites the review named: a Popen, a check_output, a run with its own streams
+        import re
+        for name in ('handoff_ops.py', 'vr_advance.py', 'vr_release.py', 'smoke-faucet.py', 'remote_joiner.py'):
+            source = (HERE / name).read_text()
+            ready = any(k in source for k in ('compose_guard.command(', 'compose_guard.derived_command(', 'compose_guard.plain_command('))
+            self.assertTrue(ready, f'{name}: build its calls with compose_guard.command/derived_command/plain_command')
+            for line in source.splitlines():
+                if 'subprocess.run(' in line or 'subprocess.check_output(' in line or 'subprocess.Popen(' in line:
+                    if 'cmd' in line or 'argv' in line or 'command' in line:
+                        self.assertNotIn('compose_guard.env()', line, f'{name}: {line.strip()}')
+
+
 class ResetValidatesBeforeTeardown(unittest.TestCase):
     """reset.py destroys a generation: both targets are validated before it tears anything down, and its teardown runs in the verified project
     (bft-core#1589 review 4 — an inherited project could otherwise select the public stack before the generator's checks ran)."""
+
+    def reset_raw(self, directory, old, generator_args):
+        """The generator arguments verbatim (the `--out` forms are the subject of one test)."""
+        import json
+        import os
+        import subprocess
+        import sys
+        import generate
+        spy = pathlib.Path(directory) / 'docker-called'
+        bin_ = pathlib.Path(directory) / 'bin'
+        bin_.mkdir(exist_ok=True)
+        (bin_ / 'docker').write_text(f'#!/bin/sh\necho "$@" >> {spy}\nexit 1\n')
+        (bin_ / 'docker').chmod(0o755)
+        records = pathlib.Path(directory) / 'images.json'
+        records.write_text(json.dumps({'sources': dict(generate.PINS), 'images': {}}))
+        return subprocess.run([sys.executable, str(HERE / 'reset.py'), '--old', str(old), '--lose-all-assets', '--disposable', '--',
+                               *generator_args, '--no-utb', '--images', str(records)],
+                              env={**os.environ, 'PATH': f'{bin_}{os.pathsep}{os.environ["PATH"]}',
+                                   'CHECKPOINT_GENERATIONS_ROOT': str(pathlib.Path(directory) / 'root')},
+                              capture_output=True, text=True, timeout=120), spy
 
     def reset(self, directory, old, out, *extra):
         import json
@@ -258,6 +410,25 @@ class ResetValidatesBeforeTeardown(unittest.TestCase):
                 self.assertEqual(done.returncode, 2, (out, done.stderr))
                 self.assertIn(why, done.stderr, out)
                 self.assertFalse(spy.exists(), f'{out}: nothing is torn down for a refused new generation')
+                self.assertTrue(old.exists())
+
+    def test_two_outputs_are_refused_before_the_teardown(self):
+        # reset.py validated the FIRST --out while the generator's parser uses the LAST (review 5): one output could be checked and another torn
+        # down for, so both spellings are counted and any second one is refused before the teardown
+        import pathlib as _pathlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = _pathlib.Path(d) / 'root'
+            root.mkdir()
+            old = self.generation(root, 'tn-old')
+            first, second = _pathlib.Path(d) / 'tn-new', _pathlib.Path(d) / 'tn-other'
+            for args in (['--out', str(first), '--out', str(second)],
+                         ['--out', str(first), '--out=' + str(second)],
+                         ['--out=' + str(first), '--out', str(second)]):
+                done, spy = self.reset_raw(d, old, args)
+                self.assertEqual(done.returncode, 2, (args, done.stderr))
+                self.assertIn('supply --out once', done.stderr)
+                self.assertFalse(spy.exists(), 'nothing is torn down for an ambiguous output')
                 self.assertTrue(old.exists())
 
     def test_the_teardown_runs_in_the_verified_project_of_the_old_generation(self):

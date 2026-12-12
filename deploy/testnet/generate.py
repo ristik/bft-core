@@ -922,12 +922,13 @@ def main():
                     return cli('signing-authority',*args)
                 translated=[str(x).replace(str(auth),'/authority').replace(str(home/'full-shard-conf.json'),'/network/full-shard-conf.json') for x in args]
                 return compose_guard.exec_output(out, f'authority{i}', ('ubft','signing-authority',*translated), check=True,
-                                                 stderr=subprocess.STDOUT)
+                                                 stderr=subprocess.STDOUT, public=a.public_project_name)
             if not a.offline_validation:
                 # Host-generated private files must be readable by the image's UID.
                 # Run generator as root on Linux, then all containers remain unprivileged.
                 for path in [out,*out.rglob('*')]: os.chown(path,10001,10001)
-                compose_guard.run(out, 'up', '-d', *[f'authority{i}' for i in range(1,a.validators+1)], check=True)
+                compose_guard.run(out, 'up', '-d', *[f'authority{i}' for i in range(1,a.validators+1)], check=True,
+                                  public=a.public_project_name)
             for i in range(1,a.validators+1):
                 auth=out/f'validator{i}/auth'
                 if a.offline_validation:

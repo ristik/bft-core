@@ -92,7 +92,7 @@ stale=$(run_resources) ||
   { echo "docker resources already carry this run's name (another run is using it): $stale" >&2; exit 2; }
 hold=cp-live-hold-$SLOT
 hold_user=${SUDO_USER:-$(id -un)}
-slot=''; token=''; gen_started=0; hold_created=0; teardown_ok=1
+slot=''; token=''; gen_attempt=0; gen_started=0; hold_created=0; teardown_ok=1
 # The three paths this run creates are claimed together, and the claim is the ownership evidence cleanup uses: a run whose NAME happens to be
 # another run's key directory (`tn-cp-live-1` against `tn-cp-live-1-keys`) would claim a name nobody reserved, so the base name alone is not
 # enough. mkdir is the atomic test-and-set; the markers live in one directory root owns beside the generations.
@@ -115,6 +115,8 @@ owns() {
 }
 # The generation's project, through deploy/testnet/compose_guard.py: the one place a Compose project is decided (the directory's own name, which
 # the file must declare, under the generations root). --require-root refuses a generation that is not a direct child of /srv/testnet.
+# The argument is the generation DIRECTORY: compose_guard appends compose.yaml itself, and a file path makes it look for compose.yaml/compose.yaml
+# (bft-core#1589 review 5: the driver could not verify its own generation and the trap then refused teardown, holding the slot).
 derive_project() { timeout 120 python3 "$TN/compose_guard.py" --require-root "$1" --name; }
 # The one project this script may touch: this run's own, derived from a compose file. Anything public, or another private project, is refused
 # here — before a `down -v`, a container removal or a volume removal runs in it.
@@ -128,6 +130,18 @@ require_private_project() {
 }
 # a project's containers, and the ones of them that are not this run's (read once, filtered in the shell: no `docker ps | grep` listing)
 project_containers() { timeout 60 docker ps -a --filter "label=com.docker.compose.project=$1" --format '{{.Names}}'; }
+# Removing a container by name is not evidence that it is gone: the removal is followed by a read, because a teardown that reported success and
+# left a container behind would release the slot under a live service (docker removes asynchronously, and a failed `rm` was ignored before).
+remove_standalone() {
+  local c=$1 present n
+  timeout 180 docker rm -f "$c" >/dev/null 2>&1 || true
+  present=$(timeout 60 docker ps -a --filter "name=$c" --format '{{.Names}}') ||
+    { echo "WARNING: could not confirm that container $c is gone" >&2; return 1; }
+  while IFS= read -r n; do
+    [ -n "$n" ] && [ "$n" = "$c" ] && { echo "WARNING: container $c is still present after its removal" >&2; return 1; }
+  done <<<"$present"
+  return 0
+}
 foreign_names() {
   local name
   while IFS= read -r name; do
@@ -150,8 +164,8 @@ cleanup() {
   fi
   # Teardown only ever touches this run's own project, and only after deriving the project from the file and verifying it: a compose file
   # whose name says the public testnet is never torn down here, and a container of another name in the project is left alone.
-  if [ "$gen_started" = 1 ] && [ -f "$GEN/compose.yaml" ]; then
-    if proj=$(derive_project "$GEN/compose.yaml" 2>/dev/null) && require_private_project "$proj"; then
+  if [ "$gen_attempt" = 1 ] && owns "$GEN" && [ -f "$GEN/compose.yaml" ]; then
+    if proj=$(derive_project "$GEN" 2>/dev/null) && require_private_project "$proj"; then
       if ! containers=$(project_containers "$proj"); then
         # an inventory that could not be read is not an empty project: removing containers or volumes on a guess is how another run's services go
         echo "WARNING: could not list the containers of $proj: leaving $GEN up" >&2
@@ -163,16 +177,29 @@ cleanup() {
         echo "WARNING: project $proj holds containers of another name ($foreign): leaving $GEN up" >&2; teardown_ok=0
       elif [ "$teardown_ok" = 1 ]; then
         for c in "$NAME-root4-replacement" "$NAME-root4-twin" "$NAME-root5-fresh" "$NAME-suffix-source"{1,2,3}; do
-          timeout 180 docker rm -f "$c" >/dev/null 2>&1 || true
+          remove_standalone "$c" || teardown_ok=0
         done
         # the teardown is the same helper: the verified project, and nothing this run does not own
         timeout 900 python3 "$TN/compose_guard.py" --require-root "$GEN" -- down -v --remove-orphans >/dev/null 2>&1 ||
           { echo "WARNING: docker compose down in $proj failed: volumes may be retained" >&2; teardown_ok=0; }
+        # a Compose teardown does not attest the removal of the containers this run started by name: read the project again
+        if remaining=$(project_containers "$proj"); then
+          if [ -n "$(printf '%s' "$remaining" | tr -d '[:space:]')" ]; then
+            echo "WARNING: project $proj still has containers after the teardown ($(printf '%s ' $remaining)): slot and session stay claimed" >&2
+            teardown_ok=0
+          fi
+        else
+          echo "WARNING: could not re-read the containers of $proj after the teardown" >&2
+          teardown_ok=0
+        fi
       fi
     else
       echo "WARNING: not tearing down $GEN: its compose project is not a verified private project" >&2
       teardown_ok=0
     fi
+  elif [ "$gen_attempt" = 1 ] && [ -f "$GEN/compose.yaml" ]; then
+    echo "WARNING: not tearing down $GEN: this invocation does not hold its claim" >&2
+    teardown_ok=0
   fi
   # a directory is removed only when this invocation holds its claim: the ownership evidence is the marker, not a flag set before the
   # directory was known to exist
@@ -196,7 +223,15 @@ cleanup() {
     echo "  python3 $TN/compose_guard.py --require-root $GEN -- down -v --remove-orphans" >&2
     echo "  sudo env HOME=$HOME $here/lane-slot.sh release ${slot:-?} --owner $OWNER --token $token; tmux kill-session -t =$hold" >&2
   fi
-  for m in "${claimed[@]}"; do rmdir "$m" 2>/dev/null || true; done
+  for m in "${claimed[@]}"; do
+    # the marker holds this run's owner file: a bare rmdir always failed and the failure was ignored, so no claim was ever released
+    if [ "$(cat "$m/owner" 2>/dev/null)" = "$run_id" ]; then
+      timeout 60 rm -f "$m/owner" 2>/dev/null || echo "WARNING: could not remove $m/owner" >&2
+      timeout 60 rmdir "$m" 2>/dev/null || echo "WARNING: could not release the claim $m" >&2
+    else
+      echo "WARNING: leaving $m: its owner file is not this run's" >&2
+    fi
+  done
 }
 # armed before anything is acquired or written: a tmux, sudo or generator failure must release the slot and the reservation, not leak them
 trap cleanup EXIT
@@ -292,13 +327,16 @@ PY
 # 3. the generation, from the same keys, with the shipped ubft (generate.py refuses a permit of another generation or a plain build). From here
 # on this run may have started services of its own project: the trap may tear them down — but only the verified project of the file it wrote, and
 # only after a successful container inventory (a generation that failed halfway is reported, not removed on a guess).
-gen_started=1
+gen_attempt=1
 echo "== generate $NAME"
 timeout --foreground "${GENERATE_SECONDS:-3600}" env PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 python3 -B "$TN/generate.py" --out "$GEN" --keys-dir "$KEYS" --checkpoint-voting-generation "$gid" \
-  --ubft "$A/ubft" --b1genesis "$bin/b1genesis" --keygen "$bin/tn-keygen" --images "$A/images.json" "${genargs[@]}" </dev/null
+  --ubft "$A/ubft" --b1genesis "$bin/b1genesis" --keygen "$bin/tn-keygen" --images "$A/images.json" "${genargs[@]}" </dev/null ||
+  { echo "generate.py failed: $GEN is left for the trap (partial, this run's claim) or reported, not adopted" >&2; exit 2; }
+# the generator returned success: this invocation created the generation (KEEP keeps exactly this one up)
+gen_started=1
 
 # 3b. the effective Compose project: derived from this generation's own file, this run's name, private, and what compose itself resolves
-proj=$(derive_project "$GEN/compose.yaml")
+proj=$(derive_project "$GEN")
 require_private_project "$proj" || exit 2
 effective=$(timeout 300 python3 "$TN/compose_guard.py" --require-root "$GEN" -- config --format json |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')

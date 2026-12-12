@@ -26,6 +26,13 @@ NAME_RE = re.compile(r'tn-[a-z0-9][a-z0-9_-]*')
 PUBLIC_RE = re.compile(r'tn-public[a-z0-9._-]*')
 # the public testnet's project names (slot 0): refused like a tn-public* one
 PUBLIC_PROJECTS = frozenset({'tn-public-regen10'})
+# the only project a caller may derive from a generation: the remote joiner's fifth entity (bft-core#1589 review 5: a suffix has to be asked for
+# by the caller, as an argument, never read from a file or from the generation's own name)
+JOINER_SUFFIX_RE = re.compile(r'-joiner[1-9][0-9]*')
+# Compose arguments that would select another project or another file set: this module passes those itself, so a caller's own copy is refused
+SELECTORS = ('-p', '--project-name', '-f', '--file', '--project-directory', '--env-file')
+# global Compose options that take a value: the option after one of these is a value, not a selector
+VALUED_OPTIONS = frozenset(SELECTORS + ('--profile', '-c', '--context', '--ansi', '--progress', '--parallel', '--log-level'))
 # variables that can override the project or the file set of a `docker compose` call, removed from every child
 CLEARED = ('COMPOSE_PROJECT_NAME', 'COMPOSE_FILE', 'COMPOSE_PROFILES', 'COMPOSE_ENV_FILES', 'COMPOSE_PATH_SEPARATOR')
 
@@ -82,6 +89,20 @@ def project_of(gen, *, public=False, root_dir=None, require_root=False):
     return name
 
 
+def _check_selectors(args):
+    """A caller's Compose arguments may not carry a project or file selector of their own: `-p` and `-f` are this module's, and a second one after
+    the verified project is exactly how an inherited stack gets selected. Arguments after a `--` belong to an inner command (an `exec`'s own
+    flags) and are left alone."""
+    cut = args.index('--') if '--' in args else len(args)
+    for i, arg in enumerate(args[:cut]):
+        if arg in ('-p', '--project-name', '-f', '--file', '--project-directory', '--env-file'):
+            raise Refused(f'{arg!r} in the Compose arguments: the project and the files are decided here, and a second selector could point the '
+                          'call at another stack')
+        if arg.startswith('--project-name=') or arg.startswith('--file=') or arg.startswith('--project-directory=') or \
+                arg.startswith('--env-file=') or (arg.startswith('-p') and len(arg) > 2):
+            raise Refused(f'{arg!r} in the Compose arguments: the project and the files are decided here')
+
+
 def _extra_files(extra):
     """The caller's extra `-f` files, as paths. A caller that hands over its own `-p`/`-f` argv prefix by mistake is refused: docker would read
     the prefix as file names and the call would silently ask another project (a lane's `ps` came back empty from exactly that)."""
@@ -108,6 +129,9 @@ def argv(gen, *args, public=False, root_dir=None, require_root=False, extra_file
     """`docker compose -p <verified project> -f <the generation's file> ...`. `directory` is for a project whose file is not the generation's
     (the joiner's home): the project still comes from the directory's own name, and the public rules still apply."""
     gen = Path(gen).resolve()
+    if compose != 'compose.yaml':
+        raise Refused(f'{compose!r}: a generation\'s Compose file is compose.yaml; another file is passed with extra_files')
+    _check_selectors(args)
     name = project_of(gen, public=public, root_dir=root_dir, require_root=require_root)
     path = gen / compose
     if not path.is_file():
@@ -121,24 +145,34 @@ def argv(gen, *args, public=False, root_dir=None, require_root=False, extra_file
     return out + [str(a) for a in args]
 
 
-def derived_argv(directory, project, generation, *args, public=False, extra_files=()):
-    """A project built from a generation's name (the remote joiner's `<generation>-joiner<N>`): the name is passed, never read from the
-    environment, it must be the tool's own directory's name, it must be derived from the generation it joins, and a public derivation needs the
-    public opt-in."""
-    directory = Path(directory).resolve()
+def derived_project(generation, suffix='', public=False):
+    """The verified name of a project derived from a generation: `<generation><suffix>`, the suffix an argument, the public opt-in the
+    caller's. The caller names its stack from this, so it cannot name one from a file."""
     generation = str(generation)
     if not NAME_RE.fullmatch(generation):
         raise Refused(f'{generation!r} is not a generation name')
-    if not NAME_RE.fullmatch(str(project)) or not str(project).startswith(f'{generation}-'):
-        raise Refused(f'the project {project!r} is not derived from the generation {generation!r}')
-    if str(project) != directory.name:
-        raise Refused(f'the project {project!r} is not the directory\'s own name {directory.name!r}: refusing to start another stack')
-    _check_public(str(project), public or is_public(generation), 'the derived project')
-    out = ['docker', 'compose', '-p', str(project), '--project-directory', str(directory)]
+    if suffix and not JOINER_SUFFIX_RE.fullmatch(suffix):
+        raise Refused(f'{suffix!r} is not a derived project suffix: the only one is -joiner<N>')
+    project = f'{generation}{suffix}'
+    _check_public(project, public, 'the derived project')
+    return project
+
+
+def derived_argv(directory, generation, suffix='', *args, public=False, extra_files=()):
+    """A project built from a generation's name: `<generation><suffix>`, the remote joiner's fifth entity. The suffix is an argument the caller
+    passes (the only one this repository derives is `-joiner<N>`), never a name read back from a state file, and the public opt-in is the caller's
+    flag alone — a public generation does not grant it by being public."""
+    directory = Path(directory).resolve()
+    project = derived_project(generation, suffix, public)
+    if directory.name not in (str(generation), project):
+        raise Refused(f'{directory} is neither the generation {generation!r} nor its own derived project {project!r}: refusing to start another '
+                      'stack')
+    _check_selectors(args)
+    out = ['docker', 'compose', '-p', project, '--project-directory', str(directory)]
     path = directory / 'compose.json'
     out += ['-f', str(path if path.is_file() else directory / 'compose.yaml')]
-    for extra in extra_files:
-        out += ['-f', str(Path(extra).resolve())]
+    for extra in _extra_files(extra_files):
+        out += ['-f', str(extra)]
     return out + [str(a) for a in args]
 
 
@@ -147,6 +181,7 @@ def plain_argv(directory, *args, project=None, files=None, file=None, public=Fal
     one the caller passes, never the environment's — and a public name still needs the explicit opt-in. Every file it applies is checked here, so
     a call cannot fall back to a stray `compose.yaml`."""
     directory = Path(directory).resolve()
+    _check_selectors(args)
     name = project or re.sub(r'[^a-z0-9_-]', '-', directory.name.lower()).strip('-_') or 'compose'
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', name):
         raise Refused(f'the project {name!r} is not a valid Compose project name')
@@ -164,6 +199,20 @@ def plain_argv(directory, *args, project=None, files=None, file=None, public=Fal
     return out + [str(a) for a in args]
 
 
+def command(gen, *args, **kwargs):
+    """A ready-to-run call: `(argv, env)` — the verified command and the cleared child environment. A caller that runs the argv itself (a Popen,
+    a thread pool, a check_output with its own streams) must pass this env: `argv` alone would run with the caller's COMPOSE_* variables."""
+    return argv(gen, *args, **kwargs), env()
+
+
+def derived_command(directory, generation, suffix='', *args, **kwargs):
+    return derived_argv(directory, generation, suffix, *args, **kwargs), env()
+
+
+def plain_command(directory, *args, **kwargs):
+    return plain_argv(directory, *args, **kwargs), env()
+
+
 def call_for(kwargs):
     """subprocess.run's arguments: bounded, non-interactive, with the Compose environment cleared. A caller that passes its own `stdout`/`stderr`
     (to merge them, or to write to a file) gets those instead of `capture_output`: subprocess refuses the two together."""
@@ -172,6 +221,10 @@ def call_for(kwargs):
     call.update(kwargs)
     if explicit and 'capture_output' not in kwargs:
         call.pop('capture_output', None)
+    if 'env' in kwargs:
+        # a caller may add variables to the child's environment, never re-introduce a project or file selector through them (review 5: the helper
+        # cleared its own copy of the environment and then accepted the caller's unfiltered one)
+        call['env'] = {k: v for k, v in (kwargs['env'] or {}).items() if k not in CLEARED}
     return call
 
 
@@ -214,6 +267,12 @@ def exec_output(gen, service, command, **kwargs):
     return exec_(gen, service, command, **kwargs).stdout
 
 
+def _call_for_the_command_line():
+    """The shell's way in inherits the caller's stdout/stderr (its `ps` output is the answer), so it cannot capture them; it is still bounded,
+    non-interactive and run with the cleared environment."""
+    return {'timeout': 600, 'stdin': subprocess.DEVNULL, 'env': env()}
+
+
 def print_name(gen, **kwargs):
     """A generation's verified project, for a shell driver that has to name it (and cannot call this module's functions)."""
     print(project_of(gen, **kwargs))
@@ -226,18 +285,20 @@ def main(argv_):
     A project that is not a generation (an experiment's own directory and files) is named explicitly:
     `compose_guard.py --plain PROJECT --directory DIR [--file FILE ...] -- <compose arguments...>`. It still goes through the same checks
     (a valid non-public project name unless `--public`, every file checked) and the environment is cleared the same way."""
-    require_root = '--require-root' in argv_
-    public = '--public' in argv_
-    name_only = '--name' in argv_
-    if '--plain' in argv_:
+    head = argv_[:argv_.index('--')] if '--' in argv_ else list(argv_)   # the guard's own options end at the separator
+    require_root = '--require-root' in head
+    public = '--public' in head
+    name_only = '--name' in head
+    if '--plain' in head:
         try:
-            i = argv_.index('--plain')
+            i = head.index('--plain')
             project = argv_[i + 1]
-            d = argv_.index('--directory') if '--directory' in argv_ else None
+            d = argv_.index('--directory') if '--directory' in head else None
             directory = argv_[d + 1] if d is not None else '.'
-            files = [argv_[j + 1] for j, a in enumerate(argv_) if a == '--file']
-            taken = {i, i + 1} | ({d, d + 1} if d is not None else set()) | {j for j, a in enumerate(argv_) if a == '--file' for j in (j, j + 1)}
-            rest = [a for j, a in enumerate(argv_) if j not in taken and a not in ('--public',)]
+            file_at = [k for k, a in enumerate(argv_) if a == '--file']
+            files = [argv_[k + 1] for k in file_at]
+            taken = {i, i + 1} | ({d, d + 1} if d is not None else set()) | {k for k in file_at for k in (k, k + 1)}
+            rest = [a for k, a in enumerate(argv_) if k not in taken and a not in ('--public',)]
             if '--' not in rest:
                 raise ValueError('--plain needs -- before the compose arguments')
             cut = rest.index('--')
@@ -245,8 +306,8 @@ def main(argv_):
         except (ValueError, IndexError, Refused) as error:
             print(f'compose_guard: {error}', file=sys.stderr)
             return 2
-        return subprocess.run(command, env=env()).returncode
-    rest = [a for a in argv_ if a not in ('--require-root', '--public', '--name')]
+        return subprocess.run(command, **_call_for_the_command_line()).returncode
+    rest = [a for j, a in enumerate(argv_) if not (j < len(head) and a in ('--require-root', '--public', '--name'))]
     if '--' not in rest and name_only:
         rest = rest + ['--']   # --name needs no Compose arguments
     if '--' not in rest:
@@ -265,7 +326,7 @@ def main(argv_):
     except Refused as error:
         print(f'compose_guard: {error}', file=sys.stderr)
         return 2
-    return subprocess.run(command, env=env()).returncode
+    return subprocess.run(command, **_call_for_the_command_line()).returncode
 
 
 if __name__ == '__main__':

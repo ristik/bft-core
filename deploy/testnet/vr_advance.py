@@ -21,11 +21,11 @@ def advance(generation, epoch, evidence, only=None):
         raise ValueError('a VR/P85 Compose generation and an activated epoch of at least two are required')
     compose = handoff_ops.load_compose(generation)
     root_rpc = operator_rpc.common_urls(compose)[0]
-    cmd = compose_guard.argv(generation, extra_files=handoff_ops.overrides(generation))
+    cmd, child_env = compose_guard.command(generation, extra_files=handoff_ops.overrides(generation))
     evidence.mkdir(parents=True, exist_ok=True)
 
     def exec_command(service, *args):
-        return subprocess.check_output([*cmd, 'exec', '-T', service, *args], stdin=subprocess.DEVNULL)
+        return subprocess.check_output([*cmd, 'exec', '-T', service, *args], stdin=subprocess.DEVNULL, env=child_env)
 
     bundles = []
     for e in range(2, epoch + 1):
@@ -64,7 +64,7 @@ def advance(generation, epoch, evidence, only=None):
     chosen = list(only or range(1, manifest['validators'] + 1))
     with ThreadPoolExecutor(max_workers=len(chosen)) as pool:
         shards = list(pool.map(one, chosen))
-    subprocess.run([*cmd, 'restart', *shards], check=True)
+    subprocess.run([*cmd, 'restart', *shards], check=True, env=child_env)
 
 
 def main():

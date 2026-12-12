@@ -114,11 +114,19 @@ def advancing_at_or_beyond(seen, switch):
     epoch the switch left says nothing about the gate being off in the new one."""
     return {p for p in seen if p >= switch}
 
-def jump_shape_verified(landed):
+def jump_shape_verified(landed, start=None, at_head=None):
     """Whether the first jump's shape can be read. `recoveryJumps` is cumulative and the status's epoch is the current head's, so only the
-    first status that reports a jump establishes the first install: it must report exactly one. A later status (two or more) means the first
-    install was missed, and a status that merely reached the baseline round verifies nothing at all."""
-    return ((landed or {}).get('recoveryJumps') or 0) == 1
+    first status that reports a jump establishes the first install: it must report exactly one, and the position it reports must be past the
+    head the replacement started from and not past the head it caught up to (bft-core#1589 review 5: a count alone does not say which epoch the
+    install landed in, so the reading is tied to the two positions it sits between). Anything else is reported as unverified, not guessed."""
+    if ((landed or {}).get('recoveryJumps') or 0) != 1:
+        return False
+    position = ((landed or {}).get('epoch'), (landed or {}).get('round'))
+    if start and (not all(isinstance(x, int) for x in position) or position <= (start[0], start[1])):
+        return False
+    if at_head and (not isinstance(position[1], int) or position > (at_head.get('epoch'), at_head.get('round'))):
+        return False
+    return True
 
 
 def equivocation_lines(log_text):
@@ -840,12 +848,17 @@ class LiveGate:
         detail = f'{detail} (head at {at_head.get("epoch")}/{at_head.get("round")} after {at_head.get("recoveryJumps")} jumps)'
         # a status that merely reached the baseline round proves nothing about the jump: the shape is read over a recovery install (a QC jump
         # the store installed), so a status with no jump is reported as unverified and fails the stage instead of passing on a round number
-        verified = jump_shape_verified(landed)
+        verified = jump_shape_verified(landed, start, at_head)
+        # the catch-up target is compared as a position too: a status that reports the same round in a later epoch has not caught up
+        caught_up = bool(at_head and (at_head.get('epoch'), at_head.get('round')) >= (start[0], start[1]))
         (self.ev / 'first-jump.json').write_text(json.dumps(
             {'mode': boundary, 'boundaryEpoch': self.boundary_epoch, 'headAtStart': list(start),
              'landed': {'epoch': landed.get('epoch'), 'round': landed.get('round'), 'contiguousRound': landed.get('contiguousRound'),
-                        'recoveryJumps': landed.get('recoveryJumps')}, 'verifiedInstall': verified, 'detail': detail}, indent=1) + '\n')
-        r.expect(verified, 'the landed position is a recovery install (recoveryJumps >= 1), so the jump\'s shape is verified',
+                        'recoveryJumps': landed.get('recoveryJumps')}, 'caughtUp': caught_up,
+             'verifiedInstall': verified, 'detail': detail}, indent=1) + '\n')
+        r.expect(caught_up, 'the replacement reached the head position it started from',
+                 f'head at start {tuple(start)}, status {at_head.get("epoch")}/{at_head.get("round")}')
+        r.expect(verified, 'the first install is a recovery install between the start and the head, so the jump\'s shape is verified',
                  f'recoveryJumps {landed.get("recoveryJumps")} at epoch {landed.get("epoch")} round {landed.get("round")} (unverified)')
         r.expect(ok, 'the first jump\'s shape (the archive boundary against where the replacement landed)', detail)
         if hold_sources:
@@ -966,10 +979,14 @@ class LiveGate:
         # a fault ends the observation at its first read and is evidence by itself; without one the interval above is the evidence
         silent, why = twin_silence_ok(fault, twin_signed, seconds, baseline, position)
         r.expect(silent, 'the copy faults, or signs nothing for the whole observed interval', f'{why} ({reads} reads)')
-        r.expect(bool(progress[0] and progress[1] and progress[1][1] > progress[0][1]), 'the incumbents kept committing while both instances ran',
-                 f'{progress[0]} -> {progress[1]}')
-        r.expect(fault is not None or (baseline and position[0] > baseline[0]), 'the epoch changed while both instances ran',
-                 f'epoch {(baseline or (0, 0))[0]} -> {position[0]} in {seconds:.0f} s')
+        # A fault confirms the copy at its own read, and that read may be the first one: no silence interval is claimed then, and the progress
+        # checks of the interval are not made (bft-core#1589 review 5 — they used to reject the outcome the fault had just confirmed).
+        if fault is None:
+            # progress by position, not by epoch alone: a lane that kept committing inside one epoch has progressed too
+            r.expect(bool(progress[0] and progress[1] and tuple(progress[1]) > tuple(progress[0])),
+                     'the incumbents kept committing while both instances ran', f'{progress[0]} -> {progress[1]}')
+            r.expect(baseline and tuple(position) > tuple(baseline), 'the epoch changed while both instances ran',
+                     f'epoch {(baseline or (0, 0))[0]} -> {position[0]} in {seconds:.0f} s')
         r.expect(True, 'conflicting statements the two journals released', f'{len(conflicts)} slots, {len(copy_only)} decisions only the copy made, '
                  f'original faulted: {result["originalFaulted"]}, leader equivocation warnings: {sum(leaders.values())}')
 
@@ -1126,9 +1143,16 @@ class LiveGate:
     def wait_voting(self, seconds):
         """The replacement's own status saying it votes now, within `seconds`; the stage fails with the status's own reason if it does not.
         (cp-reference's position check samples the status ten times; the vote is not one of those instants.)"""
-        deadline = time.time() + seconds
-        status, failures = None, 0
+        # A monotonic budget for the whole wait: every read and every sleep is bounded by what is left, and a vote reported after the deadline
+        # is a failure, not a success (bft-core#1589 review 5 — wall time and a sleep that ignored the remaining budget let two reads and two
+        # three-second sleeps outlast a five-second wait).
+        deadline = time.monotonic() + seconds
+        status, failures, first = None, 0, True
         while True:
+            remaining = deadline - time.monotonic()
+            if not first and remaining <= 0:
+                break
+            first = False
             # a transiently unreadable listener is retried: only the deadline is a verdict. A status read that times out is one of those reads
             # (its subprocess timeout used to escape the loop and fail the stage with the timeout instead of the replacement's own reason).
             try:
@@ -1140,15 +1164,17 @@ class LiveGate:
             else:
                 failures += 1
             voting = (status or {}).get('voting') or {}
-            if voting.get('voting') is True:
+            if voting.get('voting') is True and time.monotonic() <= deadline:
                 return status
-            if time.time() > deadline:
-                if status is None:
-                    self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
-                                  f'no status from the operator listener in {seconds} s ({failures} failed reads)')
-                self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
-                              f'missing {voting.get("missing")!r}: {voting.get("detail")} (last read after {failures} failed reads)')
-            time.sleep(3)
+            time.sleep(max(0.0, min(3.0, deadline - time.monotonic())))
+        # the loop only ends on the deadline, so the verdict carries the last status the replacement reported
+        if status is None:
+            self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
+                          f'no status from the operator listener in {seconds} s ({failures} failed reads)')
+        voting = (status or {}).get('voting') or {}
+        self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
+                      f'missing {voting.get("missing")!r}: {voting.get("detail")} (last read after {failures} failed reads)')
+        return status
 
     def timing(self):
         """The checkpoint-started root's round against the incumbents' over a window: does it keep the lane's timing, or does the checkpoint

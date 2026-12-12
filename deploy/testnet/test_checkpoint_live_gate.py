@@ -299,7 +299,7 @@ class ReferenceVotes(unittest.TestCase):
         g = gate(tempfile.mkdtemp())
         g.r = self.Strict()
         g.checkpoint_status = lambda port: self.status(True, missing=None)
-        self.assertEqual(g.wait_voting(0)['voting']['voting'], True)
+        self.assertEqual(g.wait_voting(5)['voting']['voting'], True)
 
     def test_a_closed_status_fails_with_the_status_s_reason(self):
         import tempfile
@@ -308,16 +308,18 @@ class ReferenceVotes(unittest.TestCase):
         g.checkpoint_status = lambda port: self.status(False, missing='duties',
                                                       detail='vr: missing: acknowledged result 0xab; the open intent\'s first certified '
                                                              'publication is not established')
-        with self.assertRaisesRegex(AssertionError, 'first certified publication'):
-            g.wait_voting(0)
+        with mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: None), \
+                self.assertRaisesRegex(AssertionError, 'first certified publication'):
+            g.wait_voting(0.5)
 
     def test_no_status_at_all_fails_the_stage(self):
         import tempfile
         g = gate(tempfile.mkdtemp())
         g.r = self.Strict()
         g.checkpoint_status = lambda port: None
-        with self.assertRaisesRegex(AssertionError, 'no status'):
-            g.wait_voting(0)
+        with mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: None), \
+                self.assertRaisesRegex(AssertionError, 'no status'):
+            g.wait_voting(0.5)
 
 
 class WaitSigned(unittest.TestCase):
@@ -599,6 +601,20 @@ class GenerationGateway(unittest.TestCase):
         self.assertLess(body.index('refuse_unless_private(r)'), body.index('joiner_lib.prepare('))
 
 
+class TheDispatchPreflight(unittest.TestCase):
+    """bft-core#1589 review 5, P2 2: the private-run check has to happen before the first container, including from the dispatcher, which used to
+    call only the reason function and carry on."""
+
+    def test_rehearse_refuses_before_the_first_stage_runs(self):
+        source = (HERE / 'rehearse.py').read_text()
+        body = source[source.index('checkpoint_stages = '):source.index("for instead in ('cp-returning-retry'")]
+        self.assertIn('refuse_unless_private(r)', body)          # the whole guard, not just its reason
+        self.assertNotIn('private_run_reason(r)', body)
+        self.assertIn("p.error(", body)                          # and the refusal stops the run
+        # and it runs before the loop that dispatches the stages, not inside the try that catches a stage's failure
+        self.assertLess(source.index('refuse_unless_private(r)'), source.index('for name, method in ordered:'))
+
+
 class TwinAndLateSeat(unittest.TestCase):
     """Both stages observe something over time (bft-core#1589 review 3, P2 4/P2 5): a fault at the first read is the pass, an early epoch change
     does not end the interval, a hung inspection does not end the sampler, and the late seat's record must reach past the second rotation."""
@@ -696,10 +712,38 @@ class GateOffAndFirstJump(unittest.TestCase):
             if len(calls) < 3:
                 raise subprocess.TimeoutExpired('curl', 5)
             return {'voting': {'voting': True, 'missing': None}}
-        with mock.patch.object(g, 'checkpoint_status', side_effect=status):
+        with mock.patch.object(g, 'checkpoint_status', side_effect=status), \
+                mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: None):
             g.r = ReferenceVotes.Strict()
             self.assertTrue(g.wait_voting(5)['voting']['voting'])
         self.assertEqual(len(calls), 3)
+
+    def test_a_vote_reported_after_the_deadline_is_not_a_success(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        g.r = ReferenceVotes.Strict()
+        clock = [0.0]
+
+        def status(port):
+            clock[0] += 60   # the read itself outlasts the whole budget and then reports a vote
+            return {'voting': {'voting': True, 'missing': None}}
+
+        with mock.patch.object(g, 'checkpoint_status', side_effect=status), \
+                mock.patch.object(checkpoint_live_gate.time, 'monotonic', lambda: clock[0]), \
+                mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
+            with self.assertRaisesRegex(AssertionError, 'reports itself voting'):
+                g.wait_voting(30)
+
+    def test_a_confirmed_fault_does_not_require_the_silence_interval(self):
+        # a fault at the first read is the evidence, and that read may be the first: the interval's progress checks are skipped then
+        source = (HERE / 'checkpoint_live_gate.py').read_text()
+        body = source[source.index('def twin(self):'):source.index('def gate_off(self):')]
+        after = body[body.index('silent, why = twin_silence_ok'):]
+        self.assertIn('if fault is None:', after)
+        guarded = after[after.index('if fault is None:'):]
+        self.assertLess(guarded.index("'the incumbents kept committing while both instances ran'"),
+                        guarded.index("'the epoch changed while both instances ran'"))
+        self.assertIn('tuple(progress[1]) > tuple(progress[0])', guarded)   # progress by position, not by epoch alone
 
     def test_the_loop_counts_what_it_read_at_or_beyond_the_switch(self):
         source = (HERE / 'checkpoint_live_gate.py').read_text()
@@ -713,12 +757,17 @@ class GateOffAndFirstJump(unittest.TestCase):
         # a status already reporting two jumps means the first install was missed: the shape is not verified
         self.assertFalse(checkpoint_live_gate.jump_shape_verified({'round': 911, 'recoveryJumps': 2}))
         self.assertTrue(checkpoint_live_gate.jump_shape_verified({'round': 495, 'recoveryJumps': 1}))
+        # and the position has to sit between the head it started from and the head it caught up to (review 5): a count alone does not say
+        # which epoch the install landed in
+        self.assertFalse(checkpoint_live_gate.jump_shape_verified({'epoch': 2, 'round': 495, 'recoveryJumps': 1}, start=(2, 495), at_head={'epoch': 3, 'round': 12}))
+        self.assertTrue(checkpoint_live_gate.jump_shape_verified({'epoch': 2, 'round': 500, 'recoveryJumps': 1}, start=(2, 495), at_head={'epoch': 3, 'round': 12}))
+        self.assertFalse(checkpoint_live_gate.jump_shape_verified({'epoch': 3, 'round': 30, 'recoveryJumps': 1}, start=(2, 495), at_head={'epoch': 3, 'round': 12}))
 
     def test_the_stage_waits_for_the_first_install_not_the_current_head(self):
         source = (HERE / 'checkpoint_live_gate.py').read_text()
         body = source[source.index('def returning(self'):source.index('def twin(self):')]
         self.assertIn("installs its first recovery", body)
-        self.assertLess(body.index("installs its first recovery"), body.index('jump_shape_verified(landed)'))
+        self.assertLess(body.index("installs its first recovery"), body.index('jump_shape_verified(landed, start, at_head)'))
         self.assertIn("(st.get('recoveryJumps') or 0) >= 1", body)
         self.assertIn('every=1', body)   # polled fast enough to see the first install itself
 
@@ -726,7 +775,9 @@ class GateOffAndFirstJump(unittest.TestCase):
         source = (HERE / 'checkpoint_live_gate.py').read_text()
         body = source[source.index('def returning(self'):source.index('def twin(self):')]
         self.assertIn("'verifiedInstall': verified", body)
-        self.assertLess(body.index("r.expect(verified, 'the landed position is a recovery install"),
+        self.assertLess(body.index("r.expect(caught_up, 'the replacement reached the head position"),
+                        body.index("r.expect(ok, 'the first jump"))   # the positions the install sits between are reported first
+        self.assertLess(body.index("r.expect(verified, 'the first install is a recovery install between"),
                         body.index("r.expect(ok, 'the first jump"))   # unverified is the first thing the stage reports
 
 

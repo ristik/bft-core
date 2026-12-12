@@ -2295,12 +2295,16 @@ def main():
         p.error(f'unknown stages {sorted(unknown)}')
     # The checkpoint-live stages start containers before their first expectation (cp-fresh-identity prepares a validator and edits the
     # override), and a stage run on its own may be given any generation: refuse a non-private, non-allowlisted one here, before dispatch.
+    # The whole check, not only the name and the allowlist: an earlier stage of the same invocation (`up`) starts services and reads the gateway,
+    # so the gateway has to be the generation's own private one before the first requested stage runs (bft-core#1589 review 5). A missing or
+    # ambiguous gateway is refused here instead of falling back to the public default.
     checkpoint_stages = {name for name, _ in CHECKPOINT_LIVE_STAGES}
     if set(wanted) & checkpoint_stages:
         import checkpoint_live_gate
-        reason = checkpoint_live_gate.private_run_reason(r.gen.name, handoff_ops.compose_project(r.gen), r.manifest)
-        if reason:
-            p.error(f'the checkpoint-live stages need a private checkpoint-voting generation: {reason}')
+        try:
+            checkpoint_live_gate.refuse_unless_private(r)
+        except RuntimeError as error:
+            p.error(f'the checkpoint-live stages need a private checkpoint-voting generation: {error}')
     for instead in ('cp-returning-retry', 'cp-returning-crossing'):
         if {'cp-returning', instead} <= set(wanted):
             p.error(f'{instead} runs instead of cp-returning, not with it')

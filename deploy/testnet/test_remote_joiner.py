@@ -277,6 +277,48 @@ class BridgeIsolation(unittest.TestCase):
         self.assertNotIn('isolate', order, 'opt-in only')
 
 
+class JoinerNamingReview5(unittest.TestCase):
+    """The default joiner home ends in the generation name while its Compose project adds the entity's suffix (bft-core#1589 review 5): the
+    helper takes the suffix as the caller's argument, so the default home is a valid project directory again — and a state file cannot name a
+    different stack."""
+
+    def home(self, directory, generation='tn-cp-live-1', project=None, entity=5):
+        import json
+        import pathlib
+        home = pathlib.Path(directory) / generation
+        home.mkdir(parents=True)
+        (home / 'compose.json').write_text(json.dumps({'name': project or f'{generation}-joiner{entity}', 'services': {}}))
+        (home / 'state.json').write_text(json.dumps({'entity': entity, 'generation': generation, 'project': project or f'{generation}-joiner{entity}',
+                                                     'images': {'node': 'n', 'rpc': 'r'}}))
+        return home
+
+    def test_the_default_home_whose_name_is_the_generation_is_accepted(self):
+        import compose_guard
+        import remote_joiner
+        with tempfile.TemporaryDirectory() as d:
+            home = self.home(d)
+            lap = remote_joiner.Laptop(home)
+            self.assertEqual(lap.project, 'tn-cp-live-1-joiner5')
+            argv = compose_guard.derived_argv(home, lap.generation, lap.suffix, 'ps', public=lap.public)
+            self.assertEqual(argv[argv.index('-p') + 1], 'tn-cp-live-1-joiner5')
+
+    def test_a_state_file_that_names_another_stack_is_refused(self):
+        import remote_joiner
+        with tempfile.TemporaryDirectory() as d:
+            home = self.home(d, project='tn-public-regen10')
+            with self.assertRaisesRegex(remote_joiner.Failure, 'not this joiner'):
+                remote_joiner.Laptop(home)
+
+    def test_a_public_generation_needs_the_caller_s_flag(self):
+        import remote_joiner
+        with tempfile.TemporaryDirectory() as d:
+            home = self.home(d, generation='tn-public-regen10')
+            with self.assertRaisesRegex(remote_joiner.Failure, 'public testnet'):
+                remote_joiner.Laptop(home)   # the generation's own name is not permission
+            lap = remote_joiner.Laptop(home, public_project=True)
+            self.assertEqual(lap.project, 'tn-public-regen10-joiner5')
+
+
 class LaptopCompose(unittest.TestCase):
     def setUp(self):
         self.out = rj.laptop_compose(genesis_compose(), 5, '16Uiu2ROOT5', '16Uiu2EVM5', 'tn-test-joiner5')

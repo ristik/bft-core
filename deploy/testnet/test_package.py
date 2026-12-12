@@ -1809,7 +1809,7 @@ class EntityNamespace(unittest.TestCase):
                 self.assertEqual(cfg['services']['metrics%d'%i]['environment'],{'ROOT_RPC':'127.0.0.2:8002','SHARD_RPC':'127.0.0.2:9101'})
             # the wrapper reads the listener from the generated file, not from a constant
             self.assertEqual(handoff_ops.DockerTransport(out).root_rpc,'http://127.0.0.2:8002')
-            self.assertEqual(handoff_ops.abort_commands(out,[1],[])[1][-1],'http://127.0.0.2:8002')
+            self.assertEqual(handoff_ops.abort_commands(out,[1],[])[1][0][-1],'http://127.0.0.2:8002')
     def test_the_relay_takes_its_upstreams_from_the_environment(self):
         self.assertEqual(metrics_relay.routes({'ROOT_RPC':'127.0.0.2:8002','SHARD_RPC':'127.0.0.3:9101'}),{'/root/metrics':'http://127.0.0.2:8002/api/v1/metrics','/shard/metrics':'http://127.0.0.3:9101/api/v1/metrics'})
         with self.assertRaises(KeyError): metrics_relay.routes({})
@@ -2112,10 +2112,15 @@ class HandoffWrapper(unittest.TestCase):
             self.assertIn('container:CID2',command);self.assertIn('--read-only',command);self.assertEqual(command[command.index('--cap-drop')+1],'ALL')
             self.assertNotIn('-v',command);self.assertNotIn('--volume',command);self.assertNotIn('--privileged',command)
             self.assertEqual(command[-2:],['http://127.0.0.1:8002/api/v1/handoff/intent','10'])   # the default bind
-            commands=handoff_ops.abort_commands(out,[1,2,3],['--network','3','--old-epoch','1'])
-            self.assertEqual(sorted(commands),[1,2,3])
-            self.assertEqual(commands[2][-2:],['--root-rpc','http://127.0.0.1:8002'])
-            self.assertIn('root2',commands[2]);self.assertEqual(commands[2].count('--root-rpc'),1)
+            calls=handoff_ops.abort_commands(out,[1,2,3],['--network','3','--old-epoch','1'])
+            self.assertEqual(sorted(calls),[1,2,3])
+            # a ready-to-run call: the argv and the cleared child environment (compose_guard.command, bft-core#1589 review 5)
+            command,child_env=calls[2]
+            self.assertEqual(command[-2:],['--root-rpc','http://127.0.0.1:8002'])
+            self.assertIn('root2',command);self.assertEqual(command.count('--root-rpc'),1)
+            self.assertEqual(command[:4],['docker','compose','-p',out.name])
+            import compose_guard
+            for cleared in compose_guard.CLEARED: self.assertNotIn(cleared,child_env)
 
 class HandoffHelper(unittest.TestCase):
     def test_the_helper_posts_json_and_reports_status_then_body_including_refusals(self):
@@ -5184,7 +5189,9 @@ class PosAbort(unittest.TestCase):
         output = []
         slow = [sys.executable, '-c', 'import time; time.sleep(20)']
         ready = [sys.executable, '-c', f'print("committed Abort record {self.record} ordered at round 12;")']
-        with patch.object(handoff_ops, 'abort_commands', return_value={1: slow, 2: ready, 3: ready}):
+        # abort_commands now returns ready-to-run calls (argv, env): the stub keeps that shape
+        calls = {i: (cmd, {'PATH': '/usr/bin'}) for i, cmd in {1: slow, 2: ready, 3: ready}.items()}
+        with patch.object(handoff_ops, 'abort_commands', return_value=calls):
             record, roots = handoff_ops.run_abort(self.gen, [], {1: 1, 2: 2, 3: 2}, 4, output.append, exec_timeout=5)
         self.assertEqual((record, roots), (self.record, [2, 3]))
         self.assertIn('root1: stopped waiting for Abort confirmation', output)
@@ -5193,7 +5200,7 @@ class PosAbort(unittest.TestCase):
     def test_abort_exec_deadline_applies_without_a_quorum(self):
         slow = [sys.executable, '-c', 'import time; time.sleep(20)']
         output = []
-        with patch.object(handoff_ops, 'abort_commands', return_value={1: slow}):
+        with patch.object(handoff_ops, 'abort_commands', return_value={1: (slow, {'PATH': '/usr/bin'})}):
             self.assertEqual(handoff_ops.run_abort(self.gen, [], {1: 1}, 1, output.append, exec_timeout=0.1), (None, []))
         self.assertIn('entity 1 (root1): Docker exec timed out after 0.1 s', output)
 

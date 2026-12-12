@@ -329,9 +329,10 @@ class Wrapper:
 
 
 def abort_commands(generation, entities, flags):
-    """Manual Abort: the same target is dispatched locally to every old root (exec in that entity, one --root-rpc), each result collected by the caller."""
+    """Manual Abort: the same target is dispatched locally to every old root (exec in that entity, one --root-rpc), each result collected by the
+    caller. Each value is a ready-to-run call — the argv and the cleared child environment — so the caller cannot run it with its own COMPOSE_*."""
     root_rpc = operator_rpc.common_urls(load_compose(generation))[0]
-    return {i: compose_guard.argv(generation, 'exec', '-T', f'root{i}', 'ubft', 'root', 'handoff', 'abort', *flags, '--root-rpc', root_rpc)
+    return {i: compose_guard.command(generation, 'exec', '-T', f'root{i}', 'ubft', 'root', 'handoff', 'abort', *flags, '--root-rpc', root_rpc)
             for i in entities}
 
 
@@ -361,9 +362,9 @@ def run_abort(generation, flags, weights, threshold, output=print, *, exec_timeo
     jobs = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(commands)) as pool:
         try:
-            for i, command in commands.items():
-                process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           text=True, start_new_session=True)
+            for i, (cmd, child_env) in commands.items():
+                process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True, start_new_session=True, env=child_env)
                 jobs[pool.submit(wait_abort_exec, process, exec_timeout)] = (i, process)
             for job in concurrent.futures.as_completed(tuple(jobs)):
                 i, process = jobs.pop(job)

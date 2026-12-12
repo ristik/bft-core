@@ -50,5 +50,35 @@ refuses "a hidden generation name is refused" "not a single generation name" SLO
 refuses "a foreign project name is refused" "is not tn-cp-live" SLOT=3 NAME=tn-sig1
 refuses "resources of the run's own name are refused" "already carry this run's name" SLOT=3 NAME=tn-cp-live-runname PATH="$fakebin:$PATH"
 
+# The helper the driver derives its project with takes the generation DIRECTORY (bft-core#1589 review 5): a passed compose.yaml made it look for
+# compose.yaml/compose.yaml, the driver could not verify its own valid generation and the trap then held the slot. Both directions are exercised
+# here on a valid fixture, together with the argv the teardown runs.
+tn=$(cd "$here/.." && pwd)/deploy/testnet   # the real checkout: the driver derives its project with this helper
+root=$tmp/srv; gen=$root/tn-cp-live-fixture; mkdir -p "$gen"
+printf '%s' '{"name":"tn-cp-live-fixture","services":{}}' > "$gen/compose.yaml"
+if got=$(CHECKPOINT_GENERATIONS_ROOT=$root python3 "$tn/compose_guard.py" --require-root "$gen" --name 2>"$tmp/err"); then
+  [ "$got" = tn-cp-live-fixture ] && pass "the driver's own generation verifies through the directory" ||
+    fail "derive_project printed '$got'"
+else
+  fail "derive_project refused a valid generation: $(cat "$tmp/err")"
+fi
+if CHECKPOINT_GENERATIONS_ROOT=$root python3 "$tn/compose_guard.py" --require-root "$gen/compose.yaml" --name >/dev/null 2>&1; then
+  fail "a compose.yaml path was accepted (the driver cannot verify its own generation)"
+else
+  pass "a compose.yaml path is refused (the driver passes the directory)"
+fi
+if teardown=$(CHECKPOINT_GENERATIONS_ROOT=$root PYTHONPATH=$tn python3 -c 'import sys, compose_guard; print(" ".join(compose_guard.argv(sys.argv[1], "down", "-v", require_root=True)))' "$gen" 2>"$tmp/err"); then
+  # the argv is checked field by field (the scanner that refuses a bare Compose invocation outside the helper reads a quoted command line)
+  set -- $teardown
+  if [ "$#" = 8 ] && [ "$1" = docker ] && [ "$2" = compose ] && [ "$3" = -p ] && [ "$4" = tn-cp-live-fixture ] && \
+     [ "$5" = -f ] && [ "$6" = "$(cd "$gen" && pwd -P)/compose.yaml" ] && [ "$7" = down ] && [ "$8" = -v ]; then
+    pass "the teardown's argv names the generation's compose.yaml once"
+  else
+    fail "teardown argv: $teardown"
+  fi
+else
+  fail "the teardown argv could not be built: $(cat "$tmp/err")"
+fi
+
 echo "checkpoint-live-gate selftest: $([ "$fails" = 0 ] && echo 'all passed' || echo "$fails FAILED")"
 [ "$fails" = 0 ]

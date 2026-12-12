@@ -140,11 +140,12 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
     utb_protocol.check_compose(compose, protocol_pin, manifest['validators'])
     transport = handoff_ops.DockerTransport(generation)
     def cmd(*args):
-        """This generation's Compose, through compose_guard (the project pinned, the environment cleared)."""
-        return compose_guard.argv(generation, *args, extra_files=handoff_ops.overrides(generation))
+        """This generation's Compose as a ready-to-run call: `(argv, env)` from compose_guard (the project pinned, the environment cleared)."""
+        return compose_guard.command(generation, *args, extra_files=handoff_ops.overrides(generation))
 
     def checked_dc(*args):
-        return subprocess.check_output(cmd(*args), stdin=subprocess.DEVNULL, text=True, env=compose_guard.env()).strip()
+        argv_, child_env = cmd(*args)
+        return subprocess.check_output(argv_, stdin=subprocess.DEVNULL, text=True, env=child_env).strip()
     pin = manifest['utb']['genesis_id']
     with tempfile.TemporaryDirectory(prefix='.vr-release-', dir=out.parent) as tmp:
         stage = Path(tmp) / 'release'
@@ -193,16 +194,16 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
                     '--bundle-url', 'http://127.0.0.1:8011', '--utb-genesis-id', pin, '--archive', '/archive',
                     '--shard-status', shard_rpc, '--eth-rpc', 'http://127.0.0.1:8545', '--out', container_out))
                 with tempfile.TemporaryFile() as archive:
-                    subprocess.run(cmd('exec', '-T', 'shard1', 'tar', '-C', container_out, '-cf', '-', '.'),
-                        check=True, stdout=archive, stdin=subprocess.DEVNULL, env=compose_guard.env())
+                    argv_, child_env = cmd('exec', '-T', 'shard1', 'tar', '-C', container_out, '-cf', '-', '.')
+                    subprocess.run(argv_, check=True, stdout=archive, stdin=subprocess.DEVNULL, env=child_env)
                     archive.seek(0)
                     with tarfile.open(fileobj=archive) as exported:
                         if any(not (file.isfile() or file.isdir()) for file in exported.getmembers()):
                             raise ValueError('seed export includes a non-regular file')
                         exported.extractall(stage / 'seed', filter='data')
             finally:
-                subprocess.run(cmd('exec', '-T', 'shard1', 'rm', '-rf', '--', container_out), check=True, stdin=subprocess.DEVNULL,
-                               env=compose_guard.env())
+                argv_, child_env = cmd('exec', '-T', 'shard1', 'rm', '-rf', '--', container_out)
+                subprocess.run(argv_, check=True, stdin=subprocess.DEVNULL, env=child_env)
         checkpoint = json.loads((stage / 'seed/manifest.json').read_text())['checkpoint']
         if checkpoint['rootEpoch'] != 1:
             raise ValueError('the release requires an epoch-one seed; pass the verified --bootstrap-seed for later exports')
