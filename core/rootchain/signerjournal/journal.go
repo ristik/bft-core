@@ -921,9 +921,15 @@ func (j *Journal) SignConsensus(admit Admit, data []byte, hash bool) (sig []byte
 	return sig, nil
 }
 
+// beforeFencedRead, when set (by this package's tests only), runs as a raw lookup is admitted, before it waits for the writer.
+var beforeFencedRead func()
+
 // fencedRawRecord is RawRecord for a result that may be released: it waits for a write in progress to finish its fence update, and an
 // instance whose fence did not follow reads nothing.
 func (j *Journal) fencedRawRecord(digest [32]byte) (RawSignature, bool, error) {
+	if beforeFencedRead != nil {
+		beforeFencedRead()
+	}
 	j.wmu.Lock()
 	defer j.wmu.Unlock()
 	if j.broken != nil {

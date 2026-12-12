@@ -303,10 +303,14 @@ func TestAReleasableReadWaitsForTheFenceAndAFailedFenceIsTerminal(t *testing.T) 
 	beforeFenceUpdate = func() error { close(entered); return <-release }
 	t.Cleanup(func() { beforeFenceUpdate = nil })
 
-	decided := make(chan error, 1)
+	type outcome struct {
+		statement, message []byte
+		err                error
+	}
+	decided := make(chan outcome, 1)
 	go func() {
-		_, _, err := j.DecideTimeout(allow(1), timeoutInput(t, 1, 6))
-		decided <- err
+		statement, message, err := j.DecideTimeout(allow(1), timeoutInput(t, 1, 6))
+		decided <- outcome{statement, message, err}
 	}()
 	<-entered // the decision is committed in bolt, its fence update paused
 	type read struct {
@@ -329,7 +333,10 @@ func TestAReleasableReadWaitsForTheFenceAndAFailedFenceIsTerminal(t *testing.T) 
 	r := <-reads
 	require.ErrorIs(t, r.err, fenceDown, "the reader gets the broken instance's error")
 	require.Nil(t, r.message)
-	require.ErrorIs(t, <-decided, fenceDown, "and the decision is not returned")
+	d := <-decided
+	require.ErrorIs(t, d.err, fenceDown, "and the decision is not returned")
+	require.Nil(t, d.message, "no message leaves with the writer's error")
+	require.Nil(t, d.statement)
 	_, _, err := j.DecideTimeout(allow(1), timeoutInput(t, 1, 6))
 	require.ErrorIs(t, err, fenceDown, "a decision refuses")
 	_, err = j.SignConsensus(allow(1), []byte("bytes"), false)

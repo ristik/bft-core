@@ -164,6 +164,10 @@ func slotOf(kind DecisionKind, epoch, round uint64) decisionSlot {
 	return decisionSlot{kind: kind, epoch: epoch, round: round}
 }
 
+// afterDecisionSigned, when set (by this package's tests only), runs after a decision is signed and before its write: two callers of one
+// slot can both pass the first read there, and only the write's own check decides between them.
+var afterDecisionSigned func()
+
 // decide is the one transaction of a decision. Under the section (gate, usability, admission, history floor) it refuses an admitted epoch
 // that is not the slot's before anything is signed. A slot already recorded with the same statement returns the recorded message and signs
 // nothing; otherwise sign makes the message into local variables, and one write re-checks the slot and the marks, records the decision with
@@ -191,6 +195,9 @@ func (j *Journal) decide(admit Admit, slot decisionSlot, statement []byte, raise
 		message, err := sign()
 		if err != nil {
 			return err
+		}
+		if afterDecisionSigned != nil {
+			afterDecisionSigned()
 		}
 		return j.write(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
 			b := tx.Bucket(bucketDecisions)
