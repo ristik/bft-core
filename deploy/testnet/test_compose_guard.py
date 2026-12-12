@@ -361,7 +361,6 @@ class RecoveryFetchThroughTheGuard(unittest.TestCase):
 
     def test_a_complete_fetch_runs_through_the_real_guard(self):
         import compose_guard
-        import json
         import subprocess as sp
         import tempfile
         import unittest.mock
@@ -373,16 +372,19 @@ class RecoveryFetchThroughTheGuard(unittest.TestCase):
             rec.gen, rec.project = gen, gen.name
             rec.ev = gen
             seen = []
+            envelope = b'\x83\x00\x02\x44\xff\r\n\x80'
 
             def run(argv, **kwargs):
                 seen.append(argv)
-                out = b'{"epoch":3}' if 'cat' in argv else b''
+                out = envelope if 'cat' in argv else b''
+                if kwargs['text']:
+                    return sp.CompletedProcess(argv, 0, stdout=out.decode('utf-8'), stderr='')
                 return sp.CompletedProcess(argv, 0, stdout=out, stderr=b'')
 
             with unittest.mock.patch.object(compose_guard.subprocess, 'run', side_effect=run):
-                proof = rec.fetch('root1', 'ubft', 'root', 'handoff', 'export', '--home', '/w/home')
+                proof = rec.fetch('root1', 'q3', 'proof-envelope', '--root-rpc', 'http://127.0.0.1:8002', '--epoch', '2')
 
-            self.assertEqual(json.loads(proof), {'epoch': 3})
+            self.assertEqual(proof, envelope)
             self.assertEqual(len(seen), 3, seen)   # write, read back, remove the temporary file
             for argv in seen:
                 self.assertEqual(argv[:4], ['docker', 'compose', '-p', gen.name])
