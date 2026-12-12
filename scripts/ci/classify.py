@@ -56,8 +56,8 @@ def classify(paths, rules):
                     sel[k] = True; reason[k] = p
             selftests = True
             continue
-        # chain-free self-tests: the CI scripts and the stock-control helpers they share
-        if re.match(r"^(scripts/ci/|scripts/lib/reth-pin\.sh$|\.github/workflows/)", p):
+        # Chain-free self-tests also cover workflow and local action manifests.
+        if re.match(r"^(scripts/ci/|scripts/lib/reth-pin\.sh$|\.github/workflows/)", p) or os.path.basename(p) in ("action.yml", "action.yaml"):
             selftests = True
         if any(r.match(p) for r in c["ignore"]):
             continue
@@ -173,6 +173,8 @@ def selftest():
         ("go.mod selects everything", ["go.mod"], ["combined", "overbound", "abort"], True, True, True),
         ("the workflow selects everything", [".github/workflows/ci-lane.yml"], ["combined", "overbound", "abort"], True, True, True),
         ("an ignored workflow runs only the self-tests", [".github/workflows/go-ci.yml"], [], False, False, True),
+        ("a composite action runs the self-tests", [".github/actions/foundry/action.yml"], ["combined"], False, False, True),
+        ("an action outside .github runs the self-tests", ["tools/local/action.yaml"], [], False, False, True),
         ("a script the paired devnet reaches is lane code, however it is named", ["scripts/d1-monitor.py"], ["combined"], False, False, False),
         ("any-age registry check is a lane input (rev3 B1)", ["scripts/anyage/registry_check.py"], ["combined"], False, False, False),
         ("the faucet probe the paired devnet runs", ["deploy/testnet/faucet/devnet_probe.py"], ["combined", "overbound", "abort"], True, True, True),
