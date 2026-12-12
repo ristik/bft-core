@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -175,4 +176,64 @@ func TestBuildRetirementWitnessFailuresAreNotWitnesses(t *testing.T) {
 	hs := setup{pins: s.pins, custody: huge, registry: s.registry}
 	_, _, err = BuildRetirementWitness(context.Background(), &worldSource{t: t, w: hs.world(t)}, s.pins, sc.ID, sc.Generation)
 	require.ErrorIs(t, err, ErrWitness)
+}
+
+// opaqueClient is an execution client that answers only the calls a test scripts: every other method is an error, as a client that does
+// not know the block does.
+type opaqueClient struct {
+	answers map[string]string
+	errs    map[string]error
+	calls   []string
+}
+
+func (c *opaqueClient) CallContext(_ context.Context, result any, method string, _ ...any) error {
+	c.calls = append(c.calls, method)
+	if err, ok := c.errs[method]; ok {
+		return err
+	}
+	answer, ok := c.answers[method]
+	if !ok {
+		return errors.New(method + ": method not found")
+	}
+	switch out := result.(type) {
+	case *json.RawMessage:
+		*out = json.RawMessage(answer)
+	case *string:
+		*out = strings.Trim(answer, `"`)
+	default:
+		return errors.New(method + ": unsupported result")
+	}
+	return nil
+}
+
+// A proof read that fails must say whether the client is behind the certified block ("not yet": the block exists a few seconds later and
+// the retry is the right answer) or will never serve it ("never": something else is wrong). Without it both look like "block not found".
+// ristik/bft-core#1606.
+func TestAFailedProofReadReportsTheHeadAndWhetherTheBlockIsThere(t *testing.T) {
+	block := [32]byte{0x29, 0xc8}
+	behind := &opaqueClient{
+		answers: map[string]string{"eth_blockNumber": `"0x159"`},
+		errs:    map[string]error{"eth_getProof": errors.New("-32001 block not found"), "eth_getBlockByHash": errors.New("-32001 block not found")},
+	}
+	_, _, err := RPCProofSource{Client: behind, BlockHash: block}.Proof(context.Background(), [20]byte{0xff, 0x03}, [][32]byte{{0x0c}})
+	require.ErrorIs(t, err, ErrBuild)
+	require.Contains(t, err.Error(), "block not found", "the client's own error is kept")
+	require.Contains(t, err.Error(), "head 0x159", "how far behind the client is")
+	require.Contains(t, err.Error(), "block absent", "and that it cannot serve it")
+	require.Equal(t, []string{"eth_getProof", "eth_blockNumber", "eth_getBlockByHash"}, behind.calls, "diagnosis comes after the read, and only for it")
+
+	// a client that has the block and still answers no proofs is a different failure, and the diagnosis says so
+	lying := &opaqueClient{
+		answers: map[string]string{"eth_blockNumber": `"0x160"`, "eth_getBlockByHash": `{"hash":"0x29c8"}`},
+	}
+	_, _, err = RPCProofSource{Client: lying, BlockHash: block}.Proof(context.Background(), [20]byte{0xff, 0x03}, [][32]byte{{0x0c}})
+	require.ErrorIs(t, err, ErrBuild)
+	require.Contains(t, err.Error(), "block present")
+
+	// the head itself unavailable is reported, not hidden
+	unreachable := &opaqueClient{
+		errs: map[string]error{"eth_getProof": errors.New("dial tcp: connection refused"), "eth_blockNumber": errors.New("dial tcp: connection refused")},
+	}
+	_, _, err = RPCProofSource{Client: unreachable, BlockHash: block}.Proof(context.Background(), [20]byte{0xff, 0x03}, [][32]byte{{0x0c}})
+	require.Contains(t, err.Error(), "head unavailable: dial tcp: connection refused")
 }

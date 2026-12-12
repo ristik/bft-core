@@ -1680,7 +1680,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if mirrorErr != nil {
 				return fmt.Errorf("q3 activation mirror: %w", mirrorErr)
 			}
-			mirror.Register(peer)
+			mirror.WithLogger(operatorLog).Register(peer)
 			mirrorPeers := q3MirrorPeers(activePeers, append(followSourceIDs(followSources), archiveReplicas...))
 			// a node whose published role is not active is a non-active party: mirrors only
 			q3Follower = shardQ3Follower(notifyingActivator{Q3Activator: q3rt, role: role}, trustBases[0].GetEpoch(), currentRoots, mirrorPeers,

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -208,6 +209,36 @@ type RPCProofSource struct {
 	BlockHash [32]byte
 }
 
+// diagnose reports what this read's own client says about the block the proof is pinned to and how far behind it is. A failed proof
+// read is either "not yet" (the certified block is not imported/executed here yet: it appears seconds later and a retry is right) or
+// "never" (this client will not serve it), and the two need different answers. The certified EVM block of a shard reaches a
+// validator's execution client seconds after the root certified it, so a read pinned to the freshest certified block loses that race
+// (ristik/bft-core#1606).
+func (s RPCProofSource) diagnose(ctx context.Context, addr [20]byte, slots int) string {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ClientDeadline)
+	defer cancel()
+	parts := []string{fmt.Sprintf("account %x, %d slots, block %x", addr, slots, s.BlockHash)}
+	var head string
+	if err := s.Client.CallContext(dctx, &head, "eth_blockNumber"); err != nil {
+		parts = append(parts, "head unavailable: "+err.Error())
+	} else {
+		parts = append(parts, "head "+head)
+	}
+	if s.BlockHash == ([32]byte{}) {
+		return strings.Join(parts, "; ")
+	}
+	var block json.RawMessage
+	switch err := s.Client.CallContext(dctx, &block, "eth_getBlockByHash", hexutil.Encode(s.BlockHash[:]), false); {
+	case err != nil:
+		parts = append(parts, "block absent: "+err.Error())
+	case len(block) == 0 || string(block) == "null":
+		parts = append(parts, "block absent: the client answers null")
+	default:
+		parts = append(parts, "block present")
+	}
+	return strings.Join(parts, "; ")
+}
+
 // rpcNumber is a hex number of at most 256 bits with leading zeros allowed: eth_getProof answers keys and values as hex quantities ("0x0",
 // odd lengths allowed) or as zero-padded 32-byte words, depending on the client (the one the lane runs answers the padded words for the 32-byte
 // keys it is asked for), and hexutil.Big refuses the padded form.
@@ -254,10 +285,10 @@ func (s RPCProofSource) Proof(ctx context.Context, addr [20]byte, slots [][32]by
 	ctx, cancel := context.WithTimeout(ctx, ClientDeadline)
 	defer cancel()
 	if err := s.Client.CallContext(ctx, &out, "eth_getProof", hexutil.Encode(addr[:]), keys, map[string]string{"blockHash": hexutil.Encode(s.BlockHash[:])}); err != nil {
-		return nil, nil, errors.Join(ErrBuild, err)
+		return nil, nil, errors.Join(ErrBuild, err, errors.New(s.diagnose(ctx, addr, len(slots))))
 	}
 	if len(out.StorageProof) != len(slots) {
-		return nil, nil, fmt.Errorf("%w: %d storage proofs for %d slots", ErrBuild, len(out.StorageProof), len(slots))
+		return nil, nil, fmt.Errorf("%w: %d storage proofs for %d slots (%s)", ErrBuild, len(out.StorageProof), len(slots), s.diagnose(ctx, addr, len(slots)))
 	}
 	account := make([][]byte, len(out.AccountProof))
 	for i, n := range out.AccountProof {
