@@ -501,7 +501,7 @@ sys.exit(0)
 
     def removals(self):
         """The docker removals that actually ran, by the id the stub gave the object."""
-        return [c for c in self.calls_made() if c[:2] in (['container', 'rm'], ['volume', 'rm'])]
+        return [c for c in self.calls_made() if c[:2] in (['container', 'rm'], ['volume', 'rm']) or c[:1] == ['rm']]
 
     def objects(self):
         return json.loads(self.state.read_text()) if self.state.exists() else {}
@@ -620,7 +620,8 @@ sys.exit(0)
         self.assertIn('incomplete', call.stderr)
 
     def test_forget_keeps_the_claim_when_it_cannot_tell_whether_objects_exist(self):
-        self.assertEqual(0, self.up(CLAIM_ID='lane-1-aaaa1111').returncode)
+        self.log.mkdir()   # a claim whose objects are already gone: the only state forget may clear
+        (self.log / 'claim').write_text('id=lane-1-aaaa1111\nrun=local-0\ntoken=mongo-up-lane-1-aaaa1111\n')
         kept = self.run_lane('forget', self.log, STUB_ERROR='Cannot connect to the Docker daemon')
         self.assertEqual(2, kept.returncode, kept.stderr)
         self.assertIn('cannot tell', kept.stderr)
@@ -654,7 +655,8 @@ sys.exit(0)
         started = subprocess.run(['bash', '-c', 'source scripts/vt12-monitoring.sh; claim_open "$MON" vt12-monitoring up; '
                                                 'claim_spawn sleep 90 >"$MON/exporter1.log" 2>&1 </dev/null & echo $! >"$MON/exporter1.pid"; '
                                                 'echo "started"'],
-                                 cwd=REPO, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111'),
+                                 cwd=REPO, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111',
+                                                    VT12_SOURCE_ONLY='1'),
                                  capture_output=True, text=True, timeout=120)
         self.assertEqual(0, started.returncode, started.stderr)   # the launcher is gone: its lock must be free
         exporter = int((mon / 'exporter1.pid').read_text())
@@ -670,7 +672,8 @@ sys.exit(0)
         launcher = subprocess.Popen(['bash', '-c', 'source scripts/vt12-monitoring.sh; claim_open "$MON" vt12-monitoring up; '
                                                     'claim_spawn sleep 90 >"$MON/exporter1.log" 2>&1 </dev/null & echo $! >"$MON/exporter1.pid"; '
                                                     'sleep 90'],
-                                    cwd=REPO, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111'),
+                                    cwd=REPO, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111',
+                                                       VT12_SOURCE_ONLY='1'),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             for _ in range(100):
