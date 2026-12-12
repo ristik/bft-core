@@ -201,6 +201,24 @@ func encodeAccounts(readers ...*recordingReader) ([]byte, error) {
 	return Witness{Accounts: accounts}.Encode()
 }
 
+// RPCBlockVisibility answers whether an execution client can serve proofs at a block yet: the block is in the client's chain and
+// eth_getProof can be asked for it. A client answers none for a block it has not imported yet, which is the ordinary case for the
+// certified EVM block of a shard (it reaches the client 3.7-8.6 s after its own timestamp, ristik/bft-core#1606), and null for one it
+// never had; both are "not visible", and the caller retries rather than calling the read a failed witness.
+func RPCBlockVisibility(client interface {
+	CallContext(ctx context.Context, result any, method string, args ...any) error
+}) func(ctx context.Context, blockHash [32]byte) (bool, error) {
+	return func(ctx context.Context, blockHash [32]byte) (bool, error) {
+		ctx, cancel := context.WithTimeout(ctx, ClientDeadline)
+		defer cancel()
+		var block json.RawMessage
+		if err := client.CallContext(ctx, &block, "eth_getBlockByHash", hexutil.Encode(blockHash[:]), false); err != nil {
+			return false, err
+		}
+		return len(block) != 0 && string(block) != "null", nil
+	}
+}
+
 // RPCProofSource is a ProofSource over an execution client's eth_getProof at one block hash.
 type RPCProofSource struct {
 	Client interface {
