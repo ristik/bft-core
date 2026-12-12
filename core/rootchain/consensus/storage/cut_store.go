@@ -266,11 +266,11 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		}
 		return recordReplayGapHeadTx(tx, obs)
 	}
-	if replay || len(freezes) != 0 || ordersHandoffBoundary(block) {
-		return db.updateRootBoundary(func(tx *bbolt.Tx) error { return write(tx, tx.Bucket(bucketMetadata)) })
-	}
 	if len(recs) != 0 {
 		return db.updateRecordBoundary(write)
+	}
+	if replay || len(freezes) != 0 || ordersHandoffBoundary(block) {
+		return db.updateRootBoundary(func(tx *bbolt.Tx) error { return write(tx, tx.Bucket(bucketMetadata)) })
 	}
 	return db.updateReplica(write)
 }
