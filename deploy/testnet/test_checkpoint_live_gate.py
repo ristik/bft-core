@@ -322,6 +322,40 @@ class ReferenceVotes(unittest.TestCase):
             g.wait_voting(0.5)
 
 
+class ReturningVotes(unittest.TestCase):
+    def test_returning_waits_for_vr_readiness_after_the_first_certificate(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            g = gate(directory)
+            g.r = ReferenceVotes.Strict()
+            g.r.checkpoint_evidence = g.r.checkpoint_archive = g.r.ubft = 'tool'
+            g.boundary_epoch = 2
+            recovered = {'epoch': 2, 'round': 490, 'recoveryJumps': 1}
+            installs = [{'jump': 1, 'fromEpoch': 2, 'fromRound': 446, 'toEpoch': 2, 'toRound': 486}]
+            g.r.wait = mock.Mock(return_value=(recovered, (2, 489), (2, 491), installs))
+            g.checkpoint_home = mock.Mock()
+            g.ubft = mock.Mock(return_value=mock.Mock(stdout='0x' + 'a' * 64))
+            g.rec = mock.Mock()
+            g.chown = mock.Mock()
+            g.chain_position = mock.Mock(return_value=((2, 480), False))
+            g.launch = mock.Mock(side_effect=lambda *args, **kwargs: g.mark('replacement-started'))
+            g.suffix_flag = mock.Mock(return_value=True)
+            g.wait_signed = mock.Mock(side_effect=[(2, 495), (3, 560)])
+            g.wait_epoch_after = mock.Mock(return_value=(3, 550))
+            replaying = {'epoch': 2, 'round': 496, 'voting': {'gate': True, 'voting': False, 'missing': 'duties'}}
+            ready = {'epoch': 2, 'round': 500, 'voting': {'gate': True, 'voting': True}}
+            g.checkpoint_status = mock.Mock(side_effect=[replaying, ready])
+
+            with mock.patch.object(checkpoint_live_gate.shutil, 'copyfile'), \
+                    mock.patch.object(checkpoint_live_gate.os, 'chmod'), \
+                    mock.patch.object(checkpoint_live_gate.time, 'sleep'):
+                g.returning()
+
+            self.assertEqual(g.checkpoint_status.call_count, 2)
+            self.assertEqual(json.loads((g.ev / 'replacement-status.json').read_text()), ready)
+            self.assertEqual([call.kwargs['after'] for call in g.wait_signed.call_args_list], [(2, 480), (3, 0)])
+
+
 class WaitSigned(unittest.TestCase):
     """A timed-out vote wait records the replacement's own status: why it was not voting is the evidence the stage exists to produce."""
 
