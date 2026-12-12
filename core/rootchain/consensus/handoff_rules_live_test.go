@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -47,6 +49,9 @@ type rulesRoot struct {
 	custody                       *CheckpointCustody // a checkpoint-started root's signer custody
 	rt                            *q3active.Runtime
 	stop                          func()
+	// fetch, when set before open, lets the root acquire an activation it does not hold the commit of from a root peer, as a lagging
+	// checkpoint follower does in production
+	fetch func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error)
 }
 
 // rulesCluster is four live roots that run a whole root-only epoch change (Prepare, endorsements, Freeze, commit record, in-process switch
@@ -63,6 +68,12 @@ type rulesCluster struct {
 	fromGenesis bool
 	// shard is the EVM shard's one validator, which certifyShard signs with
 	shard *testutils.TestNode
+	// followersAcquire wires every follow-only root opened after it is set to acquire the next activation from the cluster's roots
+	followersAcquire bool
+	// importUnfinished leaves the import of every follow-only root opened after it is set without its last write, as a crash would
+	importUnfinished bool
+	// beforeEndorse, when set, runs in handoff after the plan's Prepare is committed and before the roots endorse it
+	beforeEndorse func(abdrc.HandoffApprovalMsg)
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -243,7 +254,8 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	if marker != ([32]byte{}) {
 		link, signer = connection, nil
 	}
-	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt), WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own})}
+	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt),
+		WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own, Fetch: r.fetch})}
 	if r.custody != nil {
 		opts = append(opts, WithCheckpointCustody(*r.custody))
 	}
@@ -351,25 +363,41 @@ func (c *rulesCluster) plan(change func(*q3format.BodyV3)) abdrc.HandoffApproval
 	return c.planWith(nil, "", change)
 }
 
+// planEpoch is plan for the successor of the epoch the cluster is in: epoch 2 is the first change, epoch 3 the change that follows it (the
+// committee's weights are the ones the previous plan installed, which is what a checkpoint-profile chain retains).
+func (c *rulesCluster) planEpoch(epoch uint64, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planEpochWith(epoch, nil, "", change)
+}
+
 // planWith is plan with a fifth member (weight 1) under the given node ID.
 func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planEpochWith(2, fifth, id, change)
+}
+
+// planEpochWith is planWith for a named successor epoch.
+func (c *rulesCluster) planEpochWith(epoch uint64, fifth *testutils.TestNode, id string, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
 	c.t.Helper()
 	if fifth == nil {
-		return c.planWithKey("", nil, nil, change)
+		return c.planEpochWithKey(epoch, "", nil, nil, change)
 	}
 	v, err := fifth.Signer.Verifier()
 	require.NoError(c.t, err)
 	key, err := v.MarshalPublicKey()
 	require.NoError(c.t, err)
-	return c.planWithKey(id, key, fifth.Signer, change)
+	return c.planEpochWithKey(epoch, id, key, fifth.Signer, change)
 }
 
 // planWithKey is plan with a fifth member (weight 1) of the given node ID and key, whose receipt signer signs its readiness receipt.
 func (c *rulesCluster) planWithKey(id string, key []byte, receiptSigner abcrypto.Signer, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planEpochWithKey(2, id, key, receiptSigner, change)
+}
+
+// planEpochWithKey is planWithKey for a named successor epoch.
+func (c *rulesCluster) planEpochWithKey(epoch uint64, id string, key []byte, receiptSigner abcrypto.Signer, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
 	t := c.t
 	t.Helper()
 	next := *c.old
-	next.Epoch, next.RootNodes = 2, nil
+	next.Epoch, next.RootNodes = epoch, nil
 	signers := map[string]abcrypto.Signer{}
 	for i, n := range c.old.RootNodes {
 		stake := n.Stake
@@ -426,21 +454,128 @@ func (c *rulesCluster) planWithKey(id string, key []byte, receiptSigner abcrypto
 		Attempt: cand.Attempt, Receipts: raw}
 }
 
-// handoff is the operators' part of the epoch change: every root accepts the plan, and endorses it once its Prepare is committed. It
-// returns the first error of an honest root.
-func (c *rulesCluster) handoff(plan abdrc.HandoffApprovalMsg) error {
+// handoffAttempts is how many attempts handoff plans, the operator tool's --max-attempts default.
+const handoffAttempts = 3
+
+// handoff is the operators' part of the epoch change, as the operator tool (`ubft root handoff propose`) does it: every root accepts the
+// plan, and every root endorses it at once when the plan's Prepare is committed. A Prepare whose freeze lapses before the endorsements
+// land (no Freeze within its window of rounds: on a loaded host the rounds can outrun the endorsements) makes the attempt dead, and
+// the operator re-plans the next attempt once the lapsed one's cooldown has passed. Each lapse is logged, and running out of attempts
+// is the error: a defect that lapses every Prepare still fails. plan is called once per attempt. It returns the first error of an
+// honest root.
+func (c *rulesCluster) handoff(plan func() abdrc.HandoffApprovalMsg) error {
+	for attempt := 1; ; attempt++ {
+		p := plan()
+		err := c.handoffAttempt(p)
+		if !errors.Is(err, ErrPrepareLapsed) {
+			return err
+		}
+		if attempt >= handoffAttempts {
+			return fmt.Errorf("handoff: gave up after %d attempts: %w", attempt, err)
+		}
+		c.t.Logf("handoff: the Prepare of attempt %d lapsed before it was endorsed (%v); re-planning after its cooldown", p.Attempt, err)
+		c.all(60*time.Second, "the lapsed attempt's cooldown passes", func(r *rulesRoot) bool {
+			_, round, control := r.head()
+			return storage.PrepareMayFollowLapse(&control, round)
+		})
+	}
+}
+
+// planned is a planner whose first attempt is the given plan, made earlier, and whose later attempts are re-planned.
+func planned(first abdrc.HandoffApprovalMsg, replan func() abdrc.HandoffApprovalMsg) func() abdrc.HandoffApprovalMsg {
+	used := false
+	return func() abdrc.HandoffApprovalMsg {
+		if used {
+			return replan()
+		}
+		used = true
+		return first
+	}
+}
+
+// handoffAttempt hands every root the plan, and endorses it at every root in parallel once that root has committed the plan's own Prepare,
+// as the operator tool does: each root waits for its own commit, so a root that lags does not hold the others' endorsements back. A root
+// whose chain already froze the plan without its endorsement is fine (nothing is left for it to endorse), provided a quorum of the roots
+// endorsed; any other refusal is the error.
+func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
 	for _, r := range c.roots {
 		if err := r.cm.AcceptHandoffIntent(plan); err != nil {
 			return err
 		}
 	}
-	c.awaitPhase("prepared")
-	for _, r := range c.roots {
-		if err := r.cm.EndorseHandoff(context.Background(), plan); err != nil {
+	if c.beforeEndorse != nil {
+		c.beforeEndorse(plan)
+	}
+	errs := make([]error, len(c.roots))
+	var wg sync.WaitGroup
+	for i, r := range c.roots {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				errs[i] = r.cm.EndorseHandoff(context.Background(), plan)
+				if !errors.Is(errs[i], ErrEndorseBeforePrepare) || time.Now().After(deadline) {
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	endorsed := 0
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			endorsed++
+		case errors.Is(err, ErrPrepareLapsed):
 			return err
+		case errors.Is(err, ErrEndorseAfterFreeze):
+			c.t.Logf("handoff: root %d found attempt %d frozen before it endorsed", i, plan.Attempt)
+			errs[i] = nil
 		}
 	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if quorum := len(c.roots)*2/3 + 1; endorsed < quorum {
+		return fmt.Errorf("handoff: %d of %d roots endorsed attempt %d, a quorum is %d", endorsed, len(c.roots), plan.Attempt, quorum)
+	}
 	return nil
+}
+
+// The harness's operator step re-plans an attempt whose Prepare lapsed before it was endorsed, as the operator tool does, and gives up
+// after handoffAttempts: a Prepare that always lapses fails the test.
+func TestHandoffReplansALapsedPrepare(t *testing.T) {
+	lapse := func(c *rulesCluster) func(abdrc.HandoffApprovalMsg) {
+		return func(plan abdrc.HandoffApprovalMsg) {
+			c.all(60*time.Second, "the attempt's Prepare lapses", func(r *rulesRoot) bool {
+				_, round, control := r.head()
+				return control.Attempt == plan.Attempt && storage.PrepareLapsed(&control, round)
+			})
+		}
+	}
+	t.Run("one lapse", func(t *testing.T) {
+		c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+		c.run()
+		var attempts []uint64
+		c.beforeEndorse = func(plan abdrc.HandoffApprovalMsg) {
+			if attempts = append(attempts, plan.Attempt); len(attempts) == 1 {
+				lapse(c)(plan)
+			}
+		}
+		require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
+		require.Len(t, attempts, 2)
+		require.Greater(t, attempts[1], attempts[0], "the re-plan is the next attempt")
+		c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	})
+	t.Run("every attempt lapses", func(t *testing.T) {
+		c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+		c.run()
+		c.beforeEndorse = lapse(c)
+		err := c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) })
+		require.ErrorIs(t, err, ErrPrepareLapsed)
+		require.ErrorContains(t, err, fmt.Sprintf("gave up after %d attempts", handoffAttempts))
+		require.EqualValues(t, 1, c.roots[0].cm.InstalledRootEpoch())
+	})
 }
 
 // planV2 is the operators' plan of a version 2 successor body: the same four keys, unit weights.
@@ -461,7 +596,7 @@ func TestLiveEpochChange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := newRulesClusterOf(t, tuple)
 			c.run()
-			require.NoError(t, c.handoff(c.plan(nil)))
+			require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 			require.True(t, c.commits(2, 3, 30*time.Second))
 			// ruling 5: in revision 4 each root staged what the final check derived for H and promoted it with the checkpoint, and its
@@ -534,7 +669,7 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 	lagging, holder := c.roots[3], c.roots[0]
 	id := lagging.node.PeerConf.ID
 	var online atomic.Bool
-	c.net.filter = func(_, to peer.ID, _ any) bool { return to == id && !online.Load() }
+	c.net.setFilter(func(_, to peer.ID, _ any) bool { return to == id && !online.Load() })
 	plan := c.plan(nil)
 	body, err := q3format.DecodeBody(plan.Body)
 	require.NoError(t, err)
@@ -713,7 +848,7 @@ func TestLiveOneLeaderCannotPrepareASuccessorNoRootInstalls(t *testing.T) {
 			}
 			c.fault.Store(fault)
 			c.run()
-			require.NoError(t, c.handoff(good))
+			require.NoError(t, c.handoff(planned(good, func() abdrc.HandoffApprovalMsg { return c.plan(nil) })))
 			require.NotNil(t, fault.by.Load(), "the faulty proposal was sent")
 			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 			require.True(t, c.commits(2, 3, 30*time.Second))
@@ -745,7 +880,7 @@ func TestLiveOneLeaderCannotChooseTheActivationRound(t *testing.T) {
 				fault := activationFault(kind, activation)
 				c.fault.Store(fault)
 				c.run()
-				require.NoError(t, c.handoff(c.plan(nil)))
+				require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 				c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 				require.True(t, c.commits(2, 3, 30*time.Second))
 				require.NotNil(t, fault.by.Load(), "the faulty proposal was sent")
@@ -907,7 +1042,7 @@ func TestLiveEpochChangeWithAFifthMember(t *testing.T) {
 	c := newRulesCluster(t)
 	c.run()
 	fifth := c.fifthMember()
-	require.NoError(t, c.handoff(c.planWith(fifth, fifth.PeerConf.ID.String(), nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planWith(fifth, fifth.PeerConf.ID.String(), nil) }))
 	c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	require.True(t, c.commits(2, 3, 30*time.Second))
 }

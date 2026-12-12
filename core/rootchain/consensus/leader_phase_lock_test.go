@@ -287,8 +287,8 @@ func TestRollingRestartRepeatConsumesTheFirstLiveRun(t *testing.T) {
 	var armed atomic.Bool
 	var repeatMu sync.Mutex
 	repeats := map[uint64]bool{} // every round the filter saw a T2 repeat proposed in
-	base := c.net.filter
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	base := c.net.getFilter()
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if p, ok := msg.(*abdrc.ProposalMsg); ok && armed.Load() && p.Block.Payload != nil {
 			for _, req := range p.Block.Payload.Requests {
 				if req.CertReason == drctypes.T2Timeout {
@@ -299,7 +299,7 @@ func TestRollingRestartRepeatConsumesTheFirstLiveRun(t *testing.T) {
 			}
 		}
 		return base(from, to, msg)
-	}
+	})
 	x, d := "c", "b"
 	first := c.except(x)
 	c.start(first...)

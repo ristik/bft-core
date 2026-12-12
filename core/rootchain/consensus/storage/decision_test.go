@@ -21,16 +21,16 @@ func TestDecisionIsDurableIdempotentAndExclusive(t *testing.T) {
 	require.Nil(t, statement)
 	require.Nil(t, message)
 
-	require.NoError(t, db.RecordSignedDecision(DecisionVote, 1, 5, []byte("a"), []byte("signed-a")))
-	require.NoError(t, db.RecordSignedDecision(DecisionVote, 1, 5, []byte("a"), []byte("another-signature")), "the same statement is idempotent")
-	require.ErrorIs(t, db.RecordSignedDecision(DecisionVote, 1, 5, []byte("b"), []byte("signed-b")), ErrDecisionConflict)
-	require.ErrorIs(t, db.RecordSignedDecision(DecisionVote, 1, 6, nil, []byte("m")), ErrEmptyDecision, "an empty statement is no decision")
-	require.ErrorIs(t, db.RecordSignedDecision(DecisionVote, 1, 6, []byte("a"), nil), ErrEmptyDecision, "a decision without its signed message is no decision")
+	require.NoError(t, errOf(db.RecordSignedDecision(DecisionVote, 1, 5, []byte("a"), []byte("signed-a"))))
+	require.NoError(t, errOf(db.RecordSignedDecision(DecisionVote, 1, 5, []byte("a"), []byte("another-signature"))), "the same statement is idempotent")
+	require.ErrorIs(t, errOf(db.RecordSignedDecision(DecisionVote, 1, 5, []byte("b"), []byte("signed-b"))), ErrDecisionConflict)
+	require.ErrorIs(t, errOf(db.RecordSignedDecision(DecisionVote, 1, 6, nil, []byte("m"))), ErrEmptyDecision, "an empty statement is no decision")
+	require.ErrorIs(t, errOf(db.RecordSignedDecision(DecisionVote, 1, 6, []byte("a"), nil)), ErrEmptyDecision, "a decision without its signed message is no decision")
 
 	// kind, epoch and round each separate decisions
-	require.NoError(t, db.RecordSignedDecision(DecisionTimeout, 1, 5, []byte("b"), []byte("m")))
-	require.NoError(t, db.RecordSignedDecision(DecisionVote, 2, 5, []byte("b"), []byte("m")))
-	require.NoError(t, db.RecordSignedDecision(DecisionVote, 1, 6, []byte("b"), []byte("m")))
+	require.NoError(t, errOf(db.RecordSignedDecision(DecisionTimeout, 1, 5, []byte("b"), []byte("m"))))
+	require.NoError(t, errOf(db.RecordSignedDecision(DecisionVote, 2, 5, []byte("b"), []byte("m"))))
+	require.NoError(t, errOf(db.RecordSignedDecision(DecisionVote, 1, 6, []byte("b"), []byte("m"))))
 
 	require.NoError(t, db.Close())
 	db, err = NewBoltStorage(path, WithNoSync())
@@ -40,7 +40,7 @@ func TestDecisionIsDurableIdempotentAndExclusive(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("a"), statement, "the refused statement did not overwrite the recorded one")
 	require.Equal(t, []byte("signed-a"), message, "the message first recorded is the one kept")
-	require.ErrorIs(t, db.RecordSignedDecision(DecisionVote, 1, 5, []byte("b"), []byte("signed-b")), ErrDecisionConflict)
+	require.ErrorIs(t, errOf(db.RecordSignedDecision(DecisionVote, 1, 5, []byte("b"), []byte("signed-b"))), ErrDecisionConflict)
 }
 
 func TestDecisionValueIsAtomicAndRefusesACorruptRecord(t *testing.T) {
@@ -54,3 +54,6 @@ func TestDecisionValueIsAtomicAndRefusesACorruptRecord(t *testing.T) {
 	require.Equal(t, []byte("st"), statement)
 	require.Equal(t, []byte("msg"), message)
 }
+
+// errOf is the error of a record call, for an assertion about the error alone.
+func errOf(_ []byte, err error) error { return err }

@@ -212,7 +212,7 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 			c.replicas = members // the leaver follows: it commits no block of the successor itself
 			t.Logf("every member committed a successor block after %v", awaitSuccessorCommit(t, c, start, 45*time.Second))
 			c.replicas = all
-			require.Eventually(t, func() bool { return leaver.manager.SwitchState().Phase == SwitchFollowing }, 10*time.Second, 5*time.Millisecond)
+			require.Eventually(t, func() bool { return leaver.manager.SwitchState().Phase == SwitchFollowing }, testSwitchWait, 5*time.Millisecond)
 			mu.Lock()
 			signed, proposed := len(entries), suffix
 			mu.Unlock()

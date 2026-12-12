@@ -311,6 +311,12 @@ type lastTCMemo struct {
 
 const currentDBVersion uint64 = 1
 
+// supportedDBVersion reports the store versions this executable reads: a plain store, one bound to a signing rule, a checkpoint follower
+// and one whose signing state was transferred out. A store written by a newer executable is refused, never misinterpreted.
+func supportedDBVersion(v uint64) bool {
+	return v == currentDBVersion || v == boundDBVersion || v == checkpointFollowerDBVersion || v == signerTransferredDBVersion
+}
+
 // BoltOption configures a store opened by NewBoltStorage.
 type BoltOption func(*bbolt.DB)
 
@@ -355,7 +361,7 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
-	if ver != currentDBVersion && ver != boundDBVersion && ver != checkpointFollowerDBVersion && ver != signerTransferredDBVersion {
+	if !supportedDBVersion(ver) {
 		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
 	}
 	if _, err := db.CheckpointFollowerEntry(); err != nil {
@@ -466,10 +472,13 @@ func (db BoltDB) WriteRootReplay(block *ExecutedBlock, below uint64) error {
 		return fmt.Errorf("serializing block: %w", err)
 	}
 	return db.db.Update(func(tx *bbolt.Tx) error {
+		// The epoch this store stands in is read from the head at below, which writeBlockTx prunes: the gap record keeps it so a reconstruction
+		// of the range can start at the first round the jump left unexecuted, whatever epoch that was.
+		belowEpoch := rootBlockEpochTx(tx, below)
 		if err := writeBlockTx(tx, block, data, true); err != nil {
 			return err
 		}
-		return mergeReplayGapTx(tx, below, block.GetRound())
+		return mergeReplayGapTx(tx, belowEpoch, below, block.GetRound())
 	})
 }
 
@@ -632,11 +641,29 @@ type VoteStore struct {
 
 func (db BoltDB) WriteVote(vote any) (err error) {
 	voteInfo := VoteStore{}
-	switch vote.(type) {
-	case *abdrc.VoteMsg, abdrc.VoteMsg:
-		voteInfo.VoteType = VoteMsg
-	case *abdrc.TimeoutMsg, abdrc.TimeoutMsg:
-		voteInfo.VoteType = TimeoutVoteMsg
+	var kind DecisionKind
+	var epoch, round uint64
+	switch v := vote.(type) {
+	case *abdrc.VoteMsg:
+		voteInfo.VoteType, kind = VoteMsg, DecisionVote
+		if v.VoteInfo != nil {
+			epoch, round = v.VoteInfo.Epoch, v.VoteInfo.RoundNumber
+		}
+	case abdrc.VoteMsg:
+		voteInfo.VoteType, kind = VoteMsg, DecisionVote
+		if v.VoteInfo != nil {
+			epoch, round = v.VoteInfo.Epoch, v.VoteInfo.RoundNumber
+		}
+	case *abdrc.TimeoutMsg:
+		voteInfo.VoteType, kind = TimeoutVoteMsg, DecisionTimeout
+		if v.Timeout != nil {
+			epoch, round = v.Timeout.Epoch, v.Timeout.Round
+		}
+	case abdrc.TimeoutMsg:
+		voteInfo.VoteType, kind = TimeoutVoteMsg, DecisionTimeout
+		if v.Timeout != nil {
+			epoch, round = v.Timeout.Epoch, v.Timeout.Round
+		}
 	default:
 		return fmt.Errorf("unknown vote type %T", vote)
 	}
@@ -644,12 +671,18 @@ func (db BoltDB) WriteVote(vote any) (err error) {
 	if voteInfo.VoteMsg, err = types.Cbor.Marshal(vote); err != nil {
 		return fmt.Errorf("vote message serialization failed: %w", err)
 	}
+	stored, err := db.lastVoteIsRecordedDecision(kind, epoch, round, voteInfo.VoteType, voteInfo.VoteMsg)
+	if err != nil {
+		return err
+	}
+	if stored {
+		return nil
+	}
 
 	encoded, err := types.Cbor.Marshal(voteInfo)
 	if err != nil {
 		return fmt.Errorf("vote info serialization failed: %w", err)
 	}
-
 	return db.db.Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketVotes)
 		if b == nil {
@@ -657,6 +690,35 @@ func (db BoltDB) WriteVote(vote any) (err error) {
 		}
 		return b.Put(keyVote, encoded)
 	})
+}
+
+// lastVoteIsRecordedDecision reports whether the stored last vote is already this vote: the decision recorded for (kind, epoch, round) has
+// exactly these message bytes, and the stored last vote is that recorded message (RecordSignedDecisionWithRounds stores both in one
+// transaction). Then a WriteVote of it writes nothing again. Any difference, or no decision, is a write.
+func (db BoltDB) lastVoteIsRecordedDecision(kind DecisionKind, epoch, round uint64, voteType VoteType, msg []byte) (bool, error) {
+	var same bool
+	err := db.db.View(func(tx *bbolt.Tx) error {
+		decisions, votes := tx.Bucket(bucketDecisions), tx.Bucket(bucketVotes)
+		if decisions == nil || votes == nil {
+			return nil
+		}
+		v := decisions.Get(decisionKey(kind, epoch, round))
+		last := votes.Get(keyVote)
+		if v == nil || last == nil {
+			return nil
+		}
+		_, recorded, err := splitDecisionValue(v)
+		if err != nil {
+			return err
+		}
+		var stored VoteStore
+		if err := types.Cbor.Unmarshal(last, &stored); err != nil {
+			return fmt.Errorf("deserializing vote info: %w", err)
+		}
+		same = stored.VoteType == voteType && bytes.Equal(stored.VoteMsg, recorded) && bytes.Equal(msg, recorded)
+		return nil
+	})
+	return same, err
 }
 
 func (db BoltDB) ReadLastVote() (msg any, err error) {
@@ -850,12 +912,14 @@ func (db BoltDB) InstallEpochAnchorSafety(a *rctypes.EpochAnchor) error {
 }
 
 // InstallEpochAnchorRoot atomically persists the successor root and its safety
-// record so restart sees either the prior epoch or the complete anchor.
-func (db BoltDB) InstallEpochAnchorRoot(block *ExecutedBlock, a *rctypes.EpochAnchor) error {
-	return db.installEpochAnchorRootWithFault(block, a, nil)
+// record so restart sees either the prior epoch or the complete anchor. owed,
+// when set, is what the install passes over: it is owed to the observer in the
+// same transaction (see AnchorOwed).
+func (db BoltDB) InstallEpochAnchorRoot(block *ExecutedBlock, a *rctypes.EpochAnchor, owed *AnchorOwed) error {
+	return db.installEpochAnchorRootWithFault(block, a, owed, nil)
 }
 
-func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctypes.EpochAnchor, afterWrite func(string) error) error {
+func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctypes.EpochAnchor, owed *AnchorOwed, afterWrite func(string) error) error {
 	if block == nil || block.BlockData == nil || a == nil || a.IsValid() != nil ||
 		!isEpochAnchorRoot(block) || block.BlockData.Round != a.Slot || block.BlockData.Epoch != a.Epoch ||
 		!bytes.Equal(block.BlockData.Anchor.GenesisID, a.GenesisID) || !bytes.Equal(block.BlockData.Anchor.StateRoot, a.StateRoot) {
@@ -951,7 +1015,7 @@ func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctype
 				return err
 			}
 		}
-		return nil
+		return oweAnchorTx(tx, owed, installed == nil, a.Epoch)
 	})
 }
 
@@ -1103,7 +1167,7 @@ func OpenBoltStorageReadOnlyContext(ctx context.Context, file string) (BoltDB, e
 	}
 	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
 	version, err := db.getVersion()
-	if err != nil || version != currentDBVersion {
+	if err != nil || !supportedDBVersion(version) {
 		_ = raw.Close()
 		return BoltDB{}, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
 	}

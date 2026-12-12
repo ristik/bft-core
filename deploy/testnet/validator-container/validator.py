@@ -38,6 +38,11 @@ RECOVERING = ('authority', 'transactions', 'linking', 'electing', 'activation')
 LOCK = '/opt/validator/release-lock.json'
 ROOT = 'http://127.0.0.1:26852'
 SHARD = 'http://127.0.0.1:29352'
+# The proof window the generation's ureths run (vr_genesis.EVM_PROOF_WINDOW, the value generate.py puts on every genesis ureth and
+# validate-pos.py checks): a joiner keeps the same history provable and prunes the rest, exactly as the validator it replaces did. The container
+# cannot import vr_genesis (it is not shipped with the image), so the value is restated here and test_validator_container.JoinerUrethFlags holds
+# the two equal.
+PROOF_WINDOW = 2 * 8192
 EXECUTION = 'http://127.0.0.1:18552'
 ENGINE = 'http://127.0.0.1:18553'
 RPC = 'http://127.0.0.1:18485'
@@ -744,11 +749,15 @@ class SlotChanged(Exception):
 def ureth_command(n, k):
     """The execution client of slot k: its own data directory, key, listeners and JWT, then the release's chain-bound vector
     (ureth-flags.txt: the certified --unicity.* flags, the builder's gas limit and the persistence threshold the genesis ureths run with,
-    #1321) unchanged."""
+    #1321) unchanged, and the proof window the generation's ureths run (PROOF_WINDOW)."""
     return ['unicity-reth', 'node', '--chain', RELEASE/'genesis.json', '--datadir', ureth_dir(k),
             '--p2p-secret-key', HOME/'ureth-key/p2p-secret', '--disable-discovery', '--addr', '127.0.0.1', '--port', n['ports'][2],
             '--ipcdisable', '--http', '--http.addr', '127.0.0.1', '--http.port', 18552, '--http.api', 'eth,net,debug',
-            '--unicity.archive-state-proofs', '--authrpc.addr', '127.0.0.1', '--authrpc.port', 18553,
+            # the generation's bounded retention (#1321): the same proof window and the same pruning distances as the genesis ureths, never the
+            # old --unicity.archive-state-proofs, which kept state forever and refuses to run with any pruning
+            '--rpc.eth-proof-window', str(PROOF_WINDOW), '--prune.account-history.distance', str(PROOF_WINDOW),
+            '--prune.storage-history.distance', str(PROOF_WINDOW),
+            '--authrpc.addr', '127.0.0.1', '--authrpc.port', 18553,
             '--authrpc.jwtsecret', HOME/'jwt/jwt.hex', '--log.file.max-files', 0,
             *(RELEASE/'ureth-flags.txt').read_text().split()]
 

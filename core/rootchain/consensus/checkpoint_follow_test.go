@@ -8,6 +8,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
@@ -111,4 +112,14 @@ func TestCheckpointFollowerCatchesUpAndReopensWithoutSigning(t *testing.T) {
 	require.Equal(t, anchor.Slot, reopened.ContiguousRound)
 	require.EqualValues(t, 1, reopened.RecoveryJumps)
 	require.ErrorIs(t, follower.manager.safety.Sign(2, &signStub{}), ErrCheckpointSigningDisabled)
+}
+
+// The export's range is checked before the store is asked: a set that reaches past what this root committed is not shortened, it is refused.
+func TestReplayExportRangeStopsAtTheCommittedPosition(t *testing.T) {
+	require.NoError(t, replayExportRange(1, 1, 2, 449, 2, 449))
+	require.NoError(t, replayExportRange(1, 1, 2, 449, 3, 1), "a set may end inside the committed epoch")
+	require.ErrorIs(t, replayExportRange(1, 1, 2, 450, 2, 449), storage.ErrObservationHistory, "past the committed round")
+	require.ErrorIs(t, replayExportRange(1, 1, 3, 1, 2, 449), storage.ErrObservationHistory, "past the committed epoch")
+	require.ErrorIs(t, replayExportRange(0, 1, 2, 449, 2, 449), storage.ErrObservationHistory, "an unnamed first epoch")
+	require.ErrorIs(t, replayExportRange(1, 1, 0, 0, 2, 449), storage.ErrObservationHistory, "an unnamed last epoch")
 }

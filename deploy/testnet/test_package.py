@@ -854,7 +854,7 @@ class UtbProfile(unittest.TestCase):
         pin=self.PIN
         def tip_id(t): return '0x'+('%02x'%t)*32
         class Fake(rehearse.Rehearsal):
-            def __init__(self): self.n,self.manifest,self.ubft,self.gen,self.evidence=4,{'utb':{'genesis_id':pin,'aggregator':'integration'}},'/bin/ubft',ev,ev
+            def __init__(self): self.n,self.manifest,self.ubft,self.gen,self.evidence,self.joiners=4,{'utb':{'genesis_id':pin,'aggregator':'integration'}},'/bin/ubft',ev,ev,set()
             def say(self,*a): pass
             def evh(self): return ev
             def compose(self,*a,**k): return ''
@@ -1568,6 +1568,67 @@ class ProofOfStake(unittest.TestCase):
         self.assertEqual((args[args.index('--records-custody')+1],args[args.index('--hook-measurement')+1],args[args.index('--elect-caps')+1]),('0xc','/h.jsonl','16,1,6'))
         full=pos.profile_args(d,{'election':'/m.json','hook':'/h.jsonl'})
         self.assertEqual(sorted(set(full)-set(args)),sorted(['--election','--elect-measurement','0xe','/m.json']))
+    def test_the_rehearsal_trust_base_carries_the_elected_weights(self):
+        """The rehearsal's own handoff stages (#1505): next_trust_base reads the result's frozen weights and passes them as --root-weights, so a weighted
+        election becomes a weighted successor trust base (the candidate and the shard configuration carry the same weights)."""
+        import rehearse
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            class Fake:
+                gen, evidence, n, target, calls, joiners = root / 'gen', root / 'ev', 4, 2, [], set()
+                def view_text(self, *args):
+                    return '[(1, 1, 1, 1, 0xaa), (2, 1, 1, 1, 0xbb), (3, 1, 1, 1, 0xcc), (4, 1, 2, 2, 0xdd)]'
+                def expect(self, cond, what, detail=''):
+                    assert cond, f'{what}: {detail}'
+                def host_ubft(self, *args):
+                    self.calls.append(args)
+                    return ''
+                def previous_trust_base(self):
+                    path = self.gen / 'network' / 'trust-base.json'
+                    path.write_text('{}')
+                    return path
+            Fake.elected_weights, Fake.next_trust_base = rehearse.Rehearsal.elected_weights, rehearse.Rehearsal.next_trust_base
+            fake = Fake()
+            (fake.gen / 'network').mkdir(parents=True)
+            (fake.gen / 'network' / 'pos-deployment.json').write_text(json.dumps({'election': '0xe', 'custody': '0xc'}))
+            (fake.gen / 'network' / 'pos-plan.json').write_text(json.dumps({'identities': [{'stakingId': i} for i in (1, 2, 3, 4)]}))
+            fake.evidence.mkdir()
+            fake.next_trust_base('result')
+            generate_call = [c for c in fake.calls if c[:2] == ('trust-base', 'generate')][0]
+            self.assertEqual(generate_call[generate_call.index('--root-weights') + 1], '1,1,1,2')
+            self.assertEqual(fake.elected_weights('result'), {1: 1, 2: 1, 3: 1, 4: 2})
+    def test_a_higher_lots_cap_must_name_the_hook_reservation_its_measurement_admits(self):
+        """At (16,2,6) the cold recovery record measures 2,897,998 gas (script/measure-hook-gas.sh), so the package's 3,500,000 is below the 25% margin
+        (3,622,498): a --pos-lots above 1 generation must name its own reservation instead of silently keeping the pin."""
+        d = {'custody': '0xc', 'election': '0xe'}
+        args = pos.profile_args(d, {'election': '/m.json', 'hook': '/h.jsonl'}, caps=(16, 2, 6), hook_record_gas=3_700_000)
+        self.assertEqual(args[args.index('--hook-record-gas') + 1], '3700000')
+        default = pos.profile_args(d, {'election': '/m.json', 'hook': '/h.jsonl'})
+        self.assertEqual(default[default.index('--hook-record-gas') + 1], str(pos.HOOK_RECORD_GAS))
+        base = [sys.executable, str(Path(__file__).parent / 'generate.py'), '--out', '/nonexistent/tn-x', '--validators', '4', '--ubft', 'x', '--keygen', 'x',
+                '--b1genesis', 'x', '--images', 'x', '--captcha-sitekey', 'a', '--captcha-secret-file', 'x', '--first-generation', '--pos', '--pos-contracts', 'x']
+        done = subprocess.run([*base, '--pos-lots', '2'], text=True, capture_output=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('measure script/measure-hook-gas.sh', done.stderr)
+        done = subprocess.run([*base, '--hook-record-gas', '3700000'], text=True, capture_output=True)
+        self.assertNotIn('measure script/measure-hook-gas.sh', done.stderr)
+    def test_the_rehearsal_lots_change_the_caps_the_measurement_is_taken_at(self):
+        """--pos-lots (rehearsal only) raises lMax: the profile's caps follow it, so b1-profile's AtCaps check is taken at the same caps. The package's own
+        caps stay (16,1,6) and the genesis-weight rule stays unit: unequal weights are elected, never a genesis."""
+        d={'custody':'0xc','election':'0xe'}
+        args=pos.profile_args(d,{'election':'/m.json','hook':'/h.jsonl'},caps=(16,2,6))
+        self.assertEqual(args[args.index('--elect-caps')+1],'16,2,6')
+        self.assertEqual(pos.CAPS,(16,1,6))
+        with tempfile.TemporaryDirectory() as tmp:
+            g=pos.Genesis(Path(tmp)/'w','x','x',Path(tmp),'tn-x',31337,(1,2),caps=(16,2,6))
+            self.assertEqual(g.caps,(16,2,6))
+    def test_pos_lots_needs_pos_and_stays_in_the_contracts_ceiling(self):
+        base=[sys.executable,str(Path(__file__).parent/'generate.py'),'--out','/nonexistent/tn-x','--validators','4','--ubft','x','--keygen','x','--b1genesis','x',
+              '--images','x','--captcha-sitekey','a','--captcha-secret-file','x','--first-generation']
+        done=subprocess.run([*base,'--pos-lots','2'],text=True,capture_output=True)
+        self.assertEqual(done.returncode,2);self.assertIn('--pos-lots needs --pos',done.stderr)
+        done=subprocess.run([*base,'--pos','--pos-contracts','x','--pos-lots','9'],text=True,capture_output=True)
+        self.assertEqual(done.returncode,2);self.assertIn('--pos-lots must be 1..8',done.stderr)
     def test_the_caps_are_covered_by_the_per_record_reservation(self):
         # Hosted CI reported 3,174,198 after margin for the cold RecoveryAck at the legacy caps.
         self.assertEqual(pos.CAPS,(16,1,6))
@@ -4172,6 +4233,69 @@ class Joiner(unittest.TestCase):
         src=Path(pos_join.__file__).read_text()
         body=src[src.index('def pos_join_heavy'):]
         self.assertLess(body.index("'openResult()(bytes32)'"),body.index('cursor_before = '),'the cursor is read with no result open')
+    # --- the joiner-reuse branch of pos_proposal (review of #1598, P1): the weight check joined entities to node ids backwards and every entity
+    # "mismatched", so the existing join path failed even with unit weights. It is exercised here, not stubbed: the branch, its file, and the
+    # failure it raises when the file is stale.
+    def _reuse_branch(self, file_stakes, frozen, joiner_weight=1):
+        """A Rehearsal over a temporary generation with the reuse branch's inputs: a pre-built trust base of five entities, a five-member frozen result."""
+        import rehearse
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        gen, evidence = Path(tmp.name), Path(tmp.name) / 'ev'
+        (gen / 'network' / 'handoff').mkdir(parents=True)
+        (gen / 'network' / 'pos-deployment.json').write_text(json.dumps({'election': '0x' + 'e' * 40, 'custody': '0x' + 'c' * 40}))
+        (gen / 'network' / 'pos-plan.json').write_text(json.dumps({'identities': [{'stakingId': i, 'owner': '0x' + str(i) * 40} for i in (1, 2, 3, 4)]}))
+        evidence.mkdir()
+        (evidence / 'joiner.json').write_text(json.dumps({'stakingId': 5, 'rootNodeId': 'node5'}))
+        for i in range(1, 5):
+            (gen / f'validator{i}' / 'root').mkdir(parents=True)
+            (gen / f'validator{i}' / 'root' / 'node-info.json').write_text(json.dumps({'nodeId': f'node{i}'}))
+        (gen / 'network' / 'handoff' / 'trust-base-epoch2.json').write_text(json.dumps({'rootNodes': [{'nodeId': f'node{i}', 'stake': w} for i, w in file_stakes.items()]}))
+        r = object.__new__(rehearse.Rehearsal)
+        r.gen, r.evidence, r.n, r.target, r.joiners, r.manifest = gen, evidence, 4, 2, {5}, {'pos': {'owner_keys': 'pos-owner-keys'}}
+        r.log = open(os.devnull, 'w')
+        self.addCleanup(r.log.close)
+        members = '[' + ', '.join(f'({i}, 1, {w}, {w}, 0x{ i:02x})' for i, w in frozen.items()) + ']'
+        r.view_text = lambda *a: members if 'frozenMembers' in a[1] else '0x' + 'aa' * 32
+        r.compose = lambda *a: ' '.join(f'{role}{i}' for i in range(1, 5) for role in ('pod', 'root', 'shard', 'authority', 'ureth'))
+        r.root_certifies = lambda transport, i: True
+        r.members = lambda: [1, 2, 3, 4]
+        r.entity_ids = lambda: {i: (f'node{i}', f'evm{i}') for i in range(1, 6)}
+        reached = []
+        r.build_assignment = lambda *a, **k: (reached.append(a[0]), (_ for _ in ()).throw(RuntimeError('stop here')))[1]
+        return r, reached
+
+    def test_the_joiner_reuse_branch_accepts_the_weights_the_result_froze(self):
+        import handoff_ops
+        r, reached = self._reuse_branch({1: 1, 2: 1, 3: 1, 4: 2, 5: 1}, {1: 1, 2: 1, 3: 1, 4: 2, 5: 1})
+        with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: object()), self.assertRaises(RuntimeError) as stopped:
+            r.pos_proposal()
+        self.assertEqual(str(stopped.exception), 'stop here', 'the branch passed its weight check and went on to the assignment')
+        self.assertEqual(reached, ['reserved'])
+
+    def test_the_joiner_reuse_branch_refuses_a_unit_weight_file_over_a_weighted_result(self):
+        import handoff_ops, rehearse
+        r, reached = self._reuse_branch({1: 1, 2: 1, 3: 1, 4: 1, 5: 1}, {1: 1, 2: 1, 3: 1, 4: 2, 5: 1})
+        with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: object()), self.assertRaises(rehearse.Failure) as refused:
+            r.pos_proposal()
+        self.assertIn('(1, 2)', str(refused.exception), 'the refusal names the entity, the file\'s stake and the frozen weight')
+        self.assertIn('separate runs', str(refused.exception), 'and says a stake change and a join cannot be one run')
+        self.assertEqual(reached, [], 'nothing is built over a stale file')
+
+    def test_the_quorum_probe_is_never_the_root_it_stops(self):
+        """P2 of the #1598 review: the stage read root 1 while stopping the heaviest member, and entity 1 is the heaviest in a four-member run when
+        only it weighs 2 (ties would also pick 1). The probe must be another root, and a one-root set must be refused rather than read."""
+        self.assertEqual(pos_join.heavy_and_probe({1: 1, 2: 1, 3: 1, 4: 2}), (4, 1))
+        self.assertEqual(pos_join.heavy_and_probe({1: 2, 2: 1, 3: 1, 4: 1}), (1, 2), 'the heaviest is entity 1: the probe is not')
+        self.assertEqual(pos_join.heavy_and_probe({2: 3, 1: 1}), (2, 1))
+        self.assertEqual(pos_join.heavy_and_probe({1: 2}), (1, None), 'nothing to read with the only root stopped')
+
+    def test_the_weight_mismatch_joins_by_node_id_not_by_entity_position(self):
+        import rehearse
+        self.assertEqual(rehearse.trust_base_weight_mismatch({1: 2, 2: 1}, {'n1': 2, 'n2': 1}, {1: 'n1', 2: 'n2'}), {})
+        self.assertEqual(rehearse.trust_base_weight_mismatch({2: 2}, {'n1': 2, 'n2': 1}, {1: 'n1', 2: 'n2'}), {2: (1, 2)})
+        self.assertEqual(rehearse.trust_base_weight_mismatch({3: 1}, {'n1': 1}, {3: 'n3'}), {3: (None, 1)}, 'a file that omits the entity is a mismatch, not a KeyError')
+
     def test_the_pos_stage_boundaries_log_the_election_state(self):
         import rehearse
         gen=Path(tempfile.mkdtemp()); (gen/'network').mkdir(); (gen/'network'/'pos-deployment.json').write_text(json.dumps({'election':'0xe'}))
@@ -4617,7 +4741,10 @@ class StagingKnobs(unittest.TestCase):
             for flag in ('--http.addr', '--authrpc.addr'):
                 entry = ureth['entrypoint']
                 self.assertEqual(entry[entry.index(flag) + 1], '127.0.0.1')
-            self.assertIn('--unicity.archive-state-proofs', ureth['entrypoint'])
+            self.assertIn('--rpc.eth-proof-window=16384', ureth['entrypoint'])
+            self.assertIn('--prune.account-history.distance=16384', ureth['entrypoint'])
+            self.assertIn('--prune.storage-history.distance=16384', ureth['entrypoint'])
+            self.assertNotIn('--unicity.archive-state-proofs', ureth['entrypoint'], 'bounded retention: archive proofs keep state forever')
             self.assertIn('http://127.0.0.1:8551', shard['entrypoint'])
             self.assertEqual(relay['environment']['TN_LOCAL_EXECUTION_ALIAS'], f'ureth{i}')
 
@@ -5237,7 +5364,7 @@ class PosAbort(unittest.TestCase):
         run.compose = lambda *args: 'root1 root2 root3 ureth1 authority1 authority2 authority3 authority4'
         run.view_text = lambda *args: 'reserved-result'
         run.entity_ids = lambda: [(f'id{i}', f'evm{i}') for i in range(1, 5)]
-        run.next_trust_base = lambda: (self.gen / 'network/handoff/trust-base-epoch2.json').write_text('{}')
+        run.next_trust_base = lambda result=None: (self.gen / 'network/handoff/trust-base-epoch2.json').write_text('{}')
 
         def build_assignment(tag, work, result, ids, reserved, evm_pops=None, *, root):
             self.assertEqual(root, 'root1')

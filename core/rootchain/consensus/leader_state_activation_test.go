@@ -152,10 +152,10 @@ func TestUnknownLeaderRoundsAdvanceAtCertificateSpeed(t *testing.T) {
 	const timeout = 2 * time.Second
 	c := newPhaseLockLive(t, timeout)
 	var drop atomic.Bool
-	base := c.net.filter
+	base := c.net.getFilter()
 	var sendsMu sync.Mutex
 	sends := map[[2]string]map[uint64]int{} // sender and receiver: timeout votes per round
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if drop.Load() {
 			switch m := msg.(type) {
 			case *abdrc.ProposalMsg, *abdrc.VoteMsg:
@@ -171,7 +171,7 @@ func TestUnknownLeaderRoundsAdvanceAtCertificateSpeed(t *testing.T) {
 			}
 		}
 		return base(from, to, msg)
-	}
+	})
 	c.start(c.all()...)
 	c.warm(3, c.all()...)
 	drop.Store(true)
@@ -313,8 +313,8 @@ func TestRestartInAnUnknownLeaderRoundResendsTheRecordedTimeout(t *testing.T) {
 	q4Slot(t)
 	c := newPhaseLockLive(t, 2*time.Second)
 	var drop atomic.Bool
-	base := c.net.filter
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	base := c.net.getFilter()
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if drop.Load() {
 			switch msg.(type) {
 			case *abdrc.ProposalMsg, *abdrc.VoteMsg:
@@ -322,7 +322,7 @@ func TestRestartInAnUnknownLeaderRoundResendsTheRecordedTimeout(t *testing.T) {
 			}
 		}
 		return base(from, to, msg)
-	}
+	})
 	c.start(c.all()...)
 	c.warm(3, c.all()...)
 	drop.Store(true)

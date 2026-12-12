@@ -231,9 +231,23 @@ func (s *q4bStore) SetHighestQcRound(q, v uint64) error {
 	return s.BoltDB.SetHighestQcRound(q, v)
 }
 
-func (s *q4bStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
+func (s *q4bStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {
+	return s.cut(kind, epoch, round, statement, message, func() ([]byte, error) {
+		return s.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message)
+	})
+}
+
+// RecordSignedDecisionWithRounds is the one-write decision the real store offers: the cut points are the same, around its one transaction.
+func (s *q4bStore) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) ([]byte, error) {
+	return s.cut(kind, epoch, round, statement, message, func() ([]byte, error) {
+		return s.BoltDB.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
+	})
+}
+
+// cut runs the armed cut around the decision's durable write.
+func (s *q4bStore) cut(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, write func() ([]byte, error)) ([]byte, error) {
 	if err := s.dead(); err != nil {
-		return err
+		return nil, err
 	}
 	c := s.c
 	c.mu.Lock()
@@ -246,19 +260,20 @@ func (s *q4bStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round 
 	c.mu.Unlock()
 	if hit && spec.Point == cutBeforeRecord {
 		c.crash()
-		return errQ4BCrashed
+		return nil, errQ4BCrashed
 	}
-	if err := s.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
-		return err
+	recorded, err := write()
+	if err != nil {
+		return nil, err
 	}
 	if hit { // cutBeforeSend: it is on disk, the node dies before it can say so
 		c.mu.Lock()
 		c.recorded = true
 		c.mu.Unlock()
 		c.crash()
-		return errQ4BCrashed
+		return nil, errQ4BCrashed
 	}
-	return nil
+	return recorded, nil
 }
 
 // ---- the live cluster ----
@@ -327,11 +342,11 @@ func newQ4BBase(t *testing.T, epoch uint64, f *q3fixture.Fixture) *q4bLive {
 	c := &q4bLive{t: t, epoch: epoch, net: newSkewedNet(t), cancel: map[int]context.CancelFunc{}, done: map[int]chan error{},
 		seen: map[int][]q4Commit{}, chains: map[int]map[uint64]q4Block{}, blocks: map[int]map[uint64]q4Block{}}
 	c.cfg = votesig.Config{Scheme: votesig.SchemeDomainBound, Network: q3fixture.Network, Genesis: f.Genesis}
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		_, a := c.offline.Load(from)
 		_, b := c.offline.Load(to)
 		return a || b
-	}
+	})
 	t.Cleanup(c.stopAll)
 	return c
 }
@@ -629,8 +644,9 @@ func (c *q4bLive) requireStalled(names ...string) {
 		require.Equal(c.t, before[n].Committed, after.Committed, "%s committed during the stall", n)
 		require.Equal(c.t, before[n].HighQC, after.HighQC, "%s formed or adopted a QC during the stall", n)
 	}
+	to := q4bWindowEnd()
 	c.mu.Lock()
-	c.windows = append(c.windows, q4replay.Window{Name: "stall", Expect: "stall", Nodes: names, StartMs: from.UnixMilli(), EndMs: time.Now().UnixMilli()})
+	c.windows = append(c.windows, q4replay.Window{Name: "stall", Expect: "stall", Nodes: names, StartMs: from.UnixMilli(), EndMs: to.UnixMilli()})
 	c.mu.Unlock()
 }
 
@@ -642,6 +658,16 @@ func q4bWindowStart() time.Time {
 	from := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
 	time.Sleep(time.Until(from))
 	return from
+}
+
+// q4bWindowEnd closes a stall window at the current millisecond and returns only once that millisecond has passed. The heal that
+// follows a stall can make a commit within the same millisecond (an in-process release, the next leader's QC and a tmpfs commit take
+// well under one); the checker's window bound is inclusive at millisecond precision, so a window closed in that millisecond would
+// count the healed commit as made inside it.
+func q4bWindowEnd() time.Time {
+	to := time.Now().Truncate(time.Millisecond)
+	time.Sleep(time.Until(to.Add(time.Millisecond)))
+	return to
 }
 
 // requireChainsAgree: no two nodes committed different blocks for a common round, and the observer itself saw no conflict.

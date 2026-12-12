@@ -186,7 +186,9 @@ def validate_vr(generation, ubft, manifest):
         assert '--fence-provision-file' in authority['entrypoint'] and authority['restart'] == 'no'
         ureth = services[f'ureth{i}']
         assert ureth['network_mode'] == authority['network_mode'] == root['network_mode']
-        assert '--unicity.archive-state-proofs' in ureth['entrypoint']
+        assert '--rpc.eth-proof-window=16384' in ureth['entrypoint'], 'the paired client keeps the replay window provable'
+        assert '--prune.account-history.distance=16384' in ureth['entrypoint'] and \
+            '--prune.storage-history.distance=16384' in ureth['entrypoint'], 'and prunes state beyond it: bounded, not archive mode'
         for flag in ('--http.addr', '--authrpc.addr'):
             assert ureth['entrypoint'][ureth['entrypoint'].index(flag) + 1] == '127.0.0.1'
         assert not services[f'evm-rpc{i}'].get('ports')

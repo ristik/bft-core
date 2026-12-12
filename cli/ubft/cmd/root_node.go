@@ -102,8 +102,11 @@ type (
 		// RecordsPublicReads serves record reads (never cuts) of the records feed to any peer under recordsfeed.DefaultPublicLimits (#1048)
 		RecordsPublicReads     bool
 		CheckpointWitnessPeers []string
-		Q3Lane                 bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
-		Q3JournalDBFile        string
+		// CheckpointSuffixSources are operator RPC URLs of roots of the same chain that serve the duty replay export: a checkpoint follower
+		// reconstructs the rounds a peer's commit QC carried it over from them (--checkpoint-suffix-source)
+		CheckpointSuffixSources []string
+		Q3Lane                  bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
+		Q3JournalDBFile         string
 
 		BlockRate uint32
 		// TargetBlockInterval is this node's local, non-consensus target round length (--target-block-interval): it feeds only the
@@ -212,6 +215,9 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		"that is not a member of this root's committees (one that catches up several epochs behind) completes its checkpoints' record prefixes from it (--profile-3)")
 	cmd.Flags().StringSliceVar(&flags.CheckpointWitnessPeers, "checkpoint-witness-peer", nil,
 		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following")
+	cmd.Flags().StringSliceVar(&flags.CheckpointSuffixSources, "checkpoint-suffix-source", nil,
+		"operator RPC URL of a root of the same chain (repeatable): a checkpoint follower reconstructs the duty observations of the rounds a peer's "+
+			"commit QC carried it over from the first source that can prove them, instead of reporting them as a gap")
 	cmd.Flags().BoolVar(&flags.SignerCustody, "signer-custody", false, "checkpoint-started home: sign with the key in the home's key fence through "+
 		"its signer journal (`root-node signer-custody`), only while every voting prerequisite holds; without it a checkpoint-started root follows and signs nothing")
 	cmd.Flags().BoolVar(&flags.Q3Lane, "q3-lane", false, "run the Q3 acceptance lane: verified Q3 history, install journal and V3 handoffs (requires --profile-3)")
@@ -304,9 +310,18 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return err
 	}
 	defer rootStore.Close()
+	// a store an older binary replayed into or started from a checkpoint never runs: there is no migration, the home is re-imported
+	if err := rootStore.CheckReplayFormat(); err != nil {
+		return fmt.Errorf("root store %s: %w", flags.PathWithDefault(flags.RootDBFile, rootDBFileName), err)
+	}
 	checkpointEntry, err := rootStore.CheckpointFollowerEntry()
 	if err != nil {
 		return err
+	}
+	if through, unfinished, err := rootStore.CheckpointImportPending(); err != nil {
+		return err
+	} else if unfinished {
+		return fmt.Errorf("%w (through epoch %d)", storage.ErrCheckpointImportUnfinished, through)
 	}
 	checkpointFollower := checkpointEntry != ([32]byte{})
 	var keyConf *KeyConf
@@ -614,6 +629,16 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return fmt.Errorf("failed initiate distributed consensus manager: %w", err)
 	}
 	if checkpointFollower {
+		// A jump's rounds are reconstructed from the first source that can prove them; without a source the follower installs the head it was
+		// carried to and the duty stays backfilling on the gap, as before.
+		suffixSources, err := checkSuffixSources(flags.CheckpointSuffixSources)
+		if err != nil {
+			return err
+		}
+		if len(suffixSources) > 0 {
+			cm.SetSuffixSources(suffixSources...)
+			log.Info("checkpoint follower reconstructs the rounds a jump passes over", "sources", flags.CheckpointSuffixSources)
+		}
 		// The duties the boundary's state proves (PR 2): reconstructed, backfilling or missing per observer, at the start position.
 		log.Info("checkpoint follower duties", "summary", cm.CheckpointDuties().Summary(), "report", cm.CheckpointDuties())
 	}
@@ -689,7 +714,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if srvErr != nil {
 			return srvErr
 		}
-		server.Register(host)
+		server.WithLogger(log).Register(host)
 	}
 	if frontierServing {
 		stopFrontier, serveErr := serveRootFrontier(ctx, log, host, cm, shardConfs)
@@ -832,6 +857,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		mux.HandleFunc("POST /api/v1/checkpoint/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {
 			return cm.CheckpointStatus(), nil
 		}))
+		// The duty replay export: the observations this root committed, for the archive of a boundary further along the same chain.
+		mux.HandleFunc("POST /api/v1/checkpoint/observations", checkpointObservationsHandler(cm.CheckpointObservations))
 		if committee != nil {
 			mux.HandleFunc("POST /api/v1/committee", q3Endpoint(func(context.Context, json.RawMessage) (any, error) { return committee.status(), nil }))
 		}
