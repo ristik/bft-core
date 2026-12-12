@@ -37,7 +37,7 @@ class LaneTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        for path in ('bin', 'build', 'scripts/ci', 'scripts/nb2-t7', 'plugin/node_modules/.bin'):
+        for path in ('bin', 'build', 'scripts/ci', 'scripts/nb2-t7', 'deploy/testnet', 'plugin/node_modules/.bin'):
             (self.root / path).mkdir(parents=True)
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
                         TRACE=str(self.root / 'trace'), ALLOW_EXIT=str(self.root / 'allow-exit'),
@@ -49,6 +49,10 @@ class LaneTests(unittest.TestCase):
                         NB2_STOP_GRACE_SECONDS='2', CHILD_PID=str(self.root / 'child-pid'), NB2_SEAL_SPACING='0')
         for name in ('run.sh', 'drive.sh', 'shutdown.sh', 'driver.ts', 'receipt.ts', 'seal_spacing.py'):
             shutil.copy(SCRIPTS / name, self.root / 'scripts/nb2-t7')
+        # the lane reads whether MongoDB is gone through the docker guard (bft-core#1623), so the fixture runs the real module against the
+        # stubbed docker below, as the checkout would
+        for name in ('docker_guard.py', 'compose_guard.py'):
+            shutil.copy(SCRIPTS.parents[1] / 'deploy/testnet' / name, self.root / 'deploy/testnet' / name)
         for name in ('build/ubft', 'build/utb-evidence', 'agg', 'bin/utb', 'bin/cast'):
             self.executable(name, '#!/bin/sh\nexit 0\n')
         self.executable('bin/git', '''#!/bin/sh
@@ -109,9 +113,11 @@ if [ "$1" = down ] && [ -f "$CHILD_PID" ]; then
 fi
 echo "mongo-$1" >>"$TRACE"
 ''')
+        # docker as the guard reads it: one `inspect --format` of the container, absent unless the test says it is still there
         self.executable('bin/docker', '''#!/bin/sh
-test "$*" = "container ls -aq --filter name=^/${CI_MONGO_NAME}$" || exit 1
-if [ "${MONGO_RUNNING:-}" = 1 ]; then echo still-running; fi
+if [ "${MONGO_RUNNING:-0}" = 1 ]; then printf 'mongo-id\\t{}\n'; exit 0; fi
+printf 'Error: No such object: %s\\n' "$CI_MONGO_NAME" >&2
+exit 1
 ''')
         self.executable('scripts/nb2-t7/build-plugin.sh', '''#!/bin/sh
 mkdir -p "$3/packages/native-bridge-plugin/lib"

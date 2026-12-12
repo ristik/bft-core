@@ -39,6 +39,7 @@ import threading
 import time
 from pathlib import Path
 
+import docker_guard
 import handoff_ops
 import vr_recover
 from vr_recover import Recovery, utc
@@ -242,10 +243,9 @@ REFERENCE_TOLERANCE = 2
 # ... and a sample is only a bracket when the status and both incumbent reads agree on the epoch, so cp-reference also needs a count: a
 # replacement stuck in an epoch the incumbents left yields no bracket at all, and one usable sample out of ten must not pass the stage.
 REFERENCE_MIN_SAMPLES = 7
-# cp-reference's vote check is a bounded wait on the replacement's own status, not one instant of the ten samples: the status's `voting` is a
-# readiness indicator, and a stage must not call it closed on a single reading, but a replacement that stays closed for this long has stopped
-# voting (run 5 before #1597's merge: `vr: missing … the open intent's first certified publication is not established`, for 20 minutes).
-REFERENCE_VOTE_SECONDS = 300
+# The replacement's voting readiness can briefly close while a newly committed record is being consumed. Both checks require a voting
+# status within this budget and report the last reason if readiness stays closed.
+VOTE_READY_SECONDS = 300
 # cp-timing: how far behind the incumbents the checkpoint-started root runs, and its own round time. #1602 measured a custody root at 0.5-1.6 s
 # per proposal in a cluster test; the question this stage answers live is whether the checkpoint path costs the follower rounds (its lag grows)
 # or whether it follows at the lane's timing (its lag is stable).
@@ -424,18 +424,24 @@ class LiveGate:
             raise RuntimeError(f'{Path(binary).name} {args[0]}: exit {done.returncode}: {self.r.scrub((done.stdout + done.stderr).strip()[-800:])}')
         return done.stdout
 
-    def post(self, url, body=b'{}', timeout=10):
+    def post(self, url, body=b'{}', timeout=10, *, deadline=None):
         """POST to a URL inside the entity's namespace (the replacement's or the copy's operator listener)."""
-        command = self.transport.command(self.i, '', timeout)
+        holder_timeout = 10 if deadline is None else min(10, deadline - time.monotonic())
+        if holder_timeout <= 0:
+            return None, b''
+        command = self.transport.command(self.i, '', timeout, holder_timeout=holder_timeout)
         command[-2] = url
-        done = subprocess.run(command, input=body, capture_output=True, timeout=timeout + 30)
+        process_timeout = timeout + 30 if deadline is None else min(timeout + 30, deadline - time.monotonic())
+        if process_timeout <= 0:
+            return None, b''
+        done = subprocess.run(command, input=body, capture_output=True, timeout=process_timeout)
         if done.returncode:
             return None, b''
         status, _, payload = done.stdout.partition(b'\n')
         return int(status), payload
 
-    def checkpoint_status(self, port):
-        status, body = self.post(f'http://127.0.0.1:{port}/api/v1/checkpoint/status')
+    def checkpoint_status(self, port, *, deadline=None):
+        status, body = self.post(f'http://127.0.0.1:{port}/api/v1/checkpoint/status', deadline=deadline)
         return json.loads(body) if status == 200 else None
 
     def signers(self, j):
@@ -559,11 +565,11 @@ class LiveGate:
         return done.stdout
 
     def remove(self, role):
-        """Stop and remove one container this stage started (by its exact name)."""
+        """Stop and remove one container this stage started (by its exact name, and only when it carries this generation's owner label)."""
         name = self.container(role)
-        subprocess.run(['docker', 'stop', '-t', str(STOP_SECONDS), name], capture_output=True, timeout=STOP_SECONDS + 60)
+        docker_guard.stop(name, owner=self.project, seconds=STOP_SECONDS)
         (self.ev / f'{role}.log').write_text(self.r.scrub(self.logs(name), True))
-        subprocess.run(['docker', 'rm', '-f', name], capture_output=True, timeout=60)
+        docker_guard.remove('container', name, owner=self.project)
 
     def running(self, role):
         """Whether the container is running, from `docker inspect`: None when it cannot be inspected at all."""
@@ -577,17 +583,20 @@ class LiveGate:
         """Stop, and check that it stopped: an ignored stop turns the late seat into four seats (nothing is late) and the twin copy into a
         copy of a running home."""
         name = self.container(role)
-        done = subprocess.run(['docker', 'stop', '-t', str(STOP_SECONDS), name], capture_output=True, timeout=STOP_SECONDS + 120)
+        done = docker_guard.stop(name, owner=self.project, seconds=STOP_SECONDS)
         if done.returncode or self.running(role) is not False:
-            raise RuntimeError(f'stopping {name}: exit {done.returncode}, still running: {self.r.scrub(done.stderr.decode(errors="replace")[-300:])}')
+            # docker_guard runs docker with text=True, so the detail is already a string
+            raise RuntimeError(f'stopping {name}: exit {done.returncode}, still running: {self.r.scrub((done.stderr or "")[-300:])}')
 
     def start(self, role):
+        # a restart is a use of an existing container, so it goes through the guard like a stop: verified as this generation's, and addressed by
+        # the inspected identity (bft-core#1623 review)
         name = self.container(role)
-        done = subprocess.run(['docker', 'start', name], capture_output=True, timeout=120)
+        done = docker_guard.start(name, owner=self.project)   # verified as this generation's, and started by its inspected identity
         state = subprocess.run(['docker', 'inspect', '--format', '{{.State.Running}}', name], text=True, capture_output=True, timeout=30)
         if done.returncode or state.stdout.strip() != 'true':
             raise RuntimeError(f'starting {name}: exit {done.returncode}, running {state.stdout.strip()!r}: '
-                               f'{self.r.scrub((done.stderr + state.stderr.encode()).decode(errors="replace")[-300:])}')
+                               f'{self.r.scrub(((done.stderr or "") + (state.stderr or ""))[-300:])}')
 
     def host_home(self):
         """The imported home's directory on the host: the published home is a link to the completed directory beside it, written in the
@@ -751,7 +760,8 @@ class LiveGate:
                 continue
             name = f'{self.project}-suffix-source{j}'
             if start and subprocess.run(['docker', 'inspect', name], capture_output=True, timeout=60).returncode != 0:
-                subprocess.run(['docker', 'run', '-d', '--name', name, '--network', f'container:{self.transport.holder(j)}', '--restart', 'no',
+                subprocess.run(['docker', 'run', '-d', '--name', name, *docker_guard.label_args(self.project),
+                                '--network', f'container:{self.transport.holder(j)}', '--restart', 'no',
                                 '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                                 '--memory', '64m', '--entrypoint', 'python3', image, '-c', SUFFIX_RELAY, str(SUFFIX_PORT)],
                                check=True, capture_output=True, timeout=120)
@@ -781,7 +791,8 @@ class LiveGate:
             suffix = [a for url in self.suffix_sources(sources) for a in ('--checkpoint-suffix-source', url)]
         else:
             self.r.say('  this build takes no --checkpoint-suffix-source: a QC jump cannot be reconstructed from the incumbents (the backfill work)')
-        command = ['docker', 'run', '-d', '--name', self.container(role), '--network', f'container:{self.transport.holder(self.i)}',
+        command = ['docker', 'run', '-d', '--name', self.container(role), *docker_guard.label_args(self.project),
+                   '--network', f'container:{self.transport.holder(self.i)}',
                    '--restart', 'no', '--user', '10001:10001', '--read-only', '--tmpfs', '/tmp:size=64m,mode=1777', '--cap-drop', 'ALL',
                    '--security-opt', 'no-new-privileges:true', '--memory', '384m', '--pids-limit', '128', *mounts,
                    self.image, 'root-node', 'run', *self.run_args(home, **kw), *suffix]
@@ -895,10 +906,9 @@ class LiveGate:
         self.mark('first-signed-certificate')
         r.expect(True, 'the returning signer votes from the checkpoint-started home',
                  f'epoch {at[0]} round {at[1]}, {self.times["first-signed-certificate"] - self.times["replacement-started"]:.1f} s after start')
-        status = self.checkpoint_status(8002)
+        status = self.wait_voting(VOTE_READY_SECONDS)
         (self.ev / 'replacement-status.json').write_text(json.dumps(status, indent=1) + '\n')
-        r.expect(status and (status.get('voting') or {}).get('voting') is True, 'the replacement reports its voting gate open',
-                 json.dumps((status or {}).get('voting')))
+        r.expect(True, 'the replacement reports itself voting at the head', json.dumps(status['voting']))
         after = self.wait_epoch_after(at[0], 1500)
         self.mark('epoch-changed')
         signed = self.wait_signed(f'the returning signer signs in epoch {after[0]}', 600, after=(after[0], 0))
@@ -1086,7 +1096,7 @@ class LiveGate:
         if state.returncode or state.stdout.strip() != 'true':
             raise RuntimeError(f'{name} is not running before the kill (inspect exit {state.returncode}): '
                                f'{self.r.scrub(state.stderr.strip()[-300:])}')
-        subprocess.run(['docker', 'kill', name], check=True, capture_output=True, timeout=60)
+        docker_guard.kill(name, owner=self.project)
 
     def first_vote_after_start(self, what, seconds):
         """Restart-to-first-signed-certificate time of the replacement."""
@@ -1161,27 +1171,22 @@ class LiveGate:
         # is a failure, not a success (bft-core#1589 review 5 — wall time and a sleep that ignored the remaining budget let two reads and two
         # three-second sleeps outlast a five-second wait).
         deadline = time.monotonic() + seconds
-        status, failures, first = None, 0, True
-        while True:
-            remaining = deadline - time.monotonic()
-            if not first and remaining <= 0:
-                break
-            first = False
+        status, failures = None, 0
+        while time.monotonic() < deadline:
             # a transiently unreadable listener is retried: only the deadline is a verdict. A status read that times out is one of those reads
             # (its subprocess timeout used to escape the loop and fail the stage with the timeout instead of the replacement's own reason).
             try:
-                read = self.checkpoint_status(8002)
+                read = self.checkpoint_status(8002, deadline=deadline)
             except (subprocess.TimeoutExpired, OSError):
                 read = None
-            if read is not None:
+            if read is not None and time.monotonic() <= deadline:
                 status = read
+                if (status.get('voting') or {}).get('voting') is True:
+                    return status
             else:
                 failures += 1
-            voting = (status or {}).get('voting') or {}
-            if voting.get('voting') is True and time.monotonic() <= deadline:
-                return status
             time.sleep(max(0.0, min(3.0, deadline - time.monotonic())))
-        # the loop only ends on the deadline, so the verdict carries the last status the replacement reported
+        # Report the last status read within the budget.
         if status is None:
             self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
                           f'no status from the operator listener in {seconds} s ({failures} failed reads)')
@@ -1250,7 +1255,7 @@ class LiveGate:
         r.expect(ok, 'the replacement holds the incumbents\' committed position (full-replay reference)', detail)
         r.expect(bool(last['duties']) and all(state == 'reconstructed' for _, state in last['duties']), 'every duty is reconstructed at the head',
                  json.dumps(last['duties']))
-        voted = self.wait_voting(REFERENCE_VOTE_SECONDS)
+        voted = self.wait_voting(VOTE_READY_SECONDS)
         (self.ev / 'reference-vote.json').write_text(json.dumps(voted, indent=1) + '\n')
         r.expect(any(s['signed'] for s in samples), 'a committed certificate in the samples carries the replacement\'s signature',
                  f'{sum(1 for s in samples if s["signed"])} of {len(samples)}')

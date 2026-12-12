@@ -111,8 +111,12 @@ cleanup() {
     fi
   elif [[ -n "$mongo_started" ]]; then
     "$mongo_timeout" -k 5s 30s bash scripts/ci/mongo-up.sh down "$NB2_OUT/mongo" || true
-    if ! remaining=$("$mongo_timeout" -k 5s 15s docker container ls -aq --filter "name=^/${CI_MONGO_NAME}$") || [[ -n "$remaining" ]]; then
-      echo "NB2 retained the slot claim because it could not confirm MongoDB stopped ($CI_MONGO_NAME)" >&2
+    # the container's reading goes through deploy/testnet/docker_guard.py (bft-core#1623): present, unreadable and refused all leave it
+    # unconfirmed; only "absent" (exit 3) lets the slot claim go
+    mongo_state=0   # present unless the guard says otherwise
+    "$mongo_timeout" -k 5s 15s python3 deploy/testnet/docker_guard.py exists container "$CI_MONGO_NAME" >/dev/null || mongo_state=$?
+    if [[ "$mongo_state" -ne 3 ]]; then
+      echo "NB2 retained the slot claim because it could not confirm MongoDB stopped ($CI_MONGO_NAME, exit $mongo_state)" >&2
       exit 1
     fi
   fi
@@ -141,6 +145,9 @@ if [[ "${NB2_QUALIFY_ERC20:-0}" = 1 ]]; then
   source scripts/nb2-t7/erc20-build.sh
 fi
 lane_token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen)
+# the lane's Mongo container belongs to this lane's claim, not to its log directory: one id, passed to `up` and `down` (bft-core#1623)
+export CLAIM_ID=$(scripts/lane-slot.sh claim-id)
+[ -z "${RESUME:-}" ] || export CLAIM_ID=$RESUME   # a resumed claim keeps its own id, so the teardown names what it tore down
 # Bash defers the launcher's signal trap until this foreground acquisition finishes.
 # Let the helper finish even when the terminal signals the whole process group.
 acquire() (
