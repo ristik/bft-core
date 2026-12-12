@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -236,4 +238,59 @@ func TestAFailedProofReadReportsTheHeadAndWhetherTheBlockIsThere(t *testing.T) {
 	}
 	_, _, err = RPCProofSource{Client: unreachable, BlockHash: block}.Proof(context.Background(), [20]byte{0xff, 0x03}, [][32]byte{{0x0c}})
 	require.Contains(t, err.Error(), "head unavailable: dial tcp: connection refused")
+}
+
+// Only the client's own "I do not have it" establishes absence: a transport error or a deadline leaves the block unknown, and the diagnosis
+// stays inside the caller's remaining budget instead of spending a second one (ristik/bft-core#1612).
+func TestTheProofDiagnosisStaysInsideTheCallersBudget(t *testing.T) {
+	block := [32]byte{0x29, 0xc8}
+	transport := &opaqueClient{
+		answers: map[string]string{"eth_blockNumber": `"0x159"`},
+		errs:    map[string]error{"eth_getProof": errors.New("block not found"), "eth_getBlockByHash": errors.New("dial tcp: connection refused")},
+	}
+	_, _, err := RPCProofSource{Client: transport, BlockHash: block}.Proof(context.Background(), [20]byte{0xff, 0x03}, [][32]byte{{0x0c}})
+	require.Contains(t, err.Error(), "block unknown: dial tcp: connection refused", "not the client saying it has no such block")
+
+	// an authoritative -32001 is absence
+	authoritative := &opaqueClient{
+		answers: map[string]string{"eth_blockNumber": `"0x159"`},
+		errs:    map[string]error{"eth_getProof": errors.New("-32001 block not found"), "eth_getBlockByHash": &rpcError{code: -32001, message: "block not found"}},
+	}
+	_, _, err = RPCProofSource{Client: authoritative, BlockHash: block}.Proof(context.Background(), [20]byte{0xff, 0x03}, [][32]byte{{0x0c}})
+	require.Contains(t, err.Error(), "block absent: -32001 block not found")
+
+	// nothing is asked once the read has spent its own budget: the caller is not kept waiting for a second opinion
+	spent, cancel := context.WithCancel(context.Background())
+	cancel()
+	asked := &opaqueClient{}
+	_, _, err = RPCProofSource{Client: asked, BlockHash: block}.Proof(spent, [20]byte{0xff, 0x03}, [][32]byte{{0x0c}})
+	require.Contains(t, err.Error(), "no diagnosis: the read's budget is spent")
+	require.Equal(t, []string{"eth_getProof"}, asked.calls, "no diagnostic call outlives the caller")
+
+	// a client that blocks until its context ends cannot hold the caller past its deadline
+	hang := &hangingClient{}
+	start := time.Now()
+	ctx, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer stop()
+	_, _, err = RPCProofSource{Client: hang, BlockHash: block}.Proof(ctx, [20]byte{0xff, 0x03}, [][32]byte{{0x0c}})
+	require.ErrorIs(t, err, ErrBuild)
+	require.Less(t, time.Since(start), 2*time.Second, "the read's own budget ends the call")
+	require.Contains(t, err.Error(), "no diagnosis: the read's budget is spent", "a client that never answered has not said it lacks the block")
+}
+
+// rpcError is a JSON-RPC error with a code, as an execution client returns it.
+type rpcError struct {
+	code    int
+	message string
+}
+
+func (e *rpcError) Error() string  { return fmt.Sprintf("%d %s", e.code, e.message) }
+func (e *rpcError) ErrorCode() int { return e.code }
+
+// hangingClient blocks every call until its context ends.
+type hangingClient struct{}
+
+func (hangingClient) CallContext(ctx context.Context, _ any, _ string, _ ...any) error {
+	<-ctx.Done()
+	return ctx.Err()
 }
