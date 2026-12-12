@@ -3026,6 +3026,11 @@ func (x *ConsensusManager) GetState() (*abdrc.StateMsg, error) {
 	return x.blockStore().GetState()
 }
 
+// GetStatusState reads the published commit for the HTTP status handlers.
+func (x *ConsensusManager) GetStatusState() (*abdrc.StateMsg, error) {
+	return x.blockStore().GetStatusState()
+}
+
 func addAll(set map[peer.ID]struct{}, items peer.IDSlice) {
 	for _, item := range items {
 		set[item] = struct{}{}

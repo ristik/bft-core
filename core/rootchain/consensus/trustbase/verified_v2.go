@@ -29,6 +29,8 @@ func (s *TrustBaseStore) InstallV2Projection(projected *types.RootTrustBaseV1) (
 	if !bytes.Equal(projected.PreviousEntryHash, previousHash) {
 		return nil, errors.New("successor projection predecessor mismatch")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	existing, err := s.GetByEpoch(projected.Epoch)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
@@ -48,11 +50,11 @@ func (s *TrustBaseStore) InstallV2Projection(projected *types.RootTrustBaseV1) (
 		}
 		return existing, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.db.Write(toDBKey(1, projected.Epoch), projected); err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.cache[projected.Epoch] = projected
 	s.bumpVerifyGeneration()
 	return projected, nil

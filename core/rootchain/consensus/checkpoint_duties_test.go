@@ -120,7 +120,7 @@ func TestDutyDeriverPublishesNothingForAHeadThatMoved(t *testing.T) {
 
 	require.Error(t, d.DutiesComplete(2, 10), "the head moved while its duties were derived: no answer for it")
 	d.mu.Lock()
-	require.Nil(t, d.last, "a derivation whose head moved publishes no result")
+	require.Nil(t, d.last.Load(), "a derivation whose head moved publishes no result")
 	d.mu.Unlock()
 	require.NoError(t, d.DutiesComplete(2, 11), "the ask about the new head derives it")
 }

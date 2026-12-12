@@ -178,9 +178,11 @@ func (h *handoffRefusals) list() []HandoffRefused {
 func (x *ConsensusManager) HandoffRefusals() []HandoffRefused {
 	rows := x.refused.list()
 	if store := x.blockStore(); store != nil && len(rows) != 0 {
-		if epoch, attempt, ok := store.CommittedHandoffPosition(); ok {
+		state, err := store.GetStatusState()
+		if err == nil && state.CommittedHead.Control != nil {
+			control := state.CommittedHead.Control
 			held := x.heldRefusalIntent()
-			rows = slices.DeleteFunc(rows, func(e HandoffRefused) bool { return staleHandoffRefusal(e, epoch, attempt, held) })
+			rows = slices.DeleteFunc(rows, func(e HandoffRefused) bool { return staleHandoffRefusal(e, control.Epoch, control.Attempt, held) })
 		}
 	}
 	return rows

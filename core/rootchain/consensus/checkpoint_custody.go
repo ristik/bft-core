@@ -588,6 +588,35 @@ func (x *ConsensusManager) CheckpointVoting() *VotingStatus {
 	return &s
 }
 
+// cachedCheckpointDuties reads the last completed result for the status report without starting or waiting for locked derivations.
+type cachedCheckpointDuties struct {
+	store   *storage.BlockStore
+	deriver *dutyDeriver
+}
+
+func (d cachedCheckpointDuties) DutiesComplete(epoch, round uint64) error {
+	last := d.deriver.last.Load()
+	if last == nil || last.at != (dutyPos{store: d.store, epoch: epoch, round: round}) {
+		return fmt.Errorf("the duties at epoch %d round %d are still being derived", epoch, round)
+	}
+	return last.err
+}
+
+// checkpointVotingAt reports the gate's view of the same published head used by the status response.
+func (x *ConsensusManager) checkpointVotingAt(store *storage.BlockStore, view storage.CheckpointView) *VotingStatus {
+	if x.voting == nil {
+		return nil
+	}
+	gate := *x.voting
+	gate.committed = view.CommittedPosition
+	gate.highQC = view.HighQC
+	if d, ok := gate.duties.(*dutyDeriver); ok {
+		gate.duties = cachedCheckpointDuties{store: store, deriver: d}
+	}
+	status := gate.status()
+	return &status
+}
+
 // checkpointSilent reports whether this root takes no part in the consensus rounds: a checkpoint-started root does not propose, vote or time
 // out while it has no signer custody or its voting gate is closed for the installed epoch. It keeps following either way.
 func (x *ConsensusManager) checkpointSilent() bool {
