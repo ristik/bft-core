@@ -1,0 +1,102 @@
+package storage
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"go.etcd.io/bbolt"
+)
+
+func TestRootSigningStoreMigrationPreservesTheLastDecision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := NewBoltStorage(path)
+	require.NoError(t, err)
+	rule := []byte("pinned protocol")
+	require.NoError(t, db.BindSigningRule(rule))
+	p := ProposalRecord{Epoch: 1, Round: 5, Hash: [32]byte{1}}
+	require.NoError(t, db.ReserveProposal(p))
+	vote, message := testVote(5, "root")
+	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("vote five"), message, 4, 5)))
+	require.NoError(t, db.Close())
+
+	db, err = OpenRootBoltStorage(path)
+	require.NoError(t, err)
+	require.NotSame(t, db.db, db.signingDB())
+	require.NoError(t, db.BindSigningRule(rule))
+	require.ErrorIs(t, db.BindSigningRule([]byte("different protocol")), ErrSigningRule)
+	last, err := db.ReadLastVote()
+	require.NoError(t, err)
+	require.Equal(t, vote, last)
+	got, err := db.ReadProposalRecord()
+	require.NoError(t, err)
+	require.Equal(t, p, got)
+	_, err = db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("another decision"), message, 4, 5)
+	require.ErrorIs(t, err, ErrDecisionConflict)
+	before, err := db.getVersion()
+	require.NoError(t, err)
+	require.NotZero(t, before&splitSigningVersionBit)
+	require.NoError(t, db.ReserveProposal(ProposalRecord{Epoch: 1, Round: 6, Hash: [32]byte{2}}))
+	require.NoError(t, db.Close())
+
+	db, err = NewBoltStorage(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	got, err = db.ReadProposalRecord()
+	require.NoError(t, err)
+	require.EqualValues(t, 6, got.Round)
+	require.EqualValues(t, 5, db.GetHighestVotedRound())
+}
+
+func TestRootSigningStoreRefusesAMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := OpenRootBoltStorage(path)
+	require.NoError(t, err)
+	require.NoError(t, db.SetHighestVotedRound(8))
+	require.NoError(t, db.Close())
+	sidecar := signingPath(path)
+	require.NoError(t, os.Rename(sidecar, sidecar+".saved"))
+	_, err = OpenRootBoltStorage(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoFileExists(t, sidecar)
+	require.NoError(t, os.Rename(sidecar+".saved", sidecar))
+
+	require.NoError(t, os.Rename(path, path+".saved"))
+	_, err = OpenRootBoltStorage(path)
+	require.ErrorContains(t, err, "no binding")
+	require.NoFileExists(t, path)
+}
+
+func TestRootSigningStoreResumesAnIncompleteAnchorTransition(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := OpenRootBoltStorage(path)
+	require.NoError(t, err)
+	vote, message := testVote(5, "root")
+	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("first epoch"), message, 4, 5)))
+	anchor := &rctypes.EpochAnchor{GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 7, StateRoot: bytes.Repeat([]byte{2}, 32)}
+	root := &ExecutedBlock{BlockData: &rctypes.BlockData{Version: 3, Epoch: 2, Round: 7, Payload: &rctypes.Payload{Version: 3}, Anchor: anchor}}
+	require.NoError(t, db.installEpochAnchorRootWithFault(root, anchor, nil, nil))
+	last, err := db.ReadLastVote()
+	require.NoError(t, err)
+	require.Equal(t, vote, last, "the process stopped before updating the signing epoch")
+	require.NoError(t, db.Close())
+
+	db, err = OpenRootBoltStorage(path)
+	require.NoError(t, err)
+	last, err = db.ReadLastVote()
+	require.NoError(t, err)
+	require.Nil(t, last)
+	require.Equal(t, anchor.Slot, db.GetHighestVotedRound())
+	statement, recorded, err := db.SignedDecision(DecisionVote, 1, 5)
+	require.NoError(t, err)
+	require.Equal(t, []byte("first epoch"), statement)
+	require.Equal(t, message, recorded)
+	// An older chain boundary cannot move the authoritative epoch back.
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketSafety).Delete(keyEpochAnchor) }))
+	require.NoError(t, db.Close())
+	_, err = OpenRootBoltStorage(path)
+	require.ErrorContains(t, err, "different epoch anchors")
+}

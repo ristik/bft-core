@@ -25,7 +25,7 @@ var (
 
 // SignerTransferred returns the destination home the store's signing state was transferred to, or zero.
 func (db BoltDB) SignerTransferred() (dest [32]byte, err error) {
-	err = db.db.View(func(tx *bbolt.Tx) error {
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {
 			return errors.New("missing root metadata bucket")
@@ -66,7 +66,7 @@ type RecordedDecision struct {
 
 // SignerPackage returns the transfer package recorded for the fenced store (nil before one was recorded).
 func (db BoltDB) SignerPackage() (pkg []byte, err error) {
-	err = db.db.View(func(tx *bbolt.Tx) error {
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
 		if raw := tx.Bucket(bucketMetadata).Get(signerPackageKey); raw != nil {
 			pkg = bytes.Clone(raw)
 		}
@@ -78,7 +78,7 @@ func (db BoltDB) SignerPackage() (pkg []byte, err error) {
 // RecordSignerPackage records the transfer package built from the fenced state, before the key is erased from the home: an interrupted
 // export resumes with exactly this package.
 func (db BoltDB) RecordSignerPackage(destination [32]byte, pkg []byte) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.signingDB().Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
 		if !bytes.Equal(meta.Get(signerTransferredKey), destination[:]) {
 			return fmt.Errorf("%w: the store is not fenced for this destination", ErrSignerTransferred)
@@ -101,7 +101,7 @@ func (db BoltDB) FenceSignerTransfer(destination [32]byte) (st SigningState, err
 	if destination == ([32]byte{}) {
 		return st, errors.New("a signer transfer needs a destination home")
 	}
-	err = db.db.Update(func(tx *bbolt.Tx) error {
+	err = db.signingDB().Update(func(tx *bbolt.Tx) error {
 		meta, safety := tx.Bucket(bucketMetadata), tx.Bucket(bucketSafety)
 		if meta == nil || safety == nil {
 			return errNoSafetyBucket
@@ -132,12 +132,15 @@ func (db BoltDB) FenceSignerTransfer(destination [32]byte) (st SigningState, err
 		}
 		return readSigningState(tx, &st)
 	})
+	if err == nil {
+		err = db.completeSigningLock(&st)
+	}
 	return st, err
 }
 
 // PeekSigningState reads the store's signing state without fencing it, so that the store can be judged before anything is changed.
 func (db BoltDB) PeekSigningState() (st SigningState, err error) {
-	err = db.db.View(func(tx *bbolt.Tx) error {
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
 		if tx.Bucket(bucketMetadata) == nil || tx.Bucket(bucketSafety) == nil {
 			return errNoSafetyBucket
 		}
@@ -149,7 +152,17 @@ func (db BoltDB) PeekSigningState() (st SigningState, err error) {
 		}
 		return err
 	})
+	if err == nil {
+		err = db.completeSigningLock(&st)
+	}
 	return st, err
+}
+
+func (db BoltDB) completeSigningLock(st *SigningState) error {
+	if db.signing == nil || len(st.HighQC) != 0 {
+		return nil
+	}
+	return db.db.View(func(tx *bbolt.Tx) error { return readHighQC(tx, st) })
 }
 
 var transferredProposalKey = []byte("custody/transferred-proposal")
