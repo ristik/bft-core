@@ -226,10 +226,11 @@ func vrSourceAtHead(head checkpointDutyHead, intents storage.VRIntents) *storage
 		return nil
 	}
 	intent, found, err := intents.Intent(q)
-	if err != nil || !found || len(intent.Request.ResultID) != 32 {
+	// The result is the verified source's, not the PoP request's: standing consent derives intents without a PoP request.
+	if err != nil || !found || intent.Result == ([32]byte{}) {
 		return nil
 	}
-	return &storage.VRSource{Result: [32]byte(intent.Request.ResultID), AnchorRound: intent.AnchorRound}
+	return &storage.VRSource{Result: intent.Result, AnchorRound: intent.AnchorRound}
 }
 
 // vrNoIntentAtHead reports that the committed head binds a view (OpenUCTime set, nothing staged) whose intent the committed evidence shows

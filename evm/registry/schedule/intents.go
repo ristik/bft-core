@@ -215,7 +215,7 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 	if err != nil {
 		return none, false, err
 	}
-	v := Derived{VRIntent: storage.VRIntent{Digest: d, AnchorRound: in.AnchorRound, AnchorUCTime: AnchorUCTime(src, state)}, Intent: in, RootEpoch: q.Epoch,
+	v := Derived{VRIntent: storage.VRIntent{Digest: d, Result: r, AnchorRound: in.AnchorRound, AnchorUCTime: AnchorUCTime(src, state)}, Intent: in, RootEpoch: q.Epoch,
 		Body: vrhandoff.BodyContext{PredecessorLink: facts.Link, Config: cfg}, ExpiresAtProgress: out.State.Output.ExpiresAtProgress}
 	if !p.Deployment.StandingConsent {
 		if req, err := PoPRequestOf(in, d, q.Epoch); err == nil {
@@ -261,9 +261,9 @@ func (p *Intents) rootContext(q storage.VRIntentQuery, state rootregistry.RootSt
 }
 
 // IntentAbsent reports that the committed query (a HandoffView or the committed opening, never a Freeze's candidate) determines that no
-// intent is derivable before any source is read: the backoff has not opened in the query's epoch, the head certifies no EVM state, VR has
-// no open output at the certified state (a verified read, cached or fetched), or the unsigned candidate is refused under the committed root
-// facts. These are the facts every root's derivation rests on, so a root that lacks R's source reaches the same answer. An unavailable read
+// intent is derivable before any source is read: the backoff has not opened in the query's epoch, the committed state designates no EVM
+// shard, VR has no open output at the certified state (a verified read, cached or fetched), or the unsigned candidate is refused under the
+// committed root facts with served preimages that hash to the proven record. These are the facts every root's derivation rests on, so a root that lacks R's source reaches the same answer. An unavailable read
 // or context, and an output whose candidate is derivable (whose intent then turns on the source), are false.
 func (p *Intents) IntentAbsent(q storage.VRIntentQuery) bool {
 	if q.Control == nil || q.Root == nil || q.Candidate != nil || p.Config == nil || p.Outputs == nil {
@@ -273,8 +273,11 @@ func (p *Intents) IntentAbsent(q storage.VRIntentQuery) bool {
 	if err != nil {
 		return false
 	}
-	if q.Backoff.Epoch != q.Epoch || !q.LatestEVMOK {
+	if q.Backoff.Epoch != q.Epoch {
 		return true
+	}
+	if !q.LatestEVMOK {
+		return q.NoEVM // only a committed state that designates no EVM shard; an ambiguous or malformed one is incomplete evidence
 	}
 	o, ok := p.Outputs.At(q.LatestEVMRoot)
 	if !ok && p.Fetch != nil && len(q.LatestEVMBlock) == 32 {
@@ -290,6 +293,12 @@ func (p *Intents) IntentAbsent(q storage.VRIntentQuery) bool {
 	}
 	if o == nil {
 		return true
+	}
+	// Absence rests only on complete, verified inputs: served preimages that do not hash to the proven record are an incomplete read. It
+	// is dropped so the next read fetches it again, and it proves nothing.
+	if err := vrhandoff.VerifyServed(*o); err != nil {
+		p.Outputs.Drop(q.LatestEVMRoot)
+		return false
 	}
 	rc, _, _, err := p.rootContext(q, state)
 	if err != nil {

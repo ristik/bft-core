@@ -114,7 +114,11 @@ type VRIntentQuery struct {
 	LatestEVMRoot  [32]byte
 	LatestEVMBlock []byte
 	LatestEVMOK    bool
-	Candidate      []byte
+	// NoEVM is set when LatestEVMOK is false because the block's committed state and configuration designate no live EVM shard at all.
+	// It is false when the selection is ambiguous or the designated shard's input record is missing or malformed: that evidence is
+	// incomplete, not absent.
+	NoEVM     bool
+	Candidate []byte
 	// Witness is the Freeze v5's witness over VR at P (LatestEVMRoot is then P's state root: the EVM is frozen since the Prepare); nil
 	// for a HandoffView and the committed opening.
 	Witness []byte
@@ -176,6 +180,8 @@ func vrRootFacts(state ShardStates, confs map[types.PartitionShardID]*types.Part
 // Freeze, the successor body derived from it and the signing bytes of the successor trust base the readiness signs.
 type VRIntent struct {
 	Digest [32]byte
+	// Result is the result of the intent's verified source (R), independent of the PoP request, which standing consent omits.
+	Result [32]byte
 	// AnchorRound is the intent's anchor round, max(source.certRootRound, attemptOpenRound): view 0 opens at that block, and a root holds
 	// the opening once that block is committed. AnchorUCTime is its committed UC time.
 	AnchorRound  uint64
@@ -877,7 +883,7 @@ func (x *BlockStore) VRQueryAt(b *ExecutedBlock) (VRIntentQuery, bool, error) {
 	}
 	latestRoot, latestBlock, latestOK := certifiedEVM(b.ShardState, confs)
 	q := VRIntentQuery{Control: b.ShardState.Control, Backoff: s.Backoff, Epoch: b.BlockData.Epoch, Round: b.GetRound(), LatestEVMRoot: latestRoot,
-		LatestEVMBlock: latestBlock, LatestEVMOK: latestOK}
+		LatestEVMBlock: latestBlock, LatestEVMOK: latestOK, NoEVM: !latestOK && designatesNoEVM(b.ShardState, confs)}
 	if svc != nil && svc.Registry != nil {
 		q.Root = vrRootFacts(b.ShardState, confs, x.orchestration, svc.Registry, b.ShardState.Control.Network, b.BlockData.Epoch, auth)
 	}
@@ -916,7 +922,7 @@ func (x *BlockStore) committedVRQueryAt(root *ExecutedBlock) (VRIntentQuery, roo
 	}
 	latestRoot, latestBlock, latestOK := certifiedEVM(root.ShardState, confs)
 	q := VRIntentQuery{Control: root.ShardState.Control, Backoff: s.Backoff, Epoch: root.BlockData.Epoch, Round: root.GetRound(), LatestEVMRoot: latestRoot,
-		LatestEVMBlock: latestBlock, LatestEVMOK: latestOK}
+		LatestEVMBlock: latestBlock, LatestEVMOK: latestOK, NoEVM: !latestOK && designatesNoEVM(root.ShardState, confs)}
 	if svc != nil && svc.Registry != nil {
 		q.Root = vrRootFacts(root.ShardState, confs, x.orchestration, svc.Registry, root.ShardState.Control.Network, root.BlockData.Epoch, auth)
 	}

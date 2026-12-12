@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
-	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 )
@@ -50,11 +49,11 @@ func (intentsOnly) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, error)
 	return storage.VRIntent{}, false, nil
 }
 
-// derivable derives an intent with a source.
+// derivable derives an intent with a source. Like a standing-consent intent it carries no PoP request: the result is the source's.
 type derivable struct{ asked *int }
 
 func (derivable) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, error) {
-	return storage.VRIntent{AnchorRound: 3230, Request: possession.PoPRequest{ResultID: bytes.Repeat([]byte{0x0c}, 32)}}, true, nil
+	return storage.VRIntent{AnchorRound: 3230, Result: [32]byte{0x0c}}, true, nil
 }
 func (d derivable) IntentAbsent(storage.VRIntentQuery) bool {
 	*d.asked++
