@@ -23,10 +23,11 @@ import (
 type anchoredRoot struct {
 	storage.BoltDB
 	crash string
+	epoch uint64 // the installed anchor's epoch; zero is epoch 1
 }
 
 func (a *anchoredRoot) ReadEpochAnchorSafety() (*drctypes.EpochAnchor, error) {
-	return &drctypes.EpochAnchor{Epoch: 1}, nil
+	return &drctypes.EpochAnchor{Epoch: max(a.epoch, 1)}, nil
 }
 
 func (a *anchoredRoot) fail(point string) error {
@@ -107,7 +108,12 @@ func (r *custodyRig) open(crash string) *SafetyModule {
 	r.t.Cleanup(r.closeDB)
 	r.root = &anchoredRoot{BoltDB: db, crash: crash}
 	// the custody signer, through the journal; its voting gate (tested on its own) is not what these tests are about
-	signer := ungatedCustodySigner{&custodySigner{journal: r.journal, admit: func() (uint64, error) { return 1, nil }}}
+	admit := func() (uint64, error) { return 1, nil }
+	if crash == "before the journal transaction" {
+		// the journal refuses inside its decision, before its one transaction: nothing of the decision is signed or written
+		admit = func() (uint64, error) { return 0, errCrash }
+	}
+	signer := ungatedCustodySigner{&custodySigner{journal: r.journal, admit: admit}}
 	r.signer = signer
 	return r.module(&custodySafetyStore{root: r.root, journal: r.journal}, signer, r.scheme2())
 }
@@ -131,8 +137,9 @@ func (r *custodyRig) seq() uint64 {
 	return h.Seq
 }
 
-// A vote costs its signatures' records and one write for its decision and marks: at most three journal transactions (a committing vote
-// signs twice), where it took five when the decision, the QC round and the lock were written in turn. A timeout costs two.
+// A vote is one journal transaction: its signatures, its decision and its marks (the voted round, the QC round and the lock certificate) are
+// committed together, with no raw-signature record for either signature of a committing vote. It took three (one per signature and one for
+// the decision and marks), and five before that. A timeout is one, where it took two.
 func TestCustodyVoteWritesItsDecisionAndMarksInOneJournalTransaction(t *testing.T) {
 	r := newCustodyRig(t)
 	m := r.open("")
@@ -141,7 +148,7 @@ func TestCustodyVoteWritesItsDecisionAndMarksInOneJournalTransaction(t *testing.
 	v, err := m.MakeVote(block, hash32(1), nil, nil)
 	require.NoError(t, err)
 	r.verifyVote(v)
-	require.LessOrEqual(t, r.seq()-before, uint64(3), "journal transactions for one vote")
+	require.Equal(t, uint64(1), r.seq()-before, "journal transactions for one committing vote")
 	marks, err := r.journal.Marks(1)
 	require.NoError(t, err)
 	require.EqualValues(t, 5, marks.Voted)
@@ -152,7 +159,7 @@ func TestCustodyVoteWritesItsDecisionAndMarksInOneJournalTransaction(t *testing.
 	tmo := abdrc.NewTimeoutMsg(&drctypes.Timeout{Epoch: 1, Round: 9, HighQc: tc.Timeout.HighQc}, "node1", tc)
 	before = r.seq()
 	require.NoError(t, m.SignTimeout(tmo, tc))
-	require.LessOrEqual(t, r.seq()-before, uint64(2), "journal transactions for one timeout")
+	require.Equal(t, uint64(1), r.seq()-before, "journal transactions for one timeout")
 	marks, err = r.journal.Marks(1)
 	require.NoError(t, err)
 	require.EqualValues(t, 9, marks.Voted)
@@ -168,9 +175,6 @@ func TestCustodyVoteCrashAtEachWriteNeverSignsAgainstTheRecord(t *testing.T) {
 		t.Run(point, func(t *testing.T) {
 			r := newCustodyRig(t)
 			m := r.open(point)
-			if point == "before the journal transaction" {
-				m.signer = &crashingSigner{Signer: m.signer, failFrom: 2}
-			}
 			_, err := m.MakeVote(r.committingBlock(5), hash32(1), nil, nil)
 			if point == "before the vote is sent" {
 				require.NoError(t, err)
@@ -213,10 +217,10 @@ func TestCustodyVoteCrashAtEachWriteNeverSignsAgainstTheRecord(t *testing.T) {
 	}
 }
 
-// A timeout's decision and voted round are durable together: after a crash at each point, the recorded timeout is what a restart sends, and
-// a timeout of an earlier round is refused.
+// A timeout's decision and voted round are durable together: before the journal transaction commits nothing is, and after a crash at each
+// later point the recorded timeout is what a restart sends, and a timeout of an earlier round is refused.
 func TestCustodyTimeoutCrashAtEachWriteReplaysTheRecord(t *testing.T) {
-	for _, point := range []string{"root decision", "root rounds", "before the timeout is sent"} {
+	for _, point := range []string{"before the journal transaction", "root decision", "root rounds", "before the timeout is sent"} {
 		t.Run(point, func(t *testing.T) {
 			r := newCustodyRig(t)
 			m := r.open(point)
@@ -232,6 +236,16 @@ func TestCustodyTimeoutCrashAtEachWriteReplaysTheRecord(t *testing.T) {
 			restarted := r.restart()
 			marks, err := r.journal.Marks(1)
 			require.NoError(t, err)
+			if point == "before the journal transaction" {
+				// nothing is durable and no mark moved: the restart signs the round's first timeout
+				require.Zero(t, marks.Voted)
+				recorded, err := restarted.RecordedTimeout(1, 8)
+				require.NoError(t, err)
+				require.Nil(t, recorded)
+				again := abdrc.NewTimeoutMsg(&drctypes.Timeout{Epoch: 1, Round: 8, HighQc: tc.Timeout.HighQc}, "node1", tc)
+				require.NoError(t, restarted.SignTimeout(again, tc))
+				return
+			}
 			require.EqualValues(t, 8, marks.Voted)
 			recorded, err := restarted.RecordedTimeout(1, 8)
 			require.NoError(t, err)

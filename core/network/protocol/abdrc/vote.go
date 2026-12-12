@@ -201,6 +201,25 @@ func (x *VoteMsg) domainBoundStatement(cfg votesig.Config) (pv, sealBytes []byte
 	return drctypes.DomainBoundStatement(cfg, x.VoteInfo, x.LedgerCommitInfo, len(x.SealSignature) != 0)
 }
 
+// VoteDecisionStatement is the statement a scheme 2 vote's signing decision records for (epoch, round): the vote preimage PV and the native
+// seal bytes (empty for a non-committing vote), and in a UTB epoch also the unsigned successor entry the vote endorses (absent when it endorses
+// none). It is what a signer records before a vote may leave, and what makes two votes of one slot the same decision.
+func VoteDecisionStatement(cfg votesig.Config, info *drctypes.RoundInfo, seal *types.UnicitySeal, unsigned []byte) ([]byte, error) {
+	pv, sealBytes, _, err := drctypes.DomainBoundStatement(cfg, info, seal, false)
+	if err != nil {
+		return nil, fmt.Errorf("vote statement: %w", err)
+	}
+	parts := [][]byte{pv, sealBytes}
+	if cfg.UTB {
+		parts = append(parts, unsigned) // the endorsed entry is part of the one recorded statement; absent is the empty string
+	}
+	statement, err := types.Cbor.Marshal(parts)
+	if err != nil {
+		return nil, fmt.Errorf("encoding vote statement: %w", err)
+	}
+	return statement, nil
+}
+
 // SignDomainBound signs a scheme 2 vote: the preimage PV, and for a committing vote also the native seal bytes, both with
 // the same key. The commit info must already carry the scheme 2 vote info hash. It marks the message as scheme 2.
 func (x *VoteMsg) SignDomainBound(signer crypto.Signer, cfg votesig.Config) error {

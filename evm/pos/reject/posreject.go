@@ -34,10 +34,16 @@ import (
 
 // Bounds. Every one of them is a cap on work or memory, never a correctness rule.
 const (
-	MaxCache               = 16  // prepared rejections retained
-	MaxNegative            = 256 // contexts remembered as "nothing to reject here"
-	MaxResolved            = 64  // results the committed root resolved
-	MaxInflight            = 2   // witnesses being collected at once
+	MaxCache       = 16  // prepared rejections retained
+	MaxNegative    = 256 // contexts remembered as "nothing to reject here"
+	MaxResolved    = 64  // results the committed root resolved
+	MaxInflight    = 2   // witnesses being collected at once
+	MaxWaiting     = 4   // contexts waiting for their certified EVM block to become visible
+	VisibilityPoll = 250 * time.Millisecond
+	// VisibilityBudget is how long one context waits for the execution client to serve the block its proofs are pinned to. A shard's
+	// certified EVM block reaches a validator's client 3.7-8.6 s after its own timestamp (ristik/bft-core#1606), so a read that starts
+	// right after the parent was added is early, not wrong: the witness is collected a few seconds later instead of failed.
+	VisibilityBudget       = 12 * time.Second
 	ProofBudget            = 5 * time.Second
 	maxRootBlocks          = 256 // state root -> block hash memory (for quiet parents)
 	maxWitnessWarnings     = 256
@@ -49,6 +55,10 @@ const (
 
 // Proofs returns the eth_getProof source for one EVM block.
 type Proofs func(blockHash [32]byte) evmstate.ProofSource
+
+// Visibility asks this root's execution client whether it can serve the proofs of one EVM block yet. nil means every certified block is
+// assumed to be servable at once (tests, and a deployment without an execution client).
+type Visibility func(ctx context.Context, blockHash [32]byte) (bool, error)
 
 // Config wires a Service.
 type Config struct {
@@ -63,6 +73,11 @@ type Config struct {
 	// VR, when set, makes the service build RejectResult v2 of a validator-registry generation over these pins (Pins and Election are
 	// then unused, and Deployment.Custody is VR's address).
 	VR *vrstate.Pins
+	// Visible reports whether this root's execution client can already answer proofs at a block (evmstate.RPCBlockVisibility). A block
+	// that is not there yet is waited for, not failed: see VisibilityBudget.
+	Visible Visibility
+	// VisibilityBudget overrides VisibilityBudget for this service (tests); zero keeps the constant.
+	VisibilityBudget time.Duration
 	// Ready, VR mode only, is the readyBitmap of an expiry (schema-v1 section 4.1: bit i, the i-th successor by ascending id, was ready):
 	// presence only, never evidence (design 3.7.4). PoaElection parks the expired output's joiners whose bit is clear. The executor does
 	// not judge it; nil gives an empty bitmap.
@@ -84,21 +99,31 @@ type witnessWarning struct {
 
 var errOpenOutputMismatch = errors.New("posreject: discovery disagrees with the certified open output")
 
+// attempt is one context's work: first waiting for its certified EVM block, then collecting the witness. The generation is what keeps a
+// cancelled attempt's cleanup from erasing the attempt that replaced it.
+type attempt struct {
+	gen    uint64
+	cancel context.CancelFunc
+	proof  bool // the wait is over and this attempt owns a proof slot
+}
+
 // Service implements storage.RejectProposer.
 type Service struct {
 	cfg Config
 	log *slog.Logger
 
-	mu       sync.Mutex
-	cache    []*entry
-	negative []storage.RejectionContext
-	inflight map[storage.RejectionContext]struct{}
-	resolved [][32]byte
-	roots    map[[32]byte][32]byte
-	rootsOrd [][32]byte
-	warnings map[witnessWarning]time.Time
-	slots    chan struct{}
-	wg       sync.WaitGroup
+	mu         sync.Mutex
+	cache      []*entry
+	negative   []storage.RejectionContext
+	resolved   [][32]byte
+	roots      map[[32]byte][32]byte
+	rootsOrd   [][32]byte
+	warnings   map[witnessWarning]time.Time
+	attempts   map[storage.RejectionContext]*attempt
+	nextGen    uint64
+	collecting int
+	slots      chan struct{}
+	wg         sync.WaitGroup
 }
 
 var _ storage.RejectProposer = (*Service)(nil)
@@ -124,8 +149,9 @@ func New(cfg Config) (*Service, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Service{cfg: cfg, log: cfg.Log.With("component", "posreject"), inflight: map[storage.RejectionContext]struct{}{},
-		roots: map[[32]byte][32]byte{}, warnings: map[witnessWarning]time.Time{}, slots: make(chan struct{}, MaxInflight)}, nil
+	return &Service{cfg: cfg, log: cfg.Log.With("component", "posreject"),
+		roots: map[[32]byte][32]byte{}, warnings: map[witnessWarning]time.Time{}, attempts: map[storage.RejectionContext]*attempt{},
+		slots: make(chan struct{}, MaxInflight)}, nil
 }
 
 // Wait waits for the collections in flight.
@@ -179,33 +205,109 @@ func (s *Service) Prepare(ctx storage.RejectionContext) {
 		}
 		return
 	}
-	defer s.mu.Unlock()
-	if _, busy := s.inflight[ctx]; busy || slices.Contains(s.negative, ctx) {
+	if _, busy := s.attempts[ctx]; busy || slices.Contains(s.negative, ctx) {
+		s.mu.Unlock()
 		return
 	}
-	select {
-	case s.slots <- struct{}{}:
-	default:
-		return // MaxInflight collections are running: a later parent tries again
+	// Only the context of the parent the next proposal names can be used (Ready matches it exactly), so a wait for an older parent is
+	// wasted work: the oldest waiter gives up its place to the newer parent. Collectors are never evicted: a proof slot is already spent on
+	// them and their contexts do not wait for anything.
+	for s.waitingLocked() >= MaxWaiting && s.evictOldestWaiterLocked() {
 	}
-	s.inflight[ctx] = struct{}{}
+	if s.waitingLocked() >= MaxWaiting {
+		s.mu.Unlock()
+		return // MaxWaiting contexts are already waiting for their block: a later parent tries again
+	}
+	s.nextGen++
+	a := &attempt{gen: s.nextGen}
+	// the wait is created here, under the lock, so that a newer parent can give up this one before its goroutine ever runs
+	vctx, vdone := context.WithTimeout(context.Background(), s.visibilityBudget())
+	a.cancel = vdone
+	s.attempts[ctx] = a
+	s.mu.Unlock()
 	s.wg.Add(1)
-	go s.collect(ctx, fetchAt)
+	go s.collect(vctx, ctx, a.gen, fetchAt)
+}
+
+// waitingLocked counts the attempts that are still waiting for their block.
+func (s *Service) waitingLocked() int {
+	n := 0
+	for _, a := range s.attempts {
+		if !a.proof {
+			n++
+		}
+	}
+	return n
+}
+
+// evictOldestWaiterLocked cancels the oldest attempt that is still waiting for its block (never one that owns a proof slot) and reports
+// whether it found one. The order is the attempt generation over the live waiters -- at most MaxWaiting of them -- so a context that stopped
+// waiting leaves nothing behind that could evict its own retry later.
+func (s *Service) evictOldestWaiterLocked() bool {
+	var oldest storage.RejectionContext
+	var gen uint64
+	found := false
+	for ctx, a := range s.attempts {
+		if a.proof || (found && a.gen >= gen) {
+			continue
+		}
+		oldest, gen, found = ctx, a.gen, true
+	}
+	if !found {
+		return false
+	}
+	s.attempts[oldest].cancel()
+	delete(s.attempts, oldest)
+	return true
 }
 
 // collect discovers the open result at the parent's EVM state and, when the witness shows it due, caches and offers the rejection. A source
 // that fails leaves nothing behind (the next Prepare of the same context tries again); a result that is not due, or no result, is remembered
 // for the context only: a newer EVM state is a new context.
-func (s *Service) collect(ctx storage.RejectionContext, fetchAt [32]byte) {
+func (s *Service) collect(vctx context.Context, ctx storage.RejectionContext, gen uint64, fetchAt [32]byte) {
 	defer s.wg.Done()
-	defer func() { <-s.slots }()
+	visible := s.awaitBlock(vctx, ctx, fetchAt)
+
+	s.mu.Lock()
+	a := s.attempts[ctx]
+	if a == nil || a.gen != gen {
+		s.mu.Unlock()
+		return // superseded: whatever replaced this attempt owns the context now, and its cleanup is not ours
+	}
+	if !visible || vctx.Err() != nil {
+		delete(s.attempts, ctx)
+		s.mu.Unlock()
+		a.cancel()
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		a.proof = true
+		s.collecting++
+	default:
+		delete(s.attempts, ctx)
+		s.mu.Unlock()
+		a.cancel()
+		return // MaxInflight collections are running: a later parent tries again
+	}
+	s.mu.Unlock()
+	defer func() {
+		<-s.slots
+		s.mu.Lock()
+		s.collecting--
+		if a2 := s.attempts[ctx]; a2 == a {
+			delete(s.attempts, ctx)
+		}
+		s.mu.Unlock()
+		a.cancel()
+	}()
+
 	cctx, cancel := context.WithTimeout(context.Background(), ProofBudget)
 	defer cancel()
 	src := s.cfg.Proofs(fetchAt)
 	prepared, negative, err := s.build(cctx, src, ctx)
 
 	s.mu.Lock()
-	delete(s.inflight, ctx)
 	switch {
 	case err != nil:
 		s.mu.Unlock()
@@ -236,10 +338,42 @@ func (s *Service) collect(ctx storage.RejectionContext, fetchAt [32]byte) {
 	s.submit(prepared)
 }
 
+// errVisibility reports a certified EVM block this root's execution client could not serve within the visibility budget.
+var errVisibility = errors.New("posreject: the certified EVM block is not visible to this root's execution client")
+
+// awaitBlock waits until this root's execution client can serve proofs at the context's block: a certified EVM block the client has not
+// imported yet is the ordinary case (#1606), and the witness is collected once it is there. It reports false only when the wait ran out or
+// was superseded, and leaves nothing behind then: a newer parent collects its own witness.
+func (s *Service) awaitBlock(ctx context.Context, rc storage.RejectionContext, block [32]byte) bool {
+	if s.cfg.Visible == nil || s.cfg.VisibilityBudget < 0 {
+		return true
+	}
+	waited := false
+	for {
+		ok, err := s.cfg.Visible(ctx, block)
+		if ok {
+			if waited {
+				s.log.Info("the certified EVM block became visible to this root's execution client; collecting its witness now",
+					"block", fmt.Sprintf("%x", block), "stateRoot", fmt.Sprintf("%x", rc.Parent.StateRoot))
+			}
+			return true
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			s.warnWitnessFailure([32]byte{}, errors.Join(errVisibility, err, fmt.Errorf("block %x of the parent %x", block, rc.Parent.StateRoot)))
+			return false
+		case <-time.After(VisibilityPoll):
+		}
+	}
+}
+
 func witnessFailureClass(id [32]byte, err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
+	case errors.Is(err, errVisibility):
+		return "visibility"
 	case errors.Is(err, vrstate.ErrPins):
 		return "pins"
 	case errors.Is(err, errOpenOutputMismatch):
@@ -279,6 +413,14 @@ func (s *Service) warnWitnessFailure(id [32]byte, err error) {
 		result = fmt.Sprintf("%x", id)
 	}
 	s.log.Warn("rejection witness not collected; retried at a later parent", "result", result, "class", key.class, "error", err)
+}
+
+// visibilityBudget is how long this service waits for a certified block to become visible: the constant, or the tests' override.
+func (s *Service) visibilityBudget() time.Duration {
+	if s.cfg.VisibilityBudget > 0 {
+		return s.cfg.VisibilityBudget
+	}
+	return VisibilityBudget
 }
 
 func (s *Service) build(ctx context.Context, src evmstate.ProofSource, rc storage.RejectionContext) (storage.PreparedRejection, bool, error) {

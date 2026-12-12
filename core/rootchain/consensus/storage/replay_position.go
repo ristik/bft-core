@@ -36,6 +36,7 @@ type CheckpointReplayGap struct {
 	Last       uint64   // the round the most recent jump stood at, so a repeated install counts once
 	BelowEpoch uint64   // the epoch Below was committed in, so a retry can name the range's start; zero for a record written before it
 	RoundEpoch uint64   // the epoch the highest installed round belongs to, so coverage of the range can be read across an epoch boundary
+	LastEpoch  uint64   // the epoch Last belongs to; zero for a record written before it
 }
 
 // top is the gap's highest owed position. A record written before it named that round's epoch has both ends in the epoch it started in.
@@ -50,20 +51,36 @@ func (g *CheckpointReplayGap) top() (epoch, round uint64) {
 // stood at. Installing the round immediately above Below is contiguous progress and changes nothing; once a gap is recorded a later adjacent
 // install does not clear it, and the first unexecuted round is the one that stays named. The bolt store and a store that keeps no record both
 // use this, so a report does not depend on where the store lives.
+//
+// The record's ends are positions, compared by (epoch, round): the rounds of two epochs are not ordered (an old epoch's sealed end can lie at or
+// past the next epoch's anchor round), so a later install's head in a later epoch can have a lower round than the gap's top and still be above
+// it. An epoch the caller could not read (zero) is the other end's, as it was before records named epochs.
 func MergeCheckpointReplayGap(prior *CheckpointReplayGap, belowEpoch, below, roundEpoch, round uint64) *CheckpointReplayGap {
-	if round <= below+1 {
+	fromEpoch, toEpoch := belowEpoch, roundEpoch
+	if fromEpoch == 0 {
+		fromEpoch = toEpoch
+	}
+	if toEpoch == 0 {
+		toEpoch = fromEpoch
+	}
+	if !posBefore(fromEpoch, below+1, toEpoch, round) {
 		return prior
 	}
 	if prior == nil {
-		return &CheckpointReplayGap{Below: below, Round: round, Gaps: 1, Last: below, BelowEpoch: belowEpoch, RoundEpoch: roundEpoch}
+		return &CheckpointReplayGap{Below: below, Round: round, Gaps: 1, Last: below, BelowEpoch: belowEpoch, RoundEpoch: roundEpoch,
+			LastEpoch: belowEpoch}
 	}
-	if prior.Last == below && prior.Round >= round {
+	topEpoch, top := prior.top()
+	if roundEpoch == 0 {
+		roundEpoch = topEpoch
+	}
+	if prior.Last == below && (prior.LastEpoch == 0 || prior.LastEpoch == belowEpoch) && !posBefore(topEpoch, top, roundEpoch, round) {
 		return prior
 	}
-	merged := &CheckpointReplayGap{Below: prior.Below, Round: max(prior.Round, round), Gaps: prior.Gaps + 1, Last: below,
-		BelowEpoch: prior.BelowEpoch, RoundEpoch: prior.RoundEpoch}
-	if round > prior.Round {
-		merged.RoundEpoch = roundEpoch
+	merged := &CheckpointReplayGap{Below: prior.Below, Round: prior.Round, Gaps: prior.Gaps + 1, Last: below, BelowEpoch: prior.BelowEpoch,
+		RoundEpoch: prior.RoundEpoch, LastEpoch: belowEpoch}
+	if posBefore(topEpoch, top, roundEpoch, round) {
+		merged.Round, merged.RoundEpoch = round, roundEpoch
 	}
 	return merged
 }
@@ -75,6 +92,19 @@ func decodeReplayGap(raw []byte) (*CheckpointReplayGap, error) {
 	var gap CheckpointReplayGap
 	if err := types.Cbor.Unmarshal(raw, &gap); err == nil {
 		return &gap, nil
+	}
+	var six struct {
+		_          struct{} `cbor:",toarray"`
+		Below      uint64
+		Round      uint64
+		Gaps       uint64
+		Last       uint64
+		BelowEpoch uint64
+		RoundEpoch uint64
+	}
+	if err := types.Cbor.Unmarshal(raw, &six); err == nil {
+		return &CheckpointReplayGap{Below: six.Below, Round: six.Round, Gaps: six.Gaps, Last: six.Last, BelowEpoch: six.BelowEpoch,
+			RoundEpoch: six.RoundEpoch}, nil
 	}
 	var five struct {
 		_          struct{} `cbor:",toarray"`
@@ -151,7 +181,11 @@ func mergeReplayGapTx(tx *bbolt.Tx, belowEpoch, below, round uint64) error {
 }
 
 func mergeReplayGapTxResult(tx *bbolt.Tx, belowEpoch, below, round uint64) (*CheckpointReplayGap, error) {
-	if round <= below+1 {
+	// A recovery installs a head of the epoch the store stands in (an epoch changes only with an anchor install, which owes through
+	// oweAnchorTx), so the round and Below are of one epoch here, and the round alone says whether the install was adjacent. Should a head of
+	// another epoch ever arrive here, it is not called adjacent by its round: the merge compares the positions and owes the range.
+	roundEpoch := rootBlockEpochTx(tx, round)
+	if round <= below+1 && (belowEpoch == 0 || roundEpoch == 0 || belowEpoch == roundEpoch) {
 		return nil, nil
 	}
 	if replayGapFault != nil {
@@ -173,7 +207,7 @@ func mergeReplayGapTxResult(tx *bbolt.Tx, belowEpoch, below, round uint64) (*Che
 	}
 	// belowEpoch is the epoch the store stood in when it jumped, read from the head at Below before the install pruned it: a retry can only
 	// name the range's start with it. roundEpoch is the epoch of the head the jump installed, which the transaction has just written.
-	gap := MergeCheckpointReplayGap(prior, belowEpoch, below, rootBlockEpochTx(tx, round), round)
+	gap := MergeCheckpointReplayGap(prior, belowEpoch, below, roundEpoch, round)
 	if gap == nil {
 		return nil, nil
 	}
@@ -298,7 +332,8 @@ func oweAnchorTx(tx *bbolt.Tx, owed *AnchorOwed, first bool, anchorEpoch uint64)
 	if b == nil {
 		return errNoSafetyBucket
 	}
-	gap := &CheckpointReplayGap{Below: owed.Below, Round: owed.Sealed, Gaps: 1, Last: owed.Below, BelowEpoch: owed.BelowEpoch, RoundEpoch: owed.Epoch}
+	gap := &CheckpointReplayGap{Below: owed.Below, Round: owed.Sealed, Gaps: 1, Last: owed.Below, BelowEpoch: owed.BelowEpoch, RoundEpoch: owed.Epoch,
+		LastEpoch: owed.BelowEpoch}
 	if raw := b.Get(replayPositionKey); raw != nil {
 		prior, err := decodeReplayGap(raw)
 		if err != nil {
@@ -309,7 +344,7 @@ func oweAnchorTx(tx *bbolt.Tx, owed *AnchorOwed, first bool, anchorEpoch uint64)
 				return errors.New("replay gap count overflow")
 			}
 			gap = &CheckpointReplayGap{Below: prior.Below, Round: prior.Round, Gaps: prior.Gaps + 1, Last: owed.Below, BelowEpoch: prior.BelowEpoch,
-				RoundEpoch: prior.RoundEpoch}
+				RoundEpoch: prior.RoundEpoch, LastEpoch: owed.BelowEpoch}
 			if epoch, round := prior.top(); epoch < owed.Epoch || epoch == owed.Epoch && round < owed.Sealed {
 				gap.Round, gap.RoundEpoch = owed.Sealed, owed.Epoch
 			}

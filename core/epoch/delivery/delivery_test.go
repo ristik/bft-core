@@ -1,9 +1,12 @@
 package q3delivery
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
+	"strconv"
 	"testing"
 	"time"
 
@@ -192,4 +195,42 @@ func TestACancelledRequestEndsAtOnce(t *testing.T) {
 	_, err := Request(ctx, client, server.ID(), 2)
 	require.Error(t, err)
 	require.Less(t, time.Since(started), 3*time.Second, "not the %s request deadline", requestDeadline)
+}
+
+// A refusal must leave a trace on the serving side: the requester only ever sees the protocol's constant answer, so without this the
+// field cannot tell "not yet" from "never" (ristik/bft-core#1611).
+func TestARefusalLogsTheProviderErrorWithEpochAndRequester(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{})
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	providerErr := errors.New("the old tip of this root no longer holds the handoff")
+	s, err := NewServer(&fakeProvider{err: providerErr})
+	require.NoError(t, err)
+
+	cr, sw := io.Pipe()
+	sr, cw := io.Pipe()
+	requester := peer.ID("12D3KooWTestRequester")
+	done := make(chan error, 1)
+	go func() {
+		done <- s.WithLogger(log).serveFor(context.Background(), struct {
+			io.Reader
+			io.Writer
+		}{sr, sw}, requester)
+		_ = sw.Close()
+	}()
+	_, err = exchange(struct {
+		io.Reader
+		io.Writer
+	}{cr, cw}, f.Claim.Epoch)
+	_ = cw.Close()
+	<-done
+
+	require.ErrorIs(t, err, ErrBundle)
+	require.Contains(t, err.Error(), "activation unavailable", "the requester's answer stays the constant one")
+	line := buf.String()
+	require.Contains(t, line, `"level":"WARN"`)
+	require.Contains(t, line, "no activation bundle of the epoch to serve")
+	require.Contains(t, line, `"epoch":`+strconv.FormatUint(f.Claim.Epoch, 10))
+	require.Contains(t, line, `"requester":"`+requester.String()+`"`)
+	require.Contains(t, line, providerErr.Error(), "the provider's own reason is what the field needs")
 }

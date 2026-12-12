@@ -56,15 +56,21 @@ func (s *racedInTurn) RecordSignedDecision(kind storage.DecisionKind, epoch, rou
 	return s.DecisionStorage.RecordSignedDecision(kind, epoch, round, statement, message)
 }
 
-// racedMarked is the custody store: the journal's one transaction first, then the root store's half.
+// racedMarked is the custody store: the journal's one-transaction decision, then the root store's half. The race runs the first call before
+// the second takes the store's mutex.
 type racedMarked struct {
 	*custodySafetyStore
 	race *recordRace
 }
 
-func (s *racedMarked) RecordSignedDecisionMarked(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) ([]byte, error) {
+func (s *racedMarked) decideVote(check func() error, admit signerjournal.Admit, in signerjournal.VoteInput) ([]byte, error) {
 	s.race.before()
-	return s.custodySafetyStore.RecordSignedDecisionMarked(kind, epoch, round, statement, message, marks)
+	return s.custodySafetyStore.decideVote(check, admit, in)
+}
+
+func (s *racedMarked) decideTimeout(check func() error, admit signerjournal.Admit, in signerjournal.TimeoutInput) ([]byte, error) {
+	s.race.before()
+	return s.custodySafetyStore.decideTimeout(check, admit, in)
 }
 
 // raceStore is one store kind under test: the store both callers share, the second caller's view of it with the race, and what it recorded.
@@ -187,7 +193,8 @@ func TestTheSecondCallerOfASameStatementTimeoutReleasesTheRecordedTimeout(t *tes
 // The custody store hands the root store the journal's message. The first caller commits the journal's decision and then fails before the
 // root store's transaction (the one-shot "root decision" crash): its message is the journal's and nothing of it is in the root store, and it
 // released nothing. The second caller, with a different attachment, gets the journal's message back and must give that one to the root store
-// and release it. Given its own message, the root store would record the second caller's attachment as the decision.
+// and release it. Given its own message, the root store would record the second caller's attachment as the decision. A second vote is
+// refused instead: the custody store checks the vote rule under its mutex, after the first call's journal commit.
 func TestTheCustodyStoreReleasesTheJournalsRecordedMessage(t *testing.T) {
 	t.Run("vote", func(t *testing.T) {
 		r := newCustodyRig(t)
@@ -200,13 +207,18 @@ func TestTheCustodyStoreReleasesTheJournalsRecordedMessage(t *testing.T) {
 			require.Nil(t, v, "and it releases nothing")
 			r.requireOnlyTheJournalHolds(storage.DecisionVote, 1, 5)
 		}}
+		// The custody store checks the vote rule under its mutex, after the first call's journal commit: the second call sees the round voted
+		// and is refused before it signs. Nothing but the journal's vote can leave, and a retry finds that one (the existing-decision path).
 		second, err := r.module(&racedMarked{custodySafetyStore: store, race: race}, r.signer, r.scheme2()).MakeVote(block, hash32(1), otherQC(block.Qc), nil)
-		require.NoError(t, err)
+		require.ErrorIs(t, err, ErrNotSafeToVote)
+		require.Nil(t, second)
 		require.True(t, race.fired)
-		journal := r.requireRecorded(storage.DecisionVote, 1, 5, mustMarshal(t, second))
-		var winner abdrc.VoteMsg
-		require.NoError(t, types.Cbor.Unmarshal(journal, &winner))
-		require.Equal(t, block.Qc, winner.HighQc, "the journal's vote is the first caller's")
+		retried, err := r.module(store, r.signer, r.scheme2()).MakeVote(block, hash32(1), otherQC(block.Qc), nil)
+		require.NoError(t, err)
+		_, journal, err := r.journal.SignedDecision(signerjournal.DecisionVote, 1, 5)
+		require.NoError(t, err)
+		require.Equal(t, journal, mustMarshal(t, retried), "a retry releases the journal's vote, byte for byte")
+		require.Equal(t, block.Qc, retried.HighQc, "the first caller's")
 	})
 	t.Run("timeout", func(t *testing.T) {
 		r := newCustodyRig(t)

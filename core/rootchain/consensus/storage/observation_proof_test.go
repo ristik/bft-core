@@ -180,7 +180,7 @@ func TestAnUnprovedReplayRangeKeepsTheVRDutyBackfilling(t *testing.T) {
 	require.NoError(t, err)
 	status := VRDuty(vr, &VRObservation{ProofGap: read})
 	require.Equal(t, DutyBackfilling, status.State)
-	require.Equal(t, &DutyRange{From: 7, To: 9}, status.Missing)
+	require.Equal(t, &DutyRange{FromEpoch: 1, From: 7, ToEpoch: 1, To: 9}, status.Missing)
 	require.Contains(t, status.Detail, "not proved")
 	require.Nil(t, (&BlockStore{}).ReplayProofGap())
 }

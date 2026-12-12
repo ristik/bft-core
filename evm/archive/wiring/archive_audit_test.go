@@ -19,23 +19,31 @@ import (
 )
 
 func TestArchiveAuditBatchesVerifiedReadback(t *testing.T) {
+	const records = 12
 	ctx := t.Context()
-	x := newTwoOfThree(t, 12, [3]bool{true, true, true}, [3]bool{})
-	require.NoError(t, x.worker.Advance(ctx, 12))
+	x := newTwoOfThree(t, records, [3]bool{true, true, true}, [3]bool{})
+	require.NoError(t, x.worker.Advance(ctx, records))
 	r := x.worker.replicaReader()
-	var exchanges atomic.Int64
-	r.host = latencyHost{EvidenceHost: x.sender, rtt: 20 * time.Millisecond, exchanges: &exchanges}
-	singleStart := time.Now()
-	require.NoError(t, x.worker.audit(ctx, r, nil))
-	singleTime, singleCount := time.Since(singleStart), exchanges.Swap(0)
-	batchStart := time.Now()
-	require.NoError(t, x.worker.audit(ctx, r, new(ReadBackCache)))
-	batchTime, batchCount := time.Since(batchStart), exchanges.Load()
-	// Each height needs two exact reads. The third may open before cancellation,
-	// and a canceled read can be checked once during the optional phase.
-	require.GreaterOrEqual(t, singleCount, int64(24))
-	require.LessOrEqual(t, singleCount, int64(48))
-	require.EqualValues(t, 6, batchCount)
+	// Retained holders can verify copies without becoming repair targets.
+	r.retained, r.replicas = r.replicas, nil
+	state := configuredprogress.ArchiveAuditProgress{End: records}
+	measure := func(cache *ReadBackCache) (time.Duration, int64) {
+		var exchanges atomic.Int64
+		r.host = latencyHost{EvidenceHost: x.sender, rtt: 20 * time.Millisecond, exchanges: &exchanges}
+		start := time.Now()
+		checked, _, err := x.worker.auditRecords(ctx, r, cache, state)
+		elapsed := time.Since(start)
+		require.NoError(t, err)
+		require.EqualValues(t, records, checked)
+		return elapsed, exchanges.Load()
+	}
+	singleTime, singleCount := measure(nil)
+	batchTime, batchCount := measure(new(ReadBackCache))
+	// Each height needs two exact reads and can start one more before cancellation.
+	// Each batch needs one chain read from each holder.
+	require.GreaterOrEqual(t, singleCount, int64(records*replicaCopies))
+	require.LessOrEqual(t, singleCount, int64(records*len(r.retained)))
+	require.EqualValues(t, ((records+archiveAuditBatch-1)/archiveAuditBatch)*len(r.retained), batchCount)
 	t.Logf("12 records at 20 ms RTT: single reads %s (%d exchanges), batches %s (%d exchanges)", singleTime, singleCount, batchTime, batchCount)
 }
 
@@ -121,17 +129,30 @@ func TestArchiveAuditOneRecordProgressesWithStalledAcknowledger(t *testing.T) {
 }
 
 func TestArchiveAuditAllowsSlowerHealthyReplicas(t *testing.T) {
+	ctx := t.Context()
 	x := newTwoOfThree(t, 1, [3]bool{true, true, true}, [3]bool{})
-	require.NoError(t, x.worker.Advance(t.Context(), 1))
+	require.NoError(t, x.worker.Advance(ctx, 1))
+	anchor := x.anchor(t)
 	r := x.worker.replicaReader()
-	r.host = latencyHost{EvidenceHost: x.sender, rtt: 80 * time.Millisecond}
-	forget(t, x.local, x.anchor(t).Subject)
-	ctx, cancel := context.WithTimeout(t.Context(), archiveAuditBudget)
-	defer cancel()
-	require.NoError(t, x.worker.audit(ctx, r, new(ReadBackCache)))
-	status, err := x.worker.archiveAuditStatus(t.Context(), time.Now())
+	// An exact read takes two RTTs. Healthy replies arrive outside the ordinary pass budget.
+	r.host = latencyHost{EvidenceHost: x.sender, rtt: 300 * time.Millisecond}
+	forget(t, x.local, anchor.Subject)
+	var log bytes.Buffer
+	x.worker.Log = slog.New(slog.NewTextHandler(&log, nil))
+	x.worker.runAudit(ctx, r)
+	require.EqualValues(t, 1, x.worker.auditRetryHeight)
+	require.Contains(t, log.String(), "context deadline exceeded")
+	require.NotContains(t, log.String(), "frontier: record unavailable")
+	status, err := x.worker.archiveAuditStatus(ctx, time.Now())
 	require.NoError(t, err)
-	require.NotNil(t, status.OldestUncheckedAgeSeconds, "both necessary readbacks fit in the pass even with the two RTTs per exchange")
+	require.Nil(t, status.OldestUncheckedAgeSeconds, "a timed-out read does not verify a copy")
+
+	x.worker.runAudit(ctx, r)
+	status, err = x.worker.archiveAuditStatus(ctx, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, status.OldestUncheckedAgeSeconds, "the dedicated retry verified both exact copies")
+	_, err = x.local.GetExact(anchor.Subject, anchor.Acks[0].ManifestDigest)
+	require.NoError(t, err, "the audit recovered the certified local copy")
 }
 
 func TestArchiveAuditRepairsMissingCopyWithStalledReplica(t *testing.T) {

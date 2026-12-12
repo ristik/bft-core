@@ -304,6 +304,12 @@ func NewConsensusManager(
 	if optional.RecoveryProfile2 && optional.RecoveryHistory == nil {
 		return nil, errors.New("profile 2 recovery requires verified trust history")
 	}
+	// a store an older binary replayed into or started from a checkpoint is refused before anything reads it: nothing migrates it
+	if format, ok := rcDB.(interface{ CheckReplayFormat() error }); ok {
+		if err := format.CheckReplayFormat(); err != nil {
+			return nil, err
+		}
+	}
 	var checkpointEntry [32]byte
 	if marked, ok := rcDB.(interface{ CheckpointFollowerEntry() ([32]byte, error) }); ok {
 		checkpointEntry, err = marked.CheckpointFollowerEntry()

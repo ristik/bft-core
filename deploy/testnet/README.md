@@ -309,7 +309,13 @@ sudo -E python3 deploy/testnet/generate.py --out /srv/testnet/tn-NEXT ... \
 ```
 
 `tn-public-20261126` predates the list, so its signed history is the whole
-inventory. Use the `ubft` built from the pinned source: the release's own
+inventory.
+
+The Compose project of a generation is its directory's basename (`-p` on every
+call), so the generator refuses a `tn-public*` output name unless it is passed
+`--public-project-name`: only the published testnet's own regeneration may
+select the public project, and never by accident from a copied command line.
+An output inside another generation is refused too. Use the `ubft` built from the pinned source: the release's own
 `ubft` predates `--url` and `--keys-out`. Keep `prior-utb.cbor` and
 `prior-utb-keys.json` with the new generation's evidence.
 
