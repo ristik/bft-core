@@ -16,20 +16,49 @@ class ImagePullTest(unittest.TestCase):
     def setUp(self):
         self.run = Mock()
         self.sleep = Mock()
+        self.monotonic = Mock(return_value=0)
         logger = patch('ci_images.sys.stderr', new_callable=io.StringIO)
         logger.start()
         self.addCleanup(logger.stop)
         self.failed = subprocess.CalledProcessError(1, ['docker', 'pull'])
-        self.timed_out = subprocess.TimeoutExpired(['docker', 'pull'], 12)
+        self.timed_out = subprocess.TimeoutExpired(['docker', 'pull'], 300)
 
     def pull(self, image):
-        return pull_pinned_image(image, run=self.run, sleep=self.sleep)
+        return pull_pinned_image(image, run=self.run, sleep=self.sleep, monotonic=self.monotonic)
 
     def pulled_refs(self):
         for invocation in self.run.call_args_list:
             self.assertEqual(invocation.args[0][:2], ['docker', 'pull'])
-            self.assertEqual(invocation.kwargs, {'check': True, 'timeout': 12})
+            self.assertEqual(invocation.kwargs, {'check': True, 'timeout': 300})
         return [invocation.args[0][2] for invocation in self.run.call_args_list]
+
+    def test_slow_successful_pull_is_accepted_on_the_first_attempt(self):
+        image = f'golang:1.27.4-alpine@{DIGEST}'
+
+        def slow_pull(command, *, check, timeout):
+            duration = 75
+            self.monotonic.return_value += min(duration, timeout)
+            if duration > timeout:
+                raise subprocess.TimeoutExpired(command, timeout)
+            return subprocess.CompletedProcess(command, 0)
+
+        self.run.side_effect = slow_pull
+        self.assertEqual(self.pull(image), image)
+        self.assertEqual(self.monotonic(), 75)
+        self.assertEqual(self.pulled_refs(), [image])
+        self.sleep.assert_not_called()
+
+    def test_spent_primary_budget_leaves_a_full_budget_for_the_mirror(self):
+        def pull(command, *, check, timeout):
+            if command[-1] == PROMETHEUS:
+                self.monotonic.return_value += timeout
+                raise subprocess.TimeoutExpired(command, timeout)
+            return subprocess.CompletedProcess(command, 0)
+
+        self.run.side_effect = pull
+        self.assertEqual(self.pull(PROMETHEUS), PROMETHEUS_MIRROR)
+        self.assertEqual(self.pulled_refs(), [PROMETHEUS, PROMETHEUS_MIRROR])
+        self.sleep.assert_not_called()
 
     def test_primary_retry(self):
         self.run.side_effect = [self.failed, self.timed_out, None]

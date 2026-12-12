@@ -14,10 +14,11 @@ DOCKER_HUB_PIN = re.compile(
     r'(?::[\w.-]+)?@(sha256:[0-9a-f]{64})'
 )
 PULL_DELAYS = (0, 2, 4, 8)
-PULL_TIMEOUT = 12
+# Each registry gets this much time in total, including retry delays.
+PULL_TIMEOUT = 300
 
 
-def pull_pinned_image(image, *, run=subprocess.run, sleep=time.sleep):
+def pull_pinned_image(image, *, run=subprocess.run, sleep=time.sleep, monotonic=time.monotonic):
     """Pull a Docker Hub pin and return the exact reference available to Docker."""
     match = DOCKER_HUB_PIN.fullmatch(image)
     if not match:
@@ -29,11 +30,17 @@ def pull_pinned_image(image, *, run=subprocess.run, sleep=time.sleep):
 
     last_error = None
     for ref in (image, mirror):
+        deadline = monotonic() + PULL_TIMEOUT
         for attempt, delay in enumerate(PULL_DELAYS, start=1):
+            if deadline - monotonic() <= delay:
+                break
             if delay:
                 sleep(delay)
+            timeout = deadline - monotonic()
+            if timeout <= 0:
+                break
             try:
-                run(['docker', 'pull', ref], check=True, timeout=PULL_TIMEOUT)
+                run(['docker', 'pull', ref], check=True, timeout=timeout)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
                 last_error = exc
                 print(f'Pull {attempt}/{len(PULL_DELAYS)} failed for {ref}: {exc}', file=sys.stderr)
