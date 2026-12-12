@@ -1203,9 +1203,20 @@ func TestCheckpointFollowerReconstructsAGapAcrossAnEpochSwitch(t *testing.T) {
 	duty := vrDutyOf(t, run.follower.cm)
 	require.Equal(t, storage.DutyBackfilling, duty.State, "the gap across the switch keeps the duty outstanding: %s", duty.Detail)
 
+	// The anchor itself leaves replay work. Keep state responses blocked until a source has committed past the anchor, and keep accepting
+	// responses until replay actually reaches the successor epoch's ordinary blocks.
+	run.blocked.Store(true)
+	require.Eventually(t, func() bool {
+		epoch, round := c.roots[0].cm.blockStore().CommittedPosition()
+		return epoch == 3 && round >= crossing.anchor+6
+	}, 30*time.Second, 20*time.Millisecond, "the chain commits ordinary blocks past epoch 3's anchor")
 	run.follower.cm.SetSuffixSources(suffixClusterSource{roots: c.roots[1:]})
-	run.letTheChainRunPast(t, 6)
-	run.holdTheHead(t)
+	run.blocked.Store(false)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.ReplayedEpoch == 3 && st.Backfill.Replayed > crossing.anchor
+	}, 2*backfillRetryMax+30*time.Second, 20*time.Millisecond, "a successor block past the anchor is reconstructed")
+	run.blocked.Store(true)
 	require.Eventually(t, func() bool {
 		st := run.follower.cm.CheckpointStatus()
 		return st.Backfill != nil && st.Backfill.Complete() && vrDutyOf(t, run.follower.cm).State == storage.DutyReconstructed
@@ -1213,7 +1224,8 @@ func TestCheckpointFollowerReconstructsAGapAcrossAnEpochSwitch(t *testing.T) {
 
 	st := run.follower.cm.CheckpointStatus()
 	require.EqualValues(t, 3, st.Epoch)
-	require.Equal(t, run.jumpedFrom(t)+1, st.Backfill.From, "the range starts in epoch 2, at the round after the last block the follower executed")
+	below := run.jumpedFrom(t)
+	require.Equal(t, below+1, st.Backfill.From, "the range starts in epoch 2, at the round after the last block the follower executed")
 	require.Greater(t, st.Backfill.To, crossing.anchor, "and ends in epoch 3")
 	require.Empty(t, st.BackfillAttempt)
 	require.Nil(t, vrDutyOf(t, run.follower.cm).Missing)
@@ -1222,7 +1234,7 @@ func TestCheckpointFollowerReconstructsAGapAcrossAnEpochSwitch(t *testing.T) {
 	replay, err := store.SuffixReplay()
 	require.NoError(t, err)
 	require.EqualValues(t, 2, replay.BelowEpoch)
-	require.Equal(t, run.h, replay.Below)
+	require.Equal(t, below, replay.Below)
 	require.EqualValues(t, 3, replay.ToEpoch)
 	require.Nil(t, replay.Pending)
 	tail := storage.UnverifiedReplay{FromEpoch: 2, FromRound: crossing.sealed + 1, ToEpoch: 2, ToRound: crossing.anchor}
@@ -1230,10 +1242,10 @@ func TestCheckpointFollowerReconstructsAGapAcrossAnEpochSwitch(t *testing.T) {
 	require.Contains(t, st.Replay.FrozenTails, tail, "and it is frozen: the observer consumed S_2")
 
 	// Epoch 2's part is the committed chain from the gap to exactly S_2, and epoch 3's starts at the child of its anchor.
-	old, err := store.ObservationHistory(2, run.h+1, 2, crossing.anchor, storage.MaxReplayInputs)
+	old, err := store.ObservationHistory(2, below+1, 2, crossing.anchor, storage.MaxReplayInputs)
 	require.NoError(t, err)
 	require.NotEmpty(t, old)
-	require.Equal(t, run.h, old[0].ParentRound)
+	require.Equal(t, below, old[0].ParentRound)
 	sealedAt := slices.IndexFunc(old, func(o storage.ObservationInput) bool { return o.RootRound == crossing.sealed })
 	require.GreaterOrEqual(t, sealedAt, 0, "S_2 is in the observer's history")
 	for i := 1; i <= sealedAt; i++ {
