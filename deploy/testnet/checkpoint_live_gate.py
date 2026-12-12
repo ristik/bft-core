@@ -587,6 +587,17 @@ class LiveGate:
         return json.loads(done.stdout)
 
     # --- the archive of the newest boundary -----------------------------------------------------------------------------------------------
+    def fetch_boundary_shard_config(self, epoch, raw):
+        # A root handoff and a shard reconfiguration advance different epochs.
+        # The archive build checks the fetched configuration against the snapshot's hash.
+        query = json.loads(self.tool(self.r.checkpoint_evidence, 'shard-config', '--epoch', epoch, '--raw', raw))
+        shard_epoch = query['epoch']
+        content = self.r.wait(f'root 1 serves the frozen EVM shard configuration at shard epoch {shard_epoch}',
+                              lambda: self.rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', self.rec.root_rpc,
+                                                     '--partition', str(query['partition']), '--shard', query['shard'], '--epoch', str(shard_epoch)),
+                              ENVELOPE_SECONDS, every=2)
+        (raw / f'shard-conf-{shard_epoch}.json').write_bytes(content)
+
     def archive(self, boundary='fresh'):
         """Assemble a boundary's archive with the operator commands of docs/operations/root-checkpoint-start.md; returns
         (epoch, entry id, entry file names). `boundary` picks which epoch's boundary (BOUNDARY_MODES): the length of the replacement's first
@@ -620,25 +631,7 @@ class LiveGate:
                     if time.monotonic() > deadline:
                         raise RuntimeError(f'the proof envelope of epoch {e} is not available after {ENVELOPE_SECONDS} s: {e_}') from e_
                     time.sleep(5)
-        confs = 0
-        for n in range(0, 12):
-            # one deadline per epoch (a shared one starved the later epochs), the bytes reset each round so a failed fetch can never be written
-            # under the next epoch's name, and only a successful fetch counted
-            content, deadline = None, time.monotonic() + ENVELOPE_SECONDS
-            while True:
-                try:
-                    content = self.rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', self.rec.root_rpc, '--epoch', str(n))
-                    break
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e_:
-                    if time.monotonic() > deadline:
-                        r.say(f'  shard-conf {n}: not served in {ENVELOPE_SECONDS} s: {e_}')
-                        break
-                    time.sleep(2)
-            if content is None or not content:
-                continue   # the retries ran out for this epoch: the expectation below names the count that was served
-            (raw / f'shard-conf-{n}.json').write_bytes(content)
-            confs += 1
-        r.expect(confs >= 1, 'root 1 served its shard configurations', str(confs))
+        self.fetch_boundary_shard_config(epoch, raw)
         # the signed history from a copy of root 1's entry store (a running root holds the file)
         store = self.ev / 'utb-entries.db'
         shutil.copyfile(self.gen / 'validator1/root/utb-entries.db', store)

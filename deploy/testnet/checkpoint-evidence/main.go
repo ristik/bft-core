@@ -5,6 +5,7 @@
 // recovery candidate out of the bundles. Nothing here is consensus and nothing is written outside --out. Subcommands:
 //
 //	split          --bundle FILE --out DIR                 the entries of a UTB history bundle, e01.cbor, e02.cbor, ...
+//	shard-config   --epoch E --raw DIR                    the frozen EVM shard's configuration query (JSON)
 //	build          --epoch E --raw DIR --entries DIR --out DIR --rpc URL
 //	               the descriptor, body, commit proof, shard configuration, input record, paths, header and entry of epoch E's handoff;
 //	               it refuses when the descriptor from the library or from the independent CBOR writer differs from the entry's StateHash,
@@ -82,7 +83,7 @@ func ct(s string) []byte { return append(head(3, uint64(len(s))), s...) }
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: checkpoint-evidence split|build|recovery-facts ...")
+		die("usage: checkpoint-evidence split|shard-config|build|recovery-facts ...")
 	}
 	args := os.Args[2:]
 	switch os.Args[1] {
@@ -91,6 +92,14 @@ func main() {
 		bundle, out := fs.String("bundle", "", "the UTB history bundle"), fs.String("out", "", "the directory of entries")
 		_ = fs.Parse(args)
 		split(*bundle, *out)
+	case "shard-config":
+		fs := flag.NewFlagSet("shard-config", flag.ExitOnError)
+		epoch, raw := fs.Uint64("epoch", 0, "the root epoch the handoff activates"), fs.String("raw", "", "")
+		_ = fs.Parse(args)
+		bundle, _, _, _, _ := readBundle(*raw, *epoch)
+		query, err := frozenEVMShardConfig(bundle.Snapshot)
+		must(err, "locate the frozen EVM shard configuration")
+		must(json.NewEncoder(os.Stdout).Encode(query), "write shard configuration query")
 	case "build":
 		fs := flag.NewFlagSet("build", flag.ExitOnError)
 		epoch := fs.Uint64("epoch", 0, "the root epoch the handoff activates")
@@ -106,6 +115,29 @@ func main() {
 	default:
 		die("unknown subcommand %q", os.Args[1])
 	}
+}
+
+type shardConfigQuery struct {
+	Partition types.PartitionID `json:"partition"`
+	Shard     string            `json:"shard"`
+	Epoch     uint64            `json:"epoch"`
+}
+
+func frozenEVMShardConfig(snapshot *abdrc.CommittedBlock) (shardConfigQuery, error) {
+	// This package's EVM partition is 8 and it has one unsplit shard. The
+	// current technical record names its applied configuration's epoch. The
+	// input record can still name the last acknowledged shard epoch.
+	var evm types.PartitionID = 8
+	if snapshot != nil {
+		for i := range snapshot.ShardInfo {
+			shard := &snapshot.ShardInfo[i]
+			if shard.Partition == evm && shard.Shard.Length() == 0 && shard.TR != nil {
+				id, err := shard.Shard.MarshalText()
+				return shardConfigQuery{Partition: shard.Partition, Shard: string(id), Epoch: shard.TR.Epoch}, err
+			}
+		}
+	}
+	return shardConfigQuery{}, fmt.Errorf("partition %d has no unsplit shard with a technical record in the snapshot", evm)
 }
 
 func readEntries(dir string) []*types.RootTrustBaseV2 {

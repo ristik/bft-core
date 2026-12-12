@@ -696,12 +696,21 @@ class GateOffAndFirstJump(unittest.TestCase):
         old = {(8, 900 + n) for n in range(10)}
         self.assertLess(len(checkpoint_live_gate.advancing_at_or_beyond(old, (9, 480))), checkpoint_live_gate.GATE_OFF_MIN_READS)
 
-    def test_the_shard_conf_loop_is_bounded_per_epoch_and_resets_its_bytes(self):
-        source = (HERE / 'checkpoint_live_gate.py').read_text()
-        body = source[source.index('confs = 0'):source.index("r.expect(confs >= 1")]
-        self.assertIn('content, deadline = None, time.monotonic() + ENVELOPE_SECONDS', body)   # a deadline per epoch, not one shared
-        self.assertIn('if content is None or not content:', body)   # a failed fetch writes nothing under the next epoch's name
-        self.assertLess(body.index('content, deadline = None'), body.index('write_bytes(content)'))
+    def test_fetch_only_the_shard_epoch_named_by_the_snapshot(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            raw = pathlib.Path(directory)
+            g = gate(raw)
+            g.r.checkpoint_evidence = 'checkpoint-evidence'
+            g.r.wait = mock.Mock(side_effect=lambda what, probe, seconds, every: probe())
+            g.tool = mock.Mock(return_value='{"partition":8,"shard":"80","epoch":1}')
+            g.rec = mock.Mock(root_rpc='http://127.0.0.1:8002')
+            g.rec.fetch = mock.Mock(return_value=b'{"epoch":1}')
+            g.fetch_boundary_shard_config(11, raw)
+            g.tool.assert_called_once_with('checkpoint-evidence', 'shard-config', '--epoch', 11, '--raw', raw)
+            g.rec.fetch.assert_called_once_with('root1', 'q3', 'shard-conf', '--root-rpc', g.rec.root_rpc,
+                                                '--partition', '8', '--shard', '80', '--epoch', '1')
+            self.assertEqual(list(raw.glob('shard-conf-*.json')), [raw / 'shard-conf-1.json'])
 
     def test_a_status_timeout_is_a_failed_read_not_the_end_of_the_wait(self):
         import subprocess, tempfile
