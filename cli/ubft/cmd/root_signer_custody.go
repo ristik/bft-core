@@ -781,7 +781,7 @@ func custodyReport(h signerjournal.Header) map[string]any {
 
 // openSignerCustody opens the custody a checkpoint-started root signs through, bound to this node and the generation; the key is the one the
 // home's fence holds. keys.json must carry the transport key only.
-func openSignerCustody(base *baseFlags, keyConfFile string, keyConf *KeyConf, network types.NetworkID, utbGenesisID string, syncWrites bool) (*signerjournal.Journal, error) {
+func openSignerCustody(base *baseFlags, keyConfFile string, keyConf *KeyConf, network types.NetworkID, utbGenesisID string, batchWrites bool) (*signerjournal.Journal, error) {
 	holds, err := holdsConsensusKey(base.PathWithDefault(keyConfFile, keyConfFileName))
 	if err != nil {
 		return nil, err
@@ -803,7 +803,7 @@ func openSignerCustody(base *baseFlags, keyConfFile string, keyConf *KeyConf, ne
 	// root that holds them is still refused, once the wait is over.
 	deadline := time.Now().Add(custodyOpenWait)
 	for {
-		j, err := signerjournal.OpenWithSigningSync(dir, binding, syncWrites)
+		j, err := signerjournal.OpenWithSigningBatch(dir, binding, batchWrites)
 		if !errors.Is(err, signerjournal.ErrLocked) || !time.Now().Before(deadline) {
 			return j, err
 		}

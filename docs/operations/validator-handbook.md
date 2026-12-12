@@ -748,12 +748,14 @@ Stage a verified, compatible release before the scheduled root epoch, and coordi
 
 Both durability flags on `ubft root-node run` default to `true`.
 
-| Flag | What it syncs |
+| Flag | What it controls |
 | --- | --- |
-| `--signing-durability` | Vote and timeout decisions, proposal reservations, the custody journal and key fence, and the signer fault latch. Setting it to `false` trades protection after an unclean shutdown for fewer disk waits. The root logs a startup warning because a crash can lead to double-signing. |
-| `--boundary-durability` | Verified handoff, install, and replay checkpoints, the VR observer's publication record before acknowledging it, and the paired-shard stage stamp and local member decision file. Setting it to `false` can lose recent handoff or observer progress after an unclean shutdown. A decision the custody journal records as signing authority still follows the signing flag. |
+| `--signing-durability` | With `true`, eligible vote and timeout decisions commit individually before release. With `false`, concurrent decisions can share a synced transaction. The custody journal still commits before its key fence advances. Proposal reservations and the fault latch are synced. |
+| `--boundary-durability` | With `true`, the VR observer syncs its publication before acknowledging it, and the paired-shard stage stamp is synced before use. With `false`, those file syncs wait for orderly shutdown and eligible trust-base and orchestration writes can share a synced transaction. Verified handoff, install, and replay checkpoints still commit a synced recovery boundary. |
 
-With either flag off, the root flushes its pending writes during an orderly shutdown. Stop the root through the service supervisor and wait for shutdown to finish before moving or backing up its home. A terminated process cannot perform that flush.
+The VR member's local decision file is synced before it releases readiness or support if either flag is `true`. With both flags `false`, an unclean shutdown can lose a local signing decision and lead to double-signing. The root logs a startup warning whenever signing durability is disabled. A crash with boundary durability disabled can also lose recent observer or staging progress.
+
+The root joins its workers and flushes the pending files during orderly shutdown. Stop it through the service supervisor and wait for shutdown to finish before moving or backing up its home.
 
 The root database retains the recovery boundaries. Its `.signing` companion retains the incumbent's signing authority, and its `.chain` companion is the replicated block and certificate cache. Ordinary cache writes do not wait for a disk sync. Startup rebuilds an unreadable or incomplete cache from the local recovery boundary before opening the signer, and verifies peer-supplied state during catch-up. Keep the root database and signing companion together with any custody journal and key fence. Never replace a signing database with an older copy to recover the chain cache.
 

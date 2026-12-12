@@ -20,10 +20,11 @@ type (
 	DecodeFn func(data []byte, v any) error
 
 	BoltDB struct {
-		db      *bolt.DB
-		bucket  []byte
-		encoder EncodeFn
-		decoder DecodeFn
+		db          *bolt.DB
+		bucket      []byte
+		encoder     EncodeFn
+		decoder     DecodeFn
+		batchWrites bool
 	}
 )
 
@@ -32,23 +33,24 @@ var errNotFound = errors.New("db entry not found")
 // New creates a new Bolt DB
 // todo: add options and make it possible to use other encode/decode methods
 func New(dbFile string) (*BoltDB, error) {
-	return NewWithSync(dbFile, true)
+	return NewWithBatch(dbFile, false)
 }
 
-// NewWithSync opens a database that syncs either on each write or at Close.
-func NewWithSync(dbFile string, syncWrites bool) (*BoltDB, error) {
+// NewWithBatch can group concurrent writes in a single synced transaction.
+func NewWithBatch(dbFile string, batchWrites bool) (*BoltDB, error) {
 	db, err := bolt.Open(dbFile, 0600, &bolt.Options{Timeout: 3 * time.Second})
 	if err != nil {
 		return nil, err
 	}
-	if !syncWrites {
-		db.NoSync, db.NoGrowSync = true, true
+	if batchWrites {
+		db.MaxBatchDelay = 2 * time.Millisecond
 	}
 	s := &BoltDB{
-		db:      db,
-		bucket:  []byte(defaultBucket),
-		encoder: types.Cbor.Marshal,
-		decoder: types.Cbor.Unmarshal,
+		db:          db,
+		bucket:      []byte(defaultBucket),
+		encoder:     types.Cbor.Marshal,
+		decoder:     types.Cbor.Unmarshal,
+		batchWrites: batchWrites,
 	}
 	if err = s.createBuckets(); err != nil {
 		return nil, errors.Join(err, db.Close())
@@ -97,7 +99,7 @@ func (db *BoltDB) Write(key []byte, v any) error {
 	if err != nil {
 		return err
 	}
-	if err = db.db.Update(func(tx *bolt.Tx) error {
+	if err = db.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(db.bucket).Put(key, b)
 	}); err != nil {
 		return fmt.Errorf("bolt db write failed, %w", err)
@@ -109,7 +111,7 @@ func (db *BoltDB) Delete(key []byte) error {
 	if err := keyvaluedb.CheckKey(key); err != nil {
 		return err
 	}
-	if err := db.db.Update(func(tx *bolt.Tx) error {
+	if err := db.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(db.bucket).Delete(key)
 	}); err != nil {
 		return fmt.Errorf("bolt db delete failed, %w", err)
@@ -147,8 +149,13 @@ func (db *BoltDB) Close() error {
 	if db.db == nil {
 		return nil
 	}
-	if db.db.NoSync {
-		return errors.Join(db.db.Sync(), db.db.Close())
-	}
 	return db.db.Close()
+}
+
+// update is used only for callbacks that can be retried if another write in a batch fails.
+func (db *BoltDB) update(write func(*bolt.Tx) error) error {
+	if db.batchWrites {
+		return db.db.Batch(write)
+	}
+	return db.db.Update(write)
 }

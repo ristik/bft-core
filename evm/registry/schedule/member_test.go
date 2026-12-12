@@ -482,31 +482,67 @@ func TestAnInconsistentMemberFileRefusesToStart(t *testing.T) {
 	require.ErrorIs(t, load(func(f *memberFile) { f.Intents[0].Views[0].Readiness = other.Intents[0].Views[0].Readiness }), ErrMember, "another node's readiness")
 }
 
-// When the readiness cannot be persisted nothing is released: no message, nothing in the member's own service.
-func TestAPersistFailureReleasesNothing(t *testing.T) {
-	w := newWorld(t)
-	dir := t.TempDir()
-	self := w.Members[5]
-	var sent []Message
-	svc := NewService(ServiceConfig{Self: self.Root, Signer: self.RK.Signer})
-	m, err := NewMember(svc, MemberConfig{Self: self.Root, RootSigner: self.RK.Signer, EVMSigner: self.EK.Signer, Path: filepath.Join(dir, "m.json"),
-		Send: func(msg Message) { sent = append(sent, msg) }, Supports: func(rules.Activation) bool { return true }})
-	require.NoError(t, err)
-	svc.Update(w.committed(0))
-	pops := w.PoPs(w.in)
-	for i := range pops {
-		_, _, _ = svc.Offer("peer", Message{PoP: &pops[i]})
+func TestMemberDecisionDurability(t *testing.T) {
+	for _, signing := range []bool{true, false} {
+		for _, boundary := range []bool{true, false} {
+			t.Run(fmt.Sprintf("signing=%t/boundary=%t", signing, boundary), func(t *testing.T) {
+				w := newWorld(t)
+				self := w.Members[5]
+				var pending *DeferredBoundaryWrites
+				if !boundary {
+					pending = new(DeferredBoundaryWrites)
+				}
+				decisionWrites := pending.MemberWrites(signing)
+				require.Equal(t, signing || boundary, decisionWrites == nil)
+
+				var sent []Message
+				path := filepath.Join(t.TempDir(), "member.json")
+				cfg := MemberConfig{Self: self.Root, RootSigner: self.RK.Signer, Path: path, BoundaryWrites: decisionWrites,
+					Send: func(msg Message) { sent = append(sent, msg) }, Supports: func(rules.Activation) bool { return true }}
+				pops := w.PoPs(w.in)
+				a := w.Assembly(w.in, w.d, 0, pops)
+				start := func() (*Service, *Member) {
+					svc := NewService(ServiceConfig{Self: self.Root, Signer: self.RK.Signer})
+					m, err := NewMember(svc, cfg)
+					require.NoError(t, err)
+					svc.Update(w.committed(0))
+					for i := range pops {
+						_, _, _ = svc.Offer("peer", Message{PoP: &pops[i]})
+					}
+					_, _, _ = svc.Offer("peer", Message{Assembly: &a})
+					return svc, m
+				}
+				svc, m := start()
+				// Fail inside the decision's atomic replacement, before it can
+				// pass the barrier or release a readiness.
+				require.NoError(t, os.Mkdir(path+".tmp", 0700))
+				require.ErrorContains(t, m.Step(), "persisting the signed view")
+				require.Empty(t, sent)
+				set, _ := svc.Stage(w.d, 0)
+				require.Empty(t, set.Readiness)
+				require.NoError(t, os.Remove(path+".tmp"))
+
+				require.NoError(t, m.Step())
+				require.Len(t, sent, 1)
+				require.NotNil(t, sent[0].Readiness)
+				found := readFile(t, path)
+				require.Len(t, found.Intents[0].Views, 1)
+				if pending != nil {
+					_, deferred := pending.paths[path]
+					require.Equal(t, !signing, deferred)
+					if deferred {
+						require.NoError(t, pending.Close())
+					}
+				}
+				sent = nil
+				svc, m = start()
+				tamperAssembly(svc, 0)
+				require.NoError(t, m.Step())
+				require.Empty(t, sent, "the reloaded decision prevents a second assembly for the view")
+				require.Equal(t, found, readFile(t, path))
+			})
+		}
 	}
-	a := w.Assembly(w.in, w.d, 0, pops)
-	_, _, _ = svc.Offer("peer", Message{Assembly: &a})
-	require.NoError(t, os.Chmod(dir, 0o500)) // the state can no longer be written
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	require.Error(t, m.Step())
-	for _, msg := range sent {
-		require.Nil(t, msg.Readiness)
-	}
-	set, _ := svc.Stage(w.d, 0)
-	require.Empty(t, set.Readiness, "not even the member's own service holds a readiness")
 }
 
 // A validly signed assembly of a view that is not committed yet is buffered and never signed; it is signed once its view commits.

@@ -47,6 +47,7 @@ type (
 		db             *bolt.DB
 		log            *slog.Logger
 		reserveControl bool
+		batchWrites    bool
 	}
 )
 
@@ -58,17 +59,18 @@ NewOrchestration creates new boltDB implementation of shard validator orchestrat
     if the file does not exist it will be created;
 */
 // StoreOption configures the database opened by NewOrchestration.
-type StoreOption func(*bolt.DB)
+type StoreOption func(*Orchestration)
 
 // WithNoSync opens the orchestration database without syncing each commit to disk (bbolt's NoSync).
 // For throwaway test stores only; see storage.WithNoSync in rootchain/consensus/storage for why it
 // exists (#127). Production callers never pass it, and TestNewOrchestration_Sync pins that the default syncs.
-func WithNoSync() StoreOption { return func(db *bolt.DB) { db.NoSync = true } }
+func WithNoSync() StoreOption { return func(o *Orchestration) { o.db.NoSync = true } }
 
-// WithSyncOnClose defers syncs until the orchestration database is closed.
-func WithSyncOnClose() StoreOption {
-	return func(db *bolt.DB) {
-		db.NoSync, db.NoGrowSync = true, true
+// WithBatchedWrites groups concurrent writes while keeping the database synced.
+func WithBatchedWrites() StoreOption {
+	return func(o *Orchestration) {
+		o.batchWrites = true
+		o.db.MaxBatchDelay = 2 * time.Millisecond
 	}
 }
 
@@ -77,8 +79,9 @@ func NewOrchestration(networkID types.NetworkID, dbFile string, log *slog.Logger
 	if err != nil {
 		return nil, fmt.Errorf("opening bolt DB: %w", err)
 	}
+	o := &Orchestration{networkID: networkID, db: db, log: log}
 	for _, opt := range opts {
-		opt(db)
+		opt(o)
 	}
 
 	// ensure root bucket exists
@@ -96,14 +99,9 @@ func NewOrchestration(networkID types.NetworkID, dbFile string, log *slog.Logger
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, db.Close())
 	}
-
-	return &Orchestration{
-		networkID: networkID,
-		db:        db,
-		log:       log,
-	}, nil
+	return o, nil
 }
 
 func (o *Orchestration) NetworkID() types.NetworkID {
@@ -221,7 +219,7 @@ func (o *Orchestration) AddShardConfig(shardConf *types.PartitionDescriptionReco
 	if o.reserveControl {
 		return o.InitGenesisShardConfigs(shardConf)
 	}
-	err := o.db.Update(func(tx *bolt.Tx) error {
+	err := o.update(func(tx *bolt.Tx) error {
 		if err := verifyShardConf(tx, shardConf); err != nil {
 			return fmt.Errorf("verify shard conf: %w", err)
 		}
@@ -262,7 +260,7 @@ func (o *Orchestration) InitGenesisShardConfigs(confs ...*types.PartitionDescrip
 			return ErrDerivedOnly
 		}
 	}
-	err := o.db.Update(func(tx *bolt.Tx) error {
+	err := o.update(func(tx *bolt.Tx) error {
 		rootBucket := tx.Bucket(rootBucketName)
 		if rootBucket == nil {
 			return fmt.Errorf("bucket %q does not exist", rootBucketName)
@@ -383,7 +381,7 @@ func (o *Orchestration) InstallDerivedShardConfigs(confs []*types.PartitionDescr
 	if err := o.checkDerived(confs, provenance); err != nil {
 		return err
 	}
-	return o.db.Update(func(tx *bolt.Tx) error { return installDerivedTx(tx, confs, provenance) })
+	return o.update(func(tx *bolt.Tx) error { return installDerivedTx(tx, confs, provenance) })
 }
 
 // errPreview rolls back the transaction of a preview.
@@ -677,9 +675,6 @@ func (o *Orchestration) DerivedProvenance(conf *types.PartitionDescriptionRecord
 }
 
 func (o *Orchestration) Close() error {
-	if o.db.NoGrowSync {
-		return errors.Join(o.db.Sync(), o.db.Close())
-	}
 	return o.db.Close()
 }
 
@@ -839,7 +834,7 @@ func (o *Orchestration) SetGenesisIdentities(partitionID types.PartitionID, shar
 	if err != nil || len(ids) == 0 {
 		return ErrNoBaseline
 	}
-	return o.db.Update(func(tx *bolt.Tx) error {
+	return o.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(genesisIdentitiesBucketName)
 		key := baselineKey(partitionID, shardID)
 		if prior := b.Get(key); prior != nil && !bytes.Equal(prior, raw) {
@@ -888,4 +883,11 @@ func (o *Orchestration) AcknowledgedIdentities(partitionID types.PartitionID, sh
 	}
 	hash, err := assignment.AssignmentHash(conf, digest)
 	return ids, hash, err
+}
+
+func (o *Orchestration) update(write func(*bolt.Tx) error) error {
+	if o.batchWrites {
+		return o.db.Batch(write)
+	}
+	return o.db.Update(write)
 }

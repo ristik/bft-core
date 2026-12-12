@@ -188,13 +188,13 @@ func (r *baseFlags) loadConf(path string, defaultFileName string, conf any) erro
 }
 
 func (r *baseFlags) initDB(path string, defaultFileName string) (keyvaluedb.KeyValueDB, error) {
-	return r.initDBWithSync(path, defaultFileName, true)
+	return r.initDBWithBatch(path, defaultFileName, false)
 }
 
-func (r *baseFlags) initDBWithSync(path string, defaultFileName string, syncWrites bool) (keyvaluedb.KeyValueDB, error) {
+func (r *baseFlags) initDBWithBatch(path string, defaultFileName string, batchWrites bool) (keyvaluedb.KeyValueDB, error) {
 	path = r.PathWithDefault(path, defaultFileName)
 
-	db, err := boltdb.NewWithSync(path, syncWrites)
+	db, err := boltdb.NewWithBatch(path, batchWrites)
 	if err != nil {
 		return nil, fmt.Errorf("failed to init %q: %w", path, err)
 	}

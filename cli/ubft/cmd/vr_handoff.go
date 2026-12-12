@@ -58,7 +58,7 @@ const vrSourcesFileName = "vr-sources.json"
 // enableVRHandoff wires the VR handoff root side of a VR-mode manager: the observer over the execution client at rpcURL (eth_getProof
 // and eth_call at the certified block hashes), the persisted sources, the intent provider and the Freeze witness builder.
 func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep rootregistry.Deployment, pins vrstate.Pins, shardConfs []*types.PartitionDescriptionRecord,
-	rpcURL, home, evmKeys, shardRPC string, signer abcrypto.Signer, host *network.Peer, writes *vrschedule.DeferredBoundaryWrites, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
+	rpcURL, home, evmKeys, shardRPC string, signer abcrypto.Signer, host *network.Peer, writes, memberWrites *vrschedule.DeferredBoundaryWrites, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
 	if rpcURL == "" {
 		return nil, fmt.Errorf("%w: a VR generation's roots read VR through --pos-evm-rpc", ErrVRHandoffCmd)
 	}
@@ -101,6 +101,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		authoritySocket = authority[0].Socket
 	}
 	if member != nil {
+		member.DecisionWrites = memberWrites
 		member.ShardDuty = vrShardDuty(ctx, shardRPC, authoritySocket, shardReplayedOf(evm, evmConf, "", ""))
 	}
 	reader := vrschedule.RPC{Client: client, Pins: pins, StandingConsent: dep.StandingConsent}
@@ -127,6 +128,12 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 	if err != nil {
 		return nil, err
 	}
+	ready := false
+	defer func() {
+		if !ready {
+			coordinator.Close()
+		}
+	}()
 	retirements, err := posretire.New(posretire.Config{
 		Deployment: storage.PosDeployment{RootNetwork: dep.RootNetwork,
 			Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},
@@ -139,7 +146,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		return nil, err
 	}
 	cm.SetRetirementProposer(retirements)
-	go retirements.Run(ctx)
+	coordinator.RunWorker(retirements.Run)
 	// RejectResult v2 (ristik/bft-core#1311): every root discovers VR's open output at each candidate parent's certified EVM state and,
 	// once the due table makes it due (Expired, Invalidated), orders the rejection itself; no keeper or relay. Each root builds its own
 	// (no signed submission): a leader orders what its own builder prepared, and every voter judges it by the full rule.
@@ -163,8 +170,9 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 			return cm.VRStore().CommittedPrepareCompanion(record)
 		})
 		host.RegisterProtocolHandler(vrschedule.ProtocolID, server.Handler)
-		go func() { <-ctx.Done(); host.RemoveProtocolHandler(vrschedule.ProtocolID) }()
+		coordinator.RunWorker(func(ctx context.Context) { <-ctx.Done(); host.RemoveProtocolHandler(vrschedule.ProtocolID) })
 	}
+	ready = true
 	return coordinator, nil
 }
 
@@ -173,12 +181,12 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 // script (handoff_drive.py) there. A root outside VR mode is unchanged. It must run after the VR services are installed (enableVRServices);
 // checkVRHandoffWired, before the root starts, refuses a VR-mode root whose root side is off. It reports whether the root side is on.
 func enableVRHandoffInVRMode(ctx context.Context, cm *consensus.ConsensusManager, shardConfs []*types.PartitionDescriptionRecord, rpcURL, home, evmKeys, shardRPC string,
-	signer abcrypto.Signer, host *network.Peer, writes *vrschedule.DeferredBoundaryWrites, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
+	signer abcrypto.Signer, host *network.Peer, writes, memberWrites *vrschedule.DeferredBoundaryWrites, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
 	dep, pins, on, err := vrHandoffWiring(cm.VRServices(), rpcURL)
 	if err != nil || !on {
 		return nil, err
 	}
-	return enableVRHandoff(ctx, cm, dep, pins, shardConfs, rpcURL, home, evmKeys, shardRPC, signer, host, writes, authority...)
+	return enableVRHandoff(ctx, cm, dep, pins, shardConfs, rpcURL, home, evmKeys, shardRPC, signer, host, writes, memberWrites, authority...)
 }
 
 // vrEVMAuthority is the node's signing authority as the member reaches it: its possession-proof socket and the member's credential.

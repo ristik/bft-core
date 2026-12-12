@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
@@ -120,6 +121,77 @@ func TestObserverRestartOnEachSideOfAcknowledgement(t *testing.T) {
 		require.EqualValues(t, 11, q.cursor.ID.Round)
 		require.Zero(t, q.len())
 	}
+}
+
+type pausedObservationAck struct {
+	storage.ObservationQueue
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (q *pausedObservationAck) AckObservation(id storage.ObservationID, prev [32]byte) error {
+	close(q.entered)
+	<-q.release
+	return q.ObservationQueue.AckObservation(id, prev)
+}
+
+func TestCoordinatorShutdownDrainsAnAcknowledgementBeforeTheChainFlush(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := storage.OpenRootBoltStorageWithDurability(path, storage.RootDurability{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	e := obs(10, 9, 1000, 1, 1)
+	e.RootEpoch = 1
+	root := &storage.ExecutedBlock{BlockData: &rctypes.BlockData{
+		Version: 3, Epoch: e.RootEpoch, Round: e.RootRound, Payload: &rctypes.Payload{Version: 3},
+	}, CommitQc: &rctypes.QuorumCert{}}
+	require.NoError(t, db.CommitBlock(root, nil, nil, []storage.ObservationInput{e}))
+	q := &pausedObservationAck{ObservationQueue: db, entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(q.release) })
+	sources, err := vrschedule.NewSources("")
+	require.NoError(t, err)
+	v := newObsWorker(t, recordingReader{}, sources, q)
+	v.workers = newCoordinatorWorkers(t.Context())
+	t.Cleanup(func() {
+		release()
+		v.Close()
+	})
+	v.RunWorker(v.run)
+	select {
+	case <-q.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("observer did not reach the acknowledgement")
+	}
+	done := make(chan error, 1)
+	go func() {
+		v.Close()
+		done <- db.Close()
+	}()
+	select {
+	case <-v.workers.ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("coordinator did not cancel its workers")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("chain flushed before its last acknowledgement: %v", err)
+	default:
+	}
+	release()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not finish")
+	}
+	reopened, err := storage.OpenRootBoltStorageWithDurability(path, storage.RootDurability{})
+	require.NoError(t, err)
+	defer reopened.Close()
+	entries, cursor, err := reopened.PendingObservations(1)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.True(t, cursor.Set)
+	require.Equal(t, e.ID(), cursor.ID)
 }
 
 // obs is the queued observation of a committed block that certifies EVM block hash {evmBlock}: the fixture's reader maps output state root

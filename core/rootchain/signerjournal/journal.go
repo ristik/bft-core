@@ -244,8 +244,9 @@ type Journal struct {
 	// after every operation that was admitted before them has finished, and no operation starts while they run.
 	sections sync.RWMutex
 	// wmu serializes the journal write and the fence's position update that follows it.
-	wmu    sync.Mutex
-	broken error
+	wmu       sync.Mutex
+	broken    error
+	decisions *decisionBatch
 }
 
 // Dir is the home the custody belongs to.
@@ -263,15 +264,7 @@ func (j *Journal) Close() error {
 	defer j.sections.Unlock()
 	j.wmu.Lock()
 	defer j.wmu.Unlock()
-	var flushErr error
-	if j.db.NoSync {
-		// Preserve the journal-before-fence ordering when making queued writes durable.
-		flushErr = j.db.Sync()
-		if flushErr == nil {
-			flushErr = j.fence.db.Sync()
-		}
-	}
-	return errors.Join(flushErr, j.db.Close(), j.fence.close())
+	return errors.Join(j.db.Close(), j.fence.close())
 }
 
 func readHeader(tx *bbolt.Tx) (Header, error) {
@@ -347,20 +340,18 @@ func checkBuckets(tx *bbolt.Tx) error {
 // Open opens a home's custody for signing (a binding without a key takes the fenced key): the fence must hold the key of this binding and pin exactly this journal at its current write
 // position, the journal must be active, and the session is advanced durably before anything is signed.
 func Open(dir string, b Binding) (*Journal, error) {
-	return OpenWithSigningSync(dir, b, true)
+	return OpenWithSigningBatch(dir, b, false)
 }
 
-// OpenWithSigningSync lets a running validator defer the journal and fence
-// syncs to Close. With syncWrites false an unclean shutdown can lose signing
-// decisions even after their messages were sent.
-func OpenWithSigningSync(dir string, b Binding, syncWrites bool) (*Journal, error) {
+// OpenWithSigningBatch can group concurrent decisions before syncing the journal
+// and its fence. A caller gets a signature only after both commits succeed.
+func OpenWithSigningBatch(dir string, b Binding, batchWrites bool) (*Journal, error) {
 	j, err := open(dir, b)
 	if err != nil {
 		return nil, err
 	}
-	if !syncWrites {
-		j.db.NoSync, j.db.NoGrowSync = true, true
-		j.fence.db.NoSync, j.fence.db.NoGrowSync = true, true
+	if batchWrites {
+		j.decisions = new(decisionBatch)
 	}
 	if err := j.write(func(h Header) error { return h.Usable() }, func(_ *bbolt.Tx, h *Header) error {
 		h.Session++

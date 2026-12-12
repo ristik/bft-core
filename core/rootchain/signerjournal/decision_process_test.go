@@ -102,8 +102,10 @@ func TestCustodySyncTrace(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			j, dir, binding := newCustody(t)
 			require.NoError(t, j.Close())
-			j, err := OpenWithSigningSync(dir, binding, syncWrites)
+			j, err := OpenWithSigningBatch(dir, binding, !syncWrites)
 			require.NoError(t, err)
+			require.False(t, j.db.NoSync || j.db.NoGrowSync)
+			require.False(t, j.fence.db.NoSync || j.fence.db.NoGrowSync)
 			fmt.Printf("durability %s custody begin\n", name)
 			_, vote, err := j.DecideVote(allow(1), voteInput(t, 1, 5, true, nil))
 			require.NoError(t, err)

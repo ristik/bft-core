@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -26,6 +27,25 @@ var (
 	keyCleanReplicaHead   = []byte("clean-replica-head")
 	bucketBoundaryChanges = []byte("boundary-metadata-changes")
 )
+
+// replicaLifecycle excludes writers from the final sync and clean-marker update.
+// Store copies share the same admission lock.
+type replicaLifecycle struct {
+	sync.RWMutex
+	closed   bool
+	closeErr error
+}
+
+func (db BoltDB) updateChain(update func(*bbolt.Tx) error) error {
+	if db.replica != nil {
+		db.replica.RLock()
+		defer db.replica.RUnlock()
+		if db.replica.closed {
+			return bbolt.ErrDatabaseNotOpen
+		}
+	}
+	return db.db.Update(update)
+}
 
 type metadataBucket interface {
 	Tx() *bbolt.Tx
@@ -76,7 +96,7 @@ func (db BoltDB) replicaMetadata(tx *bbolt.Tx) (metadataBucket, error) {
 }
 
 func (db BoltDB) updateReplica(update func(*bbolt.Tx, metadataBucket) error) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateChain(func(tx *bbolt.Tx) error {
 		meta, err := db.replicaMetadata(tx)
 		if err != nil {
 			return err
@@ -182,6 +202,7 @@ func (db *BoltDB) openChain(version uint64, readOnly bool, wait time.Duration) e
 		chain.NoSync, chain.NoGrowSync = true, true
 	}
 	db.boundary, db.db = base, chain
+	db.replica = new(replicaLifecycle)
 	return nil
 }
 
@@ -218,9 +239,6 @@ func (db BoltDB) finishChainSession() error {
 		return meta.Delete(keyChainSession)
 	}); err != nil {
 		return err
-	}
-	if db.boundary.NoSync {
-		return db.boundary.Sync()
 	}
 	return nil
 }
@@ -314,9 +332,9 @@ func restoreReplica(base *bbolt.DB, path string) error {
 
 func (db BoltDB) updateRootBoundary(update func(*bbolt.Tx) error) error {
 	if db.boundary == nil {
-		return db.db.Update(update)
+		return db.updateChain(update)
 	}
-	return db.db.Update(func(current *bbolt.Tx) error {
+	return db.updateChain(func(current *bbolt.Tx) error {
 		if err := update(current); err != nil {
 			return err
 		}
@@ -368,9 +386,9 @@ func (db BoltDB) projectRootBoundary(current *bbolt.Tx, projectMetadata func(*bb
 
 func (db BoltDB) updateBoundaryValue(bucket, key []byte, update func(*bbolt.Tx) error) error {
 	if db.boundary == nil {
-		return db.db.Update(update)
+		return db.updateChain(update)
 	}
-	return db.db.Update(func(current *bbolt.Tx) error {
+	return db.updateChain(func(current *bbolt.Tx) error {
 		if err := update(current); err != nil {
 			return err
 		}

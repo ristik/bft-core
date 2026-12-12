@@ -224,7 +224,7 @@ func TestRootChainLossRestoresTheHeadAndItsReplayGapTogether(t *testing.T) {
 
 func TestRootChainOrderlyCloseFlushesWithDurabilityDisabled(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "root.db")
-	opts := RootDurability{NoSigningSync: true, NoBoundarySync: true}
+	opts := RootDurability{BatchSigningWrites: true}
 	db, err := OpenRootBoltStorageWithDurability(path, opts)
 	require.NoError(t, err)
 	require.NoError(t, db.WriteBlock(cacheBlock(4), true))
@@ -255,12 +255,15 @@ func TestRootChainSyncTrace(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			db, err := OpenRootBoltStorageWithDurability(filepath.Join(t.TempDir(), "root.db"), RootDurability{
-				NoSigningSync: !syncWrites, NoBoundarySync: !syncWrites,
+				BatchSigningWrites: !syncWrites,
 			})
 			require.NoError(t, err)
 			require.True(t, db.db.NoSync)
-			require.Equal(t, !syncWrites, db.signing.NoSync)
-			require.Equal(t, !syncWrites, db.boundary.NoSync)
+			require.False(t, db.signing.NoSync)
+			require.False(t, db.signing.NoGrowSync)
+			require.Equal(t, !syncWrites, db.batchSigning)
+			require.False(t, db.boundary.NoSync)
+			require.False(t, db.boundary.NoGrowSync)
 			require.NoError(t, db.WriteBlock(cacheBlock(4), true))
 			_, message := testVote(6, "root")
 			fmt.Printf("durability %s ordinary begin\n", name)
@@ -275,4 +278,30 @@ func TestRootChainSyncTrace(t *testing.T) {
 			require.NoError(t, db.Close())
 		})
 	}
+}
+
+func TestRootChainFailedFlushLeavesTheSessionDirty(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "node")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	path := filepath.Join(dir, "root.db")
+	db, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	require.NoError(t, db.WriteBlock(cacheBlock(4), true))
+	require.NoError(t, db.CommitBlock(cacheBlock(5), nil, nil, nil))
+
+	// Fail the directory flush after syncing the cache file. Only a
+	// successful final flush may mark the replica clean.
+	moved := dir + "-moved"
+	require.NoError(t, os.Rename(dir, moved))
+	require.ErrorIs(t, db.Close(), os.ErrNotExist)
+	require.NoError(t, os.Rename(moved, dir))
+	require.ErrorIs(t, db.CommitBlock(cacheBlock(6), nil, nil, nil), bbolt.ErrDatabaseNotOpen)
+
+	db, err = OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	blocks, err := db.LoadBlocks()
+	require.NoError(t, err)
+	require.Len(t, blocks, 1)
+	require.EqualValues(t, 4, blocks[0].GetRound(), "the dirty session falls back to the durable boundary")
 }

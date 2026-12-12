@@ -15,6 +15,14 @@ type DeferredBoundaryWrites struct {
 	closed bool
 }
 
+// MemberWrites defers a key-specific VR decision only if both policies allow it.
+func (d *DeferredBoundaryWrites) MemberWrites(signingDurability bool) *DeferredBoundaryWrites {
+	if signingDurability {
+		return nil
+	}
+	return d
+}
+
 func (d *DeferredBoundaryWrites) Replace(path string, data []byte) error {
 	if d == nil {
 		return writeDurable(path, data, true)
