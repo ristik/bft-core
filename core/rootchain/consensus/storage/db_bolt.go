@@ -641,11 +641,29 @@ type VoteStore struct {
 
 func (db BoltDB) WriteVote(vote any) (err error) {
 	voteInfo := VoteStore{}
-	switch vote.(type) {
-	case *abdrc.VoteMsg, abdrc.VoteMsg:
-		voteInfo.VoteType = VoteMsg
-	case *abdrc.TimeoutMsg, abdrc.TimeoutMsg:
-		voteInfo.VoteType = TimeoutVoteMsg
+	var kind DecisionKind
+	var epoch, round uint64
+	switch v := vote.(type) {
+	case *abdrc.VoteMsg:
+		voteInfo.VoteType, kind = VoteMsg, DecisionVote
+		if v.VoteInfo != nil {
+			epoch, round = v.VoteInfo.Epoch, v.VoteInfo.RoundNumber
+		}
+	case abdrc.VoteMsg:
+		voteInfo.VoteType, kind = VoteMsg, DecisionVote
+		if v.VoteInfo != nil {
+			epoch, round = v.VoteInfo.Epoch, v.VoteInfo.RoundNumber
+		}
+	case *abdrc.TimeoutMsg:
+		voteInfo.VoteType, kind = TimeoutVoteMsg, DecisionTimeout
+		if v.Timeout != nil {
+			epoch, round = v.Timeout.Epoch, v.Timeout.Round
+		}
+	case abdrc.TimeoutMsg:
+		voteInfo.VoteType, kind = TimeoutVoteMsg, DecisionTimeout
+		if v.Timeout != nil {
+			epoch, round = v.Timeout.Epoch, v.Timeout.Round
+		}
 	default:
 		return fmt.Errorf("unknown vote type %T", vote)
 	}
@@ -653,12 +671,18 @@ func (db BoltDB) WriteVote(vote any) (err error) {
 	if voteInfo.VoteMsg, err = types.Cbor.Marshal(vote); err != nil {
 		return fmt.Errorf("vote message serialization failed: %w", err)
 	}
+	stored, err := db.lastVoteIsRecordedDecision(kind, epoch, round, voteInfo.VoteType, voteInfo.VoteMsg)
+	if err != nil {
+		return err
+	}
+	if stored {
+		return nil
+	}
 
 	encoded, err := types.Cbor.Marshal(voteInfo)
 	if err != nil {
 		return fmt.Errorf("vote info serialization failed: %w", err)
 	}
-
 	return db.db.Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketVotes)
 		if b == nil {
@@ -666,6 +690,35 @@ func (db BoltDB) WriteVote(vote any) (err error) {
 		}
 		return b.Put(keyVote, encoded)
 	})
+}
+
+// lastVoteIsRecordedDecision reports whether the stored last vote is already this vote: the decision recorded for (kind, epoch, round) has
+// exactly these message bytes, and the stored last vote is that recorded message (RecordSignedDecisionWithRounds stores both in one
+// transaction). Then a WriteVote of it writes nothing again. Any difference, or no decision, is a write.
+func (db BoltDB) lastVoteIsRecordedDecision(kind DecisionKind, epoch, round uint64, voteType VoteType, msg []byte) (bool, error) {
+	var same bool
+	err := db.db.View(func(tx *bbolt.Tx) error {
+		decisions, votes := tx.Bucket(bucketDecisions), tx.Bucket(bucketVotes)
+		if decisions == nil || votes == nil {
+			return nil
+		}
+		v := decisions.Get(decisionKey(kind, epoch, round))
+		last := votes.Get(keyVote)
+		if v == nil || last == nil {
+			return nil
+		}
+		_, recorded, err := splitDecisionValue(v)
+		if err != nil {
+			return err
+		}
+		var stored VoteStore
+		if err := types.Cbor.Unmarshal(last, &stored); err != nil {
+			return fmt.Errorf("deserializing vote info: %w", err)
+		}
+		same = stored.VoteType == voteType && bytes.Equal(stored.VoteMsg, recorded) && bytes.Equal(msg, recorded)
+		return nil
+	})
+	return same, err
 }
 
 func (db BoltDB) ReadLastVote() (msg any, err error) {

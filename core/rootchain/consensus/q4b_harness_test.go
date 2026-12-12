@@ -232,6 +232,20 @@ func (s *q4bStore) SetHighestQcRound(q, v uint64) error {
 }
 
 func (s *q4bStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
+	return s.cut(kind, epoch, round, statement, message, func() error {
+		return s.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message)
+	})
+}
+
+// RecordSignedDecisionWithRounds is the one-write decision the real store offers: the cut points are the same, around its one transaction.
+func (s *q4bStore) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) error {
+	return s.cut(kind, epoch, round, statement, message, func() error {
+		return s.BoltDB.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
+	})
+}
+
+// cut runs the armed cut around the decision's durable write.
+func (s *q4bStore) cut(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, write func() error) error {
 	if err := s.dead(); err != nil {
 		return err
 	}
@@ -248,7 +262,7 @@ func (s *q4bStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round 
 		c.crash()
 		return errQ4BCrashed
 	}
-	if err := s.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
+	if err := write(); err != nil {
 		return err
 	}
 	if hit { // cutBeforeSend: it is on disk, the node dies before it can say so

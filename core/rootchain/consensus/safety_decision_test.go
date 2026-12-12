@@ -44,10 +44,13 @@ func (c *crashingSigner) SignBytes(b []byte) ([]byte, error) {
 }
 
 // crashingStorage fails SetHighestQcRound (a vote) or SetHighestVotedRound (a timeout) once, after the decision and the signed
-// message were recorded and before the signed message was returned.
+// message were recorded and before the signed message was returned. It is a store that writes the decision and its rounds in turn
+// (a database left by a build before the one-write decision can hold that state): the field hides the BoltDB's one-write method.
 type crashingStorage struct {
 	storage.BoltDB
 	failQc, failVoted bool
+
+	RecordSignedDecisionWithRounds struct{}
 }
 
 func (c *crashingStorage) SetHighestVotedRound(round uint64) error {

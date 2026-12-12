@@ -9,7 +9,8 @@ It drives OPERATOR.md 5b for the election's reserved result, the same sequence t
 
   preflight    every entity service running, the roots of the committee being left at one epoch E (or the successor epoch, on a resume), the result Reserved, the
                reservation window (16,384 registry progress rounds, storage.ResultReservationLifetimeProgress) not about to lapse, the membership change classified
-  trust-base   the root trust base of epoch E+1 over the elected members (unit weights), signed in each member's root home; its epoch start is above the root's
+  trust-base   the root trust base of epoch E+1 over the elected members, each at the weight its frozen result records for it (the result's weight is the
+               registry's committed weight: it is read, never assumed 1), signed in each member's root home; its epoch start is above the root's
                current round, with the rehearsal's 200000*(N-1) for epoch N as the floor (a numbering floor in the file: the install does not wait for that round)
   proposal     the EVM context, the election's proposal, each member's EVM possession proof made in its own signing authority, the candidate, each authority's
                sign-pop, assemble, submit-pops and finalize (skipped when the election already holds the publication), the published assignment
@@ -109,9 +110,32 @@ def classify(current, successor):
     return 'mixed'
 
 
+def frozen_members(text):
+    """The frozen members of `cast abi-decode frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])`: stakingId, generation, weight (the
+    registry's committed weight q) and raw weight, in the result's order. The weight is what the member's bond covers: the successor trust base (root
+    weight) and the EVM validator's stake must both be it (the coupling checks equal weights), so nothing here may assume 1."""
+    rows = []
+    for m in re.finditer(r'\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*0x([0-9a-fA-F]*)\)', text):
+        rows.append({'stakingId': int(m.group(1)), 'generation': int(m.group(2)), 'weight': int(m.group(3)), 'raw': int(m.group(4)), 'bindingHash': m.group(5)})
+    if not rows:
+        raise ValueError(f'no frozen members in {text[:200]!r}')
+    return rows
+
+
 def frozen_ids(text):
-    """The staking ids of `cast abi-decode frozenMembers(bytes32)((uint64,...)[])` output: the first field of each tuple."""
-    return sorted(int(x) for x in re.findall(r'\((\d+),', text.replace('((', '(')))
+    """The staking ids of `cast abi-decode frozenMembers(...)` output, sorted."""
+    return sorted({m['stakingId'] for m in frozen_members(text)})
+
+
+def root_weights(entities, weights):
+    """The `--root-weights` list of the elected entities, in `entities` order: each entity's frozen weight, never an assumed 1."""
+    missing = [e for e in entities if e not in weights]
+    if missing:
+        raise ValueError(f'entities {missing} have no frozen weight')
+    bad = [e for e in entities if int(weights[e]) < 1]
+    if bad:
+        raise ValueError(f'entities {bad} have a weight below 1')
+    return ','.join(str(int(weights[e])) for e in entities)
 
 
 def identity_entities(plan, joiners):
@@ -305,6 +329,7 @@ class Drive(rehearse.Rehearsal):
         self.election, self.custody = self.deployment['election'], self.deployment['custody']
         self.root_rpc, self.shard_rpc = operator_rpc.common_urls(handoff_ops.load_compose(self.gen))
         self.old, self.new = [], []   # entities of the committee being left / elected
+        self.weights = {}             # entity -> its frozen weight in the result (the registry's committed q), from the result's frozenMembers
 
     def funder_dir(self):
         """--funder, or else the generation's funder account (generate.py: funder-secrets/). Never the faucet account (bft-core#1287)."""
@@ -481,12 +506,14 @@ class Drive(rehearse.Rehearsal):
             raise Refused(f'{old_tb} is missing: the epoch-{target - 1} trust base is not where the package keeps it')
         self.old = self.committee_of(old_tb)
         members = self.view_text(self.election, 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', result)
-        ids = frozen_ids(members)
+        rows = frozen_members(members)
+        ids = sorted(m['stakingId'] for m in rows)
         mapping = identity_entities(json.loads((self.net / 'pos-plan.json').read_text()), self.joiner_map)
         unknown = [x for x in ids if x not in mapping]
         if unknown:
             raise Refused(f'elected identities {unknown} map to no entity: pass --joiner STAKINGID=ENTITY for a joiner prepared with pos_join/joiner.py')
         self.new = sorted(mapping[x] for x in ids)
+        self.weights = {mapping[m['stakingId']]: m['weight'] for m in rows}
         kind = classify(self.old, self.new)
         self.joiners = set(self.new) - set(self.old)
         left_out = sorted((self.require | (self.pending_remote() if not self.allow_excluding else set())) - set(self.new))
@@ -495,7 +522,8 @@ class Drive(rehearse.Rehearsal):
                           + ('which --require-member names' if set(left_out) <= self.require else 'a remote joiner prepared for this join (its authority is at the scope of '
                              'the next epoch: driving this result moves the epoch past it)')
                           + '. Let it lapse, or rerun with --allow-excluding-joiner if the join is abandoned')
-        return {'result': result, 'target': target, 'epochs': epochs, 'old': self.old, 'new': self.new, 'kind': kind, 'electedIds': ids}
+        return {'result': result, 'target': target, 'epochs': epochs, 'old': self.old, 'new': self.new, 'kind': kind, 'electedIds': ids,
+                'weights': {str(i): self.weights[i] for i in self.new}, 'totalWeight': sum(self.weights[i] for i in self.new)}
 
     # --- steps ---
     def step_preflight(self, info, minimum, allow_retire):
@@ -525,8 +553,10 @@ class Drive(rehearse.Rehearsal):
         return detail
 
     def ensure_trust_base(self):
-        """handoff/trust-base-epoch<target>.json over self.new, signed by every member in its own root home (a remote member on its machine). A file that names the
-        elected roots and carries every signature is reused: a remote joiner's was made when it was prepared, and its authority started at that scope."""
+        """handoff/trust-base-epoch<target>.json over self.new at their frozen weights, signed by every member in its own root home (a remote member on its
+        machine). A file that names the elected roots at those weights and carries every signature is reused: a remote joiner's was made when it was prepared, and
+        its authority started at that scope. A file at other stakes is refused, not silently reused: a unit-weight trust base over a weighted result would
+        authorise a committee the candidate and the shard configuration disagree with."""
         self.work.mkdir(parents=True, exist_ok=True)
         path = self.work / f'trust-base-epoch{self.target}.json'
         want = {self.root_node_id(i) for i in self.new}
@@ -534,6 +564,12 @@ class Drive(rehearse.Rehearsal):
             named = {node['nodeId'] for node in json.loads(path.read_text())['rootNodes']}
             if named != want:
                 raise Refused(f'{path} exists and names other roots than the elected ones; move it aside to regenerate')
+            # a trust base made before the result (a joiner's, or an earlier unit-weight one) carries no weights: its stakes must be the elected ones
+            stakes = {node['nodeId']: node.get('stake', 1) for node in json.loads(path.read_text())['rootNodes']}
+            wrong = {i: (stakes[self.root_node_id(i)], self.weights[i]) for i in self.new if stakes[self.root_node_id(i)] != self.weights[i]}
+            if wrong:
+                raise Refused(f'{path} names the elected roots at weights {wrong} (stake, elected) but the result elects them at '
+                              f'{root_weights(self.new, self.weights)}: it was made before this result; regenerate it with `trust-base generate --root-weights`')
             signed = json.loads(path.read_text()).get('signatures') or {}
             if len(signed) >= len(want):
                 return {'reused': str(path), 'epochStartRound': json.loads(path.read_text()).get('epochStartRound')}
@@ -541,7 +577,7 @@ class Drive(rehearse.Rehearsal):
             previous = json.loads(self.trust_base_file(self.target - 1).read_text())
             start = epoch_start(self.target, self.root_info(self.old[0])['round'], previous.get('epochStartRound', 0))
             self.host_ubft('trust-base', 'generate', '--home', self.work, '--network-id', str(previous['networkId']), '--epoch', str(self.target), '--epoch-start', str(start),
-                           '--previous-trust-base', self.trust_base_file(self.target - 1), '--root-weights', ','.join(['1'] * len(self.new)),
+                           '--previous-trust-base', self.trust_base_file(self.target - 1), '--root-weights', root_weights(self.new, self.weights),
                            '--output-file-name', path.name, *[x for i in self.new for x in ('--node-info', self.node_info(i))])
         signed = set((json.loads(path.read_text()).get('signatures') or {}))
         for i in sorted(self.new, key=lambda i: i in self.remote):   # the host's roots first: the laptop gets the file once, signs last

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-go-base/types"
 	"go.etcd.io/bbolt"
 )
 
@@ -107,4 +108,79 @@ func (db BoltDB) RecordSignedDecision(kind DecisionKind, epoch, round uint64, st
 		}
 		return b.Put(key, decisionValue(statement, message))
 	})
+}
+
+// RecordSignedDecisionWithRounds is RecordSignedDecision that also, in the same transaction, raises the voting rounds the decision implies
+// (the highest QC round to qcRound and the highest voted round to votedRound, as SetHighestQcRound does; a mark never goes down) and
+// stores the decision's signed message as the node's last vote (a vote or a timeout by kind, as WriteVote stores it). The decision, its
+// rounds and its last vote are durable together, with one write, or none of them is; the caller returns the message only after this call
+// succeeded. A decision already recorded with the same statement keeps its first message, which is then the last vote; a different
+// statement is ErrDecisionConflict and writes nothing.
+func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) error {
+	if len(statement) == 0 || len(message) == 0 {
+		return ErrEmptyDecision
+	}
+	voteType := VoteMsg
+	switch kind {
+	case DecisionVote:
+	case DecisionTimeout:
+		voteType = TimeoutVoteMsg
+	default:
+		return fmt.Errorf("unknown decision kind %d", kind)
+	}
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(bucketDecisions)
+		if err != nil {
+			return fmt.Errorf("creating bucket for decisions: %w", err)
+		}
+		key := decisionKey(kind, epoch, round)
+		if v := b.Get(key); v != nil {
+			recorded, recordedMessage, err := splitDecisionValue(v)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(recorded, statement) {
+				return fmt.Errorf("%w: kind %d epoch %d round %d", ErrDecisionConflict, kind, epoch, round)
+			}
+			message = recordedMessage
+		} else if err := b.Put(key, decisionValue(statement, message)); err != nil {
+			return err
+		}
+		safety := tx.Bucket(bucketSafety)
+		if safety == nil {
+			return errNoSafetyBucket
+		}
+		hQC, err := readUint64(safety, keyHighestQc)
+		if err != nil {
+			return err
+		}
+		hVR, err := readUint64(safety, keyHighestVoted)
+		if err != nil {
+			return err
+		}
+		if err := writeUint64(safety, keyHighestQc, max(qcRound, hQC)); err != nil {
+			return err
+		}
+		if err := writeUint64(safety, keyHighestVoted, max(votedRound, hVR)); err != nil {
+			return err
+		}
+		last, err := types.Cbor.Marshal(VoteStore{VoteType: voteType, VoteMsg: message})
+		if err != nil {
+			return fmt.Errorf("vote info serialization failed: %w", err)
+		}
+		votes := tx.Bucket(bucketVotes)
+		if votes == nil {
+			return errNoVoteBucket
+		}
+		return votes.Put(keyVote, last)
+	})
+}
+
+// LastWriteTx is the id of the store's last committed write transaction: it grows by one with every durable write.
+func (db BoltDB) LastWriteTx() (id uint64, err error) {
+	err = db.db.View(func(tx *bbolt.Tx) error {
+		id = uint64(tx.ID())
+		return nil
+	})
+	return id, err
 }
