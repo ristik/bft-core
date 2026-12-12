@@ -231,23 +231,23 @@ func (s *q4bStore) SetHighestQcRound(q, v uint64) error {
 	return s.BoltDB.SetHighestQcRound(q, v)
 }
 
-func (s *q4bStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
-	return s.cut(kind, epoch, round, statement, message, func() error {
+func (s *q4bStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {
+	return s.cut(kind, epoch, round, statement, message, func() ([]byte, error) {
 		return s.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message)
 	})
 }
 
 // RecordSignedDecisionWithRounds is the one-write decision the real store offers: the cut points are the same, around its one transaction.
-func (s *q4bStore) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) error {
-	return s.cut(kind, epoch, round, statement, message, func() error {
+func (s *q4bStore) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) ([]byte, error) {
+	return s.cut(kind, epoch, round, statement, message, func() ([]byte, error) {
 		return s.BoltDB.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
 	})
 }
 
 // cut runs the armed cut around the decision's durable write.
-func (s *q4bStore) cut(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, write func() error) error {
+func (s *q4bStore) cut(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, write func() ([]byte, error)) ([]byte, error) {
 	if err := s.dead(); err != nil {
-		return err
+		return nil, err
 	}
 	c := s.c
 	c.mu.Lock()
@@ -260,19 +260,20 @@ func (s *q4bStore) cut(kind storage.DecisionKind, epoch, round uint64, statement
 	c.mu.Unlock()
 	if hit && spec.Point == cutBeforeRecord {
 		c.crash()
-		return errQ4BCrashed
+		return nil, errQ4BCrashed
 	}
-	if err := write(); err != nil {
-		return err
+	recorded, err := write()
+	if err != nil {
+		return nil, err
 	}
 	if hit { // cutBeforeSend: it is on disk, the node dies before it can say so
 		c.mu.Lock()
 		c.recorded = true
 		c.mu.Unlock()
 		c.crash()
-		return errQ4BCrashed
+		return nil, errQ4BCrashed
 	}
-	return nil
+	return recorded, nil
 }
 
 // ---- the live cluster ----

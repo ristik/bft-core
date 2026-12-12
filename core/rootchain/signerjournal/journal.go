@@ -719,7 +719,10 @@ func (j *Journal) SignedDecision(kind DecisionKind, epoch, round uint64) (statem
 // the round, in one transaction, before the message may leave. The same statement again is a no-op; a different one is a conflict. A new
 // decision below the epoch's voted mark is refused (a vote also at the mark: one vote per round; a timeout may follow a vote of its round).
 // It needs the gate: a vote or timeout signed before the gate was turned off is not recorded after, so it is never released.
-func (j *Journal) RecordSignedDecision(kind DecisionKind, epoch, round uint64, statement, message []byte) error {
+//
+// It returns the message recorded for the statement: message when the decision is new, and the message first recorded when the same
+// statement was recorded before. The two can differ in what the statement does not sign, and only the recorded one may leave the node.
+func (j *Journal) RecordSignedDecision(kind DecisionKind, epoch, round uint64, statement, message []byte) (recorded []byte, err error) {
 	return j.RecordSignedDecisionRaising(kind, epoch, round, statement, message)
 }
 
@@ -733,12 +736,13 @@ type MarkRaise struct {
 // RecordSignedDecisionRaising is RecordSignedDecision that also applies raises of the decision's epoch marks, in order, in the same
 // transaction: the decision and the marks it implies (a vote's QC round and lock certificate) become durable together, with one write and
 // one fsync, before the message may leave. A transaction that does not commit leaves neither. A decision already recorded with the same
-// statement still applies the raises; a different statement is a conflict and raises nothing. It needs the gate, as RecordSignedDecision.
-func (j *Journal) RecordSignedDecisionRaising(kind DecisionKind, epoch, round uint64, statement, message []byte, raises ...MarkRaise) error {
+// statement still applies the raises; a different statement is a conflict and raises nothing. It needs the gate, as RecordSignedDecision,
+// and returns the recorded message, as RecordSignedDecision does.
+func (j *Journal) RecordSignedDecisionRaising(kind DecisionKind, epoch, round uint64, statement, message []byte, raises ...MarkRaise) (recorded []byte, err error) {
 	if len(statement) == 0 || len(message) == 0 {
-		return errors.New("a decision needs its statement and its signed message")
+		return nil, errors.New("a decision needs its statement and its signed message")
 	}
-	err := j.write(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
+	err = j.write(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
 		b := tx.Bucket(bucketDecisions)
 		key := decisionKey(kind, epoch, round)
 		m, err := readMarks(tx, epoch)
@@ -746,14 +750,16 @@ func (j *Journal) RecordSignedDecisionRaising(kind DecisionKind, epoch, round ui
 			return err
 		}
 		changed := false
+		recorded = message
 		if v := b.Get(key); v != nil {
-			recorded, _, err := splitDecision(v)
+			prior, priorMessage, err := splitDecision(v)
 			if err != nil {
 				return err
 			}
-			if !bytes.Equal(recorded, statement) {
+			if !bytes.Equal(prior, statement) {
 				return fmt.Errorf("%w: kind %d epoch %d round %d", ErrDecisionConflict, kind, epoch, round)
 			}
+			recorded = priorMessage
 		} else {
 			if round < m.Voted || (kind == DecisionVote && round == m.Voted && round != 0) {
 				return fmt.Errorf("%w: kind %d epoch %d round %d, voted through round %d", ErrBelowMark, kind, epoch, round, m.Voted)
@@ -774,9 +780,12 @@ func (j *Journal) RecordSignedDecisionRaising(kind DecisionKind, epoch, round ui
 		return writeMarks(tx, epoch, m)
 	})
 	if errors.Is(err, errNoChange) {
-		return nil
+		err = nil
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return recorded, nil
 }
 
 // Proposal is the highest proposal slot the key reserved, and the hash it signed there.

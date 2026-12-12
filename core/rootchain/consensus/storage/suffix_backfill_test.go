@@ -406,12 +406,12 @@ func TestSuffixBackfillClosesOnlyWhatWasReplayedAndConsumed(t *testing.T) {
 	require.Equal(t, &SuffixBackfillStatus{From: 41, To: 44, Replayed: 44, State: "replayed"}, store.SuffixBackfill())
 
 	ackThrough(t, db, 42)
-	require.Equal(t, &SuffixBackfillStatus{From: 41, To: 44, Replayed: 44, Consumed: 42, State: "replayed"}, store.SuffixBackfill())
+	require.Equal(t, &SuffixBackfillStatus{From: 41, To: 44, Replayed: 44, Consumed: 42, State: "replayed", CursorEpoch: 3, CursorRound: 42}, store.SuffixBackfill())
 	require.False(t, store.SuffixBackfill().Complete())
 	require.EqualValues(t, 43, store.SuffixBackfill().Next())
 
 	ackThrough(t, db, 44)
-	require.Equal(t, &SuffixBackfillStatus{From: 41, To: 44, Replayed: 44, Consumed: 44, State: "complete"}, store.SuffixBackfill())
+	require.Equal(t, &SuffixBackfillStatus{From: 41, To: 44, Replayed: 44, Consumed: 44, State: "complete", CursorEpoch: 3, CursorRound: 44}, store.SuffixBackfill())
 	require.True(t, store.SuffixBackfill().Complete())
 }
 
@@ -515,6 +515,84 @@ func TestSuffixReplayCrossesAnEpochOnlyFromAnAccountedPosition(t *testing.T) {
 	require.ErrorIs(t, err, ErrSuffixReplay)
 	_, err = db.StageSuffixReplay(1, 50, 3, 70, crossing)
 	require.ErrorIs(t, err, ErrSuffixReplay)
+}
+
+// The live run's case: the reconstruction covered the first jump, so the observer was not held back and consumed the rounds the follower then
+// executed one at a time - across the switch, S_e and epoch 2's tail included, into epoch 3. A second jump in epoch 3 reopens the range above
+// what the record covers. The run that crosses from S_e is then at a position the cursor has passed in a later epoch: consumed, in order. It is
+// accounted for, and the reconstruction continues into epoch 3 instead of being refused for good.
+func TestSuffixReplayCrossesFromAPositionTheCursorPassedIntoTheNextEpoch(t *testing.T) {
+	db, store := epochGapStore(t, 2, 40, 45)
+	require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
+	_, err := db.StageSuffixReplay(2, 40, 2, 45, replaySet(2, 41, 45))
+	require.NoError(t, err)
+	// the first jump is covered: the follower executes 46..60 one at a time, across the switch (S_2 at 50, epoch 3 anchored at 53)
+	_, err = db.StageObservations(append(replaySet(2, 46, 53), replaySet(3, 54, 60)...))
+	require.NoError(t, err)
+	ackThrough(t, db, 60)
+	cur, err := store.ObservationCursor()
+	require.NoError(t, err)
+	require.Equal(t, [2]uint64{3, 60}, [2]uint64{cur.ID.Epoch, cur.ID.Round}, "the observer consumed into epoch 3")
+
+	// the second jump, in epoch 3
+	_, err = db.RecordCheckpointReplayGap(60, 70)
+	require.NoError(t, err)
+	status := store.SuffixBackfill()
+	require.Equal(t, &SuffixBackfillStatus{From: 41, To: 70, Replayed: 45, Consumed: 45, State: "replayed", CursorEpoch: 3, CursorRound: 60}, status)
+
+	_, err = db.StageSuffixReplay(2, 45, 2, 50, replaySet(2, 46, 50))
+	require.NoError(t, err, "epoch 2's part up to S_2: every position of it is at or below the cursor")
+	require.Equal(t, &SuffixBackfillStatus{From: 41, To: 70, Replayed: 50, Consumed: 50, State: "replayed", CursorEpoch: 3, CursorRound: 60}, store.SuffixBackfill(),
+		"the live run's status: replayed and consumed through S_2, the rest owed; the cursor says where the observer really stands")
+	_, err = db.StageSuffixReplay(2, 50, 3, 70, replaySet(3, 54, 70))
+	require.NoError(t, err, "S_2 was consumed on the way into epoch 3: the crossing is accounted for")
+	replay, err := store.SuffixReplay()
+	require.NoError(t, err)
+	require.Equal(t, []uint64{2, 40, 3, 70}, []uint64{replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To})
+	require.Equal(t, []UnverifiedReplay{{FromEpoch: 2, FromRound: 51, ToEpoch: 2, ToRound: 53}}, replay.Tails)
+	ackThrough(t, db, 70)
+	require.True(t, store.SuffixBackfill().Complete(), "the rounds the second jump passed over are consumed: the gap is closed")
+}
+
+// A cursor in a later epoch vouches for a position only where the observer is held back over the rounds jumps passed over: a store started
+// from a checkpoint whose gap names its epoch. A store that is not held back (an ordinary root, or a gap recorded before it named its epoch)
+// may have stepped over rounds it never saw, and there only the cursor's own epoch counts. (The held-back case that is accepted is
+// TestSuffixReplayCrossesFromAPositionTheCursorPassedIntoTheNextEpoch.)
+func TestSuffixReplayTrustsALaterEpochCursorOnlyWhereTheObserverIsHeldBack(t *testing.T) {
+	stage := func(t *testing.T, db BoltDB) error {
+		t.Helper()
+		_, err := db.StageObservations(append(replaySet(2, 41, 53), replaySet(3, 54, 60)...))
+		require.NoError(t, err)
+		ackThrough(t, db, 60)
+		_, err = db.StageSuffixReplay(2, 50, 3, 70, replaySet(3, 54, 70))
+		return err
+	}
+	t.Run("an ordinary root", func(t *testing.T) {
+		db, _ := epochGapStore(t, 2, 40, 70)
+		require.ErrorIs(t, stage(t, db), ErrSuffixReplay)
+	})
+	t.Run("a gap that names no epoch", func(t *testing.T) {
+		db, _ := suffixStore(t, 0, 0)
+		require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
+		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return mergeReplayGapTx(tx, 0, 40, 70) }))
+		gap, err := db.ReadCheckpointReplayGap()
+		require.NoError(t, err)
+		require.Zero(t, gap.BelowEpoch)
+		require.ErrorIs(t, stage(t, db), ErrSuffixReplay)
+	})
+	t.Run("held back only with a gap that names its epoch", func(t *testing.T) {
+		held := func(db BoltDB) bool {
+			var h bool
+			require.NoError(t, db.db.View(func(tx *bbolt.Tx) (err error) { h, err = observerHeldBackTx(tx.Bucket(bucketMetadata)); return err }))
+			return h
+		}
+		db, _ := suffixStore(t, 0, 0)
+		require.False(t, held(db), "an ordinary root")
+		require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
+		require.False(t, held(db), "a checkpoint store that never jumped stages nothing, and nothing is assumed of it")
+		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return mergeReplayGapTx(tx, 2, 40, 70) }))
+		require.True(t, held(db), "a checkpoint store whose gap names its epoch")
+	})
 }
 
 // A range that starts at or past S_e crosses from its own start: the position the follower stood at. It is accounted for only when the

@@ -105,7 +105,7 @@ func newCustodyHomeIn(t *testing.T, home string, keys *KeyConf, g custodyGen, o 
 	case homeIncumbent:
 		if !o.fresh {
 			require.NoError(t, db.SetHighestQcRound(1, 5))
-			require.NoError(t, db.RecordSignedDecision(storage.DecisionVote, 1, 5, []byte("s"), []byte("m")))
+			require.NoError(t, errOf(db.RecordSignedDecision(storage.DecisionVote, 1, 5, []byte("s"), []byte("m"))))
 		}
 		require.NoError(t, db.FenceLegacyProposals(1))
 	}
@@ -524,3 +524,6 @@ func TestAuthoritativeStore(t *testing.T) {
 	require.NoError(t, authoritativeStore(left, home(2, key), "n", key, voted(2), 5))
 	require.ErrorIs(t, authoritativeStore(left, home(1, key), "n", key, voted(1), 5), ErrStoreNotAuthoritative)
 }
+
+// errOf is the error of a record call, for an assertion about the error alone.
+func errOf(_ []byte, err error) error { return err }
