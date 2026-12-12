@@ -25,6 +25,7 @@ import ureth_key
 import utb_protocol
 import vr_dev_keys
 import vr_genesis
+from ci_images import pinned_image_refs
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -224,6 +225,8 @@ def image_sources_error(records, variant):
     if variant == 'upstream': expected['aggregator-go'] = PINS['aggregator-go-upstream']
     if records['sources'] != expected:
         return 'image source pins differ'+(' (build-images.py --aggregator-variant upstream for the upstream-facing aggregator)' if variant == 'upstream' else '')
+    if records.get('images', {}).get('mongo', PINS['mongo']) not in pinned_image_refs(PINS['mongo']):
+        return 'images.json MongoDB reference does not match the MongoDB pin'
     return None
 
 
@@ -542,7 +545,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
     # The aggregator's signing key stays in its private key file (aggregator/keys.json, read-only mount): nothing secret is in its environment or this manifest.
     # mongod runs directly as the package UID (the image's entrypoint would switch users, which cap_drop ALL forbids); /tmp is the writable HOME of mongosh.
     # It has no authentication: it is reachable only on its own internal network, which only validator 1's namespace (the aggregator's) joins.
-    service('mongo',PINS['mongo'],['mongod','--replSet','rs0','--bind_ip_all','--port','27017','--dbpath','/data/db','--wiredTigerCacheSizeGB','0.25'],
+    service('mongo',images.get('mongo', PINS['mongo']),['mongod','--replSet','rs0','--bind_ip_all','--port','27017','--dbpath','/data/db','--wiredTigerCacheSizeGB','0.25'],
         ['./mongo:/data/db'],memory='768m',cpu=0.5,networks=['aggregator'],user='10001:10001',environment={'HOME':'/tmp'},
         healthcheck={'test':['CMD','mongosh','--quiet','--eval',MONGO_REPLICA_SET],'interval':'10s','timeout':'10s','retries':12,'start_period':'20s'})
     services['mongo']['pids_limit']=256   # mongod runs ~85 threads idle, plus one per connection (the aggregator's pool is 20)

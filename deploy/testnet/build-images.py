@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 
+from ci_images import pull_pinned_image
 from imagetag import build   # noqa: E402  per-pin immutable tags (bft-core#1092)
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -110,7 +111,7 @@ def main():
                                a.checkpoint_voting_generation, 'the node image\'s ubft')
     # aggregator-go has no --help: it reads its environment and starts; ldd shows its cgo libraries resolve in the image
     subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'ldd', images['node'], '/usr/local/bin/aggregator'], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(['docker', 'pull', PINS['mongo']], check=True, stdout=subprocess.DEVNULL)
+    images['mongo'] = pull_pinned_image(PINS['mongo'])
     for kind, dockerfile in (('guard', 'Dockerfile.gateway'), ('signer', 'Dockerfile.backend')):
         context = HERE if kind == 'guard' else HERE / 'faucet'
         images[kind], tags[kind] = build(kind, pin, '-f', str(HERE / 'faucet' / dockerfile), str(context))

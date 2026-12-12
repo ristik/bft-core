@@ -16,12 +16,12 @@ log=${2:?usage: mongo-up.sh up|down LOG_DIR}
 mkdir -p "$log"
 case "${1:-}" in
   up)
-    docker pull -q "$ref" >/dev/null
+    ref=$(python3 "$here/../../deploy/testnet/ci_images.py" --pull "$ref")
     got=$(docker image inspect "$ref" --format '{{index .RepoDigests 0}}'); echo "mongo image $got" | tee "$log/mongo-image.txt"
     docker volume create "$vol" >/dev/null
     # Host networking, loopback only: mongod listens on 127.0.0.1:27117 and the replica set member is advertised as 127.0.0.1:27117, the address the aggregator (and
     # mongod itself, to recognise its own member) uses. A port mapping would leave the member unreachable from inside the container.
-    docker run -d --name "$name" --network host -v "$vol:/data/db" "$ref" --replSet rs0 --bind_ip 127.0.0.1 --port "$port" >/dev/null
+    docker run --pull=never -d --name "$name" --network host -v "$vol:/data/db" "$ref" --replSet rs0 --bind_ip 127.0.0.1 --port "$port" >/dev/null
     for _ in $(seq 1 60); do docker exec "$name" mongosh --quiet --port $port --eval 'db.adminCommand({ping:1}).ok' 2>/dev/null | grep -q 1 && break; sleep 1; done
     docker exec "$name" mongosh --quiet --port "$port" --eval "rs.initiate({_id:'rs0',members:[{_id:0,host:'127.0.0.1:$port'}]})" >"$log/rs-initiate.txt" 2>&1 || { cat "$log/rs-initiate.txt" >&2; exit 1; }
     for _ in $(seq 1 60); do
