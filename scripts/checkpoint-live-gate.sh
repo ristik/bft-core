@@ -250,8 +250,8 @@ tools=(--ubft "$bin/ubft-plain" --b1genesis "$bin/b1genesis" --keygen "$bin/tn-k
 
 # 1. the pin pre-pass: the node keys, the trust base and this generation's UTB genesis id (no images exist yet).
 echo "== pin pre-pass"
-# this run's own directories from here on (both were refused above if they existed): a failed pre-pass still leaves them to this run's trap
-keys_created=1; pin_created=1
+# The keys and pin directories were refused above if they existed and are claimed by this invocation: the trap removes exactly those two, and only
+# while it holds their claims, so a failed pre-pass leaves nothing of another run's behind.
 timeout --foreground "${GENERATE_SECONDS:-3600}" env PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 python3 -B "$TN/generate.py" --out "$PINOUT" --keys-dir "$KEYS" "${tools[@]}" "${genargs[@]}" \
   --prepare-only </dev/null
 gid=$(timeout 120 python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["utb_genesis_id"])' "$PINOUT/utb-pin.json")
