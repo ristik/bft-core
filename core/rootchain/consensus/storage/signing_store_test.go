@@ -100,3 +100,18 @@ func TestRootSigningStoreResumesAnIncompleteAnchorTransition(t *testing.T) {
 	_, err = OpenRootBoltStorage(path)
 	require.ErrorContains(t, err, "different epoch anchors")
 }
+
+func TestRootSigningStoreTransferLeavesAuthorityIntactOnUnreadableLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := OpenRootBoltStorage(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(bucketBlocks).Put([]byte("block"), []byte{0xff})
+	}))
+	_, err = db.FenceSignerTransfer([32]byte{1})
+	require.Error(t, err)
+	destination, err := db.SignerTransferred()
+	require.NoError(t, err)
+	require.Empty(t, destination)
+}

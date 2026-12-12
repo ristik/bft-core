@@ -130,11 +130,11 @@ func (db BoltDB) FenceSignerTransfer(destination [32]byte) (st SigningState, err
 				return err
 			}
 		}
-		return readSigningState(tx, &st)
+		if err := readSigningState(tx, &st); err != nil {
+			return err
+		}
+		return db.completeSigningLock(&st)
 	})
-	if err == nil {
-		err = db.completeSigningLock(&st)
-	}
 	return st, err
 }
 
@@ -148,13 +148,13 @@ func (db BoltDB) PeekSigningState() (st SigningState, err error) {
 			return err
 		}
 		if tx.Bucket(bucketMetadata).Get(transferredProposalKey) == nil {
-			st.Proposal, err = readProposalRecord(tx.Bucket(bucketSafety))
+			var err error
+			if st.Proposal, err = readProposalRecord(tx.Bucket(bucketSafety)); err != nil {
+				return err
+			}
 		}
-		return err
+		return db.completeSigningLock(&st)
 	})
-	if err == nil {
-		err = db.completeSigningLock(&st)
-	}
 	return st, err
 }
 
