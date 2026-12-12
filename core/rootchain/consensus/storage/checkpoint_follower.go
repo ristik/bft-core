@@ -119,6 +119,11 @@ func markCheckpointFollowerTx(tx *bbolt.Tx, entry [32]byte) error {
 	} else if used != "" {
 		return errors.New("checkpoint follower requires a fresh root store")
 	}
+	// The follower is marked with this binary's replay format in the same transaction: a follower store without the mark was started by an
+	// older binary, and is refused (replayFormatTx).
+	if err := admitForeignReplay(meta); err != nil {
+		return err
+	}
 	if err := meta.Put(checkpointEntryKey, entry[:]); err != nil {
 		return err
 	}

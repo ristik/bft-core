@@ -1,9 +1,12 @@
 package storage
 
 import (
+	"bytes"
 	"crypto"
+	"encoding/binary"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	p2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
@@ -442,4 +445,76 @@ func TestAJumpGapIsNotForeignReplay(t *testing.T) {
 	require.ErrorIs(t, err, ErrLegacyReplay)
 	require.ErrorIs(t, db.RecordReplayProofGap(ReplayProofGap{FromEpoch: 1, FromRound: 45, ToEpoch: 1, ToRound: 46}), ErrLegacyReplay)
 	require.True(t, db.ReplayLegacy(), "never stamped")
+}
+
+// A store an older binary wrote replay state into, or started from a checkpoint, never runs: nothing migrates it, and it is re-imported into a
+// fresh store. Its queue, cursor and derived sources look like judged ones, and the entries it queued have no QC to judge them by now, so the
+// refusal is decided by what only this binary writes: the format mark, set with every follower's entry and before any foreign replay. A
+// genesis-started store that never imported or reconstructed anything has none of it and runs as before.
+func TestAStoreAnOlderBinaryReplayedIntoRefusesToStart(t *testing.T) {
+	open := func(t *testing.T) BoltDB {
+		t.Helper()
+		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		return db
+	}
+	put := func(t *testing.T, db BoltDB, key, value []byte) {
+		t.Helper()
+		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketMetadata).Put(key, value) }))
+	}
+	refused := func(t *testing.T, db BoltDB, why string) {
+		t.Helper()
+		err := db.CheckReplayFormat()
+		require.ErrorIs(t, err, ErrLegacyReplay)
+		require.Contains(t, err.Error(), "re-import into a fresh store")
+		require.Contains(t, err.Error(), why)
+		require.True(t, db.ReplayLegacy())
+		_, err = db.StageObservations([]ObservationInput{observation(1, 2)})
+		require.ErrorIs(t, err, ErrLegacyReplay, "and it takes no foreign replay")
+	}
+
+	t.Run("a genesis-started store runs", func(t *testing.T) {
+		db := open(t)
+		require.NoError(t, db.CheckReplayFormat())
+		_, err := db.RecordCheckpointReplayGap(40, 60)
+		require.NoError(t, err)
+		require.NoError(t, db.CheckReplayFormat(), "a jump's own gap is not foreign replay")
+		require.False(t, db.ReplayLegacy())
+	})
+	t.Run("a follower this binary imports runs", func(t *testing.T) {
+		db := open(t)
+		require.NoError(t, db.MarkCheckpointImport([32]byte{1}, 3))
+		require.NoError(t, db.FinishCheckpointImport())
+		require.NoError(t, db.CheckReplayFormat(), "the import marks the follower with the format in the same write")
+		require.False(t, db.ReplayLegacy())
+		staged, err := db.StageObservations([]ObservationInput{observation(1, 2)})
+		require.NoError(t, err)
+		require.Equal(t, 1, staged)
+		require.NoError(t, db.CheckReplayFormat())
+	})
+	t.Run("a follower an older binary imported", func(t *testing.T) {
+		db := open(t)
+		put(t, db, checkpointEntryKey, bytes.Repeat([]byte{1}, 32)) // the entry an older binary bound, without the mark
+		refused(t, db, "checkpoint-started store without a replay format mark")
+	})
+	t.Run("another replay format", func(t *testing.T) {
+		db := open(t)
+		put(t, db, keyReplayFormat, []byte{2})
+		refused(t, db, "replay format 02")
+	})
+	t.Run("foreign replay without the mark", func(t *testing.T) {
+		db := open(t)
+		raw, err := types.Cbor.Marshal(UnverifiedReplay{FromEpoch: 1, FromRound: 2, ToEpoch: 1, ToRound: 3, Count: 2})
+		require.NoError(t, err)
+		put(t, db, keyUnverifiedReplay, raw)
+		refused(t, db, "foreign replay without a format mark")
+	})
+	t.Run("an observation queued under a round-only key", func(t *testing.T) {
+		db := open(t)
+		put(t, db, binary.BigEndian.AppendUint64(slices.Clone(keyObsPrefix), 7), []byte{0xa0})
+		err := db.CheckReplayFormat()
+		require.ErrorIs(t, err, ErrLegacyReplay)
+		require.Contains(t, err.Error(), "round-only key")
+	})
 }
