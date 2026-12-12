@@ -176,3 +176,44 @@ func TestBuildRetirementWitnessFailuresAreNotWitnesses(t *testing.T) {
 	_, _, err = BuildRetirementWitness(context.Background(), &worldSource{t: t, w: hs.world(t)}, s.pins, sc.ID, sc.Generation)
 	require.ErrorIs(t, err, ErrWitness)
 }
+
+// blockClient answers eth_getBlockByHash and nothing else.
+type blockClient struct {
+	answer string
+	err    error
+}
+
+func (c *blockClient) CallContext(_ context.Context, result any, method string, _ ...any) error {
+	if method != "eth_getBlockByHash" {
+		return errors.New(method + ": method not found")
+	}
+	if c.err != nil {
+		return c.err
+	}
+	raw, ok := result.(*json.RawMessage)
+	if !ok {
+		return errors.New("unexpected result type")
+	}
+	*raw = json.RawMessage(c.answer)
+	return nil
+}
+
+// The visibility question the reject builder asks before it reads proofs: a client that has not imported the certified block answers
+// false (and the builder retries), a client that has it answers true, and a failing client reports why.
+func TestRPCBlockVisibilityTellsABlockTheClientCanServe(t *testing.T) {
+	block := [32]byte{0x29, 0xc8}
+	present := &blockClient{answer: `{"hash":"0x29c8"}`}
+	ok, err := RPCBlockVisibility(present)(context.Background(), block)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	absent := &blockClient{answer: `null`}
+	ok, err = RPCBlockVisibility(absent)(context.Background(), block)
+	require.NoError(t, err)
+	require.False(t, ok, "a null answer is a block the client cannot serve yet")
+
+	broken := &blockClient{err: errors.New("dial tcp: connection refused")}
+	ok, err = RPCBlockVisibility(broken)(context.Background(), block)
+	require.Error(t, err, "an unreachable client is reported, so the caller can tell it from not-yet")
+	require.False(t, ok)
+}

@@ -296,3 +296,97 @@ func TestNewNeedsAProofSourceAndAPinnedElection(t *testing.T) {
 	_, err = New(Config{Proofs: func([32]byte) evmstate.ProofSource { return nil }})
 	require.Error(t, err)
 }
+
+// A shard's certified EVM block reaches a validator's execution client seconds after the root certified it (ristik/bft-core#1606), so a
+// read that starts in that window is early, not wrong. The builder waits for the block and collects the witness, instead of failing and
+// losing the only context the next proposal can use.
+func TestAWitnessIsCollectedOnceTheCertifiedBlockIsVisible(t *testing.T) {
+	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
+	var probes atomic.Int32
+	var readsBeforeVisible atomic.Int32
+	visible := func(ctx context.Context, block [32]byte) (bool, error) {
+		return probes.Add(1) > 3, nil // the client serves it after ~a second
+	}
+	var askedAfter atomic.Bool
+	svc, err := New(Config{
+		Deployment: storage.PosDeployment{RootNetwork: 7, Deployment: assignment.Deployment{NetworkWord: r.Pins.NetworkWord, ChainID: [32]byte{31: 9},
+			Custody: r.Pins.Custody}},
+		Pins: r.Pins, Visible: visible, VisibilityBudget: 2 * time.Second,
+		Proofs: func([32]byte) evmstate.ProofSource {
+			if probes.Load() <= 3 {
+				readsBeforeVisible.Add(1)
+			}
+			askedAfter.Store(true)
+			return r.Source
+		},
+	})
+	require.NoError(t, err)
+	rc := contextAt(r, 3, 0xb1)
+	prepare(svc, rc)
+	require.Zero(t, readsBeforeVisible.Load(), "the witness is not read against a block the client cannot serve")
+	p, ok := svc.Ready(rc)
+	require.True(t, ok, "collected once the block became visible")
+	require.Equal(t, r.ResultID, p.ResultID)
+	f, err := evmstate.Authority{Pins: r.Pins}.VerifyReject(p.Witness, r.StateRoot, r.ResultID)
+	require.NoError(t, err)
+	require.True(t, storage.RejectDue(f))
+	require.True(t, askedAfter.Load())
+}
+
+// A block that never becomes visible within the budget is not a witness and not a verdict: nothing is cached, the wait is bounded, and the
+// next parent collects its own witness.
+func TestABlockThatNeverBecomesVisibleIsGivenUpAndRetriedAtALaterParent(t *testing.T) {
+	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
+	var probes atomic.Int32
+	var visible atomic.Bool
+	svc, err := New(Config{Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
+		Visible:          func(context.Context, [32]byte) (bool, error) { probes.Add(1); return visible.Load(), nil },
+		VisibilityBudget: 400 * time.Millisecond})
+	require.NoError(t, err)
+	rc := contextAt(r, 3, 0xb1)
+	start := time.Now()
+	prepare(svc, rc)
+	elapsed := time.Since(start)
+	_, ok := svc.Ready(rc)
+	require.False(t, ok)
+	require.Less(t, elapsed, 3*time.Second, "the wait is the budget, not forever")
+	require.GreaterOrEqual(t, probes.Load(), int32(2), "it asks again while it waits")
+	require.Empty(t, svc.cache, "an unread block leaves no witness behind")
+
+	visible.Store(true)
+	next := rc
+	next.Parent.BlockHash[0] ^= 1
+	prepare(svc, next)
+	_, ok = svc.Ready(next)
+	require.True(t, ok, "the later parent collects its own witness")
+}
+
+// A wait is only useful for the parent the next proposal names, so it must not pile up: a newer parent cancels the waiters that are still
+// looking for their own block, and the work stays bounded however fast the chain adds blocks.
+func TestANewerParentSupersedesAWaitForAnOlderOne(t *testing.T) {
+	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
+	svc, err := New(Config{Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
+		Visible:          func(context.Context, [32]byte) (bool, error) { return false, nil },
+		VisibilityBudget: time.Minute})
+	require.NoError(t, err)
+	var contexts []storage.RejectionContext
+	for i := range MaxInflight + MaxWaiting + 4 {
+		rc := contextAt(r, uint64(i), byte(0xb0+i))
+		contexts = append(contexts, rc)
+		svc.Prepare(rc)
+	}
+	newest := contexts[len(contexts)-1]
+	require.Eventually(t, func() bool {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		_, waiting := svc.waits[newest]
+		return waiting && len(svc.waits) <= MaxWaiting && len(svc.inflight) <= MaxInflight+MaxWaiting
+	}, 3*time.Second, 10*time.Millisecond, "the newest context waits, the older ones were given up")
+
+	svc.mu.Lock()
+	for _, cancel := range svc.waits {
+		cancel()
+	}
+	svc.mu.Unlock()
+	svc.Wait()
+}
