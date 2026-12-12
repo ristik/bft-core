@@ -771,7 +771,7 @@ For four-week epochs, use an execution build containing ureth #132 (merge `acb45
 
 `ubft shard-node status` reports the oldest unchecked height in the current archive sweep. Its age is the time since that position's last successful audit. An older position without a recorded audit shows “no prior audit.” The periodic `archive audit progress` log reports the same fields. The audit resumes its cursor on restart from the `.archive-audit` database beside the execution journal.
 
-New coverage goes first and still requires two verified replica copies. The background audit has a 500 ms budget each pass. It retries an older promise if it cannot verify two copies and logs an audit warning while new coverage can continue through its own checks. Investigate an unchecked height that stays fixed, a growing verification age, or recurring audit warnings. [Archive recovery runbook](monitoring/runbooks.md#unicityshardexecutioncatchup)
+New coverage goes first and still requires two verified replica copies. A normal background audit pass has a 500 ms budget. If it cannot verify two copies at a height, the next pass retries that height alone with up to 2 seconds. A deadline warning means the check ran out of time. New coverage can continue through its own checks. Investigate an unchecked height that stays fixed, a growing verification age, or recurring audit warnings. [Archive recovery runbook](monitoring/runbooks.md#unicityshardexecutioncatchup)
 
 If status reports that the audit sidecar is ahead of the restored execution journal, stop the shard node and remove the `.archive-audit` sidecar for that journal to begin a fresh audit at its verified coverage base. The sidecar holds audit progress only.
 

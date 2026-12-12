@@ -121,17 +121,30 @@ func TestArchiveAuditOneRecordProgressesWithStalledAcknowledger(t *testing.T) {
 }
 
 func TestArchiveAuditAllowsSlowerHealthyReplicas(t *testing.T) {
+	ctx := t.Context()
 	x := newTwoOfThree(t, 1, [3]bool{true, true, true}, [3]bool{})
-	require.NoError(t, x.worker.Advance(t.Context(), 1))
+	require.NoError(t, x.worker.Advance(ctx, 1))
+	anchor := x.anchor(t)
 	r := x.worker.replicaReader()
-	r.host = latencyHost{EvidenceHost: x.sender, rtt: 80 * time.Millisecond}
-	forget(t, x.local, x.anchor(t).Subject)
-	ctx, cancel := context.WithTimeout(t.Context(), archiveAuditBudget)
-	defer cancel()
-	require.NoError(t, x.worker.audit(ctx, r, new(ReadBackCache)))
-	status, err := x.worker.archiveAuditStatus(t.Context(), time.Now())
+	// An exact read takes two RTTs. Healthy replies arrive outside the ordinary pass budget.
+	r.host = latencyHost{EvidenceHost: x.sender, rtt: 300 * time.Millisecond}
+	forget(t, x.local, anchor.Subject)
+	var log bytes.Buffer
+	x.worker.Log = slog.New(slog.NewTextHandler(&log, nil))
+	x.worker.runAudit(ctx, r)
+	require.EqualValues(t, 1, x.worker.auditRetryHeight)
+	require.Contains(t, log.String(), "context deadline exceeded")
+	require.NotContains(t, log.String(), "frontier: record unavailable")
+	status, err := x.worker.archiveAuditStatus(ctx, time.Now())
 	require.NoError(t, err)
-	require.NotNil(t, status.OldestUncheckedAgeSeconds, "both necessary readbacks fit in the pass even with the two RTTs per exchange")
+	require.Nil(t, status.OldestUncheckedAgeSeconds, "a timed-out read does not verify a copy")
+
+	x.worker.runAudit(ctx, r)
+	status, err = x.worker.archiveAuditStatus(ctx, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, status.OldestUncheckedAgeSeconds, "the dedicated retry verified both exact copies")
+	_, err = x.local.GetExact(anchor.Subject, anchor.Acks[0].ManifestDigest)
+	require.NoError(t, err, "the audit recovered the certified local copy")
 }
 
 func TestArchiveAuditRepairsMissingCopyWithStalledReplica(t *testing.T) {
