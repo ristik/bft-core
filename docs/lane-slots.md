@@ -80,25 +80,31 @@ token=<tool>-<id>   # the value of the bft-core.owner label
 
 Ownership is the run's, not the directory's: a directory is reused (`lane-slot.sh mongo` defaults to one per slot) and can be shared, so a run never
 takes over what it finds there. The launcher mints `CLAIM_ID` once (`scripts/lane-slot.sh claim-id`) and passes it to `up` and `down`; a run that
-passes none mints one for its `up`. `down`/`stop` validate the claim *before* they stop, kill or remove anything, and:
+passes none mints one for its `up`. The claim is validated, used and retired under **one `flock(1)`** on `claim.lock`, held by the calling script from
+the validation through the last object operation:
 
-* refuse (exit 2) when `CLAIM_ID` is missing, so an unbound teardown never removes what it cannot name;
-* refuse when the directory holds another run's claim, naming `RESUME=<id>` as the way to take that claim over deliberately;
-* refuse a claim that is incomplete or that an earlier version of the script wrote (an `owner` file and no `claim`), rather than adopting it;
+* `up`/`start` refuse (exit 2) a directory that already holds a claim — even this run's own — unless `RESUME=<that id>` says to use it, so a
+  directory is never silently reused between attempts;
+* `down`/`stop` refuse (exit 2) when the claim is missing or is not named (`CLAIM_ID=<id>`, or `RESUME=<id>`), so an unbound teardown never removes
+  what it cannot name;
+* a claim that is incomplete or that an earlier version of the script wrote (an `owner` file and no `claim`) is never adopted;
+* the token used for the removals is the one read in the same snapshot that was validated, so a teardown cannot act with a token a newer run wrote;
 * **retire** the matching claim after a successful teardown, so the next run starts clean.
 
-`docs/lane-slots.md` is the reference for the two recoveries:
+The lock is the kernel's: a killed run releases it, so there is no stale lock to clean up, and `claim.lock` itself stays for the directory's
+lifetime (a new file would be a new lock). `flock(1)` (util-linux) is required; the scripts say so plainly when it is missing.
 
-**An interrupted run.** The lane died (or its launcher was killed) and left a container and a claim behind. The claim still names its owner label, so
-the objects can be removed by the run that minted the id, or by an operator who passes the same id:
+**An interrupted run.** The lane died (or its launcher was killed), or an `up` was interrupted after it created the container. The claim is still
+there and still names the owner label of the objects, so teardown works and needs nothing else:
 
 ```
 sed -n 's/^id=//p' ~/lane-mongo/claim            # the claim id that made the container
 CLAIM_ID=<id> scripts/lane-slot.sh mongo down ~/lane-mongo
 ```
 
-`RESUME=<id>` takes the claim over for a *new* run's `up` (a retried job reusing a warm volume) instead of tearing it down. Without the id, nothing
-in the directory is removed — that is the point of the claim, not an accident.
+Then start again with a fresh claim. `RESUME=<id>` instead takes the claim over for a *new* run's `up` (a retried job reusing a warm volume) — pass
+the same `CLAIM_ID=<id> RESUME=<id>` to the teardown so it names what the run actually took over. Without the id, nothing in the directory is
+removed — that is the point of the claim, not an accident.
 
 **A claim that cannot be validated.** A directory written before this protocol holds `owner` (and possibly `run-id`) and no `claim`: the token is
 there but nothing says which run it belongs to, so the scripts refuse it. If nothing of the name is running, drop the files:
@@ -107,6 +113,10 @@ there but nothing says which run it belongs to, so the scripts refuse it. If not
 scripts/lane-slot.sh mongo forget ~/lane-mongo          # refuses while a container or volume of the name exists
 scripts/vt12-monitoring.sh forget                        # same for the monitoring pack
 ```
+
+Both `forget` commands treat only the guard's "no such object" (exit 3) as absence: if docker cannot be read, or answers anything else, the claim is
+kept and the command fails, because discarding ownership of objects that may still exist loses them. The monitoring one also refuses while a live
+exporter pid is recorded (stop the exporters first).
 
 If the container is still there, remove it through the guard with the owner named in the file, then forget:
 
