@@ -61,6 +61,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
 import compose_guard   # noqa: E402  (deploy/testnet: the one way this repository runs Compose)
+import docker_guard   # noqa: E402  (deploy/testnet: the one way this repository removes a named container)
 from rehearse import PROXY_IPS, PUBLIC_RPC, Failure, Rehearsal   # noqa: E402
 import release_nb2   # noqa: E402
 from sdk_clients import SdkClients   # noqa: E402
@@ -125,10 +126,14 @@ class NB2Rehearsal(SdkClients, Rehearsal):
         except subprocess.TimeoutExpired as expired:
             # the kill is bounded too (sol r14): a stalled daemon or a failed kill is recorded, never waited on, and the command is 124 either way
             try:
-                kill = subprocess.run(['docker', 'kill', name], capture_output=True, text=True, timeout=KILL_TIMEOUT)
+                kill = docker_guard.kill(name, owner=release_nb2.DRIVER_OWNER, timeout=KILL_TIMEOUT)
                 cleanup = 'confirmed' if kill.returncode == 0 else f'failed (rc {kill.returncode}: {(kill.stderr or "").strip()[-200:]})'
             except subprocess.TimeoutExpired:
                 cleanup = f'timeout (docker kill over {KILL_TIMEOUT} s)'
+            except docker_guard.DockerError as error:
+                # a kill that failed is reported as it answered: the command is still 124 and the stage still sees its evidence
+                done = getattr(error, 'done', None)
+                cleanup = f'failed (rc {done.returncode}: {(done.stderr or "").strip()[-200:]})' if done is not None else f'failed ({error})'
             except OSError as error:
                 cleanup = f'failed ({error})'
             self.timeouts.append({'command': list(args), 'container': name, 'timeout': timeout, 'cleanup': cleanup})

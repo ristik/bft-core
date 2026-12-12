@@ -39,6 +39,7 @@ import threading
 import time
 from pathlib import Path
 
+import docker_guard
 import handoff_ops
 import vr_recover
 from vr_recover import Recovery, utc
@@ -543,11 +544,11 @@ class LiveGate:
         return done.stdout
 
     def remove(self, role):
-        """Stop and remove one container this stage started (by its exact name)."""
+        """Stop and remove one container this stage started (by its exact name, and only when it carries this generation's owner label)."""
         name = self.container(role)
-        subprocess.run(['docker', 'stop', '-t', str(STOP_SECONDS), name], capture_output=True, timeout=STOP_SECONDS + 60)
+        docker_guard.stop(name, owner=self.project, seconds=STOP_SECONDS)
         (self.ev / f'{role}.log').write_text(self.r.scrub(self.logs(name), True))
-        subprocess.run(['docker', 'rm', '-f', name], capture_output=True, timeout=60)
+        docker_guard.remove('container', name, owner=self.project)
 
     def running(self, role):
         """Whether the container is running, from `docker inspect`: None when it cannot be inspected at all."""
@@ -561,17 +562,20 @@ class LiveGate:
         """Stop, and check that it stopped: an ignored stop turns the late seat into four seats (nothing is late) and the twin copy into a
         copy of a running home."""
         name = self.container(role)
-        done = subprocess.run(['docker', 'stop', '-t', str(STOP_SECONDS), name], capture_output=True, timeout=STOP_SECONDS + 120)
+        done = docker_guard.stop(name, owner=self.project, seconds=STOP_SECONDS)
         if done.returncode or self.running(role) is not False:
-            raise RuntimeError(f'stopping {name}: exit {done.returncode}, still running: {self.r.scrub(done.stderr.decode(errors="replace")[-300:])}')
+            # docker_guard runs docker with text=True, so the detail is already a string
+            raise RuntimeError(f'stopping {name}: exit {done.returncode}, still running: {self.r.scrub((done.stderr or "")[-300:])}')
 
     def start(self, role):
+        # a restart is a use of an existing container, so it goes through the guard like a stop: verified as this generation's, and addressed by
+        # the inspected identity (bft-core#1623 review)
         name = self.container(role)
-        done = subprocess.run(['docker', 'start', name], capture_output=True, timeout=120)
+        done = docker_guard.start(name, owner=self.project)   # verified as this generation's, and started by its inspected identity
         state = subprocess.run(['docker', 'inspect', '--format', '{{.State.Running}}', name], text=True, capture_output=True, timeout=30)
         if done.returncode or state.stdout.strip() != 'true':
             raise RuntimeError(f'starting {name}: exit {done.returncode}, running {state.stdout.strip()!r}: '
-                               f'{self.r.scrub((done.stderr + state.stderr.encode()).decode(errors="replace")[-300:])}')
+                               f'{self.r.scrub(((done.stderr or "") + (state.stderr or ""))[-300:])}')
 
     def host_home(self):
         """The imported home's directory on the host: the published home is a link to the completed directory beside it, written in the
@@ -742,7 +746,8 @@ class LiveGate:
                 continue
             name = f'{self.project}-suffix-source{j}'
             if start and subprocess.run(['docker', 'inspect', name], capture_output=True, timeout=60).returncode != 0:
-                subprocess.run(['docker', 'run', '-d', '--name', name, '--network', f'container:{self.transport.holder(j)}', '--restart', 'no',
+                subprocess.run(['docker', 'run', '-d', '--name', name, *docker_guard.label_args(self.project),
+                                '--network', f'container:{self.transport.holder(j)}', '--restart', 'no',
                                 '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                                 '--memory', '64m', '--entrypoint', 'python3', image, '-c', SUFFIX_RELAY, str(SUFFIX_PORT)],
                                check=True, capture_output=True, timeout=120)
@@ -772,7 +777,8 @@ class LiveGate:
             suffix = [a for url in self.suffix_sources(sources) for a in ('--checkpoint-suffix-source', url)]
         else:
             self.r.say('  this build takes no --checkpoint-suffix-source: a QC jump cannot be reconstructed from the incumbents (the backfill work)')
-        command = ['docker', 'run', '-d', '--name', self.container(role), '--network', f'container:{self.transport.holder(self.i)}',
+        command = ['docker', 'run', '-d', '--name', self.container(role), *docker_guard.label_args(self.project),
+                   '--network', f'container:{self.transport.holder(self.i)}',
                    '--restart', 'no', '--user', '10001:10001', '--read-only', '--tmpfs', '/tmp:size=64m,mode=1777', '--cap-drop', 'ALL',
                    '--security-opt', 'no-new-privileges:true', '--memory', '384m', '--pids-limit', '128', *mounts,
                    self.image, 'root-node', 'run', *self.run_args(home, **kw), *suffix]
@@ -1071,7 +1077,7 @@ class LiveGate:
         if state.returncode or state.stdout.strip() != 'true':
             raise RuntimeError(f'{name} is not running before the kill (inspect exit {state.returncode}): '
                                f'{self.r.scrub(state.stderr.strip()[-300:])}')
-        subprocess.run(['docker', 'kill', name], check=True, capture_output=True, timeout=60)
+        docker_guard.kill(name, owner=self.project)
 
     def first_vote_after_start(self, what, seconds):
         """Restart-to-first-signed-certificate time of the replacement."""

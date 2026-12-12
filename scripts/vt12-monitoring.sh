@@ -22,6 +22,21 @@ PROM_IMAGE=${MON_PROM_IMAGE:-prom/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd
 GRAFANA_IMAGE=${MON_GRAFANA_IMAGE:-grafana/grafana:11.4.0}
 RENDERER_IMAGE=${MON_RENDERER_IMAGE:-grafana/grafana-image-renderer:3.11.6}
 NAME=${MON_NAME:-vt12-$(basename "$PWD" | tr -c 'a-zA-Z0-9\n' '-')}
+# The three containers are this monitoring directory's, and only this directory's: they carry an owner token generated here once and kept in
+# $MON/owner, and every creation and removal goes through deploy/testnet/docker_guard.py (bft-core#1623), which refuses a name of the public
+# testnet's and a container another stack made. The token is not the tool's name: two stacks with the same effective container name (another
+# checkout of the same basename, another host user) must not agree on ownership (bft-core#1623 review, P1).
+GUARD=${MON_GUARD:-$PWD/deploy/testnet/docker_guard.py}
+owner_token() {   # this directory's token; `start` creates it, `stop` must find it
+  if [ -s "$MON/owner" ]; then cat "$MON/owner"; return 0; fi
+  if [ "${1:-}" = create ]; then
+    local token="vt12-monitoring-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+    printf '%s\n' "$token" >"$MON/owner"
+    printf '%s\n' "$token"
+    return 0
+  fi
+  return 1
+}
 RULES=${MON_RULES:-deploy/testnet/monitoring/validator-alerts.yml}
 STORAGE_RULES=${MON_STORAGE_RULES:-deploy/testnet/monitoring/validator-storage-alerts.yml}
 DASH=${MON_DASH:-deploy/testnet/monitoring/grafana-validator.json}
@@ -124,10 +139,12 @@ PY
 case "${1:-}" in
   start)
     mkdir -p "$MON"
+    OWNER=$(owner_token create)
     start_exporters
     VT12_SOURCE_ONLY=1 render_prometheus
-    docker rm -f "$NAME-prom" >/dev/null 2>&1 || true
-    docker run -d --name "$NAME-prom" --network host --user 65534 \
+    python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" >/dev/null
+    mapfile -t owner_label < <(python3 "$GUARD" --owner "$OWNER" label-args)
+    docker run -d --name "$NAME-prom" "${owner_label[@]}" --network host --user 65534 \
       -v "$PWD/$MON/prometheus.yml:/etc/prometheus/prometheus.yml:ro" -v "$PWD/$MON/validator-alerts.yml:/etc/prometheus/validator-alerts.yml:ro" \
       -v "$PWD/$MON/validator-storage-alerts.yml:/etc/prometheus/validator-storage-alerts.yml:ro" \
       -v "$PWD/$MON/prom:/prometheus" "$PROM_IMAGE" --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus \
@@ -137,10 +154,10 @@ case "${1:-}" in
       cp "$DASH" "$MON/grafana/dash/"
       printf 'apiVersion: 1\ndatasources:\n  - name: prometheus\n    uid: prom\n    type: prometheus\n    url: http://127.0.0.1:%s\n    isDefault: true\n' "$PROM_PORT" >"$MON/grafana/provisioning/datasources/p.yml"
       printf 'apiVersion: 1\nproviders:\n  - name: unicity\n    type: file\n    options: {path: /var/lib/grafana/dash}\n' >"$MON/grafana/provisioning/dashboards/d.yml"
-      docker rm -f "$NAME-grafana" "$NAME-renderer" >/dev/null 2>&1 || true
+      python3 "$GUARD" --owner "$OWNER" rm container "$NAME-grafana" "$NAME-renderer" >/dev/null
       # the image renderer lets `curl .../render/d/unicity-validator` produce a PNG of the dashboard (the screenshot evidence)
-      docker run -d --name "$NAME-renderer" --network host -e HTTP_HOST=127.0.0.1 -e HTTP_PORT="${MON_RENDERER_PORT:-18081}" "$RENDERER_IMAGE" >/dev/null
-      docker run -d --name "$NAME-grafana" --network host --user 65534 -e GF_SERVER_HTTP_ADDR=127.0.0.1 -e GF_SERVER_HTTP_PORT="$GRAFANA_PORT" \
+      docker run -d --name "$NAME-renderer" "${owner_label[@]}" --network host -e HTTP_HOST=127.0.0.1 -e HTTP_PORT="${MON_RENDERER_PORT:-18081}" "$RENDERER_IMAGE" >/dev/null
+      docker run -d --name "$NAME-grafana" "${owner_label[@]}" --network host --user 65534 -e GF_SERVER_HTTP_ADDR=127.0.0.1 -e GF_SERVER_HTTP_PORT="$GRAFANA_PORT" \
         -e GF_RENDERING_SERVER_URL="http://127.0.0.1:${MON_RENDERER_PORT:-18081}/render" -e GF_RENDERING_CALLBACK_URL="http://127.0.0.1:$GRAFANA_PORT/" \
         -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
         -v "$PWD/$MON/grafana/provisioning:/etc/grafana/provisioning:ro" -v "$PWD/$MON/grafana/dash:/var/lib/grafana/dash:ro" "$GRAFANA_IMAGE" >/dev/null
@@ -149,7 +166,11 @@ case "${1:-}" in
     ;;
   stop)
     for f in "$MON"/exporter*.pid; do stop_pidfile "$f" 'ubft validator exporter'; done
-    docker rm -f "$NAME-prom" "$NAME-grafana" "$NAME-renderer" >/dev/null 2>&1 || true
+    if OWNER=$(owner_token); then
+      python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" "$NAME-grafana" "$NAME-renderer" >/dev/null
+    else
+      echo "vt12-monitoring: no owner token in $MON/owner, so the containers of $NAME cannot be proven this directory's: leaving them (a token written by an earlier start of this directory is what stop acts on)" >&2
+    fi
     ;;
   status)
     curl -s "127.0.0.1:$PROM_PORT/api/v1/targets" | python3 -c "

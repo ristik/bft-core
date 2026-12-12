@@ -27,7 +27,13 @@ finalize() {
   log "finalize: lane status ${lane_rc:-none}, harness status $rc"
   # PID-scoped teardown of this run's own processes (never a name sweep); the lane's own teardown runs on its exit paths
   [ -x scripts/p85-stop.sh ] && ( cd "$repo" && scripts/p85-stop.sh >"$out/p85-stop.log" 2>&1 ) || true
-  [ "$kind" != combined ] || scripts/ci/mongo-up.sh down "$out/mongo" >/dev/null 2>&1 || true
+  # The teardown's own diagnostic is kept and surfaced: a refusal (a container or volume of the name that is not provably this run's) is the
+  # operator's only sign that an object was left behind (bft-core#1623 review).
+  if [ "$kind" = combined ]; then
+    if ! scripts/ci/mongo-up.sh down "$out/mongo" >"$out/mongo-teardown.log" 2>&1; then
+      log "mongo teardown reported a problem: $(tr '\n' ' ' <"$out/mongo-teardown.log" | tail -c 400)"
+    fi
+  fi
   host_evidence after "$out/host-after.log.gz"
   { dmesg 2>/dev/null || sudo -n dmesg 2>/dev/null; } | grep -i -E 'out of memory|oom-kill|killed process' >"$out/oom-lines.txt" 2>/dev/null || true
   [ -r /sys/fs/cgroup/memory.events ] && cp /sys/fs/cgroup/memory.events "$out/cgroup-memory.events" || true
@@ -40,7 +46,7 @@ finalize() {
   fi
   st=${lane_rc:-1}; [ "$rc" -eq 0 ] || st=$rc
   scripts/ci/publish-evidence.sh --evidence "$evdir" --out "$out/upload" --kind "$kind" --s4 "${S4_LANE:-0}" --x4o "${X4_OFFENCE_LANE:-0}" --x4a "${X4_ACCT_LANE:-0}" --x4r "${X4_REWARDS_POS:-0}" --x4g "${X4_GOV_LANE:-0}" --x4f "${X4_FAULTS_LANE:-0}" --x4h "${X4_H2_LANE:-0}" --status "$st" --nodes "$repo/test-nodes" --min-node-logs 1 \
-    --extra "$out/run-lane.log" --extra "$out/lane-stdout.log" --extra "$out/lane-prep.log" --extra "$out/mongo" --extra "$out/p85-stop.log" --extra "$out/host-before.log.gz" --extra "$out/host-after.log.gz" --extra "$out/oom-lines.txt" >"$out/publish.log" 2>&1
+    --extra "$out/run-lane.log" --extra "$out/lane-stdout.log" --extra "$out/lane-prep.log" --extra "$out/mongo" --extra "$out/mongo-teardown.log" --extra "$out/p85-stop.log" --extra "$out/host-before.log.gz" --extra "$out/host-after.log.gz" --extra "$out/oom-lines.txt" >"$out/publish.log" 2>&1
   pub_rc=$?; log "publish-evidence exit $pub_rc"; cat "$out/publish.log" | tail -n 8
   return 0
 }

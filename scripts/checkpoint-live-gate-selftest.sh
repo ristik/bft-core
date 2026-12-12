@@ -23,6 +23,14 @@ case "$1" in
 esac
 SH
 chmod +x "$fakebin/docker"
+# the run reads the volume and network inventories through deploy/testnet/docker_guard.py (bft-core#1623): the real helper, on the fake docker
+realpy=$(command -v python3)
+cat > "$fakebin/python3" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in */docker_guard.py) shift ;; esac   # the driver names the helper by \$TN; substitute the real checkout's
+exec "$realpy" "$here/../deploy/testnet/docker_guard.py" "\$@"
+SH
+chmod +x "$fakebin/python3"
 
 refuses() {   # refuses <name> <expected stderr fragment> <env assignments...>
   local name=$1 want=$2; shift 2

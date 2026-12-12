@@ -30,6 +30,7 @@ import threading
 import time
 import uuid
 
+import docker_guard
 import handoff_ops
 import operator_rpc
 import recovery_election
@@ -369,7 +370,9 @@ class Recovery:
         old_evm_tree = sorted(p.name for p in old_evm_dir.iterdir())
         name = self.container(f'authority{i}')
         r.expect(bool(name) and name.startswith(self.project + '-'), f'authority{i} runs as a container of this generation', str(name))
-        subprocess.run(['docker', 'rm', '-f', name], check=True, capture_output=True)
+        # the authority container is Compose's: its owner label is the generation's Compose project, so a container of the same name that
+        # another project made is refused instead of removed (bft-core#1623)
+        docker_guard.remove('container', name, owner=self.project, label=docker_guard.COMPOSE_OWNER_LABEL)
         r.expect(self.container(f'authority{i}') is None, f'only {name} was removed; its directory and marker stay', str(old_auth))
         lost = time.monotonic()
         times['loss'] = utc()

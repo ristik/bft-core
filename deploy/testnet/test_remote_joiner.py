@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import contextlib
 import subprocess
 import tempfile
 import threading
@@ -124,18 +125,29 @@ class Forwards(unittest.TestCase):
             self.assertEqual(total, 1)
 
 
+def fake_docker(argv, **kwargs):
+    """docker_guard's docker for a laptop test: every named object is absent (so a creation path runs), every other call succeeds."""
+    if 'inspect' in argv:
+        return subprocess.CompletedProcess(argv, 1, '', f'Error: No such object: {argv[-1]}')
+    return subprocess.CompletedProcess(argv, 0, '', '')
+
+
 class FakeHost:
     """iptables' DOCKER-USER chain, tc and docker network inspect, as far as isolate/unisolate use them."""
 
-    def __init__(self, chain=True, options=None, rules=None):
+    PROJECT = 'tn-x-joiner5'
+
+    def __init__(self, chain=True, options=None, rules=None, labels=None):
         self.chain = list(rules or []) if chain else None
         self.options, self.calls, self.qdisc = options or {}, [], None
+        self.labels = {'com.docker.compose.project': self.PROJECT} if labels is None else labels
 
     def run(self, cmd, check=True, **kw):
         self.calls.append(cmd)
         ok = lambda out='': subprocess.CompletedProcess(cmd, 0, out, '')
         if cmd[:3] == ['docker', 'network', 'inspect']:
-            return ok(json.dumps([{'Id': 'f9cd10559d30' + 'a' * 52, 'Options': self.options}]))
+            # the network as docker describes it: `bridge_of` verifies this project's own Compose network before touching the bridge
+            return ok(json.dumps([{'Id': 'f9cd10559d30' + 'a' * 52, 'Name': cmd[3], 'Options': self.options, 'Labels': self.labels}]))
         if cmd[:2] == ['sudo', 'iptables']:
             if self.chain is None:
                 if check:
@@ -177,12 +189,17 @@ class BridgeIsolation(unittest.TestCase):
 
     def lap(self):
         lap = rj.Laptop.__new__(rj.Laptop)
-        lap.state = {'project': 'tn-x-joiner5', 'entity': 5}
+        lap.state = {'project': FakeHost.PROJECT, 'entity': 5}
+        lap.project = FakeHost.PROJECT   # `bridge_of` verifies the network against the project the laptop derived
         lap.save = lambda: None
         return lap
 
     def patched(self, host):
-        return unittest.mock.patch.multiple(rj, run=host.run, say=lambda t: None)
+        # `rj.run` for the joiner's own commands, and docker_guard's docker for the network read `bridge_of` makes (bft-core#1623)
+        stack = contextlib.ExitStack()
+        stack.enter_context(unittest.mock.patch.multiple(rj, run=host.run, say=lambda t: None))
+        stack.enter_context(unittest.mock.patch.object(rj.docker_guard.subprocess, 'run', side_effect=host.run))
+        return stack
 
     def test_the_rules_match_only_this_bridge_and_carry_the_project(self):
         rules = rj.isolation_rules('br-f9cd10559d30', 'tn-x-joiner5')
@@ -198,6 +215,14 @@ class BridgeIsolation(unittest.TestCase):
         for options, want in (({}, 'br-f9cd10559d30'), ({'com.docker.network.bridge.name': 'tnj5'}, 'tnj5')):
             with self.patched(FakeHost(options=options)):
                 self.assertEqual(rj.bridge_of(lap), want)
+
+    def test_a_network_of_another_project_is_never_used_for_isolation(self):
+        # review of #1623/#1627: the name is not the project's — a same-named network another Compose project made is refused before any iptables
+        host, lap = FakeHost(labels={'com.docker.compose.project': 'another-project'}), self.lap()
+        with self.patched(host):
+            with self.assertRaisesRegex(rj.docker_guard.Refused, 'refusing another project'):
+                rj.isolate(lap)
+        self.assertEqual([], [c for c in host.calls if c[:2] == ['sudo', 'iptables']], 'no rule was touched')
 
     def test_isolate_puts_the_return_first_and_netem_applies(self):
         host, lap = FakeHost(rules=[self.OTHER]), self.lap()
@@ -1752,9 +1777,9 @@ class ColdRestoreScope(unittest.TestCase):
             self.assertNotIn(kept, rj.COLD_RESTORE_VOLUMES)
         lap = rj.Laptop.__new__(rj.Laptop)
         lap.entity, lap.node_image, lap.home = 5, 'img', Path(tempfile.mkdtemp())
-        mounts = []
-        lap.vol = lambda name: f'p_{name}'
-        lap.dc = lambda *a, **k: ''
+        mounts, order = [], []
+        lap.vol_owned = lambda name: order.append(('verify', name)) or f'p_{name}'
+        lap.dc = lambda *a, **k: order.append(('dc',) + a)
         lap.one = lambda image, cmd, volumes=(), **k: mounts.append(list(volumes))
         lap.wait = lambda *a, **k: None
         lap.ureth_head = lambda: 1
@@ -1764,6 +1789,9 @@ class ColdRestoreScope(unittest.TestCase):
         with unittest.mock.patch.object(rj.time, 'sleep'):
             lap.op_restore_start('AA==', 'AA==', '0xab')
         self.assertEqual(mounts, [['p_evm:/evm', 'p_archive:/archive', 'p_ureth:/ureth']], 'one wipe, of these three volumes only')
+        # round 2 of the #1623 review: the wipe mounts volumes it writes through, so each is verified — and before the services are stopped, so a
+        # foreign or absent one leaves the joiner running
+        self.assertEqual(order[:4], [('verify', 'evm'), ('verify', 'archive'), ('verify', 'ureth'), ('dc', 'stop', 'shard5', 'ureth5')], order)
 
     def test_the_wipe_keeps_the_keys_and_touches_nothing_else(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1949,6 +1977,47 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class WritableReuseIsVerified(unittest.TestCase):
+    """bft-core#1623 review: an existing volume is reused by name on every write, so its ownership is checked on every write, not only at create."""
+
+    def laptop(self):
+        lap = rj.Laptop.__new__(rj.Laptop)
+        lap.project, lap.public, lap.entity = 'tn-x-joiner5', False, 5
+        lap.home = Path(tempfile.mkdtemp())
+        lap.rpc_image = 'sha256:' + 'ab' * 32
+        lap.written = []
+        lap.one = lambda image, args, mounts=(), **kw: lap.written.append(mounts)
+        return lap
+
+    def test_a_writable_mount_is_verified_first(self):
+        lap = self.laptop()
+        seen = []
+        def verify(kind, name, **kw):
+            seen.append((kind, name, kw))
+            return name, {}
+        with unittest.mock.patch.object(rj.docker_guard, 'verify', side_effect=verify):
+            lap.vol_write('network', 'genesis.json', b'{}')
+        self.assertEqual(('volume', 'tn-x-joiner5_network'), seen[0][:2])
+        self.assertEqual({'owner': 'tn-x-joiner5', 'label': rj.JOINER_LABEL, 'public': False}, seen[0][2])
+        self.assertEqual([['tn-x-joiner5_network:/v']], lap.written)
+
+    def test_an_absent_volume_is_refused_rather_than_created_by_the_write(self):
+        # review round 2: docker creates a volume it is asked to mount, so an absent one would take the write into a volume nobody made
+        lap = self.laptop()
+        with unittest.mock.patch.object(rj.docker_guard, 'verify', return_value=None):
+            with self.assertRaisesRegex(rj.Failure, 'does not exist'):
+                lap.vol_write('network', 'genesis.json', b'{}')
+        self.assertEqual([], lap.written, 'the write never ran')
+
+    def test_another_project_s_volume_is_refused_without_writing_through_it(self):
+        lap = self.laptop()
+        with unittest.mock.patch.object(rj.docker_guard, 'verify',
+                                        side_effect=rj.docker_guard.Refused("volume 'tn-x-joiner5_network' carries unicity.joiner='other'")):
+            with self.assertRaisesRegex(rj.Failure, 'carries unicity.joiner'):
+                lap.vol_write('network', 'genesis.json', b'{}')
+        self.assertEqual([], lap.written, 'the write never ran')
+
+
 class InstallRootAfterAnInProcessSwitch(unittest.TestCase):
     """bft-core#1086 (astra on #1095): op_install_root takes a root that reports a switch state as installed only once that state is published Running or
     Following in the target; Switching or Faulted with the target as activeEpoch goes to the (evidence-gated) restart."""
@@ -1957,7 +2026,9 @@ class InstallRootAfterAnInProcessSwitch(unittest.TestCase):
         """A laptop whose q3/status answers are `statuses` in turn (the last one repeats; None is a 503) and whose root holds no committed certificate
         (q3/signers 422: a follower, or the synthetic anchor of a root that just switched)."""
         lap = rj.Laptop.__new__(rj.Laptop)
-        lap.entity, lap.home = 5, Path(tempfile.mkdtemp())
+        lap.entity, lap.home, lap.project = 5, Path(tempfile.mkdtemp()), 'tn-x-joiner5'   # the owner label `docker_guard` checks
+        lap.public = False
+        lap.node_image = 'sha256:' + 'ef' * 32
         lap.restarted, answers = [], list(statuses)
 
         def post(path, body=b'{}', timeout=10):
@@ -1976,6 +2047,7 @@ class InstallRootAfterAnInProcessSwitch(unittest.TestCase):
     def install(self, *statuses):
         lap = self.laptop(*statuses)
         with unittest.mock.patch.object(rj, 'run', return_value=unittest.mock.Mock(returncode=0)), \
+                unittest.mock.patch.object(rj.docker_guard.subprocess, 'run', side_effect=fake_docker), \
                 unittest.mock.patch.object(rj.handoff, 'SWITCH_WAIT_SECONDS', 0), unittest.mock.patch.object(rj.handoff.time, 'sleep'), \
                 unittest.mock.patch.object(rj.time, 'sleep'):
             return lap.op_install_root(3), lap.restarted

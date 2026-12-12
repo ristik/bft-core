@@ -123,7 +123,10 @@ case "$cmd" in
     done ;;
   ports) LANE_SLOT=${1:-${LANE_SLOT:-0}}; source "$here/lib/lane-slot.sh"; lane_slot_ports "$LANE_SLOT" | awk '{print $1, $2}' ;;
   mongo) [ "${1:-}" = up ] || [ "${1:-}" = down ] || { echo "usage: $0 mongo up|down [LOG_DIR]" >&2; exit 2; }
-    action=$1; shift; exec "$here/ci/mongo-up.sh" "$action" "${1:-${TMPDIR:-/tmp}/lane-mongo-slot${LANE_SLOT:-0}}" ;;
+    # The default log directory names the run and attempt: one directory per slot is shared by every run on the host, and the directory holds
+    # this run's ownership token (mongo-up.sh), so a run that reused it would claim another run's objects (bft-core#1623 review, round 2).
+    action=$1; shift
+    exec "$here/ci/mongo-up.sh" "$action" "${1:-${TMPDIR:-/tmp}/lane-mongo-slot${LANE_SLOT:-0}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}}" ;;
   selftest) exec "$here/lane-slot-selftest.sh" ;;
   *) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

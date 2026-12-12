@@ -12,6 +12,9 @@ import sys
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import admission_envelopes as b1_admission
+if str(Path(__file__).resolve().parents[2]) not in sys.path:   # deploy/testnet: the guard modules
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import docker_guard
 
 
 HERE = Path(__file__).resolve().parent
@@ -53,12 +56,19 @@ def gateway_limits():
     return {k: pick(k) for k in ('MAX_BODY', 'MAX_RAW_TX_BODY', 'AGG_MAX_BODY', 'LOG_BLOCK_RANGE', 'MAX_RESULT_BYTES', 'LARGE_SLOTS')}
 
 
+# The owner of a named driver container: `rehearse_nb2` kills one that overran its timeout, and the guarded kill checks this label
+# (bft-core#1623).
+DRIVER_OWNER = 'nb2-driver'
+
+
 def driver_cmd(gen, *args, env_file=None, extra=()):
     """The docker command of one driver run (driver.ts) in the bridge tools image: GENERATION/bridge at /work, this directory at
-    tests/live/nb2lane of the image's plug-in checkout (read-only), on the validators network, as the tools user."""
+    tests/live/nb2lane of the image's plug-in checkout (read-only), on the validators network, as the tools user. Every run carries the driver
+    owner label, so the container is this rehearsal's and not merely this name's."""
     from deploy_bridge import image, validators_network
     envs = ['--env-file', str(env_file)] if env_file else []
-    return ['docker', 'run', '--rm', '--read-only', '--network', validators_network(gen), '--user', '10001:10001', *envs, '-e', 'HOME=/tmp/home', *extra,
+    return ['docker', 'run', '--rm', '--label', f'bft-core.owner={DRIVER_OWNER}', '--read-only', '--network', validators_network(gen),
+            '--user', '10001:10001', *envs, '-e', 'HOME=/tmp/home', *extra,
             '--tmpfs', '/tmp', '-v', f'{gen / "bridge"}:/work', '-v', f'{HERE}:{NBP}/tests/live/nb2lane:ro', '-w', NBP, image(gen),
             'npx', '--no-install', 'tsx', 'tests/live/nb2lane/driver.ts', *args]
 

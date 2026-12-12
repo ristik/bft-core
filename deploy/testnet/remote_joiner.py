@@ -28,6 +28,7 @@ Do not sleep the laptop, do not restart colima or its VM, do not `docker compose
 its memory; a restart loses it, and only a new delegation (the next nonce) plus another handoff could replace it (no tool exists for that yet).
 """
 import compose_guard
+import docker_guard
 import argparse
 import base64
 import hmac
@@ -58,6 +59,9 @@ PORTS = remote_entity.PORTS
 NETWORK_FILES = ('genesis.json', 'trust-base.json', 'full-shard-conf.json', 'aggregator-conf.json', 'b1-profile.json', 'pos-deployment.json',
                  'pos-genesis-identities.json', 'utb-genesis.cbor', 'utb-genesis.id', 'pos-plan.json')
 VOLUMES = ('root', 'evm', 'auth', 'auth-client', 'ureth', 'ureth-key', 'archive', 'jwt', 'network', 'wallet', 'tools', 'work')
+# The label the emulated machine's volumes carry: their value is the Compose project they belong to, and the guarded create refuses a volume of
+# that name belonging to another project (bft-core#1623).
+JOINER_LABEL = 'unicity.joiner'
 PRIVATE = ('root', 'evm', 'auth', 'auth-client', 'ureth', 'ureth-key', 'archive', 'jwt', 'wallet', 'work')
 ROOT_POSTS = ('/api/v1/q3/signers', '/api/v1/q3/status', '/api/v1/handoff/plan', '/api/v1/handoff/intent', '/api/v1/handoff/endorse',
               '/api/v1/handoff/evm-assignment/context', '/api/v1/committee',   # the drive's verify asks every member's root (bft-core#1082)
@@ -341,10 +345,24 @@ class Laptop:
     def ubft(self, args, mounts=(), network=None):
         return self.one(self.node_image, args, mounts, network=network).stdout
 
+    def vol_owned(self, volume):
+        """The volume, proven this project's and present before a writable use: an existing object is reused by name, so its label is checked on
+        every use, not only at creation (a same-named volume of another project is refused, never written through). An absent volume is refused
+        too: docker would create it empty and the write would land in whichever name was mistyped, not in this project's state."""
+        name = self.vol(volume)
+        try:
+            found = docker_guard.verify('volume', name, owner=self.project, label=JOINER_LABEL, public=self.public)
+        except docker_guard.Refused as error:
+            raise Failure(f'volume {name}: {error}') from None
+        if found is None:
+            raise Failure(f'volume {name} does not exist: install creates this project\'s volume set, so a writable use cannot be its first')
+        return name
+
     def vol_write(self, volume, rel, data, mode=0o644):
         code = ('import os,sys;p=os.path.join("/v",sys.argv[1]);os.makedirs(os.path.dirname(p),exist_ok=True);t=p+".tmp";'
                 'open(t,"wb").write(sys.stdin.buffer.read());os.chmod(t,int(sys.argv[2],8));os.replace(t,p)')
-        self.one(self.rpc_image, ['-c', code, rel, oct(mode)[2:]], [f'{self.vol(volume)}:/v'], entrypoint='python3', input=data if isinstance(data, bytes) else data.encode(), text=False)
+        self.one(self.rpc_image, ['-c', code, rel, oct(mode)[2:]], [f'{self.vol_owned(volume)}:/v'], entrypoint='python3',
+                 input=data if isinstance(data, bytes) else data.encode(), text=False)
 
     def vol_read(self, volume, rel):
         return self.one(self.node_image, [f'/v/{rel}'], [f'{self.vol(volume)}:/v:ro'], entrypoint='cat', text=False).stdout
@@ -457,7 +475,8 @@ class Laptop:
         if self.state['rootNodeId'] not in named:
             raise Failure('the trust base does not name this root: not signed')
         self.vol_write('work', 'tb.json', data, 0o644)
-        self.ubft(['trust-base', 'sign', '--home', '/state', '--trust-base', '/work/tb.json'], [f'{self.vol("root")}:/state:ro', f'{self.vol("work")}:/work'])
+        self.ubft(['trust-base', 'sign', '--home', '/state', '--trust-base', '/work/tb.json'],
+                  [f'{self.vol("root")}:/state:ro', f'{self.vol_owned("work")}:/work'])
         return {'trust_base_b64': base64.b64encode(self.vol_read('work', 'tb.json')).decode()}
 
     def op_evm_pop(self, context_b64, validators_b64, identities_b64):
@@ -605,10 +624,16 @@ class Laptop:
         override = self.home / f'compose.install-epoch-{epoch}.json'
         if not override.exists():
             override.write_text(json.dumps(handoff.install_override(self.compose(), epoch), indent=1) + '\n')
-        self.dc('stop', f'root{j}')
         backup = self.vol(f'root-pre-epoch-{epoch}')
-        if run(['docker', 'volume', 'inspect', backup], check=False).returncode:
-            run(['docker', 'volume', 'create', backup])
+        # a volume of that name that is not this project's is refused, not adopted (docker volume create silently reuses one), bft-core#1623;
+        # the refusal is raised before the root is stopped, so a foreign volume leaves the joiner running rather than stopped for nothing
+        try:
+            docker_guard.verify('volume', backup, owner=self.project, label=JOINER_LABEL, public=self.public)
+        except docker_guard.Refused as error:
+            raise Failure(f'volume {backup}: {error}') from None
+        self.dc('stop', f'root{j}')
+        # the copy runs only when the volume is new
+        if docker_guard.create('volume', backup, owner=self.project, label=JOINER_LABEL, public=self.public):
             self.one(self.node_image, ['-c', 'cp -a /state/. /backup/'], [f'{self.vol("root")}:/state:ro', f'{backup}:/backup'], user='0:0', entrypoint='sh')
         self.dc('up', '-d', '--no-deps', '--force-recreate', f'root{j}', extra=[override])
         # an install of many epochs fetches every activation bundle through the tunnel before the operator listener starts
@@ -662,8 +687,9 @@ class Laptop:
         s = self.state
         source = subprocess.Popen(['ssh', '-o', 'BatchMode=yes', s['host'], f'sudo python3 {s["hostDir"]}/testnet/remote_entity.py archive-tar {s["hostGeneration"]} | gzip -1'],
                                   stdout=subprocess.PIPE)
+        archive = self.vol_owned('archive')   # writes into it: verified before the stream is consumed
         gunzip = subprocess.Popen(['gunzip'], stdin=source.stdout, stdout=subprocess.PIPE)
-        done = subprocess.run(['docker', 'run', '--rm', '-i', '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '-v', f'{self.vol("archive")}:/a',
+        done = subprocess.run(['docker', 'run', '--rm', '-i', '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '-v', f'{archive}:/a',
                                '--entrypoint', 'python3', self.rpc_image, '-c', SEED], stdin=gunzip.stdout, capture_output=True, text=True)
         source.wait()
         gunzip.wait()
@@ -681,8 +707,11 @@ class Laptop:
         if not re.fullmatch(r'0x[0-9a-fA-F]+', body_id):
             raise Failure('bad body id')
         j = self.entity
+        # verified before the services are stopped: a foreign or absent volume leaves this joiner running and says so, rather than taking the
+        # node down for a wipe that would land in someone else's state
+        mounts = [f'{self.vol_owned(v)}:/{v}' for v in COLD_RESTORE_VOLUMES]
         self.dc('stop', f'shard{j}', f'ureth{j}')
-        self.one(self.node_image, ['-c', COLD_RESTORE_WIPE], [f'{self.vol(v)}:/{v}' for v in COLD_RESTORE_VOLUMES], entrypoint='sh')
+        self.one(self.node_image, ['-c', COLD_RESTORE_WIPE], mounts, entrypoint='sh')
         seeded = None   # NOT seeded here: `shard-node restore` refuses an archive directory that is not empty (it fetches every record itself, from peers)
         self.dc('up', '-d', '--no-deps', f'ureth{j}')
         self.wait(f'the execution client {j} answers', lambda: self.ureth_head() is not None, 180)
@@ -746,7 +775,7 @@ class Laptop:
         mounts = [f'{self.vol("wallet")}:/wallet:ro', f'{self.vol("network")}:/network:ro']
         if step == 'admit':
             args += ['--joiner', '/wallet/identity.json', '--evm-authority-socket', '/auth/operator.sock', '--evm-authority-credential', '/auth/operator.cred']
-            mounts.append(f'{self.vol("auth")}:/auth')
+            mounts.append(f'{self.vol_owned("auth")}:/auth')
         else:
             args += ['--joiner', '/wallet/identity-preadmit.json']
         if id is not None:
@@ -885,8 +914,9 @@ def init(host, generation, home, mac_host, allow_dirty=False, public_project=Fal
 
     # volumes in the VM: private ones 0700 for uid 10001; network/ and tools/ readable
     for v in VOLUMES:
-        if run(['docker', 'volume', 'inspect', lap.vol(v)], check=False).returncode:
-            run(['docker', 'volume', 'create', '--label', f'unicity.joiner={project}', lap.vol(v)])
+        # this project's volume, never another one's of that name; the caller's public opt-in (validated above) is forwarded, so an authorised
+        # public generation's volumes are creatable (bft-core#1623 review)
+        docker_guard.create('volume', lap.vol(v), owner=project, label=JOINER_LABEL, public=public_project)
     lap.one(lap.node_image, ['-c', 'for d in /v/*; do chown 10001:10001 $d; done; chmod 700 ' + ' '.join(f'/v/{p}' for p in PRIVATE) + '; chmod 755 /v/network /v/tools'],
             [f'{lap.vol(v)}:/v/{v}' for v in VOLUMES], user='0:0', entrypoint='sh')
     # the public network files (network/ is mounted read-only into every service, as on the host)
@@ -1039,8 +1069,10 @@ def background_stop(lap):
 
 def bridge_of(lap):
     """The Linux bridge interface of this project's validators network: its com.docker.network.bridge.name option when the network sets one,
-    else docker's default name, br-<the network id's first 12 hex digits>."""
-    info = json.loads(run(['docker', 'network', 'inspect', f'{lap.state["project"]}_validators']).stdout)[0]
+    else docker's default name, br-<the network id's first 12 hex digits>. The network is verified as this project's Compose network before its
+    bridge is used: the isolation rules and the netem delay go on it (bft-core#1623 review)."""
+    project = lap.project
+    info = docker_guard.network(f'{project}_validators', project=project)
     return (info.get('Options') or {}).get('com.docker.network.bridge.name') or 'br-' + info['Id'][:12]
 
 

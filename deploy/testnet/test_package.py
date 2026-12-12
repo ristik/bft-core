@@ -16,8 +16,9 @@ import unittest.mock
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import docker_guard
 import gateway
 import operator_rpc
 import generate
@@ -3546,6 +3547,8 @@ class NB2DriverKeys(unittest.TestCase):
                 gen=self.generation(tmp);r=m.NB2Rehearsal(gen,Path(tmp)/'ev','/bin/false')
                 ran=[]
                 def run(cmd,*a,kill=kill,**kw):
+                    if cmd[1:3]==['inspect','--format']:   # the guard's identity and owner check before the kill
+                        return subprocess.CompletedProcess(cmd,0,f'{cmd[-1]}-id\t'+json.dumps({docker_guard.OWNER_LABEL: 'nb2-driver'}),'')
                     ran.append((cmd,kw.get('timeout')))
                     if cmd[:2]==['docker','kill']: return kill(cmd,kw)
                     raise subprocess.TimeoutExpired(cmd,kw['timeout'],output=b'polling the aggregator',stderr=b'')
@@ -3555,7 +3558,7 @@ class NB2DriverKeys(unittest.TestCase):
                     with self.assertRaisesRegex(m.Failure,'the driver failed'): r.driver('ledger','big','g0c','1006',timeout=240)   # checked: the stage stops
                 self.assertEqual(code,124);self.assertIn('polling the aggregator',text);self.assertIn(f'cleanup: {cleanup}]',text)
                 container=ran[0][0][ran[0][0].index('--name')+1]
-                self.assertEqual(ran[0][1],240);self.assertEqual(ran[1],(['docker','kill',container],30),'the kill runs under its own timeout')
+                self.assertEqual(ran[0][1],240);self.assertEqual(ran[1],(['docker','kill',container+'-id'],30),'the kill runs under its own timeout, on the inspected id')
                 self.assertEqual(r.timeouts[0],{'command':['ledger','big','g0c','1006'],'container':container,'timeout':240,'cleanup':cleanup})
         # in the stage: the probe's entry keeps the timed-out command and its cleanup, the probe is contradicted, the rest is not executed
         with tempfile.TemporaryDirectory() as tmp:
@@ -4899,8 +4902,12 @@ class StagingKnobs(unittest.TestCase):
         existing={'tn-old_faucet':['172.30.88.0/24'],'bridge':['172.17.0.0/16'],'tn-old_validators':['172.30.0.0/16','fd00::/64'],'none':[]}
         self.assertEqual(generate.subnet_conflicts(nets,existing),[('faucet','tn-old_faucet','172.30.88.0/24'),('faucet','tn-old_validators','172.30.0.0/16'),('edge','tn-old_validators','172.30.0.0/16')])
         self.assertEqual(generate.subnet_conflicts(generate.bridged_subnets('10.250.1.0/24','10.250.2.0/24'),existing),[])
-        with patch.object(generate.subprocess,'check_output',side_effect=['a b\n',json.dumps([{'Name':'x','IPAM':{'Config':[{'Subnet':'172.30.88.0/24','Gateway':'172.30.88.1'}]}},{'Name':'host','IPAM':{'Config':None}}])]):
+        # the network namespace is read through docker_guard (bft-core#1623): `network ls -q` and one `network inspect` of those ids
+        answers=[Mock(returncode=0,stdout='a b\n',stderr=''),
+                 Mock(returncode=0,stdout=json.dumps([{'Name':'x','IPAM':{'Config':[{'Subnet':'172.30.88.0/24','Gateway':'172.30.88.1'}]}},{'Name':'host','IPAM':{'Config':None}}]),stderr='')]
+        with patch.object(generate.docker_guard.subprocess,'run',side_effect=answers) as ran:
             self.assertEqual(generate.docker_subnets(),{'x':['172.30.88.0/24'],'host':[]})
+        self.assertEqual(ran.call_args_list[0].args[0],['docker','network','ls','-q'])
     def test_the_generator_refuses_bad_faucet_and_subnet_options_before_any_key(self):
         base=[sys.executable,str(Path(__file__).parent/'generate.py'),'--out','/nonexistent/tn-x','--validators','4','--ubft','x','--keygen','x','--b1genesis','x','--images','x','--captcha-sitekey','a','--captcha-secret-file','x','--first-generation']
         for extra,want in ((['--faucet-payout','0'],'--faucet-payout'),(['--faucet-balance','100'],'--faucet-balance'),(['--funder-balance','0'],'--funder-balance'),(['--funder-balance','1e3'],'--funder-balance'),(['--faucet-subnet','172.30.89.0/24'],'overlap'),(['--edge-subnet','8.8.8.0/24'],'--edge-subnet')):

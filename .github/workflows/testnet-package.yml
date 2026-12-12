@@ -65,6 +65,7 @@ jobs:
       - run: python3 -m unittest discover -s deploy/testnet -p test_checkpoint_voting_allowlist.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_checkpoint_live_gate.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_compose_guard.py -v
+      - run: python3 -m unittest discover -s deploy/testnet -p test_docker_guard.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_validator_container.py -v
       - run: python3 -m unittest discover -s deploy/testnet/faucet -v
       - run: make -C pinned-bft build

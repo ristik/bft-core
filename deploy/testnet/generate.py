@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fresh disposable genesis and N-validator Compose package; never reuses a home."""
 import compose_guard
+import docker_guard
 import argparse
 import atexit
 from decimal import Decimal, InvalidOperation
@@ -202,11 +203,10 @@ def subnet_conflicts(wanted, existing):
             if ipaddress.ip_network(sub, strict=False).version == 4 and ipaddress.ip_network(n['subnet']).overlaps(ipaddress.ip_network(sub, strict=False))]
 
 def docker_subnets():
-    """{network name: [its IPAM subnets]} of every Docker network on this host, running or not (a stopped generation's networks still hold theirs)."""
-    ids = subprocess.check_output(['docker', 'network', 'ls', '-q'], text=True).split()
-    if not ids: return {}
-    nets = json.loads(subprocess.check_output(['docker', 'network', 'inspect', *ids], text=True))
-    return {n['Name']: [c['Subnet'] for c in ((n.get('IPAM') or {}).get('Config') or []) if c.get('Subnet')] for n in nets}
+    """{network name: [its IPAM subnets]} of every Docker network on this host, running or not (a stopped generation's networks still hold theirs).
+    Read through deploy/testnet/docker_guard.py, the one door for the network subcommand (bft-core#1623)."""
+    return {n['Name']: [c['Subnet'] for c in ((n.get('IPAM') or {}).get('Config') or []) if c.get('Subnet')]
+            for n in docker_guard.networks()}
 
 def ureth_flags_of(profile_output):
     """The `ureth flags:` line `engine-api b1-profile` prints: the bindings that pin the paired client to the profile."""
