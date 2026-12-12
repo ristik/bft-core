@@ -69,8 +69,9 @@ type q3Replica struct {
 
 	// link, when set, is the manager's network in place of the mock one (a live cluster over skewedNet); durable opens the bolt files
 	// with fsync on, the stores a restart claims to read back
-	link    RootNet
-	durable bool
+	link           RootNet
+	durable        bool
+	rootDurability *storage.RootDurability
 	// wrapStore and wrapSigner, when set, put a test decorator around the node's durable store and signing key (Q4 crash cuts and
 	// commit observation); the decorator must embed the store it wraps so that its optional capabilities survive
 	wrapStore  func(storage.BoltDB) PersistentStore
@@ -113,7 +114,14 @@ func (r *q3Replica) open(withQ3 bool) error {
 	if !r.durable {
 		dbOpts = append(dbOpts, storage.WithNoSync())
 	}
-	db, err := storage.NewBoltStorage(filepath.Join(r.dir, "root.db"), dbOpts...)
+	path := filepath.Join(r.dir, "root.db")
+	var db storage.BoltDB
+	var err error
+	if r.rootDurability == nil {
+		db, err = storage.NewBoltStorage(path, dbOpts...)
+	} else {
+		db, err = storage.OpenRootBoltStorageWithDurability(path, *r.rootDurability)
+	}
 	require.NoError(t, err)
 	r.db = &db
 	if r.checkpointEntry != ([32]byte{}) {
@@ -158,6 +166,9 @@ func (r *q3Replica) open(withQ3 bool) error {
 		r.tune(&params)
 	}
 	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history)}
+	if r.rootDurability != nil {
+		opts = append(opts, WithFrontierSampler(DefaultFrontierSamplerConfig(r.f.Old)))
+	}
 	if withQ3 {
 		require.NoError(t, trust.BindSigningAuthority(rt))
 		opts = append(opts, WithQ3(rt))

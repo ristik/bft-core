@@ -99,7 +99,7 @@ func (db BoltDB) StageFreezeEvidence(e FreezeEvidence) error {
 	if err != nil {
 		return err
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, e.Ref.stageKey(), func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {
 			return ErrHandoffRecord

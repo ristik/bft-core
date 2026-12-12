@@ -116,6 +116,8 @@ func newBlockTreeWithRootBlock(block *ExecutedBlock, bDB PersistentStore, obs []
 	var err error
 	if len(obs) == 0 {
 		err = bDB.WriteBlock(block, true)
+	} else if committer, ok := bDB.(BlockReplayCommitter); ok {
+		err = committer.CommitBlockReplay(block, 0, obs)
 	} else if committer, ok := bDB.(BlockCommitter); ok {
 		err = committer.CommitBlock(block, nil, nil, obs)
 	} else {

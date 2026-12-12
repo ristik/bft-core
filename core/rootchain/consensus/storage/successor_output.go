@@ -79,7 +79,7 @@ func (db BoltDB) StageHandoffOutput(epoch uint64, root, output []byte) error {
 	if epoch < 2 || len(root) != 32 || len(output) != 32 {
 		return ErrHandoffRecord
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, outputKey(keyHandoffOutputStaged, epoch, root), func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return ErrHandoffRecord

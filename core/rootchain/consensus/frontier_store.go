@@ -211,6 +211,16 @@ func (s *frontierPersistentStore) CommitBlock(block *storage.ExecutedBlock, recs
 	return s.WriteBlock(block, true)
 }
 
+// CommitBlockReplay preserves the atomic head and replay obligation through
+// the frontier wrapper used by production roots.
+func (s *frontierPersistentStore) CommitBlockReplay(block *storage.ExecutedBlock, below uint64, obs []storage.ObservationInput) error {
+	store, ok := s.PersistentStore.(storage.BlockReplayCommitter)
+	if !ok {
+		return storage.ErrNoAtomicReplayCommit
+	}
+	return s.fault(store.CommitBlockReplay(block, below, obs))
+}
+
 func (s *frontierPersistentStore) CommitBlockWithFreezes(block *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry,
 	obs []storage.ObservationInput, freezes []storage.FreezeEvidenceRef) error {
 	store, ok := s.PersistentStore.(storage.FreezeCommitter)

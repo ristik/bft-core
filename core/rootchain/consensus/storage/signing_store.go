@@ -42,6 +42,37 @@ func OpenRootBoltStorage(path string) (BoltDB, error) {
 	return db, nil
 }
 
+// RootDurability controls loss on an unclean shutdown. The zero value keeps
+// signing and boundary writes synced.
+type RootDurability struct {
+	NoSigningSync  bool
+	NoBoundarySync bool
+}
+
+// OpenRootBoltStorageWithDurability opens a production writer with a
+// discardable chain database and its separate signing and boundary stores.
+func OpenRootBoltStorageWithDurability(path string, durability RootDurability) (BoltDB, error) {
+	db, err := OpenRootBoltStorage(path)
+	if err != nil {
+		return BoltDB{}, err
+	}
+	if db.boundary == nil {
+		if err := db.migrateChain(); err != nil {
+			return BoltDB{}, errors.Join(err, db.Close())
+		}
+	}
+	if err := db.startChainSession(); err != nil {
+		return BoltDB{}, errors.Join(err, db.Close())
+	}
+	if durability.NoSigningSync {
+		db.signing.NoSync, db.signing.NoGrowSync = true, true
+	}
+	if durability.NoBoundarySync {
+		db.boundary.NoSync, db.boundary.NoGrowSync = true, true
+	}
+	return db, nil
+}
+
 func (db BoltDB) signingDB() *bbolt.DB {
 	if db.signing != nil {
 		return db.signing

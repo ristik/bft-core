@@ -197,21 +197,21 @@ func (db BoltDB) CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 }
 
 func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef) error {
-	return db.commitBlock(block, recs, cut, obs, freezes, 0)
+	return db.commitBlock(block, recs, cut, obs, freezes, 0, false)
 }
 
 // CommitBlockReplay commits a root block with its observations and, in the same transaction, the replay position installing it implies: a head
 // reached over rounds this store never executed is never durable without that fact.
 func (db BoltDB) CommitBlockReplay(block *ExecutedBlock, below uint64, obs []ObservationInput) error {
-	return db.commitBlock(block, nil, nil, obs, nil, below)
+	return db.commitBlock(block, nil, nil, obs, nil, below, true)
 }
 
-func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef, below uint64) error {
+func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef, below uint64, replay bool) error {
 	data, err := basetypes.Cbor.Marshal(block)
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	write := func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {
 			return errors.New("metadata bucket not found")
@@ -270,7 +270,24 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 			return err
 		}
 		return recordReplayGapHeadTx(tx, obs)
-	})
+	}
+	if replay || len(recs) != 0 || len(freezes) != 0 || ordersHandoffBoundary(block) {
+		return db.updateRootBoundary(write)
+	}
+	return db.db.Update(write)
+}
+
+func ordersHandoffBoundary(block *ExecutedBlock) bool {
+	control := block.ShardState.Control
+	if control == nil || control.OrderedRound != block.GetRound() {
+		return false
+	}
+	switch control.Phase {
+	case "prepared", "endorsed", "frozen", "committed", "aborted":
+		return true
+	default:
+		return false
+	}
 }
 
 // oweSkippedObservationsTx extends the gap over the observations a gated store did not queue (appendObservationsTx: the ones past the window

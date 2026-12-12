@@ -21,7 +21,7 @@ var checkpointEntryKey = []byte("checkpoint/follower-entry")
 // importer writes the marker in the fresh staging database before constructing
 // a consensus manager or installing any blocks.
 func (db BoltDB) MarkCheckpointFollower(entry [32]byte) error {
-	return db.db.Update(func(tx *bbolt.Tx) error { return markCheckpointFollowerTx(tx, entry) })
+	return db.updateRootBoundary(func(tx *bbolt.Tx) error { return markCheckpointFollowerTx(tx, entry) })
 }
 
 // checkpointImportKey marks an import in progress, with the last epoch whose activation the import installs (the boundary's NextEpoch).
@@ -41,7 +41,7 @@ func (db BoltDB) MarkCheckpointImport(entry [32]byte, through uint64) error {
 	if through < 2 {
 		return fmt.Errorf("a checkpoint import installs epoch 2 or later, not through epoch %d", through)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {
 			return errors.New("missing root metadata bucket")
@@ -63,7 +63,7 @@ func (db BoltDB) MarkCheckpointImport(entry [32]byte, through uint64) error {
 
 // FinishCheckpointImport removes the import's mark: from here on every anchor install owes what it passes over.
 func (db BoltDB) FinishCheckpointImport() error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {
 			return errors.New("missing root metadata bucket")
@@ -108,7 +108,7 @@ func markCheckpointFollowerTx(tx *bbolt.Tx, entry [32]byte) error {
 	if err != nil {
 		return err
 	}
-	version &^= splitSigningVersionBit
+	version &^= rootVersionBits
 	if old := meta.Get(checkpointEntryKey); old != nil || version == checkpointFollowerDBVersion {
 		if version == checkpointFollowerDBVersion && bytes.Equal(old, entry[:]) {
 			// the same binding again: it stamps nothing, and a follower an older binary bound is refused here as it is at startup
@@ -144,7 +144,7 @@ func (db BoltDB) CheckpointFollowerEntry() (entry [32]byte, err error) {
 		if err != nil {
 			return err
 		}
-		version &^= splitSigningVersionBit
+		version &^= rootVersionBits
 		raw := meta.Get(checkpointEntryKey)
 		if raw == nil && version != checkpointFollowerDBVersion {
 			return nil
