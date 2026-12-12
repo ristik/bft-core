@@ -403,7 +403,9 @@ func (x *BlockStore) SuffixBackfill() *SuffixBackfillStatus {
 		}
 		return e
 	}
-	if !posBefore(fromEpoch, gap.Below+1, epoch(topEpoch), top) {
+	// The range is the positions after Below through the top: one position when an anchor install owes only its sealed snapshot, which it
+	// records although it is adjacent (the install queues no observation of it).
+	if !posBefore(fromEpoch, gap.Below, epoch(topEpoch), top) {
 		return nil
 	}
 	status := &SuffixBackfillStatus{FromEpoch: fromEpoch, From: gap.Below + 1, ToEpoch: epoch(topEpoch), To: top, State: "pending"}
