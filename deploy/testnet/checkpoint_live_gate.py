@@ -123,7 +123,9 @@ def checkpoint_jumps(log_text, through):
     for line in log_text.splitlines():
         if JUMP_INSTALLED not in line:
             continue
-        event = json.loads(line)
+        # LiveGate.logs requests one Docker timestamp before each JSON line.
+        _, _, payload = line.partition(' ')
+        event = json.loads(payload)
         if event.get('message') == JUMP_INSTALLED and event['jump'] <= through:
             jumps.append({key: event[key] for key in ('jump', 'fromEpoch', 'fromRound', 'toEpoch', 'toRound')})
     return jumps

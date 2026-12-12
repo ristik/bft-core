@@ -756,7 +756,7 @@ class GateOffAndFirstJump(unittest.TestCase):
         first = {'jump': 1, 'fromEpoch': 2, 'fromRound': 900, 'toEpoch': 3, 'toRound': 40}
         second = {'jump': 2, 'fromEpoch': 3, 'fromRound': 50, 'toEpoch': 4, 'toRound': 10}
         later = {**second, 'jump': 3, 'toRound': 20}
-        log = '\n'.join(json.dumps({'message': checkpoint_live_gate.JUMP_INSTALLED, **jump})
+        log = '\n'.join('2026-12-12T16:31:53.508161805Z ' + json.dumps({'message': checkpoint_live_gate.JUMP_INSTALLED, **jump})
                         for jump in (first, second, later))
         jumps = checkpoint_live_gate.checkpoint_jumps(log, 2)
         self.assertEqual(jumps, [first, second])
