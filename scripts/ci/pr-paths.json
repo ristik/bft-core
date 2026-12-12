@@ -38,6 +38,7 @@
     "deploy/testnet/bridge/nb2/semantic-profile-tip.json",
     "deploy/testnet/bridge_receipts.py",
     "deploy/testnet/evm_keys.py",
+    "deploy/testnet/ci_images.py",
     "deploy/testnet/faucet/**"
   ],
   "lanes": {
