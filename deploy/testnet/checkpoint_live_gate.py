@@ -134,6 +134,40 @@ def reference_verdict(samples):
                 f'rounds, tolerance {REFERENCE_TOLERANCE}: {lags}')
 
 
+# Where the archive's boundary falls relative to the epoch the chain is in decides how long the replacement's first jump is, and so whether
+# that jump crosses an epoch boundary:
+#   fresh     the boundary the chain has just entered: the jump is the rounds since that switch (a minute or two), inside one epoch.
+#   previous  the boundary before the chain's current epoch: the jump always crosses one (what cp-returning-crossing exists to exercise).
+#   current   the epoch the chain is in, taken after a settle (run 5's behaviour: the jump is as long as the part of the epoch already
+#             spent, so whether it crosses is a matter of when the archive happened to land).
+BOUNDARY_MODES = ('fresh', 'previous', 'current')
+BOUNDARY_SETTLE = 10
+# cp-returning's mode: `fresh` unless a run is reproducing run 5's timing (`current`) on purpose
+BOUNDARY = os.environ.get('CHECKPOINT_LIVE_BOUNDARY') or 'fresh'
+
+
+def boundary_epoch(mode, fresh_epoch, live_epoch):
+    """The epoch whose boundary the archive is built from."""
+    if mode == 'fresh':
+        return fresh_epoch
+    if mode == 'previous':
+        return live_epoch - 1
+    if mode == 'current':
+        return live_epoch
+    raise ValueError(f'boundary mode {mode!r}: one of {BOUNDARY_MODES}')
+
+
+def boundary_verdict(mode, boundary_epoch_, head_epoch):
+    """(passes, detail) of the first jump's shape: `previous` exists to cross an epoch boundary, the other modes must stay inside one. The
+    stage fails here, on its own shape, rather than later on the product's: a `fresh` run whose lane crossed again before the replacement
+    started would otherwise look like a backfill defect."""
+    crosses = head_epoch > boundary_epoch_
+    wanted = mode == 'previous'
+    return crosses == wanted, (f'boundary epoch {boundary_epoch_} -> head epoch {head_epoch}: the first jump '
+                               f'{"crosses" if crosses else "stays inside"} a boundary, mode {mode!r} wants it to '
+                               f'{"cross" if wanted else "stay inside"}')
+
+
 def timing_summary(samples):
     """The window's numbers for cp-timing, from the longest run of usable samples inside one epoch: a sample is usable when the status and both
     incumbent reads agree on the epoch, and the lag is read against the earlier incumbent read (the replacement is at least that far behind).
@@ -336,21 +370,26 @@ class LiveGate:
         return json.loads(done.stdout)
 
     # --- the archive of the newest boundary -----------------------------------------------------------------------------------------------
-    def archive(self):
-        """Assemble the newest boundary's archive with the operator commands of docs/operations/root-checkpoint-start.md; returns
-        (epoch, entry id, entry file names)."""
+    def archive(self, boundary='fresh'):
+        """Assemble a boundary's archive with the operator commands of docs/operations/root-checkpoint-start.md; returns
+        (epoch, entry id, entry file names). `boundary` picks which epoch's boundary (BOUNDARY_MODES): the length of the replacement's first
+        jump, and whether it crosses an epoch boundary, follows from it."""
         r = self.r
         raw, entries, parts = self.ev / 'raw', self.ev / 'entries', self.ev / 'parts'
         archive = self.work / 'archive'
         for d in (raw, entries, parts):
             shutil.rmtree(d, ignore_errors=True)
             d.mkdir(parents=True)
-        at = r.wait('the generation changes epoch at least once (a boundary to start from)',
-                    lambda: (p := self.chain_position()[0]) and p[0] >= 2 and p, 1800, every=10)
-        # a boundary whose epoch every incumbent runs, a little after the switch
-        time.sleep(20)
-        epoch = self.chain_position()[0][0]
-        r.expect(epoch >= 2, 'the boundary to start from', f'epoch {epoch} (first seen at round {at[1]} of epoch {at[0]})')
+        if boundary not in BOUNDARY_MODES:
+            raise ValueError(f'boundary mode {boundary!r}: one of {BOUNDARY_MODES}')
+        start, _ = self.chain_position()
+        need = 3 if boundary == 'previous' else 2          # `previous` takes one boundary back, so the chain must be one epoch further on
+        at = r.wait('the generation changes epoch (a boundary to build the archive from)',
+                    lambda: (p := self.chain_position()[0]) and p[0] > (start or (0, 0))[0] and p[0] >= need and p, 1800, every=5)
+        time.sleep(BOUNDARY_SETTLE)   # the activation's entry and proof envelope are written a moment after the switch
+        live = self.chain_position()[0]
+        epoch = boundary_epoch(boundary, at[0], live[0] if live else at[0])
+        r.expect(epoch >= 2, 'the boundary to start from', f'epoch {epoch} in mode {boundary} (the change seen at round {at[1]} of epoch {at[0]})')
         for e in range(2, epoch + 1):
             (raw / f'proof-envelope-{e}.cbor').write_bytes(
                 self.rec.fetch('root1', 'q3', 'proof-envelope', '--root-rpc', self.rec.root_rpc, '--epoch', str(e)))
@@ -374,6 +413,9 @@ class LiveGate:
         (self.ev / 'split.out').write_text(split)
         ids = {int(m.group(1)): m.group(2) for m in re.finditer(r'entry epoch=(\d+) file=\S+ bytes=\d+ entryId=(0x[0-9a-f]{64})', split)}
         r.expect(epoch in ids, 'the signed history reaches the boundary', f'epochs {min(ids)}..{max(ids)}, boundary {epoch}')
+        (self.ev / 'boundary.json').write_text(json.dumps({'mode': boundary, 'boundaryEpoch': epoch,
+                                                           'changedAt': list(at), 'liveAtBuild': list(live) if live else None},
+                                                          indent=1) + '\n')
         entry_id = ids[epoch]
         names = [f'e{n:02d}.cbor' for n in range(1, epoch + 1)]
         built = self.tool(r.checkpoint_evidence, 'build', '--epoch', epoch, '--raw', raw, '--entries', entries, '--out', parts,
@@ -501,14 +543,15 @@ class LiveGate:
         subprocess.run(command, check=True, capture_output=True, timeout=120)
         self.mark(f'{role}-started')
 
-    def checkpoint_home(self):
-        """A new home at /w/home from the newest boundary's archive (`root-node checkpoint-import`)."""
+    def checkpoint_home(self, boundary='fresh'):
+        """A new home at /w/home from a boundary's archive (`root-node checkpoint-import`); `boundary` is BOUNDARY_MODES."""
         self.require_allowlisted()
         if self.work.exists():
             shutil.rmtree(self.work)
         self.work.mkdir(mode=0o700)
         self.chown(self.work)
-        epoch, entry_id, names = self.archive()
+        epoch, entry_id, names = self.archive(boundary)
+        self.boundary_mode, self.boundary_epoch = boundary, epoch
         self.ubft('root-node', 'checkpoint-import', '--target-home', '/w/home', '--network', NETWORK_ID, '--utb-genesis-id', self.gid,
                   '--config-id', self.config_id, '--confirmed-entry-id', entry_id, '--archive', '/w/archive',
                   '--genesis', '/network/trust-base.json', '--genesis-entry', '/network/utb-genesis.cbor',
@@ -518,12 +561,15 @@ class LiveGate:
         self.mark('checkpoint-imported')
 
     # --- stages ---------------------------------------------------------------------------------------------------------------------------
-    def returning(self, hold_sources=False):
+    def returning(self, hold_sources=False, boundary='fresh'):
+        """`boundary` (BOUNDARY_MODES) is where the archive's boundary falls relative to the chain: `fresh` (the default) makes the first jump
+        a few dozen rounds inside one epoch, `previous` makes it cross an epoch boundary on purpose (cp-returning-crossing)."""
         r = self.r
+        r.expect(boundary in BOUNDARY_MODES, 'the boundary mode is one of BOUNDARY_MODES', f'{boundary!r}: {BOUNDARY_MODES}')
         r.expect(self.gid and self.config_id, 'the generation runs the signed trust-base profile (a UTB genesis id and protocol configuration id)')
         r.expect(bool(r.checkpoint_evidence and r.checkpoint_archive and r.ubft),
                  'the stage has --checkpoint-evidence, --checkpoint-archive and --ubft')
-        self.checkpoint_home()
+        self.checkpoint_home(boundary)
         dest = self.ubft('root-node', 'signer-custody', 'import-prepare', '--home', '/w/home').stdout.strip()
         r.expect(re.fullmatch(r'0x[0-9a-f]{64}', dest) is not None, 'the new home prepared its one-time receiving key', dest[:18])
         # the old host stops; its ordinary home transfers the key and the signing state and is fenced
@@ -548,6 +594,10 @@ class LiveGate:
         (self.ev / 'gate-on.json').write_text(gate.stdout)
         self.mark('gate-on')
         start, _ = self.chain_position()
+        ok, detail = boundary_verdict(boundary, self.boundary_epoch, start[0] if start else self.boundary_epoch)
+        (self.ev / 'first-jump.json').write_text(json.dumps({'mode': boundary, 'boundaryEpoch': self.boundary_epoch,
+                                                             'headAtStart': list(start) if start else None, 'detail': detail}, indent=1) + '\n')
+        r.expect(ok, 'the first jump\'s shape (the archive boundary against the head)', detail)
         self.launch('replacement', '/w/home', sources=not hold_sources)
         if hold_sources:
             # cp-returning-retry: the sources are named but unreachable at the first jump, then served. The duty must reconstruct the
@@ -1028,7 +1078,13 @@ def cp_reference(r):
 
 
 def cp_returning(r):
-    LiveGate(r).returning()
+    LiveGate(r).returning(boundary=BOUNDARY)
+
+
+def cp_returning_crossing(r):
+    """cp-returning with the archive's boundary one epoch back: the replacement's first jump crosses an epoch boundary on purpose, so the
+    suffix backfill has to reconstruct a run that enters a new epoch (the product gap run 5 found; expected to fail until it is fixed)."""
+    LiveGate(r).returning(boundary='previous')
 
 
 def cp_returning_retry(r):

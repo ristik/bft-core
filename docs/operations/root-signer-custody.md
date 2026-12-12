@@ -132,10 +132,16 @@ pin, runs the driver and prints one `RESULT` line.
 
 The stages of `deploy/testnet/checkpoint_live_gate.py`, in the order the driver runs them:
 
-- `cp-returning`: the newest boundary's archive, `checkpoint-import` into a new home, the last validator's key moved there with
-  `import-prepare`, `export` and `import`, the gate turned on, and the returning signer's signature in the incumbents' committed certificates
-  before and after the next epoch change. `cp-returning-retry` is the same with the suffix sources unreachable at the first QC jump and served
-  after it.
+- `cp-returning`: a boundary's archive, `checkpoint-import` into a new home, the last validator's key moved there with `import-prepare`,
+  `export` and `import`, the gate turned on, and the returning signer's signature in the incumbents' committed certificates before and after
+  the next epoch change. The archive is taken from the boundary the chain has *just* entered (`BOUNDARY_MODES` `fresh`), so the first QC jump
+  is the minute's rounds since that switch and stays inside one epoch: where in the epoch the archive lands decides how long that jump is,
+  and a long one crosses the next epoch boundary — which is a property under test, not a coin flip, so the stage fixes it. Its
+  `first-jump.json` records the boundary and head epochs and whether the jump stayed inside one epoch, and a run whose lane crossed again
+  before the replacement started fails there, on its own shape, instead of later on the product's.
+  - `cp-returning-crossing`: the same with the boundary one epoch back, so the first jump crosses an epoch boundary on purpose and the suffix
+    backfill has to reconstruct a run that enters a new epoch (the gap run 5 found; expected to fail until it is fixed).
+  - `cp-returning-retry`: the same with the suffix sources unreachable at the first QC jump and served after it.
 - `cp-reference`: the checkpoint-started replacement against the full-replay incumbents: the same committed position, every duty reconstructed
   there, and how it reached it (contiguous history or recovery jumps).
 - `cp-late-seat`: one seat late across two epoch changes, restarted from its own store with no newer archive.

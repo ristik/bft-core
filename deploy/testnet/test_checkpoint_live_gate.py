@@ -375,6 +375,52 @@ class Timing(unittest.TestCase):
         self.assertEqual(summary['roundsCommitted'], 6)
 
 
+class Boundary(unittest.TestCase):
+    """cp-returning fixes where the archive's boundary falls against the next epoch boundary; cp-returning-crossing crosses one on purpose."""
+
+    def test_the_modes_pick_the_boundary(self):
+        # the chain entered epoch 7 while this ran, and is at epoch 7 when the archive is built
+        self.assertEqual(checkpoint_live_gate.boundary_epoch('fresh', 7, 7), 7)
+        self.assertEqual(checkpoint_live_gate.boundary_epoch('current', 7, 7), 7)
+        self.assertEqual(checkpoint_live_gate.boundary_epoch('previous', 7, 7), 6)   # one boundary back: the jump crosses 6 -> 7
+        with self.assertRaises(ValueError):
+            checkpoint_live_gate.boundary_epoch('newest', 7, 7)
+
+    def test_a_fresh_boundary_stays_inside_one_epoch(self):
+        ok, detail = checkpoint_live_gate.boundary_verdict('fresh', 7, 7)
+        self.assertTrue(ok, detail)
+        self.assertIn('stays inside', detail)
+        # run 5 merged: boundary at the start of epoch 2, head already in epoch 3 — the jump crossed, and with `fresh` that is the harness's
+        # own failure, not the product's
+        ok, detail = checkpoint_live_gate.boundary_verdict('fresh', 2, 3)
+        self.assertFalse(ok)
+        self.assertIn('crosses', detail)
+
+    def test_the_crossing_variant_must_cross(self):
+        ok, detail = checkpoint_live_gate.boundary_verdict('previous', 6, 7)
+        self.assertTrue(ok, detail)
+        self.assertIn('crosses', detail)
+        ok, detail = checkpoint_live_gate.boundary_verdict('previous', 7, 7)   # a lane so slow the jump stayed inside: the stage did not test it
+        self.assertFalse(ok)
+        self.assertIn('wants it to cross', detail)
+
+    def test_the_stages_choose_their_mode(self):
+        calls = []
+
+        class Recorder:
+            def returning(self, **kw):
+                calls.append(kw)
+
+        for stage, expected in ((checkpoint_live_gate.cp_returning, {'boundary': checkpoint_live_gate.BOUNDARY}),
+                                (checkpoint_live_gate.cp_returning_crossing, {'boundary': 'previous'}),
+                                (checkpoint_live_gate.cp_returning_retry, {'hold_sources': True})):
+            calls.clear()
+            with mock.patch.object(checkpoint_live_gate, 'LiveGate', lambda r: Recorder()):
+                stage(object())
+            self.assertEqual(calls, [expected])
+        self.assertEqual(checkpoint_live_gate.BOUNDARY, 'fresh')   # the deterministic mode, unless CHECKPOINT_LIVE_BOUNDARY says otherwise
+
+
 class QualificationBuild(unittest.TestCase):
     """The allowlist comes from the package build: the harness checks it and mounts nothing of its own."""
 

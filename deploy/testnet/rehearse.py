@@ -640,6 +640,9 @@ class Rehearsal:
         import checkpoint_live_gate
         checkpoint_live_gate.cp_returning(self)
 
+    def cp_returning_crossing(self):
+        checkpoint_live_gate.cp_returning_crossing(self.result)
+
     def cp_returning_retry(self):
         """Checkpoint live gate: cp-returning with the first backfill attempt failing (expected to fail until #1591's retry fix)."""
         import checkpoint_live_gate
@@ -2220,7 +2223,10 @@ VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-memb
 UTB_STAGES = (('utb-live', 'utb_live'),)
 # Manual and opt-in: the checkpoint live gate's stages, in this order on one fresh private VR/UTB generation whose package is built for that
 # generation's checkpoint-voting allowlist (checkpoint_live_gate.py, scripts/checkpoint-live-gate.sh). Every other package build permits none.
-CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-returning-retry', 'cp_returning_retry'), ('cp-reference', 'cp_reference'), ('cp-late-seat', 'cp_late_seat'),
+# cp-returning takes the boundary the chain has just entered, so its first jump is a minute's rounds inside one epoch; cp-returning-crossing
+# takes the boundary one epoch back, so the first jump crosses one on purpose (the product gap run 5 found, expected to fail until fixed).
+CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-returning-retry', 'cp_returning_retry'),
+                          ('cp-returning-crossing', 'cp_returning_crossing'), ('cp-reference', 'cp_reference'), ('cp-late-seat', 'cp_late_seat'),
                           ('cp-activation-crash', 'cp_activation_crash'), ('cp-twin', 'cp_twin'), ('cp-timing', 'cp_timing'),
                           ('cp-fresh-identity', 'cp_fresh_identity'), ('cp-gate-off', 'cp_gate_off'))
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
@@ -2263,8 +2269,9 @@ def main():
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
-    if {'cp-returning', 'cp-returning-retry'} <= set(wanted):
-        p.error('cp-returning-retry runs instead of cp-returning, not with it')
+    for instead in ('cp-returning-retry', 'cp-returning-crossing'):
+        if {'cp-returning', instead} <= set(wanted):
+            p.error(f'{instead} runs instead of cp-returning, not with it')
     if (r.manifest.get('pos') or {}).get('profile') == 'vr-pos16':
         unsupported = (set(wanted) & POS_STAGE_NAMES) - {'pos-smoke', 'pos-observe'}
         if unsupported:
