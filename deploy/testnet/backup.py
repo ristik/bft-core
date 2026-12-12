@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Quiesced backup/restore with LIVE signing authorities; never a host-loss recovery."""
+import compose_guard
 import argparse
 import hashlib
 import json
@@ -10,8 +11,8 @@ import tarfile
 
 
 def compose(generation,*args):
-    return subprocess.check_output(['docker','compose','-f',str(generation/'compose.yaml'),*args],
-                                   stdin=subprocess.DEVNULL, text=True)
+    # the generation's verified project through compose_guard: an inherited COMPOSE_PROJECT_NAME cannot select another project's services
+    return compose_guard.output(generation, *args, check=True)
 
 def status(generation):
     config=json.loads((generation/'compose.yaml').read_text())

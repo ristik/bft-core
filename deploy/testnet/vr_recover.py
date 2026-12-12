@@ -16,6 +16,7 @@ unchanged generation, its lots unchanged; the fresh authority serves the activat
 the root's newest verified UC of the new epoch carries that root's individual signature; the old authority directory, its marker and the old shard home
 are unchanged and mounted by no container.
 """
+import compose_guard
 import base64
 import datetime
 import hashlib
@@ -269,7 +270,7 @@ class Recovery:
     def dc(self, *args, check=True, timeout=DOCKER_TIMEOUT):
         if args and args[0] in ('up', 'start', 'restart'):
             self.r.check_compose_protocol()
-        return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args],
+        return compose_guard.run(self.gen, *args, extra_files=handoff_ops.overrides(self.gen),
                               stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True, timeout=timeout)
 
     def exec(self, service, *args, check=True):
@@ -280,7 +281,7 @@ class Recovery:
         remote = '/tmp/' + uuid.uuid4().hex
         try:
             self.exec(service, 'ubft', *args, '--out', remote)
-            return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, 'cat', remote],
+            return compose_guard.exec_(self.gen, service, ('cat', remote), extra_files=handoff_ops.overrides(self.gen),
                                   stdin=subprocess.DEVNULL, check=True, capture_output=True, timeout=DOCKER_TIMEOUT).stdout
         finally:
             self.exec(service, 'rm', '-f', '--', remote, check=False)
