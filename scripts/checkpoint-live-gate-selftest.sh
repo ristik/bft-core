@@ -16,7 +16,7 @@ fakebin=$tmp/bin; mkdir -p "$fakebin"
 cat > "$fakebin/docker" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
-  ps) echo "tn-cp-live-RUNNAME-root1-1" ;;
+  ps) echo "tn-cp-live-runname-root1-1" ;;
   volume) : ;;
   network) : ;;
   *) : ;;
@@ -42,8 +42,13 @@ refuses "an inherited COMPOSE_PROJECT_NAME is refused" "refusing an inherited CO
 refuses "an inherited COMPOSE_FILE is refused" "refusing an inherited COMPOSE_FILE" SLOT=3 COMPOSE_FILE=/tmp/compose.yaml
 refuses "an inherited COMPOSE_PROFILES is refused" "refusing an inherited COMPOSE_PROFILES" SLOT=3 COMPOSE_PROFILES=all
 refuses "a public project name is refused" "public project name" SLOT=3 NAME=tn-public-regen10
-refuses "a foreign project name is refused" "is not tn-cp-live-*" SLOT=3 NAME=tn-sig1
-refuses "resources of the run's own name are refused" "already carry this run's name" SLOT=3 NAME=tn-cp-live-RUNNAME PATH="$fakebin:$PATH"
+# a path passes a prefix test while generate.py resolves it and uses only its basename for -p: a nested output could start the public project
+refuses "a nested name carrying a public basename is refused" "not a single generation name" SLOT=3 NAME=tn-cp-live-runname/tn-public-regen10
+refuses "a nested name beneath a private directory is refused" "not a single generation name" SLOT=3 NAME=tn-cp-live-runname/nested
+refuses "an absolute generation path is refused" "not a single generation name" SLOT=3 NAME=/srv/testnet/tn-cp-live-x/tn-cp-live-y
+refuses "a hidden generation name is refused" "not a single generation name" SLOT=3 NAME=.tn-cp-live-x
+refuses "a foreign project name is refused" "is not tn-cp-live" SLOT=3 NAME=tn-sig1
+refuses "resources of the run's own name are refused" "already carry this run's name" SLOT=3 NAME=tn-cp-live-runname PATH="$fakebin:$PATH"
 
 echo "checkpoint-live-gate selftest: $([ "$fails" = 0 ] && echo 'all passed' || echo "$fails FAILED")"
 [ "$fails" = 0 ]

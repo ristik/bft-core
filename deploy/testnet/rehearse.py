@@ -367,7 +367,10 @@ class Rehearsal:
         finally:
             conn.close()
 
-    def rpc(self, body, ip, host=PUBLIC_RPC):
+    def rpc(self, body, ip, host=None):
+        # read at call time: a stage that derives its generation's gateway (checkpoint_live_gate.require_private_gateway) sets the module's
+        # PUBLIC_RPC, and a default argument bound at import would keep sending to the one the module was imported with
+        host = host or PUBLIC_RPC
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         return self.http(host, 'POST', '/', data, {'Content-Type': 'application/json', 'X-Forwarded-For': ip})
 

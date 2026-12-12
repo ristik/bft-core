@@ -4070,6 +4070,29 @@ class UrethKey(unittest.TestCase):
             self.assertFalse((gen/'validator5'/'ureth-key'/'p2p-secret').exists())
             ureth_key.create(gen/'k')
             with self.assertRaises(FileExistsError): ureth_key.create(gen/'k')
+    def test_a_public_generation_name_selects_the_public_project_only_when_asked(self):
+        """The Compose project is the output's basename, so the generator itself refuses a tn-public* output (bft-core#1589 review 3): a driver
+        that checks its own NAME first is not enough, because a nested path could reach the generator with a public basename."""
+        source=(Path(__file__).parent/'generate.py').read_text()
+        self.assertIn('--public-project-name',source)
+        self.assertLess(source.index('pass --public-project-name only when generating the published testnet'),
+                        source.index("'docker','compose','-p'"),'the refusal is before the first Compose call')
+        self.assertIn("if re.fullmatch(r'tn-[a-z0-9][a-z0-9_-]*',out.parent.name):",source)   # a generation inside a generation
+        with tempfile.TemporaryDirectory() as d:
+            secret=Path(d)/'secret';secret.write_text('x');secret.chmod(0o400)
+            cli=[sys.executable,str(Path(__file__).parent/'generate.py'),'--first-generation','--offline-validation',
+                 '--captcha-sitekey','s','--captcha-secret-file',str(secret)]
+            for out,extra,want in [(Path(d)/'tn-public-regen10',[],'public Compose project'),
+                                   (Path(d)/'tn-x'/'tn-public-regen10',[],'public Compose project'),      # the basename is what -p takes
+                                   (Path(d)/'tn-x'/'tn-public-regen10',['--public-project-name'],'inside the generation')]:
+                done=subprocess.run(cli+['--out',str(out)]+extra,capture_output=True,text=True,timeout=120)
+                self.assertNotEqual(0,done.returncode,out)
+                self.assertIn(want,done.stderr,done.stderr)
+            private=subprocess.run(cli+['--out',str(Path(d)/'tn-x'/'tn-private')],capture_output=True,text=True,timeout=120)
+            self.assertIn('inside the generation',private.stderr)   # nesting is refused whatever the name
+            ok=subprocess.run(cli+['--out',str(Path(d)/'tn-cp-live-x')],capture_output=True,text=True,timeout=120)
+            self.assertNotIn('public Compose project',ok.stderr);self.assertNotIn('inside the generation',ok.stderr)
+
     def test_generate_and_prepare_make_the_key_before_anything_starts(self):
         source=(Path(__file__).parent/'generate.py').read_text()
         self.assertIn("ureth_key.create(val/ureth_key.DIR)",source)

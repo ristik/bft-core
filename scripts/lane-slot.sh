@@ -88,14 +88,12 @@ case "$cmd" in
     slot=${LANE_SLOT:-} force=0 token=${LANE_SLOT_TOKEN:-} rowner=$(whoami_tag)
     while [ $# -gt 0 ]; do case "$1" in --force) force=1; shift ;; --token) token=${2:?--token T}; shift 2 ;; --owner) rowner=${2:?--owner NAME}; shift 2 ;; [0-3]) slot=$1; shift ;; *) echo "release: unknown argument $1" >&2; exit 2 ;; esac; done
     lanes_lock
-    # the claim token names its own lock: find it by token, so a trap that lost the slot (or inherited another LANE_SLOT) releases the right claim
-    # — and a slot named on the command line or in the environment never directs the release to a lock that does not hold this token
-    if [ -n "$token" ]; then
+    # A token lookup only supplies a slot that was omitted: an explicit slot (on the command line, in LANE_SLOT, and with --force too) is the
+    # target, and a token held by another slot is refused there instead of redirecting an administrative release to a claim the caller did not
+    # name. An inherited token still releases the caller's own claim when no slot is given.
+    if [ -n "$token" ] && [ -z "$slot" ]; then
       for c in 0 1 2 3; do
         grep -qsxF "token: $token" "$(lockfile "$c")" || continue
-        if [ -n "$slot" ] && [ "$slot" != "$c" ]; then
-          echo "release: token $token is held by slot $c, not the named slot $slot: releasing slot $c" >&2
-        fi
         slot=$c; break
       done
     fi
@@ -107,6 +105,9 @@ case "$cmd" in
       if [ "$owner" != "$rowner" ] || [ -z "$token" ] || [ "$held" != "$token" ]; then
         echo "slot $slot is held by '$owner' under another claim (release needs the claim's --owner and --token); use --force after checking its processes" >&2; exit 1
       fi
+    elif [ -n "$token" ] && [ -n "$held" ] && [ "$held" != "$token" ]; then
+      # a forced release still names who is releasing: a token of another slot's claim is a mistyped target, not an override
+      echo "release: --force of slot $slot, but --token is the claim of another slot (slot $slot is held under a different token)" >&2; exit 1
     fi
     rm -f "$f"; echo "released slot $slot" ;;
   status)

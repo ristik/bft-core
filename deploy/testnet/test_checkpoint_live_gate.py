@@ -517,6 +517,147 @@ class PrivateRun(unittest.TestCase):
             self.assertEqual(files.count('-f'), 2)
 
 
+class GenerationGateway(unittest.TestCase):
+    """A kept generation run directly must reach its own gateway (bft-core#1589 review 3, P2 2): the rehearsal modules default to the public
+    testnet's 127.0.0.1:8545, so an archive read or a funding transfer would go to slot 0 unless the gateway is derived from the generation."""
+
+    def compose(self, directory, ports, number=0):
+        gen = pathlib.Path(directory) / f'tn-cp-live-{number}'
+        gen.mkdir()
+        (gen / 'compose.yaml').write_text('services:\n  rpc:\n    ports:\n' + ''.join(f'    - 127.0.0.1:{p}:8545\n' for p in ports))
+        return gen
+
+    def test_the_gateway_is_read_from_the_generation(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(checkpoint_live_gate.published_gateway(self.compose(d, [9545])), '127.0.0.1:9545')
+
+    def test_a_gateway_that_cannot_be_read_is_not_a_default(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for n, ports in enumerate(([], [9545, 10545])):
+                with self.assertRaisesRegex(RuntimeError, 'gateway ports'):
+                    checkpoint_live_gate.published_gateway(self.compose(d, ports, n))
+
+    def test_the_public_port_and_a_port_off_the_lane_are_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for n, (ports, why) in enumerate((([8545], 'public testnet'), ([6545], 'not a lane'), ([13045], 'not a lane'))):
+                with self.assertRaisesRegex(RuntimeError, why):
+                    checkpoint_live_gate.require_private_gateway(self.compose(d, ports, n))
+
+    def test_the_derived_gateway_is_what_the_rehearsals_use(self):
+        import os, rehearse, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.compose(d, [9545])
+            with mock.patch.dict('os.environ', {}, clear=True):
+                self.assertEqual(checkpoint_live_gate.require_private_gateway(gen), '127.0.0.1:9545')
+                self.assertEqual(os.environ['TN_PUBLIC_RPC'], '127.0.0.1:9545')   # the tools a stage spawns read this
+                self.assertEqual(rehearse.PUBLIC_RPC, '127.0.0.1:9545')          # rpc() reads its host at call time, not at import
+                self.assertEqual(rehearse.Rehearsal.rpc.__defaults__, (None,))
+
+    def test_an_environment_naming_another_gateway_is_refused_not_overridden(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.compose(d, [9545])
+            for given in ('127.0.0.1:8545', 'http://127.0.0.1:10545'):
+                with mock.patch.dict('os.environ', {'TN_PUBLIC_RPC': given}):
+                    with self.assertRaisesRegex(RuntimeError, 'own gateway'):
+                        checkpoint_live_gate.require_private_gateway(gen)
+            with mock.patch.dict('os.environ', {'TN_PUBLIC_RPC': 'http://127.0.0.1:9545/'}):   # the same gateway, however spelled
+                self.assertEqual(checkpoint_live_gate.require_private_gateway(gen), '127.0.0.1:9545')
+
+    def test_the_stage_guard_derives_the_gateway_before_a_container(self):
+        source = (HERE / 'checkpoint_live_gate.py').read_text()
+        self.assertLess(source.index('self.gateway = require_private_gateway(self.gen)'),
+                        source.index("def require_allowlisted"), 'the gateway is checked in __init__, before any stage runs a container')
+        # cp-fresh-identity prepares a validator (joiner.prepare) before its first expectation: the guard runs ahead of it
+        body = source[source.index('def cp_fresh_identity'):]
+        self.assertLess(body.index('refuse_unless_private(r)'), body.index('joiner_lib.prepare('))
+
+
+class TwinAndLateSeat(unittest.TestCase):
+    """Both stages observe something over time (bft-core#1589 review 3, P2 4/P2 5): a fault at the first read is the pass, an early epoch change
+    does not end the interval, a hung inspection does not end the sampler, and the late seat's record must reach past the second rotation."""
+
+    def test_a_fault_at_the_first_read_passes_the_twin_check(self):
+        ok, why = checkpoint_live_gate.twin_silence_ok(3.2, 0, 5.0, (9, 100), (9, 105))
+        self.assertTrue(ok, why)
+
+    def test_no_fault_needs_the_whole_interval_and_an_epoch_change_inside_it(self):
+        self.assertFalse(checkpoint_live_gate.twin_silence_ok(None, 0, 120.0, (9, 100), (10, 5))[0])   # too short
+        self.assertFalse(checkpoint_live_gate.twin_silence_ok(None, 0, 400.0, (9, 100), (9, 105))[0])  # no change observed
+        self.assertFalse(checkpoint_live_gate.twin_silence_ok(None, 2, 400.0, (9, 100), (10, 5))[0])   # it signed
+        self.assertTrue(checkpoint_live_gate.twin_silence_ok(None, 0, 400.0, (9, 100), (10, 5))[0])
+
+    def test_the_baseline_is_taken_after_the_copy_started(self):
+        source = (HERE / 'checkpoint_live_gate.py').read_text()
+        body = source[source.index('def twin(self):'):source.index('def gate_off(self):')]
+        self.assertLess(body.index('operator listener answers'), body.index('baseline, _ = self.chain_position()'))
+        self.assertNotIn('reads >= 5', body)   # an early fault is not a failed read count
+
+    def test_a_hung_inspection_is_a_sample_and_is_reported(self):
+        import subprocess, tempfile
+        g = gate(tempfile.mkdtemp())
+        with mock.patch.object(g, 'running', side_effect=subprocess.TimeoutExpired('docker inspect', 30)):
+            finish = g.watch_stopped('replacement')
+            import time
+            time.sleep(2.5)
+            with self.assertRaisesRegex(RuntimeError, 'failed [12] inspections'):
+                finish()
+
+    def test_the_record_must_reach_past_the_second_rotation(self):
+        import time, tempfile
+        g = gate(tempfile.mkdtemp())
+        now = time.time()
+        samples = [(now - 10 + 2 * n, False) for n in range(5)]
+        g.stayed_stopped('through both rotations', samples, after=now - 12)   # covered: no failure recorded
+        self.assertEqual(g.r.failures, [])
+        g.stayed_stopped('through both rotations', samples, after=now + 60)   # the last sample is before the rotation
+        self.assertTrue(g.r.failures)
+        self.assertIn('after the second rotation', g.r.failures[-1][1])
+
+    def test_a_running_or_unreadable_sample_fails(self):
+        import time, tempfile
+        g = gate(tempfile.mkdtemp())
+        now = time.time()
+        g.stayed_stopped('through both rotations', [(now - 8 + 2 * n, None) for n in range(5)])
+        self.assertIn('unreadable: 5', g.r.failures[-1][1])
+
+
+class GateOffAndFirstJump(unittest.TestCase):
+    """cp-gate-off counts only certificates of the epoch the switch reached (bft-core#1589 review 3, P2 6), and cp-returning's shape is read
+    over a recovery install, not over any status that reached the baseline round (P2 7)."""
+
+    def test_only_positions_at_or_beyond_the_switch_count(self):
+        switch = (9, 480)
+        seen = {(8, 900), (9, 479), (9, 480), (9, 481)}
+        self.assertEqual(checkpoint_live_gate.advancing_at_or_beyond(seen, switch), {(9, 480), (9, 481)})
+        self.assertEqual(checkpoint_live_gate.advancing_at_or_beyond({(8, 900), (8, 905)}, switch), set())
+
+    def test_ten_reads_of_the_old_epoch_are_not_ten_observations(self):
+        old = {(8, 900 + n) for n in range(10)}
+        self.assertLess(len(checkpoint_live_gate.advancing_at_or_beyond(old, (9, 480))), checkpoint_live_gate.GATE_OFF_MIN_READS)
+
+    def test_the_loop_counts_what_it_read_at_or_beyond_the_switch(self):
+        source = (HERE / 'checkpoint_live_gate.py').read_text()
+        body = source[source.index('def gate_off(self):'):source.index('def equivocations(self, since):')]
+        self.assertIn('seen |= advancing_at_or_beyond({at}, epoch_at)', body)
+        self.assertIn('if len(seen) >= GATE_OFF_MIN_READS:', body)
+
+    def test_a_status_that_reached_the_baseline_round_verifies_no_jump(self):
+        self.assertFalse(checkpoint_live_gate.jump_shape_verified({'round': 495, 'contiguousRound': 444}))
+        self.assertFalse(checkpoint_live_gate.jump_shape_verified(None))
+        self.assertTrue(checkpoint_live_gate.jump_shape_verified({'round': 911, 'recoveryJumps': 2}))
+
+    def test_the_stage_reports_the_install_as_verified_or_not(self):
+        source = (HERE / 'checkpoint_live_gate.py').read_text()
+        body = source[source.index('def returning(self'):source.index('def twin(self):')]
+        self.assertIn("'verifiedInstall': verified", body)
+        self.assertLess(body.index("r.expect(verified, 'the landed position is a recovery install"),
+                        body.index("r.expect(ok, 'the first jump"))   # unverified is the first thing the stage reports
+
+
 class CrossingDispatch(unittest.TestCase):
     """cp-returning-crossing is dispatchable: it had neither its import nor a receiver (`NameError`), so the stage could not run at all."""
 

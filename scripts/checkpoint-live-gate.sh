@@ -53,28 +53,59 @@ here=$(cd "$(dirname "$0")" && pwd)
 # The project name is also the compose project teardown runs `down -v` in: unique to this run (slot and process, not a minute two runs can
 # share), always tn-cp-live*, and never a public name.
 NAME=${NAME:-tn-cp-live-$(date -u +%m%d%H%M%S)-${SLOT}$$}
+# NAME is one path component and nothing else. A path like `tn-cp-live-x/tn-public-regen10` passes a prefix test here while generate.py resolves
+# the output and uses only its basename for `-p`: the generation would start in the public project, and the checks below would only see the
+# prefix. So the whole string is the name, and the generation is that name directly under /srv/testnet.
+case "$NAME" in
+  */* | .* | '') echo "NAME '$NAME' is not a single generation name: a path (or a hidden name) can carry a public basename past the checks below" >&2; exit 2 ;;
+esac
 case "$NAME" in tn-public*) echo "NAME '$NAME' is a public project name: this harness never runs or tears down the public testnet" >&2; exit 2;; esac
-case "$NAME" in tn-cp-live*) ;; *) echo "NAME '$NAME' is not tn-cp-live-*: it names a compose project, and teardown runs docker compose down -v in it" >&2; exit 2;; esac
+# a Compose project name is [a-z0-9][a-z0-9_-]*: a name Docker would refuse later is refused here, before anything is written
+if [[ ! $NAME =~ ^tn-cp-live[a-z0-9_-]*$ ]]; then
+  echo "NAME '$NAME' is not tn-cp-live*: it names a compose project, and teardown runs docker compose down -v in it" >&2; exit 2
+fi
 TN=$TREE/deploy/testnet; GEN=/srv/testnet/$NAME; PINOUT=/srv/testnet/$NAME-pin; KEYS=/srv/testnet/$NAME-keys
+[ "$(dirname "$GEN")" = /srv/testnet ] && [ "$(basename "$GEN")" = "$NAME" ] ||
+  { echo "generation $GEN is not /srv/testnet/$NAME: the output must be a direct child of /srv/testnet" >&2; exit 2; }
 E=$EVIDENCE/$NAME; OFF=$((SLOT * 1000)); A=$TN/artifacts; bin=$E/bin
 # this run's own directories and Docker resources must not exist: an existing generation of the same name would be adopted (or removed), and a
 # container, network or volume of that name would be reattached or removed as this run's
-for p in "$GEN" "$PINOUT" "$KEYS" "$GEN.reserve"; do
+for p in "$GEN" "$PINOUT" "$KEYS"; do
   [ ! -e "$p" ] || { echo "$p exists: this run will not adopt (or tear down) another generation" >&2; exit 2; }
 done
 # the names Docker knows that belong to this run (a container, volume or network of the generation's name), read with docker's own filters:
 # a `docker ps | grep` listing is what scripts/check-no-global-kill.sh refuses
+# every listing is bounded and a failed listing is not an empty one: a daemon that cannot be asked must stop the run before it writes anything,
+# not convince it that the name is free
 run_resources() {
-  docker ps -a --filter "name=${NAME}" --format '{{.Names}}' 2>/dev/null || true
-  docker volume ls --filter "name=${NAME}" --format '{{.Name}}' 2>/dev/null || true
-  docker network ls --filter "name=${NAME}" --format '{{.Name}}' 2>/dev/null || true
+  local out
+  out=$(timeout 60 docker ps -a --filter "name=${NAME}" --format '{{.Names}}') || return 1
+  printf '%s\n' "$out"
+  out=$(timeout 60 docker volume ls --filter "name=${NAME}" --format '{{.Name}}') || return 1
+  printf '%s\n' "$out"
+  out=$(timeout 60 docker network ls --filter "name=${NAME}" --format '{{.Name}}') || return 1
+  printf '%s\n' "$out"
 }
-stale=$(run_resources)
-[ -z "$stale" ] || { echo "docker resources already carry this run's name (another run is using it): $stale" >&2; exit 2; }
+stale=$(run_resources) ||
+  { echo "could not read the docker resources of $NAME: refusing to run while its inventory is unknown" >&2; exit 2; }
+[ "$(printf '%s' "$stale" | tr -d '[:space:]')" = '' ] ||
+  { echo "docker resources already carry this run's name (another run is using it): $stale" >&2; exit 2; }
 hold=cp-live-hold-$SLOT
 hold_user=${SUDO_USER:-$(id -un)}
-slot=''; token=''; gen_created=0; reserved=0; keys_created=0; pin_created=0
-derive_project() { python3 - "$1" <<'PY'
+slot=''; token=''; gen_created=0; hold_created=0; teardown_ok=1
+# The three paths this run creates are claimed together, and the claim is the ownership evidence cleanup uses: a run whose NAME happens to be
+# another run's key directory (`tn-cp-live-1` against `tn-cp-live-1-keys`) would claim a name nobody reserved, so the base name alone is not
+# enough. mkdir is the atomic test-and-set; the markers live in one directory root owns beside the generations.
+claims=/srv/testnet/.cp-live-claims
+claimed=()
+claim_path() {
+  local marker
+  marker=$claims/$(printf '%s' "$1" | tr '/' '%')
+  mkdir -p "$claims" 2>/dev/null && mkdir "$marker" 2>/dev/null || return 1
+  claimed+=("$marker")
+}
+owns() { [ -d "$claims/$(printf '%s' "$1" | tr '/' '%')" ]; }
+derive_project() { timeout 120 python3 - "$1" <<'PY'
 import json, sys
 print(json.load(open(sys.argv[1]))['name'])
 PY
@@ -90,7 +121,7 @@ require_private_project() {
   [ "$1" = "$NAME" ] || { echo "compose project '$1' is not this run's generation '$NAME': refusing" >&2; return 1; }
 }
 # a project's containers, and the ones of them that are not this run's (read once, filtered in the shell: no `docker ps | grep` listing)
-project_containers() { docker ps -a --filter "label=com.docker.compose.project=$1" --format '{{.Names}}' 2>/dev/null || true; }
+project_containers() { timeout 60 docker ps -a --filter "label=com.docker.compose.project=$1" --format '{{.Names}}'; }
 foreign_names() {
   local name
   while IFS= read -r name; do
@@ -101,59 +132,77 @@ as_user() { if [ "$(id -un)" = "$hold_user" ]; then "$@"; else sudo -n -u "$hold
 cleanup() {
   trap '' INT TERM HUP
   if [ -n "${KEEP:-}" ] && [ "$gen_created" = 1 ] && [ -f "$GEN/compose.yaml" ]; then
+    teardown_ok=1   # the claim stays by design below
     # the generation stays up on the slot's ports, so the slot stays claimed: the next claimant would collide with it. Keep the hold
     # session named in the lock alive until this is torn down.
     echo "KEEP: generation $NAME is up and slot ${slot:-?} stays claimed by $OWNER (hold session $hold). Tear down and release with:"
     echo "  docker rm -f $NAME-root4-replacement $NAME-root4-twin $NAME-root5-fresh $NAME-suffix-source{1,2,3}"
     echo "  docker compose -p $NAME -f $GEN/compose.yaml down -v --remove-orphans; rm -rf $KEYS $PINOUT"
     echo "  sudo env HOME=$HOME $here/lane-slot.sh release ${slot:-?} --owner $OWNER --token ${token:-?}; tmux kill-session -t =$hold"
+    echo "  (then: rm -rf $(printf '%s ' "${claimed[@]}"))"
     return
   fi
   # Teardown only ever touches this run's own project, and only after deriving the project from the file and verifying it: a compose file
   # whose name says the public testnet is never torn down here, and a container of another name in the project is left alone.
   if [ "$gen_created" = 1 ] && [ -f "$GEN/compose.yaml" ]; then
     if proj=$(derive_project "$GEN/compose.yaml" 2>/dev/null) && require_private_project "$proj"; then
-      foreign=$(project_containers "$proj" | foreign_names)
+      foreign=$(project_containers "$proj" 2>/dev/null | foreign_names) || true
       if [ -n "$foreign" ]; then
-        echo "WARNING: project $proj holds containers of another name ($foreign): leaving $GEN up" >&2
+        echo "WARNING: project $proj holds containers of another name ($foreign): leaving $GEN up" >&2; teardown_ok=0
       else
         for c in "$NAME-root4-replacement" "$NAME-root4-twin" "$NAME-root5-fresh" "$NAME-suffix-source"{1,2,3}; do
           timeout 180 docker rm -f "$c" >/dev/null 2>&1 || true
         done
         timeout 900 docker compose -p "$proj" -f "$GEN/compose.yaml" down -v --remove-orphans >/dev/null 2>&1 ||
-          echo "WARNING: docker compose down in $proj failed: volumes may be retained" >&2
+          { echo "WARNING: docker compose down in $proj failed: volumes may be retained" >&2; teardown_ok=0; }
       fi
     else
       echo "WARNING: not tearing down $GEN: its compose project is not a verified private project" >&2
+      teardown_ok=0
     fi
   fi
-  [ "$keys_created" = 0 ] || timeout 180 rm -rf "$KEYS" || echo "WARNING: could not remove $KEYS" >&2
-  [ "$pin_created" = 0 ] || timeout 180 rm -rf "$PINOUT" || echo "WARNING: could not remove $PINOUT" >&2
-  [ "$reserved" = 0 ] || rm -rf "$GEN.reserve" 2>/dev/null || true
-  # the hold session goes first: releasing the slot while it still exists would let the next claimant of this slot find a session it did not
-  # create and have it killed here
-  as_user tmux kill-session -t "=$hold" 2>/dev/null || true
-  if [ -n "$token" ]; then
+  # a directory is removed only when this invocation holds its claim: the ownership evidence is the marker, not a flag set before the
+  # directory was known to exist
+  if owns "$KEYS"; then timeout 180 rm -rf "$KEYS" || echo "WARNING: could not remove $KEYS" >&2; fi
+  if owns "$PINOUT"; then timeout 180 rm -rf "$PINOUT" || echo "WARNING: could not remove $PINOUT" >&2; fi
+  # the hold session goes first, and only when this invocation created it: an acquisition that failed (or found a session) must never kill the
+  # session of the holder whose slot it did not get, which would make a live claim look stale
+  [ "$hold_created" = 0 ] || as_user timeout 60 tmux kill-session -t "=$hold" 2>/dev/null || true
+  if [ -n "$token" ] && [ "$teardown_ok" = 1 ]; then
     # the acquired slot, named explicitly: an inherited LANE_SLOT must not direct the release to another slot's lock
-    "$here/lane-slot.sh" release "${slot:-}" --owner "$OWNER" --token "$token" ||
+    timeout 120 "$here/lane-slot.sh" release "${slot:-}" --owner "$OWNER" --token "$token" ||
       echo "WARNING: slot ${slot:-?} is still claimed by $OWNER under token $token: release it by hand after checking its processes" >&2
+  elif [ -n "$token" ]; then
+    # services may still be running on the slot's ports (a failed down, a foreign container, an unverified project): releasing it would let the
+    # next claimant start on top of them
+    echo "WARNING: slot ${slot:-?} stays claimed by $OWNER (token $token): its generation may still be live. Release it by hand with:" >&2
+    echo "  sudo env HOME=$HOME $here/lane-slot.sh release ${slot:-?} --owner $OWNER --token $token" >&2
   fi
+  for m in "${claimed[@]}"; do rmdir "$m" 2>/dev/null || true; done
 }
 # armed before anything is acquired or written: a tmux, sudo or generator failure must release the slot and the reservation, not leak them
 trap cleanup EXIT
 trap 'exit 143' INT TERM HUP
 mkdir -p "$E" "$E/bin"
-mkdir "$GEN.reserve" || { echo "could not reserve $GEN.reserve: another run of this name is starting" >&2; exit 2; }
-reserved=1
+for p in "$GEN" "$PINOUT" "$KEYS"; do
+  claim_path "$p" || { echo "$p is claimed by another run (or its claim is not creatable): refusing to start" >&2; exit 2; }
+done
 exec > >(tee -a "$E/driver.log") 2>&1
 export LC_ALL=C LANG=C
 [ -d "$HOME/.foundry/bin" ] && export PATH=$HOME/.foundry/bin:$PATH
 
-claim=$("$here/lane-slot.sh" acquire --slot "$SLOT" --owner "$OWNER" --tmux "$hold" --tree "$TREE" --profile testnet-package)
+claim=$(timeout 300 "$here/lane-slot.sh" acquire --slot "$SLOT" --owner "$OWNER" --tmux "$hold" --tree "$TREE" --profile testnet-package) ||
+  { echo "could not acquire slot $SLOT (the slot, its holder and the generation are untouched)" >&2; exit 2; }
 read -r slot token <<<"$claim"
-# the lock names the hold session: `lane-slot.sh status` flags a lock whose session is gone as stale. Hold it as the invoking user (the script
-# runs under sudo), so that user's tmux sees it; it lives until the slot is released.
-as_user tmux has-session -t "=$hold" 2>/dev/null || as_user tmux new-session -d -s "$hold" 'sleep infinity'
+# The lock names the hold session: `lane-slot.sh status` flags a lock whose session is gone as stale. Hold it as the invoking user (the script
+# runs under sudo), so that user's tmux sees it; it lives until the slot is released. A session that already exists is not this invocation's:
+# it is left alone (and not killed by the trap), whatever slot this run now holds.
+if as_user timeout 60 tmux has-session -t "=$hold" 2>/dev/null; then
+  echo "hold session $hold already exists: leaving it to its owner (this run does not kill it on exit)"
+else
+  as_user timeout 60 tmux new-session -d -s "$hold" 'sleep infinity' || { echo "could not create the hold session $hold" >&2; exit 2; }
+  hold_created=1
+fi
 echo "slot $slot token $token generation $NAME (its compose project is checked against this name below)"
 
 chain=$((RANDOM * 32768 + RANDOM + 1000000000))
@@ -187,7 +236,7 @@ for tool in "scripts/b1genesis:b1genesis" "deploy/testnet/keygen:tn-keygen" "dep
             "deploy/testnet/checkpoint-archive:checkpoint-archive"; do
   builder "$SRC" go build -o "$bin/${tool#*:}" "./${tool%%:*}"
 done
-go version -m "$bin/ubft-plain" | grep -E "vcs\.(revision|modified)" || {
+timeout 60 go version -m "$bin/ubft-plain" | grep -E "vcs\.(revision|modified)" || {
   echo "the plain ubft carries no source revision: generate.py refuses a pre-pass ubft that is not built from the pinned source" >&2; exit 1; }
 
 # The generation arguments, shared by the pin pre-pass and the real generation.
@@ -205,7 +254,7 @@ echo "== pin pre-pass"
 keys_created=1; pin_created=1
 timeout --foreground "${GENERATE_SECONDS:-3600}" env PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 python3 -B "$TN/generate.py" --out "$PINOUT" --keys-dir "$KEYS" "${tools[@]}" "${genargs[@]}" \
   --prepare-only </dev/null
-gid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["utb_genesis_id"])' "$PINOUT/utb-pin.json")
+gid=$(timeout 120 python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["utb_genesis_id"])' "$PINOUT/utb-pin.json")
 echo "generation UTB genesis id $gid"
 
 # 2. the package for this pin: the allowlisted ubft and the node image that ships it (build-images.py reads the pin back from both).
@@ -213,7 +262,7 @@ echo "== build-images for $gid"
 builder "$TN" python3 build-images.py --checkpoint-voting-generation "$gid" \
   --bft-source "$SRC" --ureth-source "$URETH" --aggregator-go-source "$AGG"
 cp "$A/ubft" "$A/images.json" "$bin/"
-python3 - "$A/ubft" "$A/images.json" "$gid" <<'PY'
+timeout 300 python3 - "$A/ubft" "$A/images.json" "$gid" <<'PY'
 import json, subprocess, sys
 ubft, images, gid = sys.argv[1:]
 recorded = json.load(open(images))['checkpoint_voting_generations']
@@ -232,10 +281,10 @@ timeout --foreground "${GENERATE_SECONDS:-3600}" env PYTHONPATH=$TN PYTHONDONTWR
 # 3b. the effective Compose project: derived from this generation's own file, this run's name, private, and what compose itself resolves
 proj=$(derive_project "$GEN/compose.yaml")
 require_private_project "$proj" || exit 2
-effective=$(docker compose -p "$proj" -f "$GEN/compose.yaml" config --format json |
+effective=$(timeout 300 docker compose -p "$proj" -f "$GEN/compose.yaml" config --format json |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
 [ "$effective" = "$proj" ] || { echo "compose resolves project '$effective' for -p $proj: refusing" >&2; exit 2; }
-containers=$(project_containers "$proj")
+containers=$(project_containers "$proj") || { echo "could not list the containers of $proj: refusing while its inventory is unknown" >&2; exit 2; }
 owned=$(printf '%s\n' "$containers" | foreign_names)
 [ -z "$owned" ] || { echo "project $proj holds containers of another name: $owned" >&2; exit 2; }
 echo "compose project $proj verified (effective $effective), $(printf '%s\n' "$containers" | grep -c . || true) containers"
@@ -247,7 +296,7 @@ TN_PUBLIC_RPC=$public CHECKPOINT_LIVE_PRE_BACKFILL=${PRE_BACKFILL:-0} PYTHONPATH
   --evidence "$E/rehearsal" --ubft "$A/ubft" --checkpoint-evidence "$bin/checkpoint-evidence" \
   --checkpoint-archive "$bin/checkpoint-archive" --stages "$STAGES" || rc=$?
 date -u
-python3 - "$E/rehearsal/result.json" "$GEN/manifest.json" "$rc" "$NAME" "$gid" <<'PY'
+timeout 300 python3 - "$E/rehearsal/result.json" "$GEN/manifest.json" "$rc" "$NAME" "$gid" <<'PY'
 import json, pathlib, sys
 result, manifest, rc, name, gid = sys.argv[1:]
 stages = json.load(open(result))['stages'] if pathlib.Path(result).exists() else []
