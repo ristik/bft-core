@@ -28,6 +28,10 @@ type Q3EpochSwitch struct {
 	// After re-derives, once the activation is complete, what the process derives from the installed epoch at its start (the request
 	// history selection, the committee it keeps connected). Nil derives nothing.
 	After func(ctx context.Context, epoch uint64) error
+	// Check is the signing fence of an activation this root is about to exchange: it compares the activation's commit certificate with what this
+	// root retained of its own signing (#1611) before anything is staged, so a root whose retained state contradicts the activation neither
+	// stages nor installs it. An error refuses the activation; nil is the absence of a contradiction, never a clearance.
+	Check func(q3active.Bundle) error
 }
 
 // ErrNoOwnActivation is returned when this root holds no activation evidence of its own for the epoch.
@@ -40,6 +44,10 @@ var ErrOwnActivationRefused = errors.New("consensus: this root's own activation 
 
 // ErrNoPeerActivation is returned when a bundle a root peer served does not authenticate, or no peer served one.
 var ErrNoPeerActivation = errors.New("consensus: no authenticated activation from a root peer")
+
+// ErrActivationNotAdmitted is returned when an authenticated activation contradicts what this root retained of its own signing (#1611). The peer is
+// not at fault and is not passed over for it: this root stays fenced, and an operator clears the conflict or repairs the history.
+var ErrActivationNotAdmitted = errors.New("consensus: the activation contradicts this root's retained signing state")
 
 func (s *Q3EpochSwitch) Capture(ctx context.Context, epoch uint64) (CapturedActivation, error) {
 	if s == nil || s.Runtime == nil || s.Bundle == nil {
@@ -119,6 +127,11 @@ func (s *Q3EpochSwitch) AdoptActivation(_ context.Context, raw []byte, epoch uin
 func (s *Q3EpochSwitch) authenticate(b q3active.Bundle, epoch uint64) (*capturedQ3, error) {
 	if err := s.Runtime.Authenticate(b); err != nil {
 		return nil, err
+	}
+	if s.Check != nil {
+		if err := s.Check(b); err != nil {
+			return nil, errors.Join(ErrActivationNotAdmitted, err)
+		}
 	}
 	raw, err := q3active.EncodeBundle(b)
 	if err != nil {

@@ -51,9 +51,23 @@ type SigningState struct {
 	HighestVotedRound uint64
 	HighestQcRound    uint64
 	// HighQC is the certificate of HighestQcRound when a retained block carries it (the key's lock)
-	HighQC    []byte
-	Proposal  ProposalRecord
-	Decisions []RecordedDecision
+	HighQC   []byte
+	Proposal ProposalRecord
+	// LastVote is the complete message of the vote (or timeout) the store kept beside the marks, nil when it keeps none, and LastVoteKind its
+	// kind. It is what a signing decision reads to see whether the message of a slot is still there; the Decisions carry every one retained.
+	LastVote     []byte
+	LastVoteKind VoteType
+	Decisions    []RecordedDecision
+}
+
+// MarkOf is the highest round this root recorded signing in epoch, and whether the retained state can order a certificate of that epoch at all.
+// A safety record is anchored in one epoch: without an anchor the store keeps one mark for the single epoch it signed in, and with one the mark
+// belongs to that epoch alone -- comparing a round of another epoch with it would order two epochs by one number (#1611).
+func (s SigningState) MarkOf(epoch uint64) (uint64, bool) {
+	if s.Epoch < 2 {
+		return s.HighestVotedRound, true
+	}
+	return s.HighestVotedRound, s.Epoch == epoch
 }
 
 // RecordedDecision is one decision of the decisions bucket.
@@ -165,7 +179,7 @@ func readSigningState(tx *bbolt.Tx, st *SigningState) error {
 	if data := safety.Get(keyEpochAnchor); data != nil {
 		var a rctypes.EpochAnchor
 		if err := types.Cbor.Unmarshal(data, &a); err != nil {
-			return err
+			return fmt.Errorf("%w: the epoch anchor does not decode: %w", ErrCorruptSigningState, err)
 		}
 		st.Epoch, st.FirstRound = a.Epoch, a.Slot
 	}
@@ -183,6 +197,18 @@ func readSigningState(tx *bbolt.Tx, st *SigningState) error {
 	}
 	if err := readHighQC(tx, st); err != nil {
 		return err
+	}
+	if votes := tx.Bucket(bucketVotes); votes != nil {
+		if k, v := votes.Cursor().Seek(keyVote); bytes.Equal(k, keyVote) && v != nil {
+			var stored VoteStore
+			if err := types.Cbor.Unmarshal(v, &stored); err != nil {
+				return fmt.Errorf("%w: %w", ErrCorruptVote, err)
+			}
+			if stored.VoteType != VoteMsg && stored.VoteType != TimeoutVoteMsg {
+				return fmt.Errorf("%w: unsupported vote kind %d", ErrCorruptVote, stored.VoteType)
+			}
+			st.LastVote, st.LastVoteKind = bytes.Clone(stored.VoteMsg), stored.VoteType
+		}
 	}
 	decisions := tx.Bucket(bucketDecisions)
 	if decisions == nil {

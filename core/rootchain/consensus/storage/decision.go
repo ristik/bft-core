@@ -28,6 +28,9 @@ var (
 	ErrEmptyDecision = errors.New("decision needs a statement and a signed message")
 	// ErrCorruptDecision is returned for a stored decision that cannot be split into statement and message.
 	ErrCorruptDecision = errors.New("stored signing decision is corrupt")
+	// ErrCorruptSigningState is a retained signing state that is present and self-contradictory: an anchor that does not decode, a mark that is
+	// not one, or two stores that disagree about the epoch. Like ErrCorruptVote it is a state this store read and refused, not an I/O error.
+	ErrCorruptSigningState = errors.New("the retained signing state is inconsistent")
 )
 
 func decisionKey(kind DecisionKind, epoch, round uint64) []byte {

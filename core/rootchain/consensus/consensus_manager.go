@@ -244,6 +244,7 @@ type (
 		ctxMu              sync.RWMutex
 		ctxGen             atomic.Uint64
 		switchCtx          atomic.Pointer[switchContext]
+		signingRefusal     func(epoch uint64) error
 		workerRunning      atomic.Bool
 		switchCheckedRound uint64
 		future             futureMessages
@@ -604,6 +605,7 @@ func NewConsensusManager(
 		witnesses:        optional.Witnesses,
 		q3:               optional.Q3,
 		switcher:         optional.EpochSwitch,
+		signingRefusal:   optional.SigningRefusal,
 		epochAnchor:      installedAnchor,
 		log:              log,
 		tracer:           observe.Tracer("cm.distributed"),
@@ -1215,6 +1217,14 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 			return
 		}
 		x.pacemaker.SetTimeoutVote(timeoutVoteMsg)
+	}
+	// #1611: a timeout this root already holds is sent again without the signer being asked, so the durable signing-conflict fence is asked here
+	// too. A conflict fences a retransmission exactly as it fences a signature: the message on the wire is this key's statement either way.
+	if x.signingRefusal != nil && timeoutVoteMsg.Timeout != nil {
+		if err := x.signingRefusal(timeoutVoteMsg.Timeout.Epoch); err != nil {
+			x.log.WarnContext(ctx, "timeout vote not sent: this root signs nothing while a signing conflict stands", logger.Error(err))
+			return
+		}
 	}
 	// in the case root chain has not made any progress (less than quorum nodes online), broadcast the same vote again
 	// broadcast timeout vote

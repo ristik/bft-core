@@ -94,14 +94,26 @@ func (a *acquisition) resetAttempts() {
 // started to install the epoch and had to start in an earlier one (#1493), and is called before Run.
 func (x *ConsensusManager) AwaitEpoch(epoch uint64) { x.acq.awaited = epoch }
 
-// IsMemberOfInstalledEpoch reports whether this root's key is in the roster of the epoch it runs in. A member may vote in that epoch, so a start
-// that holds nothing to install for the successor can run there and let the in-process switch install it instead of stopping (#1611); a root that
-// is not a member has nothing to resume, and its start must say why it cannot go on.
-func (x *ConsensusManager) IsMemberOfInstalledEpoch() bool {
-	if x.safety != nil && x.safety.member(x.InstalledRootEpoch()) == nil {
-		return true
+// IsMemberOfInstalledEpoch reports whether this root's key is in the roster of the epoch it runs in, and whether that could be established at all. A
+// member may vote in that epoch, so a start that holds nothing to install for the successor can run there and let the in-process switch install it
+// instead of stopping (#1611); a root that is not a member has nothing to resume, and its start must say why it cannot go on.
+//
+// Only the installed roster answers this: the node-ID lookup the metrics use is not evidence of eligibility (a signing authority that is disabled, or a
+// roster this start cannot read, would then look like a member), so a roster that cannot be read is returned as an error and the start stays fenced.
+func (x *ConsensusManager) IsMemberOfInstalledEpoch() (bool, error) {
+	if x.safety == nil {
+		return false, fmt.Errorf("%w: this root has no signing history", ErrSigningUnavailable)
 	}
-	return x.isCommitteeMember()
+	installed := x.InstalledRootEpoch()
+	err := x.safety.member(installed)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrNotAMember), errors.Is(err, ErrCheckpointSigningDisabled), errors.Is(err, ErrCheckpointVotingClosed):
+		return false, nil
+	default:
+		return false, fmt.Errorf("%w: the roster of the installed epoch %d cannot be read: %v", ErrSigningUnavailable, installed, err)
+	}
 }
 
 // EndorsesNextEpoch reports whether this root is a voter of the epoch it has installed, and that epoch signs the next trust-base entry once its handoff is
@@ -338,6 +350,14 @@ func (x *ConsensusManager) onAcquired(ctx context.Context, res acquiredActivatio
 		return nil
 	}
 	captured, err := acq.AdoptActivation(ctx, res.raw, res.target)
+	if errors.Is(err, ErrActivationNotAdmitted) {
+		// the peer is not at fault: the activation it served is the one this epoch committed, and this root's own retained state contradicts it. The
+		// root stays fenced (every signature is refused until an operator clears the conflict) and keeps asking, so nothing here can resume signing.
+		x.log.ErrorContext(ctx, "the activation is not adopted: it contradicts what this root retained of its own signing; this root signs nothing until an operator clears it",
+			"peer", res.from, "target", res.target, logger.Error(err))
+		a.fail(now, 0)
+		return nil
+	}
 	if err != nil && !errors.Is(err, ErrNoPeerActivation) {
 		x.log.ErrorContext(ctx, "the activation a root peer served is not adopted, the next attempt follows", "peer", res.from, "target", res.target, logger.Error(err))
 		a.fail(now, 0)

@@ -345,6 +345,7 @@ type custodyRoot interface {
 	DecisionStorage
 	ProposalStorage
 	ReadEpochAnchorSafety() (*drctypes.EpochAnchor, error)
+	PeekSigningState() (storage.SigningState, error)
 }
 
 // custodySafetyStore is the safety storage of a checkpoint-started root. The journal is authoritative and outside the replaceable root store:
@@ -412,6 +413,29 @@ func (s *custodySafetyStore) GetHighestQcRound() uint64 {
 		return failClosed
 	}
 	return max(s.root.GetHighestQcRound(), m.QCRound)
+}
+
+// PeekSigningState reports the signing state of both stores with their errors: the journal's marks are authoritative and outside the replaceable
+// root store, and the retained messages are the root store's. Nothing is substituted for a read that failed, so a start that cannot read the marks
+// stays fenced instead of comparing a certificate with a default.
+func (s *custodySafetyStore) PeekSigningState() (storage.SigningState, error) {
+	epoch, err := s.epoch()
+	if err != nil {
+		return storage.SigningState{}, err
+	}
+	m, err := s.journal.Marks(epoch)
+	if err != nil {
+		return storage.SigningState{}, fmt.Errorf("reading the signer journal's marks of epoch %d: %w", epoch, err)
+	}
+	root, err := s.root.PeekSigningState()
+	if err != nil {
+		return storage.SigningState{}, err
+	}
+	if root.Epoch >= 2 && root.Epoch != epoch {
+		return storage.SigningState{}, fmt.Errorf("%w: the root store is anchored in epoch %d but the journal in epoch %d", storage.ErrCorruptSigningState, root.Epoch, epoch)
+	}
+	root.Epoch, root.HighestVotedRound = epoch, max(root.HighestVotedRound, m.Voted)
+	return root, nil
 }
 
 func (s *custodySafetyStore) SetHighestQcRound(qcRound, votedRound uint64) error {

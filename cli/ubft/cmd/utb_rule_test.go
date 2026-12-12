@@ -261,13 +261,14 @@ func TestQ3EvidenceClassification(t *testing.T) {
 		err  error
 		want q3EvidenceClass
 	}{
-		"this root's own evidence":            {nil, q3EvidenceHeld},
-		"no committed handoff yet":            {fmt.Errorf("%w: no committed checkpoint into epoch 2", consensus.ErrQ3EvidenceAbsent), q3EvidenceAbsent},
-		"the endorsement is still pending":    {fmt.Errorf("%w: epoch 2: %w", consensus.ErrQ3EvidenceAbsent, handoff.ErrNotEndorsed), q3EvidenceAbsent},
-		"a certificate that does not verify":  {consensus.ErrQ3CertificateInvalid, q3EvidenceTerminal},
-		"a certificate that is also absent":   {fmt.Errorf("%w: %w", consensus.ErrQ3EvidenceAbsent, consensus.ErrQ3CertificateInvalid), q3EvidenceTerminal},
-		"a retained body that is not the one": {fmt.Errorf("%w: the retained body is not the committed one", consensus.ErrNoQ3Evidence), q3EvidenceTerminal},
-		"an unreadable journal":               {errors.New("journal: input/output error"), q3EvidenceTerminal},
+		"this root's own evidence":                {nil, q3EvidenceHeld},
+		"no committed handoff yet":                {fmt.Errorf("%w: no committed checkpoint into epoch 2", consensus.ErrQ3EvidenceAbsent), q3EvidenceAbsent},
+		"the endorsement is still pending":        {fmt.Errorf("%w: epoch 2: %w", consensus.ErrQ3EvidenceAbsent, handoff.ErrNotEndorsed), q3EvidenceAbsent},
+		"a certificate that does not verify":      {consensus.ErrQ3CertificateInvalid, q3EvidenceTerminal},
+		"a certificate that is also absent":       {fmt.Errorf("%w: %w", consensus.ErrQ3EvidenceAbsent, consensus.ErrQ3CertificateInvalid), q3EvidenceTerminal},
+		"a committed record that does not decode": {fmt.Errorf("%w: epoch 2", consensus.ErrQ3CommittedRecordInvalid), q3EvidenceTerminal},
+		"a retained body that is not the one":     {fmt.Errorf("%w: the retained body is not the committed one", consensus.ErrNoQ3Evidence), q3EvidenceTerminal},
+		"an unreadable journal":                   {errors.New("journal: input/output error"), q3EvidenceTerminal},
 	} {
 		require.Equal(t, tc.want, classifyQ3Evidence(tc.err), name)
 	}

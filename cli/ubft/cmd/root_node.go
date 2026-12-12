@@ -434,6 +434,13 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		}
 	}
 
+	// the durable record of a confirmed signing conflict is open before anything that can sign exists (#1611): the record is read on every
+	// signature this process releases, and every signature is refused while it carries an uncleared conflict
+	var signingFaults *signingFaultLog
+	if flags.Q3Lane {
+		signingFaults = openSigningFaultLog(filepath.Dir(flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName)))
+	}
+
 	var signer abcrypto.Signer
 	if !checkpointFollower {
 		signer, err = keyConf.Signer()
@@ -470,10 +477,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		trustBaseStore.EnableUTBProfile()
 	}
 	var q3rt *q3active.Runtime
-	var signingFaults *signingFaultLog
 	if flags.Q3Lane {
-		// the durable record of a confirmed signing conflict lives beside the journal: it is read before any signature can be released (#1611)
-		signingFaults = openSigningFaultLog(filepath.Dir(flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName)))
 		journalDB, openErr := flags.initDB(flags.Q3JournalDBFile, q3JournalDBFileName)
 		if openErr != nil {
 			return openErr
@@ -490,6 +494,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return fmt.Errorf("q3 runtime: %w", err)
 		}
 		options = append(options, consensus.WithQ3(q3rt))
+		// every signature of this process passes the record first: a vote, a timeout (a retransmitted one included), a proposal, a forwarded
+		// request, an installation and a resume (#1611). The fence is the durable record itself, so nothing a later bundle, switch or restart
+		// brings can walk past a conflict that is already recorded.
+		options = append(options, consensus.WithSigningRefusal(signingFaults.Refusal))
 	}
 	// #1086: the switch's evidence source and its after-install derivations are wired once the manager exists (below)
 	var epochSwitch *consensus.Q3EpochSwitch
@@ -631,6 +639,14 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	)
 	if err != nil {
 		return fmt.Errorf("failed initiate distributed consensus manager: %w", err)
+	}
+	if q3rt != nil {
+		// the start's own gate (#1611): a conflict an operator has not cleared fences this process whatever it was started to do -- with no
+		// installation, with the target epoch already installed, and with a journal it recovered before this point. Nothing is served or signed
+		// behind it, and the restricted status stays available to the operator while it holds.
+		if err = gateSigningAtStart(ctx, log, q3installTarget{cm: cm}, signingFaults, flags.RPCServerAddress); err != nil {
+			return err
+		}
 	}
 	if checkpointFollower {
 		// A jump's rounds are reconstructed from the first source that can prove them; without a source the follower installs the head it was
@@ -790,6 +806,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		// #1086: the switch installs from this root's own evidence only (the journal's staged bundle, else its committed checkpoint), then
 		// re-derives what this start derived from the installed epoch: the request history, and the committee kept connected
 		epochSwitch.Bundle = q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle
+		// #1611: an activation is compared with this root's retained signing state before it is staged, so the switch cannot install one that
+		// contradicts it, and a conflict it finds is durable before the switch retries
+		epochSwitch.Check = func(b q3active.Bundle) error {
+			return refuseContradictingActivation(q3installTarget{cm: cm}, signingFaults, b)
+		}
 		// PR 2: a root that does not hold the commit itself (a joiner, a follower, a member that lagged) asks a root peer for the bundle, as
 		// its install restart does; the manager authenticates it against this root's own history before anything is staged
 		epochSwitch.Fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
