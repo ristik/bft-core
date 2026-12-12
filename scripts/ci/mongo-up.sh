@@ -29,7 +29,8 @@ object_present() {   # anything but the guard's "absent" (exit 3) counts as pres
 }
 case "${1:-}" in
   up)
-    owner=$(claim_open "$log" mongo-up up) || exit $?
+    claim_open "$log" mongo-up up   # validates and holds the directory's lock until the objects exist (released on exit)
+    owner=$CLAIM_TOKEN
     ref=$(python3 "$here/../../deploy/testnet/ci_images.py" --pull "$ref")   # the digest-pinned pull, retried (bft-core#1630)
     got=$(docker image inspect "$ref" --format '{{index .RepoDigests 0}}'); echo "mongo image $got" | tee "$log/mongo-image.txt"
     python3 "$guard" --owner "$owner" create volume "$vol" >/dev/null
@@ -45,7 +46,7 @@ case "${1:-}" in
     done
     docker logs "$name" >"$log/mongo.log" 2>&1 || true; echo "mongo: no writable primary within 60 s" >&2; exit 1 ;;
   down)
-    rc=0; owner=$(claim_open "$log" mongo-up act) || rc=$?
+    rc=0; claim_open "$log" mongo-up act || rc=$?
     if [ "$rc" -ne 0 ]; then
       [ "$rc" -eq 1 ] || exit "$rc"   # 1: no claim here at all; anything else already said why
       # nothing this invocation can prove its own. An object of the name is reported, never touched: the run that made it may be another one.
@@ -56,17 +57,27 @@ case "${1:-}" in
       echo "mongo-up: no claim in $log/claim and no object of the name: nothing to tear down" >&2
       exit 0
     fi
+    owner=$CLAIM_TOKEN
     docker logs "$name" >"$log/mongo.log" 2>&1 || true
     # a container or volume of this name that is not this claim's is refused here (exit 2) instead of removed
     python3 "$guard" --owner "$owner" rm container "$name" >/dev/null
     python3 "$guard" --owner "$owner" rm volume "$vol" >/dev/null
-    claim_retire "$log"
+    claim_retire "$log"; claim_close
     echo "mongo-up: removed $name and $vol; the claim in $log is retired" ;;
   forget)   # the recovery command for a claim left by an earlier version, or for one whose objects are already gone
-    if object_present container "$name" || object_present volume "$vol"; then
-      echo "mongo-up: $name or $vol still exists: remove it through deploy/testnet/docker_guard.py with the owner in $log/owner (or restore that claim), then forget" >&2
-      exit 2
-    fi
-    claim_retire "$log"; echo "mongo-up: removed the stale claim files in $log; nothing of $name remains" ;;
+    claim_hold "$log"   # holding the lock, so a start cannot slip in between the check and the removal
+    for kind in container volume; do
+      [ "$kind" = container ] && what=$name || what=$vol
+      code=0; python3 "$guard" exists "$kind" "$what" >/dev/null 2>&1 || code=$?
+      case "$code" in
+        0) echo "mongo-up: $what still exists: remove it through deploy/testnet/docker_guard.py with the owner named in $log (or restore that claim), then forget" >&2
+           claim_close; exit 2 ;;
+        3) ;;   # the only answer that proves absence
+        *) echo "mongo-up: cannot tell whether $what exists (docker_guard exit $code): keeping the claim in $log; check docker and retry" >&2
+           claim_close; exit 2 ;;
+      esac
+    done
+    claim_retire "$log"; claim_close
+    echo "mongo-up: removed the stale claim files in $log; nothing of $name or $vol remains" ;;
   *) echo "usage: $0 up|down|forget LOG_DIR" >&2; exit 2 ;;
 esac

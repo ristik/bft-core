@@ -135,7 +135,8 @@ PY
 case "${1:-}" in
   start)
     mkdir -p "$MON"
-    OWNER=$(claim_open "$MON" vt12-monitoring up) || exit $?
+    claim_open "$MON" vt12-monitoring up   # validates and holds the directory's lock until the containers exist
+    OWNER=$CLAIM_TOKEN
     start_exporters
     VT12_SOURCE_ONLY=1 render_prometheus
     python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" >/dev/null
@@ -161,26 +162,41 @@ case "${1:-}" in
     echo "monitoring up: Prometheus http://127.0.0.1:$PROM_PORT, exporters 29401.."
     ;;
   stop)
-    # the claim is validated before anything is signalled or removed (bft-core#1623 review, round 4): a refused run must not be able to stop this
-    # checkout's exporters, and its refusal is an error, not a warning
-    rc=0; OWNER=$(claim_open "$MON" vt12-monitoring act) || rc=$?
+    # the claim is validated, under the directory's lock, before anything is signalled or removed (bft-core#1623 review, rounds 4-5): a refused run must
+    # not be able to stop this checkout's exporters, and the token used for the removals is the one that was validated
+    rc=0; claim_open "$MON" vt12-monitoring act || rc=$?
     if [ "$rc" -eq 1 ]; then
       echo "vt12-monitoring: no claim in $MON/claim, so the containers of $NAME cannot be proven this run's: leaving them and their exporters" >&2
       exit 2
     fi
     [ "$rc" -eq 0 ] || exit "$rc"
+    OWNER=$CLAIM_TOKEN
     for f in "$MON"/exporter*.pid; do stop_pidfile "$f" 'ubft validator exporter'; done
     python3 "$GUARD" --owner "$OWNER" rm container "$NAME-prom" "$NAME-grafana" "$NAME-renderer" >/dev/null
-    claim_retire "$MON"
+    claim_retire "$MON"; claim_close
     echo "monitoring down: the containers of $NAME are removed and the claim in $MON is retired" ;;
   forget)   # the recovery command for a claim left by an earlier version, or one whose containers are already gone
+    claim_hold "$MON"
     for c in "$NAME-prom" "$NAME-grafana" "$NAME-renderer"; do
-      if python3 "$GUARD" exists container "$c" >/dev/null 2>&1; then
-        echo "vt12-monitoring: $c still exists: remove it through $GUARD with the owner in $MON's claim (or $MON/owner), then forget" >&2
-        exit 2
+      code=0; python3 "$GUARD" exists container "$c" >/dev/null 2>&1 || code=$?
+      case "$code" in
+        0) echo "vt12-monitoring: $c still exists: remove it through $GUARD with the owner named in $MON (or restore that claim), then forget" >&2
+           claim_close; exit 2 ;;
+        3) ;;   # the only answer that proves absence
+        *) echo "vt12-monitoring: cannot tell whether $c exists (docker_guard exit $code): keeping the claim in $MON; check docker and retry" >&2
+           claim_close; exit 2 ;;
+      esac
+    done
+    for f in "$MON"/exporter*.pid; do   # processes of this stack are still recorded: forgetting the claim would orphan them
+      [ -f "$f" ] || continue
+      pid=$(cat "$f" 2>/dev/null)
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        echo "vt12-monitoring: $f records a live process ($pid): stop the exporters with 'stop' before forgetting the claim" >&2
+        claim_close; exit 2
       fi
     done
-    claim_retire "$MON"; echo "vt12-monitoring: removed the stale claim files in $MON; nothing of $NAME remains" ;;
+    claim_retire "$MON"; claim_close
+    echo "vt12-monitoring: removed the stale claim files in $MON; nothing of $NAME remains" ;;
   status)
     curl -s "127.0.0.1:$PROM_PORT/api/v1/targets" | python3 -c "
 import json,sys
