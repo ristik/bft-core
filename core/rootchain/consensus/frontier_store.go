@@ -67,6 +67,8 @@ var _ interface {
 	storage.FreezeCommitter
 	storage.FreezeEvidenceStore
 	storage.LastTCRounder
+	DecisionStorage
+	RoundsDecisionStorage
 } = (*frontierPersistentStore)(nil)
 
 // LastTCRound forwards the cheap stored-TC round of the real store; otherwise it decodes the stored TC.
@@ -109,6 +111,26 @@ func (s *frontierPersistentStore) RecordSignedDecision(kind storage.DecisionKind
 		return s.fault(errors.New("durable decision store unavailable"))
 	}
 	err := store.RecordSignedDecision(kind, epoch, round, statement, message)
+	if errors.Is(err, storage.ErrDecisionConflict) {
+		return err // a refusal, not a storage fault
+	}
+	return s.fault(err)
+}
+
+// RecordSignedDecisionWithRounds forwards the real store's one-write decision, its rounds and its last vote; a real store without it gets the
+// decision and the rounds written in turn (the safety module's own fallback order), and its last vote when the message is sent.
+func (s *frontierPersistentStore) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) error {
+	store, ok := s.PersistentStore.(RoundsDecisionStorage)
+	if !ok {
+		if err := s.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
+			return err
+		}
+		if kind != storage.DecisionVote {
+			return s.SetHighestVotedRound(votedRound)
+		}
+		return s.SetHighestQcRound(qcRound, votedRound)
+	}
+	err := store.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
 	if errors.Is(err, storage.ErrDecisionConflict) {
 		return err // a refusal, not a storage fault
 	}

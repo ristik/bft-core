@@ -115,6 +115,13 @@ type (
 		RecordSignedDecisionMarked(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) error
 	}
 
+	// RoundsDecisionStorage records a new signed decision, the voting rounds it raises and its message as the node's last vote with one
+	// durable write (storage.BoltDB.RecordSignedDecisionWithRounds). A store without it gets the decision and the rounds written in turn, the
+	// decision first, and the last vote when the message is sent.
+	RoundsDecisionStorage interface {
+		RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) error
+	}
+
 	ProposalStorage interface {
 		ReadProposalRecord() (storage.ProposalRecord, error)
 		ReserveProposal(storage.ProposalRecord) error
@@ -891,6 +898,18 @@ func (s *SafetyModule) recordDecision(decisions DecisionStorage, kind storage.De
 	if m, ok := decisions.(MarkedDecisionStorage); ok {
 		if err := m.RecordSignedDecisionMarked(kind, epoch, round, statement, message, marks); err != nil {
 			return fmt.Errorf("persisting signing decision: %w", err)
+		}
+		return nil
+	}
+	if r, ok := decisions.(RoundsDecisionStorage); ok {
+		// the root store: the decision, its rounds and the message as the last vote in one transaction
+		if err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, marks.QCRound, marks.Voted); err != nil {
+			return fmt.Errorf("persisting signing decision: %w", err)
+		}
+		if l, ok := s.storage.(lockRecorder); ok && kind == storage.DecisionVote {
+			if err := l.RecordLock(epoch, marks.Lock); err != nil {
+				return fmt.Errorf("persisting the lock certificate: %w", err)
+			}
 		}
 		return nil
 	}
