@@ -171,6 +171,19 @@ func (s utbDecisions) RecordSignedDecision(kind storage.DecisionKind, epoch, rou
 	return s.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message)
 }
 
+func (s utbDecisions) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) error {
+	if kind == storage.DecisionVote {
+		var v abdrc.VoteMsg
+		if err := types.Cbor.Unmarshal(message, &v); err != nil {
+			return err
+		}
+		if err := s.write(&v); err != nil {
+			return err
+		}
+	}
+	return s.BoltDB.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
+}
+
 func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
