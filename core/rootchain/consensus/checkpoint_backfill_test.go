@@ -1440,7 +1440,36 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	require.EqualValues(t, 3, replay.ToEpoch, "the record crosses into epoch 3")
 	require.Equal(t, []storage.UnverifiedReplay{{FromEpoch: 2, FromRound: crossing[0].sealed + 1, ToEpoch: 2, ToRound: crossing[0].anchor}},
 		replay.Tails)
-	v.requireWholeHistory(t, gap)
+	// What the observer consumed, the window it was not held back in included, is the committed chain: from the first gap's start to its
+	// cursor every round is linked to its certified parent, except at the switch, where epoch 2's history reaches S_2 (and may go on into
+	// the tail) and epoch 3's starts at the child of its anchor. No position is skipped, so the cursor that passed S_2 did see it.
+	cursor, err := store.ObservationCursor()
+	require.NoError(t, err)
+	history, err := store.ObservationHistory(gap.BelowEpoch, gap.Below+1, cursor.ID.Epoch, cursor.ID.Round, storage.MaxReplayInputs)
+	require.NoError(t, err)
+	require.NotEmpty(t, history)
+	require.Equal(t, gap.Below, history[0].ParentRound, "the history continues from the round the root stood at when it jumped")
+	sealedSeen, crossed := false, false
+	for i, o := range history {
+		if o.RootEpoch == 2 && o.RootRound == crossing[0].sealed {
+			sealedSeen = true
+		}
+		if i == 0 {
+			continue
+		}
+		prev := history[i-1]
+		if prev.RootEpoch == 2 && o.RootEpoch == 3 {
+			require.True(t, sealedSeen, "S_2 is consumed before anything of epoch 3")
+			require.LessOrEqual(t, prev.RootRound, crossing[0].anchor, "epoch 2's history ends at or before the anchor")
+			require.Equal(t, crossing[0].anchor, o.ParentRound, "epoch 3's history starts at the child of its anchor")
+			crossed = true
+			continue
+		}
+		require.Equal(t, prev.RootEpoch, o.RootEpoch)
+		require.Equal(t, prev.RootRound, o.ParentRound, "round %d is linked to its parent", o.RootRound)
+	}
+	require.True(t, crossed, "the history crosses the switch")
+	require.Equal(t, cursor.ID, history[len(history)-1].ID(), "and ends at the cursor")
 	acks := v.acks()
 	for i := 1; i < len(acks); i++ {
 		require.True(t, idBefore(acks[i-1], acks[i]), "the observer consumed in position order: %v then %v", acks[i-1], acks[i])
