@@ -517,7 +517,7 @@ func (db BoltDB) WriteBlock(block *ExecutedBlock, root bool) error {
 	if root {
 		return db.updateRootBoundary(write)
 	}
-	return db.updateChain(write)
+	return db.writeReplicaBlock(binary.BigEndian.AppendUint64(nil, block.GetRound()), write)
 }
 
 // WriteRootReplay writes the root and the replay position in one transaction: a crash leaves either both or neither, so a restart can never

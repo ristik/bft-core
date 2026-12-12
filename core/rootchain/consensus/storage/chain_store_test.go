@@ -313,3 +313,66 @@ func TestRootChainFailedFlushLeavesTheSessionDirty(t *testing.T) {
 	require.Len(t, blocks, 1)
 	require.EqualValues(t, 4, blocks[0].GetRound(), "the dirty session falls back to the durable boundary")
 }
+
+func TestRootChainRetainsAnchorStartupBlocksAcrossCacheLoss(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	anchor := &rctypes.EpochAnchor{
+		GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 14, StateRoot: bytes.Repeat([]byte{2}, 32),
+	}
+	makeQC := func(round, parent uint64) *rctypes.QuorumCert {
+		return &rctypes.QuorumCert{
+			VoteInfo:         &rctypes.RoundInfo{Version: 1, Epoch: 2, RoundNumber: round, ParentRoundNumber: parent},
+			LedgerCommitInfo: &types.UnicitySeal{Version: 1, Epoch: 2, RootChainRoundNumber: parent},
+		}
+	}
+	makeBlock := func(round uint64, parentQC *rctypes.QuorumCert) *ExecutedBlock {
+		b := cacheBlock(round)
+		b.BlockData.Epoch, b.BlockData.Qc, b.CommitQc = anchor.Epoch, parentQC, nil
+		return b
+	}
+	require.NoError(t, db.InstallEpochAnchorRoot(
+		&ExecutedBlock{BlockData: &rctypes.BlockData{Version: 3, Epoch: anchor.Epoch, Round: anchor.Slot, Anchor: anchor, Payload: &rctypes.Payload{Version: 3}}},
+		anchor, nil))
+	first, second := makeBlock(15, nil), makeBlock(16, makeQC(15, 14))
+	first.BlockData.Anchor = anchor
+	second.Qc = makeQC(16, 15)
+	require.NoError(t, db.WriteBlock(first, false))
+	require.NoError(t, db.WriteBlock(second, false))
+
+	rebuild := func(want ...uint64) []*ExecutedBlock {
+		t.Helper()
+		require.NoError(t, db.Close())
+		require.NoError(t, os.Remove(chainPath(path)))
+		reopened, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+		require.NoError(t, err)
+		db = reopened
+		blocks, err := db.LoadBlocks()
+		require.NoError(t, err)
+		require.Len(t, blocks, len(want))
+		for i, round := range want {
+			require.Equal(t, round, blocks[i].GetRound())
+		}
+		return blocks
+	}
+
+	blocks := rebuild(16, 15, 14)
+	require.Equal(t, second.Qc, blocks[0].Qc, "the validator still holds the certified child of its first successor")
+	first.CommitQc = second.Qc
+	require.NoError(t, db.CommitBlock(first, nil, nil, nil))
+	third := makeBlock(17, second.Qc)
+	third.Qc = makeQC(17, 16)
+	require.NoError(t, db.WriteBlock(third, false))
+	blocks = rebuild(17, 16, 15)
+	require.Equal(t, first.CommitQc, blocks[2].CommitQc)
+	require.Equal(t, third.Qc, blocks[0].Qc)
+
+	// A later head can be installed from a peer, so its ordinary descendants
+	// become disposable again when this boundary is complete.
+	second.CommitQc = third.Qc
+	require.NoError(t, db.CommitBlock(second, nil, nil, nil))
+	require.NoError(t, db.WriteBlock(makeBlock(18, third.Qc), false))
+	rebuild(16)
+}
