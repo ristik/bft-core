@@ -10,6 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -672,17 +673,9 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 	if err != nil {
 		return nil, err
 	}
-	pv, sealBytes, _, err := drctypes.DomainBoundStatement(cfg, info, seal, false)
+	statement, err := abdrc.VoteDecisionStatement(cfg, info, seal, unsigned)
 	if err != nil {
-		return nil, fmt.Errorf("vote statement: %w", err)
-	}
-	parts := [][]byte{pv, sealBytes}
-	if cfg.UTB {
-		parts = append(parts, unsigned) // the endorsed entry is part of the one recorded statement; absent is the empty string
-	}
-	statement, err := types.Cbor.Marshal(parts)
-	if err != nil {
-		return nil, fmt.Errorf("encoding vote statement: %w", err)
+		return nil, err
 	}
 	existing, stored, err := decisions.SignedDecision(storage.DecisionVote, block.Epoch, block.Round)
 	if err != nil {
@@ -708,8 +701,23 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 		}
 		return &voteMsg, nil
 	}
-	if err := s.isSafeToVote(block, lastRoundTC); err != nil {
-		return nil, fmt.Errorf("%w, %w", ErrNotSafeToVote, err)
+	safeToVote := func() error {
+		if err := s.isSafeToVote(block, lastRoundTC); err != nil {
+			return fmt.Errorf("%w, %w", ErrNotSafeToVote, err)
+		}
+		return nil
+	}
+	if d, admit, ok := s.journalDecider(); ok && cast && unsigned == nil {
+		// a signer in custody: the journal signs and records the vote and its marks in one transaction, the rule checked under the store's mutex
+		unsignedVote := &abdrc.VoteMsg{VoteInfo: info, LedgerCommitInfo: seal, HighQc: highQC, Anchor: block.Anchor, Author: s.peerID}
+		recorded, err := d.decideVote(safeToVote, admit, signerjournal.VoteInput{Config: cfg, Vote: unsignedVote, Lock: block.Qc})
+		if err != nil {
+			return nil, journalRefusal(err, ErrNotSafeToVote)
+		}
+		return s.recordedVote(nil, nil, recorded, block)
+	}
+	if err := safeToVote(); err != nil {
+		return nil, err
 	}
 	if !cast {
 		return nil, nil
@@ -877,8 +885,27 @@ func (s *SafetyModule) signTimeoutDomainBound(cfg votesig.Config, tmoVote *abdrc
 		*tmoVote = *recorded
 		return nil
 	}
-	if err := s.isSafeToTimeout(round, tmoVote.Timeout.GetHqcRound(), lastRoundTC); err != nil {
-		return fmt.Errorf("%w, %w", ErrNotSafeToTimeout, err)
+	safeToTimeout := func() error {
+		if err := s.isSafeToTimeout(round, tmoVote.Timeout.GetHqcRound(), lastRoundTC); err != nil {
+			return fmt.Errorf("%w, %w", ErrNotSafeToTimeout, err)
+		}
+		return nil
+	}
+	if d, admit, ok := s.journalDecider(); ok {
+		// a signer in custody: the caller's message is not signed; the recorded timeout replaces it whole, as a retry's does
+		recorded, err := d.decideTimeout(safeToTimeout, admit, signerjournal.TimeoutInput{Config: cfg, Timeout: tmoVote})
+		if err != nil {
+			return journalRefusal(err, ErrNotSafeToTimeout)
+		}
+		winner, err := s.decodeStoredTimeout(recorded, epoch, round)
+		if err != nil {
+			return err
+		}
+		*tmoVote = *winner
+		return nil
+	}
+	if err := safeToTimeout(); err != nil {
+		return err
 	}
 	if err := tmoVote.SignDomainBound(s.signer, cfg); err != nil {
 		return err
@@ -949,6 +976,46 @@ func (s *SafetyModule) recordDecision(decisions DecisionStorage, kind storage.De
 		}
 	}
 	return recordedOrFault(recorded)
+}
+
+// journalDecider is the custody store of a signer in custody: the store that makes a scheme 2 vote or timeout through the journal's
+// one-transaction decision, with the admission of the signer's journal. Both name the same journal, or the module keeps the ordinary path.
+type journalDecider interface {
+	decisionJournal() *signerjournal.Journal
+	decideVote(check func() error, admit signerjournal.Admit, in signerjournal.VoteInput) ([]byte, error)
+	decideTimeout(check func() error, admit signerjournal.Admit, in signerjournal.TimeoutInput) ([]byte, error)
+}
+
+type journalSigner interface {
+	journalAdmit() (*signerjournal.Journal, signerjournal.Admit)
+}
+
+func (s *SafetyModule) journalDecider() (journalDecider, signerjournal.Admit, bool) {
+	js, ok := s.signer.(journalSigner)
+	if !ok {
+		return nil, nil, false
+	}
+	d, ok := s.storage.(journalDecider)
+	if !ok {
+		return nil, nil, false
+	}
+	journal, admit := js.journalAdmit()
+	if journal == nil || journal != d.decisionJournal() {
+		return nil, nil, false
+	}
+	return d, admit, true
+}
+
+// journalRefusal classifies the journal's in-transaction re-checks as the rule refusals they are: a round at or below the epoch's voted round,
+// or a timeout below the lock that a vote raised after the check.
+func journalRefusal(err error, rule error) error {
+	switch {
+	case errors.Is(err, signerjournal.ErrBelowLock):
+		return fmt.Errorf("%w, %w: %w", rule, ErrHighQcRoundTooLow, err)
+	case errors.Is(err, signerjournal.ErrBelowMark):
+		return fmt.Errorf("%w, %w: %w", rule, ErrAlreadyVotedForRound, err)
+	}
+	return err
 }
 
 // recordedOrFault refuses a record call that succeeded without naming the message it recorded: nothing is released that the store did not
