@@ -671,7 +671,7 @@ sys.exit(0)
         mon.mkdir()
         launcher = subprocess.Popen(['bash', '-c', 'source scripts/vt12-monitoring.sh; claim_open "$MON" vt12-monitoring up; '
                                                     'claim_spawn sleep 90 >"$MON/exporter1.log" 2>&1 </dev/null & echo $! >"$MON/exporter1.pid"; '
-                                                    'sleep 90'],
+                                                    'exec sleep 90'],   # the launcher itself, holding the lock, until it is killed
                                     cwd=REPO, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111',
                                                        VT12_SOURCE_ONLY='1'),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -680,10 +680,10 @@ sys.exit(0)
                 if (mon / 'exporter1.pid').exists():
                     break
                 time.sleep(0.05)
-            launcher.kill(); launcher.wait()
+            launcher.kill(); launcher.communicate()
         finally:
             if launcher.poll() is None:
-                launcher.kill(); launcher.wait()
+                launcher.kill(); launcher.communicate()
         exporter = int((mon / 'exporter1.pid').read_text())
         self.addCleanup(lambda: (os.kill(exporter, 9) if _alive(exporter) else None))
         self.assertTrue(_alive(exporter), 'the stub exporter outlives the killed launcher')
