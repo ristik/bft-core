@@ -475,3 +475,33 @@ func TestCustodyDutyRequiresAProofForEveryAwaitingClosure(t *testing.T) {
 	got = CustodyDuty(raw, records, facts)
 	require.Equal(t, DutyReconstructed, got.State, got.Detail)
 }
+
+// A bound view whose intent the committed evidence shows is no longer derivable needs no source: every root derives no intent there. The
+// committed proof never stands in for a staged primary's source, and the rest of the duty still applies.
+func TestVRDutyAcceptsABoundViewWithNoDerivableIntent(t *testing.T) {
+	bound := vrBackoffOf()
+	bound.LastView = 1
+	vr, err := rootregistry.RootState{Backoff: bound, Acknowledged: [32]byte{0x01}, OpenUCTime: 900}.Encode()
+	require.NoError(t, err)
+
+	got := VRDuty(vr, &VRObservation{})
+	require.Equal(t, DutyMissing, got.State, "without the committed proof the open intent still needs its source")
+	require.Contains(t, got.Detail, "the open intent's first certified publication is not established")
+
+	got = VRDuty(vr, &VRObservation{NoIntent: true})
+	require.Equal(t, DutyReconstructed, got.State, got.Detail)
+	require.Contains(t, got.Detail, "not derivable over the committed state")
+	require.EqualValues(t, 1, got.Work["openIntent"])
+
+	got = VRDuty(vr, &VRObservation{NoIntent: true, Awaiting: [][32]byte{{0x07}}})
+	require.Equal(t, DutyMissing, got.State, "a witness still owed is outstanding whatever the intent")
+	got = VRDuty(vr, &VRObservation{NoIntent: true, Backlog: ReplayStatus{Staged: true, From: 41, To: 44, Remaining: 3}})
+	require.Equal(t, DutyBackfilling, got.State, "an incomplete history is outstanding whatever the intent")
+
+	staged, err := rootregistry.RootState{Backoff: bound, Acknowledged: [32]byte{0x01}, OpenUCTime: 900,
+		StagedBody: [32]byte{0x02}, StagedResult: [32]byte{0x03}}.Encode()
+	require.NoError(t, err)
+	got = VRDuty(staged, &VRObservation{NoIntent: true})
+	require.Equal(t, DutyMissing, got.State, "a staged primary always needs its verified publication")
+	require.Contains(t, got.Detail, "the staged result's first certified publication is not established")
+}

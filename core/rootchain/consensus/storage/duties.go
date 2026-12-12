@@ -229,6 +229,10 @@ type VRObservation struct {
 	// Source is the observer's verified publication: the result it recorded and the root position whose certified EVM block first showed it.
 	// nil means the source is not established at this head.
 	Source *VRSource
+	// NoIntent reports that the committed head and VR's verified output at its certified EVM state determine that no intent is derivable,
+	// without reading the observer's source history. Every root derives that from the same evidence, so a bound view whose intent is no
+	// longer derivable needs no source. It never satisfies a staged primary.
+	NoIntent bool
 	// Awaiting are the witnesses still owed for published results, as the observer persisted them (nil when none is owed).
 	Awaiting [][32]byte
 	// Gap is the durable replay gap of the store: rounds reached over unexecuted blocks. The first certified observation of a result can be
@@ -459,7 +463,11 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	}
 	// An open intent is outstanding work whose source has to be established: without it the observer cannot say which certified block made the
 	// result publishable, and the expiry rule reads exactly that. A staged primary additionally has to be the publication the observer saw.
-	if vr.OpenUCTime != 0 || vr.StagedBody != ([32]byte{}) {
+	// A bound view (OpenUCTime set) whose intent the committed evidence shows is no longer derivable has no source to establish: every root
+	// derives no intent there, and a later head that makes one derivable again asks for its source.
+	if vr.OpenUCTime != 0 && vr.StagedBody == ([32]byte{}) && obs.Source == nil && obs.NoIntent {
+		status.Detail += "; the bound view's intent is not derivable over the committed state"
+	} else if vr.OpenUCTime != 0 || vr.StagedBody != ([32]byte{}) {
 		if obs.Source == nil {
 			status.State = DutyMissing
 			if vr.StagedBody != ([32]byte{}) {

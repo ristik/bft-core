@@ -194,6 +194,13 @@ type VRIntents interface {
 	Intent(q VRIntentQuery) (VRIntent, bool, error)
 }
 
+// VRIntentAbsence reports whether the committed query determines that no intent is derivable without the observer's source history: the
+// backoff has not opened in the query's epoch, the head certifies no EVM state, VR verifiably has no open output there, or that output
+// admits no candidate under the committed root facts. Anything unavailable, and any case that turns on a source, is false.
+type VRIntentAbsence interface {
+	IntentAbsent(q VRIntentQuery) bool
+}
+
 // VRPublications verifies a historical publication against the result's output commitment in the certified EVM state.
 type VRPublications interface {
 	VerifiedPublication(result, stateRoot, blockHash [32]byte) (VRSource, bool)
