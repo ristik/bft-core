@@ -94,6 +94,7 @@ TIMING_SECONDS = 300
 TIMING_LAG_GROWTH = 25
 TIMING_SECONDS_PER_ROUND = 2.0     # an absolute cap on its round time
 TIMING_RATIO = 1.5                 # ... and the real test: against the incumbents' own round time in the same window (the lane's timing)
+TIMING_MIN_SAMPLES = 6             # each sample is four container reads (~25 s), so a 300 s window holds about eleven
 # the build under test is expected to lack --checkpoint-suffix-source (integration before the suffix-backfill work): the returning stage then
 # fails on the missing reconstruction, as the product gap, and a build that does have the flag fails the run as mislabelled.
 PRE_BACKFILL = os.environ.get('CHECKPOINT_LIVE_PRE_BACKFILL') == '1'
@@ -783,8 +784,10 @@ class LiveGate:
         summary = timing_summary(samples)
         (self.ev / 'timing-summary.json').write_text(json.dumps(summary, indent=1) + '\n')
         r.say('  timing: ' + json.dumps(summary))
-        r.expect(summary['usable'] >= 10 and summary['roundsCommitted'] > 0, 'the replacement commits rounds through the window',
-                 json.dumps(summary))
+        r.expect(summary['usable'] >= TIMING_MIN_SAMPLES and summary['roundsCommitted'] > 0,
+                 'the replacement commits rounds through the window',
+                 f"{summary['usable']} usable samples in {summary['windowSeconds']} s (need {TIMING_MIN_SAMPLES}), "
+                 f"{summary['roundsCommitted']} rounds")
         r.expect(summary['lagGrowth'] is not None and summary['lagGrowth'] <= TIMING_LAG_GROWTH,
                  'the replacement does not fall further behind the incumbents over the window',
                  f"lag {summary['lagFirst']} -> {summary['lagLast']} rounds in {summary['windowSeconds']} s (bound {TIMING_LAG_GROWTH})")
