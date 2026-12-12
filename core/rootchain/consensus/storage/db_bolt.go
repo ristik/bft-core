@@ -737,7 +737,7 @@ func (db BoltDB) ReadLastVote() (msg any, err error) {
 		voteInfo := VoteStore{}
 		if k, v := b.Cursor().Seek(keyVote); bytes.Equal(k, keyVote) {
 			if err := types.Cbor.Unmarshal(v, &voteInfo); err != nil {
-				return fmt.Errorf("%w: %v", ErrCorruptVote, err)
+				return fmt.Errorf("%w: %w", ErrCorruptVote, err)
 			}
 		} else {
 			return nil
@@ -752,7 +752,7 @@ func (db BoltDB) ReadLastVote() (msg any, err error) {
 			return fmt.Errorf("%w: unsupported vote kind %d", ErrCorruptVote, voteInfo.VoteType)
 		}
 		if err := types.Cbor.Unmarshal(voteInfo.VoteMsg, msg); err != nil {
-			return fmt.Errorf("%w: %v (%T)", ErrCorruptVote, err, msg)
+			return fmt.Errorf("%w: %w (%T)", ErrCorruptVote, err, msg)
 		}
 		return nil
 	})
