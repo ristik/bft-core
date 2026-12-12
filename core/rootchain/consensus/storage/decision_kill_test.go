@@ -47,7 +47,7 @@ func TestChildRecordsRootDecisionsUntilKilled(t *testing.T) {
 	if path == "" {
 		t.Skip("child process of TestRootDecisionsSurviveSIGKILL")
 	}
-	db, err := NewBoltStorage(path)
+	db, err := OpenRootBoltStorage(path)
 	require.NoError(t, err)
 	for r := uint64(1); r <= decisionChildMax; r++ {
 		require.NoError(t, errOf(db.RecordSignedDecision(DecisionVote, 1, r, killStatement(r), killMessage(r))))
@@ -93,7 +93,7 @@ func TestRootDecisionsSurviveSIGKILL(t *testing.T) {
 
 			db, err := NewBoltStorage(path)
 			require.NoError(t, err)
-			defer func() { require.NoError(t, db.db.Close()) }()
+			defer func() { require.NoError(t, db.Close()) }()
 			snap, err := db.ReadSafetySnapshot()
 			require.NoError(t, err, "the safety state reads back coherently")
 			require.GreaterOrEqual(t, snap.HighestVotedRound, released, "no released vote is below the floor")

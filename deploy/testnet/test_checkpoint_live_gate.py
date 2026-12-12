@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import checkpoint_live_gate
+import docker_guard
 import handoff_ops
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -265,21 +266,79 @@ class CrashAtActivation(unittest.TestCase):
     """cp-activation-crash kills the replacement at the first certificate of a new epoch: a kill that kills nothing must fail the stage, not
     turn it into a plain restart."""
 
+    def docker(self, *answers):
+        """subprocess.run as the guard asks: the inspect that reads the identity and the owner label (docker_guard checks it before a kill)
+        answers with this gate's project, then the given answers in order."""
+        queue = list(answers)
+        def run(argv, **kwargs):
+            run.calls.append(argv)
+            if argv[:3] == ['docker', 'inspect', '--format'] and 'Config.Labels' in argv[3]:
+                name = argv[-1]
+                return mock.Mock(returncode=0, stdout=f'{name}-id\t{json.dumps({docker_guard.OWNER_LABEL: "tn-test"})}', stderr='')
+            return queue.pop(0)
+        run.calls = []
+        return run
+
     def test_a_container_that_is_not_running_is_not_a_crash_test(self):
         import tempfile
         g = gate(tempfile.mkdtemp())
-        with mock.patch('subprocess.run', return_value=mock.Mock(returncode=0, stdout='false\n', stderr='')) as run:
+        with mock.patch('subprocess.run', side_effect=self.docker(mock.Mock(returncode=0, stdout='false\n', stderr=''))) as run:
             with self.assertRaisesRegex(RuntimeError, 'not running before the kill'):
                 g.kill('replacement')
-        self.assertEqual(run.call_count, 1)   # the kill was never issued
+        self.assertEqual(run.call_args.args[0][:3], ['docker', 'inspect', '--format'])   # only the state read ran
+        self.assertFalse([c for c in run.side_effect.calls if c[:2] == ['docker', 'kill']], 'the kill was never issued')
 
     def test_a_running_container_is_killed_with_docker_kill(self):
         import tempfile
         g = gate(tempfile.mkdtemp())
-        with mock.patch('subprocess.run', side_effect=[mock.Mock(returncode=0, stdout='true\n', stderr=''),
-                                                       mock.Mock(returncode=0, stdout='', stderr='')]) as run:
+        with mock.patch('subprocess.run', side_effect=self.docker(mock.Mock(returncode=0, stdout='true\n', stderr=''),
+                                                                  mock.Mock(returncode=0, stdout='', stderr=''))) as run:
             g.kill('replacement')
-        self.assertEqual(run.call_args.args[0][:3], ['docker', 'kill', 'tn-test-root4-replacement'])
+        self.assertEqual(run.call_args.args[0][:3], ['docker', 'kill', 'tn-test-root4-replacement-id'], 'the action addresses the inspected id')
+
+    def test_a_container_of_another_generation_is_never_killed(self):
+        # bft-core#1623: the kill checks the owner label the launch set, so a same-named container of another run is refused, not killed
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        def wrong_owner(argv, **kwargs):
+            if argv[:3] == ['docker', 'inspect', '--format'] and 'Config.Labels' in argv[3]:
+                return mock.Mock(returncode=0, stdout=f'{argv[-1]}-id\t{json.dumps({docker_guard.OWNER_LABEL: "tn-other"})}', stderr='')
+            return mock.Mock(returncode=0, stdout='true\n', stderr='')   # it is running; it is just not this run's
+        with mock.patch('subprocess.run', side_effect=wrong_owner) as run:
+            with self.assertRaisesRegex(docker_guard.Refused, 'tn-other'):
+                g.kill('replacement')
+        self.assertNotEqual(run.call_args.args[0][:2], ['docker', 'kill'], 'the kill was never issued')
+
+
+class RestartIsVerified(unittest.TestCase):
+    """bft-core#1623 review: a restart is a use of an existing container, so it is checked and the action names the object that was checked."""
+
+    def test_a_restart_goes_through_the_guard_by_identity(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        seen = []
+        def run(argv, **kwargs):
+            seen.append(argv)
+            if argv[:3] == ['docker', 'inspect', '--format'] and 'Config.Labels' in argv[3]:
+                return mock.Mock(returncode=0, stdout=f'{argv[-1]}-id\t{json.dumps({docker_guard.OWNER_LABEL: "tn-test"})}', stderr='')
+            if argv[:3] == ['docker', 'inspect', '--format']:
+                return mock.Mock(returncode=0, stdout='true\n', stderr='')
+            return mock.Mock(returncode=0, stdout='', stderr='')
+        with mock.patch('subprocess.run', side_effect=run):
+            g.start('replacement')
+        self.assertIn(['docker', 'start', 'tn-test-root4-replacement-id'], seen)
+
+    def test_a_container_of_another_generation_is_never_restarted(self):
+        import tempfile
+        g = gate(tempfile.mkdtemp())
+        def run(argv, **kwargs):
+            if argv[:3] == ['docker', 'inspect', '--format'] and 'Config.Labels' in argv[3]:
+                return mock.Mock(returncode=0, stdout=f'{argv[-1]}-id\t{json.dumps({docker_guard.OWNER_LABEL: "tn-other"})}', stderr='')
+            return mock.Mock(returncode=0, stdout='true\n', stderr='')
+        with mock.patch('subprocess.run', side_effect=run) as calls:
+            with self.assertRaisesRegex(docker_guard.Refused, 'tn-other'):
+                g.start('replacement')
+        self.assertNotIn('start', [a for call in [calls.call_args.args[0]] for a in call[:2]])
 
 
 class ReferenceVotes(unittest.TestCase):
@@ -298,16 +357,15 @@ class ReferenceVotes(unittest.TestCase):
         import tempfile
         g = gate(tempfile.mkdtemp())
         g.r = self.Strict()
-        g.checkpoint_status = lambda port: self.status(True, missing=None)
+        g.checkpoint_status = lambda port, *, deadline: self.status(True, missing=None)
         self.assertEqual(g.wait_voting(5)['voting']['voting'], True)
 
     def test_a_closed_status_fails_with_the_status_s_reason(self):
         import tempfile
         g = gate(tempfile.mkdtemp())
         g.r = self.Strict()
-        g.checkpoint_status = lambda port: self.status(False, missing='duties',
-                                                      detail='vr: missing: acknowledged result 0xab; the open intent\'s first certified '
-                                                             'publication is not established')
+        g.checkpoint_status = lambda port, *, deadline: self.status(
+            False, missing='duties', detail='vr: missing: acknowledged result 0xab; the open intent\'s first certified publication is not established')
         with mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: None), \
                 self.assertRaisesRegex(AssertionError, 'first certified publication'):
             g.wait_voting(0.5)
@@ -316,10 +374,65 @@ class ReferenceVotes(unittest.TestCase):
         import tempfile
         g = gate(tempfile.mkdtemp())
         g.r = self.Strict()
-        g.checkpoint_status = lambda port: None
+        g.checkpoint_status = lambda port, *, deadline: None
         with mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: None), \
                 self.assertRaisesRegex(AssertionError, 'no status'):
             g.wait_voting(0.5)
+
+    def test_namespace_lookup_and_status_subprocess_share_the_remaining_budget(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            g = gate(directory)
+            g.transport = object.__new__(handoff_ops.DockerTransport)
+            g.transport.generation, g.transport.overrides = g.gen, []
+            g.transport.root_rpc, g.transport.image = 'http://127.0.0.1:8002', g.image
+            clock = [0.0]
+
+            def lookup(*args, timeout, **kwargs):
+                self.assertEqual(timeout, 5)
+                clock[0] += 2
+                return mock.Mock(returncode=0, stdout='pod-id\n')
+
+            response = mock.Mock(returncode=0, stdout=b'200\n{"voting":{"voting":true}}')
+            with mock.patch.object(handoff_ops.compose_guard, 'run', side_effect=lookup), \
+                    mock.patch.object(checkpoint_live_gate.time, 'monotonic', lambda: clock[0]), \
+                    mock.patch('subprocess.run', return_value=response) as run:
+                self.assertTrue(g.wait_voting(5)['voting']['voting'])
+            self.assertEqual(run.call_args.kwargs['timeout'], 3)
+
+
+class ReturningVotes(unittest.TestCase):
+    def test_returning_waits_for_vr_readiness_after_the_first_certificate(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            g = gate(directory)
+            g.r = ReferenceVotes.Strict()
+            g.r.checkpoint_evidence = g.r.checkpoint_archive = g.r.ubft = 'tool'
+            g.boundary_epoch = 2
+            recovered = {'epoch': 2, 'round': 490, 'recoveryJumps': 1}
+            installs = [{'jump': 1, 'fromEpoch': 2, 'fromRound': 446, 'toEpoch': 2, 'toRound': 486}]
+            g.r.wait = mock.Mock(return_value=(recovered, (2, 489), (2, 491), installs))
+            g.checkpoint_home = mock.Mock()
+            g.ubft = mock.Mock(return_value=mock.Mock(stdout='0x' + 'a' * 64))
+            g.rec = mock.Mock()
+            g.chown = mock.Mock()
+            g.chain_position = mock.Mock(return_value=((2, 480), False))
+            g.launch = mock.Mock(side_effect=lambda *args, **kwargs: g.mark('replacement-started'))
+            g.suffix_flag = mock.Mock(return_value=True)
+            g.wait_signed = mock.Mock(side_effect=[(2, 495), (3, 560)])
+            g.wait_epoch_after = mock.Mock(return_value=(3, 550))
+            replaying = {'epoch': 2, 'round': 496, 'voting': {'gate': True, 'voting': False, 'missing': 'duties'}}
+            ready = {'epoch': 2, 'round': 500, 'voting': {'gate': True, 'voting': True}}
+            g.checkpoint_status = mock.Mock(side_effect=[replaying, ready])
+
+            with mock.patch.object(checkpoint_live_gate.shutil, 'copyfile'), \
+                    mock.patch.object(checkpoint_live_gate.os, 'chmod'), \
+                    mock.patch.object(checkpoint_live_gate.time, 'sleep'):
+                g.returning()
+
+            self.assertEqual(g.checkpoint_status.call_count, 2)
+            self.assertEqual(json.loads((g.ev / 'replacement-status.json').read_text()), ready)
+            self.assertEqual([call.kwargs['after'] for call in g.wait_signed.call_args_list], [(2, 480), (3, 0)])
 
 
 class WaitSigned(unittest.TestCase):
@@ -710,7 +823,7 @@ class GateOffAndFirstJump(unittest.TestCase):
         import subprocess, tempfile
         g = gate(tempfile.mkdtemp())
         calls = []
-        def status(port):
+        def status(port, *, deadline):
             calls.append(1)
             if len(calls) < 3:
                 raise subprocess.TimeoutExpired('curl', 5)
@@ -721,20 +834,22 @@ class GateOffAndFirstJump(unittest.TestCase):
             self.assertTrue(g.wait_voting(5)['voting']['voting'])
         self.assertEqual(len(calls), 3)
 
-    def test_a_vote_reported_after_the_deadline_is_not_a_success(self):
+    def test_a_vote_reported_after_the_deadline_preserves_the_last_closed_reason(self):
         import tempfile
         g = gate(tempfile.mkdtemp())
         g.r = ReferenceVotes.Strict()
         clock = [0.0]
 
-        def status(port):
+        def status(port, *, deadline):
+            if clock[0] == 0:
+                return {'voting': {'voting': False, 'missing': 'duties', 'detail': 'VR observation pending'}}
             clock[0] += 60   # the read itself outlasts the whole budget and then reports a vote
             return {'voting': {'voting': True, 'missing': None}}
 
         with mock.patch.object(g, 'checkpoint_status', side_effect=status), \
                 mock.patch.object(checkpoint_live_gate.time, 'monotonic', lambda: clock[0]), \
                 mock.patch.object(checkpoint_live_gate.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
-            with self.assertRaisesRegex(AssertionError, 'reports itself voting'):
+            with self.assertRaisesRegex(AssertionError, 'VR observation pending'):
                 g.wait_voting(30)
 
     def test_a_confirmed_fault_does_not_require_the_silence_interval(self):

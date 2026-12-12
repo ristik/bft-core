@@ -296,7 +296,8 @@ func (db BoltDB) HandoffBundle(epoch uint64) ([]byte, error) {
 Implementation of persistent storage for the BlockTree and SafetyModule using bbolt database.
 */
 type BoltDB struct {
-	db *bbolt.DB
+	db      *bbolt.DB
+	signing *bbolt.DB
 	// lastTC remembers the round of the stored TC for the bytes it was decoded from (LastTCRound); copies of the store share it
 	lastTC *lastTCMemo
 }
@@ -333,7 +334,12 @@ func WithNoSync() BoltOption { return func(db *bbolt.DB) { db.NoSync = true } }
 
 func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	_, err = os.Stat(file)
-	newDB := err != nil && errors.Is(err, fs.ErrNotExist)
+	newDB := errors.Is(err, fs.ErrNotExist)
+	if newDB {
+		if err := checkUnboundSigningFile(file); err != nil {
+			return db, err
+		}
+	}
 
 	db.lastTC = &lastTCMemo{}
 	db.db, err = bbolt.Open(file, 0600, &bbolt.Options{Timeout: 3 * time.Second})
@@ -345,8 +351,8 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	}
 	defer func() {
 		if err != nil {
-			_ = db.db.Close()
-			db.db = nil
+			_ = db.Close()
+			db = BoltDB{}
 		}
 	}()
 
@@ -361,11 +367,14 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
-	if !supportedDBVersion(ver) {
+	if !supportedDBVersion(ver &^ splitSigningVersionBit) {
 		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
 	}
 	if _, err := db.CheckpointFollowerEntry(); err != nil {
 		return db, fmt.Errorf("reading checkpoint follower marker: %w", err)
+	}
+	if err := db.openSigning(ver, false, 3*time.Second); err != nil {
+		return db, fmt.Errorf("opening signing store: %w", err)
 	}
 	return db, nil
 }
@@ -401,7 +410,12 @@ func initBuckets(tx *bbolt.Tx) error {
 	return setVersion(tx, currentDBVersion)
 }
 
-func (db BoltDB) Close() error { return db.db.Close() }
+func (db BoltDB) Close() error {
+	if db.signing == nil {
+		return db.db.Close()
+	}
+	return errors.Join(db.signing.Close(), db.db.Close())
+}
 
 var errNoBlocksBucket = errors.New("blocks bucket not found")
 
@@ -683,7 +697,7 @@ func (db BoltDB) WriteVote(vote any) (err error) {
 	if err != nil {
 		return fmt.Errorf("vote info serialization failed: %w", err)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.signingDB().Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketVotes)
 		if b == nil {
 			return errNoVoteBucket
@@ -697,7 +711,7 @@ func (db BoltDB) WriteVote(vote any) (err error) {
 // transaction). Then a WriteVote of it writes nothing again. Any difference, or no decision, is a write.
 func (db BoltDB) lastVoteIsRecordedDecision(kind DecisionKind, epoch, round uint64, voteType VoteType, msg []byte) (bool, error) {
 	var same bool
-	err := db.db.View(func(tx *bbolt.Tx) error {
+	err := db.signingDB().View(func(tx *bbolt.Tx) error {
 		decisions, votes := tx.Bucket(bucketDecisions), tx.Bucket(bucketVotes)
 		if decisions == nil || votes == nil {
 			return nil
@@ -722,7 +736,7 @@ func (db BoltDB) lastVoteIsRecordedDecision(kind DecisionKind, epoch, round uint
 }
 
 func (db BoltDB) ReadLastVote() (msg any, err error) {
-	return msg, db.db.View(func(tx *bbolt.Tx) error {
+	return msg, db.signingDB().View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketVotes)
 		if b == nil {
 			return errNoVoteBucket
@@ -770,7 +784,7 @@ func (db BoltDB) ReadSafetySnapshot() (snapshot SafetySnapshot, err error) {
 		return snapshot, errors.New("database is uninitialized")
 	}
 
-	err = db.db.View(func(tx *bbolt.Tx) error {
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -797,7 +811,7 @@ func (db BoltDB) ReadSafetySnapshot() (snapshot SafetySnapshot, err error) {
 }
 
 func (db BoltDB) GetHighestVotedRound() (round uint64) {
-	err := db.db.View(func(tx *bbolt.Tx) error {
+	err := db.signingDB().View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -813,7 +827,7 @@ func (db BoltDB) GetHighestVotedRound() (round uint64) {
 }
 
 func (db BoltDB) SetHighestVotedRound(round uint64) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.signingDB().Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -827,7 +841,7 @@ func (db BoltDB) SetHighestVotedRound(round uint64) error {
 }
 
 func (db BoltDB) GetHighestQcRound() (round uint64) {
-	err := db.db.View(func(tx *bbolt.Tx) error {
+	err := db.signingDB().View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -843,7 +857,7 @@ func (db BoltDB) GetHighestQcRound() (round uint64) {
 }
 
 func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.signingDB().Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -874,41 +888,47 @@ func (db BoltDB) InstallEpochAnchorSafety(a *rctypes.EpochAnchor) error {
 	if err := a.IsValid(); err != nil {
 		return err
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketSafety)
-		if b == nil {
-			return errNoSafetyBucket
-		}
-		if prior := b.Get(keyEpochAnchor); prior != nil {
-			var installed rctypes.EpochAnchor
-			if err := types.Cbor.Unmarshal(prior, &installed); err != nil {
-				return err
-			}
-			if sameEpochAnchor(&installed, a) {
-				return nil
-			}
-			if installed.Epoch == ^uint64(0) || a.Epoch != installed.Epoch+1 || a.Slot <= installed.Slot {
-				return rctypes.ErrEpochAnchor
-			}
-		}
-		encoded, err := types.Cbor.Marshal(a)
-		if err != nil {
-			return err
-		}
-		if err := b.Put(keyEpochAnchor, encoded); err != nil {
-			return err
-		}
-		if err := writeUint64(b, keyHighestVoted, a.Slot); err != nil {
-			return err
-		}
-		if err := writeUint64(b, keyHighestQc, a.Slot); err != nil {
-			return err
-		}
-		if err := tx.Bucket(bucketVotes).Delete(keyVote); err != nil {
-			return err
-		}
-		return tx.Bucket(bucketCertificates).Delete(keyTimeoutCert)
-	})
+	if err := db.db.Update(func(tx *bbolt.Tx) error { return installEpochAnchorSafetyTx(tx, a) }); err != nil {
+		return err
+	}
+	return db.applySigningEpoch(a)
+}
+
+func installEpochAnchorSafetyTx(tx *bbolt.Tx, a *rctypes.EpochAnchor) error {
+	if err := a.IsValid(); err != nil {
+		return err
+	}
+	installed, err := readEpochAnchorTx(tx)
+	if err != nil {
+		return err
+	}
+	if sameEpochAnchor(installed, a) {
+		return nil
+	}
+	if installed != nil && (installed.Epoch == ^uint64(0) || a.Epoch != installed.Epoch+1 || a.Slot <= installed.Slot) {
+		return rctypes.ErrEpochAnchor
+	}
+	encoded, err := types.Cbor.Marshal(a)
+	if err != nil {
+		return err
+	}
+	safety := tx.Bucket(bucketSafety)
+	if err := safety.Put(keyEpochAnchor, encoded); err != nil {
+		return err
+	}
+	if err := writeUint64(safety, keyHighestVoted, a.Slot); err != nil {
+		return err
+	}
+	if err := writeUint64(safety, keyHighestQc, a.Slot); err != nil {
+		return err
+	}
+	if err := tx.Bucket(bucketVotes).Delete(keyVote); err != nil {
+		return err
+	}
+	if certs := tx.Bucket(bucketCertificates); certs != nil {
+		return certs.Delete(keyTimeoutCert)
+	}
+	return nil
 }
 
 // InstallEpochAnchorRoot atomically persists the successor root and its safety
@@ -916,7 +936,10 @@ func (db BoltDB) InstallEpochAnchorSafety(a *rctypes.EpochAnchor) error {
 // when set, is what the install passes over: it is owed to the observer in the
 // same transaction (see AnchorOwed).
 func (db BoltDB) InstallEpochAnchorRoot(block *ExecutedBlock, a *rctypes.EpochAnchor, owed *AnchorOwed) error {
-	return db.installEpochAnchorRootWithFault(block, a, owed, nil)
+	if err := db.installEpochAnchorRootWithFault(block, a, owed, nil); err != nil {
+		return err
+	}
+	return db.applySigningEpoch(a)
 }
 
 func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctypes.EpochAnchor, owed *AnchorOwed, afterWrite func(string) error) error {
@@ -1024,19 +1047,26 @@ func sameEpochAnchor(a, b *rctypes.EpochAnchor) bool {
 		bytes.Equal(a.GenesisID, b.GenesisID) && bytes.Equal(a.StateRoot, b.StateRoot)
 }
 
-func (db BoltDB) ReadEpochAnchorSafety() (*rctypes.EpochAnchor, error) {
-	var a *rctypes.EpochAnchor
-	err := db.db.View(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketSafety)
-		if b == nil {
-			return errNoSafetyBucket
-		}
-		if data := b.Get(keyEpochAnchor); data != nil {
-			return types.Cbor.Unmarshal(data, &a)
-		}
-		return nil
+func (db BoltDB) ReadEpochAnchorSafety() (a *rctypes.EpochAnchor, err error) {
+	err = db.db.View(func(tx *bbolt.Tx) error {
+		a, err = readEpochAnchorTx(tx)
+		return err
 	})
 	return a, err
+}
+
+func readEpochAnchorTx(tx *bbolt.Tx) (*rctypes.EpochAnchor, error) {
+	bucket := tx.Bucket(bucketSafety)
+	if bucket == nil {
+		return nil, errNoSafetyBucket
+	}
+	var a *rctypes.EpochAnchor
+	if data := bucket.Get(keyEpochAnchor); data != nil {
+		if err := types.Cbor.Unmarshal(data, &a); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
 }
 
 func (db BoltDB) getVersion() (ver uint64, _ error) {
@@ -1054,6 +1084,9 @@ func setVersion(tx *bbolt.Tx, version uint64) error {
 	b := tx.Bucket(bucketMetadata)
 	if b == nil {
 		return errors.New("metadata bucket not found")
+	}
+	if b.Get(keySigningStore) != nil {
+		version |= splitSigningVersionBit
 	}
 	return writeUint64(b, keyDbVersion, version)
 }
@@ -1167,13 +1200,16 @@ func OpenBoltStorageReadOnlyContext(ctx context.Context, file string) (BoltDB, e
 	}
 	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
 	version, err := db.getVersion()
-	if err != nil || !supportedDBVersion(version) {
+	if err != nil || !supportedDBVersion(version&^splitSigningVersionBit) {
 		_ = raw.Close()
 		return BoltDB{}, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
 	}
 	if err := ctx.Err(); err != nil {
 		_ = raw.Close()
 		return BoltDB{}, err
+	}
+	if err := db.openSigning(version, true, wait); err != nil {
+		return BoltDB{}, errors.Join(err, db.Close())
 	}
 	return db, nil
 }

@@ -81,9 +81,10 @@ run_resources() {
   local out
   out=$(timeout 60 docker ps -a --filter "name=${NAME}" --format '{{.Names}}') || return 1
   printf '%s\n' "$out"
-  out=$(timeout 60 docker volume ls --filter "name=${NAME}" --format '{{.Name}}') || return 1
+  # the volume and network namespace reads go through deploy/testnet/docker_guard.py (bft-core#1623), the one door for those subcommands
+  out=$(timeout 60 python3 "$TN/docker_guard.py" volumes --prefix "$NAME") || return 1
   printf '%s\n' "$out"
-  out=$(timeout 60 docker network ls --filter "name=${NAME}" --format '{{.Name}}') || return 1
+  out=$(timeout 60 python3 "$TN/docker_guard.py" networks --prefix "$NAME") || return 1
   printf '%s\n' "$out"
 }
 stale=$(run_resources) ||
@@ -134,7 +135,8 @@ project_containers() { timeout 60 docker ps -a --filter "label=com.docker.compos
 # left a container behind would release the slot under a live service (docker removes asynchronously, and a failed `rm` was ignored before).
 remove_standalone() {
   local c=$1 present n
-  timeout 180 docker rm -f "$c" >/dev/null 2>&1 || true
+  # the container was started with this generation's owner label: a container of the same name that another run made is refused, not removed
+  timeout 180 python3 "$TN/docker_guard.py" --owner "$NAME" rm container "$c" >/dev/null || true
   present=$(timeout 60 docker ps -a --filter "name=$c" --format '{{.Names}}') ||
     { echo "WARNING: could not confirm that container $c is gone" >&2; return 1; }
   while IFS= read -r n; do
@@ -156,7 +158,7 @@ cleanup() {
     # the generation stays up on the slot's ports, so the slot stays claimed: the next claimant would collide with it. Keep the hold
     # session named in the lock alive until this is torn down.
     echo "KEEP: generation $NAME is up and slot ${slot:-?} stays claimed by $OWNER (hold session $hold). Tear down and release with:"
-    echo "  docker rm -f $NAME-root4-replacement $NAME-root4-twin $NAME-root5-fresh $NAME-suffix-source{1,2,3}"
+    echo "  python3 $TN/docker_guard.py --owner $NAME rm container $NAME-root4-replacement $NAME-root4-twin $NAME-root5-fresh $NAME-suffix-source{1,2,3}"
     echo "  python3 $TN/compose_guard.py --require-root $GEN -- down -v --remove-orphans; rm -rf $KEYS $PINOUT"
     echo "  sudo env HOME=$HOME $here/lane-slot.sh release ${slot:-?} --owner $OWNER --token ${token:-?}; tmux kill-session -t =$hold"
     echo "  (then: rm -rf $(printf '%s ' "${claimed[@]}"))"

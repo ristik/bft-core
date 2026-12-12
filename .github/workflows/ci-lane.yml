@@ -505,15 +505,19 @@ jobs:
 
   selftests:
     needs: plan
-    if: ${{ needs.plan.outputs.selftests == 'true' }}
+    if: ${{ github.event_name == 'pull_request' || needs.plan.outputs.selftests == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 0   # lane-product.sh selftest reads the pinned product's engineapi/profile.go from history
+          # Only the selected chain-free tests need history for lane-product.sh.
+          fetch-depth: ${{ needs.plan.outputs.selftests == 'true' && '0' || '1' }}
+      - name: Validate GitHub Actions YAML
+        run: /usr/bin/python3 scripts/ci/check-actions-yaml.py
       - name: Chain-free self-tests of the CI scripts and root stall watchdog
+        if: needs.plan.outputs.selftests == 'true'
         run: |
           set -euo pipefail
           for c in jq rsync zstd; do command -v "$c" >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq "$c"; }; done
@@ -547,7 +551,7 @@ jobs:
           PLAN_LANES: ${{ needs.plan.outputs.lanes }}
           PLAN_T6: ${{ needs.plan.outputs.t6 }}
           PLAN_TARGETED: ${{ needs.plan.outputs.targeted }}
-          PLAN_SELFTESTS: ${{ needs.plan.outputs.selftests }}
+          PLAN_SELFTESTS: ${{ github.event_name == 'pull_request' || needs.plan.outputs.selftests == 'true' }}
           PLAN_NEED_URETH: ${{ needs.plan.outputs.need_ureth }}
           PLAN_NEED_LANE_BUILDS: ${{ needs.plan.outputs.need_lane_builds }}
           PLAN_NOTE: ${{ needs.plan.outputs.note }}
