@@ -132,12 +132,12 @@ func captureCommits(store *storage.BlockStore) *replayCapture {
 			if block.ShardState.Control == nil {
 				continue
 			}
-			for _, shard := range block.ShardState.States {
-				c.evm[block.BlockData.Round] = shard
-			}
 			replay := replayOf(store, block, block.ShardState.Control.Digest())
 			replay.Duties = store.DutiesOrZero()
 			c.mu.Lock()
+			for _, shard := range block.ShardState.States {
+				c.evm[block.BlockData.Round] = shard
+			}
 			c.by[block.BlockData.Round] = replay
 			c.mu.Unlock()
 		}

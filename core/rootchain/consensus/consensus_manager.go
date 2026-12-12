@@ -2591,6 +2591,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	// below+1 was reached over rounds this store never executed, so a crash cannot separate the two and a restart cannot claim a jump was
 	// replayed. A failed write writes neither, and the recovery fails closed.
 	_, below := x.blockStore().CommittedPosition()
+	checkpointBefore := x.checkpointJumpPosition()
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
 		blockStore, err = x.blockStore().NewFromAnchorStateAt(rsp.CommittedHead, below)
 	} else {
@@ -2659,6 +2660,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	x.storeRef.Store(blockStore)
 	x.irReqVerifier = reqVerifier
 	x.t2Timeouts = t2TimeoutGen
+	x.logCheckpointJump(ctx, checkpointBefore)
 	// A checkpoint follower that was carried over committed rounds reconstructs the observer's history for them. The install is in place at this
 	// point, so the range is bounded by what this root has now committed, and naming it costs nothing: the fetch, the certificate checks and the
 	// staging happen in the worker, and the observer's queue holds back the rounds above the gap's start until they are reconstructed
@@ -3030,6 +3032,11 @@ func (x *ConsensusManager) CurrentRound() uint64 { return x.pacemaker.GetCurrent
 
 func (x *ConsensusManager) GetState() (*abdrc.StateMsg, error) {
 	return x.blockStore().GetState()
+}
+
+// GetStatusState reads the published commit for the HTTP status handlers.
+func (x *ConsensusManager) GetStatusState() (*abdrc.StateMsg, error) {
+	return x.blockStore().GetStatusState()
 }
 
 func addAll(set map[peer.ID]struct{}, items peer.IDSlice) {

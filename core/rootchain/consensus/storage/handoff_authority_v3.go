@@ -97,7 +97,9 @@ func (x *BlockStore) ConfigureHandoffV3Authority(tb *types.RootTrustBaseV1, body
 	if err := types.Cbor.Unmarshal(raw, &owned); err != nil {
 		return err
 	}
+	x.controlMu.Lock()
 	x.handoffAuth = &v1HandoffAuthority{trust: &owned, predecessor: bytes.Clone(bodyID), priorVersion: freezeV3Version, v3: rules}
+	x.controlMu.Unlock()
 	return nil
 }
 

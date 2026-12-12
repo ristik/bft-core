@@ -253,13 +253,18 @@ type replayGapStore interface {
 	ReadCheckpointReplayGap() (*CheckpointReplayGap, error)
 }
 
-// CheckpointReplayGap reports the gap this store recorded, if it can keep one.
-func (x *BlockStore) CheckpointReplayGap() *CheckpointReplayGap {
+// ReadCheckpointReplayGap reports the recorded gap and leaves error reporting to the caller.
+func (x *BlockStore) ReadCheckpointReplayGap() (*CheckpointReplayGap, error) {
 	s, ok := x.storage.(replayGapStore)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	gap, err := s.ReadCheckpointReplayGap()
+	return s.ReadCheckpointReplayGap()
+}
+
+// CheckpointReplayGap reports the gap this store recorded, if it can keep one.
+func (x *BlockStore) CheckpointReplayGap() *CheckpointReplayGap {
+	gap, err := x.ReadCheckpointReplayGap()
 	if err != nil {
 		x.log.Warn("reading the checkpoint replay position", "error", err)
 		return nil
