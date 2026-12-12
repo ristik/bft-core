@@ -479,7 +479,7 @@ func TestCheckpointCustodyChainWitness(t *testing.T) {
 	t.Cleanup(func() { _ = j.Close() })
 	require.NoError(t, j.SetGate(true, generation))
 	statement, _ := types.Cbor.Marshal([][]byte{[]byte("pv"), []byte("seal"), nil})
-	require.NoError(t, j.RecordSignedDecision(signerjournal.DecisionVote, 2, 10, statement, []byte("message")))
+	require.NoError(t, errOf(j.RecordSignedDecision(signerjournal.DecisionVote, 2, 10, statement, []byte("message"))))
 	x := &ConsensusManager{voting: &votingGate{journal: j}, log: testobservability.Default(t).Logger()}
 
 	// the recorded statement, and a vote at or below the mark without a record, are not evidence
@@ -501,7 +501,7 @@ func TestCheckpointCustodyConflictingStatementFaults(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = j.Close() })
 	require.NoError(t, j.SetGate(true, generation))
-	require.NoError(t, j.RecordSignedDecision(signerjournal.DecisionTimeout, 2, 10, []byte("timeout-a"), []byte("message")))
+	require.NoError(t, errOf(j.RecordSignedDecision(signerjournal.DecisionTimeout, 2, 10, []byte("timeout-a"), []byte("message"))))
 	x := &ConsensusManager{voting: &votingGate{journal: j}, log: testobservability.Default(t).Logger()}
 	x.judgeDecision(storage.DecisionTimeout, 2, 10, []byte("timeout-a"), 0)
 	require.NoError(t, j.Usable())
@@ -602,7 +602,7 @@ func TestCheckpointCustodyWitnessComparesCertificates(t *testing.T) {
 	released := witnessQC(id, 3, 310, 1).LedgerCommitInfo
 	seal, err := released.SigBytes()
 	require.NoError(t, err)
-	require.NoError(t, j.RecordSignedDecision(signerjournal.DecisionVote, 3, 310, mustCbor(t, [][]byte{seal, nil}), []byte("message")))
+	require.NoError(t, errOf(j.RecordSignedDecision(signerjournal.DecisionVote, 3, 310, mustCbor(t, [][]byte{seal, nil}), []byte("message"))))
 
 	x.noteOwnQC(witnessQC(id, 3, 310, 1))
 	require.NoError(t, j.Usable(), "the certificate of the released vote")

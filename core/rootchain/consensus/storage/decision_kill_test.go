@@ -50,7 +50,7 @@ func TestChildRecordsRootDecisionsUntilKilled(t *testing.T) {
 	db, err := NewBoltStorage(path)
 	require.NoError(t, err)
 	for r := uint64(1); r <= decisionChildMax; r++ {
-		require.NoError(t, db.RecordSignedDecision(DecisionVote, 1, r, killStatement(r), killMessage(r)))
+		require.NoError(t, errOf(db.RecordSignedDecision(DecisionVote, 1, r, killStatement(r), killMessage(r))))
 		require.NoError(t, db.SetHighestQcRound(r-1, r))
 		fmt.Fprintf(os.Stdout, "released %d\n", r)
 	}

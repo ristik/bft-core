@@ -71,17 +71,18 @@ type commitCrash struct {
 	before, after bool
 }
 
-func (c *commitCrash) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) error {
+func (c *commitCrash) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) ([]byte, error) {
 	if c.before {
-		return errCrash
+		return nil, errCrash
 	}
-	if err := c.BoltDB.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound); err != nil {
-		return err
+	recorded, err := c.BoltDB.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
+	if err != nil {
+		return nil, err
 	}
 	if c.after {
-		return errCrash
+		return nil, errCrash
 	}
-	return nil
+	return recorded, nil
 }
 
 // A crash at each point of a vote: before the transaction nothing is recorded and nothing left; after it, all of it is on disk (decision,
@@ -185,8 +186,9 @@ func TestOneWriteTimeoutCrashAtEachPoint(t *testing.T) {
 	}
 }
 
-// A checkpoint-started root's safety store writes the journal first: it must not take the root store's one-write path, which would leave
-// the journal behind. Its own type has no such method (the root store is a named field, not embedded), so it records in turn.
+// A checkpoint-started root's safety store writes the journal first: the safety module must not take the root store's one-write path with
+// it, which would leave the journal behind. Its own type has no such method (the root store is a named field, not embedded); it records the
+// journal's transaction first and only then uses the root store's one write for the root store's half (RecordSignedDecisionMarked).
 func TestTheCustodyStoreDoesNotTakeTheRootStoresOneWrite(t *testing.T) {
 	var s SafetyStorage = &custodySafetyStore{}
 	_, ok := s.(RoundsDecisionStorage)
