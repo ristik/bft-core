@@ -519,10 +519,12 @@ sys.exit(0)
             if teardown.poll() is None:
                 teardown.kill(); teardown.wait()
         self.assertEqual(0, teardown.returncode, err)
-        self.assertEqual(2, restart.returncode, 'the restart waited for the teardown, then found the claim gone and refused' if restart.returncode == 2 else restart.stderr)
+        # the restart waited on the lock, then found no claim and started cleanly: the teardown retired only its own
+        self.assertEqual(0, restart.returncode, restart.stderr)
+        self.assertEqual('lane-2-bbbb2222', self.claim()['id'], 'the newer run holds its own claim after the older teardown')
         self.assertTrue(all('mongo-up-lane-1-aaaa1111' in c for c in self.removals()), self.removals())
         self.assertFalse([c for c in self.removals() if 'lane-2-bbbb2222' in c], 'the newer run\'s token was never used')
-        self.assertFalse((self.log / 'claim').exists(), 'nor was the newer run\'s claim retired by the older teardown')
+        self.assertEqual('mongo-up-lane-2-bbbb2222', self.claim()['token'], 'nor was the newer run\'s claim retired by the older teardown')
 
     def test_an_interrupted_run_leaves_no_stale_lock(self):
         # round 5, P2 4: the mkdir lock had no owner, so a killed run blocked every later start

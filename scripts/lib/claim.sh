@@ -88,7 +88,8 @@ claim_refuse() {   # claim_refuse DIR TOOL STATE ID: why this invocation may not
   local dir=$1 tool=$2 state=$3 id=$4
   case "$state" in
     other | ok)
-      echo "claim: $dir holds claim '$id', and RESUME=$id was not given: refusing to use a directory another claim (or an earlier attempt of this one)" >&2
+      echo "claim: $dir holds claim '$id', and neither CLAIM_ID=$id nor RESUME=$id was given (CLAIM_ID=${CLAIM_ID:-<unset>}): refusing to act on a" >&2
+      echo "claim: directory another claim (or an earlier attempt of this one) made" >&2
       echo "claim: left. Pass RESUME=$id to take that claim over deliberately, or use a directory of this run's own. See docs/lane-slots.md ('an interrupted run')." >&2 ;;
     broken)
       echo "claim: $dir holds an incomplete or legacy claim (no claim file to validate: $(ls "$dir"/owner "$dir"/run-id 2>/dev/null | tr '\n' ' '))" >&2
@@ -128,13 +129,16 @@ claim_open() {
       fi ;;
     act)
       case "$state" in
-        ok | other)
-          if [ "$state" = other ] && [ "${RESUME:-}" != "$id" ]; then claim_refuse "$dir" "$tool" "$state" "$id"; exit 2; fi
-          CLAIM_EFFECTIVE_ID=$id
-          CLAIM_TOKEN=$token ;;
+        none) claim_refuse "$dir" "$tool" "$state" ""; return 1 ;;
         broken) claim_refuse "$dir" "$tool" "$state" "$id"; exit 2 ;;
-        *) claim_refuse "$dir" "$tool" "$state" ""; return 1 ;;
-      esac ;;
+      esac
+      # the claim must be named, by this run's id or deliberately by RESUME, before anything is stopped or removed
+      if [ "${CLAIM_ID:-}" = "$id" ] || [ "${RESUME:-}" = "$id" ]; then
+        CLAIM_EFFECTIVE_ID=$id
+        CLAIM_TOKEN=$token
+      else
+        claim_refuse "$dir" "$tool" "$state" "$id"; exit 2
+      fi ;;
     *) echo "claim_open: up or act, not '$how'" >&2; exit 2 ;;
   esac
 }
