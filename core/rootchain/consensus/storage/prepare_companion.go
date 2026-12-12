@@ -122,7 +122,7 @@ var keyCommittedPrepare = []byte("handoff/committed-prepare-companion")
 
 // retainCommittedPrepare keeps the active Prepare's companion across local
 // pruning. The root commit and this cache update are atomic.
-func retainCommittedPrepare(tx *bbolt.Tx, meta *bbolt.Bucket, head *ExecutedBlock) error {
+func retainCommittedPrepare(tx *bbolt.Tx, meta metadataBucket, head *ExecutedBlock) error {
 	c := head.ShardState.Control
 	if c == nil || c.Phase != "prepared" || PrepareLapsed(c, head.GetRound()) {
 		return meta.Delete(keyCommittedPrepare)

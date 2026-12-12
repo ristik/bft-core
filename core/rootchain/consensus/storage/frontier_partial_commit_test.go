@@ -2,17 +2,21 @@ package storage
 
 import (
 	"errors"
+	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // These fixtures exercise failure classification, not certificate authentication.
-// The distinction matters to the sampler: missing history before mutation may
-// recover, but a partially changed tree must close admission for the process.
+// The distinction matters to the sampler: missing history may recover, but
+// an uncertain persistent write must close admission for the process.
 func TestFrontierPartialCommitClassification(t *testing.T) {
 	fixture := func(link bool) (*BlockTree, *node, *rctypes.QuorumCert) {
 		rootBlock, childBlock := mockExecutedBlock(1, 0), mockExecutedBlock(2, 1)
@@ -40,25 +44,26 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 		require.Equal(t, uint64(1), bt.root.data.GetRound())
 	})
 
-	t.Run("prune failure follows LastCR mutation", func(t *testing.T) {
+	t.Run("prune failure leaves the existing LastCR", func(t *testing.T) {
 		bt, child, qc := fixture(false)
 		key := types.PartitionShardID{PartitionID: 1, ShardID: types.ShardID{}.Key()}
 		previous := &certification.CertificationResponse{Message: "previous"}
 		bt.root.data.ShardState.States[key] = &ShardInfo{LastCR: previous}
-		child.data.ShardState.States[key] = &ShardInfo{LastCR: &certification.CertificationResponse{Message: "child"}}
+		existing := &certification.CertificationResponse{Message: "child"}
+		child.data.ShardState.States[key] = &ShardInfo{LastCR: existing}
 		_, err := bt.Commit(qc)
 		require.ErrorContains(t, err, "finding blocks to prune")
 		require.ErrorIs(t, err, ErrPersistenceUncertain)
-		require.Same(t, previous, child.data.ShardState.States[key].LastCR)
+		require.Same(t, existing, child.data.ShardState.States[key].LastCR)
 	})
 
-	t.Run("certificate generation failure follows pruning", func(t *testing.T) {
+	t.Run("certificate generation failure leaves the tree intact", func(t *testing.T) {
 		bt, child, qc := fixture(true)
 		child.data.RootHash = []byte{1}
 		_, err := bt.Commit(qc)
 		require.ErrorContains(t, err, "generating certificates")
 		require.ErrorIs(t, err, ErrPersistenceUncertain)
-		require.NotContains(t, bt.roundToNode, uint64(1))
+		require.Contains(t, bt.roundToNode, uint64(1))
 		require.Equal(t, uint64(1), bt.root.data.GetRound(), "root pointer has not advanced")
 	})
 
@@ -73,7 +78,7 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 		bt.blocksDB = mockPersistentStore{writeBlock: func(block *ExecutedBlock, root bool) error {
 			called = true
 			require.True(t, root)
-			require.Same(t, child.data, block)
+			require.Equal(t, child.data.GetRound(), block.GetRound())
 			return writeErr
 		}}
 		_, err = bt.Commit(qc)
@@ -81,7 +86,64 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 		require.ErrorIs(t, err, writeErr)
 		require.Equal(t, writeErr.Error(), err.Error(), "existing error text remains unchanged")
 		require.ErrorIs(t, err, ErrPersistenceUncertain)
-		require.NotContains(t, bt.roundToNode, uint64(1))
+		require.Contains(t, bt.roundToNode, uint64(1))
 		require.Equal(t, uint64(1), bt.root.data.GetRound())
 	})
+
+	t.Run("a record boundary leaves readers on the old root until it persists", func(t *testing.T) {
+		bt, child, qc := fixture(true)
+		ut, _, err := child.data.ShardState.UnicityTree(child.data.HashAlgo)
+		require.NoError(t, err)
+		child.data.RootHash = ut.RootHash()
+		qc.LedgerCommitInfo.Hash = ut.RootHash()
+		child.data.ShardState.Records = []rootrecords.Record{chainTraceRecord(0, [32]byte{})}
+		db, err := OpenRootBoltStorageWithDurability(filepath.Join(t.TempDir(), "root.db"), RootDurability{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		bt.Root().CommitQc = &rctypes.QuorumCert{
+			VoteInfo:         &rctypes.RoundInfo{RoundNumber: 2, ParentRoundNumber: 1},
+			LedgerCommitInfo: &types.UnicitySeal{RootChainRoundNumber: 1},
+		}
+		require.NoError(t, db.WriteBlock(bt.Root(), true))
+		store := &pausedRecordBoundary{BoltDB: db, entered: make(chan struct{}), release: make(chan struct{})}
+		bt.blocksDB = store
+		release := sync.OnceFunc(func() { close(store.release) })
+		done := make(chan error, 1)
+		go func() { _, err := bt.Commit(qc); done <- err }()
+		t.Cleanup(func() {
+			release()
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Error("commit did not exit after releasing persistence")
+			}
+		})
+		select {
+		case <-store.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("commit did not enter persistence")
+		}
+		read := make(chan *ExecutedBlock, 1)
+		go func() { read <- bt.Root() }()
+		select {
+		case root := <-read:
+			require.EqualValues(t, 1, root.GetRound())
+		case <-time.After(5 * time.Second):
+			t.Fatal("record persistence blocked a tree reader")
+		}
+		release()
+		require.Eventually(t, func() bool { return bt.Root().GetRound() == 2 }, 5*time.Second, 5*time.Millisecond)
+	})
+}
+
+type pausedRecordBoundary struct {
+	BoltDB
+	entered, release chan struct{}
+}
+
+func (s *pausedRecordBoundary) CommitBlock(block *ExecutedBlock, records []rootrecords.Record, cut *CutEntry, obs []ObservationInput) error {
+	close(s.entered)
+	<-s.release
+	return s.BoltDB.CommitBlock(block, records, cut, obs)
 }

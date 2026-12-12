@@ -1127,7 +1127,7 @@ func setVersion(tx *bbolt.Tx, version uint64) error {
 	return writeUint64(b, keyDbVersion, version)
 }
 
-func readUint64(b *bbolt.Bucket, key []byte) (uint64, error) {
+func readUint64(b metadataBucket, key []byte) (uint64, error) {
 	v := b.Get(key)
 	if v == nil {
 		return 0, fmt.Errorf("key %x not found", key)
@@ -1138,7 +1138,7 @@ func readUint64(b *bbolt.Bucket, key []byte) (uint64, error) {
 	return binary.BigEndian.Uint64(v), nil
 }
 
-func writeUint64(b *bbolt.Bucket, key []byte, value uint64) error {
+func writeUint64(b metadataBucket, key []byte, value uint64) error {
 	return b.Put(key, binary.BigEndian.AppendUint64(nil, value))
 }
 

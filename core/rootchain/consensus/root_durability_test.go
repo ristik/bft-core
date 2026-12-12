@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -44,8 +45,15 @@ func TestRootDurabilityHandoffAndReplicaRebuildWithAnExactQuorum(t *testing.T) {
 	returning.mustOpen(true)
 	require.NoError(t, returning.rt.Recover(t.Context()))
 	c.start(1)
-	require.Eventually(t, func() bool {
-		return c.committedRound(0) > past && c.committedRound(1) > past
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		for i := range 2 {
+			r := c.replicas[i]
+			marks, err := r.db.ReadSafetySnapshot()
+			assert.NoError(check, err)
+			assert.Greater(check, c.committedRound(i), past,
+				"replica %d at round %d with high QC %d, voted through %d, recovering %t",
+				i, r.manager.CurrentRound(), c.highQCRound(i), marks.HighestVotedRound, r.manager.recovery.InRecovery())
+		}
 	}, q4bDeadline, 30*time.Millisecond, "the same quorum resumes after rebuilding the light root's cache")
 	require.Empty(t, c.doubleSigned())
 }
