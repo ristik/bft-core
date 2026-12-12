@@ -87,6 +87,13 @@ REFERENCE_MIN_SAMPLES = 7
 # readiness indicator, and a stage must not call it closed on a single reading, but a replacement that stays closed for this long has stopped
 # voting (run 5 before #1597's merge: `vr: missing … the open intent's first certified publication is not established`, for 20 minutes).
 REFERENCE_VOTE_SECONDS = 300
+# cp-timing: how far behind the incumbents the checkpoint-started root runs, and its own round time. #1602 measured a custody root at 0.5-1.6 s
+# per proposal in a cluster test; the question this stage answers live is whether the checkpoint path costs the follower rounds (its lag grows)
+# or whether it follows at the lane's timing (its lag is stable).
+TIMING_SECONDS = 300
+TIMING_LAG_GROWTH = 25
+TIMING_SECONDS_PER_ROUND = 2.0     # an absolute cap on its round time
+TIMING_RATIO = 1.5                 # ... and the real test: against the incumbents' own round time in the same window (the lane's timing)
 # the build under test is expected to lack --checkpoint-suffix-source (integration before the suffix-backfill work): the returning stage then
 # fails on the missing reconstruction, as the product gap, and a build that does have the flag fails the run as mislabelled.
 PRE_BACKFILL = os.environ.get('CHECKPOINT_LIVE_PRE_BACKFILL') == '1'
@@ -124,6 +131,37 @@ def reference_verdict(samples):
     ok = len(lags) >= REFERENCE_MIN_SAMPLES and behind is not None and behind <= REFERENCE_TOLERANCE and ahead <= REFERENCE_TOLERANCE
     return ok, (f'{len(lags)} of {len(samples)} brackets usable (need {REFERENCE_MIN_SAMPLES}), worst (behind, ahead) {(behind, ahead)} in '
                 f'rounds, tolerance {REFERENCE_TOLERANCE}: {lags}')
+
+
+def timing_summary(samples):
+    """The window's numbers for cp-timing, from the longest run of usable samples inside one epoch: a sample is usable when the status and both
+    incumbent reads agree on the epoch, and the lag is read against the earlier incumbent read (the replacement is at least that far behind).
+    Round time is measured only over increments inside one epoch: rounds restart at an epoch boundary, so a delta across one is not a rate."""
+    usable = [s for s in samples if s['replacement'][1] is not None and s['incumbentsBefore'] and s['incumbentsAfter']
+              and s['incumbentsBefore'][0] == s['replacement'][0] == s['incumbentsAfter'][0]]
+    runs, current = [], []
+    for s in usable:
+        if current and s['replacement'][0] != current[-1]['replacement'][0]:
+            runs.append(current)
+            current = []
+        current.append(s)
+    if current:
+        runs.append(current)
+    window = max(runs, key=len) if runs else []
+    if len(window) < 2:
+        return {'samples': len(samples), 'usable': len(usable), 'epochSamples': len(window), 'epoch': None, 'roundsCommitted': 0,
+                'secondsPerRound': None, 'leadSecondsPerRound': None, 'lagFirst': None, 'lagLast': None, 'lagGrowth': None,
+                'lagMin': None, 'lagMax': None, 'windowSeconds': 0}
+    lag = [s['incumbentsBefore'][1] - s['replacement'][1] for s in window]
+    pairs = [(b['at'] - a['at'], b['replacement'][1] - a['replacement'][1]) for a, b in zip(window, window[1:])]
+    rounds, seconds = sum(r for _, r in pairs), sum(t for t, _ in pairs)
+    lead = [(b['at'] - a['at'], b['incumbentsBefore'][1] - a['incumbentsBefore'][1]) for a, b in zip(window, window[1:])]
+    lead_rounds, lead_seconds = sum(r for _, r in lead), sum(t for t, _ in lead)
+    return {'samples': len(samples), 'usable': len(usable), 'epochSamples': len(window), 'epoch': window[0]['replacement'][0],
+            'roundsCommitted': rounds, 'secondsPerRound': round(seconds / rounds, 3) if rounds > 0 else None,
+            'leadSecondsPerRound': round(lead_seconds / lead_rounds, 3) if lead_rounds > 0 else None,
+            'lagFirst': lag[0], 'lagLast': lag[-1], 'lagGrowth': lag[-1] - lag[0], 'lagMin': min(lag), 'lagMax': max(lag),
+            'windowSeconds': round(window[-1]['at'] - window[0]['at'], 1)}
 
 
 class LiveGate:
@@ -725,6 +763,38 @@ class LiveGate:
                               f'missing {voting.get("missing")!r}: {voting.get("detail")}' if status else 'no status from the operator listener')
             time.sleep(3)
 
+    def timing(self):
+        """The checkpoint-started root's round against the incumbents' over a window: does it keep the lane's timing, or does the checkpoint
+        path cost it rounds (a lag that grows)? Each sample brackets the status between two incumbent reads, so a read that straddles a round
+        is not mistaken for a position."""
+        r = self.r
+        self.require_running()
+        start = time.monotonic()
+        samples = []
+        while time.monotonic() - start < TIMING_SECONDS:
+            before, _ = self.chain_position()
+            status = self.checkpoint_status(8002) or {}
+            after, _ = self.chain_position()
+            samples.append({'at': round(time.monotonic() - start, 2), 'replacement': [status.get('epoch'), status.get('round')],
+                            'incumbentsBefore': list(before) if before else None, 'incumbentsAfter': list(after) if after else None,
+                            'voting': (status.get('voting') or {}).get('voting')})
+            time.sleep(3)
+        (self.ev / 'timing.json').write_text(json.dumps(samples, indent=1) + '\n')
+        summary = timing_summary(samples)
+        (self.ev / 'timing-summary.json').write_text(json.dumps(summary, indent=1) + '\n')
+        r.say('  timing: ' + json.dumps(summary))
+        r.expect(summary['usable'] >= 10 and summary['roundsCommitted'] > 0, 'the replacement commits rounds through the window',
+                 json.dumps(summary))
+        r.expect(summary['lagGrowth'] is not None and summary['lagGrowth'] <= TIMING_LAG_GROWTH,
+                 'the replacement does not fall further behind the incumbents over the window',
+                 f"lag {summary['lagFirst']} -> {summary['lagLast']} rounds in {summary['windowSeconds']} s (bound {TIMING_LAG_GROWTH})")
+        r.expect(summary['secondsPerRound'] is not None and summary['secondsPerRound'] <= TIMING_SECONDS_PER_ROUND
+                 and summary['leadSecondsPerRound'] and summary['secondsPerRound'] <= TIMING_RATIO * summary['leadSecondsPerRound'],
+                 'its round time keeps the lane\'s timing (against the incumbents\' own)',
+                 f"{summary['secondsPerRound']} s per round, incumbents {summary['leadSecondsPerRound']} s "
+                 f"(bounds {TIMING_RATIO}x theirs and {TIMING_SECONDS_PER_ROUND} s; #1602 measured 0.5-1.6 s per proposal)")
+        r.expect(True, 'the checkpoint-started root at the lane\'s timing', json.dumps(summary))
+
     def reference(self):
         """The checkpoint-started replacement against the full-replay incumbents: the same committed position, the replacement's duties all
         reconstructed at that position, and whether it reached it contiguously or by recovery jumps."""
@@ -964,6 +1034,10 @@ def cp_returning_retry(r):
 
 def cp_twin(r):
     LiveGate(r).twin()
+
+
+def cp_timing(r):
+    LiveGate(r).timing()
 
 
 def cp_gate_off(r):

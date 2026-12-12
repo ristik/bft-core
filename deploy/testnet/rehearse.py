@@ -650,6 +650,11 @@ class Rehearsal:
         import checkpoint_live_gate
         checkpoint_live_gate.cp_twin(self)
 
+    def cp_timing(self):
+        """Checkpoint live gate: the checkpoint-started root's round against the incumbents' over a window (checkpoint_live_gate.py)."""
+        import checkpoint_live_gate
+        checkpoint_live_gate.cp_timing(self)
+
     def cp_gate_off(self):
         """Checkpoint live gate: the gate turned off fences every later signature (checkpoint_live_gate.py)."""
         import checkpoint_live_gate
@@ -2216,7 +2221,7 @@ UTB_STAGES = (('utb-live', 'utb_live'),)
 # Manual and opt-in: the checkpoint live gate's stages, in this order on one fresh private VR/UTB generation whose package is built for that
 # generation's checkpoint-voting allowlist (checkpoint_live_gate.py, scripts/checkpoint-live-gate.sh). Every other package build permits none.
 CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-returning-retry', 'cp_returning_retry'), ('cp-reference', 'cp_reference'), ('cp-late-seat', 'cp_late_seat'),
-                          ('cp-activation-crash', 'cp_activation_crash'), ('cp-twin', 'cp_twin'),
+                          ('cp-activation-crash', 'cp_activation_crash'), ('cp-twin', 'cp_twin'), ('cp-timing', 'cp_timing'),
                           ('cp-fresh-identity', 'cp_fresh_identity'), ('cp-gate-off', 'cp_gate_off'))
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
 VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'))

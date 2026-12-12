@@ -326,6 +326,55 @@ class WaitSigned(unittest.TestCase):
         self.assertFalse((g.ev / 'status-at-timeout.json').exists())
 
 
+class Timing(unittest.TestCase):
+    """cp-timing: the checkpoint-started root's lag to the incumbents over a window, and its own round time (#1602)."""
+
+    def sample(self, at, replacement, before, after):
+        return {'at': at, 'replacement': list(replacement), 'incumbentsBefore': list(before), 'incumbentsAfter': list(after)}
+
+    def test_a_steady_lag_is_not_growth(self):
+        # the run-5-merged shape: the replacement trails by ~10 rounds and keeps up (both advance one round per second)
+        samples = [self.sample(t, (9, 5098 + t), (9, 5107 + t), (9, 5137 + t)) for t in range(0, 60, 3)]
+        summary = checkpoint_live_gate.timing_summary(samples)
+        self.assertEqual(summary['lagGrowth'], 0)
+        self.assertEqual(summary['secondsPerRound'], 1.0)
+        self.assertLessEqual(summary['secondsPerRound'], checkpoint_live_gate.TIMING_RATIO * summary['leadSecondsPerRound'])
+        self.assertEqual(summary['roundsCommitted'], 57)
+
+    def test_a_replacement_that_cannot_keep_up_grows_the_lag(self):
+        # it commits one round every 1.6 s while the incumbents commit one a second: the lag grows by 0.6 rounds a second
+        samples = [self.sample(t, (9, int(100 + t / 1.6)), (9, 200 + t), (9, 230 + t)) for t in range(0, 120, 3)]
+        summary = checkpoint_live_gate.timing_summary(samples)
+        self.assertGreater(summary['lagGrowth'], checkpoint_live_gate.TIMING_LAG_GROWTH)
+        self.assertAlmostEqual(summary['secondsPerRound'], 1.6, places=1)
+        self.assertAlmostEqual(summary['leadSecondsPerRound'], 1.0, places=2)
+        self.assertGreater(summary['secondsPerRound'], checkpoint_live_gate.TIMING_RATIO * summary['leadSecondsPerRound'])
+
+    def test_a_read_that_straddles_an_epoch_is_not_a_position(self):
+        samples = [self.sample(0, (9, 100), (9, 110), (9, 140)), self.sample(3, (10, 5), (9, 113), (10, 6)),
+                   self.sample(6, (10, 9), (10, 116), (10, 146)), self.sample(9, (10, 12), (10, 119), (10, 149))]
+        summary = checkpoint_live_gate.timing_summary(samples)
+        self.assertEqual(summary['usable'], 3)
+        self.assertEqual(summary['epoch'], 10)
+        self.assertEqual(summary['roundsCommitted'], 3)   # only the samples inside epoch 10: rounds restart at the boundary
+        self.assertEqual(summary['secondsPerRound'], 1.0)
+
+    def test_one_epoch_only_keeps_its_own_increments(self):
+        samples = [self.sample(t, (9, 100 + t), (9, 110 + t), (9, 140 + t)) for t in range(0, 30, 3)]
+        samples += [self.sample(30 + t, (10, 100 + t * 2), (10, 10 + t * 2), (10, 40 + t * 2)) for t in range(0, 30, 3)]
+        summary = checkpoint_live_gate.timing_summary(samples)
+        self.assertEqual(summary['epoch'], 9)   # the longer run of one epoch
+        self.assertEqual(summary['secondsPerRound'], 1.0)
+        self.assertEqual(summary['lagGrowth'], 0)
+
+    def test_a_failed_status_leaves_a_sample_out(self):
+        samples = [self.sample(0, (9, 100), (9, 110), (9, 140)), self.sample(3, (9, None), (9, 113), (9, 143)),
+                   self.sample(6, (9, 106), (9, 116), (9, 146))]
+        summary = checkpoint_live_gate.timing_summary(samples)
+        self.assertEqual(summary['usable'], 2)
+        self.assertEqual(summary['roundsCommitted'], 6)
+
+
 class QualificationBuild(unittest.TestCase):
     """The allowlist comes from the package build: the harness checks it and mounts nothing of its own."""
 

@@ -28,7 +28,7 @@ set -euo pipefail
 SLOT=${SLOT:-3}; NAME=${NAME:-tn-cp-live-$(date -u +%m%d%H%M)}
 # run 5's order: the replacement first (every later stage runs on the root it leaves), the gate off last. cp-returning-retry replaces cp-returning
 # when the backfill retry is under test, and cp-fresh-identity (a fifth entity through a real election) is opt-in on its own run.
-STAGES=${STAGES:-up,cp-returning,cp-reference,cp-late-seat,cp-activation-crash,cp-twin,cp-gate-off}
+STAGES=${STAGES:-up,cp-returning,cp-reference,cp-late-seat,cp-activation-crash,cp-twin,cp-timing,cp-gate-off}
 BUILDER=${BUILDER:-tn1-builder:bookworm}; GO_MOD=${GO_MOD:-$HOME/go/pkg/mod}
 [ "$SLOT" != 0 ] || { echo "slot 0 is the public testnet" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
