@@ -1434,6 +1434,46 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	require.EqualValues(t, 2, replay.ToEpoch, "nothing of epoch 3 was staged: the observer crossed on the rounds the root committed")
 	require.Less(t, replay.To, crossing[0].sealed, "and the record ends below S_2, as the live run's did")
 
+	// Before the second jump, from the acknowledgements themselves (staging can write positions at or below the cursor straight into the
+	// retained history, so the history read after the replay cannot show what the observer acknowledged): the observer acknowledged S_2
+	// before anything of epoch 3, and what it acknowledged from the first gap's start through a fixed cursor is exactly the history there,
+	// every round linked to its parent. So the cursor that later stands in epoch 3 passed S_2 by acknowledging it.
+	fixed, err := store.ObservationCursor()
+	require.NoError(t, err)
+	require.EqualValues(t, 3, fixed.ID.Epoch)
+	var acked []storage.ObservationID
+	require.Eventually(t, func() bool {
+		acked = v.acks()
+		return slices.Contains(acked, fixed.ID)
+	}, 10*time.Second, 10*time.Millisecond, "the recorder catches up with the cursor")
+	acked = acked[:slices.Index(acked, fixed.ID)+1]
+	sealedAt, firstOfEpoch3 := -1, -1
+	for i, id := range acked {
+		if id.Epoch == 2 && id.Round == crossing[0].sealed {
+			sealedAt = i
+		}
+		if id.Epoch == 3 && firstOfEpoch3 < 0 {
+			firstOfEpoch3 = i
+		}
+	}
+	require.GreaterOrEqual(t, sealedAt, 0, "the observer acknowledged S_2 (2,%d) itself", crossing[0].sealed)
+	require.GreaterOrEqual(t, firstOfEpoch3, 0)
+	require.Less(t, sealedAt, firstOfEpoch3, "and before anything of epoch 3")
+	var inGap []storage.ObservationID
+	for _, id := range acked {
+		if idBefore(storage.ObservationID{Epoch: gap.BelowEpoch, Round: gap.Below}, id) {
+			inGap = append(inGap, id)
+		}
+	}
+	before, err := store.ObservationHistory(gap.BelowEpoch, gap.Below+1, fixed.ID.Epoch, fixed.ID.Round, storage.MaxReplayInputs)
+	require.NoError(t, err)
+	beforeIDs := make([]storage.ObservationID, len(before))
+	for i, o := range before {
+		beforeIDs[i] = o.ID()
+	}
+	require.Equal(t, beforeIDs, inGap, "what the observer acknowledged from the first gap's start through the cursor is the retained history")
+	requireLinkedAcrossTheSwitch(t, before, gap, crossing[0])
+
 	// the second jump, in epoch 3; the sources answer again
 	second := v.jump(t)
 	require.Equal(t, gap.Below, second.Below, "the range reopens from the first gap's start")
@@ -1454,28 +1494,7 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	require.NoError(t, err)
 	history, err := store.ObservationHistory(gap.BelowEpoch, gap.Below+1, cursor.ID.Epoch, cursor.ID.Round, storage.MaxReplayInputs)
 	require.NoError(t, err)
-	require.NotEmpty(t, history)
-	require.Equal(t, gap.Below, history[0].ParentRound, "the history continues from the round the root stood at when it jumped")
-	sealedSeen, crossed := false, false
-	for i, o := range history {
-		if o.RootEpoch == 2 && o.RootRound == crossing[0].sealed {
-			sealedSeen = true
-		}
-		if i == 0 {
-			continue
-		}
-		prev := history[i-1]
-		if prev.RootEpoch == 2 && o.RootEpoch == 3 {
-			require.True(t, sealedSeen, "S_2 is consumed before anything of epoch 3")
-			require.LessOrEqual(t, prev.RootRound, crossing[0].anchor, "epoch 2's history ends at or before the anchor")
-			require.Equal(t, crossing[0].anchor, o.ParentRound, "epoch 3's history starts at the child of its anchor")
-			crossed = true
-			continue
-		}
-		require.Equal(t, prev.RootEpoch, o.RootEpoch)
-		require.Equal(t, prev.RootRound, o.ParentRound, "round %d is linked to its parent", o.RootRound)
-	}
-	require.True(t, crossed, "the history crosses the switch")
+	requireLinkedAcrossTheSwitch(t, history, gap, crossing[0])
 	require.Equal(t, cursor.ID, history[len(history)-1].ID(), "and ends at the cursor")
 	acks := v.acks()
 	for i := 1; i < len(acks); i++ {
@@ -1483,6 +1502,35 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	}
 	_, conflicts := v.rc.log.snapshot()
 	require.Empty(t, conflicts)
+}
+
+// requireLinkedAcrossTheSwitch checks a history from the gap's start is the committed chain across one epoch switch: every round linked to its
+// parent within its epoch, S_e before anything of the next epoch, the old epoch's history ending at or before the anchor and the next one's
+// starting at the anchor's child.
+func requireLinkedAcrossTheSwitch(t *testing.T, history []storage.ObservationInput, gap *storage.CheckpointReplayGap, crossing suffixCrossing) {
+	t.Helper()
+	require.NotEmpty(t, history)
+	require.Equal(t, gap.Below, history[0].ParentRound, "the history continues from the round the root stood at when it jumped")
+	sealedSeen, crossed := false, false
+	for i, o := range history {
+		if o.RootEpoch == crossing.epoch && o.RootRound == crossing.sealed {
+			sealedSeen = true
+		}
+		if i == 0 {
+			continue
+		}
+		prev := history[i-1]
+		if prev.RootEpoch == crossing.epoch && o.RootEpoch == crossing.epoch+1 {
+			require.True(t, sealedSeen, "S_e is in the history before anything of the next epoch")
+			require.LessOrEqual(t, prev.RootRound, crossing.anchor, "the old epoch's history ends at or before the anchor")
+			require.Equal(t, crossing.anchor, o.ParentRound, "the next epoch's history starts at the child of its anchor")
+			crossed = true
+			continue
+		}
+		require.Equal(t, prev.RootEpoch, o.RootEpoch)
+		require.Equal(t, prev.RootRound, o.ParentRound, "round %d is linked to its parent", o.RootRound)
+	}
+	require.True(t, crossed, "the history crosses the switch")
 }
 
 // The rounds a voting root commits past the gated queue's window are owed, and nothing installs a head that names them: the root's own worker
