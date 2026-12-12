@@ -12,10 +12,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 
+import docker_guard
 import generate
 import operator_rpc
 from ci_images import pull_pinned_image
@@ -35,9 +37,14 @@ def get(url, body=None):
 MONGO_PORT = 23300
 
 
+# The probe's own mongod: it carries this label, and the removal in the finally block only removes a container that has it (bft-core#1623).
+MONGO_OWNER = 'validate-aggregator'
+
+
 def start_mongo(name):
     image = pull_pinned_image(generate.PINS['mongo'])
-    subprocess.run(['docker','run','--pull=never','-d','--rm','--name',name,'-p',f'127.0.0.1:{MONGO_PORT}:27017',image,
+    subprocess.run(['docker','run','--pull=never','-d','--rm','--name',name, *docker_guard.label_args(MONGO_OWNER),
+                    '-p',f'127.0.0.1:{MONGO_PORT}:27017',image,
                     'mongod','--replSet','rs0','--bind_ip_all'],check=True,stdout=subprocess.DEVNULL)
     initiate = "try { rs.status().ok } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'localhost:27017'}]}).ok }"
     deadline = time.monotonic()+120
@@ -135,7 +142,10 @@ def validate(generation, ubft, aggregator):
             print(f'--- {path.name} ---\n{path.read_text()[-24000:]}')
         raise
     finally:
-        subprocess.run(['docker','rm','-f',mongo],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            docker_guard.remove('container', mongo, owner=MONGO_OWNER)
+        except (docker_guard.Refused, docker_guard.DockerError) as error:   # a cleanup failure must not hide the probe's own result
+            print(f'WARNING: could not remove {mongo}: {error}', file=sys.stderr)
         for proc, _ in processes:
             if proc.poll() is None:
                 proc.terminate()
