@@ -144,8 +144,10 @@ type backfillItem struct {
 
 // suffixCrossing is one epoch switch a reconstruction crosses, as the follower's verified history authenticates it: the old epoch's sealed
 // snapshot (the committed block of the handoff's commit seal, whose root the activation proved) and the anchor the next epoch's tree is
-// rooted at (its start - 1). The old epoch's run ends exactly at sealed, the next epoch's run starts at the anchor's child, and the rounds
-// between are the old epoch's outgoing tail: empty handoff-suffix blocks that repeat the sealed snapshot's shard state.
+// rooted at (its start - 1). The old epoch's run ends exactly at sealed, the next epoch's run starts at the anchor's child, and what the old
+// epoch committed after sealed is its outgoing tail: empty handoff-suffix blocks that repeat the sealed snapshot's shard state. The two
+// rounds are of different epochs and are not ordered: the seal can come at or after the anchor's round (the 2-chain that seals H can lag
+// its fixed activation by any number of suffix rounds), and then the two epochs' round numbers overlap.
 type suffixCrossing struct {
 	epoch  uint64 // the old epoch
 	sealed uint64 // its sealed snapshot's round, S_e
@@ -176,8 +178,11 @@ func (x *ConsensusManager) suffixCrossings(rng suffixRange) ([]suffixCrossing, e
 			return nil, fmt.Errorf("%w: epoch %d", errCrossingUnverified, e+1)
 		}
 		v, g, ok := entry.Handoff()
+		// The start is not ordered against the seal: H fixes the activation round when it is ordered, and the 2-chain that seals it can come
+		// any number of suffix rounds later, so the old epoch's sealed end can lie at or past the new epoch's anchor. Positions are (epoch,
+		// round) pairs, and the crossing does not need the two epochs' rounds to be ordered.
 		if !ok || v.Epoch != e || g.Epoch != e+1 || entry.Epoch() != e+1 || g.Start != entry.Start() || v.CommitSealRound == 0 ||
-			g.Start <= v.CommitSealRound || len(v.Root) == 0 {
+			g.Start == 0 || len(v.Root) == 0 {
 			return nil, fmt.Errorf("%w: the verified activation of epoch %d names no sealed end of epoch %d", errCrossingUnverified, e+1, e)
 		}
 		out = append(out, suffixCrossing{epoch: e, sealed: v.CommitSealRound, root: slices.Clone(v.Root), anchor: g.Start - 1})
@@ -231,7 +236,7 @@ func (x *ConsensusManager) requestBackfill(ctx context.Context, belowEpoch, belo
 		item.crossings, err = x.suffixCrossings(rng)
 	}
 	if err != nil {
-		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks: %v", rng.from, rng.to, err), err)
+		x.failBackfill(fmt.Sprintf("the positions %s were reached over unexecuted blocks: %v", rng, err), err)
 		return
 	}
 	x.startBackfill(ctx, item)
@@ -391,8 +396,8 @@ func (x *ConsensusManager) runBackfill(ctx context.Context) {
 			x.continueOwed(item)
 			continue
 		}
-		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks and no suffix source could reconstruct them: %v",
-			item.rng.from, item.rng.to, err), err)
+		x.failBackfill(fmt.Sprintf("the positions %s were reached over unexecuted blocks and no suffix source could reconstruct them: %v",
+			item.rng, err), err)
 		// The range is still owed: keep it for the retry, unless a newer install already named the work to do.
 		x.backfillMu.Lock()
 		if x.backfillWork == nil {
@@ -424,7 +429,7 @@ func (x *ConsensusManager) continueOwed(done *backfillItem) {
 		return
 	case next.rng == done.rng:
 		err = fmt.Errorf("%w: the range %s is owed after it was staged", storage.ErrSuffixReplay, next.rng)
-		x.failBackfill(fmt.Sprintf("rounds [%d,%d] were reached over unexecuted blocks: %v", next.rng.from, next.rng.to, err), err)
+		x.failBackfill(fmt.Sprintf("the positions %s were reached over unexecuted blocks: %v", next.rng, err), err)
 	default:
 		x.backfillStaged()
 	}
@@ -573,7 +578,7 @@ func suffixSpans(rng suffixRange, crossings []suffixCrossing) ([]suffixSpan, err
 		span := suffixSpan{epoch: e, base: base, after: after, entering: entering, end: rng.to, atHead: e == rng.toEpoch}
 		if !span.atHead {
 			c := crossings[e-rng.fromEpoch]
-			if c.epoch != e || c.anchor < c.sealed {
+			if c.epoch != e {
 				return nil, fmt.Errorf("%w: the crossing out of epoch %d is not in order", errCrossingUnverified, e)
 			}
 			span.sealed, span.end = &c, c.sealed

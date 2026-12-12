@@ -11,6 +11,7 @@ precision in some readers).
 
 Run as `python3 deploy/testnet/pos_sample.py $G --out DIR [--interval 60] [--duration 86400 | --samples N] [--no-faucet]`. A rehearsal runner has no signer: use --no-faucet.
 """
+import compose_guard
 import argparse
 import json
 import re
@@ -184,7 +185,7 @@ class PosWatch:
 def not_healthy(generation):
     """{service: health} of every service whose Compose healthcheck has not (yet) reported healthy: `starting` until its first check ran (the gateway's interval is 30 s
     and it has no start period), or `unhealthy`. Services without a healthcheck are not listed."""
-    ps = subprocess.run(['docker', 'compose', '-f', str(Path(generation) / 'compose.yaml'), 'ps', '-a', '--format', 'json'], text=True, capture_output=True)
+    ps = compose_guard.run(generation, 'ps', '-a', '--format', 'json', check=False)
     return {row['Service']: row.get('Health') for row in observe.ps_rows(ps.stdout) if row.get('Health') not in (None, '', 'healthy')}
 
 

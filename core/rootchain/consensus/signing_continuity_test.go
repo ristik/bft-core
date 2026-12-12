@@ -42,7 +42,9 @@ func (r *continuityRoot) vote(t *testing.T, epoch, round uint64, rootHash []byte
 	require.NoError(t, err)
 	statement, err := types.Cbor.Marshal(info)
 	require.NoError(t, err)
-	require.NoError(t, r.db.RecordSignedDecision(storage.DecisionVote, epoch, round, statement, message))
+	recorded, err := r.db.RecordSignedDecision(storage.DecisionVote, epoch, round, statement, message)
+	require.NoError(t, err)
+	require.Equal(t, message, recorded, "the message this store would release is the one it kept")
 	require.NoError(t, r.db.SetHighestVotedRound(round))
 }
 
@@ -51,7 +53,9 @@ func (r *continuityRoot) timeout(t *testing.T, epoch, round uint64) {
 	timeout := &abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: epoch, Round: round}, Author: continuityAuthor}
 	message, err := types.Cbor.Marshal(timeout)
 	require.NoError(t, err)
-	require.NoError(t, r.db.RecordSignedDecision(storage.DecisionTimeout, epoch, round, []byte{0x01}, message))
+	recorded, err := r.db.RecordSignedDecision(storage.DecisionTimeout, epoch, round, []byte{0x01}, message)
+	require.NoError(t, err)
+	require.Equal(t, message, recorded)
 	require.NoError(t, r.db.SetHighestVotedRound(round))
 }
 
@@ -134,7 +138,9 @@ func TestTheLocalContinuityCheckReadsWhatThisRootRetained(t *testing.T) {
 	// the last vote the store kept decodes as CBOR but not as a vote: the store reads it and refuses it
 	notAVote, err := types.Cbor.Marshal("not a vote")
 	require.NoError(t, err)
-	require.NoError(t, r.db.RecordSignedDecisionWithRounds(storage.DecisionTimeout, 2, 6, []byte{0x01}, notAVote, 0, 6))
+	recorded, err := r.db.RecordSignedDecisionWithRounds(storage.DecisionTimeout, 2, 6, []byte{0x01}, notAVote, 0, 6)
+	require.NoError(t, err)
+	require.Equal(t, notAVote, recorded, "the store keeps the message it was given, unreadable or not")
 	require.ErrorIs(t, r.cm.CheckSigningContinuity(), ErrSigningConflict, "the retained timeout cannot be decoded")
 	require.EqualValues(t, 6, r.cm.HighestSignedRound(), "the mark rose with the decision that cannot be decoded")
 }

@@ -16,6 +16,7 @@ import time
 
 from handoff_ops import Wrapper, plan_identity
 from rehearse import Rehearsal
+import compose_guard   # the one way this repository runs Compose (deploy/testnet/compose_guard.py; PYTHONPATH is the deploy/testnet directory)
 from vr_recover import OPERATOR, Recovery, genesis_identity
 from vr_reject import OUT_CLOSED, OUT_PUBLISHED, decode_output, decode_record
 
@@ -54,7 +55,9 @@ def run(*args, timeout=8, check=True):
     return subprocess.run([str(a) for a in args], text=True, capture_output=True, check=check, timeout=timeout)
 
 def compose(*args, timeout=12, check=True):
-    return run("docker", "compose", "-f", generation / "compose.yaml", *args, timeout=timeout, check=check)
+    # through deploy/testnet/compose_guard.py: the project is the generation directory's name, `-p` is always passed, and the Compose environment
+    # is cleared, so an inherited COMPOSE_PROJECT_NAME cannot point this experiment at another stack
+    return compose_guard.run(generation, *args, check=check, timeout=timeout)
 
 def until(label, probe, seconds, interval=0.35):
     deadline = time.monotonic() + seconds

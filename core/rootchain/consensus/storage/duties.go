@@ -47,14 +47,30 @@ const (
 	DutyMissing DutyState = "missing"
 )
 
-// DutyRange is an inclusive range of positions (record indexes or rounds) a duty is missing.
+// DutyRange is an inclusive range of positions (record indexes or rounds) a duty is missing. A range of root rounds names the epoch of each
+// end too: a range can cross an epoch switch, and two epochs' rounds are not ordered, so a round alone does not name a position.
 type DutyRange struct {
-	From uint64
-	To   uint64
+	FromEpoch uint64 `json:",omitempty"`
+	From      uint64
+	ToEpoch   uint64 `json:",omitempty"`
+	To        uint64
 }
 
-// String renders the range as [from,to].
-func (r DutyRange) String() string { return fmt.Sprintf("[%d,%d]", r.From, r.To) }
+// positionText names a root position: (epoch,round), or a round of an epoch a record written before it named epochs does not name.
+func positionText(epoch, round uint64) string {
+	if epoch == 0 {
+		return fmt.Sprintf("round %d", round)
+	}
+	return fmt.Sprintf("(%d,%d)", epoch, round)
+}
+
+// String renders the range as [from,to], or [(epoch,from),(epoch,to)] for positions.
+func (r DutyRange) String() string {
+	if r.FromEpoch != 0 || r.ToEpoch != 0 {
+		return fmt.Sprintf("[(%d,%d),(%d,%d)]", r.FromEpoch, r.From, r.ToEpoch, r.To)
+	}
+	return fmt.Sprintf("[%d,%d]", r.From, r.To)
+}
 
 // DutyStatus is one observer's completeness report.
 type DutyStatus struct {
@@ -71,6 +87,7 @@ type DutyStatus struct {
 
 // Duties is the per-observer completeness report at one committed position.
 type Duties struct {
+	// Epoch and Round are the committed root block's position the report was derived at.
 	Epoch, Round uint64
 	Duties       []DutyStatus
 }
@@ -240,18 +257,22 @@ type VRSource struct {
 // record log's missing pages are read into the report, never written (the store's records are the importer's verified prefix). custody may
 // be nil, and a generation that projects no source state at all reports each duty as reconstructed with the reason.
 func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, error) {
-	control, round := x.CommittedControl()
-	report := Duties{Round: round}
+	return x.dutiesAt(x.tree().Root(), custody, vr)
+}
+
+func (x *BlockStore) dutiesAt(root *ExecutedBlock, custody *CustodyFacts, vr *VRObservation) (Duties, error) {
+	// Use the block's epoch: the old epoch's suffix can reach or pass the next epoch's anchor round.
+	control, round := committedControl(root)
+	report := Duties{Epoch: root.BlockData.Epoch, Round: round}
 	if control == nil {
 		return report, nil
 	}
-	report.Epoch = control.Epoch
 	page, err := x.Records(0, RecordsBackfillBudget)
 	if err != nil {
 		return report, fmt.Errorf("reading the record log: %w", err)
 	}
 	records := RecordsDuty(control.Pos, page)
-	head, _, headKnown := x.CertifiedEVMHead(control.FrozenParent)
+	head, _, headKnown := x.certifiedEVMHead(root, control.FrozenParent)
 	if vr == nil {
 		// Without the observer's own inputs nothing beyond the committed state is established, and the VR duty says so rather than assuming
 		// an open intent's source.
@@ -278,7 +299,10 @@ func (x *BlockStore) Duties(custody *CustodyFacts, vr *VRObservation) (Duties, e
 // It reads the store's committed head, not a scanned round: a follower reports the highest verified QC, which can be ahead of the block it
 // last committed, and that round is not in its tree.
 func (x *BlockStore) CertifiedEVMHead(frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
-	committed := x.tree().Root()
+	return x.certifiedEVMHead(x.tree().Root(), frozenParent)
+}
+
+func (x *BlockStore) certifiedEVMHead(committed *ExecutedBlock, frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool) {
 	if committed == nil {
 		return stateRoot, blockHash, false
 	}
@@ -456,14 +480,19 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	// (it is work a replay can still fill), a staged backlog by the rounds it holds.
 	if obs.Gap != nil && (obs.Backfill == nil || !obs.Backfill.Complete()) {
 		status.State = DutyBackfilling
-		from := obs.Gap.Below + 1
-		if obs.Backfill != nil && obs.Backfill.Consumed >= from {
-			from = obs.Backfill.Consumed + 1
+		toEpoch, to := obs.Gap.top()
+		fromEpoch, from := obs.Gap.BelowEpoch, obs.Gap.Below+1
+		if fromEpoch == 0 {
+			fromEpoch = toEpoch
 		}
-		status.Missing = &DutyRange{From: from, To: obs.Gap.Round}
-		status.Detail += fmt.Sprintf("; rounds [%d,%d] were reached over unexecuted blocks", obs.Gap.Below, obs.Gap.Round)
-		if obs.Backfill != nil && obs.Backfill.Replayed > 0 {
-			status.Detail += fmt.Sprintf(", and the certified replay covers them through round %d", obs.Backfill.Replayed)
+		if b := obs.Backfill; b != nil && b.Consumed > 0 && !posBefore(b.ConsumedEpoch, b.Consumed, fromEpoch, from) {
+			fromEpoch, from = b.ConsumedEpoch, b.Consumed+1
+		}
+		status.Missing = &DutyRange{FromEpoch: fromEpoch, From: from, ToEpoch: toEpoch, To: to}
+		status.Detail += fmt.Sprintf("; the rounds after %s through %s were reached over unexecuted blocks", positionText(obs.Gap.BelowEpoch, obs.Gap.Below),
+			positionText(toEpoch, to))
+		if b := obs.Backfill; b != nil && b.Replayed > 0 {
+			status.Detail += fmt.Sprintf(", and the certified replay covers them through %s", positionText(b.ReplayedEpoch, b.Replayed))
 		}
 		return status
 	}
@@ -471,13 +500,13 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 		// The archive carried part of the history without a certificate for it: the observer never saw those rounds, and no committed state
 		// names what it would have seen. This is work a proved replay can still fill, so it is backfilling by range, not a refusal.
 		status.State = DutyBackfilling
-		status.Missing = &DutyRange{From: obs.ProofGap.FromRound, To: obs.ProofGap.ToRound}
+		status.Missing = &DutyRange{FromEpoch: obs.ProofGap.FromEpoch, From: obs.ProofGap.FromRound, ToEpoch: obs.ProofGap.ToEpoch, To: obs.ProofGap.ToRound}
 		status.Detail += fmt.Sprintf("; the replay of %s is not proved, so those observations were not consumed", obs.ProofGap)
 		return status
 	}
 	if obs.Backlog.Remaining > 0 {
 		status.State = DutyBackfilling
-		status.Missing = &DutyRange{From: obs.Backlog.From, To: obs.Backlog.To}
+		status.Missing = &DutyRange{FromEpoch: obs.Backlog.FromEpoch, From: obs.Backlog.From, ToEpoch: obs.Backlog.ToEpoch, To: obs.Backlog.To}
 		status.Detail += fmt.Sprintf("; %d staged observations are not consumed yet", obs.Backlog.Remaining)
 		return status
 	}
@@ -485,13 +514,17 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	// outstanding work rather than counting it as observed.
 	for _, u := range obs.Backlog.Unverified {
 		status.State = DutyBackfilling
-		status.Missing = &DutyRange{From: u.FromRound, To: u.ToRound}
+		status.Missing = &DutyRange{FromEpoch: u.FromEpoch, From: u.FromRound, ToEpoch: u.ToEpoch, To: u.ToRound}
 		status.Detail += fmt.Sprintf("; %d observations between (%d,%d) and (%d,%d) carry no per-round proof yet", u.Count, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
 		return status
 	}
 	// An old epoch's tail after its accounted sealed snapshot repeats that snapshot's shard state (the committed handoff suffix): it can
 	// neither create a publication nor hide a witness, so it is reported and does not keep the duty outstanding.
 	for _, f := range obs.Backlog.FrozenTails {
+		if f.Empty() {
+			// the next epoch's anchor round is at or below the position: the crossing left no round of the old epoch out
+			continue
+		}
 		status.Detail += fmt.Sprintf("; epoch %d's frozen tail [%d,%d] after its sealed snapshot is not replayed", f.FromEpoch, f.FromRound, f.ToRound)
 	}
 	return status

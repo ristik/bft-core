@@ -43,7 +43,7 @@ func TestDecisionWithRoundsIsOneWrite(t *testing.T) {
 	vote, msg := testVote(5, "a")
 
 	before := writeTx(t, db)
-	require.NoError(t, db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), msg, 4, 5))
+	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), msg, 4, 5)))
 	require.Equal(t, before+1, writeTx(t, db), "one transaction")
 	require.EqualValues(t, 4, db.GetHighestQcRound())
 	require.EqualValues(t, 5, db.GetHighestVotedRound())
@@ -62,7 +62,7 @@ func TestDecisionWithRoundsIsOneWrite(t *testing.T) {
 	tmo := abdrc.NewTimeoutMsg(&rctypes.Timeout{Epoch: 1, Round: 6}, "a", nil)
 	tmoMsg, err := types.Cbor.Marshal(tmo)
 	require.NoError(t, err)
-	require.NoError(t, db.RecordSignedDecisionWithRounds(DecisionTimeout, 1, 6, []byte("t6"), tmoMsg, 0, 6))
+	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionTimeout, 1, 6, []byte("t6"), tmoMsg, 0, 6)))
 	require.Equal(t, before+2, writeTx(t, db))
 	require.EqualValues(t, 4, db.GetHighestQcRound(), "a mark never goes down")
 	require.EqualValues(t, 6, db.GetHighestVotedRound())
@@ -78,7 +78,7 @@ func TestDecisionWithRoundsIsOneWrite(t *testing.T) {
 func TestWriteVoteSkipsOnlyTheRecordedDecisionThatIsTheLastVote(t *testing.T) {
 	db := openRoundsDB(t)
 	_, msg := testVote(5, "a")
-	require.NoError(t, db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), msg, 4, 5))
+	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), msg, 4, 5)))
 
 	other, _ := testVote(5, "b") // the same round, other bytes than the recorded message
 	before := writeTx(t, db)
@@ -105,12 +105,12 @@ func TestWriteVoteSkipsOnlyTheRecordedDecisionThatIsTheLastVote(t *testing.T) {
 func TestDecisionWithRoundsIsIdempotentAndExclusive(t *testing.T) {
 	db := openRoundsDB(t)
 	_, first := testVote(5, "a")
-	require.NoError(t, db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), first, 4, 5))
+	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), first, 4, 5)))
 	_, later := testVote(7, "x")
 	require.NoError(t, db.WriteVote(&abdrc.VoteMsg{VoteInfo: &rctypes.RoundInfo{Version: 1, RoundNumber: 7, Epoch: 1}, Author: "x"}))
 
 	_, second := testVote(5, "b")
-	require.NoError(t, db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), second, 4, 5))
+	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), second, 4, 5)))
 	_, recorded, err := db.SignedDecision(DecisionVote, 1, 5)
 	require.NoError(t, err)
 	require.Equal(t, first, recorded, "the message first recorded is kept")
@@ -122,13 +122,13 @@ func TestDecisionWithRoundsIsIdempotentAndExclusive(t *testing.T) {
 	require.NotEqual(t, later, lastBytes)
 
 	before := writeTx(t, db)
-	require.ErrorIs(t, db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("other"), second, 9, 9), ErrDecisionConflict)
+	require.ErrorIs(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("other"), second, 9, 9)), ErrDecisionConflict)
 	require.Equal(t, before, writeTx(t, db), "a refused statement writes nothing")
 	require.EqualValues(t, 4, db.GetHighestQcRound())
 	require.EqualValues(t, 5, db.GetHighestVotedRound())
 
-	require.ErrorIs(t, db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, nil, second, 5, 6), ErrEmptyDecision)
-	require.ErrorIs(t, db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, []byte("s6"), nil, 5, 6), ErrEmptyDecision)
+	require.ErrorIs(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, nil, second, 5, 6)), ErrEmptyDecision)
+	require.ErrorIs(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, []byte("s6"), nil, 5, 6)), ErrEmptyDecision)
 	require.Equal(t, before, writeTx(t, db))
 }
 
@@ -142,7 +142,7 @@ func TestDecisionWithRoundsFailsWhole(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db := openRoundsDB(t)
 			_, prior := testVote(3, "a")
-			require.NoError(t, db.RecordSignedDecisionWithRounds(DecisionVote, 1, 3, []byte("s3"), prior, 2, 3))
+			require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 3, []byte("s3"), prior, 2, 3)))
 			lastBefore, err := db.ReadLastVote()
 			require.NoError(t, err)
 			hqc, hvr := db.GetHighestQcRound(), db.GetHighestVotedRound()
@@ -150,7 +150,7 @@ func TestDecisionWithRoundsFailsWhole(t *testing.T) {
 			// the bucket the write reaches last is gone: the write fails there, after the earlier writes of the same transaction
 			require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.DeleteBucket(drop) }))
 			_, msg := testVote(5, "a")
-			require.Error(t, db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), msg, 4, 5))
+			require.Error(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), msg, 4, 5)))
 			d, err := db.Decision(DecisionVote, 1, 5)
 			require.NoError(t, err)
 			require.Nil(t, d, "the decision was rolled back with the failed write")
@@ -164,4 +164,41 @@ func TestDecisionWithRoundsFailsWhole(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Every record call returns the message recorded for the statement: the given one for a new decision, the first one for a statement
+// recorded before, whatever the second message carries; a different statement returns nothing.
+func TestTheRecordCallsReturnTheRecordedMessage(t *testing.T) {
+	db := openRoundsDB(t)
+	got, err := db.RecordSignedDecision(DecisionVote, 1, 5, []byte("s5"), []byte("first"))
+	require.NoError(t, err)
+	require.Equal(t, []byte("first"), got)
+	got, err = db.RecordSignedDecision(DecisionVote, 1, 5, []byte("s5"), []byte("second"))
+	require.NoError(t, err)
+	require.Equal(t, []byte("first"), got, "the same statement again returns the first message")
+	got, err = db.RecordSignedDecision(DecisionVote, 1, 5, []byte("other"), []byte("third"))
+	require.ErrorIs(t, err, ErrDecisionConflict)
+	require.Nil(t, got)
+
+	_, first := testVote(6, "a")
+	_, second := testVote(6, "b")
+	got, err = db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, []byte("s6"), first, 5, 6)
+	require.NoError(t, err)
+	require.Equal(t, first, got)
+	got, err = db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, []byte("s6"), second, 5, 6)
+	require.NoError(t, err)
+	require.Equal(t, first, got, "the one write returns the first message too")
+	last, err := db.ReadLastVote()
+	require.NoError(t, err)
+	require.Equal(t, first, mustCbor(t, last), "and keeps it as the last vote")
+	got, err = db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, []byte("other"), second, 5, 6)
+	require.ErrorIs(t, err, ErrDecisionConflict)
+	require.Nil(t, got)
+}
+
+func mustCbor(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := types.Cbor.Marshal(v)
+	require.NoError(t, err)
+	return b
 }

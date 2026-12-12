@@ -29,9 +29,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
+
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/retire"
+	evmstate "github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/root"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
@@ -143,9 +145,10 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 	rejections, err := posreject.New(posreject.Config{
 		Deployment: storage.PosDeployment{RootNetwork: dep.RootNetwork,
 			Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},
-		VR:     &pins,
-		Proofs: posreject.Proofs(posretire.RPCProofs(client)),
-		Ready:  coordinator.Presence,
+		VR:      &pins,
+		Proofs:  posreject.Proofs(posretire.RPCProofs(client)),
+		Visible: evmstate.RPCBlockVisibility(client),
+		Ready:   coordinator.Presence,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrVRHandoffCmd, err)

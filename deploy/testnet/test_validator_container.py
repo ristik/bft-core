@@ -1252,12 +1252,13 @@ class VRRecoverStage(unittest.TestCase):
     def test_the_override_is_part_of_every_compose_operation(self):
         compose = self.compose()
         with tempfile.TemporaryDirectory() as path:
-            gen = Path(path)
+            compose['name'] = 'tn-vc'
+            gen = Path(path).resolve()/'tn-vc'; gen.mkdir()
             (gen/'compose.yaml').write_text(json.dumps(compose))
             self.assertEqual(vr_recover.authority_dir(gen, handoff_ops.load_compose(gen), 4), (gen/'validator4/auth').resolve())
             services = vr_recover.recover_services(compose, 4, 2, '16Uiu2fresh', 2, 3, '/network/trust-base.json', '0x00')
             (gen/handoff_ops.RECOVER_OVERRIDE).write_text(json.dumps({'services':services}))
-            self.assertEqual(handoff_ops.compose_files(gen)[-2:], ['-f', str(gen/handoff_ops.RECOVER_OVERRIDE)])
+            self.assertEqual(handoff_ops.compose_files(gen)[-2:], ['-f', str((gen/handoff_ops.RECOVER_OVERRIDE).resolve())])
             loaded = handoff_ops.load_compose(gen)
             self.assertEqual(vr_recover.authority_dir(gen, loaded, 4), (gen/'validator4/recover-2/auth').resolve())
             self.assertEqual(vr_recover.authority_dir(gen, loaded, 3), (gen/'validator3/auth').resolve())

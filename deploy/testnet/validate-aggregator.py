@@ -18,6 +18,7 @@ import urllib.request
 
 import generate
 import operator_rpc
+from ci_images import pull_pinned_image
 
 # Canonical absent-deadline SDK request used by the pinned F8 mixed-lane probe.
 REQUEST = 'd9987684015820ffb36b55de9bfaf48b766d1f4e041a6c5d35ba23b402ea2a56a6c7692cb8f81ad998778602d9987883014101582103a19eef04b8856f50bf2d688b0d8804575115e53d2a7780da363628343f9635075820e4b183ff6b7a399983cee26e4feea85d517dede0142def5c838e593a9e6152415820c034e096d7bdf71ba759558663b5cafb7279ecb7e284443e5e6cbce0461aceeef6584154ca6b19a7dbcae7a6adc38af5c8672f81943ecaf51345436684299b4b7ac81a57db2653f32048981e37913db4749ca08d998d1fac4a52ab5579988bc2c50de90000'
@@ -35,8 +36,8 @@ MONGO_PORT = 23300
 
 
 def start_mongo(name):
-    image = generate.PINS['mongo']
-    subprocess.run(['docker','run','-d','--rm','--name',name,'-p',f'127.0.0.1:{MONGO_PORT}:27017',image,
+    image = pull_pinned_image(generate.PINS['mongo'])
+    subprocess.run(['docker','run','--pull=never','-d','--rm','--name',name,'-p',f'127.0.0.1:{MONGO_PORT}:27017',image,
                     'mongod','--replSet','rs0','--bind_ip_all'],check=True,stdout=subprocess.DEVNULL)
     initiate = "try { rs.status().ok } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'localhost:27017'}]}).ok }"
     deadline = time.monotonic()+120

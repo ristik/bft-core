@@ -8,6 +8,7 @@ import (
 	"time"
 
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -52,6 +53,8 @@ type CheckpointStatus struct {
 	Round    uint64 `json:"round"`
 	// ContiguousRound is the last round this root reached by executing every block in order. A recovery into a peer's committed head can
 	// pass over blocks the message did not carry: Round then runs ahead of ContiguousRound and RecoveryJumps counts how often it has.
+	// ContiguousEpoch is the epoch of ContiguousRound, which can be an earlier epoch than Epoch: two epochs' rounds are not ordered.
+	ContiguousEpoch uint64               `json:"contiguousEpoch,omitempty"`
 	ContiguousRound uint64               `json:"contiguousRound"`
 	RecoveryJumps   uint64               `json:"recoveryJumps"`
 	PeerQC          *drctypes.QuorumCert `json:"highestVerifiedPeerQc"`
@@ -109,9 +112,17 @@ var (
 	custodyHeadRetries   = 5
 )
 
+// checkpointDutyHead is implemented by the live store for consensus and by a fixed committed view for status.
+type checkpointDutyHead interface {
+	CommittedControl() (*handoffstate.ControlState, uint64)
+	CertifiedEVMHead(frozenParent []byte) (stateRoot, blockHash [32]byte, ok bool)
+	CommittedVRQuery() (storage.VRIntentQuery, bool, error)
+	Duties(*storage.CustodyFacts, *storage.VRObservation) (storage.Duties, error)
+}
+
 // custodyFactsAtHead returns the custody facts proven at the committed head's certified EVM state, proving them with the installed reader
 // when they are absent or stale. A failed read is not fatal here: the duty stays missing and the read is retried after the cooldown.
-func (x *ConsensusManager) custodyFactsAtHead(store *storage.BlockStore) *storage.CustodyFacts {
+func (x *ConsensusManager) custodyFactsAtHead(store checkpointDutyHead) *storage.CustodyFacts {
 	x.dutiesMu.Lock()
 	cached, prover := x.custodyFacts, x.custodyProver
 	x.dutiesMu.Unlock()
@@ -182,7 +193,7 @@ func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, stateRoot, blo
 // round, the certified EVM state, and the root facts the intent's context needs — because the real intent service refuses a query without
 // them (a nil Root is "no context", not a derivation). A root whose history does not reach that block derives nothing and the VR duty stays
 // missing. Nothing is cached: an open intent is one position, and its source is a fact of that position.
-func (x *ConsensusManager) vrSourceAtHead(store *storage.BlockStore) *storage.VRSource {
+func (x *ConsensusManager) vrSourceAtHead(store checkpointDutyHead) *storage.VRSource {
 	services := x.VRServices()
 	if services == nil || services.Intents == nil {
 		return nil
@@ -227,8 +238,12 @@ func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 }
 
 func (x *ConsensusManager) checkpointDutiesOf(store *storage.BlockStore) storage.Duties {
-	facts := x.custodyFactsAtHead(store)
-	report, err := store.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(store), Awaiting: x.vrAwaiting(), ProofGap: store.ReplayProofGap(),
+	return x.checkpointDutiesAt(store, store)
+}
+
+func (x *ConsensusManager) checkpointDutiesAt(store *storage.BlockStore, head checkpointDutyHead) storage.Duties {
+	facts := x.custodyFactsAtHead(head)
+	report, err := head.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(head), Awaiting: x.vrAwaiting(), ProofGap: store.ReplayProofGap(),
 		Backfill: store.SuffixBackfill()})
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,
@@ -321,9 +336,10 @@ func replayStatus(store *storage.BlockStore) storage.ReplayStatus {
 
 func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	store := x.blockStore()
-	epoch, committed := store.CommittedPosition()
+	view := store.CheckpointView()
+	epoch, committed := view.CommittedPosition()
 	round := committed
-	qc := store.GetHighQc()
+	qc := view.HighQC()
 	if qc == nil || qc.VoteInfo == nil || qc.VoteInfo.Epoch != epoch {
 		qc = nil
 	} else {
@@ -339,11 +355,19 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	// every round above it was executed in order. One that jumped says where its contiguous progress stopped, and the record outlives a
 	// restart. The contiguous position is the store's committed round, not the reported one: the report also names the highest verified QC,
 	// which can be a round ahead of what this root has committed.
-	contiguous, jumps := committed, uint64(0)
+	// Both are positions: the gap can start in an epoch before the committed one, at a round above the committed round.
+	contiguousEpoch, contiguous, jumps := epoch, committed, uint64(0)
 	if gap := store.CheckpointReplayGap(); gap != nil {
-		contiguous, jumps = min(gap.Below, committed), gap.Gaps
+		jumps = gap.Gaps
+		belowEpoch := gap.BelowEpoch
+		if belowEpoch == 0 {
+			belowEpoch = epoch // a record written before it named its epoch
+		}
+		if belowEpoch < epoch || belowEpoch == epoch && gap.Below < committed {
+			contiguousEpoch, contiguous = belowEpoch, gap.Below
+		}
 	}
-	voting := x.CheckpointVoting()
+	voting := x.checkpointVotingAt(store, view)
 	switch {
 	case voting != nil && voting.Voting:
 		signing = "enabled (signer custody, checkpoint voting gate open)"
@@ -351,8 +375,8 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 		signing = "follower (signer custody, voting closed: " + voting.Missing + ")"
 	}
 	return CheckpointStatus{
-		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
-		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: x.CheckpointDuties(),
+		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousEpoch: contiguousEpoch, ContiguousRound: contiguous,
+		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: x.checkpointDutiesAt(store, view),
 		Replay: replayStatus(store), Backfill: store.SuffixBackfill(), BackfillAttempt: x.backfillAttempt(), Voting: voting,
 	}
 }

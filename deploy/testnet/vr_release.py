@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Export the public validator release and authenticated sync seed of a running VR generation."""
+import compose_guard
 import argparse
 import hashlib
 import ipaddress
@@ -46,15 +47,17 @@ def copy_regular(source, name, destination):
 def stage_wallet_files(source, stage, manifest):
     for name in ('nb2-release.json', 'trust-base.bundle.cbor', 'trust-base.genesis.entryid'):
         copy_regular(source, name, stage / name)
-    profile = source / 'issuer-network.json'
-    if not (profile.exists() or profile.is_symlink()):
+    profiles = [source / name for name in ('issuer-network.json', 'issuer-network-batches.json')]
+    profiles = [profile for profile in profiles if profile.exists() or profile.is_symlink()]
+    if not profiles:
         return
-    copy_regular(source, profile.name, stage / profile.name)
-    network = json.loads((stage / profile.name).read_bytes())
-    if (network.get('schema') != 'unicity-nb2-issuer-network-v1' or network.get('realValueAuthorized') is not False or
-            network.get('executionGenesis') != manifest['genesis_hash'] or network.get('chainId') != str(manifest['chain_id']) or
-            network.get('blockProfileSha256') != digest(stage / 'b1-profile.json')):
-        raise ValueError('issuer network profile differs from this release')
+    for profile in profiles:
+        copy_regular(source, profile.name, stage / profile.name)
+        network = json.loads((stage / profile.name).read_bytes())
+        if (network.get('schema') != 'unicity-nb2-issuer-network-v1' or network.get('realValueAuthorized') is not False or
+                network.get('executionGenesis') != manifest['genesis_hash'] or network.get('chainId') != str(manifest['chain_id']) or
+                network.get('blockProfileSha256') != digest(stage / 'b1-profile.json')):
+            raise ValueError(f'{profile.name} differs from this release')
     for filename, (_, pin) in ISSUER_INITCODE_FILES.items():
         target = stage / filename
         copy_regular(source, filename, target)
@@ -138,7 +141,13 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
     protocol_pin = utb_protocol.generation_pin(net, manifest['utb'])
     utb_protocol.check_compose(compose, protocol_pin, manifest['validators'])
     transport = handoff_ops.DockerTransport(generation)
-    cmd = ['docker', 'compose', *transport.files]
+    def cmd(*args):
+        """This generation's Compose as a ready-to-run call: `(argv, env)` from compose_guard (the project pinned, the environment cleared)."""
+        return compose_guard.command(generation, *args, extra_files=handoff_ops.overrides(generation))
+
+    def checked_dc(*args):
+        argv_, child_env = cmd(*args)
+        return subprocess.check_output(argv_, stdin=subprocess.DEVNULL, text=True, env=child_env).strip()
     pin = manifest['utb']['genesis_id']
     with tempfile.TemporaryDirectory(prefix='.vr-release-', dir=out.parent) as tmp:
         stage = Path(tmp) / 'release'
@@ -167,8 +176,8 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
                     raise ValueError('Compose validator peer must have a private address')
                 root_address = f'/ip4/{address}/tcp/8000'
                 shard_address = f'/ip4/{address}/tcp/9000'
-            root = checked(*cmd, 'exec', '-T', f'root{i}', 'ubft', 'node-id', '--home', '/state').splitlines()[-1]
-            shard = checked(*cmd, 'exec', '-T', f'shard{i}', 'ubft', 'node-id', '--home', '/state').splitlines()[-1]
+            root = checked_dc('exec', '-T', f'root{i}', 'ubft', 'node-id', '--home', '/state').splitlines()[-1]
+            shard = checked_dc('exec', '-T', f'shard{i}', 'ubft', 'node-id', '--home', '/state').splitlines()[-1]
             root_peers.append(f'{root_address}/p2p/{root}\n')
             shard_peers.append(f'{shard_address}/p2p/{shard}\n')
         (stage / 'root-peers.txt').write_text(''.join(root_peers))
@@ -183,19 +192,20 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
             copy_bootstrap_seed(bootstrap_seed, stage / 'seed')
         else:
             try:
-                print(checked(*cmd, 'exec', '-T', 'shard1', 'ubft', 'seed', 'export',
+                print(checked_dc('exec', '-T', 'shard1', 'ubft', 'seed', 'export',
                     '--bundle-url', 'http://127.0.0.1:8011', '--utb-genesis-id', pin, '--archive', '/archive',
                     '--shard-status', shard_rpc, '--eth-rpc', 'http://127.0.0.1:8545', '--out', container_out))
                 with tempfile.TemporaryFile() as archive:
-                    subprocess.run([*cmd, 'exec', '-T', 'shard1', 'tar', '-C', container_out, '-cf', '-', '.'],
-                        check=True, stdout=archive, stdin=subprocess.DEVNULL)
+                    argv_, child_env = cmd('exec', '-T', 'shard1', 'tar', '-C', container_out, '-cf', '-', '.')
+                    subprocess.run(argv_, check=True, stdout=archive, stdin=subprocess.DEVNULL, env=child_env)
                     archive.seek(0)
                     with tarfile.open(fileobj=archive) as exported:
                         if any(not (file.isfile() or file.isdir()) for file in exported.getmembers()):
                             raise ValueError('seed export includes a non-regular file')
                         exported.extractall(stage / 'seed', filter='data')
             finally:
-                subprocess.run([*cmd, 'exec', '-T', 'shard1', 'rm', '-rf', '--', container_out], check=True, stdin=subprocess.DEVNULL)
+                argv_, child_env = cmd('exec', '-T', 'shard1', 'rm', '-rf', '--', container_out)
+                subprocess.run(argv_, check=True, stdin=subprocess.DEVNULL, env=child_env)
         checkpoint = json.loads((stage / 'seed/manifest.json').read_text())['checkpoint']
         if checkpoint['rootEpoch'] != 1:
             raise ValueError('the release requires an epoch-one seed; pass the verified --bootstrap-seed for later exports')

@@ -434,7 +434,7 @@ func TestVRDutyNeedsTheOpenIntentsSourceAndACompleteHistory(t *testing.T) {
 	withheld.Backlog = ReplayStatus{Unverified: []UnverifiedReplay{{FromEpoch: 1, FromRound: 41, ToEpoch: 1, ToRound: 44, Count: 4}}}
 	got = VRDuty(vr, &withheld)
 	require.Equal(t, DutyBackfilling, got.State)
-	require.Equal(t, &DutyRange{From: 41, To: 44}, got.Missing)
+	require.Equal(t, &DutyRange{FromEpoch: 1, From: 41, ToEpoch: 1, To: 44}, got.Missing)
 	require.Contains(t, got.Detail, "no per-round proof")
 
 	// A stored acknowledgement with nothing open needs none of it: the duty is about the work the observer owes now.

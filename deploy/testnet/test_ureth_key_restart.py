@@ -22,6 +22,7 @@ import tempfile
 import time
 import unittest
 
+import compose_guard
 import generate
 import ureth_key
 
@@ -46,7 +47,7 @@ class UrethKeyOnDocker(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='vt08-'))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.gen = self.tmp / 'gen'
+        self.gen = self.tmp / 'tn-ureth-key'   # the generation directory is its Compose project (compose_guard)
         (self.gen / 'network').mkdir(parents=True)
         shutil.copy(os.environ['URETH_KEY_GENESIS'], self.gen / 'network' / 'genesis.json')
         source = json.loads(Path(os.environ['URETH_KEY_COMPOSE']).read_text())['services']['ureth1']['entrypoint']
@@ -54,7 +55,7 @@ class UrethKeyOnDocker(unittest.TestCase):
         bindings, gas = profile_bindings(source)
         images = {k: os.environ['URETH_KEY_IMAGE'] for k in ('node', 'rpc', 'guard', 'signer')}
         cfg = generate.topology(self.gen, 1, {'root': ['r1'], 'evm': ['e1']}, images, 'captcha', bindings, gas)
-        self.project = 'vt08-ureth-key-' + secrets.token_hex(4)
+        self.project = 'tn-ureth-key'
         compose = {'name': self.project, 'services': {'ureth1': cfg['services']['ureth1']}, 'networks': {'validators': {'internal': True}}}
         (self.gen / 'compose.yaml').write_text(json.dumps(compose, indent=1))
         val = self.gen / 'validator1'
@@ -67,7 +68,7 @@ class UrethKeyOnDocker(unittest.TestCase):
         self.addCleanup(self.compose, 'down', '-v', '--remove-orphans')
 
     def compose(self, *args, check=True):
-        return subprocess.run(['docker', 'compose', '-f', str(self.gen / 'compose.yaml'), *args], capture_output=True, text=True, check=check)
+        return compose_guard.run(self.gen, *args, check=check)
 
     def container(self):
         return self.compose('ps', '-a', '-q', 'ureth1').stdout.strip()

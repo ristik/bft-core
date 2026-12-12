@@ -14,14 +14,19 @@ import (
 )
 
 const (
-	archiveAuditBudget = 500 * time.Millisecond
-	archiveAuditBatch  = 8
-	archiveAuditLimit  = 64 // bound local reads as well as network time
-	archiveAuditExtra  = archiveAuditBudget / 2
+	archiveAuditBudget      = 500 * time.Millisecond
+	archiveAuditRetryBudget = frontierInterval // one frontier interval for one incomplete height
+	archiveAuditBatch       = 8
+	archiveAuditLimit       = 64 // bound local reads as well as network time
+	archiveAuditExtra       = archiveAuditBudget / 2
 )
 
 func (w *FrontierWorker) runAudit(parent context.Context, replicas replicaReader) {
-	ctx, cancel := context.WithTimeout(parent, archiveAuditBudget)
+	budget := archiveAuditBudget
+	if w.auditRetryHeight != 0 {
+		budget = archiveAuditRetryBudget
+	}
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	err := w.audit(ctx, replicas, new(ReadBackCache))
 	if w.Log == nil || parent.Err() != nil {
@@ -67,8 +72,10 @@ func (w *FrontierWorker) audit(ctx context.Context, reader replicaReader, readBa
 	}
 	// Make the verified prefix durable even if the remaining checks ran out of time.
 	saveErr := w.Journal.SaveArchiveAudit(state, checked, time.Now())
-	if saveErr == nil {
-		reader.repairExtraCopies(ctx, repairs)
+	if saveErr == nil && len(repairs) != 0 {
+		backfillCtx, stop := context.WithTimeout(ctx, archiveAuditBudget)
+		defer stop()
+		reader.repairExtraCopies(backfillCtx, repairs)
 	}
 	return errors.Join(checkErr, saveErr)
 }
@@ -80,15 +87,15 @@ func (w *FrontierWorker) auditRecords(ctx context.Context, reader replicaReader,
 	down := make(map[peer.ID]bool)
 	var repairs []auditRepair
 	checked, end := state.Through, state.Through+min(state.End-state.Through, archiveAuditLimit)
+	if checked < end && checked+1 == w.auditRetryHeight {
+		// Give the incomplete height the retry budget without prefetching or starting later heights.
+		end = checked + 1
+	}
 	for checked < end {
 		if err := ctx.Err(); err != nil {
 			return checked, repairs, err
 		}
 		pageSize := int(min(end-checked, archiveAuditBatch))
-		if checked+1 == w.auditRetryHeight {
-			// An incomplete position gets the full remaining budget on its next pass.
-			pageSize = 1
-		}
 		page, err := w.Journal.LoadCoverage(ctx, w.Context, w.Limits, checked, pageSize)
 		if err != nil || len(page) == 0 {
 			return checked, repairs, err
@@ -116,7 +123,7 @@ func (w *FrontierWorker) auditRecords(ctx context.Context, reader replicaReader,
 			}
 			extra, err := reader.auditCopies(ctx, binding, r, readable, down, readBacks)
 			if err != nil {
-				return checked, repairs, fmt.Errorf("checking archive height %d: %w", r.Height, errors.Join(err, ctx.Err()))
+				return checked, repairs, fmt.Errorf("checking archive height %d: %w", r.Height, err)
 			}
 			repairs = append(repairs, extra...)
 			checked = r.Height
@@ -180,7 +187,7 @@ func (rdr replicaReader) auditCopies(ctx context.Context, binding CertifiedBindi
 		select {
 		case got = <-results:
 		case <-ctx.Done():
-			return nil, frontier.ErrUnavailable
+			return nil, ctx.Err()
 		}
 		if got.repair {
 			delete(repairing, got.id)
@@ -221,6 +228,13 @@ func (rdr replicaReader) auditCopies(ctx context.Context, binding CertifiedBindi
 		missing = missing[:0]
 	}
 	if len(held) < replicaCopies {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Stream deadlines can fire before the context timer signals this goroutine.
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return nil, context.DeadlineExceeded
+		}
 		return nil, frontier.ErrUnavailable
 	}
 	cancel()

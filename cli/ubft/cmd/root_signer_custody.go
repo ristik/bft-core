@@ -624,6 +624,15 @@ func (f *signerCustodyFlags) requireCheckpointHome() error {
 	if entry == ([32]byte{}) {
 		return errors.New("signer custody is for a checkpoint-started home")
 	}
+	// custody is committed only to a home the root will run: one whose replay format this binary wrote and whose import finished
+	if err := db.CheckReplayFormat(); err != nil {
+		return err
+	}
+	if through, unfinished, err := db.CheckpointImportPending(); err != nil {
+		return err
+	} else if unfinished {
+		return fmt.Errorf("%w (through epoch %d)", storage.ErrCheckpointImportUnfinished, through)
+	}
 	return nil
 }
 

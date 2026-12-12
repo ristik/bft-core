@@ -1,7 +1,7 @@
 name: testnet-faucet
 on:
   pull_request:
-    paths: ['deploy/testnet/faucet/**', 'deploy/testnet/evm_keys.py', 'deploy/testnet/generate.py', 'deploy/testnet/smoke-faucet.py', '.github/workflows/faucet.yml']
+    paths: ['deploy/testnet/faucet/**', 'deploy/testnet/ci_images.py', 'deploy/testnet/evm_keys.py', 'deploy/testnet/generate.py', 'deploy/testnet/smoke-faucet.py', '.github/workflows/faucet.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s deploy/testnet/faucet -v
-      - run: docker build -f deploy/testnet/faucet/Dockerfile.backend deploy/testnet/faucet -t faucet-signer:test
+      - run: python3 deploy/testnet/ci_images.py -f deploy/testnet/faucet/Dockerfile.backend -t faucet-signer:test deploy/testnet/faucet
       - run: docker run --rm --entrypoint /app/eth-faucet faucet-signer:test -version
-      - run: docker build -f deploy/testnet/faucet/Dockerfile.gateway deploy/testnet -t faucet-guard:test
+      - run: python3 deploy/testnet/ci_images.py -f deploy/testnet/faucet/Dockerfile.gateway -t faucet-guard:test deploy/testnet
       - run: python3 deploy/testnet/smoke-faucet.py faucet-guard:test

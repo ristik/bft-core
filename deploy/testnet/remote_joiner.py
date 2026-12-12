@@ -27,6 +27,7 @@ After the join this machine is one of five validators and the quorum is four: th
 Do not sleep the laptop, do not restart colima or its VM, do not `docker compose down` this project: the signing authority's EVM key exists only in
 its memory; a restart loses it, and only a new delegation (the next nonce) plus another handoff could replace it (no tool exists for that yet).
 """
+import compose_guard
 import argparse
 import base64
 import hmac
@@ -279,13 +280,27 @@ def tunnel_command(host, entity, sock_dir, mac_host='host.docker.internal'):
 
 
 class Laptop:
-    def __init__(self, home):
+    def __init__(self, home, public_project=False):
         self.home = Path(home).expanduser().resolve()
         state = self.home / 'state.json'
         if not state.is_file():
             raise Failure(f'{state} is missing: run remote_joiner.py init first')
         self.state = json.loads(state.read_text())
-        self.entity, self.project = self.state['entity'], self.state['project']
+        self.entity = self.state['entity']
+        self.generation = self.state.get('generation')
+        if not self.generation:
+            raise Failure(f'{state} names no generation: this joiner cannot derive its project (re-run init)')
+        # the project is derived from the generation and this entity, never read back from state.json (bft-core#1589 review 5): a state file that
+        # names another stack is refused instead of started
+        self.suffix = f'-joiner{self.entity}'
+        try:
+            self.project = compose_guard.derived_project(self.generation, self.suffix, public_project)
+        except compose_guard.Refused as error:
+            raise Failure(f'this joiner cannot be started: {error}') from None
+        if self.state.get('project') != self.project:
+            raise Failure(f'state.json names the project {self.state.get("project")!r}, which is not this joiner\'s {self.project!r}: refusing '
+                          'to start another stack (a public generation needs the explicit --public-project)')
+        self.public = public_project
         self.node_image, self.rpc_image = self.state['images']['node'], self.state['images']['rpc']
         self.lock = threading.Lock()
 
@@ -301,17 +316,15 @@ class Laptop:
     def vol(self, name):
         return f'{self.project}_{name}'
 
-    def files(self, *extra):
-        out = ['-f', str(self.compose_path())]
-        restore = self.home / 'compose.restore.json'
-        if restore.is_file():
-            out += ['-f', str(restore)]
-        for path in extra:
-            out += ['-f', str(path)]
-        return out
+    def extra_files(self, *extra):
+        """The restore overlay (and any the caller adds) for compose_guard.derived_argv, which always applies compose.json first."""
+        out = [self.home / 'compose.restore.json'] if (self.home / 'compose.restore.json').is_file() else []
+        return out + [Path(path) for path in extra]
 
     def dc(self, *args, extra=(), check=True, timeout=600):
-        return run(['docker', 'compose', '-p', self.project, '--project-directory', str(self.home), *self.files(*extra), *args], check=check, timeout=timeout).stdout
+        cmd, child_env = compose_guard.derived_command(self.home, self.generation, self.suffix, *args, public=self.public,
+                                                       extra_files=self.extra_files(*extra))
+        return subprocess.run(cmd, check=check, timeout=timeout, capture_output=True, text=True, env=child_env).stdout
 
     def one(self, image, args, mounts=(), user='10001:10001', network=None, input=None, entrypoint=None, check=True, text=True):
         cmd = ['docker', 'run', '--rm', '-i', '--user', user, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp', '-e', 'HOME=/tmp']
@@ -337,8 +350,9 @@ class Laptop:
         return self.one(self.node_image, [f'/v/{rel}'], [f'{self.vol(volume)}:/v:ro'], entrypoint='cat', text=False).stdout
 
     def exec(self, service, *command, check=True):
-        return run(['docker', 'compose', '-p', self.project, '--project-directory', str(self.home), *self.files(), 'exec', '-T', service, *command],
-                   stdin=subprocess.DEVNULL, check=check)
+        cmd, child_env = compose_guard.derived_command(self.home, self.generation, self.suffix, 'exec', '-T', service, *command,
+                                                       public=self.public, extra_files=self.extra_files())
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=check, env=child_env)
 
     def network(self):
         return f'{self.project}_validators'
@@ -834,7 +848,7 @@ def source_version(here=HERE):
             'digest': remote_entity.tree_digest(here)}
 
 
-def init(host, generation, home, mac_host, allow_dirty=False):
+def init(host, generation, home, mac_host, allow_dirty=False, public_project=False):
     home = Path(home).expanduser().resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     (home / 'run').mkdir(mode=0o700, exist_ok=True)
@@ -847,8 +861,12 @@ def init(host, generation, home, mac_host, allow_dirty=False):
     if entities != list(remote_entity.GENESIS_ENTITIES):
         raise Failure(f'the host generation has entities {entities}; this tool joins a fifth to the four genesis entities')
     entity = max(entities) + 1
-    project = (json.loads((home / 'state.json').read_text()).get('project') if (home / 'state.json').is_file() else None) or f'{generation}-joiner{entity}'
-    # a second identity for the same entity (after a retirement) needs its own project: state.json may name it before init
+    # the project is derived here and validated by compose_guard (the suffix is this tool's, the public opt-in is the caller's flag): a state file
+    # cannot name another stack (bft-core#1589 review 5)
+    try:
+        project = compose_guard.derived_project(generation, f'-joiner{entity}', public_project)
+    except compose_guard.Refused as error:
+        raise Failure(f'{error}') from None
     images = {'node': host_compose['services'][f'root{entities[0]}']['image'], 'rpc': host_compose['services']['rpc']['image']}
     ensure_images(host, list(images.values()))
     state_path = home / 'state.json'
@@ -863,7 +881,7 @@ def init(host, generation, home, mac_host, allow_dirty=False):
     state.setdefault('evmNodeId', '')
     state.setdefault('accounts', {})
     state_path.write_text(json.dumps(state, indent=1, sort_keys=True) + '\n')
-    lap = Laptop(home)
+    lap = Laptop(home, public_project)
 
     # volumes in the VM: private ones 0700 for uid 10001; network/ and tools/ readable
     for v in VOLUMES:
@@ -1154,6 +1172,8 @@ def main(argv=None):
                    'and the host\'s published addresses, as an external machine would (bft-core#1075); removed by `unisolate`')
     p.add_argument('--emulate-wan', type=positive_ms, metavar='MS', help='start: a netem delay of MS ms (+-10%%) on this entity\'s bridge from before its first container starts')
     p.add_argument('--home', help='this entity\'s directory on the laptop (default ~/unicity-joiner/<generation>)')
+    p.add_argument('--public-project', action='store_true', help='this entity joins the public testnet (slot 0): its Compose project carries the '
+                   'public prefix, which this flag — never a name read from state — authorizes')
     p.add_argument('--host')
     p.add_argument('--generation')
     p.add_argument('--mac-host', default='host.docker.internal', help='how a container of the docker VM reaches the Mac\'s loopback (colima: host.docker.internal)')
@@ -1175,9 +1195,9 @@ def main(argv=None):
         if a.action == 'init':
             if not (a.host and a.generation):
                 p.error('init needs --host and --generation')
-            init(a.host, a.generation, home, a.mac_host, a.allow_dirty)
+            init(a.host, a.generation, home, a.mac_host, a.allow_dirty, a.public_project)
             return 0
-        lap = Laptop(home)
+        lap = Laptop(home, a.public_project)
         if a.action == 'start':
             start(lap, a.isolate_bridge, a.emulate_wan)
         elif a.action == 'unisolate':

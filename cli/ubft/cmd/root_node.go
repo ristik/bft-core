@@ -311,6 +311,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return err
 	}
 	defer rootStore.Close()
+	// a store an older binary replayed into or started from a checkpoint never runs: there is no migration, the home is re-imported
+	if err := rootStore.CheckReplayFormat(); err != nil {
+		return fmt.Errorf("root store %s: %w", flags.PathWithDefault(flags.RootDBFile, rootDBFileName), err)
+	}
 	checkpointEntry, err := rootStore.CheckpointFollowerEntry()
 	if err != nil {
 		return err
@@ -714,7 +718,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if srvErr != nil {
 			return srvErr
 		}
-		server.Register(host)
+		server.WithLogger(log).Register(host)
 	}
 	if frontierServing {
 		stopFrontier, serveErr := serveRootFrontier(ctx, log, host, cm, shardConfs)
@@ -851,7 +855,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		mux.HandleFunc("PUT /api/v1/configurations", configurationsHandler(flags.HandoffProfile, orchestration.AddShardConfig))
 		mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler(flags.HandoffProfile, trustBaseStore.Store))
 		mux.HandleFunc("GET /api/v1/trustbases", getTrustBaseHandler(trustBaseStore, obs))
-		mux.HandleFunc("GET /api/v1/roundInfo", getRoundInfoHandler(cm.GetState, obs))
+		mux.HandleFunc("GET /api/v1/roundInfo", getRoundInfoHandler(cm.GetStatusState, obs))
 		// The duty reconstruction's report is served by every root, not only a checkpoint-started one: an incumbent's report is what a
 		// follower's is compared with, and it is derived from the same committed state on both sides.
 		mux.HandleFunc("POST /api/v1/checkpoint/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {
@@ -870,7 +874,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			if q3rt != nil {
 				mux.HandleFunc("POST /api/v1/handoff/q3-candidate", rootQ3CandidateHandler(cm))
 				mux.HandleFunc("POST /api/v1/handoff/q3-stage", rootQ3StageHandler(cm))
-				rootQ3API{Status: cm.Q3Status, SigningFault: signingFaults.Active, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetState,
+				rootQ3API{Status: cm.Q3Status, SigningFault: signingFaults.Active, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
 					Trust: func(epoch uint64) (*types.RootTrustBaseV1, error) { return trustBaseStore.GetByEpoch(epoch) },
 					ShardConfig: func(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
 						return orchestration.ShardConfigByEpoch(partition, shard, epoch)

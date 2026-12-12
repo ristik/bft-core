@@ -14,6 +14,7 @@ seconds (a catch-up burst, when sampling starts or later, is not the chain's rat
 It only reads: no key, no credential, no signing method. The faucet's budget and balance are in its /healthz body, kept as text in the sample for the operator to
 compare with the reserve; this tool does not interpret them. It measures the package where it runs, nothing about a host unless it runs on that host.
 """
+import compose_guard
 import argparse
 import collections
 import http.client
@@ -58,7 +59,7 @@ def ps_rows(text):
 
 def collect(generation, transport, now=time.time, faucet=True):
     """One sample of the running generation."""
-    compose = ['docker', 'compose', '-f', str(Path(generation) / 'compose.yaml')]
+    # the verified project, pinned with -p (compose_guard): a sampling tool must read the generation it was given, not the environment's project
     sample = {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now())), 'roots': {}, 'services': {}}
     for i in transport.entities:
         try:
@@ -67,7 +68,7 @@ def collect(generation, transport, now=time.time, faucet=True):
             sample['roots'][str(i)] = {'epoch': head['epoch'], 'round': head['round']} if head else {'status': status}
         except (handoff_ops.HandoffError, ValueError, KeyError, subprocess.SubprocessError) as error:
             sample['roots'][str(i)] = {'error': str(error)[:200]}
-    ps = subprocess.run(compose + ['ps', '-a', '--format', 'json'], text=True, capture_output=True)
+    ps = compose_guard.run(generation, 'ps', '-a', '--format', 'json', check=False)
     for row in ps_rows(ps.stdout):
         restarts, _, ident = subprocess.run(['docker', 'inspect', '--format', '{{.RestartCount}} {{.Id}}', row['ID']], text=True, capture_output=True).stdout.strip().partition(' ')
         sample['services'][row['Service']] = {'state': row.get('State'), 'health': row.get('Health') or None, 'restarts': int(restarts) if restarts.isdigit() else None}

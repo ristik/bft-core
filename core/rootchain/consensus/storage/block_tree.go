@@ -30,16 +30,25 @@ type (
 	}
 
 	BlockTree struct {
-		root        *node
-		roundToNode map[uint64]*node
-		highQc      *abdrc.QuorumCert
-		blocksDB    PersistentStore
-		cuts        cutRing                                     // control cuts of recent commits, for the shards' authenticated record feed
-		log         *slog.Logger                                // optional: set by the BlockStore that owns the tree
-		observed    *atomic.Pointer[basetypes.PartitionShardID] // the BlockStore's observed EVM shard: its certified blocks are queued at every commit (nil: none)
-		m           sync.RWMutex
+		root         *node
+		roundToNode  map[uint64]*node
+		highQc       *abdrc.QuorumCert
+		blocksDB     PersistentStore
+		cuts         cutRing                                     // control cuts of recent commits, for the shards' authenticated record feed
+		log          *slog.Logger                                // optional: set by the BlockStore that owns the tree
+		observed     *atomic.Pointer[basetypes.PartitionShardID] // the BlockStore's observed EVM shard: its certified blocks are queued at every commit (nil: none)
+		m            sync.RWMutex
+		committed    atomic.Pointer[committedSnapshot]
+		statusHighQC atomic.Pointer[abdrc.QuorumCert]
 	}
 )
+
+// A published snapshot captures the root and its message at one successful commit.
+type committedSnapshot struct {
+	root  *ExecutedBlock
+	state *rcnet.StateMsg
+	err   error
+}
 
 var (
 	ErrCommitFailed         = errors.New("commit failed")
@@ -121,12 +130,15 @@ func newBlockTreeWithRootBlock(block *ExecutedBlock, bDB PersistentStore, obs []
 func newBlockTree(block *ExecutedBlock, bDB PersistentStore) *BlockTree {
 	rootNode := newNode(block)
 
-	return &BlockTree{
+	bt := &BlockTree{
 		roundToNode: map[uint64]*node{rootNode.data.GetRound(): rootNode},
 		root:        rootNode,
 		highQc:      block.CommitQc,
 		blocksDB:    bDB,
 	}
+	bt.publishCommitted()
+	bt.statusHighQC.Store(bt.highQc)
+	return bt
 }
 
 // BlockReplayCommitter commits a root block together with the replay position, in one transaction.
@@ -250,12 +262,15 @@ func NewBlockTree(bDB PersistentStore, orchestration Orchestration, genesis Gene
 
 	// persisted pending blocks may hold LastCR copies older than the persisted root's
 	propagateLastCR(rootNode)
-	return &BlockTree{
+	bt := &BlockTree{
 		roundToNode: treeNodes,
 		root:        rootNode,
 		highQc:      hQC,
 		blocksDB:    bDB,
-	}, nil
+	}
+	bt.publishCommitted()
+	bt.statusHighQC.Store(hQC)
+	return bt, nil
 }
 
 func isEpochAnchorRoot(b *ExecutedBlock) bool {
@@ -283,6 +298,7 @@ func (bt *BlockTree) InsertQc(qc *abdrc.QuorumCert) error {
 		return fmt.Errorf("failed to persist block for round %d: %w", b.BlockData.Round, err)
 	}
 	bt.highQc = qc
+	bt.statusHighQC.Store(qc)
 	return nil
 }
 
@@ -571,6 +587,7 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 
 	bt.root = commitNode
 	propagateLastCR(commitNode)
+	bt.publishCommitted()
 	return ucs, nil
 }
 
@@ -650,10 +667,30 @@ func propagateLastCR(root *node) {
 	walk(root)
 }
 
+// CurrentState returns the last published committed state without waiting for a tree operation.
+// The message and its nested block and certificate data are read-only.
 func (bt *BlockTree) CurrentState() (*rcnet.StateMsg, error) {
-	bt.m.Lock()
-	defer bt.m.Unlock()
+	if snap := bt.committed.Load(); snap != nil {
+		return snap.state, snap.err
+	}
+	return nil, errors.New("no committed state published")
+}
 
+// recoveryState builds a live state response, including blocks added since the last commit.
+func (bt *BlockTree) recoveryState() (*rcnet.StateMsg, error) {
+	bt.m.RLock()
+	defer bt.m.RUnlock()
+	return bt.stateLocked()
+}
+
+// publishCommitted is called before the tree becomes visible or while holding bt.m, after persistence.
+func (bt *BlockTree) publishCommitted() {
+	msg, err := bt.stateLocked()
+	bt.committed.Store(&committedSnapshot{root: bt.root.data, state: msg, err: err})
+}
+
+// stateLocked requires bt.m once the tree has been published.
+func (bt *BlockTree) stateLocked() (*rcnet.StateMsg, error) {
 	pendingBlocks := bt.allUncommittedNodes()
 	pending := make([]*abdrc.BlockData, len(pendingBlocks))
 	for i, b := range pendingBlocks {
@@ -820,15 +857,6 @@ func checkpointOf(root *ExecutedBlock) (*rcnet.CommittedBlock, *basetypes.Unicit
 		CommitQc: root.CommitQc, Control: root.ShardState.Control, Leader: root.ShardState.Leader}, path, nil
 }
 
-// HandoffCheckpoint returns the canonical checkpoint of the committed handoff: the block that carried the commit record, as captured
-// when it committed, and not whatever the current committed root happens to be (a later empty block would give another, equally valid,
-// checkpoint: a different byte string for the same handoff). The tree lock keeps the current record and the stored checkpoint from
-// different handoffs from being paired.
-//
-// A root whose store retains checkpoints but holds none for this record (its commit predates the capture, or it recovered to a head PAST
-// the carrier, which is pruned everywhere) REFUSES with ErrHandoffRecord rather than serve the current root: a non-canonical copy served
-// once is retained by the bundle archive and served for good, and replicas then refuse the canonical one. The follower asks every root,
-// so another one, which did capture it, serves it. Only a store without checkpoint retention (tests) serves the current root.
 // CommittedHandoff is the handoff record the committed root holds in its committed phase, with the root's round; ok is false while the
 // root holds no committed record. It reads only the root's own control state, never the retained checkpoint: it is what tells the
 // manager that its own committed chain has ended its epoch (#1086), not the evidence of the activation.
@@ -839,17 +867,19 @@ func (bt *BlockTree) CommittedHandoff() (record handoffstate.OrderedHandoffRecor
 	return record, bt.root.data.GetRound(), ok
 }
 
+// HandoffCheckpoint serves the durable checkpoint captured by the commit that carried the handoff record.
+// Capture the record and its bytes together, so a concurrent commit cannot change the identity used to check the stored checkpoint.
 func (bt *BlockTree) HandoffCheckpoint() (*rcnet.CommittedBlock, *basetypes.UnicityTreeCertificate, handoffstate.OrderedHandoffRecord, error) {
-	bt.m.Lock()
-	defer bt.m.Unlock()
+	bt.m.RLock()
 	root := bt.root.data
 	record, ok := committedRecord(root)
 	if !ok {
+		bt.m.RUnlock()
 		return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrNoHandoffCheckpoint
 	}
-	// An installed epoch anchor is a synthetic root without a commit certificate (the install clears it): the stored canonical checkpoint is
-	// still the handoff's, and is what a root serves after its own install restart. Only the fallback below needs the root's certificate.
 	if store, ok := bt.blocksDB.(handoffCheckpointStore); ok {
+		recordBytes := bytes.Clone(root.ShardState.Control.RecordBytes)
+		bt.m.RUnlock()
 		raw, err := store.HandoffCheckpoint(record.Epoch + 1)
 		if err != nil {
 			return nil, nil, handoffstate.OrderedHandoffRecord{}, err
@@ -860,16 +890,15 @@ func (bt *BlockTree) HandoffCheckpoint() (*rcnet.CommittedBlock, *basetypes.Unic
 				stored.Block.CommitQc == nil {
 				return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrHandoffRecord
 			}
-			if !bytes.Equal(stored.Block.Control.RecordBytes, root.ShardState.Control.RecordBytes) {
+			if !bytes.Equal(stored.Block.Control.RecordBytes, recordBytes) {
 				return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrHandoffRecord
 			}
 			return stored.Block, stored.Path, record, nil
 		}
 		return nil, nil, handoffstate.OrderedHandoffRecord{}, fmt.Errorf("%w: this root holds no canonical checkpoint for the handoff into epoch %d", ErrNoHandoffCheckpoint, record.Epoch+1)
 	}
-	if root.CommitQc == nil {
-		return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrHandoffRecord
-	}
+	// In-memory stores without checkpoint retention still build the fallback from the live root.
+	defer bt.m.RUnlock()
 	head, path, err := checkpointOf(root)
 	if err != nil {
 		return nil, nil, handoffstate.OrderedHandoffRecord{}, err

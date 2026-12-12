@@ -353,7 +353,7 @@ func TestARootDoesNotStartUnderTheOtherEndorsementRule(t *testing.T) {
 			r.mustOpen(true)
 			t.Cleanup(r.close)
 			require.LessOrEqual(t, r.manager.blockStore().GetHighQc().GetRound(), uint64(drctypes.GenesisRootRound), "premise: the high certificate is still the genesis one")
-			require.NoError(t, r.db.RecordSignedDecision(storage.DecisionVote, 1, 2, []byte{1}, []byte{2}))
+			require.NoError(t, errOf(r.db.RecordSignedDecision(storage.DecisionVote, 1, 2, []byte{1}, []byte{2})))
 			r.close()
 
 			r.f = rules[1]

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -73,6 +74,7 @@ type Host interface {
 // Server answers bundle requests, a bounded number at a time.
 type Server struct {
 	provider Provider
+	log      *slog.Logger
 	slots    chan struct{}
 	mu       sync.Mutex
 	perPeer  map[peer.ID]int
@@ -91,6 +93,15 @@ func NewServer(provider Provider) (*Server, error) {
 		return nil, errors.New("q3delivery: missing provider")
 	}
 	return &Server{provider: provider, slots: make(chan struct{}, maxConcurrent), perPeer: map[peer.ID]int{}, buckets: map[peer.ID]*bucket{}, now: time.Now}, nil
+}
+
+// WithLogger reports why a request could not be served: without it the refusal reaches the requester as one constant string
+// and the reason is lost (ristik/bft-core#1611).
+func (s *Server) WithLogger(log *slog.Logger) *Server {
+	if log != nil {
+		s.log = log
+	}
+	return s
 }
 
 // Register installs the stream handler on host.
@@ -172,7 +183,7 @@ func (s *Server) handle(stream libp2pnetwork.Stream) {
 	_ = stream.SetWriteDeadline(time.Now().Add(requestDeadline))
 	ctx, cancel := context.WithTimeout(context.Background(), requestDeadline)
 	defer cancel()
-	if err := s.Serve(ctx, stream); err != nil {
+	if err := s.serveFor(ctx, stream, id); err != nil {
 		_ = stream.Reset()
 		return
 	}
@@ -181,6 +192,12 @@ func (s *Server) handle(stream libp2pnetwork.Stream) {
 
 // Serve handles exactly one bounded request and response.
 func (s *Server) Serve(ctx context.Context, rw io.ReadWriter) error {
+	return s.serveFor(ctx, rw, "")
+}
+
+// serveFor is Serve for a known requester, which every refusal names in the log: whether this root cannot serve an epoch yet or
+// never will is only known on this side, and the requester is told the same constant answer either way.
+func (s *Server) serveFor(ctx context.Context, rw io.ReadWriter, requester peer.ID) error {
 	var req request
 	if err := readFrame(rw, &req, maxRequestBytes); err != nil {
 		return err
@@ -190,16 +207,28 @@ func (s *Server) Serve(ctx context.Context, rw io.ReadWriter) error {
 	}
 	bundle, err := s.provider.Q3Bundle(ctx, req.Epoch)
 	if err != nil {
+		s.refuse(ctx, "no activation bundle of the epoch to serve", requester, req.Epoch, err)
 		return writeFrame(rw, response{Error: "activation unavailable"}, maxResponseBytes)
 	}
 	raw, err := q3active.EncodeBundle(bundle)
 	if err != nil {
+		s.refuse(ctx, "the activation bundle of the epoch does not encode", requester, req.Epoch, err)
 		return writeFrame(rw, response{Error: "activation unavailable"}, maxResponseBytes)
 	}
 	if epoch, err := bundleEpoch(raw); err != nil || epoch != req.Epoch {
+		s.refuse(ctx, "the activation bundle is of another epoch", requester, req.Epoch, errors.Join(err, fmt.Errorf("bundle epoch %d", epoch)))
 		return writeFrame(rw, response{Error: "activation epoch mismatch"}, maxResponseBytes)
 	}
 	return writeFrame(rw, response{Bundle: raw}, maxResponseBytes)
+}
+
+// refuse reports a request this root cannot answer. The requester still gets the protocol's constant refusal: parity of the answer
+// must not depend on the local detail.
+func (s *Server) refuse(ctx context.Context, what string, requester peer.ID, epoch uint64, err error) {
+	if s.log == nil {
+		return
+	}
+	s.log.WarnContext(ctx, what, "epoch", epoch, "requester", requester.String(), "error", err)
 }
 
 // Request fetches the activation bundle of the successor epoch from one root. The result is evidence only: it is as untrusted as any

@@ -142,6 +142,18 @@ sleep 60 & wait $!' >"$tmp/launch/lane.sh"; make_block; rm -f "$log"
   rm -rf "$locks"
   # release by the token alone (no slot, no LANE_SLOT) finds the claim
   a=$(LANE_LOCK_DIR="$locks" "$ls_" acquire --owner o --token tt 2>/dev/null); LANE_LOCK_DIR="$locks" env -u LANE_SLOT "$ls_" release --owner o --token tt >/dev/null 2>&1 && [ "$(nlocks)" = 0 ] && pass "release with only the token finds the claim's slot" || fail "release by token alone"
+  # an explicit slot is the target: an inherited token (of another slot's claim) neither redirects it nor is accepted for it, and --force keeps the
+  # slot the caller named (bft-core#1589 review 3: a token lookup used to rewrite an explicit release, forced ones included)
+  L=$LANE_LOCK_DIR
+  rm -rf "$L"; mkdir -p "$L"
+  # slots 1 and 2: slot 3's ports fall in this host's ephemeral range and are refused before the lock is taken
+  a1=$(OWN=o acq --slot 1 --token u1); a2=$(OWN=o acq --slot 2 --token u2)
+  [ "${a1%% *}" = 1 ] && [ "${a2%% *}" = 2 ] || fail "the two claims of the explicit-release cases were not acquired: '$a1' '$a2'"
+  OWN=o LANE_SLOT_TOKEN=u2 rel 1 && fail "an inherited token released an explicit slot without its own token" || pass "an inherited token does not stand in for the named slot's token"
+  [ -f "$L/slot-1.txt" ] && [ -f "$L/slot-2.txt" ] && pass "the explicit release left both claims" || fail "explicit release with a foreign token: slot-1=$([ -f "$L/slot-1.txt" ] && echo held) slot-2=$([ -f "$L/slot-2.txt" ] && echo held)"
+  OWN=o LANE_SLOT_TOKEN=u2 rel 1 --force && [ ! -f "$L/slot-1.txt" ] && [ -f "$L/slot-2.txt" ] && pass "a forced release releases the slot it names, not the slot an inherited token names" || fail "forced release of slot 1 (inherited LANE_SLOT_TOKEN=u2): slot-1=$([ -f "$L/slot-1.txt" ] && echo held) slot-2=$([ -f "$L/slot-2.txt" ] && echo held)"
+  OWN=o rel 2 --token u2
+  [ ! -f "$L/slot-1.txt" ] && [ ! -f "$L/slot-2.txt" ] && pass "both explicit releases removed their own claims" || fail "explicit releases left claims behind"
   # an acquire killed between writing its claim and publishing it leaves no claim (at most a temp file); the lock is free at once, the next acquire works and cleans up
   rm -rf "$locks"
   ( LANE_LOCK_DIR="$locks" LANE_SLOT_TEST_STALL=20 "$ls_" acquire --slot 1 --owner z --token zz >/dev/null 2>&1 ) & ap=$!

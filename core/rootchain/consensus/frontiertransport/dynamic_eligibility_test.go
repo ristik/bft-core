@@ -34,9 +34,10 @@ func ask(t *testing.T, server *Server, from peer.ID) bool {
 	t.Helper()
 	a, b := net.Pipe()
 	defer a.Close()
+	// The server can close its end immediately when it refuses a peer.
+	require.NoError(t, a.SetDeadline(time.Now().Add(2*time.Second)))
 	done := make(chan struct{})
 	go func() { defer close(done); server.ServeFrontier(from, &pipeStream{b}) }()
-	require.NoError(t, a.SetDeadline(time.Now().Add(2*time.Second)))
 	served := false
 	if err := writeFrame(a, testFrontierRequest(t), MaxRequestBytes); err == nil {
 		response, err := readFrame(a, MaxResponseBytes)
