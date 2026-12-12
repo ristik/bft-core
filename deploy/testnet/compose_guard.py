@@ -152,12 +152,21 @@ def plain_argv(directory, *args, project=None, files=None, file=None, public=Fal
     return out + [str(a) for a in args]
 
 
+def call_for(kwargs):
+    """subprocess.run's arguments: bounded, non-interactive, with the Compose environment cleared. A caller that passes its own `stdout`/`stderr`
+    (to merge them, or to write to a file) gets those instead of `capture_output`: subprocess refuses the two together."""
+    call = {'check': True, 'timeout': 600, 'capture_output': True, 'text': True, 'stdin': subprocess.DEVNULL, 'env': env()}
+    explicit = 'stdout' in kwargs or 'stderr' in kwargs
+    call.update(kwargs)
+    if explicit and 'capture_output' not in kwargs:
+        call.pop('capture_output', None)
+    return call
+
+
 def plain_run(directory, *args, **kwargs):
     """plain_argv with subprocess.run's defaults: a bounded, non-interactive call with the Compose environment cleared."""
     control = {k: kwargs.pop(k) for k in ('project', 'files', 'file', 'public') if k in kwargs}
-    call = {'check': True, 'timeout': 600, 'capture_output': True, 'text': True, 'stdin': subprocess.DEVNULL, 'env': env()}
-    call.update(kwargs)
-    return subprocess.run(plain_argv(directory, *args, **control), **call)
+    return subprocess.run(plain_argv(directory, *args, **control), **call_for(kwargs))
 
 
 def env():
@@ -169,14 +178,14 @@ def run(gen, *args, **kwargs):
     """Run `docker compose` for a generation. Arguments go to subprocess.run; `public`, `root_dir`, `require_root`, `extra_files`, `compose`
     and `directory` select the project (see argv)."""
     control = {k: kwargs.pop(k) for k in ('public', 'root_dir', 'require_root', 'extra_files', 'compose', 'directory') if k in kwargs}
-    call = {'check': True, 'timeout': 600, 'capture_output': True, 'text': True, 'stdin': subprocess.DEVNULL, 'env': env()}
-    call.update(kwargs)
-    return subprocess.run(argv(gen, *args, **control), **call)
+    return subprocess.run(argv(gen, *args, **control), **call_for(kwargs))
 
 
 def output(gen, *args, **kwargs):
-    """`docker compose` with its stdout, checked."""
+    """`docker compose` with its stdout, checked. A caller that merges stderr into stdout (`stderr=subprocess.STDOUT`) still gets the text."""
     kwargs.setdefault('check', True)
+    if 'stderr' in kwargs and 'stdout' not in kwargs:
+        kwargs['stdout'] = subprocess.PIPE
     return run(gen, *args, **kwargs).stdout
 
 
@@ -188,6 +197,8 @@ def exec_(gen, service, command, **kwargs):
 
 def exec_output(gen, service, command, **kwargs):
     kwargs.setdefault('check', True)
+    if 'stderr' in kwargs and 'stdout' not in kwargs:
+        kwargs['stdout'] = subprocess.PIPE
     return exec_(gen, service, command, **kwargs).stdout
 
 

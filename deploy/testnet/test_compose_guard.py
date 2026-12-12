@@ -278,6 +278,41 @@ class TheGuardItself(unittest.TestCase):
                 compose_guard.project_of(outside, root_dir=root, require_root=True)
             self.assertEqual(compose_guard.project_of(outside, root_dir=root), 'tn-cp-live-3')
 
+    def test_the_helper_takes_capture_output_or_explicit_streams_never_both(self):
+        # subprocess refuses `capture_output=True` together with `stdout=`/`stderr=`: a caller that supplies its own streams gets those, a
+        # caller that supplies none gets the capture (preflight ran into the ValueError on generate.py's merged `exec` output)
+        import subprocess
+        import tempfile
+        import compose_guard
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d, 'tn-cp-live-1')
+            seen = []
+            def record(*args, **kwargs):
+                seen.append(kwargs)
+                return subprocess.CompletedProcess(args, 0, stdout='out', stderr='')
+            with unittest.mock.patch.object(compose_guard.subprocess, 'run', side_effect=record):
+                compose_guard.run(gen, 'ps')
+                compose_guard.run(gen, 'ps', stderr=subprocess.STDOUT)
+                compose_guard.run(gen, 'ps', stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                compose_guard.run(gen, 'ps', capture_output=False)
+                compose_guard.plain_run(d, 'ps', project='tn-cp-live-1', file=gen / 'compose.yaml')
+                compose_guard.plain_run(d, 'ps', project='tn-cp-live-1', file=gen / 'compose.yaml', stdout=subprocess.PIPE)
+                # the merging callers still read the text: a merged stderr is captured as stdout
+                self.assertEqual(compose_guard.output(gen, 'ps', stderr=subprocess.STDOUT), 'out')
+                self.assertEqual(compose_guard.exec_output(gen, 'authority1', ('ubft', 'signing-authority', 'node-info'),
+                                                          stderr=subprocess.STDOUT), 'out')
+            self.assertTrue(seen[0]['capture_output'], 'no streams from the caller: the helper captures')
+            self.assertNotIn('capture_output', seen[1])              # stderr=STDOUT, no capture_output
+            self.assertEqual(seen[1]['stderr'], subprocess.STDOUT)
+            self.assertNotIn('capture_output', seen[2])
+            self.assertFalse(seen[3]['capture_output'])              # an explicit capture_output is honoured
+            self.assertTrue(seen[4]['capture_output'])
+            self.assertNotIn('capture_output', seen[5])
+            self.assertEqual(seen[6]['stdout'], subprocess.PIPE)     # output() gives a merging caller its text
+            self.assertNotIn('capture_output', seen[6])
+            self.assertEqual(seen[7]['stdout'], subprocess.PIPE)
+            self.assertEqual(seen[7]['stderr'], subprocess.STDOUT)
+
     def test_the_child_environment_cannot_select_a_project_or_a_file(self):
         import os
         import compose_guard
