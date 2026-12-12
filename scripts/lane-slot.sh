@@ -105,9 +105,6 @@ case "$cmd" in
       if [ "$owner" != "$rowner" ] || [ -z "$token" ] || [ "$held" != "$token" ]; then
         echo "slot $slot is held by '$owner' under another claim (release needs the claim's --owner and --token); use --force after checking its processes" >&2; exit 1
       fi
-    elif [ -n "$token" ] && [ -n "$held" ] && [ "$held" != "$token" ]; then
-      # a forced release still names who is releasing: a token of another slot's claim is a mistyped target, not an override
-      echo "release: --force of slot $slot, but --token is the claim of another slot (slot $slot is held under a different token)" >&2; exit 1
     fi
     rm -f "$f"; echo "released slot $slot" ;;
   status)

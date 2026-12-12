@@ -151,8 +151,7 @@ sleep 60 & wait $!' >"$tmp/launch/lane.sh"; make_block; rm -f "$log"
   [ "${a1%% *}" = 1 ] && [ "${a2%% *}" = 2 ] || fail "the two claims of the explicit-release cases were not acquired: '$a1' '$a2'"
   OWN=o LANE_SLOT_TOKEN=u2 rel 1 && fail "an inherited token released an explicit slot without its own token" || pass "an inherited token does not stand in for the named slot's token"
   [ -f "$L/slot-1.txt" ] && [ -f "$L/slot-2.txt" ] && pass "the explicit release left both claims" || fail "explicit release with a foreign token: slot-1=$([ -f "$L/slot-1.txt" ] && echo held) slot-2=$([ -f "$L/slot-2.txt" ] && echo held)"
-  OWN=o LANE_SLOT_TOKEN=u2 rel 1 --token u2 --force && fail "a forced release with another slot's token was accepted" || pass "a forced release with another slot's token is refused"
-  OWN=o LANE_SLOT_TOKEN=u2 rel 1 --force && [ ! -f "$L/slot-1.txt" ] && [ -f "$L/slot-2.txt" ] && pass "a forced release releases the slot it names, not the one an inherited token names" || fail "forced release of slot 1 (inherited LANE_SLOT_TOKEN=u2): slot-1=$([ -f "$L/slot-1.txt" ] && echo held) slot-2=$([ -f "$L/slot-2.txt" ] && echo held)"
+  OWN=o LANE_SLOT_TOKEN=u2 rel 1 --force && [ ! -f "$L/slot-1.txt" ] && [ -f "$L/slot-2.txt" ] && pass "a forced release releases the slot it names, not the slot an inherited token names" || fail "forced release of slot 1 (inherited LANE_SLOT_TOKEN=u2): slot-1=$([ -f "$L/slot-1.txt" ] && echo held) slot-2=$([ -f "$L/slot-2.txt" ] && echo held)"
   OWN=o rel 2 --token u2
   [ ! -f "$L/slot-1.txt" ] && [ ! -f "$L/slot-2.txt" ] && pass "both explicit releases removed their own claims" || fail "explicit releases left claims behind"
   # an acquire killed between writing its claim and publishing it leaves no claim (at most a temp file); the lock is free at once, the next acquire works and cleans up
