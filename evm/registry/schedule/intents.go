@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
@@ -41,6 +42,9 @@ type Intents struct {
 	// Fetch reads VR's open output at a certified EVM block the cache does not hold (a HandoffView judged over an executed, uncommitted
 	// parent): verified against the state root, then cached. Nil leaves an uncached state unavailable.
 	Fetch func(blockHash, stateRoot [32]byte) (*vrhandoff.Output, error)
+	// PublicationWitness retrieves the output record for a particular result at the certified EVM head.
+	PublicationWitness func(blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error)
+	publication        atomic.Pointer[publicationCommitment]
 	// MissingSource is told that a derivation lacked the source of a result this root never observed (it joined or restarted after R's
 	// publication): the node asks its peers for it (FetchSource), never blocking the derivation. Nil leaves it unavailable.
 	MissingSource func(r vrword.Word)
@@ -54,10 +58,14 @@ func (p *Intents) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, error
 	return d.VRIntent, true, nil
 }
 
-// VerifiedPublication reads the observer's durable first publication, independently of whether that result is still open or a new
-// attempt can be derived. Sources records completed observations and sources established by the incumbent fetch protocol.
-func (p *Intents) VerifiedPublication(result [32]byte) (storage.VRSource, bool) {
-	if p.Sources == nil || result == ([32]byte{}) {
+type publicationCommitment struct {
+	result, stateRoot, commit [32]byte
+}
+
+// VerifiedPublication compares the observer's durable first publication with the pinned registry's output for that result at
+// the certified EVM head. The lookup works for retained outputs even when no new intent is derivable.
+func (p *Intents) VerifiedPublication(result, stateRoot, blockHash [32]byte) (storage.VRSource, bool) {
+	if p.Sources == nil || result == ([32]byte{}) || stateRoot == ([32]byte{}) || blockHash == ([32]byte{}) {
 		return storage.VRSource{}, false
 	}
 	source, found := p.Sources.Get(result)
@@ -72,8 +80,42 @@ func (p *Intents) VerifiedPublication(result [32]byte) (storage.VRSource, bool) 
 		len(source.OutputCommit) != 32 || [32]byte(source.OutputCommit) == ([32]byte{}) {
 		return storage.VRSource{}, false
 	}
-	return storage.VRSource{Result: [32]byte(source.ResultID), AnchorRound: source.CertRootRound}, true
+	commit, ok := p.certifiedPublicationCommitment(result, stateRoot, blockHash)
+	if !ok || !bytes.Equal(source.OutputCommit, commit[:]) {
+		return storage.VRSource{}, false
+	}
+	return storage.VRSource{Result: result, AnchorRound: source.CertRootRound}, true
 }
+
+func (p *Intents) certifiedPublicationCommitment(result, stateRoot, blockHash [32]byte) ([32]byte, bool) {
+	if held := p.publication.Load(); held != nil && held.result == result && held.stateRoot == stateRoot {
+		return held.commit, true
+	}
+	if p.PublicationWitness == nil {
+		return [32]byte{}, false
+	}
+	raw, err := p.PublicationWitness(blockHash, stateRoot, result)
+	if err != nil {
+		return [32]byte{}, false
+	}
+	proof, err := vrstate.VerifyOutput(raw, stateRoot, p.Pins, result)
+	if err != nil || proof.Network != p.Pins.NetworkWord || proof.Output.OutputCommit == ([32]byte{}) {
+		return [32]byte{}, false
+	}
+	commit := proof.Output.OutputCommit
+	p.publication.Store(&publicationCommitment{result: result, stateRoot: stateRoot, commit: commit})
+	return commit, true
+}
+
+// AwaitingResults reports the observer's durable publications awaiting header resolution.
+func (p *Intents) AwaitingResults() [][32]byte {
+	return p.Sources.AwaitingResults()
+}
+
+var (
+	_ storage.VRPublications = (*Intents)(nil)
+	_ storage.VRAwaiting     = (*Intents)(nil)
+)
 
 // Derived is everything one derivation yields: the executor's view (digest, anchor and, for a Freeze, the body and trust base), the intent
 // itself, and the context a successor body of it is derived over.
