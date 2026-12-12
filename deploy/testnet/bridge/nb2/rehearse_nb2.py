@@ -46,6 +46,7 @@ PoS sequence's first invocation (deploy,fund,pos-deposit) keeps them, and its la
                 PoS lane only, after the second handoff: the public JS, Rust and Java SDKs' trust-base sessions against the roots' served history
                 (sdk_clients.py; needs --ubft, the offline verifier of that history)
 """
+import compose_guard
 import argparse
 import json
 import os
@@ -256,8 +257,7 @@ class NB2Rehearsal(SdkClients, Rehearsal):
                 'r=u.Request(sys.argv[1],b,{"Content-Type":"application/json"});'
                 'print(u.urlopen(r,timeout=60).read().decode())')
         body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': list(params)})
-        out = subprocess.run(['docker', 'compose', *self.compose_args(), 'exec', '-T', 'rpc', 'python3', '-c', code, f'http://ureth{i}:8545'], input=body, text=True,
-                             capture_output=True, check=True)
+        out = compose_guard.exec_(self.gen, 'rpc', ('python3', '-c', code, f'http://ureth{i}:8545'), input=body, check=True)
         return json.loads(out.stdout)
 
     def compose_args(self):

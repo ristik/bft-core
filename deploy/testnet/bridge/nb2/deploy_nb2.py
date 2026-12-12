@@ -6,6 +6,7 @@ bft-core#1287). The release is written only after
 readback of the five contracts and the native seal registry. Publish the release
 and its trust files together through the authenticated operator channel.
 """
+import compose_guard
 import argparse
 import fcntl
 import hashlib
@@ -23,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
 from deploy_bridge import image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
-from handoff_ops import compose_files   # noqa: E402
+from handoff_ops import compose_files, overrides   # noqa: E402
 import release_nb2   # noqa: E402
 from release_nb2 import seal_spacing   # noqa: E402
 import bridge_receipts   # noqa: E402  (deploy/testnet: the bridge-receipt rule's genesis pieces, bft-core#1355)
@@ -63,8 +64,7 @@ def execution_rpc(gen, name, service, *, vr_pos):
         return ExecutionRPC(f'http://{name}:8545')
 
     def running_container(service_name):
-        cid = subprocess.check_output(['docker', 'compose', *compose_files(gen), 'ps', '--status', 'running', '-q', service_name],
-                                      text=True).strip()
+        cid = compose_guard.output(gen, 'ps', '--status', 'running', '-q', service_name, extra_files=overrides(gen)).strip()
         if not re.fullmatch(r'[0-9a-f]{64}', cid):
             raise SystemExit(f'{service_name} must have exactly one running container in this generation')
         return cid

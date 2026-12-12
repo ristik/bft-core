@@ -503,7 +503,7 @@ class PrivateRun(unittest.TestCase):
                 files = handoff_ops.compose_files(gen)
             # -p wins over COMPOSE_PROJECT_NAME in every docker compose call built from these arguments
             self.assertEqual(files[:2], ['-p', 'tn-cp-live-1'])
-            self.assertEqual(files[2:4], ['-f', str(gen / 'compose.yaml')])
+            self.assertEqual(files[2:4], ['-f', str((gen / 'compose.yaml').resolve())])
 
     def test_an_override_file_keeps_the_pinned_project(self):
         import tempfile
@@ -567,9 +567,32 @@ class GenerationGateway(unittest.TestCase):
             with mock.patch.dict('os.environ', {'TN_PUBLIC_RPC': 'http://127.0.0.1:9545/'}):   # the same gateway, however spelled
                 self.assertEqual(checkpoint_live_gate.require_private_gateway(gen), '127.0.0.1:9545')
 
+    def test_the_cli_instance_gets_the_gateway_not_an_imported_copy(self):
+        # the CLI runs rehearse.py as __main__: `import rehearse; rehearse.PUBLIC_RPC = ...` never reaches that instance, so the gateway is bound to
+        # the instance the stage is dispatched to as well
+        import rehearse, tempfile
+        class Instance:
+            rpc_host = '127.0.0.1:8545'
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.compose(d, [9545])
+            with mock.patch.dict('os.environ', {}, clear=True):
+                checkpoint_live_gate.require_private_gateway(gen, Instance)
+        self.assertEqual(Instance.rpc_host, '127.0.0.1:9545')
+
+    def test_the_rehearsal_binds_its_generation_s_gateway_at_construction(self):
+        # an `up` stage runs before the first checkpoint-live stage: the instance's own gateway must be the generation's from construction on
+        import rehearse, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.compose(d, [9545])
+            (gen / 'manifest.json').write_text('{"validators": 4, "utb": {}}')
+            r = object.__new__(rehearse.Rehearsal)
+            r.gen = gen
+            self.assertEqual(r.published_gateway(), '127.0.0.1:9545')
+            self.assertEqual(rehearse.Rehearsal.rpc.__defaults__, (None,))   # the host is read at call time, never bound at import
+
     def test_the_stage_guard_derives_the_gateway_before_a_container(self):
         source = (HERE / 'checkpoint_live_gate.py').read_text()
-        self.assertLess(source.index('self.gateway = require_private_gateway(self.gen)'),
+        self.assertLess(source.index('self.gateway = require_private_gateway(self.gen, r)'),
                         source.index("def require_allowlisted"), 'the gateway is checked in __init__, before any stage runs a container')
         # cp-fresh-identity prepares a validator (joiner.prepare) before its first expectation: the guard runs ahead of it
         body = source[source.index('def cp_fresh_identity'):]
@@ -596,6 +619,16 @@ class TwinAndLateSeat(unittest.TestCase):
         self.assertLess(body.index('operator listener answers'), body.index('baseline, _ = self.chain_position()'))
         self.assertNotIn('reads >= 5', body)   # an early fault is not a failed read count
 
+    def test_both_instances_are_checked_and_the_progress_is_measured_inside_the_interval(self):
+        source = (HERE / 'checkpoint_live_gate.py').read_text()
+        body = source[source.index('def twin(self):'):source.index('def gate_off(self):')]
+        loop = body[body.index('while time.monotonic() < deadline:'):body.index(self.ANCHOR)]
+        self.assertIn("self.running('replacement') is not True", loop)   # the original is checked, not only the copy
+        self.assertIn('progress = (baseline, position)', body)            # the progress of the interval, not a probe after it
+        self.assertNotIn('self.wait_progress()', body)
+
+    ANCHOR = "self.custody_status('/w/home')"
+
     def test_a_hung_inspection_is_a_sample_and_is_reported(self):
         import subprocess, tempfile
         g = gate(tempfile.mkdtemp())
@@ -616,6 +649,14 @@ class TwinAndLateSeat(unittest.TestCase):
         g.stayed_stopped('through both rotations', samples, after=now + 60)   # the last sample is before the rotation
         self.assertTrue(g.r.failures)
         self.assertIn('after the second rotation', g.r.failures[-1][1])
+
+    def test_the_late_seat_records_a_final_sample_after_the_second_rotation(self):
+        source = (HERE / 'checkpoint_live_gate.py').read_text()
+        body = source[source.index('def late_seat(self):'):source.index('def activation_crash(self):')]
+        self.assertIn("final_at, final = time.time(), self.running('replacement')", body)
+        self.assertIn("r.expect(final is False, 'the seat is still stopped after the second rotation'", body)
+        # the sampler's last sample is not required to be later than the rotation: it normally predates it, and requiring it failed healthy runs
+        self.assertNotIn('after=rotated_at', body)
 
     def test_a_running_or_unreadable_sample_fails(self):
         import time, tempfile
@@ -639,6 +680,27 @@ class GateOffAndFirstJump(unittest.TestCase):
         old = {(8, 900 + n) for n in range(10)}
         self.assertLess(len(checkpoint_live_gate.advancing_at_or_beyond(old, (9, 480))), checkpoint_live_gate.GATE_OFF_MIN_READS)
 
+    def test_the_shard_conf_loop_is_bounded_per_epoch_and_resets_its_bytes(self):
+        source = (HERE / 'checkpoint_live_gate.py').read_text()
+        body = source[source.index('confs = 0'):source.index("r.expect(confs >= 1")]
+        self.assertIn('content, deadline = None, time.monotonic() + ENVELOPE_SECONDS', body)   # a deadline per epoch, not one shared
+        self.assertIn('if content is None or not content:', body)   # a failed fetch writes nothing under the next epoch's name
+        self.assertLess(body.index('content, deadline = None'), body.index('write_bytes(content)'))
+
+    def test_a_status_timeout_is_a_failed_read_not_the_end_of_the_wait(self):
+        import subprocess, tempfile
+        g = gate(tempfile.mkdtemp())
+        calls = []
+        def status(port):
+            calls.append(1)
+            if len(calls) < 3:
+                raise subprocess.TimeoutExpired('curl', 5)
+            return {'voting': {'voting': True, 'missing': None}}
+        with mock.patch.object(g, 'checkpoint_status', side_effect=status):
+            g.r = ReferenceVotes.Strict()
+            self.assertTrue(g.wait_voting(5)['voting']['voting'])
+        self.assertEqual(len(calls), 3)
+
     def test_the_loop_counts_what_it_read_at_or_beyond_the_switch(self):
         source = (HERE / 'checkpoint_live_gate.py').read_text()
         body = source[source.index('def gate_off(self):'):source.index('def equivocations(self, since):')]
@@ -648,7 +710,17 @@ class GateOffAndFirstJump(unittest.TestCase):
     def test_a_status_that_reached_the_baseline_round_verifies_no_jump(self):
         self.assertFalse(checkpoint_live_gate.jump_shape_verified({'round': 495, 'contiguousRound': 444}))
         self.assertFalse(checkpoint_live_gate.jump_shape_verified(None))
-        self.assertTrue(checkpoint_live_gate.jump_shape_verified({'round': 911, 'recoveryJumps': 2}))
+        # a status already reporting two jumps means the first install was missed: the shape is not verified
+        self.assertFalse(checkpoint_live_gate.jump_shape_verified({'round': 911, 'recoveryJumps': 2}))
+        self.assertTrue(checkpoint_live_gate.jump_shape_verified({'round': 495, 'recoveryJumps': 1}))
+
+    def test_the_stage_waits_for_the_first_install_not_the_current_head(self):
+        source = (HERE / 'checkpoint_live_gate.py').read_text()
+        body = source[source.index('def returning(self'):source.index('def twin(self):')]
+        self.assertIn("installs its first recovery", body)
+        self.assertLess(body.index("installs its first recovery"), body.index('jump_shape_verified(landed)'))
+        self.assertIn("(st.get('recoveryJumps') or 0) >= 1", body)
+        self.assertIn('every=1', body)   # polled fast enough to see the first install itself
 
     def test_the_stage_reports_the_install_as_verified_or_not(self):
         source = (HERE / 'checkpoint_live_gate.py').read_text()

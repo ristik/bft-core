@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fresh disposable genesis and N-validator Compose package; never reuses a home."""
+import compose_guard
 import argparse
 import atexit
 from decimal import Decimal, InvalidOperation
@@ -30,6 +31,28 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 # the public testnet's Compose project prefix: a generation whose basename matches it selects the public project with -p
 PUBLIC_PROJECT_RE = re.compile(r'tn-public[a-z0-9._-]*')
+
+
+def output_target(out, *, public_project_name=False):
+    """The resolved output path, after every naming rule this generator enforces, or ValueError. Shared with reset.py: a reset validates the
+    replacement with the same rules before it tears anything down (bft-core#1589 review 4).
+
+    The Compose project every call selects (-p) is the output's basename, so a tn-public* basename would start — and a later teardown would
+    remove — the public testnet, from whatever directory the caller resolved to. The guard is here, in the generator, so it holds for every
+    caller and before the first Compose call. The published testnet is generated with --public-project-name, which records that this is the
+    public project on purpose. A generation inside another generation is refused too: the nested directory's basename would be the project, so
+    one generation could select (and a down -v remove) a subdirectory of another."""
+    out = Path(out).resolve()
+    if not re.fullmatch(r'tn-[a-z0-9][a-z0-9_-]*', out.name):
+        raise ValueError('generation directory name must be tn- followed by lowercase letters/digits/dashes')
+    if PUBLIC_PROJECT_RE.fullmatch(out.name) and not public_project_name:
+        raise ValueError('--out names the public Compose project (tn-public*): pass --public-project-name only when generating the published testnet')
+    if public_project_name and not PUBLIC_PROJECT_RE.fullmatch(out.name):
+        raise ValueError('--public-project-name needs a tn-public* --out: it records that the public project is generated on purpose')
+    if re.fullmatch(r'tn-[a-z0-9][a-z0-9_-]*', out.parent.name):
+        raise ValueError(f'output {out} is inside the generation {out.parent.name}: a generation is a direct child of the generations root, and '
+                         f'its project is its own name, not a subdirectory\'s')
+    return out
 PINS = json.loads((HERE / 'pins.json').read_text())
 FEE = '0x00000000000000000000000000000000000000fe'
 
@@ -346,7 +369,7 @@ def write_monitoring(out, validators):
     shutil.copyfile(HERE/'monitoring'/STORAGE_ALERTS, monitoring/STORAGE_ALERTS)
     liveness = monitoring/'liveness'
     liveness.mkdir()
-    for name in ('liveness_watch.py', 'handoff_ops.py', 'operator_rpc.py', 'utb_protocol.py'):
+    for name in ('liveness_watch.py', 'handoff_ops.py', 'operator_rpc.py', 'utb_protocol.py', 'compose_guard.py'):
         shutil.copyfile(HERE/name, liveness/name)
     # The relay serves the root and shard metrics without exposing their loopback operator listeners.
     targets = [{'targets':[f'pod{i}:9102'],'labels':{'validator':str(i)}} for i in range(1, validators+1)]
@@ -718,21 +741,10 @@ def main():
         p.error(f'validators must be 3..16, got {a.validators}: the registry admits at most 16 committee members and a genesis with more fails')
     if not 0 < a.chain_id < 2**53:
         p.error('chain ID must be 1..2^53-1')
-    out=a.out.resolve()
-    if not re.fullmatch(r'tn-[a-z0-9][a-z0-9_-]*',out.name): p.error('generation directory name must be tn- followed by lowercase letters/digits/dashes')
-    # The Compose project every call below selects (-p) is the output's basename, so a tn-public* basename would start — and a later teardown would
-    # remove — the public testnet, from whatever directory the caller resolved to. The guard is here, in the generator, so it holds for every
-    # caller and before the first Compose call, not only for a driver that checks its own NAME first. The published testnet is generated with
-    # --public-project-name, which records that this is the public project on purpose.
-    if PUBLIC_PROJECT_RE.fullmatch(out.name) and not a.public_project_name:
-        p.error('--out names the public Compose project (tn-public*): pass --public-project-name only when generating the published testnet')
-    if a.public_project_name and not PUBLIC_PROJECT_RE.fullmatch(out.name):
-        p.error('--public-project-name needs a tn-public* --out: it records that the public project is generated on purpose')
-    # a generation inside another generation: the nested directory's basename would be the project, so one generation could select (and a down -v
-    # remove) a subdirectory of another. Outputs are the direct children of the generations root.
-    if re.fullmatch(r'tn-[a-z0-9][a-z0-9_-]*',out.parent.name):
-        p.error(f'output {out} is inside the generation {out.parent.name}: a generation is a direct child of the generations root, and its project '
-                f'is its own name, not a subdirectory\'s')
+    try:
+        out=output_target(a.out, public_project_name=a.public_project_name)
+    except ValueError as error:
+        p.error(str(error))
     if out.exists(): p.error('output exists: choose a new generation directory')
     # the earlier root histories, read before any key exists (an unreadable or keyless prior manifest is refused, never skipped)
     retired=set()
@@ -909,14 +921,13 @@ def main():
                 if a.offline_validation:
                     return cli('signing-authority',*args)
                 translated=[str(x).replace(str(auth),'/authority').replace(str(home/'full-shard-conf.json'),'/network/full-shard-conf.json') for x in args]
-                return subprocess.check_output(['docker','compose','-p',out.name,'-f',str(out/'compose.yaml'),'exec','-T',f'authority{i}',
-                    'ubft','signing-authority',*translated],text=True,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL)
+                return compose_guard.exec_output(out, f'authority{i}', ('ubft','signing-authority',*translated), check=True,
+                                                 stderr=subprocess.STDOUT)
             if not a.offline_validation:
                 # Host-generated private files must be readable by the image's UID.
                 # Run generator as root on Linux, then all containers remain unprivileged.
                 for path in [out,*out.rglob('*')]: os.chown(path,10001,10001)
-                subprocess.run(['docker','compose','-p',out.name,'-f',str(out/'compose.yaml'),'up','-d',
-                    *[f'authority{i}' for i in range(1,a.validators+1)]],check=True)
+                compose_guard.run(out, 'up', '-d', *[f'authority{i}' for i in range(1,a.validators+1)], check=True)
             for i in range(1,a.validators+1):
                 auth=out/f'validator{i}/auth'
                 if a.offline_validation:

@@ -32,6 +32,7 @@ import handoff
 import handoff_ops
 import operator_rpc
 import recovery_election
+import compose_guard
 import pos_crash
 import pos_join
 import pos_owner
@@ -179,9 +180,17 @@ def repeated_certificates(log):
 
 
 class Rehearsal:
+    rpc_host = PUBLIC_RPC   # the gateway this instance reads and funds through: bound in __init__ from the generation, and a class default for a
+                            # subclass that replaces __init__ (the fake rehearsals in the tests)
+
     def __init__(self, generation, evidence, cast):
         self.gen, self.evidence, self.cast = Path(generation).resolve(), Path(evidence), cast
+        # The gateway this rehearsal reads and funds through. It is the generation's own (the host port its compose file publishes for container
+        # 8545), and an instance attribute so the CLI — which runs this module as __main__, a different module object from an `import rehearse`
+        # — binds the gateway it checked to the instance it dispatches to, instead of to an imported copy that nothing reads.
+        self.rpc_host = PUBLIC_RPC
         self.adopt(self.gen)
+        self.rpc_host = self.published_gateway() or PUBLIC_RPC
         self.evidence.mkdir(parents=True, exist_ok=True)
         self.log = (self.evidence / 'rehearsal.log').open('a')
         self.results = []
@@ -197,6 +206,15 @@ class Rehearsal:
         self.checkpoint_evidence = None   # vr-exactk-recover: the checkpoint-evidence helper binary
         self.checkpoint_archive = None   # cp-returning: the checkpoint-archive helper binary
         self.recover_index = None   # vr-pos-recover: the validator whose authority is lost (default: the last)
+
+    def published_gateway(self):
+        """The host address this generation publishes its JSON-RPC gateway on, from its own compose file (None when it publishes none: an
+        offline-validation generation, or a rehearsal against an already-shared gateway)."""
+        compose = self.gen / 'compose.yaml'
+        if not compose.is_file():
+            return None
+        ports = sorted({int(m.group(1)) for m in re.finditer(r'127\.0\.0\.1:(\d+):8545(?![0-9])', compose.read_text())})
+        return f'127.0.0.1:{ports[0]}' if len(ports) == 1 else None
 
     def members(self):
         """The entities of the committee that certifies now: every entity but the joiners."""
@@ -332,10 +350,11 @@ class Rehearsal:
             utb_protocol.check_manifest(self.ubft, network)
 
     def compose(self, *args, check=True, timeout=COMPOSE_TIMEOUT):
+        """This generation's Compose, through compose_guard (the project pinned, the environment cleared)."""
         if args and args[0] in ('up', 'start', 'restart'):
             self.check_compose_protocol()
-        return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args],
-                              stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True, timeout=timeout).stdout
+        return compose_guard.run(self.gen, *args, extra_files=handoff_ops.overrides(self.gen), check=check,
+                                 timeout=timeout).stdout
 
     def services(self):
         return self.compose('config', '--services').split()
@@ -368,9 +387,9 @@ class Rehearsal:
             conn.close()
 
     def rpc(self, body, ip, host=None):
-        # read at call time: a stage that derives its generation's gateway (checkpoint_live_gate.require_private_gateway) sets the module's
-        # PUBLIC_RPC, and a default argument bound at import would keep sending to the one the module was imported with
-        host = host or PUBLIC_RPC
+        # the instance's own gateway, read at call time: checkpoint_live_gate.require_private_gateway checks it against the generation and binds
+        # it to this instance, so the CLI (this module running as __main__) sends to the gateway it verified, not to an imported copy's
+        host = host or self.rpc_host
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         return self.http(host, 'POST', '/', data, {'Content-Type': 'application/json', 'X-Forwarded-For': ip})
 
@@ -428,7 +447,7 @@ class Rehearsal:
         self.expect(True, 'every non-authority service except the signer is running', f'{len(start)} services')
         self.expect('signer' not in running, 'the faucet signer is not running (no third-party call in the rehearsal)')
         head = self.wait('a pinned validator serves a public gateway head',
-                         lambda: self.http(PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 600)
+                         lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 600)
         self.expect(head, 'the public gateway is healthy')
 
     def identity(self):
@@ -493,9 +512,9 @@ class Rehearsal:
         self.expect(s == 400, 'malformed JSON is refused', f'status {s}')
         s, text = self.rpc(json.dumps(dict(ok, params=['x' * 20000])).encode(), b)
         self.expect(s in (400, 0), 'a body over 16 KiB (an ordinary method) is refused', f'status {s} {text[:40] if s == 0 else ""}')
-        s, _ = self.http(PUBLIC_RPC, 'POST', '/other', json.dumps(ok).encode(), {'X-Forwarded-For': b})
+        s, _ = self.http(self.rpc_host, 'POST', '/other', json.dumps(ok).encode(), {'X-Forwarded-For': b})
         self.expect(s == 400, 'another path is refused', f'status {s}')
-        s, _ = self.http(PUBLIC_RPC, 'POST', '/', json.dumps(ok).encode())
+        s, _ = self.http(self.rpc_host, 'POST', '/', json.dumps(ok).encode())
         self.expect(s == 400, 'a request without the proxy-set client address is refused', f'status {s}')
         burst = PROXY_IPS[0] + '30'
         # the bucket admits a burst of 60 and then 20/s: 100 requests at once (16 threads, the gateway's 8 workers) end in about 100 d / 8 for a
@@ -543,7 +562,7 @@ class Rehearsal:
         """Sustained load at the gateway's limits (loadgen.py, the tool the host runs too): 20 signed transfers a second for 20 s from four client addresses (5/s
         each, under the 20/s per-address limit), every accepted transfer must be mined successfully and every validator must agree on the sender's nonce after."""
         (secrets, sender), summary = self.funder_keys(), self.evidence / 'load.json'
-        out = subprocess.run([sys.executable, str(Path(__file__).with_name('loadgen.py')), '--rpc', 'http://' + PUBLIC_RPC + '/', '--chain-id', str(self.chain_id),
+        out = subprocess.run([sys.executable, str(Path(__file__).with_name('loadgen.py')), '--rpc', 'http://' + self.rpc_host + '/', '--chain-id', str(self.chain_id),
                               '--sender', sender, '--keystore', str(secrets / 'keystore.json'), '--password-file', str(secrets / 'password'),
                               '--cast', self.cast, '--rate', '20', '--duration', '20', '--ips', '4', '--min-accepted', '350', '--out', str(summary)],
                              text=True, capture_output=True)
@@ -859,8 +878,8 @@ class Rehearsal:
         return run.stdout
 
     def exec_in(self, service, *command, binary=False, timeout=None):
-        run = subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, *command],
-                             stdin=subprocess.DEVNULL, text=not binary, capture_output=True, timeout=timeout)
+        run = compose_guard.exec_(self.gen, service, command, extra_files=handoff_ops.overrides(self.gen), check=False,
+                                  text=not binary, timeout=timeout)
         if run.returncode:
             stderr = run.stderr if isinstance(run.stderr, str) else run.stderr.decode(errors='replace')
             raise Failure(f'{service}: {" ".join(command[:5])}: exit {run.returncode}: {stderr.strip()[-500:]}')
@@ -1413,12 +1432,10 @@ class Rehearsal:
         override = self.gen / f'compose.install-epoch-{self.target}.json'
         if not override.exists():
             override.write_text(json.dumps(handoff.install_override(compose, self.target), indent=1) + '\n')
-        base = handoff_ops.compose_files(self.gen)
-        files = base + ['-f', str(override)]
+        files = handoff_ops.overrides(self.gen) + [override]
         restart = [i for i in range(1, self.n + 1) if i not in switched]
         if restart:
-            rendered = subprocess.run(['docker', 'compose', *files, 'config', '--format', 'json'], check=True,
-                                      stdin=subprocess.DEVNULL, text=True, capture_output=True)
+            rendered = compose_guard.run(self.gen, 'config', '--format', 'json', extra_files=files, check=True)
             effective = json.loads(rendered.stdout)
             self.check_compose_protocol(effective)
             for i in restart:
@@ -1429,12 +1446,12 @@ class Rehearsal:
                     raise ValueError(f'root{i}: expected an install entrypoint for epoch {self.target}')
         for i in restart:
             self.say(f'  installing epoch {self.target} in root {i}')
-            subprocess.run(['docker', 'compose', *base, 'stop', f'root{i}'], check=True, capture_output=True)
+            compose_guard.run(self.gen, 'stop', f'root{i}', extra_files=handoff_ops.overrides(self.gen), check=True)
             state = self.gen / f'validator{i}' / 'root'
             backup = self.gen / f'validator{i}' / f'root.pre-epoch-{self.target}'
             if not backup.exists():
                 subprocess.run(['cp', '-a', str(state), str(backup)], check=True)
-            run = subprocess.run(['docker', 'compose', *files, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}'], text=True, capture_output=True)
+            run = compose_guard.run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
             self.expect(run.returncode == 0, f'root {i} recreated with the install flag', run.stderr.strip()[-400:])
             # only the listener: a root that has installed epoch 2 certifies nothing until the others are in it too (as in the lane's restart loop)
             self.wait(f'root {i} listens again', lambda i=i: self.root_listens(i, transport), 120)
@@ -1513,7 +1530,7 @@ class Rehearsal:
             self.exec_in(f'authority{i}', 'ubft', 'signing-authority', 'replace-session', *operator, '--out', '/authority/client/client.cred')
             self.compose('start', f'shard{i}')
         # 13 paid work at the new epoch
-        self.wait('the public gateway is healthy', lambda: self.http(PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 300)
+        self.wait('the public gateway is healthy', lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 300)
         receipt = json.loads(self.send_via_gateway('0x' + '44' * 20))
         self.expect(receipt['status'] == '0x1', 'a transaction through the gateway is mined after the switch', receipt['transactionHash'])
         for i in range(1, self.n + 1):
@@ -1715,15 +1732,14 @@ class Rehearsal:
             restore_file.unlink(missing_ok=True)   # a failed restore leaves no override behind for the next Compose call
 
     def exec_rc(self, service, *command):
-        run = subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, *command],
-                             stdin=subprocess.DEVNULL, text=True, capture_output=True)
+        run = compose_guard.exec_(self.gen, service, command, extra_files=handoff_ops.overrides(self.gen), check=False)
         return run.returncode, run.stdout, run.stderr
 
     UTB_VERIFIED = re.compile(r'^ok: epochs (\d+)\.\.(\d+), tip (0x[0-9a-f]{64})$', re.M)
 
     def utb_page(self, query):
         """(status, bytes) of GET /api/v1/trustbases?query through the public gateway, as a client behind the proxy. The body is binary CBOR: it is never decoded as text."""
-        conn = http.client.HTTPConnection(PUBLIC_RPC, timeout=20)
+        conn = http.client.HTTPConnection(self.rpc_host, timeout=20)
         try:
             conn.request('GET', '/api/v1/trustbases?' + query, headers={'X-Forwarded-For': PROXY_IPS[0] + '10'})
             response = conn.getresponse()
@@ -2079,7 +2095,7 @@ class Rehearsal:
             stopped = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
             stopped_at = time.monotonic()
             self.compose('stop', *names)
-            self.wait('the public gateway is healthy with one validator down', lambda: self.http(PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 120)
+            self.wait('the public gateway is healthy with one validator down', lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 120)
             self.expect(int(self.call('eth_chainId'), 16) == self.chain_id, f'validator {i} down: public chain ID is readable')
             nonce = int(self.call('eth_getTransactionCount', [sender, 'latest']), 16)
             price = int(self.call('eth_gasPrice'), 16)
@@ -2115,7 +2131,7 @@ class Rehearsal:
             self.expect(r['blockHash'] in blocks, f'validator {i} has the same block after restart', r['blockHash'])
             # the gateway reads the sender's nonce from a validator: wait until the restarted one has everything mined without it
             self.wait(f'validator {i} catches up to the last transaction mined without it', lambda: self.ureth(i, 'eth_getTransactionReceipt', [last]), 300)
-            self.wait('the public gateway is healthy again', lambda: self.http(PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 120)
+            self.wait('the public gateway is healthy again', lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 120)
             receipt = json.loads(self.send_via_gateway('0x' + '33' * 20))
             self.expect(receipt['status'] == '0x1', f'a transaction through the public gateway succeeds after validator {i} rejoined', receipt['transactionHash'])
             for j in range(1, self.n + 1):
@@ -2146,7 +2162,7 @@ class Rehearsal:
         self.gen = restored
         start = [s for s in self.services() if not s.startswith('authority') and s != 'signer']
         self.compose('up', '-d', '--no-deps', *start)
-        self.wait('the public gateway is healthy from the restored generation', lambda: self.http(PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 600)
+        self.wait('the public gateway is healthy from the restored generation', lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 600)
         self.identity()
         for i in range(1, self.n + 1):
             r = self.wait(f'validator {i} has the pre-backup receipt', lambda i=i: self.ureth(i, 'eth_getTransactionReceipt', [marker['transactionHash']]), 120)
@@ -2174,7 +2190,9 @@ class Rehearsal:
         new = Path(self.reset_args['out'])
         a = self.reset_args
         reset_flags, inventory = self.reset_inventory_args(a)
+        root = os.environ.get('CHECKPOINT_GENERATIONS_ROOT')
         out = subprocess.run([sys.executable, str(Path(__file__).with_name('reset.py')), '--old', str(old), '--lose-all-assets', *reset_flags,
+                              *(['--generations-root', root] if root else []),
                               '--', '--out', str(new), *inventory,
                               '--validators', str(self.n), '--chain-id', str(self.chain_id), '--ubft', a['ubft'], '--b1genesis', a['b1genesis'], '--keygen', a['keygen'],
                               '--captcha-sitekey', a['captcha_sitekey'], '--captcha-secret-file', a['captcha_secret_file'],

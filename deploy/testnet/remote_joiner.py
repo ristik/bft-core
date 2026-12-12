@@ -27,6 +27,7 @@ After the join this machine is one of five validators and the quorum is four: th
 Do not sleep the laptop, do not restart colima or its VM, do not `docker compose down` this project: the signing authority's EVM key exists only in
 its memory; a restart loses it, and only a new delegation (the next nonce) plus another handoff could replace it (no tool exists for that yet).
 """
+import compose_guard
 import argparse
 import base64
 import hmac
@@ -301,17 +302,15 @@ class Laptop:
     def vol(self, name):
         return f'{self.project}_{name}'
 
-    def files(self, *extra):
-        out = ['-f', str(self.compose_path())]
-        restore = self.home / 'compose.restore.json'
-        if restore.is_file():
-            out += ['-f', str(restore)]
-        for path in extra:
-            out += ['-f', str(path)]
-        return out
+    def extra_files(self, *extra):
+        """The restore overlay (and any the caller adds) for compose_guard.derived_argv, which always applies compose.json first."""
+        out = [self.home / 'compose.restore.json'] if (self.home / 'compose.restore.json').is_file() else []
+        return out + [Path(path) for path in extra]
 
     def dc(self, *args, extra=(), check=True, timeout=600):
-        return run(['docker', 'compose', '-p', self.project, '--project-directory', str(self.home), *self.files(*extra), *args], check=check, timeout=timeout).stdout
+        return subprocess.run(compose_guard.derived_argv(self.home, self.project, self.state['generation'], *args,
+                                                         extra_files=self.extra_files(*extra)),
+                              check=check, timeout=timeout, capture_output=True, text=True, env=compose_guard.env()).stdout
 
     def one(self, image, args, mounts=(), user='10001:10001', network=None, input=None, entrypoint=None, check=True, text=True):
         cmd = ['docker', 'run', '--rm', '-i', '--user', user, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp', '-e', 'HOME=/tmp']
@@ -337,8 +336,9 @@ class Laptop:
         return self.one(self.node_image, [f'/v/{rel}'], [f'{self.vol(volume)}:/v:ro'], entrypoint='cat', text=False).stdout
 
     def exec(self, service, *command, check=True):
-        return run(['docker', 'compose', '-p', self.project, '--project-directory', str(self.home), *self.files(), 'exec', '-T', service, *command],
-                   stdin=subprocess.DEVNULL, check=check)
+        return subprocess.run(compose_guard.derived_argv(self.home, self.project, self.state['generation'], 'exec', '-T', service, *command,
+                                                         extra_files=self.extra_files()),
+                              stdin=subprocess.DEVNULL, check=check, env=compose_guard.env())
 
     def network(self):
         return f'{self.project}_validators'

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Advance the Compose authorities with the roots' authenticated VR activation bundles."""
+import compose_guard
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -20,7 +21,7 @@ def advance(generation, epoch, evidence, only=None):
         raise ValueError('a VR/P85 Compose generation and an activated epoch of at least two are required')
     compose = handoff_ops.load_compose(generation)
     root_rpc = operator_rpc.common_urls(compose)[0]
-    cmd = ['docker', 'compose', *handoff_ops.compose_files(generation)]
+    cmd = compose_guard.argv(generation, extra_files=handoff_ops.overrides(generation))
     evidence.mkdir(parents=True, exist_ok=True)
 
     def exec_command(service, *args):

@@ -90,8 +90,10 @@ GATE_OFF_MIN_READS = 10
 ENVELOPE_SECONDS = 120
 # the replacement's recovery to the head the first jump aims at: bounded, and measured on its own status
 JUMP_SECONDS = 600
-# cp-twin: how long both instances run before the interval counts, and how many distinct positions it must have read
+# cp-twin: how long both instances run (the bound of the whole observation), and the interval without a signature that the copy must be observed
+# for before its silence counts
 TWIN_SECONDS = 900
+TWIN_MIN_OBSERVATION = 300
 
 def twin_silence_ok(fault, twin_signed, seconds, baseline, position):
     """The twin check's verdict: a confirmed fault passes at once (it is the evidence, and it may come at the first read); without one the copy
@@ -113,10 +115,10 @@ def advancing_at_or_beyond(seen, switch):
     return {p for p in seen if p >= switch}
 
 def jump_shape_verified(landed):
-    """Whether the first jump's shape can be read at all: the landed status must be a recovery install (recoveryJumps >= 1). A status that merely
-    reached the baseline round, with the install still ahead of it (or none), verifies nothing about the jump."""
-    return ((landed or {}).get('recoveryJumps') or 0) >= 1
-TWIN_MIN_OBSERVATION = 300
+    """Whether the first jump's shape can be read. `recoveryJumps` is cumulative and the status's epoch is the current head's, so only the
+    first status that reports a jump establishes the first install: it must report exactly one. A later status (two or more) means the first
+    install was missed, and a status that merely reached the baseline round verifies nothing at all."""
+    return ((landed or {}).get('recoveryJumps') or 0) == 1
 
 
 def equivocation_lines(log_text):
@@ -151,11 +153,14 @@ def published_gateway(gen):
         raise RuntimeError(f'{gen.name}/compose.yaml publishes {len(ports)} JSON-RPC gateway ports {ports}: refusing a run whose gateway is unknown')
     return f'127.0.0.1:{ports[0]}'
 
-def require_private_gateway(gen):
-    """The gateway this run must reach, derived from the generation and checked against the lane's private slot, and the one the rehearsal
-    modules use from here on. Run directly, they default to the public testnet's 127.0.0.1:8545 (rehearse.py's PUBLIC_RPC): an archive read or a
+def require_private_gateway(gen, r=None):
+    """The gateway this run must reach, derived from the generation and checked against the lane's private slot, and the one the rehearsal uses
+    from here on. Run directly, the rehearsal defaults to the public testnet's 127.0.0.1:8545 (rehearse.py's PUBLIC_RPC): an archive read or a
     funding transfer from a kept private generation would then go to slot 0. A TN_PUBLIC_RPC naming another gateway is refused rather than
-    silently overridden, so a deliberate cross-generation read stays visible."""
+    silently overridden, so a deliberate cross-generation read stays visible.
+
+    `r` is the rehearsal instance the stage is dispatched to: the gateway is bound to *it* (rehearse.Rehearsal.rpc_host), not to an imported
+    module, because the CLI runs rehearse.py as __main__ — a different module object that an `import rehearse` assignment never reaches."""
     gateway = published_gateway(gen)
     port = int(gateway.rsplit(':', 1)[1])
     offset = port - PUBLIC_GATEWAY_PORT
@@ -167,8 +172,10 @@ def require_private_gateway(gen):
         raise RuntimeError(f'TN_PUBLIC_RPC={given!r} is not the generation\'s own gateway {gateway!r}: refusing a run that would read another '
                            f'generation\'s chain')
     os.environ['TN_PUBLIC_RPC'] = gateway   # what the tools this stage spawns read (checkpoint-evidence --rpc, loadgen, ...)
-    import rehearse   # the rehearsal modules read theirs at call time; only rehearse.rpc's default argument was bound at import
-    rehearse.PUBLIC_RPC = gateway
+    if r is not None:
+        r.rpc_host = gateway   # the instance the stage runs on, whatever module object it was imported as
+    import rehearse
+    rehearse.PUBLIC_RPC = gateway   # module-level helpers of an imported rehearsal (pos_* through r.http); the instance is bound above
     return gateway
 
 def refuse_unless_private(r):
@@ -178,7 +185,7 @@ def refuse_unless_private(r):
     reason = private_run_reason(r.gen.name, project, r.manifest)
     if reason:
         raise RuntimeError(f'refusing to run a checkpoint-live stage: {reason}')
-    return require_private_gateway(r.gen)
+    return require_private_gateway(r.gen, r)
 
 def private_run_reason(generation, project, manifest):
     """Why this generation is not a private checkpoint-voting run (None when it is), from the manifest and the compose project alone: the
@@ -337,7 +344,7 @@ class LiveGate:
         if reason:
             raise RuntimeError(f'refusing to run a checkpoint-live stage: {reason}')
         # ...and the gateway the stage reads archives and funds accounts through is this generation's own, derived from its compose file
-        self.gateway = require_private_gateway(self.gen)
+        self.gateway = require_private_gateway(self.gen, r)
         self.rec = Recovery(r, self.i)
         self.image = self.compose['services'][f'root{self.i}']['image']
         self.transport = self.rec.transport
@@ -439,7 +446,10 @@ class LiveGate:
         try:
             return self.r.wait(what, probe, seconds, every=2)
         except Exception:
-            status = self.checkpoint_status(8002)
+            try:
+                status = self.checkpoint_status(8002)
+            except (subprocess.TimeoutExpired, OSError):
+                status = None
             if status:
                 (self.ev / 'status-at-timeout.json').write_text(json.dumps(status, indent=1) + '\n')
             (self.ev / 'replacement-at-timeout.log').write_text(self.r.scrub(self.logs(self.container('replacement')), True))
@@ -603,17 +613,20 @@ class LiveGate:
                         raise RuntimeError(f'the proof envelope of epoch {e} is not available after {ENVELOPE_SECONDS} s: {e_}') from e_
                     time.sleep(5)
         confs = 0
-        deadline = time.monotonic() + ENVELOPE_SECONDS   # a fetch that hangs is retried to the deadline, not left to escape the loop
         for n in range(0, 12):
+            # one deadline per epoch (a shared one starved the later epochs), the bytes reset each round so a failed fetch can never be written
+            # under the next epoch's name, and only a successful fetch counted
+            content, deadline = None, time.monotonic() + ENVELOPE_SECONDS
             while True:
                 try:
                     content = self.rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', self.rec.root_rpc, '--epoch', str(n))
                     break
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e_:
                     if time.monotonic() > deadline:
+                        r.say(f'  shard-conf {n}: not served in {ENVELOPE_SECONDS} s: {e_}')
                         break
                     time.sleep(2)
-            if not content:
+            if content is None or not content:
                 continue   # the retries ran out for this epoch: the expectation below names the count that was served
             (raw / f'shard-conf-{n}.json').write_bytes(content)
             confs += 1
@@ -814,13 +827,17 @@ class LiveGate:
         if start is None:   # the expectation fails the stage; the jump's shape cannot be stated against no head
             raise RuntimeError('no committed position to measure the first jump against')
         self.launch('replacement', '/w/home', sources=not hold_sources)
-        # where the recovery actually landed, not where the chain was before the launch: the first status that reports catching up to the head
-        # the jump was aimed at, then its epoch against the boundary's. A pre-launch sample bounds the jump from below and proves nothing about
-        # what the store installed.
-        landed = r.wait('the replacement recovers to the head position it started from',
-                        lambda: (st := self.checkpoint_status(8002)) and st.get('round') and st.get('round') >= start[1] and st,
-                        JUMP_SECONDS, every=3)
+        # The first *install*, not the current head: `recoveryJumps` is cumulative and the status's epoch describes the head, so a later status
+        # cannot establish which epoch the first install landed in. Polling every second for the first status that reports a jump gives that
+        # install; seeing 2 means the first one was missed and the shape is unverified (jump_shape_verified).
+        landed = r.wait('the replacement installs its first recovery (a QC jump past the checkpoint)',
+                        lambda: (st := self.checkpoint_status(8002)) and (st.get('recoveryJumps') or 0) >= 1 and st,
+                        JUMP_SECONDS, every=1)
+        at_head = r.wait('the replacement recovers to the head position it started from',
+                         lambda: (st := self.checkpoint_status(8002)) and st.get('round') and st.get('round') >= start[1] and st,
+                         JUMP_SECONDS, every=3)
         ok, detail = boundary_verdict(boundary, self.boundary_epoch, landed['epoch'])
+        detail = f'{detail} (head at {at_head.get("epoch")}/{at_head.get("round")} after {at_head.get("recoveryJumps")} jumps)'
         # a status that merely reached the baseline round proves nothing about the jump: the shape is read over a recovery install (a QC jump
         # the store installed), so a status with no jump is reported as unverified and fails the stage instead of passing on a round number
         verified = jump_shape_verified(landed)
@@ -901,8 +918,13 @@ class LiveGate:
             if FAULT_LINE in self.checked_logs(twin, tail=400):   # a failed read raises: an unreadable copy signed nothing is not a pass
                 fault = time.time() - self.times['twin-started']
                 break
+            # both instances, every read: the original is the one the chain needs, and a lane that progressed with it stopped has not observed
+            # the copy under the conditions this stage is about
             if self.running('twin') is not True:
                 raise RuntimeError('the copy stopped running without logging its custody fault: it was not observed for the interval')
+            if self.running('replacement') is not True:
+                raise RuntimeError('the original stopped running during the observation: the lane did not progress under both instances, '
+                                   'so the copy\'s silence was not observed')
             at, _ = self.chain_position()
             if at:
                 position = at
@@ -916,7 +938,9 @@ class LiveGate:
             {'seconds': round(seconds, 1), 'reads': reads, 'faulted': fault is not None, 'position': list(position),
              'start': list(start), 'baseline': list(baseline) if baseline else None,
              'epochChanged': bool(baseline and position[0] > baseline[0])}, indent=1) + '\n')
-        progress = self.wait_progress()
+        # the progress is the one measured inside the interval (the old probe started after it and could be satisfied by a lane that advanced only
+        # once the copy was gone)
+        progress = (baseline, position)
         orig_log, twin_log = self.checked_logs(name, since), self.checked_logs(twin)
         # a successful read that returned nothing is not evidence that the copy signed nothing
         r.expect(bool(twin_log.strip()), 'the copy\'s log was read, not empty', f'{len(twin_log)} bytes read from {twin}')
@@ -942,7 +966,8 @@ class LiveGate:
         # a fault ends the observation at its first read and is evidence by itself; without one the interval above is the evidence
         silent, why = twin_silence_ok(fault, twin_signed, seconds, baseline, position)
         r.expect(silent, 'the copy faults, or signs nothing for the whole observed interval', f'{why} ({reads} reads)')
-        r.expect(progress[1] > progress[0], 'the incumbents kept committing while both instances ran', f'{progress[0]} -> {progress[1]}')
+        r.expect(bool(progress[0] and progress[1] and progress[1][1] > progress[0][1]), 'the incumbents kept committing while both instances ran',
+                 f'{progress[0]} -> {progress[1]}')
         r.expect(fault is not None or (baseline and position[0] > baseline[0]), 'the epoch changed while both instances ran',
                  f'epoch {(baseline or (0, 0))[0]} -> {position[0]} in {seconds:.0f} s')
         r.expect(True, 'conflicting statements the two journals released', f'{len(conflicts)} slots, {len(copy_only)} decisions only the copy made, '
@@ -1051,8 +1076,12 @@ class LiveGate:
         at, _ = self.chain_position()
         first = self.wait_epoch_after(at[0], 1500)
         second = self.wait_epoch_after(first[0], 1500)
-        rotated_at = time.time()
-        self.stayed_stopped('the seat stayed stopped through both rotations', out(), after=rotated_at)
+        # a final synchronous sample, taken after the second rotation completed: the sampler's own last sample normally predates that moment, and
+        # requiring it to be later made a healthy run fail unless an inspection happened to be in flight
+        final_at, final = time.time(), self.running('replacement')
+        r.expect(final is False, 'the seat is still stopped after the second rotation',
+                 f'sample {final_at - self.times["late-seat-stopped"]:.0f} s after the stop: {final}')
+        self.stayed_stopped('the seat stayed stopped through both rotations', out())   # the final synchronous sample above closes the interval
         self.mark('late-seat-two-rotations')
         r.expect(True, 'the three incumbents changed epoch twice without the seat', f'epoch {at[0]} -> {first[0]} -> {second[0]}')
         self.start('replacement')
@@ -1100,7 +1129,12 @@ class LiveGate:
         deadline = time.time() + seconds
         status, failures = None, 0
         while True:
-            read = self.checkpoint_status(8002)   # a transiently unreadable listener is retried: only the deadline is a verdict
+            # a transiently unreadable listener is retried: only the deadline is a verdict. A status read that times out is one of those reads
+            # (its subprocess timeout used to escape the loop and fail the stage with the timeout instead of the replacement's own reason).
+            try:
+                read = self.checkpoint_status(8002)
+            except (subprocess.TimeoutExpired, OSError):
+                read = None
             if read is not None:
                 status = read
             else:

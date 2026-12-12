@@ -111,13 +111,13 @@ class InProcessSwitchInstall(unittest.TestCase):
 
     def test_a_staying_root_that_switched_is_not_restarted(self):
         d = self.drive(lambda i: {'activeEpoch': 3, 'switch': {'phase': 'running', 'epoch': 3, 'target': 3, 'tookMs': 35}})
-        with unittest.mock.patch('subprocess.run', side_effect=AssertionError('restarted')):
+        with unittest.mock.patch.object(hd.compose_guard, 'run', side_effect=AssertionError('restarted')):
             self.assertEqual(d.install_root(1, [], []), {'already': True, 'inProcess': True, 'switchMs': 35})
 
     def test_a_joiner_is_never_waited_for(self):
         asked = []
         d = self.drive(lambda i: asked.append(i) or {'activeEpoch': 2, 'follower': True, 'switch': {'phase': 'running', 'epoch': 2}})
-        with unittest.mock.patch('subprocess.run', side_effect=RuntimeError('restart')):
+        with unittest.mock.patch.object(hd.compose_guard, 'run', side_effect=RuntimeError('restart')):
             with self.assertRaisesRegex(RuntimeError, 'restart'):
                 d.install_root(3, [], [])
         self.assertEqual(asked, [3], 'a joiner (not in the old committee) is asked once and installed by the restart without waiting')
@@ -126,7 +126,7 @@ class InProcessSwitchInstall(unittest.TestCase):
         for phase in ('switching', 'faulted'):
             d = self.drive(lambda i: {'activeEpoch': 3, 'switch': {'phase': phase, 'epoch': 2, 'target': 3}})
             d.root_epoch = lambda i, transport=None: 3
-            with unittest.mock.patch('subprocess.run', side_effect=RuntimeError('restart')), unittest.mock.patch.object(handoff, 'SWITCH_WAIT_SECONDS', 0):
+            with unittest.mock.patch.object(hd.compose_guard, 'run', side_effect=RuntimeError('restart')), unittest.mock.patch.object(handoff, 'SWITCH_WAIT_SECONDS', 0):
                 with self.assertRaisesRegex(RuntimeError, 'restart', msg=phase):
                     d.install_root(1, [], [])
 
@@ -167,13 +167,13 @@ class InProcessSwitchPR2(unittest.TestCase):
 
     def test_a_joiner_that_acquires_but_does_not_switch_in_time_is_restarted(self):
         d = self.drive({'activeEpoch': 2, 'follower': True, 'switch': {'phase': 'running', 'epoch': 2, 'acquires': True}})
-        with unittest.mock.patch('subprocess.run', side_effect=RuntimeError('restart')), unittest.mock.patch.object(handoff, 'ACQUIRE_WAIT_SECONDS', 0):
+        with unittest.mock.patch.object(hd.compose_guard, 'run', side_effect=RuntimeError('restart')), unittest.mock.patch.object(handoff, 'ACQUIRE_WAIT_SECONDS', 0):
             with self.assertRaisesRegex(RuntimeError, 'restart'):
                 d.install_root(3, [], [])
 
     def test_a_leaver_that_switched_is_following(self):
         d = self.drive({'activeEpoch': 3, 'follower': True, 'switch': {'phase': 'following', 'epoch': 3, 'target': 3, 'tookMs': 20, 'acquires': True}})
-        with unittest.mock.patch('subprocess.run', side_effect=AssertionError('restarted')):
+        with unittest.mock.patch.object(hd.compose_guard, 'run', side_effect=AssertionError('restarted')):
             self.assertEqual(d.install_root(4, [], []), {'already': True, 'inProcess': True, 'switchMs': 20})
 
     def test_the_leavers_epoch_is_a_published_one(self):
@@ -745,7 +745,9 @@ class AdvanceAtOnce(unittest.TestCase):
 class BackupAndAckBlock(unittest.TestCase):
     def test_a_partial_root_backup_is_not_the_rollback_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
-            gen = Path(tmp)
+            gen = Path(tmp).resolve() / 'tn-drive'
+            gen.mkdir()
+            (gen / 'compose.yaml').write_text(__import__('json').dumps({'name': 'tn-drive', 'services': {}}))
             state = gen / 'validator1' / 'root'
             state.mkdir(parents=True)
             (state / 'rootchain.db').write_text('db')

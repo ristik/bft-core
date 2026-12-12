@@ -35,6 +35,7 @@ import signal
 import subprocess
 import time
 
+import compose_guard
 import operator_rpc
 import utb_protocol
 
@@ -84,10 +85,17 @@ RECOVER_OVERRIDE = 'compose.recover.json'   # vr_recover.py (#1286): a recovered
 
 
 def compose_project(generation):
-    """The generation's own Compose project, read from its compose.yaml and never from the environment. An inherited COMPOSE_PROJECT_NAME
-    overrides the file's top-level `name` for every `docker compose` call, so a run in a fresh private directory could select another
-    generation's project — the public testnet's, whose `down -v --remove-orphans` would then remove its services."""
-    return json.loads((Path(generation) / 'compose.yaml').read_text())['name']
+    """The generation's verified Compose project (compose_guard.project_of): the directory's own name, which the file must declare, and never
+    the environment's. An inherited COMPOSE_PROJECT_NAME overrides the file's top-level `name` for every Compose call, so a run in a fresh
+    private directory could select another generation's project — the public testnet's, whose `down -v --remove-orphans` would then remove its
+    services; compose_guard clears it from every child and passes `-p`."""
+    return compose_guard.project_of(generation)
+
+
+def overrides(generation):
+    """The generation's override files (joiner, restore, recover), in the order Compose applies them: for a caller that adds one of its own."""
+    generation = Path(generation)
+    return [generation / name for name in (JOINER_OVERRIDE, RESTORE_OVERRIDE, RECOVER_OVERRIDE) if (generation / name).is_file()]
 
 
 def compose_files(generation):
@@ -95,12 +103,7 @@ def compose_files(generation):
     compose.yaml plus, once joiner.py prepared an entity, its override (the joiner's pod, root, shard node, authority and execution client are
     then entities of every operation like the genesis ones). `-p` wins over COMPOSE_PROJECT_NAME, so a foreign environment cannot select
     another project through these calls."""
-    generation = Path(generation)
-    files = ['-p', compose_project(generation), '-f', str(generation / 'compose.yaml')]
-    for name in (JOINER_OVERRIDE, RESTORE_OVERRIDE, RECOVER_OVERRIDE):
-        if (generation / name).is_file():
-            files += ['-f', str(generation / name)]
-    return files
+    return compose_guard.files(Path(generation), overrides(generation))
 
 
 def load_compose(generation):
@@ -129,7 +132,7 @@ class DockerTransport:
         self.entities = sorted(int(n[3:]) for n in compose['services'] if n.startswith('pod') and n[3:].isdigit())
 
     def holder(self, i):
-        done = subprocess.run(['docker', 'compose', *self.files, 'ps', '-q', f'pod{i}'], text=True, capture_output=True, timeout=10)
+        done = compose_guard.run(self.generation, 'ps', '-q', f'pod{i}', extra_files=self.files, check=False, timeout=10)
         cid = done.stdout.strip()
         if done.returncode != 0 or not cid:
             raise HandoffError(f'pod{i} is not running: {done.stderr.strip()}')
@@ -327,9 +330,9 @@ class Wrapper:
 
 def abort_commands(generation, entities, flags):
     """Manual Abort: the same target is dispatched locally to every old root (exec in that entity, one --root-rpc), each result collected by the caller."""
-    compose = ['docker', 'compose', *compose_files(generation)]
     root_rpc = operator_rpc.common_urls(load_compose(generation))[0]
-    return {i: compose + ['exec', '-T', f'root{i}', 'ubft', 'root', 'handoff', 'abort', *flags, '--root-rpc', root_rpc] for i in entities}
+    return {i: compose_guard.argv(generation, 'exec', '-T', f'root{i}', 'ubft', 'root', 'handoff', 'abort', *flags, '--root-rpc', root_rpc)
+            for i in entities}
 
 
 ABORT_COMMITTED = re.compile(r'^(?:committed Abort record |Abort already committed: record )(0x[0-9a-f]{64}) ordered at round \d+;', re.M)

@@ -10,6 +10,7 @@
     entity's namespace and mount nothing; the abort is dispatched to every root with a single local endpoint each.
 NOT covered: any live behaviour (that is the rehearsal host's job).
 """
+import compose_guard
 import importlib.util
 import json
 from pathlib import Path
@@ -83,10 +84,9 @@ class Fake:
 
 
 def compose_config(compose_files):
-    args = ['docker', 'compose']
-    for f in compose_files:
-        args += ['-f', str(f)]
-    done = subprocess.run(args + ['--profile', 'OFFLINE-VALIDATION-DO-NOT-START', 'config', '--format', 'json'], text=True, capture_output=True)
+    # through compose_guard: the project is the generation's (the first file's directory), pinned, with the Compose environment cleared
+    done = compose_guard.plain_run(Path(compose_files[0]).parent, '--profile', 'OFFLINE-VALIDATION-DO-NOT-START', 'config', '--format', 'json',
+                                   files=compose_files, check=False)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)['services']
 

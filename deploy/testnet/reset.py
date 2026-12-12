@@ -9,6 +9,8 @@ import sys
 
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--old',required=True,type=Path)
+p.add_argument('--generations-root',type=Path,default=None,help='the directory the old generation is a direct child of (default: '
+               'CHECKPOINT_GENERATIONS_ROOT, or /srv/testnet): the Compose project of the teardown is the directory\'s own name, verified under it')
 p.add_argument('--lose-all-assets',action='store_true',required=True)
 p.add_argument('--disposable',action='store_true',help='the old generation is a disposable one WITHOUT a signed history (made with --no-utb, no root-genesis '
                'pin): the replacement starts a fresh retired-key inventory (generate.py --first-generation). Refused for a generation that has a UTB pin, '
@@ -26,6 +28,7 @@ if '--out' not in args: p.error('supply generator --out for a new generation')
 # the image records must be the ones of the profile the replacement is generated with, for EVERY profile (--no-utb needs the integration images):
 # generate.py would refuse them only after the teardown. The variant choices are the generator's own.
 sys.path.insert(0,str(Path(__file__).resolve().parent))
+import compose_guard
 import generate
 import utb_protocol
 q=argparse.ArgumentParser(add_help=False)
@@ -86,7 +89,19 @@ args=args+[x for dst,_ in kept for x in ('--prior-generation',str(dst))]
 new=Path(args[args.index('--out')+1]).resolve()
 if new.exists() or old==new or old in new.parents or new in old.parents:
     p.error('new generation must be a distinct, nonexistent directory')
-subprocess.run(['docker','compose','-f',str(old/'compose.yaml'),'down'],check=True)
+# Both targets are validated before anything is destroyed (bft-core#1589 review 4): the old generation's project — the one `down` runs in,
+# verified by compose_guard against the directory's own name under the generations root, so no inherited project can point it at another stack —
+# and the new output, with the generator's own naming rules, so a reset cannot tear the old stack down and then fail on a name generate.py would
+# have refused. CHECKPOINT_GENERATIONS_ROOT moves the root for a host whose generations live elsewhere.
+try:
+    compose_guard.project_of(old, require_root=True, root_dir=a.generations_root)
+except compose_guard.Refused as error:
+    p.error(f'--old: {error}')
+try:
+    generate.output_target(new)
+except ValueError as error:
+    p.error(f'new generation: {error}')
+compose_guard.run(old, 'down', require_root=True, root_dir=a.generations_root, check=True, timeout=1800)
 old.with_suffix('.retired-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
 for dst,src in kept:
     shutil.copyfile(src,dst)

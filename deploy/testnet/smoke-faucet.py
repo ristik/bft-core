@@ -1,5 +1,6 @@
 """Start the generated faucet and relay services with a local guard image."""
 
+import compose_guard
 import json
 from pathlib import Path
 import subprocess
@@ -32,7 +33,7 @@ def smoke(image):
         config = json.loads((generate.HERE / 'faucet/network.example.json').read_text())
         config.update(genesis_hash='0x' + '12' * 32, funding_address='0x' + '34' * 20, captcha_sitekey='fixture-site')
         (root / 'network/network.json').write_text(json.dumps(config))
-        cmd = ['docker', 'compose', '-f', 'compose.json']
+        cmd = compose_guard.plain_argv(root, file='compose.json')   # the fixture's own project (compose_guard: -p pinned, the environment cleared)
         probes = {
             'faucet': ('import json, urllib.request; '
                        'data = json.load(urllib.request.urlopen("http://127.0.0.1:8080/api/network", timeout=2)); '
@@ -40,19 +41,19 @@ def smoke(image):
             'relay': 'import socket; socket.create_connection(("127.0.0.1", 8545), timeout=2).close()',
         }
         try:
-            subprocess.run(cmd + ['up', '-d', '--pull', 'never'], cwd=root, check=True, timeout=30)
+            subprocess.run(cmd + ['up', '-d', '--pull', 'never'], cwd=root, check=True, timeout=30, env=compose_guard.env())
             deadline = time.monotonic() + 15
             for name, probe in probes.items():
                 while True:
                     result = subprocess.run(cmd + ['exec', '-T', name, 'python3', '-c', probe],
-                                            capture_output=True, text=True, cwd=root, timeout=8)
+                                            capture_output=True, text=True, cwd=root, timeout=8, env=compose_guard.env())
                     if result.returncode == 0:
                         break
                     if time.monotonic() >= deadline:
                         raise RuntimeError(f'{name} failed startup probe: {result.stderr.strip()}')
                     time.sleep(0.5)
         except Exception:
-            subprocess.run(cmd + ['logs', '--no-color', '--tail', '20'], cwd=root, timeout=10)
+            subprocess.run(cmd + ['logs', '--no-color', '--tail', '20'], cwd=root, timeout=10, env=compose_guard.env())
             raise
         finally:
             subprocess.run(cmd + ['down', '--timeout', '2'], cwd=root, check=True, timeout=25)
