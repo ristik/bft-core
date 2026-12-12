@@ -286,7 +286,7 @@ func runGenesisDifferential(t *testing.T, opts differentialOptions) differential
 	if opts.beforeBoundary != nil {
 		opts.beforeBoundary(c)
 	}
-	require.NoError(t, c.handoff(c.plan(nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 	c.all(30*time.Second, "the incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	const start uint64 = 2
 	bundle, ok, err := reference.rt.StagedBundle(start)
@@ -399,7 +399,7 @@ func TestCheckpointFollowerCustodyDutyIsProvedNotAssumed(t *testing.T) {
 	reference := c.roots[0]
 	c.run()
 	require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
-	require.NoError(t, c.handoff(c.plan(nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 	c.all(30*time.Second, "the incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	bundle, ok, err := reference.rt.StagedBundle(2)
 	require.NoError(t, err)

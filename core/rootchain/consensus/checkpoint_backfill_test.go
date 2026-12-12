@@ -170,7 +170,7 @@ func openBackfillFollowerRecording(t *testing.T, c *rulesCluster, observed baset
 	reference := c.roots[0]
 	c.run()
 	require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
-	require.NoError(t, c.handoff(c.plan(nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 	c.all(30*time.Second, "the incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	bundle, ok, err := reference.rt.StagedBundle(2)
 	require.NoError(t, err)
@@ -1166,7 +1166,7 @@ func crossIntoTheNextEpoch(t *testing.T, run *backfillRun) suffixCrossing {
 	}
 	// the previous handoff was root-only: the EVM shard certifies a block after its frozen parent before the next Prepare may bind one
 	c.certifyShard()
-	require.NoError(t, c.handoff(c.planNext(signers)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
 	c.all(60*time.Second, "the incumbents install epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
 	require.Eventually(t, func() bool { return run.follower.cm.InstalledRootEpoch() == 3 }, 90*time.Second, 50*time.Millisecond,
 		"the follower acquires epoch 3's activation from a peer and switches")
@@ -1479,7 +1479,7 @@ func TestCheckpointFollowerBackfillInFlightSurvivesAnInProcessSwitch(t *testing.
 		signers[r.node.PeerConf.ID.String()] = r.node.Signer
 	}
 	c.certifyShard()
-	require.NoError(t, c.handoff(c.planNext(signers)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
 	c.all(60*time.Second, "the incumbents install epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
 	require.Eventually(t, func() bool { return run.follower.cm.InstalledRootEpoch() == 3 }, 90*time.Second, 50*time.Millisecond,
 		"the follower acquires epoch 3's activation from a peer and switches")
@@ -1521,7 +1521,7 @@ func TestCheckpointFollowerOwesTheRoundsAnAnchorInstallPassesOver(t *testing.T) 
 		signers[r.node.PeerConf.ID.String()] = r.node.Signer
 	}
 	c.certifyShard()
-	require.NoError(t, c.handoff(c.planNext(signers)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
 	c.all(60*time.Second, "the incumbents install epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
 	require.Eventually(t, func() bool { return run.follower.cm.InstalledRootEpoch() == 3 }, 90*time.Second, 50*time.Millisecond,
 		"the follower acquires epoch 3's activation from a peer and installs its anchor")
@@ -1593,7 +1593,7 @@ func TestACheckpointImportPastEpochTwoOwesNoArchiveHistory(t *testing.T) {
 			reference := c.roots[0]
 			c.run()
 			require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
-			require.NoError(t, c.handoff(c.plan(nil)))
+			require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 			c.all(30*time.Second, "the incumbents install epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 			signers := map[string]abcrypto.Signer{}
 			for _, r := range c.roots {
@@ -1603,7 +1603,7 @@ func TestACheckpointImportPastEpochTwoOwesNoArchiveHistory(t *testing.T) {
 				// the new epoch reissues the shard's certificate at its first commits: the next block extends that one
 				require.True(t, c.commits(e-1, 4, 30*time.Second), "epoch %d commits its first blocks", e-1)
 				c.certifyShard()
-				require.NoError(t, c.handoff(c.planNext(signers)))
+				require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
 				c.all(60*time.Second, fmt.Sprintf("the incumbents install epoch %d", e), func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == e })
 			}
 
@@ -1694,7 +1694,7 @@ func TestAStoreWhoseCheckpointImportDidNotFinishNeverRuns(t *testing.T) {
 	reference := c.roots[0]
 	c.run()
 	require.True(t, c.commits(1, 4, 30*time.Second), "the chain commits its first ordinary blocks from its genesis base")
-	require.NoError(t, c.handoff(c.plan(nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 	c.all(30*time.Second, "the incumbents install epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	bundle, ok, err := reference.rt.StagedBundle(2)
 	require.NoError(t, err)

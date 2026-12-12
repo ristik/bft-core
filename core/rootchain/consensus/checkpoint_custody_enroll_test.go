@@ -17,6 +17,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
@@ -117,7 +118,9 @@ func TestFirstUseCustodyKeyEnrollsIsElectedAndVotes(t *testing.T) {
 	// elected: the next epoch's committee names the key, with its readiness receipt from the journal
 	permitCheckpointVoting(t, generation)
 	require.NoError(t, journal.SetGate(true, generation))
-	require.NoError(t, c.handoff(c.planWithKey(id.String(), pub, journalReceiptSigner{j: journal, epoch: tip + 1}, nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg {
+		return c.planWithKey(id.String(), pub, journalReceiptSigner{j: journal, epoch: tip + 1}, nil)
+	}))
 	c.all(30*time.Second, "incumbents installed the epoch that elected the key", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == tip+1 })
 
 	// the new member starts from the checkpoint of that epoch and votes through its custody
