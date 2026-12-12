@@ -236,7 +236,7 @@ func joinSegments(a, b SuffixSegment) (SuffixSegment, bool) {
 func OwedReplay(replay *SuffixReplay, gap *CheckpointReplayGap, gapEpoch, belowEpoch, below, headEpoch, headRound uint64) (SuffixRange, bool) {
 	fromEpoch, from := belowEpoch, below+1
 	switch {
-	case replay != nil && (gap == nil || replay.Below == gap.Below):
+	case replay != nil && (gap == nil || sameGapStart(replay, gap)):
 		fromEpoch, from = replay.ToEpoch, replay.To+1
 	case gap != nil:
 		if gapEpoch == 0 {
@@ -251,6 +251,13 @@ func OwedReplay(replay *SuffixReplay, gap *CheckpointReplayGap, gapEpoch, belowE
 		return SuffixRange{}, false
 	}
 	return SuffixRange{BelowEpoch: fromEpoch, Below: from - 1, ToEpoch: headEpoch, To: headRound}, true
+}
+
+// sameGapStart reports whether a reconstruction continues from the gap's own start: the same position, epoch and round. The round alone does
+// not name it - two epochs' rounds overlap when an old epoch's sealed end lies at or past the next epoch's anchor round. A gap recorded before
+// it named its epoch is compared by round.
+func sameGapStart(replay *SuffixReplay, gap *CheckpointReplayGap) bool {
+	return replay.Below == gap.Below && (gap.BelowEpoch == 0 || replay.BelowEpoch == gap.BelowEpoch)
 }
 
 func readSuffixReplay(meta *bbolt.Bucket) (*SuffixReplay, error) {
@@ -335,15 +342,22 @@ func (x *BlockStore) SuffixReplay() (*SuffixReplay, error) {
 // which rounds the jump left unexecuted, how many of them a certified replay covered, and how many the observer has consumed. The gap is
 // closed for the duty only when every round of it has been consumed, and consumed here means acknowledged in order: the queue hands the
 // observer one observation per committed round, oldest first, so a cursor inside the range is a range accounted for round by round.
+//
+// Every end is a position, an epoch with a round: the range can cross epoch switches, and two epochs' rounds are not ordered (an old epoch's
+// sealed end can lie at or past the next epoch's anchor round), so a round alone says nothing about how far the range got.
 type SuffixBackfillStatus struct {
-	From uint64 `json:"fromRound"`
-	To   uint64 `json:"toRound"`
-	// Replayed is the last round a certified replay staged; zero when nothing was reconstructed (no source could cover the range, or the
+	FromEpoch uint64 `json:"fromEpoch,omitempty"`
+	From      uint64 `json:"fromRound"`
+	ToEpoch   uint64 `json:"toEpoch,omitempty"`
+	To        uint64 `json:"toRound"`
+	// Replayed is the last position a certified replay staged; zero when nothing was reconstructed (no source could cover the range, or the
 	// follower has not tried yet).
-	Replayed uint64 `json:"replayedThrough,omitempty"`
-	// Consumed is the last round of the range the observer has acknowledged. It never runs past Replayed: a head consumed without the
+	ReplayedEpoch uint64 `json:"replayedEpoch,omitempty"`
+	Replayed      uint64 `json:"replayedThrough,omitempty"`
+	// Consumed is the last position of the range the observer has acknowledged. It never runs past Replayed: a head consumed without the
 	// rounds below it is exactly the gap, not its reconstruction.
-	Consumed uint64 `json:"consumedThrough,omitempty"`
+	ConsumedEpoch uint64 `json:"consumedEpoch,omitempty"`
+	Consumed      uint64 `json:"consumedThrough,omitempty"`
 	// State is "pending" (nothing replayed), "replayed" (staged, not fully consumed) or "complete" (every round consumed).
 	State string `json:"state"`
 	// CursorEpoch and CursorRound are the position the observer has acknowledged through, which may lie past the range: Consumed alone
@@ -354,14 +368,17 @@ type SuffixBackfillStatus struct {
 
 // Complete reports whether the rounds the jump passed over were reconstructed and consumed in full: the one condition under which the
 // observer's history is whole again.
-func (s *SuffixBackfillStatus) Complete() bool { return s != nil && s.To > 0 && s.Consumed >= s.To }
+func (s *SuffixBackfillStatus) Complete() bool {
+	return s != nil && s.To > 0 && s.Consumed > 0 && !posBefore(s.ConsumedEpoch, s.Consumed, s.ToEpoch, s.To)
+}
 
-// Next is the first round of the range the observer still owes, or From when nothing has been replayed.
+// Next is the first round of the range the observer still owes, in ConsumedEpoch (or FromEpoch, when it consumed nothing of the range): the
+// round after the position it consumed, or From.
 func (s *SuffixBackfillStatus) Next() uint64 {
-	if s == nil || s.Consumed < s.From {
-		if s == nil {
-			return 0
-		}
+	if s == nil {
+		return 0
+	}
+	if s.Consumed == 0 {
 		return s.From
 	}
 	return s.Consumed + 1
@@ -372,19 +389,37 @@ func (s *SuffixBackfillStatus) Next() uint64 {
 // backfilling on the whole range.
 func (x *BlockStore) SuffixBackfill() *SuffixBackfillStatus {
 	gap := x.CheckpointReplayGap()
-	if gap == nil || gap.Round <= gap.Below+1 {
+	if gap == nil {
 		return nil
 	}
-	status := &SuffixBackfillStatus{From: gap.Below + 1, To: gap.Round, State: "pending"}
+	topEpoch, top := gap.top()
+	fromEpoch := gap.BelowEpoch
+	// A record written before it named the epoch it started in has both ends in one epoch it does not name: it is read by round, as it was
+	// written (epoch() drops the epoch of every position compared with it).
+	epochless := fromEpoch == 0
+	epoch := func(e uint64) uint64 {
+		if epochless {
+			return 0
+		}
+		return e
+	}
+	if !posBefore(fromEpoch, gap.Below+1, epoch(topEpoch), top) {
+		return nil
+	}
+	status := &SuffixBackfillStatus{FromEpoch: fromEpoch, From: gap.Below + 1, ToEpoch: epoch(topEpoch), To: top, State: "pending"}
 	replay, err := x.SuffixReplay()
-	if err != nil || replay == nil || replay.Below != gap.Below {
-		// No reconstruction, or one that starts above the gap: the rounds between the first jump and that start were never reconstructed,
-		// and no run of rounds above them accounts for them.
+	if err != nil || replay == nil || !sameGapStart(replay, gap) {
+		// No reconstruction, or one that starts somewhere else than the gap: the rounds between the first jump and that start were never
+		// reconstructed, and no run of rounds above them accounts for them.
 		return status
 	}
-	status.Replayed = min(replay.To, status.To)
-	if status.Replayed < status.From {
-		status.Replayed = 0
+	replayEpoch := epoch(replay.ToEpoch)
+	status.ReplayedEpoch, status.Replayed = replayEpoch, replay.To
+	if posBefore(status.ToEpoch, top, replayEpoch, replay.To) {
+		status.ReplayedEpoch, status.Replayed = status.ToEpoch, top
+	}
+	if !posBefore(fromEpoch, gap.Below, status.ReplayedEpoch, status.Replayed) {
+		status.ReplayedEpoch, status.Replayed = 0, 0
 		return status
 	}
 	status.State = "replayed"
@@ -393,13 +428,16 @@ func (x *BlockStore) SuffixBackfill() *SuffixBackfillStatus {
 		return status
 	}
 	status.CursorEpoch, status.CursorRound = cursor.ID.Epoch, cursor.ID.Round
-	// by position: the cursor at or past the record's end has consumed all of it, whatever epoch it stands in; below it, the cursor's round
-	// is how far it got (root rounds increase across epochs)
-	switch {
+	// by position: the cursor at or past the record's end has consumed all of it, whatever epoch it stands in; inside the range it is how far
+	// the observer got
+	switch cursorEpoch := epoch(cursor.ID.Epoch); {
 	case !posBefore(cursor.ID.Epoch, cursor.ID.Round, replay.ToEpoch, replay.To):
-		status.Consumed = status.Replayed
-	case cursor.ID.Round >= status.From:
-		status.Consumed = min(cursor.ID.Round, status.Replayed)
+		status.ConsumedEpoch, status.Consumed = status.ReplayedEpoch, status.Replayed
+	case posBefore(fromEpoch, gap.Below, cursorEpoch, cursor.ID.Round):
+		status.ConsumedEpoch, status.Consumed = cursorEpoch, cursor.ID.Round
+		if posBefore(status.ReplayedEpoch, status.Replayed, cursorEpoch, cursor.ID.Round) {
+			status.ConsumedEpoch, status.Consumed = status.ReplayedEpoch, status.Replayed
+		}
 	}
 	if status.Complete() {
 		status.State = "complete"

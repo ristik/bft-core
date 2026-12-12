@@ -538,11 +538,13 @@ func TestSuffixReplayCrossesFromAPositionTheCursorPassedIntoTheNextEpoch(t *test
 	_, err = db.RecordCheckpointReplayGap(60, 70)
 	require.NoError(t, err)
 	status := store.SuffixBackfill()
-	require.Equal(t, &SuffixBackfillStatus{From: 41, To: 70, Replayed: 45, Consumed: 45, State: "replayed", CursorEpoch: 3, CursorRound: 60}, status)
+	require.Equal(t, &SuffixBackfillStatus{FromEpoch: 2, From: 41, ToEpoch: 2, To: 70, ReplayedEpoch: 2, Replayed: 45, ConsumedEpoch: 2, Consumed: 45, State: "replayed",
+		CursorEpoch: 3, CursorRound: 60}, status)
 
 	_, err = db.StageSuffixReplay(2, 45, 2, 50, replaySet(2, 46, 50))
 	require.NoError(t, err, "epoch 2's part up to S_2: every position of it is at or below the cursor")
-	require.Equal(t, &SuffixBackfillStatus{From: 41, To: 70, Replayed: 50, Consumed: 50, State: "replayed", CursorEpoch: 3, CursorRound: 60}, store.SuffixBackfill(),
+	require.Equal(t, &SuffixBackfillStatus{FromEpoch: 2, From: 41, ToEpoch: 2, To: 70, ReplayedEpoch: 2, Replayed: 50, ConsumedEpoch: 2, Consumed: 50,
+		State: "replayed", CursorEpoch: 3, CursorRound: 60}, store.SuffixBackfill(),
 		"the live run's status: replayed and consumed through S_2, the rest owed; the cursor says where the observer really stands")
 	_, err = db.StageSuffixReplay(2, 50, 3, 70, replaySet(3, 54, 70))
 	require.NoError(t, err, "S_2 was consumed on the way into epoch 3: the crossing is accounted for")
@@ -789,7 +791,7 @@ func TestAnAnchorInstallOwesTheRoundsItPassesOver(t *testing.T) {
 		require.NoError(t, db.InstallEpochAnchorRoot(root, a, &AnchorOwed{BelowEpoch: 2, Below: 137, Epoch: 2, Sealed: 160, Head: &sealed}))
 		gap, err := db.ReadCheckpointReplayGap()
 		require.NoError(t, err)
-		require.Equal(t, CheckpointReplayGap{Below: 137, Round: 160, Gaps: 1, Last: 137, BelowEpoch: 2, RoundEpoch: 2}, *gap)
+		require.Equal(t, CheckpointReplayGap{Below: 137, Round: 160, Gaps: 1, Last: 137, BelowEpoch: 2, RoundEpoch: 2, LastEpoch: 2}, *gap)
 	})
 	t.Run("nothing is owed by an install without a passed-over range", func(t *testing.T) {
 		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "rootchain.db"))
@@ -850,14 +852,14 @@ func TestACheckpointImportsActivationsOweNothingUpToItsBoundary(t *testing.T) {
 		// the follower then installs epoch 6's anchor live, below epoch 5's sealed end: that owes, as any live install does
 		head := observation(5, 620)
 		install(t, db, 6, 640, &AnchorOwed{BelowEpoch: 5, Below: 590, Epoch: 5, Sealed: 620, Head: &head})
-		require.Equal(t, CheckpointReplayGap{Below: 590, Round: 620, Gaps: 1, Last: 590, BelowEpoch: 5, RoundEpoch: 5}, *gapOf(t, db))
+		require.Equal(t, CheckpointReplayGap{Below: 590, Round: 620, Gaps: 1, Last: 590, BelowEpoch: 5, RoundEpoch: 5, LastEpoch: 5}, *gapOf(t, db))
 	})
 	t.Run("an anchor past the boundary owes even while the import is unfinished", func(t *testing.T) {
 		db := importThrough(t, filepath.Join(t.TempDir(), "rootchain.db"), 3)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		require.Nil(t, gapOf(t, db))
 		install(t, db, 4, 440, &AnchorOwed{BelowEpoch: 3, Below: 340, Epoch: 3, Sealed: 420})
-		require.Equal(t, CheckpointReplayGap{Below: 340, Round: 420, Gaps: 1, Last: 340, BelowEpoch: 3, RoundEpoch: 3}, *gapOf(t, db))
+		require.Equal(t, CheckpointReplayGap{Below: 340, Round: 420, Gaps: 1, Last: 340, BelowEpoch: 3, RoundEpoch: 3, LastEpoch: 3}, *gapOf(t, db))
 	})
 	t.Run("a crash between import steps leaves the store marked unfinished", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "rootchain.db")
@@ -887,4 +889,45 @@ func TestACheckpointImportsActivationsOweNothingUpToItsBoundary(t *testing.T) {
 		install(t, db, 3, 340, &AnchorOwed{BelowEpoch: 2, Below: 40, Epoch: 2, Sealed: 320})
 		require.NotNil(t, gapOf(t, db))
 	})
+}
+
+// When faulty leaders stretch an old epoch's empty suffix, its sealed end can lie at or past the next epoch's anchor round: here epoch 2 seals
+// at round 70 and epoch 3 is anchored at 66. A later jump in epoch 3 then installs a head (3,69) whose round is below the gap's top (2,70) and
+// whose position is above it. The gap record, the backfill status and the duty compare positions, so the jump extends the owed range and an
+// observer that consumed epoch 2 through round 70 has not consumed (3,69).
+func TestTheGapComparesOverlappedEpochsByPosition(t *testing.T) {
+	db, store := epochGapStore(t, 2, 40, 70)
+	require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
+	gap := store.CheckpointReplayGap()
+	require.Equal(t, CheckpointReplayGap{Below: 40, Round: 70, Gaps: 1, Last: 40, BelowEpoch: 2, LastEpoch: 2}, *gap)
+
+	merged := MergeCheckpointReplayGap(gap, 3, 67, 3, 69)
+	require.Equal(t, CheckpointReplayGap{Below: 40, Round: 69, Gaps: 2, Last: 67, BelowEpoch: 2, RoundEpoch: 3, LastEpoch: 3}, *merged,
+		"(3,69) is above (2,70): the range grows into epoch 3")
+	require.Same(t, merged, MergeCheckpointReplayGap(merged, 3, 67, 3, 69), "the same install again counts once")
+	again := MergeCheckpointReplayGap(merged, 2, 67, 2, 69)
+	require.Equal(t, uint64(3), again.Gaps, "an install standing at epoch 2's round 67 is not the one that stood at (3,67)")
+	require.Equal(t, []uint64{3, 69}, []uint64{again.RoundEpoch, again.Round}, "(2,69) is below the top (3,69)")
+
+	encoded, err := basetypes.Cbor.Marshal(merged)
+	require.NoError(t, err)
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketSafety).Put(replayPositionKey, encoded) }))
+	decoded := store.CheckpointReplayGap()
+	require.Equal(t, *merged, *decoded, "the record keeps the epoch of the last install")
+
+	_, err = db.StageSuffixReplay(2, 40, 2, 70, replaySet(2, 41, 70))
+	require.NoError(t, err)
+	ackThrough(t, db, 70)
+	status := store.SuffixBackfill()
+	require.Equal(t, &SuffixBackfillStatus{FromEpoch: 2, From: 41, ToEpoch: 3, To: 69, ReplayedEpoch: 2, Replayed: 70, ConsumedEpoch: 2, Consumed: 70,
+		State: "replayed", CursorEpoch: 2, CursorRound: 70}, status)
+	require.False(t, status.Complete(), "round 70 of epoch 2 is not past (3,69)")
+
+	vr, err := rootregistry.RootState{Backoff: vrBackoffOf(), Acknowledged: [32]byte{0x01}}.Encode()
+	require.NoError(t, err)
+	duty := VRDuty(vr, &VRObservation{Gap: decoded, Backfill: status})
+	require.Equal(t, DutyBackfilling, duty.State)
+	require.Equal(t, &DutyRange{FromEpoch: 2, From: 71, ToEpoch: 3, To: 69}, duty.Missing)
+	require.Contains(t, duty.Detail, "the rounds after (2,40) through (3,69) were reached over unexecuted blocks")
+	require.Contains(t, duty.Detail, "covers them through (2,70)")
 }

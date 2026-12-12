@@ -138,7 +138,8 @@ func drainObservationsRecording(t *testing.T, cm *ConsensusManager) (stop func()
 			}
 		}
 	}()
-	return func() { close(stopCh); <-done }, func() []storage.ObservationID {
+	var once sync.Once
+	return func() { once.Do(func() { close(stopCh); <-done }) }, func() []storage.ObservationID {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]storage.ObservationID(nil), seen...)
