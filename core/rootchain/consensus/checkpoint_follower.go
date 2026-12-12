@@ -95,7 +95,8 @@ func (x *ConsensusManager) SetCustodyProver(p CustodyProver) {
 }
 
 // SetCustodyFacts supplies the certified EVM state proof the custody duty is reconciled against, and re-derives the report. A checkpoint
-// follower may follow with the duty missing; supplying the proof cannot make it wrong, only complete.
+// follower may follow with the duty missing; supplying the proof cannot make it wrong, only complete. With a CustodyProver installed the
+// supplied facts are not used: only the reader's proof of the head's current obligations counts.
 func (x *ConsensusManager) SetCustodyFacts(f *storage.CustodyFacts) {
 	x.dutiesMu.Lock()
 	x.custodyFacts = f
