@@ -72,13 +72,13 @@ object_present() {   # anything but the guard's "absent" (exit 3) counts as pres
 case "${1:-}" in
   up)
     owner=$(owner_token up)
-    docker pull -q "$ref" >/dev/null
+    ref=$(python3 "$here/../../deploy/testnet/ci_images.py" --pull "$ref")   # the digest-pinned pull, retried (bft-core#1630)
     got=$(docker image inspect "$ref" --format '{{index .RepoDigests 0}}'); echo "mongo image $got" | tee "$log/mongo-image.txt"
     python3 "$guard" --owner "$owner" create volume "$vol" >/dev/null
     # Host networking, loopback only: mongod listens on 127.0.0.1:27117 and the replica set member is advertised as 127.0.0.1:27117, the address the aggregator (and
     # mongod itself, to recognise its own member) uses. A port mapping would leave the member unreachable from inside the container.
     mapfile -t owner_label < <(python3 "$guard" --owner "$owner" label-args)
-    docker run -d --name "$name" "${owner_label[@]}" --network host -v "$vol:/data/db" "$ref" --replSet rs0 --bind_ip 127.0.0.1 --port "$port" >/dev/null
+    docker run --pull=never -d --name "$name" "${owner_label[@]}" --network host -v "$vol:/data/db" "$ref" --replSet rs0 --bind_ip 127.0.0.1 --port "$port" >/dev/null
     for _ in $(seq 1 60); do docker exec "$name" mongosh --quiet --port $port --eval 'db.adminCommand({ping:1}).ok' 2>/dev/null | grep -q 1 && break; sleep 1; done
     docker exec "$name" mongosh --quiet --port "$port" --eval "rs.initiate({_id:'rs0',members:[{_id:0,host:'127.0.0.1:$port'}]})" >"$log/rs-initiate.txt" 2>&1 || { cat "$log/rs-initiate.txt" >&2; exit 1; }
     for _ in $(seq 1 60); do
