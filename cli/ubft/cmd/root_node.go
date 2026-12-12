@@ -697,9 +697,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		boundaryWrites = new(vrschedule.DeferredBoundaryWrites)
 	}
 	memberWrites := boundaryWrites.MemberWrites(!flags.NoSigningSync)
-	vrCoordinator, err := enableVRHandoffInVRMode(ctx, cm, shardConfs, flags.PosEVMRPC,
+	vrContext, stopVR := context.WithCancel(ctx)
+	vrCoordinator, err := enableVRHandoffInVRMode(vrContext, cm, shardConfs, flags.PosEVMRPC,
 		flags.PathWithDefault("", ""), flags.VRMemberEVMKeys, flags.VRShardRPC, signer, host, boundaryWrites, memberWrites, flags.VRMemberAuthority)
 	defer func() {
+		stopVR()
 		vrCoordinator.Close()
 		runErr = errors.Join(runErr, boundaryWrites.Close())
 	}()
