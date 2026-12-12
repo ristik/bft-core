@@ -194,6 +194,11 @@ type VRIntents interface {
 	Intent(q VRIntentQuery) (VRIntent, bool, error)
 }
 
+// VRPublications verifies a historical publication against the result's output commitment in the certified EVM state.
+type VRPublications interface {
+	VerifiedPublication(result, stateRoot, blockHash [32]byte) (VRSource, bool)
+}
+
 // VRAwaiting is the observer's durable pending-publication set: the results whose witness it has published but not yet seen acknowledged.
 // A root that starts at a boundary inherits none of it, and a published result that still owes its witness is not reconstructed whatever
 // the committed VR state says.
