@@ -28,7 +28,7 @@ func TestLiveCheckpointFollowerFollowsAnExecutedHandoff(t *testing.T) {
 	id := follower.node.PeerConf.ID
 	var signed atomic.Bool
 	var received sync.Map
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if from == id {
 			switch msg.(type) {
 			case *abdrc.ProposalMsg, *abdrc.VoteMsg, *abdrc.TimeoutMsg, *abdrc.HandoffApprovalMsg, *abdrc.HandoffAbortApprovalMsg:
@@ -41,9 +41,9 @@ func TestLiveCheckpointFollowerFollowsAnExecutedHandoff(t *testing.T) {
 			}
 		}
 		return false
-	}
+	})
 	c.run()
-	require.NoError(t, c.handoff(c.plan(nil)))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
 	c.all(30*time.Second, "incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	voter := c.roots[0]
 	bundle, ok, err := voter.rt.StagedBundle(2)

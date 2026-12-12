@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,6 +100,70 @@ func TestHistoryWritesBoundedPages(t *testing.T) {
 		got = append(got, page...)
 	}
 	require.Equal(t, entries, got)
+}
+
+// The export is the archive's own object: what the root serves is decoded, validated and written unchanged, and a root that refuses the
+// range (or serves something its own validator would refuse) fails here rather than in the import.
+func TestExportObservationsValidatesWhatTheRootServes(t *testing.T) {
+	inputs := []storage.ObservationInput{
+		{RootEpoch: 2, RootRound: 448, ParentRound: 447, RootUCTime: 1_001, BlockHash: [32]byte{1}, StateRoot: [32]byte{2}, ShardRound: 88},
+		{RootEpoch: 2, RootRound: 449, ParentRound: 448, RootUCTime: 1_002, BlockHash: [32]byte{3}, StateRoot: [32]byte{4}, ShardRound: 89},
+	}
+	set := storage.ReplayInputs{Epoch: 2, Round: 449, Inputs: inputs}
+	raw, err := set.Encode()
+	require.NoError(t, err)
+
+	var refused bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/checkpoint/observations", r.URL.Path)
+		require.Equal(t, http.MethodPost, r.Method)
+		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		if refused {
+			http.Error(w, "the store does not retain that observation history", http.StatusUnprocessableEntity)
+			return
+		}
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"epoch": 2, "round": 449, "count": len(inputs),
+			"cbor": base64.StdEncoding.EncodeToString(raw)}))
+	}))
+	defer srv.Close()
+
+	got, err := exportObservations(srv.URL, 2, 448, 2, 449)
+	require.NoError(t, err)
+	require.Equal(t, set, got)
+
+	refused = true
+	_, err = exportObservations(srv.URL, 2, 448, 2, 449)
+	require.ErrorContains(t, err, "does not retain")
+}
+
+// A set the client cannot validate is refused even though the root served it: the tool never writes an object the importer would reject.
+func TestExportObservationsRefusesASetWithAGap(t *testing.T) {
+	inputs := []storage.ObservationInput{
+		{RootEpoch: 2, RootRound: 448, ParentRound: 447, RootUCTime: 1_001, BlockHash: [32]byte{1}, StateRoot: [32]byte{2}, ShardRound: 88},
+		{RootEpoch: 2, RootRound: 450, ParentRound: 449, RootUCTime: 1_003, BlockHash: [32]byte{3}, StateRoot: [32]byte{4}, ShardRound: 90},
+	}
+	set := storage.ReplayInputs{Epoch: 2, Round: 450, Inputs: inputs}
+	raw, err := types.Cbor.Marshal(set)
+	require.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"epoch": 2, "round": 450, "count": len(inputs),
+			"cbor": base64.StdEncoding.EncodeToString(raw)}))
+	}))
+	defer srv.Close()
+
+	_, err = exportObservations(srv.URL, 2, 448, 2, 450)
+	require.ErrorIs(t, err, storage.ErrReplayGap)
+}
+
+func TestParsePosition(t *testing.T) {
+	epoch, round, err := parsePosition("2:449")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, epoch)
+	require.EqualValues(t, 449, round)
+	for _, bad := range []string{"2", "2:449:1", "x:1", "2:y"} {
+		_, _, err := parsePosition(bad)
+		require.Error(t, err, bad)
+	}
 }
 
 // chainOf builds a deterministic source log of n records and the state that commits it, so a test can name a prefix by its count and tip.

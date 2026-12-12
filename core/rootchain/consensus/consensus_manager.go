@@ -19,6 +19,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/prometheus/client_golang/prometheus"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
@@ -114,6 +115,24 @@ type (
 		// duties derives the gate's duty report in the background, one committed head at a time; nil without custody (or with a test's own)
 		duties *dutyDeriver
 		follow checkpointFollow
+		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the sources are fixed
+		// at startup, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
+		// first round it owes on the next install, backing off so an unreachable source costs one attempt per interval.
+		backfillMu      sync.Mutex
+		backfillSources []SuffixSource
+		backfillErr     string
+		backfillTries   int
+		backfillNext    time.Time
+		// backfillWork is the newest reconstruction the worker has not started, and backfillRunning says the worker is alive: the commit path
+		// only hands work over, so no fetch, judgement or staging runs on the consensus loop. backfillCtx is Run's context, the one the worker
+		// runs under: a consensus context ends at every in-process epoch switch, and the worker must outlive it (it judges against durable,
+		// epoch-keyed state only) but not the process.
+		backfillWork    *backfillItem
+		backfillCtx     context.Context
+		backfillRunning bool
+		// backfillActivation replaces the verified history's lookup of an activation a reconstruction crosses into; nil in production. A test
+		// sets it (setBackfillActivation) to withhold an activation the follower would otherwise hold.
+		backfillActivation func(epoch uint64) (q3format.Entry, bool)
 		// dutiesMu guards custodyFacts and custodyProver, the certified EVM proof the checkpoint-started root reconciles its custody duty
 		// against and the reader that produces it.
 		dutiesMu           sync.Mutex
@@ -747,7 +766,21 @@ func (x *ConsensusManager) Run(ctx context.Context) error {
 			x.frontier.stopOnce.Do(func() { close(x.frontier.stopped) })
 		}()
 	}
+	// a store whose checkpoint import did not finish installed its anchors as the archive's history, which only the finished import vouches
+	// for: it never runs, so it cannot pass off what it skipped as history it does not owe
+	if pending, ok := x.blockStore().GetDB().(interface {
+		CheckpointImportPending() (uint64, bool, error)
+	}); ok {
+		if through, unfinished, err := pending.CheckpointImportPending(); err != nil {
+			return err
+		} else if unfinished {
+			return fmt.Errorf("%w (through epoch %d)", storage.ErrCheckpointImportUnfinished, through)
+		}
+	}
 	x.custodySelfCheck()
+	x.backfillMu.Lock()
+	x.backfillCtx = ctx // the reconstruction worker lives as long as Run, across every in-process epoch switch
+	x.backfillMu.Unlock()
 	if err := x.checkVRStartup(); err != nil {
 		return err
 	}
@@ -862,6 +895,8 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 	}
 	x.log.InfoContext(ctx, fmt.Sprintf("CM starting, leader is %s", leader))
 	x.observeVR() // a (re)started context learns its committed opening at its start, never earlier than a restart
+	// a gap a jump left before a restart is reconstructed without waiting for another install
+	x.continueBackfill(ctx)
 	return nil
 }
 
@@ -1883,6 +1918,8 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	x.forgetOrderedRetirements()
 	x.forgetResolvedRejections()
 	x.observeVR() // the residence rule's clock starts when this root first holds a committed opening
+	// a checkpoint-started root that follows consensus names the rounds it owes from its own commits, not only from installs
+	x.continueBackfill(ctx)
 	if shouldSendCertificateBatch(x.params.NetworkProfileVersion, certs) {
 		select {
 		case <-ctx.Done():
@@ -2616,6 +2653,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	x.storeRef.Store(blockStore)
 	x.irReqVerifier = reqVerifier
 	x.t2Timeouts = t2TimeoutGen
+	// A checkpoint follower that was carried over committed rounds reconstructs the observer's history for them. The install is in place at this
+	// point, so the range is bounded by what this root has now committed, and naming it costs nothing: the fetch, the certificate checks and the
+	// staging happen in the worker, and the observer's queue holds back the rounds above the gap's start until they are reconstructed
+	// (observationReachTx), so the order the head arrived in cannot make its history wrong.
+	installedEpoch, installedRound := blockStore.CommittedPosition()
+	x.requestBackfill(ctx, installedEpoch, installedRound, rsp.CommittedHead)
 	x.observeVR() // a recovered root re-learns its committed opening now
 	// nothing derived from the request history before the recovery is served after it without being derived again
 	if inv, ok := reqVerifier.RequestHistory().(interface{ Invalidate() }); ok {

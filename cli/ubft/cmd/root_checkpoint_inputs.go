@@ -24,8 +24,9 @@ const (
 	rootArchiveHistoryEntries = 1 << 20
 	rootArchiveRecordPage     = 256
 	rootArchiveRecordBytes    = 256 << 10
-	// rootArchiveReplayLimit bounds the duty-input object: MaxReplayInputs observations of a few hundred bytes each, with room to spare.
-	rootArchiveReplayLimit = 8 << 20
+	// rootArchiveReplayLimit bounds the duty-input object: MaxReplayInputs observations, each with its shard certificate and the
+	// certificate of its root block, at the per-observation bound DecodeReplayInputs applies.
+	rootArchiveReplayLimit = 32 << 20
 )
 
 type rootCheckpointInputs struct {

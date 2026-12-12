@@ -74,9 +74,14 @@ func requireOldEpoch(t *testing.T, r *q3Replica, msg string) {
 	require.ErrorIs(t, err, tbstore.ErrNotFound, msg)
 }
 
+// testSwitchWait bounds the wait for a root's switch. A switch that needs the old epoch to commit more blocks first (the restarted voters make the entry's
+// quorum there) takes as many rounds as the network needs: on a loaded host a vote's durable write alone can outlast the tests' one-second round timeout,
+// and a round led by a root that is gone always times out. The bound only says when the test gives up; the wait ends as soon as the root has switched.
+const testSwitchWait = 60 * time.Second
+
 func requireSwitched(t *testing.T, r *q3Replica) {
 	t.Helper()
-	require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == 2 }, 10*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == 2 }, testSwitchWait, 5*time.Millisecond)
 	require.ErrorIs(t, r.manager.signingFence(1), ErrStaleContext, "the old committee signs nothing after the switch")
 	genesis, err := r.manager.utbStore.Entry(1)
 	require.NoError(t, err)
@@ -234,7 +239,7 @@ func TestAPackageThatDoesNotInstallLeavesRoomForAnHonestOne(t *testing.T) {
 				r.manager.AwaitEpoch(2)
 				r.manager.acq.note(2, 1, liar, time.Now()) // it is asked first
 				runAlone(t, r)
-				require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == 2 }, 10*time.Second, 5*time.Millisecond)
+				require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == 2 }, testSwitchWait, 5*time.Millisecond)
 			})
 		}
 	}
@@ -263,7 +268,7 @@ func TestAFailedWriteOfAPeersPackageIsNotThePeersFault(t *testing.T) {
 
 	r.journalDB.MockWriteError(nil)
 	runAlone(t, r)
-	require.Eventually(t, func() bool { return m.SwitchState().Epoch == 2 }, 10*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return m.SwitchState().Epoch == 2 }, testSwitchWait, 5*time.Millisecond)
 }
 
 // A root that was started to install an epoch and had to start in an earlier one keeps its target: it installs every epoch up to it, also when nobody sends it
@@ -283,7 +288,7 @@ func TestARootKeepsTheEpochItWasStartedToInstall(t *testing.T) {
 			r.manager.AwaitEpoch(target)
 			want := max(target, 1)
 			runAlone(t, r)
-			require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == want }, 10*time.Second, 5*time.Millisecond)
+			require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == want }, testSwitchWait, 5*time.Millisecond)
 			time.Sleep(4 * acquireTick)
 			require.Equal(t, want, r.manager.SwitchState().Epoch, "and no further")
 		})
@@ -374,7 +379,7 @@ func TestARootThatLeftVerifiesASuccessorsPackage(t *testing.T) {
 			t.Cleanup(r.close)
 			require.NoError(t, r.rt.Recover(context.Background()))
 			runAlone(t, r)
-			require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == 2 }, 10*time.Second, 5*time.Millisecond)
+			require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == 2 }, testSwitchWait, 5*time.Millisecond)
 			require.Equal(t, SwitchFollowing, r.manager.SwitchState().Phase, "premise: it left")
 
 			b := r.bundle()

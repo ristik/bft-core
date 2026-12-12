@@ -654,12 +654,21 @@ func (j *Journal) Raise(epoch, voted, qcRound uint64, qc []byte) error {
 		if err != nil {
 			return err
 		}
-		m.Voted = max(m.Voted, voted)
-		if qcRound > m.QCRound || (qcRound == m.QCRound && len(m.QC) == 0 && len(qc) != 0) {
-			m.QCRound, m.QC = qcRound, bytes.Clone(qc)
-		}
+		m.raise(MarkRaise{Voted: voted, QCRound: qcRound, QC: qc})
 		return writeMarks(tx, epoch, m)
 	})
+}
+
+// raise applies r to the marks and reports whether any changed.
+func (m *Marks) raise(r MarkRaise) bool {
+	changed := false
+	if r.Voted > m.Voted {
+		m.Voted, changed = r.Voted, true
+	}
+	if r.QCRound > m.QCRound || (r.QCRound == m.QCRound && len(m.QC) == 0 && len(r.QC) != 0) {
+		m.QCRound, m.QC, changed = r.QCRound, bytes.Clone(r.QC), true
+	}
+	return changed
 }
 
 // DecisionKind separates a vote from a timeout at one (epoch, round); the values are those of the root store.
@@ -711,12 +720,32 @@ func (j *Journal) SignedDecision(kind DecisionKind, epoch, round uint64) (statem
 // decision below the epoch's voted mark is refused (a vote also at the mark: one vote per round; a timeout may follow a vote of its round).
 // It needs the gate: a vote or timeout signed before the gate was turned off is not recorded after, so it is never released.
 func (j *Journal) RecordSignedDecision(kind DecisionKind, epoch, round uint64, statement, message []byte) error {
+	return j.RecordSignedDecisionRaising(kind, epoch, round, statement, message)
+}
+
+// MarkRaise is a raise of an epoch's marks, as Raise makes it: a mark never goes down, and qc is kept with the QC round it is the
+// certificate of.
+type MarkRaise struct {
+	Voted, QCRound uint64
+	QC             []byte
+}
+
+// RecordSignedDecisionRaising is RecordSignedDecision that also applies raises of the decision's epoch marks, in order, in the same
+// transaction: the decision and the marks it implies (a vote's QC round and lock certificate) become durable together, with one write and
+// one fsync, before the message may leave. A transaction that does not commit leaves neither. A decision already recorded with the same
+// statement still applies the raises; a different statement is a conflict and raises nothing. It needs the gate, as RecordSignedDecision.
+func (j *Journal) RecordSignedDecisionRaising(kind DecisionKind, epoch, round uint64, statement, message []byte, raises ...MarkRaise) error {
 	if len(statement) == 0 || len(message) == 0 {
 		return errors.New("a decision needs its statement and its signed message")
 	}
 	err := j.write(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
 		b := tx.Bucket(bucketDecisions)
 		key := decisionKey(kind, epoch, round)
+		m, err := readMarks(tx, epoch)
+		if err != nil {
+			return err
+		}
+		changed := false
 		if v := b.Get(key); v != nil {
 			recorded, _, err := splitDecision(v)
 			if err != nil {
@@ -725,20 +754,23 @@ func (j *Journal) RecordSignedDecision(kind DecisionKind, epoch, round uint64, s
 			if !bytes.Equal(recorded, statement) {
 				return fmt.Errorf("%w: kind %d epoch %d round %d", ErrDecisionConflict, kind, epoch, round)
 			}
+		} else {
+			if round < m.Voted || (kind == DecisionVote && round == m.Voted && round != 0) {
+				return fmt.Errorf("%w: kind %d epoch %d round %d, voted through round %d", ErrBelowMark, kind, epoch, round, m.Voted)
+			}
+			if err := b.Put(key, decisionValue(statement, message)); err != nil {
+				return err
+			}
+			m.Voted = max(m.Voted, round)
+			h.MaxEpoch = max(h.MaxEpoch, epoch)
+			changed = true
+		}
+		for _, r := range raises {
+			changed = m.raise(r) || changed
+		}
+		if !changed {
 			return errNoChange
 		}
-		m, err := readMarks(tx, epoch)
-		if err != nil {
-			return err
-		}
-		if round < m.Voted || (kind == DecisionVote && round == m.Voted && round != 0) {
-			return fmt.Errorf("%w: kind %d epoch %d round %d, voted through round %d", ErrBelowMark, kind, epoch, round, m.Voted)
-		}
-		if err := b.Put(key, decisionValue(statement, message)); err != nil {
-			return err
-		}
-		m.Voted = max(m.Voted, round)
-		h.MaxEpoch = max(h.MaxEpoch, epoch)
 		return writeMarks(tx, epoch, m)
 	})
 	if errors.Is(err, errNoChange) {

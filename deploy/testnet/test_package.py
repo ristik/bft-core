@@ -4676,7 +4676,10 @@ class StagingKnobs(unittest.TestCase):
             for flag in ('--http.addr', '--authrpc.addr'):
                 entry = ureth['entrypoint']
                 self.assertEqual(entry[entry.index(flag) + 1], '127.0.0.1')
-            self.assertIn('--unicity.archive-state-proofs', ureth['entrypoint'])
+            self.assertIn('--rpc.eth-proof-window=16384', ureth['entrypoint'])
+            self.assertIn('--prune.account-history.distance=16384', ureth['entrypoint'])
+            self.assertIn('--prune.storage-history.distance=16384', ureth['entrypoint'])
+            self.assertNotIn('--unicity.archive-state-proofs', ureth['entrypoint'], 'bounded retention: archive proofs keep state forever')
             self.assertIn('http://127.0.0.1:8551', shard['entrypoint'])
             self.assertEqual(relay['environment']['TN_LOCAL_EXECUTION_ALIAS'], f'ureth{i}')
 

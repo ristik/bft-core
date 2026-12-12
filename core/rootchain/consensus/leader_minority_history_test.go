@@ -60,8 +60,8 @@ type timeoutTally struct {
 
 func (x *timeoutTally) install(c *q4bLive) {
 	x.rounds = map[string]map[uint64]bool{}
-	base := c.net.filter
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	base := c.net.getFilter()
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if tm, ok := msg.(*abdrc.TimeoutMsg); ok && x.armed.Load() {
 			x.mu.Lock()
 			if x.rounds[from.String()] == nil {
@@ -71,7 +71,7 @@ func (x *timeoutTally) install(c *q4bLive) {
 			x.mu.Unlock()
 		}
 		return base(from, to, msg)
-	}
+	})
 }
 
 func (x *timeoutTally) count(author peer.ID) int {
@@ -170,13 +170,13 @@ func TestMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	var tally timeoutTally
 	tally.install(c)
 	var deaf atomic.Bool
-	base := c.net.filter
-	c.net.filter = func(from, to peer.ID, msg any) bool {
+	base := c.net.getFilter()
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if deaf.Load() && to == c.id(minority) {
 			return true // dropped
 		}
 		return base(from, to, msg)
-	}
+	})
 	c.start(c.all()...)
 	lag := uint64(4*len(c.nodes) + 4)
 	c.warm(lag+2, c.all()...)
