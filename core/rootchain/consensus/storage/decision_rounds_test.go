@@ -136,7 +136,7 @@ func TestDecisionWithRoundsIsIdempotentAndExclusive(t *testing.T) {
 // transaction whole or not at all, so these are the points a crash inside the write can stop at.
 func TestDecisionWithRoundsFailsWhole(t *testing.T) {
 	for name, drop := range map[string][]byte{
-		"at the rounds, after the decision": bucketSafety,
+		"at the rounds, after the decision":  bucketSafety,
 		"at the last vote, after the rounds": bucketVotes,
 	} {
 		t.Run(name, func(t *testing.T) {
