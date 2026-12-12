@@ -131,8 +131,12 @@ def validate(generation, ubft):
         for i in entities.entities:
             command = entities.command(i, '/api/v1/handoff/endorse', 10)
             assert f'container:HOLDER{i}' in command and '--read-only' in command and '-v' not in command and '--volume' not in command and '--privileged' not in command
+        # every value is a ready-to-run call (argv, env): the argv carries this entity's single --root-rpc, and the environment is the cleared one
         aborts = handoff_ops.abort_commands(generation, entities.entities, ['--network', '3'])
-        assert sorted(aborts) == entities.entities and all(c.count('--root-rpc') == 1 and c[-1] == entities.root_rpc for c in aborts.values())
+        assert sorted(aborts) == entities.entities
+        for command, child_env in aborts.values():
+            assert command.count('--root-rpc') == 1 and command[-1] == entities.root_rpc
+            assert 'COMPOSE_PROJECT_NAME' not in child_env
     return {'handoff_cli_commands_checked': commands, 'handoff_install_override_renders': 'PASS', 'handoff_wrapper_dry_run': 'PASS', 'entities': n}
 
 

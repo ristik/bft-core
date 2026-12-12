@@ -243,17 +243,33 @@ class ProjectSelectionIsNotData(unittest.TestCase):
             compose_guard.derived_project('tn-cp-live-1', '-joiner5', public=True)
 
     def test_a_second_project_or_file_selector_is_refused(self):
+        # a selector is a *global* option: it is refused in the prefix, in every spelling (review 6 added the attached short forms, which select
+        # exactly like the spaced ones: `docker compose -fother.yaml config` applied other.yaml)
         import tempfile
         import compose_guard
         with tempfile.TemporaryDirectory() as d:
             gen = self.generation(d, 'tn-cp-live-1')
-            for extra in (['-p', 'tn-public-regen10'], ['--project-name', 'x'], ['--project-name=tn-x'], ['-pother'],
-                          ['-f', 'other.yaml'], ['--file=other.yaml'], ['--project-directory', '/tmp'], ['--env-file', '/tmp/.env']):
+            for extra in (['-p', 'tn-public-regen10'], ['--project-name', 'x'], ['--project-name=tn-x'], ['-pother'], ['-p=tn-x'],
+                          ['-f', 'other.yaml'], ['--file=other.yaml'], ['-fother.yaml'], ['-f=other.yaml'],
+                          ['--project-directory', '/tmp'], ['--env-file', '/tmp/.env']):
                 with self.assertRaisesRegex(compose_guard.Refused, 'project|file', msg=str(extra)):
-                    compose_guard.argv(gen, 'ps', *extra)
-            # after the separator the words belong to an inner command and are kept
-            argv = compose_guard.argv(gen, 'exec', '-T', 'root1', 'ubft', 'root', 'handoff', 'abort', '--', '-p', '/tmp')
-            self.assertEqual(argv[-2:], ['-p', '/tmp'])
+                    compose_guard.argv(gen, *extra, 'ps')
+            # a global option that carries a value is skipped with it, so its value is not mistaken for the subcommand
+            argv = compose_guard.argv(gen, '--profile', 'tools', '--ansi', 'never', 'ps')
+            self.assertEqual(argv[argv.index('-p') + 1], 'tn-cp-live-1')
+            self.assertEqual(argv[-5:], ['--profile', 'tools', '--ansi', 'never', 'ps'])
+
+    def test_the_words_of_an_inner_command_are_not_compose_options(self):
+        # `exec … rm -f /tmp/x` is a removal: reading its -f as a Compose file selector refused the command that cleans up after an export, and an
+        # exception during argv construction cannot be suppressed by check=False (review 6, vr_recover.Recovery.fetch)
+        import tempfile
+        import compose_guard
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d, 'tn-cp-live-1')
+            argv = compose_guard.argv(gen, 'exec', '-T', 'root1', 'rm', '-f', '--', '/tmp/x')
+            self.assertEqual(argv[-7:], ['exec', '-T', 'root1', 'rm', '-f', '--', '/tmp/x'])
+            # and compose itself refuses a selector past the subcommand, which is why stopping there loses nothing
+            self.assertEqual(compose_guard.argv(gen, 'exec', '-T', 'root1', 'cat', '/tmp/x')[-3:], ['root1', 'cat', '/tmp/x'])
 
     def test_the_command_line_reads_its_options_only_before_the_separator(self):
         import contextlib
@@ -328,6 +344,107 @@ class ReadyToRunCalls(unittest.TestCase):
                 if 'subprocess.run(' in line or 'subprocess.check_output(' in line or 'subprocess.Popen(' in line:
                     if 'cmd' in line or 'argv' in line or 'command' in line:
                         self.assertNotIn('compose_guard.env()', line, f'{name}: {line.strip()}')
+
+
+class RecoveryFetchThroughTheGuard(unittest.TestCase):
+    """bft-core#1589 review 6, P2 1: `vr_recover.Recovery.fetch` writes a proof, reads it back and then removes the temporary file with
+    `exec … rm -f <remote>`. The removal's `-f` used to be read as a Compose file selector, so the argv could not even be built, `check=False` could
+    not suppress it, and the proof bytes were discarded (the archive loop then retried until its deadline). Only the subprocess is mocked here: the
+    guard builds every argv."""
+
+    def generation(self, directory, name='tn-cp-live-1'):
+        import json
+        gen = pathlib.Path(directory) / name
+        gen.mkdir(parents=True)
+        (gen / 'compose.yaml').write_text(json.dumps({'name': name, 'services': {'root1': {'image': 'node'}}}))
+        return gen
+
+    def test_a_complete_fetch_runs_through_the_real_guard(self):
+        import compose_guard
+        import json
+        import subprocess as sp
+        import tempfile
+        import unittest.mock
+        import vr_recover
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            rec = object.__new__(vr_recover.Recovery)
+            rec.r = object()
+            rec.gen, rec.project = gen, gen.name
+            rec.ev = gen
+            seen = []
+
+            def run(argv, **kwargs):
+                seen.append(argv)
+                out = b'{"epoch":3}' if 'cat' in argv else b''
+                return sp.CompletedProcess(argv, 0, stdout=out, stderr=b'')
+
+            with unittest.mock.patch.object(compose_guard.subprocess, 'run', side_effect=run):
+                proof = rec.fetch('root1', 'ubft', 'root', 'handoff', 'export', '--home', '/w/home')
+
+            self.assertEqual(json.loads(proof), {'epoch': 3})
+            self.assertEqual(len(seen), 3, seen)   # write, read back, remove the temporary file
+            for argv in seen:
+                self.assertEqual(argv[:4], ['docker', 'compose', '-p', gen.name])
+                self.assertIn('exec', argv)
+            write, read, remove = seen
+            self.assertEqual(write[-2:], ['--out', write[-1]])   # the writer's own --out, not a Compose option
+            self.assertEqual(read[-3:], ['root1', 'cat', read[-1]])
+            # the removal is `rm -f -- <remote>`: its flag is the command's, and the guard kept it
+            self.assertEqual(remove[-4:], ['rm', '-f', '--', write[-1]])
+
+
+class ThePlainCommandLine(unittest.TestCase):
+    """bft-core#1589 review 6, P2 2: the plain CLI scanned the whole tail for `--file` and stripped `--public` anywhere, so an inner command's file
+    became a second Compose file and both of its flags disappeared. The guard's own options are read in the prefix, and the words after the
+    separator are the Compose arguments verbatim."""
+
+    def fixture(self, directory):
+        import json
+        root = pathlib.Path(directory) / 'fixture'
+        root.mkdir()
+        (root / 'compose.json').write_text(json.dumps({'name': 'fixture', 'services': {}}))
+        (root / 'other.yaml').write_text(json.dumps({'name': 'fixture', 'services': {}}))
+        return root, root / 'other.yaml'
+
+    def run_cli(self, argv, fail=False):
+        import subprocess as sp
+        import unittest.mock
+        import compose_guard
+        def fake(command, **kwargs):
+            if fail:
+                raise sp.CalledProcessError(1, command)
+            return sp.CompletedProcess(command, 0)
+        with unittest.mock.patch.object(compose_guard.subprocess, 'run', side_effect=fake) as run:
+            code = compose_guard.main(argv)
+        return code, (run.call_args.args[0] if run.call_args else None)
+
+    def test_the_prefix_names_the_files_and_the_tail_is_the_command(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root, other = self.fixture(d)
+            tail = ['exec', '-T', 'a', 'sh', '-c', 'echo', '--file', str(other), '--public']
+            code, command = self.run_cli(['--plain', 'fixture', '--directory', str(root), '--file', str(other), '--', *tail])
+            self.assertEqual(code, 0)
+            self.assertEqual(command.count('-f'), 1)   # the guard's own --file names the file set, like compose -f
+            self.assertEqual(command[command.index('-f') + 1], str(other))
+            self.assertEqual(command[-6:], tail[-6:])  # the inner command's words are untouched: no stripping, no second -f
+
+    def test_an_inner_public_flag_does_not_opt_the_guard_in(self):
+        # a public project still needs the guard's own --public, which is only read in the prefix
+        import tempfile
+        import unittest.mock
+        import compose_guard
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d) / 'tn-public-regen10'
+            root.mkdir()
+            (root / 'compose.json').write_text('{"name": "tn-public-regen10", "services": {}}')
+            code, command = self.run_cli(['--plain', 'tn-public-regen10', '--directory', str(root), '--',
+                                          'exec', '-T', 'a', 'sh', '-c', 'x', '--public'])
+            self.assertEqual((code, command), (2, None))
+            code, command = self.run_cli(['--public', '--plain', 'tn-public-regen10', '--directory', str(root), '--', 'ps'])
+            self.assertEqual(code, 0)
+            self.assertEqual(command[-1], 'ps')
 
 
 class ResetValidatesBeforeTeardown(unittest.TestCase):
@@ -430,6 +547,27 @@ class ResetValidatesBeforeTeardown(unittest.TestCase):
                 self.assertIn('supply --out once', done.stderr)
                 self.assertFalse(spy.exists(), 'nothing is torn down for an ambiguous output')
                 self.assertTrue(old.exists())
+
+    def test_an_abbreviated_out_is_refused_like_a_duplicate(self):
+        # review 6: argparse accepts `--ou tn-two` and the generator would write tn-two while reset had validated tn-one. The target comes from the
+        # generator's own parser now, and a spelling that disagrees with the literal word is refused before anything is destroyed.
+        import pathlib as _pathlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = _pathlib.Path(d) / 'root'
+            root.mkdir()
+            old = self.generation(root, 'tn-old')
+            first, second = _pathlib.Path(d) / 'tn-one', _pathlib.Path(d) / 'tn-two'
+            for args, message in ((['--out', str(first), '--ou', str(second)], 'is not the directory the generator would write'),
+                                  (['--ou', str(second)], 'abbreviation of --out'),
+                                  (['--out=' + str(first), '--ou=' + str(second)], 'is not the directory the generator would write'),
+                                  (['--ou=' + str(second)], 'abbreviation of --out')):
+                done, spy = self.reset_raw(d, old, args)
+                self.assertEqual(done.returncode, 2, (args, done.stderr))
+                self.assertIn(message, done.stderr)
+                self.assertFalse(spy.exists(), 'nothing is torn down for a target the generator does not have')
+                self.assertTrue(old.exists())
+                self.assertFalse(first.exists() or second.exists())
 
     def test_the_teardown_runs_in_the_verified_project_of_the_old_generation(self):
         import tempfile

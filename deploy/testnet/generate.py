@@ -610,9 +610,12 @@ def wallet_rpc_url(url, chain_id):
     return endpoint._replace(path=path).geturl()
 
 
-def main():
+def build_parser(require_all=True):
+    """The generator's command line, in one place. A caller that needs one option resolved exactly as the generator resolves it — reset.py, which
+    must know the directory the run will write before it tears anything down — builds the same parser with `require_all=False` and lets argparse
+    decide, instead of reading the arguments itself (bft-core#1589 review 6: a second reader disagreed with this one on `--ou tn-two`)."""
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--out',required=True,type=Path)
+    out=p.add_argument('--out',type=Path)
     p.add_argument('--public-project-name',action='store_true',help='allow a tn-public* --out: the published testnet is generated this way, on purpose. Every other caller must use a tn-cp-live* name, because the Compose project (-p) is the output directory\'s basename')
     p.add_argument('--validators',type=int,default=4)
     p.add_argument('--chain-id',type=int,default=31337)
@@ -649,8 +652,8 @@ def main():
                         'and the union is published as network/retired-root-keys.json, which joiner, enrollment and rotation tooling refuses')
     p.add_argument('--first-generation',action='store_true',help='there is no earlier root history: start the retired-key inventory empty (otherwise '
                    '--prior-generation with the prior generation\'s UTB history keys is required)')
-    p.add_argument('--captcha-sitekey',required=True)
-    p.add_argument('--captcha-secret-file',required=True,type=Path)
+    sitekey=p.add_argument('--captcha-sitekey')
+    secret=p.add_argument('--captcha-secret-file',type=Path)
     p.add_argument('--public-p2p-ip', type=ipaddress.IPv4Address,
         help='public IPv4 assigned to this Docker host; publish and announce only VR root and shard P2P')
     p.add_argument('--public-rpc-url',help='public RPC origin or /rpc URL, advertised to wallets as /rpc/<chain-id>')
@@ -669,6 +672,13 @@ def main():
                    f'{bridge_receipts.MAX_RECEIPT_BYTES} B), latched at genesis with the NB2 emitters of a dedicated deployer pinned: needs --vr-pos and a '
                    'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); on by default for --vr-pos')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
+    if require_all:   # a caller that only resolves --out (reset.py) does not have to supply the ceremony's other inputs
+        out.required = sitekey.required = secret.required = True
+    return p
+
+
+def main():
+    p=build_parser()
     a=p.parse_args()
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
     if a.pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION:

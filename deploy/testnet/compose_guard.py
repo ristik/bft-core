@@ -90,17 +90,32 @@ def project_of(gen, *, public=False, root_dir=None, require_root=False):
 
 
 def _check_selectors(args):
-    """A caller's Compose arguments may not carry a project or file selector of their own: `-p` and `-f` are this module's, and a second one after
-    the verified project is exactly how an inherited stack gets selected. Arguments after a `--` belong to an inner command (an `exec`'s own
-    flags) and are left alone."""
-    cut = args.index('--') if '--' in args else len(args)
-    for i, arg in enumerate(args[:cut]):
-        if arg in ('-p', '--project-name', '-f', '--file', '--project-directory', '--env-file'):
-            raise Refused(f'{arg!r} in the Compose arguments: the project and the files are decided here, and a second selector could point the '
-                          'call at another stack')
-        if arg.startswith('--project-name=') or arg.startswith('--file=') or arg.startswith('--project-directory=') or \
-                arg.startswith('--env-file=') or (arg.startswith('-p') and len(arg) > 2):
-            raise Refused(f'{arg!r} in the Compose arguments: the project and the files are decided here')
+    """A caller's Compose arguments may not carry a project or file selector of their own: `-p` and `-f` are this module's, and a second one
+    after the verified project is exactly how an inherited stack gets selected.
+
+    Only the *global* options can select one: `docker compose [options] COMMAND [args...]`. The scan therefore stops at the first word that is not
+    a global option — the subcommand — because every word past it belongs to that command: `exec -T shard1 rm -f /tmp/x` is a removal, and reading
+    its `-f` as a Compose file selector refused the command that cleans up after an export (bft-core#1589 review 6). Nothing is lost by stopping
+    there: compose itself rejects a project or file selector after the subcommand (`unknown shorthand flag: 'p' in -p`), so the verified project
+    cannot be re-selected past this point.
+
+    The attached short forms (`-fFILE`, `-pNAME`) select exactly like the spaced ones — `docker compose -fother.yaml config` applies other.yaml —
+    so they are refused as well."""
+    i = 0
+    while i < len(args):
+        arg = str(args[i])
+        if arg == '--' or arg == '-' or not arg.startswith('-'):
+            return   # the separator, or the subcommand: nothing past it is a Compose-level option
+        option, value = (arg.split('=', 1) + [None])[:2]
+        if option in SELECTORS:
+            raise Refused(f'{option!r} in the Compose arguments: the project and the files are decided here, and a second selector could point '
+                          'the call at another stack')
+        if not option.startswith('--') and len(option) > 2 and option[:2] in ('-p', '-f'):
+            raise Refused(f'{option!r} in the Compose arguments: a short selector carries its value attached here (-p<project>, -f<file>), and '
+                          'the project and the files are decided here')
+        i += 1
+        if value is None and option in VALUED_OPTIONS:
+            i += 1   # this option's value is the next word, not the subcommand
 
 
 def _extra_files(extra):
@@ -278,51 +293,70 @@ def print_name(gen, **kwargs):
     print(project_of(gen, **kwargs))
 
 
+def _option_values(head, name):
+    """Every value of a repeated guard option in the prefix, in `--name value` and `--name=value` form."""
+    out, i = [], 0
+    while i < len(head):
+        if head[i] == name:
+            if i + 1 >= len(head):
+                raise ValueError(f'{name} needs a value')
+            out.append(head[i + 1])
+            i += 2
+            continue
+        if head[i].startswith(name + '='):
+            out.append(head[i].split('=', 1)[1])
+        i += 1
+    return out
+
+
+def _option_value(head, name, default=None):
+    values = _option_values(head, name)
+    if values:
+        return values[-1]
+    if default is not None:
+        return default
+    raise ValueError(f'{name} is required')
+
+
 def main(argv_):
     """`compose_guard.py [--require-root] [--public] GENERATION [--name] -- <compose arguments...>`: the shell's way in. Without `--name` the
     verified `docker compose` command is executed, with the caller's stdout/stderr/exit status.
 
     A project that is not a generation (an experiment's own directory and files) is named explicitly:
     `compose_guard.py --plain PROJECT --directory DIR [--file FILE ...] -- <compose arguments...>`. It still goes through the same checks
-    (a valid non-public project name unless `--public`, every file checked) and the environment is cleared the same way."""
-    head = argv_[:argv_.index('--')] if '--' in argv_ else list(argv_)   # the guard's own options end at the separator
+    (a valid non-public project name unless `--public`, every file checked) and the environment is cleared the same way.
+
+    The guard's own options are read in the prefix only, and the words after the first `--` are the Compose arguments verbatim: an inner command's
+    `--file` or `--public` is the command's own and is not the guard's (bft-core#1589 review 6)."""
+    split = argv_.index('--') if '--' in argv_ else len(argv_)
+    head, tail = list(argv_[:split]), list(argv_[split + 1:])
     require_root = '--require-root' in head
     public = '--public' in head
     name_only = '--name' in head
     if '--plain' in head:
         try:
-            i = head.index('--plain')
-            project = argv_[i + 1]
-            d = argv_.index('--directory') if '--directory' in head else None
-            directory = argv_[d + 1] if d is not None else '.'
-            file_at = [k for k, a in enumerate(argv_) if a == '--file']
-            files = [argv_[k + 1] for k in file_at]
-            taken = {i, i + 1} | ({d, d + 1} if d is not None else set()) | {k for k in file_at for k in (k, k + 1)}
-            rest = [a for k, a in enumerate(argv_) if k not in taken and a not in ('--public',)]
-            if '--' not in rest:
+            project = _option_value(head, '--plain')
+            directory = _option_value(head, '--directory', '.')
+            files = _option_values(head, '--file')
+            if not tail:
                 raise ValueError('--plain needs -- before the compose arguments')
-            cut = rest.index('--')
-            command = plain_argv(directory, *rest[cut + 1:], project=project, files=files or None, public=public)
-        except (ValueError, IndexError, Refused) as error:
+            command = plain_argv(directory, *tail, project=project, files=files or None, public=public)
+        except (ValueError, Refused) as error:
             print(f'compose_guard: {error}', file=sys.stderr)
             return 2
         return subprocess.run(command, **_call_for_the_command_line()).returncode
-    rest = [a for j, a in enumerate(argv_) if not (j < len(head) and a in ('--require-root', '--public', '--name'))]
-    if '--' not in rest and name_only:
-        rest = rest + ['--']   # --name needs no Compose arguments
-    if '--' not in rest:
+    generation = [a for a in head if a not in ('--require-root', '--public', '--name')]
+    if len(generation) != 1:
         print('usage: compose_guard.py [--require-root] [--public] GENERATION [--name] -- <compose arguments...>', file=sys.stderr)
         return 2
-    cut = rest.index('--')
-    generation, arguments = rest[:cut], rest[cut + 1:]
-    if len(generation) != 1:
+    if not tail and not name_only:
         print('usage: compose_guard.py [--require-root] [--public] GENERATION [--name] -- <compose arguments...>', file=sys.stderr)
         return 2
     try:
         if name_only:
             print_name(generation[0], public=public, require_root=require_root)
             return 0
-        command = argv(generation[0], *arguments, public=public, require_root=require_root)
+        command = argv(generation[0], *tail, public=public, require_root=require_root)
     except Refused as error:
         print(f'compose_guard: {error}', file=sys.stderr)
         return 2

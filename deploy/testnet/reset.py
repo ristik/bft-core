@@ -23,24 +23,30 @@ if not manifest.get('genesis_hash') or not (old/'compose.yaml').is_file() or not
     p.error('old path must be a generated tn-* directory')
 args=a.generator_args
 if args[:1]==['--']: args=args[1:]
-# Preflight new generation args before deleting anything. --out is read once, from the same arguments the generator gets: two of them (or the
-# --out=DIR form beside it) are refused, because this script would validate one and the generator use another (bft-core#1589 review 5).
-outs=[]
-for i,arg in enumerate(args):
-    if arg=='--out':
-        if i+1>=len(args): p.error('--out needs a directory')
-        outs.append(args[i+1])
-    elif arg.startswith('--out='):
-        outs.append(arg.split('=',1)[1])
-if not outs: p.error('supply generator --out for a new generation')
-if len(outs)>1: p.error(f'supply --out once: got {len(outs)} ({", ".join(map(repr,outs))})')
-if outs[0].startswith('-'): p.error(f'--out {outs[0]!r} is another option, not a directory')
 # the image records must be the ones of the profile the replacement is generated with, for EVERY profile (--no-utb needs the integration images):
 # generate.py would refuse them only after the teardown. The variant choices are the generator's own.
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import compose_guard
 import generate
 import utb_protocol
+# The new generation's directory is resolved by the GENERATOR'S OWN parser, before anything is deleted: `--out=DIR` and every abbreviation
+# argparse accepts resolve exactly as the real run resolves them, so this script can never validate one directory and tear the old stack down for
+# another (bft-core#1589 review 6). A second --out is refused, and so is any abbreviation that would make the literal word say something else than
+# the parser resolves: "the last one wins" is not a choice an operator can read off the command line.
+try:
+    resolved,unknown=generate.build_parser(require_all=False).parse_known_args(args)
+except SystemExit:
+    p.error('generate.py does not accept these generator arguments: nothing was torn down')
+if unknown: p.error(f'generate.py does not accept these generator arguments: {" ".join(unknown)}')
+outs=[arg for arg in args if arg=='--out' or arg.startswith('--out=')]
+if len(outs)>1: p.error(f'supply --out once: got {len(outs)} ({", ".join(map(repr,outs))})')
+if resolved.out is None: p.error('supply generator --out for a new generation')
+if not outs:
+    p.error(f'the generator would write {resolved.out} from an abbreviation of --out: spell --out in full')
+literal=outs[0].split('=',1)[1] if '=' in outs[0] else args[args.index('--out')+1]
+if Path(literal).resolve()!=Path(resolved.out).resolve():
+    p.error(f'--out {literal!r} is not the directory the generator would write ({resolved.out}): spell --out once, in full')
+new=Path(resolved.out).resolve()
 q=argparse.ArgumentParser(add_help=False)
 q.add_argument('--images',type=Path,default=generate.HERE/'artifacts/images.json')
 q.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True)
@@ -96,7 +102,6 @@ for name,src in (('retired-root-keys.json',old/'network'/root_keys.FILE),('retir
             p.error(f'{src}: {error}')
         kept.append((old.with_suffix('.'+name),src))
 args=args+[x for dst,_ in kept for x in ('--prior-generation',str(dst))]
-new=Path(outs[0]).resolve()
 if new.exists() or old==new or old in new.parents or new in old.parents:
     p.error('new generation must be a distinct, nonexistent directory')
 # Both targets are validated before anything is destroyed (bft-core#1589 review 4): the old generation's project — the one `down` runs in,
