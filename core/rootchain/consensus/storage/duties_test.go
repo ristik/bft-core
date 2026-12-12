@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -105,6 +106,68 @@ func TestRecordsDutyAccountsForTheCommittedPrefix(t *testing.T) {
 		got := RecordsDuty(nil, nil)
 		require.Equal(t, DutyReconstructed, got.State)
 		require.Contains(t, got.Detail, "no P85 source state")
+	})
+}
+
+type dutyRecordStore struct {
+	BoltDB
+	reads []uint64
+}
+
+func (s *dutyRecordStore) Records(from uint64, max int) ([]rootrecords.Record, error) {
+	s.reads = append(s.reads, from)
+	return s.BoltDB.Records(from, max)
+}
+
+func TestRecordsDutyReadsBeyondTheFirstPage(t *testing.T) {
+	recs := chainOf(recordDutyPageSize + 1)
+	newStore := func(t *testing.T, count int) (*BlockStore, *dutyRecordStore) {
+		t.Helper()
+		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "blocks.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		require.NoError(t, db.AppendRecords(recs[:count]))
+		store := &dutyRecordStore{BoltDB: db}
+		return &BlockStore{storage: store}, store
+	}
+
+	t.Run("4096 records", func(t *testing.T) {
+		x, store := newStore(t, recordDutyPageSize)
+		got, err := x.recordsDuty(stateOver(recs[:recordDutyPageSize]).Bytes())
+		require.NoError(t, err)
+		require.Equal(t, DutyReconstructed, got.State, got.Detail)
+		require.Equal(t, []uint64{0}, store.reads)
+	})
+
+	t.Run("4097 records", func(t *testing.T) {
+		x, store := newStore(t, len(recs))
+		src := stateOver(recs)
+		got, err := x.recordsDuty(src.Bytes())
+		require.NoError(t, err)
+		require.Equal(t, DutyReconstructed, got.State, got.Detail)
+		require.Equal(t, []uint64{0, recordDutyPageSize}, store.reads)
+
+		src.Tip = [32]byte{9}
+		got, err = x.recordsDuty(src.Bytes())
+		require.NoError(t, err)
+		require.Equal(t, DutyMissing, got.State, "cached links still have to reach the committed tip")
+		require.Equal(t, []uint64{0, recordDutyPageSize}, store.reads)
+	})
+
+	t.Run("resume the missing page", func(t *testing.T) {
+		x, store := newStore(t, recordDutyPageSize)
+		pos := stateOver(recs).Bytes()
+		got, err := x.recordsDuty(pos)
+		require.NoError(t, err)
+		require.Equal(t, DutyBackfilling, got.State, got.Detail)
+		require.Equal(t, &DutyRange{From: recordDutyPageSize, To: recordDutyPageSize}, got.Missing)
+		require.Equal(t, []uint64{0, recordDutyPageSize}, store.reads)
+
+		require.NoError(t, store.AppendRecords(recs[recordDutyPageSize:]))
+		got, err = x.recordsDuty(pos)
+		require.NoError(t, err)
+		require.Equal(t, DutyReconstructed, got.State, got.Detail)
+		require.Equal(t, []uint64{0, recordDutyPageSize, recordDutyPageSize}, store.reads)
 	})
 }
 
