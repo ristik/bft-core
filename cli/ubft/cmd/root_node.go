@@ -310,6 +310,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return err
 	}
 	defer rootStore.Close()
+	// a store an older binary replayed into or started from a checkpoint never runs: there is no migration, the home is re-imported
+	if err := rootStore.CheckReplayFormat(); err != nil {
+		return fmt.Errorf("root store %s: %w", flags.PathWithDefault(flags.RootDBFile, rootDBFileName), err)
+	}
 	checkpointEntry, err := rootStore.CheckpointFollowerEntry()
 	if err != nil {
 		return err
@@ -710,7 +714,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if srvErr != nil {
 			return srvErr
 		}
-		server.Register(host)
+		server.WithLogger(log).Register(host)
 	}
 	if frontierServing {
 		stopFrontier, serveErr := serveRootFrontier(ctx, log, host, cm, shardConfs)

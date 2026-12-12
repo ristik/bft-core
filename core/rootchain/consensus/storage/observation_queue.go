@@ -167,8 +167,10 @@ func (r obsReach) above(o ObservationInput) bool {
 // GatedQueueWindow is how many rounds above the reach a gated store still queues what it commits. A voting follower commits one round after
 // another while its jump's range is being reconstructed: queued, those rounds are reached in order as soon as the range is staged, and
 // nothing above it has to be fetched. Past the window the store owes the rounds instead, and its worker reconstructs them from the store's
-// own anchor (ReadReplayGapHead), which bounds the queue of a store whose sources never answer. Root rounds increase across epochs, so the
-// window is a round distance whatever epoch the reach is in. A var so a test, in this package or a cluster test, can overflow it; nothing else sets it.
+// own anchor (ReadReplayGapHead), which bounds the queue of a store whose sources never answer. The window is a round distance whatever epoch
+// the reach is in. Rounds do not strictly increase across a switch - the old epoch's sealed end can lie at or past the next epoch's anchor -
+// so the distance from a reach in an earlier epoch can be shorter than the number of positions between them, by at most the overlap of the
+// two epochs' rounds: the window then lets that many more observations in, and never skips one it should keep. A var so a test, in this package or a cluster test, can overflow it; nothing else sets it.
 var GatedQueueWindow = uint64(MaxReplayInputs)
 
 // skips reports whether a gated store leaves an observation out of the queue: it lies past the window above the reach.

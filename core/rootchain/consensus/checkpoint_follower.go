@@ -52,6 +52,8 @@ type CheckpointStatus struct {
 	Round    uint64 `json:"round"`
 	// ContiguousRound is the last round this root reached by executing every block in order. A recovery into a peer's committed head can
 	// pass over blocks the message did not carry: Round then runs ahead of ContiguousRound and RecoveryJumps counts how often it has.
+	// ContiguousEpoch is the epoch of ContiguousRound, which can be an earlier epoch than Epoch: two epochs' rounds are not ordered.
+	ContiguousEpoch uint64               `json:"contiguousEpoch,omitempty"`
 	ContiguousRound uint64               `json:"contiguousRound"`
 	RecoveryJumps   uint64               `json:"recoveryJumps"`
 	PeerQC          *drctypes.QuorumCert `json:"highestVerifiedPeerQc"`
@@ -339,9 +341,17 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 	// every round above it was executed in order. One that jumped says where its contiguous progress stopped, and the record outlives a
 	// restart. The contiguous position is the store's committed round, not the reported one: the report also names the highest verified QC,
 	// which can be a round ahead of what this root has committed.
-	contiguous, jumps := committed, uint64(0)
+	// Both are positions: the gap can start in an epoch before the committed one, at a round above the committed round.
+	contiguousEpoch, contiguous, jumps := epoch, committed, uint64(0)
 	if gap := store.CheckpointReplayGap(); gap != nil {
-		contiguous, jumps = min(gap.Below, committed), gap.Gaps
+		jumps = gap.Gaps
+		belowEpoch := gap.BelowEpoch
+		if belowEpoch == 0 {
+			belowEpoch = epoch // a record written before it named its epoch
+		}
+		if belowEpoch < epoch || belowEpoch == epoch && gap.Below < committed {
+			contiguousEpoch, contiguous = belowEpoch, gap.Below
+		}
 	}
 	voting := x.CheckpointVoting()
 	switch {
@@ -351,7 +361,7 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 		signing = "follower (signer custody, voting closed: " + voting.Missing + ")"
 	}
 	return CheckpointStatus{
-		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousRound: contiguous,
+		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousEpoch: contiguousEpoch, ContiguousRound: contiguous,
 		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: x.CheckpointDuties(),
 		Replay: replayStatus(store), Backfill: store.SuffixBackfill(), BackfillAttempt: x.backfillAttempt(), Voting: voting,
 	}

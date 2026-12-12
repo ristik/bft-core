@@ -158,27 +158,27 @@ type utbDecisions struct {
 
 var errUTBWrite = errors.New("disk full")
 
-func (s utbDecisions) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
+func (s utbDecisions) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {
 	if kind == storage.DecisionVote {
 		var v abdrc.VoteMsg
 		if err := types.Cbor.Unmarshal(message, &v); err != nil {
-			return err
+			return nil, err
 		}
 		if err := s.write(&v); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	return s.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message)
 }
 
-func (s utbDecisions) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) error {
+func (s utbDecisions) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) ([]byte, error) {
 	if kind == storage.DecisionVote {
 		var v abdrc.VoteMsg
 		if err := types.Cbor.Unmarshal(message, &v); err != nil {
-			return err
+			return nil, err
 		}
 		if err := s.write(&v); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	return s.BoltDB.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
