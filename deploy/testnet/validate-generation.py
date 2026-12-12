@@ -11,6 +11,7 @@ import tempfile
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import ubft_flags   # noqa: E402  every flag a generated compose file passes ubft must be one the pinned ubft accepts (bft-core#1075)
 import utb_protocol  # noqa: E402
+from ci_images import pull_pinned_image  # noqa: E402
 
 HERE=Path(__file__).resolve().parent
 p=argparse.ArgumentParser(description=__doc__)
@@ -77,6 +78,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         'images':{k:'sha256:'+'0'*64 for k in ['node','rpc','guard','signer']}}))
     (base/'captcha').write_text('offline-fixture')
     generations=[]
+    prometheus_image = None
     # --block-interval-ms 0: the CI lanes' fast cadence, and a command line the pinned ubft accepts whether or not it has --block-interval (bft-core#1167)
     for i, utb_flag in enumerate(('--no-utb', '--utb')):
         generation=base/f'tn-ceremony-{i}'
@@ -89,9 +91,11 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         if utb_flag == '--utb':
             utb_protocol.check_manifest(a.ubft.resolve(), generation/'network')
         if a.check_prometheus:
-            subprocess.run(['docker','run','--rm','--user','0','--entrypoint','/bin/promtool',
-                '-v',str(generation/'monitoring')+':/etc/prometheus:ro',
-                'prom/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd0137d4816816d42f6b816de3af269ab065250859a62',
+            if prometheus_image is None:
+                compose = json.loads((generation/'compose.yaml').read_text())
+                prometheus_image = pull_pinned_image(compose['services']['prometheus']['image'])
+            subprocess.run(['docker','run','--pull=never','--rm','--user','0','--entrypoint','/bin/promtool',
+                '-v',str(generation/'monitoring')+':/etc/prometheus:ro',prometheus_image,
                 'check','config','/etc/prometheus/prometheus.json'],check=True)
         manifest=json.loads((generation/'manifest.json').read_text())
         assert not manifest.get('bridge_receipts'), 'the bridge-receipt rule requires VR-PoS'
