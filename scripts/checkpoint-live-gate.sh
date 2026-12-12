@@ -62,8 +62,14 @@ E=$EVIDENCE/$NAME; OFF=$((SLOT * 1000)); A=$TN/artifacts; bin=$E/bin
 for p in "$GEN" "$PINOUT" "$KEYS" "$GEN.reserve"; do
   [ ! -e "$p" ] || { echo "$p exists: this run will not adopt (or tear down) another generation" >&2; exit 2; }
 done
-stale=$({ docker ps -a --format '{{.Names}}'; docker volume ls --format '{{.Name}}'; docker network ls --format '{{.Name}}'; } 2>/dev/null |
-  grep -E "^${NAME}([-_].*)?$" || true)
+# the names Docker knows that belong to this run (a container, volume or network of the generation's name), read with docker's own filters:
+# a `docker ps | grep` listing is what scripts/check-no-global-kill.sh refuses
+run_resources() {
+  docker ps -a --filter "name=${NAME}" --format '{{.Names}}' 2>/dev/null || true
+  docker volume ls --filter "name=${NAME}" --format '{{.Name}}' 2>/dev/null || true
+  docker network ls --filter "name=${NAME}" --format '{{.Name}}' 2>/dev/null || true
+}
+stale=$(run_resources)
 [ -z "$stale" ] || { echo "docker resources already carry this run's name (another run is using it): $stale" >&2; exit 2; }
 hold=cp-live-hold-$SLOT
 hold_user=${SUDO_USER:-$(id -un)}
@@ -83,6 +89,14 @@ require_private_project() {
   esac
   [ "$1" = "$NAME" ] || { echo "compose project '$1' is not this run's generation '$NAME': refusing" >&2; return 1; }
 }
+# a project's containers, and the ones of them that are not this run's (read once, filtered in the shell: no `docker ps | grep` listing)
+project_containers() { docker ps -a --filter "label=com.docker.compose.project=$1" --format '{{.Names}}' 2>/dev/null || true; }
+foreign_names() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in '' | "$NAME" | "$NAME"-*) ;; *) printf '%s ' "$name" ;; esac
+  done
+}
 as_user() { if [ "$(id -un)" = "$hold_user" ]; then "$@"; else sudo -n -u "$hold_user" "$@"; fi; }
 cleanup() {
   trap '' INT TERM HUP
@@ -99,7 +113,7 @@ cleanup() {
   # whose name says the public testnet is never torn down here, and a container of another name in the project is left alone.
   if [ "$gen_created" = 1 ] && [ -f "$GEN/compose.yaml" ]; then
     if proj=$(derive_project "$GEN/compose.yaml" 2>/dev/null) && require_private_project "$proj"; then
-      foreign=$(docker ps -a --filter "label=com.docker.compose.project=$proj" --format '{{.Names}}' 2>/dev/null | grep -v -E "^${NAME}-" || true)
+      foreign=$(project_containers "$proj" | foreign_names)
       if [ -n "$foreign" ]; then
         echo "WARNING: project $proj holds containers of another name ($foreign): leaving $GEN up" >&2
       else
@@ -221,9 +235,10 @@ require_private_project "$proj" || exit 2
 effective=$(docker compose -p "$proj" -f "$GEN/compose.yaml" config --format json |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
 [ "$effective" = "$proj" ] || { echo "compose resolves project '$effective' for -p $proj: refusing" >&2; exit 2; }
-owned=$(docker ps -a --filter "label=com.docker.compose.project=$proj" --format '{{.Names}}' | grep -v -E "^${NAME}-" || true)
+containers=$(project_containers "$proj")
+owned=$(printf '%s\n' "$containers" | foreign_names)
 [ -z "$owned" ] || { echo "project $proj holds containers of another name: $owned" >&2; exit 2; }
-echo "compose project $proj verified (effective $effective), $(docker ps -a --filter "label=com.docker.compose.project=$proj" --format '{{.Names}}' | wc -l) containers"
+echo "compose project $proj verified (effective $effective), $(printf '%s\n' "$containers" | grep -c . || true) containers"
 
 # 4. the stages
 public=127.0.0.1:$((8545 + OFF))
