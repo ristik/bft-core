@@ -50,9 +50,11 @@ func TestBindSigningRule(t *testing.T) {
 	})
 
 	for name, use := range map[string]func(BoltDB) error{
-		"a vote round":       func(db BoltDB) error { return db.SetHighestVotedRound(rctypes.GenesisRootRound + 1) },
-		"a signing decision": func(db BoltDB) error { return db.RecordSignedDecision(DecisionTimeout, 1, 2, []byte{1}, []byte{2}) },
-		"a proposal":         func(db BoltDB) error { return db.ReserveProposal(ProposalRecord{Epoch: 1, Round: 2}) },
+		"a vote round": func(db BoltDB) error { return db.SetHighestVotedRound(rctypes.GenesisRootRound + 1) },
+		"a signing decision": func(db BoltDB) error {
+			return errOf(db.RecordSignedDecision(DecisionTimeout, 1, 2, []byte{1}, []byte{2}))
+		},
+		"a proposal": func(db BoltDB) error { return db.ReserveProposal(ProposalRecord{Epoch: 1, Round: 2}) },
 		"a legacy proposal fence": func(db BoltDB) error {
 			if err := db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketSafety).Delete(keyProposalRecord) }); err != nil {
 				return err

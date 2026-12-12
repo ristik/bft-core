@@ -17,7 +17,9 @@ import (
 // journal home and a real bolt root store, both closed and reopened for a restart.
 
 // anchoredRoot is a root store with an installed epoch anchor of epoch 1, as a checkpoint-started root store has; crash fails its decision or
-// its rounds write once, after the journal's transaction.
+// its rounds write once, after the journal's transaction. The root store's half of a decision is one transaction (RecordSignedDecisionWithRounds):
+// "root decision" fails before it, so the root store has none of it, and "root rounds" fails after it, so the root store has all of it and the
+// caller is not told. The in-turn writes (a decision of another epoch) fail at the same two points around their decision write.
 type anchoredRoot struct {
 	storage.BoltDB
 	crash string
@@ -35,11 +37,25 @@ func (a *anchoredRoot) fail(point string) error {
 	return nil
 }
 
-func (a *anchoredRoot) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
+func (a *anchoredRoot) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {
 	if err := a.fail("root decision"); err != nil {
-		return err
+		return nil, err
 	}
 	return a.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message)
+}
+
+func (a *anchoredRoot) RecordSignedDecisionWithRounds(kind storage.DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) ([]byte, error) {
+	if err := a.fail("root decision"); err != nil {
+		return nil, err
+	}
+	recorded, err := a.BoltDB.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.fail("root rounds"); err != nil {
+		return nil, err
+	}
+	return recorded, nil
 }
 
 func (a *anchoredRoot) SetHighestQcRound(q, v uint64) error {
