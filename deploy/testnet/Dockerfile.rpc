@@ -2,7 +2,7 @@ ARG BASE_IMAGE=python:3.13.12-alpine3.22@sha256:41351b07080ccfaa27bf38dde20de79e
 FROM ${BASE_IMAGE}
 WORKDIR /app
 COPY gateway.py public_relay.py metrics_relay.py evm_keys.py ./
-COPY liveness_watch.py handoff_ops.py operator_rpc.py utb_protocol.py ./
+COPY liveness_watch.py handoff_ops.py compose_guard.py operator_rpc.py utb_protocol.py ./
 COPY faucet/gateway.py ./faucet/
 USER 10001:10001
 ENTRYPOINT ["python3", "-u", "gateway.py"]

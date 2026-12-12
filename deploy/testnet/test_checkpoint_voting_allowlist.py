@@ -154,6 +154,52 @@ class ShippedBinary(unittest.TestCase):
         self.assertIn('check_checkpoint_voting(utb_pin, a.checkpoint_voting_generation, permitted)', source)
 
 
+class PrePass(unittest.TestCase):
+    """The pin pre-pass runs before the images exist: it needs no image records, and a real run still reads and checks them."""
+
+    def args(self, prepare_only, images):
+        return type('Args', (), {'prepare_only': prepare_only, 'images': images, 'utb_aggregator': 'integration'})()
+
+    def test_a_pre_pass_reads_no_images(self):
+        error = self.fail
+        records = generate.load_image_records(self.args(True, pathlib.Path('/nonexistent/images.json')), error)
+        self.assertEqual(records, {})
+
+    def test_a_real_run_reads_the_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            images = pathlib.Path(directory) / 'images.json'
+            images.write_text(__import__('json').dumps(self.records()))
+            records = generate.load_image_records(self.args(False, images), self.fail)
+            self.assertEqual(records['sources'], self.records()['sources'])
+
+    def records(self):
+        return {'sources': {**generate.PINS},
+                'images': {k: 'sha256:' + 'ab' * 32 for k in ('node', 'guard', 'signer', 'rpc')}}
+
+    def test_a_real_run_refuses_records_of_another_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            images = pathlib.Path(directory) / 'images.json'
+            records = self.records()
+            records['sources']['ureth'] = '0' * 40
+            images.write_text(__import__('json').dumps(records))
+            with self.assertRaises(SystemExit):
+                generate.load_image_records(self.args(False, images), lambda message: (_ for _ in ()).throw(SystemExit(message)))
+
+    def test_a_real_run_refuses_a_mutable_image_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            images = pathlib.Path(directory) / 'images.json'
+            records = self.records()
+            records['images']['node'] = 'tnops-node:latest'
+            images.write_text(__import__('json').dumps(records))
+            with self.assertRaises(SystemExit):
+                generate.load_image_records(self.args(False, images), lambda message: (_ for _ in ()).throw(SystemExit(message)))
+
+    def test_the_docker_participant_check_is_skipped_in_a_pre_pass(self):
+        source = (HERE / 'generate.py').read_text()
+        self.assertIn('if a.vr_pos and not a.offline_validation and not a.prepare_only:', source)
+        self.assertIn('records=load_image_records(a, p.error)', source)
+
+
 class KeysDir(unittest.TestCase):
     def test_scrub_keeps_only_the_node_homes(self):
         with tempfile.TemporaryDirectory() as directory:

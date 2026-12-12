@@ -10,6 +10,7 @@ joiner start; the root reports itself a follower (not a member of the genesis ep
 The module only uses what `Rehearsal` already provides; nothing here changes those. Keys are the generation's throwaway ones: the joiner's private keys are
 written under validator<i>/ (mode 0600, directory 0700) and never to network/.
 """
+import compose_guard
 import json
 import os
 import re
@@ -31,9 +32,8 @@ def joiner_file(owner_key, root_key, withdrawal, payee, root_node_id, evm_node_i
 
 
 def compose(r, *args, check=True):
-    """docker compose with the generation's file AND the joiner override."""
-    return subprocess.run(['docker', 'compose', '-f', str(r.gen / 'compose.yaml'), '-f', str(r.gen / 'compose.joiner.json'), *args],
-                          stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True).stdout
+    """The generation's Compose with the joiner override, through compose_guard (the project pinned, the environment cleared)."""
+    return compose_guard.run(r.gen, *args, extra_files=[r.gen / 'compose.joiner.json'], check=check).stdout
 
 
 def new_wallet(r):
@@ -49,8 +49,7 @@ def new_wallet(r):
 
 def exec_in(r, service, *command):
     """`docker compose exec` of a joiner service (the base file does not know it)."""
-    run = subprocess.run(['docker', 'compose', '-f', str(r.gen / 'compose.yaml'), '-f', str(r.gen / 'compose.joiner.json'), 'exec', '-T', service, *command],
-                         stdin=subprocess.DEVNULL, text=True, capture_output=True)
+    run = compose_guard.exec_(r.gen, service, command, extra_files=[r.gen / 'compose.joiner.json'], check=False)
     if run.returncode:
         raise RuntimeError(f'{service}: {" ".join(command[:4])}: exit {run.returncode}: {run.stderr.strip()[-400:]}')
     return run.stdout

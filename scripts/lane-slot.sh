@@ -88,9 +88,14 @@ case "$cmd" in
     slot=${LANE_SLOT:-} force=0 token=${LANE_SLOT_TOKEN:-} rowner=$(whoami_tag)
     while [ $# -gt 0 ]; do case "$1" in --force) force=1; shift ;; --token) token=${2:?--token T}; shift 2 ;; --owner) rowner=${2:?--owner NAME}; shift 2 ;; [0-3]) slot=$1; shift ;; *) echo "release: unknown argument $1" >&2; exit 2 ;; esac; done
     lanes_lock
-    # the claim token names its own lock: without a slot (and without LANE_SLOT), find it by token, so a trap that lost the slot still releases the right claim
-    if [ -z "$slot" ] && [ -n "$token" ]; then
-      for c in 0 1 2 3; do grep -qsxF "token: $token" "$(lockfile "$c")" && { slot=$c; break; }; done
+    # A token lookup only supplies a slot that was omitted: an explicit slot (on the command line, in LANE_SLOT, and with --force too) is the
+    # target, and a token held by another slot is refused there instead of redirecting an administrative release to a claim the caller did not
+    # name. An inherited token still releases the caller's own claim when no slot is given.
+    if [ -n "$token" ] && [ -z "$slot" ]; then
+      for c in 0 1 2 3; do
+        grep -qsxF "token: $token" "$(lockfile "$c")" || continue
+        slot=$c; break
+      done
     fi
     [ -n "$slot" ] || { echo "release: give the slot (or set LANE_SLOT), or a --token that names a held claim" >&2; exit 2; }
     f=$(lockfile "$slot")
