@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -208,6 +209,60 @@ type RPCProofSource struct {
 	BlockHash [32]byte
 }
 
+// diagnose reports what this read's own client says about the block the proof is pinned to and how far behind it is. A failed proof
+// read is either "not yet" (the certified block is not imported/executed here yet: it appears seconds later and a retry is right) or
+// "never" (this client will not serve it), and the two need different answers. The certified EVM block of a shard reaches a
+// validator's execution client seconds after the root certified it, so a read pinned to the freshest certified block loses that race
+// (ristik/bft-core#1606).
+func (s RPCProofSource) diagnose(ctx context.Context, addr [20]byte, slots int) string {
+	parts := []string{fmt.Sprintf("account %x, %d slots, block %x", addr, slots, s.BlockHash)}
+	if err := ctx.Err(); err != nil {
+		// the read's own budget is what makes a witness fail: the diagnosis must not outlive the caller that asked for it, so it reports
+		// that it could not ask instead of spending another deadline (ristik/bft-core#1612)
+		return strings.Join(append(parts, "no diagnosis: the read's budget is spent: "+err.Error()), "; ")
+	}
+	dctx, cancel := context.WithTimeout(ctx, ClientDeadline)
+	defer cancel()
+	var head string
+	if err := s.Client.CallContext(dctx, &head, "eth_blockNumber"); err != nil {
+		parts = append(parts, "head unavailable: "+err.Error())
+	} else {
+		parts = append(parts, "head "+head)
+	}
+	if s.BlockHash == ([32]byte{}) {
+		return strings.Join(parts, "; ")
+	}
+	var block json.RawMessage
+	switch err := s.Client.CallContext(dctx, &block, "eth_getBlockByHash", hexutil.Encode(s.BlockHash[:]), false); {
+	case err != nil && missingBlock(err):
+		parts = append(parts, "block absent: "+err.Error())
+	case err != nil:
+		// a timeout or a transport error is not the client saying "I do not have it": absence is only what the client itself states
+		parts = append(parts, "block unknown: "+err.Error())
+	case len(block) == 0 || string(block) == "null":
+		parts = append(parts, "block absent: the client answers null")
+	default:
+		parts = append(parts, "block present")
+	}
+	return strings.Join(parts, "; ")
+}
+
+// missingBlock reports an execution client's own answer that it does not know a block: reth's -32001 "block not found", and the same
+// statement in the error data of another client. Anything else (a deadline, a refused connection) leaves the block unknown.
+func missingBlock(err error) bool {
+	var code interface{ ErrorCode() int } = nil
+	if errors.As(err, &code) && code.ErrorCode() == -32001 {
+		return true
+	}
+	var data interface{ ErrorData() any } = nil
+	if errors.As(err, &data) {
+		if raw, err := json.Marshal(data.ErrorData()); err == nil && bytes.Contains(bytes.ToLower(raw), []byte("block not found")) {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "block not found")
+}
+
 // rpcNumber is a hex number of at most 256 bits with leading zeros allowed: eth_getProof answers keys and values as hex quantities ("0x0",
 // odd lengths allowed) or as zero-padded 32-byte words, depending on the client (the one the lane runs answers the padded words for the 32-byte
 // keys it is asked for), and hexutil.Big refuses the padded form.
@@ -254,10 +309,10 @@ func (s RPCProofSource) Proof(ctx context.Context, addr [20]byte, slots [][32]by
 	ctx, cancel := context.WithTimeout(ctx, ClientDeadline)
 	defer cancel()
 	if err := s.Client.CallContext(ctx, &out, "eth_getProof", hexutil.Encode(addr[:]), keys, map[string]string{"blockHash": hexutil.Encode(s.BlockHash[:])}); err != nil {
-		return nil, nil, errors.Join(ErrBuild, err)
+		return nil, nil, errors.Join(ErrBuild, err, errors.New(s.diagnose(ctx, addr, len(slots))))
 	}
 	if len(out.StorageProof) != len(slots) {
-		return nil, nil, fmt.Errorf("%w: %d storage proofs for %d slots", ErrBuild, len(out.StorageProof), len(slots))
+		return nil, nil, fmt.Errorf("%w: %d storage proofs for %d slots (%s)", ErrBuild, len(out.StorageProof), len(slots), s.diagnose(ctx, addr, len(slots)))
 	}
 	account := make([][]byte, len(out.AccountProof))
 	for i, n := range out.AccountProof {
