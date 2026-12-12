@@ -105,6 +105,10 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 			LedgerCommitInfo: &types.UnicitySeal{RootChainRoundNumber: 1},
 		}
 		require.NoError(t, db.WriteBlock(bt.Root(), true))
+		bt.publishCommitted()
+		candidate := child.data
+		qc.VoteInfo.Version = 1
+		qc.LedgerCommitInfo.Version = 1
 		store := &pausedRecordBoundary{BoltDB: db, entered: make(chan struct{}), release: make(chan struct{})}
 		bt.blocksDB = store
 		release := sync.OnceFunc(func() { close(store.release) })
@@ -132,8 +136,22 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("record persistence blocked a tree reader")
 		}
+		require.Nil(t, candidate.CommitQc, "the live candidate is unchanged while the write is pending")
+		state, err := bt.CurrentState()
+		require.NoError(t, err)
+		require.EqualValues(t, 1, state.CommittedHead.GetRound())
+
 		release()
 		require.Eventually(t, func() bool { return bt.Root().GetRound() == 2 }, 5*time.Second, 5*time.Millisecond)
+		require.Same(t, candidate, bt.Root(), "the previously executed block becomes the committed root")
+		require.Same(t, qc, candidate.CommitQc)
+		state, err = bt.CurrentState()
+		require.NoError(t, err)
+		require.Same(t, qc, state.CommittedHead.CommitQc)
+		blocks, err := db.LoadBlocks()
+		require.NoError(t, err)
+		require.Len(t, blocks, 1)
+		require.Equal(t, qc, blocks[0].CommitQc)
 	})
 }
 

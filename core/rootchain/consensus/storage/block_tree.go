@@ -545,7 +545,15 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 	for _, round := range pending.prune {
 		delete(bt.roundToNode, round)
 	}
-	pending.node.data = pending.block
+	// CommitPath and FindBlock may already have handed out this block.
+	// Publish only the fields staged for the commit, keeping the block and
+	// its shard entries live for existing holders.
+	block := pending.node.data
+	block.CommitQc = pending.block.CommitQc
+	block.ShardState.Changed = pending.block.ShardState.Changed
+	for key, shard := range block.ShardState.States {
+		shard.LastCR = pending.block.ShardState.States[key].LastCR
+	}
 	bt.root = pending.node
 	propagateLastCR(pending.node)
 	bt.publishCommitted()
