@@ -28,6 +28,7 @@ Do not sleep the laptop, do not restart colima or its VM, do not `docker compose
 its memory; a restart loses it, and only a new delegation (the next nonce) plus another handoff could replace it (no tool exists for that yet).
 """
 import compose_guard
+import docker_guard
 import argparse
 import base64
 import hmac
@@ -58,6 +59,9 @@ PORTS = remote_entity.PORTS
 NETWORK_FILES = ('genesis.json', 'trust-base.json', 'full-shard-conf.json', 'aggregator-conf.json', 'b1-profile.json', 'pos-deployment.json',
                  'pos-genesis-identities.json', 'utb-genesis.cbor', 'utb-genesis.id', 'pos-plan.json')
 VOLUMES = ('root', 'evm', 'auth', 'auth-client', 'ureth', 'ureth-key', 'archive', 'jwt', 'network', 'wallet', 'tools', 'work')
+# The label the emulated machine's volumes carry: their value is the Compose project they belong to, and the guarded create refuses a volume of
+# that name belonging to another project (bft-core#1623).
+JOINER_LABEL = 'unicity.joiner'
 PRIVATE = ('root', 'evm', 'auth', 'auth-client', 'ureth', 'ureth-key', 'archive', 'jwt', 'wallet', 'work')
 ROOT_POSTS = ('/api/v1/q3/signers', '/api/v1/q3/status', '/api/v1/handoff/plan', '/api/v1/handoff/intent', '/api/v1/handoff/endorse',
               '/api/v1/handoff/evm-assignment/context', '/api/v1/committee',   # the drive's verify asks every member's root (bft-core#1082)
@@ -607,8 +611,9 @@ class Laptop:
             override.write_text(json.dumps(handoff.install_override(self.compose(), epoch), indent=1) + '\n')
         self.dc('stop', f'root{j}')
         backup = self.vol(f'root-pre-epoch-{epoch}')
-        if run(['docker', 'volume', 'inspect', backup], check=False).returncode:
-            run(['docker', 'volume', 'create', backup])
+        # a volume of that name that is not this project's is refused, not adopted (docker volume create silently reuses one), bft-core#1623;
+        # the copy runs only when the volume is new
+        if docker_guard.create('volume', backup, owner=self.project, label=JOINER_LABEL):
             self.one(self.node_image, ['-c', 'cp -a /state/. /backup/'], [f'{self.vol("root")}:/state:ro', f'{backup}:/backup'], user='0:0', entrypoint='sh')
         self.dc('up', '-d', '--no-deps', '--force-recreate', f'root{j}', extra=[override])
         # an install of many epochs fetches every activation bundle through the tunnel before the operator listener starts
@@ -885,8 +890,7 @@ def init(host, generation, home, mac_host, allow_dirty=False, public_project=Fal
 
     # volumes in the VM: private ones 0700 for uid 10001; network/ and tools/ readable
     for v in VOLUMES:
-        if run(['docker', 'volume', 'inspect', lap.vol(v)], check=False).returncode:
-            run(['docker', 'volume', 'create', '--label', f'unicity.joiner={project}', lap.vol(v)])
+        docker_guard.create('volume', lap.vol(v), owner=project, label=JOINER_LABEL)   # this project's, never another one's volume of that name
     lap.one(lap.node_image, ['-c', 'for d in /v/*; do chown 10001:10001 $d; done; chmod 700 ' + ' '.join(f'/v/{p}' for p in PRIVATE) + '; chmod 755 /v/network /v/tools'],
             [f'{lap.vol(v)}:/v/{v}' for v in VOLUMES], user='0:0', entrypoint='sh')
     # the public network files (network/ is mounted read-only into every service, as on the host)
@@ -1040,7 +1044,7 @@ def background_stop(lap):
 def bridge_of(lap):
     """The Linux bridge interface of this project's validators network: its com.docker.network.bridge.name option when the network sets one,
     else docker's default name, br-<the network id's first 12 hex digits>."""
-    info = json.loads(run(['docker', 'network', 'inspect', f'{lap.state["project"]}_validators']).stdout)[0]
+    info = docker_guard.network(f'{lap.state["project"]}_validators')
     return (info.get('Options') or {}).get('com.docker.network.bridge.name') or 'br-' + info['Id'][:12]
 
 

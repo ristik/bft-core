@@ -29,6 +29,7 @@ import urllib.request
 from pathlib import Path
 
 import handoff
+import docker_guard
 import handoff_ops
 import operator_rpc
 import recovery_election
@@ -761,8 +762,9 @@ class Rehearsal:
         """`ubft` (the node image) in a one-shot container on the validators network, with the limits of the package's own services: read-only, no capabilities,
         bounded, uid 10001. `mounts` are 'host:container[:ro]' volumes. Returns the finished process (text stdout and stderr)."""
         compose = handoff_ops.load_compose(self.gen)
-        network = subprocess.run(['docker', 'network', 'ls', '-q', '--filter', f'label=com.docker.compose.project={compose["name"]}',
-                                  '--filter', 'label=com.docker.compose.network=validators'], check=True, text=True, capture_output=True).stdout.split()
+        # the network namespace is read through deploy/testnet/docker_guard.py (bft-core#1623): the project's own networks, by its label
+        network = [n['Name'] for n in docker_guard.networks(project=compose['name'])
+                   if (n.get('Labels') or {}).get('com.docker.compose.network') == 'validators']
         self.expect(len(network) == 1, 'the generation has one validators network', str(network))
         command = ['docker', 'run', '--rm', '--network', network[0], '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
                    '--memory', '256m', '--pids-limit', '128', '--tmpfs', '/tmp', '-e', 'HOME=/tmp']

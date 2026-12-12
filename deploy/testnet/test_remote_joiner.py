@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import contextlib
 import subprocess
 import tempfile
 import threading
@@ -124,6 +125,13 @@ class Forwards(unittest.TestCase):
             self.assertEqual(total, 1)
 
 
+def fake_docker(argv, **kwargs):
+    """docker_guard's docker for a laptop test: every named object is absent (so a creation path runs), every other call succeeds."""
+    if 'inspect' in argv:
+        return subprocess.CompletedProcess(argv, 1, '', f'Error: No such object: {argv[-1]}')
+    return subprocess.CompletedProcess(argv, 0, '', '')
+
+
 class FakeHost:
     """iptables' DOCKER-USER chain, tc and docker network inspect, as far as isolate/unisolate use them."""
 
@@ -182,7 +190,11 @@ class BridgeIsolation(unittest.TestCase):
         return lap
 
     def patched(self, host):
-        return unittest.mock.patch.multiple(rj, run=host.run, say=lambda t: None)
+        # `rj.run` for the joiner's own commands, and docker_guard's docker for the network read `bridge_of` makes (bft-core#1623)
+        stack = contextlib.ExitStack()
+        stack.enter_context(unittest.mock.patch.multiple(rj, run=host.run, say=lambda t: None))
+        stack.enter_context(unittest.mock.patch.object(rj.docker_guard.subprocess, 'run', side_effect=host.run))
+        return stack
 
     def test_the_rules_match_only_this_bridge_and_carry_the_project(self):
         rules = rj.isolation_rules('br-f9cd10559d30', 'tn-x-joiner5')
@@ -1957,7 +1969,8 @@ class InstallRootAfterAnInProcessSwitch(unittest.TestCase):
         """A laptop whose q3/status answers are `statuses` in turn (the last one repeats; None is a 503) and whose root holds no committed certificate
         (q3/signers 422: a follower, or the synthetic anchor of a root that just switched)."""
         lap = rj.Laptop.__new__(rj.Laptop)
-        lap.entity, lap.home = 5, Path(tempfile.mkdtemp())
+        lap.entity, lap.home, lap.project = 5, Path(tempfile.mkdtemp()), 'tn-x-joiner5'   # the owner label `docker_guard` checks
+        lap.node_image = 'sha256:' + 'ef' * 32
         lap.restarted, answers = [], list(statuses)
 
         def post(path, body=b'{}', timeout=10):
@@ -1976,6 +1989,7 @@ class InstallRootAfterAnInProcessSwitch(unittest.TestCase):
     def install(self, *statuses):
         lap = self.laptop(*statuses)
         with unittest.mock.patch.object(rj, 'run', return_value=unittest.mock.Mock(returncode=0)), \
+                unittest.mock.patch.object(rj.docker_guard.subprocess, 'run', side_effect=fake_docker), \
                 unittest.mock.patch.object(rj.handoff, 'SWITCH_WAIT_SECONDS', 0), unittest.mock.patch.object(rj.handoff.time, 'sleep'), \
                 unittest.mock.patch.object(rj.time, 'sleep'):
             return lap.op_install_root(3), lap.restarted
