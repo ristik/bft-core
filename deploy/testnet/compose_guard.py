@@ -82,13 +82,25 @@ def project_of(gen, *, public=False, root_dir=None, require_root=False):
     return name
 
 
+def _extra_files(extra):
+    """The caller's extra `-f` files, as paths. A caller that hands over its own `-p`/`-f` argv prefix by mistake is refused: docker would read
+    the prefix as file names and the call would silently ask another project (a lane's `ps` came back empty from exactly that)."""
+    paths = []
+    for path in extra:
+        if str(path).startswith('-'):
+            raise Refused(f'{path!r} is a Compose argument, not an extra -f file: pass the file paths to `extra_files` and let this module '
+                          'build the project and file arguments')
+        paths.append(Path(path).resolve())
+    return paths
+
+
 def files(gen, extra=(), **kwargs):
     """The `-p`/`-f` prefix of a generation's Compose calls, for a caller that builds the rest of the command itself (handoff_ops)."""
     gen = Path(gen).resolve()
     name = project_of(gen, **kwargs)
     out = ['-p', name, '-f', str(gen / 'compose.yaml')]
-    for path in extra:
-        out += ['-f', str(Path(path).resolve())]   # resolved like the generation: one -f path per file, whichever spelling a caller passed
+    for path in _extra_files(extra):
+        out += ['-f', str(path)]   # resolved like the generation: one -f path per file, whichever spelling a caller passed
     return out
 
 
@@ -104,8 +116,8 @@ def argv(gen, *args, public=False, root_dir=None, require_root=False, extra_file
     if directory is not None:
         out += ['--project-directory', str(Path(directory).resolve())]
     out += ['-f', str(path)]
-    for extra in extra_files:
-        out += ['-f', str(Path(extra).resolve())]
+    for extra in _extra_files(extra_files):
+        out += ['-f', str(extra)]
     return out + [str(a) for a in args]
 
 

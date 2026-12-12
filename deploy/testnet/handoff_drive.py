@@ -898,8 +898,9 @@ class Drive(rehearse.Rehearsal):
         override = self.gen / f'compose.install-epoch-{self.target}.json'
         if not override.exists():
             override.write_text(json.dumps(handoff.install_override(handoff_ops.load_compose(self.gen), self.target), indent=1) + '\n')
-        base = handoff_ops.compose_files(self.gen)
-        files = base + ['-f', str(override)]
+        # the override files, not a `-p`/`-f` argv prefix: compose_guard builds that from the generation and these files
+        base = handoff_ops.overrides(self.gen)
+        files = base + [override]
         roots = sorted(set(self.old) | set(self.new))
         def installed():
             return {j for j in roots if journal.done('install', f'root{j}')}

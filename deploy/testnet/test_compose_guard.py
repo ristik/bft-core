@@ -300,6 +300,27 @@ class TheGuardItself(unittest.TestCase):
             with self.assertRaisesRegex(compose_guard.Refused, 'declares the project'):
                 compose_guard.project_of(gen)
 
+    def test_an_argv_prefix_is_never_taken_for_a_file_list(self):
+        # the regression: `handoff_ops.compose_files()` returns `-p <project> -f <file>...`, and passing that as extra_files made docker read the
+        # prefix as file names, so a lane's `ps` came back empty and the pos-proposal preflight failed with a bare 'root 1 certifies' 1 s later
+        import tempfile
+        import compose_guard
+        import handoff_ops
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d, 'tn-cp-live-1')
+            override = gen / 'compose.install-epoch-2.json'
+            override.write_text('{}')
+            argv = compose_guard.argv(gen, 'ps', extra_files=handoff_ops.overrides(gen) + [override])
+            self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == '-f'],
+                             [str((gen / 'compose.yaml').resolve()), str(override.resolve())])
+            self.assertEqual(argv[-1], 'ps')
+            self.assertEqual([a for a in argv if a.startswith('-')], ['-p', '-f', '-f'])
+            for prefix in (['-p', 'tn-cp-live-1'], ['-f', 'x.yaml'], ['--project-name', 'y']):
+                with self.assertRaisesRegex(compose_guard.Refused, 'is a Compose argument, not an extra -f file'):
+                    compose_guard.argv(gen, 'ps', extra_files=prefix)
+                with self.assertRaisesRegex(compose_guard.Refused, 'is a Compose argument'):
+                    compose_guard.files(gen, prefix)
+
     def test_the_public_project_needs_the_explicit_opt_in(self):
         import tempfile
         import compose_guard

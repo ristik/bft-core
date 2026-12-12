@@ -124,7 +124,7 @@ class DockerTransport:
 
     def __init__(self, generation, project=None):
         self.generation = Path(generation)
-        self.files = compose_files(self.generation)
+        self.overrides = overrides(self.generation)   # compose_guard adds these itself: an argv prefix is not a file list
         compose = load_compose(self.generation)
         self.project = project or compose['name']
         self.image = compose['services']['rpc']['image']
@@ -132,7 +132,7 @@ class DockerTransport:
         self.entities = sorted(int(n[3:]) for n in compose['services'] if n.startswith('pod') and n[3:].isdigit())
 
     def holder(self, i):
-        done = compose_guard.run(self.generation, 'ps', '-q', f'pod{i}', extra_files=self.files, check=False, timeout=10)
+        done = compose_guard.run(self.generation, 'ps', '-q', f'pod{i}', extra_files=self.overrides, check=False, timeout=10)
         cid = done.stdout.strip()
         if done.returncode != 0 or not cid:
             raise HandoffError(f'pod{i} is not running: {done.stderr.strip()}')
