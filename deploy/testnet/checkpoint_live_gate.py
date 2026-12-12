@@ -242,10 +242,9 @@ REFERENCE_TOLERANCE = 2
 # ... and a sample is only a bracket when the status and both incumbent reads agree on the epoch, so cp-reference also needs a count: a
 # replacement stuck in an epoch the incumbents left yields no bracket at all, and one usable sample out of ten must not pass the stage.
 REFERENCE_MIN_SAMPLES = 7
-# cp-reference's vote check is a bounded wait on the replacement's own status, not one instant of the ten samples: the status's `voting` is a
-# readiness indicator, and a stage must not call it closed on a single reading, but a replacement that stays closed for this long has stopped
-# voting (run 5 before #1597's merge: `vr: missing … the open intent's first certified publication is not established`, for 20 minutes).
-REFERENCE_VOTE_SECONDS = 300
+# The replacement's voting readiness can briefly close while a newly committed record is being consumed. Both checks require a voting
+# status within this budget and report the last reason if readiness stays closed.
+VOTE_READY_SECONDS = 300
 # cp-timing: how far behind the incumbents the checkpoint-started root runs, and its own round time. #1602 measured a custody root at 0.5-1.6 s
 # per proposal in a cluster test; the question this stage answers live is whether the checkpoint path costs the follower rounds (its lag grows)
 # or whether it follows at the lane's timing (its lag is stable).
@@ -424,18 +423,24 @@ class LiveGate:
             raise RuntimeError(f'{Path(binary).name} {args[0]}: exit {done.returncode}: {self.r.scrub((done.stdout + done.stderr).strip()[-800:])}')
         return done.stdout
 
-    def post(self, url, body=b'{}', timeout=10):
+    def post(self, url, body=b'{}', timeout=10, *, deadline=None):
         """POST to a URL inside the entity's namespace (the replacement's or the copy's operator listener)."""
-        command = self.transport.command(self.i, '', timeout)
+        holder_timeout = 10 if deadline is None else min(10, deadline - time.monotonic())
+        if holder_timeout <= 0:
+            return None, b''
+        command = self.transport.command(self.i, '', timeout, holder_timeout=holder_timeout)
         command[-2] = url
-        done = subprocess.run(command, input=body, capture_output=True, timeout=timeout + 30)
+        process_timeout = timeout + 30 if deadline is None else min(timeout + 30, deadline - time.monotonic())
+        if process_timeout <= 0:
+            return None, b''
+        done = subprocess.run(command, input=body, capture_output=True, timeout=process_timeout)
         if done.returncode:
             return None, b''
         status, _, payload = done.stdout.partition(b'\n')
         return int(status), payload
 
-    def checkpoint_status(self, port):
-        status, body = self.post(f'http://127.0.0.1:{port}/api/v1/checkpoint/status')
+    def checkpoint_status(self, port, *, deadline=None):
+        status, body = self.post(f'http://127.0.0.1:{port}/api/v1/checkpoint/status', deadline=deadline)
         return json.loads(body) if status == 200 else None
 
     def signers(self, j):
@@ -895,10 +900,9 @@ class LiveGate:
         self.mark('first-signed-certificate')
         r.expect(True, 'the returning signer votes from the checkpoint-started home',
                  f'epoch {at[0]} round {at[1]}, {self.times["first-signed-certificate"] - self.times["replacement-started"]:.1f} s after start')
-        status = self.checkpoint_status(8002)
+        status = self.wait_voting(VOTE_READY_SECONDS)
         (self.ev / 'replacement-status.json').write_text(json.dumps(status, indent=1) + '\n')
-        r.expect(status and (status.get('voting') or {}).get('voting') is True, 'the replacement reports its voting gate open',
-                 json.dumps((status or {}).get('voting')))
+        r.expect(True, 'the replacement reports itself voting at the head', json.dumps(status['voting']))
         after = self.wait_epoch_after(at[0], 1500)
         self.mark('epoch-changed')
         signed = self.wait_signed(f'the returning signer signs in epoch {after[0]}', 600, after=(after[0], 0))
@@ -1161,27 +1165,22 @@ class LiveGate:
         # is a failure, not a success (bft-core#1589 review 5 — wall time and a sleep that ignored the remaining budget let two reads and two
         # three-second sleeps outlast a five-second wait).
         deadline = time.monotonic() + seconds
-        status, failures, first = None, 0, True
-        while True:
-            remaining = deadline - time.monotonic()
-            if not first and remaining <= 0:
-                break
-            first = False
+        status, failures = None, 0
+        while time.monotonic() < deadline:
             # a transiently unreadable listener is retried: only the deadline is a verdict. A status read that times out is one of those reads
             # (its subprocess timeout used to escape the loop and fail the stage with the timeout instead of the replacement's own reason).
             try:
-                read = self.checkpoint_status(8002)
+                read = self.checkpoint_status(8002, deadline=deadline)
             except (subprocess.TimeoutExpired, OSError):
                 read = None
-            if read is not None:
+            if read is not None and time.monotonic() <= deadline:
                 status = read
+                if (status.get('voting') or {}).get('voting') is True:
+                    return status
             else:
                 failures += 1
-            voting = (status or {}).get('voting') or {}
-            if voting.get('voting') is True and time.monotonic() <= deadline:
-                return status
             time.sleep(max(0.0, min(3.0, deadline - time.monotonic())))
-        # the loop only ends on the deadline, so the verdict carries the last status the replacement reported
+        # Report the last status read within the budget.
         if status is None:
             self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
                           f'no status from the operator listener in {seconds} s ({failures} failed reads)')
@@ -1250,7 +1249,7 @@ class LiveGate:
         r.expect(ok, 'the replacement holds the incumbents\' committed position (full-replay reference)', detail)
         r.expect(bool(last['duties']) and all(state == 'reconstructed' for _, state in last['duties']), 'every duty is reconstructed at the head',
                  json.dumps(last['duties']))
-        voted = self.wait_voting(REFERENCE_VOTE_SECONDS)
+        voted = self.wait_voting(VOTE_READY_SECONDS)
         (self.ev / 'reference-vote.json').write_text(json.dumps(voted, indent=1) + '\n')
         r.expect(any(s['signed'] for s in samples), 'a committed certificate in the samples carries the replacement\'s signature',
                  f'{sum(1 for s in samples if s["signed"])} of {len(samples)}')

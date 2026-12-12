@@ -121,12 +121,13 @@ func TestAJoinerKeepsItsStagedSuccessorsCommitteeConnectedBeforeTheCommit(t *tes
 	require.Empty(t, joiner.Network().ConnsToPeer(host.ID()))
 
 	go c.keepStaged(ctx, log, stagedCommittee{epoch: 9, ids: []string{host.ID().String(), joiner.ID().String()}})
+	// Each peer registers its side independently. The joiner's status can update before the host sees the connection.
 	require.Eventually(t, func() bool {
 		st := c.status().Staged
-		return st != nil && st.Epoch == 9 && len(st.Missing) == 0
-	}, 5*time.Second, 20*time.Millisecond, "the joiner dials the staged committee itself")
+		return st != nil && st.Epoch == 9 && len(st.Missing) == 0 &&
+			len(host.Network().ConnsToPeer(joiner.ID())) != 0
+	}, 5*time.Second, 20*time.Millisecond, "the joiner dials the staged committee and the host registers its connection")
 	require.Equal(t, []string{host.ID().String()}, c.status().Staged.Connected)
-	require.NotEmpty(t, host.Network().ConnsToPeer(joiner.ID()), "the host reaches the joiner over the joiner's connection")
 	require.False(t, c.status().Member, "still a follower of epoch 8")
 
 	c.follow(ctx, log, committeeTrust(9, host.ID(), joiner.ID()))
