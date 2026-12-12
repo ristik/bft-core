@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import checkpoint_live_gate
+import handoff_ops
 
 HERE = pathlib.Path(__file__).resolve().parent
 GID = '0x' + 'ab' * 32
@@ -198,8 +199,20 @@ class ReferenceBracket(unittest.TestCase):
         self.assertFalse(ok)
 
 
-class EquivocationReads(unittest.TestCase):
-    """The equivocation check counts lines from the incumbents' logs: a read that fails must fail the stage, not count 0."""
+class EquivocationWarnings(unittest.TestCase):
+    """The equivocation check: counted as the roots actually log it, and a failed or empty read fails the stage. The warning names no voter —
+    `vote_register.go` renders it as `equivocating vote, previous %X, new %X` and its wrappers log it as the VoteMsg error — so a matcher that
+    requires the replacement's node id on the same line counts zero however many times it happens. That is what run 5's "zero equivocations"
+    was worth before this test."""
+    # a real line from the run-5 logs (slog JSON from consensus_manager.go:987), ids and hashes replaced
+    JSON_WARN = ('2026-12-11T22:12:26.639674927Z {"time":"2026-12-11T22:12:26.6393Z","level":"WARN","log":{"origin":{"function":'
+                 '"(*ConsensusManager).loop","file":{"name":"/home/risto/dev/cp-live-run5/src/core/rootchain/consensus/consensus_manager.go",'
+                 '"line":987}}},"message":"processing *abdrc.VoteMsg","service":{"node":{"name":"16Uiu2HAmUnT7LW2PupGnvKHfgvJ4LaDvsio87xvSnfUuXE22Ep5u"}},'
+                 '"error":{"message":"vote register error: equivocating vote, previous 04A1B2C3, new 99D8E7F6"},"round":1234,"go_id":358}')
+    TEXT_WARN = ('time=2026-12-11T22:12:26.6393Z level=WARN msg="processing *abdrc.VoteMsg" '
+                 'error="vote register error: equivocating vote, previous 04A1B2C3, new 99D8E7F6" round=1234')
+    OTHER_WARN = ('2026-12-11T22:12:26.639674927Z {"level":"WARN","message":"processing *abdrc.VoteMsg","service":{"node":{"name":"16Uiu2HAmUn"}},'
+                  '"error":{"message":"stale vote for round 2 from 16Uiu2HAmE2Fp5A2T9yLE3Q9TaNK9S9UMDKYBsDzjan6dZN7G7MQM"},"round":3}')
 
     class Rec:
         def __init__(self, done):
@@ -225,10 +238,27 @@ class EquivocationReads(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'empty'):
             self.equivocations(mock.Mock(returncode=0, stdout='\n', stderr=''))
 
-    def test_the_lines_that_name_the_identity_are_counted(self):
-        done = mock.Mock(returncode=0, stdout='2026-12-11T00:00:00Z equivocating vote node-4\n2026-12-11T00:00:01Z committing\n',
-                         stderr='')
-        self.assertEqual(self.equivocations(done), {1: 1, 2: 1, 3: 1})
+    def test_the_warning_is_counted_without_a_voter(self):
+        # both handlers, and no voter anywhere on the line: the count is the lane's
+        self.assertEqual(checkpoint_live_gate.equivocation_lines(self.JSON_WARN), (1, []))
+        self.assertEqual(checkpoint_live_gate.equivocation_lines(self.TEXT_WARN), (1, []))
+        self.assertEqual(checkpoint_live_gate.equivocation_lines(self.JSON_WARN + '\n' + self.OTHER_WARN + '\n' + self.TEXT_WARN), (2, []))
+        self.assertEqual(self.equivocations(mock.Mock(returncode=0, stdout=self.JSON_WARN + '\n', stderr='')), {1: (1, []), 2: (1, []), 3: (1, [])})
+
+    def test_the_earlier_matcher_counted_zero(self):
+        # the review's finding, kept as a regression: requiring the replacement's id on the line finds it in no warning the roots log
+        self.assertEqual(sum(checkpoint_live_gate.EQUIVOCATION_LINE in line and 'node-4' in line
+                             for line in self.JSON_WARN.splitlines()), 0)
+        self.assertEqual(checkpoint_live_gate.equivocation_lines(self.JSON_WARN)[0], 1)
+
+    def test_other_warnings_are_not_equivocations(self):
+        self.assertEqual(checkpoint_live_gate.equivocation_lines(self.OTHER_WARN), (0, []))
+        self.assertEqual(checkpoint_live_gate.equivocation_lines('level=WARN error="duplicate vote from \"16Uiu2HAmE\""'), (0, []))
+
+    def test_a_voter_the_warning_names_is_reported(self):
+        line = ('level=WARN msg="processing *abdrc.VoteMsg" error="vote register error: equivocating vote from \"16Uiu2HAmE2Fp5A2T9yLE3Q9TaNK9S9UMDKYBsDzjan6dZN7G7MQM\", '
+                'previous 04A1B2C3, new 99D8E7F6"')
+        self.assertEqual(checkpoint_live_gate.equivocation_lines(line), (1, ['16Uiu2HAmE2Fp5A2T9yLE3Q9TaNK9S9UMDKYBsDzjan6dZN7G7MQM']))
 
 
 class CrashAtActivation(unittest.TestCase):
@@ -367,6 +397,18 @@ class Timing(unittest.TestCase):
         self.assertEqual(summary['secondsPerRound'], 1.0)
         self.assertEqual(summary['lagGrowth'], 0)
 
+    def test_the_floor_is_on_the_measured_window_not_on_the_samples(self):
+        # three samples in one epoch and three in the next: six usable in all, but 20 s of measurement each, which is not a window (the
+        # review's mocked 300 s run that passed at 20 s measured)
+        samples = [self.sample(t, (9, 100 + t), (9, 110 + t), (9, 140 + t)) for t in (0, 10, 20)]
+        samples += [self.sample(30 + t, (10, 5 + t), (10, 10 + t), (10, 40 + t)) for t in (0, 10, 20)]
+        summary = checkpoint_live_gate.timing_summary(samples)
+        self.assertEqual(summary['usable'], 6)
+        self.assertEqual(summary['epochUsable'], 3)
+        self.assertLess(summary['windowSeconds'], checkpoint_live_gate.TIMING_MIN_WINDOW)
+        self.assertFalse(summary['epochUsable'] >= checkpoint_live_gate.TIMING_MIN_SAMPLES
+                         and summary['windowSeconds'] >= checkpoint_live_gate.TIMING_MIN_WINDOW)
+
     def test_a_failed_status_leaves_a_sample_out(self):
         samples = [self.sample(0, (9, 100), (9, 110), (9, 140)), self.sample(3, (9, None), (9, 113), (9, 143)),
                    self.sample(6, (9, 106), (9, 116), (9, 146))]
@@ -419,6 +461,76 @@ class Boundary(unittest.TestCase):
                 stage(object())
             self.assertEqual(calls, [expected])
         self.assertEqual(checkpoint_live_gate.BOUNDARY, 'fresh')   # the deterministic mode, unless CHECKPOINT_LIVE_BOUNDARY says otherwise
+
+
+class PrivateRun(unittest.TestCase):
+    """A stage starts containers before its first expectation, so the run — the generation, its compose project and its allowlist — is refused
+    before dispatch, and the compose project is the generation's own name from its own file, never the environment's."""
+
+    MANIFEST = {'utb': {'genesis_id': GID}, 'checkpoint_voting_generation': GID}
+
+    def test_a_private_allowlisted_generation_passes(self):
+        self.assertIsNone(checkpoint_live_gate.private_run_reason('tn-cp-live-12112204', 'tn-cp-live-12112204', self.MANIFEST))
+
+    def test_a_public_project_is_refused_whatever_the_directory_is(self):
+        for project in ('tn-public-regen10', 'tn-public-20261126', 'tn-public'):
+            reason = checkpoint_live_gate.private_run_reason('tn-cp-live-12112204', project, self.MANIFEST)
+            self.assertIn('public', reason, project)
+
+    def test_another_project_of_the_same_generation_directory_is_refused(self):
+        reason = checkpoint_live_gate.private_run_reason('tn-cp-live-12112204', 'tn-cp-live-99999999-30', self.MANIFEST)
+        self.assertIn('another project is selected', reason)
+
+    def test_a_generation_outside_the_harness_is_refused(self):
+        for name in ('tn-public-regen10', 'tn-sig1', 'cp-live-12112204', ''):
+            self.assertIn('tn-cp-live', checkpoint_live_gate.private_run_reason(name, name, self.MANIFEST), name)
+
+    def test_a_generation_without_the_allowlist_is_refused(self):
+        reason = checkpoint_live_gate.private_run_reason('tn-cp-live-1', 'tn-cp-live-1', {'utb': {'genesis_id': GID}})
+        self.assertIn('no checkpoint-voting allowlist', reason)
+        reason = checkpoint_live_gate.private_run_reason('tn-cp-live-1', 'tn-cp-live-1',
+                                                        {'utb': {'genesis_id': GID}, 'checkpoint_voting_generation': '0x' + '99' * 32})
+        self.assertIn('is not the allowlisted', reason)
+
+    def test_the_compose_project_comes_from_the_file_not_the_environment(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            gen = pathlib.Path(d) / 'tn-cp-live-1'
+            gen.mkdir()
+            (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-cp-live-1', 'services': {}}))
+            with mock.patch.dict('os.environ', {'COMPOSE_PROJECT_NAME': 'tn-public-regen10'}):
+                self.assertEqual(handoff_ops.compose_project(gen), 'tn-cp-live-1')
+                files = handoff_ops.compose_files(gen)
+            # -p wins over COMPOSE_PROJECT_NAME in every docker compose call built from these arguments
+            self.assertEqual(files[:2], ['-p', 'tn-cp-live-1'])
+            self.assertEqual(files[2:4], ['-f', str(gen / 'compose.yaml')])
+
+    def test_an_override_file_keeps_the_pinned_project(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            gen = pathlib.Path(d) / 'tn-cp-live-1'
+            gen.mkdir()
+            (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-cp-live-1', 'services': {}}))
+            (gen / 'compose.joiner.json').write_text(json.dumps({'services': {}}))
+            files = handoff_ops.compose_files(gen)
+            self.assertEqual(files[:2], ['-p', 'tn-cp-live-1'])
+            self.assertEqual(files.count('-f'), 2)
+
+
+class CrossingDispatch(unittest.TestCase):
+    """cp-returning-crossing is dispatchable: it had neither its import nor a receiver (`NameError`), so the stage could not run at all."""
+
+    def test_the_stage_reaches_the_gate_with_itself(self):
+        import rehearse
+        with mock.patch('checkpoint_live_gate.cp_returning_crossing') as called:
+            fake = mock.Mock()
+            rehearse.Rehearsal.cp_returning_crossing(fake)
+        called.assert_called_once_with(fake)
+
+    def test_the_checkpoint_stages_are_all_dispatchable(self):
+        import rehearse
+        for name, method in rehearse.CHECKPOINT_LIVE_STAGES:
+            self.assertTrue(callable(getattr(rehearse.Rehearsal, method)), f'{name}: {method}')
 
 
 class QualificationBuild(unittest.TestCase):

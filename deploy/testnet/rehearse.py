@@ -641,7 +641,10 @@ class Rehearsal:
         checkpoint_live_gate.cp_returning(self)
 
     def cp_returning_crossing(self):
-        checkpoint_live_gate.cp_returning_crossing(self.result)
+        """Checkpoint live gate: cp-returning with the archive's boundary one epoch back, so the first QC jump crosses an epoch boundary on
+        purpose (checkpoint_live_gate.py; expected to fail until the epoch-crossing backfill is fixed). Runs instead of cp-returning."""
+        import checkpoint_live_gate
+        checkpoint_live_gate.cp_returning_crossing(self)
 
     def cp_returning_retry(self):
         """Checkpoint live gate: cp-returning with the first backfill attempt failing (expected to fail until #1591's retry fix)."""
@@ -2269,6 +2272,14 @@ def main():
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
+    # The checkpoint-live stages start containers before their first expectation (cp-fresh-identity prepares a validator and edits the
+    # override), and a stage run on its own may be given any generation: refuse a non-private, non-allowlisted one here, before dispatch.
+    checkpoint_stages = {name for name, _ in CHECKPOINT_LIVE_STAGES}
+    if set(wanted) & checkpoint_stages:
+        import checkpoint_live_gate
+        reason = checkpoint_live_gate.private_run_reason(r.gen.name, handoff_ops.compose_project(r.gen), r.manifest)
+        if reason:
+            p.error(f'the checkpoint-live stages need a private checkpoint-voting generation: {reason}')
     for instead in ('cp-returning-retry', 'cp-returning-crossing'):
         if {'cp-returning', instead} <= set(wanted):
             p.error(f'{instead} runs instead of cp-returning, not with it')

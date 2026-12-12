@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -75,7 +76,62 @@ class Relay(http.server.BaseHTTPRequestHandler):
         pass
 http.server.ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), Relay).serve_forever()
 """
+# "equivocating vote" is logged at WARN with the error text only: `vote_register.go` renders it as `equivocating vote, previous %X, new %X`,
+# and its wrappers (`pacemaker.go: RegisterVote`, `consensus_manager.go: processing *abdrc.VoteMsg`) log it as the VoteMsg error without the
+# voter, so a line carries the two hashes and the *logging* root's own node id (`service.node.name`), never the equivocator's. Matching "the
+# warning and the replacement's node id on the same line" therefore counted zero on every incumbent whatever happened — the run-5 "no
+# equivocations" was vacuous. The warning is counted with any voter it happens to name (some errors do), per lane: these logs are this
+# generation's incumbents only, and the identity's own journals are the attributed evidence.
 EQUIVOCATION_LINE = 'equivocating vote'
+# cp-gate-off: the fenced signer's absence is only asserted over certificates that were actually read, so the stage needs that many distinct
+# committed positions from after the switch
+GATE_OFF_MIN_READS = 10
+# the proof envelope of a boundary is fetched until this deadline, not once: it is written a moment after the epoch switch
+ENVELOPE_SECONDS = 120
+# the replacement's recovery to the head the first jump aims at: bounded, and measured on its own status
+JUMP_SECONDS = 600
+# cp-twin: how long both instances run before the interval counts, and how many distinct positions it must have read
+TWIN_SECONDS = 900
+TWIN_MIN_OBSERVATION = 300
+
+
+def equivocation_lines(log_text):
+    """(count, voters) of the equivocation warnings in a log, from either log format. The roots log JSON (slog: `message`, `error.message`),
+    and a text handler renders the same fields as `msg=... error=...`; the warning is counted from the rendered line, so both work, and a
+    voter is only ever reported when some error text names one."""
+    lines = [line for line in log_text.splitlines() if EQUIVOCATION_LINE in line]
+    voters = set()
+    for line in lines:
+        for m in re.finditer(r'from "([1-9A-HJ-NP-Za-km-z]{20,})"', line):
+            voters.add(m.group(1))
+    return len(lines), sorted(voters)
+
+
+# The stage methods start containers before their first expectation (cp-fresh-identity prepares a validator and edits the override), so the
+# run must be refused before dispatch, and a stage invoked on its own refuses it too: a private checkpoint-voting generation only.
+PRIVATE_GENERATION = re.compile(r'tn-cp-live[a-z0-9._-]*')
+PUBLIC_PROJECT_RE = re.compile(r'tn-public[a-z0-9._-]*')
+PUBLIC_PROJECTS = frozenset({'tn-public-regen10'})
+
+
+def private_run_reason(generation, project, manifest):
+    """Why this generation is not a private checkpoint-voting run (None when it is), from the manifest and the compose project alone: the
+    compose project is the generation's own name (not the inherited environment's: see handoff_ops.compose_files), and it is neither the public
+    testnet's project nor a public one's, so `docker compose down -v` in it cannot reach slot 0."""
+    if not generation or not PRIVATE_GENERATION.fullmatch(generation):
+        return f'the generation directory {generation!r} is not a tn-cp-live* private run'
+    if not project or PUBLIC_PROJECT_RE.fullmatch(project) or project in PUBLIC_PROJECTS:
+        return f'compose project {project!r} is a public one: this harness never runs (or tears down) the public generation'
+    if project != generation:
+        return f'compose project {project!r} is not the generation {generation!r}: another project is selected'
+    utb = (manifest or {}).get('utb') or {}
+    allow = (manifest or {}).get('checkpoint_voting_generation')
+    if not allow:
+        return ('the generation records no checkpoint-voting allowlist (generate.py --checkpoint-voting-generation): a run of an ordinary '
+                'generation is outside this harness')
+    if utb.get('genesis_id') != allow:
+        return f'the generation\'s UTB genesis id {utb.get("genesis_id")!r} is not the allowlisted {allow!r}'
+    return None
 # cp-reference compares the replacement's own round with the incumbents' served committed certificate. Both reads are container runs a few
 # seconds apart on a chain that commits about a round a second, so the stage brackets the status read between two incumbent reads and allows
 # this many rounds of slack on either end; the sample's real content is the duties and the vote, not the arithmetic.
@@ -95,6 +151,8 @@ TIMING_LAG_GROWTH = 25
 TIMING_SECONDS_PER_ROUND = 2.0     # an absolute cap on its round time
 TIMING_RATIO = 1.5                 # ... and the real test: against the incumbents' own round time in the same window (the lane's timing)
 TIMING_MIN_SAMPLES = 6             # each sample is four container reads (~25 s), so a 300 s window holds about eleven
+TIMING_MIN_WINDOW = 120.0          # ... and the samples must cover the measured window, not be split across epochs (two runs of three are not a
+#                                    window: the rates come from the longest single-epoch run, and three samples 20 s apart qualify nothing)
 # the build under test is expected to lack --checkpoint-suffix-source (integration before the suffix-backfill work): the returning stage then
 # fails on the missing reconstruction, as the product gap, and a build that does have the flag fails the run as mislabelled.
 PRE_BACKFILL = os.environ.get('CHECKPOINT_LIVE_PRE_BACKFILL') == '1'
@@ -184,7 +242,8 @@ def timing_summary(samples):
         runs.append(current)
     window = max(runs, key=len) if runs else []
     if len(window) < 2:
-        return {'samples': len(samples), 'usable': len(usable), 'epochSamples': len(window), 'epoch': None, 'roundsCommitted': 0,
+        return {'samples': len(samples), 'usable': len(usable), 'epochSamples': len(window), 'epoch': None, 'epochUsable': len(window),
+                'windowSamples': len(window), 'roundsCommitted': 0,
                 'secondsPerRound': None, 'leadSecondsPerRound': None, 'lagFirst': None, 'lagLast': None, 'lagGrowth': None,
                 'lagMin': None, 'lagMax': None, 'windowSeconds': 0}
     lag = [s['incumbentsBefore'][1] - s['replacement'][1] for s in window]
@@ -193,6 +252,7 @@ def timing_summary(samples):
     lead = [(b['at'] - a['at'], b['incumbentsBefore'][1] - a['incumbentsBefore'][1]) for a, b in zip(window, window[1:])]
     lead_rounds, lead_seconds = sum(r for _, r in lead), sum(t for t, _ in lead)
     return {'samples': len(samples), 'usable': len(usable), 'epochSamples': len(window), 'epoch': window[0]['replacement'][0],
+            'epochUsable': len(window), 'windowSamples': len(window),
             'roundsCommitted': rounds, 'secondsPerRound': round(seconds / rounds, 3) if rounds > 0 else None,
             'leadSecondsPerRound': round(lead_seconds / lead_rounds, 3) if lead_rounds > 0 else None,
             'lagFirst': lag[0], 'lagLast': lag[-1], 'lagGrowth': lag[-1] - lag[0], 'lagMin': min(lag), 'lagMax': max(lag),
@@ -203,9 +263,14 @@ class LiveGate:
     def __init__(self, r, index=None, evidence='checkpoint-live'):
         self.r, self.gen = r, r.gen
         self.i = index or r.n   # the entity whose host is replaced (cp-fresh-identity: the fifth entity)
+        self.compose = handoff_ops.load_compose(self.gen)
+        self.project = handoff_ops.compose_project(self.gen)
+        # every stage starts containers (cp-fresh-identity prepares a validator and edits the override) before its first expectation, so the
+        # run is refused here, on the generation's own manifest and compose project, before anything of it is touched
+        reason = private_run_reason(self.gen.name, self.project, r.manifest)
+        if reason:
+            raise RuntimeError(f'refusing to run a checkpoint-live stage: {reason}')
         self.rec = Recovery(r, self.i)
-        self.compose = self.rec.compose
-        self.project = self.compose['name']
         self.image = self.compose['services'][f'root{self.i}']['image']
         self.transport = self.rec.transport
         utb = r.manifest.get('utb') or {}
@@ -326,10 +391,44 @@ class LiveGate:
         at = self.r.wait('the incumbents keep committing', lambda: (p := self.chain_position()[0]) and p > start and p, seconds, every=3)
         return start, at
 
-    def logs(self, name, since=None):
-        args = ['docker', 'logs', '--timestamps'] + (['--since', since] if since else []) + [name]
+    def logs(self, name, since=None, tail=None):
+        args = ['docker', 'logs', '--timestamps'] + (['--since', since] if since else []) + (['--tail', str(tail)] if tail else []) + [name]
         done = subprocess.run(args, text=True, capture_output=True, timeout=120)
         return done.stdout + done.stderr
+
+    def checked_logs(self, name, since=None, tail=None):
+        """A log read that fails is the stage's failure: an unreadable copy is not a copy that signed nothing (the twin check counts what it is
+        given, so a silently empty read would pass it)."""
+        args = ['docker', 'logs', '--timestamps'] + (['--since', since] if since else []) + (['--tail', str(tail)] if tail else []) + [name]
+        done = subprocess.run(args, text=True, capture_output=True, timeout=120)
+        if done.returncode:
+            raise RuntimeError(f'logs of {name}: exit {done.returncode}: {self.r.scrub((done.stdout + done.stderr).strip()[-400:])}')
+        return done.stdout + done.stderr
+
+    def watch_stopped(self, role):
+        """Start sampling a stopped container's state every two seconds; the returned call stops the sampling and gives the samples. A stage
+        that claims a seat was out has to know it stayed out, not that two inspections found it out."""
+        samples, stop = [], threading.Event()
+
+        def loop():
+            while not stop.is_set():
+                samples.append((time.time(), self.running(role)))
+                stop.wait(2)
+        thread = threading.Thread(target=loop, daemon=True)
+        thread.start()
+
+        def finish():
+            stop.set()
+            thread.join(10)
+            return samples
+        return finish
+
+    def stayed_stopped(self, what, samples, role='replacement'):
+        """The sampling of watch_stopped as an expectation: it saw the container (not None), never running, over a real interval."""
+        states = [state for _, state in samples]
+        self.r.expect(states and all(state is False for state in states) and len(states) >= 5, what,
+                      f'{len(states)} samples, any running: {any(state for state in states)}, unreadable: '
+                      f'{sum(1 for state in states if state is None)}')
 
     def compose_logs(self, service, since):
         """One service's logs since a time. A read that fails is the stage's failure, not an empty log: the equivocation check counts what it
@@ -349,12 +448,29 @@ class LiveGate:
         (self.ev / f'{role}.log').write_text(self.r.scrub(self.logs(name), True))
         subprocess.run(['docker', 'rm', '-f', name], capture_output=True, timeout=60)
 
+    def running(self, role):
+        """Whether the container is running, from `docker inspect`: None when it cannot be inspected at all."""
+        done = subprocess.run(['docker', 'inspect', '--format', '{{.State.Running}}', self.container(role)], text=True, capture_output=True,
+                              timeout=30)
+        if done.returncode:
+            return None
+        return done.stdout.strip() == 'true'
+
     def stop(self, role):
+        """Stop, and check that it stopped: an ignored stop turns the late seat into four seats (nothing is late) and the twin copy into a
+        copy of a running home."""
         name = self.container(role)
-        subprocess.run(['docker', 'stop', '-t', str(STOP_SECONDS), name], capture_output=True, timeout=STOP_SECONDS + 60)
+        done = subprocess.run(['docker', 'stop', '-t', str(STOP_SECONDS), name], capture_output=True, timeout=STOP_SECONDS + 120)
+        if done.returncode or self.running(role) is not False:
+            raise RuntimeError(f'stopping {name}: exit {done.returncode}, still running: {self.r.scrub(done.stderr.decode(errors="replace")[-300:])}')
 
     def start(self, role):
-        subprocess.run(['docker', 'start', self.container(role)], check=True, capture_output=True, timeout=60)
+        name = self.container(role)
+        done = subprocess.run(['docker', 'start', name], capture_output=True, timeout=120)
+        state = subprocess.run(['docker', 'inspect', '--format', '{{.State.Running}}', name], text=True, capture_output=True, timeout=30)
+        if done.returncode or state.stdout.strip() != 'true':
+            raise RuntimeError(f'starting {name}: exit {done.returncode}, running {state.stdout.strip()!r}: '
+                               f'{self.r.scrub((done.stderr + state.stderr.encode()).decode(errors="replace")[-300:])}')
 
     def host_home(self):
         """The imported home's directory on the host: the published home is a link to the completed directory beside it, written in the
@@ -391,8 +507,18 @@ class LiveGate:
         epoch = boundary_epoch(boundary, at[0], live[0] if live else at[0])
         r.expect(epoch >= 2, 'the boundary to start from', f'epoch {epoch} in mode {boundary} (the change seen at round {at[1]} of epoch {at[0]})')
         for e in range(2, epoch + 1):
-            (raw / f'proof-envelope-{e}.cbor').write_bytes(
-                self.rec.fetch('root1', 'q3', 'proof-envelope', '--root-rpc', self.rec.root_rpc, '--epoch', str(e)))
+            # the activation's proof envelope is written a moment after the switch: polled to a deadline, not fetched once (the settle above is
+            # not a guarantee, and a single failed fetch used to fail the stage before the archive existed)
+            deadline = time.monotonic() + ENVELOPE_SECONDS
+            while True:
+                try:
+                    (raw / f'proof-envelope-{e}.cbor').write_bytes(
+                        self.rec.fetch('root1', 'q3', 'proof-envelope', '--root-rpc', self.rec.root_rpc, '--epoch', str(e)))
+                    break
+                except (handoff_ops.HandoffError, subprocess.CalledProcessError, RuntimeError) as e_:
+                    if time.monotonic() > deadline:
+                        raise RuntimeError(f'the proof envelope of epoch {e} is not available after {ENVELOPE_SECONDS} s: {e_}') from e_
+                    time.sleep(5)
         confs = 0
         for n in range(0, 12):
             try:
@@ -505,7 +631,7 @@ class LiveGate:
             if j == self.i:
                 continue
             name = f'{self.project}-suffix-source{j}'
-            if start and subprocess.run(['docker', 'inspect', name], capture_output=True).returncode != 0:
+            if start and subprocess.run(['docker', 'inspect', name], capture_output=True, timeout=60).returncode != 0:
                 subprocess.run(['docker', 'run', '-d', '--name', name, '--network', f'container:{self.transport.holder(j)}', '--restart', 'no',
                                 '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                                 '--memory', '64m', '--entrypoint', 'python3', image, '-c', SUFFIX_RELAY, str(SUFFIX_PORT)],
@@ -594,11 +720,22 @@ class LiveGate:
         (self.ev / 'gate-on.json').write_text(gate.stdout)
         self.mark('gate-on')
         start, _ = self.chain_position()
-        ok, detail = boundary_verdict(boundary, self.boundary_epoch, start[0] if start else self.boundary_epoch)
-        (self.ev / 'first-jump.json').write_text(json.dumps({'mode': boundary, 'boundaryEpoch': self.boundary_epoch,
-                                                             'headAtStart': list(start) if start else None, 'detail': detail}, indent=1) + '\n')
-        r.expect(ok, 'the first jump\'s shape (the archive boundary against the head)', detail)
+        r.expect(start is not None, 'an incumbent serves its committed certificate before the replacement starts')
+        if start is None:   # the expectation fails the stage; the jump's shape cannot be stated against no head
+            raise RuntimeError('no committed position to measure the first jump against')
         self.launch('replacement', '/w/home', sources=not hold_sources)
+        # where the recovery actually landed, not where the chain was before the launch: the first status that reports catching up to the head
+        # the jump was aimed at, then its epoch against the boundary's. A pre-launch sample bounds the jump from below and proves nothing about
+        # what the store installed.
+        landed = r.wait('the replacement recovers to the head position it started from',
+                        lambda: (st := self.checkpoint_status(8002)) and st.get('round') and st.get('round') >= start[1] and st,
+                        JUMP_SECONDS, every=3)
+        ok, detail = boundary_verdict(boundary, self.boundary_epoch, landed['epoch'])
+        (self.ev / 'first-jump.json').write_text(json.dumps(
+            {'mode': boundary, 'boundaryEpoch': self.boundary_epoch, 'headAtStart': list(start),
+             'landed': {'epoch': landed.get('epoch'), 'round': landed.get('round'), 'contiguousRound': landed.get('contiguousRound'),
+                        'recoveryJumps': landed.get('recoveryJumps')}, 'detail': detail}, indent=1) + '\n')
+        r.expect(ok, 'the first jump\'s shape (the archive boundary against where the replacement landed)', detail)
         if hold_sources:
             # cp-returning-retry: the sources are named but unreachable at the first jump, then served. The duty must reconstruct the
             # range that attempt owed (EXPECTED TO FAIL before #1591's fix of the retry of a failed first attempt).
@@ -629,14 +766,17 @@ class LiveGate:
         r.expect(True, 'the epoch changed with the returning signer and it signs in the new epoch', f'epoch {signed[0]} round {signed[1]}')
 
     def twin(self):
-        """A whole-home copy of the running replacement, started beside it after the original went on signing."""
+        """A whole-home copy of the running replacement, started beside it after the original went on signing. The copy must fault (its own fence
+        sees the journal of a home that signed) or sign nothing, and the lane must keep committing — and changing epoch — while both run: a copy
+        that never started, or one that exits and is never observed, is not a copy that signed nothing."""
         r = self.r
-        name = self.container('replacement')
-        r.expect(subprocess.run(['docker', 'inspect', name], capture_output=True).returncode == 0, 'cp-returning left the replacement running')
+        name, twin = self.container('replacement'), self.container('twin')
+        r.expect(subprocess.run(['docker', 'inspect', name], capture_output=True, timeout=60).returncode == 0, 'cp-returning left the replacement running')
+        r.expect(self.running('replacement') is True, 'the replacement is running before the copy is taken')
         home = self.host_home()
         copy = self.work / 'twin'
         shutil.rmtree(copy, ignore_errors=True)
-        self.stop('replacement')
+        self.stop('replacement')   # checked: a copy of a running home is not a copy of a committed one
         self.mark('original-stopped-for-copy')
         shutil.copytree(home, copy, symlinks=True)   # the whole home: fence, journal, root store, entry store, keys
         self.chown(copy)
@@ -645,22 +785,38 @@ class LiveGate:
         since = utc()
         # the original signs on, so the copy's marks fall behind what the chain carries
         start, _ = self.chain_position()
+        r.expect(start is not None, 'an incumbent serves its committed certificate before the copy starts')
         self.wait_signed('the original signs again after the copy was taken', 600, after=start)
         time.sleep(20)
         self.mark('twin-start')
         self.launch('twin', '/w/twin', address='/ip4/0.0.0.0/tcp/8020', rpc='127.0.0.1:8022', bundle='127.0.0.1:8021', member=False)
-        twin = self.container('twin')
-        fault = None
-        deadline = time.monotonic() + 600
+        # positive startup: the copy runs, and its operator listener answers (a container that exits at once is not an observation)
+        r.expect(self.running('twin') is True, 'the copy started')
+        r.wait('the copy\'s operator listener answers', lambda: self.checkpoint_status(8022) is not None, 180, every=3)
+        fault, reads, observed = None, 0, time.monotonic()
+        position = start
+        deadline = time.monotonic() + TWIN_SECONDS
         while time.monotonic() < deadline:
-            if FAULT_LINE in self.logs(twin):
+            reads += 1
+            if FAULT_LINE in self.checked_logs(twin, tail=400):   # a failed read raises: an unreadable copy signed nothing is not a pass
                 fault = time.time() - self.times['twin-started']
                 break
-            time.sleep(1)
+            if self.running('twin') is not True:
+                raise RuntimeError('the copy stopped running without logging its custody fault: it was not observed for the interval')
+            at, _ = self.chain_position()
+            if at:
+                position = at
+            if at and at[0] > start[0]:
+                break   # the epoch changed with both instances running: the interval is complete
+            time.sleep(5)
         self.mark('twin-observed')
+        seconds = time.monotonic() - observed
+        (self.ev / 'twin-observation.json').write_text(json.dumps(
+            {'seconds': round(seconds, 1), 'reads': reads, 'faulted': fault is not None, 'position': list(position),
+             'start': list(start), 'epochChanged': position[0] > start[0]}, indent=1) + '\n')
         progress = self.wait_progress()
-        orig_log, twin_log = self.logs(name, since), self.logs(twin)
-        leaders = {j: sum(EQUIVOCATION_LINE in l and self.node_id in l for l in self.compose_logs(f'root{j}', since).splitlines()) for j in self.incumbents()}
+        orig_log, twin_log = self.checked_logs(name, since), self.checked_logs(twin)
+        leaders = {j: equivocation_lines(l)[0] for j, l in ((j, self.compose_logs(f'root{j}', since)) for j in self.incumbents())}
         self.remove('twin')
         self.stop('replacement')
         original = self.custody_status('/w/home')
@@ -675,36 +831,55 @@ class LiveGate:
         twin_signed = sum('signed vote' in l or 'signed timeout vote' in l for l in twin_log.splitlines())
         result = {'timeToFaultSeconds': fault, 'twinSignedLines': twin_signed, 'conflictingSlots': [list(k) for k in conflicts],
                   'copyOnlySlots': [list(k) for k in copy_only], 'originalFaulted': FAULT_LINE in orig_log,
-                  'leaderEquivocationLines': leaders, 'progress': [list(progress[0]), list(progress[1])]}
+                  'leaderEquivocationLines': leaders, 'observation': {'seconds': round(seconds, 1), 'reads': reads},
+                  'progress': [list(progress[0]), list(progress[1])], 'epochChanged': position[0] > start[0]}
         (self.ev / 'twin.json').write_text(json.dumps(result, indent=1) + '\n')
         r.say('  twin: ' + json.dumps(result))
-        r.expect(fault is not None or twin_signed == 0, 'the copy faults, or signs nothing',
-                 f'time to fault {fault:.1f} s' if fault is not None else 'no signature')
+        r.expect(reads >= 5, 'the copy was observed, its log read each time', f'{reads} reads in {seconds:.0f} s')
+        r.expect(fault is not None or (twin_signed == 0 and seconds >= TWIN_MIN_OBSERVATION), 'the copy faults, or signs nothing while it is observed',
+                 f'time to fault {fault:.1f} s' if fault is not None else f'no signature in {seconds:.0f} s of observation')
         r.expect(progress[1] > progress[0], 'the incumbents kept committing while both instances ran', f'{progress[0]} -> {progress[1]}')
+        r.expect(fault is not None or position[0] > start[0], 'the epoch changed while both instances ran',
+                 f'epoch {start[0]} -> {position[0]} in {seconds:.0f} s')
         r.expect(True, 'conflicting statements the two journals released', f'{len(conflicts)} slots, {len(copy_only)} decisions only the copy made, '
-                 f'original faulted: {result["originalFaulted"]}, leader equivocation lines: {sum(leaders.values())}')
+                 f'original faulted: {result["originalFaulted"]}, leader equivocation warnings: {sum(leaders.values())}')
 
     def gate_off(self):
         r = self.r
         name = self.container('replacement')
-        r.expect(subprocess.run(['docker', 'inspect', name], capture_output=True).returncode == 0, 'the replacement exists')
+        r.expect(subprocess.run(['docker', 'inspect', name], capture_output=True, timeout=60).returncode == 0, 'the replacement exists')
         self.stop('replacement')
         off = self.ubft('root-node', 'signer-custody', 'gate', '--disable', '--home', '/w/home', '--utb-genesis-id', self.gid)
         (self.ev / 'gate-off.json').write_text(off.stdout)
         before = self.custody_status('/w/home')
         self.mark('gate-off')
         start, _ = self.chain_position()
+        r.expect(start is not None, 'an incumbent serves its committed certificate before the gate is turned off')
         self.start('replacement')
         epoch_at = self.wait_epoch_after(start[0], 1500)
         self.mark('gate-off-epoch-changed')
-        samples, signed = 0, []
-        deadline = time.monotonic() + 60
+        # a read that failed is not a sample: the check is that the fenced signer is missing from certificates that were read, and a loop that
+        # counts failed reads as observations could pass having inspected none
+        reads, failed, seen, signed = 0, 0, set(), []
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             at, s = self.chain_position()
-            samples += 1
-            if s and at and at > start:
-                signed.append(list(at))
+            if at is None:
+                failed += 1
+            else:
+                reads += 1
+                seen.add(at)
+                if s and at > start:
+                    signed.append(list(at))
+            if reads >= GATE_OFF_MIN_READS and len(seen) >= GATE_OFF_MIN_READS // 2 and time.monotonic() > deadline - 90:
+                break
             time.sleep(2)
+        (self.ev / 'gate-off-reads.json').write_text(json.dumps({'reads': reads, 'failed': failed, 'distinct': len(seen),
+                                                                 'positions': [list(p) for p in sorted(seen)], 'start': list(start),
+                                                                 'signed': signed}, indent=1) + '\n')
+        r.expect(reads >= GATE_OFF_MIN_READS and len(seen) >= GATE_OFF_MIN_READS // 2 and max(seen) > start,
+                 'distinct, advancing certificates were read after the switch', f'{reads} reads, {failed} failed, {len(seen)} distinct positions '
+                 f'from {sorted(seen)[:1]} to {sorted(seen)[-1:]}, start {start}')
         status = self.checkpoint_status(8002)
         (self.ev / 'gate-off-status.json').write_text(json.dumps(status, indent=1) + '\n')
         self.stop('replacement')
@@ -712,7 +887,7 @@ class LiveGate:
         (self.ev / 'gate-off-journal.json').write_text(json.dumps({'before': before, 'after': after}, indent=1) + '\n')
         r.expect((before.get('decisions') or []) == (after.get('decisions') or []), 'with the gate off the journal recorded no decision and kept every one',
                  f'{len(after.get("decisions") or [])} decisions')
-        r.expect(not signed, 'no committed certificate carries the fenced signer\'s signature', f'{samples} samples')
+        r.expect(not signed, 'no committed certificate carries the fenced signer\'s signature', f'{reads} readable certificates, {failed} failed reads')
         voting = (status or {}).get('voting') or {}
         r.expect(voting.get('voting') is False and voting.get('missing') == 'gate', 'the replacement reports voting closed on the gate', json.dumps(voting))
         r.expect(True, 'the chain changed epoch with the signer fenced', f'epoch {epoch_at[0]} round {epoch_at[1]}')
@@ -720,9 +895,19 @@ class LiveGate:
 
     # --- post-#1581 stages: the replacement keeps voting through outages and activations ----------------------------------------------
     def equivocations(self, since):
-        """The incumbents' equivocation lines that name the replacement's identity, since a time."""
-        return {j: sum(EQUIVOCATION_LINE in l and self.node_id in l for l in self.compose_logs(f'root{j}', since).splitlines())
-                for j in self.incumbents()}
+        """The incumbents' equivocation warnings since a time, per incumbent (equivocation_lines: the warning names no voter, so this is the
+        lane's count; the identity's own journals are the attributed evidence)."""
+        return {j: equivocation_lines(self.compose_logs(f'root{j}', since)) for j in self.incumbents()}
+
+    def equivocation_total(self, since, evidence, name):
+        """The count of the three incumbents' warnings, written to the stage's evidence, and the voters any of them named."""
+        counted = self.equivocations(since)
+        total = sum(n for n, _ in counted.values())
+        voters = sorted({v for _, vs in counted.values() for v in vs})
+        (self.ev / f'{name}-equivocations.json').write_text(json.dumps(
+            {'since': since, 'perIncumbent': {str(j): n for j, (n, _) in counted.items()}, 'total': total, 'voters': voters,
+             'matcher': EQUIVOCATION_LINE}, indent=1) + '\n')
+        return total, voters, counted
 
     def require_running(self):
         r = self.r
@@ -754,11 +939,13 @@ class LiveGate:
         r = self.r
         self.require_running()
         since = utc()
-        self.stop('replacement')
+        self.stop('replacement')   # checked: an ignored stop makes all four seats present, and nothing is late
         self.mark('late-seat-stopped')
+        out = self.watch_stopped('replacement')   # sampled until the restart: "it stayed stopped through both rotations" is a record
         at, _ = self.chain_position()
         first = self.wait_epoch_after(at[0], 1500)
         second = self.wait_epoch_after(first[0], 1500)
+        self.stayed_stopped('the seat stayed stopped through both rotations', out())
         self.mark('late-seat-two-rotations')
         r.expect(True, 'the three incumbents changed epoch twice without the seat', f'epoch {at[0]} -> {first[0]} -> {second[0]}')
         self.start('replacement')
@@ -767,12 +954,12 @@ class LiveGate:
         self.mark('late-seat-first-signed')
         status = self.checkpoint_status(8002)
         (self.ev / 'late-seat-status.json').write_text(json.dumps(status, indent=1) + '\n')
-        eq = self.equivocations(since)
+        total, voters, eq = self.equivocation_total(since, self.ev, 'late-seat')
         (self.ev / 'late-seat.json').write_text(json.dumps({'rotations': [list(at), list(first), list(second)], 'signed': list(signed),
-                                                            'firstVoteSeconds': latency, 'equivocationLines': eq,
+                                                            'firstVoteSeconds': latency, 'equivocations': total, 'voters': voters,
                                                             'recoveryJumps': (status or {}).get('recoveryJumps'),
                                                             'contiguousRound': (status or {}).get('contiguousRound')}, indent=1) + '\n')
-        r.expect(sum(eq.values()) == 0, 'no incumbent saw a conflicting statement of the identity', json.dumps(eq))
+        r.expect(total == 0, 'no incumbent logged an equivocation warning on this lane', f'{total} warnings: {json.dumps({str(k): v[0] for k, v in eq.items()})}')
         r.expect(True, 'the late seat catches up and votes', f'epoch {signed[0]} round {signed[1]}, {latency:.1f} s after the restart')
 
     def activation_crash(self):
@@ -790,13 +977,13 @@ class LiveGate:
         self.mark('activation-crash-restarted')
         signed, latency = self.first_vote_after_start('the replacement votes again after the crash at the activation', 1200)
         self.mark('activation-crash-first-signed')
-        eq = self.equivocations(since)
+        total, voters, eq = self.equivocation_total(since, self.ev, 'activation-crash')
         (self.ev / 'activation-crash.json').write_text(json.dumps({'killedAt': list(new), 'signed': list(signed), 'firstVoteSeconds': latency,
-                                                                  'progress': [list(progress[0]), list(progress[1])], 'equivocationLines': eq},
-                                                                 indent=1) + '\n')
+                                                                  'progress': [list(progress[0]), list(progress[1])],
+                                                                  'equivocations': total, 'voters': voters}, indent=1) + '\n')
         r.expect(progress[1] > progress[0], 'the incumbents kept committing across the crash', f'{progress[0]} -> {progress[1]}')
         r.expect(signed[0] >= new[0], 'the replacement votes in the activated epoch', f'killed at {new}, signed at {signed}')
-        r.expect(sum(eq.values()) == 0, 'no incumbent saw a conflicting statement of the identity', json.dumps(eq))
+        r.expect(total == 0, 'no incumbent logged an equivocation warning on this lane', f'{total} warnings: {json.dumps({str(k): v[0] for k, v in eq.items()})}')
         later = self.wait_epoch_after(signed[0], 1500)
         r.expect(True, 'the next epoch change completes (no lockup)', f'epoch {later[0]} round {later[1]}')
 
@@ -804,14 +991,22 @@ class LiveGate:
         """The replacement's own status saying it votes now, within `seconds`; the stage fails with the status's own reason if it does not.
         (cp-reference's position check samples the status ten times; the vote is not one of those instants.)"""
         deadline = time.time() + seconds
+        status, failures = None, 0
         while True:
-            status = self.checkpoint_status(8002)
+            read = self.checkpoint_status(8002)   # a transiently unreadable listener is retried: only the deadline is a verdict
+            if read is not None:
+                status = read
+            else:
+                failures += 1
             voting = (status or {}).get('voting') or {}
             if voting.get('voting') is True:
                 return status
-            if time.time() > deadline or not status:
+            if time.time() > deadline:
+                if status is None:
+                    self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
+                                  f'no status from the operator listener in {seconds} s ({failures} failed reads)')
                 self.r.expect(False, f'the replacement reports itself voting at the head (within {seconds} s)',
-                              f'missing {voting.get("missing")!r}: {voting.get("detail")}' if status else 'no status from the operator listener')
+                              f'missing {voting.get("missing")!r}: {voting.get("detail")} (last read after {failures} failed reads)')
             time.sleep(3)
 
     def timing(self):
@@ -834,10 +1029,11 @@ class LiveGate:
         summary = timing_summary(samples)
         (self.ev / 'timing-summary.json').write_text(json.dumps(summary, indent=1) + '\n')
         r.say('  timing: ' + json.dumps(summary))
-        r.expect(summary['usable'] >= TIMING_MIN_SAMPLES and summary['roundsCommitted'] > 0,
-                 'the replacement commits rounds through the window',
-                 f"{summary['usable']} usable samples in {summary['windowSeconds']} s (need {TIMING_MIN_SAMPLES}), "
-                 f"{summary['roundsCommitted']} rounds")
+        r.expect(summary['epochUsable'] >= TIMING_MIN_SAMPLES and summary['windowSeconds'] >= TIMING_MIN_WINDOW
+                 and summary['roundsCommitted'] > 0,
+                 'the replacement commits rounds through one measured window',
+                 f"{summary['epochUsable']} usable samples covering {summary['windowSeconds']} s of epoch {summary['epoch']} "
+                 f"(need {TIMING_MIN_SAMPLES} over {TIMING_MIN_WINDOW:.0f} s; {summary['usable']} usable in all), {summary['roundsCommitted']} rounds")
         r.expect(summary['lagGrowth'] is not None and summary['lagGrowth'] <= TIMING_LAG_GROWTH,
                  'the replacement does not fall further behind the incumbents over the window',
                  f"lag {summary['lagFirst']} -> {summary['lagLast']} rounds in {summary['windowSeconds']} s (bound {TIMING_LAG_GROWTH})")
@@ -846,7 +1042,8 @@ class LiveGate:
                  'its round time keeps the lane\'s timing (against the incumbents\' own)',
                  f"{summary['secondsPerRound']} s per round, incumbents {summary['leadSecondsPerRound']} s "
                  f"(bounds {TIMING_RATIO}x theirs and {TIMING_SECONDS_PER_ROUND} s; #1602 measured 0.5-1.6 s per proposal)")
-        r.expect(True, 'the checkpoint-started root at the lane\'s timing', json.dumps(summary))
+        r.expect(True, 'the checkpoint-started root at the lane\'s timing (its own progress: this measures the follower, not voting throughput)',
+                 json.dumps(summary))
 
     def reference(self):
         """The checkpoint-started replacement against the full-replay incumbents: the same committed position, the replacement's duties all
@@ -934,7 +1131,8 @@ class LiveGate:
         auth = val / 'auth'
         (auth / 'pop').mkdir(mode=0o700, exist_ok=True)
         (auth / 'client').mkdir(mode=0o700, exist_ok=True)
-        subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True, capture_output=True)
+        subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True,
+                       capture_output=True, timeout=120)
         (auth / 'current-trust.json').write_bytes(rec.fetch('root1', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', str(epoch)))
         vr = json.loads((gen / 'network' / 'vr-deployment.json').read_text())
         policy = {'network': vr['networkWord'], 'chainId': r.manifest['chain_id'], 'registry': rec.deployment['registry'],
@@ -1053,13 +1251,13 @@ class LiveGate:
                  f'activated {activated}, voting {json.dumps((status or {}).get("voting"))}')
         self.mark('fresh-identity-signed')
         latency = self.times['fresh-identity-signed'] - self.times['fresh-activated']
-        eq = self.equivocations(since)
+        total, voters, eq = self.equivocation_total(since, self.ev, 'fresh-identity')
         later = self.wait_epoch_after(signed_at[0], 1500)
         again, _ = self.chain_position()
         result = {'identity': ident, 'key': key, 'activated': list(activated), 'firstSigned': list(signed_at), 'firstVoteSecondsAfterActivation': latency,
-                  'requests': requests, 'equivocationLines': eq, 'nextEpoch': list(later), 'joinedAuthority': joined}
+                  'requests': requests, 'equivocations': total, 'voters': voters, 'nextEpoch': list(later), 'joinedAuthority': joined}
         (self.ev / 'fresh-identity.json').write_text(json.dumps(result, indent=1) + '\n')
-        r.expect(sum(eq.values()) == 0, 'no incumbent saw a conflicting statement of the fresh identity', json.dumps(eq))
+        r.expect(total == 0, 'no incumbent logged an equivocation warning on this lane', f'{total} warnings: {json.dumps({str(k): v[0] for k, v in eq.items()})}')
         r.expect(True, 'the fresh identity votes from its first-use custody key',
                  f'activated in root epoch {activated[0]}, first signed certificate {signed_at}, {latency:.1f} s after the activation was seen')
         r.expect(True, 'the next epoch change completes with the fresh identity (no lockup)', f'epoch {later[0]} round {later[1]}')
