@@ -308,6 +308,11 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		defer cancel()
 		return reader.OpenOutput(c, blockHash, stateRoot)
 	}
+	cfg.Intents.PublicationWitness = func(blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error) {
+		c, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return cfg.Witness(c, blockHash, stateRoot, result)
+	}
 	previousIntents := svc.Registry.Intents
 	svc.Registry.Intents = cfg.Intents
 	if err := x.EnableVRHandoff(leaderState, v.PlanVRRecordsForRound); err != nil {
@@ -553,6 +558,9 @@ func (v *Coordinator) drain(ctx context.Context) (more bool, err error) {
 		if err := q.AckObservation(e.ID(), [32]byte(v.observer.PreviousResult())); err != nil {
 			v.cfg.Log.Warn("VR handoff: acknowledging an observation failed", "rootRound", c.RootRound, "error", err)
 			return false, err
+		}
+		if store, ok := q.(*storage.BlockStore); ok && v.root != nil {
+			v.root.RefreshVRDuties(store)
 		}
 	}
 	v.statMu.Lock()
@@ -1124,9 +1132,13 @@ func (v *Coordinator) fetchSource(ctx context.Context, r [32]byte) {
 			v.cfg.Log.Debug("VR handoff: a fetched source is not recorded: its height is not verified yet", "result", fmt.Sprintf("%x", r[:8]), "error", err)
 			return
 		}
-		if _, err := v.cfg.Intents.Sources.Record(e); err != nil {
+		added, err := v.cfg.Intents.Sources.Record(e)
+		if err != nil {
 			v.cfg.Log.Warn("VR handoff: recording a fetched source failed", "error", err)
 			return
+		}
+		if added {
+			v.root.RefreshVRDuties(v.root.VRStore())
 		}
 		v.cfg.Log.Info("VR handoff: the committed source of a result was fetched from the incumbents", "result", fmt.Sprintf("%x", r[:8]), "evmBlockNumber", e.EVMBlockNumber, "certRootRound", e.CertRootRound)
 		v.wake()

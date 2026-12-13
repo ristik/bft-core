@@ -35,12 +35,14 @@ import (
 
 // liveNet delivers every message to its receivers in order, and drops one to a root that does not run.
 type liveNet struct {
-	mu    sync.Mutex
-	boxes map[peer.ID]chan any
+	mu     sync.Mutex
+	boxes  map[peer.ID]chan any
+	filter func(from, to peer.ID, msg any) bool
 }
 
 type liveConn struct {
 	net *liveNet
+	id  peer.ID
 	in  chan any
 }
 
@@ -51,7 +53,7 @@ func (n *liveNet) connect(id peer.ID) *liveConn {
 		n.boxes = map[peer.ID]chan any{}
 	}
 	n.boxes[id] = make(chan any, 1<<14)
-	return &liveConn{net: n, in: n.boxes[id]}
+	return &liveConn{net: n, id: id, in: n.boxes[id]}
 }
 
 func (c *liveConn) ReceivedChannel() <-chan any { return c.in }
@@ -60,6 +62,9 @@ func (c *liveConn) Send(_ context.Context, msg any, to ...peer.ID) error {
 	c.net.mu.Lock()
 	defer c.net.mu.Unlock()
 	for _, id := range to {
+		if c.net.filter != nil && c.net.filter(c.id, id, msg) {
+			continue
+		}
 		select {
 		case c.net.boxes[id] <- msg:
 		default:
