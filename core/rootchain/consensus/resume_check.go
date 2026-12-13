@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,6 +47,14 @@ type resumeCheck struct {
 	mu   sync.Mutex
 	next time.Time
 	wait time.Duration
+	// asked are the roots this check asked for their state: only their answers can stand for an epoch's anchor
+	asked map[peer.ID]bool
+}
+
+func (rc *resumeCheck) solicited(from peer.ID) bool {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return rc.asked[from]
 }
 
 // StartResumeCheck puts this root behind the temporary fence of a resume (#1611): it signs and retransmits nothing until one peer has served it
@@ -57,7 +66,15 @@ func (x *ConsensusManager) StartResumeCheck(report func(ResumeEvidence) bool) {
 	if report == nil {
 		return
 	}
-	x.resume.Store(&resumeCheck{report: report, wait: resumePollFirst})
+	x.resume.Store(&resumeCheck{report: report, wait: resumePollFirst, asked: map[peer.ID]bool{}})
+	// an answer at the epoch's anchor is accepted only from the authenticated root it was asked of: the loop takes every message's transport
+	// origin while a check is pending
+	if x.origins == nil {
+		if origins, ok := x.net.(MessageOrigins); ok {
+			origins.TrackOrigins()
+			x.origins = origins
+		}
+	}
 }
 
 // ResumeCheckPending reports whether a resume cross-check has not completed yet.
@@ -113,6 +130,11 @@ func (x *ConsensusManager) pollResumeState(ctx context.Context, now time.Time) {
 	if len(peers) == 0 {
 		return
 	}
+	rc.mu.Lock()
+	for _, p := range peers {
+		rc.asked[p] = true
+	}
+	rc.mu.Unlock()
 	if err := x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String()}, peers...); err != nil {
 		x.log.DebugContext(ctx, "resume cross-check: asking the peers for their committed state", logger.Error(err))
 	}
@@ -121,7 +143,7 @@ func (x *ConsensusManager) pollResumeState(ctx context.Context, now time.Time) {
 // checkResumeState compares a peer's state with the retained signing state while a resume cross-check is pending. Only the certificates of the
 // installed epoch are compared, each authenticated on its own (its quorum, and this root's own signatures in it with the key of its epoch's roster);
 // a state with none of them, or with one that does not verify, is no comparison and the poll goes on.
-func (x *ConsensusManager) checkResumeState(ctx context.Context, rsp *abdrc.StateMsg) {
+func (x *ConsensusManager) checkResumeState(ctx context.Context, rsp *abdrc.StateMsg, origin messageOrigin) {
 	rc := x.resume.Load()
 	if rc == nil || rc.done.Load() || rsp == nil || rsp.CommittedHead == nil || rsp.CommittedHead.Block == nil {
 		return
@@ -146,7 +168,8 @@ func (x *ConsensusManager) checkResumeState(ctx context.Context, rsp *abdrc.Stat
 	}
 	anchorOnly := false
 	if len(certs) == 0 {
-		if head.Anchor == nil || head.Block.Epoch != epoch || !x.matchesInstalledAnchor(head.Anchor) {
+		if err := x.verifiedAnchorAnswer(rc, head, origin, epoch); err != nil {
+			x.log.DebugContext(ctx, "resume cross-check: a peer state holds no certificate of the installed epoch and does not stand for its anchor", logger.Error(err))
 			return // nothing of the installed epoch: another peer, or a later answer, compares
 		}
 		anchorOnly = true
@@ -173,4 +196,32 @@ func (x *ConsensusManager) checkResumeState(ctx context.Context, rsp *abdrc.Stat
 	if rc.report(ev) {
 		rc.done.Store(true)
 	}
+}
+
+// verifiedAnchorAnswer accepts a peer state without a certificate of the installed epoch only where no such certificate can exist yet: this root's own
+// committed head is the installed epoch's anchor, the answer is one this check asked for, from another root of the installed epoch over an
+// authenticated transport, and its head is that same anchor at the same block position, reconstructed and verified against the locally verified
+// installation (BlockStore.VerifyRecoveryAnchor). It proves the peer stands at the anchor; it does not prove that no later certificate exists.
+func (x *ConsensusManager) verifiedAnchorAnswer(rc *resumeCheck, head *abdrc.CommittedBlock, origin messageOrigin, epoch uint64) error {
+	switch {
+	case !origin.known || origin.from == "":
+		return errors.New("the answer's sender is not known")
+	case origin.from == x.id:
+		return errors.New("the answer is this root's own")
+	case !rc.solicited(origin.from):
+		return errors.New("the answer was not asked for")
+	case !slices.Contains(x.Validators(), origin.from):
+		return errors.New("the sender is not a root of the installed epoch")
+	case head.Anchor == nil || !x.matchesInstalledAnchor(head.Anchor):
+		return errors.New("the answer's head is not the installed epoch's anchor")
+	}
+	localEpoch, localRound, atAnchor := x.blockStore().CommittedAnchorPosition()
+	if !atAnchor || localEpoch != epoch {
+		return errors.New("this root's committed head is not the installed epoch's anchor")
+	}
+	if head.Block.Epoch != localEpoch || head.Block.Round != localRound {
+		return fmt.Errorf("the answer's anchor block is at epoch %d round %d, the installed one at epoch %d round %d", head.Block.Epoch, head.Block.Round,
+			localEpoch, localRound)
+	}
+	return x.blockStore().VerifyRecoveryAnchor(head)
 }

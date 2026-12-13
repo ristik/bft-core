@@ -486,3 +486,100 @@ func TestAClearedConflictDoesNotFenceTheRootAgain(t *testing.T) {
 	require.EqualValues(t, 8, active.Round)
 	require.EqualValues(t, 2, active.Epoch, "the slot is the certificate's own epoch")
 }
+
+// failFaultSync makes every directory sync of the record fail while fail returns true, and puts the real one back afterwards.
+func failFaultSync(t *testing.T, fail func() bool) {
+	t.Helper()
+	previous := faultSyncDir
+	faultSyncDir = func(dir string) error {
+		if fail() {
+			return errors.New("injected directory sync failure")
+		}
+		return previous(dir)
+	}
+	t.Cleanup(func() { faultSyncDir = previous })
+}
+
+// A writer that stopped between its rename and its directory sync left a publication that may not survive a crash, and released the lock with it.
+// A reader completes the sync under the lock before it acts on the content, and one that cannot reads nothing: the gate refuses (#1611).
+func TestAnInterruptedPublicationIsCompletedByItsReader(t *testing.T) {
+	h := newFaultHome(t)
+	log := h.open(t)
+	f := recordFault(t, log, rootSigningFault{Kind: "retained state", Epoch: 2, Round: 7})
+
+	// the operator's clear, published by a writer that died after the rename: the new file is visible, its directory entry not synced
+	raw, err := os.ReadFile(log.Path())
+	require.NoError(t, err)
+	cleared := f
+	now := time.Now().UTC()
+	cleared.At, cleared.Cleared, cleared.ClearedReason = now, &now, "reviewed"
+	line, err := json.Marshal(cleared)
+	require.NoError(t, err)
+	tmp := log.Path() + ".tmp-crashed"
+	require.NoError(t, os.WriteFile(tmp, append(raw, append(line, '\n')...), 0o600))
+	require.NoError(t, os.Rename(tmp, log.Path()))
+
+	var failing sync.Mutex
+	broken := true
+	failFaultSync(t, func() bool { failing.Lock(); defer failing.Unlock(); return broken })
+	reader := h.open(t)
+	_, err = reader.ActiveAll()
+	require.ErrorIs(t, err, ErrSigningFaultRecord, "a publication whose durability the reader cannot complete is not read as a clear")
+	gate := newSigningGate(reader)
+	require.ErrorIs(t, gate.Refusal(2), consensus.ErrSigningUnavailable)
+	require.Error(t, gate.settled(), "and nothing is installed on it")
+
+	failing.Lock()
+	broken = false
+	failing.Unlock()
+	active, err := reader.ActiveAll()
+	require.NoError(t, err)
+	require.Empty(t, active, "synced by the reader, the clear stands")
+	require.NoError(t, gate.Refusal(2))
+}
+
+// A confirmed conflict whose write fails is latched before the write and fences at once; the write is retried until it succeeds, and no later
+// clean comparison releases the root meanwhile. A write that fails after its rename restores the previous record, and says so when that fails too.
+func TestAFailedFaultWriteIsLatchedAndRetried(t *testing.T) {
+	h := newFaultHome(t)
+	log := h.open(t)
+	var mu sync.Mutex
+	broken := true
+	failFaultSync(t, func() bool { mu.Lock(); defer mu.Unlock(); return broken })
+	gate := newSigningGate(log)
+	gate.retry = installRetry{first: time.Millisecond, max: 5 * time.Millisecond}
+	gate.Hold(holdResume, "a restart into epoch 2")
+	state := &fakeSigningState{key: "02aa", highest: 9, epoch: 1, round: 7}
+	report := resumeReport(discard(), state, gate)
+
+	conflict := fmt.Errorf("%w: our vote at 1/41 differs", consensus.ErrSigningConflict)
+	require.True(t, report(consensus.ResumeEvidence{Epoch: 1, Certificate: newSlotCertificate(1, 41), Err: conflict}), "the check is decided")
+	require.Len(t, gate.Latched(), 1, "the conflict is latched although its write failed")
+	require.ErrorIs(t, gate.Refusal(1), consensus.ErrSigningConflict)
+	require.ErrorIs(t, gatedSigner{gate: gate}.SigningAdmitted(), consensus.ErrSigningConflict)
+	require.True(t, report(consensus.ResumeEvidence{Epoch: 1, Certificates: []*drctypes.QuorumCert{newSlotCertificate(1, 42)}}))
+	require.NotContains(t, gate.Holds(), holdResume)
+	require.ErrorIs(t, gate.Refusal(1), consensus.ErrSigningConflict, "a later clean comparison does not release a latched conflict")
+	require.ErrorIs(t, refuseContradictingActivation(&fakeSigningState{key: "02aa"}, gate, q3activeBundleWithCertificate(2, 50)), ErrSigningFenced,
+		"and no activation is installed on it")
+	status := fencedStatusOf(gate)
+	require.True(t, status.Fenced)
+	require.Len(t, status.SigningFaults, 1, "the status reports the latched conflict")
+
+	mu.Lock()
+	broken = false
+	mu.Unlock()
+	require.Eventually(t, func() bool { return len(gate.Latched()) == 0 }, 5*time.Second, 5*time.Millisecond, "the retried write succeeds")
+	active, err := h.open(t).ActiveAll()
+	require.NoError(t, err)
+	require.Len(t, active, 1, "the conflict is in the record")
+	require.EqualValues(t, 41, active[0].Round)
+	require.ErrorIs(t, gate.Refusal(1), consensus.ErrSigningConflict, "and the record fences from now on")
+
+	// a publication that fails after its rename puts the previous record back; when that fails as well, the error says so
+	calls := 0
+	failFaultSync(t, func() bool { mu.Lock(); defer mu.Unlock(); calls++; return calls > 1 })
+	_, err = log.Record(rootSigningFault{Key: "02aa", Kind: "retained state", Epoch: 3, Round: 1, Evidence: "x"})
+	require.ErrorIs(t, err, ErrSigningFaultRecord)
+	require.ErrorContains(t, err, "restoring the previous record failed as well")
+}

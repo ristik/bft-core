@@ -868,6 +868,12 @@ func (m *Member) verifyOwn(st memberState, r vrhandoff.Readiness) error {
 // the successors' certificate is complete AND the Prepare plan holds the K support it waits for (a K member's support can come after the
 // certificate), or a Prepare is committed.
 func (m *Member) release(st memberState, r vrhandoff.Readiness, lastSent *time.Time) error {
+	// a saved readiness is released without a new signature, so the signer's own fence is asked here as well (bft-core#1611): a root that holds
+	// its signatures -- a recorded signing conflict, a start that has not compared its state yet -- neither signs nor re-offers one
+	if err := m.signingAdmitted(); err != nil {
+		m.log().Debug("VR handoff member: the readiness is not released: this root's signing fence holds", "view", st.view, "error", err)
+		return nil
+	}
 	if err := m.verifyOwn(st, r); err != nil {
 		m.log().Warn("VR handoff member: a readiness this node signed does not verify under the current committed state; it is not released",
 			"intent", fmt.Sprintf("%x", st.digest[:8]), "view", st.view, "error", err)
@@ -885,6 +891,20 @@ func (m *Member) release(st memberState, r vrhandoff.Readiness, lastSent *time.T
 		*lastSent = m.cfg.Now()
 		m.log().Debug("VR handoff member: readiness sent", "intent", fmt.Sprintf("%x", st.digest[:8]), "view", st.view)
 		m.send(Message{Readiness: &r})
+	}
+	return nil
+}
+
+// SigningAdmitter is a root signer that can say whether it may release a statement now: the root node's signing fence (bft-core#1611). A signer that
+// is not one admits everything its signature does.
+type SigningAdmitter interface {
+	SigningAdmitted() error
+}
+
+// signingAdmitted asks the root signer's fence, when it has one, whether a statement of this root's key may be released now.
+func (m *Member) signingAdmitted() error {
+	if a, ok := m.cfg.RootSigner.(SigningAdmitter); ok {
+		return a.SigningAdmitted()
 	}
 	return nil
 }

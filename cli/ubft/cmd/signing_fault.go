@@ -3,7 +3,6 @@ package cmd
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -35,6 +34,10 @@ var signingFaultLockWait = 5 * time.Second
 
 // signingFaultWait is how often a fenced root looks for an operator's clear.
 var signingFaultWait = time.Second
+
+// faultSyncDir makes a publication of the record durable: the writer's own sync, and every reader's before it acts on a changed record. A test
+// replaces it to fail.
+var faultSyncDir = syncDir
 
 // signingFaultVersion is the record's format: a header line, then one line per fault and per clear.
 const signingFaultVersion = 1
@@ -271,6 +274,11 @@ func (l *signingFaultLog) read() (*signingFaultHeader, []rootSigningFault, error
 }
 
 func (l *signingFaultLog) readLocked() (*signingFaultHeader, []rootSigningFault, error) {
+	// a writer that stopped between its rename and its directory sync has released the lock with a publication that may not survive a crash: every
+	// reader completes that sync under the lock before it acts on what it reads, and one that cannot reads nothing
+	if err := faultSyncDir(filepath.Dir(l.path)); err != nil {
+		return nil, nil, fmt.Errorf("%w: syncing the directory of %s before reading it: %w", ErrSigningFaultRecord, l.path, err)
+	}
 	raw, err := os.ReadFile(l.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -332,7 +340,8 @@ func (l *signingFaultLog) Record(f rootSigningFault) (rootSigningFault, error) {
 	}
 	for _, a := range active {
 		if sameConflict(a, f) {
-			return a, nil
+			// published by an earlier call whose binding may not have completed: it completes here
+			return a, l.bindStore(header)
 		}
 	}
 	if header == nil {
@@ -473,10 +482,17 @@ func (l *signingFaultLog) publishLocked(header *signingFaultHeader, records []ro
 		}
 	}
 	if err := l.replace(buf.Bytes()); err != nil {
+		var rerr error
 		if previous != nil {
-			_ = l.replace(previous)
-		} else {
-			_ = os.Remove(l.path)
+			rerr = l.replace(previous)
+		} else if rerr = os.Remove(l.path); errors.Is(rerr, os.ErrNotExist) {
+			rerr = nil
+		} else if rerr == nil {
+			rerr = faultSyncDir(filepath.Dir(l.path))
+		}
+		if rerr != nil {
+			// neither the new nor the previous content is known to be durable: every reader syncs before it reads, and the caller fails closed
+			return fmt.Errorf("%w; restoring the previous record failed as well: %v", err, rerr)
 		}
 		return err
 	}
@@ -505,7 +521,7 @@ func (l *signingFaultLog) replace(content []byte) error {
 	if err := os.Rename(name, l.path); err != nil {
 		return fmt.Errorf("%w: publishing %s: %w", ErrSigningFaultRecord, l.path, err)
 	}
-	if err := syncDir(dir); err != nil {
+	if err := faultSyncDir(dir); err != nil {
 		return fmt.Errorf("%w: syncing the directory of %s: %w", ErrSigningFaultRecord, l.path, err)
 	}
 	return nil
@@ -522,37 +538,6 @@ func newSigningFaultID() (string, error) {
 // faultReportEvery bounds the heartbeat of a fenced root: the fault is reported once with its evidence and the operator action, then often enough
 // that an operator watching the log of a root that has been fenced for hours sees it, and rarely enough that it is not a line per retry.
 const faultReportEvery = time.Minute
-
-// awaitNoFault keeps a fenced root alive until the record holds no active conflict -- every one cleared by an operator -- or the process stops. It
-// never resumes on its own: a record that is gone, replaced or unreadable is not a clearance, and only the whole record re-evaluated decides.
-func (l *signingFaultLog) awaitNoFault(ctx context.Context, log *slog.Logger, key string) error {
-	reported := time.Time{}
-	ticker := time.NewTicker(signingFaultWait)
-	defer ticker.Stop()
-	for {
-		active, err := l.ActiveAll()
-		switch {
-		case err == nil && len(active) == 0:
-			log.Warn("no signing conflict is active any more: every one was cleared by an operator", "path", l.path)
-			return nil
-		case time.Since(reported) < faultReportEvery:
-		case err != nil:
-			reported = time.Now()
-			log.Error("the signing conflict record cannot be used: this root signs nothing. Restore the record or re-provision the root; "+
-				"deleting it is not a clearance", "path", l.path, "error", err)
-		default:
-			reported = time.Now()
-			for i := range active {
-				reportSigningFault(log, l, &active[i], key)
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
-	}
-}
 
 // reportSigningFault writes the line that names a conflict an operator has to look at, and says so plainly when the record names another key than
 // this root's: a restored home must not look like a conflict of the key that now runs here.

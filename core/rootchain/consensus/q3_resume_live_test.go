@@ -3,6 +3,7 @@ package consensus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 )
 
@@ -131,7 +133,7 @@ func TestTheResumeCheckComparesOnlyTheInstalledEpoch(t *testing.T) {
 	head := *peerState.CommittedHead
 	head.Qc, head.CommitQc, head.Anchor = nil, nil, nil
 	other.CommittedHead, other.Pending = &head, nil
-	m.checkResumeState(t.Context(), &other)
+	m.checkResumeState(t.Context(), &other, messageOrigin{})
 	require.Empty(t, reports)
 	require.True(t, m.ResumeCheckPending())
 
@@ -142,11 +144,11 @@ func TestTheResumeCheckComparesOnlyTheInstalledEpoch(t *testing.T) {
 	qc.Signatures = nil
 	fhead.Qc, fhead.CommitQc = &qc, nil
 	forged.CommittedHead, forged.Pending = &fhead, nil
-	m.checkResumeState(t.Context(), &forged)
+	m.checkResumeState(t.Context(), &forged, messageOrigin{})
 	require.Empty(t, reports)
 
 	// the peer's real committed state completes it
-	m.checkResumeState(t.Context(), peerState)
+	m.checkResumeState(t.Context(), peerState, messageOrigin{})
 	require.Len(t, reports, 1)
 	require.NoError(t, reports[0].Err)
 	require.False(t, m.ResumeCheckPending())
@@ -165,31 +167,138 @@ func TestTheSigningRefusalComesFirst(t *testing.T) {
 	require.ErrorIs(t, m.refuseSignature(2), ErrSigningUnavailable)
 }
 
-// Every root restarted into a fresh epoch at once holds no certificate of it yet: a peer that stands at the epoch's own anchor completes the check,
-// or the restart that every root makes together would wait for its own votes (#1611).
+// Every root restarted into a fresh epoch at once holds no certificate of it yet: an answer at the epoch's anchor completes the check, or the restart
+// that every root makes together would wait for its own votes (#1611). It stands for the anchor only when this root's own committed head is that
+// anchor, the answer was asked of another root of the installed epoch and arrived from it, and its head reconstructs and verifies against the
+// locally verified installation at the same block position.
 func TestTheResumeCheckCompletesAtTheEpochsAnchor(t *testing.T) {
 	c := newQ3Live(t)
 	c.activate()
+	peer1 := c.replicas[1].id()
 	peerState, err := c.replicas[1].manager.blockStore().GetState()
 	require.NoError(t, err)
 	m := c.replicas[0].manager
 	var reports []ResumeEvidence
-	m.StartResumeCheck(func(ev ResumeEvidence) bool { reports = append(reports, ev); return ev.Err == nil })
-	m.checkResumeState(t.Context(), peerState)
-	require.Len(t, reports, 1, "the peer's state at the anchor of the installed epoch is a comparison")
+	start := func() {
+		m.StartResumeCheck(func(ev ResumeEvidence) bool { reports = append(reports, ev); return ev.Err == nil })
+		m.resume.Load().asked[peer1] = true // the poll asked it
+	}
+	from := messageOrigin{from: peer1, known: true}
+	start()
+
+	refused := func(name string, rsp *abdrc.StateMsg, origin messageOrigin) {
+		t.Helper()
+		m.checkResumeState(t.Context(), rsp, origin)
+		require.Empty(t, reports, name)
+		require.True(t, m.ResumeCheckPending(), name)
+	}
+	refused("an unknown sender", peerState, messageOrigin{})
+	refused("this root's own answer", peerState, messageOrigin{from: m.id, known: true})
+	refused("an answer that was not asked for", peerState, messageOrigin{from: c.replicas[2].id(), known: true})
+	withHead := func(change func(*abdrc.CommittedBlock)) *abdrc.StateMsg {
+		other := *peerState
+		head := *peerState.CommittedHead
+		block := *head.Block
+		head.Block = &block
+		anchor := *head.Anchor
+		head.Anchor = &anchor
+		change(&head)
+		other.CommittedHead = &head
+		return &other
+	}
+	refused("another anchor", withHead(func(h *abdrc.CommittedBlock) { h.Anchor.Slot++ }), from)
+	refused("another block position", withHead(func(h *abdrc.CommittedBlock) { h.Block.Round++ }), from)
+	refused("a head that does not reconstruct", withHead(func(h *abdrc.CommittedBlock) { h.Block.Timestamp++ }), from)
+
+	m.checkResumeState(t.Context(), peerState, from)
+	require.Len(t, reports, 1, "the peer's verified state at the anchor of the installed epoch is a comparison")
 	require.True(t, reports[0].AnchorOnly)
 	require.EqualValues(t, 2, reports[0].Epoch)
 	require.False(t, m.ResumeCheckPending())
+}
 
-	// an anchor of another epoch is not
-	m.StartResumeCheck(func(ev ResumeEvidence) bool { reports = append(reports, ev); return ev.Err == nil })
-	other := *peerState
-	head := *peerState.CommittedHead
-	anchor := *head.Anchor
-	anchor.Slot++
-	head.Anchor = &anchor
-	other.CommittedHead = &head
-	m.checkResumeState(t.Context(), &other)
-	require.Len(t, reports, 1)
-	require.True(t, m.ResumeCheckPending())
+// Live, across an authenticated in-process switch (#1611): a root is down while the others hand off to the successor, and restarts with its resume
+// check pending and without the successor. Its peers' answers carry no certificate of the epoch it is installed in, so they are no comparison and it
+// signs nothing; it acquires the successor's activation from a peer, authenticated against its own history, and switches in process. The check then
+// completes against the epoch installed when a peer's answer arrives -- the successor -- and the root votes again.
+func TestTheResumeCheckFollowsALaterSwitchFromAMissingSuccessor(t *testing.T) {
+	c := newRulesCluster(t)
+	late := c.roots[3]
+	id := late.node.PeerConf.ID
+	var mu sync.Mutex
+	var signed []string
+	var checked []ResumeEvidence
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
+		if from == id {
+			switch msg.(type) {
+			case *abdrc.VoteMsg, *abdrc.TimeoutMsg, *abdrc.ProposalMsg:
+				mu.Lock()
+				if len(checked) == 0 {
+					signed = append(signed, fmt.Sprintf("%T", msg))
+				}
+				mu.Unlock()
+			}
+		}
+		return false
+	})
+	c.run()
+	require.True(t, c.commits(1, 2, 30*time.Second))
+	stop := late.stop
+	late.stop = nil
+	stop()
+
+	// the handoff is made by the three others while the late root is down
+	all := c.roots
+	others := all[:3]
+	plan := func() abdrc.HandoffApprovalMsg { // planned for the whole committee, endorsed by the three
+		c.roots = all
+		defer func() { c.roots = others }()
+		return c.plan(nil)
+	}
+	c.roots = others
+	require.NoError(t, c.handoff(plan))
+	// the successor reweights (6,1,1,1): when the late root holds the heavy weight, the others wait for it at the epoch's anchor, where its check
+	// completes on a verified anchor answer; otherwise they commit on and it compares their certificates
+	c.all(60*time.Second, "the others installed the successor", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	c.roots = all
+
+	// the restart: the successor is missing here, and the root acquires it from a peer
+	late.fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
+		for _, r := range others {
+			if r.node.PeerConf.ID == from {
+				b, ok, err := r.rt.StagedBundleAt(ctx, epoch)
+				if err != nil || !ok {
+					return q3active.Bundle{}, fmt.Errorf("root %s does not serve epoch %d: %v", from, epoch, err)
+				}
+				return b, nil
+			}
+		}
+		return q3active.Bundle{}, fmt.Errorf("unknown root %s", from)
+	}
+	c.open(late)
+	require.EqualValues(t, 1, late.cm.InstalledRootEpoch(), "the successor is missing at the restart")
+	mu.Lock()
+	signed = nil
+	mu.Unlock()
+	late.cm.StartResumeCheck(func(ev ResumeEvidence) bool {
+		if ev.Err != nil {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		checked = append(checked, ev)
+		return true
+	})
+	c.runRoot(late)
+
+	require.Eventually(t, func() bool { return late.cm.InstalledRootEpoch() == 2 }, 60*time.Second, 20*time.Millisecond,
+		"the late root installed the successor in process")
+	require.Eventually(t, func() bool { return !late.cm.ResumeCheckPending() }, 60*time.Second, 50*time.Millisecond)
+	mu.Lock()
+	require.Len(t, checked, 1)
+	require.EqualValues(t, 2, checked[0].Epoch, "compared in the epoch installed when the answer arrived")
+	t.Logf("the check completed on %d certificates (anchor only: %v)", len(checked[0].Certificates), checked[0].AnchorOnly)
+	require.Empty(t, signed, "the late root signed nothing before its check completed")
+	mu.Unlock()
+	require.True(t, c.commits(2, 3, 60*time.Second), "the late root takes part again")
 }

@@ -254,8 +254,9 @@ func TestTheSignerSetIsNotPartOfTheStatement(t *testing.T) {
 	require.NoError(t, r.cm.SigningConflict(r.certificate(t, s, "4", "1", "2")))
 }
 
-// A UTB vote endorses a trust-base entry, and that entry is part of its signed statement: a certificate of the slot that endorses another one, or
-// none, is a conflict; the same entry is not.
+// A UTB vote endorses a trust-base entry, and that entry is part of its signed statement: a certificate of the slot whose aggregate this root's
+// endorsement signature authenticates for another entry is a conflict; the same entry is not. A certificate without an aggregate attests nothing
+// about this root's endorsement -- neither the vote nor the seal signature covers its absence -- so it is compared on the parts it does attest.
 func TestTheEndorsedTrustBaseEntryIsPartOfTheStatement(t *testing.T) {
 	r := newContinuityRootWith(t, true)
 	r.anchor(t)
@@ -270,8 +271,30 @@ func TestTheEndorsedTrustBaseEntryIsPartOfTheStatement(t *testing.T) {
 	require.ErrorIs(t, err, ErrSigningConflict)
 	require.Contains(t, err.Error(), "endorsed trust-base entry differs")
 
-	other.entry = nil
-	require.ErrorIs(t, r.cm.SigningConflict(r.certificate(t, other)), ErrSigningConflict, "a vote that endorsed nothing is another statement")
+	// the same votes with the aggregate dropped: the vote and seal signatures are this root's and agree, and the missing aggregate is no evidence
+	// that it endorsed nothing -- one such reply must not fence an honest voter
+	stripped := r.certificate(t, s)
+	stripped.UTB = nil
+	require.NoError(t, r.cm.SigningConflict(stripped))
+	// and so is an aggregate of another entry that carries no signature of this root
+	unsigned := r.certificate(t, other)
+	delete(unsigned.UTB.Signatures, continuityAuthor)
+	require.NoError(t, r.cm.SigningConflict(unsigned))
+
+	// an aggregate whose signature of this root does not verify is not evidence either way
+	forged := r.certificate(t, other)
+	forged.UTB.Signatures[continuityAuthor] = bytes.Clone(forged.UTB.Signatures["2"])
+	require.ErrorIs(t, r.cm.SigningConflict(forged), ErrSigningUnavailable)
+
+	// a vote that endorsed nothing is another statement than a vote whose endorsement the certificate authenticates
+	none := s
+	none.entry = nil
+	r2 := newContinuityRootWith(t, true)
+	r2.anchor(t)
+	r2.retain(t, none)
+	err = r2.cm.SigningConflict(r2.certificate(t, s))
+	require.ErrorIs(t, err, ErrSigningConflict)
+	require.Contains(t, err.Error(), "endorsed trust-base entry differs")
 }
 
 // A store that keeps no decision row for the slot still keeps the message beside its marks: the kept vote is compared when it covers the slot, with
@@ -557,4 +580,43 @@ func TestARecordedTimeoutIsNotResentWhileASigningConflictStands(t *testing.T) {
 	cm.signingRefusal = nil
 	cm.sendTimeoutVote(t.Context(), "pacemaker")
 	require.NotEmpty(t, net.SentMessages(network.ProtocolRootTimeout))
+}
+
+// legacyCertificate is a certificate of the genesis (legacy) epoch over round, with the seal signatures of the given authors.
+func (r *continuityRoot) legacyCertificate(t *testing.T, round uint64, authors ...string) *drctypes.QuorumCert {
+	t.Helper()
+	vi := &drctypes.RoundInfo{Version: 1, Epoch: 1, RoundNumber: round, ParentRoundNumber: round - 1, CurrentRootHash: bytes32(0x5a), Timestamp: 1_700_000_000}
+	h, err := vi.Hash(gocrypto.SHA256)
+	require.NoError(t, err)
+	seal := &types.UnicitySeal{Version: 1, PreviousHash: h}
+	qc := &drctypes.QuorumCert{VoteInfo: vi, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}}
+	for _, id := range authors {
+		v := &abdrc.VoteMsg{VoteInfo: vi, LedgerCommitInfo: seal, Author: id}
+		require.NoError(t, v.Sign(r.signers[id]))
+		qc.Signatures[id] = v.Signature
+	}
+	tb, err := r.store.GetByEpoch(1)
+	require.NoError(t, err)
+	require.NoError(t, qc.Verify(tb))
+	return qc
+}
+
+// A legacy certificate may carry an invalid signature of a known member: it adds no weight. When the others reach the quorum without it, it is no
+// statement of this root at all -- never a conflict, nothing to wait for; when they do not, the certificate proves nothing and another answer is
+// needed. Invalid bytes never fault the root (#1611).
+func TestALegacyCertificateWithAnInvalidEntryOfThisRoot(t *testing.T) {
+	r := newContinuityRoot(t)
+	r.timeout(t, 1, 3) // the genesis epoch's mark is 3: a real statement of this root at round 9 would be a conflict
+
+	full := r.legacyCertificate(t, 9, "1", "2", "3", "4")
+	full.Signatures[continuityAuthor] = bytes.Clone(full.Signatures["2"])
+	require.NoError(t, r.cm.SigningConflict(full), "the other three are a quorum: the entry is not this root's statement")
+
+	short := r.legacyCertificate(t, 9, "1", "2", "3")
+	short.Signatures[continuityAuthor] = bytes.Clone(short.Signatures["2"])
+	err := r.cm.SigningConflict(short)
+	require.ErrorIs(t, err, ErrSigningUnavailable, "without this entry it is no quorum: the answer is discarded")
+	require.NotErrorIs(t, err, ErrSigningConflict)
+
+	require.ErrorIs(t, r.cm.SigningConflict(r.legacyCertificate(t, 9, "1", "2", "3")), ErrSigningConflict, "a valid statement above the mark still is one")
 }

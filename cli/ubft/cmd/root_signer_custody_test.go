@@ -241,6 +241,33 @@ func TestSignerCustodyReturningPathEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	_, err = custody(t, dst, "gate", "--utb-genesis-id", g.id, "--disable")
 	require.ErrorIs(t, err, signerjournal.ErrTransferred)
+
+	// a custody home with an uncleared signing conflict issues no journal package
+	f := recordSourceFault(t, next)
+	faulted := filepath.Join(t.TempDir(), "faulted")
+	_, err = export(t, g, next, custodyDest(t, newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})), faulted)
+	require.ErrorIs(t, err, ErrFaultedTransferSource)
+	require.NoFileExists(t, faulted)
+	clearSourceFault(t, next, f)
+}
+
+// recordSourceFault records a signing conflict beside a home's root store, as the running root would.
+func recordSourceFault(t *testing.T, home string) rootSigningFault {
+	t.Helper()
+	path := filepath.Join(home, rootDBFileName)
+	db, err := storage.NewBoltStorage(path)
+	require.NoError(t, err)
+	defer db.Close()
+	log, err := openSigningFaultLog(storage.SigningFaultsPath(path), db)
+	require.NoError(t, err)
+	return recordFault(t, log, rootSigningFault{Kind: "retained state", Epoch: 1, Round: 5})
+}
+
+func clearSourceFault(t *testing.T, home string, f rootSigningFault) {
+	t.Helper()
+	log, err := openSigningFaultLog(storage.SigningFaultsPath(filepath.Join(home, rootDBFileName)), nil)
+	require.NoError(t, err)
+	require.NoError(t, log.Clear(f.ID, "reviewed", time.Now()))
 }
 
 // Export checks its source before it touches anything (review P1: export can manufacture returning custody without the authoritative journal;
@@ -305,6 +332,37 @@ func TestSignerCustodyExportRefusals(t *testing.T) {
 		_, err := export(t, g, home, dstID, filepath.Join(t.TempDir(), "pkg"))
 		require.ErrorIs(t, err, ErrStoreNotAuthoritative)
 		require.Zero(t, transferredTo(t, home))
+	})
+	t.Run("a source with an uncleared signing conflict", func(t *testing.T) {
+		old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+		f := recordSourceFault(t, old)
+		_, err := export(t, g, old, dstID, filepath.Join(t.TempDir(), "pkg"))
+		require.ErrorIs(t, err, ErrFaultedTransferSource)
+		require.Zero(t, transferredTo(t, old), "nothing is fenced or issued")
+		holds, err := holdsConsensusKey(filepath.Join(old, keyConfFileName))
+		require.NoError(t, err)
+		require.True(t, holds)
+
+		// cleared by the operator: the key may move
+		clearSourceFault(t, old, f)
+		_, err = export(t, g, old, dstID, filepath.Join(t.TempDir(), "pkg"))
+		require.NoError(t, err)
+	})
+	t.Run("a source whose record cannot be read", func(t *testing.T) {
+		old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+		recordSourceFault(t, old)
+		require.NoError(t, os.Remove(storage.SigningFaultsPath(filepath.Join(old, rootDBFileName))))
+		_, err := export(t, g, old, dstID, filepath.Join(t.TempDir(), "pkg"))
+		require.ErrorIs(t, err, ErrFaultedTransferSource, "a record the database names and that is gone is not a clearance")
+		require.Zero(t, transferredTo(t, old))
+	})
+	t.Run("a resumed export after a conflict was recorded", func(t *testing.T) {
+		old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+		_, err := export(t, g, old, dstID, filepath.Join(t.TempDir(), "pkg"))
+		require.NoError(t, err)
+		recordSourceFault(t, old)
+		_, err = export(t, g, old, dstID, filepath.Join(t.TempDir(), "again"))
+		require.ErrorIs(t, err, ErrFaultedTransferSource, "the recorded package is not issued again")
 	})
 	t.Run("a store that never adopted the proposal fence", func(t *testing.T) {
 		old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent, legacy: true})

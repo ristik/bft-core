@@ -362,13 +362,16 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return err
 	}
 	gate := newSigningGate(signingFaults)
+	gate.log = log
 	stopFencedStatus := serveFencedStatus(log, flags.RPCServerAddress, gate)
 	defer stopFencedStatus()
 	if err := gate.awaitNoFault(ctx, log, ""); err != nil {
 		return err
 	}
-	// nothing is signed before the retained state has been read (checkRetainedAtStart, once the manager exists)
+	// nothing is signed before the retained state has been read (checkRetainedAtStart, once the manager exists), and a start asked to install signs
+	// nothing before the installer has decided whether a peer comparison is needed
 	gate.Hold(holdRetainedState, "this root's retained signing state has not been read yet")
+	armInstallHold(gate, flags.InstallHandoffEpoch)
 
 	host, err := createHost(ctx, keyConf, flags, obs)
 	if err != nil {
@@ -789,8 +792,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			}
 		}
 		for epoch := cm.InstalledRootEpoch() + 1; q3rt == nil && epoch <= flags.InstallHandoffEpoch; epoch++ {
-			// nothing is installed while a conflict is recorded (#1611)
-			if err := gate.awaitNoFault(ctx, log, cm.SigningKey()); err != nil {
+			// nothing is installed while a conflict is confirmed or recorded, or before the retained state is read (#1611)
+			if err := gate.awaitSettled(ctx, log, cm.SigningKey()); err != nil {
 				return err
 			}
 			bundle, fetchErr := awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (handoffdelivery.Bundle, error) {
@@ -802,6 +805,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			if _, installErr := cm.InstallEpochBundle(bundle); installErr != nil {
 				return fmt.Errorf("install handoff epoch %d: %w", epoch, installErr)
 			}
+		}
+		if q3rt == nil {
+			// the legacy (non-Q3) installation has no peer comparison (#1611 scope): its provisional hold ends with the installation
+			gate.Release(holdResume)
 		}
 	}
 

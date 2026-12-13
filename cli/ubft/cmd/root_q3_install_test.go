@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
 	"net"
 	"net/http"
@@ -325,4 +328,149 @@ func TestTheRestrictedStatusReportsEveryHold(t *testing.T) {
 	ln, err = net.Listen("tcp", addr)
 	require.NoError(t, err, "the full RPC server can take the address")
 	require.NoError(t, ln.Close())
+}
+
+// The provisional install hold of a start covers the window between a retained state found coherent early and the installer's decision (#1611):
+// the VR member, which re-offers a saved readiness through SigningAdmitted, and every other signer stay fenced until the installer releases the
+// hold with nothing to install, or the resume check releases it. A start without an install target arms nothing.
+func TestTheProvisionalInstallHoldOutlivesACoherentRetainedState(t *testing.T) {
+	arm := func(want uint64) *signingGate {
+		gate := newSigningGate(newFaultHome(t).open(t))
+		gate.Hold(holdRetainedState, "not read yet")
+		armInstallHold(gate, want)
+		return gate
+	}
+	ctx := context.Background()
+	coherent := &fakeSigningState{key: "02aa"}
+
+	gate := arm(3)
+	require.NoError(t, checkRetainedAtStart(ctx, discard(), coherent, gate))
+	require.NotContains(t, gate.Holds(), holdRetainedState, "the retained state is read")
+	require.ErrorIs(t, gate.Refusal(3), ErrSigningHeld, "and the installer has not decided yet")
+	require.ErrorIs(t, gatedSigner{gate: gate}.SigningAdmitted(), ErrSigningHeld, "a saved readiness is not re-offered either")
+	nothing := &installTarget{installed: 3}
+	require.NoError(t, installQ3EpochsInto(ctx, discard(), nil, nil, nothing, nil, 3, installRetry{}, true, gate))
+	require.NoError(t, gate.Refusal(3), "nothing to install: the provisional hold comes down without a peer")
+
+	gate = arm(3)
+	require.NoError(t, checkRetainedAtStart(ctx, discard(), coherent, gate))
+	target := &installTarget{installed: 1}
+	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) { return bundleForEpoch(t, epoch), nil }
+	require.NoError(t, installQ3EpochsInto(ctx, discard(), nil, nil, target, own, 3, installRetry{}, true, gate))
+	require.ErrorIs(t, gate.Refusal(3), ErrSigningHeld, "something was installed: the hold stands until the resume check")
+	require.True(t, target.resumeReport()(consensus.ResumeEvidence{Epoch: 3, Certificates: []*drctypes.QuorumCert{newSlotCertificate(3, 4)}}))
+	require.NoError(t, gate.Refusal(3))
+
+	gate = arm(0)
+	require.NoError(t, checkRetainedAtStart(ctx, discard(), coherent, gate))
+	require.NoError(t, gate.Refusal(3), "an ordinary start holds nothing once its retained state is read")
+}
+
+// The start arms its holds before anything that can sign exists (#1611): the gate and both holds come first, then the manager, the retained-state
+// read, the VR services and handoff member, the bootstrap, the journal recovery and, last, the installation.
+func TestTheStartArmsItsHoldsBeforeAnythingSigns(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "root_node.go", nil, 0)
+	require.NoError(t, err)
+	var run *ast.FuncDecl
+	for _, d := range file.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Name.Name == "rootNodeRun" {
+			run = fn
+		}
+	}
+	require.NotNil(t, run)
+	first := map[string]token.Pos{}
+	ast.Inspect(run.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		name := ""
+		switch f := call.Fun.(type) {
+		case *ast.Ident:
+			name = f.Name
+		case *ast.SelectorExpr:
+			name = f.Sel.Name
+			if id, ok := f.X.(*ast.Ident); ok && id.Name == "gate" && f.Sel.Name == "Hold" && len(call.Args) > 0 {
+				if arg, ok := call.Args[0].(*ast.Ident); ok {
+					name = "Hold(" + arg.Name + ")"
+				}
+			}
+		}
+		if _, seen := first[name]; !seen {
+			first[name] = call.Pos()
+		}
+		return true
+	})
+	order := []string{"newSigningGate", "Hold(holdRetainedState)", "armInstallHold", "NewConsensusManager", "checkRetainedAtStart",
+		"enableVRServices", "enableVRHandoffInVRMode", "BootstrapConnect", "attachRootQ3", "installQ3Epochs"}
+	for i, name := range order {
+		require.Contains(t, first, name, "rootNodeRun calls %s", name)
+		if i > 0 {
+			require.Less(t, first[order[i-1]], first[name], "%s comes before %s", order[i-1], name)
+		}
+	}
+}
+
+// comparesAfter is a root whose comparison with its retained state cannot be made for the first failures certificates.
+type comparesAfter struct {
+	*installTarget
+	mu       sync.Mutex
+	failures int
+}
+
+func (c *comparesAfter) SigningConflict(*drctypes.QuorumCert) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failures > 0 {
+		c.failures--
+		return fmt.Errorf("%w: the entry of this root does not verify", consensus.ErrSigningUnavailable)
+	}
+	return nil
+}
+
+// An activation whose certificate cannot be compared is not compared for ever: after a bounded number of attempts it is fetched again, and a
+// peer's answer that cannot be compared is discarded so that another peer is asked. Bytes that do not verify are never a recorded conflict, and a
+// conflict still passes the peer check so that it is recorded (#1611, design 6).
+func TestAnActivationThatCannotBeComparedIsFetchedAgain(t *testing.T) {
+	previous := activationCompareRetry
+	activationCompareRetry = installRetry{first: time.Millisecond, max: time.Millisecond}
+	defer func() { activationCompareRetry = previous }()
+	base := &installTarget{installed: 1}
+	target := &comparesAfter{installTarget: base, failures: activationCompareAttempts + 2}
+	fetched := 0
+	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) { fetched++; return bundleForEpoch(t, epoch), nil }
+	gate := newSigningGate(newFaultHome(t).open(t))
+	require.NoError(t, installQ3EpochsInto(context.Background(), discard(), nil, nil, target, own, 2, installRetry{}, true, gate))
+	require.Equal(t, 2, fetched, "the activation was fetched again after a bounded number of comparisons")
+	require.Equal(t, []uint64{2}, base.installedEpochs())
+	active, err := gate.faults.ActiveAll()
+	require.NoError(t, err)
+	require.Empty(t, active, "invalid bytes are never a conflict")
+	require.Empty(t, gate.Latched())
+
+	require.ErrorIs(t, acceptActivation(&comparesAfter{installTarget: &installTarget{}, failures: 1}, bundleForEpoch(t, 2)), errActivationNotComparable,
+		"a peer's answer that cannot be compared is discarded")
+	conflicting := &installTarget{fakeSigningState: fakeSigningState{conflict: consensus.ErrSigningConflict}}
+	require.NoError(t, acceptActivation(conflicting, bundleForEpoch(t, 2)), "a conflict passes, so that it is recorded")
+}
+
+// An unresolved read of the retained state blocks replacing the evidence it needs: neither the start's installer nor the in-process switch installs
+// anything before that read has settled (#1611, design 3).
+func TestNothingIsInstalledBeforeTheRetainedStateIsRead(t *testing.T) {
+	defer restoreFaultPoll(t)()
+	gate := newSigningGate(newFaultHome(t).open(t))
+	gate.Hold(holdRetainedState, "not read yet")
+	target := &installTarget{installed: 1}
+	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) { return bundleForEpoch(t, epoch), nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, installQ3EpochsInto(ctx, discard(), nil, nil, target, own, 2, installRetry{}, true, gate), context.DeadlineExceeded)
+	require.Empty(t, target.installedEpochs())
+	require.ErrorIs(t, refuseContradictingActivation(&fakeSigningState{key: "02aa"}, gate, q3activeBundleWithCertificate(2, 41)), ErrSigningHeld)
+
+	gate.Release(holdRetainedState)
+	require.NoError(t, refuseContradictingActivation(&fakeSigningState{key: "02aa"}, gate, q3activeBundleWithCertificate(2, 41)))
+	require.NoError(t, installQ3EpochsInto(context.Background(), discard(), nil, nil, target, own, 2, installRetry{}, true, gate))
+	require.Equal(t, []uint64{2}, target.installedEpochs())
 }

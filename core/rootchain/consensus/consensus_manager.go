@@ -983,7 +983,7 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			var polledRecovery bool
 			var err error
 			if rsp, ok := msg.(*abdrc.StateMsg); ok {
-				x.checkResumeState(ctx, rsp) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
+				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
 				polledRecovery, err = x.beginCheckpointRecovery(rsp, origin, now)
 			}
 			if err == nil {

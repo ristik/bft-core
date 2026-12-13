@@ -162,7 +162,9 @@ func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdeli
 	}
 	installed := target.InstalledEpoch()
 	if installed >= want {
-		return nil // nothing to install: an ordinary start, which needs no peer
+		// nothing to install: an ordinary start, which needs no peer, so the provisional hold of the start (armInstallHold) comes down here
+		gate.Release(holdResume)
+		return nil
 	}
 	// the temporary fence of an install restart (#1611): from here, nothing this key states leaves the process before a peer's certificate of the
 	// epoch this root ends up in has been compared with its retained state. It is put up before the installation, so it holds the VR member and
@@ -170,8 +172,9 @@ func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdeli
 	gate.Hold(holdResume, fmt.Sprintf("a restart into epoch %d: waiting for a root peer's certificate of the installed epoch to compare with", want))
 	target.StartResumeCheck(resumeReport(log, target, gate))
 	for epoch := installed + 1; epoch <= want; epoch++ {
-		// before every installation: a conflict confirmed earlier is durable, so a restart with a bundle in hand is no way around it
-		if err := gate.awaitNoFault(ctx, log, target.SigningKey()); err != nil {
+		// before every installation: a conflict confirmed earlier is durable, so a restart with a bundle in hand is no way around it, and the
+		// retained state is read before an installation replaces what it is compared with
+		if err := gate.awaitSettled(ctx, log, target.SigningKey()); err != nil {
 			return err
 		}
 		member, err := target.MayResumeInInstalledEpoch()
@@ -184,7 +187,7 @@ func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdeli
 			// nothing), so one peer serving an invalid bundle cannot mask a later honest one; Activate then re-verifies the chosen one
 			return awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (q3active.Bundle, error) {
 				return q3delivery.Request(ctx, host, id, epoch)
-			}, target.Authenticate, installWaitLogger(log, "activation", epoch))
+			}, func(b q3active.Bundle) error { return acceptActivation(target, b) }, installWaitLogger(log, "activation", epoch))
 		})
 		if err != nil {
 			return err
@@ -194,7 +197,12 @@ func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdeli
 			target.Await(want)
 			return nil
 		}
-		if err := conflictOnInstallation(ctx, log, target, gate, epoch, bundle); err != nil {
+		if err := conflictOnInstallation(ctx, log, target, gate, epoch, bundle); errors.Is(err, errActivationNotComparable) {
+			// the same bundle is not compared for ever: the epoch's activation is fetched again, from this root's evidence or another peer
+			log.Warn("the activation cannot be compared with the retained signing state: it is fetched again", "epoch", epoch, "error", err)
+			epoch--
+			continue
+		} else if err != nil {
 			return err
 		}
 		if err := target.Activate(ctx, bundle); err != nil {
@@ -223,25 +231,17 @@ func resumeReport(log *slog.Logger, cm signingState, gate *signingGate) func(con
 			}
 			return false
 		}
-		candidate := faultFromCertificate(cm, ev.Certificate, ev.Err)
-		decided, err := gate.faults.Decided(candidate)
-		if err != nil {
-			log.Error("the signing conflict record cannot be read: this root stays fenced", "error", err)
-			return false
-		}
+		// latched before the record is read or written: a write that fails is retried and the latch fences meanwhile, so no later answer can
+		// release this root
+		f, decided, werr := gate.confirm(faultFromCertificate(cm, ev.Certificate, ev.Err))
 		if decided {
 			log.Info("a root peer's certificate contradicts the retained state, and an operator has already cleared that conflict", "epoch", ev.Epoch)
 			gate.Release(holdResume)
 			return true
 		}
-		f, err := gate.faults.Record(candidate)
-		if err != nil {
-			log.Error("recording the signing conflict failed: this root stays fenced", "error", err)
-			return false
-		}
 		log.Error("a root peer's certificate contradicts this root's retained signing state: it signs nothing until an operator clears it",
-			"id", f.ID, "epoch", f.Epoch, "round", f.Round, "error", ev.Err, "path", gate.faults.Path())
-		gate.Release(holdResume) // the record fences from here, and only an operator ends it
+			"id", f.ID, "epoch", f.Epoch, "round", f.Round, "error", ev.Err, "path", gate.faults.Path(), "recordError", werr)
+		gate.Release(holdResume) // the latch and then the record fence from here, and only an operator ends it
 		return true
 	}
 }
@@ -265,6 +265,31 @@ type signingState interface {
 const signingFaultAction = "keep this root stopped and re-provision it from the operator's records; do not restore an older copy of its home. " +
 	"Clearing the conflict lets it sign again, so clear it only when the retained signing state is the original one"
 
+// errActivationNotComparable is an activation whose certificate could not be compared with the retained signing state in a bounded number of
+// attempts: the installer discards it and fetches the epoch's activation again instead of comparing the same bundle for ever.
+var errActivationNotComparable = errors.New("the activation's certificate cannot be compared with the retained signing state")
+
+// activationCompareAttempts bounds the comparisons of one activation before it is fetched again, activationCompareRetry spaces them.
+const activationCompareAttempts = 5
+
+var activationCompareRetry = installRetry{first: time.Second, max: time.Minute}
+
+// acceptActivation is the installer's check of a peer's activation: it authenticates against this root's history, and its certificate can be
+// compared with this root's retained signing state. An answer whose certificate cannot be compared -- an invalid entry of this root that the other
+// signatures do not outweigh -- is discarded so that another peer is asked; a conflict passes, so that conflictOnInstallation records it.
+func acceptActivation(target q3Installer, b q3active.Bundle) error {
+	if err := target.Authenticate(b); err != nil {
+		return err
+	}
+	if b.Snapshot == nil || b.Snapshot.CommitQc == nil {
+		return nil
+	}
+	if err := target.SigningConflict(b.Snapshot.CommitQc); err != nil && !errors.Is(err, consensus.ErrSigningConflict) {
+		return fmt.Errorf("%w: %w", errActivationNotComparable, err)
+	}
+	return nil
+}
+
 // conflictOnInstallation compares the certificate of the activation this root is about to install with its retained signing state, before the
 // installation makes it a signer of the new epoch. A conflict is recorded and fenced, and nothing is installed until an operator clears it.
 func conflictOnInstallation(ctx context.Context, log *slog.Logger, cm signingState, gate *signingGate, epoch uint64, bundle q3active.Bundle) error {
@@ -280,25 +305,23 @@ func conflictOnInstallation(ctx context.Context, log *slog.Logger, cm signingSta
 			// an unreadable comparison is not a favourable one: the installation waits, and the root signs nothing meanwhile
 			log.Warn("the certificate of the activation cannot be compared with the retained signing state yet: the installation waits", "epoch", epoch,
 				"attempt", attempt, "error", err)
-			if rerr := retryBackoff(ctx, installRetry{first: time.Second, max: time.Minute}, attempt); rerr != nil {
+			if rerr := retryBackoff(ctx, activationCompareRetry, attempt); rerr != nil {
 				return rerr
+			}
+			if attempt >= activationCompareAttempts {
+				return fmt.Errorf("%w: epoch %d: %w", errActivationNotComparable, epoch, err)
 			}
 			continue
 		}
-		candidate := faultFromCertificate(cm, bundle.Snapshot.CommitQc, err)
-		if decided, derr := gate.faults.Decided(candidate); derr != nil {
-			return fmt.Errorf("reading the signing conflict record: %w", derr)
-		} else if decided {
+		// latched before the record is read or written; a write that fails is retried, and the latch keeps the installation waiting meanwhile
+		f, decided, werr := gate.confirm(faultFromCertificate(cm, bundle.Snapshot.CommitQc, err))
+		if decided {
 			// the operator has already judged this certificate against this state: the judgment stands, and the installation goes on
 			log.Info("the certificate of the activation contradicts the retained state, and an operator has already cleared that conflict", "epoch", epoch)
 			return nil
 		}
-		f, rerr := gate.faults.Record(candidate)
-		if rerr != nil {
-			return fmt.Errorf("recording the signing conflict: %w", rerr)
-		}
 		log.Error("the certificate of the activation contradicts this root's retained signing state: it is not installed", "id", f.ID, "epoch", epoch,
-			"path", gate.faults.Path())
+			"path", gate.faults.Path(), "recordError", werr)
 		if herr := gate.awaitNoFault(ctx, log, cm.SigningKey()); herr != nil {
 			return herr
 		}

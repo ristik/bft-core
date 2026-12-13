@@ -217,13 +217,20 @@ func (g *votingGate) lock(epoch uint64) error {
 	return nil
 }
 
-// admitVote is every prerequisite of a consensus signature in the epoch: a proposal, vote, timeout or endorsement.
-func (g *votingGate) admitVote(epoch uint64) error {
+// admitSigning is the permission to sign now: the root's signing fence (a recorded conflict, a temporary hold of the start, a pending resume check,
+// #1611) and then every prerequisite of admitVote. Eligibility questions -- is this root a voter of the epoch, is it silent -- ask admitVote alone: a
+// root whose signatures are held is still the voter it is.
+func (g *votingGate) admitSigning(epoch uint64) error {
 	if g.refuse != nil {
 		if err := g.refuse(epoch); err != nil {
 			return err
 		}
 	}
+	return g.admitVote(epoch)
+}
+
+// admitVote is every prerequisite of a consensus signature in the epoch: a proposal, vote, timeout or endorsement.
+func (g *votingGate) admitVote(epoch uint64) error {
 	h, err := g.custody()
 	if err != nil {
 		return err
@@ -306,7 +313,7 @@ func (g *votingGate) status() VotingStatus {
 		s = VotingStatus{Mode: h.Mode.String(), State: h.State.String(), Session: h.Session, Gate: h.GateOpen(),
 			Generation: hex.EncodeToString(h.Binding.Generation[:])}
 	}
-	vote := g.admitVote(g.installed())
+	vote := g.admitSigning(g.installed()) // what it may sign now: a held root reports its hold
 	_, readiness := g.admitReadiness()
 	s.Voting, s.Readiness = vote == nil, readiness == nil
 	var c *votingClosed
@@ -719,7 +726,7 @@ func checkpointCustodyOf(c CheckpointCustody, nodeID string, network types.Netwo
 		anchor: root.ReadEpochAnchorSafety, duties: c.Duties}
 	signer := &custodySigner{journal: c.Journal, admit: func() (uint64, error) {
 		epoch := installed()
-		return epoch, gate.admitVote(epoch)
+		return epoch, gate.admitSigning(epoch)
 	}}
 	return gate, signer, &custodySafetyStore{root: root, journal: c.Journal}, nil
 }
@@ -768,7 +775,7 @@ func (x *ConsensusManager) checkpointSilent() bool {
 	if !x.IsCheckpointFollower() {
 		return false
 	}
-	return x.voting == nil || x.voting.admitVote(x.InstalledRootEpoch()) != nil
+	return x.voting == nil || x.voting.admitSigning(x.InstalledRootEpoch()) != nil
 }
 
 // TransferSigningState is a root store's fenced signing state in the form a transfer package carries it.

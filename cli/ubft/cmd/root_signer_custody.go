@@ -344,6 +344,10 @@ func signerCustodyExportCmd(base *baseFlags) *cobra.Command {
 			}
 			var pkg []byte
 			if signerjournal.IsCustodyHome(f.dir()) {
+				// the key in custody signs through this home's root store as well: a conflict recorded there travels with the key or not at all
+				if err := f.refuseFaultedSourceStore(); err != nil {
+					return err
+				}
 				binding, err := f.binding()
 				if err != nil {
 					return err
@@ -385,6 +389,10 @@ func (f *signerCustodyFlags) exportRootStore(dest [32]byte) ([]byte, error) {
 		return nil, err
 	} else if entry != ([32]byte{}) {
 		return nil, errors.New("a checkpoint-started home without signer custody holds no signing history: there is nothing to transfer")
+	}
+	// a resumed export as well: no package is issued, again or for the first time, while the source carries an unresolved signing conflict
+	if err := f.refuseFaultedSource(db); err != nil {
+		return nil, err
 	}
 	if pkg, err := db.SignerPackage(); err != nil {
 		return nil, err
@@ -465,6 +473,42 @@ func (f *signerCustodyFlags) exportRootStore(dest [32]byte) ([]byte, error) {
 		return nil, err
 	}
 	return pkg, stripConsensusKey(f.keyConfPath())
+}
+
+// ErrFaultedTransferSource is an export refused because the source's signing conflict record carries an uncleared conflict, cannot be read, or is
+// not the one its signing database is bound to (#1611): the key would move without the fact that fences it.
+var ErrFaultedTransferSource = errors.New("the source's signing conflict record does not allow a transfer")
+
+// refuseFaultedSource reads the signing conflict record of the home's root store, bound to db: any uncleared conflict, an unreadable record or one
+// that is not the database's refuses the export before anything is fenced or issued.
+func (f *signerCustodyFlags) refuseFaultedSource(db signingFaultBinding) error {
+	path := storage.SigningFaultsPath(f.base.PathWithDefault(f.RootDBFile, rootDBFileName))
+	log, err := openSigningFaultLog(path, db)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrFaultedTransferSource, err)
+	}
+	active, err := log.ActiveAll()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrFaultedTransferSource, err)
+	}
+	if len(active) > 0 {
+		return fmt.Errorf("%w: conflict %s (epoch %d round %d) is not cleared; see %s", ErrFaultedTransferSource, active[0].ID, active[0].Epoch,
+			active[0].Round, path)
+	}
+	return nil
+}
+
+// refuseFaultedSourceStore is refuseFaultedSource for a custody home: its root store is opened for the binding when there is one.
+func (f *signerCustodyFlags) refuseFaultedSourceStore() error {
+	if _, err := os.Stat(f.base.PathWithDefault(f.RootDBFile, rootDBFileName)); errors.Is(err, os.ErrNotExist) {
+		return f.refuseFaultedSource(nil)
+	}
+	db, err := f.openRoot()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return f.refuseFaultedSource(db)
 }
 
 func stripConsensusKeyIfPresent(path string) error {

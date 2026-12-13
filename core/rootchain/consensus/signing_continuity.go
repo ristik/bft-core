@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
@@ -61,6 +63,9 @@ func (x *ConsensusManager) SigningConflict(cert *drctypes.QuorumCert) error {
 		return err
 	}
 	theirs, err := x.attestedStatement(cfg, cert, author)
+	if errors.Is(err, errNoStatementOfThisRoot) {
+		return nil // a certificate that stands without this root's entry says nothing about its key
+	}
 	if err != nil {
 		return fmt.Errorf("%w: the certificate of epoch %d round %d: %v", ErrSigningUnavailable, epoch, round, err)
 	}
@@ -261,6 +266,14 @@ func (x *ConsensusManager) attestedStatement(cfg votesig.Config, cert *drctypes.
 			return voteStatement{}, err
 		}
 		if err := verify("vote", seal, hexMap(cert.Signatures)); err != nil {
+			// the legacy verifier skips an invalid signature of a known member: it adds no weight. When the other signatures establish the
+			// quorum on their own, the certificate holds without this entry, and the entry is no statement of this root at all -- never a
+			// conflict, and nothing to wait for. When they do not, the certificate proves nothing and another peer's answer is needed.
+			others := maps.Clone(cert.Signatures)
+			delete(others, author)
+			if _, qerr := quorumweight.VerifySigned(tb, seal, others); qerr == nil {
+				return voteStatement{}, fmt.Errorf("%w: %v", errNoStatementOfThisRoot, err)
+			}
 			return voteStatement{}, err
 		}
 		s.seal = seal
@@ -279,19 +292,29 @@ func (x *ConsensusManager) attestedStatement(cfg votesig.Config, cert *drctypes.
 		}
 		s.pv, s.seal = pv, seal
 	}
-	if cfg.UTB && votesig.IsEnvelopeUTB(cert.Envelope) {
-		// every vote of a certificate's group endorsed the same entry or none (VoteRegister keys the group by it), so the envelope says what this
-		// root's vote endorsed: the aggregate's entry, which its own endorsement signature must cover, or nothing at all
-		s.entryKnown = true
-		if cert.UTB != nil {
-			if err := verify("endorsement", cert.UTB.Unsigned, hexMap(cert.UTB.Signatures)); err != nil {
-				return voteStatement{}, err
-			}
-			s.entry = cert.UTB.Unsigned
+	if _, endorsed := certUTBSignature(cert, author); cfg.UTB && votesig.IsEnvelopeUTB(cert.Envelope) && endorsed {
+		// the aggregate's entry is attested for this root only by its own endorsement signature in it, which must verify. A certificate without an
+		// aggregate, or whose aggregate carries no signature of this root, attests nothing about this root's endorsement: neither the vote nor the
+		// seal signature covers that absence, so it is no evidence that this root endorsed nothing and the entry is not compared.
+		if err := verify("endorsement", cert.UTB.Unsigned, hexMap(cert.UTB.Signatures)); err != nil {
+			return voteStatement{}, err
 		}
+		s.entryKnown, s.entry = true, cert.UTB.Unsigned
 	}
 	return s, nil
 }
+
+// certUTBSignature is this root's endorsement signature in the certificate's trust-base aggregate, if it carries one.
+func certUTBSignature(cert *drctypes.QuorumCert, author string) ([]byte, bool) {
+	if cert.UTB == nil {
+		return nil, false
+	}
+	sig, ok := cert.UTB.Signatures[author]
+	return sig, ok
+}
+
+// errNoStatementOfThisRoot is a legacy certificate whose entry under this root's name does not verify and that reaches its quorum without it.
+var errNoStatementOfThisRoot = errors.New("the certificate holds without this root's entry, which does not verify")
 
 func hexMap[T ~[]byte](m map[string]T) map[string][]byte {
 	out := make(map[string][]byte, len(m))
