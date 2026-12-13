@@ -504,8 +504,8 @@ func (f *signerCustodyFlags) refuseFaultedSource(db signingFaultBinding) error {
 // holdCheckpointSource opens the authoritative root store of a custody home for its journal export and keeps it open -- the database's exclusive
 // lock -- until release (#1611). The store must be there: a custody home signs through its checkpoint-started root store, and an export that does
 // not find it (a --root-db left out, a store moved away) cannot tell whether a conflict is recorded beside it. It must be this home's: a finished
-// checkpoint import of the generation the journal is bound to, whose checkpoint entry is in that generation's pinned history. Its conflict record
-// must hold no uncleared conflict, be readable and be the one the database names.
+// checkpoint import, the store the custody home was bound to at admission (another home's import of the same checkpoint is not), and of the
+// generation the journal is bound to. Its conflict record must hold no uncleared conflict, be readable and be the one the database names.
 func (f *signerCustodyFlags) holdCheckpointSource() (release func(), err error) {
 	db, err := f.openRoot()
 	if err != nil {
@@ -517,6 +517,10 @@ func (f *signerCustodyFlags) holdCheckpointSource() (release func(), err error) 
 		}
 	}()
 	if err := checkpointHome(db); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFaultedTransferSource, err)
+	}
+	// the store must be this home's own: another home's store of the same checkpoint is as valid and holds another conflict record
+	if err := requireCustodyStore(f.dir(), db, f.base.PathWithDefault(f.RootDBFile, rootDBFileName)); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFaultedTransferSource, err)
 	}
 	entry, err := db.CheckpointFollowerEntry()
@@ -669,7 +673,7 @@ func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := f.requireCheckpointHome(); err != nil {
+			if err := f.admitCheckpointHome(); err != nil {
 				return err
 			}
 			raw, err := os.ReadFile(f.pkg) // #nosec G304 -- operator supplied local file
@@ -694,13 +698,104 @@ func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
 	return cmd
 }
 
-func (f *signerCustodyFlags) requireCheckpointHome() error {
-	db, err := f.openRoot()
+// admitCheckpointHome is the root store side of custody admission (import, first use): the home's store is a checkpoint-started store this binary
+// runs, and the custody home is bound to it by the store's signing identity (#1611). A home bound to another store is refused.
+func (f *signerCustodyFlags) admitCheckpointHome() error {
+	path := f.base.PathWithDefault(f.RootDBFile, rootDBFileName)
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("the root database %s: %w", path, err)
+	}
+	// opened as the root opens it: a store the root never ran gets its separate signing database here, and with it the identity the custody
+	// home is bound to
+	db, err := storage.OpenRootBoltStorage(path)
+	if err != nil {
+		return fmt.Errorf("opening the root database (stop the root first): %w", err)
+	}
+	defer db.Close()
+	if err := checkpointHome(db); err != nil {
+		return err
+	}
+	return bindCustodyStore(f.dir(), db)
+}
+
+// custodyStoreFile is the custody home's binding to its root store: the signing identity of the checkpoint-started store it signs through, so that a
+// journal export reads that store's conflict record and no other (#1611).
+const custodyStoreFile = "signer-custody-store.json"
+
+// ErrCustodyStoreBinding is a root store that is not the one a custody home is bound to, or a custody home that records no binding.
+var ErrCustodyStoreBinding = errors.New("the root store is not the one this custody home is bound to")
+
+type custodyStoreBinding struct {
+	SigningStore string `json:"signingStore"`
+}
+
+func signingStoreID(db storage.BoltDB) (string, error) {
+	id, err := db.SigningStoreID()
+	if err != nil {
+		return "", err
+	}
+	if len(id) == 0 {
+		return "", errors.New("the root store has no signing identity")
+	}
+	return hex.EncodeToString(id), nil
+}
+
+// bindCustodyStore records the store's signing identity in the custody home, once: the same store again is a no-op, another one is refused.
+func bindCustodyStore(dir string, db storage.BoltDB) error {
+	id, err := signingStoreID(db)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	return checkpointHome(db)
+	path := filepath.Join(dir, custodyStoreFile)
+	bound, err := readCustodyStore(path)
+	switch {
+	case err == nil && bound == id:
+		return nil
+	case err == nil:
+		return fmt.Errorf("%w: this custody home is bound to the root store %s, the store given is %s", ErrCustodyStoreBinding, bound, id)
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	raw, err := json.Marshal(custodyStoreBinding{SigningStore: id})
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, raw, false)
+}
+
+func readCustodyStore(path string) (string, error) {
+	raw, err := os.ReadFile(path) // #nosec G304 -- the custody home's own file
+	if err != nil {
+		return "", err
+	}
+	var b custodyStoreBinding
+	if err := json.Unmarshal(raw, &b); err != nil || b.SigningStore == "" {
+		return "", fmt.Errorf("%s is not a custody store binding", path)
+	}
+	return b.SigningStore, nil
+}
+
+// requireCustodyStore checks that db is the root store the custody home in dir is bound to. A home without a binding -- admitted before custody
+// homes were bound to their store -- is refused: which store is its own cannot be established after the fact.
+func requireCustodyStore(dir string, db storage.BoltDB, dbPath string) error {
+	path := filepath.Join(dir, custodyStoreFile)
+	bound, err := readCustodyStore(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: this custody home records no root store (%s is missing; it was admitted before custody homes were bound to their "+
+			"store), so the export cannot establish that %s is its own and whether a signing conflict is recorded for it. Keep the key where it is; "+
+			"re-provision the custody home to move it", ErrCustodyStoreBinding, path, dbPath)
+	}
+	if err != nil {
+		return err
+	}
+	id, err := signingStoreID(db)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrCustodyStoreBinding, dbPath, err)
+	}
+	if id != bound {
+		return fmt.Errorf("%w: %s is the root store %s, this custody home is bound to %s", ErrCustodyStoreBinding, dbPath, id, bound)
+	}
+	return nil
 }
 
 // checkpointHome checks an open root store is a checkpoint-started store this binary runs: its replay format, and a finished import.
@@ -745,7 +840,7 @@ func signerCustodyFirstUseCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := f.requireCheckpointHome(); err != nil {
+			if err := f.admitCheckpointHome(); err != nil {
 				return err
 			}
 			history, closeHistory, err := f.history()

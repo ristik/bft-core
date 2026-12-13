@@ -609,9 +609,10 @@ func TestAuthoritativeStore(t *testing.T) {
 // errOf is the error of a record call, for an assertion about the error alone.
 func errOf(_ []byte, err error) error { return err }
 
-// A custody home exports its journal only with its own root store held (#1611 round 4): the checkpoint-started store of the generation its custody is
-// bound to, whose conflict record is the one that can fence the key. A store that is not found -- moved away, or a --root-db left out -- one of
-// another generation, or an ordinary root store is refused before anything is transferred.
+// A custody home exports its journal only with its own root store held (#1611 rounds 4 and 5): the checkpoint-started store it was bound to at
+// admission, whose conflict record is the one that can fence the key. A store that is not found -- moved away, or a --root-db left out -- one of
+// another generation, an ordinary root store, and another home's store of the same checkpoint are refused before anything is transferred, first
+// and resumed export alike; a custody home that records no store is refused with what to do.
 func TestSignerCustodyJournalExportNeedsItsOwnRootStore(t *testing.T) {
 	keys := testKeys(t)
 	g := newCustodyGen(t, keys)
@@ -637,9 +638,14 @@ func TestSignerCustodyJournalExportNeedsItsOwnRootStore(t *testing.T) {
 		require.Equal(t, "holding", custodyReportOf(t, status)["fence"].(map[string]any)["state"], what)
 	}
 
-	rootDB := filepath.Join(home, rootDBFileName)
-	moved := filepath.Join(t.TempDir(), "moved.db")
-	require.NoError(t, os.Rename(rootDB, moved))
+	// the store and its companion files (signing database, conflict record) live elsewhere, as with a --root-db the operator left out
+	elsewhere := t.TempDir()
+	companions, err := filepath.Glob(filepath.Join(home, rootDBFileName+"*"))
+	require.NoError(t, err)
+	for _, f := range companions {
+		require.NoError(t, os.Rename(f, filepath.Join(elsewhere, filepath.Base(f))))
+	}
+	moved := filepath.Join(elsewhere, rootDBFileName)
 	require.ErrorIs(t, exportWith(), ErrFaultedTransferSource, "no root store where the home names it")
 	holding("a store that is not found refuses the export before anything is transferred")
 
@@ -650,5 +656,38 @@ func TestSignerCustodyJournalExportNeedsItsOwnRootStore(t *testing.T) {
 	require.ErrorIs(t, exportWith("--root-db", filepath.Join(old, rootDBFileName)), ErrFaultedTransferSource)
 	holding("an ordinary root store is not a custody home's")
 
+	// another home imported from the same checkpoint: the same generation and entry, another store and conflict record, which holds nothing
+	twin := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	twinDB := filepath.Join(twin, rootDBFileName)
+	ran, err := storage.OpenRootBoltStorage(twinDB) // it ran: its store has its own signing identity
+	require.NoError(t, err)
+	require.NoError(t, ran.Close())
+	out := filepath.Join(t.TempDir(), "twin-pkg")
+	_, err = custody(t, home, "export", "--utb-genesis-id", g.id, "--utb-genesis", g.file, "--to", dst, "--out", out, "--root-db", twinDB)
+	require.ErrorIs(t, err, ErrFaultedTransferSource)
+	require.ErrorIs(t, err, ErrCustodyStoreBinding, "the other home's store is not this home's, whatever checkpoint it started from")
+	require.NoFileExists(t, out, "no package")
+	holding("another home's store refuses the export before anything is transferred")
+	// and it does not become this home's by being offered at admission either
+	db, err := storage.NewBoltStorage(twinDB)
+	require.NoError(t, err)
+	require.ErrorIs(t, bindCustodyStore(home, db), ErrCustodyStoreBinding)
+	require.NoError(t, db.Close())
+
+	// a custody home that records no store is refused with what to do, not guessed
+	binding := filepath.Join(home, custodyStoreFile)
+	kept, err := os.ReadFile(binding)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(binding))
+	err = exportWith("--root-db", moved)
+	require.ErrorIs(t, err, ErrCustodyStoreBinding)
+	require.ErrorContains(t, err, "records no root store")
+	holding("an unbound custody home refuses the export")
+	require.NoError(t, os.WriteFile(binding, kept, 0o600))
+
 	require.NoError(t, exportWith("--root-db", moved), "its own store, where it is")
+	// a resumed export needs the same store
+	err = exportWith("--root-db", twinDB)
+	require.ErrorIs(t, err, ErrCustodyStoreBinding, "a resumed export is refused with another home's store")
+	require.NoError(t, exportWith("--root-db", moved), "and resumes with its own")
 }
