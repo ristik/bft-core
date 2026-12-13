@@ -19,9 +19,12 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
@@ -223,15 +226,76 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, tb2.Sign(rootID.String(), rootSigner))
 	require.NoError(t, tb2.Sign(successorID, successor))
+	// The UTB fixture keeps the departing root through epoch 2, drops it at epoch 3 and certifies the UC with a different committee at epoch 4.
+	// Only the departing committee of each transition signs its UTB entry.
+	later := utbchain.Committee(t, 4)[0]
+	genesis, err := utb.BuildUnsigned(nil, utb.FromProjection(tb1))
+	require.NoError(t, err)
+	chain := utbchain.Chain{Genesis: genesis}
+	last := genesis
+	for i, facts := range []utb.SuccessorFacts{utb.FromProjection(tb1), utb.FromProjection(tb2), {
+		Network: uint64(tb1.NetworkID), Members: []utb.Member{{NodeID: later.ID, Key: later.Key, Weight: 1}}, Threshold: 1,
+	}} {
+		facts.Epoch, facts.EpochStart = uint64(i+2), uint64(i+2)
+		entry, err := utb.BuildUnsigned(last, facts)
+		require.NoError(t, err)
+		require.NoError(t, entry.Sign(successorID, successor))
+		if facts.Epoch < 4 {
+			require.NoError(t, entry.Sign(rootID.String(), rootSigner))
+		}
+		entryBytes, err := entry.MarshalCBOR()
+		require.NoError(t, err)
+		chain.Entries = append(chain.Entries, entryBytes)
+		last = entry
+	}
+	// Force a page boundary before the departure and serve the same bytes as the root's peer protocol.
+	utbServer, err := gettrustbase.NewServer(chain.Store(t, 4), gettrustbase.Config{MaxEntries: 1})
+	require.NoError(t, err)
+	serveUTB := rootUTBHistoryHandler(utbServer)
+	var pagesBeforeMissing atomic.Int32
+	serveUTBThenMissing := func(w http.ResponseWriter, r *http.Request) {
+		if pagesBeforeMissing.Add(1) != 1 {
+			http.NotFound(w, r)
+			return
+		}
+		serveUTB(w, r)
+	}
+	serveUnderweight := func(w http.ResponseWriter, r *http.Request) {
+		original := httptest.NewRecorder()
+		serveUTB(original, r)
+		page, entries, err := types.DecodeTrustBaseResponse(original.Body.Bytes(), types.TrustBasePageLimits)
+		if !assert.NoError(t, err) || !assert.Len(t, entries, 1) {
+			return
+		}
+		delete(entries[0].Signatures, rootID.String()) // the EntryID is unchanged, but only one of the two votes remains
+		page.Entries[0], err = entries[0].MarshalCBOR()
+		if !assert.NoError(t, err) {
+			return
+		}
+		body, err := page.Encode()
+		if assert.NoError(t, err) {
+			_, _ = w.Write(body)
+		}
+	}
 	pin, err := json.Marshal(tb1)
 	require.NoError(t, err)
 	pinPath := filepath.Join(dir, "trust-base.json")
 	require.NoError(t, os.WriteFile(pinPath, pin, 0o644))
+	wrongGenesis := *tb1
+	wrongGenesis.StateHash = make([]byte, 32)
+	wrongPin, err := json.Marshal(&wrongGenesis)
+	require.NoError(t, err)
+	wrongPinPath := filepath.Join(dir, "wrong-trust-base.json")
+	require.NoError(t, os.WriteFile(wrongPinPath, wrongPin, 0o644))
 
 	// a certificate whose seal is of one root epoch: signed by that epoch's committee (epoch 1 holds both nodes, epoch 2 only the successor)
 	sealed := func(uc *types.UnicityCertificate, epoch uint64) *types.UnicityCertificate {
 		uc.UnicitySeal.Epoch = epoch
 		uc.UnicitySeal.Signatures = nil
+		if epoch == 4 {
+			require.NoError(t, uc.UnicitySeal.Sign(later.ID, later.Signer))
+			return uc
+		}
 		require.NoError(t, uc.UnicitySeal.Sign(successorID, successor))
 		if epoch == 1 {
 			require.NoError(t, uc.UnicitySeal.Sign(rootID.String(), rootSigner))
@@ -247,6 +311,9 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: tb1.NetworkID, PartitionID: 8, T2Timeout: 2500 * time.Millisecond, Epoch: 2}
 	uc, block := makeUC(2, conf)
 	oldUC, oldBlock := makeUC(1, conf)
+	latestUC, _ := makeUC(4, conf)
+	latestRaw, err := types.Cbor.Marshal(latestUC)
+	require.NoError(t, err)
 	confHash, err := conf.Hash(crypto.SHA256)
 	require.NoError(t, err)
 	require.NoError(t, uc.Verify(tb2, crypto.SHA256, conf.PartitionID, conf.ShardID, confHash))
@@ -273,6 +340,8 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 		cert    *types.PartitionDescriptionRecord // the configuration the certificate commits
 		earlier *types.PartitionDescriptionRecord // the configuration of epoch 1
 		foreign bool                              // the join record names another EVM node than this validator's
+		utb     http.HandlerFunc                  // a root with finalized signed history and V1 runtime projections
+		pin     string
 		fails   string
 	}{
 		"left, successor certified, out of the shard committee": {left: 2, blocks: true, raw: raw, block: block},
@@ -287,8 +356,19 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 			fails: "the id is not this validator's own"},
 		"the configuration is not the certified one": {left: 2, blocks: true, raw: raw, block: block, cert: &listing,
 			fails: "verified certificate could not be read"},
+		"signed history supplies the departure and a later committee": {left: 3, blocks: true, raw: latestRaw, block: block, utb: serveUTB},
+		"signed history is for a different genesis": {left: 3, blocks: true, raw: latestRaw, block: block, utb: serveUTB, pin: wrongPinPath,
+			fails: "previous entry id does not match"},
+		"signed history lacks the predecessor quorum": {left: 3, blocks: true, raw: latestRaw, block: block, utb: serveUnderweight,
+			fails: "quorum not reached, signed weight 1, threshold 2"},
+		"signed history cannot switch to V1 after the first page": {left: 4, blocks: true, raw: latestRaw, block: block, utb: serveUTBThenMissing,
+			fails: "the root does not serve the UTB history route"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			localPin := pinPath
+			if tc.pin != "" {
+				localPin = tc.pin
+			}
 			certified, earlier := tc.cert, tc.earlier
 			if certified == nil {
 				certified = conf
@@ -298,6 +378,12 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 			}
 			root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
+				case rootUTBHistoryPath:
+					if tc.utb == nil {
+						http.NotFound(w, r)
+						return
+					}
+					tc.utb(w, r)
 				case leavePath:
 					if tc.refused != "" {
 						http.Error(w, tc.refused, http.StatusUnprocessableEntity)
@@ -308,7 +394,13 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 					from, _ := strconv.ParseUint(r.URL.Query().Get("from"), 10, 64)
 					to, _ := strconv.ParseUint(r.URL.Query().Get("to"), 10, 64)
 					var rungs []*types.RootTrustBaseV1
-					for _, tb := range []*types.RootTrustBaseV1{tb1, tb2} {
+					served := []*types.RootTrustBaseV1{tb1, tb2}
+					if tc.utb != nil {
+						unsigned := *tb2
+						unsigned.Signatures = nil
+						served[1] = &unsigned
+					}
+					for _, tb := range served {
 						if tb.Epoch >= from && tb.Epoch <= to {
 							rungs = append(rungs, tb)
 						}
@@ -356,7 +448,7 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 			configPath := filepath.Join(dir, "validator.json")
 			require.NoError(t, os.WriteFile(configPath, cb, 0o600))
 			out, err := runCLI(t, "validator", "exit", "--check-stop", "--validator-config", configPath, "--root-rpc", root.URL,
-				"--execution", execution.URL, "--trust-base", pinPath)
+				"--execution", execution.URL, "--trust-base", localPin)
 			if tc.fails != "" {
 				require.ErrorContains(t, err, tc.fails)
 				require.ErrorContains(t, err, "do not stop the nodes")

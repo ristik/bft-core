@@ -573,6 +573,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	}
 
 	var utbEntries *utbstore.Store
+	var trustBaseServer *gettrustbase.Server
 	if flags.UTBGenesisFile != "" {
 		store, closeStore, utbErr := flags.openUTBStore(trustBase)
 		if utbErr != nil {
@@ -582,7 +583,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		utbEntries = store
 		options = append(options, consensus.WithUTBStore(store))
 		// peers catch up from the same finalized store over the dedicated GetTrustBase stream, apart from the consensus queues
-		trustBaseServer, srvErr := gettrustbase.NewServer(store, gettrustbase.Config{})
+		var srvErr error
+		trustBaseServer, srvErr = gettrustbase.NewServer(store, gettrustbase.Config{})
 		if srvErr != nil {
 			return fmt.Errorf("UTB GetTrustBase server: %w", srvErr)
 		}
@@ -950,6 +952,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		mux.HandleFunc("PUT /api/v1/configurations", configurationsHandler(flags.HandoffProfile, orchestration.AddShardConfig))
 		mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler(flags.HandoffProfile, trustBaseStore.Store))
 		mux.HandleFunc("GET /api/v1/trustbases", getTrustBaseHandler(trustBaseStore, obs))
+		if trustBaseServer != nil {
+			mux.HandleFunc("POST "+rootUTBHistoryPath, rootUTBHistoryHandler(trustBaseServer))
+		}
 		mux.HandleFunc("GET /api/v1/roundInfo", getRoundInfoHandler(cm.GetStatusState, obs))
 		// The duty reconstruction's report is served by every root, not only a checkpoint-started one: an incumbent's report is what a
 		// follower's is compared with, and it is derived from the same committed state on both sides.
