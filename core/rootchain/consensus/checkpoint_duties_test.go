@@ -159,3 +159,25 @@ func TestCustodyOptionIsNotChangedByAConstruction(t *testing.T) {
 	require.Nil(t, duties, "a test's own duties are kept")
 	require.NotNil(t, custody.Duties)
 }
+
+func TestDutyDeriverRefreshesIncompleteResultAfterObserverUpdate(t *testing.T) {
+	hold := make(chan struct{})
+	h := &scriptedHead{pos: dutyPos{epoch: 2, round: 10}, hold: hold, result: errors.New("vr: publication missing")}
+	d := newScriptedDeriver(h)
+	d.recheck = time.Hour
+	t.Cleanup(func() {
+		select {
+		case <-hold:
+		default:
+			close(hold)
+		}
+	})
+
+	d.kick()
+	require.Eventually(t, func() bool { return h.derived.Load() == 1 }, time.Second, 5*time.Millisecond)
+	h.set(func(h *scriptedHead) { h.hold, h.result = nil, nil })
+	d.request(true) // durable acknowledgement arrives during an in-flight incomplete derivation
+	close(hold)
+	require.Eventually(t, func() bool { return d.DutiesComplete(2, 10) == nil }, time.Second, 5*time.Millisecond)
+	require.EqualValues(t, 2, h.derived.Load())
+}

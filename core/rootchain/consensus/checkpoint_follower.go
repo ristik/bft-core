@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 var ErrCheckpointSigningDisabled = errors.New("signing disabled for checkpoint follower")
@@ -88,14 +90,17 @@ type CustodyProver interface {
 func (x *ConsensusManager) SetCustodyProver(p CustodyProver) {
 	x.dutiesMu.Lock()
 	x.custodyProver = p
+	x.custodyProvenHead, x.custodyFailedHead = custodyProofPosition{}, custodyProofPosition{}
 	x.dutiesMu.Unlock()
 }
 
 // SetCustodyFacts supplies the certified EVM state proof the custody duty is reconciled against, and re-derives the report. A checkpoint
-// follower may follow with the duty missing; supplying the proof cannot make it wrong, only complete.
+// follower may follow with the duty missing; supplying the proof cannot make it wrong, only complete. With a CustodyProver installed the
+// supplied facts are not used: only the reader's proof of the head's current obligations counts.
 func (x *ConsensusManager) SetCustodyFacts(f *storage.CustodyFacts) {
 	x.dutiesMu.Lock()
 	x.custodyFacts = f
+	x.custodyProvenHead = custodyProofPosition{}
 	x.dutiesMu.Unlock()
 }
 
@@ -124,7 +129,7 @@ type checkpointDutyHead interface {
 // when they are absent or stale. A failed read is not fatal here: the duty stays missing and the read is retried after the cooldown.
 func (x *ConsensusManager) custodyFactsAtHead(store checkpointDutyHead) *storage.CustodyFacts {
 	x.dutiesMu.Lock()
-	cached, prover := x.custodyFacts, x.custodyProver
+	cached, proven, prover := x.custodyFacts, x.custodyProvenHead, x.custodyProver
 	x.dutiesMu.Unlock()
 	if prover == nil {
 		return cached
@@ -139,24 +144,40 @@ func (x *ConsensusManager) custodyFactsAtHead(store checkpointDutyHead) *storage
 		x.log.Warn("the custody duty cannot be proven: the committed head names no certified EVM block")
 		return nil
 	}
-	if cached != nil && cached.Present && cached.StateRoot == stateRoot && cached.BlockHash == blockHash {
-		return cached
-	}
 	want, err := storage.CustodyObligationsOf(control.Pos)
 	if err != nil {
 		return nil
 	}
-	if facts := x.proveCustodyHead(prover, stateRoot, blockHash, want); facts != nil {
-		return facts
+	if len(control.VR) != 0 && len(want.Pending) == 1 {
+		vr, err := rootregistry.DecodeRootState(control.VR)
+		if err != nil {
+			return nil
+		}
+		if vr.StagedBody == want.Pending[0] {
+			want.VRReservation = storage.VRReservation{BodyID: vr.StagedBody, ResultID: vr.StagedResult, Acknowledged: vr.Acknowledged}
+		}
 	}
-	return cached
+	encoded, err := types.Cbor.Marshal(want)
+	if err != nil {
+		return nil
+	}
+	pos := custodyProofPosition{root: stateRoot, block: blockHash, obligations: sha256.Sum256(encoded)}
+	if cached != nil && cached.Present && proven == pos {
+		return cached
+	}
+	return x.proveCustodyHead(prover, pos, want)
+}
+
+// A root commit can change the obligations while still certifying the same EVM block.
+type custodyProofPosition struct {
+	root, block, obligations [32]byte
 }
 
 // proveCustodyHead proves the custody facts at one certified head, retrying through the head race; nil when the head's proof failed, or
 // failed within the cooldown. The cooldown follows a failed read of this head only: a new certified head is proven at once, because the
 // voting gate asks for the duties at every committed position and a proof of the previous head is not one of this head.
-func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, stateRoot, blockHash [32]byte, want storage.CustodyObligations) *storage.CustodyFacts {
-	head := [2][32]byte{stateRoot, blockHash}
+func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, head custodyProofPosition, want storage.CustodyObligations) *storage.CustodyFacts {
+	stateRoot, blockHash := head.root, head.block
 	x.dutiesMu.Lock()
 	if x.custodyFailedHead == head && time.Since(x.custodyFailedAt) < custodyProveCooldown {
 		x.dutiesMu.Unlock()
@@ -184,47 +205,92 @@ func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, stateRoot, blo
 		return nil
 	}
 	facts.Present, facts.StateRoot, facts.BlockHash = true, stateRoot, blockHash
-	x.SetCustodyFacts(&facts)
+	x.dutiesMu.Lock()
+	x.custodyFacts, x.custodyProvenHead = &facts, head
+	x.dutiesMu.Unlock()
 	return &facts
 }
 
-// vrSourceAtHead derives the observer's publication source for an open intent at the committed head: the result the intent names and the
-// root round whose certified EVM block first showed it. The query is the store's own committed VR query — its control state, backoff, epoch,
-// round, the certified EVM state, and the root facts the intent's context needs — because the real intent service refuses a query without
-// them (a nil Root is "no context", not a derivation). A root whose history does not reach that block derives nothing and the VR duty stays
-// missing. Nothing is cached: an open intent is one position, and its source is a fact of that position.
-func (x *ConsensusManager) vrSourceAtHead(store checkpointDutyHead) *storage.VRSource {
-	services := x.VRServices()
-	if services == nil || services.Intents == nil {
+// vrSourceAtHead reads the verified publication bound to a staged Freeze, or derives the source of the current open intent.
+func vrSourceAtHead(head checkpointDutyHead, intents storage.VRIntents) *storage.VRSource {
+	if intents == nil {
 		return nil
 	}
-	control, _ := store.CommittedControl()
+	control, _ := head.CommittedControl()
 	if control == nil || len(control.VR) == 0 {
 		return nil
 	}
 	vrState, err := rootregistry.DecodeRootState(control.VR)
-	if err != nil || (vrState.OpenUCTime == 0 && vrState.StagedBody == ([32]byte{})) {
-		// Nothing open: there is no source to establish, and the duty does not need one.
+	if err != nil {
 		return nil
 	}
-	q, ok, err := store.CommittedVRQuery()
+	if vrState.StagedBody != ([32]byte{}) {
+		// The committed Freeze binds this result to its staged body. At the successor anchor the old backoff is still in the
+		// control state, so deriving a successor intent is neither necessary nor possible here.
+		publications, ok := intents.(storage.VRPublications)
+		if !ok {
+			return nil
+		}
+		stateRoot, blockHash, certified := head.CertifiedEVMHead(control.FrozenParent)
+		if !certified {
+			return nil
+		}
+		source, found := publications.VerifiedPublication(vrState.StagedResult, stateRoot, blockHash)
+		if !found || source.Result != vrState.StagedResult || source.AnchorRound == 0 {
+			return nil
+		}
+		return &source
+	}
+	if vrState.OpenUCTime == 0 {
+		return nil
+	}
+	q, ok, err := head.CommittedVRQuery()
 	if err != nil || !ok || q.Root == nil {
 		return nil
 	}
-	intent, found, err := services.Intents.Intent(q)
-	if err != nil || !found || len(intent.Request.ResultID) != 32 {
+	intent, found, err := intents.Intent(q)
+	// The result is the verified source's, not the PoP request's: standing consent derives intents without a PoP request.
+	if err != nil || !found || intent.Result == ([32]byte{}) {
 		return nil
 	}
-	return &storage.VRSource{Result: [32]byte(intent.Request.ResultID), AnchorRound: intent.AnchorRound}
+	return &storage.VRSource{Result: intent.Result, AnchorRound: intent.AnchorRound}
+}
+
+// vrNoIntentAtHead reports that the committed head binds a view (OpenUCTime set, nothing staged) whose intent the committed evidence shows
+// is not derivable: what every root derives there, without the observer's source history. Anything else, including an unavailable read, is
+// false and leaves the duty to the source.
+func vrNoIntentAtHead(head checkpointDutyHead, intents storage.VRIntents) bool {
+	absence, ok := intents.(storage.VRIntentAbsence)
+	if !ok {
+		return false
+	}
+	control, _ := head.CommittedControl()
+	if control == nil || len(control.VR) == 0 {
+		return false
+	}
+	vrState, err := rootregistry.DecodeRootState(control.VR)
+	if err != nil || vrState.OpenUCTime == 0 || vrState.StagedBody != ([32]byte{}) {
+		return false
+	}
+	q, ok, err := head.CommittedVRQuery()
+	if err != nil || !ok || q.Root == nil {
+		return false
+	}
+	return absence.IntentAbsent(q)
+}
+
+// vrObservationAt is the observer's source evidence at the committed head: the verified source, or the committed proof that no intent
+// needs one.
+func vrObservationAt(head checkpointDutyHead, intents storage.VRIntents) (*storage.VRSource, bool) {
+	if source := vrSourceAtHead(head, intents); source != nil {
+		return source, false
+	}
+	return nil, vrNoIntentAtHead(head, intents)
 }
 
 // vrAwaiting is the observer's durable pending-publication set, empty when the generation keeps none.
-func (x *ConsensusManager) vrAwaiting() [][32]byte {
-	services := x.VRServices()
-	if services == nil || services.Intents == nil {
-		return nil
-	}
-	a, ok := services.Intents.(storage.VRAwaiting)
+func vrAwaiting(intents storage.VRIntents) [][32]byte {
+	a, ok := intents.(storage.VRAwaiting)
 	if !ok {
 		return nil
 	}
@@ -243,7 +309,12 @@ func (x *ConsensusManager) checkpointDutiesOf(store *storage.BlockStore) storage
 
 func (x *ConsensusManager) checkpointDutiesAt(store *storage.BlockStore, head checkpointDutyHead) storage.Duties {
 	facts := x.custodyFactsAtHead(head)
-	report, err := head.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(head), Awaiting: x.vrAwaiting(), ProofGap: store.ReplayProofGap(),
+	var intents storage.VRIntents
+	if services := store.PosServices(); services != nil && services.Registry != nil {
+		intents = services.Registry.Intents
+	}
+	source, noIntent := vrObservationAt(head, intents)
+	report, err := head.Duties(facts, &storage.VRObservation{Source: source, NoIntent: noIntent, Awaiting: vrAwaiting(intents), ProofGap: store.ReplayProofGap(),
 		Backfill: store.SuffixBackfill()})
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,
