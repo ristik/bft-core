@@ -138,16 +138,17 @@ func (q VRIntentQuery) ResultResolved(result [32]byte) (bool, error) {
 	if q.Control == nil || len(q.Control.VR) == 0 || len(q.Control.Pos) == 0 {
 		return false, fmt.Errorf("%w: no committed root state or record log to judge the result against", ErrVRUnavailable)
 	}
+	// both states decode before either answers: a malformed log is unavailable even when the acknowledgement alone would match
 	vr, err := rootregistry.DecodeRootState(q.Control.VR)
+	if err != nil {
+		return false, errors.Join(ErrVRUnavailable, err)
+	}
+	log, err := rootrecords.DecodeState(q.Control.Pos)
 	if err != nil {
 		return false, errors.Join(ErrVRUnavailable, err)
 	}
 	if result != ([32]byte{}) && result == [32]byte(vr.Acknowledged) {
 		return true, nil
-	}
-	log, err := rootrecords.DecodeState(q.Control.Pos)
-	if err != nil {
-		return false, errors.Join(ErrVRUnavailable, err)
 	}
 	return log.IsResolved(result), nil
 }
@@ -272,8 +273,11 @@ func controlSchedule(c *handoffstate.ControlState) ([]rules.Activation, error) {
 
 // vrStep is the VR root state of the block being executed, loaded from the parent's control state and written back at the end of the block.
 type vrStep struct {
-	on      bool
-	raw     []byte
+	on  bool
+	raw []byte
+	// start is the root state's encoding the block started from, before its handoff record (whose control transition does not carry it)
+	// and before any of its own changes: the acknowledgement the intent rule of control ops 5 and 6 reads.
+	start   []byte
 	state   rootregistry.RootState
 	changed bool
 	// frozen is the primary Freeze v5 this block admitted: what the store retains once the block is added.
@@ -298,7 +302,7 @@ func loadVR(c *handoffstate.ControlState) (vrStep, error) {
 	if err != nil {
 		return vrStep{}, errors.Join(ErrVRMode, err)
 	}
-	return vrStep{on: true, raw: c.VR, state: s}, nil
+	return vrStep{on: true, raw: c.VR, start: c.VR, state: s}, nil
 }
 
 func (v *vrStep) set(s rootregistry.RootState) { v.state, v.changed = s, true }

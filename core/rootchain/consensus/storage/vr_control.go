@@ -241,18 +241,22 @@ func MissCertificatesOf(cs []rctypes.MissCertificate) []possession.MissCertifica
 	return out
 }
 
-// intentQuery is the query the intent rule of control ops 5 and 6 reads at this point of the block (#1659): the parent's committed root
-// state, with the backoff and the record log as this block has changed them so far. A result the block resolved before the control (its
-// acknowledgement, an Abort closure or a rejection) is therefore already resolved, and no view or request of it is admitted.
+// intentQuery is the query the intent rule of control ops 5 and 6 reads at this point of the block (#1659): the root state the block
+// started from (carried explicitly: an ordered handoff record in the same block replaces the control state without it), with the backoff
+// and the record log as this block has changed them so far. A result the block resolved before the control (its acknowledgement, an
+// Abort closure or a rejection) is therefore already resolved, and no view or request of it is admitted.
 func (p *posStep) intentQuery(env posEnv) VRIntentQuery {
 	q := env.vr.query
 	q.Backoff = env.vr.step.state.Backoff
-	if q.Control != nil && p.on {
+	if q.Control != nil {
 		c := *q.Control
-		if p.changed {
-			p.raw, p.changed = p.state.Bytes(), false
+		c.VR = env.vr.step.start
+		if p.on {
+			if p.changed {
+				p.raw, p.changed = p.state.Bytes(), false
+			}
+			c.Pos = p.raw
 		}
-		c.Pos = p.raw
 		q.Control = &c
 	}
 	return q

@@ -165,9 +165,25 @@ func TestAResolvedResultDerivesNoIntent(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 
+	state, err := rootregistry.DecodeRootState(q.Control.VR)
+	require.NoError(t, err)
+	state.Acknowledged = r
+	ackedVR, err := state.Encode()
+	require.NoError(t, err)
 	for name, pos := range map[string][]byte{"missing": nil, "malformed": {0xff, 0x00}} {
-		_, _, err := f.intents.Derive(with(pos))
+		bad := with(pos)
+		_, _, err := f.intents.Derive(bad)
 		require.ErrorIs(t, err, storage.ErrVRUnavailable, "a %s record log", name)
-		require.False(t, f.intents.IntentAbsent(with(pos)), "a %s record log proves nothing", name)
+		require.False(t, f.intents.IntentAbsent(bad), "a %s record log proves nothing", name)
+		// nor does a matching acknowledgement make a bad log resolved
+		c := *bad.Control
+		c.VR = ackedVR
+		bad.Control = &c
+		resolved, err := bad.ResultResolved(r)
+		require.ErrorIs(t, err, storage.ErrVRUnavailable, "a %s record log beside a matching acknowledgement", name)
+		require.False(t, resolved)
+		_, _, err = f.intents.Derive(bad)
+		require.ErrorIs(t, err, storage.ErrVRUnavailable)
+		require.False(t, f.intents.IntentAbsent(bad), "a %s record log beside a matching acknowledgement proves nothing", name)
 	}
 }

@@ -214,13 +214,26 @@ func TestVRAbortClosedResultBindsNoLaterAttempt(t *testing.T) {
 	f.candidates.retainFrozen(t, freeze.NextBodyID, warm)
 	record, proof, err := storage.HandoffExpiryAbort(warm.ShardState.Control, last+1)
 	require.NoError(t, err)
-	ab := f.block(warm, last+1, 1_050, [][]byte{record, proof})
-	ab.Qc.VoteInfo.RoundNumber = fr
-	aborted := f.must(warm, ab)
+	abortBlock := func(controls ...rctypes.PosControl) *rctypes.BlockData {
+		b := f.block(warm, last+1, 1_050, [][]byte{record, proof}, controls...)
+		b.Qc.VoteInfo.RoundNumber = fr
+		return b
+	}
+
+	// The Abort's own block. Its control transition replaces the control state without the root state; the intent rule still reads the
+	// root state the block started from (the parent's acknowledgement) together with the working log, which holds R's closure.
+	probe := rule(f)
+	_, err = f.exec(warm, abortBlock(f.intentView(last+1, 1)))
+	refusedNotDerivable(t, err, "a view after the Abort in the same block")
+	require.Len(t, probe.seen, 1)
+	require.Equal(t, rootState(t, warm).Acknowledged, probe.seen[0].state.Acknowledged, "the parent's acknowledgement")
+	require.True(t, probe.seen[0].log.IsResolved(f.r), "the Abort's closure, earlier in the block")
+
+	aborted := f.must(warm, abortBlock())
 	require.Equal(t, "expiry_abort", storage.HandoffTerminalOutcome(aborted.ShardState.Control))
 	require.True(t, posState(t, aborted).IsResolved(f.r), "the Abort's SessionClosed resolves R")
 
-	probe := rule(f)
+	probe.seen = nil
 	round := aborted.GetRound() + 1
 	for _, parent := range []*storage.ExecutedBlock{aborted, restoreExpiryCheckpoint(t, f, aborted)} {
 		_, err = f.exec(parent, f.block(parent, round, 5_000, nil, f.intentView(round, 1)))
