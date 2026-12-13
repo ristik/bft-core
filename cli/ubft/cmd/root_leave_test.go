@@ -222,7 +222,7 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 	prev, err := tb1.Hash(crypto.SHA256)
 	require.NoError(t, err)
 	tb2, err := types.NewTrustBase(types.NetworkLocal, []*types.NodeInfo{{NodeID: successorID, SigKey: successorPub, Stake: 1}},
-		types.WithEpoch(2), types.WithEpochStart(2), types.WithQuorumThreshold(1), types.WithPreviousTrustBaseHash(prev))
+		types.WithEpoch(2), types.WithEpochStart(200), types.WithQuorumThreshold(1), types.WithPreviousTrustBaseHash(prev))
 	require.NoError(t, err)
 	require.NoError(t, tb2.Sign(rootID.String(), rootSigner))
 	require.NoError(t, tb2.Sign(successorID, successor))
@@ -236,7 +236,7 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 	for i, facts := range []utb.SuccessorFacts{utb.FromProjection(tb1), utb.FromProjection(tb2), {
 		Network: uint64(tb1.NetworkID), Members: []utb.Member{{NodeID: later.ID, Key: later.Key, Weight: 1}}, Threshold: 1,
 	}} {
-		facts.Epoch, facts.EpochStart = uint64(i+2), uint64(i+2)
+		facts.Epoch, facts.EpochStart = uint64(i+2), uint64(i+2)*100
 		entry, err := utb.BuildUnsigned(last, facts)
 		require.NoError(t, err)
 		require.NoError(t, entry.Sign(successorID, successor))
@@ -288,32 +288,32 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 	wrongPinPath := filepath.Join(dir, "wrong-trust-base.json")
 	require.NoError(t, os.WriteFile(wrongPinPath, wrongPin, 0o644))
 
-	// a certificate whose seal is of one root epoch: signed by that epoch's committee (epoch 1 holds both nodes, epoch 2 only the successor)
-	sealed := func(uc *types.UnicityCertificate, epoch uint64) *types.UnicityCertificate {
-		uc.UnicitySeal.Epoch = epoch
-		uc.UnicitySeal.Signatures = nil
-		if epoch == 4 {
-			require.NoError(t, uc.UnicitySeal.Sign(later.ID, later.Signer))
-			return uc
-		}
-		require.NoError(t, uc.UnicitySeal.Sign(successorID, successor))
-		if epoch == 1 {
-			require.NoError(t, uc.UnicitySeal.Sign(rootID.String(), rootSigner))
-		}
-		return uc
-	}
-	makeUC := func(epoch uint64, conf *types.PartitionDescriptionRecord) (*types.UnicityCertificate, []byte) {
+	makeUC := func(network types.NetworkID, epoch, round uint64, conf *types.PartitionDescriptionRecord) (*types.UnicityCertificate, []byte) {
 		zero, state, block := make([]byte, 32), [32]byte{0x55}, common.Hash{1}
 		uc := testcertificates.CreateUnicityCertificate(t, successor, &types.InputRecord{Version: 1, RoundNumber: 9, Epoch: 2, Hash: state[:],
-			BlockHash: block[:], PreviousHash: zero, SummaryValue: []byte{}, Timestamp: types.GenesisTime}, conf, 100, zero, zero)
-		return sealed(uc, epoch), block[:]
+			BlockHash: block[:], PreviousHash: zero, SummaryValue: []byte{}, Timestamp: types.GenesisTime}, conf, round, zero, zero)
+		seal := uc.UnicitySeal
+		seal.NetworkID, seal.Epoch, seal.Signatures = network, epoch, nil
+		if epoch == 4 {
+			require.NoError(t, seal.Sign(later.ID, later.Signer))
+		} else {
+			require.NoError(t, seal.Sign(successorID, successor))
+			if epoch == 1 {
+				require.NoError(t, seal.Sign(rootID.String(), rootSigner))
+			}
+		}
+		return uc, block[:]
 	}
 	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: tb1.NetworkID, PartitionID: 8, T2Timeout: 2500 * time.Millisecond, Epoch: 2}
-	uc, block := makeUC(2, conf)
-	oldUC, oldBlock := makeUC(1, conf)
-	latestUC, _ := makeUC(4, conf)
-	latestRaw, err := types.Cbor.Marshal(latestUC)
-	require.NoError(t, err)
+	uc, block := makeUC(tb1.NetworkID, 2, 200, conf)
+	oldUC, oldBlock := makeUC(tb1.NetworkID, 1, 100, conf)
+	encodeUC := func(network types.NetworkID, epoch, round uint64) []byte {
+		uc, _ := makeUC(network, epoch, round, conf)
+		raw, err := types.Cbor.Marshal(uc)
+		require.NoError(t, err)
+		return raw
+	}
+	latestRaw := encodeUC(tb1.NetworkID, 4, 400)
 	confHash, err := conf.Hash(crypto.SHA256)
 	require.NoError(t, err)
 	require.NoError(t, uc.Verify(tb2, crypto.SHA256, conf.PartitionID, conf.ShardID, confHash))
@@ -327,7 +327,7 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 	// the certified epoch, with the shard node still in its committee
 	listing := *conf
 	listing.Validators = []*types.NodeInfo{{NodeID: shardID.String(), SigKey: make([]byte, 33)}}
-	listingUC, listingBlock := makeUC(2, &listing)
+	listingUC, listingBlock := makeUC(tb1.NetworkID, 2, 200, &listing)
 	listingRaw, err := types.Cbor.Marshal(listingUC)
 	require.NoError(t, err)
 
@@ -363,6 +363,13 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 			fails: "quorum not reached, signed weight 1, threshold 2"},
 		"signed history cannot switch to V1 after the first page": {left: 4, blocks: true, raw: latestRaw, block: block, utb: serveUTBThenMissing,
 			fails: "the root does not serve the UTB history route"},
+		"seal at the first round of a completed epoch": {left: 3, blocks: true, raw: encodeUC(tb1.NetworkID, 3, 300), block: block, utb: serveUTB},
+		"seal one round before its epoch": {left: 3, blocks: true, raw: encodeUC(tb1.NetworkID, 4, 399), block: block, utb: serveUTB,
+			fails: "round 399 is outside root epoch 4"},
+		"seal at the next epoch's first round": {left: 3, blocks: true, raw: encodeUC(tb1.NetworkID, 3, 400), block: block, utb: serveUTB,
+			fails: "round 400 is outside root epoch 3"},
+		"seal from a different network": {left: 3, blocks: true, raw: encodeUC(0, 4, 400), block: block, utb: serveUTB,
+			fails: "seal network 0 round 400 is outside root epoch 4"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			localPin := pinPath
@@ -459,6 +466,14 @@ func TestExitChecksThatTheNodesMayStop(t *testing.T) {
 			require.Contains(t, out, "can be stopped")
 		})
 	}
+	t.Run("cold history walk across three pages", func(t *testing.T) {
+		root := httptest.NewServer(serveUTB)
+		defer root.Close()
+		tb, err := stopTrustFrom(tb1, root.URL).Get(t.Context(), 4)
+		require.NoError(t, err)
+		require.Equal(t, uint64(4), tb.Epoch)
+		require.Equal(t, later.ID, tb.RootNodes[0].NodeID)
+	})
 	_, err = runCLI(t, "validator", "exit", "--check-stop")
 	require.ErrorContains(t, err, "--root-rpc")
 }

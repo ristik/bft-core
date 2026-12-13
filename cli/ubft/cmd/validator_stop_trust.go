@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"time"
 
@@ -37,7 +38,10 @@ type stopTrust struct {
 	tip         uint64 // the highest epoch verified so far
 }
 
-var errStopUTBRouteMissing = errors.New("the root does not serve the UTB history route")
+var (
+	errStopUTBRouteMissing = errors.New("the root does not serve the UTB history route")
+	errStopUTBNotYet       = errors.New("the requested signed trust base is not yet available")
+)
 
 func newStopTrust(pin *types.RootTrustBaseV1, fetch func(context.Context, uint64, uint64) ([]*types.RootTrustBaseV1, error)) *stopTrust {
 	return &stopTrust{pin: pin, fetch: fetch, got: map[uint64]*types.RootTrustBaseV1{pin.Epoch: pin}, tip: pin.Epoch}
@@ -118,6 +122,32 @@ func (c *stopTrust) extendSigned(ctx context.Context, epoch uint64) error {
 		}
 	}
 	return nil
+}
+
+// ForSeal uses the seal's root epoch and tries to authenticate one more UTB entry to bound its committee's term.
+func (c *stopTrust) ForSeal(ctx context.Context, seal *types.UnicitySeal) (*types.RootTrustBaseV1, error) {
+	tb, err := c.Get(ctx, seal.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	if !sealInEpoch(seal, tb.NetworkID, tb.EpochStart, 0) {
+		return nil, fmt.Errorf("seal network %d round %d is outside root epoch %d (network %d, starts at round %d)",
+			seal.NetworkID, seal.RootChainRoundNumber, tb.Epoch, tb.NetworkID, tb.EpochStart)
+	}
+	if seal.Epoch < math.MaxUint64 {
+		next := c.got[seal.Epoch+1]
+		if next == nil && c.utbSelected {
+			next, err = c.Get(ctx, seal.Epoch+1)
+			if err != nil && !errors.Is(err, errStopUTBNotYet) {
+				return nil, err
+			}
+		}
+		if next != nil && !sealInEpoch(seal, tb.NetworkID, tb.EpochStart, next.EpochStart) {
+			return nil, fmt.Errorf("seal round %d is outside root epoch %d (epoch %d starts at round %d)",
+				seal.RootChainRoundNumber, tb.Epoch, next.Epoch, next.EpochStart)
+		}
+	}
+	return tb, nil
 }
 
 // member reports whether the verified trust base of an epoch lists a root node id.
@@ -235,6 +265,9 @@ func fetchSignedStopTrust(root string, client *http.Client, network types.Networ
 		page, entries, err := types.DecodeTrustBaseResponse(raw, types.TrustBasePageLimits)
 		if err != nil {
 			return nil, err
+		}
+		if page.Status == types.TrustBaseStatusNotYetAvailable && page.Network == network && page.FromEpoch == from && page.EffectiveEnd < from {
+			return nil, errStopUTBNotYet
 		}
 		if page.Status != types.TrustBaseStatusOK {
 			return nil, fmt.Errorf("signed trust base history status %s", page.Status)

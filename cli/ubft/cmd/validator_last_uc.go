@@ -79,7 +79,7 @@ type signedUCBlock struct {
 
 // trustAt is where a certificate's trust base comes from. `last-signed-uc` passes nil and takes the root's served one; the leaving check passes
 // the chain it derived from its installed file, so a substituted endpoint cannot mint a certificate for it.
-type trustAt func(ctx context.Context, epoch uint64) (*types.RootTrustBaseV1, error)
+type trustAt func(ctx context.Context, seal *types.UnicitySeal) (*types.RootTrustBaseV1, error)
 
 func findLastSignedUC(ctx context.Context, rpc ethExecution, root, signer string, epoch uint64, trust trustAt) (*signedUCView, error) {
 	var latest signedUCBlock
@@ -138,7 +138,7 @@ func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, 
 	if (signer != "" && !signed) || !bytes.Equal(uc.InputRecord.BlockHash, child.Parent[:]) {
 		return nil, nil
 	}
-	trust, err := certificateTrust(ctx, root, uc.UnicitySeal.Epoch, trustAtFn)
+	trust, err := certificateTrust(ctx, root, uc.UnicitySeal, trustAtFn)
 	if err != nil {
 		return nil, err
 	}
@@ -192,11 +192,11 @@ func certificateShardConf(ctx context.Context, root string, epoch uint64) ([]byt
 }
 
 // certificateTrust is the trust base a certificate is verified with: the caller's derived one when it has one, else what the root serves.
-func certificateTrust(ctx context.Context, root string, epoch uint64, trustAtFn trustAt) (*types.RootTrustBaseV1, error) {
+func certificateTrust(ctx context.Context, root string, seal *types.UnicitySeal, trustAtFn trustAt) (*types.RootTrustBaseV1, error) {
 	if trustAtFn != nil {
-		return trustAtFn(ctx, epoch)
+		return trustAtFn(ctx, seal)
 	}
-	return fetchTrustBase(ctx, root, epoch)
+	return fetchTrustBase(ctx, root, seal.Epoch)
 }
 
 func sealSignedBy(seal *types.UnicitySeal, trust types.RootTrustBase, signer string) bool {
@@ -213,4 +213,9 @@ func sealSignedBy(seal *types.UnicitySeal, trust types.RootTrustBase, signer str
 	}
 	_, err = trust.VerifySignature(message, signature, signer)
 	return err == nil
+}
+
+// The upper bound is the next committee's start, if authenticated. The certified shard input may come from an earlier epoch.
+func sealInEpoch(seal *types.UnicitySeal, network types.NetworkID, start, end uint64) bool {
+	return seal.NetworkID == network && seal.RootChainRoundNumber >= start && (end == 0 || seal.RootChainRoundNumber < end)
 }
