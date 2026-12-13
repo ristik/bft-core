@@ -258,10 +258,16 @@ func records(dbPath, bundlePath string, claimed uint64, out string) {
 	must(err, "decode bundle")
 	position, err := positionOf(bundle.Snapshot)
 	must(err, "the boundary's record position")
-	db, err := storage.OpenBoltStorageReadOnly(dbPath)
-	must(err, "open root store")
+	must(recordsFromDatabase(dbPath, position, claimed, out), "write the record prefix")
+}
+
+func recordsFromDatabase(dbPath string, position rootrecords.State, claimed uint64, out string) error {
+	db, err := storage.OpenBoltRecordReader(dbPath)
+	if err != nil {
+		return fmt.Errorf("open root record log: %w", err)
+	}
 	defer db.Close()
-	must(recordsFromPosition(db, position, claimed, out), "write the record prefix")
+	return recordsFromPosition(db, position, claimed, out)
 }
 
 // recordReader is the read-only part of a root store the prefix is taken from.

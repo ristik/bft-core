@@ -1200,24 +1200,32 @@ func OpenBoltStorageReadOnlyContext(ctx context.Context, file string) (BoltDB, e
 			return BoltDB{}, context.DeadlineExceeded
 		}
 	}
-	raw, err := bbolt.Open(file, 0400, &bbolt.Options{ReadOnly: true, Timeout: wait})
+	db, version, err := openBoltMainReadOnly(file, wait)
 	if err != nil {
 		return BoltDB{}, err
 	}
-	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
-	version, err := db.getVersion()
-	if err != nil || !supportedDBVersion(version&^splitSigningVersionBit) {
-		_ = raw.Close()
-		return BoltDB{}, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
-	}
 	if err := ctx.Err(); err != nil {
-		_ = raw.Close()
+		_ = db.Close()
 		return BoltDB{}, err
 	}
 	if err := db.openSigning(version, true, wait); err != nil {
 		return BoltDB{}, errors.Join(err, db.Close())
 	}
 	return db, nil
+}
+
+func openBoltMainReadOnly(file string, wait time.Duration) (BoltDB, uint64, error) {
+	raw, err := bbolt.Open(file, 0400, &bbolt.Options{ReadOnly: true, Timeout: wait})
+	if err != nil {
+		return BoltDB{}, 0, err
+	}
+	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
+	version, err := db.getVersion()
+	if err != nil || !supportedDBVersion(version&^splitSigningVersionBit) {
+		_ = raw.Close()
+		return BoltDB{}, 0, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
+	}
+	return db, version, nil
 }
 
 // DecodeHandoffCheckpoint decodes the bytes returned by HandoffCheckpoint.

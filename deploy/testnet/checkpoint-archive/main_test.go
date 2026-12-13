@@ -243,6 +243,29 @@ func TestRecordsFromPositionWritesTheExactBoundaryPrefix(t *testing.T) {
 	}
 }
 
+func TestRecordsFromDatabaseExportsFromACopyWithoutSigningState(t *testing.T) {
+	records, _ := chainOf(t, 5)
+	_, boundary := chainOf(t, 3)
+	path := filepath.Join(t.TempDir(), "rootchain.db")
+	db, err := storage.OpenRootBoltStorage(path)
+	require.NoError(t, err)
+	require.NoError(t, db.AppendRecords(records))
+	require.NoError(t, db.Close())
+	require.FileExists(t, path+".signing")
+
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	copied := filepath.Join(t.TempDir(), "rootchain.db")
+	require.NoError(t, os.WriteFile(copied, raw, 0o400))
+	_, err = storage.OpenBoltStorageReadOnly(copied)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	out := t.TempDir()
+	require.NoError(t, recordsFromDatabase(copied, boundary, 0, out))
+	require.Equal(t, records[:boundary.Count], readPages(t, out))
+	require.NoFileExists(t, copied+".signing")
+}
+
 // A copy taken before the boundary committed is refused with both numbers, never written short.
 func TestRecordsFromPositionRefusesAShortStore(t *testing.T) {
 	records, _ := chainOf(t, 3)

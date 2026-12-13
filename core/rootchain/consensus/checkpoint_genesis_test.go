@@ -432,10 +432,23 @@ func TestCheckpointFollowerCustodyDutyIsProvedNotAssumed(t *testing.T) {
 	require.Equal(t, missing, dutyOf(follower.cm.CheckpointDuties(), storage.DutyCustody))
 	require.EqualValues(t, 1, calls.Load(), "an unchanged head does not re-prove")
 
-	// A proof of the committed cursor completes the duty.
+	// Facts handed in beside the installed reader are not a proof of the head's obligations: the reader is asked again and its cursor counts.
 	follower.cm.SetCustodyFacts(&storage.CustodyFacts{Present: true, StateRoot: stateRoot, BlockHash: blockHash, RecordCursor: dutyWanted(t, control.Pos).Count})
+	asserted := dutyOf(follower.cm.CheckpointDuties(), storage.DutyCustody)
+	require.Equal(t, storage.DutyMissing, asserted.State, asserted.Detail)
+	require.EqualValues(t, 2, calls.Load(), "supplied facts are re-proven, never taken in place of the reader's proof")
+
+	// A proof of the committed cursor completes the duty.
+	follower.cm.SetCustodyProver(proverFunc(func(_ context.Context, root, block [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+		calls.Add(1)
+		require.Equal(t, stateRoot, root)
+		require.Equal(t, blockHash, block)
+		require.Equal(t, dutyWanted(t, control.Pos).Count, want.Count)
+		return storage.CustodyFacts{Present: true, RecordCursor: want.Count}, nil
+	}))
 	proved := dutyOf(follower.cm.CheckpointDuties(), storage.DutyCustody)
 	require.Equal(t, storage.DutyReconstructed, proved.State, proved.Detail)
+	require.EqualValues(t, 3, calls.Load())
 }
 
 // dutyWanted is the custody obligation set of a committed source state.

@@ -1131,6 +1131,13 @@ func (x *ExecutedBlock) GetParentRound() uint64 {
 	return 0
 }
 
+// designatesNoEVM reports that the committed state and configuration designate no live EVM shard: the selection is unambiguous and
+// empty. An ambiguous selection is not that proof, and neither is a designated shard whose input record is missing or malformed.
+func designatesNoEVM(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) bool {
+	_, found, err := frozenEVMShard(state, configs)
+	return err == nil && !found
+}
+
 // certifiedEVM is the EVM state a block's certifications have not yet touched: the state root the designated EVM shard's input record
 // carries and the hash of the block it certified (nil when that round was quiet: a quiet input record carries no block hash). It is the P
 // a Retirement or RejectResult in the next block must name, and the one derivation both the executor and the proposer use.

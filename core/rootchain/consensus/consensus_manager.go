@@ -139,7 +139,8 @@ type (
 		custodyFacts       *storage.CustodyFacts
 		custodyProver      CustodyProver
 		custodyFailedAt    time.Time
-		custodyFailedHead  [2][32]byte
+		custodyProvenHead  custodyProofPosition
+		custodyFailedHead  custodyProofPosition
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
