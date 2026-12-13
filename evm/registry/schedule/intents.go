@@ -197,6 +197,9 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 		out = *o
 	}
 	r := out.State.ResultID
+	if acknowledgedOutput(state, r) {
+		return none, false, nil
+	}
 	src, ok := p.Sources.Get(r)
 	if !ok {
 		if p.MissingSource != nil {
@@ -262,7 +265,8 @@ func (p *Intents) rootContext(q storage.VRIntentQuery, state rootregistry.RootSt
 
 // IntentAbsent reports that the committed query (a HandoffView or the committed opening, never a Freeze's candidate) determines that no
 // intent is derivable before any source is read: the backoff has not opened in the query's epoch, the committed state designates no EVM
-// shard, VR has no open output at the certified state (a verified read, cached or fetched), or the unsigned candidate is refused under the
+// shard, VR has no open output at the certified state (a verified read, cached or fetched), VR's open output is the result the committed
+// state has already acknowledged, or the unsigned candidate is refused under the
 // committed root facts with served preimages that hash to the proven record. These are the facts every root's derivation rests on, so a root that lacks R's source reaches the same answer. An unavailable read
 // or context, and an output whose candidate is derivable (whose intent then turns on the source), are false.
 func (p *Intents) IntentAbsent(q storage.VRIntentQuery) bool {
@@ -291,7 +295,7 @@ func (p *Intents) IntentAbsent(q storage.VRIntentQuery) bool {
 	if !ok {
 		return false
 	}
-	if o == nil {
+	if o == nil || acknowledgedOutput(state, o.State.ResultID) {
 		return true
 	}
 	// Absence rests only on complete, verified inputs: served preimages that do not hash to the proven record are an incomplete read. It
@@ -306,6 +310,16 @@ func (p *Intents) IntentAbsent(q storage.VRIntentQuery) bool {
 	}
 	_, err = vrhandoff.UnsignedCandidate(rc, *o)
 	return errors.Is(err, vrhandoff.ErrIntent)
+}
+
+// acknowledgedOutput reports that VR's open output is the result the committed root state has already acknowledged. The root projects a
+// Boundary at the block that certifies the EVM shard's first block of the new configuration, so its Ack and Boundary records reach VR only
+// in a later EVM block. Until a certified EVM state includes them, VR still shows that result as the open Published output with no pending
+// pair, and the lifecycle has no pending assignment. An unchanged committee then passes every candidate check. An intent over it would bind
+// the new epoch's attempt with a HandoffView. Once the records land the intent is no longer derivable, and the next election's intent
+// cannot take a view of its own in that attempt. A result is acknowledged once, so its output never derives an intent.
+func acknowledgedOutput(state rootregistry.RootState, result vrword.Word) bool {
+	return result != (vrword.Word{}) && result == state.Acknowledged
 }
 
 // AnchorUCTime is openTime(0): the committed UC time of the anchor block, which is the source's certifying block or the block that opened
