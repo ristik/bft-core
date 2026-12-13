@@ -70,6 +70,10 @@ type (
 		// Custody, set, is the signer custody of a checkpoint-started root (WithCheckpointCustody): the root signs only through its voting
 		// gate. Without it a checkpoint-started root follows and signs nothing.
 		Custody *CheckpointCustody
+		// SigningRefusal, set, is asked before every signature this manager releases, whatever signs it and whatever the signature is for
+		// (#1611): an error refuses it. It is the durable signing-conflict fence of the operator's record, and it is asked on the same path as
+		// the switch fence, so a retransmitted timeout, an installation, a resume and a forwarded request are all behind it.
+		SigningRefusal func(epoch uint64) error
 	}
 
 	Option func(c *Optional)

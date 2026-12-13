@@ -20,6 +20,14 @@ import (
 // checkpoint of the handoff into it, or a retained body or receipt set that is not the V3 one.
 var ErrNoQ3Evidence = errors.New("no committed Q3 activation evidence for the epoch")
 
+// ErrQ3CertificateInvalid is a retained endorsement certificate that is present but does not verify. It is terminal and never absence: this root's own
+// store holds something that is wrong, and asking a peer would hide it (#1611).
+var ErrQ3CertificateInvalid = errors.New("the retained endorsement certificate does not verify")
+
+// ErrQ3CommittedRecordInvalid is a committed handoff record this root retains and cannot read: its own committed bytes are damaged, which is not an
+// epoch it has not committed yet (#1611). Terminal, like ErrQ3CertificateInvalid, and for the same reason.
+var ErrQ3CommittedRecordInvalid = errors.New("the retained committed handoff record does not decode")
+
 // ErrQ3EvidenceAbsent is the ErrNoQ3Evidence of a validator that has nothing for the epoch, or not all of it yet: no committed handoff, no endorsement, or no
 // artifacts of a handoff it learnt by state recovery. A stored artifact that cannot be read or is not the committed one is never this.
 var ErrQ3EvidenceAbsent = fmt.Errorf("%w: it is not retained", ErrNoQ3Evidence)
@@ -58,6 +66,9 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorse func(hando
 	none := q3format.Link{}
 	head, path, record, err := src.HandoffCheckpoint()
 	switch {
+	case errors.Is(err, storage.ErrCorruptCommittedRecord):
+		// this root committed a handoff and its own record of it does not decode: no peer can make that good
+		return none, nil, nil, fmt.Errorf("%w: epoch %d: %w", ErrQ3CommittedRecordInvalid, epoch, err)
 	case errors.Is(err, storage.ErrNoHandoffCheckpoint), err == nil && record.Epoch+1 < epoch: // the handoff into the installed epoch is still the committed one
 		return none, nil, nil, fmt.Errorf("%w: no committed checkpoint into epoch %d", ErrQ3EvidenceAbsent, epoch)
 	case err != nil || head == nil || head.Control == nil || head.CommitQc == nil || record.Epoch+1 != epoch:
@@ -67,6 +78,9 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorse func(hando
 	if endorse != nil {
 		strict := *head
 		if strict.CommitQc, endorsement, err = endorse(record, head.CommitQc); err != nil {
+			if errors.Is(err, ErrQ3CertificateInvalid) {
+				return none, nil, nil, fmt.Errorf("%w: epoch %d: %w", ErrQ3CertificateInvalid, epoch, err)
+			}
 			if errors.Is(err, handoff.ErrNotEndorsed) {
 				return none, nil, nil, fmt.Errorf("%w: epoch %d: %w", ErrQ3EvidenceAbsent, epoch, err)
 			}

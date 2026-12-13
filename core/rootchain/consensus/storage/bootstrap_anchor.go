@@ -249,6 +249,16 @@ func (x *BlockStore) AnchoredFrozenParent(trHash, parent []byte) error {
 	return rctypes.ErrEpochAnchor
 }
 
+// CommittedAnchorPosition is the block position of the committed head when it is the installed epoch anchor: ok is false once the epoch has
+// committed past it (or when there is none).
+func (x *BlockStore) CommittedAnchorPosition() (epoch, round uint64, ok bool) {
+	local := x.tree().Root()
+	if !isEpochAnchorRoot(local) {
+		return 0, 0, false
+	}
+	return local.BlockData.Epoch, local.BlockData.Round, true
+}
+
 // VerifyRecoveryAnchor reconstructs the received recovery ShardInfo and P_CTL
 // with the production tree, then compares it to the locally proof-verified G.
 func (x *BlockStore) VerifyRecoveryAnchor(head *abdrc.CommittedBlock) error {

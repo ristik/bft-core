@@ -128,6 +128,8 @@ type votingGate struct {
 	// block locks on
 	anchor func() (*drctypes.EpochAnchor, error)
 	duties DutyCompleteness
+	// refuse is the manager's signing fence (#1611): a durable signing conflict or a temporary hold refuses every statement the gate admits
+	refuse func(epoch uint64) error
 }
 
 // custody is the part of the gate that does not depend on the chain: the journal is usable, the build permits the generation and the gate is
@@ -215,6 +217,18 @@ func (g *votingGate) lock(epoch uint64) error {
 	return nil
 }
 
+// admitSigning is the permission to sign now: the root's signing fence (a recorded conflict, a temporary hold of the start, a pending resume check,
+// #1611) and then every prerequisite of admitVote. Eligibility questions -- is this root a voter of the epoch, is it silent -- ask admitVote alone: a
+// root whose signatures are held is still the voter it is.
+func (g *votingGate) admitSigning(epoch uint64) error {
+	if g.refuse != nil {
+		if err := g.refuse(epoch); err != nil {
+			return err
+		}
+	}
+	return g.admitVote(epoch)
+}
+
 // admitVote is every prerequisite of a consensus signature in the epoch: a proposal, vote, timeout or endorsement.
 func (g *votingGate) admitVote(epoch uint64) error {
 	h, err := g.custody()
@@ -245,6 +259,11 @@ func (g *votingGate) admitReadiness() (uint64, error) {
 		return 0, err
 	}
 	epoch := g.installed()
+	if g.refuse != nil {
+		if err := g.refuse(epoch); err != nil {
+			return 0, err
+		}
+	}
 	if epoch < h.MaxEpoch {
 		return 0, closed(PrereqHistory, "epoch %d is below the key's signing history (epoch %d)", epoch, h.MaxEpoch)
 	}
@@ -294,7 +313,7 @@ func (g *votingGate) status() VotingStatus {
 		s = VotingStatus{Mode: h.Mode.String(), State: h.State.String(), Session: h.Session, Gate: h.GateOpen(),
 			Generation: hex.EncodeToString(h.Binding.Generation[:])}
 	}
-	vote := g.admitVote(g.installed())
+	vote := g.admitSigning(g.installed()) // what it may sign now: a held root reports its hold
 	_, readiness := g.admitReadiness()
 	s.Voting, s.Readiness = vote == nil, readiness == nil
 	var c *votingClosed
@@ -345,6 +364,7 @@ type custodyRoot interface {
 	DecisionStorage
 	ProposalStorage
 	ReadEpochAnchorSafety() (*drctypes.EpochAnchor, error)
+	PeekSigningState() (storage.SigningState, error)
 }
 
 // custodySafetyStore is the safety storage of a checkpoint-started root. The journal is authoritative and outside the replaceable root store:
@@ -412,6 +432,32 @@ func (s *custodySafetyStore) GetHighestQcRound() uint64 {
 		return failClosed
 	}
 	return max(s.root.GetHighestQcRound(), m.QCRound)
+}
+
+// PeekSigningState reports the signing state of both stores with their errors: the journal's marks are authoritative and outside the replaceable
+// root store, and the retained messages are the root store's. Nothing is substituted for a read that failed, so a start that cannot read the marks
+// stays fenced instead of comparing a certificate with a default.
+func (s *custodySafetyStore) PeekSigningState() (storage.SigningState, error) {
+	epoch, err := s.epoch()
+	if err != nil {
+		return storage.SigningState{}, err
+	}
+	m, err := s.journal.Marks(epoch)
+	if err != nil {
+		return storage.SigningState{}, fmt.Errorf("reading the signer journal's marks of epoch %d: %w", epoch, err)
+	}
+	root, err := s.root.PeekSigningState()
+	if err != nil {
+		return storage.SigningState{}, err
+	}
+	// the root store's marks are bound to the epoch of its own safety record: they are merged only into the same epoch's journal marks, never
+	// relabelled -- a genesis mark is not a mark of the anchored epoch. Two stores of different epochs are a state that cannot be compared yet
+	// (an installation between the two), not a contradiction: the read is refused, and the caller stays fenced and reads again.
+	if root.Epoch != epoch {
+		return storage.SigningState{}, fmt.Errorf("the root store's signing state is of epoch %d but the journal's of epoch %d", root.Epoch, epoch)
+	}
+	root.HighestVotedRound = max(root.HighestVotedRound, m.Voted)
+	return root, nil
 }
 
 func (s *custodySafetyStore) SetHighestQcRound(qcRound, votedRound uint64) error {
@@ -680,7 +726,7 @@ func checkpointCustodyOf(c CheckpointCustody, nodeID string, network types.Netwo
 		anchor: root.ReadEpochAnchorSafety, duties: c.Duties}
 	signer := &custodySigner{journal: c.Journal, admit: func() (uint64, error) {
 		epoch := installed()
-		return epoch, gate.admitVote(epoch)
+		return epoch, gate.admitSigning(epoch)
 	}}
 	return gate, signer, &custodySafetyStore{root: root, journal: c.Journal}, nil
 }
@@ -729,7 +775,7 @@ func (x *ConsensusManager) checkpointSilent() bool {
 	if !x.IsCheckpointFollower() {
 		return false
 	}
-	return x.voting == nil || x.voting.admitVote(x.InstalledRootEpoch()) != nil
+	return x.voting == nil || x.voting.admitSigning(x.InstalledRootEpoch()) != nil
 }
 
 // TransferSigningState is a root store's fenced signing state in the form a transfer package carries it.

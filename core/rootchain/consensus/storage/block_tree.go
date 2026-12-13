@@ -777,16 +777,31 @@ type canonicalCheckpoint struct {
 	Path  *basetypes.UnicityTreeCertificate
 }
 
+// ErrCorruptCommittedRecord is a committed handoff record that is present in the committed phase and does not decode, or is not a commit. It is the
+// root's own committed bytes that are wrong, which is not the same state as an epoch it has not committed yet (#1611): the one is evidence of a
+// damaged store, the other an absence a peer can make good.
+var ErrCorruptCommittedRecord = errors.New("the committed handoff record cannot be decoded")
+
 // committedRecord is the handoff commit record of a block's control state, when the block's control state is the committed phase.
 func committedRecord(block *ExecutedBlock) (handoffstate.OrderedHandoffRecord, bool) {
+	record, ok, _ := committedRecordOf(block)
+	return record, ok
+}
+
+// committedRecordOf is committedRecord with the state it found: ok is false and err is nil while the block is not in the committed phase, and err is
+// ErrCorruptCommittedRecord when the phase is committed and its record does not decode as the commit it must be.
+func committedRecordOf(block *ExecutedBlock) (record handoffstate.OrderedHandoffRecord, ok bool, err error) {
 	if block == nil || block.ShardState.Control == nil || block.ShardState.Control.Phase != "committed" {
-		return handoffstate.OrderedHandoffRecord{}, false
+		return handoffstate.OrderedHandoffRecord{}, false, nil
 	}
-	record, err := decodeOrderedRecord(block.ShardState.Control.RecordBytes)
-	if err != nil || record.Kind != "commit" {
-		return handoffstate.OrderedHandoffRecord{}, false
+	record, decodeErr := decodeOrderedRecord(block.ShardState.Control.RecordBytes)
+	if decodeErr != nil {
+		return handoffstate.OrderedHandoffRecord{}, false, fmt.Errorf("%w: %w", ErrCorruptCommittedRecord, decodeErr)
 	}
-	return record, true
+	if record.Kind != "commit" {
+		return handoffstate.OrderedHandoffRecord{}, false, fmt.Errorf("%w: the committed phase carries a %q record", ErrCorruptCommittedRecord, record.Kind)
+	}
+	return record, true, nil
 }
 
 // captureHandoffCheckpoint persists the checkpoint when `next` is the block that first commits a handoff record: its control state is
@@ -915,7 +930,11 @@ func (bt *BlockTree) CommittedHandoff() (record handoffstate.OrderedHandoffRecor
 func (bt *BlockTree) HandoffCheckpoint() (*rcnet.CommittedBlock, *basetypes.UnicityTreeCertificate, handoffstate.OrderedHandoffRecord, error) {
 	bt.m.RLock()
 	root := bt.root.data
-	record, ok := committedRecord(root)
+	record, ok, err := committedRecordOf(root)
+	if err != nil {
+		bt.m.RUnlock()
+		return nil, nil, handoffstate.OrderedHandoffRecord{}, err
+	}
 	if !ok {
 		bt.m.RUnlock()
 		return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrNoHandoffCheckpoint

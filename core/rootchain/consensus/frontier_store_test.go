@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
@@ -105,10 +106,33 @@ func TestFrontierProxyForwardsEveryHandoffMethodOfTheStore(t *testing.T) {
 // the observation queue, the replay export the archive and the suffix backfill read, and the atomic staging of a reconstruction.
 func forwardedByAssertion(name string) bool {
 	switch name {
-	case "PendingObservations", "AckObservation", "ObservationHistory", "StageSuffixReplay", "SuffixReplay", "ObservationCursor":
+	case "PendingObservations", "AckObservation", "ObservationHistory", "StageSuffixReplay", "SuffixReplay", "ObservationCursor",
+		"PeekSigningState":
 		return true
 	}
 	return false
+}
+
+// The retained signing state is read through an assertion on the store: without the forwarding the start's gate took a healthy root for one whose
+// state cannot be read and held it for ever (found by the revision-4 profile gate: no readiness within 30 s).
+func TestFrontierProxyForwardsTheRetainedSigningState(t *testing.T) {
+	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	var proxy PersistentStore = &frontierPersistentStore{PersistentStore: db, sampler: &frontierSampler{}, reader: db}
+	reader, ok := proxy.(interface {
+		PeekSigningState() (storage.SigningState, error)
+	})
+	require.True(t, ok, "the proxy must forward the retained signing state")
+
+	vote := abdrc.NewTimeoutMsg(&drctypes.Timeout{Epoch: 1, Round: 7}, "node1", nil)
+	require.NoError(t, db.WriteVote(vote))
+	require.NoError(t, db.SetHighestVotedRound(7))
+	state, err := reader.PeekSigningState()
+	require.NoError(t, err)
+	require.EqualValues(t, 7, state.HighestVotedRound, "the marks are the store's")
+	require.NotNil(t, state.LastVote, "and so is the message it keeps beside them")
+	require.Equal(t, storage.TimeoutVoteMsg, state.LastVoteKind)
 }
 
 // A forwarder is only a forwarder if its signature is the one it forwards. An assertion of the shape `x.(interface{ M(epoch, round) })` fails

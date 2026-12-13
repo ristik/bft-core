@@ -276,3 +276,25 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 	_, err = prepareAt(2, p, p+1)
 	require.ErrorIs(t, err, ErrPrepareActivationFloor, "after activation the floor is checked")
 }
+
+// A committed phase whose record does not decode is this root's own damaged store, and it is reported as that: it is not the same state as an epoch
+// it has not committed yet, which a peer can make good (#1611).
+func TestACorruptCommittedRecordIsNotAnAbsence(t *testing.T) {
+	const network, epoch = 5, 1
+	neverCommitted := &ExecutedBlock{ShardState: ShardStates{Control: &handoffstate.ControlState{Network: network, Epoch: epoch, Phase: "endorsed"}}}
+	_, ok, err := committedRecordOf(neverCommitted)
+	require.NoError(t, err)
+	require.False(t, ok, "a phase that is not the committed one carries no record and is no error")
+
+	undecodable := &ExecutedBlock{ShardState: ShardStates{Control: &handoffstate.ControlState{Network: network, Epoch: epoch, Phase: "committed",
+		RecordBytes: []byte{0xff, 0xff}}}}
+	_, ok, err = committedRecordOf(undecodable)
+	require.False(t, ok)
+	require.ErrorIs(t, err, ErrCorruptCommittedRecord)
+
+	notACommit := &ExecutedBlock{ShardState: ShardStates{Control: &handoffstate.ControlState{Network: network, Epoch: epoch, Phase: "committed",
+		RecordBytes: handoffstate.OrderedHandoffRecord{Network: network, Epoch: epoch, Kind: "freeze"}.Bytes()}}}
+	_, ok, err = committedRecordOf(notACommit)
+	require.False(t, ok)
+	require.ErrorIs(t, err, ErrCorruptCommittedRecord, "the committed phase carries something that is not a commit")
+}

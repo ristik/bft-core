@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -404,7 +405,8 @@ func Test_BoltDB_VoteMsg(t *testing.T) {
 		})
 		require.NoError(t, err)
 		msg, err := db.ReadLastVote()
-		require.EqualError(t, err, `deserializing vote info: unexpected EOF`)
+		require.ErrorIs(t, err, ErrCorruptVote, "a retained last vote that does not decode is a state this store read and refused")
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 		require.Empty(t, msg)
 
 		// invalid type enum value
@@ -416,7 +418,8 @@ func Test_BoltDB_VoteMsg(t *testing.T) {
 		})
 		require.NoError(t, err)
 		msg, err = db.ReadLastVote()
-		require.EqualError(t, err, `unsupported vote kind: 10`)
+		require.ErrorIs(t, err, ErrCorruptVote)
+		require.ErrorContains(t, err, "unsupported vote kind 10")
 		require.Empty(t, msg)
 	})
 

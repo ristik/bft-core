@@ -139,6 +139,7 @@ func newRootNodeCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.AddCommand(rootCheckpointExportCmd())
 	cmd.AddCommand(rootCheckpointImportCmd(baseFlags))
 	cmd.AddCommand(rootSignerCustodyCmd(baseFlags))
+	cmd.AddCommand(rootSigningFaultCmd(baseFlags))
 	return cmd
 }
 
@@ -357,6 +358,15 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if err != nil {
 		return err
 	}
+	if checkpointFollower && flags.SignerCustody {
+		// #1611: a custody home signs only through the root store its admission bound it to. Another store -- another home's import of the same
+		// checkpoint -- holds another conflict record, so it is refused before that record is read or the journal opened, as is a home that
+		// records no finished binding.
+		if err := requireCustodyStore(filepath.Dir(flags.PathWithDefault("", signerjournal.FileName)), rootStore,
+			flags.PathWithDefault(flags.RootDBFile, rootDBFileName)); err != nil {
+			return fmt.Errorf("signer custody: %w", err)
+		}
+	}
 
 	nodeID, err := keyConf.NodeID()
 	if err != nil {
@@ -364,6 +374,26 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	}
 	log := flags.observe.Logger().With(logger.NodeID(nodeID))
 	obs := observability.WithLogger(flags.observe, log)
+
+	// #1611: the durable record of this root's confirmed signing conflicts is read before anything that can sign exists. It is the file beside the
+	// root store's signing database, which names it, so the record follows the signing state. Every signature of this process passes the same gate:
+	// the record and the start's temporary holds. The restricted status serves that gate from here until the full RPC server takes the address, so
+	// every hold of the start is visible to the operator.
+	signingFaults, err := openSigningFaultLog(storage.SigningFaultsPath(flags.PathWithDefault(flags.RootDBFile, rootDBFileName)), rootStore)
+	if err != nil {
+		return err
+	}
+	gate := newSigningGate(signingFaults)
+	gate.log = log
+	stopFencedStatus := serveFencedStatus(log, flags.RPCServerAddress, gate)
+	defer stopFencedStatus()
+	if err := gate.awaitNoFault(ctx, log, ""); err != nil {
+		return err
+	}
+	// nothing is signed before the retained state has been read (checkRetainedAtStart, once the manager exists), and a start asked to install signs
+	// nothing before the installer has decided whether a peer comparison is needed
+	gate.Hold(holdRetainedState, "this root's retained signing state has not been read yet")
+	armInstallHold(gate, flags.InstallHandoffEpoch)
 
 	host, err := createHost(ctx, keyConf, flags, obs)
 	if err != nil {
@@ -460,6 +490,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		if err != nil {
 			return err
 		}
+		// every component that holds the consensus key -- the manager and its handoff, PoS and frontier paths, the VR coordinator and member --
+		// holds it behind the gate (#1611)
+		signer = gate.signer(signer)
 	}
 
 	libp2pNet, err := network.NewLibP2RootConsensusNetwork(host, flags.MaxRequests, defaultNetworkTimeout, obs)
@@ -508,6 +541,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 		options = append(options, consensus.WithQ3(q3rt))
 	}
+	// every signature the manager releases passes the gate first: a vote, a timeout (a retransmitted one included), a proposal, a custody vote or
+	// readiness (#1611). The fence is the durable record itself and the start's holds, so nothing a later bundle, switch or restart brings can walk
+	// past a conflict that is already recorded.
+	options = append(options, consensus.WithSigningRefusal(gate.Refusal))
 	// #1086: the switch's evidence source and its after-install derivations are wired once the manager exists (below)
 	var epochSwitch *consensus.Q3EpochSwitch
 	if q3rt != nil && flags.InProcessSwitch {
@@ -650,6 +687,15 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("failed initiate distributed consensus manager: %w", err)
 	}
+	if cm.SafetyModule() != nil {
+		// the start's own read of the retained signing state (#1611), whatever this process was started to do: a contradiction is recorded and
+		// waits for the operator; a state that cannot be read yet keeps the hold while the start goes on and the read is retried
+		if err = checkRetainedAtStart(ctx, log, q3installTarget{cm: cm}, gate); err != nil {
+			return err
+		}
+	} else {
+		gate.Release(holdRetainedState) // a root without a signing history signs nothing to hold
+	}
 	if checkpointFollower {
 		// A jump's rounds are reconstructed from the first source that can prove them; without a source the follower installs the head it was
 		// carried to and the duty stays backfilling on the gap, as before.
@@ -738,7 +784,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		return err
 	}
 	if q3rt != nil {
-		if err = attachRootQ3(ctx, q3rt, cm, flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName)); err != nil {
+		// #1611: recovery can finish a pending installation, which replaces the anchor and the signing marks this root's retained state is read
+		// from; it waits until that read has settled, whatever a peer says
+		if err = settledBeforeRecovery(ctx, log, gate, cm.SigningKey(), func() error {
+			return attachRootQ3(ctx, q3rt, cm, flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName))
+		}); err != nil {
 			return err
 		}
 		if checkpointFollower && (q3rt.ActiveEpoch() < 2 || q3rt.ActiveEpoch() != cm.InstalledRootEpoch()) {
@@ -784,11 +834,15 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 		retry := defaultInstallRetry(flags.InstallHandoffWait)
 		if q3rt != nil {
-			if err := installQ3Epochs(ctx, log, host, peers, q3rt, cm, flags.InstallHandoffEpoch, retry, flags.InProcessSwitch); err != nil {
+			if err := installQ3Epochs(ctx, log, host, peers, q3rt, cm, flags.InstallHandoffEpoch, retry, flags.InProcessSwitch, gate); err != nil {
 				return err
 			}
 		}
 		for epoch := cm.InstalledRootEpoch() + 1; q3rt == nil && epoch <= flags.InstallHandoffEpoch; epoch++ {
+			// nothing is installed while a conflict is confirmed or recorded, or before the retained state is read (#1611)
+			if err := gate.awaitSettled(ctx, log, cm.SigningKey()); err != nil {
+				return err
+			}
 			bundle, fetchErr := awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (handoffdelivery.Bundle, error) {
 				return handoffdelivery.Request(ctx, host, id, epoch)
 			}, cm.CheckEpochBundle, installWaitLogger(log, "handoff bundle", epoch))
@@ -798,6 +852,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 			if _, installErr := cm.InstallEpochBundle(bundle); installErr != nil {
 				return fmt.Errorf("install handoff epoch %d: %w", epoch, installErr)
 			}
+		}
+		if q3rt == nil {
+			// the legacy (non-Q3) installation has no peer comparison (#1611 scope): its provisional hold ends with the installation
+			gate.Release(holdResume)
 		}
 	}
 
@@ -820,6 +878,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		// #1086: the switch installs from this root's own evidence only (the journal's staged bundle, else its committed checkpoint), then
 		// re-derives what this start derived from the installed epoch: the request history, and the committee kept connected
 		epochSwitch.Bundle = q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle
+		// #1611: an activation is compared with this root's retained signing state before it is staged, so the switch cannot install one that
+		// contradicts it, and a conflict it finds is durable before the switch retries
+		epochSwitch.Check = func(b q3active.Bundle) error {
+			return refuseContradictingActivation(q3installTarget{cm: cm}, gate, b)
+		}
 		// PR 2: a root that does not hold the commit itself (a joiner, a follower, a member that lagged) asks a root peer for the bundle, as
 		// its install restart does; the manager authenticates it against this root's own history before anything is staged
 		epochSwitch.Fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
@@ -867,6 +930,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		node.SetEntryOffers(offers)
 	}
 
+	// the start is done holding: the full RPC server takes the address over from the restricted status, and reports the same gate (q3/status)
+	stopFencedStatus()
 	g, ctx := errgroup.WithContext(ctx)
 
 	g.Go(func() error { return node.Run(ctx) })
@@ -904,7 +969,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 			if q3rt != nil {
 				mux.HandleFunc("POST /api/v1/handoff/q3-candidate", rootQ3CandidateHandler(cm))
 				mux.HandleFunc("POST /api/v1/handoff/q3-stage", rootQ3StageHandler(cm))
-				rootQ3API{Status: cm.Q3Status, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
+				rootQ3API{Status: cm.Q3Status, SigningFault: signingFaults.Active, SigningHolds: gate.Holds, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
 					Trust: func(epoch uint64) (*types.RootTrustBaseV1, error) { return trustBaseStore.GetByEpoch(epoch) },
 					ShardConfig: func(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
 						return orchestration.ShardConfigByEpoch(partition, shard, epoch)

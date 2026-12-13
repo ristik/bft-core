@@ -78,6 +78,22 @@ func (f *signerCustodyFlags) openRoot() (storage.BoltDB, error) {
 	return db, nil
 }
 
+// holdBoundCustody is the check of a command that opens the journal outside start, export and admission (sign-enrollment, gate --enable): the
+// custody home finished its admission and is bound to the home's root store (#1611). The binding's shared lock and the store stay held until
+// release, so no admission rewrites the binding and no root starts on the store while the command uses the custody.
+func (f *signerCustodyFlags) holdBoundCustody() (release func(), err error) {
+	db, err := f.openRoot()
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := holdCustodyStore(f.dir(), db, f.base.PathWithDefault(f.RootDBFile, rootDBFileName))
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return func() { unlock(); _ = db.Close() }, nil
+}
+
 func (f *signerCustodyFlags) network() (types.NetworkID, error) {
 	db, err := boltdb.New(f.base.PathWithDefault(f.TrustBaseDB, trustBaseDBFileName))
 	if err != nil {
@@ -344,6 +360,13 @@ func signerCustodyExportCmd(base *baseFlags) *cobra.Command {
 			}
 			var pkg []byte
 			if signerjournal.IsCustodyHome(f.dir()) {
+				// the key in custody signs through this home's root store as well: a conflict recorded there travels with the key or not at all.
+				// The store is held open, exclusively, until the package is out: no root can start on it and record a conflict meanwhile.
+				release, err := f.holdCheckpointSource()
+				if err != nil {
+					return err
+				}
+				defer release()
 				binding, err := f.binding()
 				if err != nil {
 					return err
@@ -385,6 +408,10 @@ func (f *signerCustodyFlags) exportRootStore(dest [32]byte) ([]byte, error) {
 		return nil, err
 	} else if entry != ([32]byte{}) {
 		return nil, errors.New("a checkpoint-started home without signer custody holds no signing history: there is nothing to transfer")
+	}
+	// a resumed export as well: no package is issued, again or for the first time, while the source carries an unresolved signing conflict
+	if err := f.refuseFaultedSource(db); err != nil {
+		return nil, err
 	}
 	if pkg, err := db.SignerPackage(); err != nil {
 		return nil, err
@@ -465,6 +492,82 @@ func (f *signerCustodyFlags) exportRootStore(dest [32]byte) ([]byte, error) {
 		return nil, err
 	}
 	return pkg, stripConsensusKey(f.keyConfPath())
+}
+
+// ErrFaultedTransferSource is an export refused because the source's signing conflict record carries an uncleared conflict, cannot be read, or is
+// not the one its signing database is bound to (#1611): the key would move without the fact that fences it.
+var ErrFaultedTransferSource = errors.New("the source's signing conflict record does not allow a transfer")
+
+// refuseFaultedSource reads the signing conflict record of the home's root store, bound to db: any uncleared conflict, an unreadable record or one
+// that is not the database's refuses the export before anything is fenced or issued.
+func (f *signerCustodyFlags) refuseFaultedSource(db signingFaultBinding) error {
+	path := storage.SigningFaultsPath(f.base.PathWithDefault(f.RootDBFile, rootDBFileName))
+	log, err := openSigningFaultLog(path, db)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrFaultedTransferSource, err)
+	}
+	active, err := log.ActiveAll()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrFaultedTransferSource, err)
+	}
+	if len(active) > 0 {
+		return fmt.Errorf("%w: conflict %s (epoch %d round %d) is not cleared; see %s", ErrFaultedTransferSource, active[0].ID, active[0].Epoch,
+			active[0].Round, path)
+	}
+	return nil
+}
+
+// holdCheckpointSource opens the authoritative root store of a custody home for its journal export and keeps it open -- the database's exclusive
+// lock -- until release (#1611). The store must be there: a custody home signs through its checkpoint-started root store, and an export that does
+// not find it (a --root-db left out, a store moved away) cannot tell whether a conflict is recorded beside it. It must be this home's: a finished
+// checkpoint import, the store the custody home was bound to at admission (another home's import of the same checkpoint is not), and of the
+// generation the journal is bound to. Its conflict record must hold no uncleared conflict, be readable and be the one the database names.
+func (f *signerCustodyFlags) holdCheckpointSource() (release func(), err error) {
+	db, err := f.openRoot()
+	if err != nil {
+		return nil, fmt.Errorf("%w: the custody home's root store: %w", ErrFaultedTransferSource, err)
+	}
+	defer func() {
+		if err != nil {
+			_ = db.Close()
+		}
+	}()
+	if err := checkpointHome(db); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFaultedTransferSource, err)
+	}
+	// the store must be this home's own: another home's store of the same checkpoint is as valid and holds another conflict record
+	if err := requireCustodyStore(f.dir(), db, f.base.PathWithDefault(f.RootDBFile, rootDBFileName)); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFaultedTransferSource, err)
+	}
+	entry, err := db.CheckpointFollowerEntry()
+	if err != nil {
+		return nil, err
+	}
+	history, closeHistory, err := f.history()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := historyEntries(history)
+	closeHistory()
+	if err != nil {
+		return nil, err
+	}
+	ofGeneration := false
+	for _, e := range entries {
+		id, idErr := e.EntryID()
+		if idErr != nil {
+			return nil, idErr
+		}
+		ofGeneration = ofGeneration || id == entry
+	}
+	if !ofGeneration {
+		return nil, fmt.Errorf("%w: the root store started from checkpoint entry %x, which is not in the history of generation %s: it is not this home's",
+			ErrFaultedTransferSource, entry, f.UTBGenesisID)
+	}
+	if err := f.refuseFaultedSource(db); err != nil {
+		return nil, err
+	}
+	return func() { _ = db.Close() }, nil
 }
 
 func stripConsensusKeyIfPresent(path string) error {
@@ -586,18 +689,23 @@ func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := f.requireCheckpointHome(); err != nil {
-				return err
-			}
 			raw, err := os.ReadFile(f.pkg) // #nosec G304 -- operator supplied local file
 			if err != nil {
 				return err
 			}
+			bound, release, err := f.admitCheckpointHome()
+			if err != nil {
+				return err
+			}
+			defer release()
 			j, err := signerjournal.Import(f.dir(), raw, binding)
 			if err != nil {
 				return err
 			}
 			defer j.Close()
+			if err := bound(); err != nil {
+				return err
+			}
 			h, err := j.Header()
 			if err != nil {
 				return err
@@ -611,12 +719,35 @@ func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
 	return cmd
 }
 
-func (f *signerCustodyFlags) requireCheckpointHome() error {
-	db, err := f.openRoot()
-	if err != nil {
-		return err
+// admitCheckpointHome is the root store side of custody admission (import, first use): the home's store is a checkpoint-started store this binary
+// runs, and the custody home is bound to it by the store's signing identity (#1611) -- only a fresh home, or one bound to this store, is admitted
+// (beginCustodyAdmission). The store stays open, so no root runs on it, and the binding's lock stays held until release. bound records the binding
+// once the admission created custody.
+func (f *signerCustodyFlags) admitCheckpointHome() (bound func() error, release func(), err error) {
+	path := f.base.PathWithDefault(f.RootDBFile, rootDBFileName)
+	if _, err := os.Stat(path); err != nil {
+		return nil, nil, fmt.Errorf("the root database %s: %w", path, err)
 	}
-	defer db.Close()
+	// opened as the root opens it: a store the root never ran gets its separate signing database here, and with it the identity the custody
+	// home is bound to
+	db, err := storage.OpenRootBoltStorage(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("opening the root database (stop the root first): %w", err)
+	}
+	if err := checkpointHome(db); err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	bound, unlock, err := beginCustodyAdmission(f.dir(), db)
+	if err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	return bound, func() { unlock(); _ = db.Close() }, nil
+}
+
+// checkpointHome checks an open root store is a checkpoint-started store this binary runs: its replay format, and a finished import.
+func checkpointHome(db storage.BoltDB) error {
 	entry, err := db.CheckpointFollowerEntry()
 	if err != nil {
 		return err
@@ -657,9 +788,11 @@ func signerCustodyFirstUseCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := f.requireCheckpointHome(); err != nil {
+			bound, release, err := f.admitCheckpointHome()
+			if err != nil {
 				return err
 			}
+			defer release()
 			history, closeHistory, err := f.history()
 			if err != nil {
 				return err
@@ -674,6 +807,9 @@ func signerCustodyFirstUseCmd(base *baseFlags) *cobra.Command {
 				return err
 			}
 			defer j.Close()
+			if err := bound(); err != nil {
+				return err
+			}
 			if _, err := consensus.FirstUseEpoch(history, j.PublicKey()); err != nil {
 				_ = j.Fault(err.Error())
 				return err
@@ -708,6 +844,14 @@ func signerCustodyGateCmd(base *baseFlags) *cobra.Command {
 			binding, err := f.binding()
 			if err != nil {
 				return err
+			}
+			// opening the gate needs a finished admission bound to this home's store; closing it fences more and is never refused for that
+			if f.enable {
+				release, err := f.holdBoundCustody()
+				if err != nil {
+					return err
+				}
+				defer release()
 			}
 			if f.enable && !consensus.CheckpointVotingPermitted(binding.Generation) {
 				return fmt.Errorf("this build does not permit checkpoint-started signing in generation 0x%x", binding.Generation)
@@ -823,7 +967,8 @@ func signerCustodySignEnrollmentCmd(base *baseFlags) *cobra.Command {
 			"checked against this home's custody (its root node, key and network); the contract digest is rebuilt from those fields, and the " +
 			"request's digest must be that one. The signature is a journal decision at the statement's on-chain slot (the identity's binding " +
 			"version, the registration or custody nonce): recorded before it is written out, the same again for the same statement, refused for " +
-			"another statement at the same slot. The voting gate is not needed; transferred or faulted custody signs nothing. The root must be stopped.",
+			"another statement at the same slot. The voting gate is not needed; transferred or faulted custody signs nothing, nor does a custody home " +
+			"whose admission did not finish or that is not bound to its root store (--root-db). The root must be stopped.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			raw, err := os.ReadFile(f.request) // #nosec G304 -- operator supplied local file
@@ -849,6 +994,12 @@ func signerCustodySignEnrollmentCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// the key signs only for a custody home whose admission finished, bound to this home's store (#1611); the voting gate is not needed
+			release, err := f.holdBoundCustody()
+			if err != nil {
+				return err
+			}
+			defer release()
 			j, err := signerjournal.Open(f.dir(), binding)
 			if err != nil {
 				return err

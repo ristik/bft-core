@@ -245,6 +245,8 @@ type (
 		ctxMu              sync.RWMutex
 		ctxGen             atomic.Uint64
 		switchCtx          atomic.Pointer[switchContext]
+		signingRefusal     func(epoch uint64) error
+		resume             atomic.Pointer[resumeCheck]
 		workerRunning      atomic.Bool
 		switchCheckedRound uint64
 		future             futureMessages
@@ -605,6 +607,7 @@ func NewConsensusManager(
 		witnesses:        optional.Witnesses,
 		q3:               optional.Q3,
 		switcher:         optional.EpochSwitch,
+		signingRefusal:   optional.SigningRefusal,
 		epochAnchor:      installedAnchor,
 		log:              log,
 		tracer:           observe.Tracer("cm.distributed"),
@@ -615,6 +618,11 @@ func NewConsensusManager(
 	}
 
 	consensusManager.storeRef.Store(bStore)
+	if voting != nil {
+		// a key in signer custody signs its handoff statements and readiness through the gate, not the safety module: the same signing fence
+		// (a durable conflict, a temporary hold) stands in front of them (#1611)
+		voting.refuse = consensusManager.refuseSignature
+	}
 	// Probably not the correct trust base, but we start with it and update as we discover current round
 	consensusManager.trustBase.Store(trustBase)
 	// what a manager that may switch epoch in process keeps of the next epoch's unverified messages is accounted to their authenticated
@@ -942,6 +950,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	defer stopAcquireTick()
 	checkpointTick, stopCheckpointTick := x.checkpointStateTicker()
 	defer stopCheckpointTick()
+	resumeTick, stopResumeTick := x.resumeTicker()
+	defer stopResumeTick()
 	acquired := x.acquiredResults()
 	for {
 		// a committed activation this root switches into ends the context here, before anything else is handled in it (#1086)
@@ -974,6 +984,7 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			var polledRecovery bool
 			var err error
 			if rsp, ok := msg.(*abdrc.StateMsg); ok {
+				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
 				polledRecovery, err = x.beginCheckpointRecovery(rsp, origin, now)
 			}
 			if err == nil {
@@ -1016,6 +1027,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 		case <-acquireTick:
 		case now := <-checkpointTick:
 			x.pollCheckpointState(ctx, now)
+		case now := <-resumeTick:
+			x.pollResumeState(ctx, now)
 		case <-recoveryTick:
 			if err := x.sendRecoveryBatch(ctx, x.recovery.retry(recoveryTick)); err != nil {
 				x.log.WarnContext(ctx, "retrying recovery request", logger.Error(err))
@@ -1216,6 +1229,15 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 			return
 		}
 		x.pacemaker.SetTimeoutVote(timeoutVoteMsg)
+	}
+	// #1611: a timeout this root already holds is sent again without the signer being asked, so the signing fence is asked here too: a
+	// durable conflict and a temporary hold (a resume cross-check that has not completed, a retained state not read yet) fence a retransmission
+	// exactly as they fence a signature -- the message on the wire is this key's statement either way.
+	if timeoutVoteMsg.Timeout != nil {
+		if err := x.refuseSignature(timeoutVoteMsg.Timeout.Epoch); err != nil {
+			x.log.WarnContext(ctx, "timeout vote not sent: this root's signing is fenced", logger.Error(err))
+			return
+		}
 	}
 	// in the case root chain has not made any progress (less than quorum nodes online), broadcast the same vote again
 	// broadcast timeout vote

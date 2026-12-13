@@ -150,6 +150,12 @@ func WithEpochSwitch(s EpochSwitch) Option {
 	return func(c *Optional) { c.EpochSwitch = s }
 }
 
+// WithSigningRefusal puts a refusal in front of every signature the manager releases (#1611): the durable signing-conflict fence of the operator's
+// record. An error refuses the signature whatever it is for and whoever signs it.
+func WithSigningRefusal(f func(epoch uint64) error) Option {
+	return func(c *Optional) { c.SigningRefusal = f }
+}
+
 // errEpochSwitch is how the loop hands a switch to Run: it is returned by the loop once the barrier is up.
 type errEpochSwitch struct {
 	from, to         uint64
@@ -192,7 +198,13 @@ func (x *ConsensusManager) contextOpen(gen uint64) error {
 
 // signingFence is the safety module's switch fence (WithSigningFence): nothing is signed while switching or after a failed switch, and
 // nothing below the epoch the root switched into.
+//
+// It is also where a durable signing conflict fences every signature (#1611): the refusal is asked first, so no switch phase, no retransmission and
+// no installation can release one while it stands.
 func (x *ConsensusManager) signingFence(epoch uint64) error {
+	if err := x.refuseSignature(epoch); err != nil {
+		return err
+	}
 	s := x.switchCtx.Load()
 	if s == nil {
 		return nil

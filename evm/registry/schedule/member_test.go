@@ -1528,3 +1528,67 @@ func TestAnIncumbentsRuleSupportDoesNotNeedItsShardNode(t *testing.T) {
 	require.Len(t, set.Readiness, 5, "four successors and the leaving incumbent's support")
 	require.Zero(t, asked)
 }
+
+// fencedRootSigner is a root signer behind a node's signing fence (bft-core#1611): while the fence holds it signs nothing and admits no release.
+type fencedRootSigner struct {
+	abcrypto.Signer
+	fenced *bool
+}
+
+func (s fencedRootSigner) SigningAdmitted() error {
+	if *s.fenced {
+		return errors.New("the root's signing fence holds")
+	}
+	return nil
+}
+
+// A saved readiness is released without a new signature, so the root's signing fence is asked before it is re-offered: a restarted root whose start
+// has not established that it may sign re-offers nothing, and re-offers the saved bytes once the fence lifts (bft-core#1611).
+func TestASavedReadinessIsNotReleasedWhileTheSigningFenceHolds(t *testing.T) {
+	w := newWorld(t)
+	s := w.swarm(t, nil)
+	s.update(0)
+	s.run(t)
+	joiner := w.Members[5].Root
+	f := readFile(t, s.paths[joiner])
+	saved := f.Intents[0].Views[0].Readiness
+	require.NotEmpty(t, saved)
+	set, ok := s.svcs[w.Members[1].Root].Stage(w.d, 0)
+	require.True(t, ok)
+
+	s.start(t, joiner, s.paths[joiner], true)
+	fenced := true
+	m := s.members[joiner]
+	m.cfg.RootSigner = fencedRootSigner{Signer: m.cfg.RootSigner, fenced: &fenced}
+	s.svcs[joiner].Update(w.committed(0))
+	for _, msg := range set.Offers() {
+		if msg.Readiness != nil && msg.Readiness.Slot == 0 {
+			continue
+		}
+		_, _, _ = s.svcs[joiner].Offer("peer", msg)
+	}
+	ownReleased := func() bool {
+		rs, ok := s.svcs[joiner].Stage(w.d, 0)
+		require.True(t, ok)
+		for _, r := range rs.Readiness {
+			enc, err := r.Encode()
+			require.NoError(t, err)
+			if hex.EncodeToString(enc) == saved {
+				return true
+			}
+		}
+		return false
+	}
+	s.bus = nil
+	require.NoError(t, m.Step())
+	for _, b := range s.bus {
+		require.Nil(t, b.m.Readiness, "no readiness leaves a fenced root")
+	}
+	require.False(t, ownReleased(), "and its own service is not offered it either")
+	require.Equal(t, f, readFile(t, s.paths[joiner]), "nothing was signed")
+
+	fenced = false
+	require.NoError(t, m.Step())
+	require.True(t, ownReleased(), "the saved readiness is re-offered byte for byte once the fence lifts")
+	require.Equal(t, f, readFile(t, s.paths[joiner]))
+}

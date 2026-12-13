@@ -256,3 +256,23 @@ func TestCustodyTimeoutCrashAtEachWriteReplaysTheRecord(t *testing.T) {
 		})
 	}
 }
+
+// The root store's marks are bound to the epoch of its own safety record: a genesis-epoch mark is never relabelled as a mark of the journal's anchored
+// epoch. Two stores of different epochs are a read that is refused -- the caller stays fenced -- and not a contradiction to record (#1611).
+func TestCustodyDoesNotRelabelAGenesisMark(t *testing.T) {
+	r := newCustodyRig(t)
+	r.open("")
+	require.NoError(t, r.root.SetHighestVotedRound(41)) // a mark of the root store's genesis epoch
+	custody := &custodySafetyStore{root: r.root, journal: r.journal}
+	state, err := custody.PeekSigningState()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, state.Epoch)
+	require.EqualValues(t, 41, state.HighestVotedRound)
+
+	r.root.epoch = 2 // the journal is anchored in epoch 2, the root store's safety record is still of the genesis epoch
+	_, err = custody.PeekSigningState()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, storage.ErrCorruptSigningState)
+	cm := &ConsensusManager{safety: &SafetyModule{peerID: "node1", storage: custody}}
+	require.ErrorIs(t, cm.CheckSigningContinuity(), ErrSigningUnavailable, "the start stays fenced and reads again")
+}

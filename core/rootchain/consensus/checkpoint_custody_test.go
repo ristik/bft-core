@@ -266,6 +266,19 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	require.Error(t, fresh.cm.duties.DutiesComplete(headEpoch, headRound+1000), "a report is an answer only for the committed position it is asked about")
 	require.Error(t, fresh.cm.duties.DutiesComplete(headEpoch+1, headRound), "a report is an answer only for the committed position it is asked about")
 	require.Eventually(t, func() bool { n, _ := log.snapshot(); return n > after }, 20*time.Second, 20*time.Millisecond, "the returning key votes")
+
+	// a held signature is not a lost vote (#1611): while a resume check is pending the custody voter is still the voter of the installed epoch --
+	// the installer's eligibility question (MayResumeInInstalledEpoch) -- and only its permission to sign now is refused
+	fresh.cm.StartResumeCheck(func(ResumeEvidence) bool { return false })
+	member, memberErr := fresh.cm.IsMemberOfInstalledEpoch()
+	require.NoError(t, memberErr, "the hold is not an unreadable roster")
+	require.True(t, member, "the custody incumbent is a voter of the installed epoch while it is held")
+	require.ErrorIs(t, fresh.cm.voting.admitSigning(fresh.cm.InstalledRootEpoch()), ErrResumeUnchecked, "and it signs nothing while held")
+	_, readinessErr := fresh.cm.voting.admitReadiness()
+	require.ErrorIs(t, readinessErr, ErrResumeUnchecked)
+	fresh.cm.resume.Load().done.Store(true)
+	require.NotErrorIs(t, fresh.cm.voting.admitSigning(fresh.cm.InstalledRootEpoch()), ErrResumeUnchecked)
+
 	gone := c.roots[2]
 	gone.stop()
 	gone.stop = nil

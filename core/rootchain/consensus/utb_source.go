@@ -234,7 +234,9 @@ func (x *ConsensusManager) handoffEndorsement(record handoffstate.OrderedHandoff
 		return nil, nil, handoff.ErrNotEndorsed
 	}
 	if err := handoff.VerifyEndorsement(endorsement, record, commit.LedgerCommitInfo.Hash, tb, cfg); err != nil { // the next certificate of the suffix replaces it
-		return nil, nil, errors.Join(handoff.ErrNotEndorsed, err)
+		// a retained certificate that is present and does not verify is this root's own fault, not the absence of an endorsement: it is terminal,
+		// and the epoch is not fetched from anywhere else (#1611)
+		return nil, nil, errors.Join(ErrQ3CertificateInvalid, err)
 	}
 	return handoff.StrictCertificate(commit, tb, cfg), endorsement, nil
 }

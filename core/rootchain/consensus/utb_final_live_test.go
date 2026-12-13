@@ -339,7 +339,8 @@ func (unreadableEndorsement) HandoffEndorsement(uint64) ([]byte, error) {
 }
 
 // A voter whose own endorsement certificate cannot be read is not a voter that lacks one: its store is at fault, so its start does not go on in the old
-// epoch, it waits for a peer's package and then stops. An absent one still lets it go on, and so does one that is read and does not verify.
+// epoch, it waits for a peer's package and then stops. An absent one still lets it go on. One that is read and does not verify is its own fault too,
+// and is terminal (ErrQ3CertificateInvalid, #1611: see TestAnUnusableStoredEndorsementIsReplaced).
 func TestAnUnreadableEndorsementIsNotAMissingOne(t *testing.T) {
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
