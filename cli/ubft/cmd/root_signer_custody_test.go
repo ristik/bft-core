@@ -102,7 +102,10 @@ func newCustodyHomeIn(t *testing.T, home string, keys *KeyConf, g custodyGen, o 
 	require.NoError(t, err)
 	switch o.kind {
 	case homeFollower:
-		require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
+		// started from the generation's genesis entry: an entry of the history the home's custody is bound to
+		entryID, err := parseCustodyHash("utb-genesis-id", g.id)
+		require.NoError(t, err)
+		require.NoError(t, db.MarkCheckpointFollower(entryID))
 	case homeIncumbent:
 		if !o.fresh {
 			require.NoError(t, db.SetHighestQcRound(1, 5))
@@ -605,3 +608,47 @@ func TestAuthoritativeStore(t *testing.T) {
 
 // errOf is the error of a record call, for an assertion about the error alone.
 func errOf(_ []byte, err error) error { return err }
+
+// A custody home exports its journal only with its own root store held (#1611 round 4): the checkpoint-started store of the generation its custody is
+// bound to, whose conflict record is the one that can fence the key. A store that is not found -- moved away, or a --root-db left out -- one of
+// another generation, or an ordinary root store is refused before anything is transferred.
+func TestSignerCustodyJournalExportNeedsItsOwnRootStore(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	pkg := filepath.Join(t.TempDir(), "pkg")
+	_, err := export(t, g, old, custodyDest(t, home), pkg)
+	require.NoError(t, err)
+	_, err = custody(t, home, "import", "--utb-genesis-id", g.id, "--package", pkg)
+	require.NoError(t, err)
+
+	dst := custodyDest(t, newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower}))
+	exportWith := func(extra ...string) error {
+		t.Helper()
+		args := []string{"export", "--utb-genesis-id", g.id, "--utb-genesis", g.file, "--to", dst, "--out", filepath.Join(t.TempDir(), "out")}
+		_, err := custody(t, home, append(args, extra...)...)
+		return err
+	}
+	holding := func(what string) {
+		t.Helper()
+		status, err := custody(t, home, "status")
+		require.NoError(t, err)
+		require.Equal(t, "holding", custodyReportOf(t, status)["fence"].(map[string]any)["state"], what)
+	}
+
+	rootDB := filepath.Join(home, rootDBFileName)
+	moved := filepath.Join(t.TempDir(), "moved.db")
+	require.NoError(t, os.Rename(rootDB, moved))
+	require.ErrorIs(t, exportWith(), ErrFaultedTransferSource, "no root store where the home names it")
+	holding("a store that is not found refuses the export before anything is transferred")
+
+	other := newCustodyHome(t, keys, newCustodyGen(t, keys), custodyOpts{kind: homeFollower})
+	require.ErrorIs(t, exportWith("--root-db", filepath.Join(other, rootDBFileName)), ErrFaultedTransferSource)
+	holding("a store of another generation is not this home's")
+
+	require.ErrorIs(t, exportWith("--root-db", filepath.Join(old, rootDBFileName)), ErrFaultedTransferSource)
+	holding("an ordinary root store is not a custody home's")
+
+	require.NoError(t, exportWith("--root-db", moved), "its own store, where it is")
+}

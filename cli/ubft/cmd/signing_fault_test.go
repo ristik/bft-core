@@ -583,3 +583,51 @@ func TestAFailedFaultWriteIsLatchedAndRetried(t *testing.T) {
 	require.ErrorIs(t, err, ErrSigningFaultRecord)
 	require.ErrorContains(t, err, "restoring the previous record failed as well")
 }
+
+// The hand-over from a temporary hold to a confirmed conflict is atomic for every reading of the gate (#1611 round 4): a retained-state read that
+// confirms a conflict latches it and then releases its hold, and a reading that read the record before the conflict and the holds after the
+// release would see a clean record and no hold. The transition is driven deterministically between a reading's record read and its check, for
+// a signature and for an installation, with the conflict's write succeeding and failing.
+func TestTheHandOverFromAHoldToAConflictIsAtomic(t *testing.T) {
+	for _, written := range []bool{true, false} {
+		for _, reading := range []string{"signing", "installation"} {
+			t.Run(fmt.Sprintf("%s, written %v", reading, written), func(t *testing.T) {
+				h := newFaultHome(t)
+				gate := newSigningGate(h.open(t))
+				gate.retry = installRetry{first: time.Millisecond, max: 5 * time.Millisecond}
+				var mu sync.Mutex
+				broken := false
+				failFaultSync(t, func() bool { mu.Lock(); defer mu.Unlock(); return broken })
+				gate.Hold(holdRetainedState, "not read yet")
+				state := &fakeSigningState{key: "02aa", continuity: fmt.Errorf("%w: the retained vote is above the mark", consensus.ErrSigningConflict),
+					epoch: 2, round: 9}
+				var once sync.Once
+				gate.afterRecordRead = func() {
+					once.Do(func() {
+						mu.Lock()
+						broken = !written
+						mu.Unlock()
+						settled, err := settleRetained(discard(), state, gate)
+						require.NoError(t, err)
+						require.True(t, settled)
+					})
+				}
+				var err error
+				if reading == "signing" {
+					err = gate.Refusal(2)
+				} else {
+					err = gate.settled()
+				}
+				require.NotContains(t, gate.Holds(), holdRetainedState, "the transition happened during the reading")
+				require.ErrorIs(t, err, consensus.ErrSigningConflict, "the reading sees the conflict, never the clean record and the empty holds together")
+				require.Equal(t, !written, len(gate.Latched()) == 1)
+
+				mu.Lock()
+				broken = false
+				mu.Unlock()
+				require.Eventually(t, func() bool { return len(gate.Latched()) == 0 }, 5*time.Second, 5*time.Millisecond)
+				require.ErrorIs(t, gate.Refusal(2), consensus.ErrSigningConflict)
+			})
+		}
+	}
+}

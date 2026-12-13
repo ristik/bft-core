@@ -344,10 +344,13 @@ func signerCustodyExportCmd(base *baseFlags) *cobra.Command {
 			}
 			var pkg []byte
 			if signerjournal.IsCustodyHome(f.dir()) {
-				// the key in custody signs through this home's root store as well: a conflict recorded there travels with the key or not at all
-				if err := f.refuseFaultedSourceStore(); err != nil {
+				// the key in custody signs through this home's root store as well: a conflict recorded there travels with the key or not at all.
+				// The store is held open, exclusively, until the package is out: no root can start on it and record a conflict meanwhile.
+				release, err := f.holdCheckpointSource()
+				if err != nil {
 					return err
 				}
+				defer release()
 				binding, err := f.binding()
 				if err != nil {
 					return err
@@ -498,17 +501,53 @@ func (f *signerCustodyFlags) refuseFaultedSource(db signingFaultBinding) error {
 	return nil
 }
 
-// refuseFaultedSourceStore is refuseFaultedSource for a custody home: its root store is opened for the binding when there is one.
-func (f *signerCustodyFlags) refuseFaultedSourceStore() error {
-	if _, err := os.Stat(f.base.PathWithDefault(f.RootDBFile, rootDBFileName)); errors.Is(err, os.ErrNotExist) {
-		return f.refuseFaultedSource(nil)
-	}
+// holdCheckpointSource opens the authoritative root store of a custody home for its journal export and keeps it open -- the database's exclusive
+// lock -- until release (#1611). The store must be there: a custody home signs through its checkpoint-started root store, and an export that does
+// not find it (a --root-db left out, a store moved away) cannot tell whether a conflict is recorded beside it. It must be this home's: a finished
+// checkpoint import of the generation the journal is bound to, whose checkpoint entry is in that generation's pinned history. Its conflict record
+// must hold no uncleared conflict, be readable and be the one the database names.
+func (f *signerCustodyFlags) holdCheckpointSource() (release func(), err error) {
 	db, err := f.openRoot()
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("%w: the custody home's root store: %w", ErrFaultedTransferSource, err)
 	}
-	defer db.Close()
-	return f.refuseFaultedSource(db)
+	defer func() {
+		if err != nil {
+			_ = db.Close()
+		}
+	}()
+	if err := checkpointHome(db); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFaultedTransferSource, err)
+	}
+	entry, err := db.CheckpointFollowerEntry()
+	if err != nil {
+		return nil, err
+	}
+	history, closeHistory, err := f.history()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := historyEntries(history)
+	closeHistory()
+	if err != nil {
+		return nil, err
+	}
+	ofGeneration := false
+	for _, e := range entries {
+		id, idErr := e.EntryID()
+		if idErr != nil {
+			return nil, idErr
+		}
+		ofGeneration = ofGeneration || id == entry
+	}
+	if !ofGeneration {
+		return nil, fmt.Errorf("%w: the root store started from checkpoint entry %x, which is not in the history of generation %s: it is not this home's",
+			ErrFaultedTransferSource, entry, f.UTBGenesisID)
+	}
+	if err := f.refuseFaultedSource(db); err != nil {
+		return nil, err
+	}
+	return func() { _ = db.Close() }, nil
 }
 
 func stripConsensusKeyIfPresent(path string) error {
@@ -661,6 +700,11 @@ func (f *signerCustodyFlags) requireCheckpointHome() error {
 		return err
 	}
 	defer db.Close()
+	return checkpointHome(db)
+}
+
+// checkpointHome checks an open root store is a checkpoint-started store this binary runs: its replay format, and a finished import.
+func checkpointHome(db storage.BoltDB) error {
 	entry, err := db.CheckpointFollowerEntry()
 	if err != nil {
 		return err

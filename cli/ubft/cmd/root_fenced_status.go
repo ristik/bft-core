@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -55,6 +54,12 @@ type signingGate struct {
 	retry installRetry
 	// log is where a latched conflict is reported; nil discards
 	log *slog.Logger
+	// gen counts every change of the holds and latches. A reading of the gate takes the holds and latches at one generation, reads the record,
+	// and is accepted only if the generation is unchanged: a hold that hands over to a confirmed conflict (latch, then release) is never seen as
+	// the earlier clean record and the later empty holds together (#1611 round 4)
+	gen uint64
+	// afterRecordRead, when set, runs between a reading's record read and its generation check: a test drives a concurrent transition there
+	afterRecordRead func()
 }
 
 func newSigningGate(faults *signingFaultLog) *signingGate {
@@ -66,13 +71,17 @@ func (g *signingGate) Hold(name, reason string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.holds[name] = reason
+	g.gen++
 }
 
 // Release takes a temporary hold down.
 func (g *signingGate) Release(name string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.holds, name)
+	if _, ok := g.holds[name]; ok {
+		delete(g.holds, name)
+		g.gen++
+	}
 }
 
 // Holds are the temporary holds that stand now.
@@ -86,13 +95,6 @@ func (g *signingGate) Holds() map[string]string {
 		return nil
 	}
 	return maps.Clone(g.holds)
-}
-
-func (g *signingGate) held(name string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	_, ok := g.holds[name]
-	return ok
 }
 
 // Latched are the confirmed conflicts whose record is not written yet.
@@ -118,6 +120,7 @@ func (g *signingGate) confirm(f rootSigningFault) (rec rootSigningFault, decided
 	}
 	if !latched {
 		g.latched = append(g.latched, f)
+		g.gen++
 	}
 	g.mu.Unlock()
 	if rec, decided, err = g.persist(f); err == nil {
@@ -163,7 +166,11 @@ func (g *signingGate) logger() *slog.Logger {
 func (g *signingGate) unlatch(f rootSigningFault) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	before := len(g.latched)
 	g.latched = slices.DeleteFunc(g.latched, func(l rootSigningFault) bool { return sameConflict(l, f) })
+	if len(g.latched) != before {
+		g.gen++
+	}
 }
 
 // persistLatched retries the latched conflicts until every one is decided or in the record. It never gives up: a latched conflict fences this
@@ -187,51 +194,100 @@ func (g *signingGate) persistLatched(log *slog.Logger) {
 	}
 }
 
-// fault is what fences durably: a latched conflict, a recorded one, or a record that cannot be read.
-func (g *signingGate) fault() error {
-	if g == nil || g.faults == nil {
-		return fmt.Errorf("%w: %w: the signing conflict record is not open", ErrSigningFenced, consensus.ErrSigningUnavailable)
+// gateView is one consistent reading of the gate: the holds and latches of one generation, and the record as it stood after them.
+type gateView struct {
+	holds   map[string]string
+	latched []rootSigningFault
+	active  *rootSigningFault
+	err     error
+}
+
+// view reads the gate consistently. The holds and latches are taken under the gate's lock, the record is read, and the reading is accepted only if
+// no hold or latch changed meanwhile; otherwise it is taken again. Every confirmed conflict is latched before the hold it ends is released and
+// before it is written, so an accepted reading that shows no latch and no hold also read a record that holds every conflict confirmed by then.
+func (g *signingGate) view() gateView {
+	for {
+		g.mu.Lock()
+		gen := g.gen
+		v := gateView{holds: maps.Clone(g.holds), latched: slices.Clone(g.latched)}
+		g.mu.Unlock()
+		if len(v.latched) > 0 {
+			return v // fenced whatever the record says
+		}
+		v.active, v.err = g.faults.Active()
+		if g.afterRecordRead != nil {
+			g.afterRecordRead()
+		}
+		g.mu.Lock()
+		same := g.gen == gen
+		g.mu.Unlock()
+		if same {
+			return v
+		}
 	}
-	if latched := g.Latched(); len(latched) > 0 {
+}
+
+// fault is the durable part of a reading: a latched conflict, a recorded one, or a record that cannot be read.
+func (v gateView) fault() error {
+	if len(v.latched) > 0 {
 		return fmt.Errorf("%w: %w: a confirmed conflict at epoch %d round %d is not written to the record yet (%s)", ErrSigningFenced,
-			consensus.ErrSigningConflict, latched[0].Epoch, latched[0].Round, latched[0].Evidence)
+			consensus.ErrSigningConflict, v.latched[0].Epoch, v.latched[0].Round, v.latched[0].Evidence)
 	}
-	active, err := g.faults.Active()
-	if err != nil {
-		return fmt.Errorf("%w: %w: %v", ErrSigningFenced, consensus.ErrSigningUnavailable, err)
+	if v.err != nil {
+		return fmt.Errorf("%w: %w: %v", ErrSigningFenced, consensus.ErrSigningUnavailable, v.err)
 	}
-	if active != nil {
+	if v.active != nil {
 		return fmt.Errorf("%w: %w: conflict %s found for epoch %d round %d (%s)", ErrSigningFenced, consensus.ErrSigningConflict,
-			active.ID, active.Epoch, active.Round, active.Evidence)
+			v.active.ID, v.active.Epoch, v.active.Round, v.active.Evidence)
 	}
 	return nil
 }
 
-// Refusal is the reading asked before every signature: a confirmed conflict refuses it (latched or recorded), a record that cannot be read refuses
-// it (a root that cannot tell must not sign), and so does every temporary hold. The record answers from its memory of the last read unless the
-// file changed, so a signature costs a stat.
-func (g *signingGate) Refusal(uint64) error {
-	if err := g.fault(); err != nil {
+func (g *signingGate) open() error {
+	if g == nil || g.faults == nil {
+		return fmt.Errorf("%w: %w: the signing conflict record is not open", ErrSigningFenced, consensus.ErrSigningUnavailable)
+	}
+	return nil
+}
+
+// fault is what fences durably: a latched conflict, a recorded one, or a record that cannot be read.
+func (g *signingGate) fault() error {
+	if err := g.open(); err != nil {
 		return err
 	}
-	if holds := g.Holds(); len(holds) > 0 {
-		names := make([]string, 0, len(holds))
-		for name := range holds {
-			names = append(names, name)
-		}
-		sort.Strings(names)
+	return g.view().fault()
+}
+
+// Refusal is the reading asked before every signature: a confirmed conflict refuses it (latched or recorded), a record that cannot be read refuses
+// it (a root that cannot tell must not sign), and so does every temporary hold -- all of one consistent reading (view). The record answers from its
+// memory of the last read unless the file changed, so a signature costs a stat.
+func (g *signingGate) Refusal(uint64) error {
+	if err := g.open(); err != nil {
+		return err
+	}
+	v := g.view()
+	if err := v.fault(); err != nil {
+		return err
+	}
+	if len(v.holds) > 0 {
+		names := slices.Sorted(maps.Keys(v.holds))
 		return fmt.Errorf("%w: %w: %v", ErrSigningHeld, consensus.ErrSigningUnavailable, names)
 	}
 	return nil
 }
 
-// settled is what an installation needs before it replaces the state a comparison reads (#1611): no conflict (latched, recorded or unreadable), and
-// this root's own retained state read. A pending peer comparison does not stop an installation: the resume check follows it to the installed epoch.
+// settled is what an installation or a journal recovery needs before it replaces the state a comparison reads (#1611): no conflict (latched,
+// recorded or unreadable), and this root's own retained state read, in one consistent reading. A pending peer comparison does not stop an
+// installation: the resume check follows it to the installed epoch.
 func (g *signingGate) settled() error {
-	if err := g.fault(); err != nil {
+	if err := g.open(); err != nil {
 		return err
 	}
-	if g.held(holdRetainedState) {
+	v := g.view()
+	if err := v.fault(); err != nil {
+		return err
+	}
+	if _, held := v.holds[holdRetainedState]; held {
 		return fmt.Errorf("%w: %w: this root's retained signing state has not been read yet", ErrSigningHeld, consensus.ErrSigningUnavailable)
 	}
 	return nil

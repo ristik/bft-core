@@ -775,7 +775,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		return err
 	}
 	if q3rt != nil {
-		if err = attachRootQ3(ctx, q3rt, cm, flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName)); err != nil {
+		// #1611: recovery can finish a pending installation, which replaces the anchor and the signing marks this root's retained state is read
+		// from; it waits until that read has settled, whatever a peer says
+		if err = settledBeforeRecovery(ctx, log, gate, cm.SigningKey(), func() error {
+			return attachRootQ3(ctx, q3rt, cm, flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName))
+		}); err != nil {
 			return err
 		}
 		if checkpointFollower && (q3rt.ActiveEpoch() < 2 || q3rt.ActiveEpoch() != cm.InstalledRootEpoch()) {

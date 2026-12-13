@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -406,7 +407,7 @@ func TestTheStartArmsItsHoldsBeforeAnythingSigns(t *testing.T) {
 	// manager and the VR handoff hold it, whatever the --signing-durability and --boundary-durability flags say
 	order := []string{"OpenRootBoltStorageWithDurability", "openSigningFaultLog", "newSigningGate", "Hold(holdRetainedState)", "armInstallHold",
 		"signer", "wrapRootNet", "WithSigningRefusal", "NewConsensusManager", "checkRetainedAtStart", "enableVRServices", "enableVRHandoffInVRMode",
-		"BootstrapConnect", "attachRootQ3", "installQ3Epochs"}
+		"BootstrapConnect", "settledBeforeRecovery", "attachRootQ3", "installQ3Epochs"}
 	for i, name := range order {
 		require.Contains(t, first, name, "rootNodeRun calls %s", name)
 		if i > 0 {
@@ -479,4 +480,45 @@ func TestNothingIsInstalledBeforeTheRetainedStateIsRead(t *testing.T) {
 	require.NoError(t, refuseContradictingActivation(&fakeSigningState{key: "02aa"}, gate, q3activeBundleWithCertificate(2, 41)))
 	require.NoError(t, installQ3EpochsInto(context.Background(), discard(), nil, nil, target, own, 2, installRetry{}, true, gate))
 	require.Equal(t, []uint64{2}, target.installedEpochs())
+}
+
+// An unfinished install journal is not recovered before this root's retained signing state has been read (#1611 round 4): recovery could complete a
+// pending installation and replace the anchor and the marks the read checks. A read that is delayed holds the recovery back without any peer; one
+// that confirms a conflict keeps it back until an operator clears it.
+func TestJournalRecoveryWaitsForTheRetainedRead(t *testing.T) {
+	defer restoreFaultPoll(t)()
+	gate := newSigningGate(newFaultHome(t).open(t))
+	gate.Hold(holdRetainedState, "not read yet")
+	state := &fakeSigningState{key: "02aa", continuity: consensus.ErrSigningUnavailable}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.NoError(t, checkRetainedAtStart(ctx, discard(), state, gate), "the start goes on while the read is retried")
+	var recovered atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		done <- settledBeforeRecovery(ctx, discard(), gate, "02aa", func() error {
+			require.NotContains(t, gate.Holds(), holdRetainedState, "the retained state was read before the recovery")
+			recovered.Store(true)
+			return nil
+		})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	require.False(t, recovered.Load(), "the unfinished journal waits for the delayed read")
+	state.setContinuity(nil)
+	require.NoError(t, <-done)
+	require.True(t, recovered.Load())
+
+	// a read that confirms a conflict keeps the recovery back
+	gate = newSigningGate(newFaultHome(t).open(t))
+	gate.Hold(holdRetainedState, "not read yet")
+	conflicting := &fakeSigningState{key: "02aa", continuity: fmt.Errorf("%w: the retained vote is above the mark", consensus.ErrSigningConflict), epoch: 2, round: 9}
+	settled, err := settleRetained(discard(), conflicting, gate)
+	require.NoError(t, err)
+	require.True(t, settled)
+	short, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer stop()
+	require.ErrorIs(t, settledBeforeRecovery(short, discard(), gate, "02aa", func() error {
+		t.Fatal("a conflicting state is not recovered over")
+		return nil
+	}), context.DeadlineExceeded)
 }

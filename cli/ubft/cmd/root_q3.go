@@ -52,6 +52,16 @@ func attachRootQ3(ctx context.Context, rt *q3active.Runtime, cm *consensus.Conse
 	return nil
 }
 
+// settledBeforeRecovery runs the install journal's recovery only once this root's own retained signing state has been read and no conflict stands
+// (#1611): a recovery that completes a pending installation installs a new anchor, which resets the signing marks and drops the kept vote, so a
+// read retried after it would check another state than the one this root signed from. The wait is local: no peer is needed for it.
+func settledBeforeRecovery(ctx context.Context, log *slog.Logger, gate *signingGate, key string, recover func() error) error {
+	if err := gate.awaitSettled(ctx, log, key); err != nil {
+		return err
+	}
+	return recover()
+}
+
 // storedPackageAdvice adds to the refusal of a stored activation package the file it is in and where the handbook says what to do: that depends on the
 // role and on where the node's signing key is. Every other error stays as it is.
 func storedPackageAdvice(err error, journal string) error {
