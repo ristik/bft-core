@@ -270,6 +270,21 @@ func TestBlockTree_InsertQc(t *testing.T) {
 		require.ErrorContains(t, tree.InsertQc(&drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 12}}), "does not certify")
 	})
 
+	t.Run("persisting the QC fails", func(t *testing.T) {
+		db, highBefore := tree.blocksDB, tree.HighQc()
+		t.Cleanup(func() { tree.blocksDB = db })
+		qc := exact()
+		writeErr := errors.New("storage failure")
+		tree.blocksDB = mockPersistentStore{writeBlock: func(block *ExecutedBlock, root bool) error {
+			require.Same(t, qc, block.Qc)
+			return writeErr
+		}}
+		require.ErrorIs(t, tree.InsertQc(qc), writeErr)
+		require.Nil(t, b.Qc)
+		require.Same(t, highBefore, tree.HighQc())
+		require.Nil(t, tree.statusHighQC.Load())
+	})
+
 	t.Run("exact match", func(t *testing.T) {
 		qc := exact()
 		require.NoError(t, tree.InsertQc(qc))
@@ -532,10 +547,10 @@ func Test_BlockTree_Add(t *testing.T) {
 		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.NoError(t, err)
 		require.ErrorIs(t, bt.Add(&block2), expErr)
-		// persisting is the last op so the block is in the memory tree!
 		b, err := bt.FindBlock(block2.GetRound())
-		require.NoError(t, err)
-		require.Equal(t, &block2, b)
+		require.ErrorContains(t, err, "block for round 6 not found")
+		require.Nil(t, b)
+		require.Len(t, bt.allUncommittedNodes(), 1)
 	})
 
 	t.Run("success", func(t *testing.T) {

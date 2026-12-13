@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/binary"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"go.etcd.io/bbolt"
 )
 
 // These fixtures exercise failure classification, not certificate authentication.
@@ -109,7 +111,7 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 		candidate := child.data
 		qc.VoteInfo.Version = 1
 		qc.LedgerCommitInfo.Version = 1
-		store := &pausedRecordBoundary{BoltDB: db, entered: make(chan struct{}), release: make(chan struct{})}
+		store := &pausedTreePersistence{BoltDB: db, entered: make(chan struct{}), release: make(chan struct{})}
 		bt.blocksDB = store
 		release := sync.OnceFunc(func() { close(store.release) })
 		done := make(chan error, 1)
@@ -155,13 +157,119 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 	})
 }
 
-type pausedRecordBoundary struct {
+func TestAnchorWindowBlockWritesLeaveReadersOnPublishedState(t *testing.T) {
+	for _, operation := range []string{"Add", "InsertQc"} {
+		t.Run(operation, func(t *testing.T) {
+			db, err := OpenRootBoltStorageWithDurability(filepath.Join(t.TempDir(), "root.db"), RootDurability{})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			genesisID, stateRoot := [32]byte{1}, [32]byte{2}
+			anchor := &rctypes.EpochAnchor{GenesisID: genesisID[:], StateRoot: stateRoot[:], Epoch: 2, Slot: 14}
+			root := cacheBlock(anchor.Slot)
+			root.BlockData.Epoch, root.BlockData.Anchor, root.CommitQc = anchor.Epoch, anchor, nil
+			require.NoError(t, db.InstallEpochAnchorRoot(root, anchor, nil))
+			bt := newBlockTree(root, db)
+
+			child := cacheBlock(15)
+			child.BlockData.Epoch, child.BlockData.Anchor, child.CommitQc = anchor.Epoch, anchor, nil
+			qc := &rctypes.QuorumCert{
+				VoteInfo:         &rctypes.RoundInfo{Version: 1, Epoch: anchor.Epoch, RoundNumber: 15, ParentRoundNumber: anchor.Slot},
+				LedgerCommitInfo: &types.UnicitySeal{Version: 1, Epoch: anchor.Epoch},
+			}
+			write := func() error { return bt.Add(child) }
+			if operation == "InsertQc" {
+				require.NoError(t, bt.Add(child))
+				write = func() error { return bt.InsertQc(qc) }
+			}
+
+			store := &pausedTreePersistence{BoltDB: db, entered: make(chan struct{}), release: make(chan struct{})}
+			bt.blocksDB = store
+			release := sync.OnceFunc(func() { close(store.release) })
+			done := make(chan struct{})
+			var writeErr error
+			go func() {
+				defer close(done)
+				writeErr = write()
+			}()
+			wait := func() {
+				t.Helper()
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second):
+					t.Fatal("tree write did not exit after releasing persistence")
+				}
+			}
+			t.Cleanup(func() {
+				release()
+				wait()
+			})
+			select {
+			case <-store.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("tree write did not enter persistence")
+			}
+
+			type treeRead struct {
+				block *ExecutedBlock
+				qcs   []*rctypes.QuorumCert
+			}
+			read := make(chan treeRead, 1)
+			go func() {
+				block, _ := bt.FindBlock(child.GetRound())
+				read <- treeRead{block, bt.RetainedQCs()}
+			}()
+			select {
+			case got := <-read:
+				if operation == "InsertQc" {
+					require.Same(t, child, got.block)
+				} else {
+					require.Nil(t, got.block, "a pending proposal is not yet visible")
+				}
+				require.Empty(t, got.qcs, "a pending QC is not yet visible")
+			case <-time.After(10 * time.Second):
+				t.Fatal("boundary persistence blocked a tree reader")
+			}
+
+			release()
+			wait()
+			require.NoError(t, writeErr)
+			got, err := bt.FindBlock(child.GetRound())
+			require.NoError(t, err)
+			require.Same(t, child, got)
+			if operation == "InsertQc" {
+				require.Same(t, qc, got.Qc)
+				require.Same(t, qc, bt.HighQc())
+			}
+			require.NoError(t, db.boundary.View(func(tx *bbolt.Tx) error {
+				var durable ExecutedBlock
+				key := binary.BigEndian.AppendUint64(nil, child.GetRound())
+				if err := types.Cbor.Unmarshal(tx.Bucket(bucketBlocks).Get(key), &durable); err != nil {
+					return err
+				}
+				require.Equal(t, child.GetRound(), durable.GetRound())
+				require.Equal(t, child.Qc, durable.Qc)
+				return nil
+			}))
+		})
+	}
+}
+
+type pausedTreePersistence struct {
 	BoltDB
 	entered, release chan struct{}
 }
 
-func (s *pausedRecordBoundary) CommitBlock(block *ExecutedBlock, records []rootrecords.Record, cut *CutEntry, obs []ObservationInput) error {
+func (s *pausedTreePersistence) pause() {
 	close(s.entered)
 	<-s.release
+}
+
+func (s *pausedTreePersistence) CommitBlock(block *ExecutedBlock, records []rootrecords.Record, cut *CutEntry, obs []ObservationInput) error {
+	s.pause()
 	return s.BoltDB.CommitBlock(block, records, cut, obs)
+}
+
+func (s *pausedTreePersistence) WriteBlock(block *ExecutedBlock, root bool) error {
+	s.pause()
+	return s.BoltDB.WriteBlock(block, root)
 }

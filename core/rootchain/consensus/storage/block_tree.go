@@ -294,14 +294,15 @@ func (bt *BlockTree) InsertQc(qc *abdrc.QuorumCert) error {
 		return fmt.Errorf("qc does not certify the local block of round %d: %w", qc.GetRound(), err)
 	}
 
-	bt.m.Lock()
-	defer bt.m.Unlock()
-
-	b.Qc = qc
-	// persist changes
-	if err = bt.blocksDB.WriteBlock(b, false); err != nil {
+	// Keep the live block and high QC readable while the staged block persists.
+	staged := *b
+	staged.Qc = qc
+	if err = bt.blocksDB.WriteBlock(&staged, false); err != nil {
 		return fmt.Errorf("failed to persist block for round %d: %w", b.BlockData.Round, err)
 	}
+	bt.m.Lock()
+	defer bt.m.Unlock()
+	b.Qc = qc
 	bt.highQc = qc
 	bt.statusHighQC.Store(qc)
 	return nil
@@ -335,24 +336,30 @@ func (bt *BlockTree) HighQc() *abdrc.QuorumCert {
 func (bt *BlockTree) Add(block *ExecutedBlock) error {
 	bt.writes.Lock()
 	defer bt.writes.Unlock()
-	bt.m.Lock()
-	defer bt.m.Unlock()
+	round, parentRound := block.GetRound(), block.GetParentRound()
+	bt.m.RLock()
+	_, exists := bt.roundToNode[round]
+	parent, found := bt.roundToNode[parentRound]
+	bt.m.RUnlock()
 	// every round can exist only once
 	// reject a block if this round has already been added
-	if _, found := bt.roundToNode[block.GetRound()]; found {
-		return fmt.Errorf("block for round %d already exists", block.BlockData.Round)
+	if exists {
+		return fmt.Errorf("block for round %d already exists", round)
 	}
 	// if parent round does not exist then reject, parent must be recovered
-	parent, found := bt.roundToNode[block.GetParentRound()]
 	if !found {
-		return fmt.Errorf("cannot add block for round %d, parent block %d not found", block.GetRound(), block.GetParentRound())
+		return fmt.Errorf("cannot add block for round %d, parent block %d not found", round, parentRound)
 	}
-	// append block and add a child to parent
+	if err := bt.blocksDB.WriteBlock(block, false); err != nil {
+		return err
+	}
+
+	bt.m.Lock()
+	defer bt.m.Unlock()
 	n := newNode(block)
 	parent.addChild(n)
-	bt.roundToNode[block.GetRound()] = n
-	// persist block
-	return bt.blocksDB.WriteBlock(n.data, false)
+	bt.roundToNode[round] = n
+	return nil
 }
 
 // findPathToRoot finds bath from node with round to root node

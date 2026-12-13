@@ -342,10 +342,10 @@ func TestRootChainRetainsAnchorStartupBlocksAcrossCacheLoss(t *testing.T) {
 	require.NoError(t, db.WriteBlock(first, false))
 	require.NoError(t, db.WriteBlock(second, false))
 
-	rebuild := func(want ...uint64) []*ExecutedBlock {
+	rebuild := func(t *testing.T, damage func(*testing.T), want ...uint64) []*ExecutedBlock {
 		t.Helper()
 		require.NoError(t, db.Close())
-		require.NoError(t, os.Remove(chainPath(path)))
+		damage(t)
 		reopened, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
 		require.NoError(t, err)
 		db = reopened
@@ -357,15 +357,63 @@ func TestRootChainRetainsAnchorStartupBlocksAcrossCacheLoss(t *testing.T) {
 		}
 		return blocks
 	}
+	removeFile := func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, os.Remove(chainPath(path)))
+	}
 
-	blocks := rebuild(16, 15, 14)
+	childKey := binary.BigEndian.AppendUint64(nil, second.GetRound())
+	durableChild, err := types.Cbor.Marshal(second)
+	require.NoError(t, err)
+	// A clean replica that lost or changed a retained block must not
+	// overwrite the durable window when startup projects it back.
+	partialLoss := func(t *testing.T, want ...uint64) {
+		for _, test := range []struct {
+			name string
+			edit func(*bbolt.Bucket, []byte) error
+		}{
+			{"missing child", (*bbolt.Bucket).Delete},
+			{"changed child", func(blocks *bbolt.Bucket, key []byte) error {
+				changed := *second
+				changed.Qc = makeQC(16, 15)
+				changed.Qc.VoteInfo.Timestamp++
+				raw, err := types.Cbor.Marshal(&changed)
+				if err != nil {
+					return err
+				}
+				return blocks.Put(key, raw)
+			}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				blocks := rebuild(t, func(t *testing.T) {
+					replica, err := bbolt.Open(chainPath(path), 0600, nil)
+					require.NoError(t, err)
+					err = replica.Update(func(tx *bbolt.Tx) error {
+						return test.edit(tx.Bucket(bucketBlocks), childKey)
+					})
+					require.NoError(t, replica.Close())
+					require.NoError(t, err)
+				}, want...)
+				require.Equal(t, second.Qc, blocks[0].Qc, "the independently retained child survives reopening")
+				require.NoError(t, db.boundary.View(func(tx *bbolt.Tx) error {
+					require.Equal(t, durableChild, tx.Bucket(bucketBlocks).Get(childKey), "the durable window keeps the child")
+					return nil
+				}))
+			})
+		}
+	}
+
+	blocks := rebuild(t, removeFile, 16, 15, 14)
 	require.Equal(t, second.Qc, blocks[0].Qc, "the validator still holds the certified child of its first successor")
+	t.Run("anchor head", func(t *testing.T) { partialLoss(t, 16, 15, 14) })
 	first.CommitQc = second.Qc
 	require.NoError(t, db.CommitBlock(first, nil, nil, nil))
+	t.Run("first successor head", func(t *testing.T) { partialLoss(t, 16, 15) })
+
 	third := makeBlock(17, second.Qc)
 	third.Qc = makeQC(17, 16)
 	require.NoError(t, db.WriteBlock(third, false))
-	blocks = rebuild(17, 16, 15)
+	blocks = rebuild(t, removeFile, 17, 16, 15)
 	require.Equal(t, first.CommitQc, blocks[2].CommitQc)
 	require.Equal(t, third.Qc, blocks[0].Qc)
 
@@ -374,5 +422,5 @@ func TestRootChainRetainsAnchorStartupBlocksAcrossCacheLoss(t *testing.T) {
 	second.CommitQc = third.Qc
 	require.NoError(t, db.CommitBlock(second, nil, nil, nil))
 	require.NoError(t, db.WriteBlock(makeBlock(18, third.Qc), false))
-	rebuild(16)
+	rebuild(t, removeFile, 16)
 }
