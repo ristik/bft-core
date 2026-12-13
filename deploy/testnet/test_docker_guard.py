@@ -497,7 +497,33 @@ sys.exit(0)
         return dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
 
     def calls_made(self):
-        return [json.loads(line) for line in self.calls.read_text().splitlines()]
+        """The stub appends one whole line per call; a line that is still being written is the next read's, not a parse error."""
+        calls = []
+        for line in self.calls.read_text().splitlines():
+            try:
+                calls.append(json.loads(line))
+            except ValueError:
+                continue
+        return calls
+
+    def wait_for_call(self, predicate, timeout=30.0):
+        """Wait until the stub has recorded a call that matches, instead of sleeping a guessed interval (review round 7, non-blocking)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for call in self.calls_made():
+                if predicate(call):
+                    return call
+            time.sleep(0.02)
+        self.fail(f'no matching docker call within {timeout:.0f} s: {self.calls_made()}')
+
+    @staticmethod
+    def wait_until(predicate, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.02)
+        return predicate()
 
     def removals(self):
         """The docker removals that actually ran, by the id the stub gave the object."""
@@ -559,10 +585,12 @@ sys.exit(0)
         # round 5, P1: the token was re-read after validation, so a teardown could remove a newer run's objects or signal its exporters
         self.assertEqual(0, self.up(CLAIM_ID='lane-1-aaaa1111').returncode)
         teardown = subprocess.Popen(['bash', 'scripts/ci/mongo-up.sh', 'down', str(self.log)], cwd=REPO,
-                                    env=dict(self.env, CLAIM_ID='lane-1-aaaa1111', STUB_SLOW_LOGS='1.5'),
+                                    env=dict(self.env, CLAIM_ID='lane-1-aaaa1111', STUB_SLOW_LOGS='3'),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            time.sleep(0.5)   # the teardown validated and is inside its object operations
+            # the teardown has validated the claim and is inside its object operations: it asks for the container's logs first, and the stub
+            # holds that call open (STUB_SLOW_LOGS), so this is where a restart would find the lock taken -- a sleep would be a guess
+            self.wait_for_call(lambda c: c[:1] == ['logs'])
             restart = self.up(CLAIM_ID='lane-2-bbbb2222')   # a new run starting on the same directory
             out, err = teardown.communicate(timeout=60)
         finally:
@@ -648,50 +676,104 @@ sys.exit(0)
         self.assertEqual(2, self.helper_mon(mon, 'act', CLAIM_ID='2000-1-bbbb2222').returncode)
         self.assertEqual(0, self.helper_mon(mon, 'act', CLAIM_ID='1000-1-aaaa1111').returncode)
 
+    # A stand-in for `ubft validator exporter`: the launcher's readiness loop needs the process it started (by command line and working directory)
+    # and a /metrics answer on the port it was given, and the exporter has to outlive the launcher that started it.
+    EXPORTER_STUB = r'''#!/usr/bin/env bash
+set -euo pipefail
+listen=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --listen) listen=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+python3 - "${listen##*:}" <<'SERVE' &
+import http.server, socketserver, sys
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Length', '7')
+        self.end_headers()
+        self.wfile.write(b'metrics')
+    def log_message(self, *args):
+        pass
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+with Server(('127.0.0.1', int(sys.argv[1])), Handler) as server:
+    server.serve_forever()
+SERVE
+child=$!
+trap 'kill "$child" 2>/dev/null || true' EXIT TERM INT
+wait "$child"
+'''
+
+    def monitoring_checkout(self):
+        """A checkout whose `build/ubft` is the stand-in exporter above: the tests drive the launcher's own `start_exporter`, so a later change that
+        starts an exporter without `claim_spawn` (round 6, P2) is caught here instead of passing a direct `claim_spawn` call (review round 7)."""
+        tree = pathlib.Path(self.tmp.name) / 'checkout'
+        (tree / 'build').mkdir(parents=True)
+        for name in ('helper.sh', 'scripts', 'deploy'):
+            (tree / name).symlink_to(REPO / name)
+        stub = tree / 'build' / 'ubft'
+        stub.write_text(self.EXPORTER_STUB)
+        stub.chmod(0o755)
+        return tree
+
+    def start_monitoring_exporter(self, tree, mon, slot):
+        return subprocess.run(['bash', '-c', 'source scripts/vt12-monitoring.sh; claim_open "$MON" vt12-monitoring up; '
+                                                f'start_exporter {slot}; echo started'],
+                              cwd=tree, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111',
+                                                 VT12_SOURCE_ONLY='1'),
+                              capture_output=True, text=True, timeout=180)
+
+    def started_exporter(self, mon, slot):
+        """The exporter the launcher recorded, cleaned up with the stub server it started."""
+        pidfile = mon / f'exporter{slot}.pid'
+        self.assertTrue(pidfile.exists(), 'the launcher recorded the exporter it started')
+        exporter = int(pidfile.read_text())
+        self.addCleanup(lambda: (os.kill(exporter, 9) if _alive(exporter) else None))
+        return exporter
+
     def test_a_matching_stop_reaches_the_exporters_while_they_run(self):
         # round 6, P2: the exporters inherited the claim's lock, so a matching `stop` could not take it until they exited
         mon = pathlib.Path(self.tmp.name) / 'mon'
         mon.mkdir()
-        started = subprocess.run(['bash', '-c', 'source scripts/vt12-monitoring.sh; claim_open "$MON" vt12-monitoring up; '
-                                                'claim_spawn sleep 90 >"$MON/exporter1.log" 2>&1 </dev/null & echo $! >"$MON/exporter1.pid"; '
-                                                'echo "started"'],
-                                 cwd=REPO, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111',
-                                                    VT12_SOURCE_ONLY='1'),
-                                 capture_output=True, text=True, timeout=120)
+        tree = self.monitoring_checkout()
+        started = self.start_monitoring_exporter(tree, mon, 7)
         self.assertEqual(0, started.returncode, started.stderr)   # the launcher is gone: its lock must be free
-        exporter = int((mon / 'exporter1.pid').read_text())
-        self.addCleanup(lambda: (os.kill(exporter, 9) if _alive(exporter) else None))
+        exporter = self.started_exporter(mon, 7)
         self.assertTrue(_alive(exporter), 'the stub exporter outlives the launcher')
-        stopped = self.stop_monitoring(mon, '1000-1-aaaa1111')
+        stopped = self.stop_monitoring(mon, '1000-1-aaaa1111', cwd=tree)
         self.assertEqual(0, stopped.returncode, 'the matching stop takes the lock while the exporter still runs: ' + stopped.stderr)
         self.assertIn('removed and the claim', stopped.stdout)
+        self.assertTrue(self.wait_until(lambda: not _alive(exporter)), 'and the exporter it started is stopped')
 
     def test_a_matching_stop_reaches_the_exporters_after_the_launcher_is_killed(self):
         mon = pathlib.Path(self.tmp.name) / 'mon'
         mon.mkdir()
+        tree = self.monitoring_checkout()
         launcher = subprocess.Popen(['bash', '-c', 'source scripts/vt12-monitoring.sh; claim_open "$MON" vt12-monitoring up; '
-                                                    'claim_spawn sleep 90 >"$MON/exporter1.log" 2>&1 </dev/null & echo $! >"$MON/exporter1.pid"; '
-                                                    'exec sleep 90'],   # the launcher itself, holding the lock, until it is killed
-                                    cwd=REPO, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111',
+                                                    'start_exporter 8; exec sleep 90'],   # the launcher itself, holding the lock, until it is killed
+                                    cwd=tree, env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID='1000-1-aaaa1111',
                                                        VT12_SOURCE_ONLY='1'),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            for _ in range(100):
-                if (mon / 'exporter1.pid').exists():
+            for _ in range(200):
+                if (mon / 'exporter8.pid').exists():
                     break
                 time.sleep(0.05)
             launcher.kill(); launcher.communicate()
         finally:
             if launcher.poll() is None:
                 launcher.kill(); launcher.communicate()
-        exporter = int((mon / 'exporter1.pid').read_text())
-        self.addCleanup(lambda: (os.kill(exporter, 9) if _alive(exporter) else None))
+        exporter = self.started_exporter(mon, 8)
         self.assertTrue(_alive(exporter), 'the stub exporter outlives the killed launcher')
-        stopped = self.stop_monitoring(mon, '1000-1-aaaa1111')
-        self.assertEqual(0, stopped.returncode, 'the kernel released the dead launcher\'s lock: ' + stopped.stderr)
+        stopped = self.stop_monitoring(mon, '1000-1-aaaa1111', cwd=tree)
+        self.assertEqual(0, stopped.returncode, "the kernel released the dead launcher's lock: " + stopped.stderr)
+        self.assertTrue(self.wait_until(lambda: not _alive(exporter)), 'and the exporter it started is stopped')
 
-    def stop_monitoring(self, mon, claim):
-        return subprocess.run(['bash', 'scripts/vt12-monitoring.sh', 'stop'], cwd=REPO,
+    def stop_monitoring(self, mon, claim, cwd=None):
+        return subprocess.run(['bash', 'scripts/vt12-monitoring.sh', 'stop'], cwd=cwd or REPO,
                               env=dict(self.env, MON_DIR=str(mon), MON_NAME='tn-guard-mon', CLAIM_ID=claim,
                                        CLAIM_LOCK_WAIT_SECONDS='5'),
                               capture_output=True, text=True, timeout=120)

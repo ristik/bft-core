@@ -2,11 +2,11 @@ package b1projection_test
 
 import (
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/registry/projection/entries"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/entries"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -40,14 +40,22 @@ func TestB1EntriesFromIsConstantInTheLengthOfThePermanentHistory(t *testing.T) {
 				require.Len(t, all, n)
 				require.Equal(t, all[n-suffix:], got)
 			}
-			allocs[n] = testing.AllocsPerRun(20, func() {
+			project := func() {
 				if _, err := b1projection.EntriesFrom(h, origin, from, 0); err != nil {
 					t.Fatal(err)
 				}
-			})
+			}
+			// The race detector randomly discards buffers returned to the CBOR encoder's sync.Pool.
+			// Take the lowest of several warmed single calls to measure allocations with buffer reuse.
+			const allocationSamples = 32
+			floor := testing.AllocsPerRun(1, project)
+			for range allocationSamples - 1 {
+				floor = min(floor, testing.AllocsPerRun(1, project))
+			}
+			allocs[n] = floor
 		})
 	}
-	// the cost does not grow with the history: the allocation count is the same at every size
+	// Allocations on the pooled path are identical at every history size.
 	require.Equal(t, allocs[7], allocs[60])
 	require.Equal(t, allocs[7], allocs[4000])
 
