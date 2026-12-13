@@ -183,11 +183,11 @@ func TestRegistryPrepareSurvivesLeaderRestartWithFreshKSupportAndNoWitnessRPC(t 
 	require.NoError(t, err)
 	require.True(t, ok)
 	q.Candidate, q.Witness = c.PreparedStage.Certificate.Assembly.Candidate, c.PreparedStage.Witness
-	cold := *f.intents
-	cold.Outputs, cold.Fetch = NewOutputs(), func([32]byte, [32]byte) (*vrhandoff.Output, error) {
-		t.Fatal("the restarted collector must derive from the retained proof")
-		return nil, nil
-	}
+	cold := &Intents{Deployment: f.intents.Deployment, Pins: f.intents.Pins, Config: f.intents.Config,
+		Sources: f.intents.Sources, Outputs: NewOutputs(), Fetch: func([32]byte, [32]byte) (*vrhandoff.Output, error) {
+			t.Fatal("the restarted collector must derive from the retained proof")
+			return nil, nil
+		}}
 	c.Derived, c.Derivable, err = cold.Derive(q)
 	require.NoError(t, err)
 	require.True(t, c.Derivable)

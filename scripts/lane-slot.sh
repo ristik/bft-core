@@ -5,10 +5,11 @@
 #        pick the lowest free slot (or N), write the lock, print "SLOT TOKEN". The claim token is generated (uuid) unless --token gives one; it is unique across all locks.
 #        Exits 75 if an explicitly requested slot is occupied. Refuses slots 1..3 when listeners for the profile fall in the host's ephemeral port range and are not reserved. Profiles:
 #        paired-default (default: the paired devnet with its section-3 negative clients), f6b, f6c, seed, f8, testnet-package (the docker package at --port-offset 1000*N). Slot 0 keeps its historical ports and is not refused: it is covered by the bind preflight.
+#   scripts/lane-slot.sh claim-id            mint a claim id for a launcher that starts and stops MongoDB (CLAIM_ID on both calls)
 #   scripts/lane-slot.sh release [N] --token T [--owner NAME] [--force]   remove the lock of the claim with token T, owned by NAME (default $LANE_OWNER, else $USER); --force skips both checks. N defaults to $LANE_SLOT, else the slot the token names
 #   scripts/lane-slot.sh status                                           every slot: free, or its lock; a lock whose tmux session is gone is flagged
 #   scripts/lane-slot.sh ports [N]                                        "name port" of every port of slot N
-#   scripts/lane-slot.sh mongo up|down [LOG_DIR]                          the slot's MongoDB replica set (LANE_SLOT=N), for lanes with the aggregator
+#   scripts/lane-slot.sh mongo up|down|forget [LOG_DIR]                   the slot's MongoDB replica set (LANE_SLOT=N), for lanes with the aggregator; ownership is the run's claim (CLAIM_ID)
 #   scripts/lane-slot.sh selftest                                         ports, literals, lock protocol, process scoping
 # Every acquire, release and status runs under one host-wide flock(1) on $LANE_LOCK_DIR/.lanes.lock (the kernel drops it when the holder dies: nothing to clean up).
 # Launcher (same owner and token on acquire and release; an aborting acquire; the lane runs as a child, a TERM/INT/HUP of the launcher is forwarded to it and waited
@@ -122,8 +123,13 @@ case "$cmd" in
       else echo "slot $s: free"; fi
     done ;;
   ports) LANE_SLOT=${1:-${LANE_SLOT:-0}}; source "$here/lib/lane-slot.sh"; lane_slot_ports "$LANE_SLOT" | awk '{print $1, $2}' ;;
-  mongo) [ "${1:-}" = up ] || [ "${1:-}" = down ] || { echo "usage: $0 mongo up|down [LOG_DIR]" >&2; exit 2; }
-    action=$1; shift; exec "$here/ci/mongo-up.sh" "$action" "${1:-${TMPDIR:-/tmp}/lane-mongo-slot${LANE_SLOT:-0}}" ;;
+  mongo) case "${1:-}" in up|down|forget) ;; *) echo "usage: $0 mongo up|down|forget [LOG_DIR]" >&2; exit 2 ;; esac
+    # The default log directory names the run and attempt: one directory per slot is shared by every run on the host, and the directory holds
+    # this run's claim (scripts/lib/claim.sh), so a run that reused it would find another run's claim and refuse it (bft-core#1623 review).
+    # A launcher that starts and stops Mongo passes CLAIM_ID to both halves: `claim-id` mints one for the launcher's session.
+    action=$1; shift
+    exec "$here/ci/mongo-up.sh" "$action" "${1:-${TMPDIR:-/tmp}/lane-mongo-slot${LANE_SLOT:-0}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}}" ;;
+  claim-id) source "$here/lib/claim.sh"; claim_new_id ;;
   selftest) exec "$here/lane-slot-selftest.sh" ;;
   *) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

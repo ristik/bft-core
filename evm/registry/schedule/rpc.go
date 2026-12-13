@@ -177,7 +177,12 @@ func (r RPC) OpenOutput(ctx context.Context, blockHash, stateRoot [32]byte) (*vr
 			return nil, errors.Join(ErrRead, err)
 		}
 	}
-	return &vrhandoff.Output{State: s, Members: members, Changes: changes}, nil
+	out := &vrhandoff.Output{State: s, Members: members, Changes: changes}
+	// The views are not proven: a read whose preimages do not hash to the proven record is incomplete, so it is not cached and is retried.
+	if err := vrhandoff.VerifyServed(*out); err != nil {
+		return nil, errors.Join(ErrRead, err)
+	}
+	return out, nil
 }
 
 func (r RPC) StandingOutputState(ctx context.Context, blockHash, root [32]byte, result vrword.Word, ids []assignment.Identity) ([]byte, error) {
@@ -202,7 +207,7 @@ func (r RPC) standingOutputState(ctx context.Context, blockHash, root [32]byte, 
 }
 
 // Served reads R's served preimages at a block through VR's views: the captured members with their binding preimages and the bound
-// changes with their payloads. Nothing here is verified; NewIntent hash-verifies it against the proven output record.
+// changes with their payloads. Nothing here is verified; OpenOutput and NewIntent hash-verify it against the proven output record.
 func (r RPC) Served(ctx context.Context, blockHash [32]byte, res vrword.Word) ([]assignment.Identity, []rootregistry.RegistryChange, error) {
 	var members []assignment.Identity
 	var changes []rootregistry.RegistryChange

@@ -40,6 +40,7 @@
     "deploy/testnet/evm_keys.py",
     "deploy/testnet/ci_images.py",
     "deploy/testnet/compose_guard.py",
+    "deploy/testnet/docker_guard.py",
     "deploy/testnet/faucet/**"
   ],
   "lanes": {

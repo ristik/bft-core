@@ -1,0 +1,489 @@
+package vrroot
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/sha256"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+	utb "github.com/unicitynetwork/bft-core/core/trustbase"
+	trustactivation "github.com/unicitynetwork/bft-core/core/trustbase/activation"
+	trusthistory "github.com/unicitynetwork/bft-core/core/trustbase/history"
+	utbstore "github.com/unicitynetwork/bft-core/core/trustbase/store"
+	posclosure "github.com/unicitynetwork/bft-core/evm/pos/closure"
+	poshistory "github.com/unicitynetwork/bft-core/evm/pos/history"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
+	vradmit "github.com/unicitynetwork/bft-core/evm/registry/admit"
+	vrschedule "github.com/unicitynetwork/bft-core/evm/registry/schedule"
+	vrschema "github.com/unicitynetwork/bft-core/evm/registry/schema"
+	vrstate "github.com/unicitynetwork/bft-core/evm/registry/state"
+	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+type checkpointVRRoot struct {
+	id   peer.ID
+	db   storage.BoltDB
+	orch *partitions.Orchestration
+	pins storage.GenesisPins
+	rt   *q3active.Runtime
+	cm   *consensus.ConsensusManager
+	tb   *tbstore.TrustBaseStore
+	utb  *utbstore.Store
+	stop func()
+}
+
+func (r *checkpointVRRoot) open(t *testing.T, net *liveNet, genesis *types.RootTrustBaseV1, signer abcrypto.Signer, custody *signerjournal.Journal) {
+	t.Helper()
+	obs := testobservability.Default(t)
+	var err error
+	r.tb, err = tbstore.NewTrustBaseStore(memorydb.New(), obs.Logger())
+	require.NoError(t, err)
+	require.NoError(t, r.tb.Store(genesis))
+	history, err := trusthistory.Open(t.Context(), memorydb.New(), genesis, sha256.Sum256([]byte("checkpoint-vr-live")), trustactivation.Verifier{})
+	require.NoError(t, err)
+	tuple, err := q3format.ConfigOf(genesis, q3format.Q3ConfigCheckpointConsent)
+	require.NoError(t, err)
+	r.rt, err = q3active.New(q3active.Config{DB: memorydb.New(), Genesis: genesis, Protocol: tuple})
+	require.NoError(t, err)
+	require.NoError(t, r.tb.BindSigningAuthority(r.rt))
+	entry, err := utb.BuildUnsigned(nil, utb.FromProjection(genesis))
+	require.NoError(t, err)
+	entryID, err := entry.EntryID()
+	require.NoError(t, err)
+	r.utb, err = utbstore.Open(memorydb.New(), entry, entryID)
+	require.NoError(t, err)
+	params := *consensus.NewConsensusParams()
+	params.NetworkProfileVersion = storage.ProfileHandoff
+	params.BlockRate, params.LocalTimeout = 60*time.Millisecond, 4*time.Second
+	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) {
+		link, head, candidate, err := r.cm.Q3ActivationEvidence(epoch)
+		if err != nil {
+			return q3active.Bundle{}, err
+		}
+		return r.rt.BundleFor(link, head, candidate)
+	}
+	opts := []consensus.Option{consensus.WithConsensusParams(params), consensus.WithRecoveryProfile2(history), consensus.WithQ3(r.rt),
+		consensus.WithEpochSwitch(&consensus.Q3EpochSwitch{Runtime: r.rt, Bundle: own}), consensus.WithUTBStore(r.utb)}
+	if custody != nil {
+		opts = append(opts, consensus.WithCheckpointCustody(consensus.CheckpointCustody{Journal: custody}))
+	}
+	r.cm, err = consensus.NewConsensusManager(r.id, r.tb, r.orch, net.connect(r.id), signer, r.db, obs, r.pins, opts...)
+	require.NoError(t, err)
+	require.NoError(t, r.rt.Attach(q3active.Participants{Root: r.cm, Safety: r.cm.SafetyModule(), Shard: r.rt.Trust(nil), Authority: r.rt.Trust(nil)}))
+	require.NoError(t, r.rt.Recover(t.Context()))
+	requests, err := r.rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: r.cm, HashAlg: crypto.SHA256, Network: uint64(genesis.NetworkID),
+		Version: 1, Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
+			return r.orch.ShardConfigByEpoch(p, s, 0)
+		}})
+	require.NoError(t, err)
+	r.cm.SetSuccessorRequestHistory(requests)
+}
+
+func (r *checkpointVRRoot) run(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = r.cm.Run(ctx) })
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.cm.CertificationResult():
+			}
+		}
+	})
+	r.stop = sync.OnceFunc(func() { cancel(); wg.Wait() })
+	t.Cleanup(r.stop)
+}
+
+func (r *checkpointVRRoot) head() (uint64, uint64, *handoffstate.ControlState) {
+	state, err := r.cm.VRStore().GetState()
+	if err != nil || state.CommittedHead == nil {
+		return 0, 0, nil
+	}
+	return state.CommittedHead.Block.Epoch, state.CommittedHead.Block.Round, state.CommittedHead.Control
+}
+
+type checkpointVRProofSource struct {
+	world *evmstatetest.World
+	pins  vrstate.Pins
+	block [32]byte
+}
+
+func (p checkpointVRProofSource) ProveCustody(ctx context.Context, stateRoot, blockHash [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+	if blockHash != p.block {
+		return storage.CustodyFacts{}, fmt.Errorf("unknown certified EVM block %x", blockHash)
+	}
+	return vrstate.ProveCustody(ctx, p.world, p.pins, stateRoot, want)
+}
+
+func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
+	f := vrhandofffix.New(t)
+	f.Dep.StandingConsent = true
+	f.RC.Installed.T2Timeout = time.Hour
+	// Seat 4 gets a fresh EVM binding in this result and moves its root key into checkpoint custody.
+	seat, newEVM := f.Members[4], f.Members[5]
+	seat.EK, seat.EVM = newEVM.EK, newEVM.EVM
+	f.Members[4] = seat
+	f.J = slices.Clone(f.K)
+	f.J[3] = f.Identity(4)
+	f.J[3].Generation++
+	f.Out = f.Output(f.J, nil)
+	out := &f.Out.State.Output
+	out.ModuleTag = vrschema.DomainWord("unicity.vr.pos-p85.v1")
+	out.OutputCommit = vrschema.OutputCommit(vrschema.OutputCommitInput{Network: f.Dep.NetworkWord, ChainID: f.Dep.ChainID, Registry: f.Dep.Registry,
+		ResultID: f.R, Predecessor: out.Predecessor, Attempt: out.Attempt, ModuleTag: out.ModuleTag, SnapshotDigest: out.SnapshotDigest,
+		PolicyDigest: out.PolicyDigest, MembersDigest: out.MembersDigest, KDigest: out.KDigest, ChangesDigest: out.ChangesDigest})
+	f.Out.State.Status.HolderCount = 1
+	f.Src.OutputCommit, f.Src.CertRootRound = bytes.Clone(f.Out.State.Output.OutputCommit[:]), 5
+	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,
+		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak([]byte("seal code"))}
+	registry, seal := vrhandofffix.OutputContracts(t, pins, f.Out.State, 500)
+	stakeCustody := evmstatetest.Contract{Addr: [20]byte{1}, CodeHash: vrword.Keccak([]byte("StakeCustody"))}
+	registry.Storage[vrschema.VRSlot(vrschema.SlotStandingCustody)] = vrword.AddrWord(stakeCustody.Addr)
+	registry.Storage[vrschema.VRSlot(vrschema.SlotActiveModule)] = vrword.AddrWord(out.SourceModule)
+	holder, err := (vrschema.Holder{Holder: stakeCustody.Addr, CodeHash: stakeCustody.CodeHash, Module: out.SourceModule}).Words()
+	require.NoError(t, err)
+	for i, word := range holder {
+		registry.Storage[vrschema.HolderSlot(0, uint64(i))] = word
+	}
+	assignmentID := possign.PrimaryAssignmentID(f.R)
+	incumbent := vrword.Keccak([]byte("genesis custody assignment"))
+	session := vrschema.MapSlot(f.R, vrword.U64(35))
+	stakeCustody.Storage = map[[32]byte][32]byte{
+		vrword.U64(4):                f.Dep.NetworkWord,
+		vrword.U64(14):               incumbent,
+		session:                      vrword.U64(1),
+		vrschema.SlotAdd(session, 1): assignmentID,
+		vrschema.SlotAdd(session, 3): vrword.U64(out.Attempt),
+		vrschema.SlotAdd(session, 4): incumbent,
+		vrschema.MapSlot(assignmentID, vrword.U64(32)): vrword.U64(1),
+	}
+	members, err := vradmit.MembersOf(f.J)
+	require.NoError(t, err)
+	roster := vrword.Keccak([]byte("UNICITY_STANDING_ROSTER_V1"))
+	for _, m := range members {
+		id, version := vrword.U64(m.ID), uint64(1)
+		offer := vrword.Keccak(id[:])
+		registry.Storage[vrschema.OutputConsentSlot(f.R, m.ID)] = vrword.U64(version)
+		registry.Storage[vrschema.StandingOfferSlot(m.ID, version, 0)] = m.BindingRef()
+		registry.Storage[vrschema.StandingOfferSlot(m.ID, version, 1)] = offer
+		registry.Storage[vrschema.StandingOfferSlot(m.ID, version, 2)] = vrword.U64(m.Generation)
+		roster = vrword.Keccak(roster[:], id[:], offer[:])
+	}
+	registry.Storage[vrschema.StandingRosterSlot(f.R)] = roster
+	world := evmstatetest.NewWorld(t, registry, seal, stakeCustody)
+	witness, err := vrstate.BuildStandingOutputWitness(t.Context(), world, pins, f.R, members)
+	require.NoError(t, err)
+	f.Out.State, err = vrstate.VerifyStandingOutput(witness, world.Root(), pins, f.R, members)
+	require.NoError(t, err)
+
+	now := types.NewTimestamp()
+	net := &liveNet{}
+	var genesis *types.RootTrustBaseV1
+	var roots []*checkpointVRRoot
+	var plan vrschedule.PreparePlan
+	shard := types.PartitionShardID{PartitionID: f.RC.Installed.PartitionID, ShardID: f.RC.Installed.ShardID.Key()}
+	pub := vrschedule.SourceEntry{Source: f.Src, CertUCTime: now}
+	wireVR := func(r *checkpointVRRoot, sources *vrschedule.Sources) *vrschedule.Intents {
+		outputs := vrschedule.NewOutputs()
+		outputs.Put(world.Root(), &f.Out)
+		services := f.Services(pins, r.cm.VRStore())
+		services.Deployment = storage.PosDeployment{RootNetwork: f.Dep.RootNetwork, Deployment: assignment.Deployment{
+			NetworkWord: f.Dep.NetworkWord, ChainID: f.Dep.ChainID, Custody: f.Dep.Registry}}
+		closures := posclosure.New(posclosure.History{Partition: shard.PartitionID, Shard: f.RC.Installed.ShardID,
+			TrustBases: r.tb, Orchestration: poshistory.OrchestrationHistory{Orchestration: r.orch}})
+		services.Authority = closures
+		services.Proposer = posclosure.Proposer{Source: r.cm, Authority: closures, Deployment: services.Deployment, Registry: true}
+		intents := &vrschedule.Intents{Deployment: f.Dep, Pins: pins, Config: r.rt.ProtocolConfig, Sources: sources, Outputs: outputs,
+			PublicationWitness: func(blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error) {
+				if blockHash != [32]byte(f.Src.EVMBlockHash) || stateRoot != world.Root() {
+					return nil, fmt.Errorf("unknown certified EVM head %x at %x", stateRoot, blockHash)
+				}
+				raw, _, err := vrstate.BuildOutputWitness(t.Context(), world, pins, result)
+				return raw, err
+			}}
+		services.Registry.Intents = intents
+		r.cm.SetPosServices(services)
+		require.NoError(t, r.cm.EnableVRHandoff(&handoffview.LeaderState{}, func(round uint64, parent *storage.ExecutedBlock, _ *rctypes.QuorumCert) ([][]byte, error) {
+			step, err := vrschedule.LeaderRecords(plan, parent, round, shard, func(_, _ [32]byte) ([]byte, error) { return witness, nil },
+				r.cm.VRStore().PrepareFreezeWindow, crypto.SHA256)
+			return step.Records, err
+		}))
+		return intents
+	}
+	for i, k := range f.K {
+		seed := f.RootWithProtocol(world.Root(), now, q3format.Q3ConfigCheckpointConsent)
+		if i == 0 {
+			genesis = seed.Trust
+			entry, err := utb.BuildUnsigned(nil, utb.FromProjection(genesis))
+			require.NoError(t, err)
+			generation, err := entry.EntryID()
+			require.NoError(t, err)
+			if !consensus.CheckpointVotingPermitted(generation) {
+				if os.Getenv("BFT_TEST_CHECKPOINT_VR") == "1" {
+					t.Fatalf("the test binary needs the checkpoint voting generation %x", generation)
+				}
+				t.Skipf("run with the checkpoint voting generation %x", generation)
+			}
+		}
+		id, err := peer.Decode(k.RootNodeID)
+		require.NoError(t, err)
+		root := &checkpointVRRoot{id: id, db: seed.DB, orch: seed.Orchestration, pins: seed.Pins}
+		root.open(t, net, genesis, f.ByStaking(k.StakingID).RK.Signer, nil)
+		roots = append(roots, root)
+		sources, err := vrschedule.NewSources("")
+		require.NoError(t, err)
+		_, err = sources.Record(pub)
+		require.NoError(t, err)
+		intents := wireVR(root, sources)
+		if i == 0 {
+			parent, err := root.cm.VRStore().Block(10)
+			require.NoError(t, err)
+			query, on, err := root.cm.VRStore().VRQueryAt(parent)
+			require.NoError(t, err)
+			require.True(t, on)
+			d, ok, err := intents.Derive(query)
+			require.NoError(t, err)
+			require.True(t, ok)
+			f.BC = d.Body
+			cert, _, _ := f.Certificate(d.Intent, f.Assembly(d.Intent, d.Digest, 0, nil))
+			keys, _ := f.Incumbents()
+			plan, err = vrschedule.VerifyPlan(d, keys, 0, cert)
+			require.NoError(t, err)
+		}
+	}
+
+	// Prevent a first successor QC until seat 3 is offline and the old seat 4 host is fenced.
+	want := roots[3].id
+	var signed atomic.Uint64
+	var hold atomic.Bool
+	hold.Store(true)
+	var successorTraffic atomic.Bool
+	net.filter = func(from, _ peer.ID, msg any) bool {
+		var epoch uint64
+		switch m := msg.(type) {
+		case *abdrc.ProposalMsg:
+			epoch = m.Block.Epoch
+		case *abdrc.VoteMsg:
+			epoch = m.VoteInfo.Epoch
+		case *abdrc.TimeoutMsg:
+			epoch = m.Timeout.Epoch
+		}
+		if epoch != 2 || hold.Load() {
+			return epoch == 2
+		}
+		if from == want {
+			signed.Add(1)
+		} else {
+			successorTraffic.Store(true)
+		}
+		return false
+	}
+	for _, r := range roots {
+		r.run(t)
+	}
+	require.Eventually(t, func() bool {
+		for _, r := range roots {
+			if r.cm.InstalledRootEpoch() != 2 {
+				return false
+			}
+		}
+		return true
+	}, 90*time.Second, 20*time.Millisecond, "the four incumbents install the real VR switch")
+	old, voter := roots[3], roots[0]
+	for _, r := range roots[2:] {
+		r.stop()
+	}
+	bundle, ok, err := voter.rt.StagedBundle(2)
+	require.NoError(t, err)
+	require.True(t, ok)
+	entry, err := voter.utb.Entry(2)
+	require.NoError(t, err)
+	entryID, err := entry.EntryID()
+	require.NoError(t, err)
+	generation, err := consensus.GenerationOf(voter.utb)
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	_, err = signerjournal.InitHome(dir)
+	require.NoError(t, err)
+	home, err := signerjournal.PrepareImport(dir)
+	require.NoError(t, err)
+	state, err := old.db.FenceSignerTransfer(home)
+	require.NoError(t, err)
+	binding := signerjournal.Binding{Network: genesis.NetworkID, Generation: generation, NodeID: want.String(), Key: f.K[3].RootKey}
+	pkg, err := signerjournal.BuildTransfer(binding, f.Members[4].RK.Signer, consensus.TransferSigningState(state), home)
+	require.NoError(t, err)
+	require.NoError(t, old.db.RecordSignerPackage(home, pkg))
+	journal, err := signerjournal.Import(dir, pkg, binding)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = journal.Close() })
+
+	fresh := &checkpointVRRoot{id: want, pins: old.pins}
+	fresh.db, err = storage.NewBoltStorage(filepath.Join(dir, "root.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fresh.db.Close() })
+	require.NoError(t, fresh.db.MarkCheckpointFollower(entryID))
+	fresh.orch, err = partitions.NewOrchestration(genesis.NetworkID, filepath.Join(dir, "orchestration.db"), testobservability.Default(t).Logger())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fresh.orch.Close() })
+	fresh.orch.EnableHandoffProfile()
+	shardConfigs, err := voter.orch.ShardConfigs(1)
+	require.NoError(t, err)
+	require.NoError(t, fresh.orch.InitGenesisShardConfigs(slices.Collect(maps.Values(shardConfigs))...))
+	require.NoError(t, fresh.orch.SetGenesisIdentities(shard.PartitionID, f.RC.Installed.ShardID, f.K))
+	// Seed the installed archive at the certified sealed snapshot. Suffix backfill is a separate duty and this test
+	// starts at the boundary it would complete. Activate verifies the seal, its binding and the successor entry.
+	tuple, err := q3format.ConfigOf(genesis, q3format.Q3ConfigCheckpointConsent)
+	require.NoError(t, err)
+	rule := tuple.Identity()
+	require.NoError(t, fresh.db.BindSigningRule(rule[:]))
+	_, err = storage.NewFromCheckpoint(crypto.SHA256, bundle.Snapshot, fresh.db, fresh.orch, testobservability.Default(t).Logger(),
+		fresh.pins, storage.ProfileHandoff)
+	require.NoError(t, err)
+	fresh.open(t, net, genesis, nil, journal)
+	fresh.cm.SetCustodyProver(checkpointVRProofSource{world: world, pins: pins, block: [32]byte(f.Src.EVMBlockHash)})
+	sources, err := vrschedule.NewSources(filepath.Join(dir, "vr-sources.json"))
+	require.NoError(t, err)
+	intents := wireVR(fresh, sources)
+	require.NoError(t, fresh.rt.Activate(t.Context(), bundle))
+	epoch, anchor, control := fresh.head()
+	require.EqualValues(t, 2, epoch)
+	stateAtAnchor, err := rootregistry.DecodeRootState(control.VR)
+	require.NoError(t, err)
+	require.Equal(t, f.R, stateAtAnchor.StagedResult)
+	require.Equal(t, plan.Body.Identity(), stateAtAnchor.StagedBody)
+	require.EqualValues(t, 1, stateAtAnchor.Backoff.Epoch)
+	checkVRDuty := func(t *testing.T, want storage.DutyState, detail string) {
+		t.Helper()
+		for _, duty := range fresh.cm.CheckpointDuties().Duties {
+			if duty.Kind == storage.DutyVR {
+				require.Equal(t, want, duty.State, duty.Detail)
+				require.Contains(t, duty.Detail, detail)
+				return
+			}
+		}
+		t.Fatal("the manager did not report the VR duty")
+	}
+	reopenWith := func(t *testing.T, source vrschedule.SourceEntry, waiting *vrschedule.SourceEntry) *vrschedule.Sources {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "vr-sources.json")
+		saved, err := vrschedule.NewSources(path)
+		require.NoError(t, err)
+		_, err = saved.Record(source)
+		require.NoError(t, err)
+		if waiting != nil {
+			require.NoError(t, saved.Await(*waiting))
+		}
+		reopened, err := vrschedule.NewSources(path)
+		require.NoError(t, err)
+		// Swap complete service snapshots while the fixture is stopped, so any background
+		// derivation holding an earlier snapshot still sees its original durable source set.
+		original := fresh.cm.VRStore().PosServices()
+		services, registry := *original, *original.Registry
+		registry.Intents = &vrschedule.Intents{Deployment: f.Dep, Pins: pins, Config: fresh.rt.ProtocolConfig,
+			Sources: reopened, Outputs: intents.Outputs, PublicationWitness: intents.PublicationWitness}
+		services.Registry = &registry
+		fresh.cm.SetPosServices(&services)
+		t.Cleanup(func() { fresh.cm.SetPosServices(original) })
+		return reopened
+	}
+	t.Run("wrong durable output commitment", func(t *testing.T) {
+		wrong := pub
+		wrong.OutputCommit = bytes.Clone(pub.OutputCommit)
+		wrong.OutputCommit[0] ^= 1
+		reopenWith(t, wrong, nil)
+		checkVRDuty(t, storage.DutyMissing, "staged result's first certified publication")
+	})
+	t.Run("durable awaiting publication stays fenced until resolved", func(t *testing.T) {
+		waiting := pub
+		waiting.ResultID = bytes.Repeat([]byte{0xfa}, 32)
+		reopened := reopenWith(t, pub, &waiting)
+		require.Len(t, reopened.AwaitingResults(), 1)
+		checkVRDuty(t, storage.DutyMissing, "still owe their witness")
+		_, err := reopened.Record(waiting)
+		require.NoError(t, err)
+		require.Empty(t, reopened.AwaitingResults())
+		checkVRDuty(t, storage.DutyReconstructed, "")
+	})
+
+	query, on, err := fresh.cm.VRStore().CommittedVRQuery()
+	require.NoError(t, err)
+	require.True(t, on)
+	require.EqualValues(t, 2, query.Epoch)
+	require.EqualValues(t, 1, query.Backoff.Epoch)
+	require.NoError(t, journal.SetGate(true, generation))
+
+	fresh.run(t)
+	hold.Store(false)
+	require.Eventually(t, successorTraffic.Load, 30*time.Second, 20*time.Millisecond)
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		status := fresh.cm.CheckpointVoting()
+		require.Equal(t, consensus.PrereqDuties, status.Missing)
+		require.Contains(t, status.Detail, "staged result's first certified publication")
+	}, 10*time.Second, 20*time.Millisecond)
+	for _, duty := range fresh.cm.CheckpointDuties().Duties {
+		if duty.Kind == storage.DutyCustody {
+			require.Equal(t, storage.DutyReconstructed, duty.State, duty.Detail)
+		}
+	}
+	for _, r := range []*checkpointVRRoot{roots[0], roots[1], fresh} {
+		e, h, _ := r.head()
+		require.EqualValues(t, 2, e)
+		require.Equal(t, anchor, h, "no ordinary successor commit while the required voter has no publication")
+		require.Less(t, r.cm.VRStore().GetHighQc().GetRound(), anchor+1, "no successor QC while the required voter is fenced")
+	}
+	require.Zero(t, signed.Load(), "the checkpoint replacement sent no signed statement")
+
+	_, err = sources.Record(pub)
+	require.NoError(t, err)
+	_, ok, err = intents.Derive(query)
+	require.NoError(t, err)
+	require.False(t, ok, "the historical publication is available even though the old backoff cannot derive a successor intent")
+	fresh.cm.RefreshVRDuties(fresh.cm.VRStore())
+	for _, duty := range fresh.cm.CheckpointDuties().Duties {
+		require.Equal(t, storage.DutyReconstructed, duty.State, "%s: %s", duty.Kind, duty.Detail)
+	}
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		status := fresh.cm.CheckpointVoting()
+		require.True(t, status.Voting, "%+v", status)
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool {
+		e, h, _ := voter.head()
+		return e == 2 && h > anchor
+	}, 45*time.Second, 20*time.Millisecond, "the successor commits an ordinary block with only three seats online")
+	require.Contains(t, voter.cm.VRStore().GetHighQc().Signatures, want.String(), "the replacement supplies the third vote")
+	require.Eventually(t, func() bool { return signed.Load() > 0 }, 5*time.Second, 20*time.Millisecond)
+}
