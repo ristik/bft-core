@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -164,7 +165,20 @@ func requireServing(t *testing.T, c *q4bLive, name string, hash []byte) {
 func TestMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	t.Parallel()
 	q4Slot(t)
+	// Drive the real pacemakers on a test clock. The in-process links must deliver runnable work before time advances to a deadline.
+	synctest.Test(t, testMinorityWithoutHistoryFollowsTheQuorum)
+}
+
+func testMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
+	// The fake clock starts before the protocol's genesis timestamp. Advance it before creating the activation and its timers.
+	time.Sleep(time.Unix(int64(types.GenesisTime)+60, 0).Sub(time.Now()))
 	c := newPhaseLockLive(t, 2*time.Second)
+	t.Cleanup(func() {
+		c.stopAll()
+		for _, node := range c.nodes {
+			node.shim.Close()
+		}
+	})
 	const minority = "c"
 	gap := installWithoutHistory(c, minority)[minority]
 	var tally timeoutTally
@@ -232,7 +246,6 @@ func TestMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	require.Equal(t, theirs, mine)
 	c.requireChainsAgree(c.all()...)
 	requireNoFault(t, c, minority)
-	c.stopAll()
 }
 
 // #886 gate 4, weighted timeout escalation in a live (3,2,2,2,2) committee, quorum 8 and f = 3, with the B1 timeouts of members without history:
