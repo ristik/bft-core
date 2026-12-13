@@ -127,6 +127,31 @@ type VRIntentQuery struct {
 	Root func() (VRRootFacts, error)
 }
 
+// ResultResolved reports that the query's committed state has already resolved the election result, so VR's open output of it derives no
+// intent (#1659): the root state names it as the acknowledged result, or the record log has closed or acknowledged it (an Ack, a
+// RecoveryAck, an Abort closure or a rejection; the log's resolved set is never pruned). VR imports the root's records some EVM blocks
+// later, so until then its certified state can still show a resolved result as the open Published output, whose candidate checks pass; a
+// view bound to it would hold the attempt for an intent that can never be frozen (admission refuses a resolved output). Both facts are
+// read from the query's control state, which the executor gives the record log as the block has projected it so far. A missing or
+// malformed state is unavailable, never "unresolved".
+func (q VRIntentQuery) ResultResolved(result [32]byte) (bool, error) {
+	if q.Control == nil || len(q.Control.VR) == 0 || len(q.Control.Pos) == 0 {
+		return false, fmt.Errorf("%w: no committed root state or record log to judge the result against", ErrVRUnavailable)
+	}
+	vr, err := rootregistry.DecodeRootState(q.Control.VR)
+	if err != nil {
+		return false, errors.Join(ErrVRUnavailable, err)
+	}
+	if result != ([32]byte{}) && result == [32]byte(vr.Acknowledged) {
+		return true, nil
+	}
+	log, err := rootrecords.DecodeState(q.Control.Pos)
+	if err != nil {
+		return false, errors.Join(ErrVRUnavailable, err)
+	}
+	return log.IsResolved(result), nil
+}
+
 // VRRootFacts is the root half of an intent's context at one block: the designated EVM shard's installed configuration and lifecycle
 // (K, the acknowledged committee, with its assignment hash), the fold input of the successor root epoch, and the predecessor link a
 // successor body of the current epoch carries (nil where no authority links one: the committed opening derives no body).

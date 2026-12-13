@@ -241,6 +241,23 @@ func MissCertificatesOf(cs []rctypes.MissCertificate) []possession.MissCertifica
 	return out
 }
 
+// intentQuery is the query the intent rule of control ops 5 and 6 reads at this point of the block (#1659): the parent's committed root
+// state, with the backoff and the record log as this block has changed them so far. A result the block resolved before the control (its
+// acknowledgement, an Abort closure or a rejection) is therefore already resolved, and no view or request of it is admitted.
+func (p *posStep) intentQuery(env posEnv) VRIntentQuery {
+	q := env.vr.query
+	q.Backoff = env.vr.step.state.Backoff
+	if q.Control != nil && p.on {
+		c := *q.Control
+		if p.changed {
+			p.raw, p.changed = p.state.Bytes(), false
+		}
+		c.Pos = p.raw
+		q.Control = &c
+	}
+	return q
+}
+
 // popRequest is control op 6 (#1319, root-only, no record): the PoP request of the intent derivable over this block's state, once per
 // intent, with its cutoff POP_WINDOW past the block's root progress. It binds the network, predecessor, result, attempt and roster of the
 // intent and is what every later miss statement names.
@@ -249,8 +266,7 @@ func (p *posStep) popRequest(c rctypes.PosControl, block *rctypes.BlockData, svc
 		return fmt.Errorf("%w: no intent derivation", ErrVRMode)
 	}
 	v := env.vr.step
-	q := env.vr.query
-	q.Backoff = v.state.Backoff
+	q := p.intentQuery(env)
 	in, ok, err := svc.Registry.Intents.Intent(q)
 	if err != nil {
 		return errors.Join(ErrVRUnavailable, err)
@@ -309,8 +325,7 @@ func (p *posStep) handoffView(c rctypes.PosControl, block *rctypes.BlockData, sv
 		return fmt.Errorf("%w: no intent derivation", ErrVRMode)
 	}
 	v := env.vr.step
-	q := env.vr.query
-	q.Backoff = v.state.Backoff
+	q := p.intentQuery(env)
 	in, ok, err := svc.Registry.Intents.Intent(q)
 	if err != nil {
 		return errors.Join(ErrVRUnavailable, err)
