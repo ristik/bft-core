@@ -144,6 +144,31 @@ func NewIntent(rc RootContext, src Source, o Output) (Intent, [32]byte, error) {
 	return in, d, nil
 }
 
+// ErrServed reports served preimages (members or changes) that do not hash to what VR's proven output record committed: an incomplete or
+// inconsistent read, never a fact about the output.
+var ErrServed = errors.New("vrhandoff: served preimages do not match the proven output")
+
+// VerifyServed checks the served members and changes against the digests of the proven output record: the members (in staking-id order)
+// to membersDigest and the changes (in id order) to changesDigest. A failure means the read is incomplete or inconsistent.
+func VerifyServed(o Output) error {
+	out := o.State.Output
+	j := append([]assignment.Identity(nil), o.Members...)
+	sort.Slice(j, func(a, b int) bool { return bytes.Compare(j[a].StakingID, j[b].StakingID) < 0 })
+	if len(j) == 0 || len(j) > backoff.MaxCommittee {
+		return fmt.Errorf("%w: %d members", ErrServed, len(j))
+	}
+	if err := vradmit.VerifyMembers(j, out.MembersDigest); err != nil {
+		return errors.Join(ErrServed, err)
+	}
+	changes := append([]rootregistry.RegistryChange(nil), o.Changes...)
+	sort.Slice(changes, func(a, b int) bool { return changes[a].ID < changes[b].ID })
+	chd, err := vrschema.ChangesDigestOf(changes)
+	if err != nil || chd != out.ChangesDigest {
+		return errors.Join(ErrServed, errors.New("the served changes are not the ones VR bound"), err)
+	}
+	return nil
+}
+
 // UnsignedCandidate is the intent's candidate v6 (PoPs empty, verdicts set): exactly what VR's output R and the committed root state
 // determine, so every root and every successor derives the same bytes.
 //   - R is the open, Published output over the acknowledged result, and every served preimage hashes to what VR committed: the members to
