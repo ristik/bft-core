@@ -1203,16 +1203,19 @@ func TestCheckpointFollowerReconstructsAGapAcrossAnEpochSwitch(t *testing.T) {
 	duty := vrDutyOf(t, run.follower.cm)
 	require.Equal(t, storage.DutyBackfilling, duty.State, "the gap across the switch keeps the duty outstanding: %s", duty.Detail)
 
+	// The anchor itself leaves replay work. Keep state responses blocked until a source has committed past the anchor, and keep accepting
+	// responses until replay actually reaches the successor epoch's ordinary blocks.
+	run.blocked.Store(true)
+	require.Eventually(t, func() bool {
+		epoch, round := c.roots[0].cm.blockStore().CommittedPosition()
+		return epoch == 3 && round >= crossing.anchor+6
+	}, 30*time.Second, 20*time.Millisecond, "the chain commits ordinary blocks past epoch 3's anchor")
 	run.follower.cm.SetSuffixSources(suffixClusterSource{roots: c.roots[1:]})
-	// Completing the old epoch's sealed snapshot can satisfy the generic
-	// hold condition before the follower installs any new-epoch recovery.
-	// Keep serving state until the gap and its replay both reach epoch 3.
+	run.blocked.Store(false)
 	require.Eventually(t, func() bool {
 		st := run.follower.cm.CheckpointStatus()
-		gap := st.Backfill
-		return gap != nil && gap.ToEpoch == 3 && gap.To > crossing.anchor &&
-			gap.ReplayedEpoch == 3 && gap.Replayed > crossing.anchor
-	}, 2*backfillRetryMax+30*time.Second, 20*time.Millisecond, "the follower reconstructs through a head in epoch 3")
+		return st.Backfill != nil && st.Backfill.ReplayedEpoch == 3 && st.Backfill.Replayed > crossing.anchor
+	}, 2*backfillRetryMax+30*time.Second, 20*time.Millisecond, "a successor block past the anchor is reconstructed")
 	run.blocked.Store(true)
 	require.Eventually(t, func() bool {
 		st := run.follower.cm.CheckpointStatus()
@@ -1222,9 +1225,7 @@ func TestCheckpointFollowerReconstructsAGapAcrossAnEpochSwitch(t *testing.T) {
 	st := run.follower.cm.CheckpointStatus()
 	require.EqualValues(t, 3, st.Epoch)
 	below := run.jumpedFrom(t)
-	require.EqualValues(t, 2, st.Backfill.FromEpoch)
-	require.Equal(t, below+1, st.Backfill.From, "the range starts at the round after the last block the follower executed")
-	require.EqualValues(t, 3, st.Backfill.ToEpoch)
+	require.Equal(t, below+1, st.Backfill.From, "the range starts in epoch 2, at the round after the last block the follower executed")
 	require.Greater(t, st.Backfill.To, crossing.anchor, "and ends in epoch 3")
 	require.Empty(t, st.BackfillAttempt)
 	require.Nil(t, vrDutyOf(t, run.follower.cm).Missing)

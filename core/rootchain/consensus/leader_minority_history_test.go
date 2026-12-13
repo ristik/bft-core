@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -164,10 +165,20 @@ func requireServing(t *testing.T, c *q4bLive, name string, hash []byte) {
 func TestMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	t.Parallel()
 	q4Slot(t)
-	// This test measures the minority's effect on the quorum. Leave room
-	// for healthy proposal and vote processing under race-detector load.
-	const roundTimeout = 6 * time.Second
-	c := newPhaseLockLive(t, roundTimeout)
+	// Drive the real pacemakers on a test clock. The in-process links must deliver runnable work before time advances to a deadline.
+	synctest.Test(t, testMinorityWithoutHistoryFollowsTheQuorum)
+}
+
+func testMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
+	// The fake clock starts before the protocol's genesis timestamp. Advance it before creating the activation and its timers.
+	time.Sleep(time.Unix(int64(types.GenesisTime)+60, 0).Sub(time.Now()))
+	c := newPhaseLockLive(t, 2*time.Second)
+	t.Cleanup(func() {
+		c.stopAll()
+		for _, node := range c.nodes {
+			node.shim.Close()
+		}
+	})
 	const minority = "c"
 	gap := installWithoutHistory(c, minority)[minority]
 	var tally timeoutTally
@@ -223,7 +234,7 @@ func TestMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	gap.from.Store(0)
 	back := c.mark()
 	// if a stale sample stalled the quorum, commits come back through the rescue: allow the traversal to a live recovery run
-	require.Eventually(t, func() bool { return len(c.commitsSince(c.idx(minority), back)) >= 3 }, q4bDeadline+time.Duration(2*leader.RecoverySpacing+lag+8)*roundTimeout, 20*time.Millisecond, "the minority commits again")
+	require.Eventually(t, func() bool { return len(c.commitsSince(c.idx(minority), back)) >= 3 }, q4bDeadline+time.Duration(2*leader.RecoverySpacing+lag+8)*2*time.Second, 20*time.Millisecond, "the minority commits again")
 	// submitted at the minority as a shard does, again under each new certificate of the shard (the idle fixture shard repeats every T2)
 	s := fiveRequest(t, c, []string{minority}, bytes.Repeat([]byte{0x85}, 32), q4bDeadline)
 	t.Logf("phase 3: a request taken by the minority certified %d rounds after acceptance, %d sends", s.rounds, s.sends)
@@ -235,7 +246,6 @@ func TestMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	require.Equal(t, theirs, mine)
 	c.requireChainsAgree(c.all()...)
 	requireNoFault(t, c, minority)
-	c.stopAll()
 }
 
 // #886 gate 4, weighted timeout escalation in a live (3,2,2,2,2) committee, quorum 8 and f = 3, with the B1 timeouts of members without history:
