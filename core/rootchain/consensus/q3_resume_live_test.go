@@ -164,3 +164,32 @@ func TestTheSigningRefusalComesFirst(t *testing.T) {
 	require.ErrorIs(t, m.refuseSignature(2), ErrResumeUnchecked)
 	require.ErrorIs(t, m.refuseSignature(2), ErrSigningUnavailable)
 }
+
+// Every root restarted into a fresh epoch at once holds no certificate of it yet: a peer that stands at the epoch's own anchor completes the check,
+// or the restart that every root makes together would wait for its own votes (#1611).
+func TestTheResumeCheckCompletesAtTheEpochsAnchor(t *testing.T) {
+	c := newQ3Live(t)
+	c.activate()
+	peerState, err := c.replicas[1].manager.blockStore().GetState()
+	require.NoError(t, err)
+	m := c.replicas[0].manager
+	var reports []ResumeEvidence
+	m.StartResumeCheck(func(ev ResumeEvidence) bool { reports = append(reports, ev); return ev.Err == nil })
+	m.checkResumeState(t.Context(), peerState)
+	require.Len(t, reports, 1, "the peer's state at the anchor of the installed epoch is a comparison")
+	require.True(t, reports[0].AnchorOnly)
+	require.EqualValues(t, 2, reports[0].Epoch)
+	require.False(t, m.ResumeCheckPending())
+
+	// an anchor of another epoch is not
+	m.StartResumeCheck(func(ev ResumeEvidence) bool { reports = append(reports, ev); return ev.Err == nil })
+	other := *peerState
+	head := *peerState.CommittedHead
+	anchor := *head.Anchor
+	anchor.Slot++
+	head.Anchor = &anchor
+	other.CommittedHead = &head
+	m.checkResumeState(t.Context(), &other)
+	require.Len(t, reports, 1)
+	require.True(t, m.ResumeCheckPending())
+}
