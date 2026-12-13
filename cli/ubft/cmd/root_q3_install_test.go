@@ -366,8 +366,8 @@ func TestTheProvisionalInstallHoldOutlivesACoherentRetainedState(t *testing.T) {
 	require.NoError(t, gate.Refusal(3), "an ordinary start holds nothing once its retained state is read")
 }
 
-// The start arms its holds before anything that can sign exists (#1611): the gate and both holds come first, then the manager, the retained-state
-// read, the VR services and handoff member, the bootstrap, the journal recovery and, last, the installation.
+// The start arms its holds before anything that can sign exists (#1611): the record, the gate and both holds come first, then the gated key, the
+// manager, the retained-state read, the VR services and handoff member, the bootstrap, the journal recovery and, last, the installation.
 func TestTheStartArmsItsHoldsBeforeAnythingSigns(t *testing.T) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "root_node.go", nil, 0)
@@ -402,8 +402,11 @@ func TestTheStartArmsItsHoldsBeforeAnythingSigns(t *testing.T) {
 		}
 		return true
 	})
-	order := []string{"newSigningGate", "Hold(holdRetainedState)", "armInstallHold", "NewConsensusManager", "checkRetainedAtStart",
-		"enableVRServices", "enableVRHandoffInVRMode", "BootstrapConnect", "attachRootQ3", "installQ3Epochs"}
+	// the store is opened with either durability setting before the record is read; the gate wraps the key (signer) before the transport, the
+	// manager and the VR handoff hold it, whatever the --signing-durability and --boundary-durability flags say
+	order := []string{"OpenRootBoltStorageWithDurability", "openSigningFaultLog", "newSigningGate", "Hold(holdRetainedState)", "armInstallHold",
+		"signer", "wrapRootNet", "WithSigningRefusal", "NewConsensusManager", "checkRetainedAtStart", "enableVRServices", "enableVRHandoffInVRMode",
+		"BootstrapConnect", "attachRootQ3", "installQ3Epochs"}
 	for i, name := range order {
 		require.Contains(t, first, name, "rootNodeRun calls %s", name)
 		if i > 0 {
