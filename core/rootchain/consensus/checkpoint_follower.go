@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 var ErrCheckpointSigningDisabled = errors.New("signing disabled for checkpoint follower")
@@ -88,14 +90,17 @@ type CustodyProver interface {
 func (x *ConsensusManager) SetCustodyProver(p CustodyProver) {
 	x.dutiesMu.Lock()
 	x.custodyProver = p
+	x.custodyProvenHead, x.custodyFailedHead = custodyProofPosition{}, custodyProofPosition{}
 	x.dutiesMu.Unlock()
 }
 
 // SetCustodyFacts supplies the certified EVM state proof the custody duty is reconciled against, and re-derives the report. A checkpoint
-// follower may follow with the duty missing; supplying the proof cannot make it wrong, only complete.
+// follower may follow with the duty missing; supplying the proof cannot make it wrong, only complete. With a CustodyProver installed the
+// supplied facts are not used: only the reader's proof of the head's current obligations counts.
 func (x *ConsensusManager) SetCustodyFacts(f *storage.CustodyFacts) {
 	x.dutiesMu.Lock()
 	x.custodyFacts = f
+	x.custodyProvenHead = custodyProofPosition{}
 	x.dutiesMu.Unlock()
 }
 
@@ -124,7 +129,7 @@ type checkpointDutyHead interface {
 // when they are absent or stale. A failed read is not fatal here: the duty stays missing and the read is retried after the cooldown.
 func (x *ConsensusManager) custodyFactsAtHead(store checkpointDutyHead) *storage.CustodyFacts {
 	x.dutiesMu.Lock()
-	cached, prover := x.custodyFacts, x.custodyProver
+	cached, proven, prover := x.custodyFacts, x.custodyProvenHead, x.custodyProver
 	x.dutiesMu.Unlock()
 	if prover == nil {
 		return cached
@@ -139,24 +144,40 @@ func (x *ConsensusManager) custodyFactsAtHead(store checkpointDutyHead) *storage
 		x.log.Warn("the custody duty cannot be proven: the committed head names no certified EVM block")
 		return nil
 	}
-	if cached != nil && cached.Present && cached.StateRoot == stateRoot && cached.BlockHash == blockHash {
-		return cached
-	}
 	want, err := storage.CustodyObligationsOf(control.Pos)
 	if err != nil {
 		return nil
 	}
-	if facts := x.proveCustodyHead(prover, stateRoot, blockHash, want); facts != nil {
-		return facts
+	if len(control.VR) != 0 && len(want.Pending) == 1 {
+		vr, err := rootregistry.DecodeRootState(control.VR)
+		if err != nil {
+			return nil
+		}
+		if vr.StagedBody == want.Pending[0] {
+			want.VRReservation = storage.VRReservation{BodyID: vr.StagedBody, ResultID: vr.StagedResult, Acknowledged: vr.Acknowledged}
+		}
 	}
-	return cached
+	encoded, err := types.Cbor.Marshal(want)
+	if err != nil {
+		return nil
+	}
+	pos := custodyProofPosition{root: stateRoot, block: blockHash, obligations: sha256.Sum256(encoded)}
+	if cached != nil && cached.Present && proven == pos {
+		return cached
+	}
+	return x.proveCustodyHead(prover, pos, want)
+}
+
+// A root commit can change the obligations while still certifying the same EVM block.
+type custodyProofPosition struct {
+	root, block, obligations [32]byte
 }
 
 // proveCustodyHead proves the custody facts at one certified head, retrying through the head race; nil when the head's proof failed, or
 // failed within the cooldown. The cooldown follows a failed read of this head only: a new certified head is proven at once, because the
 // voting gate asks for the duties at every committed position and a proof of the previous head is not one of this head.
-func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, stateRoot, blockHash [32]byte, want storage.CustodyObligations) *storage.CustodyFacts {
-	head := [2][32]byte{stateRoot, blockHash}
+func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, head custodyProofPosition, want storage.CustodyObligations) *storage.CustodyFacts {
+	stateRoot, blockHash := head.root, head.block
 	x.dutiesMu.Lock()
 	if x.custodyFailedHead == head && time.Since(x.custodyFailedAt) < custodyProveCooldown {
 		x.dutiesMu.Unlock()
@@ -184,7 +205,9 @@ func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, stateRoot, blo
 		return nil
 	}
 	facts.Present, facts.StateRoot, facts.BlockHash = true, stateRoot, blockHash
-	x.SetCustodyFacts(&facts)
+	x.dutiesMu.Lock()
+	x.custodyFacts, x.custodyProvenHead = &facts, head
+	x.dutiesMu.Unlock()
 	return &facts
 }
 
