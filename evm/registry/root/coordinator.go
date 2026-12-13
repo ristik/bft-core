@@ -66,6 +66,7 @@ type VRHandoffConfig struct {
 	ShardStaged func(ctx context.Context, shardEpoch, stamp uint64, ids []string) error
 	// ShardStampPath persists the generation stamp counter: stamps stay monotonic across restarts and backward clock adjustments (empty: in memory)
 	ShardStampPath string
+	BoundaryWrites *vrschedule.DeferredBoundaryWrites
 	// Member, when set, makes this node do every successor-member step itself (VT-09, design 5.3.3): its sticky possession proof, its
 	// readiness over a verified assembly with the support commitments, the staging and the pre-connection; no host-side drive.
 	Member *VRMemberConfig
@@ -87,10 +88,12 @@ type VRMemberConfig struct {
 	ShardDuty func(evmNodeID string) error
 	// Custody, when set, issues the member's readiness and support commitments instead of VRHandoffConfig.Signer: a checkpoint-started root's
 	// signer custody, which issues them only while its readiness prerequisites hold
-	Custody vrschedule.ReadinessCustody
+	Custody        vrschedule.ReadinessCustody
+	DecisionWrites *vrschedule.DeferredBoundaryWrites
 }
 
 type Coordinator struct {
+	workers       *coordinatorWorkers
 	hashAlgorithm crypto.Hash
 	root          *consensus.ConsensusManager
 	cfg           VRHandoffConfig
@@ -254,7 +257,8 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 			rootSigner = nil
 		}
 		m, err := vrschedule.NewMember(v.svc, vrschedule.MemberConfig{Self: x.VRNodeID().String(), RootSigner: rootSigner, Custody: cfg.Member.Custody, EVMSigner: cfg.Member.EVMSigner, EVMPoP: cfg.Member.EVMPoP,
-			Path: cfg.Member.Path, Send: func(m vrschedule.Message) { v.send(ctx, m) }, Supports: cfg.Member.Supports, Hold: cfg.Member.Hold, ShardDuty: cfg.Member.ShardDuty, EVMNodeID: cfg.Member.EVMNodeID, Stage: v.stageVRCandidate, Log: cfg.Log})
+			BoundaryWrites: cfg.Member.DecisionWrites,
+			Path:           cfg.Member.Path, Send: func(m vrschedule.Message) { v.send(ctx, m) }, Supports: cfg.Member.Supports, Hold: cfg.Member.Hold, ShardDuty: cfg.Member.ShardDuty, EVMNodeID: cfg.Member.EVMNodeID, Stage: v.stageVRCandidate, Log: cfg.Log})
 		if err != nil {
 			return nil, err
 		}
@@ -319,20 +323,21 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		svc.Registry.Intents = previousIntents
 		return nil, err
 	}
+	v.workers = newCoordinatorWorkers(ctx)
 	v.attach(x.VRStore())
-	go v.run(ctx)
-	go v.prefetchRun(ctx)
-	go v.queue.Run(ctx)
+	v.RunWorker(v.run)
+	v.RunWorker(v.prefetchRun)
+	v.RunWorker(v.queue.Run)
 	if cfg.ShardStaged != nil {
 		if stamp, ok := initShardStaging(cfg); ok {
 			v.shardKick = make(chan struct{}, 1)
 			v.shardStamp, v.shardPersisted = stamp, stamp // continue above every stamp an earlier run issued
 			v.setShardStaged(0, nil)                      // reconcile at start: the desired state is nothing staged until an intent derives
-			go v.shardStagedRun(ctx)
+			v.RunWorker(v.shardStagedRun)
 		}
 	}
 	if v.member != nil {
-		go v.memberRun(ctx)
+		v.RunWorker(v.memberRun)
 	}
 	return v, nil
 }
@@ -386,7 +391,9 @@ func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	}
 	if p, ok := v.prepared(); ok && p.Body.Config.Derived() {
 		// a leader orders the Prepare with the witness at its parent's certified EVM state, so the witness is fetched as soon as that state is known
-		go v.fetchWitness(context.Background(), [32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash), p)
+		v.RunWorker(func(ctx context.Context) {
+			v.fetchWitness(ctx, [32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash), p)
+		})
 	}
 	if _, ok := v.cfg.Intents.Outputs.At([32]byte(si.IR.Hash)); ok {
 		return
@@ -451,11 +458,11 @@ func (v *Coordinator) send(ctx context.Context, m vrschedule.Message) {
 		return
 	}
 	peers := v.peers()
-	go func() {
+	v.startWorker(ctx, func(ctx context.Context) {
 		if err := vrschedule.Push(ctx, v.cfg.Opener, peers, m); err != nil {
 			v.cfg.Log.Debug("VR handoff: a message did not reach every peer", "error", err)
 		}
-	}()
+	})
 }
 
 // sendMisses pushes this root's handoff-PoP miss statements to its peers (#1319), off the caller's goroutine.
@@ -464,11 +471,11 @@ func (v *Coordinator) sendMisses(ctx context.Context, ms []vrschedule.MissMessag
 		return
 	}
 	peers := v.peers()
-	go func() {
+	v.startWorker(ctx, func(ctx context.Context) {
 		if err := vrschedule.PushMisses(ctx, v.cfg.Opener, peers, ms); err != nil {
 			v.cfg.Log.Debug("VR handoff: a PoP miss statement did not reach every peer", "error", err)
 		}
-	}()
+	})
 }
 
 // attach connects a block store to the handoff: it queues the designated EVM shard's certified blocks at every commit, in the commit
@@ -581,7 +588,9 @@ func (v *Coordinator) refresh(ctx context.Context) {
 	if c.Prepared && c.FrozenParent != ([32]byte{}) {
 		if p, ok := v.svc.Prepared(); ok && p.PreparedWitnessAt(c.FrozenParent, c.FrozenRoot) == nil {
 			// in the background: the commit worker never waits on the execution client (review #1188 B8); fetchWitness de-duplicates
-			go v.fetchWitness(ctx, c.FrozenParent, c.FrozenRoot, p)
+			v.startWorker(ctx, func(ctx context.Context) {
+				v.fetchWitness(ctx, c.FrozenParent, c.FrozenRoot, p)
+			})
 		}
 	}
 	v.pull(ctx)
@@ -615,7 +624,7 @@ func (v *Coordinator) pull(ctx context.Context) {
 	if view >= vrschedule.RetainedViews {
 		from = view - vrschedule.RetainedViews + 1
 	}
-	go func() {
+	v.startWorker(ctx, func(ctx context.Context) {
 		answered := v.pullFrom(ctx, peers, intent, from)
 		v.pmu.Lock()
 		defer v.pmu.Unlock()
@@ -623,7 +632,7 @@ func (v *Coordinator) pull(ctx context.Context) {
 		if answered {
 			v.restored = true
 		}
-	}()
+	})
 }
 
 // PullFanOut is how many peers a restore pull asks at once.
@@ -976,7 +985,7 @@ func (v *Coordinator) witnessAt(p, root [32]byte, h vrschedule.PreparePlan) ([]b
 		return w, nil
 	}
 	v.wmu.Unlock()
-	go v.fetchWitness(context.Background(), p, root, h)
+	v.RunWorker(func(ctx context.Context) { v.fetchWitness(ctx, p, root, h) })
 	return nil, errors.New("the Freeze witness is being fetched")
 }
 
@@ -1118,7 +1127,7 @@ func (v *Coordinator) fetchSource(ctx context.Context, r [32]byte) {
 	v.srcFetched[r], v.srcBusy = time.Now(), true
 	v.srcMu.Unlock()
 	peers, total := v.incumbents()
-	go func() {
+	v.startWorker(ctx, func(ctx context.Context) {
 		defer func() { v.srcMu.Lock(); v.srcBusy = false; v.srcMu.Unlock() }()
 		e, err := vrschedule.FetchSource(ctx, v.cfg.Opener, peers, r, total)
 		if err != nil {
@@ -1142,7 +1151,7 @@ func (v *Coordinator) fetchSource(ctx context.Context, r [32]byte) {
 		}
 		v.cfg.Log.Info("VR handoff: the committed source of a result was fetched from the incumbents", "result", fmt.Sprintf("%x", r[:8]), "evmBlockNumber", e.EVMBlockNumber, "certRootRound", e.CertRootRound)
 		v.wake()
-	}()
+	})
 }
 
 func (v *Coordinator) noteDerive(err error) {
@@ -1244,7 +1253,7 @@ func (v *Coordinator) shardStagedRun(ctx context.Context) {
 		// the generation is durable before it is sent: a restart never issues a stamp at or below one the shard accepted. A failed write sends
 		// nothing and is retried at the next tick (an unchanged set does not skip it: persisted lags the stamp until a write succeeds).
 		if v.cfg.ShardStampPath != "" && persisted < stamp {
-			if err := writeStamp(v.cfg.ShardStampPath, stamp); err != nil {
+			if err := v.persistShardStamp(stamp); err != nil {
 				v.cfg.Log.Warn("VR handoff: the staging generation counter could not be persisted; nothing is sent until it is (retried)", "error", err)
 				continue
 			}
@@ -1269,6 +1278,13 @@ func (v *Coordinator) shardStagedRun(ctx context.Context) {
 			v.cfg.Log.Info("VR handoff: the paired shard node holds the staged successor", "evmNodes", len(ids), monitoring.Event(monitoring.EvVRHandoffShardStage))
 		}
 	}
+}
+
+func (v *Coordinator) persistShardStamp(stamp uint64) error {
+	if v.cfg.BoundaryWrites == nil {
+		return writeStamp(v.cfg.ShardStampPath, stamp)
+	}
+	return v.cfg.BoundaryWrites.Replace(v.cfg.ShardStampPath, []byte(strconv.FormatUint(stamp, 10)+"\n"))
 }
 
 // readStamp is the persisted generation counter. A missing file is a fresh install (zero, no error); a file that exists but cannot be read or
