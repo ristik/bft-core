@@ -244,8 +244,9 @@ type Journal struct {
 	// after every operation that was admitted before them has finished, and no operation starts while they run.
 	sections sync.RWMutex
 	// wmu serializes the journal write and the fence's position update that follows it.
-	wmu    sync.Mutex
-	broken error
+	wmu       sync.Mutex
+	broken    error
+	decisions *decisionBatch
 }
 
 // Dir is the home the custody belongs to.
@@ -261,11 +262,9 @@ func (j *Journal) Verifier() (abcrypto.Verifier, error) { return j.key.Verifier(
 func (j *Journal) Close() error {
 	j.sections.Lock()
 	defer j.sections.Unlock()
-	err := j.db.Close()
-	if ferr := j.fence.close(); err == nil {
-		err = ferr
-	}
-	return err
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	return errors.Join(j.db.Close(), j.fence.close())
 }
 
 func readHeader(tx *bbolt.Tx) (Header, error) {
@@ -341,9 +340,18 @@ func checkBuckets(tx *bbolt.Tx) error {
 // Open opens a home's custody for signing (a binding without a key takes the fenced key): the fence must hold the key of this binding and pin exactly this journal at its current write
 // position, the journal must be active, and the session is advanced durably before anything is signed.
 func Open(dir string, b Binding) (*Journal, error) {
+	return OpenWithSigningBatch(dir, b, false)
+}
+
+// OpenWithSigningBatch can group concurrent decisions before syncing the journal
+// and its fence. A caller gets a signature only after both commits succeed.
+func OpenWithSigningBatch(dir string, b Binding, batchWrites bool) (*Journal, error) {
 	j, err := open(dir, b)
 	if err != nil {
 		return nil, err
+	}
+	if batchWrites {
+		j.decisions = new(decisionBatch)
 	}
 	if err := j.write(func(h Header) error { return h.Usable() }, func(_ *bbolt.Tx, h *Header) error {
 		h.Session++

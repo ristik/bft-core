@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -19,11 +20,12 @@ const shardUTBEntriesDBFileName = "shard-utb-entries.db"
 
 // openUTBStore opens the permanent store of finalized signed trust-base entries, rooted in the genesis entry file and its pinned EntryID. The profile
 // needs the handoff profile (the entries are produced by handoffs) and a pin: a genesis file alone authenticates nothing.
-func (f *rootNodeRunFlags) openUTBStore(genesisTrustBase *types.RootTrustBaseV1) (*utbstore.Store, func(), error) {
+func (f *rootNodeRunFlags) openUTBStore(genesisTrustBase *types.RootTrustBaseV1) (*utbstore.Store, func() error, error) {
 	if !f.HandoffProfile {
 		return nil, nil, errors.New("--utb-genesis requires profile 2")
 	}
-	return openUTBEntryStore(f.baseFlags, f.UTBGenesisFile, f.UTBGenesisID, f.UTBEntriesDBFile, rootUTBEntriesDBFileName, genesisTrustBase)
+	return openUTBEntryStoreWithBatch(f.baseFlags, f.UTBGenesisFile, f.UTBGenesisID, f.UTBEntriesDBFile,
+		rootUTBEntriesDBFileName, genesisTrustBase, nil, f.NoBoundarySync)
 }
 
 // openUTBEntryStore opens the store of finalized entries rooted in the genesis entry file and its pin, after checking that the file is the genesis entry
@@ -35,6 +37,20 @@ func openUTBEntryStore(base *baseFlags, genesisFile, genesisID, dbFile, defaultD
 // openUTBEntryStoreAt is openUTBEntryStore with an optional pin: the store then starts at the operator's trusted non-genesis entry (the genesis entry
 // and its pin stay the deployment check). A nil pin is the unchanged genesis-rooted start.
 func openUTBEntryStoreAt(base *baseFlags, genesisFile, genesisID, dbFile, defaultDBName string, genesisTrustBase *types.RootTrustBaseV1, startPin *utbstore.Pin) (*utbstore.Store, func(), error) {
+	store, closeDB, err := openUTBEntryStoreWithBatch(base, genesisFile, genesisID, dbFile, defaultDBName, genesisTrustBase, startPin, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return store, func() {
+		if err := closeDB(); err != nil {
+			slog.Error("closing the trust-base entry store", "error", err)
+		}
+	}, nil
+}
+
+func openUTBEntryStoreWithBatch(base *baseFlags, genesisFile, genesisID, dbFile, defaultDBName string,
+	genesisTrustBase *types.RootTrustBaseV1, startPin *utbstore.Pin, batchWrites bool,
+) (*utbstore.Store, func() error, error) {
 	if genesisID == "" {
 		return nil, nil, errors.New("--utb-genesis requires --utb-genesis-id: the genesis entry is authenticated by its pinned identity")
 	}
@@ -72,14 +88,15 @@ func openUTBEntryStoreAt(base *baseFlags, genesisFile, genesisID, dbFile, defaul
 			return nil, nil, fmt.Errorf("the UTB genesis entry does not match the genesis trust base: the trust base builds %x, the file is %x, the pin is %x", wantID, gotID, pin)
 		}
 	}
-	db, err := base.initDB(dbFile, defaultDBName)
+	db, err := base.initDBWithBatch(dbFile, defaultDBName, batchWrites)
 	if err != nil {
 		return nil, nil, err
 	}
-	closeDB := func() {
+	closeDB := func() error {
 		if closer, ok := db.(io.Closer); ok {
-			_ = closer.Close()
+			return closer.Close()
 		}
+		return nil
 	}
 	var store *utbstore.Store
 	if startPin != nil {
@@ -88,8 +105,7 @@ func openUTBEntryStoreAt(base *baseFlags, genesisFile, genesisID, dbFile, defaul
 		store, err = utbstore.Open(db, genesis, pin)
 	}
 	if err != nil {
-		closeDB()
-		return nil, nil, fmt.Errorf("opening the UTB entry store: %w", err)
+		return nil, nil, errors.Join(fmt.Errorf("opening the UTB entry store: %w", err), closeDB())
 	}
 	return store, closeDB, nil
 }

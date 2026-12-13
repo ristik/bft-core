@@ -199,7 +199,7 @@ func (j *Journal) decide(admit Admit, slot decisionSlot, statement []byte, raise
 		if afterDecisionSigned != nil {
 			afterDecisionSigned()
 		}
-		return j.write(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
+		return j.writeDecision(func(h Header) error { return h.signable(epoch) }, func(tx *bbolt.Tx, h *Header) error {
 			b := tx.Bucket(bucketDecisions)
 			key := decisionKey(slot.kind, slot.epoch, slot.round)
 			m, err := readMarks(tx, slot.epoch)

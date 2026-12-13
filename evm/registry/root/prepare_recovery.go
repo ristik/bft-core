@@ -66,7 +66,7 @@ func (v *Coordinator) pullPreparedCompanion(ctx context.Context, q storage.VRInt
 	v.pulling, v.preparePull.last = true, now
 	v.preparePull.next = start + len(batch)
 	v.pmu.Unlock()
-	go v.fetchPreparedCompanion(ctx, scope, q, c, batch)
+	v.startWorker(ctx, func(ctx context.Context) { v.fetchPreparedCompanion(ctx, scope, q, c, batch) })
 }
 
 func (v *Coordinator) fetchPreparedCompanion(ctx context.Context, scope prepareScope, q storage.VRIntentQuery, c vrschedule.Committed, peers []peer.ID) {
