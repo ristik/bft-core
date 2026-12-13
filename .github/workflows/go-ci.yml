@@ -272,6 +272,15 @@ jobs:
         run: |
           package=$(cat packages.txt)
           pattern=$(python3 scripts/ci-test-split.py regex < assigned.txt)
+          # Keep the consensus databases' sync settings and move their temporary files off the runner disk.
+          if [[ $(stat -f -c %T /dev/shm 2>/dev/null) == tmpfs ]] &&
+             [[ $(df -Pk /dev/shm | awk 'NR == 2 {print $4}') -ge 1048576 ]] &&
+             consensus_tmpdir=$(mktemp -d /dev/shm/bft-consensus.XXXXXX); then
+            # /dev/shm may be mounted noexec. Keep Go's build and test binaries in the runner temp directory.
+            export GOTMPDIR="${GOTMPDIR:-$RUNNER_TEMP}"
+            export TMPDIR="$consensus_tmpdir"
+            trap 'rm -rf -- "$consensus_tmpdir"' EXIT
+          fi
           go test "$package" -run "$pattern" -json -count=1 -timeout 30m 2>&1 | tee test-log.json
           python3 scripts/ci-test-split.py ran "$package" < test-log.json > ran.txt
       - name: Upload the split record
@@ -367,6 +376,15 @@ jobs:
           go test "${packages[@]}" -race -json -count=1 -timeout 15m \
             -skip '^(TestTwoStagesOfLargerStaleSets|TestTwoStageAllowanceOverEveryOrderAndPhase)$' \
             2>&1 | tee test-log.json
+      - name: Test checkpoint voting across a VR switch
+        if: needs.changes.outputs.go == 'true'
+        env:
+          BFT_TEST_CHECKPOINT_VR: '1'
+        run: |
+          generation=6e7ec2d641d1fafe104c5e9ad49af33571a57834e15ee1a2a7b7ae7e38adca8d
+          gate=github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations
+          go test -race -count=1 -timeout 5m -ldflags "-X ${gate}=${generation}" \
+            ./evm/registry/root -run '^TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor$'
       - name: Upload race failure log
         if: failure()
         uses: actions/upload-artifact@v4

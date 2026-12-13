@@ -37,8 +37,9 @@ type (
 		pos           *PosServices  // the P85 control executor's collaborators; nil refuses every control
 		prefixSource  RecordFetcher // where a checkpoint's missing source-log prefix is fetched from
 		lock          sync.RWMutex
-		rootID        atomic.Pointer[committedRootID] // the identity of the last committed root block read, computed once per root
-		leaders       LeaderInputs                    // the epoch policy and committee the leader-state leaf is derived from (#886)
+		rootID        atomic.Pointer[committedRootID]    // the identity of the last committed root block read, computed once per root
+		recordDutyTip atomic.Pointer[rootrecords.Record] // last verified link of this store's append-only record log
+		leaders       LeaderInputs                       // the epoch policy and committee the leader-state leaf is derived from (#886)
 		log           *slog.Logger
 		utbBinding    UTBBinding   // nil unless the deployment has a UTB epoch; checked before a certificate is applied
 		utbRetain     UTBRetention // likewise; makes the endorsed entry durable before the certificate is applied

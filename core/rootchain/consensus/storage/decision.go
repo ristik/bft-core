@@ -61,7 +61,7 @@ func splitDecisionValue(v []byte) (statement, message []byte, err error) {
 // SignedDecision returns the statement and the complete signed message recorded for (kind, epoch, round), or nils when there
 // is none.
 func (db BoltDB) SignedDecision(kind DecisionKind, epoch, round uint64) (statement, message []byte, err error) {
-	err = db.db.View(func(tx *bbolt.Tx) error {
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketDecisions)
 		if b == nil {
 			return nil
@@ -97,7 +97,7 @@ func (db BoltDB) RecordSignedDecision(kind DecisionKind, epoch, round uint64, st
 	if len(statement) == 0 || len(message) == 0 {
 		return nil, ErrEmptyDecision
 	}
-	err = db.db.Update(func(tx *bbolt.Tx) error {
+	err = db.signingDB().Update(func(tx *bbolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists(bucketDecisions)
 		if err != nil {
 			return fmt.Errorf("creating bucket for decisions: %w", err)
@@ -141,7 +141,7 @@ func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round 
 	default:
 		return nil, fmt.Errorf("unknown decision kind %d", kind)
 	}
-	err = db.db.Update(func(tx *bbolt.Tx) error {
+	err = db.signingDB().Update(func(tx *bbolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists(bucketDecisions)
 		if err != nil {
 			return fmt.Errorf("creating bucket for decisions: %w", err)
@@ -196,7 +196,7 @@ func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round 
 
 // LastWriteTx is the id of the store's last committed write transaction: it grows by one with every durable write.
 func (db BoltDB) LastWriteTx() (id uint64, err error) {
-	err = db.db.View(func(tx *bbolt.Tx) error {
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
 		id = uint64(tx.ID())
 		return nil
 	})

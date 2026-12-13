@@ -188,30 +188,44 @@ func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, stateRoot, blo
 	return &facts
 }
 
-// vrSourceAtHead derives the observer's publication source for an open intent at the committed head: the result the intent names and the
-// root round whose certified EVM block first showed it. The query is the store's own committed VR query — its control state, backoff, epoch,
-// round, the certified EVM state, and the root facts the intent's context needs — because the real intent service refuses a query without
-// them (a nil Root is "no context", not a derivation). A root whose history does not reach that block derives nothing and the VR duty stays
-// missing. Nothing is cached: an open intent is one position, and its source is a fact of that position.
-func (x *ConsensusManager) vrSourceAtHead(store checkpointDutyHead) *storage.VRSource {
-	services := x.VRServices()
-	if services == nil || services.Intents == nil {
+// vrSourceAtHead reads the verified publication bound to a staged Freeze, or derives the source of the current open intent.
+func vrSourceAtHead(head checkpointDutyHead, intents storage.VRIntents) *storage.VRSource {
+	if intents == nil {
 		return nil
 	}
-	control, _ := store.CommittedControl()
+	control, _ := head.CommittedControl()
 	if control == nil || len(control.VR) == 0 {
 		return nil
 	}
 	vrState, err := rootregistry.DecodeRootState(control.VR)
-	if err != nil || (vrState.OpenUCTime == 0 && vrState.StagedBody == ([32]byte{})) {
-		// Nothing open: there is no source to establish, and the duty does not need one.
+	if err != nil {
 		return nil
 	}
-	q, ok, err := store.CommittedVRQuery()
+	if vrState.StagedBody != ([32]byte{}) {
+		// The committed Freeze binds this result to its staged body. At the successor anchor the old backoff is still in the
+		// control state, so deriving a successor intent is neither necessary nor possible here.
+		publications, ok := intents.(storage.VRPublications)
+		if !ok {
+			return nil
+		}
+		stateRoot, blockHash, certified := head.CertifiedEVMHead(control.FrozenParent)
+		if !certified {
+			return nil
+		}
+		source, found := publications.VerifiedPublication(vrState.StagedResult, stateRoot, blockHash)
+		if !found || source.Result != vrState.StagedResult || source.AnchorRound == 0 {
+			return nil
+		}
+		return &source
+	}
+	if vrState.OpenUCTime == 0 {
+		return nil
+	}
+	q, ok, err := head.CommittedVRQuery()
 	if err != nil || !ok || q.Root == nil {
 		return nil
 	}
-	intent, found, err := services.Intents.Intent(q)
+	intent, found, err := intents.Intent(q)
 	if err != nil || !found || len(intent.Request.ResultID) != 32 {
 		return nil
 	}
@@ -219,20 +233,16 @@ func (x *ConsensusManager) vrSourceAtHead(store checkpointDutyHead) *storage.VRS
 }
 
 // vrAwaiting is the observer's durable pending-publication set, empty when the generation keeps none.
-func (x *ConsensusManager) vrAwaiting() [][32]byte {
-	services := x.VRServices()
-	if services == nil || services.Intents == nil {
-		return nil
-	}
-	a, ok := services.Intents.(storage.VRAwaiting)
+func vrAwaiting(intents storage.VRIntents) [][32]byte {
+	a, ok := intents.(storage.VRAwaiting)
 	if !ok {
 		return nil
 	}
 	return a.AwaitingResults()
 }
 
-// CheckpointDuties derives the completeness of every observer's duty at the committed position. It is bounded: the record prefix it
-// replays is capped at RecordsBackfillBudget and a longer log is reported as backfilling with the range still to account for.
+// CheckpointDuties derives the completeness of every observer's duty at the committed position. It reads the retained record log in pages
+// through the committed count and reports any missing records as a range.
 func (x *ConsensusManager) CheckpointDuties() storage.Duties {
 	return x.checkpointDutiesOf(x.blockStore())
 }
@@ -243,7 +253,11 @@ func (x *ConsensusManager) checkpointDutiesOf(store *storage.BlockStore) storage
 
 func (x *ConsensusManager) checkpointDutiesAt(store *storage.BlockStore, head checkpointDutyHead) storage.Duties {
 	facts := x.custodyFactsAtHead(head)
-	report, err := head.Duties(facts, &storage.VRObservation{Source: x.vrSourceAtHead(head), Awaiting: x.vrAwaiting(), ProofGap: store.ReplayProofGap(),
+	var intents storage.VRIntents
+	if services := store.PosServices(); services != nil && services.Registry != nil {
+		intents = services.Registry.Intents
+	}
+	report, err := head.Duties(facts, &storage.VRObservation{Source: vrSourceAtHead(head, intents), Awaiting: vrAwaiting(intents), ProofGap: store.ReplayProofGap(),
 		Backfill: store.SuffixBackfill()})
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,

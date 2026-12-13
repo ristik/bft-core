@@ -32,6 +32,15 @@ type Root struct {
 
 // Root writes the stores of a root whose newest committed block has the given timestamp. The certificates of the block carry K's signatures.
 func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*storage.ExecutedBlock, []byte)) Root {
+	return f.root(stateRoot, timestamp, prepare, nil)
+}
+
+// RootWithProtocol seeds a certified head on a chain with a pinned signing rule.
+func (f *Fixture) RootWithProtocol(stateRoot [32]byte, timestamp uint64, tuple func(uint64, [32]byte) q3format.ProtocolConfig) Root {
+	return f.root(stateRoot, timestamp, nil, tuple)
+}
+
+func (f *Fixture) root(stateRoot [32]byte, timestamp uint64, prepare func(*storage.ExecutedBlock, []byte), tuple func(uint64, [32]byte) q3format.ProtocolConfig) Root {
 	t := f.T
 	t.Helper()
 	pdr := *f.RC.Installed
@@ -85,6 +94,18 @@ func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	for _, id := range f.K {
 		require.NoError(t, tb.Sign(id.RootNodeID, f.ByStaking(id.StakingID).RK.Signer))
 	}
+	var envelope uint64
+	if tuple != nil {
+		config, err := q3format.ConfigOf(tb, tuple)
+		require.NoError(t, err)
+		if config.UTB() {
+			envelope = config.VoteCodec
+		}
+		if config.UTBFinal() {
+			id := config.Identity()
+			require.NoError(t, db.BindSigningRule(id[:]))
+		}
+	}
 	if prepare != nil {
 		predecessor, err := tb.Hash(crypto.SHA256)
 		require.NoError(t, err)
@@ -96,12 +117,14 @@ func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	vote, seal := parent.CommitQc.VoteInfo, parent.CommitQc.LedgerCommitInfo
 	vote.RoundNumber, vote.ParentRoundNumber, vote.Timestamp, vote.CurrentRootHash = parent.GetRound(), parent.GetRound()-1, timestamp, parent.RootHash
 	seal.RootChainRoundNumber, seal.Timestamp, seal.Hash = parent.GetRound(), timestamp, parent.RootHash
+	parent.CommitQc.Envelope = envelope
 	f.sign(parent.CommitQc)
 	// the commit gives the shard its first certificate, as every activation block's commit does: a committed head never has a shard without one
 	_, err = parent.GenerateCertificates(parent.CommitQc)
 	require.NoError(t, err)
 	parent.BlockData.Qc = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{Version: 1, RoundNumber: parent.GetRound() - 1, ParentRoundNumber: parent.GetRound() - 2,
 		Epoch: vote.Epoch, Timestamp: timestamp, CurrentRootHash: parent.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: pdr.NetworkID}}
+	parent.BlockData.Qc.Envelope = envelope
 	f.sign(parent.BlockData.Qc)
 	require.NoError(t, db.WriteBlock(parent, true))
 	return Root{Orchestration: orch, DB: db, Pins: genesisPins, Trust: tb}

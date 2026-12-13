@@ -306,7 +306,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return err
 		}
 	}
-	rootStore, err := storage.NewBoltStorage(flags.PathWithDefault(flags.RootDBFile, rootDBFileName))
+	rootStore, err := storage.OpenRootBoltStorage(flags.PathWithDefault(flags.RootDBFile, rootDBFileName))
 	if err != nil {
 		return err
 	}

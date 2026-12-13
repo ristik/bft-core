@@ -82,6 +82,13 @@ func (x *ConsensusManager) VRTrustBase() *types.RootTrustBaseV1     { return x.t
 func (x *ConsensusManager) VRTrustStore() *trustbase.TrustBaseStore { return x.trustBaseStore }
 func (x *ConsensusManager) VRProtocol() Q3Authority                 { return x.q3 }
 
+// RefreshVRDuties rechecks incomplete duties after the observer durably advances or records a verified publication.
+func (x *ConsensusManager) RefreshVRDuties(store *storage.BlockStore) {
+	if x.duties != nil && store == x.blockStore() {
+		x.duties.request(true)
+	}
+}
+
 // VRReadinessProjection exposes the genesis-selected roster view to the registry collector.
 func (x *ConsensusManager) VRReadinessProjection() (func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error), error) {
 	if x.q3 == nil {

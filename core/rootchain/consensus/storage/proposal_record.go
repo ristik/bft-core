@@ -53,7 +53,7 @@ func readProposalRecord(bucket *bbolt.Bucket) (p ProposalRecord, err error) {
 // FenceLegacyProposals forbids proposals through the last epoch the old
 // executable could have used. It preserves any existing fence or reservation.
 func (db BoltDB) FenceLegacyProposals(epoch uint64) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.signingDB().Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		_, err := readProposalRecord(b)
 		if !errors.Is(err, ErrLegacyProposalStore) {
@@ -64,7 +64,7 @@ func (db BoltDB) FenceLegacyProposals(epoch uint64) error {
 }
 
 func (db BoltDB) ReadProposalRecord() (p ProposalRecord, err error) {
-	err = db.db.View(func(tx *bbolt.Tx) error {
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
 		p, err = readProposalRecord(tx.Bucket(bucketSafety))
 		return err
 	})
@@ -77,7 +77,7 @@ func (db BoltDB) ReserveProposal(p ProposalRecord) error {
 	if p.Round == 0 {
 		return ErrCorruptProposalRecord
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.signingDB().Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		prior, err := readProposalRecord(b)
 		if err != nil {
