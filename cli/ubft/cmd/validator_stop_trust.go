@@ -1,12 +1,17 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -22,14 +27,21 @@ const (
 	stopTrustBytes = 1 << 20
 )
 
-// stopTrust is the trust base of each epoch, derived from the installed one. `Get` is safe for concurrent use by the reads of one check only,
-// which run in sequence.
+// stopTrust caches the authenticated trust bases for the sequential reads of a stop check.
 type stopTrust struct {
-	pin   *types.RootTrustBaseV1
-	fetch func(ctx context.Context, from, to uint64) ([]*types.RootTrustBaseV1, error)
-	got   map[uint64]*types.RootTrustBaseV1
-	tip   uint64 // the highest epoch verified so far
+	pin         *types.RootTrustBaseV1
+	fetch       func(ctx context.Context, from, to uint64) ([]*types.RootTrustBaseV1, error)
+	fetchSigned func(ctx context.Context, from, to uint64) ([]*types.RootTrustBaseV2, error)
+	utbSelected bool
+	signedTip   *types.RootTrustBaseV2
+	got         map[uint64]*types.RootTrustBaseV1
+	tip         uint64 // the highest epoch verified so far
 }
+
+var (
+	errStopUTBRouteMissing = errors.New("the root does not serve the UTB history route")
+	errStopUTBNotYet       = errors.New("the requested signed trust base is not yet available")
+)
 
 func newStopTrust(pin *types.RootTrustBaseV1, fetch func(context.Context, uint64, uint64) ([]*types.RootTrustBaseV1, error)) *stopTrust {
 	return &stopTrust{pin: pin, fetch: fetch, got: map[uint64]*types.RootTrustBaseV1{pin.Epoch: pin}, tip: pin.Epoch}
@@ -43,6 +55,13 @@ func (c *stopTrust) Get(ctx context.Context, epoch uint64) (*types.RootTrustBase
 	}
 	if epoch < c.pin.Epoch {
 		return nil, fmt.Errorf("root epoch %d is older than the installed trust base file (epoch %d)", epoch, c.pin.Epoch)
+	}
+	if c.fetchSigned != nil {
+		err := c.extendSigned(ctx, epoch)
+		if !errors.Is(err, errStopUTBRouteMissing) || c.utbSelected {
+			return c.got[epoch], err
+		}
+		// Legacy roots lack the route. Only a predecessor-signed V1 chain can be used there.
 	}
 	prev := c.got[c.tip]
 	for c.tip < epoch {
@@ -61,11 +80,74 @@ func (c *stopTrust) Get(ctx context.Context, epoch uint64) (*types.RootTrustBase
 			if err := rung.Verify(prev); err != nil {
 				return nil, fmt.Errorf("the served trust base of epoch %d is not the successor of epoch %d: %w", rung.Epoch, c.tip, err)
 			}
+			c.fetchSigned = nil // keep the format of the authenticated chain for the rest of the check
 			c.got[rung.Epoch] = rung
 			prev, c.tip = rung, rung.Epoch
 		}
 	}
 	return c.got[epoch], nil
+}
+
+func (c *stopTrust) extendSigned(ctx context.Context, epoch uint64) error {
+	for c.tip < epoch {
+		entries, err := c.fetchSigned(ctx, c.tip+1, epoch)
+		if err != nil {
+			return fmt.Errorf("the served signed trust base history from epoch %d: %w", c.tip+1, err)
+		}
+		c.utbSelected = true
+		if c.signedTip == nil {
+			if c.pin.Epoch != 1 {
+				return fmt.Errorf("signed trust base history requires the installed epoch-1 trust base file, got epoch %d", c.pin.Epoch)
+			}
+			for _, n := range c.pin.RootNodes {
+				if n == nil {
+					return errors.New("the installed trust base has a null genesis committee member")
+				}
+			}
+			c.signedTip, err = utb.BuildUnsigned(nil, utb.FromProjection(c.pin))
+			if err != nil {
+				return fmt.Errorf("derive the signed history genesis from the installed trust base: %w", err)
+			}
+		}
+		for _, entry := range entries {
+			if err := entry.VerifySuccessor(c.signedTip); err != nil {
+				return fmt.Errorf("the signed trust base of epoch %d is not the successor of epoch %d: %w", entry.Epoch, c.tip, err)
+			}
+			projection, err := utb.Projection(entry)
+			if err != nil {
+				return fmt.Errorf("derive the verified committee of epoch %d: %w", entry.Epoch, err)
+			}
+			c.got[entry.Epoch] = projection
+			c.signedTip, c.tip = entry, entry.Epoch
+		}
+	}
+	return nil
+}
+
+// ForSeal uses the seal's root epoch and tries to authenticate one more UTB entry to bound its committee's term.
+func (c *stopTrust) ForSeal(ctx context.Context, seal *types.UnicitySeal) (*types.RootTrustBaseV1, error) {
+	tb, err := c.Get(ctx, seal.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	if !sealInEpoch(seal, tb.NetworkID, tb.EpochStart, 0) {
+		return nil, fmt.Errorf("seal network %d round %d is outside root epoch %d (network %d, starts at round %d)",
+			seal.NetworkID, seal.RootChainRoundNumber, tb.Epoch, tb.NetworkID, tb.EpochStart)
+	}
+	if seal.Epoch < math.MaxUint64 {
+		next := c.got[seal.Epoch+1]
+		if next == nil && c.utbSelected {
+			next, err = c.Get(ctx, seal.Epoch+1)
+			if err != nil && !errors.Is(err, errStopUTBNotYet) {
+				return nil, err
+			}
+		}
+		if next != nil && !sealInEpoch(seal, tb.NetworkID, tb.EpochStart, next.EpochStart) {
+			return nil, fmt.Errorf("seal round %d is outside root epoch %d (epoch %d starts at round %d)",
+				seal.RootChainRoundNumber, tb.Epoch, next.Epoch, next.EpochStart)
+		}
+	}
+	return tb, nil
 }
 
 // member reports whether the verified trust base of an epoch lists a root node id.
@@ -152,7 +234,55 @@ func fetchTrustBaseChain(root string, client *http.Client) func(context.Context,
 	}
 }
 
-// stopTrustFrom is the chain a check uses: the operator's installed trust base file, and the pages this validator's own root serves.
+func fetchSignedStopTrust(root string, client *http.Client, network types.NetworkID) func(context.Context, uint64, uint64) ([]*types.RootTrustBaseV2, error) {
+	return func(ctx context.Context, from, to uint64) ([]*types.RootTrustBaseV2, error) {
+		query := gettrustbase.Request{Version: gettrustbase.Version, Network: network, FromEpoch: from, ToEpoch: &to,
+			MaxEntries: types.DefaultTrustBaseMaxEntries, MaxBytes: types.DefaultTrustBaseMaxResponse}
+		body, err := query.Encode()
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, root+rootUTBHistoryPath, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/cbor")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, errStopUTBRouteMissing
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("%s: %s", req.URL, resp.Status)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, types.DefaultTrustBaseMaxResponse+1))
+		if err != nil {
+			return nil, err
+		}
+		page, entries, err := types.DecodeTrustBaseResponse(raw, types.TrustBasePageLimits)
+		if err != nil {
+			return nil, err
+		}
+		if page.Status == types.TrustBaseStatusNotYetAvailable && page.Network == network && page.FromEpoch == from && page.EffectiveEnd < from {
+			return nil, errStopUTBNotYet
+		}
+		if page.Status != types.TrustBaseStatusOK {
+			return nil, fmt.Errorf("signed trust base history status %s", page.Status)
+		}
+		if page.Network != network || page.FromEpoch != from || page.EffectiveEnd > to {
+			return nil, fmt.Errorf("unexpected signed trust base page for network %d and epochs %d-%d", network, from, to)
+		}
+		return entries, nil
+	}
+}
+
+// stopTrustFrom prefers the finalized signed history on the validator's own root RPC.
 func stopTrustFrom(pin *types.RootTrustBaseV1, root string) *stopTrust {
-	return newStopTrust(pin, fetchTrustBaseChain(root, &http.Client{Timeout: 10 * time.Second}))
+	client := &http.Client{Timeout: 10 * time.Second}
+	trust := newStopTrust(pin, fetchTrustBaseChain(root, client))
+	trust.fetchSigned = fetchSignedStopTrust(root, client, pin.NetworkID)
+	return trust
 }

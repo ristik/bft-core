@@ -6,14 +6,52 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 )
+
+const rootUTBHistoryPath = "/api/v1/utb/history"
+
+// Serve the same bounded, finalized pages as the peer protocol on the local operator RPC.
+func rootUTBHistoryHandler(server *gettrustbase.Server) http.HandlerFunc {
+	readers := make(chan struct{}, 4)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !operatorRequest(w, r, "application/cbor") {
+			return
+		}
+		select {
+		case readers <- struct{}{}:
+			defer func() { <-readers }()
+		default:
+			http.Error(w, "UTB history readers busy", http.StatusServiceUnavailable)
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, gettrustbase.MaxRequestBytes))
+		if err != nil {
+			http.Error(w, "invalid UTB history request body", http.StatusBadRequest)
+			return
+		}
+		request, err := gettrustbase.DecodeRequest(raw)
+		if err != nil {
+			http.Error(w, "invalid UTB history request", http.StatusBadRequest)
+			return
+		}
+		page, err := server.Respond(request).Encode()
+		if err != nil || len(page) > types.DefaultTrustBaseMaxResponse {
+			http.Error(w, "could not encode UTB history page", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/cbor")
+		_, _ = w.Write(page)
+	}
+}
 
 // shardUTBEntriesDBFileName is the default file of a shard node's store of finalized entries.
 const shardUTBEntriesDBFileName = "shard-utb-entries.db"

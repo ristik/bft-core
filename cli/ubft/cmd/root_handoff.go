@@ -56,6 +56,10 @@ type rootHandoffVRRecoveryPlanner interface {
 }
 
 func localOperatorRequest(w http.ResponseWriter, r *http.Request) bool {
+	return operatorRequest(w, r, "application/json")
+}
+
+func operatorRequest(w http.ResponseWriter, r *http.Request, contentType string) bool {
 	if !operatorSources().allows(remoteHost(r.RemoteAddr)) {
 		http.Error(w, "local operator access required", http.StatusForbidden)
 		return false
@@ -65,8 +69,8 @@ func localOperatorRequest(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" || r.Header.Get("Origin") != "" {
-		http.Error(w, "application/json without Origin required", http.StatusUnsupportedMediaType)
+	if err != nil || mediaType != contentType || r.Header.Get("Origin") != "" {
+		http.Error(w, contentType+" without Origin required", http.StatusUnsupportedMediaType)
 		return false
 	}
 	return true
