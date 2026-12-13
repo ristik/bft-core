@@ -243,6 +243,49 @@ func TestRecordsFromPositionWritesTheExactBoundaryPrefix(t *testing.T) {
 	}
 }
 
+// The archive copies only rootchain.db. With the replicated chain split off
+// (rootchain.db.chain), that file is the durable boundary and still holds the
+// whole committed record log.
+func TestRecordsFromDatabaseExportsFromACopyWithoutSigningState(t *testing.T) {
+	for _, layout := range []struct {
+		name  string
+		open  func(string) (storage.BoltDB, error)
+		chain bool
+	}{
+		{"signing sidecar", storage.OpenRootBoltStorage, false},
+		{"replicated chain cache", func(path string) (storage.BoltDB, error) {
+			return storage.OpenRootBoltStorageWithDurability(path, storage.RootDurability{})
+		}, true},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			records, _ := chainOf(t, 5)
+			_, boundary := chainOf(t, 3)
+			path := filepath.Join(t.TempDir(), "rootchain.db")
+			db, err := layout.open(path)
+			require.NoError(t, err)
+			require.NoError(t, db.AppendRecords(records))
+			require.NoError(t, db.Close())
+			require.FileExists(t, path+".signing")
+			if layout.chain {
+				require.FileExists(t, path+".chain")
+			}
+
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			copied := filepath.Join(t.TempDir(), "rootchain.db")
+			require.NoError(t, os.WriteFile(copied, raw, 0o400))
+			_, err = storage.OpenBoltStorageReadOnly(copied)
+			require.ErrorIs(t, err, os.ErrNotExist)
+
+			out := t.TempDir()
+			require.NoError(t, recordsFromDatabase(copied, boundary, 0, out))
+			require.Equal(t, records[:boundary.Count], readPages(t, out))
+			require.NoFileExists(t, copied+".signing")
+			require.NoFileExists(t, copied+".chain")
+		})
+	}
+}
+
 // A copy taken before the boundary committed is refused with both numbers, never written short.
 func TestRecordsFromPositionRefusesAShortStore(t *testing.T) {
 	records, _ := chainOf(t, 3)

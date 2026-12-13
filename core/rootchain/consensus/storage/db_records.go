@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -28,6 +29,31 @@ type RecordStore interface {
 	Records(from uint64, max int) ([]rootrecords.Record, error)
 }
 
+// BoltRecordReader reads the committed record log from a copy of the root chain database.
+type BoltRecordReader struct {
+	db BoltDB
+}
+
+// OpenBoltRecordReader opens the root database read-only. Committed records
+// live entirely in this file, the durable boundary when the replicated chain
+// is split off, and can be exported without the signing or chain sidecars.
+func OpenBoltRecordReader(path string) (BoltRecordReader, error) {
+	db, _, err := openBoltMainReadOnly(path, 3*time.Second)
+	return BoltRecordReader{db: db}, err
+}
+
+func (r BoltRecordReader) RecordCount() (uint64, error) {
+	return r.db.RecordCount()
+}
+
+func (r BoltRecordReader) Records(from uint64, max int) ([]rootrecords.Record, error) {
+	return r.db.Records(from, max)
+}
+
+func (r BoltRecordReader) Close() error {
+	return r.db.Close()
+}
+
 // ErrNoRecordStore reports a commit of a block that projected records on a store that cannot retain them.
 var ErrNoRecordStore = errors.New("P85 record log: the block store cannot retain records")
 
@@ -48,9 +74,11 @@ func (db BoltDB) AppendRecords(recs []rootrecords.Record) error {
 	if len(recs) == 0 {
 		return nil
 	}
-	return db.updateReplica(func(_ *bbolt.Tx, b metadataBucket) error {
+	// Records are committed history: keep them in the durable boundary as a
+	// record-bearing commit does, so the main file alone holds the whole log.
+	return db.updateCommittedReplica(func(_ *bbolt.Tx, b metadataBucket) error {
 		return appendRecordsTx(b, recs)
-	})
+	}, true)
 }
 
 // appendRecordsTx is AppendRecords inside an open transaction on the metadata bucket.
