@@ -1397,14 +1397,25 @@ func startVotingFollower(t *testing.T) *votingFollower {
 // returned. It keeps following consensus from there, committing by the certificates it receives.
 func (v *votingFollower) jump(t *testing.T) *storage.CheckpointReplayGap {
 	t.Helper()
+	const missedRounds = 10
 	fresh, reference := v.rc.fresh, v.rc.c.roots[0]
+	v.rc.cut.Store(true)
+	defer v.rc.cut.Store(false)
+
+	// The network filter drops new sends, but the follower can still process
+	// messages queued before the cut. Require new progress during the cut as
+	// well as a lead over the follower's current committed head.
+	cutRound := reference.cm.CurrentRound()
+	require.Eventually(t, func() bool {
+		head := reference.cm.blockStore().CommittedRound()
+		behind := fresh.cm.blockStore().CommittedRound()
+		return head >= max(cutRound, behind)+missedRounds
+	}, 2*missedRounds*reference.cm.params.LocalTimeout, 10*time.Millisecond,
+		"three incumbents commit at least %d rounds beyond the cut at round %d and the isolated root", missedRounds, cutRound)
+
+	// Any install from an already queued response belongs to the pre-release state.
 	jumps := fresh.cm.CheckpointStatus().RecoveryJumps
 	_, at := fresh.cm.blockStore().CommittedPosition()
-	v.rc.cut.Store(true)
-	require.Eventually(t, func() bool {
-		_, round := reference.cm.blockStore().CommittedPosition()
-		return round >= at+10
-	}, 30*time.Second, 10*time.Millisecond, "three incumbents commit past the cut-off root")
 	v.rc.cut.Store(false)
 	if !assert.Eventually(t, func() bool { return fresh.cm.CheckpointStatus().RecoveryJumps > jumps }, 60*time.Second, 20*time.Millisecond,
 		"the released root is handed a peer's head") {
