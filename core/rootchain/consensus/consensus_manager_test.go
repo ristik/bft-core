@@ -492,9 +492,10 @@ func TestPartitionTimeoutFromRootValidator(t *testing.T) {
 	mockNet := testnetwork.NewRootMockNetwork()
 	cm, _, _ := initConsensusManager(t, mockNet)
 
-	ctx, ctxCancel := context.WithCancel(context.Background())
-	defer ctxCancel()
-	go func() { require.ErrorIs(t, cm.Run(ctx), context.Canceled) }()
+	ctx := t.Context()
+	done := make(chan error, 1)
+	go func() { done <- cm.Run(ctx) }()
+	t.Cleanup(func() { require.ErrorIs(t, <-done, context.Canceled) })
 
 	shardConf, err := cm.orchestration.ShardConfig(partitionID, shardID, 1)
 	require.NoError(t, err)
