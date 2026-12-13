@@ -202,10 +202,8 @@ func (x *ConsensusManager) contextOpen(gen uint64) error {
 // It is also where a durable signing conflict fences every signature (#1611): the refusal is asked first, so no switch phase, no retransmission and
 // no installation can release one while it stands.
 func (x *ConsensusManager) signingFence(epoch uint64) error {
-	if x.signingRefusal != nil {
-		if err := x.signingRefusal(epoch); err != nil {
-			return err
-		}
+	if err := x.refuseSignature(epoch); err != nil {
+		return err
 	}
 	s := x.switchCtx.Load()
 	if s == nil {

@@ -61,13 +61,10 @@ type SigningState struct {
 }
 
 // MarkOf is the highest round this root recorded signing in epoch, and whether the retained state can order a certificate of that epoch at all.
-// A safety record is anchored in one epoch: without an anchor the store keeps one mark for the single epoch it signed in, and with one the mark
-// belongs to that epoch alone -- comparing a round of another epoch with it would order two epochs by one number (#1611).
+// A safety record is bound to one epoch: the epoch of its installed anchor, or the genesis epoch for a store that installed none. The mark belongs
+// to that epoch alone, the genesis one included -- comparing a round of another epoch with it would order two epochs by one number (#1611).
 func (s SigningState) MarkOf(epoch uint64) (uint64, bool) {
-	if s.Epoch < 2 {
-		return s.HighestVotedRound, true
-	}
-	return s.HighestVotedRound, s.Epoch == epoch
+	return s.HighestVotedRound, s.Epoch != 0 && s.Epoch == epoch
 }
 
 // RecordedDecision is one decision of the decisions bucket.

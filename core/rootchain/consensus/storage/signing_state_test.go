@@ -48,10 +48,38 @@ func TestMarkOfIsBoundToTheEpochOfItsAnchor(t *testing.T) {
 	_, comparable = anchored.MarkOf(4)
 	require.False(t, comparable)
 
-	legacy := SigningState{Epoch: 1, HighestVotedRound: 41}
-	mark, comparable = legacy.MarkOf(9)
-	require.True(t, comparable, "a store without an anchor keeps one mark for the single epoch it signed in")
+	// a store that installed no anchor is bound to the genesis epoch, and to it alone (#1611)
+	genesis := SigningState{Epoch: 1, HighestVotedRound: 41}
+	mark, comparable = genesis.MarkOf(1)
+	require.True(t, comparable)
 	require.EqualValues(t, 41, mark)
+	for _, other := range []uint64{2, 9} {
+		_, comparable = genesis.MarkOf(other)
+		require.False(t, comparable, "the genesis epoch's mark is not ordered against epoch %d", other)
+	}
+	_, comparable = SigningState{HighestVotedRound: 41}.MarkOf(0)
+	require.False(t, comparable, "a state that names no epoch orders nothing")
+}
+
+// The signing database is bound to its signing conflict record once, and never to another one.
+func TestTheSigningConflictRecordBindingIsWrittenOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := OpenRootBoltStorage(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	id, err := db.SigningStoreID()
+	require.NoError(t, err)
+	require.Len(t, id, 32, "a split store names its signing database")
+	bound, err := db.SigningFaultBinding()
+	require.NoError(t, err)
+	require.Nil(t, bound)
+	require.NoError(t, db.BindSigningFaults([]byte("first")))
+	require.NoError(t, db.BindSigningFaults([]byte("first")), "idempotent")
+	require.Error(t, db.BindSigningFaults([]byte("second")), "a record a signing state is bound to is never replaced")
+	bound, err = db.SigningFaultBinding()
+	require.NoError(t, err)
+	require.Equal(t, []byte("first"), bound)
+	require.Equal(t, signingPath(path)+"-faults.jsonl", SigningFaultsPath(path), "the record is beside the signing database")
 }
 
 // A signing state the store read and refused is corrupt, never absent and never a default: an anchor that does not decode, an anchor with no round,

@@ -96,21 +96,17 @@ func (p q3BundleProvider) Q3Bundle(ctx context.Context, epoch uint64) (q3active.
 // certificate that makes the handoff final, and all of them may have been restarted with the same target. It asks its peers once, and with the in-process
 // switch it then starts in the installed epoch, installs when it has the package itself or a peer serves it, and goes on to the target (#1611).
 //
-// Nothing is installed and nothing is signed while this root's own signing history says it must not be, and that fence is checked before every epoch and
-// before every resume -- never only where a fetch failed, because a bundle that arrives later would otherwise walk straight past a conflict that was
-// already confirmed.
+// Nothing is installed while a conflict is recorded, and a start that has anything to install signs nothing until one peer has served it an
+// authenticated certificate of the epoch it is then installed in that does not contradict its retained signing state -- whether or not the successor
+// was available, and compared in the epoch installed when the answer arrives (the resume check).
 func installQ3Epochs(ctx context.Context, log *slog.Logger, host handoffdelivery.Host, peers []peer.AddrInfo, rt *q3active.Runtime, cm *consensus.ConsensusManager,
-	target uint64, retry installRetry, inProcessSwitch bool, faults *signingFaultLog) error {
+	target uint64, retry installRetry, inProcessSwitch bool, gate *signingGate) error {
 	provider := q3BundleProvider{cm: cm, rt: rt}
-	return installQ3EpochsInto(ctx, log, host, peers, q3installTarget{cm: cm, rt: rt, peerEvidence: func(ctx context.Context, epoch uint64) (q3active.Bundle, error) {
-		return awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (q3active.Bundle, error) {
-			return q3delivery.Request(ctx, host, id, epoch)
-		}, rt.Authenticate, installWaitLogger(log, "activation", epoch))
-	}}, provider.Q3Bundle, target, retry, inProcessSwitch, faults)
+	return installQ3EpochsInto(ctx, log, host, peers, q3installTarget{cm: cm, rt: rt}, provider.Q3Bundle, target, retry, inProcessSwitch, gate)
 }
 
-// q3Installer is everything the installation loop drives, so that its ordering -- the fence, then the evidence, then the install, then the fence
-// again before it resumes -- is testable without a runtime and a consensus manager.
+// q3Installer is everything the installation loop drives, so that its ordering -- the fence, the resume check, then the evidence, then the install --
+// is testable without a runtime.
 type q3Installer interface {
 	signingState
 	// InstalledEpoch is the epoch this root runs in now.
@@ -119,9 +115,9 @@ type q3Installer interface {
 	// fetched: waiting for the successor would keep back votes the chain needs (#1493, #1611). The roster is the only thing that answers it, and a
 	// roster this start cannot read is an error: the start then stays fenced instead of resuming on a lookup that is not evidence.
 	MayResumeInInstalledEpoch() (bool, error)
-	// PeerEvidence is a verified certificate-bearing activation another root serves for the epoch, used for the comparison a resume needs before it
-	// votes again (#1611). It asks the peers, authenticates every answer against this root's own history and returns the first that does.
-	PeerEvidence(context.Context, uint64) (q3active.Bundle, error)
+	// StartResumeCheck holds every signature of the manager until report accepts a peer's authenticated certificates of the installed epoch
+	// (consensus.ConsensusManager.StartResumeCheck).
+	StartResumeCheck(report func(consensus.ResumeEvidence) bool)
 	// Authenticate verifies a peer's activation against this root's own history without staging anything.
 	Authenticate(q3active.Bundle) error
 	// Activate installs a chosen activation through the runtime's journal.
@@ -134,8 +130,6 @@ type q3Installer interface {
 type q3installTarget struct {
 	cm *consensus.ConsensusManager
 	rt *q3active.Runtime
-	// peerEvidence asks the root peers for a verified activation of an epoch (q3delivery, authenticated against this root's own history).
-	peerEvidence func(context.Context, uint64) (q3active.Bundle, error)
 }
 
 func (t q3installTarget) CheckSigningContinuity() error { return t.cm.CheckSigningContinuity() }
@@ -143,7 +137,7 @@ func (t q3installTarget) SigningConflict(c *drctypes.QuorumCert) error {
 	return t.cm.SigningConflict(c)
 }
 func (t q3installTarget) HighestSignedRound() uint64 { return t.cm.HighestSignedRound() }
-func (t q3installTarget) SigningKey() string         { return t.cm.NodeID() }
+func (t q3installTarget) SigningKey() string         { return t.cm.SigningKey() }
 func (t q3installTarget) SigningEvidence(c *drctypes.QuorumCert) (string, string) {
 	return t.cm.SigningEvidence(c)
 }
@@ -152,11 +146,8 @@ func (t q3installTarget) InstalledEpoch() uint64              { return t.cm.Inst
 func (t q3installTarget) MayResumeInInstalledEpoch() (bool, error) {
 	return t.cm.IsMemberOfInstalledEpoch()
 }
-func (t q3installTarget) PeerEvidence(ctx context.Context, epoch uint64) (q3active.Bundle, error) {
-	if t.peerEvidence == nil {
-		return q3active.Bundle{}, errors.New("this start has no root peer to compare a certificate with")
-	}
-	return t.peerEvidence(ctx, epoch)
+func (t q3installTarget) StartResumeCheck(report func(consensus.ResumeEvidence) bool) {
+	t.cm.StartResumeCheck(report)
 }
 func (t q3installTarget) Authenticate(b q3active.Bundle) error { return t.rt.Authenticate(b) }
 func (t q3installTarget) Activate(ctx context.Context, b q3active.Bundle) error {
@@ -165,11 +156,22 @@ func (t q3installTarget) Activate(ctx context.Context, b q3active.Bundle) error 
 func (t q3installTarget) Await(target uint64) { t.cm.AwaitEpoch(target) }
 
 func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdelivery.Host, peers []peer.AddrInfo, target q3Installer,
-	own func(context.Context, uint64) (q3active.Bundle, error), want uint64, retry installRetry, inProcessSwitch bool, faults *signingFaultLog) error {
+	own func(context.Context, uint64) (q3active.Bundle, error), want uint64, retry installRetry, inProcessSwitch bool, gate *signingGate) error {
+	if gate == nil || gate.faults == nil {
+		return errors.New("the signing conflict record is not open: this root cannot establish that it may sign")
+	}
 	installed := target.InstalledEpoch()
+	if installed >= want {
+		return nil // nothing to install: an ordinary start, which needs no peer
+	}
+	// the temporary fence of an install restart (#1611): from here, nothing this key states leaves the process before a peer's certificate of the
+	// epoch this root ends up in has been compared with its retained state. It is put up before the installation, so it holds the VR member and
+	// every other signer as well, and it does not depend on the successor being available.
+	gate.Hold(holdResume, fmt.Sprintf("a restart into epoch %d: waiting for a root peer's certificate of the installed epoch to compare with", want))
+	target.StartResumeCheck(resumeReport(log, target, gate))
 	for epoch := installed + 1; epoch <= want; epoch++ {
-		// before this root can sign in any epoch: a conflict confirmed earlier is durable, so a restart with a bundle in hand is no way around it
-		if err := holdSigning(ctx, log, target, faults, retry); err != nil {
+		// before every installation: a conflict confirmed earlier is durable, so a restart with a bundle in hand is no way around it
+		if err := gate.awaitNoFault(ctx, log, target.SigningKey()); err != nil {
 			return err
 		}
 		member, err := target.MayResumeInInstalledEpoch()
@@ -188,19 +190,11 @@ func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdeli
 			return err
 		}
 		if wait {
-			// the temporary fence: the epoch to vote in is chosen, but nothing may be signed until the retained signing state is intact and at least
-			// one other root has served a certificate for that epoch that does not contradict it (#1611). No peer answering is not a comparison: the
-			// root stays up and fenced, and asks again.
-			if err := holdSigning(ctx, log, target, faults, retry); err != nil {
-				return err
-			}
-			if err := compareBeforeResume(ctx, log, target, faults, installed, retry); err != nil {
-				return err
-			}
+			// the epoch to vote in is chosen; the resume check holds every signature until a peer's certificate of it has been compared
 			target.Await(want)
 			return nil
 		}
-		if err := conflictOnInstallation(ctx, log, target, faults, epoch, bundle); err != nil {
+		if err := conflictOnInstallation(ctx, log, target, gate, epoch, bundle); err != nil {
 			return err
 		}
 		if err := target.Activate(ctx, bundle); err != nil {
@@ -208,6 +202,48 @@ func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdeli
 		}
 	}
 	return nil
+}
+
+// resumeReport is how a start takes the resume check's comparisons: a peer's certificates that agree with the retained state release the hold, a
+// confirmed conflict is recorded (and fences from then on) and releases it, and a comparison that could not be made keeps it and the poll going.
+func resumeReport(log *slog.Logger, cm signingState, gate *signingGate) func(consensus.ResumeEvidence) bool {
+	var lastWarn time.Time
+	return func(ev consensus.ResumeEvidence) bool {
+		switch {
+		case ev.Err == nil:
+			log.Info("a root peer's certificates of the installed epoch do not contradict this root's retained signing state: it may sign again",
+				"epoch", ev.Epoch, "certificates", len(ev.Certificates), "anchorOnly", ev.AnchorOnly)
+			gate.Release(holdResume)
+			return true
+		case !errors.Is(ev.Err, consensus.ErrSigningConflict):
+			if time.Since(lastWarn) > faultReportEvery {
+				lastWarn = time.Now()
+				log.Warn("a root peer's certificate cannot be compared with the retained signing state yet: this root stays fenced", "epoch", ev.Epoch,
+					"error", ev.Err)
+			}
+			return false
+		}
+		candidate := faultFromCertificate(cm, ev.Certificate, ev.Err)
+		decided, err := gate.faults.Decided(candidate)
+		if err != nil {
+			log.Error("the signing conflict record cannot be read: this root stays fenced", "error", err)
+			return false
+		}
+		if decided {
+			log.Info("a root peer's certificate contradicts the retained state, and an operator has already cleared that conflict", "epoch", ev.Epoch)
+			gate.Release(holdResume)
+			return true
+		}
+		f, err := gate.faults.Record(candidate)
+		if err != nil {
+			log.Error("recording the signing conflict failed: this root stays fenced", "error", err)
+			return false
+		}
+		log.Error("a root peer's certificate contradicts this root's retained signing state: it signs nothing until an operator clears it",
+			"id", f.ID, "epoch", f.Epoch, "round", f.Round, "error", ev.Err, "path", gate.faults.Path())
+		gate.Release(holdResume) // the record fences from here, and only an operator ends it
+		return true
+	}
 }
 
 // signingState is what the start asks of the consensus manager about this root's own signing history before it may sign again (#1611).
@@ -219,9 +255,9 @@ type signingState interface {
 	SigningConflict(*drctypes.QuorumCert) error
 	HighestSignedRound() uint64
 	CommittedPosition() (epoch, round uint64)
-	// SigningKey names the signing key this root signs with, as the peer identity that serves it: a conflict record is bound to it.
+	// SigningKey names the consensus key this root signs with: a conflict record is bound to it.
 	SigningKey() string
-	// SigningEvidence renders both sides of a conflict with a certificate for the operator's record.
+	// SigningEvidence renders both complete statements of a conflict with a certificate for the operator's record.
 	SigningEvidence(*drctypes.QuorumCert) (ours, theirs string)
 }
 
@@ -229,68 +265,11 @@ type signingState interface {
 const signingFaultAction = "keep this root stopped and re-provision it from the operator's records; do not restore an older copy of its home. " +
 	"Clearing the conflict lets it sign again, so clear it only when the retained signing state is the original one"
 
-// holdSigning refuses to go on while this root's own signing history says it must not sign: a conflict an operator has not cleared is durable (#1611),
-// and a retained state that cannot be read is retried rather than trusted. It returns when the root may go on, and the error of the process when this
-// root stops first.
-func holdSigning(ctx context.Context, log *slog.Logger, cm signingState, faults *signingFaultLog, retry installRetry) error {
-	if faults == nil {
-		return errors.New("the signing conflict record is not open: this root cannot establish that it may sign")
-	}
-	for attempt := 1; ; attempt++ {
-		active, err := faults.Active()
-		if err != nil {
-			log.Error("the signing conflict record cannot be read: this root signs nothing", "path", faults.Path(), "error", err)
-			if err := retryBackoff(ctx, retry, attempt); err != nil {
-				return err
-			}
-			continue
-		}
-		if active != nil {
-			reportSigningFault(log, faults, active, cm.SigningKey())
-			if err := faults.awaitClear(ctx, log, active); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := cm.CheckSigningContinuity(); err != nil {
-			if errors.Is(err, consensus.ErrSigningConflict) {
-				decided, derr := faults.Decided(faultFromState(cm, err))
-				if derr != nil {
-					return fmt.Errorf("reading the signing conflict record: %w", derr)
-				}
-				if decided {
-					log.Info("this root's retained signing state still differs from what was recorded, and an operator has already cleared that conflict: it signs again")
-					return nil
-				}
-				f, rerr := faults.Record(faultFromState(cm, err))
-				if rerr != nil {
-					return fmt.Errorf("recording the signing conflict: %w", rerr)
-				}
-				log.Error("this root's retained signing state cannot be used: it signs nothing until an operator clears it", "error", err,
-					"id", f.ID, "path", faults.Path())
-				if err := faults.awaitClear(ctx, log, &f); err != nil {
-					return err
-				}
-				continue
-			}
-			log.Warn("this root's retained signing state cannot be read yet: it signs nothing while that lasts", "attempt", attempt, "error", err)
-			if err := retryBackoff(ctx, retry, attempt); err != nil {
-				return err
-			}
-			continue
-		}
-		return nil
-	}
-}
-
 // conflictOnInstallation compares the certificate of the activation this root is about to install with its retained signing state, before the
-// installation makes it a signer of the new epoch. A conflict is recorded and fenced, and nothing is installed.
-func conflictOnInstallation(ctx context.Context, log *slog.Logger, cm signingState, faults *signingFaultLog, epoch uint64, bundle q3active.Bundle) error {
+// installation makes it a signer of the new epoch. A conflict is recorded and fenced, and nothing is installed until an operator clears it.
+func conflictOnInstallation(ctx context.Context, log *slog.Logger, cm signingState, gate *signingGate, epoch uint64, bundle q3active.Bundle) error {
 	if bundle.Snapshot == nil || bundle.Snapshot.CommitQc == nil {
 		return nil
-	}
-	if faults == nil {
-		return errors.New("the signing conflict record is not open: this activation cannot be compared and is not installed")
 	}
 	for attempt := 1; ; attempt++ {
 		err := cm.SigningConflict(bundle.Snapshot.CommitQc)
@@ -306,22 +285,21 @@ func conflictOnInstallation(ctx context.Context, log *slog.Logger, cm signingSta
 			}
 			continue
 		}
-		candidate := faultFromCertificate(cm, epoch, bundle.Snapshot.CommitQc, err)
-		if decided, derr := faults.Decided(candidate); derr != nil {
+		candidate := faultFromCertificate(cm, bundle.Snapshot.CommitQc, err)
+		if decided, derr := gate.faults.Decided(candidate); derr != nil {
 			return fmt.Errorf("reading the signing conflict record: %w", derr)
 		} else if decided {
 			// the operator has already judged this certificate against this state: the judgment stands, and the installation goes on
 			log.Info("the certificate of the activation contradicts the retained state, and an operator has already cleared that conflict", "epoch", epoch)
 			return nil
 		}
-		f, rerr := faults.Record(candidate)
+		f, rerr := gate.faults.Record(candidate)
 		if rerr != nil {
 			return fmt.Errorf("recording the signing conflict: %w", rerr)
 		}
-		// the conflict is durable before anything is logged or retried; holdSigning reports it once with the evidence and the operator action
 		log.Error("the certificate of the activation contradicts this root's retained signing state: it is not installed", "id", f.ID, "epoch", epoch,
-			"path", faults.Path())
-		if herr := holdSigning(ctx, log, cm, faults, installRetry{first: time.Second, max: time.Minute}); herr != nil {
+			"path", gate.faults.Path())
+		if herr := gate.awaitNoFault(ctx, log, cm.SigningKey()); herr != nil {
 			return herr
 		}
 		// the operator cleared the conflict: they have decided that the retained state is the original one, which is exactly what overrules the
@@ -330,96 +308,24 @@ func conflictOnInstallation(ctx context.Context, log *slog.Logger, cm signingSta
 	}
 }
 
-// compareBeforeResume asks the root peers for a certificate of the epoch this root is about to vote in, and compares it with the retained signing
-// state before the start returns and the manager's first round begins (#1611). A resume rests on the original home; this only ever forbids, and an
-// unreadable comparison or no answering peer keeps the root fenced and asking, never resumed.
-func compareBeforeResume(ctx context.Context, log *slog.Logger, target q3Installer, faults *signingFaultLog, epoch uint64, retry installRetry) error {
-	if faults == nil {
-		return errors.New("the signing conflict record is not open: this root cannot establish that it may vote again")
-	}
-	for attempt := 1; ; attempt++ {
-		bundle, err := target.PeerEvidence(ctx, epoch)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			log.Warn("no root peer served a certificate of the installed epoch to compare this root's retained signing state with: it stays fenced",
-				"epoch", epoch, "attempt", attempt, "error", err)
-			if rerr := retryBackoff(ctx, retry, attempt); rerr != nil {
-				return rerr
-			}
-			continue
-		}
-		if bundle.Snapshot == nil || bundle.Snapshot.CommitQc == nil {
-			// an authenticated activation always carries the certificate that committed it; one that does not is not a comparison
-			log.Warn("a root peer served an activation without its commit certificate: this root stays fenced", "epoch", epoch)
-			if rerr := retryBackoff(ctx, retry, attempt); rerr != nil {
-				return rerr
-			}
-			continue
-		}
-		switch err := target.SigningConflict(bundle.Snapshot.CommitQc); {
-		case err == nil:
-			log.Info("a root peer's certificate of the installed epoch does not contradict this root's retained signing state: it may vote in it again",
-				"epoch", epoch)
-			return nil
-		case !errors.Is(err, consensus.ErrSigningConflict):
-			log.Warn("a root peer's certificate cannot be compared with the retained signing state yet: this root stays fenced", "epoch", epoch,
-				"attempt", attempt, "error", err)
-			if rerr := retryBackoff(ctx, retry, attempt); rerr != nil {
-				return rerr
-			}
-		default:
-			candidate := faultFromCertificate(target, epoch, bundle.Snapshot.CommitQc, err)
-			if decided, derr := faults.Decided(candidate); derr != nil {
-				return fmt.Errorf("reading the signing conflict record: %w", derr)
-			} else if decided {
-				log.Info("a root peer's certificate contradicts the retained state, and an operator has already cleared that conflict", "epoch", epoch)
-				return nil
-			}
-			f, rerr := faults.Record(candidate)
-			if rerr != nil {
-				return fmt.Errorf("recording the signing conflict: %w", rerr)
-			}
-			log.Error("a root peer's certificate contradicts this root's retained signing state: it signs nothing until an operator clears it",
-				"id", f.ID, "epoch", epoch, "error", err, "path", faults.Path())
-			if herr := faults.awaitClear(ctx, log, &f); herr != nil {
-				return herr
-			}
-			return nil // cleared: the caller compares again before it resumes
-		}
-	}
-}
-
-// reportSigningFault writes the one log line that names the conflict an operator has to look at, and says so plainly when the record names another
-// key than this root's: a restored home must not look like a conflict of the key that now runs here.
-func reportSigningFault(log *slog.Logger, faults *signingFaultLog, f *rootSigningFault, key string) {
-	log.Error("a signing conflict is recorded for this root: it signs nothing until an operator clears it", "id", f.ID, "key", f.Key,
-		"epoch", f.Epoch, "round", f.Round, "highestSignedRound", f.HighestSignedRound, "ours", f.Ours, "theirs", f.Theirs, "evidence", f.Evidence,
-		"action", f.Action, "path", faults.Path())
-	if key != "" && f.Key != "" && f.Key != key {
-		log.Error("the record was written for another signing key than this root's: check which home this is. This root stays fenced", "recorded", f.Key,
-			"thisRoot", key, "path", faults.Path())
-	}
-}
-
-// faultFromState is the durable record of a conflict this root found in its own retained state.
+// faultFromState is the durable record of a conflict this root found in its own retained state: the slot is its committed position.
 func faultFromState(cm signingState, err error) rootSigningFault {
 	epoch, round := cm.CommittedPosition()
 	return rootSigningFault{Key: cm.SigningKey(), Kind: "retained state", Epoch: epoch, Round: round, HighestSignedRound: cm.HighestSignedRound(),
 		Evidence: err.Error(), Action: signingFaultAction}
 }
 
-// faultFromCertificate is the durable record of a conflict between a certificate a peer served and this root's retained signing state.
-func faultFromCertificate(cm signingState, epoch uint64, cert *drctypes.QuorumCert, err error) rootSigningFault {
+// faultFromCertificate is the durable record of a conflict between a certificate a peer served and this root's retained signing state: the slot is
+// the certificate's own epoch and round, and both complete statements are kept.
+func faultFromCertificate(cm signingState, cert *drctypes.QuorumCert, err error) rootSigningFault {
 	ours, theirs := cm.SigningEvidence(cert)
-	round, evidence := uint64(0), err.Error()
+	var epoch, round uint64
 	if cert != nil && cert.VoteInfo != nil {
-		round = cert.VoteInfo.RoundNumber
-		evidence = fmt.Sprintf("%s: a certificate for epoch %d round %d names this root", err, cert.VoteInfo.Epoch, cert.VoteInfo.RoundNumber)
+		epoch, round = cert.VoteInfo.Epoch, cert.VoteInfo.RoundNumber
 	}
 	return rootSigningFault{Key: cm.SigningKey(), Kind: "peer certificate", Epoch: epoch, Round: round, HighestSignedRound: cm.HighestSignedRound(),
-		Ours: ours, Theirs: theirs, Evidence: evidence, Action: signingFaultAction}
+		Ours: ours, Theirs: theirs, Evidence: fmt.Sprintf("%s: a certificate of epoch %d round %d names this root", err, epoch, round),
+		Action: signingFaultAction}
 }
 
 // retryBackoff waits before the next attempt of a start that may not go on yet.

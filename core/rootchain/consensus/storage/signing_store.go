@@ -247,3 +247,58 @@ func (db BoltDB) applySigningEpoch(anchor *rctypes.EpochAnchor) error {
 		return installEpochAnchorSafetyTx(tx, anchor)
 	})
 }
+
+// keySigningFaults binds the signing database to the record of the confirmed signing conflicts of its key (#1611): the record is a file beside the
+// signing database, and this key names the record that belongs to it, so a record that is gone or replaced is noticed and never read as no conflict.
+var keySigningFaults = []byte("signing-faults")
+
+// SigningFaultsPath is where the record of the confirmed signing conflicts of the root store at rootPath is kept: beside its signing database, so
+// it follows the signing state wherever the store is configured to be, and not any other file of the home.
+func SigningFaultsPath(rootPath string) string { return signingPath(rootPath) + "-faults.jsonl" }
+
+// SigningStoreID is the identity that binds the signing database to its root store, nil for a store whose signing state was never split from it.
+func (db BoltDB) SigningStoreID() (id []byte, err error) {
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("missing root signing metadata bucket")
+		}
+		id = bytes.Clone(meta.Get(keySigningStore))
+		return nil
+	})
+	return id, err
+}
+
+// SigningFaultBinding is the identity of the signing conflict record this signing database is bound to, nil when it never recorded a conflict.
+func (db BoltDB) SigningFaultBinding() (id []byte, err error) {
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("missing root signing metadata bucket")
+		}
+		id = bytes.Clone(meta.Get(keySigningFaults))
+		return nil
+	})
+	return id, err
+}
+
+// BindSigningFaults binds the signing database to the signing conflict record id. It is written once: the same id again is a no-op, and another one
+// is refused, because the record a signing state is bound to is never replaced.
+func (db BoltDB) BindSigningFaults(id []byte) error {
+	if len(id) == 0 {
+		return errors.New("a signing conflict record binding needs an identity")
+	}
+	return db.signingDB().Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("missing root signing metadata bucket")
+		}
+		if bound := meta.Get(keySigningFaults); bound != nil {
+			if bytes.Equal(bound, id) {
+				return nil
+			}
+			return fmt.Errorf("the signing database is bound to the signing conflict record %x, not %x", bound, id)
+		}
+		return meta.Put(keySigningFaults, bytes.Clone(id))
+	})
+}

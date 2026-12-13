@@ -1,6 +1,9 @@
 package consensus
 
 import (
+	"bytes"
+	gocrypto "crypto"
+	"crypto/sha256"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -10,81 +13,153 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 )
 
-const continuityAuthor = "node1"
+// continuityAuthor is this root; the others sign the certificates with it.
+const continuityAuthor = "1"
 
-// continuityRoot is a root whose retained signing state is the only thing the cross-check reads.
+// continuityRoot is a root whose retained signing state is the only thing the cross-check reads, in a committee of four fixed keys whose epoch 2
+// signs with scheme 2 (and, utb set, endorses trust-base entries). Every certificate the tests build is a real one: three votes of the slot,
+// signed and assembled by the vote register, so this root's statement in it is what its own signatures authenticate.
 type continuityRoot struct {
-	cm *ConsensusManager
-	db storage.BoltDB
+	cm      *ConsensusManager
+	db      storage.BoltDB
+	store   *trustbase.TrustBaseStore
+	signers map[string]abcrypto.Signer
+	cfg     votesig.Config
 }
 
-func newContinuityRoot(t *testing.T) *continuityRoot {
+func newContinuityRoot(t *testing.T) *continuityRoot { return newContinuityRootWith(t, false) }
+
+func newContinuityRootWith(t *testing.T, utb bool) *continuityRoot {
 	t.Helper()
+	r := &continuityRoot{signers: map[string]abcrypto.Signer{},
+		cfg: votesig.Config{Scheme: votesig.SchemeDomainBound, Network: 5, Genesis: sha256.Sum256([]byte("continuity-test-genesis")), UTB: utb}}
+	var nodes []*types.NodeInfo
+	for _, id := range []string{"1", "2", "3", "4"} {
+		k := sha256.Sum256([]byte("continuity-test-key/" + id))
+		s, err := abcrypto.NewInMemorySecp256K1SignerFromKey(k[:])
+		require.NoError(t, err)
+		v, err := s.Verifier()
+		require.NoError(t, err)
+		key, err := v.MarshalPublicKey()
+		require.NoError(t, err)
+		r.signers[id] = s
+		nodes = append(nodes, &types.NodeInfo{NodeID: id, SigKey: key, Stake: 1})
+	}
+	store, err := trustbase.NewTrustBaseStore(memorydb.New(), logger.New(t))
+	require.NoError(t, err)
+	var prev *types.RootTrustBaseV1
+	for epoch := uint64(1); epoch <= 3; epoch++ {
+		opts := []types.Option{types.WithEpoch(epoch), types.WithEpochStart(1 + (epoch-1)*9)}
+		if prev != nil {
+			h, err := prev.Hash(gocrypto.SHA256)
+			require.NoError(t, err)
+			opts = append(opts, types.WithPreviousTrustBaseHash(h))
+		}
+		fresh := make([]*types.NodeInfo, len(nodes))
+		for i, n := range nodes {
+			fresh[i] = &types.NodeInfo{NodeID: n.NodeID, SigKey: bytes.Clone(n.SigKey), Stake: 1}
+		}
+		tb, err := quorumweight.NewTrustBase(5, fresh, opts...)
+		require.NoError(t, err)
+		for _, n := range nodes {
+			require.NoError(t, tb.Sign(n.NodeID, r.signers[n.NodeID]))
+		}
+		require.NoError(t, store.Store(tb))
+		prev = tb
+	}
+	require.NoError(t, store.ActivateSigning(2, r.cfg))
+	r.store = store
 	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "root.db"), storage.WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	signer, err := abcrypto.NewInMemorySecp256K1Signer()
+	r.db = db
+	m, err := NewSafetyModule(types.NetworkID(5), continuityAuthor, r.signers[continuityAuthor], db, WithDomainBoundSigning(store, nil))
 	require.NoError(t, err)
-	m, err := NewSafetyModule(types.NetworkID(3), continuityAuthor, signer, db)
-	require.NoError(t, err)
-	return &continuityRoot{cm: &ConsensusManager{safety: m}, db: db}
+	r.cm = &ConsensusManager{safety: m, trustBaseStore: store}
+	return r
 }
 
-// slot is one (epoch, round) of a vote: every field here is signed.
+// slot is one vote statement: every field here is signed.
 type slot struct {
 	epoch, round, parent, timestamp uint64
 	rootHash                        []byte
-	seal                            *types.UnicitySeal
-	commitSignature                 bool
+	commit                          []byte // the committed root hash of a committing vote, nil for a non-committing one
+	entry                           []byte // the trust-base entry the vote endorses (UTB epochs), nil for none
 }
 
-func newSlot(epoch, round, parent uint64, rootHash []byte) slot {
-	return slot{epoch: epoch, round: round, parent: parent, timestamp: 1_700_000_000, rootHash: rootHash,
-		seal: &types.UnicitySeal{Version: 1, PreviousHash: []byte("vote info hash of the slot")}}
+func newSlot(epoch, round, parent uint64, rootHash byte) slot {
+	return slot{epoch: epoch, round: round, parent: parent, timestamp: 1_700_000_000, rootHash: bytes32(rootHash)}
 }
 
-// info is the round data both sides sign.
-func (s slot) info() *drctypes.RoundInfo {
-	return &drctypes.RoundInfo{Version: 1, Epoch: s.epoch, RoundNumber: s.round, Timestamp: s.timestamp, ParentRoundNumber: s.parent,
-		CurrentRootHash: s.rootHash}
-}
-
-// vote is this root's retained message for the slot.
-func (s slot) vote() *abdrc.VoteMsg {
-	v := &abdrc.VoteMsg{VoteInfo: s.info(), LedgerCommitInfo: s.seal, Author: continuityAuthor}
-	if s.commitSignature {
-		v.SealSignature = []byte{0x7e}
+// vote is the author's signed scheme 2 vote of the slot, as the safety module makes it.
+func (r *continuityRoot) vote(t *testing.T, s slot, author string) *abdrc.VoteMsg {
+	t.Helper()
+	vi := votesig.VoteInfo{Epoch: s.epoch, Round: s.round, Parent: s.parent, Timestamp: s.timestamp}
+	copy(vi.Exec[:], s.rootHash)
+	vh, err := r.cfg.VoteInfoHash(vi)
+	require.NoError(t, err)
+	seal := &types.UnicitySeal{Version: 1, PreviousHash: vh[:]}
+	if s.commit != nil {
+		seal = &types.UnicitySeal{Version: 1, NetworkID: 5, PreviousHash: vh[:], RootChainRoundNumber: s.parent, Epoch: s.epoch, Timestamp: types.GenesisTime + 4242, Hash: s.commit}
+	}
+	v := &abdrc.VoteMsg{VoteInfo: &drctypes.RoundInfo{Version: 1, Epoch: s.epoch, RoundNumber: s.round, ParentRoundNumber: s.parent, CurrentRootHash: s.rootHash,
+		Timestamp: s.timestamp}, LedgerCommitInfo: seal, Author: author}
+	require.NoError(t, v.SignDomainBound(r.signers[author], r.cfg))
+	if r.cfg.UTB {
+		if s.entry != nil {
+			require.NoError(t, v.SignUTB(r.signers[author], s.entry, r.cfg.Envelope()))
+		} else {
+			v.Envelope = r.cfg.Envelope()
+		}
 	}
 	return v
 }
 
-// certificate is another root's certificate naming this root at the slot, carrying the same statement.
-func (s slot) certificate() *drctypes.QuorumCert {
-	return &drctypes.QuorumCert{VoteInfo: s.info(), LedgerCommitInfo: s.seal, Signatures: map[string]hex.Bytes{continuityAuthor: {0x01}}}
-}
-
-// retain records the vote as the signing path does: the decision and its statement first, the mark with it, and the message the store kept.
-func (r *continuityRoot) retain(t *testing.T, s slot, statement []byte) *abdrc.VoteMsg {
+// certificate is the certificate three members' votes of the slot form, this root's among them.
+func (r *continuityRoot) certificate(t *testing.T, s slot, authors ...string) *drctypes.QuorumCert {
 	t.Helper()
-	vote := s.vote()
-	message, err := types.Cbor.Marshal(vote)
+	if len(authors) == 0 {
+		authors = []string{"1", "2", "3"}
+	}
+	tb, err := r.store.GetByEpoch(s.epoch)
 	require.NoError(t, err)
-	if statement == nil {
-		statement, err = types.Cbor.Marshal([][]byte{[]byte("pv"), []byte("seal bytes")})
+	register := NewVoteRegister()
+	var qc *drctypes.QuorumCert
+	for _, id := range authors {
+		qc, err = register.InsertVote(r.vote(t, s, id), tb)
 		require.NoError(t, err)
 	}
+	require.NotNil(t, qc)
+	return qc
+}
+
+// retain records this root's vote of the slot as the signing path does: the statement and the complete message, with the marks.
+func (r *continuityRoot) retain(t *testing.T, s slot) *abdrc.VoteMsg {
+	t.Helper()
+	vote := r.vote(t, s, continuityAuthor)
+	statement, err := abdrc.VoteDecisionStatement(r.cfg, vote.VoteInfo, vote.LedgerCommitInfo, s.entry)
+	require.NoError(t, err)
+	r.record(t, s, statement, cborOf(t, vote))
+	return vote
+}
+
+func (r *continuityRoot) record(t *testing.T, s slot, statement, message []byte) {
+	t.Helper()
 	recorded, err := r.db.RecordSignedDecisionWithRounds(storage.DecisionVote, s.epoch, s.round, statement, message, s.parent, s.round)
 	require.NoError(t, err)
 	require.Equal(t, message, recorded, "the message this store would release is the one it kept")
-	return vote
 }
 
 func (r *continuityRoot) timeout(t *testing.T, epoch, round uint64) {
@@ -97,159 +172,217 @@ func (r *continuityRoot) timeout(t *testing.T, epoch, round uint64) {
 	require.Equal(t, message, recorded)
 }
 
-// A rolled back home: the retained decision for the round the certificate commits is gone, and the mark never reached it. That is the conflict the
-// cross-check exists for -- a signature above everything this home says it signed.
+// anchor installs an epoch-2 anchor: the store's safety record is bound to epoch 2 from now on.
+func (r *continuityRoot) anchor(t *testing.T) {
+	t.Helper()
+	require.NoError(t, r.db.InstallEpochAnchorSafety(&drctypes.EpochAnchor{GenesisID: bytes32(0x11), Epoch: 2, Slot: 1, StateRoot: bytes32(0x22)}))
+}
+
+// A rolled back home: the retained decision for the round the certificate carries is gone, and the mark never reached it. That is the conflict the
+// cross-check exists for -- this key's statement above everything this home says it signed.
 func TestACertificateAboveTheHighestSignedRoundIsAConflict(t *testing.T) {
 	r := newContinuityRoot(t)
+	r.anchor(t)
 	r.timeout(t, 2, 4) // the retained state stops at round 4
-	err := r.cm.SigningConflict(newSlot(2, 7, 6, []byte{0xaa}).certificate())
+	err := r.cm.SigningConflict(r.certificate(t, newSlot(2, 7, 6, 0xaa)))
 	require.ErrorIs(t, err, ErrSigningConflict)
 	require.Contains(t, err.Error(), "above the highest round")
 }
 
-// An intact home can hold a vote above its committed head, and a certificate for that vote is not a conflict: the mark covers it.
+// An intact home can hold a vote above its committed head, and a certificate for that vote is not a conflict: the mark covers it, and the statement is
+// the one retained, committing or not.
 func TestAVoteAboveTheCommittedHeadIsNotAConflict(t *testing.T) {
 	r := newContinuityRoot(t)
-	s := newSlot(2, 5, 4, []byte{0xbb})
-	r.retain(t, s, nil)
-	require.NoError(t, r.cm.SigningConflict(s.certificate()))
+	r.anchor(t)
+	s := newSlot(2, 5, 4, 0xbb)
+	r.retain(t, s)
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, s)))
+
+	c := newSlot(2, 6, 5, 0xbc)
+	c.commit = bytes32(0xcd)
+	r.retain(t, c)
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, c)), "a committing vote: its seal is compared too")
 }
 
 // A slot this root retains nothing for says nothing: decisions are compacted, and absence is never a conflict on its own.
 func TestASlotThisRootRetainsNothingForIsNotAConflict(t *testing.T) {
 	r := newContinuityRoot(t)
-	r.retain(t, newSlot(2, 9, 8, []byte{0xcc}), nil)
-	require.NoError(t, r.cm.SigningConflict(newSlot(2, 4, 3, []byte{0xdd}).certificate()), "a round below the mark whose decision was compacted")
+	r.anchor(t)
+	r.retain(t, newSlot(2, 9, 8, 0xcc))
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, newSlot(2, 4, 3, 0xdd))), "a round below the mark whose decision was compacted")
 }
 
 // A vote and a timeout are different statements and may both exist for one round: a certificate attesting the vote is no conflict with the timeout.
 func TestALegacyTimeoutIsNotAConflictWithTheVotesCertificate(t *testing.T) {
 	r := newContinuityRoot(t)
+	r.anchor(t)
 	r.timeout(t, 2, 6)
-	require.NoError(t, r.cm.SigningConflict(newSlot(2, 6, 5, []byte{0xee}).certificate()))
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, newSlot(2, 6, 5, 0xee))))
 }
 
-// The same slot with a different statement is a conflict: this root's own record says it signed something else there.
+// The same slot with a different statement is a conflict: this root's own record says it signed something else there. Every signed part counts.
 func TestTheSameSlotWithADifferentStatementIsAConflict(t *testing.T) {
 	r := newContinuityRoot(t)
-	s := newSlot(2, 5, 4, []byte{0xbb})
-	r.retain(t, s, nil)
+	r.anchor(t)
+	s := newSlot(2, 5, 4, 0xbb)
+	s.commit = bytes32(0x44)
+	r.retain(t, s)
+
+	for name, change := range map[string]func(*slot){
+		"a different executed state": func(o *slot) { o.rootHash = bytes32(0xff) },
+		"a different parent":         func(o *slot) { o.parent = 3 },
+		"a different timestamp":      func(o *slot) { o.timestamp++ },
+		"a different commit":         func(o *slot) { o.commit = bytes32(0x45) },
+		"a non-committing vote":      func(o *slot) { o.commit = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := s
+			change(&other)
+			err := r.cm.SigningConflict(r.certificate(t, other))
+			require.ErrorIs(t, err, ErrSigningConflict)
+			require.Contains(t, err.Error(), "differs")
+		})
+	}
+}
+
+// The signatures are not the statement: a certificate of the same statement assembled from another set of signers is no conflict.
+func TestTheSignerSetIsNotPartOfTheStatement(t *testing.T) {
+	r := newContinuityRoot(t)
+	r.anchor(t)
+	s := newSlot(2, 5, 4, 0xbb)
+	r.retain(t, s)
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, s, "4", "1", "2")))
+}
+
+// A UTB vote endorses a trust-base entry, and that entry is part of its signed statement: a certificate of the slot that endorses another one, or
+// none, is a conflict; the same entry is not.
+func TestTheEndorsedTrustBaseEntryIsPartOfTheStatement(t *testing.T) {
+	r := newContinuityRootWith(t, true)
+	r.anchor(t)
+	s := newSlot(2, 5, 4, 0xbb)
+	s.commit, s.entry = bytes32(0x44), []byte("the successor trust-base entry")
+	r.retain(t, s)
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, s)))
 
 	other := s
-	other.rootHash = []byte{0xff}
-	require.ErrorIs(t, r.cm.SigningConflict(other.certificate()), ErrSigningConflict, "a different executed state")
+	other.entry = []byte("another successor trust-base entry")
+	err := r.cm.SigningConflict(r.certificate(t, other))
+	require.ErrorIs(t, err, ErrSigningConflict)
+	require.Contains(t, err.Error(), "endorsed trust-base entry differs")
 
-	other = s
-	other.parent = 3
-	require.ErrorIs(t, r.cm.SigningConflict(other.certificate()), ErrSigningConflict, "a different parent")
-
-	other = s
-	other.timestamp++
-	err := r.cm.SigningConflict(other.certificate())
-	require.ErrorIs(t, err, ErrSigningConflict, "a different signed timestamp")
-	require.Contains(t, err.Error(), "timestamp differs")
-
-	other = s
-	other.seal = &types.UnicitySeal{Version: 1, PreviousHash: []byte("another vote info hash")}
-	require.ErrorIs(t, r.cm.SigningConflict(other.certificate()), ErrSigningConflict, "a different commit side")
-
-	withASeal := s.certificate()
-	withASeal.SealSignatures = map[string]hex.Bytes{continuityAuthor: {0x05}}
-	require.ErrorIs(t, r.cm.SigningConflict(withASeal), ErrSigningConflict, "a commit signature this root's vote did not carry")
+	other.entry = nil
+	require.ErrorIs(t, r.cm.SigningConflict(r.certificate(t, other)), ErrSigningConflict, "a vote that endorsed nothing is another statement")
 }
 
-// The signature bytes are not the statement: a certificate of the same statement that differs in what the statement does not name is no conflict.
-func TestSignatureBytesAreNotPartOfTheStatement(t *testing.T) {
-	r := newContinuityRoot(t)
-	s := newSlot(2, 5, 4, []byte{0xbb})
-	r.retain(t, s, nil)
-
-	cert := s.certificate()
-	cert.Signatures[continuityAuthor] = []byte("a longer signature of the same statement")
-	cert.Scheme = 2
-	cert.Envelope = 4
-	require.NoError(t, r.cm.SigningConflict(cert))
-}
-
-// A UTB vote endorses a trust-base entry, and that entry is part of its signed statement: a certificate of the slot that carries another one is a
-// conflict.
-func TestTheEndorsedTrustBaseEntryIsPartOfTheStatement(t *testing.T) {
-	cfg := votesig.Config{UTB: true}
-	entry := []byte("the successor trust-base entry")
-	statement, err := types.Cbor.Marshal([][]byte{[]byte("pv"), []byte("seal bytes"), entry})
-	require.NoError(t, err)
-	got, ok := endorsedEntry(cfg, statement)
-	require.True(t, ok)
-	require.Equal(t, entry, got)
-
-	ours, err := signedVoteOf(cborOf(t, newSlot(2, 5, 4, []byte{0xbb}).vote()))
-	require.NoError(t, err)
-	ours.Entry, _ = endorsedEntry(cfg, statement)
-
-	theirs, err := signedVoteOfCertificate(newSlot(2, 5, 4, []byte{0xbb}).certificate(), continuityAuthor)
-	require.NoError(t, err)
-	theirs.Entry = []byte("another successor trust-base entry")
-	require.Equal(t, "endorsed trust-base entry", ours.differs(theirs))
-
-	theirs.Entry = entry
-	require.Empty(t, ours.differs(theirs), "the same statement")
-}
-
-// A store that keeps no decision row for the slot still keeps the message beside its marks: the legacy last vote is compared when it covers the slot.
-func TestTheKeptLastVoteIsComparedWhenNoDecisionRowIsRetained(t *testing.T) {
-	r := newContinuityRoot(t)
-	s := newSlot(2, 5, 4, []byte{0xbb})
-	require.NoError(t, r.db.WriteVote(s.vote())) // the legacy path: the vote is kept, no decision and no mark are written
+// A store that keeps no decision row for the slot still keeps the message beside its marks: the kept vote is compared when it covers the slot, with
+// the endorsement it carries itself.
+func TestTheKeptLastVoteIsComparedWithItsOwnEndorsement(t *testing.T) {
+	r := newContinuityRootWith(t, true)
+	r.anchor(t)
+	s := newSlot(2, 5, 4, 0xbb)
+	s.commit, s.entry = bytes32(0x44), []byte("the successor trust-base entry")
+	require.NoError(t, r.db.WriteVote(r.vote(t, s, continuityAuthor))) // the message is kept, no decision row is written
 	require.NoError(t, r.db.SetHighestVotedRound(s.round))
 
-	require.NoError(t, r.cm.SigningConflict(s.certificate()))
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, s)))
 
 	other := s
-	other.rootHash = []byte{0xff}
-	err := r.cm.SigningConflict(other.certificate())
-	require.ErrorIs(t, err, ErrSigningConflict, "the kept message says this root signed another statement there")
-	require.Contains(t, err.Error(), "executed state differs")
+	other.entry = []byte("another successor trust-base entry")
+	err := r.cm.SigningConflict(r.certificate(t, other))
+	require.ErrorIs(t, err, ErrSigningConflict, "the kept vote's own endorsement says this root endorsed another entry there")
+	require.Contains(t, err.Error(), "endorsed trust-base entry differs")
+
+	other = s
+	other.rootHash = bytes32(0xff)
+	require.ErrorIs(t, r.cm.SigningConflict(r.certificate(t, other)), ErrSigningConflict)
+}
+
+// A recorded statement this root cannot read is never agreement: it is this root's own contradiction. A part missing is a statement the signing
+// path did not write.
+func TestAnUnreadableRecordedStatementIsNotAgreement(t *testing.T) {
+	r := newContinuityRootWith(t, true)
+	r.anchor(t)
+	s := newSlot(2, 5, 4, 0xbb)
+	s.commit, s.entry = bytes32(0x44), []byte("the successor trust-base entry")
+	vote := r.vote(t, s, continuityAuthor)
+	full, err := abdrc.VoteDecisionStatement(r.cfg, vote.VoteInfo, vote.LedgerCommitInfo, s.entry)
+	require.NoError(t, err)
+	var parts [][]byte
+	require.NoError(t, types.Cbor.Unmarshal(full, &parts))
+	r.record(t, s, cborOf(t, parts[:2]), cborOf(t, vote)) // the entry part is missing
+	err = r.cm.SigningConflict(r.certificate(t, s))
+	require.ErrorIs(t, err, ErrSigningConflict)
+	require.Contains(t, err.Error(), "cannot be read")
+}
+
+// A certificate whose signature under this root's name does not verify with this root's key in the epoch's roster proves nothing about this key: it
+// is no comparison, and never agreement.
+func TestACertificateWhoseSignatureOfThisRootDoesNotVerifyIsUnavailable(t *testing.T) {
+	r := newContinuityRoot(t)
+	r.anchor(t)
+	s := newSlot(2, 5, 4, 0xbb)
+	r.retain(t, s)
+	cert := r.certificate(t, s)
+	cert.Signatures[continuityAuthor] = bytes.Clone(cert.Signatures["2"])
+	require.ErrorIs(t, r.cm.SigningConflict(cert), ErrSigningUnavailable)
+
+	above := r.certificate(t, newSlot(2, 9, 8, 0xcc))
+	above.Signatures[continuityAuthor] = bytes.Clone(above.Signatures["2"])
+	require.ErrorIs(t, r.cm.SigningConflict(above), ErrSigningUnavailable, "not even a round above the mark: the statement is not this key's")
 }
 
 // A certificate that does not name this root is no evidence about it at all.
 func TestACertificateWithoutThisRootsSignatureIsNoConflict(t *testing.T) {
 	r := newContinuityRoot(t)
-	cert := newSlot(2, 7, 6, []byte{0xaa}).certificate()
-	cert.Signatures = map[string]hex.Bytes{"anotherRoot": {0x02}}
-	require.NoError(t, r.cm.SigningConflict(cert))
+	r.anchor(t)
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, newSlot(2, 7, 6, 0xaa), "2", "3", "4")))
 	require.NoError(t, r.cm.SigningConflict(nil))
 	require.NoError(t, r.cm.SigningConflict(&drctypes.QuorumCert{}))
 }
 
-// The seal signatures of a committing certificate carry the same signers, so a certificate that only has those still names this root.
-func TestASealSignatureNamesThisRootToo(t *testing.T) {
+// A mark is bound to the epoch of its safety record, the genesis epoch included: a store that installed no anchor orders certificates of the genesis
+// epoch only, and an anchored store those of its anchor's epoch only.
+func TestMarksAreBoundToTheirEpochIncludingGenesis(t *testing.T) {
 	r := newContinuityRoot(t)
-	cert := newSlot(2, 7, 6, []byte{0xaa}).certificate()
-	cert.Signatures = nil
-	cert.SealSignatures = map[string]hex.Bytes{continuityAuthor: {0x03}}
-	require.ErrorIs(t, r.cm.SigningConflict(cert), ErrSigningConflict)
+	r.timeout(t, 1, 4) // a genesis-epoch store: its mark is of epoch 1
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, newSlot(2, 7, 6, 0xaa))),
+		"a certificate of epoch 2 is not ordered against the genesis epoch's mark")
+
+	r.anchor(t)
+	r.timeout(t, 2, 6) // the mark of epoch 2 is 6 now
+	require.ErrorIs(t, r.cm.SigningConflict(r.certificate(t, newSlot(2, 7, 6, 0xbb))), ErrSigningConflict, "a round above this epoch's mark")
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, newSlot(3, 99, 98, 0xcc))),
+		"a certificate of another epoch is not ordered by this epoch's mark")
 }
 
-// An anchor binds the mark to its epoch: a certificate of another epoch is never ordered against it, and the state is not a record of rounds that can
-// be compared across epochs.
-func TestOverlappingEpochsAreNotOrderedByOneMark(t *testing.T) {
-	r := newContinuityRoot(t)
-	require.NoError(t, r.db.InstallEpochAnchorSafety(&drctypes.EpochAnchor{GenesisID: bytes32(0x11), Epoch: 2, Slot: 5, StateRoot: bytes32(0x22)}))
+// The evidence a conflict record keeps is both complete statements, in the layout the signing path records them in.
+func TestTheEvidenceIsBothCompleteStatements(t *testing.T) {
+	r := newContinuityRootWith(t, true)
+	r.anchor(t)
+	s := newSlot(2, 5, 4, 0xbb)
+	s.commit, s.entry = bytes32(0x44), []byte("the successor trust-base entry")
+	vote := r.retain(t, s)
+	want, err := abdrc.VoteDecisionStatement(r.cfg, vote.VoteInfo, vote.LedgerCommitInfo, s.entry)
+	require.NoError(t, err)
 
-	require.ErrorIs(t, r.cm.SigningConflict(newSlot(2, 6, 5, []byte{0xbb}).certificate()), ErrSigningConflict,
-		"a round above this epoch's mark")
-
-	r.timeout(t, 2, 6) // the mark of epoch 2 is 6 now
-	require.NoError(t, r.cm.SigningConflict(newSlot(3, 99, 98, []byte{0xcc}).certificate()),
-		"a certificate of another epoch is not ordered by this epoch's mark")
+	other := s
+	other.entry = []byte("another successor trust-base entry")
+	cert := r.certificate(t, other)
+	theirsVote := r.vote(t, other, continuityAuthor)
+	theirsWant, err := abdrc.VoteDecisionStatement(r.cfg, theirsVote.VoteInfo, theirsVote.LedgerCommitInfo, other.entry)
+	require.NoError(t, err)
+	ours, theirs := r.cm.SigningEvidence(cert)
+	require.Equal(t, string(hex.Encode(want)), "0x"+ours)
+	require.Equal(t, string(hex.Encode(theirsWant)), "0x"+theirs)
 }
 
 // The local check reports a retained vote that cannot be used, and a state it can read as clean, without comparing anything.
 func TestTheLocalContinuityCheckReadsWhatThisRootRetained(t *testing.T) {
 	r := newContinuityRoot(t)
 	require.NoError(t, r.cm.CheckSigningContinuity(), "nothing recorded")
-	s := newSlot(2, 5, 4, []byte{0xbb})
-	r.retain(t, s, nil)
+	r.anchor(t)
+	s := newSlot(2, 5, 4, 0xbb)
+	r.retain(t, s)
 	require.NoError(t, r.cm.CheckSigningContinuity())
 
 	// a retained message that is not a vote: this store read it and refuses it
@@ -266,7 +399,8 @@ func TestTheLocalContinuityCheckReadsWhatThisRootRetained(t *testing.T) {
 func TestTheLocalContinuityCheckValidatesTheRetainedVote(t *testing.T) {
 	t.Run("another author", func(t *testing.T) {
 		r := newContinuityRoot(t)
-		v := newSlot(2, 5, 4, []byte{0xbb}).vote()
+		r.anchor(t)
+		v := r.vote(t, newSlot(2, 5, 4, 0xbb), continuityAuthor)
 		v.Author = "anotherRoot"
 		require.NoError(t, r.db.WriteVote(v))
 		require.NoError(t, r.db.SetHighestVotedRound(5))
@@ -277,7 +411,8 @@ func TestTheLocalContinuityCheckValidatesTheRetainedVote(t *testing.T) {
 
 	t.Run("above the mark", func(t *testing.T) {
 		r := newContinuityRoot(t)
-		require.NoError(t, r.db.WriteVote(newSlot(2, 5, 4, []byte{0xbb}).vote()))
+		r.anchor(t)
+		require.NoError(t, r.db.WriteVote(r.vote(t, newSlot(2, 5, 4, 0xbb), continuityAuthor)))
 		err := r.cm.CheckSigningContinuity() // no mark at all: the vote is above it, which the store cannot have written coherently
 		require.ErrorIs(t, err, ErrSigningConflict)
 		require.Contains(t, err.Error(), "above the highest round")
@@ -285,11 +420,23 @@ func TestTheLocalContinuityCheckValidatesTheRetainedVote(t *testing.T) {
 
 	t.Run("another epoch than the anchor", func(t *testing.T) {
 		r := newContinuityRoot(t)
-		require.NoError(t, r.db.InstallEpochAnchorSafety(&drctypes.EpochAnchor{GenesisID: bytes32(0x11), Epoch: 2, Slot: 5, StateRoot: bytes32(0x22)}))
-		require.NoError(t, r.db.WriteVote(newSlot(1, 5, 4, []byte{0xbb}).vote()))
+		r.anchor(t)
+		v := r.vote(t, newSlot(2, 5, 4, 0xbb), continuityAuthor)
+		v.VoteInfo.Epoch = 1
+		require.NoError(t, r.db.WriteVote(v))
+		require.NoError(t, r.db.SetHighestVotedRound(5))
 		err := r.cm.CheckSigningContinuity()
 		require.ErrorIs(t, err, ErrSigningConflict)
-		require.Contains(t, err.Error(), "anchored in epoch 2")
+		require.Contains(t, err.Error(), "safety record is of epoch 2")
+	})
+
+	t.Run("another epoch than genesis", func(t *testing.T) {
+		r := newContinuityRoot(t) // no anchor: the safety record is of the genesis epoch
+		require.NoError(t, r.db.WriteVote(r.vote(t, newSlot(2, 5, 4, 0xbb), continuityAuthor)))
+		require.NoError(t, r.db.SetHighestVotedRound(5))
+		err := r.cm.CheckSigningContinuity()
+		require.ErrorIs(t, err, ErrSigningConflict)
+		require.Contains(t, err.Error(), "safety record is of epoch 1")
 	})
 }
 
@@ -297,7 +444,8 @@ func TestTheLocalContinuityCheckValidatesTheRetainedVote(t *testing.T) {
 func TestAStoreThatCannotBeReadIsUnavailable(t *testing.T) {
 	cm := &ConsensusManager{safety: &SafetyModule{peerID: continuityAuthor, storage: unreadableStore{}}}
 	require.ErrorIs(t, cm.CheckSigningContinuity(), ErrSigningUnavailable)
-	require.ErrorIs(t, cm.SigningConflict(newSlot(2, 5, 4, []byte{0xbb}).certificate()), ErrSigningUnavailable)
+	r := newContinuityRoot(t)
+	require.ErrorIs(t, cm.SigningConflict(r.certificate(t, newSlot(2, 5, 4, 0xbb))), ErrSigningUnavailable)
 }
 
 // eligibility is the roster's answer and nothing else: a roster that cannot be read is not a member and not a follower, it is a start that has to say
@@ -371,6 +519,7 @@ func bytes32(b byte) []byte {
 // under the mark. A retained timeout is still no evidence about a certificate.
 func TestTheLocalContinuityCheckValidatesTheRetainedTimeout(t *testing.T) {
 	r := newContinuityRoot(t)
+	r.anchor(t)
 	r.timeout(t, 2, 6)
 	require.NoError(t, r.cm.CheckSigningContinuity())
 
@@ -388,7 +537,7 @@ func TestTheLocalContinuityCheckValidatesTheRetainedTimeout(t *testing.T) {
 
 	// and a timeout is not a conflict with a certificate of the same round: they are different statements
 	require.NoError(t, r.db.WriteVote(&abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: 2, Round: 6}, Author: continuityAuthor}))
-	require.NoError(t, r.cm.SigningConflict(newSlot(2, 6, 5, []byte{0xee}).certificate()))
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, newSlot(2, 6, 5, 0xee))))
 }
 
 // The timeout a root holds is sent again without the signer, so the durable conflict fence is asked on that path too (#1611): a conflict stops the

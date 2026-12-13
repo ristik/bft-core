@@ -128,6 +128,8 @@ type votingGate struct {
 	// block locks on
 	anchor func() (*drctypes.EpochAnchor, error)
 	duties DutyCompleteness
+	// refuse is the manager's signing fence (#1611): a durable signing conflict or a temporary hold refuses every statement the gate admits
+	refuse func(epoch uint64) error
 }
 
 // custody is the part of the gate that does not depend on the chain: the journal is usable, the build permits the generation and the gate is
@@ -217,6 +219,11 @@ func (g *votingGate) lock(epoch uint64) error {
 
 // admitVote is every prerequisite of a consensus signature in the epoch: a proposal, vote, timeout or endorsement.
 func (g *votingGate) admitVote(epoch uint64) error {
+	if g.refuse != nil {
+		if err := g.refuse(epoch); err != nil {
+			return err
+		}
+	}
 	h, err := g.custody()
 	if err != nil {
 		return err
@@ -245,6 +252,11 @@ func (g *votingGate) admitReadiness() (uint64, error) {
 		return 0, err
 	}
 	epoch := g.installed()
+	if g.refuse != nil {
+		if err := g.refuse(epoch); err != nil {
+			return 0, err
+		}
+	}
 	if epoch < h.MaxEpoch {
 		return 0, closed(PrereqHistory, "epoch %d is below the key's signing history (epoch %d)", epoch, h.MaxEpoch)
 	}
@@ -431,10 +443,13 @@ func (s *custodySafetyStore) PeekSigningState() (storage.SigningState, error) {
 	if err != nil {
 		return storage.SigningState{}, err
 	}
-	if root.Epoch >= 2 && root.Epoch != epoch {
-		return storage.SigningState{}, fmt.Errorf("%w: the root store is anchored in epoch %d but the journal in epoch %d", storage.ErrCorruptSigningState, root.Epoch, epoch)
+	// the root store's marks are bound to the epoch of its own safety record: they are merged only into the same epoch's journal marks, never
+	// relabelled -- a genesis mark is not a mark of the anchored epoch. Two stores of different epochs are a state that cannot be compared yet
+	// (an installation between the two), not a contradiction: the read is refused, and the caller stays fenced and reads again.
+	if root.Epoch != epoch {
+		return storage.SigningState{}, fmt.Errorf("the root store's signing state is of epoch %d but the journal's of epoch %d", root.Epoch, epoch)
 	}
-	root.Epoch, root.HighestVotedRound = epoch, max(root.HighestVotedRound, m.Voted)
+	root.HighestVotedRound = max(root.HighestVotedRound, m.Voted)
 	return root, nil
 }
 

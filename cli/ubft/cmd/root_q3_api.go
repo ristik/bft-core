@@ -25,6 +25,8 @@ type rootQ3API struct {
 	// SigningFault is the confirmed signing conflict this root is fenced by, nil when there is none: it is reported for as long as it exists, so an
 	// operator sees a root that has stopped signing without reading its log (#1611)
 	SigningFault func() (*rootSigningFault, error)
+	// SigningHolds are the temporary holds of the start that still stand (#1611): a retained state not read yet, a resume not compared yet
+	SigningHolds func() map[string]string
 	Rt           *q3active.Runtime
 	Bundle       func(ctx context.Context, epoch uint64) (q3active.Bundle, error)
 	State        func() (*abdrc.StateMsg, error)
@@ -162,6 +164,8 @@ type q3StatusResponse struct {
 	HandoffRefused []q3HandoffRefusedResponse `json:"handoffRefused,omitempty"`
 	// SigningFault is the uncleared conflict this root signs nothing under: present for as long as it exists, cleared only by an operator
 	SigningFault *rootSigningFault `json:"signingFault,omitempty"`
+	// SigningHolds are the temporary holds this root signs nothing under, until their condition is met
+	SigningHolds map[string]string `json:"signingHolds,omitempty"`
 }
 
 // q3HandoffRefusedResponse is one refused handoff record: its kind, epoch, attempt and successor body, the VR intent and result when known,
@@ -208,6 +212,9 @@ func (a rootQ3API) statusResponse() (q3StatusResponse, error) {
 			return q3StatusResponse{}, err
 		}
 		out.SigningFault = fault
+	}
+	if a.SigningHolds != nil {
+		out.SigningHolds = a.SigningHolds()
 	}
 	if st.InProcessSwitch {
 		out.Switch = &q3SwitchResponse{Phase: st.Switch.Phase.String(), Epoch: st.Switch.Epoch, Target: st.Switch.Target,
