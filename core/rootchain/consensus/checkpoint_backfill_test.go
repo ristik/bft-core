@@ -1159,19 +1159,18 @@ var quietVRState = func() []byte {
 	return raw
 }()
 
-// crossIntoTheNextEpoch leaves the follower a gap in epoch 2 that no source reconstructs (none is configured yet), then hands the chain off to
-// epoch 3: the follower, which does not hold the commit of the handoff, acquires the activation from a root peer and switches. Its gap
-// still starts in epoch 2. It returns epoch 2's sealed snapshot and epoch 3's anchor from the follower's own verified activation.
-func crossIntoTheNextEpoch(t *testing.T, run *backfillRun) suffixCrossing {
+func leaveBackfillGapInEpochTwo(t *testing.T, run *backfillRun) {
 	t.Helper()
-	c := run.cluster
 	run.letTheChainRunPast(t, 6)
 	require.Eventually(t, func() bool {
 		st := run.follower.cm.CheckpointStatus()
 		return st.Backfill != nil && st.BackfillAttempt != ""
 	}, 30*time.Second, 20*time.Millisecond, "the jump in epoch 2 leaves a gap no source reconstructs")
 	require.EqualValues(t, 2, run.follower.cm.blockStore().CheckpointReplayGap().BelowEpoch)
+}
 
+func switchBackfillClusterToEpochThree(t *testing.T, c *rulesCluster) {
+	t.Helper()
 	signers := map[string]abcrypto.Signer{}
 	for _, r := range c.roots {
 		signers[r.node.PeerConf.ID.String()] = r.node.Signer
@@ -1180,6 +1179,15 @@ func crossIntoTheNextEpoch(t *testing.T, run *backfillRun) suffixCrossing {
 	c.certifyShard()
 	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
 	c.all(60*time.Second, "the incumbents install epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
+}
+
+// crossIntoTheNextEpoch leaves the follower a gap in epoch 2 that no source reconstructs (none is configured yet), then hands the chain off to
+// epoch 3: the follower, which does not hold the commit of the handoff, acquires the activation from a root peer and switches. Its gap
+// still starts in epoch 2. It returns epoch 2's sealed snapshot and epoch 3's anchor from the follower's own verified activation.
+func crossIntoTheNextEpoch(t *testing.T, run *backfillRun) suffixCrossing {
+	t.Helper()
+	leaveBackfillGapInEpochTwo(t, run)
+	switchBackfillClusterToEpochThree(t, run.cluster)
 	require.Eventually(t, func() bool { return run.follower.cm.InstalledRootEpoch() == 3 }, 90*time.Second, 50*time.Millisecond,
 		"the follower acquires epoch 3's activation from a peer and switches")
 	crossing, err := run.follower.cm.suffixCrossings(suffixRange{fromEpoch: 2, from: 1, toEpoch: 3, to: 1})
@@ -1261,46 +1269,96 @@ func TestCheckpointFollowerReconstructsAGapAcrossAnEpochSwitch(t *testing.T) {
 	require.False(t, run.signed.Load(), "a checkpoint follower signs no consensus message")
 }
 
-// A follower that does not hold the verified activation of the epoch its range crosses into has no authenticated end for the old epoch: it
-// reconstructs nothing of the range, and the VR duty stays outstanding on it - never reconstructed by default. Once the activation is held the
-// next install reconstructs the range.
+// The follower can reconstruct a jump within epoch 2 from its certified head. Extending that replay across the switch requires epoch 3's
+// verified activation. Until it has that evidence for backfill, the crossing stays outstanding and the VR duty remains backfilling.
 func TestCheckpointFollowerKeepsAGapAcrossAnUnverifiedActivationOutstanding(t *testing.T) {
 	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
 	c.followersAcquire = true
 	observed := observeEVMShard(t, c, c.roots...)
 	run := openBackfillFollower(t, c, observed)
-	crossIntoTheNextEpoch(t, run)
+	leaveBackfillGapInEpochTwo(t, run)
+	run.blocked.Store(true)
 
+	// Consume the independently certified epoch-2 jump before the switch can name crossing work.
 	cm := run.follower.cm
+	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
+	cm.SetSuffixSources(source)
+	var oldReplay *storage.SuffixBackfillStatus
+	require.Eventually(t, func() bool {
+		backfill := cm.blockStore().SuffixBackfill()
+		if backfill == nil || backfill.ToEpoch != 2 || !backfill.Complete() {
+			return false
+		}
+		oldReplay = backfill
+		return true
+	}, 2*backfillRetryMax+30*time.Second, 20*time.Millisecond, "the observer consumed the epoch-2 replay")
+
 	cm.setBackfillActivation(func(epoch uint64) (q3format.Entry, bool) {
 		if epoch == 3 {
 			return q3format.Entry{}, false
 		}
 		return cm.q3Activated(epoch)
 	})
-	source := &flakySource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}
-	cm.SetSuffixSources(source)
-	run.letTheChainRunPast(t, 6)
-	require.Eventually(t, func() bool {
-		return strings.Contains(cm.CheckpointStatus().BackfillAttempt, errCrossingUnverified.Error())
-	}, 30*time.Second, 20*time.Millisecond, "the range is refused for the missing activation")
-	run.letTheChainRunPast(t, 3)
-	st := cm.CheckpointStatus()
-	require.Contains(t, st.BackfillAttempt, errCrossingUnverified.Error(), "every later install refuses it again")
+	switchBackfillClusterToEpochThree(t, c)
+	reference := c.roots[0].cm
+	activation, ok := reference.q3Activated(3)
+	require.True(t, ok)
+	anchor := activation.Start() - 1
+
+	refuseThrough := func(after uint64) uint64 {
+		require.Eventually(t, func() bool {
+			epoch, round := reference.blockStore().CommittedPosition()
+			return epoch == 3 && round >= after+6
+		}, 60*time.Second, 20*time.Millisecond, "the chain commits further ordinary blocks in epoch 3")
+		run.blocked.Store(false)
+		var refused uint64
+		require.Eventually(t, func() bool {
+			backfill := cm.blockStore().SuffixBackfill()
+			if backfill == nil || backfill.ToEpoch != 3 || backfill.To <= after ||
+				!strings.Contains(cm.backfillAttempt(), errCrossingUnverified.Error()) {
+				return false
+			}
+			refused = backfill.To
+			return true
+		}, 60*time.Second, 20*time.Millisecond, "the follower extends the gap and refuses the unverified crossing")
+		run.blocked.Store(true)
+		return refused
+	}
+	firstRefused := refuseThrough(anchor)
+	refuseThrough(firstRefused)
+
+	backfill := cm.blockStore().SuffixBackfill()
+	require.NotNil(t, backfill)
+	require.False(t, backfill.Complete())
+	require.Equal(t, oldReplay.From, backfill.From, "the gap still starts at the original jump")
+	require.EqualValues(t, 2, backfill.ReplayedEpoch)
 	duty := vrDutyOf(t, cm)
 	require.Equal(t, storage.DutyBackfilling, duty.State, "the VR duty stays outstanding: %s", duty.Detail)
 	require.NotNil(t, duty.Missing)
-	require.Equal(t, run.jumpedFrom(t)+1, duty.Missing.From)
-	require.False(t, st.Backfill.Complete())
-	require.Empty(t, source.asks(), "nothing of the range was asked for: no part of it has an authenticated end")
+	require.EqualValues(t, 2, duty.Missing.FromEpoch)
+	require.GreaterOrEqual(t, duty.Missing.From, oldReplay.Consumed+1)
+	require.EqualValues(t, 3, duty.Missing.ToEpoch)
+	require.Greater(t, duty.Missing.To, anchor)
+	for _, ask := range source.asks() {
+		require.EqualValues(t, 2, ask.toEpoch, "no request enters the successor epoch")
+	}
 	replay, err := cm.blockStore().SuffixReplay()
 	require.NoError(t, err)
-	require.Nil(t, replay, "nothing was staged")
+	require.NotNil(t, replay)
+	require.EqualValues(t, 2, replay.ToEpoch, "only epoch-2 observations were staged")
+	if replay.Pending != nil {
+		require.EqualValues(t, 2, replay.Pending.ToEpoch, "no successor observations are pending")
+	}
+	require.Empty(t, replay.Tails, "no crossing was recorded")
 
-	// The activation is held again: the next install reconstructs the range across the switch.
+	// Restore the activation and keep accepting state until replay has actually reached epoch 3.
 	cm.setBackfillActivation(nil)
-	run.letTheChainRunPast(t, 3)
-	run.holdTheHead(t)
+	run.blocked.Store(false)
+	require.Eventually(t, func() bool {
+		backfill := cm.blockStore().SuffixBackfill()
+		return backfill != nil && backfill.ReplayedEpoch == 3 && backfill.Replayed > anchor
+	}, 2*backfillRetryMax+30*time.Second, 20*time.Millisecond, "replay reaches the successor epoch")
+	run.blocked.Store(true)
 	require.Eventually(t, func() bool {
 		st := cm.CheckpointStatus()
 		return st.Backfill != nil && st.Backfill.Complete() && vrDutyOf(t, run.follower.cm).State == storage.DutyReconstructed
