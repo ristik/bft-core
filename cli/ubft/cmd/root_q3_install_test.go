@@ -439,7 +439,10 @@ func TestAnActivationThatCannotBeComparedIsFetchedAgain(t *testing.T) {
 	base := &installTarget{installed: 1}
 	target := &comparesAfter{installTarget: base, failures: activationCompareAttempts + 2}
 	fetched := 0
-	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) { fetched++; return bundleForEpoch(t, epoch), nil }
+	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) {
+		fetched++
+		return bundleForEpoch(t, epoch), nil
+	}
 	gate := newSigningGate(newFaultHome(t).open(t))
 	require.NoError(t, installQ3EpochsInto(context.Background(), discard(), nil, nil, target, own, 2, installRetry{}, true, gate))
 	require.Equal(t, 2, fetched, "the activation was fetched again after a bounded number of comparisons")
