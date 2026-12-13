@@ -165,7 +165,7 @@ func (db *BoltDB) openChain(version uint64, readOnly bool, wait time.Duration) e
 	if recoverReplica {
 		err = errors.New("root did not complete its previous shutdown")
 	} else {
-		chain, err = openReplica(path, id, generation, cleanHead, readOnly, wait)
+		chain, err = openReplica(base, id, generation, cleanHead, readOnly, wait)
 	}
 	if errors.Is(err, bbolt.ErrTimeout) {
 		return err
@@ -174,7 +174,7 @@ func (db *BoltDB) openChain(version uint64, readOnly bool, wait time.Duration) e
 		if err := restoreReplica(base, path); err != nil {
 			return fmt.Errorf("restoring the replicated root database: %w", err)
 		}
-		chain, err = openReplica(path, id, generation, checkpointHead, false, wait)
+		chain, err = openReplica(base, id, generation, checkpointHead, false, wait)
 	}
 	if err != nil {
 		return fmt.Errorf("open replicated root database: %w", err)
@@ -246,7 +246,8 @@ func (db BoltDB) finishChainSession() error {
 	return nil
 }
 
-func openReplica(path string, id []byte, generation uint64, expectedHead [sha256.Size]byte, readOnly bool, wait time.Duration) (*bbolt.DB, error) {
+func openReplica(base *bbolt.DB, id []byte, generation uint64, expectedHead [sha256.Size]byte, readOnly bool, wait time.Duration) (*bbolt.DB, error) {
+	path := chainPath(base.Path())
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
@@ -280,12 +281,39 @@ func openReplica(path string, id []byte, generation uint64, expectedHead [sha256
 		if head != expectedHead {
 			return errors.New("replica committed head differs from its durable checkpoint")
 		}
-		return nil
+		return base.View(func(durable *bbolt.Tx) error {
+			return validateAnchorRecoveryWindow(tx, durable)
+		})
 	})
 	if err != nil {
 		return nil, errors.Join(err, chain.Close())
 	}
 	return chain, nil
+}
+
+// A clean head digest does not cover the certified descendants the boundary
+// retains. Verify the whole window before startup can project it back.
+func validateAnchorRecoveryWindow(replica, durable *bbolt.Tx) error {
+	marker := durable.Bucket(bucketMetadata).Get(keyAnchorRecovery)
+	if !bytes.Equal(marker, replica.Bucket(bucketMetadata).Get(keyAnchorRecovery)) {
+		return errors.New("replica anchor recovery marker differs from its durable checkpoint")
+	}
+	if marker == nil {
+		return nil
+	}
+	expected := durable.Bucket(bucketBlocks).Cursor()
+	key, block := expected.First()
+	if key == nil {
+		return errors.New("durable anchor recovery window is empty")
+	}
+	actual := replica.Bucket(bucketBlocks).Cursor()
+	for gotKey, gotBlock := actual.Seek(key); gotKey != nil || key != nil; gotKey, gotBlock = actual.Next() {
+		if !bytes.Equal(gotKey, key) || !bytes.Equal(gotBlock, block) {
+			return errors.New("replica anchor recovery blocks differ from the durable window")
+		}
+		key, block = expected.Next()
+	}
+	return nil
 }
 
 func replicaHead(blocks *bbolt.Bucket) (head [sha256.Size]byte, err error) {
