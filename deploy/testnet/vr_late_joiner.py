@@ -438,6 +438,8 @@ def vr_joiner_exit(r):
     j, ident, owner = state['index'], state['identity'], state['owner']
     home, auth = Path(state['home']), Path(state['auth'])
     live, mounts = 1, [(auth, '/home/authority')]
+    if vr_recover.standing_pin(r.gen) is not None:   # the standing statement needs the shard node transport key, as apply does
+        mounts.append((Path(state['home']).parent / 'evm', '/home/evm-node:ro'))
     custody, election, registry = rec.deployment['custody'].lower(), rec.deployment['election'].lower(), rec.deployment['registry'].lower()
     parts = rec.participants(extra={j: (ident, home, auth)})
     outputs = {}

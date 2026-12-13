@@ -750,8 +750,12 @@ class Recovery:
 
         def one(m, ident, home, auth):
             # every member at once, as each validator's own participation loop polls the same certified block (#1323)
+            mounts = [(auth, '/home/authority')]
+            evm_home = Path(home).parent / 'evm'
+            if (evm_home / 'keys.json').is_file():   # a standing joiner signs with the shard node transport key, as apply does
+                mounts.append((evm_home, '/home/evm-node:ro'))
             done[m] = self.cli((pods or {}).get(m, m), home, 'validator', 'pos-publish', '--participate', '--result', result,
-                               '--proof-member', str(ident), *step, mounts=[(auth, '/home/authority')], check=False)
+                               '--proof-member', str(ident), *step, mounts=mounts, check=False)
         threads = [threading.Thread(target=one, args=(m, *part)) for m, part in parts.items()]
         for t in threads:
             t.start()
