@@ -249,10 +249,43 @@ func vrSourceAtHead(head checkpointDutyHead, intents storage.VRIntents) *storage
 		return nil
 	}
 	intent, found, err := intents.Intent(q)
-	if err != nil || !found || len(intent.Request.ResultID) != 32 {
+	// The result is the verified source's, not the PoP request's: standing consent derives intents without a PoP request.
+	if err != nil || !found || intent.Result == ([32]byte{}) {
 		return nil
 	}
-	return &storage.VRSource{Result: [32]byte(intent.Request.ResultID), AnchorRound: intent.AnchorRound}
+	return &storage.VRSource{Result: intent.Result, AnchorRound: intent.AnchorRound}
+}
+
+// vrNoIntentAtHead reports that the committed head binds a view (OpenUCTime set, nothing staged) whose intent the committed evidence shows
+// is not derivable: what every root derives there, without the observer's source history. Anything else, including an unavailable read, is
+// false and leaves the duty to the source.
+func vrNoIntentAtHead(head checkpointDutyHead, intents storage.VRIntents) bool {
+	absence, ok := intents.(storage.VRIntentAbsence)
+	if !ok {
+		return false
+	}
+	control, _ := head.CommittedControl()
+	if control == nil || len(control.VR) == 0 {
+		return false
+	}
+	vrState, err := rootregistry.DecodeRootState(control.VR)
+	if err != nil || vrState.OpenUCTime == 0 || vrState.StagedBody != ([32]byte{}) {
+		return false
+	}
+	q, ok, err := head.CommittedVRQuery()
+	if err != nil || !ok || q.Root == nil {
+		return false
+	}
+	return absence.IntentAbsent(q)
+}
+
+// vrObservationAt is the observer's source evidence at the committed head: the verified source, or the committed proof that no intent
+// needs one.
+func vrObservationAt(head checkpointDutyHead, intents storage.VRIntents) (*storage.VRSource, bool) {
+	if source := vrSourceAtHead(head, intents); source != nil {
+		return source, false
+	}
+	return nil, vrNoIntentAtHead(head, intents)
 }
 
 // vrAwaiting is the observer's durable pending-publication set, empty when the generation keeps none.
@@ -280,7 +313,8 @@ func (x *ConsensusManager) checkpointDutiesAt(store *storage.BlockStore, head ch
 	if services := store.PosServices(); services != nil && services.Registry != nil {
 		intents = services.Registry.Intents
 	}
-	report, err := head.Duties(facts, &storage.VRObservation{Source: vrSourceAtHead(head, intents), Awaiting: vrAwaiting(intents), ProofGap: store.ReplayProofGap(),
+	source, noIntent := vrObservationAt(head, intents)
+	report, err := head.Duties(facts, &storage.VRObservation{Source: source, NoIntent: noIntent, Awaiting: vrAwaiting(intents), ProofGap: store.ReplayProofGap(),
 		Backfill: store.SuffixBackfill()})
 	if err != nil {
 		return storage.Duties{Duties: []storage.DutyStatus{{Kind: storage.DutyRecords, State: storage.DutyMissing,

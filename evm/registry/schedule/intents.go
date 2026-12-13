@@ -113,8 +113,9 @@ func (p *Intents) AwaitingResults() [][32]byte {
 }
 
 var (
-	_ storage.VRPublications = (*Intents)(nil)
-	_ storage.VRAwaiting     = (*Intents)(nil)
+	_ storage.VRIntentAbsence = (*Intents)(nil)
+	_ storage.VRPublications  = (*Intents)(nil)
+	_ storage.VRAwaiting      = (*Intents)(nil)
 )
 
 // Derived is everything one derivation yields: the executor's view (digest, anchor and, for a Freeze, the body and trust base), the intent
@@ -203,25 +204,10 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 		}
 		return none, false, fmt.Errorf("%w: the source of %x", ErrUnavailable, r[:8])
 	}
-	facts, err := q.Root()
+	rc, facts, cfg, err := p.rootContext(q, state)
 	if err != nil {
 		return none, false, err
 	}
-	cfg, err := p.Config()
-	if err != nil {
-		return none, false, err
-	}
-	// the predecessor every record of the epoch names is the authority's (the control state carries zero at the genesis epoch)
-	predecessor := facts.Predecessor
-	if predecessor == nil {
-		predecessor = q.Control.PredecessorBodyID
-	}
-	if len(predecessor) != 32 {
-		return none, false, fmt.Errorf("%w: predecessor", ErrUnavailable)
-	}
-	rc := vrhandoff.RootContext{Deployment: p.Deployment, Genesis: cfg.Genesis, RootEpoch: q.Epoch, Predecessor: [32]byte(predecessor),
-		Attempt: b.Attempt, AttemptOpenRound: state.AttemptOpenRound, Installed: facts.Installed, Lifecycle: facts.Lifecycle, Fold: facts.Fold,
-		Derived: cfg.Derived()}
 	in, d, err := vrhandoff.NewIntent(rc, src.Source, out)
 	if errors.Is(err, vrhandoff.ErrIntent) {
 		return none, false, nil
@@ -229,7 +215,7 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 	if err != nil {
 		return none, false, err
 	}
-	v := Derived{VRIntent: storage.VRIntent{Digest: d, AnchorRound: in.AnchorRound, AnchorUCTime: AnchorUCTime(src, state)}, Intent: in, RootEpoch: q.Epoch,
+	v := Derived{VRIntent: storage.VRIntent{Digest: d, Result: r, AnchorRound: in.AnchorRound, AnchorUCTime: AnchorUCTime(src, state)}, Intent: in, RootEpoch: q.Epoch,
 		Body: vrhandoff.BodyContext{PredecessorLink: facts.Link, Config: cfg}, ExpiresAtProgress: out.State.Output.ExpiresAtProgress}
 	if !p.Deployment.StandingConsent {
 		if req, err := PoPRequestOf(in, d, q.Epoch); err == nil {
@@ -249,6 +235,77 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 		return none, false, nil
 	}
 	return v, true, nil
+}
+
+// rootContext is the root half of an intent's context over the committed query.
+func (p *Intents) rootContext(q storage.VRIntentQuery, state rootregistry.RootState) (vrhandoff.RootContext, storage.VRRootFacts, q3format.ProtocolConfig, error) {
+	facts, err := q.Root()
+	if err != nil {
+		return vrhandoff.RootContext{}, facts, q3format.ProtocolConfig{}, err
+	}
+	cfg, err := p.Config()
+	if err != nil {
+		return vrhandoff.RootContext{}, facts, cfg, err
+	}
+	// the predecessor every record of the epoch names is the authority's (the control state carries zero at the genesis epoch)
+	predecessor := facts.Predecessor
+	if predecessor == nil {
+		predecessor = q.Control.PredecessorBodyID
+	}
+	if len(predecessor) != 32 {
+		return vrhandoff.RootContext{}, facts, cfg, fmt.Errorf("%w: predecessor", ErrUnavailable)
+	}
+	return vrhandoff.RootContext{Deployment: p.Deployment, Genesis: cfg.Genesis, RootEpoch: q.Epoch, Predecessor: [32]byte(predecessor),
+		Attempt: q.Backoff.Attempt, AttemptOpenRound: state.AttemptOpenRound, Installed: facts.Installed, Lifecycle: facts.Lifecycle, Fold: facts.Fold,
+		Derived: cfg.Derived()}, facts, cfg, nil
+}
+
+// IntentAbsent reports that the committed query (a HandoffView or the committed opening, never a Freeze's candidate) determines that no
+// intent is derivable before any source is read: the backoff has not opened in the query's epoch, the committed state designates no EVM
+// shard, VR has no open output at the certified state (a verified read, cached or fetched), or the unsigned candidate is refused under the
+// committed root facts with served preimages that hash to the proven record. These are the facts every root's derivation rests on, so a root that lacks R's source reaches the same answer. An unavailable read
+// or context, and an output whose candidate is derivable (whose intent then turns on the source), are false.
+func (p *Intents) IntentAbsent(q storage.VRIntentQuery) bool {
+	if q.Control == nil || q.Root == nil || q.Candidate != nil || p.Config == nil || p.Outputs == nil {
+		return false
+	}
+	state, err := rootregistry.DecodeRootState(q.Control.VR)
+	if err != nil {
+		return false
+	}
+	if q.Backoff.Epoch != q.Epoch {
+		return true
+	}
+	if !q.LatestEVMOK {
+		return q.NoEVM // only a committed state that designates no EVM shard; an ambiguous or malformed one is incomplete evidence
+	}
+	o, ok := p.Outputs.At(q.LatestEVMRoot)
+	if !ok && p.Fetch != nil && len(q.LatestEVMBlock) == 32 {
+		fetched, err := p.Fetch([32]byte(q.LatestEVMBlock), q.LatestEVMRoot)
+		if err != nil {
+			return false
+		}
+		p.Outputs.Put(q.LatestEVMRoot, fetched)
+		o, ok = fetched, true
+	}
+	if !ok {
+		return false
+	}
+	if o == nil {
+		return true
+	}
+	// Absence rests only on complete, verified inputs: served preimages that do not hash to the proven record are an incomplete read. It
+	// is dropped so the next read fetches it again, and it proves nothing.
+	if err := vrhandoff.VerifyServed(*o); err != nil {
+		p.Outputs.Drop(q.LatestEVMRoot)
+		return false
+	}
+	rc, _, _, err := p.rootContext(q, state)
+	if err != nil {
+		return false
+	}
+	_, err = vrhandoff.UnsignedCandidate(rc, *o)
+	return errors.Is(err, vrhandoff.ErrIntent)
 }
 
 // AnchorUCTime is openTime(0): the committed UC time of the anchor block, which is the source's certifying block or the block that opened
