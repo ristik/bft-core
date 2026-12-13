@@ -89,7 +89,8 @@ type MemberConfig struct {
 	// one (AuthorityPoP: the key stays in its signing authority). It takes precedence over EVMSigner, which is shorthand for LocalPoP.
 	EVMPoP PoPProvider
 	// Path is the member's persisted state (sticky proofs, signed views); empty keeps it in memory only (tests).
-	Path string
+	Path           string
+	BoundaryWrites *DeferredBoundaryWrites
 	// Send hands an outbound message to the transport; nil sends nothing.
 	Send func(Message)
 	// Supports reports whether this node implements an effective rule's release and supports it; nil: the compiled-in ImplementedRules
@@ -308,7 +309,7 @@ func (m *Member) persist() error {
 	if err != nil {
 		return err
 	}
-	return writeDurable(m.cfg.Path, raw)
+	return m.cfg.BoundaryWrites.Replace(m.cfg.Path, raw)
 }
 
 // memberMaxIntents bounds the file: intents of the current or a later (root epoch, attempt) are never evicted (a revived intent's signed

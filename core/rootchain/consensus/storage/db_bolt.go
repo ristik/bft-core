@@ -301,6 +301,8 @@ type BoltDB struct {
 	signing      *bbolt.DB
 	boundary     *bbolt.DB
 	chainSession bool
+	batchSigning bool
+	replica      *replicaLifecycle
 	// lastTC remembers the round of the stored TC for the bytes it was decoded from (LastTCRound); copies of the store share it
 	lastTC *lastTCMemo
 }
@@ -417,28 +419,35 @@ func initBuckets(tx *bbolt.Tx) error {
 }
 
 func (db BoltDB) Close() error {
+	if db.replica != nil {
+		db.replica.Lock()
+		defer db.replica.Unlock()
+		if db.replica.closed {
+			return db.replica.closeErr
+		}
+		db.replica.closed = true
+		db.replica.closeErr = db.close()
+		return db.replica.closeErr
+	}
+	return db.close()
+}
+
+func (db BoltDB) close() error {
 	if db.signing == nil {
 		return db.db.Close()
 	}
-	var flushErr error
-	if db.signing.NoSync {
-		flushErr = db.signing.Sync()
-	}
-	result := errors.Join(flushErr, db.signing.Close())
+	result := db.signing.Close()
 	if db.boundary != nil {
-		if db.boundary.NoSync {
-			result = errors.Join(result, db.boundary.Sync())
-		}
-		if db.db.NoSync {
+		if db.chainSession {
 			result = errors.Join(result, db.db.Sync())
 			dir, err := os.Open(filepath.Dir(db.db.Path()))
 			if err == nil {
 				err = errors.Join(dir.Sync(), dir.Close())
 			}
 			result = errors.Join(result, err)
-		}
-		if result == nil {
-			result = db.finishChainSession()
+			if result == nil {
+				result = db.finishChainSession()
+			}
 		}
 		result = errors.Join(result, db.boundary.Close())
 	}
@@ -612,7 +621,7 @@ func (db BoltDB) WriteTC(tc *rctypes.TimeoutCert) error {
 	if err != nil {
 		return fmt.Errorf("serializing TimeoutCert: %w", err)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateChain(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketCertificates)
 		if b == nil {
 			return errNoCertificatesBucket
@@ -730,7 +739,7 @@ func (db BoltDB) WriteVote(vote any) (err error) {
 	if err != nil {
 		return fmt.Errorf("vote info serialization failed: %w", err)
 	}
-	return db.signingDB().Update(func(tx *bbolt.Tx) error {
+	return db.updateSigning(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketVotes)
 		if b == nil {
 			return errNoVoteBucket
@@ -866,7 +875,7 @@ func (db BoltDB) GetHighestVotedRound() (round uint64) {
 }
 
 func (db BoltDB) SetHighestVotedRound(round uint64) error {
-	return db.signingDB().Update(func(tx *bbolt.Tx) error {
+	return db.updateSigning(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -896,7 +905,7 @@ func (db BoltDB) GetHighestQcRound() (round uint64) {
 }
 
 func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
-	return db.signingDB().Update(func(tx *bbolt.Tx) error {
+	return db.updateSigning(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket

@@ -744,6 +744,21 @@ Stage a verified, compatible release before the scheduled root epoch, and coordi
 
 `validator status` reports previous and current base fee floor, change denominator and collector, and the effective EVM block. Fee changes come from certified registry state at the parent. Leave the startup collector at the release value. Watch the live fee and committee limit changes in `ubft governance list --rpc "$RPC_URL"` and verify the effective values through status.
 
+### Root database durability
+
+Both durability flags on `ubft root-node run` default to `true`.
+
+| Flag | What it controls |
+| --- | --- |
+| `--signing-durability` | With `true`, eligible vote and timeout decisions commit individually before release. With `false`, concurrent decisions can share a synced transaction. The custody journal still commits before its key fence advances. Proposal reservations and the fault latch are synced. |
+| `--boundary-durability` | With `true`, the VR observer syncs its publication before acknowledging it, and the paired-shard stage stamp is synced before use. With `false`, those file syncs wait for orderly shutdown and eligible trust-base and orchestration writes can share a synced transaction. Verified handoff, install, and replay checkpoints still commit a synced recovery boundary. |
+
+The VR member's local decision file is synced before it releases readiness or support if either flag is `true`. With both flags `false`, an unclean shutdown can lose a local signing decision and lead to double-signing. The root logs a startup warning whenever signing durability is disabled. A crash with boundary durability disabled can also lose recent observer or staging progress.
+
+The root joins its workers and flushes the pending files during orderly shutdown. Stop it through the service supervisor and wait for shutdown to finish before moving or backing up its home.
+
+The root database retains the recovery boundaries. Its `.signing` companion retains the incumbent's signing authority, and its `.chain` companion is the replicated block and certificate cache. Ordinary cache writes do not wait for a disk sync. Startup rebuilds an unreadable or incomplete cache from the local recovery boundary before opening the signer, and verifies peer-supplied state during catch-up. Keep the root database and signing companion together with any custody journal and key fence. Never replace a signing database with an older copy to recover the chain cache.
+
 ### Disk space for long epochs
 
 The table gives additional GiB per node for one epoch. Root storage assumes 1.055 root rounds per second on both networks, one committing evidence observation per validator per round, one local ordinary signing decision per round and one control cut per round. Execution sizing uses one finalized block every 10 seconds on mainnet and every second on the faster testnet. Companion sizes include their witnesses and indexes.

@@ -223,3 +223,22 @@ func TestBoltDB_TestReadAndWriteIterate(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 }
+
+func TestBatchedWritesKeepBoltSynced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "batch.db")
+	db, err := NewWithBatch(path, true)
+	require.NoError(t, err)
+	require.True(t, db.batchWrites)
+	require.False(t, db.db.NoSync || db.db.NoGrowSync)
+	key := []byte("durable")
+	require.NoError(t, db.Write(key, uint64(42)))
+	require.NoError(t, db.Close())
+	db, err = New(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	var value uint64
+	ok, err := db.Read(key, &value)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.EqualValues(t, 42, value)
+}

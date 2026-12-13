@@ -50,7 +50,7 @@ func (db BoltDB) BindSigningRule(rule []byte) error {
 			return err
 		}
 	}
-	return db.signingDB().Update(func(tx *bbolt.Tx) error {
+	return db.updateSigning(func(tx *bbolt.Tx) error {
 		if err := requireUnusedSigningState(tx, rule); err != nil {
 			return err
 		}

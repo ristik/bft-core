@@ -42,11 +42,10 @@ func OpenRootBoltStorage(path string) (BoltDB, error) {
 	return db, nil
 }
 
-// RootDurability controls loss on an unclean shutdown. The zero value keeps
-// signing and boundary writes synced.
+// RootDurability selects whether signing writes may be grouped. Signing and recovery
+// databases always commit with sync enabled.
 type RootDurability struct {
-	NoSigningSync  bool
-	NoBoundarySync bool
+	BatchSigningWrites bool
 }
 
 // OpenRootBoltStorageWithDurability opens a production writer with a
@@ -64,11 +63,9 @@ func OpenRootBoltStorageWithDurability(path string, durability RootDurability) (
 	if err := db.startChainSession(); err != nil {
 		return BoltDB{}, errors.Join(err, db.Close())
 	}
-	if durability.NoSigningSync {
-		db.signing.NoSync, db.signing.NoGrowSync = true, true
-	}
-	if durability.NoBoundarySync {
-		db.boundary.NoSync, db.boundary.NoGrowSync = true, true
+	if durability.BatchSigningWrites {
+		db.batchSigning = true
+		db.signing.MaxBatchDelay = 2 * time.Millisecond
 	}
 	return db, nil
 }
@@ -78,6 +75,14 @@ func (db BoltDB) signingDB() *bbolt.DB {
 		return db.signing
 	}
 	return db.db
+}
+
+// updateSigning applies retryable signing writes in a synced group when enabled.
+func (db BoltDB) updateSigning(update func(*bbolt.Tx) error) error {
+	if db.batchSigning {
+		return db.signing.Batch(update)
+	}
+	return db.signingDB().Update(update)
 }
 
 func signingPath(path string) string { return path + ".signing" }

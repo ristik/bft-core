@@ -628,3 +628,11 @@ func TestPreviewDerivedShardConfigsWritesNothing(t *testing.T) {
 	require.NoError(t, err, "a replay after the installation")
 	require.EqualValues(t, 1, again[key].Epoch)
 }
+
+func TestBatchedOrchestrationKeepsBoltSynced(t *testing.T) {
+	o, err := NewOrchestration(5, filepath.Join(t.TempDir(), "batch.db"), logger.New(t), WithBatchedWrites())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, o.Close()) })
+	require.True(t, o.batchWrites)
+	require.False(t, o.db.NoSync || o.db.NoGrowSync)
+}

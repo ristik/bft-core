@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -15,21 +16,50 @@ import (
 func main() {
 	ctx := quitSignalContext()
 	err := cmd.New(observability.NewFactory()).Execute(ctx)
-	if err != nil && !cancelledByQuitSignal(ctx) {
-		var coded interface {
-			ExitCode() int
-			Silent() bool
-		}
-		if errors.As(err, &coded) {
-			// `validator status --exit-code`: the verdict is the exit status; a verdict has already been printed
-			if !coded.Silent() {
-				fmt.Fprintln(os.Stderr, "Error:", err)
-			}
-			os.Exit(coded.ExitCode())
-		}
-		fmt.Fprintln(os.Stderr, "Error:", err)
-		os.Exit(1)
+	os.Exit(commandExitCode(ctx, err, os.Stderr))
+}
+
+func commandExitCode(ctx context.Context, err error, stderr io.Writer) int {
+	if err == nil {
+		return 0
 	}
+	quit := errors.Is(context.Cause(ctx), errQuitSignal)
+	if quit && onlyQuitCancellation(err) {
+		return 0
+	}
+
+	var coded interface {
+		ExitCode() int
+		Silent() bool
+	}
+	// A failure during signal-driven shutdown must always be visible.
+	if !quit && errors.As(err, &coded) {
+		// validator status --exit-code has already printed its verdict.
+		if !coded.Silent() {
+			fmt.Fprintln(stderr, "Error:", err)
+		}
+		return coded.ExitCode()
+	}
+	fmt.Fprintln(stderr, "Error:", err)
+	return 1
+}
+
+func onlyQuitCancellation(err error) bool {
+	switch err {
+	case context.Canceled, errQuitSignal:
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		for _, cause := range causes {
+			if !onlyQuitCancellation(cause) {
+				return false
+			}
+		}
+		return len(causes) != 0
+	}
+	wrapped := errors.Unwrap(err)
+	return wrapped != nil && onlyQuitCancellation(wrapped)
 }
 
 var errQuitSignal = errors.New("received quit signal")
@@ -50,12 +80,4 @@ func quitSignalContext() context.Context {
 	}()
 
 	return ctx
-}
-
-/*
-cancelledByQuitSignal returns true when ctx has been cancelled with quit signal cause
-*/
-func cancelledByQuitSignal(ctx context.Context) bool {
-	err := context.Cause(ctx)
-	return err != nil && errors.Is(err, errQuitSignal)
 }
