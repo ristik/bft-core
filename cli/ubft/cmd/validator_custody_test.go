@@ -14,6 +14,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
@@ -188,4 +189,78 @@ func TestValidatorApplyProofFlagsAreForCustodyHomes(t *testing.T) {
 	_, home, _ := standingNetwork(t)
 	out, err := runValidator(t, home, "apply", "--root-proof", filepath.Join(t.TempDir(), "p.json"))
 	require.ErrorContains(t, err, "are for a signer custody home", out)
+}
+
+// The custody key signs an enrollment only for a home whose admission finished and that is bound to its root store (#1611 round 7): a valid
+// request is refused for a home with no binding, an unfinished admission or another home's store, with no journal decision and no proof file.
+// The voting gate is not needed; opening it needs the same binding, closing it never does.
+func TestSignEnrollmentNeedsAFinishedCustodyBinding(t *testing.T) {
+	chain, home, _ := standingNetwork(t)
+	dir, g, _ := custodyRootHome(t, home)
+	chain.With(func(c *vrfake.Chain) { c.Standing.RootNetwork = uint64(g.tb.NetworkID) })
+	proof := filepath.Join(t.TempDir(), "root-proof.json")
+	out, err := runValidator(t, home, "apply", "--root-proof", proof)
+	require.ErrorIs(t, err, ErrEnrollmentProof, out)
+	require.FileExists(t, enrollmentRequestPath(proof), "a valid request")
+	transport, err := readTransportKeyConf(filepath.Join(dir, keyConfFileName))
+	require.NoError(t, err)
+	nodeID, err := transport.NodeID()
+	require.NoError(t, err)
+	b := signerjournal.Binding{Network: g.tb.NetworkID, NodeID: nodeID.String()}
+	b.Generation, err = parseCustodyHash("g", g.id)
+	require.NoError(t, err)
+	decisions := func() int {
+		t.Helper()
+		j, err := signerjournal.Open(dir, b)
+		require.NoError(t, err)
+		defer j.Close()
+		recorded, err := j.Enrollments()
+		require.NoError(t, err)
+		return len(recorded)
+	}
+	before := decisions()
+	require.Zero(t, before)
+	refused := func(contains string, extra ...string) {
+		t.Helper()
+		args := append([]string{"sign-enrollment", "--utb-genesis-id", g.id, "--request", enrollmentRequestPath(proof), "--out", proof}, extra...)
+		_, err := custody(t, dir, args...)
+		require.ErrorIs(t, err, ErrCustodyStoreBinding)
+		require.ErrorContains(t, err, contains)
+		require.NoFileExists(t, proof, "no proof")
+		require.Equal(t, before, decisions(), "no journal decision")
+	}
+
+	binding := filepath.Join(dir, custodyStoreFile)
+	kept, err := os.ReadFile(binding)
+	require.NoError(t, err)
+	var bound custodyStoreBinding
+	require.NoError(t, json.Unmarshal(kept, &bound))
+	require.Equal(t, custodyStoreBound, bound.State)
+
+	require.NoError(t, os.Remove(binding))
+	refused("records no root store")
+	_, err = custody(t, dir, "gate", "--utb-genesis-id", g.id, "--enable")
+	require.ErrorIs(t, err, ErrCustodyStoreBinding, "opening the gate needs the binding")
+	_, err = custody(t, dir, "gate", "--utb-genesis-id", g.id, "--disable")
+	require.NoError(t, err, "closing it does not")
+
+	require.NoError(t, writeCustodyStore(dir, custodyStoreBinding{SigningStore: bound.SigningStore, State: custodyStoreAdmitting}))
+	refused("did not finish")
+	_, err = custody(t, dir, "gate", "--utb-genesis-id", g.id, "--enable")
+	require.ErrorContains(t, err, "did not finish")
+
+	require.NoError(t, os.WriteFile(binding, kept, 0o600))
+	twin := newCustodyHome(t, testKeys(t), g, custodyOpts{kind: homeFollower})
+	twinDB := filepath.Join(twin, rootDBFileName)
+	ran, err := storage.OpenRootBoltStorage(twinDB)
+	require.NoError(t, err)
+	require.NoError(t, ran.Close())
+	refused("is the root store", "--root-db", twinDB)
+
+	out, err = signEnrollment(t, dir, g, proof)
+	require.NoError(t, err, out)
+	require.FileExists(t, proof)
+	require.Equal(t, before+1, decisions(), "with its binding the custody signs, as a journal decision")
+	_, err = custody(t, dir, "gate", "--utb-genesis-id", g.id, "--enable")
+	require.ErrorContains(t, err, "does not permit", "and opening the gate goes on to the build's permit")
 }

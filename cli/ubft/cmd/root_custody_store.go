@@ -154,27 +154,42 @@ func beginCustodyAdmission(dir string, db storage.BoltDB) (bound func() error, r
 // requireCustodyStore checks that db is the root store the custody home in dir is bound to: a finished admission recorded db's signing identity.
 // A home without a binding, or whose admission did not finish, is refused: which store is its own cannot be established after the fact.
 func requireCustodyStore(dir string, db storage.BoltDB, dbPath string) error {
-	release, err := lockCustodyStore(dir, syscall.LOCK_SH)
+	release, err := holdCustodyStore(dir, db, dbPath)
 	if err != nil {
 		return err
 	}
-	defer release()
+	release()
+	return nil
+}
+
+// holdCustodyStore is requireCustodyStore that keeps the binding's shared lock until release: no admission decides or rewrites the binding
+// meanwhile.
+func holdCustodyStore(dir string, db storage.BoltDB, dbPath string) (release func(), err error) {
+	unlock, err := lockCustodyStore(dir, syscall.LOCK_SH)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			unlock()
+		}
+	}()
 	b, err := readCustodyStore(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return errUnboundCustody(dir)
+		return nil, errUnboundCustody(dir)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if b.State != custodyStoreBound {
-		return errUnfinishedAdmission(dir)
+		return nil, errUnfinishedAdmission(dir)
 	}
 	id, err := signingStoreID(db)
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrCustodyStoreBinding, dbPath, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrCustodyStoreBinding, dbPath, err)
 	}
 	if id != b.SigningStore {
-		return fmt.Errorf("%w: %s is the root store %s, this custody home is bound to %s", ErrCustodyStoreBinding, dbPath, id, b.SigningStore)
+		return nil, fmt.Errorf("%w: %s is the root store %s, this custody home is bound to %s", ErrCustodyStoreBinding, dbPath, id, b.SigningStore)
 	}
-	return nil
+	return unlock, nil
 }

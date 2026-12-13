@@ -78,6 +78,22 @@ func (f *signerCustodyFlags) openRoot() (storage.BoltDB, error) {
 	return db, nil
 }
 
+// holdBoundCustody is the check of a command that opens the journal outside start, export and admission (sign-enrollment, gate --enable): the
+// custody home finished its admission and is bound to the home's root store (#1611). The binding's shared lock and the store stay held until
+// release, so no admission rewrites the binding and no root starts on the store while the command uses the custody.
+func (f *signerCustodyFlags) holdBoundCustody() (release func(), err error) {
+	db, err := f.openRoot()
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := holdCustodyStore(f.dir(), db, f.base.PathWithDefault(f.RootDBFile, rootDBFileName))
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return func() { unlock(); _ = db.Close() }, nil
+}
+
 func (f *signerCustodyFlags) network() (types.NetworkID, error) {
 	db, err := boltdb.New(f.base.PathWithDefault(f.TrustBaseDB, trustBaseDBFileName))
 	if err != nil {
@@ -829,6 +845,14 @@ func signerCustodyGateCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// opening the gate needs a finished admission bound to this home's store; closing it fences more and is never refused for that
+			if f.enable {
+				release, err := f.holdBoundCustody()
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
 			if f.enable && !consensus.CheckpointVotingPermitted(binding.Generation) {
 				return fmt.Errorf("this build does not permit checkpoint-started signing in generation 0x%x", binding.Generation)
 			}
@@ -943,7 +967,8 @@ func signerCustodySignEnrollmentCmd(base *baseFlags) *cobra.Command {
 			"checked against this home's custody (its root node, key and network); the contract digest is rebuilt from those fields, and the " +
 			"request's digest must be that one. The signature is a journal decision at the statement's on-chain slot (the identity's binding " +
 			"version, the registration or custody nonce): recorded before it is written out, the same again for the same statement, refused for " +
-			"another statement at the same slot. The voting gate is not needed; transferred or faulted custody signs nothing. The root must be stopped.",
+			"another statement at the same slot. The voting gate is not needed; transferred or faulted custody signs nothing, nor does a custody home " +
+			"whose admission did not finish or that is not bound to its root store (--root-db). The root must be stopped.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			raw, err := os.ReadFile(f.request) // #nosec G304 -- operator supplied local file
@@ -969,6 +994,12 @@ func signerCustodySignEnrollmentCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// the key signs only for a custody home whose admission finished, bound to this home's store (#1611); the voting gate is not needed
+			release, err := f.holdBoundCustody()
+			if err != nil {
+				return err
+			}
+			defer release()
 			j, err := signerjournal.Open(f.dir(), binding)
 			if err != nil {
 				return err
