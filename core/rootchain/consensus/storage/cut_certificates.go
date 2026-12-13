@@ -43,7 +43,7 @@ func cutEventKey(seq uint64) []byte {
 	return binary.BigEndian.AppendUint64(bytes.Clone(cutEventPrefix), seq)
 }
 
-func indexCutCertificates(meta *bbolt.Bucket, key []byte, cut DurableCut) error {
+func indexCutCertificates(meta metadataBucket, key []byte, cut DurableCut) error {
 	marked := append(bytes.Clone(cutIndexedPrefix), key...)
 	if meta.Get(marked) != nil {
 		return nil
@@ -82,8 +82,7 @@ func indexCutCertificates(meta *bbolt.Bucket, key []byte, cut DurableCut) error 
 // BackfillCutCertificates indexes a bounded batch of cuts written before the index existed.
 // New commits and restored cuts are indexed when they are retained, even below the backfill cursor.
 func (db BoltDB) BackfillCutCertificates() (more bool, err error) {
-	err = db.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
+	err = db.updateReplica(func(_ *bbolt.Tx, meta metadataBucket) error {
 		c := meta.Cursor()
 		resume := meta.Get(cutScanCursor)
 		if len(resume) == 1 && resume[0] == 0 {
@@ -120,8 +119,7 @@ func (db BoltDB) BackfillCutCertificates() (more bool, err error) {
 
 // CutCertificateSource identifies this durable event stream, including across restart.
 func (db BoltDB) CutCertificateSource() (id [16]byte, err error) {
-	err = db.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
+	err = db.updateReplica(func(_ *bbolt.Tx, meta metadataBucket) error {
 		if raw := meta.Get(cutSourceID); raw != nil {
 			if len(raw) != len(id) {
 				return errCutIndex

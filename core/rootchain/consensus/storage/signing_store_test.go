@@ -11,6 +11,43 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+func TestRootSigningStoreResumesPendingMigration(t *testing.T) {
+	for _, stage := range []string{"before copy", "after copy"} {
+		t.Run(stage, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "root.db")
+			db, err := NewBoltStorage(path)
+			require.NoError(t, err)
+			_, message := testVote(8, "root")
+			statement := []byte("vote eight")
+			require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 8, statement, message, 7, 8)))
+			marker := append([]byte{signingMigrationPending}, bytes.Repeat([]byte{9}, 32)...)
+			require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return setSigningMigration(tx, marker) }))
+			if stage == "after copy" {
+				signing, err := bbolt.Open(signingPath(path), 0600, nil)
+				require.NoError(t, err)
+				require.NoError(t, db.db.View(func(src *bbolt.Tx) error {
+					return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
+				}))
+				require.NoError(t, signing.Close())
+			}
+			require.NoError(t, db.Close())
+
+			restored, err := OpenRootBoltStorage(path)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, restored.Close()) })
+			got, recorded, err := restored.SignedDecision(DecisionVote, 1, 8)
+			require.NoError(t, err)
+			require.Equal(t, statement, got)
+			require.Equal(t, message, recorded)
+			require.EqualValues(t, 8, restored.GetHighestVotedRound())
+			require.NoError(t, restored.db.View(func(tx *bbolt.Tx) error {
+				require.Equal(t, signingMigrationDone, tx.Bucket(bucketMetadata).Get(keySigningStore)[0])
+				return nil
+			}))
+		})
+	}
+}
+
 func TestRootSigningStoreMigrationPreservesTheLastDecision(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "root.db")
 	db, err := NewBoltStorage(path)

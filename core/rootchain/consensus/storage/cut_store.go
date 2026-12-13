@@ -129,7 +129,7 @@ func sameCut(a, b DurableCut) (bool, error) {
 
 // putCutTx stores a cut inside an open transaction; a stored cut equal in control and path is idempotent (a replayed commit may carry
 // another valid signature subset of the same certificate), any other is a conflict.
-func putCutTx(meta *bbolt.Bucket, e CutEntry) error {
+func putCutTx(meta metadataBucket, e CutEntry) error {
 	if err := VerifyDurableCut(e.Key, e.Cut); err != nil {
 		return err
 	}
@@ -162,11 +162,7 @@ func putCutTx(meta *bbolt.Bucket, e CutEntry) error {
 
 // PutCut retains a cut.
 func (db BoltDB) PutCut(e CutEntry) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return db.updateReplica(func(_ *bbolt.Tx, b metadataBucket) error {
 		return putCutTx(b, e)
 	})
 }
@@ -197,22 +193,21 @@ func (db BoltDB) CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 }
 
 func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef) error {
-	return db.commitBlock(block, recs, cut, obs, freezes, 0)
+	return db.commitBlock(block, recs, cut, obs, freezes, 0, false)
 }
 
 // CommitBlockReplay commits a root block with its observations and, in the same transaction, the replay position installing it implies: a head
 // reached over rounds this store never executed is never durable without that fact.
 func (db BoltDB) CommitBlockReplay(block *ExecutedBlock, below uint64, obs []ObservationInput) error {
-	return db.commitBlock(block, nil, nil, obs, nil, below)
+	return db.commitBlock(block, nil, nil, obs, nil, below, true)
 }
 
-func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef, below uint64) error {
+func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef, below uint64, replay bool) error {
 	data, err := basetypes.Cbor.Marshal(block)
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
+	write := func(tx *bbolt.Tx, meta metadataBucket) error {
 		if meta == nil {
 			return errors.New("metadata bucket not found")
 		}
@@ -270,7 +265,27 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 			return err
 		}
 		return recordReplayGapHeadTx(tx, obs)
-	})
+	}
+	if len(recs) != 0 {
+		return db.updateCommittedReplica(write, true)
+	}
+	if replay || len(freezes) != 0 || ordersHandoffBoundary(block) {
+		return db.updateRootBoundary(func(tx *bbolt.Tx) error { return write(tx, tx.Bucket(bucketMetadata)) })
+	}
+	return db.updateCommittedReplica(write, block.BlockData.Anchor != nil)
+}
+
+func ordersHandoffBoundary(block *ExecutedBlock) bool {
+	control := block.ShardState.Control
+	if control == nil || control.OrderedRound != block.GetRound() {
+		return false
+	}
+	switch control.Phase {
+	case "prepared", "endorsed", "frozen", "committed", "aborted":
+		return true
+	default:
+		return false
+	}
 }
 
 // oweSkippedObservationsTx extends the gap over the observations a gated store did not queue (appendObservationsTx: the ones past the window
@@ -471,11 +486,7 @@ func RestoreCuts(store CutStore, page []CutEntry, authority func(CutEntry) error
 
 // putCuts stores a page in one transaction.
 func (db BoltDB) putCuts(page []CutEntry) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return db.updateReplica(func(_ *bbolt.Tx, b metadataBucket) error {
 		for _, e := range page {
 			if err := putCutTx(b, e); err != nil {
 				return err

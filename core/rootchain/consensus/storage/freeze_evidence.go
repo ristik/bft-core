@@ -99,7 +99,7 @@ func (db BoltDB) StageFreezeEvidence(e FreezeEvidence) error {
 	if err != nil {
 		return err
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, e.Ref.stageKey(), func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {
 			return ErrHandoffRecord
@@ -119,7 +119,7 @@ func (db BoltDB) StageFreezeEvidence(e FreezeEvidence) error {
 	})
 }
 
-func putExactFreeze(meta *bbolt.Bucket, key, data []byte) error {
+func putExactFreeze(meta metadataBucket, key, data []byte) error {
 	if previous := meta.Get(key); previous != nil {
 		if !bytes.Equal(previous, data) {
 			return fmt.Errorf("%w: different bytes for the same Freeze evidence", ErrHandoffRecord)
@@ -129,7 +129,7 @@ func putExactFreeze(meta *bbolt.Bucket, key, data []byte) error {
 	return meta.Put(key, data)
 }
 
-func finalizeFreezeTx(meta *bbolt.Bucket, ref FreezeEvidenceRef) error {
+func finalizeFreezeTx(meta metadataBucket, ref FreezeEvidenceRef) error {
 	if previous, err := finalizedFreeze(meta, ref.Body[:]); err != nil {
 		return err
 	} else if previous != nil {
@@ -161,14 +161,14 @@ func finalizeFreezeTx(meta *bbolt.Bucket, ref FreezeEvidenceRef) error {
 
 // Prune abandoned attempts and, when closed, the current attempt. The
 // finalized index and its witness were written in the same transaction.
-func pruneStagedFreezes(meta *bbolt.Bucket, epoch, attempt uint64, closed bool) error {
+func pruneStagedFreezes(meta metadataBucket, epoch, attempt uint64, closed bool) error {
 	limit := stagedFreezePrefix(epoch, attempt)
 	c := meta.Cursor()
 	for k, _ := c.Seek(keyStagedFreeze); bytes.HasPrefix(k, keyStagedFreeze); k, _ = c.Seek(keyStagedFreeze) {
 		if bytes.Compare(k, limit) >= 0 && (!closed || !bytes.HasPrefix(k, limit)) {
 			break
 		}
-		if err := c.Delete(); err != nil {
+		if err := meta.Delete(k); err != nil {
 			return err
 		}
 	}
@@ -239,7 +239,7 @@ func (db BoltDB) FinalizedFreeze(body []byte) (evidence *FreezeEvidence, err err
 	return evidence, err
 }
 
-func finalizedFreeze(meta *bbolt.Bucket, body []byte) (*FreezeEvidence, error) {
+func finalizedFreeze(meta metadataBucket, body []byte) (*FreezeEvidence, error) {
 	if meta == nil {
 		return nil, ErrHandoffRecord
 	}
