@@ -74,7 +74,7 @@ var ErrSuffixReplay = errors.New("the suffix replay does not name the rounds it 
 // run that continues the main one at its end, or ends where it starts, extends it; one that does neither is the pending run, joined to the
 // main one once the chunks below it reach it. A run that meets neither replaces the pending one: its chunks were staged, and staging them
 // again is idempotent.
-func recordSuffixReplayTx(meta *bbolt.Bucket, rec SuffixReplay) error {
+func recordSuffixReplayTx(meta metadataBucket, rec SuffixReplay) error {
 	if !posBefore(rec.BelowEpoch, rec.Below, rec.ToEpoch, rec.To) {
 		return fmt.Errorf("%w: (%d,%d)..(%d,%d) is not a range", ErrSuffixReplay, rec.BelowEpoch, rec.Below, rec.ToEpoch, rec.To)
 	}
@@ -138,7 +138,7 @@ func recordSuffixReplayTx(meta *bbolt.Bucket, rec SuffixReplay) error {
 // reconstruction that stages it. It does not hold for a store that was not started from a checkpoint, or whose gap names no epoch: neither
 // is held back (observationReachTx), so its cursor may stand past rounds it never saw. There only the cursor's own epoch counts, as before
 // (observerHeldBackTx).
-func crossingAccountedTx(meta *bbolt.Bucket, prior *SuffixReplay, tails []UnverifiedReplay) error {
+func crossingAccountedTx(meta metadataBucket, prior *SuffixReplay, tails []UnverifiedReplay) error {
 	if len(tails) == 0 {
 		return nil
 	}
@@ -183,7 +183,7 @@ func crossingAccountedTx(meta *bbolt.Bucket, prior *SuffixReplay, tails []Unveri
 // observerHeldBackTx reports whether this store's observer is held back over the rounds its jumps passed over (observationReachTx): a store
 // started from a checkpoint that records a gap naming its epoch. Only there does a cursor position vouch for every position between the gap's
 // start and the cursor. A store with no gap record stages no reconstruction, and it is answered as not held back, so nothing is assumed of it.
-func observerHeldBackTx(meta *bbolt.Bucket) (bool, error) {
+func observerHeldBackTx(meta metadataBucket) (bool, error) {
 	if meta.Get(checkpointEntryKey) == nil {
 		return false, nil
 	}
@@ -260,7 +260,7 @@ func sameGapStart(replay *SuffixReplay, gap *CheckpointReplayGap) bool {
 	return replay.Below == gap.Below && (gap.BelowEpoch == 0 || replay.BelowEpoch == gap.BelowEpoch)
 }
 
-func readSuffixReplay(meta *bbolt.Bucket) (*SuffixReplay, error) {
+func readSuffixReplay(meta metadataBucket) (*SuffixReplay, error) {
 	raw := meta.Get(keySuffixReplay)
 	if raw == nil {
 		return nil, nil
@@ -277,11 +277,7 @@ func readSuffixReplay(meta *bbolt.Bucket) (*SuffixReplay, error) {
 // with a run its plan cannot continue from, so that no recorded state blocks it for good; the observer's reach shrinks to what the record
 // still covers, which only holds it back.
 func (db BoltDB) DiscardSuffixRun(pending bool) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		if meta == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return db.updateReplica(func(_ *bbolt.Tx, meta metadataBucket) error {
 		rec, err := readSuffixReplay(meta)
 		if err != nil || rec == nil {
 			return err

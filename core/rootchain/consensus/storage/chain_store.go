@@ -1,0 +1,552 @@
+package storage
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/unicitynetwork/bft-go-base/types"
+	"go.etcd.io/bbolt"
+)
+
+const splitChainVersionBit uint64 = 1 << 62
+const rootVersionBits = splitSigningVersionBit | splitChainVersionBit
+
+var (
+	keyChainID            = []byte("replicated-chain-id")
+	keyBoundarySequence   = []byte("boundary-sequence")
+	keyChainSession       = []byte("active-replicated-chain-session")
+	keyCleanReplicaHead   = []byte("clean-replica-head")
+	keyAnchorRecovery     = []byte("anchor-recovery-window")
+	bucketBoundaryChanges = []byte("boundary-metadata-changes")
+)
+
+type metadataBucket interface {
+	Tx() *bbolt.Tx
+	Get([]byte) []byte
+	Put([]byte, []byte) error
+	Delete([]byte) error
+	Cursor() *bbolt.Cursor
+}
+
+type trackedMetadata struct {
+	*bbolt.Bucket
+	changes *bbolt.Bucket
+}
+
+func (m trackedMetadata) Put(key, value []byte) error {
+	if old := m.Get(key); old != nil && bytes.Equal(old, value) {
+		return nil
+	}
+	if err := m.Bucket.Put(key, value); err != nil {
+		return err
+	}
+	return m.changes.Put(key, []byte{1})
+}
+
+func (m trackedMetadata) Delete(key []byte) error {
+	if m.Get(key) == nil {
+		return nil
+	}
+	if err := m.changes.Put(key, []byte{1}); err != nil {
+		return err
+	}
+	return m.Bucket.Delete(key)
+}
+
+func (db BoltDB) replicaMetadata(tx *bbolt.Tx) (metadataBucket, error) {
+	meta := tx.Bucket(bucketMetadata)
+	if meta == nil {
+		return nil, errors.New("metadata bucket not found")
+	}
+	if db.boundary == nil {
+		return meta, nil
+	}
+	changes, err := tx.CreateBucketIfNotExists(bucketBoundaryChanges)
+	if err != nil {
+		return nil, err
+	}
+	return trackedMetadata{Bucket: meta, changes: changes}, nil
+}
+
+func (db BoltDB) updateReplica(update func(*bbolt.Tx, metadataBucket) error) error {
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		meta, err := db.replicaMetadata(tx)
+		if err != nil {
+			return err
+		}
+		return update(tx, meta)
+	})
+}
+
+func chainPath(path string) string { return path + ".chain" }
+
+func (db *BoltDB) migrateChain() error {
+	if _, err := os.Lstat(chainPath(db.db.Path())); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return errors.New("root store is missing the binding for its chain database")
+	}
+	var id [32]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return err
+	}
+	// Install the durable recovery image before creating or trusting the
+	// replica. A crash before creating the replica leaves an ordinary rebuild.
+	if err := db.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		version, err := readUint64(meta, keyDbVersion)
+		if err != nil {
+			return err
+		}
+		if err := meta.Put(keyChainID, id[:]); err != nil {
+			return err
+		}
+		if err := writeUint64(meta, keyBoundarySequence, 1); err != nil {
+			return err
+		}
+		return writeUint64(meta, keyDbVersion, version|splitChainVersionBit)
+	}); err != nil {
+		return err
+	}
+	return db.openChain(splitChainVersionBit, false, 3*time.Second)
+}
+
+func (db *BoltDB) openChain(version uint64, readOnly bool, wait time.Duration) error {
+	if version&splitChainVersionBit == 0 {
+		return nil
+	}
+	if db.signing == nil {
+		return errors.New("replicated root database requires a separate signing database")
+	}
+	base := db.db
+	var id []byte
+	var generation uint64
+	var recoverReplica bool
+	var checkpointHead, cleanHead [sha256.Size]byte
+	if err := base.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		id = bytes.Clone(meta.Get(keyChainID))
+		recoverReplica = meta.Get(keyChainSession) != nil
+		if len(id) != 32 {
+			return errors.New("invalid root chain database binding")
+		}
+		var err error
+		generation, err = readUint64(meta, keyBoundarySequence)
+		if err != nil {
+			return err
+		}
+		checkpointHead, err = replicaHead(tx.Bucket(bucketBlocks))
+		if err != nil {
+			return err
+		}
+		cleanHead = checkpointHead
+		if raw := meta.Get(keyCleanReplicaHead); raw != nil {
+			if len(raw) != len(cleanHead) {
+				return errors.New("invalid clean root replica head")
+			}
+			copy(cleanHead[:], raw)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	path := chainPath(base.Path())
+	var chain *bbolt.DB
+	var err error
+	if recoverReplica {
+		err = errors.New("root did not complete its previous shutdown")
+	} else {
+		chain, err = openReplica(base, id, generation, cleanHead, readOnly, wait)
+	}
+	if errors.Is(err, bbolt.ErrTimeout) {
+		return err
+	}
+	if err != nil && !readOnly {
+		if err := restoreReplica(base, path); err != nil {
+			return fmt.Errorf("restoring the replicated root database: %w", err)
+		}
+		chain, err = openReplica(base, id, generation, checkpointHead, false, wait)
+	}
+	if err != nil {
+		return fmt.Errorf("open replicated root database: %w", err)
+	}
+	if !readOnly {
+		chain.NoSync, chain.NoGrowSync = true, true
+	}
+	db.boundary, db.db = base, chain
+	return nil
+}
+
+func (db *BoltDB) startChainSession() error {
+	if db.boundary == nil {
+		return nil
+	}
+	// Derive the window from the verified local replica on startup as well
+	// as during root commits. Older stores may not have its marker yet.
+	if err := db.db.Update(func(tx *bbolt.Tx) error {
+		blocks := tx.Bucket(bucketBlocks).Cursor()
+		for key, raw := blocks.Last(); key != nil; key, raw = blocks.Prev() {
+			var block ExecutedBlock
+			if err := types.Cbor.Unmarshal(raw, &block); err != nil {
+				return err
+			}
+			if block.CommitQc != nil || isEpochAnchorRoot(&block) {
+				if block.BlockData.Anchor != nil {
+					return db.projectChangedRoot(tx)
+				}
+				break
+			}
+		}
+		return tx.Bucket(bucketMetadata).Delete(keyAnchorRecovery)
+	}); err != nil {
+		return err
+	}
+	if err := db.boundary.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(bucketMetadata).Put(keyChainSession, []byte{1})
+	}); err != nil {
+		return err
+	}
+	db.chainSession = true
+	return nil
+}
+
+func (db BoltDB) finishChainSession() error {
+	if !db.chainSession {
+		return nil
+	}
+	var head [sha256.Size]byte
+	if err := db.db.View(func(tx *bbolt.Tx) error {
+		var err error
+		head, err = replicaHead(tx.Bucket(bucketBlocks))
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := db.boundary.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if err := meta.Put(keyCleanReplicaHead, head[:]); err != nil {
+			return err
+		}
+		return meta.Delete(keyChainSession)
+	}); err != nil {
+		return err
+	}
+	if db.boundary.NoSync {
+		return db.boundary.Sync()
+	}
+	return nil
+}
+
+func openReplica(base *bbolt.DB, id []byte, generation uint64, expectedHead [sha256.Size]byte, readOnly bool, wait time.Duration) (*bbolt.DB, error) {
+	path := chainPath(base.Path())
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	chain, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: readOnly, Timeout: wait})
+	if err != nil {
+		return nil, err
+	}
+	err = chain.View(func(tx *bbolt.Tx) error {
+		var checkErr error
+		for err := range tx.Check() {
+			checkErr = errors.Join(checkErr, err)
+		}
+		if checkErr != nil {
+			return checkErr
+		}
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil || !bytes.Equal(meta.Get(keyChainID), id) {
+			return errors.New("replicated database has the wrong root identity")
+		}
+		got, err := readUint64(meta, keyBoundarySequence)
+		if err != nil {
+			return err
+		}
+		if got != generation {
+			return errors.New("replicated database does not reflect the last boundary")
+		}
+		head, err := replicaHead(tx.Bucket(bucketBlocks))
+		if err != nil {
+			return err
+		}
+		if head != expectedHead {
+			return errors.New("replica committed head differs from its durable checkpoint")
+		}
+		return base.View(func(durable *bbolt.Tx) error {
+			return validateAnchorRecoveryWindow(tx, durable)
+		})
+	})
+	if err != nil {
+		return nil, errors.Join(err, chain.Close())
+	}
+	return chain, nil
+}
+
+// A clean head digest does not cover the certified descendants the boundary
+// retains. Verify the whole window before startup can project it back.
+func validateAnchorRecoveryWindow(replica, durable *bbolt.Tx) error {
+	marker := durable.Bucket(bucketMetadata).Get(keyAnchorRecovery)
+	if !bytes.Equal(marker, replica.Bucket(bucketMetadata).Get(keyAnchorRecovery)) {
+		return errors.New("replica anchor recovery marker differs from its durable checkpoint")
+	}
+	if marker == nil {
+		return nil
+	}
+	expected := durable.Bucket(bucketBlocks).Cursor()
+	key, block := expected.First()
+	if key == nil {
+		return errors.New("durable anchor recovery window is empty")
+	}
+	actual := replica.Bucket(bucketBlocks).Cursor()
+	for gotKey, gotBlock := actual.Seek(key); gotKey != nil || key != nil; gotKey, gotBlock = actual.Next() {
+		if !bytes.Equal(gotKey, key) || !bytes.Equal(gotBlock, block) {
+			return errors.New("replica anchor recovery blocks differ from the durable window")
+		}
+		key, block = expected.Next()
+	}
+	return nil
+}
+
+func replicaHead(blocks *bbolt.Bucket) (head [sha256.Size]byte, err error) {
+	if blocks == nil {
+		return head, errNoBlocksBucket
+	}
+	var hasBlocks, hasRoot bool
+	if err := blocks.ForEach(func(key, raw []byte) error {
+		hasBlocks = true
+		var block ExecutedBlock
+		if err := types.Cbor.Unmarshal(raw, &block); err != nil {
+			return err
+		}
+		if len(key) != 8 || block.BlockData == nil || binary.BigEndian.Uint64(key) != block.GetRound() {
+			return errors.New("replicated root block does not match its stored round")
+		}
+		if block.CommitQc != nil || isEpochAnchorRoot(&block) {
+			head, hasRoot = sha256.Sum256(raw), true
+		}
+		return nil
+	}); err != nil {
+		return head, err
+	}
+	if hasBlocks && !hasRoot {
+		return head, errors.New("replicated root database is missing a committed root")
+	}
+	return head, nil
+}
+
+func restoreReplica(base *bbolt.DB, path string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".root-replica-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	err = base.View(func(tx *bbolt.Tx) error {
+		_, err := tx.WriteTo(tmp)
+		return err
+	})
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	// base remains the canonical recovery image if the rename or the new file
+	// is lost on an unclean shutdown.
+	return os.Rename(tmp.Name(), path)
+}
+
+func (db BoltDB) updateRootBoundary(update func(*bbolt.Tx) error) error {
+	if db.boundary == nil {
+		return db.db.Update(update)
+	}
+	return db.db.Update(func(current *bbolt.Tx) error {
+		if err := update(current); err != nil {
+			return err
+		}
+		return db.projectRootBoundary(current, func(durable *bbolt.Tx) error {
+			return updateBoundaryMetadata(current.Bucket(bucketMetadata), durable.Bucket(bucketMetadata))
+		})
+	})
+}
+
+// updateCommittedReplica projects dirty metadata for a record-bearing commit
+// and any commit that changes the local anchor recovery window.
+func (db BoltDB) updateCommittedReplica(update func(*bbolt.Tx, metadataBucket) error, boundary bool) error {
+	return db.updateReplica(func(current *bbolt.Tx, meta metadataBucket) error {
+		if err := update(current, meta); err != nil {
+			return err
+		}
+		if db.boundary == nil || (!boundary && meta.Get(keyAnchorRecovery) == nil) {
+			return nil
+		}
+		return db.projectChangedRoot(current)
+	})
+}
+
+func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
+	return db.projectRootBoundary(current, func(durable *bbolt.Tx) error {
+		changes := current.Bucket(bucketBoundaryChanges)
+		if changes == nil {
+			return nil
+		}
+		return changes.ForEach(func(key, _ []byte) error {
+			return copyBoundaryValue(current, durable, bucketMetadata, key)
+		})
+	})
+}
+
+// An exact-quorum peer can only serve a head that recovery has to refuse
+// while the validator's committed root is the anchor's first successor.
+// Retain the local blocks and QCs needed to restart through that window.
+func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) error {
+	if db.boundary == nil {
+		return db.db.Update(write)
+	}
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		if err := write(tx); err != nil {
+			return err
+		}
+		if tx.Bucket(bucketMetadata).Get(keyAnchorRecovery) == nil {
+			return nil
+		}
+		return db.recordBoundary(tx, func(durable *bbolt.Tx) error {
+			return copyBoundaryValue(tx, durable, bucketBlocks, key)
+		})
+	})
+}
+
+func (db BoltDB) projectRootBoundary(current *bbolt.Tx, projectMetadata func(*bbolt.Tx) error) error {
+	if err := db.recordBoundary(current, func(durable *bbolt.Tx) error {
+		if err := copyCommittedRoot(current, durable); err != nil {
+			return err
+		}
+		if err := projectMetadata(durable); err != nil {
+			return err
+		}
+		if err := copyBoundaryValue(current, durable, bucketMetadata, keyAnchorRecovery); err != nil {
+			return err
+		}
+		for _, key := range [][]byte{keyEpochAnchor, replayPositionKey, replayGapHeadKey} {
+			if err := copyBoundaryValue(current, durable, bucketSafety, key); err != nil {
+				return err
+			}
+		}
+		// A migrated image may still hold a timeout certificate. The root
+		// boundary never carries this replica cache forward across an install.
+		return durable.Bucket(bucketCertificates).Delete(keyTimeoutCert)
+	}); err != nil {
+		return err
+	}
+	if current.Bucket(bucketBoundaryChanges) != nil {
+		return current.DeleteBucket(bucketBoundaryChanges)
+	}
+	return nil
+}
+
+func (db BoltDB) updateBoundaryValue(bucket, key []byte, update func(*bbolt.Tx) error) error {
+	if db.boundary == nil {
+		return db.db.Update(update)
+	}
+	return db.db.Update(func(current *bbolt.Tx) error {
+		if err := update(current); err != nil {
+			return err
+		}
+		return db.recordBoundary(current, func(durable *bbolt.Tx) error {
+			return copyBoundaryValue(current, durable, bucket, key)
+		})
+	})
+}
+
+func (db BoltDB) recordBoundary(current *bbolt.Tx, project func(*bbolt.Tx) error) error {
+	meta := current.Bucket(bucketMetadata)
+	previous, err := readUint64(meta, keyBoundarySequence)
+	if err != nil || previous == math.MaxUint64 {
+		return errors.Join(errors.New("invalid root boundary sequence"), err)
+	}
+	if err := writeUint64(meta, keyBoundarySequence, previous+1); err != nil {
+		return err
+	}
+	return db.boundary.Update(func(durable *bbolt.Tx) error {
+		actual, err := readUint64(durable.Bucket(bucketMetadata), keyBoundarySequence)
+		if err != nil || actual != previous {
+			return errors.Join(errors.New("root boundary requires recovery before writing again"), err)
+		}
+		if err := project(durable); err != nil {
+			return err
+		}
+		// If power is lost before the replicated transaction completes, its
+		// stale sequence forces reconstruction from this committed boundary.
+		return writeUint64(durable.Bucket(bucketMetadata), keyBoundarySequence, previous+1)
+	})
+}
+
+func copyBoundaryValue(src, dst *bbolt.Tx, bucket, key []byte) error {
+	value := src.Bucket(bucket).Get(key)
+	if value == nil {
+		return dst.Bucket(bucket).Delete(key)
+	}
+	return dst.Bucket(bucket).Put(key, value)
+}
+
+func updateBoundaryMetadata(current, durable *bbolt.Bucket) error {
+	var obsolete [][]byte
+	if err := durable.ForEach(func(key, _ []byte) error {
+		if !bytes.Equal(key, keyChainSession) && !bytes.Equal(key, keyCleanReplicaHead) && current.Get(key) == nil {
+			obsolete = append(obsolete, bytes.Clone(key))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, key := range obsolete {
+		if err := durable.Delete(key); err != nil {
+			return err
+		}
+	}
+	return current.ForEach(func(key, value []byte) error {
+		if bytes.Equal(key, keyChainSession) || bytes.Equal(key, keyCleanReplicaHead) || bytes.Equal(value, durable.Get(key)) {
+			return nil
+		}
+		return durable.Put(key, value)
+	})
+}
+
+func copyCommittedRoot(src, dst *bbolt.Tx) error {
+	if err := dst.DeleteBucket(bucketBlocks); err != nil {
+		return err
+	}
+	out, err := dst.CreateBucket(bucketBlocks)
+	if err != nil {
+		return err
+	}
+	meta := src.Bucket(bucketMetadata)
+	blocks := src.Bucket(bucketBlocks).Cursor()
+	for key, raw := blocks.Last(); key != nil; key, raw = blocks.Prev() {
+		var block ExecutedBlock
+		if err := types.Cbor.Unmarshal(raw, &block); err != nil {
+			return err
+		}
+		if block.CommitQc == nil && !isEpochAnchorRoot(&block) {
+			continue
+		}
+		if err := out.Put(key, raw); err != nil {
+			return err
+		}
+		if block.BlockData.Anchor == nil {
+			break
+		}
+		for key, raw = blocks.Next(); key != nil; key, raw = blocks.Next() {
+			if err := out.Put(key, raw); err != nil {
+				return err
+			}
+		}
+		return meta.Put(keyAnchorRecovery, []byte{1})
+	}
+	return meta.Delete(keyAnchorRecovery)
+}

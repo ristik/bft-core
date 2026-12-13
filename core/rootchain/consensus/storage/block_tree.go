@@ -37,6 +37,7 @@ type (
 		cuts         cutRing                                     // control cuts of recent commits, for the shards' authenticated record feed
 		log          *slog.Logger                                // optional: set by the BlockStore that owns the tree
 		observed     *atomic.Pointer[basetypes.PartitionShardID] // the BlockStore's observed EVM shard: its certified blocks are queued at every commit (nil: none)
+		writes       sync.Mutex                                  // serializes tree changes across persistence
 		m            sync.RWMutex
 		committed    atomic.Pointer[committedSnapshot]
 		statusHighQC atomic.Pointer[abdrc.QuorumCert]
@@ -116,6 +117,8 @@ func newBlockTreeWithRootBlock(block *ExecutedBlock, bDB PersistentStore, obs []
 	var err error
 	if len(obs) == 0 {
 		err = bDB.WriteBlock(block, true)
+	} else if committer, ok := bDB.(BlockReplayCommitter); ok {
+		err = committer.CommitBlockReplay(block, 0, obs)
 	} else if committer, ok := bDB.(BlockCommitter); ok {
 		err = committer.CommitBlock(block, nil, nil, obs)
 	} else {
@@ -278,6 +281,8 @@ func isEpochAnchorRoot(b *ExecutedBlock) bool {
 }
 
 func (bt *BlockTree) InsertQc(qc *abdrc.QuorumCert) error {
+	bt.writes.Lock()
+	defer bt.writes.Unlock()
 	// find block, if it does not exist, return error we need to recover missing info
 	b, err := bt.FindBlock(qc.GetRound())
 	if err != nil {
@@ -289,14 +294,15 @@ func (bt *BlockTree) InsertQc(qc *abdrc.QuorumCert) error {
 		return fmt.Errorf("qc does not certify the local block of round %d: %w", qc.GetRound(), err)
 	}
 
-	bt.m.Lock()
-	defer bt.m.Unlock()
-
-	b.Qc = qc
-	// persist changes
-	if err = bt.blocksDB.WriteBlock(b, false); err != nil {
+	// Keep the live block and high QC readable while the staged block persists.
+	staged := *b
+	staged.Qc = qc
+	if err = bt.blocksDB.WriteBlock(&staged, false); err != nil {
 		return fmt.Errorf("failed to persist block for round %d: %w", b.BlockData.Round, err)
 	}
+	bt.m.Lock()
+	defer bt.m.Unlock()
+	b.Qc = qc
 	bt.highQc = qc
 	bt.statusHighQC.Store(qc)
 	return nil
@@ -328,24 +334,32 @@ func (bt *BlockTree) HighQc() *abdrc.QuorumCert {
 
 // Add adds new leaf to the block tree
 func (bt *BlockTree) Add(block *ExecutedBlock) error {
-	bt.m.Lock()
-	defer bt.m.Unlock()
+	bt.writes.Lock()
+	defer bt.writes.Unlock()
+	round, parentRound := block.GetRound(), block.GetParentRound()
+	bt.m.RLock()
+	_, exists := bt.roundToNode[round]
+	parent, found := bt.roundToNode[parentRound]
+	bt.m.RUnlock()
 	// every round can exist only once
 	// reject a block if this round has already been added
-	if _, found := bt.roundToNode[block.GetRound()]; found {
-		return fmt.Errorf("block for round %d already exists", block.BlockData.Round)
+	if exists {
+		return fmt.Errorf("block for round %d already exists", round)
 	}
 	// if parent round does not exist then reject, parent must be recovered
-	parent, found := bt.roundToNode[block.GetParentRound()]
 	if !found {
-		return fmt.Errorf("cannot add block for round %d, parent block %d not found", block.GetRound(), block.GetParentRound())
+		return fmt.Errorf("cannot add block for round %d, parent block %d not found", round, parentRound)
 	}
-	// append block and add a child to parent
+	if err := bt.blocksDB.WriteBlock(block, false); err != nil {
+		return err
+	}
+
+	bt.m.Lock()
+	defer bt.m.Unlock()
 	n := newNode(block)
 	parent.addChild(n)
-	bt.roundToNode[block.GetRound()] = n
-	// persist block
-	return bt.blocksDB.WriteBlock(n.data, false)
+	bt.roundToNode[round] = n
+	return nil
 }
 
 // findPathToRoot finds bath from node with round to root node
@@ -505,74 +519,108 @@ func (bt *BlockTree) Commit(commitQc *abdrc.QuorumCert, logs ...*slog.Logger) ([
 	return bt.commit(commitQc, false, logs...)
 }
 
+type pendingTreeCommit struct {
+	node    *node
+	block   *ExecutedBlock
+	old     *ExecutedBlock
+	prune   []uint64
+	certs   []*certification.CertificationResponse
+	records []rootrecords.Record
+	obs     []ObservationInput
+	freezes []FreezeEvidenceRef
+}
+
 func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, logs ...*slog.Logger) ([]*certification.CertificationResponse, error) {
-	log := loggerOr(logs, bt.log)
-	bt.m.Lock()
-	defer bt.m.Unlock()
+	bt.writes.Lock()
+	defer bt.writes.Unlock()
 
-	commitRound := commitQc.GetParentRound()
-	commitNode, found := bt.roundToNode[commitRound]
-	if !found {
-		return nil, errors.Join(ErrCommitFailed, fmt.Errorf("block for round %v not found", commitRound))
-	}
-	if a := commitNode.data.BlockData.Anchor; a != nil && commitNode.data.BlockData.Round == a.Slot {
-		return nil, errors.Join(ErrCommitFailed, fmt.Errorf("epoch anchor is not a commit subject"))
-	}
-
-	for k, parentSI := range bt.root.data.ShardState.States {
-		// between blocks there might have been epoch change and thus new state
-		// might not have all the shards of the old state
-		if si, ok := commitNode.data.ShardState.States[k]; ok {
-			si.LastCR = parentSI.LastCR
-		}
-	}
-
-	// Find if there are uncommitted nodes between new root and previous root
-	path := bt.findPathToRoot(commitRound)
-	var freezes []FreezeEvidenceRef
-	if quorumReadiness {
-		for _, block := range path {
-			ref, ok, err := freezeEvidenceRef(block)
-			if err != nil {
-				return nil, persistenceUncertain(err)
-			}
-			if ok {
-				freezes = append(freezes, ref)
-			}
-		}
-	}
-	// new committed block also certifies the changes from pending rounds
-	for _, cb := range path {
-		maps.Copy(commitNode.data.ShardState.Changed, cb.ShardState.Changed)
-	}
-	if oldControl, newControl := bt.root.data.ShardState.Control, commitNode.data.ShardState.Control; oldControl != nil && newControl != nil && oldControl.Phase == "committed" && newControl.Phase == "committed" && oldControl.Epoch == newControl.Epoch {
-		clear(commitNode.data.ShardState.Changed)
-	}
-	// prune the chain, the committed block becomes new root of the chain
-	blocksToPrune, err := bt.findBlocksToPrune(commitRound)
+	pending, err := bt.prepareCommit(commitQc, quorumReadiness, loggerOr(logs, bt.log))
 	if err != nil {
-		return nil, persistenceUncertain(fmt.Errorf("finding blocks to prune on round %d: %w", commitRound, err))
+		return nil, err
 	}
-	for _, round := range blocksToPrune {
-		delete(bt.roundToNode, round)
+	// Readers can use the previous committed state while persistence waits.
+	// Tree writers cannot change the path or its certificates until publish.
+	if err := bt.captureHandoffCheckpoint(pending.old, pending.block); err != nil {
+		return nil, persistenceUncertain(err)
 	}
-	// generate certificates for all the shards that have changes in progress
-	ucs, err := commitNode.data.GenerateCertificates(commitQc, log)
-	if err != nil {
-		return nil, persistenceUncertain(fmt.Errorf("generating certificates for round %d: %w", commitNode.data.GetRound(), err))
-	}
-	// update the new root with commit QC info
-	commitNode.data.CommitQc = commitQc
-	// The block that first commits the handoff record is THE checkpoint of that handoff. It is captured here, once, and persisted before
-	// the block becomes the root (a later commit prunes it), so every honest root serves the same one whenever it is asked.
-	if err := bt.captureHandoffCheckpoint(bt.root.data, commitNode.data); err != nil {
+	if err := bt.persistCommit(pending.block, pending.records, pending.obs, pending.freezes...); err != nil {
 		return nil, persistenceUncertain(err)
 	}
 
-	// The committed block, the P85 records its path projected (oldest first) and the control cut of the block are retained together,
-	// before the block becomes the root and before any certificate it generated is visible: a crash leaves the prior state or the
-	// complete new one, and a repeat is idempotent. A block whose cut cannot be retained is not committed (persistence uncertain), so a
-	// certificate is never visible without the cut a shard needs to replay its origin.
+	bt.m.Lock()
+	defer bt.m.Unlock()
+	for _, round := range pending.prune {
+		delete(bt.roundToNode, round)
+	}
+	// CommitPath and FindBlock may already have handed out this block.
+	// Publish only the fields staged for the commit, keeping the block and
+	// its shard entries live for existing holders.
+	block := pending.node.data
+	block.CommitQc = pending.block.CommitQc
+	block.ShardState.Changed = pending.block.ShardState.Changed
+	for key, shard := range block.ShardState.States {
+		shard.LastCR = pending.block.ShardState.States[key].LastCR
+	}
+	bt.root = pending.node
+	propagateLastCR(pending.node)
+	bt.publishCommitted()
+	return pending.certs, nil
+}
+
+func (bt *BlockTree) prepareCommit(commitQc *abdrc.QuorumCert, quorumReadiness bool, log *slog.Logger) (pendingTreeCommit, error) {
+	bt.m.Lock()
+	defer bt.m.Unlock()
+
+	var pending pendingTreeCommit
+	commitRound := commitQc.GetParentRound()
+	commitNode, found := bt.roundToNode[commitRound]
+	if !found {
+		return pending, errors.Join(ErrCommitFailed, fmt.Errorf("block for round %v not found", commitRound))
+	}
+	if a := commitNode.data.BlockData.Anchor; a != nil && commitNode.data.BlockData.Round == a.Slot {
+		return pending, errors.Join(ErrCommitFailed, fmt.Errorf("epoch anchor is not a commit subject"))
+	}
+	pending.node, pending.old = commitNode, bt.root.data
+	// Certificate generation changes LastCR. Stage those changes on a copy
+	// so no reader sees the next commit before the persistence barrier.
+	block := *commitNode.data
+	block.ShardState.States = maps.Clone(block.ShardState.States)
+	for k, si := range block.ShardState.States {
+		copy := *si
+		if parent := pending.old.ShardState.States[k]; parent != nil {
+			copy.LastCR = parent.LastCR
+		}
+		block.ShardState.States[k] = &copy
+	}
+	block.ShardState.Changed = maps.Clone(block.ShardState.Changed)
+	path := bt.findPathToRoot(commitRound)
+	for _, cb := range path {
+		maps.Copy(block.ShardState.Changed, cb.ShardState.Changed)
+		if quorumReadiness {
+			ref, ok, err := freezeEvidenceRef(cb)
+			if err != nil {
+				return pending, persistenceUncertain(err)
+			}
+			if ok {
+				pending.freezes = append(pending.freezes, ref)
+			}
+		}
+	}
+	if oldControl, newControl := pending.old.ShardState.Control, block.ShardState.Control; oldControl != nil && newControl != nil && oldControl.Phase == "committed" && newControl.Phase == "committed" && oldControl.Epoch == newControl.Epoch {
+		clear(block.ShardState.Changed)
+	}
+	prune, err := bt.findBlocksToPrune(commitRound)
+	if err != nil {
+		return pending, persistenceUncertain(fmt.Errorf("finding blocks to prune on round %d: %w", commitRound, err))
+	}
+	certs, err := block.GenerateCertificates(commitQc, log)
+	if err != nil {
+		return pending, persistenceUncertain(fmt.Errorf("generating certificates for round %d: %w", block.GetRound(), err))
+	}
+	block.CommitQc = commitQc
+	if len(path) != 0 {
+		path[0] = &block
+	}
 	var observed *basetypes.PartitionShardID
 	if bt.observed != nil {
 		observed = bt.observed.Load()
@@ -581,14 +629,9 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 	if n, ok := bt.roundToNode[commitQc.GetRound()]; ok {
 		certified = n.data
 	}
-	if err := bt.persistCommit(commitNode.data, committedRecords(path), observationsOf(path, observed, certified), freezes...); err != nil {
-		return nil, persistenceUncertain(err)
-	}
-
-	bt.root = commitNode
-	propagateLastCR(commitNode)
-	bt.publishCommitted()
-	return ucs, nil
+	pending.block, pending.prune, pending.certs = &block, prune, certs
+	pending.records, pending.obs = committedRecords(path), observationsOf(path, observed, certified)
+	return pending, nil
 }
 
 // persistCommit stores the committed block with its records and cut. A store that can commit atomically does; one that cannot gets the

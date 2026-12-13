@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -69,7 +70,7 @@ func (db BoltDB) StoreHandoffBody(id, body []byte) error {
 	if len(id) != 32 || !validHandoffBodySize(len(body)) {
 		return ErrHandoffRecord
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, handoffMetadataKey(keyHandoffBody, id), func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return ErrHandoffRecord
@@ -104,7 +105,7 @@ func (db BoltDB) StoreHandoffCandidate(id, candidate []byte) error {
 	if len(id) != 32 || len(candidate) == 0 || len(candidate) > 1<<20 {
 		return ErrHandoffRecord
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, handoffMetadataKey(keyHandoffCandidate, id), func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return ErrHandoffRecord
@@ -139,7 +140,7 @@ func (db BoltDB) StoreHandoffReceipts(id, receipts []byte) error {
 	if len(id) != 32 || len(receipts) == 0 || len(receipts) > 1<<20 {
 		return ErrHandoffRecord
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, handoffMetadataKey(keyHandoffReceipts, id), func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return ErrHandoffRecord
@@ -182,7 +183,7 @@ func (db BoltDB) StoreHandoffCheckpoint(epoch uint64, data []byte) error {
 	}
 	var number [8]byte
 	binary.BigEndian.PutUint64(number[:], epoch)
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return ErrHandoffRecord
@@ -233,7 +234,7 @@ func (db BoltDB) StoreHandoffEndorsement(epoch uint64, data []byte) error {
 	}
 	var number [8]byte
 	binary.BigEndian.PutUint64(number[:], epoch)
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, handoffMetadataKey(keyHandoffEndorsement, number[:]), func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return ErrHandoffRecord
@@ -264,7 +265,7 @@ func (db BoltDB) StoreHandoffBundle(epoch uint64, data []byte) error {
 	}
 	var number [8]byte
 	binary.BigEndian.PutUint64(number[:], epoch)
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, handoffMetadataKey(keyHandoffProof, number[:]), func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return ErrHandoffRecord
@@ -296,8 +297,10 @@ func (db BoltDB) HandoffBundle(epoch uint64) ([]byte, error) {
 Implementation of persistent storage for the BlockTree and SafetyModule using bbolt database.
 */
 type BoltDB struct {
-	db      *bbolt.DB
-	signing *bbolt.DB
+	db           *bbolt.DB
+	signing      *bbolt.DB
+	boundary     *bbolt.DB
+	chainSession bool
 	// lastTC remembers the round of the stored TC for the bytes it was decoded from (LastTCRound); copies of the store share it
 	lastTC *lastTCMemo
 }
@@ -367,7 +370,7 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
-	if !supportedDBVersion(ver &^ splitSigningVersionBit) {
+	if !supportedDBVersion(ver &^ rootVersionBits) {
 		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
 	}
 	if _, err := db.CheckpointFollowerEntry(); err != nil {
@@ -375,6 +378,9 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	}
 	if err := db.openSigning(ver, false, 3*time.Second); err != nil {
 		return db, fmt.Errorf("opening signing store: %w", err)
+	}
+	if err := db.openChain(ver, false, 3*time.Second); err != nil {
+		return db, err
 	}
 	return db, nil
 }
@@ -414,7 +420,29 @@ func (db BoltDB) Close() error {
 	if db.signing == nil {
 		return db.db.Close()
 	}
-	return errors.Join(db.signing.Close(), db.db.Close())
+	var flushErr error
+	if db.signing.NoSync {
+		flushErr = db.signing.Sync()
+	}
+	result := errors.Join(flushErr, db.signing.Close())
+	if db.boundary != nil {
+		if db.boundary.NoSync {
+			result = errors.Join(result, db.boundary.Sync())
+		}
+		if db.db.NoSync {
+			result = errors.Join(result, db.db.Sync())
+			dir, err := os.Open(filepath.Dir(db.db.Path()))
+			if err == nil {
+				err = errors.Join(dir.Sync(), dir.Close())
+			}
+			result = errors.Join(result, err)
+		}
+		if result == nil {
+			result = db.finishChainSession()
+		}
+		result = errors.Join(result, db.boundary.Close())
+	}
+	return errors.Join(result, db.db.Close())
 }
 
 var errNoBlocksBucket = errors.New("blocks bucket not found")
@@ -475,7 +503,12 @@ func (db BoltDB) WriteBlock(block *ExecutedBlock, root bool) error {
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error { return writeBlockTx(tx, block, data, root) })
+
+	write := func(tx *bbolt.Tx) error { return writeBlockTx(tx, block, data, root) }
+	if root {
+		return db.updateRootBoundary(write)
+	}
+	return db.writeReplicaBlock(binary.BigEndian.AppendUint64(nil, block.GetRound()), write)
 }
 
 // WriteRootReplay writes the root and the replay position in one transaction: a crash leaves either both or neither, so a restart can never
@@ -485,7 +518,7 @@ func (db BoltDB) WriteRootReplay(block *ExecutedBlock, below uint64) error {
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
 		// The epoch this store stands in is read from the head at below, which writeBlockTx prunes: the gap record keeps it so a reconstruction
 		// of the range can start at the first round the jump left unexecuted, whatever epoch that was.
 		belowEpoch := rootBlockEpochTx(tx, below)
@@ -894,7 +927,7 @@ func (db BoltDB) InstallEpochAnchorSafety(a *rctypes.EpochAnchor) error {
 	if err := a.IsValid(); err != nil {
 		return err
 	}
-	if err := db.db.Update(func(tx *bbolt.Tx) error { return installEpochAnchorSafetyTx(tx, a) }); err != nil {
+	if err := db.updateRootBoundary(func(tx *bbolt.Tx) error { return installEpochAnchorSafetyTx(tx, a) }); err != nil {
 		return err
 	}
 	return db.applySigningEpoch(a)
@@ -969,7 +1002,7 @@ func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctype
 		}
 		return afterWrite(name)
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
 		blocks := tx.Bucket(bucketBlocks)
 		safety := tx.Bucket(bucketSafety)
 		votes := tx.Bucket(bucketVotes)
@@ -1094,10 +1127,13 @@ func setVersion(tx *bbolt.Tx, version uint64) error {
 	if b.Get(keySigningStore) != nil {
 		version |= splitSigningVersionBit
 	}
+	if b.Get(keyChainID) != nil {
+		version |= splitChainVersionBit
+	}
 	return writeUint64(b, keyDbVersion, version)
 }
 
-func readUint64(b *bbolt.Bucket, key []byte) (uint64, error) {
+func readUint64(b metadataBucket, key []byte) (uint64, error) {
 	v := b.Get(key)
 	if v == nil {
 		return 0, fmt.Errorf("key %x not found", key)
@@ -1108,7 +1144,7 @@ func readUint64(b *bbolt.Bucket, key []byte) (uint64, error) {
 	return binary.BigEndian.Uint64(v), nil
 }
 
-func writeUint64(b *bbolt.Bucket, key []byte, value uint64) error {
+func writeUint64(b metadataBucket, key []byte, value uint64) error {
 	return b.Put(key, binary.BigEndian.AppendUint64(nil, value))
 }
 
@@ -1131,7 +1167,7 @@ func (db BoltDB) NetworkProfile() (profile uint64, found bool, _ error) {
 
 // SetNetworkProfile records the profile of a store that holds no blocks yet; once recorded it is never changed.
 func (db BoltDB) SetNetworkProfile(profile uint64) error {
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, keyNetworkProf, func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return errors.New("metadata bucket not found")
@@ -1152,7 +1188,7 @@ func (db BoltDB) StoreHandoffVRCandidate(id, candidate []byte) error {
 	if len(id) != 32 || len(candidate) == 0 || len(candidate) > 1<<20 {
 		return ErrHandoffRecord
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
+	return db.updateBoundaryValue(bucketMetadata, handoffMetadataKey(keyHandoffVRCandidate, id), func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return ErrHandoffRecord
@@ -1211,6 +1247,9 @@ func OpenBoltStorageReadOnlyContext(ctx context.Context, file string) (BoltDB, e
 	if err := db.openSigning(version, true, wait); err != nil {
 		return BoltDB{}, errors.Join(err, db.Close())
 	}
+	if err := db.openChain(version, true, wait); err != nil {
+		return BoltDB{}, errors.Join(err, db.Close())
+	}
 	return db, nil
 }
 
@@ -1221,7 +1260,7 @@ func openBoltMainReadOnly(file string, wait time.Duration) (BoltDB, uint64, erro
 	}
 	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
 	version, err := db.getVersion()
-	if err != nil || !supportedDBVersion(version&^splitSigningVersionBit) {
+	if err != nil || !supportedDBVersion(version&^rootVersionBits) {
 		_ = raw.Close()
 		return BoltDB{}, 0, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
 	}

@@ -34,8 +34,9 @@ type BoltRecordReader struct {
 	db BoltDB
 }
 
-// OpenBoltRecordReader opens the chain database read-only. Committed records
-// live entirely in this file and can be exported independently of local signing state.
+// OpenBoltRecordReader opens the root database read-only. Committed records
+// live entirely in this file, the durable boundary when the replicated chain
+// is split off, and can be exported without the signing or chain sidecars.
 func OpenBoltRecordReader(path string) (BoltRecordReader, error) {
 	db, _, err := openBoltMainReadOnly(path, 3*time.Second)
 	return BoltRecordReader{db: db}, err
@@ -60,7 +61,7 @@ func recordKey(index uint64) []byte {
 	return binary.BigEndian.AppendUint64(append([]byte(nil), keyRecord...), index)
 }
 
-func readRecordCount(b *bbolt.Bucket) (uint64, error) {
+func readRecordCount(b metadataBucket) (uint64, error) {
 	if b.Get(keyRecordCount) == nil {
 		return 0, nil
 	}
@@ -73,17 +74,15 @@ func (db BoltDB) AppendRecords(recs []rootrecords.Record) error {
 	if len(recs) == 0 {
 		return nil
 	}
-	return db.db.Update(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return errors.New("metadata bucket not found")
-		}
+	// Records are committed history: keep them in the durable boundary as a
+	// record-bearing commit does, so the main file alone holds the whole log.
+	return db.updateCommittedReplica(func(_ *bbolt.Tx, b metadataBucket) error {
 		return appendRecordsTx(b, recs)
-	})
+	}, true)
 }
 
 // appendRecordsTx is AppendRecords inside an open transaction on the metadata bucket.
-func appendRecordsTx(b *bbolt.Bucket, recs []rootrecords.Record) error {
+func appendRecordsTx(b metadataBucket, recs []rootrecords.Record) error {
 	if len(recs) == 0 {
 		return nil
 	}

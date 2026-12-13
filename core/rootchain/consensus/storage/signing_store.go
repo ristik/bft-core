@@ -42,6 +42,37 @@ func OpenRootBoltStorage(path string) (BoltDB, error) {
 	return db, nil
 }
 
+// RootDurability controls loss on an unclean shutdown. The zero value keeps
+// signing and boundary writes synced.
+type RootDurability struct {
+	NoSigningSync  bool
+	NoBoundarySync bool
+}
+
+// OpenRootBoltStorageWithDurability opens a production writer with a
+// discardable chain database and its separate signing and boundary stores.
+func OpenRootBoltStorageWithDurability(path string, durability RootDurability) (BoltDB, error) {
+	db, err := OpenRootBoltStorage(path)
+	if err != nil {
+		return BoltDB{}, err
+	}
+	if db.boundary == nil {
+		if err := db.migrateChain(); err != nil {
+			return BoltDB{}, errors.Join(err, db.Close())
+		}
+	}
+	if err := db.startChainSession(); err != nil {
+		return BoltDB{}, errors.Join(err, db.Close())
+	}
+	if durability.NoSigningSync {
+		db.signing.NoSync, db.signing.NoGrowSync = true, true
+	}
+	if durability.NoBoundarySync {
+		db.boundary.NoSync, db.boundary.NoGrowSync = true, true
+	}
+	return db, nil
+}
+
 func (db BoltDB) signingDB() *bbolt.DB {
 	if db.signing != nil {
 		return db.signing
@@ -100,20 +131,34 @@ func (db *BoltDB) migrateSigning() error {
 	}
 	// Freeze the copy source and fence out older executables before the
 	// sidecar can become authoritative.
-	if err := db.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		version, err := readUint64(meta, keyDbVersion)
-		if err != nil {
-			return err
-		}
-		if err := meta.Put(keySigningStore, marker); err != nil {
-			return err
-		}
-		return writeUint64(meta, keyDbVersion, version|splitSigningVersionBit)
-	}); err != nil {
+	if err := db.db.Update(func(tx *bbolt.Tx) error { return setSigningMigration(tx, marker) }); err != nil {
 		return err
 	}
 	return db.finishSigningMigration(marker)
+}
+
+func setSigningMigration(tx *bbolt.Tx, marker []byte) error {
+	meta := tx.Bucket(bucketMetadata)
+	version, err := readUint64(meta, keyDbVersion)
+	if err != nil {
+		return err
+	}
+	if err := meta.Put(keySigningStore, marker); err != nil {
+		return err
+	}
+	return writeUint64(meta, keyDbVersion, version|splitSigningVersionBit)
+}
+
+func copySigningStore(src, dst *bbolt.Tx, id []byte) error {
+	if dst.Bucket(bucketMetadata) != nil {
+		return checkSigningBinding(dst, id)
+	}
+	for _, name := range [][]byte{bucketSafety, bucketVotes, bucketDecisions, bucketMetadata} {
+		if err := copySigningBucket(src, dst, name); err != nil {
+			return err
+		}
+	}
+	return dst.Bucket(bucketMetadata).Put(keySigningStore, id)
 }
 
 func (db *BoltDB) finishSigningMigration(marker []byte) (err error) {
@@ -128,17 +173,7 @@ func (db *BoltDB) finishSigningMigration(marker []byte) (err error) {
 		}
 	}()
 	if err := db.db.View(func(src *bbolt.Tx) error {
-		return signing.Update(func(dst *bbolt.Tx) error {
-			if meta := dst.Bucket(bucketMetadata); meta != nil {
-				return checkSigningBinding(dst, marker[1:])
-			}
-			for _, name := range [][]byte{bucketSafety, bucketVotes, bucketDecisions, bucketMetadata} {
-				if err := copySigningBucket(src, dst, name); err != nil {
-					return err
-				}
-			}
-			return dst.Bucket(bucketMetadata).Put(keySigningStore, marker[1:])
-		})
+		return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
 	}); err != nil {
 		return fmt.Errorf("copy root signing database: %w", err)
 	}
