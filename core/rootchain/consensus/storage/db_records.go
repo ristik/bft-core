@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -26,6 +27,30 @@ type RecordStore interface {
 	AppendRecords(recs []rootrecords.Record) error
 	RecordCount() (uint64, error)
 	Records(from uint64, max int) ([]rootrecords.Record, error)
+}
+
+// BoltRecordReader reads the committed record log from a copy of the root chain database.
+type BoltRecordReader struct {
+	db BoltDB
+}
+
+// OpenBoltRecordReader opens the chain database read-only. Committed records
+// live entirely in this file and can be exported independently of local signing state.
+func OpenBoltRecordReader(path string) (BoltRecordReader, error) {
+	db, _, err := openBoltMainReadOnly(path, 3*time.Second)
+	return BoltRecordReader{db: db}, err
+}
+
+func (r BoltRecordReader) RecordCount() (uint64, error) {
+	return r.db.RecordCount()
+}
+
+func (r BoltRecordReader) Records(from uint64, max int) ([]rootrecords.Record, error) {
+	return r.db.Records(from, max)
+}
+
+func (r BoltRecordReader) Close() error {
+	return r.db.Close()
 }
 
 // ErrNoRecordStore reports a commit of a block that projected records on a store that cannot retain them.
