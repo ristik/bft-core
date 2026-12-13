@@ -136,8 +136,8 @@ func TestVRCoordinatorRecoversAColdCheckpointPastPrepare(t *testing.T) {
 		late.DB, obs, late.Pins, consensus.WithConsensusParams(params), consensus.WithQ3(runtime))
 	require.NoError(t, err)
 	cm.SetPosServices(f.Services(pins, cm.VRStore()))
-	cold := intents
-	cold.Outputs = vrschedule.NewOutputs()
+	cold := &vrschedule.Intents{Deployment: intents.Deployment, Pins: intents.Pins, Config: intents.Config, Sources: intents.Sources,
+		Outputs: vrschedule.NewOutputs()}
 	q, on, err := cm.VRStore().CommittedVRQuery()
 	require.NoError(t, err)
 	require.True(t, on)
@@ -155,7 +155,7 @@ func TestVRCoordinatorRecoversAColdCheckpointPastPrepare(t *testing.T) {
 		prepare: map[peer.ID]func([]byte) ([]byte, error){provider: holder.CommittedPrepareCompanion}}
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	coordinator, err := New(ctx, cm, VRHandoffConfig{Intents: &cold, Reader: unavailableExecution{}, EVM: shard, Opener: opener,
+	coordinator, err := New(ctx, cm, VRHandoffConfig{Intents: cold, Reader: unavailableExecution{}, EVM: shard, Opener: opener,
 		Witness: func(context.Context, [32]byte, [32]byte, vrword.Word) ([]byte, error) {
 			return nil, errExecutionUnavailable
 		}})

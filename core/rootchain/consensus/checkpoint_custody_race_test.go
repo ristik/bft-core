@@ -9,7 +9,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 )
 
@@ -31,7 +34,7 @@ func TestCustodyProofRetriesThroughTheHeadRace(t *testing.T) {
 		}
 		return storage.CustodyFacts{RecordCursor: 7}, nil
 	})
-	facts := x.proveCustodyHead(prover, [32]byte{1}, [32]byte{2}, storage.CustodyObligations{})
+	facts := x.proveCustodyHead(prover, custodyProofPosition{root: [32]byte{1}, block: [32]byte{2}}, storage.CustodyObligations{})
 	require.NotNil(t, facts)
 	require.EqualValues(t, 3, calls.Load())
 	require.True(t, facts.Present)
@@ -54,11 +57,52 @@ func TestCustodyProofCooldownIsPerHead(t *testing.T) {
 		}
 		return storage.CustodyFacts{}, nil
 	})
-	require.Nil(t, x.proveCustodyHead(prover, [32]byte{1}, [32]byte{2}, storage.CustodyObligations{}))
+	require.Nil(t, x.proveCustodyHead(prover, custodyProofPosition{root: [32]byte{1}, block: [32]byte{2}}, storage.CustodyObligations{}))
 	require.EqualValues(t, 1+custodyHeadRetries, calls.Load(), "the failing head was retried through the race window, then given up")
-	require.Nil(t, x.proveCustodyHead(prover, [32]byte{1}, [32]byte{2}, storage.CustodyObligations{}))
+	require.Nil(t, x.proveCustodyHead(prover, custodyProofPosition{root: [32]byte{1}, block: [32]byte{2}}, storage.CustodyObligations{}))
 	require.EqualValues(t, 1+custodyHeadRetries, calls.Load(), "the same head is not read again within the cooldown")
-	facts := x.proveCustodyHead(prover, [32]byte{3}, good, storage.CustodyObligations{})
+	facts := x.proveCustodyHead(prover, custodyProofPosition{root: [32]byte{3}, block: good}, storage.CustodyObligations{})
 	require.NotNil(t, facts, "a newer head is proven at once")
 	require.EqualValues(t, 2+custodyHeadRetries, calls.Load())
+}
+
+type custodyFixtureHead struct {
+	checkpointDutyHead
+	control handoffstate.ControlState
+}
+
+func (h *custodyFixtureHead) CommittedControl() (*handoffstate.ControlState, uint64) {
+	return &h.control, 20
+}
+
+func (*custodyFixtureHead) CertifiedEVMHead([]byte) ([32]byte, [32]byte, bool) {
+	return [32]byte{1}, [32]byte{2}, true
+}
+
+func TestCustodyProofRefreshesWhenTheSameEVMBlockGetsNewObligations(t *testing.T) {
+	x := &ConsensusManager{log: testobservability.Default(t).Logger()}
+	var asked []storage.CustodyObligations
+	x.SetCustodyProver(proverFunc(func(_ context.Context, _, _ [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+		asked = append(asked, want)
+		return storage.CustodyFacts{}, nil
+	}))
+	source := rootrecords.NewState(1, 1)
+	vr := rootregistry.GenesisRootState(1, 4)
+	vrBytes, err := vr.Encode()
+	require.NoError(t, err)
+	head := &custodyFixtureHead{control: handoffstate.ControlState{Pos: source.Bytes(), VR: vrBytes}}
+	require.NotNil(t, x.custodyFactsAtHead(head))
+	require.NotNil(t, x.custodyFactsAtHead(head))
+	require.Len(t, asked, 1)
+
+	vr.StagedBody, vr.StagedResult = [32]byte{3}, [32]byte{4}
+	source, err = source.Commit(20, 2, 24, true, vr.StagedBody)
+	require.NoError(t, err)
+	head.control.Pos = source.Bytes()
+	head.control.VR, err = vr.Encode()
+	require.NoError(t, err)
+	require.NotNil(t, x.custodyFactsAtHead(head))
+	require.NotNil(t, x.custodyFactsAtHead(head))
+	require.Len(t, asked, 2)
+	require.Equal(t, storage.VRReservation{BodyID: vr.StagedBody, ResultID: vr.StagedResult, Acknowledged: vr.Acknowledged}, asked[1].VRReservation)
 }

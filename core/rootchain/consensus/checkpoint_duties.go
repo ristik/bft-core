@@ -48,6 +48,7 @@ type dutyDeriver struct {
 	changed chan struct{} // closed and replaced whenever last changes
 	running bool
 	again   bool // a kick arrived while a derivation was running: derive once more when it ends
+	refresh bool // an observer update arrived while a derivation was running: retry even a recent incomplete result
 	// waited is the position an ask already waited for without an answer: later asks about it do not wait again, so the consensus loop
 	// spends at most one wait per committed head however often it asks
 	waited dutyPos
@@ -59,18 +60,23 @@ func newDutyDeriver(head func() (dutyPos, error), derive func() (dutyResult, boo
 
 // kick starts a derivation at the current head unless the newest result is already of it (and complete, or recent). It never blocks.
 func (d *dutyDeriver) kick() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.kickLocked()
+	d.request(false)
 }
 
-func (d *dutyDeriver) kickLocked() {
+func (d *dutyDeriver) request(refresh bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.kickLocked(refresh)
+}
+
+func (d *dutyDeriver) kickLocked(refresh bool) {
 	if d.running {
 		d.again = true
+		d.refresh = d.refresh || refresh
 		return
 	}
 	last := d.last.Load()
-	if pos, err := d.head(); err == nil && last != nil && last.at == pos && (last.err == nil || time.Since(last.t) < d.recheck) {
+	if pos, err := d.head(); err == nil && last != nil && last.at == pos && (last.err == nil || !refresh && time.Since(last.t) < d.recheck) {
 		return
 	}
 	d.running = true
@@ -88,10 +94,10 @@ func (d *dutyDeriver) run() {
 	}
 	d.running = false
 	if d.again {
-		// asked again while deriving: derive once more only if the head has moved past the result (kickLocked checks). A derivation whose
-		// head moved publishes nothing; the commit that moved it, or the gate's next ask, starts the next one.
-		d.again = false
-		d.kickLocked()
+		// A commit can move the head and a durable observer update can complete duties at the same head.
+		refresh := d.refresh
+		d.again, d.refresh = false, false
+		d.kickLocked(refresh)
 	}
 }
 
@@ -113,12 +119,12 @@ func (d *dutyDeriver) DutiesComplete(epoch, round uint64) error {
 		last, changed := d.last.Load(), d.changed
 		if last != nil && last.at == pos {
 			if last.err != nil && time.Since(last.t) >= d.recheck {
-				d.kickLocked() // derive the incomplete report again; this ask answers with the one it has
+				d.kickLocked(false) // derive the incomplete report again; this ask answers with the one it has
 			}
 			d.mu.Unlock()
 			return last.err
 		}
-		d.kickLocked()
+		d.kickLocked(false)
 		if d.waited == pos {
 			d.mu.Unlock()
 			return pending
@@ -162,8 +168,8 @@ func managerDuties(manager func() *ConsensusManager) *dutyDeriver {
 			return dutyResult{}, false
 		}
 		res := dutyResult{at: before, t: time.Now()}
-		if report.Round != before.round {
-			res.err = fmt.Errorf("the duty report is of round %d, not the committed round %d", report.Round, before.round)
+		if report.Epoch != before.epoch || report.Round != before.round {
+			res.err = fmt.Errorf("the duty report is of (%d,%d), expected the committed position (%d,%d)", report.Epoch, report.Round, before.epoch, before.round)
 		} else {
 			res.err = dutiesComplete(report)
 		}

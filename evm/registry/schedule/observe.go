@@ -332,6 +332,22 @@ func (o *Outputs) At(root [32]byte) (*vrhandoff.Output, bool) {
 	return v, ok
 }
 
+// Drop forgets the output cached at a root, so the next read fetches it again.
+func (o *Outputs) Drop(root [32]byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if _, ok := o.by[root]; !ok {
+		return
+	}
+	delete(o.by, root)
+	for i, r := range o.order {
+		if r == root {
+			o.order = append(o.order[:i], o.order[i+1:]...)
+			break
+		}
+	}
+}
+
 func (o *Outputs) Put(root [32]byte, v *vrhandoff.Output) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
