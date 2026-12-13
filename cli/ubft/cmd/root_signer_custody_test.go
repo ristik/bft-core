@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto"
 	"encoding/binary"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	tbutil "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 )
 
@@ -443,6 +445,10 @@ func TestSignerCustodyInitFirstUse(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, holds)
 
+	bound, err := readCustodyStore(home)
+	require.NoError(t, err)
+	require.Equal(t, custodyStoreBound, bound.State, "the admission that failed for want of --utb-genesis is run again and binds the home")
+
 	_, err = first(home, "--utb-genesis", g.file)
 	require.ErrorIs(t, err, signerjournal.ErrExists)
 
@@ -671,10 +677,12 @@ func TestSignerCustodyJournalExportNeedsItsOwnRootStore(t *testing.T) {
 	// and it does not become this home's by being offered at admission either
 	db, err := storage.NewBoltStorage(twinDB)
 	require.NoError(t, err)
-	require.ErrorIs(t, bindCustodyStore(home, db), ErrCustodyStoreBinding)
+	_, _, err = beginCustodyAdmission(home, db)
+	require.ErrorIs(t, err, ErrCustodyStoreBinding)
 	require.NoError(t, db.Close())
 
-	// a custody home that records no store is refused with what to do, not guessed
+	// a custody home that records no store is refused with what to do, not guessed, and an admission does not bind it: whatever store it names,
+	// the home already holds custody (#1611 round 6)
 	binding := filepath.Join(home, custodyStoreFile)
 	kept, err := os.ReadFile(binding)
 	require.NoError(t, err)
@@ -683,6 +691,19 @@ func TestSignerCustodyJournalExportNeedsItsOwnRootStore(t *testing.T) {
 	require.ErrorIs(t, err, ErrCustodyStoreBinding)
 	require.ErrorContains(t, err, "records no root store")
 	holding("an unbound custody home refuses the export")
+	statement := filepath.Join(t.TempDir(), "statement.txt")
+	require.NoError(t, os.WriteFile(statement, []byte("enrollment"), 0o600))
+	junk := filepath.Join(t.TempDir(), "junk-pkg")
+	require.NoError(t, os.WriteFile(junk, []byte("not a package"), 0o600))
+	for _, store := range []string{moved, twinDB} {
+		_, err = custody(t, home, "import", "--utb-genesis-id", g.id, "--package", junk, "--root-db", store)
+		require.ErrorContains(t, err, "records no root store")
+		_, err = custody(t, home, "init-first-use", "--utb-genesis-id", g.id, "--utb-genesis", g.file, "--statement", statement, "--root-db", store)
+		require.ErrorContains(t, err, "records no root store")
+		require.NoFileExists(t, binding, "a failed admission leaves the home unbound")
+		require.ErrorContains(t, exportWith("--root-db", store), "records no root store", "and unable to export")
+	}
+	holding("refused admissions take nothing from the home")
 	require.NoError(t, os.WriteFile(binding, kept, 0o600))
 
 	require.NoError(t, exportWith("--root-db", moved), "its own store, where it is")
@@ -690,4 +711,132 @@ func TestSignerCustodyJournalExportNeedsItsOwnRootStore(t *testing.T) {
 	err = exportWith("--root-db", twinDB)
 	require.ErrorIs(t, err, ErrCustodyStoreBinding, "a resumed export is refused with another home's store")
 	require.NoError(t, exportWith("--root-db", moved), "and resumes with its own")
+}
+
+// ownSigningStore is the signing identity of the root store at path.
+func ownSigningStore(t *testing.T, path string) string {
+	t.Helper()
+	db, err := storage.NewBoltStorage(path)
+	require.NoError(t, err)
+	defer db.Close()
+	id, err := signingStoreID(db)
+	require.NoError(t, err)
+	return id
+}
+
+// A custody home is bound to its root store only by a fresh admission (#1611 round 6). An admission marks the home as admitting before it creates
+// custody and bound once it has: one that failed before the key fence took a key is run again; one interrupted after it is refused everywhere, as
+// is a home that records no binding, and nothing a later admission does binds it.
+func TestACustodyHomeIsBoundOnlyByAFreshAdmission(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	own := filepath.Join(home, rootDBFileName)
+	dest := custodyDest(t, home)
+	requireStore := func() error {
+		t.Helper()
+		db, err := storage.NewBoltStorage(own)
+		require.NoError(t, err)
+		defer db.Close()
+		return requireCustodyStore(home, db, own)
+	}
+
+	// an admission that fails before custody exists leaves the home admitting: nothing signs or exports through it, and it can be run again
+	junk := filepath.Join(t.TempDir(), "junk-pkg")
+	require.NoError(t, os.WriteFile(junk, []byte("not a package"), 0o600))
+	_, err := custody(t, home, "import", "--utb-genesis-id", g.id, "--package", junk)
+	require.Error(t, err)
+	b, err := readCustodyStore(home)
+	require.NoError(t, err)
+	require.Equal(t, custodyStoreBinding{SigningStore: ownSigningStore(t, own), State: custodyStoreAdmitting}, b)
+	require.ErrorContains(t, requireStore(), "did not finish")
+
+	pkg := filepath.Join(t.TempDir(), "pkg")
+	_, err = export(t, g, old, dest, pkg)
+	require.NoError(t, err)
+	_, err = custody(t, home, "import", "--utb-genesis-id", g.id, "--package", pkg)
+	require.NoError(t, err)
+	b, err = readCustodyStore(home)
+	require.NoError(t, err)
+	require.Equal(t, custodyStoreBinding{SigningStore: ownSigningStore(t, own), State: custodyStoreBound}, b)
+	require.NoError(t, requireStore())
+
+	// an admission interrupted after the key fence took the key: refused until the home is re-provisioned, and another admission changes nothing
+	require.NoError(t, writeCustodyStore(home, custodyStoreBinding{SigningStore: b.SigningStore, State: custodyStoreAdmitting}))
+	require.ErrorContains(t, requireStore(), "did not finish")
+	statement := filepath.Join(t.TempDir(), "statement.txt")
+	require.NoError(t, os.WriteFile(statement, []byte("enrollment"), 0o600))
+	_, err = custody(t, home, "init-first-use", "--utb-genesis-id", g.id, "--utb-genesis", g.file, "--statement", statement)
+	require.ErrorIs(t, err, ErrCustodyStoreBinding)
+	require.ErrorContains(t, err, "did not finish")
+	after, err := readCustodyStore(home)
+	require.NoError(t, err)
+	require.Equal(t, custodyStoreAdmitting, after.State)
+	dst := custodyDest(t, newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower}))
+	out := filepath.Join(t.TempDir(), "out")
+	_, err = custody(t, home, "export", "--utb-genesis-id", g.id, "--utb-genesis", g.file, "--to", dst, "--out", out)
+	require.ErrorIs(t, err, ErrCustodyStoreBinding)
+	require.NoFileExists(t, out)
+}
+
+// A custody root starts only on the root store its admission bound the home to (#1611 round 6): another home's store of the same checkpoint, and
+// a home with no finished binding, are refused before the store's conflict record is read or the journal opened.
+func TestACustodyRootStartsOnlyOnItsOwnStore(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	pkg := filepath.Join(t.TempDir(), "pkg")
+	_, err := export(t, g, old, custodyDest(t, home), pkg)
+	require.NoError(t, err)
+	_, err = custody(t, home, "import", "--utb-genesis-id", g.id, "--package", pkg)
+	require.NoError(t, err)
+	// the home's UTB history, as a root of the generation has it
+	_, closeHistory, err := (&signerCustodyFlags{base: &baseFlags{HomeDir: home}, UTBGenesisFile: g.file, UTBGenesisID: g.id}).history()
+	require.NoError(t, err)
+	closeHistory()
+	// the store's conflict record is unusable: a start that gets past the binding reads it and holds, here until its (canceled) context ends
+	own := filepath.Join(home, rootDBFileName)
+	require.NoError(t, os.WriteFile(storage.SigningFaultsPath(own), []byte("unusable"), 0o600))
+	start := func(rootDB string, batched bool) error {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return rootNodeRun(ctx, &rootNodeRunFlags{baseFlags: &baseFlags{HomeDir: home, observe: testobserve.Default(t)}, RootDBFile: rootDB,
+			HandoffProfile: true, Q3Lane: true, InProcessSwitch: true, UTBGenesisFile: g.file, UTBGenesisID: g.id, SignerCustody: true,
+			NoSigningSync: batched})
+	}
+	for _, batched := range []bool{false, true} {
+		err = start("", batched)
+		require.ErrorIs(t, err, context.Canceled, "its own store: the start reads the store's conflict record")
+		require.NotErrorIs(t, err, ErrCustodyStoreBinding)
+	}
+
+	twin := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
+	twinDB := filepath.Join(twin, rootDBFileName)
+	ran, err := storage.OpenRootBoltStorage(twinDB)
+	require.NoError(t, err)
+	require.NoError(t, ran.Close())
+	for _, batched := range []bool{false, true} {
+		require.ErrorIs(t, start(twinDB, batched), ErrCustodyStoreBinding, "another home's store of the same checkpoint")
+	}
+
+	binding := filepath.Join(home, custodyStoreFile)
+	kept, err := os.ReadFile(binding)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(binding))
+	err = start("", false)
+	require.ErrorIs(t, err, ErrCustodyStoreBinding)
+	require.ErrorContains(t, err, "records no root store")
+
+	b, err := readCustodyStore(t.TempDir())
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Zero(t, b)
+	var bound custodyStoreBinding
+	require.NoError(t, json.Unmarshal(kept, &bound))
+	require.NoError(t, writeCustodyStore(home, custodyStoreBinding{SigningStore: bound.SigningStore, State: custodyStoreAdmitting}))
+	require.ErrorContains(t, start("", false), "did not finish", "an unfinished admission")
+	require.NoError(t, os.WriteFile(binding, kept, 0o600))
+	require.ErrorIs(t, start("", false), context.Canceled)
 }

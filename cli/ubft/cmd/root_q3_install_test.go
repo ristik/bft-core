@@ -403,10 +403,11 @@ func TestTheStartArmsItsHoldsBeforeAnythingSigns(t *testing.T) {
 		}
 		return true
 	})
-	// the store is opened with either durability setting before the record is read; the gate wraps the key (signer) before the transport, the
-	// manager and the VR handoff hold it, whatever the --signing-durability and --boundary-durability flags say
-	order := []string{"OpenRootBoltStorageWithDurability", "openSigningFaultLog", "newSigningGate", "Hold(holdRetainedState)", "armInstallHold",
-		"signer", "wrapRootNet", "WithSigningRefusal", "NewConsensusManager", "checkRetainedAtStart", "enableVRServices", "enableVRHandoffInVRMode",
+	// the store is opened with either durability setting, and a custody home checked against it, before the record is read; the gate wraps the
+	// key (signer) before the transport, the manager and the VR handoff hold it, whatever the --signing-durability and --boundary-durability
+	// flags say
+	order := []string{"OpenRootBoltStorageWithDurability", "requireCustodyStore", "openSigningFaultLog", "newSigningGate", "Hold(holdRetainedState)",
+		"armInstallHold", "signer", "wrapRootNet", "WithSigningRefusal", "NewConsensusManager", "checkRetainedAtStart", "enableVRServices", "enableVRHandoffInVRMode",
 		"BootstrapConnect", "settledBeforeRecovery", "attachRootQ3", "installQ3Epochs"}
 	for i, name := range order {
 		require.Contains(t, first, name, "rootNodeRun calls %s", name)

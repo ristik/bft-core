@@ -358,6 +358,15 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if err != nil {
 		return err
 	}
+	if checkpointFollower && flags.SignerCustody {
+		// #1611: a custody home signs only through the root store its admission bound it to. Another store -- another home's import of the same
+		// checkpoint -- holds another conflict record, so it is refused before that record is read or the journal opened, as is a home that
+		// records no finished binding.
+		if err := requireCustodyStore(filepath.Dir(flags.PathWithDefault("", signerjournal.FileName)), rootStore,
+			flags.PathWithDefault(flags.RootDBFile, rootDBFileName)); err != nil {
+			return fmt.Errorf("signer custody: %w", err)
+		}
+	}
 
 	nodeID, err := keyConf.NodeID()
 	if err != nil {
