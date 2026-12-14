@@ -21,6 +21,7 @@ import unittest
 import unittest.mock
 
 import docker_guard
+import remote_entity
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -34,6 +35,7 @@ PAIR = re.compile(r"""['"]docker['"]\s*,\s*['"]""" + VERBS + r"""['"]""")
 # a command written as one string (`subprocess.run('docker rm -f x', shell=True)`): the quote has to open on the word itself, so a message
 # that merely mentions one (`'(`docker stop <node>`)'`) is not an invocation
 QUOTED = re.compile(r"""['"]docker\s+""" + VERBS + r'\b')
+WRAPPED = re.compile(r"""\b(?:docker|docker_guard\s*\.\s*call)\s*\(\s*['"]""" + VERBS + r"""['"]""")
 WORDS = re.compile(r'(?<![\w-])docker\s+' + VERBS + r'\b')
 # the commands that *print* a command rather than run it (the driver's teardown hints, operator advice)
 PRINT = re.compile(r'\b(?:echo|printf)\b')
@@ -116,11 +118,11 @@ def offenders():
             if path.suffix != '.py':
                 continue
             code = python_code(path)
-            if PAIR.search(code) or QUOTED.search(code):
+            if PAIR.search(code) or QUOTED.search(code) or WRAPPED.search(code):
                 found.append(path)
     for path in shell_files:
         code = shell_code(path)
-        if WORDS.search(code) or PAIR.search(code) or QUOTED.search(code):
+        if WORDS.search(code) or PAIR.search(code) or QUOTED.search(code) or WRAPPED.search(code):
             found.append(path)
     return found
 
@@ -153,6 +155,10 @@ class OnlyTheGuard(unittest.TestCase):
             one = pathlib.Path(d) / 'one.py'
             one.write_text('import subprocess\nsubprocess.run(\'docker rm -f x\', shell=True)\n')
             self.assertRegex(python_code(one), QUOTED.pattern)
+            wrapped = pathlib.Path(d) / 'wrapped.py'
+            for invocation in ("docker('rm', name)", "docker_guard.call('network', 'rm', name)"):
+                wrapped.write_text(invocation)
+                self.assertRegex(python_code(wrapped), WRAPPED.pattern)
             shell = pathlib.Path(d) / 'bad.sh'
             shell.write_text('#!/bin/sh\n# docker rm -f x\necho "docker volume rm y"\ndocker rm -f "$name"\n')
             self.assertRegex(shell_code(shell), WORDS.pattern)
@@ -203,10 +209,15 @@ class FakeDocker:
         if 'inspect' in argv:
             kind = 'container' if argv[1] == 'inspect' else argv[1]
             name = argv[-1]
+            state_inspect = kind == 'container' and '{{.State.Status}}' in argv
+            if state_inspect:
+                name = name.removesuffix('-id')
             if (kind, name) in self.error:
                 return subprocess.CompletedProcess(argv, 1, stdout='', stderr='Error response from daemon: driver failed')
             if (kind, name) not in self.objects:
                 return subprocess.CompletedProcess(argv, 1, stdout='', stderr=f'Error: No such object: {name}')
+            if state_inspect:
+                return subprocess.CompletedProcess(argv, 0, stdout='exited\n', stderr='')
             if '--format' not in argv:   # an inventory's whole-object read
                 return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([{'Id': f'{name}-id', 'Name': name,
                                                                                'Labels': self.objects[(kind, name)]}]), stderr='')
@@ -887,6 +898,49 @@ class TheCallersUseIt(unittest.TestCase):
 
     def source(self, relative):
         return (REPO / relative).read_text()
+
+    def test_remote_relay_refuses_a_foreign_container_or_unauthorized_public_generation(self):
+        for project, owner in (('tn-relay-test', 'tn-other'), ('tn-public-fixture', 'tn-public-fixture')):
+            with self.subTest(project=project), tempfile.TemporaryDirectory() as d:
+                gen = pathlib.Path(d) / project
+                gen.mkdir()
+                (gen / 'compose.yaml').write_text(json.dumps({'name': project, 'services': {}}))
+                name = remote_entity.relay_name(gen)
+                with FakeDocker({('container', name): {'unicity.laptop-relay': owner}}) as fake:
+                    with self.assertRaisesRegex(RuntimeError, 'public testnet|refusing another run'):
+                        remote_entity.relay_up(gen, 5, gen / 'sock', gen / 'relay.py', os.getuid())
+                if project.startswith('tn-public'):
+                    self.assertEqual([], fake.calls)
+                else:
+                    self.assertEqual(['inspect'], [argv[1] for argv in fake.calls])
+
+    def test_remote_relay_replaces_its_stopped_container_by_id_on_its_validators_network(self):
+        with tempfile.TemporaryDirectory() as d:
+            gen = pathlib.Path(d) / 'tn-public-fixture'
+            gen.mkdir()
+            compose = {'name': gen.name, 'services': {'rpc': {'image': 'relay-image'}}}
+            (gen / 'compose.yaml').write_text(json.dumps(compose))
+            script = gen / 'source.py'
+            script.write_text('# relay\n')
+            name = remote_entity.relay_name(gen)
+            objects = {('container', name): {'unicity.laptop-relay': gen.name},
+                       ('network', 'validators'): {docker_guard.COMPOSE_OWNER_LABEL: gen.name,
+                                                   'com.docker.compose.network': 'validators'}}
+            objects[('network', 'validators')][docker_guard.COMPOSE_OWNER_LABEL] = 'tn-other'
+            with FakeDocker(objects, listing=['validators']) as fake:
+                with self.assertRaisesRegex(RuntimeError, '0 validators networks'):
+                    remote_entity.relay_up(gen, 5, gen / 'sock', script, os.getuid(), public=True)
+            self.assertTrue(all(argv[1] not in ('rm', 'run') for argv in fake.calls))
+
+            objects[('network', 'validators')][docker_guard.COMPOSE_OWNER_LABEL] = gen.name
+            with FakeDocker(objects, listing=['validators']) as fake, unittest.mock.patch.object(remote_entity.time, 'sleep'), \
+                    unittest.mock.patch.object(remote_entity.os, 'chown'):
+                result = remote_entity.relay_up(gen, 5, gen / 'sock', script, os.getuid(), public=True)
+            self.assertTrue(result['started'])
+            self.assertIn(['docker', 'rm', f'{name}-id'], fake.calls)
+            run = next(argv for argv in fake.calls if argv[1] == 'run')
+            self.assertEqual(f'unicity.laptop-relay={gen.name}', run[run.index('--label') + 1])
+            self.assertEqual('validators-id', run[run.index('--network') + 1])
 
     def test_mongo_up_labels_what_it_makes_and_removes_through_the_guard(self):
         script = self.source('scripts/ci/mongo-up.sh')
