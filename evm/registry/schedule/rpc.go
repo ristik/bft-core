@@ -122,6 +122,8 @@ type RPC struct {
 	Pins            vrstate.Pins
 	Timeout         time.Duration
 	StandingConsent bool
+	// RetryMissingProofBlock is for the background observation reader. OpenOutput's timeout bounds its retries.
+	RetryMissingProofBlock bool
 }
 
 // ErrRead reports a VR read that failed.
@@ -136,7 +138,7 @@ func (r RPC) timeout() time.Duration {
 
 // OutputState is R's output state at a certified block, proven against its state root.
 func (r RPC) OutputState(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error) {
-	w, _, err := vrstate.BuildOutputWitness(ctx, evmstate.RPCProofSource{Client: r.Client, BlockHash: blockHash}, r.Pins, result)
+	w, _, err := vrstate.BuildOutputWitness(ctx, r.proofsAt(blockHash), r.Pins, result)
 	if err != nil {
 		return nil, errors.Join(ErrRead, err)
 	}
@@ -195,7 +197,7 @@ func (r RPC) standingOutputState(ctx context.Context, blockHash, root [32]byte, 
 	if err != nil {
 		return nil, vradmit.OutputState{}, errors.Join(ErrRead, err)
 	}
-	raw, err := vrstate.BuildStandingOutputWitness(ctx, evmstate.RPCProofSource{Client: r.Client, BlockHash: blockHash}, r.Pins, result, members)
+	raw, err := vrstate.BuildStandingOutputWitness(ctx, r.proofsAt(blockHash), r.Pins, result, members)
 	if err != nil {
 		return nil, vradmit.OutputState{}, errors.Join(ErrRead, err)
 	}
@@ -204,6 +206,10 @@ func (r RPC) standingOutputState(ctx context.Context, blockHash, root [32]byte, 
 		return nil, state, errors.Join(ErrRead, err)
 	}
 	return raw, state, nil
+}
+
+func (r RPC) proofsAt(blockHash [32]byte) evmstate.RPCProofSource {
+	return evmstate.RPCProofSource{Client: r.Client, BlockHash: blockHash, RetryMissingBlock: r.RetryMissingProofBlock}
 }
 
 // Served reads R's served preimages at a block through VR's views: the captured members with their binding preimages and the bound

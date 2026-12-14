@@ -209,7 +209,7 @@ func enablePosClosure(ctx context.Context, cm *consensus.ConsensusManager, orche
 		if dep.Election != ([20]byte{}) {
 			cm.SetPrimaryWitnessSource(evmstate.RPCWitnessSource{Client: client, Pins: pins})
 			primary = evmstate.PrimaryProofAuthority{Authority: evmstate.Authority{Pins: pins}}
-			svc, err := posreject.New(posreject.Config{Deployment: dep, Pins: pins, Proofs: posreject.Proofs(posretire.RPCProofs(client)),
+			svc, err := posreject.New(posreject.Config{Deployment: dep, Pins: pins, Proofs: posreject.RPCProofs(client),
 				Visible: evmstate.RPCBlockVisibility(client), Submit: cm.SubmitPosControl})
 			if err != nil {
 				return errors.Join(ErrPosDeployment, err)
