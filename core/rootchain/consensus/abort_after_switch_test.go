@@ -16,7 +16,7 @@ import (
 // process (#1095) answers it exactly as a root whose committed head still holds the commit (State too_late, the record's identity), while a target that
 // is not the activated handoff (another attempt, another successor body, another epoch) is still refused as not matching (ErrHandoffAbortTarget).
 func TestAbortAfterTheInProcessSwitchIsTooLate(t *testing.T) {
-	c := switchCluster(t, q3fixture.Options{})
+	c := switchCluster(t, q3fixture.Options{}, nil)
 	f, m := c.f, c.replicas[0].manager
 	rec := f.Proof.Record
 	target := abdrc.HandoffAbortTarget{Network: rec.Network, OldEpoch: rec.Epoch, PredecessorBodyID: bytes.Clone(rec.PredecessorBodyID),

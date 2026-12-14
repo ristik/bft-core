@@ -874,6 +874,17 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	if o.MutateCandidate != nil {
 		o.MutateCandidate(&c)
 	}
+	if o.Checkpoint && o.Registry == nil && !o.V6 {
+		// The checkpoint profile uses committed standing-offer references in place of per-result possession proofs.
+		c.PoPs = nil
+		refs := make([]assignment.StandingReference, len(c.Identities))
+		for i, m := range c.Identities {
+			refs[i] = assignment.StandingReference{Version: 1, Digest: sha256.Sum256(m.StakingID)}
+		}
+		f.Candidate, err = (assignment.StandingCandidate{Candidate: c, SourceRef: f.Authorization.ResultID, References: refs}).Encode()
+		require.NoError(t, err)
+		return sha256.Sum256(f.Candidate)
+	}
 	if o.Registry != nil {
 		result := sha256.Sum256([]byte("q3fixture VR result"))
 		v6 := rootregistry.CandidateV6{Version: rootregistry.CandidateV6Version, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor, Attempt: c.Attempt,
