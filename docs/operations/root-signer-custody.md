@@ -35,6 +35,11 @@ latches the journal's fault: the root signs nothing more, permanently. In the au
 on) the copy faulted within two seconds, before it released any conflicting statement. A copy whose original stopped signing long ago and
 whose signatures appear in no certificate the copy sees is not detected; it then signs as the only instance of the key.
 
+A statement counts as the key's only where the key's own signature in the message or certificate verifies; an entry under the node id that
+does not verify proves nothing. A judgment that cannot finish (the journal cannot be read, or the fault cannot be written) holds what carried
+the evidence: the recovery state is not installed, the reconstruction stays owed, and a starting root stops. A conflict whose fault cannot be
+written still closes the running root at once. Restart it once the disk is healthy so that the fault is judged again and recorded.
+
 ## Operator rules
 
 1. **A custody home is key material from `home-id` onward.** Treat the directory like a private key: exclude it from snapshots and backups, or
