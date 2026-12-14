@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"golang.org/x/sys/unix"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
@@ -310,14 +312,12 @@ func TestCheckpointExplicitResetCanDiscardAnUncommittedStage(t *testing.T) {
 	require.FileExists(t, unrelated)
 }
 
-func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
-	ctx := context.Background()
-	first, files, opt := checkpointFixture(t, 2)
-	opt.MaxBytes = 1 << 20
-	archiveDir := filepath.Join(t.TempDir(), "archive")
+func checkpointArchiveFixture(t *testing.T, archiveDir string) func(*Manifest, map[string][]byte) {
+	t.Helper()
 	store, err := archive.OpenWithCoverage(archiveDir, evmarchive.Coverage())
 	require.NoError(t, err)
-	put := func(m *Manifest, files map[string][]byte) {
+	return func(m *Manifest, files map[string][]byte) {
+		t.Helper()
 		q := archive.Request{Context: archive.Context{
 			NetworkID: types.NetworkID(m.Network.NetworkID), PartitionID: types.PartitionID(m.Checkpoint.PartitionID),
 			RootEpoch: m.Checkpoint.RootEpoch, ExecutionIdentity: []byte("fixture"),
@@ -330,6 +330,90 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 			OriginalUC: evidence.UC, OriginalTR: evidence.TR, ResultingUC: files[TipUCFile], ResultingTR: files[TipTRFile], Companion: []byte("c")}
 		require.NoError(t, store.Put(q, rec))
 	}
+}
+
+func TestCheckpointPublisherPublicModesUnderRestrictiveUmask(t *testing.T) {
+	// Umask is process-wide. The helper process leaves all other tests' file creation alone.
+	const child = "UBFT_CHECKPOINT_PUBLISH_UMASK_TEST"
+	if os.Getenv(child) != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCheckpointPublisherPublicModesUnderRestrictiveUmask$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		return
+	}
+	previous := unix.Umask(0o022)
+	defer unix.Umask(previous)
+	first, files, opt := checkpointFixture(t, 2)
+	opt.MaxBytes = 1 << 20
+	archiveDir := filepath.Join(t.TempDir(), "archive")
+	put := checkpointArchiveFixture(t, archiveDir)
+	parent, parentFiles, _ := checkpointFixture(t, 1)
+	put(parent, parentFiles)
+	put(first, files)
+	in := ExportInput{GenesisID: opt.Pins.GenesisID, UTBBundle: files[UTBFile], ArchiveDir: archiveDir, Now: time.Unix(1, 0),
+		Ureth: func(height uint64, hash string) (*UrethRef, error) {
+			return &UrethRef{HeadNumber: height, HeadHash: hash}, nil
+		}}
+	export := func(_ context.Context, _ uint64, path string, _ *os.File) error {
+		require.NoError(t, os.Mkdir(path, 0o700))
+		return os.WriteFile(filepath.Join(path, ManifestName), []byte("opaque"), 0o600)
+	}
+	checkMode := func(path string, want os.FileMode) {
+		t.Helper()
+		st, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Equal(t, want, st.Mode().Perm(), "%s", path)
+	}
+	checkPublic := func(out string, v *VerifiedCheckpoint) {
+		t.Helper()
+		checkMode(out, 0o755)
+		checkMode(filepath.Join(out, checkpointIndexName), 0o644)
+		generation := filepath.Join(out, v.ManifestDigest)
+		checkMode(generation, 0o755)
+		checkMode(filepath.Join(generation, CheckpointState), 0o755)
+		checkMode(filepath.Join(generation, ManifestName), 0o644)
+		for _, f := range v.Manifest.Files {
+			checkMode(filepath.Join(generation, f.Name), 0o644)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "catalog")
+	v, err := PublishCheckpoint(t.Context(), in, opt, 2, out, 2, export)
+	require.NoError(t, err)
+	checkPublic(out, v)
+	next, nextFiles, _ := checkpointFixture(t, 3)
+	put(next, nextFiles)
+	unix.Umask(0o077)
+	latest, err := PublishCheckpoint(t.Context(), in, opt, 3, out, 2, export)
+	require.NoError(t, err)
+	require.Equal(t, uint64(3), latest.Manifest.ExecutionCheckpoint.Height)
+	raw, err := os.ReadFile(filepath.Join(out, checkpointIndexName))
+	require.NoError(t, err)
+	index, err := decodeCheckpointIndex(raw)
+	require.NoError(t, err)
+	require.Equal(t, []string{latest.ManifestDigest, v.ManifestDigest}, index.Checkpoints)
+	checkPublic(out, latest)
+	checkPublic(out, v)
+
+	fresh := filepath.Join(filepath.Dir(out), "fresh")
+	newCatalog, err := PublishCheckpoint(t.Context(), in, opt, 3, fresh, 1, export)
+	require.NoError(t, err)
+	checkPublic(fresh, newCatalog)
+	for _, catalog := range []string{out, fresh} {
+		checkMode(filepath.Join(catalog, ".publish.lock"), 0o600)
+		work := filepath.Join(catalog, publisherWork)
+		checkMode(work, 0o700)
+		checkMode(filepath.Join(work, publisherOwned), 0o600)
+	}
+	checkMode(filepath.Join(out, latest.ManifestDigest, publisherOwned), 0o600)
+}
+
+func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
+	ctx := context.Background()
+	first, files, opt := checkpointFixture(t, 2)
+	opt.MaxBytes = 1 << 20
+	archiveDir := filepath.Join(t.TempDir(), "archive")
+	put := checkpointArchiveFixture(t, archiveDir)
 	put(first, files)
 	out := filepath.Join(t.TempDir(), "catalog")
 	in := ExportInput{GenesisID: opt.Pins.GenesisID, UTBBundle: files[UTBFile], ArchiveDir: archiveDir, Now: time.Unix(1, 0),
@@ -342,7 +426,7 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 		require.NoError(t, os.Mkdir(path, 0o700))
 		return os.WriteFile(filepath.Join(path, ManifestName), []byte("opaque"), 0o600)
 	}
-	_, err = PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
+	_, err := PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
 	require.ErrorContains(t, err, "no valid record of block 1")
 	require.Zero(t, exports, "publication must refuse an unmarked archive with a gap")
 	parent, parentFiles, _ := checkpointFixture(t, 1)

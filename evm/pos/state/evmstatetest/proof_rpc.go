@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -14,22 +15,28 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 )
 
-// ProofRPC serves real proofs for exactly one block whose header is already visible. The first misses proof reads return block not found.
-func ProofRPC(t testing.TB, source evmstate.ProofSource, block common.Hash, misses int32) *rpc.Client {
+// ProofRPC serves real proofs for a single visible block. available decides which numbered requests can read state.
+// The returned function reports whether the server has supplied a proof for a slot.
+func ProofRPC(t testing.TB, source evmstate.ProofSource, block common.Hash, available func(int32) bool) (*rpc.Client, func([32]byte) bool) {
 	t.Helper()
+	reader := &proofRPC{source: source, block: block, available: available}
 	server := rpc.NewServer()
-	require.NoError(t, server.RegisterName("eth", &proofRPC{source: source, block: block, misses: misses}))
+	require.NoError(t, server.RegisterName("eth", reader))
 	client := rpc.DialInProc(server)
 	t.Cleanup(server.Stop)
 	t.Cleanup(client.Close)
-	return client
+	return client, func(slot [32]byte) bool {
+		_, served := reader.provedSlots.Load(slot)
+		return served
+	}
 }
 
 type proofRPC struct {
-	source evmstate.ProofSource
-	block  common.Hash
-	misses int32
-	reads  atomic.Int32
+	source      evmstate.ProofSource
+	block       common.Hash
+	available   func(int32) bool
+	reads       atomic.Int32
+	provedSlots sync.Map // [32]byte -> struct{}
 }
 
 type missingProofBlock struct{}
@@ -61,7 +68,7 @@ func (s *proofRPC) GetProof(ctx context.Context, address common.Address, keys []
 	if hash, ok := at.Hash(); !ok || hash != s.block {
 		return accountProof{}, errors.New("proof request changed the certified block")
 	}
-	if s.reads.Add(1) <= s.misses {
+	if !s.available(s.reads.Add(1)) {
 		return accountProof{}, missingProofBlock{}
 	}
 	slots := make([][32]byte, len(keys))
@@ -76,6 +83,7 @@ func (s *proofRPC) GetProof(ctx context.Context, address common.Address, keys []
 	for i, proof := range proofs {
 		out.StorageProof[i] = storageProof{Key: (*hexutil.Big)(new(big.Int).SetBytes(keys[i][:])),
 			Value: (*hexutil.Big)(new(big.Int).SetBytes(proof.Value[:])), Proof: encNodes(proof.Proofs)}
+		s.provedSlots.Store(slots[i], struct{}{})
 	}
 	return out, nil
 }

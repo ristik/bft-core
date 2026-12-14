@@ -731,6 +731,10 @@ class Rehearsal:
         import vr_late_joiner
         vr_late_joiner.vr_joiner_exit(self)
 
+    def vr_weighted_roster(self):
+        import vr_weighted_roster
+        vr_weighted_roster.run(self)
+
     def vr_finalizer(self):
         """#1323: two elections with every member's participation at once, first without the finalizer order (the pre-#1323 race), then with
         it; counts the finalizeCandidate and VR.publish transactions and their reverts (vr_late_joiner.py)."""
@@ -2351,10 +2355,18 @@ def main():
     wanted = a.stages.split(',')
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
     r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES})
-    ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES
+    ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
+        ('vr-weighted-roster', 'vr_weighted_roster'),
+    )
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
+    if 'vr-weighted-roster' in wanted:
+        import vr_weighted_roster
+        try:
+            vr_weighted_roster.require_private(r)
+        except RuntimeError as error:
+            p.error(str(error))
     # The checkpoint-live stages start containers before their first expectation (cp-fresh-identity prepares a validator and edits the
     # override), and a stage run on its own may be given any generation: refuse a non-private, non-allowlisted one here, before dispatch.
     # The whole check, not only the name and the allowlist: an earlier stage of the same invocation (`up`) starts services and reads the gateway,

@@ -301,6 +301,9 @@ genargs=(--validators 4 --chain-id "$chain" --port-offset "$OFF" --first-generat
   --faucet-subnet "172.30.$((120 + SLOT * 2)).0/24" --edge-subnet "172.30.$((121 + SLOT * 2)).0/24"
   --captcha-sitekey rehearsal-sitekey --captcha-secret-file "$secret"
   --block-interval-ms 1000 --min-certified-block-interval-ms 1000 --pos-cadence-rounds 400 --pos-cadence-seconds 300)
+if [[ ,$STAGES, == *,vr-weighted-roster,* ]]; then
+  genargs+=(--vr-weighted-rehearsal)
+fi
 tools=(--ubft "$bin/ubft-plain" --b1genesis "$bin/b1genesis" --keygen "$bin/tn-keygen")
 
 # 1. the pin pre-pass: the node keys, the trust base and this generation's UTB genesis id (no images exist yet).
