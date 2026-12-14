@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -244,8 +245,21 @@ type Journal struct {
 	// after every operation that was admitted before them has finished, and no operation starts while they run.
 	sections sync.RWMutex
 	// wmu serializes the journal write and the fence's position update that follows it.
-	wmu       sync.Mutex
-	broken    error
+	wmu    sync.Mutex
+	broken error
+	// latched mirrors broken for section, which must not wait for wmu: a cached result is admitted while a write holds wmu for its fence
+	// update (fencedRawRecord waits there instead)
+	latched atomic.Pointer[error]
+	// faultWriteFailure, set by tests only, fails the fault's transaction before it commits (fault_inject.go, behind the custodyfaults build
+	// tag, for the tests of the journal's callers)
+	faultWriteFailure atomic.Pointer[func() error]
+	// pending is the first cause of a confirmed fault this instance could not record (wmu). It is published under the signing exclusion
+	// together with broken, so no signing operation enters once it is visible; RetryFault or the next Fault writes it, and only that fault
+	// write is made past broken. hasPending mirrors it for RetryFault's lock-free check.
+	pending    string
+	hasPending atomic.Bool
+	// recorded is set once a fault is durable in this instance's journal: a later Fault or RetryFault is a no-op, never an error of the latch
+	recorded  bool
 	decisions *decisionBatch
 }
 
@@ -481,9 +495,25 @@ func publicKey(s abcrypto.Signer) ([]byte, error) {
 func (j *Journal) write(check func(h Header) error, fn func(tx *bbolt.Tx, h *Header) error) error {
 	j.wmu.Lock()
 	defer j.wmu.Unlock()
+	return j.writeLocked(check, fn)
+}
+
+// setBroken closes this instance for good; wmu is held.
+func (j *Journal) setBroken(err error) {
+	j.broken = err
+	j.latched.Store(&err)
+}
+
+// writeLocked is write with wmu held.
+func (j *Journal) writeLocked(check func(h Header) error, fn func(tx *bbolt.Tx, h *Header) error) error {
 	if j.broken != nil {
 		return j.broken
 	}
+	return j.commitLocked(check, fn)
+}
+
+// commitLocked is writeLocked without the broken check: only a fault that could not be recorded before writes past it (Fault).
+func (j *Journal) commitLocked(check func(h Header) error, fn func(tx *bbolt.Tx, h *Header) error) error {
 	var h Header
 	err := j.db.Update(func(tx *bbolt.Tx) (err error) {
 		if h, err = readHeader(tx); err != nil {
@@ -510,7 +540,7 @@ func (j *Journal) write(check func(h Header) error, fn func(tx *bbolt.Tx, h *Hea
 		r.Seq = h.Seq
 		return nil
 	}); err != nil {
-		j.broken = fmt.Errorf("the key fence did not follow the journal: %w", err)
+		j.setBroken(fmt.Errorf("the key fence did not follow the journal: %w", err))
 		return j.broken
 	}
 	return nil
@@ -539,19 +569,76 @@ func (j *Journal) Usable() error {
 }
 
 // Fault latches the journal: it signs nothing more, in this process or after a restart. A journal already faulted keeps its first cause.
+//
+// The latch is taken under the signing exclusion: Fault waits for the signing operations in flight and admits none until it is done. A fault
+// the journal cannot record (its transaction fails before it commits) still closes this instance for good: every later write and signing
+// operation is refused and Usable reports the fault. Its cause is kept as the pending fault, which RetryFault (or the next Fault, whatever its
+// own cause) writes: the error is returned, and the caller retries. A fault already durable makes Fault a no-op.
 func (j *Journal) Fault(cause string) error {
-	err := j.write(func(h Header) error {
+	j.sections.Lock()
+	defer j.sections.Unlock()
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	return j.faultLocked(cause)
+}
+
+// RetryFault writes the pending fault: one an earlier Fault confirmed but could not record. pending reports whether there was one; without
+// one (none was confirmed, or it is durable already, by this call's predecessor too) it does nothing, so a late or concurrent retry never
+// makes a durable fault pending again.
+func (j *Journal) RetryFault() (pending bool, err error) {
+	if !j.hasPending.Load() {
+		return false, nil
+	}
+	j.sections.Lock()
+	defer j.sections.Unlock()
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	if j.pending == "" {
+		return false, nil
+	}
+	return true, j.faultLocked(j.pending)
+}
+
+// faultLocked is Fault under the signing exclusion and wmu.
+func (j *Journal) faultLocked(cause string) error {
+	if j.recorded {
+		return nil
+	}
+	write := j.writeLocked
+	if j.pending != "" {
+		// this instance is closed by the fault it could not record: that fault, with its first cause, is the only write it still makes
+		cause, write = j.pending, j.commitLocked
+	}
+	wasBroken := j.broken != nil
+	err := write(func(h Header) error {
 		if h.State != StateActive {
 			return errNoChange
 		}
 		return nil
 	}, func(_ *bbolt.Tx, h *Header) error {
+		if fail := j.faultWriteFailure.Load(); fail != nil {
+			if err := (*fail)(); err != nil {
+				return err
+			}
+		}
 		h.State, h.Fault = StateFaulted, cause
 		h.Gate = Gate{}
 		return nil
 	})
-	if errors.Is(err, errNoChange) {
+	switch {
+	case err == nil || errors.Is(err, errNoChange):
+		j.recorded = true
+		j.pending = ""
+		j.hasPending.Store(false)
 		return nil
+	case !wasBroken && j.broken != nil:
+		// the transaction committed and the fence did not follow it (writeLocked latched that): the fault is durable, nothing is pending
+		j.recorded = true
+	case j.broken == nil:
+		// the transaction did not commit: closed now, the cause kept until it is written
+		j.setBroken(fmt.Errorf("%w: %s (the fault is not recorded: %v)", ErrFaulted, cause, err))
+		j.pending = cause
+		j.hasPending.Store(true)
 	}
 	return err
 }
@@ -596,6 +683,9 @@ type Admit func() (epoch uint64, err error)
 func (j *Journal) section(admit Admit, fn func(epoch uint64) error) error {
 	j.sections.RLock()
 	defer j.sections.RUnlock()
+	if broken := j.latched.Load(); broken != nil {
+		return *broken
+	}
 	h, err := j.Header()
 	if err != nil {
 		return err

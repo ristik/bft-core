@@ -750,7 +750,9 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		"checkpointEntry",
 		// the checkpoint-voting gate is a binding of the process to its signer journal, which is durable and epoch-keyed: every decision is
 		// judged against the epoch it names, so the successor keeps the same gate; its duty deriver keys every result by the store and the
-		// committed position, so a result of the predecessor's store is no answer for the successor's
+		// committed position, so a result of the predecessor's store is no answer for the successor's. A confirmed custody fault the journal
+		// could not record yet is pending in the journal itself, so the successor's first judgment writes it
+		// (TestAPendingCustodyFaultSurvivesAnInProcessSwitch): the manager holds no custody state of its own
 		"voting", "duties",
 		// and its poll state: the in-flight request and its deadline expire within one checkpoint-state interval, and the next poll overwrites
 		// both (as the recovery request bookkeeping is kept)

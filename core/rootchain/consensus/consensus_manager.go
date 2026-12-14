@@ -792,7 +792,9 @@ func (x *ConsensusManager) Run(ctx context.Context) error {
 			return fmt.Errorf("%w (through epoch %d)", storage.ErrCheckpointImportUnfinished, through)
 		}
 	}
-	x.custodySelfCheck()
+	if err := x.custodySelfCheck(); err != nil {
+		return err
+	}
 	x.backfillMu.Lock()
 	x.backfillCtx = ctx // the reconstruction worker lives as long as Run, across every in-process epoch switch
 	x.backfillMu.Unlock()
@@ -1514,7 +1516,14 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 	if err := vote.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid vote: %w", err)
 	}
-	x.noteOwnVote(vote)
+	if err := x.noteOwnVote(vote); err != nil {
+		return err
+	}
+	// the vote's high QC was verified with it: this key's statement in it is judged now, before the vote is buffered, triggers a recovery or
+	// is dropped (a buffered vote need never become a recovery trigger, and a later recovery state need not carry the same signers)
+	if err := x.noteOwnLiveQC(vote.HighQc); err != nil {
+		return err
+	}
 	// The author was authenticated under the trust base of the vote's epoch; its weight is taken from the current one.
 	if err := x.checkWeightEpoch(vote.VoteInfo.Epoch); err != nil {
 		return err
@@ -1665,7 +1674,15 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 		if err := x.verifyTimeoutVote(vote); err != nil {
 			return fmt.Errorf("invalid timeout vote: %w", err)
 		}
-		x.noteOwnTimeout(vote)
+		if err := x.noteOwnTimeout(vote); err != nil {
+			return err
+		}
+		// the certificates the timeout carries were verified with it: they are judged now, before a recovery request returns early or
+		// the previous certificate's parent is found known or older (a replaced recovery target, or an equal round with other signers,
+		// would otherwise leave them unjudged)
+		if err := x.noteOwnTimeoutQCs(vote.Timeout, vote.LastTC); err != nil {
+			return err
+		}
 	}
 	if err := x.checkWeightEpoch(vote.Timeout.Epoch); err != nil {
 		return err
@@ -1779,7 +1796,15 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	if err := proposal.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid proposal: %w", err)
 	}
-	x.noteOwnProposal(proposal)
+	if err := x.noteOwnProposal(proposal); err != nil {
+		return err
+	}
+	// the previous round's certificate was verified with the proposal; processTC below does not judge the high QC it carries
+	if tc := proposal.LastRoundTc; tc != nil {
+		if err := x.noteOwnTimeoutQCs(tc.Timeout, nil); err != nil {
+			return err
+		}
+	}
 	if err := x.validateProposalParent(proposal.Block); err != nil {
 		return err
 	}
@@ -1789,7 +1814,9 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	// the proposal's certificate is judged here too, before a recovery request can return early, but only in the installed epoch, as
 	// processQC judges it
 	if qc := proposal.Block.Qc; qc != nil && (x.epochAnchor == nil || qc.VoteInfo != nil && qc.VoteInfo.Epoch == x.epochAnchor.Epoch) {
-		x.noteOwnQC(qc)
+		if err := x.noteOwnLiveQC(qc); err != nil {
+			return err
+		}
 	}
 	// Check current state against new QC
 	if proposal.Block.Qc != nil {
@@ -1908,7 +1935,9 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	if x.epochAnchor != nil && (qc.VoteInfo == nil || qc.VoteInfo.Epoch != x.epochAnchor.Epoch) {
 		return fmt.Errorf("QC is not of the epoch %d of the installed anchor", x.epochAnchor.Epoch)
 	}
-	x.noteOwnQC(qc)
+	if err := x.noteOwnLiveQC(qc); err != nil {
+		return err
+	}
 	if parent, err := x.blockStore().Block(qc.GetRound()); err == nil && parent.BlockData.Anchor == nil {
 		if err := drctypes.VerifyTimestampProof(parent.BlockData, qc); err != nil {
 			x.log.WarnContext(ctx, "QC timestamp differs from executed block", logger.Error(err))
@@ -2536,6 +2565,11 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	}
 	if err := verifyErr; err != nil {
 		return fmt.Errorf("recovery response verification failed: %w", err)
+	}
+	// every certificate of the verified state is judged before anything is installed or signed: a jump carries this root over rounds whose
+	// certificates it never processes live, and they are where a copy of its custody home sees the votes its original made after the copy
+	if err := x.noteOwnState(rsp); err != nil {
+		return fmt.Errorf("recovery state held: %w", err)
 	}
 	if err := x.blockStore().CheckRecoveryHead(rsp.CommittedHead); err != nil {
 		return fmt.Errorf("recovery head: %w", err)
