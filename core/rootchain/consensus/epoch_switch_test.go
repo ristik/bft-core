@@ -750,7 +750,9 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		"checkpointEntry",
 		// the checkpoint-voting gate is a binding of the process to its signer journal, which is durable and epoch-keyed: every decision is
 		// judged against the epoch it names, so the successor keeps the same gate; its duty deriver keys every result by the store and the
-		// committed position, so a result of the predecessor's store is no answer for the successor's
+		// committed position, so a result of the predecessor's store is no answer for the successor's. A confirmed custody fault the journal
+		// could not record yet is pending in the journal itself, so the successor's first judgment writes it
+		// (TestAPendingCustodyFaultSurvivesAnInProcessSwitch): the manager holds no custody state of its own
 		"voting", "duties",
 		// and its poll state: the in-flight request and its deadline expire within one checkpoint-state interval, and the next poll overwrites
 		// both (as the recovery request bookkeeping is kept)
@@ -774,10 +776,6 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// and so does a resume cross-check that has not completed (#1611): it is the temporary fence of the process start, it compares with
 		// whatever epoch is installed when a peer answers, so an in-process switch moves it along instead of ending it
 		"resume",
-		// a confirmed custody conflict whose fault the journal could not record yet: the journal has already closed this process's signing,
-		// and the next judgment records the fault. It is about what the key signed, not about the epoch: a switch must never drop it
-		// (TestAPendingCustodyFaultSurvivesAnInProcessSwitch)
-		"custodyFault",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",
 		"autoRecoveryAfter", "autoRecoveryEvery", "autoRecoveryBeforeInstall"} // T_ack is the process's configuration; the other two are test seams

@@ -853,54 +853,40 @@ func incomplete(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", errCustodyIncomplete, fmt.Sprintf(format, args...))
 }
 
-// pendingCustodyFault is the cause of a confirmed conflict whose fault the journal has not recorded yet. The first cause is kept and recorded:
-// the evidence that carried it need not come again, and the journal's reads that could find it again are closed with its signing.
-type pendingCustodyFault struct {
-	mu    sync.Mutex
-	cause string
-}
-
 // fault latches the journal's fault: another instance holds the key, or the journal was restored. This instance signs nothing more. A fault the
-// journal could not record still closes this instance's signing (signerjournal.Journal.Fault), but it is not durable: its cause is kept, the
-// judgment is incomplete (the caller holds the work that carried the evidence), and every later judgment records it first (custodyStart).
+// journal could not record still closes this instance's signing and stays pending in the journal (signerjournal.Journal.Fault): the judgment
+// is incomplete (the caller holds the work that carried the evidence), and every later judgment writes the pending fault first (custodyStart).
 func (x *ConsensusManager) fault(cause string) error {
-	x.custodyFault.mu.Lock()
-	if x.custodyFault.cause == "" {
-		x.custodyFault.cause = cause
-	}
-	first := x.custodyFault.cause
-	x.custodyFault.mu.Unlock()
 	if err := x.voting.custodyRead("fault"); err != nil {
-		return incomplete("the fault %q: %v", first, err)
+		return incomplete("the fault %q: %v", cause, err)
 	}
-	if err := x.voting.journal.Fault(first); err != nil {
+	if err := x.voting.journal.Fault(cause); err != nil {
 		x.log.Error("recording the signer journal's fault failed: this instance signs nothing, and the next custody judgment records the fault again",
-			"cause", first, logger.Error(err))
-		return incomplete("the fault %q was not recorded: %v", first, err)
+			"cause", cause, logger.Error(err))
+		return incomplete("the fault %q was not recorded: %v", cause, err)
 	}
-	x.custodyFault.mu.Lock()
-	if x.custodyFault.cause == first {
-		x.custodyFault.cause = ""
-	}
-	x.custodyFault.mu.Unlock()
-	x.log.Error("signer custody faulted: this root signs nothing more", "cause", first)
+	x.log.Error("signer custody faulted: this root signs nothing more", "cause", cause)
 	return nil
 }
 
-// custodyStart begins a judgment of the path site. A conflict an earlier judgment confirmed but could not record is recorded first: done is
-// then true, and err is nil once the fault is durable (a faulted journal has nothing more to judge) or the incomplete judgment if it is still
-// not. The judgment's own reads cannot do this: the journal refuses them while its fault is not recorded.
+// custodyStart begins a judgment of the path site. A fault an earlier judgment confirmed but the journal could not record is written first
+// (signerjournal.Journal.RetryFault): done is then true, and err is nil once the fault is durable (a faulted journal has nothing more to judge)
+// or the incomplete judgment if it is still not. The judgment's own reads cannot do this: the journal refuses them while its fault is pending.
 func (x *ConsensusManager) custodyStart(site string) (done bool, err error) {
 	if err := x.voting.custodyRead(site); err != nil {
 		return true, incomplete("%v", err)
 	}
-	x.custodyFault.mu.Lock()
-	pending := x.custodyFault.cause
-	x.custodyFault.mu.Unlock()
-	if pending == "" {
+	pending, err := x.voting.journal.RetryFault()
+	if !pending {
 		return false, nil
 	}
-	return true, x.fault(pending)
+	if err != nil {
+		x.log.Error("recording the signer journal's pending fault failed: this instance signs nothing, and the next custody judgment retries",
+			logger.Error(err))
+		return true, incomplete("the pending fault was not recorded: %v", err)
+	}
+	x.log.Error("signer custody faulted: the pending fault is recorded, this root signs nothing more")
+	return true, nil
 }
 
 // recordsDecisions reports whether the epoch's signing records every decision of the kind (a scheme 2 timeout; a vote of a scheme 2 or UTB

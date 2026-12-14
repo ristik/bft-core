@@ -112,8 +112,6 @@ type (
 		checkpointEntry [32]byte
 		// voting is the checkpoint-voting gate of a checkpoint-started root with signer custody; nil: such a root signs nothing
 		voting *votingGate
-		// custodyFault is a confirmed custody conflict the journal could not record yet
-		custodyFault pendingCustodyFault
 		// duties derives the gate's duty report in the background, one committed head at a time; nil without custody (or with a test's own)
 		duties *dutyDeriver
 		follow checkpointFollow

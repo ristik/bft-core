@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -404,14 +405,30 @@ func TestFaultIsLatched(t *testing.T) {
 	require.ErrorIs(t, err, ErrFaulted)
 }
 
+// failFaultWrites fails every later fault write of j with fail's result until it is called with nil.
+func failFaultWrites(j *Journal, fail func() error) {
+	if fail == nil {
+		j.faultWriteFailure.Store(nil)
+		return
+	}
+	j.faultWriteFailure.Store(&fail)
+}
+
+func pendingFault(j *Journal) string {
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	return j.pending
+}
+
 // A fault whose journal transaction fails before it commits (not the fence failing after it) still closes this instance at once: nothing is
-// signed or recorded afterwards and Usable reports the fault. It is not recorded, so a restart would not know of it: Fault returns the error,
-// and the caller keeps the evidence until a fault is recorded.
+// signed or recorded afterwards and Usable reports the fault. It is not recorded, so a restart would not know of it: Fault returns the error
+// and keeps the cause pending, and RetryFault writes it once the journal can write. A durable fault makes every later Fault and RetryFault
+// a no-op.
 func TestAFaultThatCannotBeRecordedStillClosesThisInstance(t *testing.T) {
 	j, dir, b := newCustody(t)
 	_, err := j.SignConsensus(allow(2), []byte("before"), false)
 	require.NoError(t, err)
-	j.FailFaultWrites(errors.New("disk full"))
+	failFaultWrites(j, func() error { return errors.New("disk full") })
 	err = j.Fault("twin")
 	require.ErrorContains(t, err, "disk full")
 	require.ErrorIs(t, j.Usable(), ErrFaulted, "the unrecorded fault closes this instance")
@@ -422,19 +439,116 @@ func TestAFaultThatCannotBeRecordedStillClosesThisInstance(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StateActive, h.State, "the transaction did not commit: the fault is not durable")
 	require.Empty(t, h.Fault)
+	require.Equal(t, "twin", pendingFault(j))
 
-	// the caller judges the evidence again: the fault is the one write this closed instance still makes, and a restart then reads it
-	j.FailFaultWrites(nil)
-	require.NoError(t, j.Fault("twin"))
+	// still failing; a later fault keeps the first cause
+	pending, err := j.RetryFault()
+	require.True(t, pending)
+	require.ErrorContains(t, err, "disk full")
+	require.ErrorContains(t, j.Fault("another"), "disk full")
+	require.Equal(t, "twin", pendingFault(j))
+
+	failFaultWrites(j, nil)
+	pending, err = j.RetryFault()
+	require.True(t, pending)
+	require.NoError(t, err)
+	require.Empty(t, pendingFault(j))
+	pending, err = j.RetryFault()
+	require.False(t, pending, "a retry after the fault is durable does nothing")
+	require.NoError(t, err)
+	require.NoError(t, j.Fault("late"), "a fault after the durable one is a no-op, not the latch's error")
 	require.ErrorIs(t, j.Usable(), ErrFaulted)
 	_, err = j.SignConsensus(allow(2), []byte("after"), false)
 	require.ErrorIs(t, err, ErrFaulted)
 	h, err = j.Header()
 	require.NoError(t, err)
 	require.Equal(t, StateFaulted, h.State)
+	require.Equal(t, "twin", h.Fault, "the first cause is the recorded one")
 	require.NoError(t, j.Close())
 	_, err = Open(dir, b)
 	require.ErrorIs(t, err, ErrFaulted)
+}
+
+// #1664 review round 3: the pending cause becomes visible only together with the latch, under the signing exclusion, after the signing
+// operations admitted before it drained: a signing operation that arrives while the fault is being written waits, and is refused.
+func TestAPendingFaultIsVisibleOnlyOnceSigningIsClosed(t *testing.T) {
+	j, _, _ := newCustody(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	failFaultWrites(j, func() error { close(entered); <-release; return errors.New("disk full") })
+	faulted := make(chan error, 1)
+	go func() { faulted <- j.Fault("twin") }()
+	<-entered
+	failFaultWrites(j, nil)
+
+	signed := make(chan error, 1)
+	go func() {
+		_, err := j.SignConsensus(allow(2), []byte("during"), false)
+		signed <- err
+	}()
+	// whenever the cause is visible, the latch is too
+	var violations atomic.Int64
+	stop := make(chan struct{})
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if j.hasPending.Load() && j.latched.Load() == nil {
+				violations.Add(1)
+			}
+		}
+	}()
+	select {
+	case err := <-signed:
+		t.Fatalf("a signing operation entered while the fault was written: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	require.False(t, j.hasPending.Load(), "nothing is pending before the write failed")
+	close(release)
+	require.ErrorContains(t, <-faulted, "disk full")
+	require.ErrorIs(t, <-signed, ErrFaulted, "the waiting operation is refused")
+	close(stop)
+	<-watched
+	require.Zero(t, violations.Load())
+	require.Equal(t, "twin", pendingFault(j))
+}
+
+// #1664 review round 3: overlapping retries write the pending fault once; neither fails, and the one that comes second finds nothing pending
+// instead of putting the durable fault back.
+func TestOverlappingFaultRetriesWriteItOnce(t *testing.T) {
+	j, _, _ := newCustody(t)
+	failFaultWrites(j, func() error { return errors.New("disk full") })
+	require.Error(t, j.Fault("twin"))
+	failFaultWrites(j, nil)
+	var wg sync.WaitGroup
+	var wrote atomic.Int64
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pending, err := j.RetryFault()
+			if pending && err == nil {
+				wrote.Add(1)
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, 1, wrote.Load(), "one retry wrote it")
+	require.False(t, j.hasPending.Load())
+	require.NoError(t, j.Fault("late"))
+	h, err := j.Header()
+	require.NoError(t, err)
+	require.Equal(t, "twin", h.Fault)
 }
 
 func TestCustodyIsExclusive(t *testing.T) {
