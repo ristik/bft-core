@@ -134,7 +134,7 @@ func (n *byzantineVoteNet) doubleVotes() ([]liveDoubleVote, error) {
 	return slices.Clone(n.sent), n.err
 }
 
-// One root equivocates during a running handoff: in every round from the committed Prepare to the switch it sends two conflicting signed
+// One root equivocates during a running handoff: in every round of epoch 2 from the committed Prepare to the switch to epoch 3 it sends two conflicting signed
 // votes over the cluster's transport, one to each of two subsets of the honest roots that share the next leader. The honest roots must
 // finalize one handoff and install one successor entry, certify nothing that counts the conflicting statement, keep the pair as evidence,
 // and keep committing in the successor epoch.
@@ -148,7 +148,7 @@ func TestHandoffSurvivesLiveDoubleVoteOverTransport(t *testing.T) {
 	}
 	link, ok := byz.cm.net.(*leaderNet)
 	require.True(t, ok)
-	bnet := &byzantineVoteNet{leaderNet: link, self: byz.node.PeerConf.ID, signer: byz.node.Signer, tbs: byz.cm.trustBaseStore, honest: honest, epoch: 1}
+	bnet := &byzantineVoteNet{leaderNet: link, self: byz.node.PeerConf.ID, signer: byz.node.Signer, tbs: byz.cm.trustBaseStore, honest: honest}
 	byz.cm.net = bnet
 
 	// every honest root runs the evidence tap, as the root node wires it
@@ -200,21 +200,37 @@ func TestHandoffSurvivesLiveDoubleVoteOverTransport(t *testing.T) {
 		return false
 	})
 
+	// the genesis epoch of this cluster signs legacy votes, which the evidence service does not keep: the first, honest handoff installs epoch 2,
+	// whose votes are scheme 2, and the root equivocates in the handoff from epoch 2 to epoch 3
+	c.run()
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
+	c.all(30*time.Second, "each root installs epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	require.True(t, c.commits(2, 3, 30*time.Second))
+	cfg, err := byz.cm.trustBaseStore.SigningConfig(2)
+	require.NoError(t, err)
+	require.EqualValues(t, votesig.SchemeDomainBound, cfg.Scheme)
+
+	signers := map[string]abcrypto.Signer{}
+	for _, r := range c.roots {
+		signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	bnet.epoch = 2 // not armed yet: the root's sends read it only while armed
 	c.beforeEndorse = func(plan abdrc.HandoffApprovalMsg) {
 		c.all(30*time.Second, "each root commits Prepare", func(r *rulesRoot) bool {
 			e, _, control := r.head()
-			return e == 1 && control.Phase == "prepared" && control.Attempt == plan.Attempt
+			return e == 2 && control.Phase == "prepared" && control.Attempt == plan.Attempt
 		})
 		bnet.armed.Store(true)
 	}
-	c.run()
+	// the previous handoff was root-only: the EVM shard certifies a block after its frozen parent before the next Prepare may bind one
+	c.certifyShard()
 	var plan abdrc.HandoffApprovalMsg
 	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg {
-		plan = c.plan(nil)
+		plan = c.planNext(signers)
 		return plan
 	}))
-	c.all(30*time.Second, "each root installs the successor", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
-	require.True(t, c.commits(2, 3, 30*time.Second), "the cluster keeps committing in the successor epoch")
+	c.all(60*time.Second, "each root installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
+	require.True(t, c.commits(3, 3, 30*time.Second), "the cluster keeps committing in the successor epoch")
 	bnet.armed.Store(false)
 
 	doubles, err := bnet.doubleVotes()
@@ -235,15 +251,15 @@ func TestHandoffSurvivesLiveDoubleVoteOverTransport(t *testing.T) {
 	bodyID := c.bodyID(plan)
 	var entryID [32]byte
 	for i, r := range honestRoots {
-		require.EqualValues(t, 2, r.cm.InstalledRootEpoch())
-		entry, ok := r.rt.Activated(2)
+		require.EqualValues(t, 3, r.cm.InstalledRootEpoch())
+		entry, ok := r.rt.Activated(3)
 		require.True(t, ok)
 		verified, _, ok := entry.Handoff()
 		require.True(t, ok)
 		require.Equal(t, bodyID, []byte(verified.Record.NextBodyID))
-		_, ok = r.rt.Activated(3)
-		require.False(t, ok, "exactly one handoff")
-		utb, err := r.cm.utbStore.Entry(2)
+		_, ok = r.rt.Activated(4)
+		require.False(t, ok, "exactly one handoff from epoch 2")
+		utb, err := r.cm.utbStore.Entry(3)
 		require.NoError(t, err)
 		id, err := utb.EntryID()
 		require.NoError(t, err)
@@ -252,7 +268,11 @@ func TestHandoffSurvivesLiveDoubleVoteOverTransport(t *testing.T) {
 		}
 		require.Equal(t, entryID, id, "one successor entry for every honest root")
 	}
-	requireSuccessorEntries(t, c, true)
+	utb, err := byz.cm.utbStore.Entry(3)
+	require.NoError(t, err)
+	id, err := utb.EntryID()
+	require.NoError(t, err)
+	require.Equal(t, entryID, id, "the byzantine root's own manager installed the same entry")
 
 	// no certificate counts the conflicting statement: each verifies, and the byzantine signature it holds is the one of A
 	qcMu.Lock()
@@ -271,7 +291,7 @@ func TestHandoffSurvivesLiveDoubleVoteOverTransport(t *testing.T) {
 		require.NoError(t, types.Cbor.Unmarshal(raw, &qc))
 		require.NoError(t, qc.VerifyWith(store), "certificate of epoch %d round %d", qc.VoteInfo.Epoch, qc.VoteInfo.RoundNumber)
 		require.LessOrEqual(t, len(qc.Signatures), len(c.roots))
-		if qc.VoteInfo.Epoch != 1 {
+		if qc.VoteInfo.Epoch != 2 {
 			continue
 		}
 		pair, ok := sigs[qc.VoteInfo.RoundNumber]
@@ -290,7 +310,7 @@ func TestHandoffSurvivesLiveDoubleVoteOverTransport(t *testing.T) {
 	// the honest roots keep the equivocation as evidence: the leader that received both holds the pair, and the merged journals hold
 	// every pair, each of the byzantine root with the two signatures it sent
 	slot := func(round uint64) rootevidence.Slot {
-		return rootevidence.Slot{Author: bnet.self.String(), Epoch: 1, Round: round}
+		return rootevidence.Slot{Author: bnet.self.String(), Epoch: 2, Round: round}
 	}
 	require.Eventually(t, func() bool {
 		for _, d := range doubles {
@@ -316,8 +336,8 @@ func TestHandoffSurvivesLiveDoubleVoteOverTransport(t *testing.T) {
 	require.Len(t, pairs, len(doubles))
 	for _, p := range pairs {
 		require.Equal(t, bnet.self.String(), p.Author, "only the byzantine root equivocated")
-		require.EqualValues(t, 1, p.Epoch)
+		require.EqualValues(t, 2, p.Epoch)
 		require.ElementsMatch(t, sigs[p.Round], [][]byte{p.First.Signature, p.Second.Signature})
 	}
-	t.Logf("%d double votes in epoch 1, %d certificates of those rounds checked, %d with the byzantine statement A", len(doubles), checked, withByz)
+	t.Logf("%d double votes in epoch 2, %d certificates of those rounds checked, %d with the byzantine statement A", len(doubles), checked, withByz)
 }
