@@ -178,36 +178,33 @@ func (db BoltDB) HandoffReceipts(id []byte) ([]byte, error) {
 // store is a no-op, whatever it holds: a replayed commit can carry another valid signature subset of the same certificate, and refusing
 // it would fail a commit over bytes that mean the same thing. What the store serves is therefore always the first copy.
 func (db BoltDB) StoreHandoffCheckpoint(epoch uint64, data []byte) error {
+	return db.updateRootBoundary(func(_ *bbolt.Tx, meta metadataBucket) error {
+		return storeHandoffCheckpointTx(meta, epoch, data)
+	})
+}
+
+func storeHandoffCheckpointTx(meta metadataBucket, epoch uint64, data []byte) error {
 	if epoch < 2 || !validHandoffBundleSize(len(data)) {
 		return ErrHandoffRecord
 	}
-	var number [8]byte
-	binary.BigEndian.PutUint64(number[:], epoch)
-	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return ErrHandoffRecord
+	key := handoffMetadataKey(keyHandoffCheckpoint, binary.BigEndian.AppendUint64(nil, epoch))
+	existing := meta.Get(key)
+	checkpoint := data
+	if existing != nil {
+		checkpoint = existing // the first copy stays; a repeat only promotes what is still staged for it
+	}
+	// The output staged for the finalized branch is promoted with its checkpoint.
+	var stored canonicalCheckpoint
+	if err := types.Cbor.Unmarshal(checkpoint, &stored); err == nil && stored.Block != nil && stored.Block.CommitQc != nil &&
+		stored.Block.CommitQc.LedgerCommitInfo != nil {
+		if err := promoteHandoffOutput(meta, epoch, stored.Block.CommitQc.LedgerCommitInfo.Hash); err != nil {
+			return err
 		}
-		key := handoffMetadataKey(keyHandoffCheckpoint, number[:])
-		existing := b.Get(key)
-		checkpoint := data
-		if existing != nil {
-			checkpoint = existing // the first copy stays; a repeat only promotes what is still staged for it
-		}
-		// the checkpoint is stored once H is final: the output its branch staged is promoted with it (successor_output.go). A checkpoint
-		// that does not decode promotes nothing; whoever reads it refuses it (BlockTree.HandoffCheckpoint).
-		var stored canonicalCheckpoint
-		if err := types.Cbor.Unmarshal(checkpoint, &stored); err == nil && stored.Block != nil && stored.Block.CommitQc != nil &&
-			stored.Block.CommitQc.LedgerCommitInfo != nil {
-			if err := promoteHandoffOutput(b, epoch, stored.Block.CommitQc.LedgerCommitInfo.Hash); err != nil {
-				return err
-			}
-		}
-		if existing != nil {
-			return nil
-		}
-		return b.Put(key, data)
-	})
+	}
+	if existing != nil {
+		return nil
+	}
+	return meta.Put(key, data)
 }
 
 // HandoffCheckpoint returns the retained canonical checkpoint of the successor epoch, or nil when none was captured.
@@ -303,6 +300,8 @@ type BoltDB struct {
 	chainSession bool
 	batchSigning bool
 	replica      *replicaLifecycle
+	// boundaryPrepared lets crash tests stop at the durable transaction's commit.
+	boundaryPrepared func(*bbolt.Tx)
 	// lastTC remembers the round of the stored TC for the bytes it was decoded from (LastTCRound); copies of the store share it
 	lastTC *lastTCMemo
 }
@@ -529,7 +528,7 @@ func (db BoltDB) WriteBlock(block *ExecutedBlock, root bool) error {
 
 	write := func(tx *bbolt.Tx) error { return writeBlockTx(tx, block, data, root) }
 	if root {
-		return db.updateRootBoundary(write)
+		return db.updateRootBoundary(func(tx *bbolt.Tx, _ metadataBucket) error { return write(tx) })
 	}
 	return db.writeReplicaBlock(binary.BigEndian.AppendUint64(nil, block.GetRound()), write)
 }
@@ -541,15 +540,18 @@ func (db BoltDB) WriteRootReplay(block *ExecutedBlock, below uint64) error {
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
 	}
-	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
-		// The epoch this store stands in is read from the head at below, which writeBlockTx prunes: the gap record keeps it so a reconstruction
-		// of the range can start at the first round the jump left unexecuted, whatever epoch that was.
-		belowEpoch := rootBlockEpochTx(tx, below)
-		if err := writeBlockTx(tx, block, data, true); err != nil {
-			return err
-		}
-		return mergeReplayGapTx(tx, belowEpoch, below, block.GetRound())
+	return db.updateRootBoundary(func(tx *bbolt.Tx, _ metadataBucket) error {
+		return writeRootReplayTx(tx, block, data, below)
 	})
+}
+
+func writeRootReplayTx(tx *bbolt.Tx, block *ExecutedBlock, data []byte, below uint64) error {
+	// Read the previous epoch before writeBlockTx prunes the head at below.
+	belowEpoch := rootBlockEpochTx(tx, below)
+	if err := writeBlockTx(tx, block, data, true); err != nil {
+		return err
+	}
+	return mergeReplayGapTx(tx, belowEpoch, below, block.GetRound())
 }
 
 // writeBlockTx is WriteBlock inside an open transaction, with the block already serialized.
@@ -950,7 +952,7 @@ func (db BoltDB) InstallEpochAnchorSafety(a *rctypes.EpochAnchor) error {
 	if err := a.IsValid(); err != nil {
 		return err
 	}
-	if err := db.updateRootBoundary(func(tx *bbolt.Tx) error { return installEpochAnchorSafetyTx(tx, a) }); err != nil {
+	if err := db.updateRootBoundary(func(tx *bbolt.Tx, _ metadataBucket) error { return installEpochAnchorSafetyTx(tx, a) }); err != nil {
 		return err
 	}
 	return db.applySigningEpoch(a)
@@ -1025,7 +1027,7 @@ func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctype
 		}
 		return afterWrite(name)
 	}
-	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
+	return db.updateRootBoundary(func(tx *bbolt.Tx, _ metadataBucket) error {
 		blocks := tx.Bucket(bucketBlocks)
 		safety := tx.Bucket(bucketSafety)
 		votes := tx.Bucket(bucketVotes)
@@ -1147,6 +1149,10 @@ func setVersion(tx *bbolt.Tx, version uint64) error {
 	if b == nil {
 		return errors.New("metadata bucket not found")
 	}
+	return writeDBVersion(b, version)
+}
+
+func writeDBVersion(b metadataBucket, version uint64) error {
 	if b.Get(keySigningStore) != nil {
 		version |= splitSigningVersionBit
 	}

@@ -230,6 +230,27 @@ func TestARootRecoveredWithTheCarrierAsHeadServesTheCanonicalCheckpoint(t *testi
 	require.Equal(t, want, checkpointBytes(t, recovered), "a later commit does not change what it serves")
 }
 
+func TestRecoveringTheCarrierProjectsTheCheckpointAndReplayGapOnce(t *testing.T) {
+	donor := newCommittedHandoff(t, 0)
+	state, err := donor.s.GetState()
+	require.NoError(t, err)
+	db, err := OpenRootBoltStorageWithDurability(filepath.Join(t.TempDir(), "root.db"), RootDurability{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	follower := boundaryHandoffStore(t, db)
+	before := rootBoundarySequence(t, db.boundary)
+
+	recovered, err := follower.RecoverFromStateAt(state.CommittedHead, 1)
+	require.NoError(t, err)
+	require.Equal(t, checkpointBytes(t, donor.s), checkpointBytes(t, recovered))
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.NotNil(t, gap)
+	require.EqualValues(t, 1, gap.Below)
+	require.EqualValues(t, 4, gap.Round)
+	require.Equal(t, before+1, rootBoundarySequence(t, db.boundary))
+}
+
 // A root that recovers to a head PAST the carrier cannot capture it (every peer pruned it): it refuses, with ErrHandoffRecord, and never
 // serves the current root, which would be a non-canonical copy that the bundle archive then keeps for good.
 func TestARootRecoveredPastTheCarrierRefusesToServeTheCheckpoint(t *testing.T) {

@@ -178,19 +178,9 @@ func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentSto
 	if rootNode.GetRound() != rctypes.GenesisRootRound && !isEpochAnchorRoot(rootNode) {
 		obs = observationsOf([]*ExecutedBlock{rootNode}, observed)
 	}
-	blTree, err := newBlockTreeWithRootBlockAt(rootNode, db, obs, below)
+	blTree, err := newBlockTreeFromHead(rootNode, db, obs, below, log)
 	if err != nil {
 		return nil, fmt.Errorf("creating block tree from recovery: %w", err)
-	}
-	blTree.log = log
-	// A root that recovers with the block that CARRIES the handoff record as its head captures the canonical checkpoint now: the next
-	// commit would find the record already committed and skip it. The carrier is the one block whose round is the control state's
-	// ordered round. A head past the carrier cannot be captured (the carrier is pruned everywhere): such a root refuses to serve the
-	// checkpoint and the follower asks another root.
-	if c := rootNode.ShardState.Control; c != nil && rootNode.GetRound() == c.OrderedRound {
-		if err := blTree.captureHandoffCheckpoint(nil, rootNode); err != nil {
-			return nil, fmt.Errorf("capturing the handoff checkpoint of the recovered head: %w", err)
-		}
 	}
 	store := withTree(&BlockStore{
 		hash:          hash,
@@ -202,6 +192,40 @@ func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentSto
 	}, blTree)
 	store.observed.Store(observed)
 	return store, nil
+}
+
+func newBlockTreeFromHead(root *ExecutedBlock, db PersistentStore, obs []ObservationInput, below uint64, log *slog.Logger) (*BlockTree, error) {
+	// Only the carrier can supply the canonical checkpoint. Later heads have
+	// pruned it, and the next commit would skip capture for an already committed record.
+	var epoch uint64
+	var checkpoint []byte
+	if c := root.ShardState.Control; c != nil && root.GetRound() == c.OrderedRound {
+		preparer := BlockTree{blocksDB: db, log: log}
+		var err error
+		epoch, checkpoint, err = preparer.prepareHandoffCheckpoint(nil, root)
+		if err != nil {
+			return nil, fmt.Errorf("preparing the handoff checkpoint of the recovered head: %w", err)
+		}
+	}
+	if committer, ok := db.(HandoffReplayCommitter); ok && checkpoint != nil {
+		if err := committer.CommitBlockReplayWithHandoffCheckpoint(root, below, obs, checkpoint); err != nil {
+			return nil, err
+		}
+		tree := newBlockTree(root, db)
+		tree.log = log
+		return tree, nil
+	}
+	tree, err := newBlockTreeWithRootBlockAt(root, db, obs, below)
+	if err != nil {
+		return nil, err
+	}
+	tree.log = log
+	if checkpoint != nil {
+		if err := db.(handoffCheckpointStore).StoreHandoffCheckpoint(epoch, checkpoint); err != nil {
+			return nil, fmt.Errorf("capturing the handoff checkpoint of the recovered head: %w", err)
+		}
+	}
+	return tree, nil
 }
 
 /*

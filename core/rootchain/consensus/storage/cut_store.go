@@ -78,6 +78,11 @@ type FreezeCommitter interface {
 	CommitBlockWithFreezes(*ExecutedBlock, []rootrecords.Record, *CutEntry, []ObservationInput, []FreezeEvidenceRef) error
 }
 
+// HandoffCommitter retains the canonical handoff checkpoint and promotes its staged output in the block's commit transaction.
+type HandoffCommitter interface {
+	CommitBlockWithHandoffCheckpoint(*ExecutedBlock, []rootrecords.Record, *CutEntry, []ObservationInput, []FreezeEvidenceRef, []byte) error
+}
+
 // cutEntryOf is the cut of a committed block that carries a source state, nil for one that does not. The key's coordinates come from the
 // committed block itself (its epoch and round) and from the tree its control leaf belongs to, never from the possibly inherited epoch of
 // the control state.
@@ -193,23 +198,68 @@ func (db BoltDB) CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 }
 
 func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef) error {
-	return db.commitBlock(block, recs, cut, obs, freezes, 0, false)
+	return db.commitBlock(block, recs, cut, obs, freezes, nil, 0, false)
+}
+
+func (db BoltDB) CommitBlockWithHandoffCheckpoint(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef, checkpoint []byte) error {
+	if len(checkpoint) == 0 {
+		return ErrHandoffRecord
+	}
+	return db.commitBlock(block, recs, cut, obs, freezes, checkpoint, 0, false)
 }
 
 // CommitBlockReplay commits a root block with its observations and, in the same transaction, the replay position installing it implies: a head
 // reached over rounds this store never executed is never durable without that fact.
 func (db BoltDB) CommitBlockReplay(block *ExecutedBlock, below uint64, obs []ObservationInput) error {
-	return db.commitBlock(block, nil, nil, obs, nil, below, true)
+	return db.commitBlock(block, nil, nil, obs, nil, nil, below, true)
 }
 
-func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef, below uint64, replay bool) error {
+// CommitBlockReplayWithHandoffCheckpoint also keeps the canonical checkpoint
+// when recovery installs H itself as the committed root.
+func (db BoltDB) CommitBlockReplayWithHandoffCheckpoint(block *ExecutedBlock, below uint64, obs []ObservationInput, checkpoint []byte) error {
+	if len(checkpoint) == 0 {
+		return ErrHandoffRecord
+	}
+	if len(obs) != 0 {
+		return db.commitBlock(block, nil, nil, obs, nil, checkpoint, below, true)
+	}
+	record, ok := committedRecord(block)
+	if !ok {
+		return ErrHandoffRecord
+	}
 	data, err := basetypes.Cbor.Marshal(block)
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
 	}
+	return db.updateRootBoundary(func(tx *bbolt.Tx, meta metadataBucket) error {
+		if err := storeHandoffCheckpointTx(meta, record.Epoch+1, checkpoint); err != nil {
+			return err
+		}
+		if below != 0 {
+			return writeRootReplayTx(tx, block, data, below)
+		}
+		return writeBlockTx(tx, block, data, true)
+	})
+}
+
+func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef, checkpoint []byte, below uint64, replay bool) error {
+	data, err := basetypes.Cbor.Marshal(block)
+	if err != nil {
+		return fmt.Errorf("serializing block: %w", err)
+	}
+	var successorEpoch uint64
+	if checkpoint != nil {
+		record, ok := committedRecord(block)
+		if !ok {
+			return ErrHandoffRecord
+		}
+		successorEpoch = record.Epoch + 1
+	}
 	write := func(tx *bbolt.Tx, meta metadataBucket) error {
-		if meta == nil {
-			return errors.New("metadata bucket not found")
+		if checkpoint != nil {
+			if err := storeHandoffCheckpointTx(meta, successorEpoch, checkpoint); err != nil {
+				return err
+			}
 		}
 		if err := appendRecordsTx(meta, recs); err != nil {
 			return err
@@ -266,13 +316,8 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		}
 		return recordReplayGapHeadTx(tx, obs)
 	}
-	if len(recs) != 0 {
-		return db.updateCommittedReplica(write, true)
-	}
-	if replay || len(freezes) != 0 || ordersHandoffBoundary(block) {
-		return db.updateRootBoundary(func(tx *bbolt.Tx) error { return write(tx, tx.Bucket(bucketMetadata)) })
-	}
-	return db.updateCommittedReplica(write, block.BlockData.Anchor != nil)
+	boundary := checkpoint != nil || len(recs) != 0 || replay || len(freezes) != 0 || ordersHandoffBoundary(block) || block.BlockData.Anchor != nil
+	return db.updateCommittedReplica(write, boundary)
 }
 
 func ordersHandoffBoundary(block *ExecutedBlock) bool {

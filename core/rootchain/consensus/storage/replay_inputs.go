@@ -438,11 +438,7 @@ func (x *BoltDB) MarkFrozenTail(u UnverifiedReplay) error {
 	if u.Count < 0 || u.FromEpoch == 0 || u.FromRound == 0 || u.ToEpoch != u.FromEpoch || u.ToRound < u.FromRound {
 		return fmt.Errorf("%w: (%d,%d)..(%d,%d) is not an epoch's tail", ErrReplayBounds, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
 	}
-	return x.updateRootBoundary(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		if meta == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return x.updateRootBoundary(func(_ *bbolt.Tx, meta metadataBucket) error {
 		if err := admitForeignReplay(meta); err != nil {
 			return err
 		}
@@ -503,11 +499,7 @@ func (x *BoltDB) MarkUnverifiedReplay(u UnverifiedReplay) error {
 	if err != nil {
 		return err
 	}
-	return x.updateRootBoundary(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		if meta == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return x.updateRootBoundary(func(_ *bbolt.Tx, meta metadataBucket) error {
 		if err := admitForeignReplay(meta); err != nil {
 			return err
 		}

@@ -379,18 +379,8 @@ func restoreReplica(base *bbolt.DB, path string) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func (db BoltDB) updateRootBoundary(update func(*bbolt.Tx) error) error {
-	if db.boundary == nil {
-		return db.updateChain(update)
-	}
-	return db.updateChain(func(current *bbolt.Tx) error {
-		if err := update(current); err != nil {
-			return err
-		}
-		return db.projectRootBoundary(current, func(durable *bbolt.Tx) error {
-			return updateBoundaryMetadata(current.Bucket(bucketMetadata), durable.Bucket(bucketMetadata))
-		})
-	})
+func (db BoltDB) updateRootBoundary(update func(*bbolt.Tx, metadataBucket) error) error {
+	return db.updateCommittedReplica(update, true)
 }
 
 // updateCommittedReplica projects dirty metadata for a record-bearing commit
@@ -404,18 +394,6 @@ func (db BoltDB) updateCommittedReplica(update func(*bbolt.Tx, metadataBucket) e
 			return nil
 		}
 		return db.projectChangedRoot(current)
-	})
-}
-
-func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
-	return db.projectRootBoundary(current, func(durable *bbolt.Tx) error {
-		changes := current.Bucket(bucketBoundaryChanges)
-		if changes == nil {
-			return nil
-		}
-		return changes.ForEach(func(key, _ []byte) error {
-			return copyBoundaryValue(current, durable, bucketMetadata, key)
-		})
 	})
 }
 
@@ -439,13 +417,17 @@ func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) erro
 	})
 }
 
-func (db BoltDB) projectRootBoundary(current *bbolt.Tx, projectMetadata func(*bbolt.Tx) error) error {
+func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
 	if err := db.recordBoundary(current, func(durable *bbolt.Tx) error {
 		if err := copyCommittedRoot(current, durable); err != nil {
 			return err
 		}
-		if err := projectMetadata(durable); err != nil {
-			return err
+		if changes := current.Bucket(bucketBoundaryChanges); changes != nil {
+			if err := changes.ForEach(func(key, _ []byte) error {
+				return copyBoundaryValue(current, durable, bucketMetadata, key)
+			}); err != nil {
+				return err
+			}
 		}
 		if err := copyBoundaryValue(current, durable, bucketMetadata, keyAnchorRecovery); err != nil {
 			return err
@@ -500,7 +482,13 @@ func (db BoltDB) recordBoundary(current *bbolt.Tx, project func(*bbolt.Tx) error
 		}
 		// If power is lost before the replicated transaction completes, its
 		// stale sequence forces reconstruction from this committed boundary.
-		return writeUint64(durable.Bucket(bucketMetadata), keyBoundarySequence, previous+1)
+		if err := writeUint64(durable.Bucket(bucketMetadata), keyBoundarySequence, previous+1); err != nil {
+			return err
+		}
+		if db.boundaryPrepared != nil {
+			db.boundaryPrepared(durable)
+		}
+		return nil
 	})
 }
 
@@ -510,29 +498,6 @@ func copyBoundaryValue(src, dst *bbolt.Tx, bucket, key []byte) error {
 		return dst.Bucket(bucket).Delete(key)
 	}
 	return dst.Bucket(bucket).Put(key, value)
-}
-
-func updateBoundaryMetadata(current, durable *bbolt.Bucket) error {
-	var obsolete [][]byte
-	if err := durable.ForEach(func(key, _ []byte) error {
-		if !bytes.Equal(key, keyChainSession) && !bytes.Equal(key, keyCleanReplicaHead) && current.Get(key) == nil {
-			obsolete = append(obsolete, bytes.Clone(key))
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	for _, key := range obsolete {
-		if err := durable.Delete(key); err != nil {
-			return err
-		}
-	}
-	return current.ForEach(func(key, value []byte) error {
-		if bytes.Equal(key, keyChainSession) || bytes.Equal(key, keyCleanReplicaHead) || bytes.Equal(value, durable.Get(key)) {
-			return nil
-		}
-		return durable.Put(key, value)
-	})
 }
 
 func copyCommittedRoot(src, dst *bbolt.Tx) error {

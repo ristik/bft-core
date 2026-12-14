@@ -21,7 +21,7 @@ var checkpointEntryKey = []byte("checkpoint/follower-entry")
 // importer writes the marker in the fresh staging database before constructing
 // a consensus manager or installing any blocks.
 func (db BoltDB) MarkCheckpointFollower(entry [32]byte) error {
-	return db.updateRootBoundary(func(tx *bbolt.Tx) error { return markCheckpointFollowerTx(tx, entry) })
+	return db.updateRootBoundary(func(tx *bbolt.Tx, meta metadataBucket) error { return markCheckpointFollowerTx(tx, meta, entry) })
 }
 
 // checkpointImportKey marks an import in progress, with the last epoch whose activation the import installs (the boundary's NextEpoch).
@@ -41,11 +41,7 @@ func (db BoltDB) MarkCheckpointImport(entry [32]byte, through uint64) error {
 	if through < 2 {
 		return fmt.Errorf("a checkpoint import installs epoch 2 or later, not through epoch %d", through)
 	}
-	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		if meta == nil {
-			return errors.New("missing root metadata bucket")
-		}
+	return db.updateRootBoundary(func(tx *bbolt.Tx, meta metadataBucket) error {
 		want := binary.BigEndian.AppendUint64(nil, through)
 		if old := meta.Get(checkpointImportKey); old != nil {
 			if !bytes.Equal(old, want) {
@@ -54,7 +50,7 @@ func (db BoltDB) MarkCheckpointImport(entry [32]byte, through uint64) error {
 		} else if meta.Get(checkpointEntryKey) != nil {
 			return errors.New("checkpoint follower entry ID is already bound")
 		}
-		if err := markCheckpointFollowerTx(tx, entry); err != nil {
+		if err := markCheckpointFollowerTx(tx, meta, entry); err != nil {
 			return err
 		}
 		return meta.Put(checkpointImportKey, want)
@@ -63,11 +59,7 @@ func (db BoltDB) MarkCheckpointImport(entry [32]byte, through uint64) error {
 
 // FinishCheckpointImport removes the import's mark: from here on every anchor install owes what it passes over.
 func (db BoltDB) FinishCheckpointImport() error {
-	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		if meta == nil {
-			return errors.New("missing root metadata bucket")
-		}
+	return db.updateRootBoundary(func(_ *bbolt.Tx, meta metadataBucket) error {
 		return meta.Delete(checkpointImportKey)
 	})
 }
@@ -96,13 +88,9 @@ func checkpointImportTx(tx *bbolt.Tx) (uint64, bool, error) {
 	return binary.BigEndian.Uint64(raw), true, nil
 }
 
-func markCheckpointFollowerTx(tx *bbolt.Tx, entry [32]byte) error {
+func markCheckpointFollowerTx(tx *bbolt.Tx, meta metadataBucket, entry [32]byte) error {
 	if entry == ([32]byte{}) {
 		return errors.New("missing checkpoint follower entry ID")
-	}
-	meta := tx.Bucket(bucketMetadata)
-	if meta == nil {
-		return errors.New("missing root metadata bucket")
 	}
 	version, err := readUint64(meta, keyDbVersion)
 	if err != nil {
@@ -129,7 +117,7 @@ func markCheckpointFollowerTx(tx *bbolt.Tx, entry [32]byte) error {
 	if err := meta.Put(checkpointEntryKey, entry[:]); err != nil {
 		return err
 	}
-	return setVersion(tx, checkpointFollowerDBVersion)
+	return writeDBVersion(meta, checkpointFollowerDBVersion)
 }
 
 // CheckpointFollowerEntry returns the permanent boundary marker, or zero for

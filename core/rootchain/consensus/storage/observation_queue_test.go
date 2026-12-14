@@ -201,7 +201,7 @@ func TestObservationsOfACommitPathAreOldestFirst(t *testing.T) {
 func TestPersistCommitWritesTheObservationsWithTheBlock(t *testing.T) {
 	bs := initBlockStoreFromGenesis(t, newShardConf(t))
 	root := bs.tree().Root()
-	require.NoError(t, bs.tree().persistCommit(root, nil, []ObservationInput{obsFor(5), obsFor(6)}))
+	require.NoError(t, bs.tree().persistCommit(pendingTreeCommit{block: root, obs: []ObservationInput{obsFor(5), obsFor(6)}}))
 	got, _, err := bs.PendingObservations(10)
 	require.NoError(t, err)
 	require.Equal(t, []ObservationInput{obsFor(5), obsFor(6)}, got)

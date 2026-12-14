@@ -65,6 +65,8 @@ var _ interface {
 	replayProofStore
 	suffixReplayStore
 	storage.FreezeCommitter
+	storage.HandoffCommitter
+	storage.HandoffReplayCommitter
 	storage.FreezeEvidenceStore
 	storage.LastTCRounder
 	DecisionStorage
@@ -238,6 +240,26 @@ func (s *frontierPersistentStore) CommitBlockReplay(block *storage.ExecutedBlock
 	return s.fault(store.CommitBlockReplay(block, below, obs))
 }
 
+func (s *frontierPersistentStore) CommitBlockReplayWithHandoffCheckpoint(block *storage.ExecutedBlock, below uint64,
+	obs []storage.ObservationInput, checkpoint []byte) error {
+	if store, ok := s.PersistentStore.(storage.HandoffReplayCommitter); ok {
+		return s.fault(store.CommitBlockReplayWithHandoffCheckpoint(block, below, obs, checkpoint))
+	}
+	var err error
+	switch {
+	case len(obs) == 0 && below != 0:
+		err = s.WriteRootReplay(block, below)
+	case len(obs) == 0:
+		err = s.WriteBlock(block, true)
+	default:
+		err = s.CommitBlockReplay(block, below, obs)
+	}
+	if err != nil {
+		return err
+	}
+	return s.fault(s.StoreHandoffCheckpoint(block.ShardState.Control.Epoch+1, checkpoint))
+}
+
 func (s *frontierPersistentStore) CommitBlockWithFreezes(block *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry,
 	obs []storage.ObservationInput, freezes []storage.FreezeEvidenceRef) error {
 	store, ok := s.PersistentStore.(storage.FreezeCommitter)
@@ -245,6 +267,20 @@ func (s *frontierPersistentStore) CommitBlockWithFreezes(block *storage.Executed
 		return s.fault(storage.ErrHandoffRecord)
 	}
 	return s.fault(store.CommitBlockWithFreezes(block, recs, cut, obs, freezes))
+}
+
+func (s *frontierPersistentStore) CommitBlockWithHandoffCheckpoint(block *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry,
+	obs []storage.ObservationInput, freezes []storage.FreezeEvidenceRef, checkpoint []byte) error {
+	if store, ok := s.PersistentStore.(storage.HandoffCommitter); ok {
+		return s.fault(store.CommitBlockWithHandoffCheckpoint(block, recs, cut, obs, freezes, checkpoint))
+	}
+	if err := s.StoreHandoffCheckpoint(block.ShardState.Control.Epoch+1, checkpoint); err != nil {
+		return s.fault(err)
+	}
+	if len(freezes) != 0 {
+		return s.CommitBlockWithFreezes(block, recs, cut, obs, freezes)
+	}
+	return s.CommitBlock(block, recs, cut, obs)
 }
 
 func (s *frontierPersistentStore) StageFreezeEvidence(e storage.FreezeEvidence) error {

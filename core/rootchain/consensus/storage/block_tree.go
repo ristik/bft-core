@@ -149,6 +149,11 @@ type BlockReplayCommitter interface {
 	CommitBlockReplay(block *ExecutedBlock, below uint64, obs []ObservationInput) error
 }
 
+// HandoffReplayCommitter preserves the checkpoint and replay position with a recovered H root.
+type HandoffReplayCommitter interface {
+	CommitBlockReplayWithHandoffCheckpoint(block *ExecutedBlock, below uint64, obs []ObservationInput, checkpoint []byte) error
+}
+
 // ErrNoAtomicReplayCommit refuses a store that cannot commit a root and its replay position together: a head must never outlive the fact that
 // it was reached over rounds the store did not execute.
 var ErrNoAtomicReplayCommit = errors.New("store cannot commit the replay position with the root block")
@@ -540,10 +545,7 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 	}
 	// Readers can use the previous committed state while persistence waits.
 	// Tree writers cannot change the path or its certificates until publish.
-	if err := bt.captureHandoffCheckpoint(pending.old, pending.block); err != nil {
-		return nil, persistenceUncertain(err)
-	}
-	if err := bt.persistCommit(pending.block, pending.records, pending.obs, pending.freezes...); err != nil {
+	if err := bt.persistCommit(pending); err != nil {
 		return nil, persistenceUncertain(err)
 	}
 
@@ -636,7 +638,8 @@ func (bt *BlockTree) prepareCommit(commitQc *abdrc.QuorumCert, quorumReadiness b
 
 // persistCommit stores the committed block with its records and cut. A store that can commit atomically does; one that cannot gets the
 // same three writes in the order that a crash repeats idempotently (records, cut, then the block that makes the commit visible).
-func (bt *BlockTree) persistCommit(block *ExecutedBlock, recs []rootrecords.Record, obs []ObservationInput, freezes ...FreezeEvidenceRef) error {
+func (bt *BlockTree) persistCommit(pending pendingTreeCommit) error {
+	block, recs, obs, freezes := pending.block, pending.records, pending.obs, pending.freezes
 	cut, err := cutEntryOf(block)
 	if err != nil {
 		return err
@@ -649,6 +652,30 @@ func (bt *BlockTree) persistCommit(block *ExecutedBlock, recs []rootrecords.Reco
 	if cut != nil {
 		if _, ok := bt.blocksDB.(CutStore); !ok {
 			return ErrNoCutStore
+		}
+	}
+	epoch, checkpoint, err := bt.prepareHandoffCheckpoint(pending.old, block)
+	if err != nil {
+		return err
+	}
+	if committer, ok := bt.blocksDB.(HandoffCommitter); ok && checkpoint != nil {
+		if err := committer.CommitBlockWithHandoffCheckpoint(block, recs, cut, obs, freezes, checkpoint); err != nil {
+			return err
+		}
+	} else if err := bt.persistCommitWithSeparateCheckpoint(block, recs, cut, obs, freezes, epoch, checkpoint); err != nil {
+		return err
+	}
+	if cut != nil {
+		bt.cuts.put(cut.Key, ControlCut{Control: cut.Cut.Control, Path: cut.Cut.Path})
+	}
+	return nil
+}
+
+// Stores without the atomic handoff capability retain the checkpoint before publishing the root, in the original order.
+func (bt *BlockTree) persistCommitWithSeparateCheckpoint(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef, epoch uint64, checkpoint []byte) error {
+	if checkpoint != nil {
+		if err := bt.blocksDB.(handoffCheckpointStore).StoreHandoffCheckpoint(epoch, checkpoint); err != nil {
+			return err
 		}
 	}
 	if len(freezes) > 0 {
@@ -680,9 +707,6 @@ func (bt *BlockTree) persistCommit(block *ExecutedBlock, recs []rootrecords.Reco
 		if err := bt.blocksDB.WriteBlock(block, true); err != nil {
 			return err
 		}
-	}
-	if cut != nil {
-		bt.cuts.put(cut.Key, ControlCut{Control: cut.Cut.Control, Path: cut.Cut.Path})
 	}
 	return nil
 }
@@ -804,15 +828,14 @@ func committedRecordOf(block *ExecutedBlock) (record handoffstate.OrderedHandoff
 	return record, true, nil
 }
 
-// captureHandoffCheckpoint persists the checkpoint when `next` is the block that first commits a handoff record: its control state is
-// the committed phase and the old root's is not the same committed handoff.
-func (bt *BlockTree) captureHandoffCheckpoint(old, next *ExecutedBlock) error {
+// prepareHandoffCheckpoint encodes the checkpoint only on the first commit of this handoff.
+func (bt *BlockTree) prepareHandoffCheckpoint(old, next *ExecutedBlock) (uint64, []byte, error) {
 	record, ok := committedRecord(next)
 	if !ok {
-		return nil
+		return 0, nil, nil
 	}
 	if prior, committed := committedRecord(old); committed && prior.Epoch == record.Epoch && bytes.Equal(old.ShardState.Control.RecordBytes, next.ShardState.Control.RecordBytes) {
-		return nil // the record was committed by an earlier block: that one is the checkpoint
+		return 0, nil, nil // the record was committed by an earlier block: that one is the checkpoint
 	}
 	store, ok := bt.blocksDB.(handoffCheckpointStore)
 	if !ok {
@@ -821,18 +844,18 @@ func (bt *BlockTree) captureHandoffCheckpoint(old, next *ExecutedBlock) error {
 		if bt.log != nil {
 			bt.log.Warn("the block store retains no handoff checkpoint: the handoff into the next epoch will be served from whatever root is current", "epoch", record.Epoch+1)
 		}
-		return nil
+		return 0, nil, nil
 	}
 	head, path, err := checkpointOf(next)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	raw, err := basetypes.Cbor.Marshal(canonicalCheckpoint{Block: head, Path: path})
 	if err != nil {
-		return fmt.Errorf("encoding the handoff checkpoint: %w", err)
+		return 0, nil, fmt.Errorf("encoding the handoff checkpoint: %w", err)
 	}
 	bt.compareWithStoredCheckpoint(record.Epoch+1, store, raw)
-	return store.StoreHandoffCheckpoint(record.Epoch+1, raw)
+	return record.Epoch + 1, raw, nil
 }
 
 // compareWithStoredCheckpoint looks at a checkpoint that is about to be stored again. The store keeps the first copy and a second store is a
