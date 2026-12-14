@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -22,28 +24,53 @@ import (
 func TestHandoffDoesNotMixReadinessForDifferentCandidates(t *testing.T) {
 	c := newRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
 	good := c.plan(nil)
-	other := c.plan(func(body *q3format.BodyV3) { body.EarliestActivation++ })
+	fifth := c.fifthMember()
+	other := c.planWith(fifth, fifth.PeerConf.ID.String(), nil)
+	require.NotEqual(t, good.Candidate, other.Candidate)
 	goodReceipts, err := q3format.DecodeReceipts(good.Receipts)
 	require.NoError(t, err)
 	otherReceipts, err := q3format.DecodeReceipts(other.Receipts)
 	require.NoError(t, err)
-	require.Equal(t, goodReceipts[0].NodeID, otherReceipts[0].NodeID)
-	require.NotEqual(t, goodReceipts[0].Signature, otherReceipts[0].Signature)
-	mixed := good
-	badReceipts := slices.Clone(goodReceipts)
-	badReceipts[0] = otherReceipts[0]
-	mixed.Receipts, err = q3format.EncodeReceipts(badReceipts)
-	require.NoError(t, err)
-	quorumOnly := func(p abdrc.HandoffApprovalMsg) abdrc.HandoffApprovalMsg {
-		receipts, err := q3format.DecodeReceipts(p.Receipts)
-		require.NoError(t, err)
-		p.Receipts, err = q3format.EncodeReceipts(receipts[:3])
+	otherByID := make(map[string]q3format.Receipt, len(otherReceipts))
+	for _, receipt := range otherReceipts {
+		otherByID[receipt.NodeID] = receipt
+	}
+	swappedReceipt, shared := otherByID[goodReceipts[0].NodeID]
+	require.True(t, shared)
+	require.NotEqual(t, goodReceipts[0].Signature, swappedReceipt.Signature)
+	withReceipts := func(p abdrc.HandoffApprovalMsg, receipts []q3format.Receipt) abdrc.HandoffApprovalMsg {
+		var err error
+		p.Receipts, err = q3format.EncodeReceipts(receipts)
 		require.NoError(t, err)
 		return p
 	}
+	swapped := slices.Clone(goodReceipts)
+	swapped[0] = swappedReceipt
+	var otherHalf []q3format.Receipt
+	for _, receipt := range goodReceipts[2:] {
+		second, shared := otherByID[receipt.NodeID]
+		require.True(t, shared)
+		otherHalf = append(otherHalf, second)
+	}
+	goodHalf := goodReceipts[:2]
+	split := append(slices.Clone(goodHalf), otherHalf...)
+	_, err = q3format.EncodeReceipts(append(slices.Clone(split), swappedReceipt))
+	require.ErrorIs(t, err, q3format.ErrReceiptDuplicate)
+	quorumOnly := func(p abdrc.HandoffApprovalMsg) abdrc.HandoffApprovalMsg {
+		receipts, err := q3format.DecodeReceipts(p.Receipts)
+		require.NoError(t, err)
+		return withReceipts(p, receipts[:3])
+	}
 	for _, r := range c.roots {
-		require.ErrorIs(t, c.verifyFreeze(r, mixed), storage.ErrHandoffRecord)
 		require.NoError(t, c.verifyFreeze(r, quorumOnly(good)))
+		require.NoError(t, c.verifyFreeze(r, other))
+		for _, plan := range []abdrc.HandoffApprovalMsg{withReceipts(good, swapped), withReceipts(good, split), withReceipts(other, split)} {
+			err := c.verifyFreeze(r, plan)
+			require.ErrorIs(t, err, storage.ErrFreezeV3Receipts)
+			require.ErrorIs(t, err, q3format.ErrReceiptSignature)
+		}
+		require.ErrorIs(t, c.verifyFreeze(r, withReceipts(good, goodHalf)), q3format.ErrReadinessQuorum)
+		require.ErrorIs(t, c.verifyFreeze(r, withReceipts(other, otherHalf)), q3format.ErrReadinessQuorum)
 		require.EqualValues(t, 1, r.cm.InstalledRootEpoch())
 	}
 	c.run()
@@ -61,15 +88,44 @@ func TestHandoffDoesNotMixReadinessForDifferentCandidates(t *testing.T) {
 // The certified fixture has a readiness receipt from each seat, including the joiner whose services stay offline.
 // The running successor must be able to certify both root and shard work with the remaining seats.
 func TestHandoffProgressWithAReadySeatOffline(t *testing.T) {
-	for name, weights := range map[string][]uint64{"equal": {1, 1, 1, 1}, "weighted": {2, 1, 1, 1}} {
+	for name, tc := range map[string]struct {
+		weights       []uint64
+		total, quorum uint64
+	}{"equal": {[]uint64{1, 1, 1, 1}, 4, 3}, "weighted": {[]uint64{2, 1, 1, 1}, 5, 4}} {
 		t.Run(name, func(t *testing.T) {
-			c := switchCluster(t, q3fixture.Options{Checkpoint: true, Assignment: true, Weights: weights, EVMT2: time.Minute}, func(p *Parameters) {
+			c := switchCluster(t, q3fixture.Options{Checkpoint: true, Assignment: true, Weights: tc.weights, EVMT2: time.Minute}, func(p *Parameters) {
 				// The leader schedule still gives turns to the absent seat. Keep those real timeouts in the test.
 				p.LocalTimeout = 2 * time.Second
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 			defer cancel()
 			offline := c.replicas[joinerIndex].id().String()
+			wantRoots := make(map[string]uint64, len(tc.weights))
+			for i, n := range c.f.NewNodes {
+				wantRoots[n.PeerConf.ID.String()] = tc.weights[i]
+			}
+			candidate, shardConf, err := assignment.ActivatedFromPreimage(c.f.Candidate, c.f.Proof.Record.ActivationRound)
+			require.NoError(t, err)
+			certifiedRoots := make(map[string]uint64, len(candidate.RootMembers))
+			for _, n := range candidate.RootMembers {
+				certifiedRoots[n.NodeID] = n.Weight
+			}
+			require.Len(t, candidate.RootMembers, len(wantRoots))
+			require.Equal(t, wantRoots, certifiedRoots)
+			wantShard := make(map[string]uint64, len(candidate.Bindings))
+			var offlineShard string
+			for _, binding := range candidate.Bindings {
+				weight, ok := wantRoots[binding.RootNodeID]
+				require.True(t, ok)
+				wantShard[binding.EVMNodeID] = weight
+				if binding.RootNodeID == offline {
+					offlineShard = binding.EVMNodeID
+				}
+			}
+			require.NotEmpty(t, offlineShard)
+			require.EqualValues(t, 1, wantRoots[offline])
+			require.Len(t, wantShard, len(wantRoots))
+			require.Equal(t, wantShard, stakesByID(shardConf.Validators))
 			receipts := c.f.Receipts
 			require.True(t, slices.ContainsFunc(receipts, func(r q3format.Receipt) bool { return r.NodeID == offline }))
 			for i, r := range c.replicas {
@@ -91,42 +147,46 @@ func TestHandoffProgressWithAReadySeatOffline(t *testing.T) {
 			for _, r := range honest {
 				tb, err := r.trust.GetByEpoch(2)
 				require.NoError(t, err)
-				require.Len(t, tb.RootNodes, len(weights), "the offline seat keeps its installed weight")
+				require.Len(t, tb.RootNodes, len(wantRoots))
+				require.Equal(t, certifiedRoots, stakesByID(tb.RootNodes))
+				require.Equal(t, tc.quorum, tb.QuorumThreshold)
+				var total uint64
+				for _, n := range tb.RootNodes {
+					total += n.Stake
+				}
+				require.Equal(t, tc.total, total)
 				state, err := r.manager.blockStore().GetState()
 				require.NoError(t, err)
 				qc := state.CommittedHead.CommitQc
 				require.NotNil(t, qc)
 				require.EqualValues(t, 2, qc.VoteInfo.Epoch)
 				require.NoError(t, qc.VerifyWith(r.trust))
-				var offlineWeight uint64
 				var signed uint64
-				for _, n := range tb.RootNodes {
-					if n.NodeID == offline {
-						offlineWeight = n.Stake
-					}
-					if _, signedBy := qc.Signatures[n.NodeID]; signedBy {
-						require.NotEqual(t, offline, n.NodeID)
-						signed += n.Stake
-					}
+				require.Len(t, qc.Signatures, len(honest))
+				for id := range qc.Signatures {
+					require.NotEqual(t, offline, id)
+					weight, ok := certifiedRoots[id]
+					require.True(t, ok)
+					signed += weight
 				}
-				require.EqualValues(t, 1, offlineWeight)
-				require.Equal(t, tb.QuorumThreshold, signed)
+				require.Equal(t, tc.quorum, signed, "distinct online signers supply %d of %d root weight", tc.quorum, tc.total)
 			}
-			certifyReadySuccessorShard(t, ctx, c, offline)
+			certifyReadySuccessorShard(t, ctx, c, offlineShard, wantShard, tc.total)
 		})
 	}
 }
 
-func certifyReadySuccessorShard(t *testing.T, ctx context.Context, c *q3Live, offline string) {
+func stakesByID(nodes []*types.NodeInfo) map[string]uint64 {
+	stakes := make(map[string]uint64, len(nodes))
+	for _, n := range nodes {
+		stakes[n.NodeID] = n.Stake
+	}
+	return stakes
+}
+
+func certifyReadySuccessorShard(t *testing.T, ctx context.Context, c *q3Live, offline string, want map[string]uint64, total uint64) {
 	t.Helper()
 	partition, shard := q3fixture.PartitionID, types.ShardID{}
-	offlineShard := ""
-	for _, identity := range c.f.Identities {
-		if identity.RootNodeID == offline {
-			offlineShard = identity.EVMNodeID
-		}
-	}
-	require.NotEmpty(t, offlineShard)
 	var view *storage.RequestRoundView
 	require.Eventually(t, func() bool {
 		var enabled bool
@@ -138,6 +198,20 @@ func certifyReadySuccessorShard(t *testing.T, ctx context.Context, c *q3Live, of
 		uc, err := view.PreviousUC()
 		return err == nil && uc.GetRootEpoch() == 2 && view.ExpectedTR().Epoch == 1
 	}, 15*time.Second, 20*time.Millisecond, "the installed context recertifies the shard")
+	for _, r := range c.replicas[:joinerIndex] {
+		installed, enabled, err := r.manager.RequestView(partition, shard)
+		require.NoError(t, err)
+		require.True(t, enabled)
+		require.NotNil(t, installed)
+		require.Equal(t, total, installed.TotalWeight())
+		require.Equal(t, total/2+1, installed.Threshold())
+		got := make(map[string]uint64, installed.MemberCount())
+		for _, id := range installed.Context().NodeIDs() {
+			got[id], err = installed.SignerWeight(id)
+			require.NoError(t, err)
+		}
+		require.True(t, maps.Equal(want, got), "installed shard weights %v differ from certified assignment %v", got, want)
+	}
 	uc, err := view.PreviousUC()
 	require.NoError(t, err)
 	tr := view.ExpectedTR()
@@ -146,7 +220,7 @@ func certifyReadySuccessorShard(t *testing.T, ctx context.Context, c *q3Live, of
 		SummaryValue: []byte{3}, Timestamp: uc.UnicitySeal.Timestamp}
 	request := IRChangeRequest{Partition: partition, Shard: shard, Reason: Quorum, RootEpoch: 2}
 	for _, id := range view.Context().NodeIDs() {
-		if id == offlineShard {
+		if id == offline {
 			continue
 		}
 		bcr := &certification.BlockCertificationRequest{PartitionID: partition, ShardID: shard, NodeID: id, InputRecord: input}
