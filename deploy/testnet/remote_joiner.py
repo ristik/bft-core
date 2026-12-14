@@ -976,7 +976,8 @@ def init(host, generation, home, mac_host, allow_dirty=False, public_project=Fal
     ssh(host, f'cat > {host_dir}/testnet/SOURCE.json', input=json.dumps(record, indent=1, sort_keys=True) + '\n')
     say(f'deployed {HERE} to {host}:{host_dir}/testnet: commit {version["commit"]}, dirty {version["dirty"]}, digest {version["digest"][:16]}')
     py = f'sudo python3 {host_dir}/testnet/remote_entity.py'
-    say(ssh(host, f'{py} relay-up {host_gen} --entity {entity} --sock-dir {sock_dir} --uid $(id -u)').stdout.strip())
+    public_flag = ' --public-project' if public_project else ''
+    say(ssh(host, f'{py} relay-up {host_gen} --entity {entity} --sock-dir {sock_dir} --uid $(id -u){public_flag}').stdout.strip())
     public = {'rootNodeId': root_id, 'evmNodeId': evm_id, 'nodeInfo': node_info, 'accounts': accounts, 'token': token_file.read_text().strip()}
     say(ssh(host, f'{py} register {host_gen} --entity {entity} --sock-dir {sock_dir}', input=json.dumps(public)).stdout.strip())
     say(f'init done: {home}. Next: remote_joiner.py start --home {home}')
