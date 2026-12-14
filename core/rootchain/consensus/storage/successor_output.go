@@ -133,7 +133,7 @@ func (db BoltDB) StagedHandoffOutput(epoch uint64, root []byte) ([]byte, error) 
 // promoteHandoffOutput runs in the transaction that stores the checkpoint of the handoff into epoch, whose block has state root `root`: the
 // output staged for that root becomes the epoch's, kept with the root, and every other staged output of the epoch, from branches that did not
 // commit, goes.
-func promoteHandoffOutput(b *bbolt.Bucket, epoch uint64, root []byte) error {
+func promoteHandoffOutput(b metadataBucket, epoch uint64, root []byte) error {
 	prefix := outputKey(keyHandoffOutputStaged, epoch, nil)
 	var staged []byte
 	var drop [][]byte

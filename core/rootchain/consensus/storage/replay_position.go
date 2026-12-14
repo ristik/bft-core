@@ -159,7 +159,7 @@ func (db BoltDB) RecordCheckpointReplayGap(below, round uint64) (*CheckpointRepl
 		return db.ReadCheckpointReplayGap()
 	}
 	var out *CheckpointReplayGap
-	err := db.updateRootBoundary(func(tx *bbolt.Tx) error {
+	err := db.updateRootBoundary(func(tx *bbolt.Tx, _ metadataBucket) error {
 		gap, err := mergeReplayGapTxResult(tx, rootBlockEpochTx(tx, below), below, round)
 		if err != nil {
 			return err

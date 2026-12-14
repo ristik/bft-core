@@ -46,11 +46,7 @@ func (g *ReplayProofGap) String() string {
 // RecordReplayProofGap records the range an import could not prove, in the same store the observations are staged into. It keeps the
 // earliest range already recorded: a second import of a later range does not make the first one proved.
 func (db BoltDB) RecordReplayProofGap(gap ReplayProofGap) error {
-	return db.updateRootBoundary(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		if meta == nil {
-			return errors.New("metadata bucket not found")
-		}
+	return db.updateRootBoundary(func(_ *bbolt.Tx, meta metadataBucket) error {
 		if err := admitForeignReplay(meta); err != nil {
 			return err
 		}
