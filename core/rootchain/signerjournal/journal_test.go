@@ -404,6 +404,40 @@ func TestFaultIsLatched(t *testing.T) {
 	require.ErrorIs(t, err, ErrFaulted)
 }
 
+// A fault whose journal transaction fails before it commits (not the fence failing after it) still closes this instance at once: nothing is
+// signed or recorded afterwards and Usable reports the fault. It is not recorded, so a restart would not know of it: Fault returns the error,
+// and the caller keeps the evidence until a fault is recorded.
+func TestAFaultThatCannotBeRecordedStillClosesThisInstance(t *testing.T) {
+	j, dir, b := newCustody(t)
+	_, err := j.SignConsensus(allow(2), []byte("before"), false)
+	require.NoError(t, err)
+	faultWriteHook = func() error { return errors.New("disk full") }
+	t.Cleanup(func() { faultWriteHook = nil })
+	err = j.Fault("twin")
+	require.ErrorContains(t, err, "disk full")
+	require.ErrorIs(t, j.Usable(), ErrFaulted, "the unrecorded fault closes this instance")
+	_, err = j.SignConsensus(allow(2), []byte("after"), false)
+	require.ErrorIs(t, err, ErrFaulted, "nothing is signed after it")
+	require.ErrorIs(t, vote(t, j, 2, 9, "after"), ErrFaulted, "nothing is recorded after it")
+	h, err := j.Header()
+	require.NoError(t, err)
+	require.Equal(t, StateActive, h.State, "the transaction did not commit: the fault is not durable")
+	require.Empty(t, h.Fault)
+
+	// the caller judges the evidence again: the fault is the one write this closed instance still makes, and a restart then reads it
+	faultWriteHook = nil
+	require.NoError(t, j.Fault("twin"))
+	require.ErrorIs(t, j.Usable(), ErrFaulted)
+	_, err = j.SignConsensus(allow(2), []byte("after"), false)
+	require.ErrorIs(t, err, ErrFaulted)
+	h, err = j.Header()
+	require.NoError(t, err)
+	require.Equal(t, StateFaulted, h.State)
+	require.NoError(t, j.Close())
+	_, err = Open(dir, b)
+	require.ErrorIs(t, err, ErrFaulted)
+}
+
 func TestCustodyIsExclusive(t *testing.T) {
 	j, dir, b := newCustody(t)
 	defer j.Close()

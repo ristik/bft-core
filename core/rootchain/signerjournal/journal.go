@@ -244,9 +244,11 @@ type Journal struct {
 	// after every operation that was admitted before them has finished, and no operation starts while they run.
 	sections sync.RWMutex
 	// wmu serializes the journal write and the fence's position update that follows it.
-	wmu       sync.Mutex
-	broken    error
-	decisions *decisionBatch
+	wmu    sync.Mutex
+	broken error
+	// unrecorded is set while broken is a fault this instance could not record: Fault may still write it
+	unrecorded bool
+	decisions  *decisionBatch
 }
 
 // Dir is the home the custody belongs to.
@@ -481,9 +483,19 @@ func publicKey(s abcrypto.Signer) ([]byte, error) {
 func (j *Journal) write(check func(h Header) error, fn func(tx *bbolt.Tx, h *Header) error) error {
 	j.wmu.Lock()
 	defer j.wmu.Unlock()
+	return j.writeLocked(check, fn)
+}
+
+// writeLocked is write with wmu held.
+func (j *Journal) writeLocked(check func(h Header) error, fn func(tx *bbolt.Tx, h *Header) error) error {
 	if j.broken != nil {
 		return j.broken
 	}
+	return j.commitLocked(check, fn)
+}
+
+// commitLocked is writeLocked without the broken check: only a fault that could not be recorded before writes past it (Fault).
+func (j *Journal) commitLocked(check func(h Header) error, fn func(tx *bbolt.Tx, h *Header) error) error {
 	var h Header
 	err := j.db.Update(func(tx *bbolt.Tx) (err error) {
 		if h, err = readHeader(tx); err != nil {
@@ -538,20 +550,49 @@ func (j *Journal) Usable() error {
 	return h.Usable()
 }
 
+// faultWriteHook, set by this package's tests only, fails the fault's journal transaction before it commits.
+var faultWriteHook func() error
+
 // Fault latches the journal: it signs nothing more, in this process or after a restart. A journal already faulted keeps its first cause.
+//
+// The latch is taken under the signing lock: Fault waits for the signing operations in flight and admits none until it is done. A fault the
+// journal cannot record (its transaction fails, or the fence does not follow it) still closes this instance for good: every later write and
+// signing operation is refused and Usable reports the fault. The error is returned, since a restart would not know of it: the caller keeps the
+// evidence until the fault is recorded, or stops.
 func (j *Journal) Fault(cause string) error {
-	err := j.write(func(h Header) error {
+	j.sections.Lock()
+	defer j.sections.Unlock()
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	write := j.writeLocked
+	if j.unrecorded {
+		// this instance is closed by a fault it could not record: recording one is the only write it still makes
+		write = j.commitLocked
+	}
+	err := write(func(h Header) error {
 		if h.State != StateActive {
 			return errNoChange
 		}
 		return nil
 	}, func(_ *bbolt.Tx, h *Header) error {
+		if faultWriteHook != nil {
+			if err := faultWriteHook(); err != nil {
+				return err
+			}
+		}
 		h.State, h.Fault = StateFaulted, cause
 		h.Gate = Gate{}
 		return nil
 	})
 	if errors.Is(err, errNoChange) {
 		return nil
+	}
+	if err != nil && j.broken == nil {
+		j.broken = fmt.Errorf("%w: %s (the fault is not recorded: %v)", ErrFaulted, cause, err)
+		j.unrecorded = true
+	}
+	if err == nil {
+		j.unrecorded = false // recorded now; the instance stays closed
 	}
 	return err
 }
@@ -596,6 +637,12 @@ type Admit func() (epoch uint64, err error)
 func (j *Journal) section(admit Admit, fn func(epoch uint64) error) error {
 	j.sections.RLock()
 	defer j.sections.RUnlock()
+	j.wmu.Lock()
+	broken := j.broken
+	j.wmu.Unlock()
+	if broken != nil {
+		return broken
+	}
 	h, err := j.Header()
 	if err != nil {
 		return err

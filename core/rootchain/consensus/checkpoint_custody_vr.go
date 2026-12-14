@@ -255,11 +255,11 @@ func (x *ConsensusManager) NoteOwnReadiness(r handoffview.Readiness) {
 		return
 	}
 	if !ok {
-		x.fault(fmt.Sprintf("a readiness of view %d of intent %x signed by this key was not released from this journal", r.Slot, r.IntentDigest[:8]))
+		_ = x.fault(fmt.Sprintf("a readiness of view %d of intent %x signed by this key was not released from this journal", r.Slot, r.IntentDigest[:8]))
 		return
 	}
 	if !bytes.Equal(rec.CandidateDigest[:], r.CandidateDigest) {
-		x.fault(fmt.Sprintf("a readiness of view %d of intent %x signed by this key names another candidate than the journal's", r.Slot, r.IntentDigest[:8]))
+		_ = x.fault(fmt.Sprintf("a readiness of view %d of intent %x signed by this key names another candidate than the journal's", r.Slot, r.IntentDigest[:8]))
 	}
 }
 
