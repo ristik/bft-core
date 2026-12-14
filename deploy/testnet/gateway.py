@@ -395,7 +395,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if length > MAX_BODY:
                 # only LARGE_METHODS may be this large; the method is known only after the read, so few such reads run at once
                 if not self.server.large.acquire(blocking=False):
-                    return self.reply(503, {'error': 'busy: too many large requests, retry'})
+                    return self.reply(429, {'error': 'gateway busy before reading large request'}, retry_after=1)
                 large = True
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict) or body.get('jsonrpc') != '2.0' or body.get('method') not in self.methods or not isinstance(body.get('params', []), list):
