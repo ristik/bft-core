@@ -36,9 +36,10 @@ const joinerIndex = 3
 
 // switchCluster is the live cluster in which the stayers switch in process and the joiner installs across a restart, as the drive
 // installs a joiner before the commit's members move (#1082).
-func switchCluster(t *testing.T, o q3fixture.Options) *q3Live {
+func switchCluster(t *testing.T, o q3fixture.Options, tune func(*Parameters)) *q3Live {
 	t.Helper()
 	c := newQ3LiveWith(t, o, func(i int, r *q3Replica) {
+		r.tune = tune
 		if i != joinerIndex {
 			r.switchFor = ownSwitch
 		}
@@ -126,7 +127,7 @@ func TestInProcessSwitchStayersCommitTheSuccessorWithoutATimeout(t *testing.T) {
 		{name: "two stayers commit 600 ms after the first switched", o: q3fixture.Options{}, late: []int{1, 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := switchCluster(t, tc.o)
+			c := switchCluster(t, tc.o, nil)
 			traffic := tapTraffic(c)
 			gen0 := make([]uint64, len(c.replicas)) // the context generation each member starts from
 			for i, r := range c.replicas {

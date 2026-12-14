@@ -315,14 +315,14 @@ func fetchCheckpointStage(ctx context.Context, c *http.Client, source, out, stag
 		}
 		for _, f := range v.Manifest.Files[:v.Manifest.evidenceCount()] {
 			b := v.Files[f.Name]
-			if err := writeCheckpointFile(filepath.Join(stage, f.Name), func(w io.Writer) error {
+			if err := writeCheckpointFile(filepath.Join(stage, f.Name), 0, func(w io.Writer) error {
 				_, err := w.Write(b)
 				return err
 			}); err != nil {
 				return nil, err
 			}
 		}
-		if err := writeCheckpointFile(filepath.Join(stage, ManifestName), func(w io.Writer) error {
+		if err := writeCheckpointFile(filepath.Join(stage, ManifestName), 0, func(w io.Writer) error {
 			_, err := w.Write(v.ManifestRaw)
 			return err
 		}); err != nil {
@@ -481,7 +481,7 @@ func fetchCheckpointFile(ctx context.Context, c *http.Client, base, out string, 
 	if resp.ContentLength >= 0 && resp.ContentLength != f.Size {
 		return refuse("%s: HTTP size %d differs from manifest size %d", f.Name, resp.ContentLength, f.Size)
 	}
-	return writeCheckpointFile(out, func(w io.Writer) error {
+	return writeCheckpointFile(out, 0, func(w io.Writer) error {
 		return copyCheckpointFile(w, resp.Body, f)
 	})
 }
@@ -551,23 +551,33 @@ func lockCheckpoint(path string) (*os.File, error) {
 }
 
 func mkdirCheckpoint(path string, mode os.FileMode) error {
-	if err := os.Mkdir(path, mode); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
+	mkdirErr := os.Mkdir(path, mode)
+	if mkdirErr != nil && !errors.Is(mkdirErr, os.ErrExist) {
+		return mkdirErr
 	}
 	d, err := openSeedDir(path)
 	if err != nil {
 		return err
 	}
-	d.Close()
+	defer d.Close()
+	if mkdirErr == nil {
+		return unix.Fchmod(d.fd, uint32(mode.Perm()))
+	}
 	return nil
 }
 
-func writeCheckpointFile(path string, write func(io.Writer) error) error {
+// A zero mode preserves the caller's umask. A nonzero mode is applied to the
+// temporary file before sync and rename, so readers only see the final mode.
+func writeCheckpointFile(path string, mode os.FileMode, write func(io.Writer) error) error {
 	partial := filepath.Join(filepath.Dir(path), ".partial-"+filepath.Base(path))
 	if err := os.Remove(partial); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	f, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	createMode := os.FileMode(0o600)
+	if mode == 0 {
+		createMode = 0o644
+	}
+	f, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, createMode)
 	if err != nil {
 		return err
 	}
@@ -575,6 +585,12 @@ func writeCheckpointFile(path string, write func(io.Writer) error) error {
 	if err := write(f); err != nil {
 		f.Close()
 		return err
+	}
+	if mode != 0 {
+		if err := f.Chmod(mode); err != nil {
+			f.Close()
+			return err
+		}
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()

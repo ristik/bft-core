@@ -4684,6 +4684,75 @@ class PosSample(unittest.TestCase):
         for name,selector in pos_sample.SELECTORS.items():
             self.assertEqual(subprocess.run([cast,'sig',name+'()'],text=True,capture_output=True,check=True).stdout.strip(),selector,name)
 
+class CheckpointPublication(unittest.TestCase):
+    genesis = '0x' + 'ab' * 32
+
+    def stage(self, release, revision4=True, bad_protocol=False):
+        utb = {'genesis_id': self.genesis}
+        files = {'utb-genesis.id': self.genesis + '\n', 'trust-base.json': '{}',
+                 'full-shard-conf.json': '{}', 'genesis.json': '{}'}
+        protocol = None
+        if revision4:
+            profile = utb_protocol.PROFILES[utb_protocol.SUCCESSOR_DERIVATION]
+            protocol, manifest = utb_manifest(4, 4, self.genesis, profile)
+            utb.update(protocol_revision=4, protocol_config_id=protocol)
+            if bad_protocol:
+                manifest['derived']['utbGenesisEntryId'] = '0x' + 'ef' * 32
+            files[utb_protocol.MANIFEST] = json.dumps(manifest)
+        files['manifest.json'] = json.dumps({'utb': utb})
+        sums = ''.join(f'{hashlib.sha256(data.encode()).hexdigest()}  {name}\n' for name, data in files.items())
+        for name, data in files.items():
+            (release / name).write_text(data)
+        (release / 'SHA256SUMS').write_text(sums)
+        return hashlib.sha256(sums.encode()).hexdigest(), protocol
+
+    def args(self, release, digest):
+        return ['--release', str(release), '--release-sha256', digest, '--archive', 'full archive',
+                '--eth-rpc', 'http://localhost:8545', '--datadir', 'execution', '--max-checkpoint-bytes', '4096']
+
+    def test_revision4_watch_uses_the_release_pins_and_served_catalog(self):
+        import publish_checkpoints
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp)
+            digest, protocol = self.stage(release)
+            with patch.object(publish_checkpoints.os, 'execvp') as launch:
+                publish_checkpoints.main(self.args(release, digest) + ['--utb-bundle', 'signed history', '--watch'])
+            launch.assert_called_once_with('nice', [
+                'nice', '-n', '10', 'ubft', 'seed', 'publish',
+                '--utb-genesis-id', self.genesis, '--utb-protocol-config-id', protocol, '--utb-bundle', 'signed history',
+                '--trust-base', str(release / 'trust-base.json'), '--full-shard-conf', str(release / 'full-shard-conf.json'),
+                '--chain', str(release / 'genesis.json'), '--archive', 'full archive', '--eth-rpc', 'http://localhost:8545',
+                '--datadir', 'execution', '--ureth', 'unicity-reth', '--out', str(release / 'checkpoints'),
+                '--max-checkpoint-bytes', '4096', '--watch',
+            ])
+
+    def test_legacy_defaults_to_one_attempt_with_a_read_only_history_url(self):
+        import publish_checkpoints
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp)
+            digest, _ = self.stage(release, revision4=False)
+            with patch.object(publish_checkpoints.os, 'execvp') as launch:
+                publish_checkpoints.main(self.args(release, digest) + ['--bundle-url', 'http://localhost:8011'])
+            command = launch.call_args.args[1]
+            self.assertNotIn('--watch', command)
+            self.assertNotIn('--utb-protocol-config-id', command)
+            self.assertEqual(command[command.index('--bundle-url') + 1], 'http://localhost:8011')
+
+    def test_bad_release_digest_config_or_tuple_never_launches(self):
+        import publish_checkpoints
+        for invalid in ('SHA256SUMS', 'genesis.json', utb_protocol.MANIFEST):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                release = Path(tmp)
+                digest, _ = self.stage(release, bad_protocol=invalid == utb_protocol.MANIFEST)
+                if invalid != utb_protocol.MANIFEST:
+                    with (release / invalid).open('a') as file:
+                        file.write('\n')
+                with patch.object(publish_checkpoints.os, 'execvp') as launch, patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+                    publish_checkpoints.main(self.args(release, digest) + ['--bundle-url', 'http://localhost:8011'])
+                launch.assert_not_called()
+                self.assertFalse((release / 'checkpoints').exists())
+
+
 class StagingKnobs(unittest.TestCase):
     """The staging generation's settings as generator options (2026-11-12 dev generation workarounds): the faucet's payout, genesis balance, daily cap and
     per-IP limit; the faucet/edge subnets and their trusted proxies; the public routes (public_routes.py)."""
@@ -4969,6 +5038,10 @@ class StagingKnobs(unittest.TestCase):
             self.assertIn('proxy_pass http://127.0.0.1:8545/;',routes); self.assertIn('proxy_pass http://127.0.0.1:8088/;',routes)
             self.assertIn('alias /var/www/pos-staging/demo/;',routes)
             self.assertIn('alias /var/www/pos-staging/release/;\n    autoindex off;\n    disable_symlinks on;',routes)
+            self.assertIn('location = /release/checkpoints/index.json {\n'
+                          '        alias /var/www/pos-staging/release/checkpoints/index.json;\n'
+                          '        etag off;\n        if_modified_since off;\n        add_header Cache-Control "no-cache" always;', routes)
+            self.assertIn('location ~ ^/release/checkpoints/(?:[^/]+/)*[.] { return 404; }', routes)
             self.assertNotIn('lockproof',routes+zones); self.assertNotIn('/bridge/',routes); self.assertFalse((gen/'public/bridge').exists())
             self.assertEqual(routes.count('{'),routes.count('}'))
             # a wallet page's parallel burst (2026-11-26): /rpc 32 open and burst 60, the other routes on the shared zones 16 and burst 60
