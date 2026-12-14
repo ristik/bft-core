@@ -2222,6 +2222,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if node.Health().Snapshot().CertifiedBase {
 		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
 			mux.HandleFunc("POST /api/v1/q3/bundle", installedCheckpointBundle(q3rt))
+			mux.HandleFunc("POST /api/v1/checkpoint-installed-trust", checkpointInstalledTrust(q3rt.ActiveEpoch, q3Trust.Verified().GetByEpoch))
 			mux.HandleFunc("POST /api/v1/q3/shard-conf", checkpointShardConfiguration(checkpointConf.Load, bindingSource.binding))
 			mux.HandleFunc("POST /api/v1/checkpoint-installed-conf", checkpointInstalledConfiguration(q3rt.ActiveEpoch,
 				func(epoch uint64) *types.PartitionDescriptionRecord {

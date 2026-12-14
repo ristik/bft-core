@@ -440,7 +440,7 @@ class CheckpointContainer(unittest.TestCase):
                  patch.object(validator, 'bootstrap'), patch.object(validator, 'rpc', return_value='0x3'), \
                  patch.object(validator, 'ureth_command', return_value=['ureth']), \
                  patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
-                 patch.object(validator, 'root_status', return_value={'signingStoreId': '3'*64}), \
+                 patch.object(validator, 'root_status', return_value={'follower': True, 'signingStoreId': '3'*64}), \
                  patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())), \
                  patch.object(validator, 'shard_command', side_effect=lambda n,p,k,checkpoint_voter=False:
                               ['voting-shard' if checkpoint_voter else 'follower-shard']), \
@@ -714,14 +714,24 @@ class CheckpointContainer(unittest.TestCase):
                 return accepted
 
             with patch.object(validator, 'checkpoint_scope', return_value=scope), \
-                 patch.object(validator, 'root_status', return_value={'activeEpoch': 3, 'follower': True}), \
+                 patch.object(validator, 'root_status', return_value={'activeEpoch': 2, 'follower': True}) as stalled_root, \
                  patch.object(validator, 'authority_status', side_effect=status), \
                  patch.object(validator, 'stamp_authority'), patch.object(validator, 'read', wraps=validator.read) as read, \
                  patch.object(validator, 'CONFIG', home/'validator.json'), patch.object(validator.time, 'sleep'):
                 (home/'validator.json').write_text('{"evmAuthority":{"socket":"existing"}}')
                 validator.link_authority(limit=5, refresh_offer=lambda: validator.refresh_checkpoint_offer({}))
                 read.assert_any_call(offer)
+                stalled_root.assert_not_called()
             self.assertEqual(reads, [None, {'rootEpoch': 3, 'shardEpoch': 3}])
+
+    def test_first_use_trust_comes_from_the_installed_checkpoint_shard(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(validator, 'rpc', side_effect=[{'epoch': 2}, {'epoch': 3}]) as rpc:
+            out = Path(work)/'trust.json'
+            self.assertFalse(validator.checkpoint_authority_trust(3, out))
+            self.assertFalse(out.exists())
+            self.assertTrue(validator.checkpoint_authority_trust(3, out))
+            self.assertEqual(validator.read(out), {'epoch': 3})
+            rpc.assert_called_with(validator.SHARD+'/api/v1/checkpoint-installed-trust', '', {'epoch': 3}, evm=False, timeout=5)
 
     def test_retired_checkpoint_restart_serves_safe_stop_with_a_fenced_root(self):
         with tempfile.TemporaryDirectory() as work:

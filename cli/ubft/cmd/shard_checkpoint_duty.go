@@ -163,3 +163,25 @@ func checkpointInstalledConfiguration(active func() uint64, configuration func(u
 		return conf, nil
 	})
 }
+
+// checkpointInstalledTrust reads the verified committee of an installed activation.
+// A first-use authority can adopt this scope while its provisional root is still catching up.
+func checkpointInstalledTrust(active func() uint64, trust func(context.Context, uint64) (*types.RootTrustBaseV1, error)) http.HandlerFunc {
+	return q3BodyEndpoint(func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var in q3EpochRequest
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, q3BadRequest{err}
+		}
+		if in.Epoch == 0 || in.Epoch > active() {
+			return nil, errCheckpointDuty
+		}
+		base, err := trust(ctx, in.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		if base == nil || base.Epoch != in.Epoch {
+			return nil, errCheckpointDuty
+		}
+		return base, nil
+	})
+}

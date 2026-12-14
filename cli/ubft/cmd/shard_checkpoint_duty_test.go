@@ -93,3 +93,19 @@ func TestCheckpointEnrollmentCanReadTheFirstInstalledAssignmentAfterLaterActivat
 	require.Error(t, post(5), "a mismatched configuration digest cannot be served")
 	require.Error(t, post(6), "a configuration cannot be served before its activation")
 }
+
+func TestCheckpointEnrollmentCanReadInstalledTrustWhileItsRootLags(t *testing.T) {
+	srv := httptest.NewServer(checkpointInstalledTrust(func() uint64 { return 3 },
+		func(_ context.Context, epoch uint64) (*types.RootTrustBaseV1, error) {
+			return &types.RootTrustBaseV1{Epoch: 3}, nil
+		}))
+	defer srv.Close()
+	var trust types.RootTrustBaseV1
+	post := func(epoch uint64) error {
+		return firstPost(t.Context(), []string{srv.URL}, "", q3EpochRequest{Epoch: epoch}, &trust)
+	}
+	require.NoError(t, post(3))
+	require.Equal(t, uint64(3), trust.Epoch)
+	require.Error(t, post(2), "refuse a trust base for a different epoch")
+	require.Error(t, post(4), "refuse an activation the shard has not installed")
+}

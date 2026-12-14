@@ -599,6 +599,14 @@ def read_initial_authority_scope():
     return scope
 
 
+def checkpoint_authority_trust(epoch, path):
+    trust = rpc(SHARD + '/api/v1/checkpoint-installed-trust', '', {'epoch': epoch}, evm=False, timeout=5)
+    if trust.get('epoch') != epoch:
+        return False
+    write(path, json.dumps(trust).encode())
+    return True
+
+
 def authority_process(a, pins):
     with lock('.authority.lock'):
         k, d, rec = authority_target()
@@ -638,9 +646,13 @@ def authority_process(a, pins):
         trust = RELEASE/'trust-base.json'
         if n['rootEpoch'] > 1:
             trust = d/'current-trust.json'
-            wait_for('the local root to verify the incumbent trust epoch',
-                     lambda: ubft('q3', 'trust-base', '--root-rpc', ROOT, '--epoch', n['rootEpoch'],
-                                  '--out', trust, output=True).returncode == 0, limit=300)
+            if checkpoint_start().exists():
+                wait_for('the checkpoint shard’s verified incumbent trust epoch',
+                         lambda: checkpoint_authority_trust(n['rootEpoch'], trust), limit=300)
+            else:
+                wait_for('the local root to verify the incumbent trust epoch',
+                         lambda: ubft('q3', 'trust-base', '--root-rpc', ROOT, '--epoch', n['rootEpoch'],
+                                      '--out', trust, output=True).returncode == 0, limit=300)
         # A lost process must never be recreated with the old enrollment.
         write(d/'lifetime', b'fail-stop\n')
         args = ['handoff-ubft', 'signing-authority', 'run', '--home', d, '--authority-id', node,
@@ -968,10 +980,7 @@ def checkpoint_initial_scope(network):
     scope = checkpoint_scope(network)
     if not scope or scope['tipRootEpoch'] != scope['rootEpoch'] or scope['inputShardEpoch'] != scope['shardEpoch']:
         return None
-    root = root_status()
-    if root and root['activeEpoch'] == scope['rootEpoch'] and root.get('follower'):
-        return {'rootEpoch': scope['rootEpoch'], 'shardEpoch': scope['shardEpoch'] + 1}
-    return None
+    return {'rootEpoch': scope['rootEpoch'], 'shardEpoch': scope['shardEpoch'] + 1}
 
 
 def refresh_checkpoint_offer(network):
@@ -1250,9 +1259,15 @@ def node(a, pins):
             scope = wait_for('the locally verified initial root and shard scope', initial_scope,
                              limit=3600 if checkpoint_voter else 300)
             if checkpoint_voter and not signing_id:
-                signing_id = (root_status() or {}).get('signingStoreId', '')
-                if not re.fullmatch(r'[0-9a-f]{64}', signing_id):
-                    raise ValueError('the first-use root has no bound signing store')
+                def first_use_store():
+                    status = root_status()
+                    if status and status.get('follower'):
+                        current = status.get('signingStoreId', '')
+                        if re.fullmatch(r'[0-9a-f]{64}', current):
+                            return current
+                    return None
+
+                signing_id = wait_for('the first-use follower’s bound signing store', first_use_store, limit=120)
                 write(HOME/'checkpoint-root-signing-id', signing_id.encode())
                 root_args += ['--retained-signing-store', signing_id]
             write(HOME/'authority-scope.json', json.dumps(scope).encode())
