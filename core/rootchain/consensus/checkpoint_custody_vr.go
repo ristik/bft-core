@@ -250,16 +250,19 @@ func (x *ConsensusManager) NoteOwnReadiness(r handoffview.Readiness) {
 	if x.voting == nil || !vrword.AreWords(r.IntentDigest, r.CandidateDigest) {
 		return
 	}
+	if done, _ := x.custodyStart("readiness"); done {
+		return
+	}
 	rec, ok, err := x.voting.journal.View([32]byte(r.IntentDigest), r.Slot)
 	if err != nil {
 		return
 	}
 	if !ok {
-		x.fault(fmt.Sprintf("a readiness of view %d of intent %x signed by this key was not released from this journal", r.Slot, r.IntentDigest[:8]))
+		_ = x.fault(fmt.Sprintf("a readiness of view %d of intent %x signed by this key was not released from this journal", r.Slot, r.IntentDigest[:8]))
 		return
 	}
 	if !bytes.Equal(rec.CandidateDigest[:], r.CandidateDigest) {
-		x.fault(fmt.Sprintf("a readiness of view %d of intent %x signed by this key names another candidate than the journal's", r.Slot, r.IntentDigest[:8]))
+		_ = x.fault(fmt.Sprintf("a readiness of view %d of intent %x signed by this key names another candidate than the journal's", r.Slot, r.IntentDigest[:8]))
 	}
 }
 

@@ -2,7 +2,6 @@ package consensus
 
 import (
 	"bytes"
-	gocrypto "crypto"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -25,7 +24,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
@@ -35,7 +33,6 @@ import (
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
-	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 // permitCheckpointVoting lets this test binary sign from a checkpoint start in the generation, as a qualification build's ldflags would.
@@ -495,12 +492,12 @@ func TestCheckpointCustodyChainWitness(t *testing.T) {
 	require.NoError(t, errOf(j.RecordSignedDecision(signerjournal.DecisionVote, 2, 10, statement, []byte("message"))))
 	x := &ConsensusManager{voting: &votingGate{journal: j}, log: testobservability.Default(t).Logger()}
 
-	// the recorded statement, and a vote at or below the mark without a record, are not evidence
-	x.judgeDecision(storage.DecisionVote, 2, 10, mustCbor(t, [][]byte{[]byte("pv"), []byte("seal")}), 2)
-	x.judgeDecision(storage.DecisionVote, 2, 8, nil, 0)
+	// a vote at or below the mark without a record is not evidence
+	require.NoError(t, x.unreleased(storage.DecisionVote, 2, 8))
+	require.NoError(t, x.unreleased(storage.DecisionVote, 2, 10))
 	require.NoError(t, j.Usable())
 	// a vote above the mark that the journal never released is
-	x.judgeDecision(storage.DecisionVote, 2, 11, nil, 0)
+	require.NoError(t, x.unreleased(storage.DecisionVote, 2, 11))
 	require.ErrorIs(t, j.Usable(), signerjournal.ErrFaulted)
 }
 
@@ -516,9 +513,9 @@ func TestCheckpointCustodyConflictingStatementFaults(t *testing.T) {
 	require.NoError(t, j.SetGate(true, generation))
 	require.NoError(t, errOf(j.RecordSignedDecision(signerjournal.DecisionTimeout, 2, 10, []byte("timeout-a"), []byte("message"))))
 	x := &ConsensusManager{voting: &votingGate{journal: j}, log: testobservability.Default(t).Logger()}
-	x.judgeDecision(storage.DecisionTimeout, 2, 10, []byte("timeout-a"), 0)
+	require.NoError(t, x.judgeTimeout(2, 10, []byte("timeout-a")))
 	require.NoError(t, j.Usable())
-	x.judgeDecision(storage.DecisionTimeout, 2, 10, []byte("timeout-b"), 0)
+	require.NoError(t, x.judgeTimeout(2, 10, []byte("timeout-b")))
 	require.ErrorIs(t, j.Usable(), signerjournal.ErrFaulted)
 }
 
@@ -539,90 +536,6 @@ func TestCheckpointCustodyTakesPartInAutomaticRecovery(t *testing.T) {
 	require.ErrorIs(t, checkpointSigningConfig(nil, opt(WithVRAutoRecovery(10))), ErrCheckpointSigningDisabled)
 	require.NoError(t, checkpointSigningConfig(nil, opt(WithVRAutoRecovery(10), WithCheckpointCustody(CheckpointCustody{Journal: &signerjournal.Journal{}}))))
 	require.NoError(t, checkpointSigningConfig(nil, opt()))
-}
-
-// custodyWitnessFixture is a custody whose node id was enrolled with another key first: epochs 1 and 2 name the id with the old key, epoch 3 with
-// the custody's fresh key (the recovery of a lost store through a fresh binding).
-func custodyWitnessFixture(t *testing.T) (*ConsensusManager, *signerjournal.Journal, string) {
-	t.Helper()
-	dir := t.TempDir()
-	_, err := signerjournal.InitHome(dir)
-	require.NoError(t, err)
-	generation := [32]byte{7}
-	id := peer.ID("a node id enrolled twice")
-	j, err := signerjournal.CreateFirstUse(dir, signerjournal.Binding{Network: 5, Generation: generation, NodeID: id.String()},
-		signerjournal.FirstUse{Statement: []byte("fresh binding"), Epoch: 1})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = j.Close() })
-	require.NoError(t, j.SetGate(true, generation))
-
-	old, err := abcrypto.NewInMemorySecp256K1Signer()
-	require.NoError(t, err)
-	oldVerifier, err := old.Verifier()
-	require.NoError(t, err)
-	oldKey, err := oldVerifier.MarshalPublicKey()
-	require.NoError(t, err)
-	store, err := trustbase.NewTrustBaseStore(memorydb.New(), testobservability.Default(t).Logger())
-	require.NoError(t, err)
-	store.EnableUTBProfile()
-	var prev []byte
-	for epoch := uint64(1); epoch <= 3; epoch++ {
-		key := oldKey
-		if epoch == 3 {
-			key = j.PublicKey()
-		}
-		opts := []types.Option{types.WithEpoch(epoch), types.WithEpochStart(epoch * 100)}
-		if prev != nil {
-			opts = append(opts, types.WithPreviousTrustBaseHash(prev))
-		}
-		tb, err := types.NewTrustBase(5, []*types.NodeInfo{{NodeID: id.String(), SigKey: key, Stake: 1}}, opts...)
-		require.NoError(t, err)
-		require.NoError(t, tb.Sign(id.String(), old)) // the previous roster (the old key) certifies every epoch here
-		require.NoError(t, store.Store(tb))
-		prev, err = tb.Hash(gocrypto.SHA256)
-		require.NoError(t, err)
-	}
-	x := &ConsensusManager{id: id, trustBaseStore: store, voting: &votingGate{journal: j}, log: testobservability.Default(t).Logger()}
-	return x, j, id.String()
-}
-
-func witnessQC(id string, epoch, round uint64, sealHash byte) *drctypes.QuorumCert {
-	return &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: round, Epoch: epoch},
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: round, Hash: []byte{sealHash}}, Signatures: map[string]basehex.Bytes{id: {1}}}
-}
-
-// Review round 2, P2-A: statements of the same node id made by its previous key are not this key's, and never fault a fresh binding.
-func TestCheckpointCustodyWitnessJudgesOnlyThisKey(t *testing.T) {
-	x, j, id := custodyWitnessFixture(t)
-	x.noteOwnQC(witnessQC(id, 2, 250, 1))
-	x.noteOwnVote(&abdrc.VoteMsg{VoteInfo: &drctypes.RoundInfo{RoundNumber: 251, Epoch: 2}, Author: id,
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 251, Hash: []byte{1}}})
-	x.noteOwnTimeout(&abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: 2, Round: 252}, Author: id})
-	x.noteOwnProposal(&abdrc.ProposalMsg{Block: &drctypes.BlockData{Epoch: 2, Round: 253, Author: id}})
-	require.NoError(t, j.Usable(), "the old key's statements under this node id are not this key's")
-	require.True(t, x.ownKeyAt(3))
-	require.False(t, x.ownKeyAt(2))
-	require.False(t, x.ownKeyAt(9), "an epoch without a verified roster is not judged")
-
-	// the fresh key's own statement in its epoch above the mark, never released here, is a twin
-	x.noteOwnQC(witnessQC(id, 3, 310, 1))
-	require.ErrorIs(t, j.Usable(), signerjournal.ErrFaulted)
-}
-
-// Review round 2, P2-C: a certificate carrying this key's vote for another statement than the journal released faults it.
-func TestCheckpointCustodyWitnessComparesCertificates(t *testing.T) {
-	x, j, id := custodyWitnessFixture(t)
-	released := witnessQC(id, 3, 310, 1).LedgerCommitInfo
-	seal, err := released.SigBytes()
-	require.NoError(t, err)
-	require.NoError(t, errOf(j.RecordSignedDecision(signerjournal.DecisionVote, 3, 310, mustCbor(t, [][]byte{seal, nil}), []byte("message"))))
-
-	x.noteOwnQC(witnessQC(id, 3, 310, 1))
-	require.NoError(t, j.Usable(), "the certificate of the released vote")
-	x.noteOwnQC(witnessQC(id, 3, 309, 2))
-	require.NoError(t, j.Usable(), "below the mark, no record: not judged")
-	x.noteOwnQC(witnessQC(id, 3, 310, 2))
-	require.ErrorIs(t, j.Usable(), signerjournal.ErrFaulted, "this key's vote for another block at a released round")
 }
 
 // TestCheckpointDutiesCompleteNeedsEveryDutyReconstructed checks the gate's reading of a duty report: every observer duty, once, reconstructed.

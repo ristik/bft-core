@@ -376,6 +376,13 @@ jobs:
           go test "${packages[@]}" -race -json -count=1 -timeout 15m \
             -skip '^(TestTwoStagesOfLargerStaleSets|TestTwoStageAllowanceOverEveryOrderAndPhase)$' \
             2>&1 | tee test-log.json
+      - name: Test signer custody faults the journal could not record (custodyfaults build tag)
+        if: needs.changes.outputs.go == 'true'
+        run: |
+          # the fault-write injector exists only behind the tag, so production builds cannot set it; vet and run what uses it
+          go vet -tags custodyfaults ./core/rootchain/signerjournal ./core/rootchain/consensus
+          go test -tags custodyfaults -race -count=1 -timeout 10m ./core/rootchain/consensus \
+            -run '^(TestAnUnrecordedCustodyFaultIsRecordedByTheNextJudgment|TestAPendingCustodyFaultSurvivesAnInProcessSwitch|TestOverlappingRetriesOfAPendingCustodyFaultThenACleanBackfill)$'
       - name: Test checkpoint voting across a VR switch
         if: needs.changes.outputs.go == 'true'
         env:

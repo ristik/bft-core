@@ -26,12 +26,20 @@ restore of the host from any of these. Such a copy is a second holder of the key
 catches it is the chain:
 
 - before its first signature, a starting root judges every certificate and block it holds; and
-- while it runs, it judges every verified vote, timeout, certificate, proposal and readiness of its key in an epoch whose roster names the key.
+- while it runs, it judges every verified vote, timeout, certificate, proposal and readiness of its key in an epoch whose roster names the key,
+  including the certificates a recovery jump installs and those of the rounds the jump passes over, which its reconstruction verifies
+  before the voting gate can open.
 
 A statement of the key that its journal never released, above the journal's marks, or a different statement where the journal released one,
 latches the journal's fault: the root signs nothing more, permanently. In the automated restore drill (a copy started after the original signed
 on) the copy faulted within two seconds, before it released any conflicting statement. A copy whose original stopped signing long ago and
 whose signatures appear in no certificate the copy sees is not detected; it then signs as the only instance of the key.
+
+A statement counts as the key's only where the key's own signature in the message or certificate verifies; an entry under the node id that
+does not verify proves nothing. A judgment that cannot finish (the journal cannot be read, or the fault cannot be written) holds what carried
+the evidence: the recovery state is not installed, the reconstruction stays owed, and a starting root stops. A conflict whose fault cannot be
+written still closes the running root at once, and it logs `recording the signer journal's fault failed` with the cause. Treat that root as
+faulted: do not restart it, because a restarted root may not meet the evidence again. Take the lost-store path.
 
 ## Operator rules
 

@@ -135,8 +135,11 @@ func readProgressPoint(ctx context.Context, rpc ethExecution, n uint64, entry ma
 // The upper bound, when known, belongs to the seal's root epoch. The
 // certified shard input may precede that epoch during handoff recertification.
 func progressSealInEpoch(seal *types.UnicitySeal, entry, next *types.RootTrustBaseV2) bool {
-	return seal.NetworkID == entry.NetworkID && seal.RootChainRoundNumber >= entry.EpochStart &&
-		(next == nil || seal.RootChainRoundNumber < next.EpochStart)
+	var end uint64
+	if next != nil {
+		end = next.EpochStart
+	}
+	return sealInEpoch(seal, entry.NetworkID, entry.EpochStart, end)
 }
 
 func (r *validatorProgressReport) readExecution(ctx context.Context, rpc ethExecution, entries []*types.RootTrustBaseV2, partition types.PartitionID, configs map[[32]byte][]string) error {

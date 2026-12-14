@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -118,6 +119,9 @@ func CheckpointVotingPermitted(generation [32]byte) bool {
 
 // votingGate decides, for one checkpoint-started root, whether it may sign now.
 type votingGate struct {
+	// readFault holds, in tests only, a function that fails the journal reads of one judgment path (custodyRead). The holder is shared by the
+	// gate's copies (checkpointVotingAt)
+	readFault *atomic.Pointer[func(site string) error]
 	journal   *signerjournal.Journal
 	binding   signerjournal.Binding
 	trust     *trustbase.TrustBaseStore
@@ -723,7 +727,7 @@ func checkpointCustodyOf(c CheckpointCustody, nodeID string, network types.Netwo
 		return nil, nil, nil, errors.New("signer custody needs the root store's safety records")
 	}
 	gate := &votingGate{journal: c.Journal, binding: binding, trust: trust, installed: installed, committed: committed, highQC: highQC,
-		anchor: root.ReadEpochAnchorSafety, duties: c.Duties}
+		anchor: root.ReadEpochAnchorSafety, duties: c.Duties, readFault: &atomic.Pointer[func(string) error]{}}
 	signer := &custodySigner{journal: c.Journal, admit: func() (uint64, error) {
 		epoch := installed()
 		return epoch, gate.admitSigning(epoch)
@@ -827,13 +831,62 @@ func FirstUseEpoch(utb *utbstore.Store, key []byte) (uint64, error) {
 	return tip.Epoch, nil
 }
 
-// fault latches the journal's fault: another instance holds the key, or the journal was restored. This instance signs nothing more.
-func (x *ConsensusManager) fault(cause string) {
+// errCustodyIncomplete is a judgment of this key's statements that did not finish: the journal could not be read, or a confirmed conflict could
+// not be recorded. It is never a completed check. The work that carried the statements (an install, a staged reconstruction, a message) is held
+// and comes back, and a conflict that could not be recorded has already closed this instance's signing (signerjournal.Journal.Fault).
+var errCustodyIncomplete = errors.New("the signer custody judgment did not complete")
+
+// custodyRead is the start of every judgment's reading of the journal: site names the path, so that a test can fail one path's reads. It is nil
+// in production.
+func (g *votingGate) custodyRead(site string) error {
+	if g.readFault == nil {
+		return nil
+	}
+	if f := g.readFault.Load(); f != nil {
+		return (*f)(site)
+	}
+	return nil
+}
+
+// incomplete wraps a failure that left a judgment unfinished.
+func incomplete(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", errCustodyIncomplete, fmt.Sprintf(format, args...))
+}
+
+// fault latches the journal's fault: another instance holds the key, or the journal was restored. This instance signs nothing more. A fault the
+// journal could not record still closes this instance's signing and stays pending in the journal (signerjournal.Journal.Fault): the judgment
+// is incomplete (the caller holds the work that carried the evidence), and every later judgment writes the pending fault first (custodyStart).
+func (x *ConsensusManager) fault(cause string) error {
+	if err := x.voting.custodyRead("fault"); err != nil {
+		return incomplete("the fault %q: %v", cause, err)
+	}
 	if err := x.voting.journal.Fault(cause); err != nil {
-		x.log.Error("latching the signer journal's fault failed", logger.Error(err))
-		return
+		x.log.Error("recording the signer journal's fault failed: this instance signs nothing, and the next custody judgment records the fault again",
+			"cause", cause, logger.Error(err))
+		return incomplete("the fault %q was not recorded: %v", cause, err)
 	}
 	x.log.Error("signer custody faulted: this root signs nothing more", "cause", cause)
+	return nil
+}
+
+// custodyStart begins a judgment of the path site. A fault an earlier judgment confirmed but the journal could not record is written first
+// (signerjournal.Journal.RetryFault): done is then true, and err is nil once the fault is durable (a faulted journal has nothing more to judge)
+// or the incomplete judgment if it is still not. The judgment's own reads cannot do this: the journal refuses them while its fault is pending.
+func (x *ConsensusManager) custodyStart(site string) (done bool, err error) {
+	if err := x.voting.custodyRead(site); err != nil {
+		return true, incomplete("%v", err)
+	}
+	pending, err := x.voting.journal.RetryFault()
+	if !pending {
+		return false, nil
+	}
+	if err != nil {
+		x.log.Error("recording the signer journal's pending fault failed: this instance signs nothing, and the next custody judgment retries",
+			logger.Error(err))
+		return true, incomplete("the pending fault was not recorded: %v", err)
+	}
+	x.log.Error("signer custody faulted: the pending fault is recorded, this root signs nothing more")
+	return true, nil
 }
 
 // recordsDecisions reports whether the epoch's signing records every decision of the kind (a scheme 2 timeout; a vote of a scheme 2 or UTB
@@ -849,177 +902,291 @@ func (x *ConsensusManager) recordsDecisions(kind storage.DecisionKind, epoch uin
 // ownKeyAt reports whether a statement of this root's node id in the epoch is a statement of the custody's key: the epoch's verified roster
 // names the node id with exactly the journal's key. A node id re-enrolled with a fresh key (the recovery of a lost store) sees verified
 // statements of its old key under the same id; those are not this key's and are never judged. A first-use journal judges nothing at or
-// below the epoch it was admitted at: no instance of a newly generated key signed there.
-func (x *ConsensusManager) ownKeyAt(epoch uint64) bool {
+// below the epoch it was admitted at: no instance of a newly generated key signed there. An epoch without a verified roster is not judged.
+func (x *ConsensusManager) ownKeyAt(epoch uint64) (bool, error) {
 	tb, err := x.trustBaseStore.GetByEpoch(epoch)
 	if err != nil || tb == nil {
-		return false
+		return false, nil
 	}
 	h, err := x.voting.journal.Header()
-	if err != nil || h.Mode == signerjournal.ModeFirstUse && epoch <= h.AdmittedEpoch {
-		return false
+	if err != nil {
+		return false, incomplete("the journal header: %v", err)
+	}
+	if h.Mode == signerjournal.ModeFirstUse && epoch <= h.AdmittedEpoch {
+		return false, nil
 	}
 	key := x.voting.journal.PublicKey()
 	for _, n := range tb.GetRootNodes() {
 		if n != nil && n.NodeID == x.id.String() {
-			return bytes.Equal(n.SigKey, key)
+			return bytes.Equal(n.SigKey, key), nil
 		}
 	}
-	return false
+	return false, nil
 }
 
-// judgeDecision compares a verified decision signed by this root's key with the journal: a statement that differs from the recorded one, or
-// a decision above the epoch's mark that the journal never released, latches the fault. A decision at or below the mark without a record is
-// not judged (the record may predate the history the journal holds).
-func (x *ConsensusManager) judgeDecision(kind storage.DecisionKind, epoch, round uint64, statement []byte, prefix int) {
-	recorded, _, err := x.voting.journal.SignedDecision(signerjournal.DecisionKind(kind), epoch, round)
+// unreleased judges a statement of this key at a slot the journal holds no decision for. Above the epoch's mark it was made by another instance
+// (the journal records every decision, and raises the mark with it, before the signature leaves), and latches the fault. At or below the mark
+// it is not judged: the record may predate the history the journal holds. Neither is an epoch before the journal's admission: the key signed
+// there in its previous home, and the transfer carried the marks of its own epoch only (a decision it did carry is compared all the same).
+func (x *ConsensusManager) unreleased(kind storage.DecisionKind, epoch, round uint64) error {
+	h, err := x.voting.journal.Header()
 	if err != nil {
-		return
+		return incomplete("the journal header: %v", err)
+	}
+	if epoch < h.AdmittedEpoch {
+		return nil
+	}
+	m, err := x.voting.journal.Marks(epoch)
+	if err != nil {
+		return incomplete("the marks of epoch %d: %v", epoch, err)
+	}
+	if round <= m.Voted {
+		return nil
+	}
+	return x.fault(fmt.Sprintf("a decision of kind %d at epoch %d round %d signed by this key, above its mark %d, was not released from this journal", kind, epoch, round, m.Voted))
+}
+
+// judgeTimeout compares a verified timeout of this root's key with the journal: another statement than the recorded one, or an unreleased one
+// above the mark, latches the fault.
+func (x *ConsensusManager) judgeTimeout(epoch, round uint64, statement []byte) error {
+	recorded, _, err := x.voting.journal.SignedDecision(signerjournal.DecisionTimeout, epoch, round)
+	if err != nil {
+		return incomplete("the timeout decision of epoch %d round %d: %v", epoch, round, err)
 	}
 	if recorded == nil {
-		m, err := x.voting.journal.Marks(epoch)
-		if err != nil || round <= m.Voted {
-			return
-		}
-		x.fault(fmt.Sprintf("a decision of kind %d at epoch %d round %d signed by this key, above its mark %d, was not released from this journal", kind, epoch, round, m.Voted))
-		return
+		return x.unreleased(storage.DecisionTimeout, epoch, round)
 	}
-	if statement == nil {
-		return
+	if statement != nil && !bytes.Equal(recorded, statement) {
+		return x.fault(fmt.Sprintf("a decision of kind %d at epoch %d round %d signed by this key differs from the one this journal released", storage.DecisionTimeout, epoch, round))
 	}
-	if !sameStatement(recorded, statement, prefix) {
-		x.fault(fmt.Sprintf("a decision of kind %d at epoch %d round %d signed by this key differs from the one this journal released", kind, epoch, round))
-	}
+	return nil
 }
 
-// sameStatement compares two statements; prefix > 0 compares only the first prefix parts of CBOR-encoded statement lists (a vote's statement
-// has the endorsed entry as a third part, which the vote message does not carry in comparable form).
-func sameStatement(a, b []byte, prefix int) bool {
-	if prefix == 0 {
-		return bytes.Equal(a, b)
+// judgeVote compares the statement of a vote this root's key verifiably made with the journal. theirs is the statement this key's own
+// signatures authenticate (attestedStatement for a certificate, messageStatement for a vote message), compared part by part with the recorded
+// one, as the signing-continuity cross-check compares a retained one: an endorsement the evidence does not attest is not compared.
+func (x *ConsensusManager) judgeVote(cfg votesig.Config, epoch, round uint64, theirs voteStatement) error {
+	recorded, _, err := x.voting.journal.SignedDecision(signerjournal.DecisionVote, epoch, round)
+	if err != nil {
+		return incomplete("the vote decision of epoch %d round %d: %v", epoch, round, err)
 	}
-	var pa, pb [][]byte
-	if types.Cbor.Unmarshal(a, &pa) != nil || types.Cbor.Unmarshal(b, &pb) != nil || len(pa) < prefix || len(pb) < prefix {
-		return false
+	if recorded == nil {
+		return x.unreleased(storage.DecisionVote, epoch, round)
 	}
-	for i := 0; i < prefix; i++ {
-		if !bytes.Equal(pa[i], pb[i]) {
-			return false
-		}
+	ours, err := recordedVoteStatement(cfg, recorded)
+	if err != nil {
+		return x.fault(fmt.Sprintf("the vote this journal recorded at epoch %d round %d cannot be read: %v", epoch, round, err))
 	}
-	return true
+	if part := ours.differs(theirs); part != "" {
+		return x.fault(fmt.Sprintf("a decision of kind %d at epoch %d round %d signed by this key differs from the one this journal released (%s differs)",
+			storage.DecisionVote, epoch, round, part))
+	}
+	return nil
+}
+
+// judgedVoteConfig is the signing configuration of the epoch when a vote of this key in it is judged: the roster names this key, and the
+// epoch's signing records every vote.
+func (x *ConsensusManager) judgedVoteConfig(epoch uint64) (votesig.Config, bool, error) {
+	own, err := x.ownKeyAt(epoch)
+	if err != nil || !own {
+		return votesig.Config{}, false, err
+	}
+	cfg, ok := x.recordsDecisions(storage.DecisionVote, epoch)
+	return cfg, ok, nil
 }
 
 // noteOwnVote judges a verified vote by this root's key against the journal.
-func (x *ConsensusManager) noteOwnVote(vote *abdrc.VoteMsg) {
+func (x *ConsensusManager) noteOwnVote(vote *abdrc.VoteMsg) error {
 	if x.voting == nil || vote == nil || vote.VoteInfo == nil || vote.Author != x.id.String() {
-		return
+		return nil
 	}
-	x.judgeVote(vote.VoteInfo, vote.LedgerCommitInfo)
-}
-
-// judgeVote judges a verified vote statement of this root's key, from a vote message or a certificate that carries it.
-func (x *ConsensusManager) judgeVote(info *drctypes.RoundInfo, commit *types.UnicitySeal) {
-	if !x.ownKeyAt(info.Epoch) {
-		return
+	if done, err := x.custodyStart("live"); done {
+		return err
 	}
-	cfg, ok := x.recordsDecisions(storage.DecisionVote, info.Epoch)
-	if !ok {
-		return
+	cfg, judged, err := x.judgedVoteConfig(vote.VoteInfo.Epoch)
+	if err != nil || !judged {
+		return err
 	}
-	// the recorded statement is [prevote, seal, entry] (domain-bound) or [seal, entry] (a UTB epoch of the first scheme): the parts before
-	// the endorsed entry are compared
-	var statement []byte
-	prefix := 2
-	if cfg.Scheme == votesig.SchemeDomainBound {
-		pv, seal, _, err := drctypes.DomainBoundStatement(cfg, info, commit, false)
-		if err == nil {
-			statement, _ = types.Cbor.Marshal([][]byte{pv, seal})
-		}
-	} else if commit != nil {
-		if seal, err := commit.SigBytes(); err == nil {
-			statement, _ = types.Cbor.Marshal([][]byte{seal})
-			prefix = 1
-		}
+	theirs, err := messageStatement(cfg, vote, x.id.String())
+	if err != nil {
+		return nil // a verified message this rule cannot read as this key's vote of its epoch's scheme says nothing about the journal
 	}
-	x.judgeDecision(storage.DecisionVote, info.Epoch, info.RoundNumber, statement, prefix)
+	return x.judgeVote(cfg, vote.VoteInfo.Epoch, vote.VoteInfo.RoundNumber, theirs)
 }
 
 // noteOwnTimeout judges a verified timeout by this root's key against the journal.
-func (x *ConsensusManager) noteOwnTimeout(tmo *abdrc.TimeoutMsg) {
+func (x *ConsensusManager) noteOwnTimeout(tmo *abdrc.TimeoutMsg) error {
 	if x.voting == nil || tmo == nil || tmo.Timeout == nil || tmo.Author != x.id.String() {
-		return
+		return nil
 	}
-	if !x.ownKeyAt(tmo.Timeout.Epoch) {
-		return
+	if done, err := x.custodyStart("live"); done {
+		return err
+	}
+	if own, err := x.ownKeyAt(tmo.Timeout.Epoch); err != nil || !own {
+		return err
 	}
 	cfg, ok := x.recordsDecisions(storage.DecisionTimeout, tmo.Timeout.Epoch)
 	if !ok {
-		return
+		return nil
 	}
 	statement, err := tmo.Preimage(cfg)
 	if err != nil {
 		statement = nil
 	}
-	x.judgeDecision(storage.DecisionTimeout, tmo.Timeout.Epoch, tmo.GetRound(), statement, 0)
+	return x.judgeTimeout(tmo.Timeout.Epoch, tmo.GetRound(), statement)
 }
 
 // noteOwnQC judges the vote of this root's key that a verified certificate carries, as a vote message is judged: one for another statement
 // than the journal released, or one above the epoch's mark that the journal never released, was made by another instance of the key (the
-// home was restored from a copy, or the key is held twice). Votes go to one leader only, so certificates are the main view of a twin.
-func (x *ConsensusManager) noteOwnQC(qc *drctypes.QuorumCert) {
-	if x.voting == nil || qc == nil || qc.VoteInfo == nil {
-		return
+// home was restored from a copy, or the key is held twice). Votes go to one leader only, so certificates are the main view of a twin. The
+// statement is the one this key's own signatures in the certificate authenticate: an entry under this node id that does not verify, in a
+// legacy certificate that holds without it, is no statement of this key, and an endorsement the certificate does not carry for this key is not
+// compared.
+func (x *ConsensusManager) noteOwnQC(qc *drctypes.QuorumCert) error {
+	if x.voting == nil || qc == nil || qc.VoteInfo == nil || !namesSigner(qc, x.id.String()) || qc.GetRound() == drctypes.GenesisRootRound {
+		return nil
 	}
-	if _, signed := qc.Signatures[x.id.String()]; !signed {
-		return
+	cfg, judged, err := x.judgedVoteConfig(qc.VoteInfo.Epoch)
+	if err != nil || !judged {
+		return err
 	}
-	x.judgeVote(qc.VoteInfo, qc.LedgerCommitInfo)
+	theirs, err := x.attestedStatement(cfg, qc, x.id.String())
+	if errors.Is(err, errNoStatementOfThisRoot) {
+		return nil
+	}
+	if err != nil {
+		return incomplete("this key's statement in the certificate of epoch %d round %d: %v", qc.VoteInfo.Epoch, qc.GetRound(), err)
+	}
+	return x.judgeVote(cfg, qc.VoteInfo.Epoch, qc.GetRound(), theirs)
+}
+
+// noteOwnLiveQC is noteOwnQC for a certificate a live message carries.
+func (x *ConsensusManager) noteOwnLiveQC(qc *drctypes.QuorumCert) error {
+	if x.voting == nil || qc == nil {
+		return nil
+	}
+	if done, err := x.custodyStart("live"); done {
+		return err
+	}
+	return x.noteOwnQC(qc)
+}
+
+// noteOwnTimeoutQCs judges the certificates a verified timeout carries: its own high QC, and the high QC of the previous round's timeout
+// certificate.
+func (x *ConsensusManager) noteOwnTimeoutQCs(t *drctypes.Timeout, last *drctypes.TimeoutCert) error {
+	if t != nil {
+		if err := x.noteOwnLiveQC(t.HighQc); err != nil {
+			return err
+		}
+	}
+	if last != nil && last.Timeout != nil {
+		return x.noteOwnLiveQC(last.Timeout.HighQc)
+	}
+	return nil
+}
+
+// noteOwnState judges the vote of this root's key that each certificate of a verified recovery state carries: the committed head's own, the
+// one its block carries and its commit certificate, and each pending block's. A recovery jump installs these without processing them as live
+// certificates, so without this a copy of a custody home that jumps over the rounds its original signed after the copy never sees those
+// votes, votes itself, and from then on judges nothing at or below its own new mark: which instance yields is left to which one the network
+// stops feeding first (cp-twin, 12-14). An incomplete judgment is returned: the state is not installed, and the recovery asks again.
+func (x *ConsensusManager) noteOwnState(rsp *abdrc.StateMsg) error {
+	if x.voting == nil || rsp == nil {
+		return nil
+	}
+	var qcs []*drctypes.QuorumCert
+	if h := rsp.CommittedHead; h != nil {
+		if h.Block != nil {
+			qcs = append(qcs, h.Block.Qc)
+		}
+		qcs = append(qcs, h.Qc, h.CommitQc)
+	}
+	for _, b := range rsp.Pending {
+		if b != nil {
+			qcs = append(qcs, b.Qc)
+		}
+	}
+	return x.noteOwnCarried("recovery", qcs)
+}
+
+// noteOwnCarried judges verified certificates that a recovery state or a reconstruction carried, possibly of epochs before the one installed.
+// A journal that already faulted durably is not judged again (a chunk of passed-over rounds would latch it once per certificate); one whose
+// fault was not recorded is, so that the evidence is recorded once it can be.
+func (x *ConsensusManager) noteOwnCarried(site string, qcs []*drctypes.QuorumCert) error {
+	if x.voting == nil {
+		return nil
+	}
+	for _, qc := range qcs {
+		if qc == nil || qc.VoteInfo == nil {
+			continue
+		}
+		if done, err := x.custodyStart(site); done {
+			return err
+		}
+		h, err := x.voting.journal.Header()
+		if err != nil {
+			return incomplete("the journal header: %v", err)
+		}
+		if h.State == signerjournal.StateFaulted {
+			return nil
+		}
+		if err := x.noteOwnQC(qc); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // noteOwnProposal judges a verified proposal by this root's key against the journal's proposal reservation: a slot above it, or another block
 // at it, was signed by another instance of the key.
-func (x *ConsensusManager) noteOwnProposal(p *abdrc.ProposalMsg) {
+func (x *ConsensusManager) noteOwnProposal(p *abdrc.ProposalMsg) error {
 	if x.voting == nil || p == nil || p.Block == nil || p.Block.Author != x.id.String() {
-		return
+		return nil
 	}
 	epoch, round := p.Block.Epoch, p.Block.Round
-	if !x.ownKeyAt(epoch) {
-		return
+	if done, err := x.custodyStart("live"); done {
+		return err
+	}
+	if own, err := x.ownKeyAt(epoch); err != nil || !own {
+		return err
 	}
 	r, err := x.voting.journal.ProposalReservation()
 	if err != nil {
-		return
+		return incomplete("the proposal reservation: %v", err)
 	}
 	if !r.Covers(epoch, round) {
-		x.fault(fmt.Sprintf("a proposal at epoch %d round %d signed by this key is above the journal's reservation (epoch %d round %d)", epoch, round, r.Epoch, r.Round))
-		return
+		return x.fault(fmt.Sprintf("a proposal at epoch %d round %d signed by this key is above the journal's reservation (epoch %d round %d)", epoch, round, r.Epoch, r.Round))
 	}
 	if r.Epoch == epoch && r.Round == round && r.Hash != ([32]byte{}) {
 		h, err := p.Block.Hash(gocrypto.SHA256)
 		if err == nil && !bytes.Equal(h, r.Hash[:]) {
-			x.fault(fmt.Sprintf("a proposal at epoch %d round %d signed by this key differs from the one the journal reserved", epoch, round))
+			return x.fault(fmt.Sprintf("a proposal at epoch %d round %d signed by this key differs from the one the journal reserved", epoch, round))
 		}
 	}
+	return nil
 }
 
 // custodySelfCheck judges, before the session's first signature, every statement of this key that the root's own retained, verified
 // certificates and blocks carry: a home restored from a copy after the original went on signing holds certificates of its votes above the
 // restored marks, and faults here instead of at the first new certificate. It does not wait for anything: on a stalled chain it judges what
-// the store holds and returns.
-func (x *ConsensusManager) custodySelfCheck() {
+// the store holds and returns. It judges as a carried certificate is judged (an epoch before the journal's admission compares only what the
+// journal retained); a check that did not complete stops the root, which may not sign past evidence it has not judged.
+func (x *ConsensusManager) custodySelfCheck() error {
 	if x.voting == nil {
-		return
+		return nil
 	}
 	store := x.blockStore()
 	if store == nil {
-		return
+		return nil
 	}
-	for _, qc := range store.RetainedQCs() {
-		x.noteOwnQC(qc)
+	if err := x.noteOwnCarried("startup", store.RetainedQCs()); err != nil {
+		return fmt.Errorf("signer custody self-check: %w", err)
 	}
 	root, err := store.Block(store.CommittedRound())
 	if err == nil && root != nil && root.BlockData != nil {
-		x.noteOwnProposal(&abdrc.ProposalMsg{Block: root.BlockData})
+		if err := x.noteOwnProposal(&abdrc.ProposalMsg{Block: root.BlockData}); err != nil {
+			return fmt.Errorf("signer custody self-check: %w", err)
+		}
 	}
+	return nil
 }

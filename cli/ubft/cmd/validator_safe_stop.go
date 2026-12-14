@@ -413,7 +413,7 @@ func httpStopSources(root, execution string, trust *stopTrust, p stopParticipant
 			return stopDeparture(ctx, trust, p.RootNodeID, hint)
 		},
 		successor: func(ctx context.Context) (*signedUCView, error) {
-			return findLastSignedUC(ctx, exec, root, "", 0, trust.Get)
+			return findLastSignedUC(ctx, exec, root, "", 0, trust.ForSeal)
 		},
 		shardConf: func(ctx context.Context, epoch uint64) (*types.PartitionDescriptionRecord, []byte, error) {
 			var conf types.PartitionDescriptionRecord
