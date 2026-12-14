@@ -201,8 +201,8 @@ func encodeAccounts(readers ...*recordingReader) ([]byte, error) {
 	return Witness{Accounts: accounts}.Encode()
 }
 
-// RPCBlockVisibility answers whether an execution client can serve proofs at a block yet: the block is in the client's chain and
-// eth_getProof can be asked for it. A client answers none for a block it has not imported yet, which is the ordinary case for the
+// RPCBlockVisibility answers whether an execution client exposes the block header. The proof read can still fail while the state is imported.
+// A client answers none for a block it has not imported yet, which is the ordinary case for the
 // certified EVM block of a shard (it reaches the client 3.7-8.6 s after its own timestamp, ristik/bft-core#1606), and null for one it
 // never had; both are "not visible", and the caller retries rather than calling the read a failed witness.
 func RPCBlockVisibility(client interface {
@@ -225,7 +225,14 @@ type RPCProofSource struct {
 		CallContext(ctx context.Context, result any, method string, args ...any) error
 	}
 	BlockHash [32]byte
+	// RetryMissingBlock keeps a background proof read pinned to the same block until it is queryable or the read's budget ends.
+	RetryMissingBlock bool
 }
+
+// ErrProofBlockUnavailable means eth_getProof reported the pinned block missing until the read ended.
+var ErrProofBlockUnavailable = errors.New("the certified EVM block is not yet available for proofs")
+
+const proofVisibilityPoll = 250 * time.Millisecond
 
 // diagnose reports what this read's own client says about the block the proof is pinned to and how far behind it is. A failed proof
 // read is either "not yet" (the certified block is not imported/executed here yet: it appears seconds later and a retry is right) or
@@ -323,11 +330,28 @@ func (s RPCProofSource) Proof(ctx context.Context, addr [20]byte, slots [][32]by
 	for i := range slots {
 		keys[i] = hexutil.Encode(slots[i][:])
 	}
-	var out rpcProof
 	ctx, cancel := context.WithTimeout(ctx, ClientDeadline)
 	defer cancel()
-	if err := s.Client.CallContext(ctx, &out, "eth_getProof", hexutil.Encode(addr[:]), keys, map[string]string{"blockHash": hexutil.Encode(s.BlockHash[:])}); err != nil {
-		return nil, nil, errors.Join(ErrBuild, err, errors.New(s.diagnose(ctx, addr, len(slots))))
+	address, at := hexutil.Encode(addr[:]), map[string]string{"blockHash": hexutil.Encode(s.BlockHash[:])}
+	var out rpcProof
+	for {
+		out = rpcProof{}
+		err := s.Client.CallContext(ctx, &out, "eth_getProof", address, keys, at)
+		if err == nil {
+			break
+		}
+		if !s.RetryMissingBlock || !missingBlock(err) {
+			return nil, nil, errors.Join(ErrBuild, err, errors.New(s.diagnose(ctx, addr, len(slots))))
+		}
+		timer := time.NewTimer(proofVisibilityPoll)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+		}
+		if ctx.Err() != nil {
+			return nil, nil, errors.Join(ErrBuild, ErrProofBlockUnavailable, err, ctx.Err(), errors.New(s.diagnose(ctx, addr, len(slots))))
+		}
 	}
 	if len(out.StorageProof) != len(slots) {
 		return nil, nil, fmt.Errorf("%w: %d storage proofs for %d slots (%s)", ErrBuild, len(out.StorageProof), len(slots), s.diagnose(ctx, addr, len(slots)))

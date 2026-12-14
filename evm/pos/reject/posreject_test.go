@@ -333,6 +333,23 @@ func TestAWitnessIsCollectedOnceTheCertifiedBlockIsVisible(t *testing.T) {
 	require.True(t, askedAfter.Load())
 }
 
+func TestRejectResultRetriesAProofAfterTheHeaderIsVisible(t *testing.T) {
+	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
+	rc := contextAt(r, 3, 0xb1)
+	client := evmstatetest.ProofRPC(t, r.Source, rc.Parent.BlockHash, 1)
+	service, err := New(Config{Pins: r.Pins, Proofs: RPCProofs(client), Visible: evmstate.RPCBlockVisibility(client),
+		Deployment: storage.PosDeployment{RootNetwork: 7, Deployment: assignment.Deployment{NetworkWord: r.Pins.NetworkWord, ChainID: [32]byte{31: 9},
+			Custody: r.Pins.Custody}}})
+	require.NoError(t, err)
+	prepare(service, rc)
+	ready, ok := service.Ready(rc)
+	require.True(t, ok, "one preparation must collect the witness at the same certified parent")
+	require.Equal(t, rc.Parent.BlockHash, ready.Control.Reject.EVMBlockHash)
+	facts, err := (evmstate.Authority{Pins: r.Pins}).VerifyReject(ready.Witness, r.StateRoot, r.ResultID)
+	require.NoError(t, err)
+	require.True(t, storage.RejectDue(facts))
+}
+
 // A block that never becomes visible within the budget is not a witness and not a verdict: nothing is cached, the wait is bounded, and the
 // next parent collects its own witness.
 func TestABlockThatNeverBecomesVisibleIsGivenUpAndRetriedAtALaterParent(t *testing.T) {

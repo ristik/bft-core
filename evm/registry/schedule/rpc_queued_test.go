@@ -15,10 +15,32 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 )
+
+func TestVRObserverRetriesTheCertifiedProofBeforeRecordingTheResult(t *testing.T) {
+	pins := vrstate.Pins{Registry: vrschema.ValidatorRegistry, RegistryCode: [32]byte{0x88}, NetworkWord: [32]byte{0x12}}
+	limits, err := (vrschema.CommitteeLimits{NMin: 4, NTarget: 4, NMax: 7}).Word()
+	require.NoError(t, err)
+	status, err := (vrschema.Status{KnownRootEpoch: 1}).Word()
+	require.NoError(t, err)
+	world := evmstatetest.NewWorld(t, evmstatetest.Contract{Addr: pins.Registry, CodeHash: pins.RegistryCode,
+		Storage: map[[32]byte][32]byte{
+			vrschema.VRSlot(vrschema.SlotNetwork): pins.NetworkWord, vrschema.VRSlot(vrschema.SlotCommitteeLimits): limits,
+			vrschema.VRSlot(vrschema.SlotStatus): status,
+		}})
+	block := CertifiedEVM{RootEpoch: 1, RootRound: 7, ParentRound: 6, BlockHash: [32]byte{0x39}, StateRoot: world.Root()}
+	client := evmstatetest.ProofRPC(t, world, block.BlockHash, 1)
+	observer := &Observer{Reader: RPC{Client: client, Pins: pins, RetryMissingProofBlock: true}, Outputs: NewOutputs()}
+	require.NoError(t, observer.Observe(t.Context(), block))
+	out, known := observer.Outputs.At(block.StateRoot)
+	require.True(t, known, "a successful proof establishes the empty output")
+	require.Nil(t, out)
+	require.Equal(t, block.RootRound, observer.lastRound)
+}
 
 // The production RPC.QueuedSchedules and RPC.HeaderNumber through an in-process Ethereum JSON-RPC server (astra r7/r8): every VR view read
 // carries the certified block's hash as the EIP-1898 selector, the queued ScheduleActivation changes (and only those) are decoded, and the
