@@ -53,7 +53,9 @@ import (
 type VRHandoffConfig struct {
 	Intents *vrschedule.Intents
 	Reader  vrschedule.Reader
-	EVM     types.PartitionShardID
+	// ObservationReader is the background reader for the durable observation queue. Nil uses Reader.
+	ObservationReader vrschedule.Reader
+	EVM               types.PartitionShardID
 	// Witness builds the Freeze v5 witness over VR at a certified EVM block (the frozen parent P) for result.
 	Witness         func(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error)
 	StandingWitness func(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word, ids []assignment.Identity) ([]byte, error)
@@ -200,10 +202,13 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 	if cfg.Log == nil {
 		cfg.Log = x.VRLogger()
 	}
+	if cfg.ObservationReader == nil {
+		cfg.ObservationReader = cfg.Reader
+	}
 	cfg.Intents.Config = x.VRProtocol().ProtocolConfig
 	leaderState := &handoffview.LeaderState{}
 	v := &Coordinator{root: x, hashAlgorithm: x.VRHashAlgorithm(), cfg: cfg, obsWake: make(chan struct{}, 1), obsq: func() storage.ObservationQueue { return x.VRStore() }, prefetch: make(chan vrschedule.CertifiedEVM, 64),
-		observer: &vrschedule.Observer{Reader: cfg.Reader, Sources: cfg.Intents.Sources, Outputs: cfg.Intents.Outputs, Log: cfg.Log,
+		observer: &vrschedule.Observer{Reader: cfg.ObservationReader, Sources: cfg.Intents.Sources, Outputs: cfg.Intents.Outputs, Log: cfg.Log,
 			OnPending: func(a []rules.Activation) { x.VRObservePending(a, x.InstalledRootEpoch()) }}}
 	if x.SignerCustody() {
 		// a root key in signer custody signs only through its typed operations: the service's assembly and miss statements through the

@@ -140,7 +140,7 @@ location /demo/ {{
     alias {web_root}/demo/;
     index index.html;
 }}
-# Stage only the public files listed in the release's SHA256SUMS.
+# Stage the public files listed in SHA256SUMS. The live checkpoint catalog is separate.
 location = /release {{ return 301 /release/; }}
 location /release/ {{
     limit_except GET {{ deny all; }}
@@ -149,6 +149,14 @@ location /release/ {{
     alias {web_root}/release/;
     autoindex off;
     disable_symlinks on;
+
+    location = /release/checkpoints/index.json {{
+        alias {web_root}/release/checkpoints/index.json;
+        etag off;
+        if_modified_since off;
+        add_header Cache-Control "no-cache" always;
+    }}
+    location ~ ^/release/checkpoints/(?:[^/]+/)*[.] {{ return 404; }}
 }}
 """)
     return ''.join(out)

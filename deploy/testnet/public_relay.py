@@ -35,6 +35,10 @@ class Unavailable(ValueError):
     """A backend failed transport, protocol or network identity checks."""
 
 
+class BroadcastBusy(Unavailable):
+    """The gateway rejected the send before contacting any validator."""
+
+
 def quantity(value):
     return int(value, 16) if isinstance(value, str) and QUANTITY.fullmatch(value) else None
 
@@ -507,11 +511,11 @@ class Relay:
     def send(self, params, deadline):
         body = payload('eth_sendRawTransaction', params)
         if not self.send_slots.acquire(blocking=False):
-            raise Unavailable('all broadcast slots occupied')
+            raise BroadcastBusy('all broadcast slots occupied')
         large = len(body) > self.small_body_limit
         if large and not self.large_send_slots.acquire(blocking=False):
             self.send_slots.release()
-            raise Unavailable('all large broadcast slots occupied')
+            raise BroadcastBusy('all large broadcast slots occupied')
 
         def release(_):
             if large:

@@ -54,6 +54,14 @@ POS_REWARD_FUNDING = 10_000 * 10**18
 POS_REWARD_RATE = 10**18
 POS_CADENCE = (400, 300)
 POS_LIMITS = '4,5,5'   # nMin,nTarget,nMax: nTarget 5 so the fifth identity (the joiner) is elected
+COMPOSE_POS_LIMITS = (4, 5, 16)
+WEIGHTED_REHEARSAL_LIMITS = (4, 7, 16)
+WEIGHTED_REHEARSAL_PREFIX = 'tn-cp-live-1511-'
+WEIGHTED_REHEARSAL_OFFSETS = (1000, 3000)
+
+
+def weighted_rehearsal_name(name):
+    return name.startswith(WEIGHTED_REHEARSAL_PREFIX) and name != WEIGHTED_REHEARSAL_PREFIX
 
 
 # #1321: the execution client's arguments beyond the certified --unicity.* vector that every validator of a generation runs with. The
@@ -317,6 +325,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     trust = home / 'trust-base.json'
     conf = home / f'shard-conf-{PARTITION}_0.json'
     profile = home / 'b1-profile.json'
+    limits = WEIGHTED_REHEARSAL_LIMITS if a.vr_weighted_rehearsal else COMPOSE_POS_LIMITS
     keys = dev_keys(home, a.validators)
     balances = {addr: hex(int(value['balance'])) for addr, value in funded['alloc'].items()}
     balances.update({key['address']: hex(DEV_FUND_WEI) for key in keys['owners'] + keys['signers']})
@@ -333,7 +342,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
         run(ubft, 'vr-genesis', 'plan', '--trust-base', trust, '--shard-conf', conf, *(['--standing-consent', consent] if consent else []),
             '--bindings', network / 'genesis-bindings.json', '--owners', home / 'dev-keys/owners.json',
             '--b1-profile', profile, '--network-word', dev_network_word(generation),
-            '--governor-signers', (home / 'dev-keys/signers.txt').read_text().strip(), '--limits', '4,5,16',
+            '--governor-signers', (home / 'dev-keys/signers.txt').read_text().strip(), '--limits', ','.join(map(str, limits)),
             '--fee-collector', FEE_COLLECTOR, '--out-input', network / 'vr-input.json',
             '--out-identities', home / 'genesis-identities.json', '--utb-genesis', home / 'vr-utb.cbor',
             '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', POS_BOND_UNIT,
@@ -391,7 +400,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     (network / 'fee-collector.txt').write_text(FEE_COLLECTOR + '\n')
     print(verify_compose_pos(ubft, network, generation, home))
     deployment = json.loads((network / 'deployment.json').read_text())
-    return identity, flags, {'profile': 'vr-pos16', 'registry': VR, 'committee_limits': [4, 5, 16], 'contracts': git_commit(contracts),
+    return identity, flags, {'profile': 'vr-pos16', 'registry': VR, 'committee_limits': list(limits), 'contracts': git_commit(contracts),
         'genesis_assignment': assignment[1], 'custody': deployment['custody'], 'election': deployment['election'],
         'rewardPool': deployment['rewardPool'],
         'owner_keys': 'vr-owner-keys', 'cadence_rounds': a.pos_cadence_rounds, 'cadence_seconds': a.pos_cadence_seconds,
