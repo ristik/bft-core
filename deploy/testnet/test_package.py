@@ -3714,6 +3714,11 @@ class NB2DriverKeys(unittest.TestCase):
                 (public / 'nb2-release.json').write_bytes(release)
                 (gen / 'manifest.json').write_text(json.dumps({'pos': {'profile': 'vr-pos16'} if vr_pos else None}))
                 (gen / 'compose.yaml').write_text(json.dumps(NB2Release.generated_layout(gen, vr_pos)))
+                checkout = Path(tmp) / 'private-checkout'
+                checkout.mkdir(mode=0o700)
+                smoke = checkout / 'smoke.ts'
+                smoke.write_bytes(b'// Native wallet smoke fixture\n')
+                smoke.chmod(0o600)
                 evidence = Path(tmp) / 'evidence'
                 argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]
                 network = 'container:' + pod if vr_pos else 'generation_validators'
@@ -3721,17 +3726,29 @@ class NB2DriverKeys(unittest.TestCase):
                 lookup = iter([pod, 'b' * 64] if vr_pos else [])
                 inspect = iter([network] if vr_pos else [])
                 phases = iter(['0x1234', '{"stage":"mint"}', '{"stage":"return"}'])
+                staged = []
 
                 def check_output(command, *, text):
                     # Apply subprocess's path-like argument contract to the generated argv.
                     for arg in command:
                         os.fsencode(arg)
-                    return next(phases) if command[:2] == ['docker', 'run'] else next(inspect)
+                    if command[:2] != ['docker', 'run']:
+                        return next(inspect)
+                    suffix = f':{smoke_nb2.NBP}/tests/live/nb2lane/smoke.ts:ro'
+                    mounts = [arg.removesuffix(suffix) for arg in command if arg.endswith(suffix)]
+                    self.assertEqual(len(mounts), 1)
+                    copy = Path(mounts[0])
+                    self.assertNotEqual(copy, smoke)
+                    self.assertEqual(copy.read_bytes(), smoke.read_bytes())
+                    self.assertEqual(copy.stat().st_mode & 0o777, 0o644)
+                    staged.append(copy)
+                    return next(phases)
 
                 def compose_out(*a, **k):
                     return type('R', (), {'stdout': next(lookup)})()
 
                 with (patch.object(sys, 'argv', argv), patch.object(smoke_nb2.os, 'getuid', return_value=10001),
+                      patch.object(smoke_nb2, 'HERE', checkout),
                       patch.object(smoke_nb2, 'image', return_value=NB2Release.IMAGE),
                       patch.object(smoke_nb2, 'validators_network', return_value='generation_validators') as validators,
                       patch.object(smoke_nb2, 'cast', return_value='1') as cast,
@@ -3739,6 +3756,8 @@ class NB2DriverKeys(unittest.TestCase):
                       patch.object(compose_guard, 'run', side_effect=compose_out)):
                     smoke_nb2.main()
 
+                self.assertEqual(smoke.stat().st_mode & 0o777, 0o600)
+                self.assertTrue(all(not copy.exists() for copy in staged))
                 commands = [c.args[0] for c in docker.call_args_list if c.args[0][:2] == ['docker', 'run']]
                 self.assertEqual(len(commands), 3)
                 for command, phase in zip(commands, ('key', 'mint', 'return'), strict=True):

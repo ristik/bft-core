@@ -49,6 +49,9 @@ import sys
 import tempfile
 import time
 
+import compose_guard
+import docker_guard
+
 PORTS = {
     'root_local': 18000,    # Mac 127.0.0.1:18000+i  -ssh -L-> <sock-dir>/root<i>.sock  -> root<i>:8000
     'shard_local': 19000,   # Mac 127.0.0.1:19000+i  -> shard<i>:9000
@@ -575,22 +578,31 @@ def map_joiner(generation, staking_id, entity):
 
 
 # --- the relay ---------------------------------------------------------------------------------------------------------------------
+RELAY_OWNER_LABEL = 'unicity.laptop-relay'
+
+
 def docker(*args, check=True):
     return subprocess.run(['docker', *args], check=check, text=True, capture_output=True)
 
 
-def relay_up(generation, entity, sock_dir, script, uid):
-    generation, sock_dir = Path(generation), Path(sock_dir)
-    compose = json.loads((generation / 'compose.yaml').read_text())
+def relay_up(generation, entity, sock_dir, script, uid, *, public=False):
+    generation, sock_dir = Path(generation).resolve(), Path(sock_dir)
+    project = compose_guard.project_of(generation, public=public)
+    compose = compose_guard.load(generation / 'compose.yaml')
     name = relay_name(generation)
-    state = docker('inspect', '--format', '{{.State.Status}}', name, check=False)
-    if state.returncode == 0 and state.stdout.strip() == 'running':
-        return {'relay': name, 'already': True}
-    if state.returncode == 0:
-        docker('rm', name)   # exactly this container (stopped): recreated below
-    network = docker('network', 'ls', '-q', '--filter', f'label=com.docker.compose.project={compose["name"]}', '--filter', 'label=com.docker.compose.network=validators').stdout.split()
-    if len(network) != 1:
-        raise RuntimeError(f'the generation has {len(network)} validators networks')
+    ownership = dict(owner=project, label=RELAY_OWNER_LABEL, public=public)
+    existing = docker_guard.verify('container', name, **ownership)
+    if existing is not None:
+        state = docker_guard.call('inspect', '--format', '{{.State.Status}}', existing[0])
+        if state.stdout.strip() == 'running':
+            return {'relay': name, 'already': True}
+    networks = []
+    for network in docker_guard.networks(project=project):
+        labels = network.get('Labels') or {}
+        if labels.get(docker_guard.COMPOSE_OWNER_LABEL) == project and labels.get('com.docker.compose.network') == 'validators':
+            networks.append(network['Id'])
+    if len(networks) != 1:
+        raise RuntimeError(f'the generation has {len(networks)} validators networks')
     if any(f'pod{entity}' == s for s in compose['services']):
         raise RuntimeError(f'entity {entity} is a host entity: the relay alias root{entity} would shadow it')
     sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -599,15 +611,18 @@ def relay_up(generation, entity, sock_dir, script, uid):
     tool.write_bytes(Path(script).read_bytes())
     os.chmod(tool, 0o644)
     image = compose['services']['rpc']['image']
-    args = ['run', '-d', '--name', name, '--network', network[0], '--network-alias', f'root{entity}', '--network-alias', f'shard{entity}',
+    args = ['run', '-d', '--name', name, '--network', networks[0], '--network-alias', f'root{entity}', '--network-alias', f'shard{entity}',
             '--user', f'{uid}:{uid}', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--memory', '96m', '--cpus', '0.5',
-            '--pids-limit', '64', '--restart', 'unless-stopped', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3', '--label', f'unicity.laptop-relay={generation.name}',
+            '--pids-limit', '64', '--restart', 'unless-stopped', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3',
+            *docker_guard.label_args(project, RELAY_OWNER_LABEL),
             '-v', f'{sock_dir}:/sock', '-v', f'{tool}:/relay/tunnel_relay.py:ro', '--entrypoint', 'python3', image, '-u', '/relay/tunnel_relay.py']
     for forward in relay_forwards(entity):
         args += ['--forward', forward]
-    docker(*args)
+    if existing is not None:
+        docker_guard.remove('container', name, force=False, **ownership)
+    docker_guard.call(*args)
     time.sleep(2)
-    return {'relay': name, 'started': True, 'logs': docker('logs', name, check=False).stdout.strip()[-400:]}
+    return {'relay': name, 'started': True, 'logs': docker_guard.call('logs', name, check=False).stdout.strip()[-400:]}
 
 
 # --- the orchestrated join ----------------------------------------------------------------------------------------------------------
@@ -1237,6 +1252,7 @@ def main(argv=None):
         if name in ('relay-up', 'register'):
             s.add_argument('--sock-dir', type=Path, required=True)
         if name == 'relay-up':
+            s.add_argument('--public-project', action='store_true', help='explicitly authorize the public generation')
             s.add_argument('--script', type=Path, default=Path(__file__).resolve().parent / 'tunnel_relay.py')
             s.add_argument('--uid', type=int, default=int(os.environ.get('SUDO_UID', os.getuid())))
         if name in ('join', 'catch-up', 'retire', 'claim'):
@@ -1256,7 +1272,10 @@ def main(argv=None):
                            'validator (after the archive gate); without it the retired validator keeps running as a follower')
     a = p.parse_args(argv)
     if a.action == 'relay-up':
-        print(json.dumps(relay_up(a.generation, a.entity, a.sock_dir, a.script, a.uid), indent=1))
+        try:
+            print(json.dumps(relay_up(a.generation, a.entity, a.sock_dir, a.script, a.uid, public=a.public_project), indent=1))
+        except (compose_guard.Refused, docker_guard.Refused) as error:
+            p.error(str(error))
     elif a.action == 'relay-status':
         name = relay_name(a.generation)
         print(docker('inspect', '--format', '{{.State.Status}} {{.State.StartedAt}}', name, check=False).stdout.strip() or f'{name}: absent')
