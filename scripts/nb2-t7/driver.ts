@@ -1556,7 +1556,7 @@ async function sealOfflineArchive() {
         const first = Date.now();
         const nonce = await reader.nonce(signer.address);
         const { baseFee, priority } = await reader.fees();
-        const txs = await Promise.all(batch.map(({ evidence, verdict }, i) => {
+        const txs = await Promise.all(batch.map(async ({ evidence, verdict }, i) => {
           // The closing payment in each later ERC20 segment uses the previous
           // endpoint so both matching tag buffers are scanned before sealing.
           const previous = erc20 && trees.length > 0 && offset + i === claims.length - 1;
