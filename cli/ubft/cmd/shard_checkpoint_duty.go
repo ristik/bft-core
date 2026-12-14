@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // The validator supervisor observes the live authority through its operator
@@ -114,5 +116,24 @@ func installedCheckpointBundle(rt *q3active.Runtime) http.HandlerFunc {
 		}
 		encoded, err := q3active.EncodeBundle(bundle)
 		return q3BundleResponse{Epoch: in.Epoch, Bundle: hex.EncodeToString(encoded)}, err
+	})
+}
+
+func checkpointShardConfiguration(current func() *types.PartitionDescriptionRecord, binding func() shardnode.Binding) http.HandlerFunc {
+	return q3BodyEndpoint(func(_ context.Context, raw json.RawMessage) (any, error) {
+		var in q3ShardConfRequest
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, q3BadRequest{err}
+		}
+		conf, installed := current(), binding()
+		if conf == nil || in.Partition != uint32(conf.PartitionID) || in.Epoch != installed.ShardEpoch ||
+			in.Epoch != conf.Epoch || (in.Shard != "" && in.Shard != conf.ShardID.String()) {
+			return nil, errCheckpointDuty
+		}
+		hash, err := conf.Hash(crypto.SHA256)
+		if err != nil || hex.EncodeToString(hash) != installed.ShardConfHash {
+			return nil, errCheckpointDuty
+		}
+		return conf, nil
 	})
 }

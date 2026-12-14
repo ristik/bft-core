@@ -89,6 +89,7 @@ type (
 		UTBGenesisFile           string // the canonical genesis entry of the signed trust-base chain (utb-genesis); enables the UTB profile
 		UTBGenesisID             string // its EntryID, the pin
 		CheckpointPair           bool
+		CheckpointStopReader     bool
 		RetainedSigningStore     string
 		SignerCustody            bool // a checkpoint-started home signs through its signer journal
 		NoSigningSync            bool
@@ -230,6 +231,7 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		"operator RPC URL of a root of the same chain (repeatable): a checkpoint follower reconstructs the duty observations of the rounds a peer's "+
 			"commit QC carried it over from the first source that can prove them, instead of reporting them as a gap")
 	cmd.Flags().BoolVar(&flags.CheckpointPair, "checkpoint-pair", false, "the paired shard starts from a checkpoint and must report live eligibility for readiness")
+	cmd.Flags().BoolVar(&flags.CheckpointStopReader, "checkpoint-stop-reader", false, "serve safe-stop evidence on a retained checkpoint pair with all signing held")
 	cmd.Flags().StringVar(&flags.RetainedSigningStore, "retained-signing-store", "", "existing root signing-store identity; opens only its original, bound store")
 	cmd.Flags().BoolVar(&flags.SignerCustody, "signer-custody", false, "checkpoint-started home: sign with the key in the home's key fence through "+
 		"its signer journal (`root-node signer-custody`), only while every voting prerequisite holds; without it a checkpoint-started root follows and signs nothing")
@@ -330,6 +332,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 		retainedID = id
 	}
+	if flags.CheckpointStopReader && (!flags.CheckpointPair || retainedID == nil || flags.SignerCustody ||
+		flags.VRMemberEVMKeys != "" || !flags.VRMemberAuthority.empty()) {
+		return errors.New("the checkpoint stop reader needs the retained root store and no signing authority or custody")
+	}
 	rootStore, err := storage.OpenRootBoltStorageWithDurability(flags.PathWithDefault(flags.RootDBFile, rootDBFileName),
 		storage.RootDurability{BatchSigningWrites: flags.NoSigningSync, RetainedSigningID: retainedID})
 	if err != nil {
@@ -407,6 +413,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	}
 	gate := newSigningGate(signingFaults)
 	gate.log = log
+	if flags.CheckpointStopReader {
+		gate.Hold("checkpoint-stop-reader", "the retired checkpoint pair serves evidence with signing disabled")
+	}
 	stopFencedStatus := serveFencedStatus(log, flags.RPCServerAddress, gate)
 	defer stopFencedStatus()
 	if err := gate.awaitNoFault(ctx, log, ""); err != nil {
@@ -972,8 +981,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		if pr := flags.observe.PrometheusRegisterer(); pr != nil {
 			mux.Handle("/api/v1/metrics", promhttp.HandlerFor(pr.(prometheus.Gatherer), promhttp.HandlerOpts{MaxRequestsInFlight: 1}))
 		}
-		mux.HandleFunc("PUT /api/v1/configurations", configurationsHandler(flags.HandoffProfile, orchestration.AddShardConfig))
-		mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler(flags.HandoffProfile, trustBaseStore.Store))
+		if !flags.CheckpointStopReader {
+			mux.HandleFunc("PUT /api/v1/configurations", configurationsHandler(flags.HandoffProfile, orchestration.AddShardConfig))
+			mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler(flags.HandoffProfile, trustBaseStore.Store))
+		}
 		mux.HandleFunc("GET /api/v1/trustbases", getTrustBaseHandler(trustBaseStore, obs))
 		if trustBaseServer != nil {
 			mux.HandleFunc("POST "+rootUTBHistoryPath, rootUTBHistoryHandler(trustBaseServer))
@@ -990,13 +1001,17 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 			mux.HandleFunc("POST /api/v1/committee", q3Endpoint(func(context.Context, json.RawMessage) (any, error) { return committee.status(), nil }))
 		}
 		if flags.HandoffProfile {
-			mux.HandleFunc("POST /api/v1/handoff/plan", rootHandoffPlanHandler(cm))
-			mux.HandleFunc("POST /api/v1/handoff/intent", rootHandoffIntentHandler(cm))
-			mux.HandleFunc("POST /api/v1/handoff/endorse", rootHandoffEndorseHandler(cm))
+			if !flags.CheckpointStopReader {
+				mux.HandleFunc("POST /api/v1/handoff/plan", rootHandoffPlanHandler(cm))
+				mux.HandleFunc("POST /api/v1/handoff/intent", rootHandoffIntentHandler(cm))
+				mux.HandleFunc("POST /api/v1/handoff/endorse", rootHandoffEndorseHandler(cm))
+			}
 			mux.HandleFunc("POST /api/v1/handoff/evm-assignment/context", rootHandoffEVMContextHandler(cm))
 			if q3rt != nil {
-				mux.HandleFunc("POST /api/v1/handoff/q3-candidate", rootQ3CandidateHandler(cm))
-				mux.HandleFunc("POST /api/v1/handoff/q3-stage", rootQ3StageHandler(cm))
+				if !flags.CheckpointStopReader {
+					mux.HandleFunc("POST /api/v1/handoff/q3-candidate", rootQ3CandidateHandler(cm))
+					mux.HandleFunc("POST /api/v1/handoff/q3-stage", rootQ3StageHandler(cm))
+				}
 				var signingStoreID func() ([]byte, error)
 				if flags.CheckpointPair {
 					signingStoreID = rootStore.SigningStoreID
@@ -1011,13 +1026,15 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 						return q3delivery.Request(ctx, host, from, epoch)
 					}}.register(mux)
 			}
-			if flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "" {
+			if !flags.CheckpointStopReader && (flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "") {
 				mux.HandleFunc("POST /api/v1/pos/control", rootPosControlHandler(cm))
 			}
-			if vrHandoffOn {
+			if vrHandoffOn && !flags.CheckpointStopReader {
 				registerVRHandoffRoutes(mux, vrCoordinator)
 			}
-			mux.HandleFunc("POST /api/v1/handoff/abort", rootHandoffAbortHandler(cm))
+			if !flags.CheckpointStopReader {
+				mux.HandleFunc("POST /api/v1/handoff/abort", rootHandoffAbortHandler(cm))
+			}
 			mux.HandleFunc("POST /api/v1/handoff/abort/status", rootHandoffAbortStatusHandler(cm))
 		}
 		return httpsrv.Run(ctx,

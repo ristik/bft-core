@@ -711,7 +711,7 @@ def active_member_epoch(status, previous):
     return None
 
 
-def provision_scope(network, epoch, installed_shard_epoch=None):
+def provision_scope(network, epoch):
     view = root_status()
     if not view or view['activeEpoch'] != epoch or not view.get('follower'):
         return None
@@ -720,10 +720,6 @@ def provision_scope(network, epoch, installed_shard_epoch=None):
     certified = json.loads(result.stdout)
     if not certified or certified['rootEpoch'] != epoch:
         return None
-    if installed_shard_epoch is not None:
-        if certified['shardEpoch'] != installed_shard_epoch:
-            return None
-        return {'rootEpoch': epoch, 'shardEpoch': installed_shard_epoch + 1}
     return {'rootEpoch': epoch, 'shardEpoch': network['shardEpoch'] or certified['shardEpoch'] + 1}
 
 
@@ -953,7 +949,19 @@ def checkpoint_scope(network):
     if not nearby_certified_tip(network, tip, local):
         return None
     return {'rootEpoch': epoch, 'shardEpoch': binding['shardEpoch'], 'shardConfHash': binding['shardConfHash'],
-            'nodeId': binding['nodeId'], 'member': binding['member'], 'sigKey': binding.get('sigKey')}
+            'nodeId': binding['nodeId'], 'member': binding['member'], 'sigKey': binding.get('sigKey'),
+            'tipRootEpoch': tip.get('rootEpoch'), 'inputShardEpoch': tip.get('inputShardEpoch'),
+            'authorityClient': status.get('authority')}
+
+
+def checkpoint_initial_scope(network):
+    scope = checkpoint_scope(network)
+    if not scope or scope['tipRootEpoch'] != scope['rootEpoch'] or scope['inputShardEpoch'] != scope['shardEpoch']:
+        return None
+    root = root_status()
+    if root and root['activeEpoch'] == scope['rootEpoch'] and root.get('follower'):
+        return {'rootEpoch': scope['rootEpoch'], 'shardEpoch': scope['shardEpoch'] + 1}
+    return None
 
 
 def require_checkpoint_signer_history(*, check_live=True):
@@ -984,7 +992,7 @@ def require_checkpoint_signer_history(*, check_live=True):
     return signing_id
 
 
-def checkpoint_duty_status(network):
+def checkpoint_duty_status(network, *, require_client=True):
     scope = checkpoint_scope(network)
     if not scope:
         return None
@@ -993,18 +1001,69 @@ def checkpoint_duty_status(network):
     if (authority_state['faulted'] or authority_state['keyLost'] or authority_state['retired']
             or (d/'fingerprint').read_text() != authority_state['signingKeyFingerprint']
             or read(d/'node-info.json')['nodeId'] != scope['nodeId']
+            or authority_state.get('nodeId') != scope['nodeId']
             or authority_state['rootEpoch'] != scope['rootEpoch']):
         return None
     if scope['member']:
         key = scope.pop('sigKey')
         if (not key or hashlib.sha256(bytes.fromhex(key)).hexdigest() != authority_state['signingKeyFingerprint']
-                or not authority_state['enrollmentComplete'] or not authority_state['sessionIssued']
+                or not authority_state['enrollmentComplete'] or authority_state.get('shardConfHash') != scope['shardConfHash']
+                or not authority_state['sessionIssued']
                 or not authority_state['generation']):
             return None
+        client = scope.get('authorityClient') or {}
+        if require_client and (not client.get('reachable') or not client.get('sessionIssued')
+                or (client.get('rootEpoch'), client.get('shardEpoch'), client.get('generation')) !=
+                (scope['rootEpoch'], scope['shardEpoch'], authority_state['generation'])):
+            return None
+    elif authority_state['enrollmentComplete'] or authority_state['sessionIssued']:
+        return None
     if authority_state['shardEpoch'] != scope['shardEpoch'] + (not scope['member']):
         return None
+    scope.pop('authorityClient', None)
     return {**scope, 'authorityGeneration': authority_state['generation'], 'sessionIssued': authority_state['sessionIssued'],
             'authorityFingerprint': authority_state['signingKeyFingerprint']}
+
+
+def sync_checkpoint_authority(network):
+    """Use the follower's installed proofs to move a pending scope or resume an established authority."""
+    scope = checkpoint_scope(network)
+    if not scope:
+        return None
+    with lock('.checkpoint-scope.lock'):
+        status = authority_status()
+        if (auth_dir()/'fingerprint').read_text() != status['signingKeyFingerprint']:
+            raise ValueError(f'Authority identity changed. {AUTHORITY_LOST}')
+        if status['faulted'] or status['keyLost']:
+            raise ValueError('the surviving checkpoint authority cannot resume its signing scope')
+        target = scope['rootEpoch']
+        if status['retired'] and status['lineageEpoch'] >= target:
+            return status
+        if not status['enrollmentComplete']:
+            if scope['member']:
+                # The proof that seats this key cannot advance an unenrolled authority. Complete
+                # enrollment against the installed configuration before feeding it that proof.
+                if status['shardEpoch'] != scope['shardEpoch'] or not read(CONFIG).get('id'):
+                    return None
+                if status['lineageEpoch'] < target - 1:
+                    refresh_join_scope(status, target - 1, root=SHARD)
+                    return None
+                with tempfile.TemporaryDirectory(prefix='.checkpoint-enroll-', dir=HOME) as temp:
+                    conf = Path(temp)/'installed-shard.json'
+                    ubft('q3', 'shard-conf', '--root-rpc', SHARD, '--epoch', scope['shardEpoch'], '--out', conf, timeout=30)
+                    if not names_node(read(conf), read(auth_dir()/'node-info.json')):
+                        raise ValueError('the installed shard configuration does not name this checkpoint authority')
+                    authority('complete-enrollment', '--shard-conf', conf, timeout=30)
+                status = authority_status()
+            elif status['rootEpoch'] < target:
+                refresh_join_scope(status, target, root=SHARD)
+                return None
+        active = active_file()
+        if status['enrollmentComplete'] and (status['rootEpoch'] < target or not status['sessionIssued'] or
+                not active.exists() or read(active)['rootEpoch'] < target):
+            advance(target, root=SHARD, retired_ok=True)
+            status = authority_status()
+        return status
 
 
 def follow_progress(network, started, previous):
@@ -1139,6 +1198,29 @@ def node(a, pins):
             root_args += ['--checkpoint-pair']
             if signing_id:
                 root_args += ['--retained-signing-store', signing_id]
+
+        def serve_retired():
+            if not signing_id:
+                raise ValueError('the retired checkpoint reader needs the original root store')
+            observed = wait_for('the installed departure history', lambda: checkpoint_scope(n), limit=120)
+            start('root', [*root_args, '--checkpoint-stop-reader', '--install-handoff-epoch', observed['rootEpoch']])
+            return serve_checkpoint_follower(n, procs)
+
+        def start_admitted_root(args):
+            if checkpoint_voter:
+                if require_checkpoint_signer_history() != signing_id:
+                    raise ValueError('the root signing-store identity changed before admission')
+                def read_admission():
+                    try:
+                        return live_checkpoint_duty()
+                    except (OSError, ValueError):
+                        sync_checkpoint_authority(n)
+                        return None
+
+                admitted = wait_for('the admitted shard and surviving authority', read_admission, limit=120)
+                print(f"Certified checkpoint ready at root epoch {admitted['rootEpoch']}, installed shard epoch {admitted['shardEpoch']}", flush=True)
+            start('root', args)
+
         d = auth_dir(k)
         if not (d/'fingerprint').exists():
             epoch = ready['rootEpoch'] if checkpoint_voter else n['rootEpoch']
@@ -1149,10 +1231,7 @@ def node(a, pins):
             start('root', [*root_args, *install])
             def initial_scope():
                 if checkpoint_voter:
-                    current = checkpoint_scope(n)
-                    if current:
-                        return provision_scope(n, current['rootEpoch'], current['shardEpoch'])
-                    return None
+                    return checkpoint_initial_scope(n)
                 return provision_scope(n, epoch)
 
             scope = wait_for('the locally verified initial root and shard scope', initial_scope,
@@ -1171,16 +1250,8 @@ def node(a, pins):
             stop('root')
         else:
             if checkpoint_voter:
-                previous = wait_for('the surviving checkpoint authority', authority_status, limit=3600)
+                wait_for('the surviving checkpoint authority', authority_status, limit=3600)
                 require_checkpoint_signer_history()
-                if previous.get('retired') and previous.get('lineageEpoch', 0) >= ready['rootEpoch']:
-                    return serve_checkpoint_follower(n, procs)
-                if active_file(k).exists() and previous['rootEpoch'] < ready['rootEpoch']:
-                    # The verified follower already holds the installed lineage. Advancing its retained
-                    # authority does not require opening the original root or producing a new certificate.
-                    retired = advance(ready['rootEpoch'], root=SHARD, retired_ok=True)
-                    if retired is not None:
-                        return serve_checkpoint_follower(n, procs)
             try:
                 link_authority()
             except RuntimeError:
@@ -1193,17 +1264,21 @@ def node(a, pins):
             start('shard', args)
 
         if checkpoint_voter:
-            wait_for('checkpoint readiness before starting validator duties', lambda: checkpoint_duty_status(n), limit=3600)
+            def prepare_shard():
+                synced = sync_checkpoint_authority(n)
+                if not synced:
+                    return None
+                return synced if synced['retired'] else checkpoint_duty_status(n, require_client=False)
+
+            prepared = wait_for('checkpoint readiness before starting validator duties', prepare_shard, limit=3600)
+            if prepared.get('retired'):
+                return serve_retired()
             stop('shard')
             duty, duty_worker = serve_checkpoint_duty(n, ThreadingHTTPServer)
             shard()
-            ready = wait_for('the admitted shard and surviving authority', live_checkpoint_duty, limit=120)
-            if require_checkpoint_signer_history() != signing_id:
-                raise ValueError('the root signing-store identity changed before admission')
-            print(f"Certified checkpoint ready at root epoch {ready['rootEpoch']}, installed shard epoch {ready['shardEpoch']}", flush=True)
 
         root_args += ['--vr-evm-authority-socket', d/'pop.sock', '--vr-evm-authority-credential', d/'pop.cred']
-        start('root', root_args)
+        start_admitted_root(root_args)
         active = active_file(k)
         if not checkpoint_voter:
             shard()
@@ -1244,7 +1319,7 @@ def node(a, pins):
                     # The hint did not make the proof available. Keep the shard, execution and
                     # RPC running, and reopen the same root database without a requested epoch.
                     print(f'validator: root install for epoch {hinted_install} failed; restarting the follower', flush=True)
-                    start('root', root_args)
+                    start_admitted_root(root_args)
                     hinted_install = None
                     next_root_check = now + 60
                 if now >= next_root_check:
@@ -1263,7 +1338,7 @@ def node(a, pins):
                         # Request one verified installation from peers on the current database.
                         print(f'validator: catching up the follower root to epoch {target}', flush=True)
                         stop('root')
-                        start('root', [*root_args, '--install-handoff-epoch', target])
+                        start_admitted_root([*root_args, '--install-handoff-epoch', target])
                         hinted_install = target
                 health.handle_request()
     finally:
@@ -1439,15 +1514,7 @@ def join(a, pins):
     if not a.yes:
         raise ValueError('confirm the bond and gas payment with join --yes')
     with lock('.join.lock'):
-        if checkpoint_start().exists():
-            def ready_checkpoint():
-                if not live_checkpoint_duty():
-                    return False
-                binding = HOME/'checkpoint-root-signing-id'
-                root = root_status()
-                return root and binding.is_file() and root.get('signingStoreId') == binding.read_text().strip()
-
-            wait_for('the admitted checkpoint validator', ready_checkpoint, limit=360)
+        certified = checkpoint_start().exists()
         cfg = read(CONFIG)
         if not cfg.get('evmAuthority'):
             raise ValueError('start the authority and node containers before joining')
@@ -1459,14 +1526,26 @@ def join(a, pins):
         if not progress.exists():
             journal(progress, 'waiting-funding')
         phase = read(progress)['phase']
+
+        def ready_checkpoint():
+            if not sync_checkpoint_authority(read(HOME/'network.json')) or not live_checkpoint_duty():
+                return False
+            binding = HOME/'checkpoint-root-signing-id'
+            root = root_status()
+            return root and binding.is_file() and root.get('signingStoreId') == binding.read_text().strip()
+
+        if certified and phase in ('waiting-funding', 'applying'):
+            wait_for('the admitted checkpoint validator', ready_checkpoint, limit=360)
         if phase == 'waiting-funding':
             def funded():
+                if certified and not ready_checkpoint():
+                    return False
                 value = rpc(RPC, 'eth_getBalance', [cfg['payee'], 'latest'])
                 return int(value, 16) >= 101 * 10**18 or read(CONFIG).get('id')
             wait_for('funding', funded)
             journal(progress, 'applying')
         if read(progress)['phase'] == 'applying':
-            if checkpoint_start().exists():
+            if certified:
                 wait_for('live checkpoint eligibility after funding', ready_checkpoint, limit=360)
             # #1323: one run. VR assigns the identity id at registration; apply pins the authority's PoS policy to it right before the
             # delegation possession, and admits the delegation before the first bond (the bond puts the identity in the election's live
@@ -1481,6 +1560,11 @@ def join(a, pins):
         conf = auth_dir()/'activated-shard.json'
 
         def elected():
+            if certified:
+                status = sync_checkpoint_authority(read(HOME/'network.json'))
+                if status and not status['retired'] and active.exists() and live_checkpoint_duty():
+                    return read(active)['rootEpoch']
+                return None
             view = root_status()
             if not view:
                 return None
@@ -1501,9 +1585,10 @@ def join(a, pins):
 
         target = wait_for('activated root epoch naming this authority', elected)
         journal(progress, 'activation', id=ident, rootEpoch=target)
-        if not authority_status()['enrollmentComplete']:
-            authority('complete-enrollment', '--shard-conf', conf)
-        advance(target)
+        if not certified:
+            if not authority_status()['enrollmentComplete']:
+                authority('complete-enrollment', '--shard-conf', conf)
+            advance(target)
         journal(progress, 'activated', id=ident, rootEpoch=target)
         wait_for('committee membership', lambda: json.loads(local_status().stdout).get('member'))
         show_status(a, pins)
@@ -1521,14 +1606,14 @@ def names_node(conf, info):
     return recovery_election.names_node(conf, info)
 
 
-def refresh_join_scope(status, target):
+def refresh_join_scope(status, target, *, root=ROOT):
     """Verify the next activation in the authority's lineage, without opening a signing session."""
     epoch = max(2, status['lineageEpoch'] + 1)
     if epoch > target:
         return
     with tempfile.TemporaryDirectory(prefix='.join-scope-', dir=HOME) as temp:
         proof = Path(temp)/f'activation-{epoch}.cbor'
-        ubft('q3', 'proof-envelope', '--root-rpc', ROOT, '--epoch', epoch, '--out', proof, timeout=30)
+        ubft('q3', 'proof-envelope', '--root-rpc', root, '--epoch', epoch, '--out', proof, timeout=30)
         done = authority('advance-with-proof', '--scope-only', '--proof', proof, binary='handoff-ubft',
                          output=True, check=False, timeout=30)
         if done.returncode:
@@ -1536,6 +1621,9 @@ def refresh_join_scope(status, target):
             if 'signing-enrollment-incomplete' in text:
                 raise RuntimeError('This authority started with a fixed shard scope. Stop the authority container (keep the volume), '
                                    'then run `ubft-validator recover --yes` and follow the steps it prints.')
+            if root == SHARD:
+                # The authority's own proof follower can be processing the same activation.
+                raise subprocess.CalledProcessError(done.returncode, 'advance pending checkpoint scope', stderr=text)
             raise RuntimeError(text or f'the authority refused the activation proof for root epoch {epoch}')
         observed = json.loads(done.stdout)
         if observed['shardEpoch'] > status['shardEpoch']:

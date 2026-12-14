@@ -56,11 +56,12 @@ type ArchiveHealth struct {
 }
 
 type BlockPin struct {
-	Height    uint64 `json:"height"`
-	Hash      string `json:"hash"`
-	StateRoot string `json:"stateRoot,omitempty"`
-	RootEpoch uint64 `json:"rootEpoch,omitempty"`
-	RootRound uint64 `json:"rootRound,omitempty"`
+	Height          uint64  `json:"height"`
+	Hash            string  `json:"hash"`
+	StateRoot       string  `json:"stateRoot,omitempty"`
+	RootEpoch       uint64  `json:"rootEpoch,omitempty"`
+	RootRound       uint64  `json:"rootRound,omitempty"`
+	InputShardEpoch *uint64 `json:"inputShardEpoch,omitempty"` // epoch of the verified UC's input, including genesis epoch zero
 }
 
 type ReplicaReport struct {
@@ -74,6 +75,8 @@ type AuthorityReport struct {
 	ShardEpoch    uint64 `json:"shardEpoch"`
 	ReservedRound uint64 `json:"reservedRound"`
 	Reachable     bool   `json:"reachable"`
+	Generation    uint64 `json:"generation,omitempty"`
+	SessionIssued bool   `json:"sessionIssued,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
 
@@ -189,6 +192,10 @@ func ReadOperatorStatus(ctx context.Context, journal *configuredprogress.Store, 
 		a := image.Frontier.Anchor
 		out.PruneFrontier = &BlockPin{Height: a.Height, Hash: fmt.Sprintf("0x%x", a.Subject.BlockHash),
 			StateRoot: fmt.Sprintf("0x%x", a.StateRoot), RootEpoch: a.Epoch, RootRound: a.Round}
+		if uc := image.Frontier.ResultingUC; uc != nil && uc.InputRecord != nil {
+			inputEpoch := uc.InputRecord.Epoch
+			out.PruneFrontier.InputShardEpoch = &inputEpoch
+		}
 		verifiedTip(out.PruneFrontier)
 	}
 	if image.RestoreBase != nil {
@@ -200,9 +207,10 @@ func ReadOperatorStatus(ctx context.Context, journal *configuredprogress.Store, 
 		if !entry.Certified || entry.ResultingUC == nil || len(entry.Candidate.Hash) != 32 || len(entry.Candidate.StateRoot) != 32 {
 			continue
 		}
+		inputEpoch := entry.ResultingUC.InputRecord.Epoch
 		pin := &BlockPin{Height: entry.Candidate.Number, Hash: fmt.Sprintf("0x%x", entry.Candidate.Hash),
 			StateRoot: fmt.Sprintf("0x%x", entry.Candidate.StateRoot), RootEpoch: entry.ResultingUC.GetRootEpoch(),
-			RootRound: entry.ResultingUC.GetRootRoundNumber()}
+			RootRound: entry.ResultingUC.GetRootRoundNumber(), InputShardEpoch: &inputEpoch}
 		verifiedTip(pin)
 	}
 	if local != nil {

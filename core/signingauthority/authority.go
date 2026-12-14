@@ -534,6 +534,16 @@ func (a *Authority) Status() Status {
 	return a.statusLocked()
 }
 
+// RestoreStatus reports the state only while this client still holds the live session.
+func (a *Authority) RestoreStatus(session Session) (Status, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if session.authority != a.instance || session.generation == 0 || session.generation != a.generation || !a.sessionIssued {
+		return Status{}, ErrFenced
+	}
+	return a.statusLocked(), nil
+}
+
 func (a *Authority) statusLocked() Status {
 	return Status{
 		RootEpoch:        pinnedRootEpoch(a.enroll.RootEpoch),

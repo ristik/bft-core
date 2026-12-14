@@ -784,6 +784,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	// key configuration's signing key as before, or through a signing authority when one is configured
 	// (#105). In the second case no local signer is kept or passed to the round.
 	var checkCheckpointDuty func(context.Context) (checkpointDutyReport, error)
+	var checkpointConf atomic.Pointer[types.PartitionDescriptionRecord]
 	if flags.CheckpointVoter {
 		if err := validateCheckpointDutyURL(flags.CheckpointDutyRPC); err != nil {
 			return err
@@ -1176,6 +1177,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return fmt.Errorf("deriving the shard peers: %w", err)
 	}
+	checkpointConf.Store(shardConf)
 	// the published role: active only once the activation naming this node has completed; revoked at once by an assignment without it
 	var runtimeEpoch func() uint64
 	if q3rt != nil {
@@ -1663,6 +1665,15 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					if err := installVerifiedAssignment(node, activePeers, view, step); err != nil {
 						return err
 					}
+					if certifiedBase {
+						conf, changed, err := assignmentbundle.AssignmentConf(view)
+						if err != nil {
+							return err
+						}
+						if changed {
+							checkpointConf.Store(conf)
+						}
+					}
 					role.assignmentInstalled(activePeers.Member())
 					warm.shard(ctx, append(activePeers.Peers(), activePeers.StagedPeers()...)) // the install clears the staged set
 					return nil
@@ -2082,6 +2093,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				authority = &archivewiring.AuthorityReport{Reachable: statusErr == nil, Error: errorString(statusErr)}
 				if statusErr == nil {
 					authority.RootEpoch, authority.ShardEpoch, authority.ReservedRound = status.RootEpoch, status.ShardEpoch, status.ReservedRound
+					authority.Generation = status.Generation
+					authority.SessionIssued = status.SessionIssued && !status.Faulted && !status.KeyLost && !status.Retired
 				}
 			}
 			replicas := archiveReplicas
@@ -2102,6 +2115,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					fmt.Sprintf("0x%x", uc.InputRecord.Hash) == tip.StateRoot
 				if status.CertifiedTipVerified {
 					tip.RootEpoch = uc.GetRootEpoch()
+					inputEpoch := uc.InputRecord.Epoch
+					tip.InputShardEpoch = &inputEpoch
 				}
 			}
 			if utbEntries != nil {
@@ -2194,6 +2209,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if node.Health().Snapshot().CertifiedBase {
 		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
 			mux.HandleFunc("POST /api/v1/q3/bundle", installedCheckpointBundle(q3rt))
+			mux.HandleFunc("POST /api/v1/q3/shard-conf", checkpointShardConfiguration(checkpointConf.Load, bindingSource.binding))
 		})
 	}
 	if checkCheckpointDuty != nil {
