@@ -637,6 +637,7 @@ def build_parser(require_all=True):
     p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--vr-pos',action='store_true',help='VR/P85 with the #1215 sixteen-seat profile, four genesis validators and UTB')
+    p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
                    f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
                    'manual vr-exactk-recover stage requires: its operator request must find the one recovery unused)')
@@ -690,6 +691,21 @@ def build_parser(require_all=True):
 def main():
     p=build_parser()
     a=p.parse_args()
+    if a.vr_weighted_rehearsal:
+        if not a.vr_pos or a.utb_rule != utb_protocol.SUCCESSOR_DERIVATION or a.public_project_name:
+            p.error('--vr-weighted-rehearsal needs a private generation with --vr-pos and --successor-derivation')
+        try:
+            out = output_target(a.out)
+        except ValueError as error:
+            p.error(str(error))
+        if not vr_genesis.weighted_rehearsal_name(out.name):
+            p.error('--vr-weighted-rehearsal needs a dedicated tn-cp-live-1511-* generation')
+        if a.port_offset not in vr_genesis.WEIGHTED_REHEARSAL_OFFSETS:
+            p.error('--vr-weighted-rehearsal needs private slot 1 or 3 (--port-offset 1000 or 3000)')
+        if a.public_p2p_ip is not None or a.public_rpc_url is not None:
+            p.error('--vr-weighted-rehearsal forbids --public-p2p-ip and --public-rpc-url')
+        try: operator_rpc.check_bind(a.rpc_bind)
+        except operator_rpc.BindError as e: p.error(str(e))
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
     if a.pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION:
         p.error('revision 4 requires --vr-pos for standing consent; standalone --pos is unsupported')
@@ -748,8 +764,9 @@ def main():
             p.error('mount a regular captcha secret owned by UID 10001 with mode 0400')
     else:
         secret = './faucet-secrets/hcaptcha-secret'
-    try: operator_rpc.check_bind(a.rpc_bind)
-    except operator_rpc.BindError as e: p.error(str(e))
+    if not a.vr_weighted_rehearsal:
+        try: operator_rpc.check_bind(a.rpc_bind)
+        except operator_rpc.BindError as e: p.error(str(e))
     if a.pos_weights is not None and not a.pos: p.error('--pos-weights needs --pos')
     weights=None
     if a.pos:
@@ -766,10 +783,11 @@ def main():
         p.error(f'validators must be 3..16, got {a.validators}: the registry admits at most 16 committee members and a genesis with more fails')
     if not 0 < a.chain_id < 2**53:
         p.error('chain ID must be 1..2^53-1')
-    try:
-        out=output_target(a.out, public_project_name=a.public_project_name)
-    except ValueError as error:
-        p.error(str(error))
+    if not a.vr_weighted_rehearsal:
+        try:
+            out=output_target(a.out, public_project_name=a.public_project_name)
+        except ValueError as error:
+            p.error(str(error))
     if out.exists(): p.error('output exists: choose a new generation directory')
     # the earlier root histories, read before any key exists (an unreadable or keyless prior manifest is refused, never skipped)
     retired=set()

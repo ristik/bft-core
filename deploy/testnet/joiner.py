@@ -115,7 +115,9 @@ def prepare(generation, ubft, index=None):
 
 def _prepare(generation, ubft, index):
     compose = json.loads((generation / 'compose.yaml').read_text())
-    index = index or max(entities(compose)) + 1
+    override = generation / 'compose.joiner.json'
+    existing = json.loads(override.read_text())['services'] if override.is_file() else {}
+    index = index or max(entities({'services': compose['services'] | existing})) + 1
     if (generation / f'validator{index}').exists():
         raise ValueError(f'validator{index} exists')
     val = generation / f'validator{index}'
@@ -138,8 +140,7 @@ def _prepare(generation, ubft, index):
     node = {kind: subprocess.run([str(ubft), 'node-id', '--home', str(val / kind)], check=True, capture_output=True, text=True).stdout.strip().splitlines()[-1]
             for kind in ('root', 'evm')}
     services = joiner_services(compose, index, node['root'], node['evm'])
-    override = generation / 'compose.joiner.json'
-    override.write_text(json.dumps({'services': services}, indent=1, sort_keys=True) + '\n')
+    override.write_text(json.dumps({'services': existing | services}, indent=1, sort_keys=True) + '\n')
     for path in [val, *val.rglob('*')]:   # the generation is root's on a runner: the containers run as 10001
         os.chown(path, 10001, 10001) if os.geteuid() == 0 else None
     return {'index': index, 'root': node['root'], 'evm': node['evm'], 'override': str(override)}

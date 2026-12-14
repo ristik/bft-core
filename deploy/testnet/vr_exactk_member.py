@@ -50,7 +50,7 @@ from vr_exactk import LOG_KEYWORDS, RECOVERY_ASK_SECONDS, STALL_EVERY, STALL_QUI
     recovery_problems, stall_problems, stall_summary, utc
 from vr_recover import assert_ack_child, certified_freeze_parent, genesis_identity
 
-JOIN_WEI = 200 * 10**18   # the funder's payment to a joiner's owner: its bond and the gas of the enrollment (as the late-joiner stage)
+UNIT_WEI = 100 * 10**18   # the package bond unit
 
 
 # --- pure parts (unit tested in test_vr_exactk_member.py) ----------------------------------------------------------------------------------
@@ -148,6 +148,102 @@ def stall_facts(rosters, k_weights, stopped):
     return facts
 
 
+def enroll_joiner(r, rec, ev, label, *, bond=UNIT_WEI, before_bond=None):
+    """Start a standing-consent follower and enroll it with one new lot using the operator CLI."""
+    gen = r.gen
+    info = joiner_lib.prepare(gen, r.ubft)
+    j, val = info['index'], gen / f'validator{info["index"]}'
+    auth = val / 'auth'
+    r.expect(r.ubft is not None, f'{label}: the stage has the pinned ubft (--ubft), which makes the joiner\'s keys and credentials')
+    (auth / 'pop').mkdir(mode=0o700, exist_ok=True)
+    subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True,
+                   capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    epoch = rec.root_view(rec.i)['activeEpoch']
+    (auth / 'current-trust.json').write_bytes(rec.fetch(f'root{rec.i}', 'q3', 'trust-base', '--root-rpc', rec.root_rpc,
+                                                       '--epoch', str(epoch)))
+    certified = json.loads(rec.exec(f'root{rec.i}', 'ubft', 'validator', 'last-signed-uc', '--execution', 'http://127.0.0.1:8545',
+                                    '--root-rpc', rec.root_rpc, '--epoch', str(epoch)).stdout)
+    vr = json.loads((gen / 'network' / 'vr-deployment.json').read_text())
+    standing = vr_recover.standing_pin(gen)
+    r.expect(standing is not None, f'{label}: the generation enrolls it under the standing deployment (revision 4)')
+    wallet = pos_join.new_wallet(r)
+    owner, owner_key = wallet['address'], wallet['private_key']
+    # the standing statement: its authority pins the generation's deployment, and `validator apply` authorizes its allocated offer
+    policy = {'network': vr['networkWord'], 'chainId': r.manifest['chain_id'], 'registry': rec.deployment['registry'],
+              'authorized': [], 'standing': {**standing, 'authorized': []}}
+    (auth / 'registration.json').write_text(json.dumps(policy) + '\n')
+    (auth / 'lifetime').write_text('fail-stop\n')
+    override_path = gen / handoff_ops.JOINER_OVERRIDE
+    override = json.loads(override_path.read_text())
+    services = override['services']
+    services[f'authority{j}']['entrypoint'] = vr_recover.authority_entrypoint(
+        services[f'authority{j}']['entrypoint'], info['evm'], epoch, certified['shardEpoch'] + 1, '/authority/current-trust.json',
+        r.manifest['genesis_hash']) + ['--pending-join-scope']
+    if epoch > 1 and '--install-handoff-epoch' not in services[f'root{j}']['entrypoint']:
+        services[f'root{j}']['entrypoint'] = services[f'root{j}']['entrypoint'] + ['--install-handoff-epoch', str(epoch)]
+    shipped = (gen / 'network' / 'ureth-flags.txt').read_text().split()
+    services[f'ureth{j}']['entrypoint'] = vr_late_joiner.release_ureth_entry(services[f'ureth{j}']['entrypoint'], shipped)
+    override_path.write_text(json.dumps(override, indent=1, sort_keys=True) + '\n')
+    vr_recover.chown(val)
+    # the operator home: the entity's keys, its owner key, the authority it runs, and validator.json as `validator apply` reads it
+    home = val / 'join-operator'
+    home.mkdir(mode=0o700)
+    for rel in ('root/keys.json', 'root/node-info.json', 'jwt/jwt.hex', 'ureth-key/p2p-secret'):
+        (home / rel).parent.mkdir(mode=0o700, exist_ok=True)
+        shutil.copyfile(val / rel, home / rel)
+    (home / 'operator').mkdir(mode=0o700)
+    (home / 'operator/owner.key').write_text(owner_key + '\n')
+    (home / 'authority').mkdir(mode=0o700)
+    config = vr_recover.operator_config(r.manifest, rec.deployment, owner, 0)
+    config['evmTransportKeys'] = 'evm-node/keys.json'   # the standing statement needs the shard node's transport signature
+    (home / 'validator.json').write_text(json.dumps(config) + '\n')
+    vr_recover.chown(home)
+    r.rescan()
+    rec.transport = handoff_ops.DockerTransport(gen)   # the override's pod is an entity of every later call
+    # start it as the container does: the pod and the execution client, the fresh authority, then the root and the shard node
+    rec.dc('up', '-d', '--no-deps', f'pod{j}', f'ureth{j}')
+    r.wait(f'{label}: the joiner\'s execution client answers', lambda: joiner_execution_height(rec, j) is not None, 180)
+    rec.dc('up', '-d', '--no-deps', f'authority{j}')
+    r.wait(f'{label}: the joiner\'s authority answers', lambda: rec.auth_status(j), 180)
+    rec.exec(f'authority{j}', 'ubft', 'signing-authority', 'node-info', *vr_recover.OPERATOR, '--out', '/authority/node-info.json')
+    vr_recover.chown(auth)
+    rec.dc('up', '-d', '--no-deps', f'root{j}', f'shard{j}')
+    r.wait(f'{label}: the joiner\'s root answers as a follower', lambda: rec.root_view(j), 300)
+    r.wait(f'{label}: the joiner follows the network\'s execution head', lambda: (lambda mine, tip: mine if tip - mine <= 2 else None)(
+        joiner_execution_height(rec, j), int(r.ureth(rec.i, 'eth_blockNumber'), 16)), 900, every=10)
+    r.funder_send(owner, bond + UNIT_WEI)
+    (auth / 'pos-policy-template.json').write_text(json.dumps({'network': vr['networkWord'], 'chainId': r.manifest['chain_id'],
+                                                              'election': rec.deployment['election']}) + '\n')
+    vr_recover.chown(auth)
+    if before_bond is not None:
+        before_bond()
+    applied = rec.cli(rec.i, home, 'validator', 'apply', '--wait', '5m', '--bond', str(bond),
+                      '--pin-pos-policy', '/home/authority/pos-policy-template.json',
+                      mounts=[(auth, '/home/authority'), (val / 'evm', '/home/evm-node:ro')], check=False)
+    text = applied.stdout + applied.stderr
+    r.keep_redacted(ev / f'{label}-apply.log', text)
+    ident = json.loads((home / 'validator.json').read_text()).get('id')
+    r.expect(applied.returncode == 0 and bool(ident) and f'pinned the signing authority\'s P85 scope to identity {ident}' in text,
+             f'{label}: one validator apply registered, bonded and delegated the joiner, pinning its authority to the identity it registered',
+             f'{ident}: ' + r.scrub(text.strip()[-300:]))
+    return {'label': label, 'index': j, 'evm': info['evm'], 'root': info['root'], 'val': val, 'auth': auth, 'home': home,
+            'owner': owner, 'ident': int(ident)}
+
+
+def joiner_execution_height(rec, pod):
+    """Entity `pod`'s own execution height. A joiner has no rpc sidecar and its client serves RPC on its pod's loopback only, so it is asked
+    from a throwaway container inside that namespace (the late-joiner stage reads its head the same way)."""
+    code = ('import json,urllib.request as u;r=u.Request("http://127.0.0.1:8545",json.dumps({"jsonrpc":"2.0","id":1,"method":"eth_blockNumber",'
+            '"params":[]}).encode(),{"Content-Type":"application/json"});print(int(json.load(u.urlopen(r,timeout=10))["result"],16))')
+    done = subprocess.run(['docker', 'run', '--rm', '--network', f'container:{rec.transport.holder(pod)}', '--read-only', '--cap-drop', 'ALL',
+                           '--security-opt', 'no-new-privileges', '--entrypoint', 'python3', rec.image, '-c', code],
+                          text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=90)
+    if done.returncode or not done.stdout.strip():
+        raise ValueError(f'no height from entity {pod}: {(done.stdout + done.stderr).strip()[-160:]}')
+    return int(done.stdout.strip())
+
+
+
 # --- the stage -----------------------------------------------------------------------------------------------------------------------------
 
 class MemberChange(vr_exactk.ExactK):
@@ -185,111 +281,15 @@ class MemberChange(vr_exactk.ExactK):
 
     # --- the joiners -----------------------------------------------------------------------------------------------------------------------
     def enroll(self, label, *, reserved_first=False):
-        """Bind one more entity into the registry under the standing deployment: its keys, a fresh authority at the current scope, the funder's
-        payment, and `validator apply` (the container's own enrollment). The entity is a candidate of every election that reserves after its
-        bond, so with `reserved_first` the bond waits for an election to be reserved: that election misses the entity, and the following one
-        -- the change if the retirement is already in the EVM -- is the stage's."""
-        r, rec, gen = self.r, self.rec, self.gen
-        info = joiner_lib.prepare(gen, r.ubft, index=self.next_entity())
-        j, val = info['index'], gen / f'validator{info["index"]}'
-        auth = val / 'auth'
-        r.expect(r.ubft is not None, f'{label}: the stage has the pinned ubft (--ubft), which makes the joiner\'s keys and credentials')
-        (auth / 'pop').mkdir(mode=0o700, exist_ok=True)
-        subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True,
-                       capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
-        epoch = rec.root_view(self.observer)['activeEpoch']
-        (auth / 'current-trust.json').write_bytes(rec.fetch(f'root{self.observer}', 'q3', 'trust-base', '--root-rpc', rec.root_rpc,
-                                                           '--epoch', str(epoch)))
-        certified = json.loads(rec.exec(f'root{self.observer}', 'ubft', 'validator', 'last-signed-uc', '--execution', 'http://127.0.0.1:8545',
-                                        '--root-rpc', rec.root_rpc, '--epoch', str(epoch)).stdout)
-        vr = json.loads((gen / 'network' / 'vr-deployment.json').read_text())
-        standing = vr_recover.standing_pin(gen)
-        r.expect(standing is not None, f'{label}: the generation enrolls it under the standing deployment (revision 4)')
-        wallet = pos_join.new_wallet(r)
-        owner, owner_key = wallet['address'], wallet['private_key']
-        # the standing statement: its authority pins the generation's deployment, and `validator apply` authorizes its allocated offer
-        policy = {'network': vr['networkWord'], 'chainId': r.manifest['chain_id'], 'registry': rec.deployment['registry'],
-                  'authorized': [], 'standing': {**standing, 'authorized': []}}
-        (auth / 'registration.json').write_text(json.dumps(policy) + '\n')
-        (auth / 'lifetime').write_text('fail-stop\n')
-        override_path = gen / handoff_ops.JOINER_OVERRIDE
-        override = json.loads(override_path.read_text())
-        services = override['services']
-        services[f'authority{j}']['entrypoint'] = vr_recover.authority_entrypoint(
-            services[f'authority{j}']['entrypoint'], info['evm'], epoch, certified['shardEpoch'] + 1, '/authority/current-trust.json',
-            r.manifest['genesis_hash']) + ['--pending-join-scope']
-        if epoch > 1 and '--install-handoff-epoch' not in services[f'root{j}']['entrypoint']:
-            services[f'root{j}']['entrypoint'] = services[f'root{j}']['entrypoint'] + ['--install-handoff-epoch', str(epoch)]
-        shipped = (gen / 'network' / 'ureth-flags.txt').read_text().split()
-        services[f'ureth{j}']['entrypoint'] = vr_late_joiner.release_ureth_entry(services[f'ureth{j}']['entrypoint'], shipped)
-        override_path.write_text(json.dumps(override, indent=1, sort_keys=True) + '\n')
-        vr_recover.chown(val)
-        # the operator home: the entity's keys, its owner key, the authority it runs, and validator.json as `validator apply` reads it
-        home = val / 'join-operator'
-        home.mkdir(mode=0o700)
-        for rel in ('root/keys.json', 'root/node-info.json', 'jwt/jwt.hex', 'ureth-key/p2p-secret'):
-            (home / rel).parent.mkdir(mode=0o700, exist_ok=True)
-            shutil.copyfile(val / rel, home / rel)
-        (home / 'operator').mkdir(mode=0o700)
-        (home / 'operator/owner.key').write_text(owner_key + '\n')
-        (home / 'authority').mkdir(mode=0o700)
-        config = vr_recover.operator_config(r.manifest, rec.deployment, owner, 0)
-        config['evmTransportKeys'] = 'evm-node/keys.json'   # the standing statement needs the shard node's transport signature
-        (home / 'validator.json').write_text(json.dumps(config) + '\n')
-        vr_recover.chown(home)
-        r.rescan()
-        rec.transport = handoff_ops.DockerTransport(gen)   # the override's pod is an entity of every later call
-        self.transport = rec.transport
-        # start it as the container does: the pod and the execution client, the fresh authority, then the root and the shard node
-        rec.dc('up', '-d', '--no-deps', f'pod{j}', f'ureth{j}')
-        r.wait(f'{label}: the joiner\'s execution client answers', lambda: self.evm_block_in(j) is not None, 180)
-        rec.dc('up', '-d', '--no-deps', f'authority{j}')
-        r.wait(f'{label}: the joiner\'s authority answers', lambda: rec.auth_status(j), 180)
-        rec.exec(f'authority{j}', 'ubft', 'signing-authority', 'node-info', *vr_recover.OPERATOR, '--out', '/authority/node-info.json')
-        vr_recover.chown(auth)
-        rec.dc('up', '-d', '--no-deps', f'root{j}', f'shard{j}')
-        r.wait(f'{label}: the joiner\'s root answers as a follower', lambda: rec.root_view(j), 300)
-        r.wait(f'{label}: the joiner follows the network\'s execution head', lambda: (lambda mine, tip: mine if tip - mine <= 2 else None)(
-            self.evm_block_in(j), self.evm_block(self.observer)), 900, every=10)
-        r.funder_send(owner, JOIN_WEI)
-        (auth / 'pos-policy-template.json').write_text(json.dumps({'network': vr['networkWord'], 'chainId': r.manifest['chain_id'],
-                                                                  'election': rec.deployment['election']}) + '\n')
-        vr_recover.chown(auth)
-        if reserved_first:
-            r.wait(f'{label}: an election is reserved before its bond (that one misses it)', lambda: (lambda v: v if v.lower() != ZERO else None)(
-                self.word(rec.deployment['election'], 'openResult()')), self.election_wait, every=3)
-        applied = rec.cli(self.observer, home, 'validator', 'apply', '--wait', '5m', '--pin-pos-policy', '/home/authority/pos-policy-template.json',
-                          mounts=[(auth, '/home/authority'), (val / 'evm', '/home/evm-node:ro')], check=False)
-        text = applied.stdout + applied.stderr
-        r.keep_redacted(self.ev / f'{label}-apply.log', text)
-        ident = json.loads((home / 'validator.json').read_text()).get('id')
-        r.expect(applied.returncode == 0 and bool(ident) and f'pinned the signing authority\'s P85 scope to identity {ident}' in text,
-                 f'{label}: one validator apply registered, bonded and delegated the joiner, pinning its authority to the identity it registered',
-                 f'{ident}: ' + r.scrub(text.strip()[-300:]))
+        def reserve_before_bond():
+            self.r.wait(f'{label}: an election is reserved before its bond (that one misses it)',
+                        lambda: (lambda v: v if v.lower() != ZERO else None)(
+                            self.word(self.rec.deployment['election'], 'openResult()')), self.election_wait, every=3)
+
+        joiner = enroll_joiner(self.r, self.rec, self.ev, label, before_bond=reserve_before_bond if reserved_first else None)
+        self.transport = self.rec.transport
         self.mark(f'{label}-enrolled')
-        return {'label': label, 'index': j, 'evm': info['evm'], 'root': info['root'], 'val': val, 'auth': auth, 'home': home,
-                'owner': owner, 'ident': int(ident)}
-
-    def next_entity(self):
-        """The generation's next free entity index: `joiner.prepare` would take the base Compose file's last entity, which the earlier
-        joiner's override already owns."""
-        compose = json.loads((self.gen / 'compose.yaml').read_text())['services']
-        override = self.gen / handoff_ops.JOINER_OVERRIDE
-        if override.is_file():
-            compose = {**compose, **json.loads(override.read_text())['services']}
-        return max(int(n[3:]) for n in compose if n.startswith('pod') and n[3:].isdigit()) + 1
-
-    def evm_block_in(self, pod):
-        """Entity `pod`'s own execution height. A joiner has no rpc sidecar and its client serves RPC on its pod's loopback only, so it is asked
-        from a throwaway container inside that namespace (the late-joiner stage reads its head the same way)."""
-        code = ('import json,urllib.request as u;r=u.Request("http://127.0.0.1:8545",json.dumps({"jsonrpc":"2.0","id":1,"method":"eth_blockNumber",'
-                '"params":[]}).encode(),{"Content-Type":"application/json"});print(int(json.load(u.urlopen(r,timeout=10))["result"],16))')
-        done = subprocess.run(['docker', 'run', '--rm', '--network', f'container:{self.rec.transport.holder(pod)}', '--read-only', '--cap-drop', 'ALL',
-                               '--security-opt', 'no-new-privileges', '--entrypoint', 'python3', self.rec.image, '-c', code],
-                              text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=90)
-        if done.returncode or not done.stdout.strip():
-            raise ValueError(f'no height from entity {pod}: {(done.stdout + done.stderr).strip()[-160:]}')
-        return int(done.stdout.strip())
+        return joiner
 
     def installed(self, evm_node):
         """(shard epoch, configuration) of an installed shard configuration naming `evm_node`, or None while the roots do not hold one."""
