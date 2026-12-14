@@ -691,8 +691,21 @@ def build_parser(require_all=True):
 def main():
     p=build_parser()
     a=p.parse_args()
-    if a.vr_weighted_rehearsal and (not a.vr_pos or a.utb_rule != utb_protocol.SUCCESSOR_DERIVATION or a.public_project_name):
-        p.error('--vr-weighted-rehearsal needs a private generation with --vr-pos and --successor-derivation')
+    if a.vr_weighted_rehearsal:
+        if not a.vr_pos or a.utb_rule != utb_protocol.SUCCESSOR_DERIVATION or a.public_project_name:
+            p.error('--vr-weighted-rehearsal needs a private generation with --vr-pos and --successor-derivation')
+        try:
+            out = output_target(a.out)
+        except ValueError as error:
+            p.error(str(error))
+        if not vr_genesis.weighted_rehearsal_name(out.name):
+            p.error('--vr-weighted-rehearsal needs a dedicated tn-cp-live-1511-* generation')
+        if a.port_offset not in vr_genesis.WEIGHTED_REHEARSAL_OFFSETS:
+            p.error('--vr-weighted-rehearsal needs private slot 1 or 3 (--port-offset 1000 or 3000)')
+        if a.public_p2p_ip is not None or a.public_rpc_url is not None:
+            p.error('--vr-weighted-rehearsal forbids --public-p2p-ip and --public-rpc-url')
+        try: operator_rpc.check_bind(a.rpc_bind)
+        except operator_rpc.BindError as e: p.error(str(e))
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
     if a.pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION:
         p.error('revision 4 requires --vr-pos for standing consent; standalone --pos is unsupported')
@@ -751,8 +764,9 @@ def main():
             p.error('mount a regular captcha secret owned by UID 10001 with mode 0400')
     else:
         secret = './faucet-secrets/hcaptcha-secret'
-    try: operator_rpc.check_bind(a.rpc_bind)
-    except operator_rpc.BindError as e: p.error(str(e))
+    if not a.vr_weighted_rehearsal:
+        try: operator_rpc.check_bind(a.rpc_bind)
+        except operator_rpc.BindError as e: p.error(str(e))
     if a.pos_weights is not None and not a.pos: p.error('--pos-weights needs --pos')
     weights=None
     if a.pos:
@@ -769,10 +783,11 @@ def main():
         p.error(f'validators must be 3..16, got {a.validators}: the registry admits at most 16 committee members and a genesis with more fails')
     if not 0 < a.chain_id < 2**53:
         p.error('chain ID must be 1..2^53-1')
-    try:
-        out=output_target(a.out, public_project_name=a.public_project_name)
-    except ValueError as error:
-        p.error(str(error))
+    if not a.vr_weighted_rehearsal:
+        try:
+            out=output_target(a.out, public_project_name=a.public_project_name)
+        except ValueError as error:
+            p.error(str(error))
     if out.exists(): p.error('output exists: choose a new generation directory')
     # the earlier root histories, read before any key exists (an unreadable or keyless prior manifest is refused, never skipped)
     retired=set()

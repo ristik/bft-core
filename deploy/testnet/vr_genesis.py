@@ -56,6 +56,12 @@ POS_CADENCE = (400, 300)
 POS_LIMITS = '4,5,5'   # nMin,nTarget,nMax: nTarget 5 so the fifth identity (the joiner) is elected
 COMPOSE_POS_LIMITS = (4, 5, 16)
 WEIGHTED_REHEARSAL_LIMITS = (4, 7, 16)
+WEIGHTED_REHEARSAL_PREFIX = 'tn-cp-live-1511-'
+WEIGHTED_REHEARSAL_OFFSETS = (1000, 3000)
+
+
+def weighted_rehearsal_name(name):
+    return name.startswith(WEIGHTED_REHEARSAL_PREFIX) and name != WEIGHTED_REHEARSAL_PREFIX
 
 
 # #1321: the execution client's arguments beyond the certified --unicity.* vector that every validator of a generation runs with. The

@@ -1,25 +1,28 @@
 """Private #1511 rehearsal from four unit seats to six units and one two-unit lot."""
 
 import json
+import subprocess
 
 import checkpoint_live_gate
 import handoff_drive
 import handoff_ops
+import joiner
 import utb_protocol
 import vr_genesis
 import vr_late_joiner
 import vr_recover
+from vr_exactk import RECORD_ACK, SEAL_REGISTRY, decode_record
 from vr_exactk_member import UNIT_WEI, enroll_joiner, root_threshold
 
 
 def require_private(r):
     pos = r.manifest.get('pos') or {}
-    if (not r.gen.name.startswith('tn-cp-live-1511-') or handoff_ops.compose_project(r.gen) != r.gen.name
+    if (not vr_genesis.weighted_rehearsal_name(r.gen.name) or handoff_ops.compose_project(r.gen) != r.gen.name
             or pos.get('profile') != 'vr-pos16' or tuple(pos.get('committee_limits', ())) != vr_genesis.WEIGHTED_REHEARSAL_LIMITS
             or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.SUCCESSOR_DERIVATION):
         raise RuntimeError('weighted rehearsal needs a dedicated private standing-consent package with target seven')
     gateway = checkpoint_live_gate.require_private_gateway(r.gen, r)
-    if int(gateway.rsplit(':', 1)[1]) not in (9545, 11545):
+    if int(gateway.rsplit(':', 1)[1]) - checkpoint_live_gate.PUBLIC_GATEWAY_PORT not in vr_genesis.WEIGHTED_REHEARSAL_OFFSETS:
         raise RuntimeError('weighted rehearsal needs private lane slot 1 or 3')
     if r.ubft is None:
         raise RuntimeError('weighted rehearsal needs the pinned --ubft to prepare each joiner')
@@ -33,6 +36,91 @@ def assert_weights(r, seats, frozen, trust, conf):
         weights = {m['nodeId']: m['stake'] for m in roster}
         r.expect(len(weights) == len(roster) == len(seats) and weights == {m[field]: m['weight'] for m in seats},
                  f'the installed {nodes} weights match the certified election')
+
+
+def acknowledged_roster(r, deployment, call, first_index, h_round, boundary):
+    count = int(call(SEAL_REGISTRY, 'recordCount()'), 16)
+    for index in range(first_index, count):
+        ack = decode_record(call(SEAL_REGISTRY, 'recordAt(uint64)', str(index)))
+        if ack['kind'] == RECORD_ACK and len(ack['data']) == 4 and (
+                int(ack['data'][1], 16), int(ack['data'][3], 16)) == (h_round, boundary):
+            break
+    else:
+        return None
+
+    result = ack['data'][0]
+    registry = call(deployment['registry'], 'lastAcked()')
+    custody = call(deployment['custody'], 'lastAckedAssignment()')
+    domain = r.cast_run('keccak', 'unicity.p85.primary-assignment')
+    r.expect(registry == result, 'VR lastAcked matches the primary Ack for this handoff')
+    r.expect(custody == r.cast_run('keccak', domain + result[2:]), 'custody acknowledged the primary Ack assignment')
+    encoded = call(deployment['election'], 'frozenMembers(bytes32)', result)
+    members = handoff_drive.frozen_members(r.cast_run('abi-decode', 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', encoded))
+    return ack, custody, members
+
+
+class DepartureError(RuntimeError):
+    pass
+
+
+class DepartureWatch:
+    # Inspect only lifetime metadata for this generation's exact container IDs.
+    INSPECT = ('{"id":{{json .Id}},"project":{{json (index .Config.Labels "com.docker.compose.project")}},'
+               '"service":{{json (index .Config.Labels "com.docker.compose.service")}},'
+               '"running":{{json .State.Running}},"paused":{{json .State.Paused}},"restarting":{{json .State.Restarting}},'
+               '"startedAt":{{json .State.StartedAt}},"finishedAt":{{json .State.FinishedAt}},"restarts":{{json .RestartCount}}}')
+
+    def __init__(self, rec, index, evidence):
+        self.rec = rec
+        self.services = tuple(f'{part}{index}' for part in joiner.PARTS)
+        self.evidence = evidence
+        self.original = None
+
+    def snapshot(self):
+        ids = self.rec.dc('ps', '-a', '-q', *self.services, timeout=15).stdout.split()
+        if len(set(ids)) != len(ids) or len(ids) != len(self.services):
+            raise DepartureError(f'expected one container for each departing service: {self.services}, got {ids}')
+        observed = subprocess.run(['docker', 'inspect', '--type', 'container', '--format', self.INSPECT, *ids],
+                                  capture_output=True, text=True, check=True, timeout=15)
+        return [json.loads(row) for row in observed.stdout.splitlines()]
+
+    def check(self, phase):
+        rows = None
+        failure = None
+        try:
+            rows = self.snapshot()
+            by_service = {row['service']: row for row in rows}
+            if len(rows) != len(self.services) or by_service.keys() != set(self.services):
+                raise DepartureError('departing service status is incomplete')
+            for service, row in by_service.items():
+                if row['project'] != self.rec.gen.name or not row['running'] or row['paused'] or row['restarting']:
+                    raise DepartureError(f'departing service {service} is not running in {self.rec.gen.name}')
+                if not row['startedAt']:
+                    raise DepartureError(f'departing service {service} has no start time')
+                if self.original is not None and row != self.original[service]:
+                    raise DepartureError(f'departing service {service} was stopped, restarted or replaced')
+            if self.original is None:
+                self.original = by_service
+        except (DepartureError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+            failure = str(error)
+            raise DepartureError(f'{phase}: {failure}') from error
+        finally:
+            with self.evidence.open('a') as log:
+                log.write(json.dumps({'at': vr_recover.utc(), 'phase': phase, 'services': rows, 'error': failure}) + '\n')
+
+    def wait(self, r, label, probe, seconds):
+        def watched():
+            try:
+                self.check(label)
+            except DepartureError as error:
+                # The general rehearsal wait treats transient probe errors as "not yet".
+                return error
+            return probe()
+
+        value = r.wait(label, watched, seconds, every=5)
+        if isinstance(value, DepartureError):
+            raise value
+        return value
 
 
 class Rehearsal:
@@ -59,7 +147,7 @@ class Rehearsal:
         data = self.rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', self.rec.root_rpc, '--epoch', str(epoch - 1))
         return json.loads(data)
 
-    def poll_roster(self, label, node, want_member):
+    def poll_roster(self, label, node, want_member, departure=None):
         r, rec = self.r, self.rec
         advanced = set()
 
@@ -86,18 +174,28 @@ class Rehearsal:
                 return None
             return epoch, conf
 
+        if departure is not None:
+            return departure.wait(r, label, probe, self.budget)
         return r.wait(label, probe, self.budget, every=5)
 
     def certified_roster(self, label, epoch, conf):
         r, rec = self.r, self.rec
         activation = rec.activation_record(1, epoch)
-        parent = vr_recover.certified_freeze_parent(activation, epoch)
+        parent, record = vr_recover.certified_handoff(activation, epoch)
+        h_round, boundary = record['OrderedRound'], record['ActivationRound']
+        r.expect(0 < h_round < boundary == activation['activationRound'], 'the certified H names the successor boundary')
         frozen = r.wait('the certified Freeze parent is queryable', lambda: r.ureth(1, 'eth_getBlockByHash', [parent, False]), 180)
         ack = r.wait('the direct acknowledgement child is certified',
                      lambda: rec.acknowledgement(1, epoch, conf['epoch'], frozen), 600, every=3)
         vr_recover.assert_ack_child(r.expect, ack['block'], frozen)
         height = int(ack['block']['number'], 16)
-        encoded_roster = 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])'
+
+        def call_at(block_hash, address, signature, *args):
+            data = r.cast_run('calldata', signature, *args)
+            return r.ureth(1, 'eth_call', [{'to': address, 'data': data}, {'blockHash': block_hash, 'requireCanonical': True}])
+
+        first_index = int(r.wait('the Freeze parent exposes its registry record count',
+                                 lambda: call_at(parent, SEAL_REGISTRY, 'recordCount()'), 180), 16)
 
         def snapshot():
             uc = rec.verified_uc(1, epoch)
@@ -105,18 +203,13 @@ class Rehearsal:
                 return None
 
             def at(address, signature, *args):
-                data = r.cast_run('calldata', signature.split(')(')[0] + ')', *args)
-                raw = r.ureth(1, 'eth_call', [{'to': address, 'data': data}, {'blockHash': uc['blockHash'], 'requireCanonical': True}])
-                return r.cast_run('abi-decode', signature, raw)
+                return call_at(uc['blockHash'], address, signature, *args)
 
-            rid = at(rec.deployment['registry'], 'lastAcked()(bytes32)')
-            members = handoff_drive.frozen_members(at(rec.deployment['election'], encoded_roster, rid))
-            assignment = at(rec.deployment['custody'], 'lastAckedAssignment()(bytes32)')
-            return uc, rid, assignment, members
+            observed = acknowledged_roster(r, rec.deployment, at, first_index, h_round, boundary)
+            return (uc, *observed) if observed is not None else None
 
-        uc, rid, assignment, members = r.wait('a later certified shard block exposes the acknowledged election and custody assignment', snapshot, 300, every=3)
-        domain = r.cast_run('keccak', 'unicity.p85.primary-assignment')
-        r.expect(assignment == r.cast_run('keccak', domain + rid[2:]), 'VR and custody acknowledged the same result')
+        uc, primary_ack, assignment, members = r.wait('a later certified shard block exposes the primary Ack and assignment for this handoff',
+                                                      snapshot, 300, every=3)
         trust = json.loads(rec.fetch('root1', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', str(epoch)))
         assert_weights(r, self.seats, members, trust, conf)
 
@@ -135,7 +228,7 @@ class Rehearsal:
                  and qc['signedTotal'] == sum(weights[n] for n in names) >= threshold,
                  'the successor certificate reaches the installed root quorum by weight')
         evidence = {'activation': activation, 'qc': qc, 'shard': conf, 'ack': ack, 'certifiedState': uc,
-                    'result': rid, 'assignment': assignment, 'members': members, 'rootTrust': trust}
+                    'primaryAck': primary_ack, 'result': primary_ack['data'][0], 'assignment': assignment, 'members': members, 'rootTrust': trust}
         (self.ev / f'{label}.json').write_text(json.dumps(evidence, indent=2) + '\n')
 
     def run(self):
@@ -161,10 +254,14 @@ class Rehearsal:
                         lambda: rec.verified_uc(1, epoch, signer=heavy['root']), 300, every=3)
         (self.ev / 'two-unit-signature.json').write_text(json.dumps(signed, indent=2) + '\n')
         mounts = [(heavy['auth'], '/home/authority'), (heavy['val'] / 'evm', '/home/evm-node:ro'), (r.gen / 'network', '/network:ro')]
+        rec.dc('up', '-d', '--no-deps', f'metrics{heavy["index"]}')
+        departure = DepartureWatch(rec, heavy['index'], self.ev / 'departing-services.jsonl')
+        departure.check('before retirement request')
         retired = rec.cli(1, heavy['home'], 'validator', 'exit', mounts=mounts)
+        departure.check('after retirement request')
         r.keep_redacted(self.ev / 'retire.log', retired.stdout + retired.stderr)
         r.expect('retirement requested' in retired.stdout, 'the two-unit validator requested retirement')
-        epoch, conf = self.poll_roster('the elected successor excludes the retiring validator', heavy, False)
+        epoch, conf = self.poll_roster('the elected successor excludes the retiring validator', heavy, False, departure)
         self.seats.pop()
         self.certified_roster('retired-7', epoch, conf)
 
@@ -174,7 +271,8 @@ class Rehearsal:
             r.keep_redacted(self.ev / 'check-stop.log', done.stdout + done.stderr)
             return done.returncode == 0 and 'can be stopped' in done.stdout
 
-        r.wait('the weighted leaver verifies it can safely stop while its services are still up', can_stop, 600, every=5)
+        departure.wait(r, 'before checking whether the weighted leaver can safely stop', can_stop, 600)
+        departure.check('after successful check-stop')
 
 
 def run(r):
