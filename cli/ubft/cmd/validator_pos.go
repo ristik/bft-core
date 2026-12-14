@@ -154,7 +154,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	}
 	var standingDeployment vrregistration.StandingDeployment
 	if standing {
-		if standingDeployment, err = ch.vr.StandingDeployment(ctx); err != nil {
+		if standingDeployment, err = v.applyStandingDeployment(ctx, ch.vr, f.ShardRPC); err != nil {
 			return err
 		}
 		if err := checkStandingDeployment(standingDeployment, custody, election, network, vrword.U64(chainID.Uint64())); err != nil {
