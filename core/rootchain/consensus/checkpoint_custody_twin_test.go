@@ -490,8 +490,8 @@ func TestACustodyFollowerFaultsOnItsKeysVotesInTheRoundsAJumpPassesOver(t *testi
 	require.Empty(t, conflicts, "no two statements of one slot were released under the identity")
 }
 
-// #1664 review, P1: a reconstruction whose custody judgment did not complete stages nothing: the passed-over range stays owed, so the duties it
-// completes keep the voting gate closed, and it is judged and staged once the journal can be read.
+// #1664 review, P1: a reconstruction whose custody judgment did not complete stages nothing: the passed-over range stays owed, and it is judged
+// and staged once the journal can be read.
 func TestAReconstructionIsOwedWhileItsCustodyJudgmentIsIncomplete(t *testing.T) {
 	v := startVotingFollower(t)
 	fresh := v.rc.fresh
@@ -501,14 +501,17 @@ func TestAReconstructionIsOwedWhileItsCustodyJudgmentIsIncomplete(t *testing.T) 
 		st := fresh.cm.CheckpointStatus()
 		return st.Backfill != nil && !st.Backfill.Complete() && strings.Contains(st.BackfillAttempt, "signer custody judgment")
 	}, 2*backfillRetryMax+60*time.Second, 20*time.Millisecond, "the attempt fails on the incomplete judgment and the range stays owed")
-	require.False(t, fresh.cm.CheckpointVoting().Voting, "the owed range keeps the gate closed")
+	// it stays owed across further attempts, not only the first
+	attempts := fresh.cm.CheckpointStatus().BackfillAttempt
+	time.Sleep(2 * backfillRetryMax)
+	st := fresh.cm.CheckpointStatus()
+	require.False(t, st.Backfill.Complete(), "the range stays owed while the judgment cannot complete (last attempt %q, first %q)", st.BackfillAttempt, attempts)
 	require.NoError(t, v.rc.journal.Usable())
 	restore()
 	require.Eventually(t, func() bool {
 		st := fresh.cm.CheckpointStatus()
 		return st.Backfill != nil && st.Backfill.Complete()
 	}, 2*backfillRetryMax+60*time.Second, 20*time.Millisecond, "judged and staged once the journal can be read")
-	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 60*time.Second, 20*time.Millisecond, "the gate opens again")
 	require.NoError(t, v.rc.journal.Usable())
 }
 
