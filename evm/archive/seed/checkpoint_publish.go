@@ -84,7 +84,7 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 		return nil, err
 	}
 	defer os.RemoveAll(stage)
-	if err := writeNew(filepath.Join(stage, publisherOwned), []byte(publisherOwned)); err != nil {
+	if err := writePublisherMarker(filepath.Join(stage, publisherOwned), publisherOwned); err != nil {
 		return nil, err
 	}
 	if err := syncDirectory(stage); err != nil {
@@ -110,7 +110,7 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 	}
 	versions := append([]string{digest}, index.Checkpoints...)
 	index.Checkpoints = versions[:min(len(versions), keep)]
-	if err := writeCheckpointFile(filepath.Join(out, checkpointIndexName), func(w io.Writer) error {
+	if err := writeCheckpointFile(filepath.Join(out, checkpointIndexName), 0o644, func(w io.Writer) error {
 		return json.NewEncoder(w).Encode(index)
 	}); err != nil {
 		return nil, err
@@ -235,14 +235,14 @@ func finishCheckpointPublication(ctx context.Context, dir string, v *VerifiedChe
 		return err
 	}
 	for _, f := range v.Manifest.Files[:v.Manifest.evidenceCount()] {
-		if err := writeCheckpointFile(filepath.Join(dir, f.Name), func(w io.Writer) error {
+		if err := writeCheckpointFile(filepath.Join(dir, f.Name), 0o644, func(w io.Writer) error {
 			_, err := w.Write(v.Files[f.Name])
 			return err
 		}); err != nil {
 			return err
 		}
 	}
-	if err := writeCheckpointFile(filepath.Join(dir, ManifestName), func(w io.Writer) error { _, err := w.Write(raw); return err }); err != nil {
+	if err := writeCheckpointFile(filepath.Join(dir, ManifestName), 0o644, func(w io.Writer) error { _, err := w.Write(raw); return err }); err != nil {
 		return err
 	}
 	for _, d := range []string{statePath, dir} {
@@ -277,10 +277,7 @@ func preparePublisherWork(path string) error {
 		if len(entries) > 1 || (len(entries) == 1 && entries[0].Name() != ".partial-"+publisherOwned) {
 			return refuse("publisher work directory %s is already in use", path)
 		}
-		if err := writeCheckpointFile(filepath.Join(path, publisherOwned), func(w io.Writer) error {
-			_, err := io.WriteString(w, publisherOwned)
-			return err
-		}); err != nil {
+		if err := writePublisherMarker(filepath.Join(path, publisherOwned), publisherOwned); err != nil {
 			return err
 		}
 		if err := syncDirectory(filepath.Dir(path)); err != nil {
@@ -293,6 +290,13 @@ func preparePublisherWork(path string) error {
 		}
 	}
 	return syncDirectory(path)
+}
+
+func writePublisherMarker(path, content string) error {
+	return writeCheckpointFile(path, 0o600, func(w io.Writer) error {
+		_, err := io.WriteString(w, content)
+		return err
+	})
 }
 
 func markedPublisherDir(d *seedDir) bool {
@@ -333,7 +337,7 @@ func retireCheckpoint(path, trash, digest string, now time.Time) error {
 	}
 	f, stat, err := d.openRegular(publisherRetired, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := writeNew(filepath.Join(path, publisherRetired), nil); err != nil {
+		if err := writePublisherMarker(filepath.Join(path, publisherRetired), ""); err != nil {
 			return err
 		}
 		return syncDirectory(path)
