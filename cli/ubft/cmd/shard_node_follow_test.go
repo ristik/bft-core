@@ -66,3 +66,20 @@ func TestQ3NodesWithAnArchiveFollowArchiveHeadsWithoutFollowSource(t *testing.T)
 	require.False(t, followsArchiveHeads(false, false, true), "no role lease: the node subscribes to the roots")
 	require.False(t, followsArchiveHeads(true, true, false), "no archive")
 }
+
+func TestCheckpointRestartHoldsTheShardRoleUntilAdmissionForItsRecoveredEpoch(t *testing.T) {
+	runtimeEpoch := uint64(3)
+	role := newShardRole(1, false, func() uint64 { return runtimeEpoch })
+	role.checkpointHeld = true
+	role.activationCompleted(3, true)
+	require.True(t, role.checkpointStartPending())
+	require.False(t, role.active(), "restoring the seated assignment does not release the startup hold")
+	runtimeEpoch = 4
+	role.activationCompleted(4, true)
+	require.False(t, role.admitCheckpointStart(3), "an admission from before the activation cannot release the hold")
+	require.False(t, role.active())
+	require.True(t, role.admitCheckpointStart(4))
+	require.True(t, role.active())
+	role.assignmentInstalled(false)
+	require.False(t, role.active(), "normal membership revocation still applies")
+}

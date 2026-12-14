@@ -97,12 +97,14 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		return nil, fmt.Errorf("%w: hashing the EVM shard configuration: %w", ErrVRHandoffCmd, err)
 	}
 	authoritySocket := ""
+	checkpointPair := false
 	if len(authority) > 0 {
 		authoritySocket = authority[0].Socket
+		checkpointPair = authority[0].CheckpointPair
 	}
 	if member != nil {
 		member.DecisionWrites = memberWrites
-		member.ShardDuty = vrShardDuty(ctx, shardRPC, authoritySocket, shardReplayedOf(evm, evmConf, "", ""))
+		member.ShardDuty = pairedShardDuty(ctx, shardRPC, authoritySocket, shardReplayedOf(evm, evmConf, "", ""), checkpointPair)
 	}
 	reader := vrschedule.RPC{Client: client, Pins: pins, StandingConsent: dep.StandingConsent}
 	observerReader := reader
@@ -193,7 +195,10 @@ func enableVRHandoffInVRMode(ctx context.Context, cm *consensus.ConsensusManager
 }
 
 // vrEVMAuthority is the node's signing authority as the member reaches it: its possession-proof socket and the member's credential.
-type vrEVMAuthority struct{ Socket, Credential string }
+type vrEVMAuthority struct {
+	Socket, Credential string
+	CheckpointPair     bool
+}
 
 func (a vrEVMAuthority) empty() bool { return a.Socket == "" && a.Credential == "" }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/epoch/shard"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -162,21 +163,29 @@ func requestCertifiedBase(ctx context.Context, journal, authoritySocket string, 
 	return intent, nil
 }
 
-// followCertifiedBase reads from the open journal whether this node starts, or started, at a certified base, and makes it follow-only if so.
-// The journal is the only authority: no flag grants the vote back, so a restart with `shard-node run` decides the same. Three things close,
-// each enough on its own: the published role is never active, the round's and the client's role lease is never active, and the one signer
-// every certification request goes through is replaced by one that refuses (the local key included). No joiner key is bound either.
-// Call it after the role and the signer are installed and before the persisted activations are replayed and the node runs.
-func followCertifiedBase(journal *configuredprogress.Store, q3 bool, role *shardRole, signing *certificationSigning, node interface{ SetFollowOnly(string) }, log *slog.Logger) (bool, error) {
+// followCertifiedBase checks the immutable restore provenance before the node runs.
+// A certified-base follower holds no signing role. Admission requires a completed
+// base and a separate signing authority. Its requests still pass the ordinary
+// installed-assignment, execution and authority reservation checks.
+func followCertifiedBase(journal *configuredprogress.Store, q3, checkpointVoter bool, role *shardRole, signing *certificationSigning, node interface{ SetFollowOnly(string) }, log *slog.Logger) (bool, error) {
 	base, requested, err := journal.CertifiedBase()
 	if err != nil {
 		return false, fmt.Errorf("reading how the execution journal started: %w", err)
 	}
 	if !requested {
+		if checkpointVoter {
+			return false, errors.New("checkpoint voting needs an installed certified base; this journal started another way")
+		}
 		return false, nil
 	}
 	if !q3 {
 		return false, errors.New("this execution journal starts at a certified base: the node requires --q3-lane")
+	}
+	if checkpointVoter {
+		if base == nil || signing.authority == nil || signing.local != nil {
+			return false, errors.New("checkpoint voting needs an installed certified base and an independent signing authority")
+		}
+		return true, journal.CheckArchiveRestoreComplete()
 	}
 	reason := "started from a certified base: follows certified blocks and does not vote, also when the shard configuration names this node"
 	if base != nil {
@@ -189,4 +198,21 @@ func followCertifiedBase(journal *configuredprogress.Store, q3 bool, role *shard
 		log.Info("this node only follows", "reason", reason)
 	}
 	return true, nil
+}
+
+// checkCheckpointVoterHead repeats the local half of the supervisor's readiness
+// check after reopening the journal. Nothing from the operator's previous
+// observation can substitute for the reopened trust history or executor head.
+func checkCheckpointVoterHead(status archivewiring.OperatorStatus, binding shardnode.Binding, hash [32]byte, height uint64) error {
+	epoch := status.CurrentRootEpoch
+	if epoch == 0 || status.UTBEpoch != epoch || len(binding.History) == 0 ||
+		binding.History[len(binding.History)-1].Epoch != epoch || binding.ShardConfHash == "" {
+		return errors.New("checkpoint voting needs finalized UTB and an installed shard configuration in the active epoch")
+	}
+	tip := status.CertifiedTip
+	if tip == nil || !status.CertifiedTipVerified || tip.Height != height || tip.Hash != fmt.Sprintf("0x%x", hash) ||
+		tip.RootEpoch == 0 || tip.RootEpoch > epoch {
+		return errors.New("checkpoint voting needs the executor finalized at the verified certified tip")
+	}
+	return nil
 }

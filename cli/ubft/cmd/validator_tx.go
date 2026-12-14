@@ -132,7 +132,7 @@ func (f *txFlags) addRootProofs(cmd *cobra.Command) {
 
 // addShardRPC is the flag of the commands that give this validator's shard node duty.
 func (f *txFlags) addShardRPC(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&f.ShardRPC, "shard-rpc", "", "the shard node that will validate (its --rpc-server-address as an http URL; overrides the config's shardRpc). A node that started from a certified base is refused: it cannot vote")
+	cmd.Flags().StringVar(&f.ShardRPC, "shard-rpc", "", "the shard node that will validate (its --rpc-server-address as an http URL; overrides the config's shardRpc). A certified-base node must pass the validator readiness checks and run with its authority")
 }
 
 // checkEnrollment refuses to enroll a validator whose shard node cannot vote (checkShardDuty). With mustAnswer a configured node that does not

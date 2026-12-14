@@ -438,7 +438,11 @@ func (s *Server) clientOp(ctx context.Context, session signingauthority.Session,
 		copy(digest[:], wire.Digest)
 		return s.authority.Release(session, wire.Round, digest)
 	case opRestoreStatus:
-		return types.Cbor.Marshal(statusPayloadOf(s.authority.Status()))
+		status, err := s.authority.RestoreStatus(session)
+		if err != nil {
+			return nil, err
+		}
+		return types.Cbor.Marshal(statusPayloadOf(status))
 	}
 	return nil, fmt.Errorf("%w: %s", errWrongEndpoint, operation)
 }

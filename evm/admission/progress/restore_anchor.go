@@ -88,7 +88,7 @@ func checkBaseKinds(checkpoint RestoreCheckpoint, anchor *RestoreAnchor) error {
 
 // CertifiedBase reports from the durable records whether this journal starts at a certified base: requested is true from the moment the
 // request is durable, for the life of the journal, and base is set once the base is installed. A journal that ran from genesis or was
-// replayed has neither. The shard node decides from this alone, before anything can sign, that it only follows.
+// replayed has neither. The shard node checks this before it decides whether to admit validator duties.
 func (s *Store) CertifiedBase() (base *RestoreAnchor, requested bool, err error) {
 	err = s.db.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)

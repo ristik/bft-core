@@ -52,9 +52,9 @@ const (
 // evm/, ureth-key/, jwt/).
 type validatorConfig struct {
 	Format string `json:"format"`
-	// RPC is the public JSON-RPC endpoint every read and transaction uses.
+	// RPC is the public JSON-RPC endpoint for registry queries and transactions.
 	RPC string `json:"rpc"`
-	// LocalRPC is this validator's own ureth (sync state only).
+	// LocalRPC is this validator's own ureth, used for sync state and the certified standing deployment on checkpoint apply.
 	LocalRPC string `json:"localRpc,omitempty"`
 	// RootRPC and ExecutionRPC are this validator's own root and execution endpoints: `validator exit --check-stop` and `validator status
 	// --stop-check` read them when their flags are not given.
@@ -64,7 +64,7 @@ type validatorConfig struct {
 	// epoch's trust base from it, verifying each rung, so the certificate and the departure are never taken from an endpoint.
 	TrustBase string `json:"trustBase,omitempty"`
 	// ShardRPC is the status address of this validator's own shard node (its --rpc-server-address). The commands that enroll the validator ask
-	// it whether it can vote: a shard node that started from a certified base cannot.
+	// it whether it is ready for duties, which needs live admission for a shard node that started from a certified base.
 	ShardRPC string `json:"shardRpc,omitempty"`
 	Registry string `json:"registry"`
 	ChainID  uint64 `json:"chainId,omitempty"`
