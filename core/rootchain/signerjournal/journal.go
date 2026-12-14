@@ -250,6 +250,8 @@ type Journal struct {
 	// latched mirrors broken for section, which must not wait for wmu: a cached result is admitted while a write holds wmu for its fence
 	// update (fencedRawRecord waits there instead)
 	latched atomic.Pointer[error]
+	// faultWriteFailure, set by tests only (FailFaultWrites), fails the fault's transaction
+	faultWriteFailure atomic.Pointer[error]
 	// unrecorded is set while broken is a fault this instance could not record: Fault may still write it
 	unrecorded bool
 	decisions  *decisionBatch
@@ -560,8 +562,15 @@ func (j *Journal) Usable() error {
 	return h.Usable()
 }
 
-// faultWriteHook, set by this package's tests only, fails the fault's journal transaction before it commits.
-var faultWriteHook func() error
+// FailFaultWrites makes the transaction of every later Fault of this journal fail before it commits, with err, until it is called with nil. It
+// is for the tests of the journal's callers, which see a fault that could not be recorded only this way.
+func (j *Journal) FailFaultWrites(err error) {
+	if err == nil {
+		j.faultWriteFailure.Store(nil)
+		return
+	}
+	j.faultWriteFailure.Store(&err)
+}
 
 // Fault latches the journal: it signs nothing more, in this process or after a restart. A journal already faulted keeps its first cause.
 //
@@ -585,10 +594,8 @@ func (j *Journal) Fault(cause string) error {
 		}
 		return nil
 	}, func(_ *bbolt.Tx, h *Header) error {
-		if faultWriteHook != nil {
-			if err := faultWriteHook(); err != nil {
-				return err
-			}
+		if err := j.faultWriteFailure.Load(); err != nil {
+			return *err
 		}
 		h.State, h.Fault = StateFaulted, cause
 		h.Gate = Gate{}

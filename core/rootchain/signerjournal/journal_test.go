@@ -411,8 +411,7 @@ func TestAFaultThatCannotBeRecordedStillClosesThisInstance(t *testing.T) {
 	j, dir, b := newCustody(t)
 	_, err := j.SignConsensus(allow(2), []byte("before"), false)
 	require.NoError(t, err)
-	faultWriteHook = func() error { return errors.New("disk full") }
-	t.Cleanup(func() { faultWriteHook = nil })
+	j.FailFaultWrites(errors.New("disk full"))
 	err = j.Fault("twin")
 	require.ErrorContains(t, err, "disk full")
 	require.ErrorIs(t, j.Usable(), ErrFaulted, "the unrecorded fault closes this instance")
@@ -425,7 +424,7 @@ func TestAFaultThatCannotBeRecordedStillClosesThisInstance(t *testing.T) {
 	require.Empty(t, h.Fault)
 
 	// the caller judges the evidence again: the fault is the one write this closed instance still makes, and a restart then reads it
-	faultWriteHook = nil
+	j.FailFaultWrites(nil)
 	require.NoError(t, j.Fault("twin"))
 	require.ErrorIs(t, j.Usable(), ErrFaulted)
 	_, err = j.SignConsensus(allow(2), []byte("after"), false)

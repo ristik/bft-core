@@ -112,6 +112,8 @@ type (
 		checkpointEntry [32]byte
 		// voting is the checkpoint-voting gate of a checkpoint-started root with signer custody; nil: such a root signs nothing
 		voting *votingGate
+		// custodyFault is a confirmed custody conflict the journal could not record yet
+		custodyFault pendingCustodyFault
 		// duties derives the gate's duty report in the background, one committed head at a time; nil without custody (or with a test's own)
 		duties *dutyDeriver
 		follow checkpointFollow
@@ -1677,6 +1679,12 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 		if err := x.noteOwnTimeout(vote); err != nil {
 			return err
 		}
+		// the certificates the timeout carries were verified with it: they are judged now, before a recovery request returns early or
+		// the previous certificate's parent is found known or older (a replaced recovery target, or an equal round with other signers,
+		// would otherwise leave them unjudged)
+		if err := x.noteOwnTimeoutQCs(vote.Timeout, vote.LastTC); err != nil {
+			return err
+		}
 	}
 	if err := x.checkWeightEpoch(vote.Timeout.Epoch); err != nil {
 		return err
@@ -1792,6 +1800,12 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	}
 	if err := x.noteOwnProposal(proposal); err != nil {
 		return err
+	}
+	// the previous round's certificate was verified with the proposal; processTC below does not judge the high QC it carries
+	if tc := proposal.LastRoundTc; tc != nil {
+		if err := x.noteOwnTimeoutQCs(tc.Timeout, nil); err != nil {
+			return err
+		}
 	}
 	if err := x.validateProposalParent(proposal.Block); err != nil {
 		return err

@@ -35,6 +35,8 @@ type custodyKey struct {
 	old     abcrypto.Signer // the id's previous key
 	signer  abcrypto.Signer // the journal's key; nil for a first-use journal, whose key signs only through the journal
 	others  map[string]abcrypto.Signer
+	dir     string
+	binding signerjournal.Binding
 }
 
 func custodyTestSigner(t *testing.T, name string) abcrypto.Signer {
@@ -83,6 +85,10 @@ func newCustodyKey(t *testing.T, st *signerjournal.SigningState) *custodyKey {
 		k.j, err = signerjournal.Import(dir, pkg, b)
 		require.NoError(t, err)
 		k.keyFrom = 1
+	}
+	k.dir, k.binding = dir, b
+	if st == nil {
+		k.binding.Key = k.j.PublicKey()
 	}
 	t.Cleanup(func() { _ = k.j.Close() })
 
@@ -381,6 +387,47 @@ func TestAnIncompleteCustodyJudgmentIsReturned(t *testing.T) {
 	})
 }
 
+// #1664 review round 2, P2: a conflict whose fault the journal could not record closes this instance's signing and the journal's reads that
+// could find the evidence again. Its first cause is kept and recorded by the next judgment, whatever it judges, once the journal can write:
+// the fault is then durable and a reopened home refuses to sign.
+func TestAnUnrecordedCustodyFaultIsRecordedByTheNextJudgment(t *testing.T) {
+	for _, retry := range []string{"the same state", "a state without evidence", "a live certificate"} {
+		t.Run(retry, func(t *testing.T) {
+			k := newCustodyKey(t, nil)
+			evidence, later := k.carriedState(t, "head", 320), k.carriedState(t, "head", 321) // signed while the key still signs
+			k.j.FailFaultWrites(errors.New("disk full"))
+			require.ErrorIs(t, k.x.noteOwnState(evidence), errCustodyIncomplete)
+			require.ErrorIs(t, k.j.Usable(), signerjournal.ErrFaulted, "signing closed at once")
+			h, err := k.j.Header()
+			require.NoError(t, err)
+			require.Equal(t, signerjournal.StateActive, h.State, "not recorded")
+			_, _, err = k.j.SignedDecision(signerjournal.DecisionVote, 3, 320)
+			require.ErrorIs(t, err, signerjournal.ErrFaulted, "the release-capable reads stay closed")
+			// still failing: still incomplete, whatever is judged
+			require.ErrorIs(t, k.x.noteOwnState(k.carriedState(t, "none", 330)), errCustodyIncomplete)
+
+			k.j.FailFaultWrites(nil)
+			switch retry {
+			case "the same state":
+				require.NoError(t, k.x.noteOwnState(evidence))
+			case "a state without evidence":
+				require.NoError(t, k.x.noteOwnState(k.carriedState(t, "none", 330)))
+			case "a live certificate":
+				require.NoError(t, k.x.noteOwnLiveQC(k.qc(t, 3, 340, 1, nil, "o1", "o2", "o3")))
+			}
+			requireFaulted(t, k.j, "a decision of kind 1 at epoch 3 round 320")
+			require.NoError(t, k.x.noteOwnState(later), "a durably faulted journal judges nothing more")
+			h, err = k.j.Header()
+			require.NoError(t, err)
+			require.Contains(t, h.Fault, "round 320", "the first cause is the recorded one")
+
+			require.NoError(t, k.j.Close())
+			_, err = signerjournal.Open(k.dir, k.binding)
+			require.ErrorIs(t, err, signerjournal.ErrFaulted, "the fault holds across a reopen")
+		})
+	}
+}
+
 // #1664 review, P1: a recovery state whose judgment did not complete is not installed: the root stays in recovery with the store it had and
 // asks again, and the same state installs once the journal can be read.
 func TestARecoveryStateIsHeldWhileItsCustodyJudgmentIsIncomplete(t *testing.T) {
@@ -515,51 +562,161 @@ func TestAReconstructionIsOwedWhileItsCustodyJudgmentIsIncomplete(t *testing.T) 
 	require.NoError(t, v.rc.journal.Usable())
 }
 
+// clusterForger signs votes and timeouts of epoch 2 of a voting follower's cluster with any member's key, the follower's own included (a copy
+// outside custody, which the test still holds; a custody home has no such copy): the certificates it builds verify, whatever they certify.
+type clusterForger struct {
+	t       *testing.T
+	rc      *returningCustody
+	cfg     votesig.Config
+	tb      types.RootTrustBase
+	signers map[string]abcrypto.Signer
+}
+
+func newClusterForger(t *testing.T, v *votingFollower) *clusterForger {
+	rc := v.rc
+	cfg, err := rc.fresh.cm.trustBaseStore.SigningConfig(2)
+	require.NoError(t, err)
+	tb, err := rc.fresh.cm.trustBaseStore.GetByEpoch(2)
+	require.NoError(t, err)
+	f := &clusterForger{t: t, rc: rc, cfg: cfg, tb: tb, signers: map[string]abcrypto.Signer{rc.id.String(): rc.old.node.Signer}}
+	for _, r := range rc.c.roots[:3] {
+		f.signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	return f
+}
+
+func (f *clusterForger) member(i int) string { return f.rc.c.roots[i].node.PeerConf.ID.String() }
+
+// vote is author's vote of round of a block with the execution hash exec, which no root executed.
+func (f *clusterForger) vote(author string, round uint64, exec byte, highQC *drctypes.QuorumCert) *abdrc.VoteMsg {
+	t := f.t
+	vi := votesig.VoteInfo{Epoch: 2, Round: round, Parent: round - 1, Timestamp: 1_700_000_000}
+	copy(vi.Exec[:], bytes32(exec))
+	vh, err := f.cfg.VoteInfoHash(vi)
+	require.NoError(t, err)
+	m := &abdrc.VoteMsg{VoteInfo: &drctypes.RoundInfo{Version: 1, Epoch: 2, RoundNumber: round, ParentRoundNumber: round - 1,
+		CurrentRootHash: bytes32(exec), Timestamp: vi.Timestamp}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, PreviousHash: vh[:]},
+		Author: author, HighQc: highQC}
+	require.NoError(t, m.SignDomainBound(f.signers[author], f.cfg))
+	if f.cfg.UTB {
+		m.Envelope = f.cfg.Envelope()
+	}
+	return m
+}
+
+// qc is the certificate of the authors' votes of round (exec as in vote).
+func (f *clusterForger) qc(round uint64, exec byte, authors ...string) *drctypes.QuorumCert {
+	t := f.t
+	register := NewVoteRegister()
+	var qc *drctypes.QuorumCert
+	var err error
+	for _, author := range authors {
+		qc, err = register.InsertVote(f.vote(author, round, exec, nil), f.tb)
+		require.NoError(t, err)
+	}
+	require.NotNil(t, qc)
+	require.NoError(t, qc.VerifyWith(f.rc.fresh.cm.trustBaseStore))
+	return qc
+}
+
+// ownQC is a certificate carrying this key's vote of round, for a block no root executed.
+func (f *clusterForger) ownQC(round uint64) *drctypes.QuorumCert {
+	return f.qc(round, 0x5a, f.rc.id.String(), f.member(0), f.member(1))
+}
+
+// timeout is author's timeout of round over highQC, with the previous round's certificate lastTC.
+func (f *clusterForger) timeout(author string, round uint64, highQC *drctypes.QuorumCert, lastTC *drctypes.TimeoutCert) *abdrc.TimeoutMsg {
+	m := &abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: 2, Round: round, HighQc: highQC}, Author: author, LastTC: lastTC}
+	require.NoError(f.t, m.SignDomainBound(f.signers[author], f.cfg))
+	return m
+}
+
+// tc is the three incumbents' timeout certificate of round over highQC.
+func (f *clusterForger) tc(round uint64, highQC *drctypes.QuorumCert) *drctypes.TimeoutCert {
+	timeout := &drctypes.Timeout{Epoch: 2, Round: round, HighQc: highQC}
+	tc := &drctypes.TimeoutCert{Timeout: timeout, Signatures: map[string]*drctypes.TimeoutVote{}, Scheme: f.cfg.Scheme}
+	for i := range 3 {
+		// a member's timeout signature covers the round and its high QC's round only: the certificate it went into is not part of it
+		m := &abdrc.TimeoutMsg{Timeout: timeout, Author: f.member(i)}
+		preimage, err := m.Preimage(f.cfg)
+		require.NoError(f.t, err)
+		sig, err := f.signers[m.Author].SignBytes(preimage)
+		require.NoError(f.t, err)
+		tc.Signatures[m.Author] = &drctypes.TimeoutVote{HqcRound: highQC.GetRound(), Signature: sig}
+	}
+	require.NoError(f.t, tc.Verify(f.rc.fresh.cm.trustBaseStore))
+	return tc
+}
+
+// deliver hands the follower msg from the first incumbent, as the network would.
+func (f *clusterForger) deliver(msg any) {
+	_, err := f.rc.c.net.deliver(f.rc.c.roots[1].node.PeerConf.ID, f.rc.id, msg)
+	require.NoError(f.t, err)
+}
+
 // #1664 review, P2: the high QC a verified vote carries is judged on receipt, before the vote is buffered or dropped: here that certificate
 // alone carries this key's statement, at a round this journal never reached, in a future-round vote the follower only buffers.
 func TestAVotesHighQCIsJudgedOnReceipt(t *testing.T) {
 	v := startVotingFollower(t)
-	rc := v.rc
-	c, fresh, id := rc.c, rc.fresh, rc.id
-	cfg, err := fresh.cm.trustBaseStore.SigningConfig(2)
+	f := newClusterForger(t, v)
+	mark, err := v.rc.journal.Marks(2)
 	require.NoError(t, err)
-	tb, err := fresh.cm.trustBaseStore.GetByEpoch(2)
-	require.NoError(t, err)
-	signers := map[string]abcrypto.Signer{id.String(): rc.old.node.Signer}
-	for _, r := range c.roots[:3] {
-		signers[r.node.PeerConf.ID.String()] = r.node.Signer
-	}
-	vote := func(author string, round uint64, highQC *drctypes.QuorumCert) *abdrc.VoteMsg {
-		vi := votesig.VoteInfo{Epoch: 2, Round: round, Parent: round - 1, Timestamp: 1_700_000_000}
-		copy(vi.Exec[:], bytes32(0x5a))
-		vh, err := cfg.VoteInfoHash(vi)
-		require.NoError(t, err)
-		m := &abdrc.VoteMsg{VoteInfo: &drctypes.RoundInfo{Version: 1, Epoch: 2, RoundNumber: round, ParentRoundNumber: round - 1,
-			CurrentRootHash: bytes32(0x5a), Timestamp: vi.Timestamp}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, PreviousHash: vh[:]},
-			Author: author, HighQc: highQC}
-		require.NoError(t, m.SignDomainBound(signers[author], cfg))
-		if cfg.UTB {
-			m.Envelope = cfg.Envelope()
-		}
-		return m
-	}
-	mark, err := rc.journal.Marks(2)
-	require.NoError(t, err)
-	round := fresh.cm.CurrentRound() + 200
+	round := v.rc.fresh.cm.CurrentRound() + 200
 	require.Greater(t, round, mark.Voted)
-	register := NewVoteRegister()
-	var qc *drctypes.QuorumCert
-	for _, author := range []string{id.String(), c.roots[0].node.PeerConf.ID.String(), c.roots[1].node.PeerConf.ID.String()} {
-		qc, err = register.InsertVote(vote(author, round, nil), tb)
-		require.NoError(t, err)
-	}
-	require.NotNil(t, qc)
-	require.NoError(t, qc.VerifyWith(fresh.cm.trustBaseStore), "a valid certificate of this key's vote")
-	carrier := vote(c.roots[1].node.PeerConf.ID.String(), round+1, qc)
-	require.NoError(t, carrier.Verify(fresh.cm.trustBaseStore))
-	_, err = c.net.deliver(c.roots[1].node.PeerConf.ID, id, carrier)
-	require.NoError(t, err)
-	require.Eventually(t, func() bool { return rc.journal.Usable() != nil }, 30*time.Second, 20*time.Millisecond,
+	carrier := f.vote(f.member(1), round+1, 0x5a, f.ownQC(round))
+	require.NoError(t, carrier.Verify(v.rc.fresh.cm.trustBaseStore))
+	f.deliver(carrier)
+	require.Eventually(t, func() bool { return v.rc.journal.Usable() != nil }, 30*time.Second, 20*time.Millisecond,
 		"the vote's high QC carries this key's vote above its mark")
-	requireFaulted(t, rc.journal, "was not released from this journal")
+	requireFaulted(t, v.rc.journal, "was not released from this journal")
+}
+
+// #1664 review round 2, P2: the high QC of a verified timeout is judged on receipt, before the recovery it triggers returns: here it alone
+// carries this key's vote, of a round no peer's state will hold, and a higher timeout replaces the recovery target at once.
+func TestATimeoutsHighQCIsJudgedBeforeItsRecovery(t *testing.T) {
+	v := startVotingFollower(t)
+	f := newClusterForger(t, v)
+	mark, err := v.rc.journal.Marks(2)
+	require.NoError(t, err)
+	round := v.rc.fresh.cm.CurrentRound() + 200
+	require.Greater(t, round, mark.Voted)
+	trigger := f.timeout(f.member(1), round+1, f.ownQC(round), nil)
+	require.NoError(t, trigger.Verify(v.rc.fresh.cm.trustBaseStore))
+	f.deliver(trigger)
+	f.deliver(f.timeout(f.member(1), round+11, f.qc(round+10, 0x5b, f.member(0), f.member(1), f.member(2)), nil))
+	require.Eventually(t, func() bool { return v.rc.journal.Usable() != nil }, 30*time.Second, 20*time.Millisecond,
+		"the timeout's high QC carries this key's vote above its mark")
+	requireFaulted(t, v.rc.journal, "was not released from this journal")
+}
+
+// #1664 review round 2, P2: the high QC of the previous round's certificate that a verified timeout carries is judged on receipt, also when it
+// is of the same round as the timeout's own high QC (the consensus finds that parent known and does nothing with it): here it alone carries
+// this key's vote, for another block than the one the journal released at the round.
+func TestATimeoutCertificatesHighQCIsJudgedOnReceipt(t *testing.T) {
+	v := startVotingFollower(t)
+	f := newClusterForger(t, v)
+	// a round the follower voted at (its mark may also be raised by a timeout)
+	var r uint64
+	require.Eventually(t, func() bool {
+		mark, err := v.rc.journal.Marks(2)
+		require.NoError(t, err)
+		for round := mark.Voted; round > 0 && round+20 > mark.Voted; round-- {
+			statement, _, err := v.rc.journal.SignedDecision(signerjournal.DecisionVote, 2, round)
+			require.NoError(t, err)
+			if statement != nil {
+				r = round
+				return true
+			}
+		}
+		return false
+	}, 30*time.Second, 20*time.Millisecond, "the follower votes")
+	outer := f.qc(r, 0x5b, f.member(0), f.member(1), f.member(2)) // no statement of this key
+	nested := f.ownQC(r)
+	round := v.rc.fresh.cm.CurrentRound() + 200
+	carrier := f.timeout(f.member(1), round+1, outer, f.tc(round, nested))
+	require.NoError(t, carrier.Verify(v.rc.fresh.cm.trustBaseStore))
+	f.deliver(carrier)
+	require.Eventually(t, func() bool { return v.rc.journal.Usable() != nil }, 30*time.Second, 20*time.Millisecond,
+		"the certificate's high QC carries this key's vote for another block")
+	requireFaulted(t, v.rc.journal, "differs")
 }

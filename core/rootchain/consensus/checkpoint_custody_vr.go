@@ -250,6 +250,9 @@ func (x *ConsensusManager) NoteOwnReadiness(r handoffview.Readiness) {
 	if x.voting == nil || !vrword.AreWords(r.IntentDigest, r.CandidateDigest) {
 		return
 	}
+	if done, _ := x.custodyStart("readiness"); done {
+		return
+	}
 	rec, ok, err := x.voting.journal.View([32]byte(r.IntentDigest), r.Slot)
 	if err != nil {
 		return

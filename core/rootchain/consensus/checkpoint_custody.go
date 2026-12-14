@@ -853,20 +853,54 @@ func incomplete(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", errCustodyIncomplete, fmt.Sprintf(format, args...))
 }
 
+// pendingCustodyFault is the cause of a confirmed conflict whose fault the journal has not recorded yet. The first cause is kept and recorded:
+// the evidence that carried it need not come again, and the journal's reads that could find it again are closed with its signing.
+type pendingCustodyFault struct {
+	mu    sync.Mutex
+	cause string
+}
+
 // fault latches the journal's fault: another instance holds the key, or the journal was restored. This instance signs nothing more. A fault the
-// journal could not record still closes this instance's signing, but the evidence is not durable: the judgment is incomplete, and the caller holds
-// the work that carried it, so that it is judged and recorded again.
+// journal could not record still closes this instance's signing (signerjournal.Journal.Fault), but it is not durable: its cause is kept, the
+// judgment is incomplete (the caller holds the work that carried the evidence), and every later judgment records it first (custodyStart).
 func (x *ConsensusManager) fault(cause string) error {
+	x.custodyFault.mu.Lock()
+	if x.custodyFault.cause == "" {
+		x.custodyFault.cause = cause
+	}
+	first := x.custodyFault.cause
+	x.custodyFault.mu.Unlock()
 	if err := x.voting.custodyRead("fault"); err != nil {
-		return incomplete("the fault %q: %v", cause, err)
+		return incomplete("the fault %q: %v", first, err)
 	}
-	if err := x.voting.journal.Fault(cause); err != nil {
-		x.log.Error("recording the signer journal's fault failed: this instance signs nothing, and the evidence is held until it is recorded",
-			"cause", cause, logger.Error(err))
-		return incomplete("the fault %q was not recorded: %v", cause, err)
+	if err := x.voting.journal.Fault(first); err != nil {
+		x.log.Error("recording the signer journal's fault failed: this instance signs nothing, and the next custody judgment records the fault again",
+			"cause", first, logger.Error(err))
+		return incomplete("the fault %q was not recorded: %v", first, err)
 	}
-	x.log.Error("signer custody faulted: this root signs nothing more", "cause", cause)
+	x.custodyFault.mu.Lock()
+	if x.custodyFault.cause == first {
+		x.custodyFault.cause = ""
+	}
+	x.custodyFault.mu.Unlock()
+	x.log.Error("signer custody faulted: this root signs nothing more", "cause", first)
 	return nil
+}
+
+// custodyStart begins a judgment of the path site. A conflict an earlier judgment confirmed but could not record is recorded first: done is
+// then true, and err is nil once the fault is durable (a faulted journal has nothing more to judge) or the incomplete judgment if it is still
+// not. The judgment's own reads cannot do this: the journal refuses them while its fault is not recorded.
+func (x *ConsensusManager) custodyStart(site string) (done bool, err error) {
+	if err := x.voting.custodyRead(site); err != nil {
+		return true, incomplete("%v", err)
+	}
+	x.custodyFault.mu.Lock()
+	pending := x.custodyFault.cause
+	x.custodyFault.mu.Unlock()
+	if pending == "" {
+		return false, nil
+	}
+	return true, x.fault(pending)
 }
 
 // recordsDecisions reports whether the epoch's signing records every decision of the kind (a scheme 2 timeout; a vote of a scheme 2 or UTB
@@ -980,8 +1014,8 @@ func (x *ConsensusManager) noteOwnVote(vote *abdrc.VoteMsg) error {
 	if x.voting == nil || vote == nil || vote.VoteInfo == nil || vote.Author != x.id.String() {
 		return nil
 	}
-	if err := x.voting.custodyRead("live"); err != nil {
-		return incomplete("%v", err)
+	if done, err := x.custodyStart("live"); done {
+		return err
 	}
 	cfg, judged, err := x.judgedVoteConfig(vote.VoteInfo.Epoch)
 	if err != nil || !judged {
@@ -999,8 +1033,8 @@ func (x *ConsensusManager) noteOwnTimeout(tmo *abdrc.TimeoutMsg) error {
 	if x.voting == nil || tmo == nil || tmo.Timeout == nil || tmo.Author != x.id.String() {
 		return nil
 	}
-	if err := x.voting.custodyRead("live"); err != nil {
-		return incomplete("%v", err)
+	if done, err := x.custodyStart("live"); done {
+		return err
 	}
 	if own, err := x.ownKeyAt(tmo.Timeout.Epoch); err != nil || !own {
 		return err
@@ -1045,10 +1079,24 @@ func (x *ConsensusManager) noteOwnLiveQC(qc *drctypes.QuorumCert) error {
 	if x.voting == nil || qc == nil {
 		return nil
 	}
-	if err := x.voting.custodyRead("live"); err != nil {
-		return incomplete("%v", err)
+	if done, err := x.custodyStart("live"); done {
+		return err
 	}
 	return x.noteOwnQC(qc)
+}
+
+// noteOwnTimeoutQCs judges the certificates a verified timeout carries: its own high QC, and the high QC of the previous round's timeout
+// certificate.
+func (x *ConsensusManager) noteOwnTimeoutQCs(t *drctypes.Timeout, last *drctypes.TimeoutCert) error {
+	if t != nil {
+		if err := x.noteOwnLiveQC(t.HighQc); err != nil {
+			return err
+		}
+	}
+	if last != nil && last.Timeout != nil {
+		return x.noteOwnLiveQC(last.Timeout.HighQc)
+	}
+	return nil
 }
 
 // noteOwnState judges the vote of this root's key that each certificate of a verified recovery state carries: the committed head's own, the
@@ -1086,8 +1134,8 @@ func (x *ConsensusManager) noteOwnCarried(site string, qcs []*drctypes.QuorumCer
 		if qc == nil || qc.VoteInfo == nil {
 			continue
 		}
-		if err := x.voting.custodyRead(site); err != nil {
-			return incomplete("%v", err)
+		if done, err := x.custodyStart(site); done {
+			return err
 		}
 		h, err := x.voting.journal.Header()
 		if err != nil {
@@ -1110,8 +1158,8 @@ func (x *ConsensusManager) noteOwnProposal(p *abdrc.ProposalMsg) error {
 		return nil
 	}
 	epoch, round := p.Block.Epoch, p.Block.Round
-	if err := x.voting.custodyRead("live"); err != nil {
-		return incomplete("%v", err)
+	if done, err := x.custodyStart("live"); done {
+		return err
 	}
 	if own, err := x.ownKeyAt(epoch); err != nil || !own {
 		return err
