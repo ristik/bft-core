@@ -235,15 +235,19 @@ class Rehearsal:
         r, rec = self.r, self.rec
         r.wait('the genesis roster completes its first certified epoch change', lambda: rec.verified_uc(1, 2), self.budget)
         for n, weight in enumerate((1, 1, 2), 5):
-            member = enroll_joiner(r, rec, self.ev, f'seat-{n}', bond=weight * UNIT_WEI)
+            member = enroll_joiner(r, rec, self.ev, f'seat-{n}', bond=weight * UNIT_WEI, shard_config=self.shard_config)
             lots = r.view_text(rec.deployment['custody'], 'generationLots(uint64,uint64)(uint256[])', str(member['ident']), '1')
             r.expect(lots.startswith('[') and lots.endswith(']') and lots[1:-1].strip().isdigit(), 'the joiner has exactly one bond lot', lots)
             epoch, conf = self.poll_roster(f'the standing election seats validator {n}', member, True)
             auth = member['auth']
             (auth / 'activated-shard.json').write_text(json.dumps(conf))
             vr_recover.chown(auth)
-            rec.exec(f'authority{n}', 'ubft', 'signing-authority', 'complete-enrollment', *vr_recover.OPERATOR,
-                     '--shard-conf', '/authority/activated-shard.json')
+            completed = rec.exec(f'authority{n}', 'ubft', 'signing-authority', 'complete-enrollment', *vr_recover.OPERATOR,
+                                 '--shard-conf', '/authority/activated-shard.json', check=False)
+            if completed.returncode:
+                r.keep_redacted(self.ev / f'seat-{n}-enrollment.log', completed.stdout + completed.stderr)
+                r.keep_redacted(self.ev / f'authority{n}-failure.log', rec.logs(f'authority{n}'))
+                completed.check_returncode()
             vr_late_joiner.advance_joiner(rec, n, auth, epoch, 1)
             self.joiners.append(member)
             self.seats.append({**member, 'weight': weight})

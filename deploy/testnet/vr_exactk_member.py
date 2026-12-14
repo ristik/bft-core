@@ -148,7 +148,20 @@ def stall_facts(rosters, k_weights, stopped):
     return facts
 
 
-def enroll_joiner(r, rec, ev, label, *, bond=UNIT_WEI, before_bond=None):
+def enrollment_scope(rec, shard_config=None):
+    epoch = rec.root_view(rec.i)['activeEpoch']
+    certified = rec.verified_uc(rec.i, epoch)
+    if certified is None:
+        return None
+    shard_epoch = certified['shardEpoch']
+    # The first UC under an activated root can still certify a shard input from
+    # before the handoff. Use an input from the installed shard configuration.
+    if shard_config is not None and shard_epoch != shard_config(epoch)['epoch']:
+        return None
+    return epoch, shard_epoch + 1
+
+
+def enroll_joiner(r, rec, ev, label, *, bond=UNIT_WEI, before_bond=None, shard_config=None):
     """Start a standing-consent follower and enroll it with one new lot using the operator CLI."""
     gen = r.gen
     info = joiner_lib.prepare(gen, r.ubft)
@@ -158,11 +171,10 @@ def enroll_joiner(r, rec, ev, label, *, bond=UNIT_WEI, before_bond=None):
     (auth / 'pop').mkdir(mode=0o700, exist_ok=True)
     subprocess.run([str(r.ubft), 'signing-authority', 'credential', '--out', str(auth / 'pop' / 'pop.cred')], check=True,
                    capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
-    epoch = rec.root_view(rec.i)['activeEpoch']
+    epoch, shard_epoch = r.wait(f'{label}: the root and shard enrollment scope is certified',
+                                lambda: enrollment_scope(rec, shard_config), 180)
     (auth / 'current-trust.json').write_bytes(rec.fetch(f'root{rec.i}', 'q3', 'trust-base', '--root-rpc', rec.root_rpc,
                                                        '--epoch', str(epoch)))
-    certified = json.loads(rec.exec(f'root{rec.i}', 'ubft', 'validator', 'last-signed-uc', '--execution', 'http://127.0.0.1:8545',
-                                    '--root-rpc', rec.root_rpc, '--epoch', str(epoch)).stdout)
     vr = json.loads((gen / 'network' / 'vr-deployment.json').read_text())
     standing = vr_recover.standing_pin(gen)
     r.expect(standing is not None, f'{label}: the generation enrolls it under the standing deployment (revision 4)')
@@ -177,7 +189,7 @@ def enroll_joiner(r, rec, ev, label, *, bond=UNIT_WEI, before_bond=None):
     override = json.loads(override_path.read_text())
     services = override['services']
     services[f'authority{j}']['entrypoint'] = vr_recover.authority_entrypoint(
-        services[f'authority{j}']['entrypoint'], info['evm'], epoch, certified['shardEpoch'] + 1, '/authority/current-trust.json',
+        services[f'authority{j}']['entrypoint'], info['evm'], epoch, shard_epoch, '/authority/current-trust.json',
         r.manifest['genesis_hash']) + ['--pending-join-scope']
     if epoch > 1 and '--install-handoff-epoch' not in services[f'root{j}']['entrypoint']:
         services[f'root{j}']['entrypoint'] = services[f'root{j}']['entrypoint'] + ['--install-handoff-epoch', str(epoch)]
