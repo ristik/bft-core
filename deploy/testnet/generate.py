@@ -637,6 +637,7 @@ def build_parser(require_all=True):
     p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--vr-pos',action='store_true',help='VR/P85 with the #1215 sixteen-seat profile, four genesis validators and UTB')
+    p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
                    f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
                    'manual vr-exactk-recover stage requires: its operator request must find the one recovery unused)')
@@ -690,6 +691,8 @@ def build_parser(require_all=True):
 def main():
     p=build_parser()
     a=p.parse_args()
+    if a.vr_weighted_rehearsal and (not a.vr_pos or a.utb_rule != utb_protocol.SUCCESSOR_DERIVATION or a.public_project_name):
+        p.error('--vr-weighted-rehearsal needs a private generation with --vr-pos and --successor-derivation')
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
     if a.pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION:
         p.error('revision 4 requires --vr-pos for standing consent; standalone --pos is unsupported')
