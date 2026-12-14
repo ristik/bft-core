@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 
 from evm_keys import keccak256
-from public_relay import Relay, ResponseTooLarge
+from public_relay import BroadcastBusy, Relay, ResponseTooLarge
 
 # The reads a native bridge v2 wallet builds its evidence from (bft-core#1102): certified header evidence (the companion of the child block
 # carries the certificate of its parent), the block's receipts for the receipt-trie path, vault logs, and the companion retention horizon.
@@ -347,11 +347,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_filter(self, params):
         check_log_filter(params)
 
-    def reply(self, status, body):
+    def reply(self, status, body, *, retry_after=None):
         payload = json.dumps(body).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(payload)))
+        if retry_after is not None:
+            self.send_header('Retry-After', str(retry_after))
         self.end_headers()
         self.wfile.write(payload)
 
@@ -441,6 +443,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 result['id'] = body.get('id')
             except ResponseTooLarge:
                 return self.reply(413, {'error': f'{method}: the answer is above {MAX_RESULT_BYTES} bytes; ask for less (a narrower eth_getLogs window)'})
+            except BroadcastBusy:
+                # The relay never dispatched this request. A 503 here would tell
+                # the wallet that a validator might already have accepted it.
+                return self.reply(429, {'error': 'transaction relay busy before broadcast'}, retry_after=1)
             except Exception:
                 self.server.errors += 1
                 if method == 'eth_sendRawTransaction':

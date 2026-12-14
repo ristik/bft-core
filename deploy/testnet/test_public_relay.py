@@ -1101,7 +1101,14 @@ class PublicRelayTest(unittest.TestCase):
             try:
                 for write in writes:
                     write.result(timeout=1.5)
-                self.assertEqual(self.rpc('eth_sendRawTransaction', [raw_c])[0], 503)
+                request = urllib.request.Request(self.url, json.dumps(
+                    dict(jsonrpc='2.0', id='caller', method='eth_sendRawTransaction', params=[raw_c])).encode())
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(request, timeout=3).close()
+                with error.exception as response:
+                    self.assertEqual(response.code, 429)
+                    self.assertEqual(response.headers['Retry-After'], '1')
+                    self.assertEqual(json.load(response), {'error': 'transaction relay busy before broadcast'})
                 with lock:
                     self.assertEqual(pending, {raw_a[:6], raw_b[:6]})
             finally:
