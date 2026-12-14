@@ -1468,11 +1468,14 @@ class VRRecoverStage(unittest.TestCase):
     def test_acknowledgement_uses_committed_freeze_parent_and_is_empty(self):
         parent = '0x' + 'ab' * 32
         # The beginning of the canonical CBOR OldCommitProof: the two field maps
-        # carry epochs and the committed control state carries FrozenParent.
-        proof = ('8602a16545706f636802a36545706f63680265506861736569636f6d6d6974746564'
+        # carry the epoch, H round, successor boundary and the committed Freeze parent.
+        proof = ('8602a36545706f6368026c4f726465726564526f756e6418646f41637469766174696f6e526f756e64186e'
+                 'a36545706f63680265506861736569636f6d6d6974746564'
                  '6c46726f7a656e506172656e745820' + parent[2:] + 'f6f6f6')
         activation = {'epoch': 3, 'commit': {'proof': proof}}
         self.assertEqual(vr_recover.certified_freeze_parent(activation, 3), parent)
+        self.assertEqual(vr_recover.certified_handoff(activation, 3),
+                         (parent, {'Epoch': 2, 'OrderedRound': 100, 'ActivationRound': 110}))
         endorsed_proof = '87' + proof[2:] + '80'
         endorsed = {'epoch': 3, 'commit': {'proof': endorsed_proof}}
         self.assertEqual(vr_recover.certified_freeze_parent(endorsed, 3), parent)

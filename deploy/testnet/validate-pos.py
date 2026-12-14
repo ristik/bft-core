@@ -162,7 +162,11 @@ def validate_vr(generation, ubft, manifest):
         vr_genesis.verify_compose_pos(ubft, net, manifest['generation'], output=output)
         assert output.read_bytes() == (net / 'vr-deployment.json').read_bytes(), 'the root deployment differs from verified genesis'
     plan = json.loads((net / 'vr-input.json').read_text())
-    assert tuple(plan['limits'][k] for k in ('nMin', 'nTarget', 'nMax')) == (4, 5, 16)
+    limits = tuple(manifest['pos']['committee_limits'])
+    assert limits == vr_genesis.COMPOSE_POS_LIMITS or (
+        limits == vr_genesis.WEIGHTED_REHEARSAL_LIMITS and not generation.name.startswith('tn-public')
+    )
+    assert tuple(plan['limits'][k] for k in ('nMin', 'nTarget', 'nMax')) == limits
     assert len(plan['identities']) == manifest['validators'] == 4
     assert plan['pos']['assignmentId'] == manifest['pos']['genesis_assignment']
     conf = json.loads((net / 'full-shard-conf.json').read_text())

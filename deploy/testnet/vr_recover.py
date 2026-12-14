@@ -59,6 +59,12 @@ def b64address(value):
 
 def certified_freeze_parent(activation, epoch):
     """Extract FrozenParent from the OldCommitProof already verified by q3-activation."""
+    parent, _ = certified_handoff(activation, epoch)
+    return parent
+
+
+def certified_handoff(activation, epoch):
+    """The Freeze parent and H record of the verified OldCommitProof."""
     raw = bytes.fromhex(activation['commit']['proof'])
     offset = 0
 
@@ -103,7 +109,7 @@ def certified_freeze_parent(activation, epoch):
     if (activation['epoch'] != epoch or record.get('Epoch') != epoch - 1 or control.get('Epoch') != epoch - 1
             or control.get('Phase') != 'committed' or not isinstance(parent, bytes) or len(parent) != 32 or not any(parent)):
         raise ValueError(f'activation of epoch {epoch} lacks a committed Freeze parent')
-    return '0x' + parent.hex()
+    return '0x' + parent.hex(), record
 
 
 def assert_ack_child(expect, block, frozen):

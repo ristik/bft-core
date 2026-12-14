@@ -27,6 +27,7 @@ func TestHandoffWithReceiverSideVoteConflictFixtures(t *testing.T) {
 		honest = append(honest, f.Vote(t, author, epoch, round, false, 1))
 	}
 
+	receiverChecksComplete := false
 	// The evidence fixture uses its own genesis and omits the transport context.
 	// Give its statements only to the register and evidence collector.
 	c.beforeEndorse = func(plan abdrc.HandoffApprovalMsg) {
@@ -77,19 +78,23 @@ func TestHandoffWithReceiverSideVoteConflictFixtures(t *testing.T) {
 			qc, err = reg.InsertVote(honest[v.honestNeeded-1], quorum)
 			require.NoError(t, err)
 			require.NotNil(t, qc)
+			require.NoError(t, qc.VerifyWith(f.Store))
 			require.Len(t, qc.Signatures, 3)
 			require.Equal(t, first.VoteInfo, qc.VoteInfo)
 			if v.honestNeeded == 3 {
 				require.NotContains(t, qc.Signatures, other.Author)
 			}
 		}
+		receiverChecksComplete = true
 	}
 	c.run()
 	var plan abdrc.HandoffApprovalMsg
 	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg {
+		receiverChecksComplete = false
 		plan = c.plan(nil)
 		return plan
 	}))
+	require.True(t, receiverChecksComplete, "the receiver checks completed before the successful handoff was endorsed")
 	c.all(30*time.Second, "each root installs the successor", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 	require.True(t, c.commits(2, 3, 30*time.Second))
 	for _, r := range c.roots {
