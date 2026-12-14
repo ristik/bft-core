@@ -144,11 +144,12 @@ type wireCertificates struct {
 	qcs     map[[32]byte][]byte
 	tcs     map[[32]byte][]byte
 	anchors map[uint64]map[uint64]bool // epoch -> slots
+	last    map[uint64]uint64          // epoch -> the highest round of a proposed block
 	errs    []error
 }
 
 func newWireCertificates() *wireCertificates {
-	return &wireCertificates{qcs: map[[32]byte][]byte{}, tcs: map[[32]byte][]byte{}, anchors: map[uint64]map[uint64]bool{}}
+	return &wireCertificates{qcs: map[[32]byte][]byte{}, tcs: map[[32]byte][]byte{}, anchors: map[uint64]map[uint64]bool{}, last: map[uint64]uint64{}}
 }
 
 func (w *wireCertificates) fail(err error) {
@@ -219,6 +220,11 @@ func (w *wireCertificates) observe(_, _ peer.ID, msg any) bool {
 	switch m := msg.(type) {
 	case *abdrc.ProposalMsg:
 		w.block("proposal", m.Block)
+		if m.Block != nil {
+			w.mu.Lock()
+			w.last[m.Block.Epoch] = max(w.last[m.Block.Epoch], m.Block.Round)
+			w.mu.Unlock()
+		}
 		w.tc("proposal last round", m.LastRoundTc)
 	case *abdrc.VoteMsg:
 		w.qc("vote high QC", m.HighQc)
@@ -243,6 +249,12 @@ func (w *wireCertificates) observe(_, _ peer.ID, msg any) bool {
 		}
 	}
 	return false
+}
+
+func (w *wireCertificates) lastProposed(epoch uint64) uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.last[epoch]
 }
 
 func (w *wireCertificates) snapshot() (qcs, tcs [][]byte, anchors map[uint64][]uint64, errs []error) {
@@ -432,13 +444,25 @@ func TestHandoffSurvivesLiveDoubleVoteOverTransport(t *testing.T) {
 			timedOut[tc.Timeout.Round]++
 		}
 	}
-	t.Logf("activation round %d, anchors %v", activation, anchors)
+	// each equivocated round ends in a verified certificate of A's statement, a verified timeout certificate, or the switch: its block is the
+	// last one proposed in epoch 2, and the successor's anchor follows it
+	require.Len(t, anchors[3], 1, "one anchor of epoch 3")
+	lastOld := wire.lastProposed(2)
 	for _, d := range doubles {
-		t.Logf("round %d: B first %t, %d certificates, %d timeout certificates", d.round, d.bFirst, certified[d.round], timedOut[d.round])
+		var outcome string
+		switch {
+		case certified[d.round] > 0:
+			outcome = "certified"
+		case timedOut[d.round] > 0:
+			outcome = "timed out"
+		case d.round == lastOld && anchors[3][0] > d.round:
+			outcome = "switched"
+		default:
+			require.Failf(t, "unaccounted round", "round %d: no certificate, no timeout certificate, and not the last epoch 2 block (%d)", d.round, lastOld)
+		}
+		t.Logf("round %d (B first %t): %s; %d certificates, %d timeout certificates", d.round, d.bFirst, outcome, certified[d.round], timedOut[d.round])
 	}
-	for _, d := range doubles {
-		require.True(t, certified[d.round] > 0 || timedOut[d.round] > 0, "round %d has no certificate and no timeout certificate", d.round)
-	}
+	t.Logf("%d double votes; last epoch 2 block %d, epoch 3 anchor %d, activation round %d", len(doubles), lastOld, anchors[3][0], activation)
 
 	// the honest roots keep the equivocation as evidence: each non-leader recipient holds the one statement sent to it and no pair, the leader
 	// holds both in the order they were sent, and the merged journals hold every pair
