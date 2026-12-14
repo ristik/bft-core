@@ -572,12 +572,16 @@ class CheckpointContainer(unittest.TestCase):
             config.write_text('{"payee":"payee","evmAuthority":{ "socket":"auth" }}')
             (home/'authority').mkdir()
             (home/'authority/fingerprint').write_text('fixture')
+            (home/'authority/node-info.json').write_text('{"nodeId":"node","sigKey":"abcd"}')
             scope = {'rootEpoch': 2, 'shardEpoch': 1, 'member': False}
             status = {'rootEpoch': 2, 'shardEpoch': 2, 'lineageEpoch': 2, 'enrollmentComplete': False, 'retired': False,
                       'signingKeyFingerprint': 'fixture', 'faulted': False, 'keyLost': False}
             applied = RuntimeError('apply started')
 
-            def fund(*args):
+            def fund(*args, **kwargs):
+                if args[0].endswith('/checkpoint-installed-conf'):
+                    self.assertEqual(args[2], {'epoch': 3})
+                    return {'epoch': 2, 'validators': []}
                 scope.update(rootEpoch=3, shardEpoch=2)
                 return hex(101 * 10**18)
 
@@ -617,9 +621,10 @@ class CheckpointContainer(unittest.TestCase):
                       'retired': False, 'sessionIssued': False, 'signingKeyFingerprint': 'fixture', 'faulted': False, 'keyLost': False}
             calls = []
 
-            def configuration(*args, **kwargs):
-                self.assertEqual(args[:6], ('q3', 'shard-conf', '--root-rpc', validator.SHARD, '--epoch', 2))
-                args[-1].write_text('{"validators":[{"nodeId":"node","sigKey":"abcd"}]}')
+            def configuration(url, _, request, **kwargs):
+                self.assertEqual(url, validator.SHARD + '/api/v1/checkpoint-installed-conf')
+                self.assertEqual(request, {'epoch': 3})
+                return {'epoch': 2, 'validators': [{'nodeId': 'node', 'sigKey': 'abcd'}]}
 
             def complete(*args, **kwargs):
                 self.assertEqual(args[0], 'complete-enrollment')
@@ -638,12 +643,85 @@ class CheckpointContainer(unittest.TestCase):
                  patch.object(validator, 'checkpoint_scope', return_value={'rootEpoch': 3, 'shardEpoch': 2, 'member': True}), \
                  patch.object(validator, 'authority_status', side_effect=lambda: dict(status)), \
                  patch.object(validator, 'live_checkpoint_duty', side_effect=lambda: status['sessionIssued']), \
-                 patch.object(validator, 'ubft', side_effect=configuration), patch.object(validator, 'authority', side_effect=complete), \
+                 patch.object(validator, 'rpc', side_effect=configuration), patch.object(validator, 'authority', side_effect=complete), \
                  patch.object(validator, 'advance', side_effect=advance), patch.object(validator, 'show_status'), \
                  patch.object(validator, 'local_status', return_value=SimpleNamespace(stdout='{"member":true}')):
                 self.assertEqual(validator.join(SimpleNamespace(yes=True), {}), 0)
                 self.assertEqual(validator.read(home/'join.json')['phase'], 'activated')
             self.assertEqual(calls, ['complete', 'advance'])
+
+    def test_checkpoint_restart_enrolls_at_first_seat_in_installed_proof_order(self):
+        identity = {'nodeId': 'node', 'sigKey': 'abcd'}
+        for latest in (4, 5):
+            with self.subTest(latest=latest), tempfile.TemporaryDirectory() as work:
+                home = Path(work)
+                config = home/'validator.json'
+                config.write_text('{"id":5}')
+                (home/'authority').mkdir()
+                (home/'authority/fingerprint').write_text('fixture')
+                (home/'authority/node-info.json').write_text(json.dumps(identity))
+                status = {'rootEpoch': 2, 'shardEpoch': 2, 'lineageEpoch': 2, 'enrollmentComplete': False, 'retired': False,
+                          'signingKeyFingerprint': 'fixture', 'faulted': False, 'keyLost': False, 'sessionIssued': False}
+                seen = []
+
+                def config_at(url, _, request, **kwargs):
+                    self.assertEqual(url, validator.SHARD+'/api/v1/checkpoint-installed-conf')
+                    epoch = request['epoch']
+                    seen.append(('config', epoch))
+                    return {'epoch': epoch - 1, 'validators': [identity] if epoch >= 4 else []}
+
+                def refresh(old, epoch, *, root):
+                    self.assertEqual((old['lineageEpoch'], epoch, root), (2, 3, validator.SHARD))
+                    seen.append(('refresh', epoch))
+                    status.update(rootEpoch=3, shardEpoch=3, lineageEpoch=3)
+
+                def complete(action, _, file, **kwargs):
+                    self.assertEqual(action, 'complete-enrollment')
+                    self.assertEqual(validator.read(file), {'epoch': 3, 'validators': [identity]})
+                    seen.append(('enroll', 3))
+                    status['enrollmentComplete'] = True
+
+                def advance(epoch, *, root, retired_ok):
+                    self.assertEqual((epoch, root, retired_ok), (latest, validator.SHARD, True))
+                    self.assertTrue(status['enrollmentComplete'])
+                    seen.append(('advance', epoch))
+                    status.update(rootEpoch=epoch, shardEpoch=epoch - 1, lineageEpoch=epoch, sessionIssued=True)
+
+                with patch.multiple(validator, HOME=home, CONFIG=config), \
+                     patch.object(validator, 'checkpoint_scope', return_value={'rootEpoch': latest, 'shardEpoch': latest - 1, 'member': True}), \
+                     patch.object(validator, 'authority_status', side_effect=lambda: dict(status)), \
+                     patch.object(validator, 'rpc', side_effect=config_at), patch.object(validator, 'refresh_join_scope', side_effect=refresh), \
+                     patch.object(validator, 'authority', side_effect=complete), patch.object(validator, 'advance', side_effect=advance):
+                    self.assertIsNone(validator.sync_checkpoint_authority({}))
+                    self.assertTrue(validator.sync_checkpoint_authority({})['sessionIssued'])
+                self.assertEqual(seen, [('config', 3), ('refresh', 3), ('config', 4), ('enroll', 3), ('advance', latest)])
+
+    def test_first_use_refreshes_the_offer_after_activation_before_authority_start(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(validator, 'HOME', Path(work)):
+            home = Path(work)
+            (home/'checkpoint-start.json').touch()
+            (home/'network.json').write_text('{}')
+            offer = home/'authority-scope.json'
+            offer.write_text('{"rootEpoch":2,"shardEpoch":2}')
+            scope = {'rootEpoch': 3, 'shardEpoch': 2, 'tipRootEpoch': 3, 'inputShardEpoch': 2}
+            reads = []
+
+            def status(_directory):
+                accepted = validator.read_initial_authority_scope()
+                reads.append(accepted)
+                if not accepted:
+                    raise OSError('authority is waiting for the current offer')
+                return accepted
+
+            with patch.object(validator, 'checkpoint_scope', return_value=scope), \
+                 patch.object(validator, 'root_status', return_value={'activeEpoch': 3, 'follower': True}), \
+                 patch.object(validator, 'authority_status', side_effect=status), \
+                 patch.object(validator, 'stamp_authority'), patch.object(validator, 'read', wraps=validator.read) as read, \
+                 patch.object(validator, 'CONFIG', home/'validator.json'), patch.object(validator.time, 'sleep'):
+                (home/'validator.json').write_text('{"evmAuthority":{"socket":"existing"}}')
+                validator.link_authority(limit=5, refresh_offer=lambda: validator.refresh_checkpoint_offer({}))
+                read.assert_any_call(offer)
+            self.assertEqual(reads, [None, {'rootEpoch': 3, 'shardEpoch': 3}])
 
     def test_retired_checkpoint_restart_serves_safe_stop_with_a_fenced_root(self):
         with tempfile.TemporaryDirectory() as work:

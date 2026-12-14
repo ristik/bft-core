@@ -785,6 +785,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	// (#105). In the second case no local signer is kept or passed to the round.
 	var checkCheckpointDuty func(context.Context) (checkpointDutyReport, error)
 	var checkpointConf atomic.Pointer[types.PartitionDescriptionRecord]
+	var checkpointConfByRoot sync.Map // activated root epoch to its verified shard configuration
 	if flags.CheckpointVoter {
 		if err := validateCheckpointDutyURL(flags.CheckpointDutyRPC); err != nil {
 			return err
@@ -1178,6 +1179,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		return fmt.Errorf("deriving the shard peers: %w", err)
 	}
 	checkpointConf.Store(shardConf)
+	checkpointConfByRoot.Store(trustBases[0].GetEpoch(), shardConf)
 	// the published role: active only once the activation naming this node has completed; revoked at once by an assignment without it
 	var runtimeEpoch func() uint64
 	if q3rt != nil {
@@ -1689,6 +1691,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				Begin:                q3Trust.BeginQ3,
 				Activate:             q3Trust.ActivateQ3,
 				Log: func(epoch uint64) {
+					if certifiedBase {
+						checkpointConfByRoot.Store(epoch, checkpointConf.Load())
+					}
 					flags.observe.Logger().Info("handoff activated", "rootEpoch", epoch, "q3", true, monitoring.Event(monitoring.EvShardHandoffActive))
 					if tb, tbErr := q3Trust.Verified().GetByEpoch(ctx, epoch); tbErr == nil {
 						follower.addRoots(tb)
@@ -2210,6 +2215,12 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
 			mux.HandleFunc("POST /api/v1/q3/bundle", installedCheckpointBundle(q3rt))
 			mux.HandleFunc("POST /api/v1/q3/shard-conf", checkpointShardConfiguration(checkpointConf.Load, bindingSource.binding))
+			mux.HandleFunc("POST /api/v1/checkpoint-installed-conf", checkpointInstalledConfiguration(q3rt.ActiveEpoch,
+				func(epoch uint64) *types.PartitionDescriptionRecord {
+					value, _ := checkpointConfByRoot.Load(epoch)
+					conf, _ := value.(*types.PartitionDescriptionRecord)
+					return conf
+				}, node.ShardConfForEpoch))
 		})
 	}
 	if checkCheckpointDuty != nil {

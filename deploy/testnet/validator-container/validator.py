@@ -590,6 +590,15 @@ def authority_target():
     raise ValueError(f'The authority lifetime has already started. {AUTHORITY_LOST}')
 
 
+def read_initial_authority_scope():
+    scope = read(HOME/'authority-scope.json')
+    if checkpoint_start().exists():
+        ready = checkpoint_scope(read(HOME/'network.json'))
+        if not ready or scope != {'rootEpoch': ready['rootEpoch'], 'shardEpoch': ready['shardEpoch'] + 1}:
+            return None
+    return scope
+
+
 def authority_process(a, pins):
     with lock('.authority.lock'):
         k, d, rec = authority_target()
@@ -597,15 +606,7 @@ def authority_process(a, pins):
             if checkpoint_start().exists() and read(CONFIG).get('id'):
                 raise ValueError('this checkpoint identity needs its surviving authority and signing history')
 
-            def verified_scope():
-                scope = read(HOME/'authority-scope.json')
-                if checkpoint_start().exists():
-                    ready = checkpoint_scope(read(HOME/'network.json'))
-                    if not ready or scope != {'rootEpoch': ready['rootEpoch'], 'shardEpoch': ready['shardEpoch'] + 1}:
-                        return None
-                return scope
-
-            n = wait_for('the node’s verified initial authority scope', verified_scope,
+            n = wait_for('the node’s verified initial authority scope', read_initial_authority_scope,
                          limit=None if checkpoint_start().exists() else 360)
         else:
             n = rec['scope']
@@ -781,9 +782,18 @@ def configure_authority(k):
          '--evm-authority-node-info', f'{d.name}/node-info.json')
 
 
-def link_authority(*, limit=60):
+def link_authority(*, limit=60, refresh_offer=None):
     d = auth_dir()
-    wait_for('the long-lived authority container', lambda: authority_status(d), limit=limit)
+
+    def linked():
+        try:
+            return authority_status(d)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if refresh_offer is not None:
+                refresh_offer()
+            return None
+
+    wait_for('the long-lived authority container', linked, limit=limit)
     stamp_authority(d)
     if not read(CONFIG).get('evmAuthority'):
         configure_authority(slot())
@@ -964,6 +974,13 @@ def checkpoint_initial_scope(network):
     return None
 
 
+def refresh_checkpoint_offer(network):
+    scope = checkpoint_initial_scope(network)
+    offer = HOME/'authority-scope.json'
+    if scope and scope != read(offer):
+        write(offer, json.dumps(scope).encode())
+
+
 def require_checkpoint_signer_history(*, check_live=True):
     d = auth_dir()
     cfg = read(CONFIG)
@@ -1039,25 +1056,21 @@ def sync_checkpoint_authority(network):
         target = scope['rootEpoch']
         if status['retired'] and status['lineageEpoch'] >= target:
             return status
-        if not status['enrollmentComplete']:
-            if scope['member']:
-                # The proof that seats this key cannot advance an unenrolled authority. Complete
-                # enrollment against the installed configuration before feeding it that proof.
-                if status['shardEpoch'] != scope['shardEpoch'] or not read(CONFIG).get('id'):
-                    return None
-                if status['lineageEpoch'] < target - 1:
-                    refresh_join_scope(status, target - 1, root=SHARD)
-                    return None
-                with tempfile.TemporaryDirectory(prefix='.checkpoint-enroll-', dir=HOME) as temp:
-                    conf = Path(temp)/'installed-shard.json'
-                    ubft('q3', 'shard-conf', '--root-rpc', SHARD, '--epoch', scope['shardEpoch'], '--out', conf, timeout=30)
-                    if not names_node(read(conf), read(auth_dir()/'node-info.json')):
-                        raise ValueError('the installed shard configuration does not name this checkpoint authority')
-                    authority('complete-enrollment', '--shard-conf', conf, timeout=30)
-                status = authority_status()
-            elif status['rootEpoch'] < target:
-                refresh_join_scope(status, target, root=SHARD)
+        epoch = max(2, status['lineageEpoch'] + 1)
+        if not status['enrollmentComplete'] and epoch <= target:
+            # Inspect the next installed activation, not the current committee. The first
+            # assignment seating this authority must supply its enrollment before that proof.
+            conf = rpc(SHARD + '/api/v1/checkpoint-installed-conf', '', {'epoch': epoch}, evm=False, timeout=5)
+            if not names_node(conf, read(auth_dir()/'node-info.json')):
+                refresh_join_scope(status, epoch, root=SHARD)
                 return None
+            if conf['epoch'] != status['shardEpoch'] or not read(CONFIG).get('id'):
+                raise ValueError('the first installed assignment does not match the checkpoint authority’s enrollment target')
+            with tempfile.TemporaryDirectory(prefix='.checkpoint-enroll-', dir=HOME) as temp:
+                file = Path(temp)/'installed-shard.json'
+                write(file, json.dumps(conf).encode())
+                authority('complete-enrollment', '--shard-conf', file, timeout=30)
+            status = authority_status()
         active = active_file()
         if status['enrollmentComplete'] and (status['rootEpoch'] < target or not status['sessionIssued'] or
                 not active.exists() or read(active)['rootEpoch'] < target):
@@ -1244,7 +1257,7 @@ def node(a, pins):
                 root_args += ['--retained-signing-store', signing_id]
             write(HOME/'authority-scope.json', json.dumps(scope).encode())
             if checkpoint_voter:
-                link_authority(limit=3600)
+                link_authority(limit=3600, refresh_offer=lambda: refresh_checkpoint_offer(n))
             else:
                 link_authority()
             stop('root')
@@ -1484,7 +1497,12 @@ def advance(target, *, root=ROOT, member=None, retired_ok=False):
             scope = checkpoint_scope(read(HOME/'network.json'))
             return scope if scope and scope['rootEpoch'] == target else None
 
-        wait_for('the admitted checkpoint at the authority’s target activation', current_checkpoint, limit=120)
+        if root == SHARD:
+            if not current_checkpoint():
+                # The caller can resample the installed scope if another activation just landed.
+                raise BlockingIOError('the checkpoint scope moved while preparing the authority activation')
+        else:
+            wait_for('the admitted checkpoint at the authority’s target activation', current_checkpoint, limit=120)
     with lock('.advance.lock'), tempfile.TemporaryDirectory(prefix='.activation-', dir=HOME) as temp:
         proofs = []
         for epoch in range(2, target + 1):

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -132,6 +133,31 @@ func checkpointShardConfiguration(current func() *types.PartitionDescriptionReco
 		}
 		hash, err := conf.Hash(crypto.SHA256)
 		if err != nil || hex.EncodeToString(hash) != installed.ShardConfHash {
+			return nil, errCheckpointDuty
+		}
+		return conf, nil
+	})
+}
+
+// checkpointInstalledConfiguration supplies the configuration associated with one installed root activation.
+// Pending enrollment uses these in lineage order, even after the shard has advanced past its first seat.
+func checkpointInstalledConfiguration(active func() uint64, configuration func(uint64) *types.PartitionDescriptionRecord,
+	installedHash func(uint64) ([]byte, bool)) http.HandlerFunc {
+	return q3BodyEndpoint(func(_ context.Context, raw json.RawMessage) (any, error) {
+		var in q3EpochRequest
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, q3BadRequest{err}
+		}
+		if in.Epoch == 0 || in.Epoch > active() {
+			return nil, errCheckpointDuty
+		}
+		conf := configuration(in.Epoch)
+		if conf == nil {
+			return nil, errCheckpointDuty
+		}
+		hash, err := conf.Hash(crypto.SHA256)
+		installed, ok := installedHash(conf.Epoch)
+		if err != nil || !ok || !bytes.Equal(hash, installed) {
 			return nil, errCheckpointDuty
 		}
 		return conf, nil
