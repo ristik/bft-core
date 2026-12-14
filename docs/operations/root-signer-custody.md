@@ -26,7 +26,9 @@ restore of the host from any of these. Such a copy is a second holder of the key
 catches it is the chain:
 
 - before its first signature, a starting root judges every certificate and block it holds; and
-- while it runs, it judges every verified vote, timeout, certificate, proposal and readiness of its key in an epoch whose roster names the key.
+- while it runs, it judges every verified vote, timeout, certificate, proposal and readiness of its key in an epoch whose roster names the key,
+  including the certificates a recovery jump installs and those of the rounds the jump passes over, which its reconstruction verifies
+  before the voting gate can open.
 
 A statement of the key that its journal never released, above the journal's marks, or a different statement where the journal released one,
 latches the journal's fault: the root signs nothing more, permanently. In the automated restore drill (a copy started after the original signed
