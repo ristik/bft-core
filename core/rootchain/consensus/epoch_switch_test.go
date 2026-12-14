@@ -774,6 +774,10 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// and so does a resume cross-check that has not completed (#1611): it is the temporary fence of the process start, it compares with
 		// whatever epoch is installed when a peer answers, so an in-process switch moves it along instead of ending it
 		"resume",
+		// a confirmed custody conflict whose fault the journal could not record yet: the journal has already closed this process's signing,
+		// and the next judgment records the fault. It is about what the key signed, not about the epoch: a switch must never drop it
+		// (TestAPendingCustodyFaultSurvivesAnInProcessSwitch)
+		"custodyFault",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",
 		"autoRecoveryAfter", "autoRecoveryEvery", "autoRecoveryBeforeInstall"} // T_ack is the process's configuration; the other two are test seams
