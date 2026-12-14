@@ -1074,6 +1074,28 @@ class PublicRelayTest(unittest.TestCase):
             finally:
                 released.set()
 
+    def test_large_request_admission_returns_retry_after_without_forwarding(self):
+        peer = Node(answers={'eth_sendRawTransaction': {'result': TX}})
+        self.gateway(peer)
+        raw = '0x' + 'a' * 20000
+        acquired = 0
+        try:
+            while self.server.large.acquire(blocking=False):
+                acquired += 1
+            self.assertGreater(acquired, 0)
+            request = urllib.request.Request(self.url, json.dumps(
+                dict(jsonrpc='2.0', id='caller', method='eth_sendRawTransaction', params=[raw])).encode())
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(request, timeout=3).close()
+            with error.exception as response:
+                self.assertEqual(response.code, 429)
+                self.assertEqual(response.headers['Retry-After'], '1')
+                self.assertEqual(json.load(response), {'error': 'gateway busy before reading large request'})
+            self.assertNotIn(('eth_sendRawTransaction', [raw]), peer.calls)
+        finally:
+            for _ in range(acquired):
+                self.server.large.release()
+
     def test_acknowledged_large_sends_keep_their_background_slots(self):
         both_started = threading.Event()
         release = threading.Event()
@@ -1101,7 +1123,14 @@ class PublicRelayTest(unittest.TestCase):
             try:
                 for write in writes:
                     write.result(timeout=1.5)
-                self.assertEqual(self.rpc('eth_sendRawTransaction', [raw_c])[0], 503)
+                request = urllib.request.Request(self.url, json.dumps(
+                    dict(jsonrpc='2.0', id='caller', method='eth_sendRawTransaction', params=[raw_c])).encode())
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(request, timeout=3).close()
+                with error.exception as response:
+                    self.assertEqual(response.code, 429)
+                    self.assertEqual(response.headers['Retry-After'], '1')
+                    self.assertEqual(json.load(response), {'error': 'transaction relay busy before broadcast'})
                 with lock:
                     self.assertEqual(pending, {raw_a[:6], raw_b[:6]})
             finally:
