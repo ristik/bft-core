@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import joiner
+import vr_exactk_member
 import vr_weighted_roster
 from vr_exactk import RECORD_ACK, SEAL_REGISTRY, word_hex
 
@@ -57,6 +58,68 @@ class WeightedRosterTest(unittest.TestCase):
         for name, flags, error in cases:
             with self.subTest(name=name, flags=flags):
                 self.assertIn(error, self.generate(name, '--vr-pos', '--successor-derivation', *flags))
+
+    def test_boundary_enrollment_provisions_the_successor_of_the_installed_shard_epoch(self):
+        class AuthorityStarted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as work:
+            gen = Path(work)
+            (gen / 'validator5/auth').mkdir(parents=True)
+            (gen / 'network').mkdir()
+            (gen / 'network/vr-deployment.json').write_text('{"networkWord": 1}')
+            (gen / 'network/ureth-flags.txt').write_text('')
+            override = gen / 'compose.joiner.json'
+            override.write_text(json.dumps({'services': {
+                'authority5': {'entrypoint': ['ubft', '--node-id', 'genesis-shard', '--root-epoch', '1',
+                                             '--shard-epoch', '0', '--trust-base', '/network/trust-base.json',
+                                             '--pop-socket', '/authority/pop/pop.sock', '--require-pos-policy']},
+                'root5': {'entrypoint': ['ubft']},
+                'ureth5': {'entrypoint': ['ureth', '--log.file.max-files', '3']},
+            }}))
+            handoff_uc = {'rootEpoch': 2, 'shardEpoch': 0}
+            uc = Mock(side_effect=[
+                handoff_uc,  # The rehearsal observes the root epoch change.
+                handoff_uc,  # The first enrollment probe still sees the handoff's older shard input.
+                {'rootEpoch': 2, 'shardEpoch': 1},  # The installed shard configuration now certified an input.
+            ])
+
+            def fetch(_service, _group, query, *_flags):
+                return b'{"epoch": 1}' if query == 'shard-conf' else b'{}'
+
+            def wait(message, probe, _seconds):
+                for _ in range(2):
+                    value = probe()
+                    if value:
+                        return value
+                self.fail(message)
+
+            def compose(*args):
+                if args[-1] != 'authority5':
+                    return
+                entry = json.loads(override.read_text())['services']['authority5']['entrypoint']
+                self.assertEqual(entry[entry.index('--shard-epoch') + 1], '2')
+                self.assertEqual(entry[entry.index('--root-epoch') + 1], '2')
+                self.assertIn('--pending-join-scope', entry)
+                self.assertEqual(uc.call_count, 3)
+                rec.fetch.assert_any_call('root1', 'q3', 'shard-conf', '--root-rpc', 'root', '--epoch', '1')
+                raise AuthorityStarted
+
+            r = SimpleNamespace(gen=gen, ubft='ubft', evidence=gen / 'evidence', members=list,
+                                manifest={'chain_id': 3, 'genesis_hash': 'genesis', 'pos': {'cadence_seconds': 300}},
+                                expect=lambda ok, msg: self.assertTrue(ok, msg), wait=wait, rescan=Mock())
+            rec = SimpleNamespace(i=1, root_rpc='root', root_view=Mock(return_value={'activeEpoch': 2}),
+                                  verified_uc=uc, fetch=Mock(side_effect=fetch), dc=compose, deployment={'registry': 'vr'},
+                                  exec=Mock(return_value=SimpleNamespace(stdout=json.dumps(handoff_uc))))
+            m = vr_exactk_member
+            with patch.object(m.joiner_lib, 'prepare', return_value={'index': 5, 'evm': 'evm5'}), \
+                 patch.object(m.subprocess, 'run'), patch.object(m.shutil, 'copyfile'), \
+                 patch.object(m.vr_recover, 'standing_pin', return_value={}), patch.object(m.vr_recover, 'chown'), \
+                 patch.object(m.pos_join, 'new_wallet', return_value={'address': 'owner', 'private_key': 'fixture'}), \
+                 patch.object(m.handoff_ops, 'DockerTransport'), patch.object(m, 'joiner_execution_height', return_value=1), \
+                 patch.object(m.vr_recover, 'Recovery', return_value=rec):
+                with self.assertRaises(AuthorityStarted):
+                    vr_weighted_roster.Rehearsal(r).run()
 
     def test_primary_ack_is_bound_to_this_handoff_even_when_the_roster_repeats(self):
         old, selected, domain, old_assignment, assignment = map(word_hex, range(1, 6))
