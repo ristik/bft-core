@@ -347,15 +347,25 @@ trap 'rm -rf -- "$review"' EXIT
 bash scripts/nb2-t7/build-plugin.sh "$NB2_PLUGIN" "$(jq -r .plugin scripts/nb2-t7/qualification-pins.json)" "$review/plugin"
 printf '%s\n' '{"type":"module"}' >"$review/package.json"
 ln -s "$review/plugin/packages/native-bridge-plugin/lib" "$review/sdk"
-cp scripts/nb2-t7/{offer,offer.test,receipt,receipt.test}.ts "$review/"
+cp scripts/nb2-t7/{offer,offer.test,receipt,receipt.test,reconcile-offer}.ts "$review/"
 "$review/plugin/node_modules/.bin/tsx" --test "$review/"*.test.ts
 ```
 
 The payment driver saves each signed offer under its transaction hash before
-sending it. The adjacent JSONL file records acknowledgements, lookup outcomes,
-and timings. After an ambiguous reply the driver checks the same hash and
-retries only the saved bytes on a confirmed miss. Exhausting the attempts
-leaves the signed packet and its trace in the evidence directory.
+sending it. The adjacent JSONL file records exact hash acknowledgements, lookup
+outcomes, and timings. After an ambiguous reply the driver checks the same
+hash and retries only the saved bytes on a confirmed miss. An already-known
+or low-nonce refusal requires independent evidence of that hash. Exhausting
+the attempts leaves the signed packet and its trace in the evidence directory.
+
+To reconcile a single saved offer from a stopped process, use the staged SDK
+and pass the original `.offer` path and the RPC for its network. The command
+verifies the file against the hash in its name, then looks for that transaction
+before it can resend the saved bytes.
+
+```sh
+"$review/plugin/node_modules/.bin/tsx" "$review/reconcile-offer.ts" "$offer" "$rpc"
+```
 
 Run `python3 scripts/nb2-t7/summary_test.py ARCHIVED_ROUND_2_RUN --plugin PLUGIN_CHECKOUT -v`
 to test a tampered receipt proof and an empty signed transaction against
