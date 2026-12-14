@@ -336,7 +336,7 @@ func TestAWitnessIsCollectedOnceTheCertifiedBlockIsVisible(t *testing.T) {
 func TestRejectResultRetriesAProofAfterTheHeaderIsVisible(t *testing.T) {
 	r := evmstatetest.LoadRejectable(t, fixture, "lost", reservedAt)
 	rc := contextAt(r, 3, 0xb1)
-	client := evmstatetest.ProofRPC(t, r.Source, rc.Parent.BlockHash, 1)
+	client, _ := evmstatetest.ProofRPC(t, r.Source, rc.Parent.BlockHash, func(attempt int32) bool { return attempt > 1 })
 	service, err := New(Config{Pins: r.Pins, Proofs: RPCProofs(client), Visible: evmstate.RPCBlockVisibility(client),
 		Deployment: storage.PosDeployment{RootNetwork: 7, Deployment: assignment.Deployment{NetworkWord: r.Pins.NetworkWord, ChainID: [32]byte{31: 9},
 			Custody: r.Pins.Custody}}})
