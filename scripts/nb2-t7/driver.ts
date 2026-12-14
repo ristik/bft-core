@@ -21,6 +21,7 @@ import { burnPredicate, decodeToken, encodeProof, encodeToken, lineageOf, stateI
 import { appendTransfer, certifyChecked, childMint, headOf, localOwner, mintRequest, splitPlan, tokenOfChild, tokenOfMint, transferRequest } from './sdk/nb2/tokenops.js';
 import { decodeUc, TrustInput } from './sdk/nb2/trust.js';
 import { burnTransitionId, encodeReturnData, redemptionId, verifyReturn, verifySplit } from './sdk/nb2/verify.js';
+import { offerSaved, saveOffer } from './offer.js';
 import { firstAvailableReceipt, receiptArchive } from './receipt.js';
 
 const [laneOut, rpc, aggregator, chain, artifacts, createTool, keys] = process.argv.slice(2);
@@ -52,6 +53,8 @@ const text = (name: string) => readFileSync(join(laneOut, name), 'utf8').trim();
 let evidenceDir = out;
 const json = (name: string, data: unknown) => writeFileSync(join(evidenceDir, name), JSON.stringify(
   data, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2) + '\n');
+const signedOffer = (name: string, tx: { raw: Uint8Array; hash: Uint8Array }) =>
+  saveOffer(join(evidenceDir, name + '-' + hex(tx.hash) + '.offer'), tx.raw);
 const h = (label: string, ...fields: Uint8Array[]) => HE(HE(ascii('UNICITY/NB2/CONT/1.1/' + label)), ...fields);
 const reader = new EvmReader(new HttpJsonRpc(rpc));
 const agg = new SdkAggregator(aggregator, { allowInsecure: true });
@@ -134,7 +137,7 @@ async function send(name: string, target: string, calldata: Uint8Array, value = 
     maxFeePerGas: baseFee * 2n + priority, maxPriorityFeePerGas: priority, importGate,
     estimatedGas: estimate && 'gas' in estimate ? estimate.gas : undefined });
   if (signingState) json(name + '.signing-state.json', { ...signingState, submittedAtMs: Date.now() });
-  assert.equal(hex(await reader.sendRaw(tx.raw)), hex(tx.hash));
+  await offerSaved(reader, signedOffer(name, tx));
   for (let i = 0; i < 120; ++i) {
     const receipt = await reader.receipt(tx.hash) as Receipt | null;
     if (receipt) return record(name, receipt, started, tx.raw.length, expectedStatus);
@@ -558,7 +561,7 @@ async function excludedOversize(name: string, target: string | Uint8Array, data:
   }
   const clear = await signTx(signer, { chainId, nonce, gas: 21_000n, maxFeePerGas: 4n * baseFee + 2n * priority + 2n,
     maxPriorityFeePerGas: 2n * priority + 2n, to: signer.address, value: 0n, data: new Uint8Array() });
-  assert.equal(hex(await reader.sendRaw(clear.raw)), hex(clear.hash));
+  await offerSaved(reader, signedOffer(name + '-clear', clear));
   let cleared: Receipt | null = null;
   for (let attempt = 0; attempt < 240 && !cleared; attempt++) {
     cleared = await reader.receipt(clear.hash) as Receipt | null;
@@ -1325,7 +1328,7 @@ async function runQualificationCustody() {
     const inProfile = await signTx(loadPayer, { chainId, nonce: await reader.nonce(loadPayer.address), gas: 12_000_000n,
       maxFeePerGas: 2n * baseFee + priority, maxPriorityFeePerGas: priority, to: bytes(fwd), value: 0n,
       data: forwardCall(IN_PROFILE_PADDING, c.vault, data) });
-    assert.equal(hex(await reader.sendRaw(inProfile.raw)), hex(inProfile.hash));
+    await offerSaved(reader, signedOffer('payout-seal-0-in-profile', inProfile));
     forwardedPayouts.add(hex(inProfile.hash));
     payoutChecks.push({ eta: hex(claim.verdict.eta), excluded: excluded.oversizedTx, inProfile: hex(inProfile.hash) });
     return inProfile;
@@ -1360,7 +1363,7 @@ async function runQualificationCustody() {
       const tx = await signTx(signer, { chainId, nonce: nonce + BigInt(j), gas: 12_000_000n,
         maxFeePerGas: 2n * baseFee + priority, maxPriorityFeePerGas: priority, to: c.vault,
         value: 0n, data });
-      assert.equal(hex(await reader.sendRaw(tx.raw)), hex(tx.hash));
+      await offerSaved(reader, signedOffer('load-' + (i + j), tx));
       submitted.push(tx);
     }
     batchOffers.push({ atMs: first, calls: batch.length, dispatchedMs: Date.now() - first, endpoint });
@@ -1557,18 +1560,18 @@ async function sealOfflineArchive() {
           // The closing payment in each later ERC20 segment uses the previous
           // endpoint so both matching tag buffers are scanned before sealing.
           const previous = erc20 && trees.length > 0 && offset + i === claims.length - 1;
-          return signTx(signer, {
+          const tx = await signTx(signer, {
             chainId, nonce: nonce + BigInt(i), gas: 12_000_000n,
             maxFeePerGas: 2n * baseFee + priority, maxPriorityFeePerGas: priority, to: c.vault, value: 0n,
             data: redeemCalldata(evidence, verdict.eta, verdict.minSegment, historyFor(verdict.eta, previous)),
           });
-        }));
-        for (const tx of txs) {
           assert(tx.raw.length <= 524_288, 'archive load signed transaction cap');
-          assert.equal(hex(await reader.sendRaw(tx.raw)), hex(tx.hash));
-        }
+          const offer = signedOffer('load-' + (index * Number(c.K) + offset + i), tx);
+          return { tx, offer };
+        }));
+        for (const { offer } of txs) await offerSaved(reader, offer);
         batchOffers.push({ atMs: first, calls: batch.length, dispatchedMs: Date.now() - first, endpoint: number });
-        for (const [i, tx] of txs.entries()) {
+        for (const [i, { tx }] of txs.entries()) {
           let receipt: Awaited<ReturnType<EvmReader['receipt']>> = null;
           for (let attempt = 0; attempt < 120; ++attempt) {
             receipt = await reader.receipt(tx.hash);
