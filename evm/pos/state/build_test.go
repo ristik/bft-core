@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -247,6 +248,20 @@ func (c *opaqueClient) CallContext(_ context.Context, result any, method string,
 		return errors.New(method + ": unsupported result")
 	}
 	return nil
+}
+
+func TestMissingProofBlockRetriesStayInsideTheReadBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &opaqueClient{errs: map[string]error{"eth_getProof": &rpcError{code: -32001, message: "block not found"}}}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*proofVisibilityPoll+time.Nanosecond)
+		defer cancel()
+		account, slots, err := (RPCProofSource{Client: client, BlockHash: [32]byte{1}, RetryMissingBlock: true}).Proof(ctx, [20]byte{2}, [][32]byte{{3}})
+		require.ErrorIs(t, err, ErrProofBlockUnavailable)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Empty(t, account)
+		require.Empty(t, slots)
+		require.Equal(t, []string{"eth_getProof", "eth_getProof", "eth_getProof", "eth_getProof"}, client.calls)
+	})
 }
 
 // A proof read that fails must say whether the client is behind the certified block ("not yet": the block exists a few seconds later and

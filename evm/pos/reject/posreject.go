@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum/rpc"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -55,6 +56,13 @@ const (
 
 // Proofs returns the eth_getProof source for one EVM block.
 type Proofs func(blockHash [32]byte) evmstate.ProofSource
+
+// RPCProofs retries a missing pinned block within the collection budget even if the visibility probe already saw its header.
+func RPCProofs(client *rpc.Client) Proofs {
+	return func(blockHash [32]byte) evmstate.ProofSource {
+		return evmstate.RPCProofSource{Client: client, BlockHash: blockHash, RetryMissingBlock: true}
+	}
+}
 
 // Visibility asks this root's execution client whether it can serve the proofs of one EVM block yet. nil means every certified block is
 // assumed to be servable at once (tests, and a deployment without an execution client).
@@ -370,10 +378,10 @@ func (s *Service) awaitBlock(ctx context.Context, rc storage.RejectionContext, b
 
 func witnessFailureClass(id [32]byte, err error) string {
 	switch {
+	case errors.Is(err, errVisibility), errors.Is(err, evmstate.ErrProofBlockUnavailable):
+		return "visibility"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
-	case errors.Is(err, errVisibility):
-		return "visibility"
 	case errors.Is(err, vrstate.ErrPins):
 		return "pins"
 	case errors.Is(err, errOpenOutputMismatch):

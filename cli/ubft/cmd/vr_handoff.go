@@ -105,14 +105,17 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		member.ShardDuty = vrShardDuty(ctx, shardRPC, authoritySocket, shardReplayedOf(evm, evmConf, "", ""))
 	}
 	reader := vrschedule.RPC{Client: client, Pins: pins, StandingConsent: dep.StandingConsent}
+	observerReader := reader
+	observerReader.RetryMissingProofBlock = true
 	var opener vrschedule.Opener
 	if host != nil {
 		opener = vrschedule.FromLibp2p(host)
 	}
 	coordinator, err := vrroot.New(ctx, cm, vrroot.VRHandoffConfig{
-		Intents: &vrschedule.Intents{Deployment: dep, Pins: pins, Sources: sources, Outputs: vrschedule.NewOutputs()},
-		Reader:  reader,
-		EVM:     types.PartitionShardID{PartitionID: evm.PartitionID, ShardID: evm.ShardID.Key()},
+		Intents:           &vrschedule.Intents{Deployment: dep, Pins: pins, Sources: sources, Outputs: vrschedule.NewOutputs()},
+		Reader:            reader,
+		ObservationReader: observerReader,
+		EVM:               types.PartitionShardID{PartitionID: evm.PartitionID, ShardID: evm.ShardID.Key()},
 		Witness: func(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error) {
 			return reader.OutputState(ctx, blockHash, stateRoot, result)
 		},
@@ -154,7 +157,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		Deployment: storage.PosDeployment{RootNetwork: dep.RootNetwork,
 			Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},
 		VR:      &pins,
-		Proofs:  posreject.Proofs(posretire.RPCProofs(client)),
+		Proofs:  posreject.RPCProofs(client),
 		Visible: evmstate.RPCBlockVisibility(client),
 		Ready:   coordinator.Presence,
 	})
