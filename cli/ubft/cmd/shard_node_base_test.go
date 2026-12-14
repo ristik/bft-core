@@ -469,11 +469,13 @@ func TestANodeThatStartedFromABaseFollowsOnlyAfterEveryRestart(t *testing.T) {
 			changed := 0
 			role.subscribe(func() { changed++ })
 
-			_, err = followCertifiedBase(journal, false, role, signing, node, nil)
+			_, err = followCertifiedBase(journal, false, false, role, signing, node, nil)
 			require.ErrorContains(t, err, "--q3-lane")
-			followOnly, err := followCertifiedBase(journal, true, role, signing, node, nil)
+			_, err = followCertifiedBase(journal, true, true, role, signing, node, nil)
+			require.ErrorContains(t, err, "installed certified base")
+			certifiedBase, err := followCertifiedBase(journal, true, false, role, signing, node, nil)
 			require.NoError(t, err)
-			require.True(t, followOnly)
+			require.True(t, certifiedBase)
 			require.Contains(t, node.reason, "certified base")
 			require.False(t, role.active())
 			require.Equal(t, 1, changed, "subscribers learn it")
@@ -491,7 +493,7 @@ func TestANodeThatStartedFromABaseFollowsOnlyAfterEveryRestart(t *testing.T) {
 			require.EqualValues(t, 2<<1, token, "the token still names the epoch")
 
 			local := &certificationSigning{} // the local key has no joiner binding: the round's signer gate covers it (core/shardnode)
-			_, err = followCertifiedBase(journal, true, newShardRole(1, true, nil), local, node, nil)
+			_, err = followCertifiedBase(journal, true, false, newShardRole(1, true, nil), local, node, nil)
 			require.NoError(t, err)
 			require.True(t, local.followOnly)
 		})
@@ -502,14 +504,37 @@ func TestANodeThatStartedFromABaseFollowsOnlyAfterEveryRestart(t *testing.T) {
 		journal, err := configuredprogress.OpenConfiguredV2(g.flags.ExecutionJournal, configuredprogress.Settings{Retain: 128})
 		require.NoError(t, err)
 		role, signing, node := newShardRole(1, true, nil), deferredSigning(t, f.self), &followOnlyRecorder{}
-		followOnly, err := followCertifiedBase(journal, false, role, signing, node, nil)
+		certifiedBase, err := followCertifiedBase(journal, false, false, role, signing, node, nil)
 		require.NoError(t, err)
-		require.False(t, followOnly, "a replay restores the vote")
+		require.False(t, certifiedBase, "a replay restores the vote")
 		require.True(t, role.active())
 		require.Empty(t, node.reason)
 		require.False(t, signing.followOnly)
 		require.NoError(t, journal.Close())
 	}
+}
+
+func TestCheckpointVoterNeedsVerifiedHeadAndCurrentTrust(t *testing.T) {
+	hash := [32]byte{1}
+	status := archivewiring.OperatorStatus{CurrentRootEpoch: 3, UTBEpoch: 3, CertifiedTipVerified: true,
+		CertifiedTip: &archivewiring.BlockPin{Height: 8, Hash: fmt.Sprintf("0x%x", hash), RootEpoch: 3}}
+	binding := shardnode.Binding{ShardConfHash: "installed", History: []shardnode.HistoryEntry{{Epoch: 3}}}
+	require.NoError(t, checkCheckpointVoterHead(status, binding, hash, 8))
+	require.ErrorContains(t, checkCheckpointVoterHead(status, binding, hash, 7), "verified certified tip")
+	require.ErrorContains(t, checkCheckpointVoterHead(status, binding, [32]byte{2}, 8), "verified certified tip")
+	status.CertifiedTipVerified = false
+	require.ErrorContains(t, checkCheckpointVoterHead(status, binding, hash, 8), "verified certified tip")
+	status.CertifiedTipVerified = true
+	status.CertifiedTip.RootEpoch--
+	require.NoError(t, checkCheckpointVoterHead(status, binding, hash, 8), "a returning node can resume from the verified terminal tip")
+	status.CertifiedTip.RootEpoch = status.CurrentRootEpoch + 1
+	require.ErrorContains(t, checkCheckpointVoterHead(status, binding, hash, 8), "verified certified tip")
+	status.CertifiedTip.RootEpoch = status.CurrentRootEpoch
+	status.UTBEpoch--
+	require.ErrorContains(t, checkCheckpointVoterHead(status, binding, hash, 8), "finalized UTB")
+	status.UTBEpoch++
+	binding.History[0].Epoch--
+	require.ErrorContains(t, checkCheckpointVoterHead(status, binding, hash, 8), "installed shard configuration")
 }
 
 func TestStatusSummaryNamesACertifiedBase(t *testing.T) {
@@ -527,7 +552,7 @@ func TestShardNodeRunMarksAFollowOnlyNodesArchiveFirst(t *testing.T) {
 	require.NoError(t, err)
 	src, last := string(raw), 0
 	for _, step := range []string{"withdrawShardReplayed(flags.SigningAuthoritySocket)", "restoreStart(flags)", "requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket,",
-		"followOnly, err := followCertifiedBase(", "if !followOnly {\n\t\t\tqualify = func(ctx context.Context) {\n\t\t\t\tpublishShardReplayed(ctx, flags.SigningAuthoritySocket,", "archiveLocal, e = archive.OpenWithCoverage(flags.ArchiveStore, evmarchive.Coverage())", "if followOnly {\n\t\t\t\tif e = archiveLocal.MarkPartialHistory()",
+		"certifiedBase, err := followCertifiedBase(", "if !certifiedBase {\n\t\t\tqualify = func(ctx context.Context) {\n\t\t\t\tpublishShardReplayed(ctx, flags.SigningAuthoritySocket,", "archiveLocal, e = archive.OpenWithCoverage(flags.ArchiveStore, evmarchive.Coverage())", "if certifiedBase {\n\t\t\t\tif e = archiveLocal.MarkPartialHistory()",
 		"archivewiring.NewServer(archiveLocal", "archiveServer.SetServes(serves)", "archiveServer.Register(", "restorer.Base = &archivewiring.CertifiedBase{",
 		"runProfile2ArchiveRestore(ctx,", "Serves: serves}", "node.Run(gctx)", "qualify(gctx)"} {
 		require.Equal(t, 1, strings.Count(src, step), step)

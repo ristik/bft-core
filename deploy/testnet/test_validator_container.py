@@ -311,6 +311,218 @@ class CheckpointContainer(unittest.TestCase):
                 validator.use_checkpoint(a)
 
 
+    def test_checkpoint_scope_requires_verified_install_and_a_matching_nearby_live_tip(self):
+        pin = self.pin
+        base = {'height': pin['height'], 'hash': pin['blockHash'], 'stateRoot': pin['stateRoot']}
+        tip = {'height': 780, 'hash': '0x' + '5'*64, 'rootEpoch': 2, 'stateRoot': pin['stateRoot']}
+        state = {'startedFrom': 'certified-base', 'restoreBase': base, 'certifiedTip': tip, 'certifiedTipVerified': True,
+                 'currentRootEpoch': 3, 'utbEpoch': 3, 'followOnly': True}
+        health = {'executorOk': True, 'executionRecovery': 'ready',
+                  'binding': {'shardEpoch': 2, 'shardConfHash': '7'*64, 'history': [{'epoch': 3}], 'nodeId': 'node', 'member': True}}
+        local = {'number': hex(tip['height']), 'hash': tip['hash'], 'stateRoot': tip['stateRoot']}
+        network = {'rpc': 'primary', 'freshnessRpc': ['secondary']}
+        with patch.object(validator, 'read', return_value={'pin': pin}), \
+             patch.object(validator, 'checkpoint_status', return_value=state), \
+             patch.object(validator.urllib.request, 'urlopen', side_effect=lambda *a, **k: io.StringIO(json.dumps(health))), \
+             patch.object(validator, 'rpc') as rpc:
+            for live, previous in [
+                ({'number': '0x310', 'hash': tip['hash']}, None),
+                ({'number': local['number'], 'hash': 'other chain'}, None),
+                ({'number': '0x30d', 'hash': 'unverified fork'}, {'hash': 'different'}),
+            ]:
+                with self.subTest(live=live):
+                    rpc.side_effect = [local, local, live, previous]
+                    self.assertIsNone(validator.checkpoint_scope({'rpc': 'primary'}))
+            rpc.side_effect = [local, {**local, 'number': '0x30f'}]
+            self.assertIsNone(validator.checkpoint_scope(network), 'execution is three blocks beyond its verified tip')
+            rpc.side_effect = [{**local, 'stateRoot': 'different state'}]
+            self.assertIsNone(validator.checkpoint_scope(network))
+            expected = {'rootEpoch': 3, 'shardEpoch': 2, 'shardConfHash': '7'*64, 'nodeId': 'node', 'member': True, 'sigKey': None}
+            for refused in [TimeoutError('primary unavailable'), {**local, 'hash': 'other chain'}]:
+                with self.subTest(refused=refused):
+                    rpc.side_effect = [local, local, refused, {'number': '0x30d', 'hash': 'future tip'}, local]
+                    self.assertEqual(validator.checkpoint_scope(network), expected)
+            rpc.reset_mock()
+            for field, rejected in [('utbEpoch', 2), ('certifiedTipVerified', False)]:
+                with patch.dict(state, {field: rejected}):
+                    self.assertIsNone(validator.checkpoint_scope(network))
+            health['binding']['history'] = [{'epoch': 2}]
+            self.assertIsNone(validator.checkpoint_scope(network))
+            rpc.assert_not_called()
+            state['restoreBase'] = {**base, 'hash': 'another base'}
+            with self.assertRaisesRegex(ValueError, 'base differs'):
+                validator.checkpoint_scope(network)
+
+    def test_checkpoint_enrollment_uses_installed_shard_epoch_at_the_handoff(self):
+        with patch.object(validator, 'root_status', return_value={'activeEpoch': 2, 'follower': True}), patch.object(
+                validator, 'command', side_effect=[SimpleNamespace(stdout='{"rootEpoch":2,"shardEpoch":0}'),
+                                                    SimpleNamespace(stdout='{"rootEpoch":2,"shardEpoch":1}')]):
+            self.assertIsNone(validator.provision_scope({}, 2, 1))
+            self.assertEqual(validator.provision_scope({}, 2, 1), {'rootEpoch': 2, 'shardEpoch': 2})
+
+    def test_returning_checkpoint_validator_needs_its_signing_stores(self):
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            config = home/'validator.json'
+            config.write_text('{"id": 5}')
+            root = home/'root'
+            root.mkdir()
+            auth = home/'authority'
+            auth.mkdir()
+            with patch.multiple(validator, HOME=home, CONFIG=config), \
+                 patch.object(validator, 'command') as inspect, patch.object(validator, 'authority_status') as status:
+                (root/'keys.json').write_text('fixture keys are intact')
+                with self.assertRaisesRegex(ValueError, 'original bound root signing store'):
+                    validator.require_checkpoint_signer_history()
+                (home/'network.json').write_text('{"rpc": "public"}')
+                (home/'checkpoint-start.json').write_text(json.dumps({'genesis': 'g', 'pin': self.pin}))
+                with patch.object(validator, 'bootstrap'), patch.object(validator.subprocess, 'Popen') as launch:
+                    with self.assertRaisesRegex(ValueError, 'original bound root signing store'):
+                        validator.node(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+                    launch.assert_not_called()
+                self.assertFalse((root/'rootchain.db').exists())
+                status.assert_not_called()
+                (root/'rootchain.db').write_bytes(b'retained root store')
+                (root/'rootchain.db.signing').write_bytes(b'retained signing state')
+                (home/'checkpoint-root-signing-id').write_text('3'*64)
+                with self.assertRaisesRegex(ValueError, 'surviving authority'):
+                    validator.require_checkpoint_signer_history()
+                (auth/'lifetime').touch()
+                validator.write(auth/'fingerprint', b'first-use')
+                good = {'signingKeyFingerprint': 'first-use', 'generation': 1, 'faulted': False,
+                        'keyLost': False, 'hasReservation': True, 'reservedRound': 50, 'enrollmentComplete': True, 'sessionIssued': True}
+                status.return_value = good
+                validator.require_checkpoint_signer_history()
+                inspect.assert_called_with('handoff-ubft', 'root-node', 'check-retained-signing', '--home', root,
+                                           '--signing-store-id', '3'*64, timeout=12)
+                status.return_value = {**good, 'signingKeyFingerprint': 'new-holder'}
+                with self.assertRaisesRegex(ValueError, 'Authority identity changed'):
+                    validator.require_checkpoint_signer_history()
+                status.return_value = {**good, 'hasReservation': False}
+                with self.assertRaisesRegex(ValueError, 'inconsistent signing history'):
+                    validator.require_checkpoint_signer_history()
+
+    def test_checkpoint_run_starts_with_a_follower_and_admits_after_catch_up(self):
+        class Served(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            config = home/'validator.json'
+            config.write_text('{}')
+            network = {'rpc': 'public'}
+            (home/'network.json').write_text(json.dumps(network))
+            (home/'checkpoint-start.json').write_text(json.dumps({'genesis': 'g', 'pin': self.pin}))
+            stages = []
+            children = []
+
+            def process(args, **_):
+                stages.append('root' if args[1:2] == ['root-node'] else args[0])
+                proc = Mock()
+                proc.poll.return_value = None
+                children.append(proc)
+                return proc
+
+            def wait(description, read_value, *, limit):
+                for _ in range(2):
+                    got = read_value()
+                    if got:
+                        return got
+                    self.assertNotIn('root', stages, description)
+                    self.assertNotIn('voting-shard', stages, description)
+                self.fail(description)
+
+            scope = {'rootEpoch': 2, 'shardEpoch': 1}
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'CONFIG', config), \
+                 patch.object(validator, 'bootstrap'), patch.object(validator, 'rpc', return_value='0x3'), \
+                 patch.object(validator, 'ureth_command', return_value=['ureth']), \
+                 patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
+                 patch.object(validator, 'root_status', return_value={'signingStoreId': '3'*64}), \
+                 patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())), \
+                 patch.object(validator, 'shard_command', side_effect=lambda n,p,k,checkpoint_voter=False:
+                              ['voting-shard' if checkpoint_voter else 'follower-shard']), \
+                 patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
+                 patch.object(validator, 'checkpoint_scope', side_effect=[None, scope, scope]), \
+                 patch.object(validator, 'checkpoint_duty_status', return_value=scope), \
+                 patch.object(validator, 'live_checkpoint_duty', return_value=scope), \
+                 patch.object(validator, 'require_checkpoint_signer_history', side_effect=[None, '3'*64]), \
+                 patch.object(validator, 'provision_scope', return_value={'rootEpoch': 2, 'shardEpoch': 2}) as provision, \
+                 patch.object(validator, 'link_authority'), patch.object(validator, 'wait_for', side_effect=wait), \
+                 patch.object(validator, 'HTTPServer', side_effect=Served):
+                with self.assertRaises(Served):
+                    validator.node(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+            self.assertEqual(stages, ['python3', 'ureth', 'follower-shard', 'root', 'voting-shard', 'root'])
+            self.assertEqual(validator.read(home/'authority-scope.json'), {'rootEpoch': 2, 'shardEpoch': 2})
+            provision.assert_called_once_with(network, 2, 1)
+            children[2].terminate.assert_called_once()
+
+
+    def test_returning_checkpoint_run_waits_read_only_and_resumes_without_fresh_enrollment(self):
+        class Served(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            config = home/'validator.json'
+            config.write_text('{"id": 5}')
+            (home/'network.json').write_text('{"rpc": "public"}')
+            (home/'checkpoint-start.json').write_text(json.dumps({'genesis': 'g', 'pin': self.pin}))
+            (home/'authority').mkdir()
+            (home/'authority/fingerprint').touch()
+            starts = []
+
+            def process(args, **_):
+                starts.append(args)
+                return Mock(poll=Mock(return_value=None))
+
+            samples = 0
+
+            def checkpoint_scope(_network):
+                nonlocal samples
+                samples += 1
+                self.assertFalse(any(args[1:2] == ['root-node'] for args in starts))
+                return None if samples < 3 else {'rootEpoch': 2, 'shardEpoch': 1}
+
+            def admission():
+                self.assertFalse(any(args[1:2] == ['root-node'] for args in starts))
+                return {'rootEpoch': 2, 'shardEpoch': 1}
+
+            messages = []
+
+            def wait(message, probe, *, limit):
+                messages.append((message, limit))
+                for _ in range(3):
+                    try:
+                        value = probe()
+                    except OSError:
+                        continue
+                    if value:
+                        return value
+                self.fail(message)
+
+            with patch.multiple(validator, HOME=home, CONFIG=config), \
+                 patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64), \
+                 patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
+                 patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
+                 patch.object(validator, 'shard_command', return_value=['shard']), patch.object(validator, 'link_authority'), \
+                 patch.object(validator, 'checkpoint_scope', side_effect=checkpoint_scope), \
+                 patch.object(validator, 'authority_status', side_effect=[OSError('starting'), {'rootEpoch': 2}]), \
+                 patch.object(validator, 'checkpoint_duty_status', side_effect=lambda n: admission()), \
+                 patch.object(validator, 'live_checkpoint_duty', side_effect=admission), \
+                 patch.multiple(validator, provision_scope=unittest.mock.DEFAULT, advance=unittest.mock.DEFAULT) as controls, \
+                 patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
+                 patch.object(validator, 'wait_for', side_effect=wait), patch.object(validator, 'HTTPServer', side_effect=Served), \
+                 patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())):
+                with self.assertRaises(Served):
+                    validator.node(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+            controls['provision_scope'].assert_not_called()
+            controls['advance'].assert_not_called()
+            self.assertEqual(samples, 3)
+            self.assertIn(('the surviving checkpoint authority', 3600), messages)
+            root, = [args for args in starts if args[1:2] == ['root-node']]
+            self.assertEqual(root[root.index('--retained-signing-store') + 1], '3'*64)
+
+
 class ValidatorContainer(unittest.TestCase):
     def test_active_status_omits_the_follower_flag(self):
         self.assertEqual(validator.active_member_epoch({'activeEpoch':2}, 1), 2)

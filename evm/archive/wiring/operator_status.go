@@ -81,27 +81,29 @@ type AuthorityReport struct {
 const (
 	StartedFromGenesis       = "genesis"        // every block was executed and archived here
 	StartedFromReplay        = "replay"         // an archive restore replayed and archived every block up to RestoreBase
-	StartedFromCertifiedBase = "certified-base" // the execution client imported the state of RestoreBase; nothing below it is here, and the node only follows
+	StartedFromCertifiedBase = "certified-base" // the execution client imported the state of RestoreBase; nothing below it is here
 )
 
 type OperatorStatus struct {
 	CurrentRootEpoch uint64 `json:"currentRootEpoch"`
+	UTBEpoch         uint64 `json:"utbEpoch,omitempty"` // last finalized entry of the locally verified UTB chain
 	// StartedFrom is how this node's history began, from its durable journal. HistoryFrom is the first block it holds a certified record
 	// of; FollowOnly says that it never votes, also when the shard configuration names it.
-	StartedFrom       string              `json:"startedFrom"`
-	HistoryFrom       uint64              `json:"historyFrom"`
-	FollowOnly        bool                `json:"followOnly"`
-	ActivatedHandoffs []uint64            `json:"activatedHandoffs"`
-	Journal           JournalUsage        `json:"journal"`
-	CertifiedTip      *BlockPin           `json:"certifiedTip,omitempty"`
-	PruneFrontier     *BlockPin           `json:"pruneFrontier,omitempty"`
-	RestoreBase       *BlockPin           `json:"restoreBase,omitempty"`
-	LatestLocalV2     *BlockPin           `json:"latestLocalV2Archive,omitempty"`
-	Replicas          []ReplicaReport     `json:"replicas"`
-	Archive           ArchiveHealth       `json:"archive"`
-	Authority         *AuthorityReport    `json:"authority,omitempty"`
-	Policy            *PolicyReport       `json:"archivePolicy,omitempty"`
-	ArchiveAudit      *ArchiveAuditStatus `json:"archiveAudit,omitempty"`
+	StartedFrom          string              `json:"startedFrom"`
+	HistoryFrom          uint64              `json:"historyFrom"`
+	FollowOnly           bool                `json:"followOnly"`
+	ActivatedHandoffs    []uint64            `json:"activatedHandoffs"`
+	Journal              JournalUsage        `json:"journal"`
+	CertifiedTip         *BlockPin           `json:"certifiedTip,omitempty"`
+	CertifiedTipVerified bool                `json:"certifiedTipVerified,omitempty"` // a locally verified UC and TR name this durable record
+	PruneFrontier        *BlockPin           `json:"pruneFrontier,omitempty"`
+	RestoreBase          *BlockPin           `json:"restoreBase,omitempty"`
+	LatestLocalV2        *BlockPin           `json:"latestLocalV2Archive,omitempty"`
+	Replicas             []ReplicaReport     `json:"replicas"`
+	Archive              ArchiveHealth       `json:"archive"`
+	Authority            *AuthorityReport    `json:"authority,omitempty"`
+	Policy               *PolicyReport       `json:"archivePolicy,omitempty"`
+	ArchiveAudit         *ArchiveAuditStatus `json:"archiveAudit,omitempty"`
 }
 
 // PolicyReport is the archive replica policy in force and its migration (bft-core#1030). A retired machine that is a retained holder
@@ -175,11 +177,19 @@ func ReadOperatorStatus(ctx context.Context, journal *configuredprogress.Store, 
 	if err != nil {
 		out.ArchiveAudit = &ArchiveAuditStatus{Error: err.Error()}
 	}
+	verifiedTip := func(pin *BlockPin) {
+		if out.CertifiedTip == nil || pin.Height > out.CertifiedTip.Height ||
+			(pin.Height == out.CertifiedTip.Height && !out.CertifiedTipVerified && pin.Hash == out.CertifiedTip.Hash &&
+				pin.StateRoot == out.CertifiedTip.StateRoot) {
+			out.CertifiedTip = pin
+			out.CertifiedTipVerified = pin.RootEpoch != 0 && pin.RootEpoch <= currentRootEpoch
+		}
+	}
 	if image.Frontier != nil && image.Frontier.Anchor != nil {
 		a := image.Frontier.Anchor
 		out.PruneFrontier = &BlockPin{Height: a.Height, Hash: fmt.Sprintf("0x%x", a.Subject.BlockHash),
 			StateRoot: fmt.Sprintf("0x%x", a.StateRoot), RootEpoch: a.Epoch, RootRound: a.Round}
-		out.CertifiedTip = cloneHigherPin(out.CertifiedTip, out.PruneFrontier)
+		verifiedTip(out.PruneFrontier)
 	}
 	if image.RestoreBase != nil {
 		a := image.RestoreBase
@@ -193,7 +203,7 @@ func ReadOperatorStatus(ctx context.Context, journal *configuredprogress.Store, 
 		pin := &BlockPin{Height: entry.Candidate.Number, Hash: fmt.Sprintf("0x%x", entry.Candidate.Hash),
 			StateRoot: fmt.Sprintf("0x%x", entry.Candidate.StateRoot), RootEpoch: entry.ResultingUC.GetRootEpoch(),
 			RootRound: entry.ResultingUC.GetRootRoundNumber()}
-		out.CertifiedTip = cloneHigherPin(out.CertifiedTip, pin)
+		verifiedTip(pin)
 	}
 	if local != nil {
 		q, rec, latestErr := local.GetLatestReceiptComplete(archive.RoundRequest{Context: subject, Round: math.MaxUint64})
@@ -206,7 +216,10 @@ func ReadOperatorStatus(ctx context.Context, journal *configuredprogress.Store, 
 			}
 			out.LatestLocalV2 = &BlockPin{Height: header.Number.Uint64(), Hash: fmt.Sprintf("0x%x", q.BlockHash),
 				StateRoot: fmt.Sprintf("0x%x", header.Root), RootEpoch: uc.GetRootEpoch(), RootRound: uc.GetRoundNumber()}
-			out.CertifiedTip = cloneHigherPin(out.CertifiedTip, out.LatestLocalV2)
+			if out.CertifiedTip == nil || out.LatestLocalV2.Height > out.CertifiedTip.Height {
+				out.CertifiedTip = cloneHigherPin(out.CertifiedTip, out.LatestLocalV2)
+				out.CertifiedTipVerified = false
+			}
 		} else if !errors.Is(latestErr, archive.ErrUnavailable) {
 			return out, fmt.Errorf("reading latest local receipt-complete archive record: %w", latestErr)
 		}

@@ -49,7 +49,7 @@ func TestShardDutyIsAskedAndOnlyAnAnswerIsAYes(t *testing.T) {
 	base := healthServer(t, followOnly)
 	err := checkShardDuty(ctx, base.URL)
 	require.ErrorIs(t, err, ErrShardFollowOnly)
-	require.ErrorContains(t, err, "restore the shard node by a replay")
+	require.ErrorContains(t, err, "validator readiness check")
 
 	for name, h := range map[string]http.HandlerFunc{
 		"not a shard node": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) },
@@ -182,14 +182,18 @@ func TestAFollowOnlyShardNodeStagesNoCoupledCandidate(t *testing.T) {
 	x.st.followOnly = true
 	err := x.st.Stage(x.good)
 	require.ErrorIs(t, err, ErrShardFollowOnly)
-	require.ErrorContains(t, err, "restore the shard node by a replay")
+	require.ErrorContains(t, err, "validator readiness check")
 	require.Empty(t, *x.called, "nothing is announced")
 	status, err := x.st.status()
 	require.NoError(t, err)
 	require.Nil(t, status.Staged, "so the readiness command finds nothing staged to attest")
 
 	x.st.followOnly = false
-	require.NoError(t, x.st.Stage(x.good), "the same candidate on a node that can vote")
+	x.st.checkDuty = func() error { return errCheckpointDuty }
+	require.ErrorIs(t, x.st.Stage(x.good), errCheckpointDuty, "checkpoint provenance does not grant eligibility")
+	require.Empty(t, *x.called)
+	x.st.checkDuty = func() error { return nil }
+	require.NoError(t, x.st.Stage(x.good), "an admitted unseated node stages the same candidate")
 
 	_, body, cand := laneCommittee(t)
 	rootOnly := newShardStaging(body.Config)

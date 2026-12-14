@@ -100,18 +100,15 @@ imported state of N. Nothing is replayed, so the start takes no longer for an ol
 1.** An epoch may last weeks, so N is normally somewhere in the middle of the running one, and the node follows from there. It needs no epoch
 change, before or after it starts. What the node gives up:
 
-- **It only follows. It never votes**, builds or signs, also after a restart with `shard-node run`, and also when an activation names it as
-  a validator. The journal decides this, and no flag changes it. To get the vote, restore the node by a replay into fresh paths.
+- **It follows by default.** The validator supervisor opens duties once the imported state, local certified tip and live head agree within its readiness bound, the verified activation and UTB are current, and the authority is ready. Restart checks those conditions again. The installed assignment and signing authority still decide which certification requests can be signed.
 - It has no history below N: not in its archive, not in its journal. The archive directory carries a mark (`partial-history`) from before its
   first record. `ubft seed export` refuses a marked archive, and also any archive whose records don't reach from its newest certified block
   down to block 1 (`history unknown`). So a copy without the mark, or an archive from before the mark, exports nothing either.
 - It trusts the quorum that certified N for everything before N. A replayed node has executed those blocks itself.
 
-**Such a node cannot become a validator.** The shard would count its stake and never get its vote, possibly for a whole epoch, and every
-round it should lead would wait for the leader timeout. So the tools of its operator refuse, each from the shard node's own answer
-(`followOnly` in `/api/v1/health`):
+**A node in follower mode cannot enroll.** The operator tools use the shard node's own `followOnly` answer in `/api/v1/health`. These checks also apply before the root counts the node's readiness:
 
-| Step | What happens on a node from a base |
+| Step | What happens while the node follows only |
 |---|---|
 | `ubft validator apply`, `rejoin` | Refused before anything is sent. With `shardRpc` in the config (`ubft validator init --shard-rpc`), a shard node that does not answer is refused too |
 | `ubft validator rotate` with a new EVM key, `recover` | Refused if the new shard node answers and only follows. It may not run yet at that point, and then the command prints a note |
@@ -134,10 +131,9 @@ its next two terms. So a full shard node leaves a note, `shard-replayed.json`, f
 
 Nothing ties the note to the authority's active session, because the authority knows no journal. An authority directory that is restored from a
 backup or copied can therefore bring an old note back. **After restoring a backup, start the shard node once before the root.** A wrong note can't
-make a node from a base sign. It can only let a seat count that then stays silent.
+make a node from a base sign. The authoritative signing session and installed assignment decide that.
 
-The refusal says what to do: restore the shard node by a replay (no `--certified-base`) with a new execution journal, archive store and
-client data directory, then repeat the step. Until then the node can go on following.
+For duty from a checkpoint, use the [validator container quick start](operations/validator-handbook.md). Full replay remains available with a new execution journal, archive store and execution client data directory.
 
 These are checks on the operator's own machines. The other validators cannot see from a receipt how a node started, so whoever changes the
 software or shows the root another shard node gets around them.

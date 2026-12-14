@@ -337,9 +337,18 @@ type BoltOption func(*bbolt.DB)
 // fixtures ran rounds of 500–600 ms instead of ~100 ms and ran out of their Linux-calibrated budgets.
 func WithNoSync() BoltOption { return func(db *bbolt.DB) { db.NoSync = true } }
 
-func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
+func NewBoltStorage(file string, opts ...BoltOption) (BoltDB, error) {
+	return newBoltStorage(file, nil, opts...)
+}
+
+func newBoltStorage(file string, retainedSigningID []byte, opts ...BoltOption) (db BoltDB, err error) {
+	options := &bbolt.Options{Timeout: 3 * time.Second}
 	_, err = os.Stat(file)
 	newDB := errors.Is(err, fs.ErrNotExist)
+	if retainedSigningID != nil {
+		options.OpenFile = openExistingDatabase
+		newDB = false
+	}
 	if newDB {
 		if err := checkUnboundSigningFile(file); err != nil {
 			return db, err
@@ -347,7 +356,7 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	}
 
 	db.lastTC = &lastTCMemo{}
-	db.db, err = bbolt.Open(file, 0600, &bbolt.Options{Timeout: 3 * time.Second})
+	db.db, err = bbolt.Open(file, 0600, options)
 	if err != nil {
 		return db, fmt.Errorf("open database: %w", err)
 	}
@@ -377,6 +386,11 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	}
 	if _, err := db.CheckpointFollowerEntry(); err != nil {
 		return db, fmt.Errorf("reading checkpoint follower marker: %w", err)
+	}
+	if retainedSigningID != nil {
+		if err := db.requireRetainedSigningID(ver, retainedSigningID); err != nil {
+			return db, err
+		}
 	}
 	if err := db.openSigning(ver, false, 3*time.Second); err != nil {
 		return db, fmt.Errorf("opening signing store: %w", err)

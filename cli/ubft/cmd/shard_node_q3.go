@@ -354,6 +354,7 @@ type shardQ3Staging struct {
 	// followOnly is set on a node that started from a certified base. It takes no coupled candidate: the candidate makes this node a validator
 	// of the successor, and the readiness receipt of its entity needs the candidate staged here. A root-only change gives it no shard weight.
 	followOnly bool
+	checkDuty  func() error
 	mu         sync.Mutex
 	staged     *[32]byte
 	body       [32]byte
@@ -436,6 +437,11 @@ func (s *shardQ3Staging) checkStaged(body q3format.BodyV3, digest [32]byte, req 
 	}
 	if len(req.Preimage) != 0 && s.followOnly {
 		return fmt.Errorf("%w; %s", ErrShardFollowOnly, followOnlyRemedy)
+	}
+	if len(req.Preimage) != 0 && s.checkDuty != nil {
+		if err := s.checkDuty(); err != nil {
+			return err
+		}
 	}
 	if len(req.Preimage) != 0 && s.self != "" {
 		c, err := assignment.DecodeCommittedCandidate(req.Preimage)

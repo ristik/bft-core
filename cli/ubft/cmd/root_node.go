@@ -88,7 +88,9 @@ type (
 		TrustHistoryDBFile       string
 		UTBGenesisFile           string // the canonical genesis entry of the signed trust-base chain (utb-genesis); enables the UTB profile
 		UTBGenesisID             string // its EntryID, the pin
-		SignerCustody            bool   // a checkpoint-started home signs through its signer journal
+		CheckpointPair           bool
+		RetainedSigningStore     string
+		SignerCustody            bool // a checkpoint-started home signs through its signer journal
 		NoSigningSync            bool
 		NoBoundarySync           bool
 		UTBEntriesDBFile         string
@@ -135,7 +137,7 @@ func newRootNodeCmd(baseFlags *baseFlags) *cobra.Command {
 	}
 
 	cmd.AddCommand(rootNodeInitCmd(baseFlags))
-	cmd.AddCommand(rootNodeRunCmd(baseFlags))
+	cmd.AddCommand(rootNodeRunCmd(baseFlags), checkRetainedRootSigningCmd(baseFlags))
 	cmd.AddCommand(rootCheckpointExportCmd())
 	cmd.AddCommand(rootCheckpointImportCmd(baseFlags))
 	cmd.AddCommand(rootSignerCustodyCmd(baseFlags))
@@ -227,6 +229,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().StringSliceVar(&flags.CheckpointSuffixSources, "checkpoint-suffix-source", nil,
 		"operator RPC URL of a root of the same chain (repeatable): a checkpoint follower reconstructs the duty observations of the rounds a peer's "+
 			"commit QC carried it over from the first source that can prove them, instead of reporting them as a gap")
+	cmd.Flags().BoolVar(&flags.CheckpointPair, "checkpoint-pair", false, "the paired shard starts from a checkpoint and must report live eligibility for readiness")
+	cmd.Flags().StringVar(&flags.RetainedSigningStore, "retained-signing-store", "", "existing root signing-store identity; opens only its original, bound store")
 	cmd.Flags().BoolVar(&flags.SignerCustody, "signer-custody", false, "checkpoint-started home: sign with the key in the home's key fence through "+
 		"its signer journal (`root-node signer-custody`), only while every voting prerequisite holds; without it a checkpoint-started root follows and signs nothing")
 	cmd.Flags().BoolVar(&flags.Q3Lane, "q3-lane", false, "run the Q3 acceptance lane: verified Q3 history, install journal and V3 handoffs (requires --profile-3)")
@@ -318,8 +322,16 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 			return err
 		}
 	}
+	var retainedID []byte
+	if flags.RetainedSigningStore != "" {
+		id, err := hex.DecodeString(flags.RetainedSigningStore)
+		if err != nil || len(id) != 32 {
+			return errors.New("retained signing-store identity must be 32 bytes of hex")
+		}
+		retainedID = id
+	}
 	rootStore, err := storage.OpenRootBoltStorageWithDurability(flags.PathWithDefault(flags.RootDBFile, rootDBFileName),
-		storage.RootDurability{BatchSigningWrites: flags.NoSigningSync})
+		storage.RootDurability{BatchSigningWrites: flags.NoSigningSync, RetainedSigningID: retainedID})
 	if err != nil {
 		return err
 	}
@@ -379,9 +391,19 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	// root store's signing database, which names it, so the record follows the signing state. Every signature of this process passes the same gate:
 	// the record and the start's temporary holds. The restricted status serves that gate from here until the full RPC server takes the address, so
 	// every hold of the start is visible to the operator.
+	if retainedID != nil {
+		if err := checkRetainedFaultBinding(rootStore); err != nil {
+			return err
+		}
+	}
 	signingFaults, err := openSigningFaultLog(storage.SigningFaultsPath(flags.PathWithDefault(flags.RootDBFile, rootDBFileName)), rootStore)
 	if err != nil {
 		return err
+	}
+	if flags.CheckpointPair && retainedID == nil {
+		if err := signingFaults.initializeCheckpointFaults(); err != nil {
+			return err
+		}
 	}
 	gate := newSigningGate(signingFaults)
 	gate.log = log
@@ -746,6 +768,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	}
 	memberWrites := boundaryWrites.MemberWrites(!flags.NoSigningSync)
 	vrContext, stopVR := context.WithCancel(ctx)
+	flags.VRMemberAuthority.CheckpointPair = flags.CheckpointPair
 	vrCoordinator, err := enableVRHandoffInVRMode(vrContext, cm, shardConfs, flags.PosEVMRPC,
 		flags.PathWithDefault("", ""), flags.VRMemberEVMKeys, flags.VRShardRPC, signer, host, boundaryWrites, memberWrites, flags.VRMemberAuthority)
 	defer func() {
@@ -974,7 +997,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 			if q3rt != nil {
 				mux.HandleFunc("POST /api/v1/handoff/q3-candidate", rootQ3CandidateHandler(cm))
 				mux.HandleFunc("POST /api/v1/handoff/q3-stage", rootQ3StageHandler(cm))
-				rootQ3API{Status: cm.Q3Status, SigningFault: signingFaults.Active, SigningHolds: gate.Holds, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
+				var signingStoreID func() ([]byte, error)
+				if flags.CheckpointPair {
+					signingStoreID = rootStore.SigningStoreID
+				}
+				rootQ3API{Status: cm.Q3Status, SigningFault: signingFaults.Active, SigningHolds: gate.Holds, SigningStoreID: signingStoreID, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
 					Trust: func(epoch uint64) (*types.RootTrustBaseV1, error) { return trustBaseStore.GetByEpoch(epoch) },
 					ShardConfig: func(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
 						return orchestration.ShardConfigByEpoch(partition, shard, epoch)

@@ -4,7 +4,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import ipaddress
 import json
 import os
@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import recovery_election
@@ -46,6 +47,8 @@ PROOF_WINDOW = 2 * 8192
 EXECUTION = 'http://127.0.0.1:18552'
 ENGINE = 'http://127.0.0.1:18553'
 RPC = 'http://127.0.0.1:18485'
+CHECKPOINT_DUTY = 'http://127.0.0.1:29453'
+CHECKPOINT_HEAD_LAG = 2
 UTB = ['--utb-genesis', RELEASE/'utb-genesis.cbor']
 MAX_RELEASE_FILE = 32 << 20
 FILES = frozenset({
@@ -266,10 +269,10 @@ def bootstrap(a, pins):
         write(proof, json.dumps({'body':body[1]}).encode())
 
 
-def rpc(url, method, params, *, evm=True):
+def rpc(url, method, params, *, evm=True, timeout=12):
     data = {'jsonrpc':'2.0', 'id':1, 'method':method, 'params':params} if evm else params
     req = urllib.request.Request(url, json.dumps(data).encode(), {'Content-Type':'application/json'})
-    with urllib.request.urlopen(req, timeout=12) as response:
+    with urllib.request.urlopen(req, timeout=timeout) as response:
         result = json.load(response)
     if evm and 'result' not in result:
         raise ValueError(f'{method} failed: {result.get("error")}')
@@ -296,11 +299,11 @@ def init(a, pins):
         if use_checkpoint(a):
             with lock('.node.lock'):
                 init_checkpoint(a, pins)
+                if getattr(a, 'action', '') == 'init':
+                    init_checkpoint_validator(a, pins)
             return
         bootstrap(a, pins)
-        if not CONFIG.exists():
-            ubft('validator', 'init', '--rpc', a.rpc_url, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
-                 '--chain-id', read(RELEASE/'manifest.json')['chain_id'], '--ports', ','.join(map(str, a.ports)))
+        init_identity(a)
         if not (HOME/'network.json').exists():
             write(HOME/'network.json', json.dumps({
                 'rpc':a.rpc_url, 'release':a.release_url, 'ports':a.ports, 'announce':a.announce_addresses,
@@ -308,6 +311,26 @@ def init(a, pins):
             }).encode())
         info = read(CONFIG)
         print(f"Payee {info['payee']}. Fund 100 UCT plus gas. One faucet claim pays 200 UCT.")
+
+
+def init_identity(a):
+    if not CONFIG.exists():
+        ubft('validator', 'init', '--rpc', a.rpc_url, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
+             '--chain-id', read(RELEASE/'manifest.json')['chain_id'], '--ports', ','.join(map(str, a.ports)))
+
+
+def init_checkpoint_validator(a, pins):
+    if getattr(a, 'freshness_rpc', None):
+        network = read(HOME/'network.json')
+        network['freshnessRpc'] = a.freshness_rpc
+        write(HOME/'network.json', json.dumps(network).encode())
+    if not CONFIG.exists() and ((HOME/'root/keys.json').exists() or (HOME/'root/rootchain.db').exists()
+                               or (auth_dir()/'lifetime').exists()):
+        raise ValueError('existing signer material has no validator configuration; restore its identity and signing state')
+    init_identity(a)
+    ubft('trust-base', 'utb-import', '--bundle', HOME/'checkpoint-seed/utb-bundle.cbor', *UTB,
+         '--utb-genesis-id', pins['utb_genesis_id'], '--utb-entries-db', HOME/'root/root-utb-entries.db')
+    print(f"Payee {read(CONFIG)['payee']}. Start the node and authority, then join after checkpoint catch-up.", flush=True)
 
 
 def checkpoint_start():
@@ -516,7 +539,7 @@ def init_checkpoint(a, pins):
         write(HOME/'network.json', json.dumps({'rpc': a.rpc_url, 'release': a.release_url, 'ports': a.ports,
                                                'announce': a.announce_addresses}).encode())
     a.checkpoint_pin_checked = True
-    print('Certified-checkpoint node is follow-only. Validator registration requires full replay in a new volume.', flush=True)
+    print('Certified checkpoint installed. Validator duties wait for verified catch-up and signing authority readiness.', flush=True)
 
 
 def remember_refused_checkpoint(selection, digest):
@@ -571,8 +594,19 @@ def authority_process(a, pins):
     with lock('.authority.lock'):
         k, d, rec = authority_target()
         if rec is None:
-            n = wait_for('the node’s verified initial authority scope',
-                         lambda: read(HOME/'authority-scope.json'), limit=360)
+            if checkpoint_start().exists() and read(CONFIG).get('id'):
+                raise ValueError('this checkpoint identity needs its surviving authority and signing history')
+
+            def verified_scope():
+                scope = read(HOME/'authority-scope.json')
+                if checkpoint_start().exists():
+                    ready = checkpoint_scope(read(HOME/'network.json'))
+                    if not ready or scope != {'rootEpoch': ready['rootEpoch'], 'shardEpoch': ready['shardEpoch'] + 1}:
+                        return None
+                return scope
+
+            n = wait_for('the node’s verified initial authority scope', verified_scope,
+                         limit=None if checkpoint_start().exists() else 360)
         else:
             n = rec['scope']
         if pins.get('utb_protocol_config_id') is not None:
@@ -590,6 +624,14 @@ def authority_process(a, pins):
         doc = {'network':deployment['networkWord'], 'chainId':read(RELEASE/'manifest.json')['chain_id'],
                'registry':read(RELEASE/'deployment.json')['registry'],
                'authorized':[{**entry, 'rootNodeId':root['nodeId'], 'rootKey':root['sigKey']}]}
+        if checkpoint_start().exists() and utb_protocol.generation_rule(
+                read(RELEASE/'manifest.json').get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION:
+            utb_manifest = read(RELEASE/utb_protocol.MANIFEST)
+            pos = read(RELEASE/'deployment.json')
+            doc['authorized'] = []
+            doc['standing'] = {'rootNetwork': utb_manifest['inputs']['networkId'],
+                               'rootGenesis': utb_manifest['derived']['rootGenesisId'],
+                               'custody': pos['custody'], 'election': pos['election'], 'authorized': []}
         write(d/'registration.json', json.dumps(doc).encode())
         node = ubft('node-id', '--home', evm_dir(k), output=True).stdout.strip().splitlines()[-1]
         trust = RELEASE/'trust-base.json'
@@ -669,7 +711,7 @@ def active_member_epoch(status, previous):
     return None
 
 
-def provision_scope(network, epoch):
+def provision_scope(network, epoch, installed_shard_epoch=None):
     view = root_status()
     if not view or view['activeEpoch'] != epoch or not view.get('follower'):
         return None
@@ -678,6 +720,10 @@ def provision_scope(network, epoch):
     certified = json.loads(result.stdout)
     if not certified or certified['rootEpoch'] != epoch:
         return None
+    if installed_shard_epoch is not None:
+        if certified['shardEpoch'] != installed_shard_epoch:
+            return None
+        return {'rootEpoch': epoch, 'shardEpoch': installed_shard_epoch + 1}
     return {'rootEpoch': epoch, 'shardEpoch': network['shardEpoch'] or certified['shardEpoch'] + 1}
 
 
@@ -728,15 +774,20 @@ def configure_authority(k):
     n = read(HOME/'network.json')
     cfg = read(CONFIG) if CONFIG.exists() else {}
     ident = ['--id', cfg['id']] if cfg.get('id') else []
+    manifest = read(RELEASE/'manifest.json')
+    transport = []
+    if checkpoint_start().exists() and utb_protocol.generation_rule(
+            manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION:
+        transport = ['--evm-transport-keys', f'{evm_name(k)}/keys.json']
     ubft('validator', 'init', '--force', '--rpc', RPC, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
-         '--chain-id', read(RELEASE/'manifest.json')['chain_id'], '--ports', ','.join(map(str, n['ports'])), *ident,
+         '--chain-id', manifest['chain_id'], '--ports', ','.join(map(str, n['ports'])), *ident, *transport,
          '--evm-authority-socket', f'{d.name}/operator.sock', '--evm-authority-credential', f'{d.name}/operator.cred',
          '--evm-authority-node-info', f'{d.name}/node-info.json')
 
 
-def link_authority():
+def link_authority(*, limit=60):
     d = auth_dir()
-    wait_for('the long-lived authority container', lambda: authority_status(d), limit=60)
+    wait_for('the long-lived authority container', lambda: authority_status(d), limit=limit)
     stamp_authority(d)
     if not read(CONFIG).get('evmAuthority'):
         configure_authority(slot())
@@ -783,7 +834,7 @@ def root_command(n, pins, k):
             '--vr-deployment', RELEASE/'vr-deployment.json', '--pos-evm-rpc', EXECUTION, '--vr-shard-rpc', SHARD, *vr_recovery_after(), *utb]
 
 
-def shard_command(n, pins, k):
+def shard_command(n, pins, k, *, checkpoint_voter=False):
     """The shard node of slot k: `run` once the slot's activation journal exists, before that a staging-only `restore` from the
     verified seed pin into the slot's own (empty) home, as a joiner starts."""
     d, evm = auth_dir(k), evm_dir(k)
@@ -805,7 +856,8 @@ def shard_command(n, pins, k):
             '--archive-prune', '--archive-replica', shards[0].rsplit('/',1)[1],
             '--archive-replica', shards[1].rsplit('/',1)[1], '--trust-history-profile-2', '--q3-lane',
             '--journal-candidates', 4096, '--journal-observations', 8192, '--journal-bytes', 134217728,
-            *([] if certified else ['--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred']),
+            *([] if certified and not checkpoint_voter else
+              ['--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred']),
             '--target-block-interval', f'{interval}ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id'],
             *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
     if 'min_certified_block_interval' in params:
@@ -813,8 +865,11 @@ def shard_command(n, pins, k):
         if flag:
             args.append(flag)
     if certified:
+        if checkpoint_voter:
+            return ['handoff-ubft', 'shard-node', 'run', *args, '--checkpoint-voter', '--checkpoint-duty-rpc', CHECKPOINT_DUTY,
+                    '--follow-source', ','.join(shards)]
         pin = read(checkpoint_start())['pin']
-        return ['ubft', 'shard-node', 'restore', *args, '--certified-base', '--follow-source', ','.join(shards),
+        return ['handoff-ubft', 'shard-node', 'restore', *args, '--certified-base', '--follow-source', ','.join(shards),
                 '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor', '--trust-body-id', pin['bodyId']]
     if active_file(k).exists():
         return ['ubft', 'shard-node', 'run', *args]
@@ -840,9 +895,116 @@ def follow(a, pins):
 def checkpoint_status():
     with urllib.request.urlopen(SHARD + '/api/v1/operator/status', timeout=2) as response:
         status = json.load(response)
-    if not status.get('followOnly') or not status.get('restoreBase'):
+    if status.get('startedFrom') != 'certified-base' or not status.get('restoreBase'):
         raise ValueError('the shard node has not installed its certified base yet')
     return status
+
+
+def nearby_certified_tip(network, tip, local):
+    for source in dict.fromkeys([network['rpc'], *network.get('freshnessRpc', [])]):
+        try:
+            peer = rpc(source, 'eth_getBlockByNumber', ['finalized', False], timeout=1)
+            if not peer:
+                continue
+            height = int(peer['number'], 16)
+            if abs(height - tip['height']) > CHECKPOINT_HEAD_LAG:
+                continue
+            if height < tip['height']:
+                earlier = rpc(EXECUTION, 'eth_getBlockByNumber', [hex(height), False], timeout=1)
+                matched = earlier and earlier['hash'].lower() == peer['hash'].lower()
+            elif height > tip['height']:
+                earlier = rpc(source, 'eth_getBlockByNumber', [local['number'], False], timeout=1)
+                matched = earlier and earlier['hash'].lower() == tip['hash'].lower()
+            else:
+                matched = peer['hash'].lower() == tip['hash'].lower()
+            if matched:
+                return True
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return False
+
+
+def checkpoint_scope(network):
+    status = checkpoint_status()
+    pin = read(checkpoint_start())['pin']
+    base = status['restoreBase']
+    if (base['height'], base['hash'].lower(), base['stateRoot'].lower()) != (
+            pin['height'], pin['blockHash'].lower(), pin['stateRoot'].lower()):
+        raise ValueError('the installed execution base differs from the verified checkpoint pin')
+    with urllib.request.urlopen(SHARD + '/api/v1/health', timeout=2) as response:
+        health = json.load(response)
+    binding = health.get('binding') or {}
+    history = binding.get('history') or []
+    tip = status.get('certifiedTip') or {}
+    epoch = status['currentRootEpoch']
+    if (status.get('utbEpoch') != epoch or not history or history[-1]['epoch'] != epoch or not binding.get('shardConfHash')
+            or type(binding.get('shardEpoch')) is not int or not status.get('certifiedTipVerified')
+            or not health.get('executorOk') or health.get('executionRecovery') != 'ready'):
+        return None
+    local = rpc(EXECUTION, 'eth_getBlockByNumber', ['finalized', False], timeout=1)
+    if not local or (int(local['number'], 16), local['hash'].lower(), local['stateRoot'].lower()) != (
+            tip['height'], tip['hash'].lower(), tip['stateRoot'].lower()):
+        return None
+    latest = rpc(EXECUTION, 'eth_getBlockByNumber', ['latest', False], timeout=1)
+    if not latest or not 0 <= int(latest['number'], 16) - tip['height'] <= CHECKPOINT_HEAD_LAG:
+        return None
+    if int(latest['number'], 16) == tip['height'] and latest['hash'].lower() != tip['hash'].lower():
+        return None
+    if not nearby_certified_tip(network, tip, local):
+        return None
+    return {'rootEpoch': epoch, 'shardEpoch': binding['shardEpoch'], 'shardConfHash': binding['shardConfHash'],
+            'nodeId': binding['nodeId'], 'member': binding['member'], 'sigKey': binding.get('sigKey')}
+
+
+def require_checkpoint_signer_history(*, check_live=True):
+    d = auth_dir()
+    cfg = read(CONFIG)
+    established = cfg.get('id') or cfg.get('evmAuthority') or active_file().exists()
+    binding = HOME/'checkpoint-root-signing-id'
+    signing_id = binding.read_text().strip() if binding.is_file() else None
+    if established or signing_id is not None:
+        root = HOME/'root'
+        stores = (root/'rootchain.db', root/'rootchain.db.signing')
+        if (not signing_id or not re.fullmatch(r'[0-9a-f]{64}', signing_id)
+                or any(not store.is_file() or not store.stat().st_size for store in stores)):
+            raise ValueError('checkpoint voting requires the original bound root signing store')
+        command('handoff-ubft', 'root-node', 'check-retained-signing', '--home', root,
+                '--signing-store-id', signing_id, timeout=12)
+    if established and (not (d/'lifetime').is_file() or not (d/'fingerprint').is_file()):
+        raise ValueError('checkpoint voting requires the existing identity’s surviving authority')
+    if check_live and (established or (d/'fingerprint').exists()):
+        # A returning identity cannot create a new authority or use a cached readiness record.
+        status = authority_status(d)
+        if (d/'fingerprint').read_text() != status['signingKeyFingerprint']:
+            raise ValueError(f'Authority identity changed. {AUTHORITY_LOST}')
+        if (status['faulted'] or status['keyLost'] or (status['sessionIssued'] and not status['generation'])
+                or status['hasReservation'] != (status['reservedRound'] > 0)
+                or (active_file().exists() and not status['enrollmentComplete'])):
+            raise ValueError('the surviving authority has lost or inconsistent signing history')
+    return signing_id
+
+
+def checkpoint_duty_status(network):
+    scope = checkpoint_scope(network)
+    if not scope:
+        return None
+    d = auth_dir()
+    authority_state = authority_status(d)
+    if (authority_state['faulted'] or authority_state['keyLost'] or authority_state['retired']
+            or (d/'fingerprint').read_text() != authority_state['signingKeyFingerprint']
+            or read(d/'node-info.json')['nodeId'] != scope['nodeId']
+            or authority_state['rootEpoch'] != scope['rootEpoch']):
+        return None
+    if scope['member']:
+        key = scope.pop('sigKey')
+        if (not key or hashlib.sha256(bytes.fromhex(key)).hexdigest() != authority_state['signingKeyFingerprint']
+                or not authority_state['enrollmentComplete'] or not authority_state['sessionIssued']
+                or not authority_state['generation']):
+            return None
+    if authority_state['shardEpoch'] != scope['shardEpoch'] + (not scope['member']):
+        return None
+    return {**scope, 'authorityGeneration': authority_state['generation'], 'sessionIssued': authority_state['sessionIssued'],
+            'authorityFingerprint': authority_state['signingKeyFingerprint']}
 
 
 def follow_progress(network, started, previous):
@@ -872,7 +1034,7 @@ def serve_checkpoint_follower(network, procs):
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
             try:
-                ready = bool(checkpoint_status()) and all(p.poll() is None for p in procs.values())
+                ready = checkpoint_status().get('followOnly') and all(p.poll() is None for p in procs.values())
             except (OSError, ValueError):
                 ready = False
             self.send_response(200 if ready else 503)
@@ -894,8 +1056,36 @@ def serve_checkpoint_follower(network, procs):
             health.handle_request()
 
 
+def live_checkpoint_duty():
+    request = urllib.request.Request(SHARD + '/api/v1/checkpoint-duty', headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.load(response)
+
+
+def serve_checkpoint_duty(network, server):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != '/checkpoint-duty':
+                self.send_error(404)
+                return
+            try:
+                status = checkpoint_duty_status(network)
+            except (OSError, ValueError, subprocess.SubprocessError, KeyError):
+                status = None
+            self.send_response(200 if status else 503)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(status or {}).encode())
+
+    duty = server(('127.0.0.1', 29453), Handler)
+    worker = threading.Thread(target=duty.serve_forever, daemon=True)
+    worker.start()
+    return duty, worker
+
+
 def node(a, pins):
     certified = checkpoint_start().exists()
+    checkpoint_voter = certified and CONFIG.exists() and getattr(a, 'action', '') != 'follow'
     if certified:
         state = read(checkpoint_start())
         check_checkpoint_release(state, pins)
@@ -905,6 +1095,8 @@ def node(a, pins):
             check_pin_age(a, state['pin'])
     n = read(HOME/'network.json')
     bootstrap(a, pins)
+    if checkpoint_voter:
+        signing_id = require_checkpoint_signer_history(check_live=False)
     k = slot()
     procs = {}
 
@@ -927,7 +1119,7 @@ def node(a, pins):
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     try:
-        if certified:
+        if certified and not checkpoint_voter:
             start('ureth', ureth_command(n, k))
             wait_for('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), limit=50)
             start('shard', shard_command(n, pins, k))
@@ -937,36 +1129,84 @@ def node(a, pins):
                       *private_rpc])
         start('ureth', ureth_command(n, k))
         wait_for('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), limit=50)
+        if checkpoint_voter:
+            start('shard', shard_command(n, pins, k))
+            ready = wait_for('the verified checkpoint to reach the certified head',
+                             lambda: checkpoint_scope(n), limit=3600)
         root_args = root_command(n, pins, k)
+        if checkpoint_voter:
+            root_args[0] = 'handoff-ubft'
+            root_args += ['--checkpoint-pair']
+            if signing_id:
+                root_args += ['--retained-signing-store', signing_id]
         d = auth_dir(k)
         if not (d/'fingerprint').exists():
-            epoch = n['rootEpoch']
+            epoch = ready['rootEpoch'] if checkpoint_voter else n['rootEpoch']
             if epoch is None:
                 # The registry supplies a hint. The root verifies the activation from its pinned history.
                 epoch = wait_for('the current registry epoch', registry_root_epoch, limit=60)
             install = ['--install-handoff-epoch', epoch] if epoch > 1 else []
             start('root', [*root_args, *install])
-            scope = wait_for('the locally verified initial root and shard scope',
-                             lambda: provision_scope(n, epoch), limit=300)
+            def initial_scope():
+                if checkpoint_voter:
+                    current = checkpoint_scope(n)
+                    if current:
+                        return provision_scope(n, current['rootEpoch'], current['shardEpoch'])
+                    return None
+                return provision_scope(n, epoch)
+
+            scope = wait_for('the locally verified initial root and shard scope', initial_scope,
+                             limit=3600 if checkpoint_voter else 300)
+            if checkpoint_voter and not signing_id:
+                signing_id = (root_status() or {}).get('signingStoreId', '')
+                if not re.fullmatch(r'[0-9a-f]{64}', signing_id):
+                    raise ValueError('the first-use root has no bound signing store')
+                write(HOME/'checkpoint-root-signing-id', signing_id.encode())
+                root_args += ['--retained-signing-store', signing_id]
             write(HOME/'authority-scope.json', json.dumps(scope).encode())
-            link_authority()
+            if checkpoint_voter:
+                link_authority(limit=3600)
+            else:
+                link_authority()
             stop('root')
         else:
+            if checkpoint_voter:
+                previous = wait_for('the surviving checkpoint authority', authority_status, limit=3600)
+                require_checkpoint_signer_history()
+                if previous.get('retired') and previous.get('lineageEpoch', 0) >= ready['rootEpoch']:
+                    return serve_checkpoint_follower(n, procs)
+                if active_file(k).exists() and previous['rootEpoch'] < ready['rootEpoch']:
+                    # The verified follower already holds the installed lineage. Advancing its retained
+                    # authority does not require opening the original root or producing a new certificate.
+                    retired = advance(ready['rootEpoch'], root=SHARD, retired_ok=True)
+                    if retired is not None:
+                        return serve_checkpoint_follower(n, procs)
             try:
                 link_authority()
             except RuntimeError:
                 # a fail-stop authority that is gone: keep the root, execution and RPC up so that `recover` can run
-                if not (d/'lifetime').exists():
+                if checkpoint_voter or not (d/'lifetime').exists():
                     raise
                 print(f'validator: the authority in {d} does not answer. {AUTHORITY_LOST}', flush=True)
+        def shard():
+            args = shard_command(n, pins, k, checkpoint_voter=True) if checkpoint_voter else shard_command(n, pins, k)
+            start('shard', args)
+
+        if checkpoint_voter:
+            wait_for('checkpoint readiness before starting validator duties', lambda: checkpoint_duty_status(n), limit=3600)
+            stop('shard')
+            duty, duty_worker = serve_checkpoint_duty(n, ThreadingHTTPServer)
+            shard()
+            ready = wait_for('the admitted shard and surviving authority', live_checkpoint_duty, limit=120)
+            if require_checkpoint_signer_history() != signing_id:
+                raise ValueError('the root signing-store identity changed before admission')
+            print(f"Certified checkpoint ready at root epoch {ready['rootEpoch']}, installed shard epoch {ready['shardEpoch']}", flush=True)
+
         root_args += ['--vr-evm-authority-socket', d/'pop.sock', '--vr-evm-authority-credential', d/'pop.cred']
         start('root', root_args)
         active = active_file(k)
-
-        def shard():
-            start('shard', shard_command(n, pins, k))
-
-        shard()
+        if not checkpoint_voter:
+            shard()
         enrolled = active.read_bytes() if active.exists() else None
         next_root_check = 0.0
         hinted_install = None
@@ -990,8 +1230,9 @@ def node(a, pins):
                 if slot() != k:
                     raise SlotChanged()
                 if active.exists() and active.read_bytes() != enrolled:
-                    stop('shard')
-                    shard()
+                    if not checkpoint_voter:
+                        stop('shard')
+                        shard()
                     enrolled = active.read_bytes()
                 now = time.monotonic()
                 for name, proc in procs.items():
@@ -1026,6 +1267,10 @@ def node(a, pins):
                         hinted_install = target
                 health.handle_request()
     finally:
+        if 'duty' in locals():
+            duty.shutdown()
+            duty.server_close()
+            duty_worker.join(timeout=3)
         if 'halted' in locals():
             halted.set()
         for name in reversed(list(procs)):
@@ -1038,7 +1283,7 @@ def local_status(*extra):
 
 
 def show_status(_a, _pins):
-    if checkpoint_start().exists():
+    if checkpoint_start().exists() and (not CONFIG.exists() or checkpoint_status().get('followOnly')):
         print(json.dumps(checkpoint_status(), indent=2))
         return 0
     result = local_status()
@@ -1159,6 +1404,12 @@ def participate(halted, *, execution=RPC, root=ROOT, member=None):
 
 
 def advance(target, *, root=ROOT, member=None, retired_ok=False):
+    if member is None and checkpoint_start().exists():
+        def current_checkpoint():
+            scope = checkpoint_scope(read(HOME/'network.json'))
+            return scope if scope and scope['rootEpoch'] == target else None
+
+        wait_for('the admitted checkpoint at the authority’s target activation', current_checkpoint, limit=120)
     with lock('.advance.lock'), tempfile.TemporaryDirectory(prefix='.activation-', dir=HOME) as temp:
         proofs = []
         for epoch in range(2, target + 1):
@@ -1188,6 +1439,15 @@ def join(a, pins):
     if not a.yes:
         raise ValueError('confirm the bond and gas payment with join --yes')
     with lock('.join.lock'):
+        if checkpoint_start().exists():
+            def ready_checkpoint():
+                if not live_checkpoint_duty():
+                    return False
+                binding = HOME/'checkpoint-root-signing-id'
+                root = root_status()
+                return root and binding.is_file() and root.get('signingStoreId') == binding.read_text().strip()
+
+            wait_for('the admitted checkpoint validator', ready_checkpoint, limit=360)
         cfg = read(CONFIG)
         if not cfg.get('evmAuthority'):
             raise ValueError('start the authority and node containers before joining')
@@ -1206,6 +1466,8 @@ def join(a, pins):
             wait_for('funding', funded)
             journal(progress, 'applying')
         if read(progress)['phase'] == 'applying':
+            if checkpoint_start().exists():
+                wait_for('live checkpoint eligibility after funding', ready_checkpoint, limit=360)
             # #1323: one run. VR assigns the identity id at registration; apply pins the authority's PoS policy to it right before the
             # delegation possession, and admits the delegation before the first bond (the bond puts the identity in the election's live
             # index). Before, a bonded identity without its delegation was passed over by an election reserved between two runs, and that
@@ -1450,7 +1712,8 @@ def check_stop():
 
     The answer is derived: `--trust-base` is the trust base this validator was installed with, and the tool verifies every later epoch's trust
     base from it, rung by rung (#1505). Without it the tool refuses rather than reading the certificate's trust from our own root endpoint."""
-    if subprocess.run(['ubft', 'validator', 'exit', '--check-stop', '--root-rpc', ROOT, '--execution', EXECUTION,
+    binary = 'handoff-ubft' if checkpoint_start().exists() else 'ubft'
+    if subprocess.run([binary, 'validator', 'exit', '--check-stop', '--root-rpc', ROOT, '--execution', EXECUTION,
                        '--trust-base', str(RELEASE/'trust-base.json')], cwd=HOME, stdin=subprocess.DEVNULL,
                       timeout=120, check=False).returncode != 0:
         raise RuntimeError('keep the node and authority containers running, and repeat `ubft-validator exit --check-stop` later')
@@ -1525,6 +1788,7 @@ def main():
     p.add_argument('action', choices=['follow', 'init', 'authority', 'run', 'join', 'status', 'exit', 'incumbent', 'recover'])
     p.add_argument('--utb-genesis-id', help='UTB genesis EntryID from the authenticated release announcement')
     p.add_argument('--seed-url', help='static checkpoint catalog URL (follow defaults to the release URL plus /checkpoints)')
+    p.add_argument('--freshness-rpc', action='append', help='additional HTTPS finalized-head source for checkpoint readiness')
     p.add_argument('--new-checkpoint', action='store_true', help='replace the selected snapshot before execution import completes')
     p.add_argument('--full-replay', action='store_true', help='use the full replay startup path and its surviving signing authority')
     p.add_argument('--max-pin-age', type=int, metavar='DAYS', help='refuse a checkpoint without independent pin confirmation within DAYS')
@@ -1556,9 +1820,15 @@ def main():
         p.error('--max-checkpoint-bytes requires a positive byte limit of at most 64 GiB')
     if checkpoint_start().exists() and a.full_replay:
         p.error('full replay requires a fresh volume; this volume has a certified checkpoint selection')
-    if checkpoint_start().exists() and a.action not in ('follow', 'init', 'run', 'status'):
-        p.error('this is a certified-checkpoint follower; validator duties require full replay in a new volume')
+    if checkpoint_start().exists() and not CONFIG.exists() and a.action not in ('follow', 'init', 'run', 'status'):
+        p.error('run init on the checkpoint volume before requesting validator duties')
+    if checkpoint_start().exists() and a.action == 'recover':
+        p.error('checkpoint startup needs the surviving signing authority; authority loss uses a fresh replay slot')
     a.release_url, a.rpc_url = (pins[k] for k in ('release_url', 'rpc_url'))
+    for url in a.freshness_rpc or ():
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None or parsed.fragment:
+            p.error('--freshness-rpc must be an HTTPS URL without user information or a fragment')
     if a.announce_addresses:
         prefix, kind, address = a.announce_addresses.split('/')
         if prefix or kind != 'ip4':

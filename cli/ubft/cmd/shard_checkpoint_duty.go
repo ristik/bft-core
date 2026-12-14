@@ -1,0 +1,118 @@
+package cmd
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
+)
+
+// The validator supervisor observes the live authority through its operator
+// credential. The shard and root receive only this bounded, read-only view.
+// A pending joiner can stage before issuing its first certification session.
+type checkpointDutyReport struct {
+	NodeID               string `json:"nodeId"`
+	RootEpoch            uint64 `json:"rootEpoch"`
+	ShardEpoch           uint64 `json:"shardEpoch"`
+	ShardConfHash        string `json:"shardConfHash"`
+	Member               bool   `json:"member"`
+	AuthorityGeneration  uint64 `json:"authorityGeneration"`
+	AuthorityFingerprint string `json:"authorityFingerprint"`
+	SessionIssued        bool   `json:"sessionIssued"`
+}
+
+var errCheckpointDuty = errors.New("checkpoint validator has no live admission for the installed scope")
+
+func validateCheckpointDutyURL(base string) error {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") || !net.ParseIP(u.Hostname()).IsLoopback() {
+		return errors.New("checkpoint voting needs a loopback HTTP --checkpoint-duty-rpc")
+	}
+	return nil
+}
+
+func readCheckpointDuty(ctx context.Context, base string, binding func() shardnode.Binding, epoch func() uint64) (checkpointDutyReport, error) {
+	sampleCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	report, err := fetchCheckpointDuty(sampleCtx, base, "/checkpoint-duty")
+	if err != nil {
+		return report, err
+	}
+	if !report.matches(binding(), epoch()) {
+		return report, errCheckpointDuty
+	}
+	return report, nil
+}
+
+func fetchCheckpointDuty(ctx context.Context, base, path string) (checkpointDutyReport, error) {
+	var report checkpointDutyReport
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path, nil)
+	if err != nil {
+		return report, errors.Join(errCheckpointDuty, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return report, errors.Join(errCheckpointDuty, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return report, fmt.Errorf("%w: %s answered %d", errCheckpointDuty, req.URL, resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&report); err != nil {
+		return report, errors.Join(errCheckpointDuty, err)
+	}
+	return report, nil
+}
+
+func (r checkpointDutyReport) matches(binding shardnode.Binding, epoch uint64) bool {
+	if r.NodeID == "" || r.NodeID != binding.NodeID || r.RootEpoch == 0 || r.RootEpoch != epoch ||
+		r.ShardEpoch != binding.ShardEpoch || r.ShardConfHash == "" || r.ShardConfHash != binding.ShardConfHash ||
+		r.AuthorityFingerprint == "" || r.Member != binding.Member {
+		return false
+	}
+	if !r.Member {
+		return true
+	}
+	key, err := hex.DecodeString(binding.SigKey)
+	return err == nil && len(key) != 0 && r.SessionIssued && r.AuthorityGeneration > 0 &&
+		r.AuthorityFingerprint == fmt.Sprintf("%x", sha256.Sum256(key))
+}
+
+// installedCheckpointBundle lets a stopped root's paired authority read the
+// activations its shard follower already installed. The authority still verifies each proof.
+func installedCheckpointBundle(rt *q3active.Runtime) http.HandlerFunc {
+	return q3BodyEndpoint(func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var in q3EpochRequest
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, q3BadRequest{err}
+		}
+		if in.Epoch <= 1 || in.Epoch > rt.ActiveEpoch() {
+			return nil, errCheckpointDuty
+		}
+		bundle, ok, err := rt.StagedBundleAt(ctx, in.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errCheckpointDuty
+		}
+		encoded, err := q3active.EncodeBundle(bundle)
+		return q3BundleResponse{Epoch: in.Epoch, Bundle: hex.EncodeToString(encoded)}, err
+	})
+}
