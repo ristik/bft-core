@@ -7,7 +7,10 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -15,13 +18,15 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 )
 
-func TestVRObserverRetriesTheCertifiedProofBeforeRecordingTheResult(t *testing.T) {
+func emptyOutputProofFixture(t *testing.T) (vrstate.Pins, *evmstatetest.World, CertifiedEVM) {
+	t.Helper()
 	pins := vrstate.Pins{Registry: vrschema.ValidatorRegistry, RegistryCode: [32]byte{0x88}, NetworkWord: [32]byte{0x12}}
 	limits, err := (vrschema.CommitteeLimits{NMin: 4, NTarget: 4, NMax: 7}).Word()
 	require.NoError(t, err)
@@ -33,13 +38,66 @@ func TestVRObserverRetriesTheCertifiedProofBeforeRecordingTheResult(t *testing.T
 			vrschema.VRSlot(vrschema.SlotStatus): status,
 		}})
 	block := CertifiedEVM{RootEpoch: 1, RootRound: 7, ParentRound: 6, BlockHash: [32]byte{0x39}, StateRoot: world.Root()}
-	client := evmstatetest.ProofRPC(t, world, block.BlockHash, 1)
+	return pins, world, block
+}
+
+func TestVRObserverRetriesTheCertifiedProofBeforeRecordingTheResult(t *testing.T) {
+	pins, world, block := emptyOutputProofFixture(t)
+	client, proved := evmstatetest.ProofRPC(t, world, block.BlockHash, func(attempt int32) bool { return attempt > 1 })
 	observer := &Observer{Reader: RPC{Client: client, Pins: pins, RetryMissingProofBlock: true}, Outputs: NewOutputs()}
 	require.NoError(t, observer.Observe(t.Context(), block))
 	out, known := observer.Outputs.At(block.StateRoot)
-	require.True(t, known, "a successful proof establishes the empty output")
+	require.True(t, proved(vrschema.VRSlot(vrschema.SlotOpenOutput)), "the RPC served the open-output slot proof")
+	require.True(t, known, "the proven empty output is cached")
 	require.Nil(t, out)
 	require.Equal(t, block.RootRound, observer.lastRound)
+}
+
+func TestVRObserverLeavesTheCursorAndCacheUnchangedUntilTheProofVerifies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pins, world, block := emptyOutputProofFixture(t)
+		var available atomic.Bool
+		var attempts atomic.Int32
+		client, proved := evmstatetest.ProofRPC(t, world, block.BlockHash, func(attempt int32) bool {
+			attempts.Store(attempt)
+			return available.Load()
+		})
+		// End the read between polls so the test observes the missing-block error after exhausting the wait.
+		const budget = 900 * time.Millisecond
+		observer := &Observer{Reader: RPC{Client: client, Pins: pins, Timeout: budget, RetryMissingProofBlock: true}, Outputs: NewOutputs()}
+		previous, previousRoot := vrword.Word{0x12}, [32]byte{0x34}
+		observer.Resume(true, block.RootEpoch, block.ParentRound, previous)
+		observer.Outputs.Put(previousRoot, nil)
+		assertUnchanged := func() {
+			t.Helper()
+			_, known := observer.Outputs.At(previousRoot)
+			require.True(t, known)
+			require.Len(t, observer.Outputs.by, 1)
+			require.True(t, observer.primed)
+			require.Equal(t, block.RootEpoch, observer.lastEpoch)
+			require.Equal(t, block.ParentRound, observer.lastRound)
+			require.Equal(t, previous, observer.PreviousResult())
+		}
+		start := time.Now()
+		require.ErrorIs(t, observer.Observe(t.Context(), block), evmstate.ErrProofBlockUnavailable)
+		require.Equal(t, budget, time.Since(start))
+		require.Greater(t, attempts.Load(), int32(1))
+		require.False(t, proved(vrschema.VRSlot(vrschema.SlotOpenOutput)))
+		assertUnchanged()
+
+		available.Store(true)
+		wrong := block
+		wrong.StateRoot[0] ^= 0x80
+		require.ErrorIs(t, observer.Observe(t.Context(), wrong), evmstate.ErrProof)
+		assertUnchanged()
+
+		require.NoError(t, observer.Observe(t.Context(), block))
+		out, known := observer.Outputs.At(block.StateRoot)
+		require.True(t, known)
+		require.Nil(t, out)
+		require.Equal(t, block.RootRound, observer.lastRound)
+		require.Zero(t, observer.PreviousResult())
+	})
 }
 
 // The production RPC.QueuedSchedules and RPC.HeaderNumber through an in-process Ethereum JSON-RPC server (astra r7/r8): every VR view read

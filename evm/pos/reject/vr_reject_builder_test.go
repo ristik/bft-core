@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
@@ -196,6 +199,38 @@ func TestVRRejectBuilderChecksTheWitnessAgainstTheCertifiedRoot(t *testing.T) {
 	rc.Parent.StateRoot[0] ^= 1
 	_, ok := f.built(t, f.rejectBuilder(t, 0), rc, 11)
 	require.False(t, ok)
+}
+
+func TestVRRejectBuilderCanRetryTheSameParentAfterProofBudgetExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRejectExecutorFixture(t)
+		f.progress = 100 + vrschema.Lifetime
+		f.build()
+		rc := f.rejectionContext(0)
+		var available atomic.Bool
+		client, _ := evmstatetest.ProofRPC(t, f.world, rc.Parent.BlockHash, func(int32) bool { return available.Load() })
+		builder := f.rejectBuilder(t, 0)
+		builder.cfg.Proofs = RPCProofs(client)
+		builder.cfg.Visible = evmstate.RPCBlockVisibility(client)
+
+		start := time.Now()
+		prepare(builder, rc)
+		require.Equal(t, 5*time.Second, time.Since(start))
+		_, ready := builder.Ready(rc)
+		require.False(t, ready)
+		require.Empty(t, builder.Pending())
+		require.Empty(t, builder.negative)
+		require.Empty(t, builder.attempts)
+		require.Empty(t, builder.slots)
+
+		available.Store(true)
+		control, ok := f.built(t, builder, rc, 11)
+		require.True(t, ok, "the same certified parent can be prepared again")
+		require.True(t, control.Registry)
+		require.Equal(t, rc.Parent.BlockHash, control.Reject.EVMBlockHash)
+		require.Equal(t, rc.Parent.StateRoot, control.Reject.EVMStateRoot)
+		require.NoError(t, f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, nil, control), nil))
+	})
 }
 
 type spoofedOpenOutput struct {
