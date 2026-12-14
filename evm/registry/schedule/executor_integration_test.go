@@ -61,6 +61,13 @@ func newRegistryExecutorFixtureWithCadence(t *testing.T, limits *vrschema.Commit
 func newRegistryExecutorFixtureWith(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig,
 	setup func(*vrhandofffix.Fixture)) *registryExecutorFixture {
 	t.Helper()
+	return newRegistryExecutorFixtureOver(t, limits, tuple, setup, nil)
+}
+
+// newRegistryExecutorFixtureOver is newRegistryExecutorFixtureWith with prepare run on the certified head before it is signed.
+func newRegistryExecutorFixtureOver(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig,
+	setup func(*vrhandofffix.Fixture), prepare func(*vrhandofffix.Fixture, *storage.ExecutedBlock)) *registryExecutorFixture {
+	t.Helper()
 	f := vrhandofffix.New(t)
 	if setup != nil {
 		setup(f)
@@ -73,7 +80,11 @@ func newRegistryExecutorFixtureWith(t *testing.T, limits *vrschema.CommitteeLimi
 		state.Limits = *limits
 	}
 	world := vrhandofffix.OutputWorld(t, pins, state, 500)
-	store, parent := f.Executor(world.Root(), nil)
+	var head func(*storage.ExecutedBlock, []byte)
+	if prepare != nil {
+		head = func(b *storage.ExecutedBlock, _ []byte) { prepare(f, b) }
+	}
+	store, parent := f.Executor(world.Root(), head)
 	shard := types.PartitionShardID{PartitionID: f.RC.Installed.PartitionID, ShardID: f.RC.Installed.ShardID.Key()}
 
 	sources, err := NewSources("")

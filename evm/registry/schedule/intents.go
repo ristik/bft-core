@@ -197,6 +197,10 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 		out = *o
 	}
 	r := out.State.ResultID
+	// the proven result is judged before its source is needed: a resolved result derives no intent, with or without its source
+	if resolved, err := q.ResultResolved(r); err != nil || resolved {
+		return none, false, err
+	}
 	src, ok := p.Sources.Get(r)
 	if !ok {
 		if p.MissingSource != nil {
@@ -262,7 +266,8 @@ func (p *Intents) rootContext(q storage.VRIntentQuery, state rootregistry.RootSt
 
 // IntentAbsent reports that the committed query (a HandoffView or the committed opening, never a Freeze's candidate) determines that no
 // intent is derivable before any source is read: the backoff has not opened in the query's epoch, the committed state designates no EVM
-// shard, VR has no open output at the certified state (a verified read, cached or fetched), or the unsigned candidate is refused under the
+// shard, VR has no open output at the certified state (a verified read, cached or fetched), VR's open output is a result the committed
+// state has already resolved (VRIntentQuery.ResultResolved), or the unsigned candidate is refused under the
 // committed root facts with served preimages that hash to the proven record. These are the facts every root's derivation rests on, so a root that lacks R's source reaches the same answer. An unavailable read
 // or context, and an output whose candidate is derivable (whose intent then turns on the source), are false.
 func (p *Intents) IntentAbsent(q storage.VRIntentQuery) bool {
@@ -293,6 +298,9 @@ func (p *Intents) IntentAbsent(q storage.VRIntentQuery) bool {
 	}
 	if o == nil {
 		return true
+	}
+	if resolved, err := q.ResultResolved(o.State.ResultID); err != nil || resolved {
+		return err == nil
 	}
 	// Absence rests only on complete, verified inputs: served preimages that do not hash to the proven record are an incomplete read. It
 	// is dropped so the next read fetches it again, and it proves nothing.
