@@ -163,6 +163,22 @@ Also not available with a pinned database: exports, bundles and seeds need the c
 
 For networks that ship `checkpoint-export` in `unicity-reth` and certified-base restore in `ubft`, run the publisher on a dedicated, full-history following replica. Give the static web server read access to the catalog directory and serve `index.json` and the digest-named subdirectories. Disable directory listings and access to dotfiles. Allow the index to revalidate on each request. The digest directories are immutable.
 
+For a testnet release, use the opt-in launcher from the source checkout. Give the publisher account write access to the served `release/checkpoints` directory and read access to the release and the replica. Use a generation-specific release directory and the `SHA256SUMS` digest from an independently verified release. Stop its publisher before switching the web server to another generation. Start without `--watch` for the first publication. Add `--watch` to run continuously under an existing supervisor, or use one-shot mode on a six-hour scheduler. The generation does not start the launcher automatically.
+
+```bash
+python3 deploy/testnet/publish_checkpoints.py \
+  --release "$WEB_ROOT/release" --release-sha256 "$VERIFIED_RELEASE_SHA256" \
+  --ubft "$UBFT" --ureth "$URETH" --archive "$REPLICA_ARCHIVE" \
+  --eth-rpc http://localhost:8545 --datadir "$REPLICA_EXECUTION" \
+  --utb-bundle "$SIGNED_UTB_HISTORY" --max-checkpoint-bytes "$EXPORT_BUDGET"
+```
+
+Refresh the signed history file atomically as its tip advances, or select `--bundle-url` for an existing read-only UTB bundle listener. The launcher checks the generation's pins against the release checksum and passes them to `ubft seed publish`. The publisher chooses the newest complete certified shard block at or below the replica's finalized height minus the persistence margin. The generated testnet nginx routes serve a fresh catalog at `/release/checkpoints/index.json` and keep publisher work files private. The release checksum manifest covers the immutable bootstrap artifacts. Root-boundary archives under `/release/checkpoints/root/` have their own publication procedure.
+
+The validator container's `follow` action discovers the catalog under its release URL. An independent operator can publish the same way on their own static server and followers can select that catalog with `follow --seed-url URL`. Followers verify a checkpoint against their own generation pins before using it. To rehearse, publish on an isolated generation, check that a fresh follower installs the expected certified execution height, then publish again after finality advances and check both catalog order and continued availability of the prior digest. Check disk and I/O during export before scheduling the job.
+
+To tune the interval, retention or persistence margin, use `ubft seed publish` directly with the verified configuration:
+
 For a release with a protocol config ID, use the same `NODE_UTB_PROTOCOL` arguments verified in the [validator handbook](validator-handbook.md#2-create-the-operator-identity-and-start-the-authority) for `seed publish`, `seed fetch --checkpoint`, `seed restore-pin` and `shard-node restore`. The ID comes from the authenticated release.
 
 ```bash
