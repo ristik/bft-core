@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from deploy_nb2 import NBP, cast, cast_failure_reasons, execution_rpc
 from release_nb2 import HERE, active_services, is_vr_package
@@ -34,14 +36,21 @@ def main():
     release_sha256 = hashlib.sha256((gen / 'bridge/nb2/public/nb2-release.json').read_bytes()).hexdigest()
     command = [
         'docker', 'run', '--rm', '--read-only', '--network', network, '--user', '10001:10001',
-        '-e', 'HOME=/tmp/home', '--tmpfs', '/tmp', '-v', f'{gen / "bridge"}:/work',
-        '-v', f'{HERE}:{NBP}/tests/live/nb2lane:ro', '-w', NBP, image(gen), 'npx', '--no-install', 'tsx',
-        'tests/live/nb2lane/smoke.ts',
+        '-e', 'HOME=/tmp/home', '--tmpfs', '/tmp', '-v', f'{gen / "bridge"}:/work', '-w', NBP,
     ]
+    tools_image = image(gen)
+    script = 'tests/live/nb2lane/smoke.ts'
 
     def run(phase):
-        return subprocess.check_output([*command, phase, '/work/nb2/wallet-smoke-private', rpc, authority.url, release_sha256],
-                                       text=True).strip()
+        # Stage only the smoke module so the unprivileged tools user can read it from a private checkout.
+        with TemporaryDirectory(prefix='nb2-wallet-smoke-') as staged:
+            fixture = Path(staged) / 'smoke.ts'
+            shutil.copyfile(HERE / fixture.name, fixture)
+            fixture.chmod(0o644)
+            return subprocess.check_output([
+                *command, '-v', f'{fixture}:{NBP}/{script}:ro', tools_image, 'npx', '--no-install', 'tsx',
+                script, phase, '/work/nb2/wallet-smoke-private', rpc, authority.url, release_sha256,
+            ], text=True).strip()
 
     if a.phase in ('all', 'mint'):
         key_address = run('key')
