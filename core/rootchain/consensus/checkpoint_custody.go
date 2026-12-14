@@ -1002,13 +1002,14 @@ func (x *ConsensusManager) noteOwnState(rsp *abdrc.StateMsg) {
 
 // noteOwnCarriedQC judges a verified certificate that a recovery state or a reconstruction carried, possibly of an epoch before the one
 // installed. An epoch before the journal's admission is not judged: the key signed there in its previous home, whose marks the transfer
-// carried only for its own epoch.
+// carried only for its own epoch. A journal that already faulted is not judged again: a chunk of passed-over rounds would latch it once per
+// certificate.
 func (x *ConsensusManager) noteOwnCarriedQC(qc *drctypes.QuorumCert) {
 	if x.voting == nil || qc == nil || qc.VoteInfo == nil {
 		return
 	}
 	h, err := x.voting.journal.Header()
-	if err != nil || qc.VoteInfo.Epoch < h.AdmittedEpoch {
+	if err != nil || h.State == signerjournal.StateFaulted || qc.VoteInfo.Epoch < h.AdmittedEpoch {
 		return
 	}
 	x.noteOwnQC(qc)
