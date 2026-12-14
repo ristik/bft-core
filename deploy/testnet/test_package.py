@@ -2519,19 +2519,34 @@ class PublicRPC(unittest.TestCase):
         for method in ['eth_getBalance','eth_getCode','eth_getTransactionReceipt']:
             self.assertEqual(self.send(json.dumps({'jsonrpc':'2.0','id':6,'method':method,'params':[raw,'latest']}))[0],400,method)
         self.assertEqual(len(self.relay.calls),3)
-        # a large body with no free slot is refused (busy), and never reaches the relay
-        for _ in range(gateway.LARGE_SLOTS): self.server.large.acquire()
+
+    def test_large_body_backpressure_does_not_change_the_size_policy(self):
+        raw = '0x' + 'ab' * (gateway.MAX_BODY // 2)
+        body = json.dumps({'jsonrpc': '2.0', 'id': 7, 'method': 'eth_sendRawTransaction', 'params': [raw]})
+        self.assertGreater(len(body), gateway.MAX_BODY)
+        self.assertLessEqual(len(body), gateway.MAX_RAW_TX_BODY)
+        for _ in range(gateway.LARGE_SLOTS):
+            self.server.large.acquire()
         try:
-            self.assertEqual(self.send(json.dumps({'jsonrpc':'2.0','id':7,'method':'eth_sendRawTransaction','params':[raw]}))[0],503)
+            # The absolute bound is checked before competing for a reader.
+            self.assertEqual(self.declared(gateway.MAX_RAW_TX_BODY + 1), 400)
+            connection = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+            try:
+                connection.request('POST', '/', body, {'Content-Type': 'application/json'})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 429)
+                self.assertEqual(response.getheader('Retry-After'), '1')
+                self.assertEqual(json.loads(response.read()), {'error': 'gateway busy before reading large request'})
+            finally:
+                connection.close()
+            self.assertEqual(self.relay.calls, [])
+            self.assertEqual(self.rpc('eth_chainId')[0], 200, 'a small body has its own admission path')
         finally:
-            for _ in range(gateway.LARGE_SLOTS): self.server.large.release()
-        self.assertEqual(len(self.relay.calls),3)
-        # an ordinary-size body needs no slot
-        for _ in range(gateway.LARGE_SLOTS): self.server.large.acquire()
-        try:
-            self.assertEqual(self.rpc('eth_chainId')[0],200)
-        finally:
-            for _ in range(gateway.LARGE_SLOTS): self.server.large.release()
+            for _ in range(gateway.LARGE_SLOTS):
+                self.server.large.release()
+        status, result = self.send(body)
+        self.assertEqual((status, result['id']), (200, 7))
+        self.assertEqual(self.relay.calls, [('eth_chainId', []), ('eth_sendRawTransaction', [raw])])
     def test_the_aggregator_route_forwards_the_sdk_methods_only(self):
         self.server.agg_limit=gateway.Limiter(1000,1000,1000)   # this test is about routing, not the limit
         seen=[]
