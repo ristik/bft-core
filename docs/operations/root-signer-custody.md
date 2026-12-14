@@ -38,7 +38,8 @@ whose signatures appear in no certificate the copy sees is not detected; it then
 A statement counts as the key's only where the key's own signature in the message or certificate verifies; an entry under the node id that
 does not verify proves nothing. A judgment that cannot finish (the journal cannot be read, or the fault cannot be written) holds what carried
 the evidence: the recovery state is not installed, the reconstruction stays owed, and a starting root stops. A conflict whose fault cannot be
-written still closes the running root at once. Restart it once the disk is healthy so that the fault is judged again and recorded.
+written still closes the running root at once, and it logs `recording the signer journal's fault failed` with the cause. Treat that root as
+faulted: do not restart it, because a restarted root may not meet the evidence again. Take the lost-store path.
 
 ## Operator rules
 

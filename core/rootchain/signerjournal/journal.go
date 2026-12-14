@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -246,6 +247,9 @@ type Journal struct {
 	// wmu serializes the journal write and the fence's position update that follows it.
 	wmu    sync.Mutex
 	broken error
+	// latched mirrors broken for section, which must not wait for wmu: a cached result is admitted while a write holds wmu for its fence
+	// update (fencedRawRecord waits there instead)
+	latched atomic.Pointer[error]
 	// unrecorded is set while broken is a fault this instance could not record: Fault may still write it
 	unrecorded bool
 	decisions  *decisionBatch
@@ -486,6 +490,12 @@ func (j *Journal) write(check func(h Header) error, fn func(tx *bbolt.Tx, h *Hea
 	return j.writeLocked(check, fn)
 }
 
+// setBroken closes this instance for good; wmu is held.
+func (j *Journal) setBroken(err error) {
+	j.broken = err
+	j.latched.Store(&err)
+}
+
 // writeLocked is write with wmu held.
 func (j *Journal) writeLocked(check func(h Header) error, fn func(tx *bbolt.Tx, h *Header) error) error {
 	if j.broken != nil {
@@ -522,7 +532,7 @@ func (j *Journal) commitLocked(check func(h Header) error, fn func(tx *bbolt.Tx,
 		r.Seq = h.Seq
 		return nil
 	}); err != nil {
-		j.broken = fmt.Errorf("the key fence did not follow the journal: %w", err)
+		j.setBroken(fmt.Errorf("the key fence did not follow the journal: %w", err))
 		return j.broken
 	}
 	return nil
@@ -588,7 +598,7 @@ func (j *Journal) Fault(cause string) error {
 		return nil
 	}
 	if err != nil && j.broken == nil {
-		j.broken = fmt.Errorf("%w: %s (the fault is not recorded: %v)", ErrFaulted, cause, err)
+		j.setBroken(fmt.Errorf("%w: %s (the fault is not recorded: %v)", ErrFaulted, cause, err))
 		j.unrecorded = true
 	}
 	if err == nil {
@@ -637,11 +647,8 @@ type Admit func() (epoch uint64, err error)
 func (j *Journal) section(admit Admit, fn func(epoch uint64) error) error {
 	j.sections.RLock()
 	defer j.sections.RUnlock()
-	j.wmu.Lock()
-	broken := j.broken
-	j.wmu.Unlock()
-	if broken != nil {
-		return broken
+	if broken := j.latched.Load(); broken != nil {
+		return *broken
 	}
 	h, err := j.Header()
 	if err != nil {
