@@ -109,6 +109,8 @@ def main():
     cli.add_argument('verified_release', type=Path)
     cli.add_argument('--foundry-archive', required=True, type=Path)
     cli.add_argument('--handoff-revision', required=True, help='full reviewed commit SHA from which to build the signing and join CLI')
+    cli.add_argument('--checkpoint-voting-tooling', action='store_true',
+                     help='build the reviewed validator tooling for an unchanged network release, verifying its pinned UTB manifest with the new binary')
     cli.add_argument('--tag', required=True)
     locks = cli.add_mutually_exclusive_group()
     locks.add_argument('--rehearsal-lock', type=Path, help='independent pins for a private loopback release')
@@ -140,7 +142,9 @@ def main():
             raise ValueError('release UTB protocol pin differs from the image lock')
         if pin is not None and sha(release/utb_protocol.MANIFEST) != entries[utb_protocol.MANIFEST]:
             raise ValueError('release UTB manifest differs from its checksum')
-        if pin is not None and a.handoff_revision != manifest['artifacts']['sources']['bft']:
+        if a.checkpoint_voting_tooling and pin is None:
+            raise ValueError('checkpoint voting tooling requires a pinned UTB protocol')
+        if pin is not None and a.handoff_revision != manifest['artifacts']['sources']['bft'] and not a.checkpoint_voting_tooling:
             raise ValueError('final-handoff UTB requires the release BFT revision for handoff-ubft')
     except (KeyError, OSError, ValueError) as err:
         cli.error(str(err))
@@ -167,7 +171,11 @@ def main():
         source, context = Path(temp)/'source', Path(temp)/'context'
         context.mkdir()
         checkout_revision(a.handoff_revision, source)
-        build_handoff(source, context/'handoff-ubft')
+        handoff = context/'handoff-ubft'
+        build_handoff(source, handoff)
+        if a.checkpoint_voting_tooling:
+            subprocess.run([handoff, 'trust-base', 'utb-manifest', '--check', release.resolve()/utb_protocol.MANIFEST],
+                           cwd=release, check=True, timeout=30)
         # A final-handoff release needs the packaging that understands its lock, including in a private rehearsal.
         # The handoff executable still comes from the independently pinned source above.
         package = HERE if a.release_url or pin is not None else source/'deploy/testnet/validator-container'

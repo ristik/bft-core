@@ -36,6 +36,8 @@ func TestReadOperatorStatusUsesFixtureJournalAndReceiptArchive(t *testing.T) {
 	require.Equal(t, uint64(2), status.LatestLocalV2.Height)
 	require.NotNil(t, status.CertifiedTip)
 	require.Equal(t, uint64(2), status.CertifiedTip.Height)
+	require.True(t, status.CertifiedTipVerified, "a restart can establish the verified tip from the durable journal")
+	require.NotNil(t, status.CertifiedTip.InputShardEpoch, "the resulting UC's input epoch remains available on restart")
 	require.Equal(t, replicas[0].String(), status.Replicas[0].Replica)
 	require.Equal(t, uint64(2), status.Replicas[0].LastAcknowledgedHeight)
 	require.Equal(t, "timeout", status.Replicas[1].Error)

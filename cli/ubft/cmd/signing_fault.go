@@ -345,11 +345,10 @@ func (l *signingFaultLog) Record(f rootSigningFault) (rootSigningFault, error) {
 		}
 	}
 	if header == nil {
-		id := make([]byte, 16)
-		if _, err := rand.Read(id); err != nil {
-			return rootSigningFault{}, fmt.Errorf("naming the signing conflict record: %w", err)
+		header, err = l.newHeader()
+		if err != nil {
+			return rootSigningFault{}, err
 		}
-		header = &signingFaultHeader{Version: signingFaultVersion, Binding: hex.EncodeToString(id), Store: hex.EncodeToString(l.storeID)}
 	}
 	if f.At.IsZero() {
 		f.At = time.Now().UTC()
@@ -367,6 +366,42 @@ func (l *signingFaultLog) Record(f rootSigningFault) (rootSigningFault, error) {
 		return rootSigningFault{}, err
 	}
 	return f, nil
+}
+
+func (l *signingFaultLog) newHeader() (*signingFaultHeader, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return nil, fmt.Errorf("naming the signing conflict record: %w", err)
+	}
+	return &signingFaultHeader{Version: signingFaultVersion, Binding: hex.EncodeToString(id), Store: hex.EncodeToString(l.storeID)}, nil
+}
+
+// initializeCheckpointFaults binds even an empty fault history before a first-use checkpoint identity enrolls.
+func (l *signingFaultLog) initializeCheckpointFaults() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	unlock, err := l.lock(syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	header, _, err := l.readLocked()
+	if err != nil {
+		return err
+	}
+	if err := l.checkBinding(header); err != nil {
+		return err
+	}
+	if header == nil {
+		header, err = l.newHeader()
+		if err != nil {
+			return err
+		}
+		if err := l.publishLocked(header, nil); err != nil {
+			return err
+		}
+	}
+	return l.bindStore(header)
 }
 
 func (l *signingFaultLog) bindStore(header *signingFaultHeader) error {

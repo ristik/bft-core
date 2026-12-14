@@ -28,7 +28,8 @@ type Health struct {
 	voting          bool
 	nonVotingReason string
 	// followOnly, when set, is the reason this process never votes (Node.SetFollowOnly). It overrides voting and nonVotingReason.
-	followOnly string
+	followOnly    string
+	certifiedBase bool // immutable restore provenance, separate from the current duties
 
 	// certifiedRecord is what the last reload of the certified-block record established (#14), empty when
 	// the node runs without a record store. It is a status, not an authorization: it changes no vote.
@@ -110,7 +111,8 @@ type Snapshot struct {
 	Voting             bool   `json:"voting"`
 	NonVotingReason    string `json:"nonVotingReason,omitempty"`
 	// FollowOnly says that this process never votes, also when an activation names the node; NonVotingReason says why.
-	FollowOnly bool `json:"followOnly,omitempty"`
+	FollowOnly    bool `json:"followOnly,omitempty"`
+	CertifiedBase bool `json:"certifiedBase,omitempty"`
 	// CertifiedRecord names the outcome of the last certified-record reload, and is empty without a
 	// record store.
 	CertifiedRecord       string `json:"certifiedRecord,omitempty"`
@@ -235,6 +237,13 @@ func (h *Health) SetRoleSource(f func() (epoch uint64, active bool)) {
 	h.roleSource = f
 }
 
+// SetCertifiedBase records restore provenance before the node starts serving health.
+func (h *Health) SetCertifiedBase() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.certifiedBase = true
+}
+
 // SetBindingSource makes every snapshot report the binding the source gives at that moment. It takes precedence over UpdateBinding.
 func (h *Health) SetBindingSource(f func() Binding) {
 	if h == nil {
@@ -300,6 +309,7 @@ func (h *Health) Snapshot() Snapshot {
 		CurrentLeader:                  h.currentLeader,
 		IsLeader:                       h.isLeader,
 		Voting:                         h.voting,
+		CertifiedBase:                  h.certifiedBase,
 		NonVotingReason:                h.nonVotingReason,
 		CertifiedRecord:                h.certifiedRecord,
 		CertifiedRecordDetail:          h.certifiedRecordDetail,

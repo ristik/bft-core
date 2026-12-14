@@ -10,15 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
-// ErrShardFollowOnly is the refusal to make a validator of a shard node that started from a certified base. Its weight would count from the
-// activation on and its vote would be missing for the whole epoch.
-var ErrShardFollowOnly = errors.New("this shard node started from a certified base: it follows the chain and cannot take up validator duty")
+// ErrShardFollowOnly is the refusal to register or stage a shard node that is running in certified-base follower mode.
+var ErrShardFollowOnly = errors.New("this shard node started from a certified base: it is still running in follower mode")
 
 // followOnlyRemedy is what the operator of such a node can do.
-const followOnlyRemedy = "to validate, restore the shard node by a replay (`shard-node restore` without --certified-base) with a new execution journal, " +
-	"a new archive store and a new execution client data directory, then repeat this step; it can go on following as it is"
+const followOnlyRemedy = "run the validator readiness check and start the shard with its signing authority, or use full replay in a new volume"
 
 // ErrShardDutyUnknown is returned when the paired shard node could not be asked.
 var ErrShardDutyUnknown = errors.New("the paired shard node did not say whether it can take up validator duty")
@@ -26,12 +26,16 @@ var ErrShardDutyUnknown = errors.New("the paired shard node did not say whether 
 // shardDutyTimeout bounds one question to the co-hosted shard node.
 const shardDutyTimeout = 3 * time.Second
 
-// checkShardDuty asks the shard node at base (its --rpc-server-address) whether it can ever vote. The answer is the process's own, taken from
-// its journal at startup, so it is asked anew each time and never remembered here. A node that does not answer is ErrShardDutyUnknown.
+// checkShardDuty asks the paired shard whether it can take validator duties. A certified-base shard
+// must also supply live admission for its installed scope.
 func checkShardDuty(ctx context.Context, base string) error {
-	ctx, cancel := context.WithTimeout(ctx, shardDutyTimeout)
+	return checkShardDutyFor(ctx, base, "", false)
+}
+
+func checkShardDutyFor(ctx context.Context, base, evmNodeID string, requireCheckpoint bool) error {
+	healthCtx, cancel := context.WithTimeout(ctx, shardDutyTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/health", nil)
+	req, err := http.NewRequestWithContext(healthCtx, http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/health", nil)
 	if err != nil {
 		return errors.Join(ErrShardDutyUnknown, err)
 	}
@@ -46,8 +50,10 @@ func checkShardDuty(ctx context.Context, base string) error {
 	}
 	// voting is in every answer of a shard node, so its absence means that something else answered
 	var health struct {
-		Voting     *bool `json:"voting"`
-		FollowOnly bool  `json:"followOnly"`
+		Voting        *bool              `json:"voting"`
+		FollowOnly    bool               `json:"followOnly"`
+		CertifiedBase bool               `json:"certifiedBase"`
+		Binding       *shardnode.Binding `json:"binding"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health); err != nil {
 		return errors.Join(ErrShardDutyUnknown, err)
@@ -58,6 +64,20 @@ func checkShardDuty(ctx context.Context, base string) error {
 	if health.FollowOnly {
 		return fmt.Errorf("%w; %s", ErrShardFollowOnly, followOnlyRemedy)
 	}
+	if requireCheckpoint || health.CertifiedBase {
+		binding := health.Binding
+		if !health.CertifiedBase || binding == nil || len(binding.History) == 0 ||
+			(evmNodeID != "" && binding.NodeID != evmNodeID) {
+			return errCheckpointDuty
+		}
+		report, err := fetchCheckpointDuty(ctx, base, "/api/v1/checkpoint-duty")
+		if err != nil {
+			return err
+		}
+		if !report.matches(*binding, binding.History[len(binding.History)-1].Epoch) {
+			return errCheckpointDuty
+		}
+	}
 	return nil
 }
 
@@ -67,12 +87,16 @@ func checkShardDuty(ctx context.Context, base string) error {
 // and one that started from a base has withdrawn the note. Without either the member declares nothing, because nothing shows that the weight it
 // would add has a vote behind it.
 func vrShardDuty(ctx context.Context, shardRPC, authoritySocket string, chain shardReplayed) func(evmNodeID string) error {
+	return pairedShardDuty(ctx, shardRPC, authoritySocket, chain, false)
+}
+
+func pairedShardDuty(ctx context.Context, shardRPC, authoritySocket string, chain shardReplayed, checkpoint bool) func(evmNodeID string) error {
 	return func(evmNodeID string) error {
 		live := fmt.Errorf("%w: give the root node --vr-shard-rpc", ErrShardDutyUnknown)
 		if shardRPC != "" {
-			live = checkShardDuty(ctx, shardRPC)
+			live = checkShardDutyFor(ctx, shardRPC, evmNodeID, checkpoint)
 		}
-		if live == nil || errors.Is(live, ErrShardFollowOnly) {
+		if live == nil || checkpoint || errors.Is(live, ErrShardFollowOnly) || errors.Is(live, errCheckpointDuty) {
 			return live
 		}
 		if authoritySocket == "" {

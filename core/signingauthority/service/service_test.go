@@ -412,6 +412,27 @@ func TestTheClientOffersSigningAndReadOnlyRestoreStatus(t *testing.T) {
 		"and the control plane signs nothing but the typed possession and consent messages (its own key, each recomputed from typed inputs), never a certification")
 }
 
+func TestRestoreStatusCannotReportANewerGenerationToAStaleSession(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	credential, err := f.operator.ReplaceSession(ctx)
+	require.NoError(t, err)
+	client, err := NewClient(ClientConfig{Dial: f.clientDir, Credential: credential, Timeout: time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	before, err := client.RestoreStatus(ctx)
+	require.NoError(t, err)
+	require.NotZero(t, before.Generation)
+
+	// The underlying authority publishes a new generation before the socket
+	// server has replaced its credential. The old socket must fail the probe.
+	_, err = f.authority.ReplaceSession()
+	require.NoError(t, err)
+	require.Greater(t, f.authority.Status().Generation, before.Generation)
+	_, err = client.RestoreStatus(ctx)
+	require.ErrorIs(t, err, signingauthority.ErrFenced)
+}
+
 // rebindBounded serves the same authority through a second server whose bounds a test can reach: one
 // connection at a time, and a connection that says nothing closed quickly.
 func (f *fixture) rebindBounded(t *testing.T, maxConnections int, idle time.Duration) (Dialer, *OperatorClient) {

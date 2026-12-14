@@ -107,6 +107,40 @@ func TestRootSigningStoreRefusesAMissingFile(t *testing.T) {
 	require.NoFileExists(t, path)
 }
 
+func TestRetainedRootStoreCannotInitializeReplacementSigningHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	id, err := db.SigningStoreID()
+	require.NoError(t, err)
+	require.Len(t, id, 32)
+	require.NoError(t, db.SetHighestVotedRound(8))
+	require.NoError(t, db.Close())
+
+	wrong := bytes.Repeat([]byte{9}, 32)
+	_, err = OpenRootBoltStorageWithDurability(path, RootDurability{RetainedSigningID: wrong})
+	require.ErrorContains(t, err, "original completed signing-store binding")
+	db, err = OpenRootBoltStorageWithDurability(path, RootDurability{RetainedSigningID: id})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	for _, pathToRemove := range []string{path, signingPath(path)} {
+		require.NoError(t, os.Rename(pathToRemove, pathToRemove+".saved"))
+		_, err := OpenRootBoltStorageWithDurability(path, RootDurability{RetainedSigningID: id})
+		require.ErrorIs(t, err, os.ErrNotExist)
+		require.NoFileExists(t, pathToRemove)
+		require.NoError(t, os.Rename(pathToRemove+".saved", pathToRemove))
+	}
+
+	uninitialized := filepath.Join(t.TempDir(), "zero-length.db")
+	require.NoError(t, os.WriteFile(uninitialized, nil, 0600))
+	_, err = OpenRootBoltStorageWithDurability(uninitialized, RootDurability{RetainedSigningID: id})
+	require.ErrorContains(t, err, "existing nonempty regular file")
+	info, err := os.Stat(uninitialized)
+	require.NoError(t, err)
+	require.Zero(t, info.Size())
+}
+
 func TestRootSigningStoreResumesAnIncompleteAnchorTransition(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "root.db")
 	db, err := OpenRootBoltStorage(path)

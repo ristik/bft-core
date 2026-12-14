@@ -3,11 +3,16 @@ package cmd
 import (
 	"bytes"
 	"crypto"
+	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -16,8 +21,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
+	archivewiring "github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 )
@@ -62,6 +69,75 @@ func TestValidatorApplyEnrollsWithStandingConsent(t *testing.T) {
 	out, err = runValidator(t, home, "apply")
 	require.NoError(t, err, out)
 	require.Equal(t, sent, chain.Sends(), out)
+}
+
+func TestCheckpointApplyReadsStandingConsentAtTheVerifiedLocalBlock(t *testing.T) {
+	chain, home, _ := standingNetwork(t)
+	v, _ := loadHome(t, home)
+	require.NoError(t, os.WriteFile(filepath.Join(home, "checkpoint-start.json"), []byte("{}"), 0o600))
+	hash := common.Hash{1}.Hex()
+	var verified atomic.Bool
+	var localReads atomic.Int32
+	backend := chain.Serve()
+	t.Cleanup(backend.Close)
+	endpoint := func(local bool) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var call struct {
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil || json.Unmarshal(body, &call) != nil {
+				http.Error(w, "invalid JSON-RPC call", http.StatusBadRequest)
+				return
+			}
+			if local != (call.Method == "eth_getStorageAt") {
+				http.Error(w, "storage is local and all other calls are public", http.StatusBadRequest)
+				return
+			}
+			if local {
+				var pin map[string]any
+				if len(call.Params) != 3 || json.Unmarshal(call.Params[2], &pin) != nil ||
+					len(pin) != 2 || pin["blockHash"] != hash || pin["requireCanonical"] != true {
+					http.Error(w, "expected the certified canonical hash", http.StatusBadRequest)
+					return
+				}
+				localReads.Add(1)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			backend.Config.Handler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	mux := http.NewServeMux()
+	binding := shardnode.Binding{NodeID: "pending", ShardEpoch: 2, ShardConfHash: "conf", History: []shardnode.HistoryEntry{{Epoch: 3}}}
+	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(shardnode.Snapshot{CertifiedBase: true, Binding: &binding})
+	})
+	mux.HandleFunc("GET /api/v1/checkpoint-duty", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(checkpointDutyReport{NodeID: binding.NodeID, RootEpoch: 3, ShardEpoch: binding.ShardEpoch,
+			ShardConfHash: binding.ShardConfHash, AuthorityFingerprint: "first-use"})
+	})
+	mux.HandleFunc("GET /api/v1/operator/status", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(archivewiring.OperatorStatus{StartedFrom: archivewiring.StartedFromCertifiedBase,
+			CurrentRootEpoch: 3, UTBEpoch: 3, CertifiedTipVerified: verified.Load(), CertifiedTip: &archivewiring.BlockPin{Height: 200, Hash: hash}})
+	})
+	shard := httptest.NewServer(mux)
+	t.Cleanup(shard.Close)
+	v.cfg.RPC, v.cfg.LocalRPC, v.cfg.ShardRPC = endpoint(false), endpoint(true), shard.URL
+	require.NoError(t, v.save())
+
+	out, err := runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "needs a verified certified tip", out)
+	require.Zero(t, localReads.Load())
+	require.Zero(t, chain.Sends())
+
+	verified.Store(true)
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.EqualValues(t, 7, localReads.Load())
+	require.EqualValues(t, 5, chain.Sends())
 }
 
 // The EVM key held by a signing authority: apply authorizes exactly the allocated id's offer in the authority (a standing reload within its

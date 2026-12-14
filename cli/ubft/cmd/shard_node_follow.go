@@ -170,6 +170,7 @@ type shardRole struct {
 	completedMember bool
 	revoked         bool
 	followOnly      bool // never active, whatever activation names this node (setFollowOnly)
+	checkpointHeld  bool // checkpoint restart needs execution recovery and live duty admission
 	// activeEpoch is the runtime's completed activation epoch (q3active.Runtime.ActiveEpoch); nil when there is no V3 runtime.
 	activeEpoch func() uint64
 	onChange    []func()
@@ -182,7 +183,7 @@ func newShardRole(anchor uint64, member bool, activeEpoch func() uint64) *shardR
 // Lease implements shardnode.RoleLease.
 func (r *shardRole) Lease() (uint64, bool) {
 	r.mu.Lock()
-	epoch, member, revoked := r.completedEpoch, r.completedMember && !r.followOnly, r.revoked
+	epoch, member, revoked := r.completedEpoch, r.completedMember && !r.followOnly && !r.checkpointHeld, r.revoked
 	r.mu.Unlock()
 	active := member && !revoked && (epoch <= r.anchor || r.activeEpoch == nil || r.activeEpoch() >= epoch)
 	token := epoch << 1
@@ -194,6 +195,27 @@ func (r *shardRole) Lease() (uint64, bool) {
 
 // active is the lease's active bit.
 func (r *shardRole) active() bool { _, a := r.Lease(); return a }
+
+func (r *shardRole) checkpointStartPending() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.checkpointHeld
+}
+
+func (r *shardRole) admitCheckpointStart(epoch uint64) bool {
+	r.mu.Lock()
+	if r.completedEpoch != epoch {
+		r.mu.Unlock()
+		return false
+	}
+	changed := r.checkpointHeld
+	r.checkpointHeld = false
+	r.mu.Unlock()
+	if changed {
+		r.notify()
+	}
+	return true
+}
 
 // setFollowOnly keeps the role non-active for the life of the process: a node that started from a certified base (followCertifiedBase).
 func (r *shardRole) setFollowOnly() {

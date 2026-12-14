@@ -102,7 +102,11 @@ docker run --rm --name unicity-follower --network host \
 
 The command selects the highest published checkpoint that verifies. It checks the trust-base history and block certificate from your pin, checks the downloaded files against the manifest, and verifies the imported execution state against the certified block. The log shows download progress, import time, and time to the head once catch-up has a measurable rate. After an interruption, use the same volume, which holds the selected checkpoint and completed downloads. `init` with `--seed-url` and `run` are also available as separate stages.
 
-A checkpoint follower runs without a signing authority and can serve its local execution RPC. Validator registration and voting require full replay on a fresh volume. To choose replay, use `init --full-replay` and the `authority` and `run` commands in the quick start. Existing replay volumes keep that path.
+A checkpoint follower runs without a signing authority and can serve its local execution RPC. To join as a validator, select the catalog with `init --seed-url URL --utb-genesis-id ID`, then use `authority`, `run` and `join --yes` as in the quick start. The node first follows from the verified checkpoint. It enables duties after the local execution state reaches a verified certified head and the installed shard configuration and finalized trust history agree with the active epoch. The paired signing authority must be ready before enrollment or voting.
+
+Keep the root signing store and the surviving authority when restarting the same identity. A lost authority or missing signing store leaves duties closed. You can set `--freshness-rpc HTTPS_URL` at `init` as a fallback for comparing the local verified tip with an upstream finalized head. Use a fresh replay volume with `init --full-replay` when you choose full replay.
+
+If the node restarts on the same volume after the authority has retired, it catches up as a shard follower and starts a fenced root reader for `exit --check-stop`. Keep the authority and node available until the check verifies the successor and confirms the safe stop.
 
 If the selected checkpoint becomes unavailable, `follow` keeps the download. Repeat on the same volume with `--seed-url` pointing to a mirror that still has it. Before the execution import completes or a BFT journal exists, `--new-checkpoint` discards the selection and chooses the newest verified checkpoint, skipping recently refused snapshots. If all the listed snapshots were refused, use another `--seed-url`. When the previous height is still verifiable and the replacement is older, the command shows both heights and the new snapshot’s age. Omit `--new-checkpoint` on retries to resume the new selection.
 
@@ -393,7 +397,7 @@ AUTHORITY_PID=$!
 
 The authority verifies root activations from the release's genesis trust base and reads VR from the local ureth instance started in Section 3. It verifies VR against the release's B1 profile and execution genesis hash. The authority starts with the observed successor shard epoch. Verified activations can refresh that target until the authority gives a shard-bound possession proof. Save the confirmed cutoff and epochs with your service configuration.
 
-`--shard-rpc` is where your shard node will serve its RPC (`--rpc-server-address`). `validator apply` and `rejoin` ask it whether it can vote, so it must be running by then. A node that started at a certified block (`shard-node restore --certified-base`) only follows and is refused: [what it can and cannot do](../single-epoch-archive-restore.md#start-from-a-certified-block).
+`--shard-rpc` is where your shard node will serve its RPC (`--rpc-server-address`). `validator apply` and `rejoin` ask it whether it can vote, so it must be running by then. A certified-base node must pass the checkpoint readiness checks and run with its signing authority before it can register. [Certified-base startup](../single-epoch-archive-restore.md#start-from-a-certified-block)
 
 VR assigns the identity id at application, so the authority's P85 pin (the ids its key may sign possession proofs for) is installed then, on the operator channel. The authority verifies it before it signs anything P85: it derives the network word and the election from its execution client (VR's network word and active PoS module, under the execution genesis hash and the b1 profile's VR code hash), requires the client's chain id to be the b1 profile's (the enrolled shard configuration's once enrollment is complete), and requires every id to be a VR identity bound to this node and key. A wrong field in the pin file is refused. With a provisioned identity, give the pin at startup with `--pos-policy`; it is verified the same way. Wait for `signing authority running` in `logs/authority.log`, then select the authority in the validator config.
 
@@ -1150,7 +1154,7 @@ The seed exporter's archive index is trusted local operator data. Hand edits can
 
 For a voting validator, stop the old shard process and preserve its signing authority and durable signing state. Run `ubft shard-node restore` with full archive replay from genesis into fresh BFT and execution paths. Use a current UC/TR and trust BodyID from the approved pin process. Keep signing fenced until verified replay and the normal readiness checks have succeeded. If the archive or independent pin is unavailable, keep the shard fenced. If the authority is lost, follow the authority-loss procedure before resuming signing. [Full archive restore](../single-epoch-archive-restore.md) · [Approved restore pins](bootstrap-trust-pin.md) · [Authority loss](#authority-loss)
 
-A follow-only node can use a recent verified snapshot when the deployed release supports it. A shard started from a certified checkpoint stays follow-only. [Sync from a seed](sync-seed.md)
+A follow-only node can use a recent verified snapshot when the deployed release supports it. A shard started from a certified checkpoint follows until the validator readiness checks pass and it runs with its signing authority. [Sync from a seed](sync-seed.md)
 
 ### Older releases without the builder gas limit
 

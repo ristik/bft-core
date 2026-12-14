@@ -6,14 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	p2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
+	archivewiring "github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
@@ -22,6 +27,46 @@ import (
 // (offerStandingBinding; the owner is the transaction's sender), and custody opens the position against that id
 // (StakeCustody.registerStanding). Each key signs where it already lives: the root signing and transport keys and the EVM transport key
 // from their node key files, the EVM key in its file or inside its signing authority.
+
+// applyStandingDeployment reads standing consent from the paired certified execution state for a checkpoint volume.
+// The public gateway serves a restricted set of storage queries. All other apply reads and transactions use the public RPC.
+func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *vrclient.Client, shardRPC string) (vrregistration.StandingDeployment, error) {
+	var deployment vrregistration.StandingDeployment
+	if _, err := os.Stat(filepath.Join(v.home, "checkpoint-start.json")); errors.Is(err, os.ErrNotExist) {
+		return public.StandingDeployment(ctx)
+	} else if err != nil {
+		return deployment, err
+	}
+	if shardRPC == "" {
+		shardRPC = v.cfg.ShardRPC
+	}
+	if validateCheckpointDutyURL(shardRPC) != nil || validateCheckpointDutyURL(v.cfg.LocalRPC) != nil {
+		return deployment, fmt.Errorf("%w: checkpoint enrollment needs loopback shard and execution RPCs", ErrValidator)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	status, err := fetchShardNodeStatus(ctx, shardRPC)
+	if err != nil {
+		return deployment, err
+	}
+	tip := status.CertifiedTip
+	if status.StartedFrom != archivewiring.StartedFromCertifiedBase || status.FollowOnly || !status.CertifiedTipVerified ||
+		status.CurrentRootEpoch == 0 || status.UTBEpoch != status.CurrentRootEpoch || tip == nil {
+		return deployment, fmt.Errorf("%w: checkpoint enrollment needs a verified certified tip", ErrValidator)
+	}
+	hash, err := hexutil.Decode(tip.Hash)
+	if err != nil || len(hash) != common.HashLength || common.BytesToHash(hash) == (common.Hash{}) {
+		return deployment, fmt.Errorf("%w: checkpoint enrollment has an invalid certified tip hash", ErrValidator)
+	}
+	execution, err := dialBounded(ctx, v.cfg.LocalRPC)
+	if err != nil {
+		return deployment, err
+	}
+	defer execution.Close()
+	registry := vrclient.New(execution, public.Registry)
+	registry.BlockHash, registry.Canonical = common.BytesToHash(hash).Hex(), true
+	return registry.StandingDeployment(ctx)
+}
 
 // transportSigner is a node's libp2p authentication key as the standing statement needs it: its compressed public key and a signer.
 func transportSigner(kc *KeyConf) ([]byte, func(vrword.Word) ([]byte, error), error) {

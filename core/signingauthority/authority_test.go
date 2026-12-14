@@ -447,9 +447,13 @@ func TestAuthorityOffersNoGenericSigningOrKeyImport(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{
 		"AdvanceEpoch", "AdvanceWithProof", "Authenticate", "Close", "CompleteEnrollment", "Enrollment", "MarkUntrusted", "Release", "ReplaceSession",
-		"PosPolicyStatus", "ProvisionFence", "ProvisionPosSource", "VerifyPosPolicy", "ReloadRegistrationAuthorizations", "Reserve", "RetainResponse", "Sign", "SignDelegationPossession", "SignElectionPoP", "SignHandoffPoP", "SignPosPoP", "SetPosPolicy", "SignRegistration", "SignStanding", "ReloadStandingAuthorizations", "StandingReady", "SigningPublicKey", "Status",
+		"PosPolicyStatus", "ProvisionFence", "ProvisionPosSource", "VerifyPosPolicy", "ReloadRegistrationAuthorizations", "Reserve", "RestoreStatus", "RetainResponse", "Sign", "SignDelegationPossession", "SignElectionPoP", "SignHandoffPoP", "SignPosPoP", "SetPosPolicy", "SignRegistration", "SignStanding", "ReloadStandingAuthorizations", "StandingReady", "SigningPublicKey", "Status",
 	}, methods,
 		"this authority admits structured requests only: no generic signing, key import, key export or journal load")
+	restore, ok := at.MethodByName("RestoreStatus")
+	require.True(t, ok)
+	require.Equal(t, reflect.TypeFor[func(*Authority, Session) (Status, error)](), restore.Type,
+		"session status takes only the live session and returns status metadata")
 
 	// Sign takes no bytes. It signs the request this authority reserved and owns, so the method name
 	// is not a way back to caller-supplied signing; the signature below is what makes that checkable.

@@ -27,7 +27,11 @@ var keySigningStore = []byte("signing-store")
 // separate database. NewBoltStorage can still create an offline import and
 // always opens the signing database of an existing split store.
 func OpenRootBoltStorage(path string) (BoltDB, error) {
-	db, err := NewBoltStorage(path)
+	return openRootBoltStorage(path, nil)
+}
+
+func openRootBoltStorage(path string, retainedSigningID []byte) (BoltDB, error) {
+	db, err := newBoltStorage(path, retainedSigningID)
 	if err != nil {
 		return BoltDB{}, err
 	}
@@ -46,12 +50,15 @@ func OpenRootBoltStorage(path string) (BoltDB, error) {
 // databases always commit with sync enabled.
 type RootDurability struct {
 	BatchSigningWrites bool
+	// RetainedSigningID requires the original store bound to this signer.
+	// Its files must already exist and the signing binding must be complete.
+	RetainedSigningID []byte
 }
 
 // OpenRootBoltStorageWithDurability opens a production writer with a
 // discardable chain database and its separate signing and boundary stores.
 func OpenRootBoltStorageWithDurability(path string, durability RootDurability) (BoltDB, error) {
-	db, err := OpenRootBoltStorage(path)
+	db, err := openRootBoltStorage(path, durability.RetainedSigningID)
 	if err != nil {
 		return BoltDB{}, err
 	}
@@ -95,6 +102,59 @@ func checkUnboundSigningFile(path string) error {
 		return errors.New("root database has no binding to the existing signing database")
 	}
 	return nil
+}
+
+func openExistingDatabase(path string, flags int, mode os.FileMode) (*os.File, error) {
+	f, err := os.OpenFile(path, flags&^os.O_CREATE, mode)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && (!info.Mode().IsRegular() || info.Size() == 0) {
+		err = errors.New("retained database must be an existing nonempty regular file")
+	}
+	if err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
+
+func (db BoltDB) requireRetainedSigningID(version uint64, expected []byte) error {
+	if version&splitSigningVersionBit == 0 {
+		return errors.New("retained root store has no bound signing database")
+	}
+	return db.db.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("retained root store has no metadata bucket")
+		}
+		marker := meta.Get(keySigningStore)
+		if len(marker) != 33 || marker[0] != signingMigrationDone || !bytes.Equal(marker[1:], expected) {
+			return errors.New("retained root store does not have the original completed signing-store binding")
+		}
+		return nil
+	})
+}
+
+// OpenRetainedSigningReadOnly inspects the authoritative files without opening
+// the disposable chain replica or repairing any interrupted writer transition.
+func OpenRetainedSigningReadOnly(path string, id []byte) (BoltDB, error) {
+	const wait = 3 * time.Second
+	db, version, err := openBoltMainReadOnly(path, wait)
+	if err != nil {
+		return BoltDB{}, err
+	}
+	if err := db.requireRetainedSigningID(version, id); err != nil {
+		return BoltDB{}, errors.Join(err, db.Close())
+	}
+	db.signing, err = bbolt.Open(signingPath(path), 0600, &bbolt.Options{ReadOnly: true, Timeout: wait, OpenFile: openExistingDatabase})
+	if err != nil {
+		return BoltDB{}, errors.Join(err, db.Close())
+	}
+	if err := db.signing.View(func(tx *bbolt.Tx) error { return checkSigningBinding(tx, id) }); err != nil {
+		return BoltDB{}, errors.Join(err, db.Close())
+	}
+	return db, nil
 }
 
 func (db *BoltDB) openSigning(version uint64, readOnly bool, wait time.Duration) error {
@@ -248,7 +308,7 @@ func (db *BoltDB) openBoundSigning(id []byte, readOnly bool, wait time.Duration)
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("root signing database: %w", err)
 	}
-	signing, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: readOnly, Timeout: wait})
+	signing, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: readOnly, Timeout: wait, OpenFile: openExistingDatabase})
 	if err != nil {
 		return err
 	}

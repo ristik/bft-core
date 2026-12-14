@@ -347,6 +347,8 @@ type shardNodeRunFlags struct {
 	RestoreTipTR         string
 	RestoreTrustBodyID   string
 	CertifiedBase        bool
+	CheckpointDutyRPC    string
+	CheckpointVoter      bool // a completed certified base, admitted by the validator supervisor with an independent signer
 	RestorePinPolicy     checkpointFetchPolicy
 
 	RequireCertifiedBlockIntervalV1 bool
@@ -417,9 +419,13 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 		cmd.Flags().StringVar(&flags.RestoreTipTR, "tip-tr", "", "canonical CBOR file containing that UC's technical record")
 		cmd.Flags().StringVar(&flags.RestoreTrustBodyID, "trust-body-id", "", "0x-prefixed BodyID of the pinned current trust base")
 		cmd.Flags().BoolVar(&flags.CertifiedBase, "certified-base", false, "start at the pinned block instead of replaying from genesis: the execution client must "+
-			"hold the imported state of exactly that block as its head and finality. The node then has no history below the block, and it only follows: it never votes, also after a restart")
+			"hold the imported state of exactly that block as its head and finality. The node has no history below the block and follows by default")
 		flags.RestorePinPolicy.addPinFlags(cmd)
 	}
+
+	cmd.Flags().BoolVar(&flags.CheckpointVoter, "checkpoint-voter", false,
+		"resume a completed certified base with a signing authority after the validator readiness check")
+	cmd.Flags().StringVar(&flags.CheckpointDutyRPC, "checkpoint-duty-rpc", "", "loopback validator supervisor serving the live checkpoint authority admission")
 
 	flags.addKeyConfFlags(cmd, false)
 	flags.addTrustBaseFlags(cmd)
@@ -777,6 +783,18 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	// How certification requests are signed is decided once, here, before anything is built: with the
 	// key configuration's signing key as before, or through a signing authority when one is configured
 	// (#105). In the second case no local signer is kept or passed to the round.
+	var checkCheckpointDuty func(context.Context) (checkpointDutyReport, error)
+	var checkpointConf atomic.Pointer[types.PartitionDescriptionRecord]
+	var checkpointConfByRoot sync.Map // activated root epoch to its verified shard configuration
+	if flags.CheckpointVoter {
+		if err := validateCheckpointDutyURL(flags.CheckpointDutyRPC); err != nil {
+			return err
+		}
+	}
+	if flags.CheckpointVoter && (!flags.Q3Lane || !flags.TrustHistoryProfile2 || flags.ExecutionJournal == "" ||
+		flags.Restore || flags.UTBGenesisFile == "" || flags.SigningAuthoritySocket == "" || flags.SigningAuthorityCredential == "") {
+		return errors.New("checkpoint voting needs a completed certified-base journal, Q3 with pinned UTB, and signing authority credentials")
+	}
 	withoutSigner, err := certifiedBaseWithoutSigner(flags, restoreCheckpoint)
 	if err != nil {
 		return err
@@ -1160,12 +1178,15 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return fmt.Errorf("deriving the shard peers: %w", err)
 	}
+	checkpointConf.Store(shardConf)
+	checkpointConfByRoot.Store(trustBases[0].GetEpoch(), shardConf)
 	// the published role: active only once the activation naming this node has completed; revoked at once by an assignment without it
 	var runtimeEpoch func() uint64
 	if q3rt != nil {
 		runtimeEpoch = q3rt.ActiveEpoch
 	}
 	role := newShardRole(trustBases[0].GetEpoch(), activePeers.Member(), runtimeEpoch)
+	role.checkpointHeld = flags.CheckpointVoter
 	follower.setRole(role.active)
 	role.subscribe(follower.changed)
 	// prewarmed member channels (phase 2): the shard peers of the installed and the staged assignment are kept connected; once the role is
@@ -1300,15 +1321,18 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		} else if err := journalStore.CheckArchiveRestoreComplete(); err != nil {
 			return err
 		}
-		// Before the persisted activations are replayed and before Run: a journal that starts at a certified base only follows.
-		followOnly, err := followCertifiedBase(journalStore, q3rt != nil, role, signing, node, flags.observe.Logger())
+		// Check the journal's startup provenance before replaying activations or enabling the node.
+		certifiedBase, err := followCertifiedBase(journalStore, q3rt != nil, flags.CheckpointVoter, role, signing, node, flags.observe.Logger())
 		if err != nil {
 			return err
 		}
-		if withoutSigner && !followOnly {
+		if certifiedBase {
+			node.Health().SetCertifiedBase()
+		}
+		if withoutSigner && !certifiedBase {
 			return errors.New("the execution journal has no certified base for the signerless follower")
 		}
-		if !followOnly {
+		if !certifiedBase {
 			qualify = func(ctx context.Context) {
 				publishShardReplayed(ctx, flags.SigningAuthoritySocket, shardReplayedOf(shardConf, confHash, peer.ID().String(), flags.ExecutionJournal),
 					func() bool { return node.Health().Snapshot().ExecutionRecovery == "ready" }, journalStore.CheckArchiveRestoreComplete, time.Second, flags.observe.Logger())
@@ -1352,7 +1376,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if e != nil {
 				return fmt.Errorf("opening archive: %w", e)
 			}
-			if followOnly {
+			if certifiedBase {
 				if e = archiveLocal.MarkPartialHistory(); e != nil { // at every start, before anything else is written to it, whichever directory the command names
 					return fmt.Errorf("marking the archive %s as one without the full history: %w", flags.ArchiveStore, e)
 				}
@@ -1391,7 +1415,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			archiveServer.SetDefaultRepresentation(func(q archive.Request) ([32]byte, bool) {
 				return journalStore.ArchiveDigestOf(ctx, journalCtx, limits, q.BlockHash)
 			})
-			if followOnly {
+			if certifiedBase {
 				serving := &archivewiring.BaseServing{Journal: journalStore, Context: journalCtx,
 					Ended:    func(epoch uint64) bool { _, err := q3rt.History().ForEpoch(epoch + 1); return err == nil },
 					Ordinary: func(epoch, round uint64) error { return q3rt.History().Ordinary(epoch, round) }}
@@ -1639,6 +1663,15 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					if err := installVerifiedAssignment(node, activePeers, view, step); err != nil {
 						return err
 					}
+					if certifiedBase {
+						conf, changed, err := assignmentbundle.AssignmentConf(view)
+						if err != nil {
+							return err
+						}
+						if changed {
+							checkpointConf.Store(conf)
+						}
+					}
 					role.assignmentInstalled(activePeers.Member())
 					warm.shard(ctx, append(activePeers.Peers(), activePeers.StagedPeers()...)) // the install clears the staged set
 					return nil
@@ -1654,13 +1687,16 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				Begin:                q3Trust.BeginQ3,
 				Activate:             q3Trust.ActivateQ3,
 				Log: func(epoch uint64) {
+					if certifiedBase {
+						checkpointConfByRoot.Store(epoch, checkpointConf.Load())
+					}
 					flags.observe.Logger().Info("handoff activated", "rootEpoch", epoch, "q3", true, monitoring.Event(monitoring.EvShardHandoffActive))
 					if tb, tbErr := q3Trust.Verified().GetByEpoch(ctx, epoch); tbErr == nil {
 						follower.addRoots(tb)
 					}
 					// the activation is complete: publish its role (it opens only once the runtime has completed the epoch too)
 					role.activationCompleted(epoch, activePeers.Member())
-					if followOnly && activePeers.Member() {
+					if signing.followOnly && activePeers.Member() {
 						flags.observe.Logger().Warn("the shard configuration names this node as a validator, but it started from a certified base and does not vote: "+
 							"the shard is one vote short until the node is restored by a replay", "rootEpoch", epoch)
 					}
@@ -2058,6 +2094,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				authority = &archivewiring.AuthorityReport{Reachable: statusErr == nil, Error: errorString(statusErr)}
 				if statusErr == nil {
 					authority.RootEpoch, authority.ShardEpoch, authority.ReservedRound = status.RootEpoch, status.ShardEpoch, status.ReservedRound
+					authority.Generation = status.Generation
+					authority.SessionIssued = status.SessionIssued && !status.Faulted && !status.KeyLost && !status.Retired
 				}
 			}
 			replicas := archiveReplicas
@@ -2069,7 +2107,48 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			status, statusErr := archivewiring.ReadOperatorStatus(statusCtx, journalStore, journalCtx, limits,
 				archiveLocal, archiveSubject, replicas, rootEpoch, activated, progress, authority)
 			status.Policy = policyReport
+			status.FollowOnly = signing.followOnly
+			if tip := status.CertifiedTip; tip != nil && !status.CertifiedTipVerified {
+				uc, tr := node.HeldPair()
+				status.CertifiedTipVerified = uc != nil && uc.InputRecord != nil && tr != nil &&
+					tr.HashMatches(uc.TRHash) == nil && uc.GetRootEpoch() <= rootEpoch &&
+					fmt.Sprintf("0x%x", uc.InputRecord.BlockHash) == tip.Hash &&
+					fmt.Sprintf("0x%x", uc.InputRecord.Hash) == tip.StateRoot
+				if status.CertifiedTipVerified {
+					tip.RootEpoch = uc.GetRootEpoch()
+					inputEpoch := uc.InputRecord.Epoch
+					tip.InputShardEpoch = &inputEpoch
+				}
+			}
+			if utbEntries != nil {
+				status.UTBEpoch = utbEntries.Tip().Epoch
+			}
 			return status, statusErr
+		}
+		if flags.CheckpointVoter {
+			// Run the recovery worker while the role is held. The journal may have durably admitted
+			// a certificate before the execution client's finality caught up on the previous start.
+			checkCheckpointDuty = func(ctx context.Context) (checkpointDutyReport, error) {
+				report, err := readCheckpointDuty(ctx, flags.CheckpointDutyRPC, bindingSource.binding, q3rt.ActiveEpoch)
+				if err != nil || !role.checkpointStartPending() {
+					return report, err
+				}
+				status, err := readOperatorStatus(ctx)
+				if err != nil {
+					return report, err
+				}
+				hash, height, err := committedAnchor(ctx, executor)
+				if err != nil {
+					return report, err
+				}
+				if err := checkCheckpointVoterHead(status, bindingSource.binding(), hash, height); err != nil {
+					return report, err
+				}
+				if status.CurrentRootEpoch != report.RootEpoch || !role.admitCheckpointStart(report.RootEpoch) {
+					return report, errCheckpointDuty
+				}
+				return report, nil
+			}
 		}
 	}
 
@@ -2140,16 +2219,52 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		g.Go(func() error { qualify(gctx); return nil })
 	}
 	var laneEndpoints []func(*http.ServeMux)
+	if node.Health().Snapshot().CertifiedBase {
+		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
+			mux.HandleFunc("POST /api/v1/q3/bundle", installedCheckpointBundle(q3rt))
+			mux.HandleFunc("POST /api/v1/checkpoint-installed-trust", checkpointInstalledTrust(q3rt.ActiveEpoch, q3Trust.Verified().GetByEpoch))
+			mux.HandleFunc("POST /api/v1/q3/shard-conf", checkpointShardConfiguration(checkpointConf.Load, bindingSource.binding))
+			mux.HandleFunc("POST /api/v1/checkpoint-installed-conf", checkpointInstalledConfiguration(q3rt.ActiveEpoch,
+				func(epoch uint64) *types.PartitionDescriptionRecord {
+					value, _ := checkpointConfByRoot.Load(epoch)
+					conf, _ := value.(*types.PartitionDescriptionRecord)
+					return conf
+				}, node.ShardConfForEpoch))
+		})
+	}
+	if checkCheckpointDuty != nil {
+		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /api/v1/checkpoint-duty", func(w http.ResponseWriter, r *http.Request) {
+				if !localOperatorRequest(w, r) {
+					return
+				}
+				report, err := checkCheckpointDuty(r.Context())
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(report)
+			})
+		})
+	}
 	laneEndpoints = append(laneEndpoints, vrStagedEndpoint{stage: activePeers.StageGeneration}.register) // the paired root's staged VR successor (VT-09b)
 	if q3rt != nil {
-		laneEndpoints = append(laneEndpoints, (&shardQ3Staging{cfg: q3rt.ProtocolConfig, self: peer.ID().String(), followOnly: signing.followOnly, onStaged: activePeers.Stage, tip: func() (uint64, uint64, [32]byte, error) {
+		stage := &shardQ3Staging{cfg: q3rt.ProtocolConfig, self: peer.ID().String(), followOnly: signing.followOnly, onStaged: activePeers.Stage, tip: func() (uint64, uint64, [32]byte, error) {
 			h := q3rt.History()
 			if h == nil {
 				return 0, 0, [32]byte{}, ErrQ3StageChain
 			}
 			t := h.Tip()
 			return t.Epoch(), t.Version(), t.BodyID(), nil
-		}}).register)
+		}}
+		if checkCheckpointDuty != nil {
+			stage.checkDuty = func() error {
+				_, err := checkCheckpointDuty(gctx)
+				return err
+			}
+		}
+		laneEndpoints = append(laneEndpoints, stage.register)
 	}
 	g.Go(func() error { return serveShardNodeRPC(gctx, flags, node, readOperatorStatus, laneEndpoints...) })
 	if handoffFollower != nil {
