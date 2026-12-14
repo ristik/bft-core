@@ -47,7 +47,7 @@ class LaneTests(unittest.TestCase):
                         URETH_BIN=str(self.root / 'bin/ureth'), UTB_VERIFIER=str(self.root / 'bin/utb'),
                         NB2_URETH_SOURCE=str(self.root / 'ureth'), NB2_LANE_SLOT='0',
                         NB2_STOP_GRACE_SECONDS='2', CHILD_PID=str(self.root / 'child-pid'), NB2_SEAL_SPACING='0')
-        for name in ('run.sh', 'drive.sh', 'shutdown.sh', 'driver.ts', 'receipt.ts', 'seal_spacing.py'):
+        for name in ('run.sh', 'drive.sh', 'shutdown.sh', 'driver.ts', 'offer.ts', 'receipt.ts', 'seal_spacing.py'):
             shutil.copy(SCRIPTS / name, self.root / 'scripts/nb2-t7')
         # the lane reads whether MongoDB is gone through the docker guard (bft-core#1623), so the fixture runs the real module against the
         # stubbed docker below, as the checkout would

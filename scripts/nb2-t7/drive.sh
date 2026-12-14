@@ -49,7 +49,7 @@ else
   CAST_UNSAFE_PASSWORD=$(<"$scratch/password") cast wallet import sender --keystore-dir "$scratch" --mnemonic "$scratch/mnemonic" >/dev/null
 fi
 printf '%s\n' '{"type":"module"}' >"$scratch/package.json"
-cp "$here/driver.ts" "$here/receipt.ts" "$scratch/"
+cp "$here/"{driver,offer,receipt}.ts "$scratch/"
 sed -n 's/^const testKeyHex = "\([0-9a-f]*\)"$/\1/p' scripts/evmtx/main.go >"$scratch/send-key"
 test -s "$scratch/send-key"
 ln -s "$NB2_PLUGIN/packages/native-bridge-plugin/lib" "$scratch/sdk"
