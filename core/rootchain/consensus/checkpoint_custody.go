@@ -977,6 +977,43 @@ func (x *ConsensusManager) noteOwnQC(qc *drctypes.QuorumCert) {
 	x.judgeVote(qc.VoteInfo, qc.LedgerCommitInfo)
 }
 
+// noteOwnState judges the vote of this root's key that each certificate of a verified recovery state carries: the committed head's own, the
+// one its block carries and its commit certificate, and each pending block's. A recovery jump installs these without processing them as live
+// certificates, so without this a copy of a custody home that jumps over the rounds its original signed after the copy never sees those
+// votes, votes itself, and from then on judges nothing at or below its own new mark: which instance yields is left to which one the network
+// stops feeding first (cp-twin, 12-14).
+func (x *ConsensusManager) noteOwnState(rsp *abdrc.StateMsg) {
+	if x.voting == nil || rsp == nil {
+		return
+	}
+	if h := rsp.CommittedHead; h != nil {
+		if h.Block != nil {
+			x.noteOwnCarriedQC(h.Block.Qc)
+		}
+		x.noteOwnCarriedQC(h.Qc)
+		x.noteOwnCarriedQC(h.CommitQc)
+	}
+	for _, b := range rsp.Pending {
+		if b != nil {
+			x.noteOwnCarriedQC(b.Qc)
+		}
+	}
+}
+
+// noteOwnCarriedQC judges a verified certificate that a recovery state or a reconstruction carried, possibly of an epoch before the one
+// installed. An epoch before the journal's admission is not judged: the key signed there in its previous home, whose marks the transfer
+// carried only for its own epoch.
+func (x *ConsensusManager) noteOwnCarriedQC(qc *drctypes.QuorumCert) {
+	if x.voting == nil || qc == nil || qc.VoteInfo == nil {
+		return
+	}
+	h, err := x.voting.journal.Header()
+	if err != nil || qc.VoteInfo.Epoch < h.AdmittedEpoch {
+		return
+	}
+	x.noteOwnQC(qc)
+}
+
 // noteOwnProposal judges a verified proposal by this root's key against the journal's proposal reservation: a slot above it, or another block
 // at it, was signed by another instance of the key.
 func (x *ConsensusManager) noteOwnProposal(p *abdrc.ProposalMsg) {

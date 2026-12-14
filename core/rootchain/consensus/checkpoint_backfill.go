@@ -518,6 +518,11 @@ func (x *ConsensusManager) stageFromSource(ctx context.Context, source SuffixSou
 		if err != nil {
 			return err
 		}
+		// the certificates of the passed-over rounds verified: this key's votes among them are judged as a live certificate's are, before the
+		// range is staged and so before the duties it completes can open the voting gate
+		for _, o := range set.Inputs {
+			x.noteOwnCarriedQC(o.QC)
+		}
 		// The range may only be staged up to the position this root has committed: it is named for the head an install carries, and the worker
 		// runs beside that install, so a head this root has not reached (yet, or at all) would stage rounds above its own position. The next
 		// install - or the next attempt - names the range again.

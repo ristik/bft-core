@@ -2537,6 +2537,9 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err := verifyErr; err != nil {
 		return fmt.Errorf("recovery response verification failed: %w", err)
 	}
+	// every certificate of the verified state is judged before anything is installed or signed: a jump carries this root over rounds whose
+	// certificates it never processes live, and they are where a copy of its custody home sees the votes its original made after the copy
+	x.noteOwnState(rsp)
 	if err := x.blockStore().CheckRecoveryHead(rsp.CommittedHead); err != nil {
 		return fmt.Errorf("recovery head: %w", err)
 	}
