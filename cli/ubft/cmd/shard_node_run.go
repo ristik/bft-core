@@ -1186,6 +1186,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		runtimeEpoch = q3rt.ActiveEpoch
 	}
 	role := newShardRole(trustBases[0].GetEpoch(), activePeers.Member(), runtimeEpoch)
+	role.checkpointHeld = flags.CheckpointVoter
 	follower.setRole(role.active)
 	role.subscribe(follower.changed)
 	// prewarmed member channels (phase 2): the shard peers of the installed and the staged assignment are kept connected; once the role is
@@ -1327,11 +1328,6 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		}
 		if certifiedBase {
 			node.Health().SetCertifiedBase()
-		}
-		if flags.CheckpointVoter {
-			checkCheckpointDuty = func(ctx context.Context) (checkpointDutyReport, error) {
-				return readCheckpointDuty(ctx, flags.CheckpointDutyRPC, bindingSource.binding, q3rt.ActiveEpoch)
-			}
 		}
 		if withoutSigner && !certifiedBase {
 			return errors.New("the execution journal has no certified base for the signerless follower")
@@ -2130,16 +2126,28 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			return status, statusErr
 		}
 		if flags.CheckpointVoter {
-			status, err := readOperatorStatus(ctx)
-			if err != nil {
-				return fmt.Errorf("checking the certified-base voting state: %w", err)
-			}
-			hash, height, err := committedAnchor(ctx, executor)
-			if err != nil {
-				return fmt.Errorf("checking checkpoint voting execution finality: %w", err)
-			}
-			if err := checkCheckpointVoterHead(status, bindingSource.binding(), hash, height); err != nil {
-				return err
+			// Run the recovery worker while the role is held. The journal may have durably admitted
+			// a certificate before the execution client's finality caught up on the previous start.
+			checkCheckpointDuty = func(ctx context.Context) (checkpointDutyReport, error) {
+				report, err := readCheckpointDuty(ctx, flags.CheckpointDutyRPC, bindingSource.binding, q3rt.ActiveEpoch)
+				if err != nil || !role.checkpointStartPending() {
+					return report, err
+				}
+				status, err := readOperatorStatus(ctx)
+				if err != nil {
+					return report, err
+				}
+				hash, height, err := committedAnchor(ctx, executor)
+				if err != nil {
+					return report, err
+				}
+				if err := checkCheckpointVoterHead(status, bindingSource.binding(), hash, height); err != nil {
+					return report, err
+				}
+				if status.CurrentRootEpoch != report.RootEpoch || !role.admitCheckpointStart(report.RootEpoch) {
+					return report, errCheckpointDuty
+				}
+				return report, nil
 			}
 		}
 	}
