@@ -68,7 +68,7 @@ exporter namespace). The alert pack watches both.
 | `unicity_evm_unfinalized_blocks` | gauge | | head minus finalized |
 | `unicity_evm_head_stuck_seconds` | gauge | | seconds the head has not advanced (seen at scrapes) |
 | `unicity_evm_unreachable` | gauge | | 1 when the execution client's head could not be read |
-| `unicity_archive_unverified_replicas` | gauge | | current archive replicas lacking a verified publication read-back since startup or whose latest attempt failed. Zero before there is certified history to publish. The frontier verifies coverage independently. |
+| `unicity_archive_unverified_replicas` | gauge | | current archive replicas lacking a verified publication read-back since startup or whose latest attempt failed. Zero without an installed shard seat or before there is certified history to publish. The frontier verifies coverage independently. |
 | `unicity_archive_put_attempts_total` | counter | | outbound archive record and bundle PUT frame write attempts. This stays at zero on a shard follower that starts and remains without an installed validator seat. |
 | `unicity_shard_journal_headroom_ratio` | gauge | `resource` | fraction remaining against the committed execution journal's logical limit for `candidates`, `observations` or `bytes` (encoded keys and values). Zero at capacity, NaN on a read error. |
 

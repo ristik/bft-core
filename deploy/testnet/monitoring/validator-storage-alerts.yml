@@ -46,7 +46,7 @@ groups:
           severity: warning
         annotations:
           summary: 'Some archive replicas lack a verified publication read-back.'
-          description: 'Validator {{ $labels.validator }} reports an unverified archive replica count of {{ $value }}.'
+          description: 'Seated validator {{ $labels.validator }} reports an unverified archive replica count of {{ $value }}.'
           runbook: docs/operations/monitoring/runbooks.md#unicityarchivereplicasunverified
       - alert: UnicityShardJournalLowHeadroom
         expr: unicity_shard_journal_headroom_ratio <= 0.25

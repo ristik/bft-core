@@ -794,7 +794,9 @@ tests:
       - series: 'unicity_root_observation_backlog_age_seconds{job="root",instance="a",validator="1"}'
         values: '300x12 360x9'
       - series: 'unicity_archive_unverified_replicas{job="shard",instance="b",validator="2"}'
-        values: '0x12 1x21'
+        values: '0x12 1x21 0x7'
+      - series: 'unicity_archive_unverified_replicas{job="shard",instance="c",validator="3"}'
+        values: '0x41'
     alert_rule_test:
       - eval_time: 3m
         alertname: UnicityRootObservationBacklog
@@ -830,8 +832,11 @@ tests:
               validator: '2'
             exp_annotations:
               summary: 'Some archive replicas lack a verified publication read-back.'
-              description: 'Validator 2 reports an unverified archive replica count of 1.'
+              description: 'Seated validator 2 reports an unverified archive replica count of 1.'
               runbook: docs/operations/monitoring/runbooks.md#unicityarchivereplicasunverified
+      - eval_time: 9m
+        alertname: UnicityArchiveReplicasUnverified
+        exp_alerts: []
   - interval: 15s
     input_series:
       - series: 'unicity_root_evidence_journal_bytes{job="root",instance="a",validator="1"}'

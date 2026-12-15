@@ -2068,8 +2068,13 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				return e
 			}
 			monitoring.New(flags.observe.PrometheusRegisterer()).GaugeFunc("unicity_archive_unverified_replicas",
-				"Configured replicas with no verified publication read-back since startup or a failed latest publication attempt.",
-				func() float64 { return float64(publisher.UnverifiedReplicas()) })
+				"Configured replicas with no verified publication read-back since startup or a failed latest publication attempt. Zero without an installed shard seat.",
+				func() float64 {
+					if !activePeers.Member() {
+						return 0
+					}
+					return float64(publisher.UnverifiedReplicas())
+				})
 			archiveCtx, cancelArchive := context.WithCancel(ctx)
 			archiveDone := make(chan struct{})
 			go func() { defer close(archiveDone); _ = publisher.Run(archiveCtx) }()
