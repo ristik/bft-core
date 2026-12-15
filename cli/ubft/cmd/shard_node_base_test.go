@@ -288,10 +288,27 @@ func TestCertifiedBaseUsesItsSeedForRequiredActivations(t *testing.T) {
 	require.NoError(t, err)
 	c.Seed = &baseActivations{bundles: [][]byte{raw}}
 	require.NoError(t, checkCertifiedBasePin(t.Context(), c))
+	history, err := archivewiring.NewPinHistory(c.Genesis, c.Protocol, c.Shard, c.Limits)
+	require.NoError(t, err)
+	install := &inactiveBaseRuntime{Q3Activator: history}
+	follower := &q3shard.Q3Follower{AnchorEpoch: c.Genesis.GetEpoch(), Runtime: install}
+	require.NoError(t, c.Seed.catchUp(t.Context(), follower, c.UC.GetRootEpoch()))
+	require.EqualValues(t, 2, install.ActiveEpoch())
 	c.Seed = &baseActivations{}
 	require.ErrorContains(t, checkCertifiedBasePin(t.Context(), c), "checkpoint seed is missing activation for epoch 2")
 	c.Seed = &baseActivations{bundles: [][]byte{{1}}}
 	require.ErrorContains(t, checkCertifiedBasePin(t.Context(), c), "decoding checkpoint seed activation for epoch 2")
+}
+
+// An empty install journal has no active runtime epoch yet, even though its
+// genesis history already anchors the first successor.
+type inactiveBaseRuntime struct{ q3shard.Q3Activator }
+
+func (r *inactiveBaseRuntime) ActiveEpoch() uint64 {
+	if epoch := r.Q3Activator.ActiveEpoch(); epoch > 1 {
+		return epoch
+	}
+	return 0
 }
 
 func TestDirectCertifiedBaseChecksConfirmationForVerifiedEpochTwoEntry(t *testing.T) {

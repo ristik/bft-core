@@ -90,11 +90,11 @@ func (s *baseActivations) catchUp(ctx context.Context, f *q3shard.Q3Follower, ta
 		defer cancel()
 		return f.CatchUpWithRetry(ctx, target)
 	}
-	for f.Runtime.ActiveEpoch() < target {
+	// An empty durable runtime reports zero before its first activation.
+	for epoch := max(f.AnchorEpoch, f.Runtime.ActiveEpoch()) + 1; epoch <= target; epoch++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		epoch := f.Runtime.ActiveEpoch() + 1
 		if epoch < 2 || epoch-2 >= uint64(len(s.bundles)) {
 			return fmt.Errorf("checkpoint seed is missing activation for epoch %d", epoch)
 		}
