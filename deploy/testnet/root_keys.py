@@ -18,11 +18,12 @@ import json
 from pathlib import Path
 import re
 
-from evm_keys import keccak256
+from evm_keys import keccak256, public_point
 
 FORMAT = 'unicity-retired-root-keys/1'
 HISTORY_FORMAT = 'unicity-utb-root-keys/1'   # `ubft trust-base utb-verify --keys-out`
 FILE = 'retired-root-keys.json'   # under the generation's network/ directory
+PUBLIC_WEB_ROOT = Path('/var/www')
 
 
 class RetiredKeyError(Exception):
@@ -44,6 +45,68 @@ def key_hash(key):
 def node_info_key(path):
     """The signing key a root node's node-info.json names."""
     return json.loads(Path(path).read_text())['sigKey']
+
+
+def home_signing_key(home):
+    """Derive the public key from the actual key file before trusting node-info."""
+    try:
+        data = json.loads((home / 'keys.json').read_text())
+        key = data['sigKey']
+        secret = key['privateKey'].removeprefix('0x')
+        if key['algorithm'] != 'secp256k1' or not re.fullmatch(r'[0-9a-fA-F]{64}', secret):
+            raise ValueError
+        x, y = public_point(int(secret, 16))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise RetiredKeyError(f'{home / "keys.json"}: malformed root signing key') from None
+    pub = bytes([2 + (y & 1)]) + x.to_bytes(32, 'big')
+    try:
+        advertised = key_bytes(node_info_key(home / 'node-info.json'))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise RetiredKeyError(f'{home / "node-info.json"}: malformed root signing public key') from None
+    if pub != advertised:
+        raise RetiredKeyError(f'{home}: root signing key does not match node-info')
+    return pub
+
+
+def public_generation_hashes(directories, is_public):
+    """Collect public genesis, retained and later trust-base keys on this host."""
+    protected = set()
+    for path in directories:
+        try:
+            generations = list(path.iterdir())
+        except FileNotFoundError:
+            continue
+        for gen in generations:
+            if not is_public(gen.name) or not gen.is_dir():
+                continue
+            try:
+                try:
+                    protected.update(generation_hashes(gen / 'manifest.json', gen / 'network'))
+                except PermissionError:
+                    # The live generation is mode 0700. Its local web release
+                    # provides the same public metadata to unprivileged runs.
+                    release = PUBLIC_WEB_ROOT / f'pos-staging-{gen.name}' / 'release'
+                    protected.update(generation_hashes(release / 'manifest.json', release, expected=gen.name))
+            except (OSError, ValueError, TypeError, KeyError, RetiredKeyError) as error:
+                raise RetiredKeyError(f'public root key inventory for {gen}: {error}') from error
+    return protected
+
+
+def generation_hashes(manifest, network, *, expected=None):
+    data = json.loads(manifest.read_text())
+    if expected is not None and data.get('generation') != expected:
+        raise RetiredKeyError(f'{manifest} belongs to a different generation')
+    protected = {key_hash(e['key']) for e in data.get('root_signing_keys', ())}
+    retired = network / FILE
+    if retired.is_file():
+        protected.update(read_list(retired))
+    # The trust base also covers packages made before the manifest listed keys.
+    for trust in [network / 'trust-base.json', *sorted((network / 'handoff').glob('trust-base-epoch*.json'))]:
+        nodes = json.loads(trust.read_text())['rootNodes']
+        if not nodes:
+            raise RetiredKeyError(f'{trust} names no root keys')
+        protected.update(key_hash(e['sigKey']) for e in nodes)
+    return protected
 
 
 def manifest_entries(node_ids, keys):

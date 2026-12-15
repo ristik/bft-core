@@ -4,18 +4,25 @@ The allowlist is security-relevant: a ubft built with a generation in the list m
 binary must permit none and a testnet package binary must permit exactly the generation it was built for. These tests cover the
 build side (`build-images.py`) and the generation side (`generate.py`) without building anything.
 """
+import contextlib
 import hashlib
+import io
 import importlib.util
+import json
+import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import generate  # noqa: E402
+from evm_keys import public_point  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location('build_images', HERE / 'build-images.py')
 build_images = importlib.util.module_from_spec(_spec)
@@ -108,6 +115,162 @@ class GenerationSide(unittest.TestCase):
             binary.chmod(0o755)
             self.assertEqual(generate.build_checkpoint_voting_generations(binary), [ONE])
 
+
+
+class GenerationKeyIsolation(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.scratch = pathlib.Path(scratch.name).resolve()
+        self.inventory = self.scratch / 'generations'
+        self.inventory.mkdir()
+        self.keys = self.scratch / 'keys'
+        self.gen = self.inventory / 'tn-private'
+        self.pre = self.scratch / 'tn-pin'
+        self.calls = []
+        self.allow_signing = False
+
+    @staticmethod
+    def public_key(n):
+        x, y = public_point(n)
+        return (bytes([2 + (y & 1)]) + x.to_bytes(32, 'big')).hex()
+
+    def write_home(self, home, n, info=None):
+        home.mkdir(parents=True, exist_ok=True)
+        generate.write(home / 'keys.json', {'sigKey': {'algorithm': 'secp256k1', 'privateKey': f'0x{n:064x}'}})
+        generate.write(home / 'node-info.json', {'sigKey': self.public_key(n if info is None else info)})
+
+    def public_generation(self, n, rotated=None):
+        gen = self.inventory / 'tn-public-fixture'
+        net = gen / 'network'
+        (net / 'handoff').mkdir(parents=True)
+        generate.write(gen / 'manifest.json', {'root_signing_keys': [{'key': self.public_key(n)}]})
+        generate.write(net / 'trust-base.json', {'rootNodes': [{'sigKey': self.public_key(n)}]})
+        if rotated is not None:
+            generate.write(net / 'handoff' / 'trust-base-epoch2.json',
+                           {'rootNodes': [{'sigKey': self.public_key(rotated)}]})
+
+    def ceremony(self, args):
+        stderr = io.StringIO()
+        argv = ['generate.py', '--validators', '3', '--chain-id', '101', '--first-generation',
+                '--captcha-sitekey', 'synthetic', '--captcha-secret-file', str(self.scratch / 'unused'),
+                '--block-interval-ms', '0', '--keys-dir', str(self.keys), *args]
+        with (mock.patch.object(sys, 'argv', argv),
+              mock.patch.object(generate.compose_guard, 'DEFAULT_ROOT', self.inventory),
+              mock.patch.object(generate.compose_guard, 'root', return_value=self.inventory),
+              mock.patch.object(generate, 'load_image_records', return_value={}),
+              mock.patch.object(generate, 'require_pinned_bft_tools'),
+              mock.patch.object(generate, 'certified_pacing', return_value=([], 2500)),
+              mock.patch.object(generate.subprocess, 'check_output', side_effect=self.ubft),
+              contextlib.redirect_stderr(stderr)):
+            with self.assertRaises(SystemExit) as failure:
+                generate.main()
+        self.assertEqual(failure.exception.code, 2)
+        return stderr.getvalue()
+
+    def ubft(self, argv, **_):
+        command = tuple(argv[1:3])
+        self.calls.append(command)
+        if command in (('root-node', 'init'), ('shard-node', 'init')):
+            home = pathlib.Path(argv[argv.index('--home') + 1])
+            self.write_home(home, int(home.name[-1]) + (command[0] == 'shard-node') * 10)
+            return ''
+        if argv[1] == 'node-id':
+            return 'synthetic-id-' + pathlib.Path(argv[argv.index('--home') + 1]).name
+        if self.allow_signing and command == ('trust-base', 'generate'):
+            return ''
+        if self.allow_signing and command == ('trust-base', 'sign'):
+            self.assertFalse((self.keys / generate.KEY_PREPASS).exists())
+            raise SystemExit(2)
+        self.fail(f'unexpected call past the key gate: {command}')
+
+    def test_private_prepass_rejects_a_published_signing_key_before_signing(self):
+        # A copied genesis key and one introduced by a later public epoch
+        # are each barred, including on a private --first-generation run.
+        for scenario, genesis, rotated in [('genesis', 1, None), ('rotated', 99, 2)]:
+            with self.subTest(scenario=scenario):
+                keys = self.scratch / scenario
+                public = self.inventory / 'tn-public-fixture'
+                if public.exists():
+                    shutil.rmtree(public)
+                self.public_generation(genesis, rotated)
+                with mock.patch.object(self, 'keys', keys):
+                    message = self.ceremony(['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)])
+                    self.assertIn('locally published root history', message)
+                    self.assertNotIn(('trust-base', 'sign'), self.calls)
+                    self.assertFalse(self.pre.exists())
+
+    def test_existing_template_cannot_claim_a_new_private_prepass(self):
+        for i in range(1, 4):
+            self.write_home(self.keys / f'root{i}', i)
+            self.write_home(self.keys / f'evm{i}', i + 10)
+        message = self.ceremony(['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)])
+        self.assertIn('needs an empty --keys-dir', message)
+        self.assertFalse(self.calls)
+
+    def test_other_generation_cannot_consume_the_prepass(self):
+        for i in range(1, 4):
+            self.write_home(self.keys / f'root{i}', i)
+            self.write_home(self.keys / f'evm{i}', i + 10)
+        receipt = self.keys / generate.KEY_PREPASS
+        generate.write(receipt, {'scope': {'generation': str(self.inventory / 'tn-public-fixture'),
+                                         'chain_id': 101, 'validators': 3}, 'utb_genesis_id': ONE})
+        message = self.ceremony(['--out', str(self.gen), '--offline-validation',
+                                 '--checkpoint-voting-generation', ONE])
+        self.assertIn('pre-pass belongs to a different generation', message)
+        self.assertTrue(receipt.is_file())
+        self.assertFalse(self.calls)
+
+    def test_only_the_named_generation_consumes_a_fresh_prepass_once(self):
+        self.public_generation(99)
+        for i in range(1, 4):
+            self.write_home(self.keys / f'root{i}', i)
+            self.write_home(self.keys / f'evm{i}', i + 10)
+        receipt = self.keys / generate.KEY_PREPASS
+        identities = generate.root_keys.manifest_entries(
+            [f'synthetic-id-root{i}' for i in range(1, 4)], [self.public_key(i) for i in range(1, 4)])
+        generate.write(receipt, {'scope': {'generation': str(self.gen), 'chain_id': 101, 'validators': 3},
+                                 'utb_genesis_id': ONE, 'roots': identities})
+        args = ['--out', str(self.gen), '--offline-validation', '--checkpoint-voting-generation', ONE]
+        self.allow_signing = True
+        message = self.ceremony(args)
+        self.assertIn(('trust-base', 'sign'), self.calls, message)
+        self.assertFalse(receipt.exists())
+        self.calls.clear()
+        self.assertIn('needs the completed pre-pass', self.ceremony(args))
+        self.assertFalse(self.calls)
+
+    def test_root_key_is_derived_instead_of_trusting_stale_node_info(self):
+        self.write_home(self.keys, 1, info=2)
+        with self.assertRaisesRegex(generate.root_keys.RetiredKeyError, 'does not match node-info'):
+            generate.root_keys.home_signing_key(self.keys)
+
+    def test_unprivileged_reader_falls_back_to_matching_local_public_release(self):
+        name = 'tn-public-fixture'
+        gen = self.inventory / name
+        gen.mkdir()
+        web = self.scratch / 'web'
+        release = web / f'pos-staging-{name}' / 'release'
+        release.mkdir(parents=True)
+        generate.write(release / 'manifest.json', {'generation': name})
+        key = self.public_key(99)
+        generate.write(release / 'trust-base.json', {'rootNodes': [{'sigKey': key}]})
+        read_text = pathlib.Path.read_text
+
+        def restrict_live_metadata(path, *args, **kwargs):
+            if path == gen / 'manifest.json':
+                raise PermissionError(path)
+            return read_text(path, *args, **kwargs)
+
+        keys = generate.root_keys
+        with (mock.patch.object(keys, 'PUBLIC_WEB_ROOT', web),
+              mock.patch.object(pathlib.Path, 'read_text', restrict_live_metadata)):
+            self.assertEqual(keys.public_generation_hashes({self.inventory}, generate.compose_guard.is_public),
+                             {keys.key_hash(key)})
+            generate.write(release / 'manifest.json', {'generation': 'tn-public-other'})
+            with self.assertRaisesRegex(keys.RetiredKeyError, 'belongs to a different generation'):
+                keys.public_generation_hashes({self.inventory}, generate.compose_guard.is_public)
 
 
 class ShippedBinary(unittest.TestCase):

@@ -132,9 +132,9 @@ qualification build is the package build itself: `build-images.py --checkpoint-v
 refuses a generation the shipped `ubft` does not permit (and a `ubft` that permits another generation). Nothing mounts a separate
 qualification binary, and there is no `-tags` duty stub: the duties prerequisite is the real reconstruction.
 
-The generation's UTB genesis ID only exists after its node keys do, so the run is a `generate.py --prepare-only` pin pre-pass with a plain
-`ubft` of the same clean source (it derives the keys, the trust base and the ID into `--keys-dir`), the package build for that ID in the
-`tn1-builder` container, and the real generation with the same keys directory. `scripts/checkpoint-live-gate-run5.sh` wraps the tree
+The generation's UTB genesis ID only exists after its node keys do. Run `generate.py --prepare-only --prepare-for "$GEN"` with a plain
+`ubft` of the same clean source and an empty `--keys-dir`. Build the package for its UTB genesis ID in the `tn1-builder` container, then
+use that keys directory once for the generation at `$GEN`. `scripts/checkpoint-live-gate-run5.sh` wraps the tree
 preparation: given the bft head and the ureth, aggregator-go and contract checkouts, it makes the clean source and package worktrees, sets the
 pin, runs the driver and prints one `RESULT` line.
 
