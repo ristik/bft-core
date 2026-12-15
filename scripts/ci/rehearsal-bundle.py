@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -125,9 +126,13 @@ def build_inputs():
         words = line.split()
         if not words or words[0].upper() not in ('COPY', 'ADD'):
             continue
-        if words[0].upper() == 'ADD' or any(w.startswith('--') for w in words[1:]) or any(c in line for c in '*?[$'):
+        operands = words[1:]
+        if operands and re.fullmatch(r'--chmod=[0-7]+', operands[0]):
+            operands = operands[1:]
+        if (words[0].upper() != 'COPY' or len(operands) < 2
+                or any(w.startswith('--') for w in operands) or any(c in line for c in '*?[$')):
             raise SystemExit(f'Dockerfile.rpc: cannot derive the build inputs of {line!r}; extend rehearsal-bundle.py key')
-        for source in words[1:-1]:
+        for source in operands[:-1]:
             path = TESTNET / source
             if not path.is_file():
                 raise SystemExit(f'Dockerfile.rpc copies {source}, which is not a file of deploy/testnet')
