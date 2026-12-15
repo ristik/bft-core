@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -22,6 +23,9 @@ type PeerGatedHost struct {
 	limit int
 	mu    sync.Mutex
 	peers map[peer.ID]*peerGateEntry
+	// publicationAllowed is set before this host is used and reads the current installed membership.
+	publicationAllowed func() bool
+	putAttempts        atomic.Uint64
 }
 
 type peerGateEntry struct {
@@ -34,6 +38,21 @@ func NewPeerGatedHost(host shardnode.EvidenceHost, limit int) (*PeerGatedHost, e
 		return nil, ErrPeerGate
 	}
 	return &PeerGatedHost{EvidenceHost: host, limit: limit, peers: make(map[peer.ID]*peerGateEntry)}, nil
+}
+
+// SetPublicationAllowed sets the gate for outbound record and bundle PUTs. Call before using the host.
+func (h *PeerGatedHost) SetPublicationAllowed(allowed func() bool) { h.publicationAllowed = allowed }
+
+// PutAttempts counts outbound archive PUT frame write attempts, including failed writes.
+func (h *PeerGatedHost) PutAttempts() uint64 { return h.putAttempts.Load() }
+
+func (h *PeerGatedHost) canPublish() bool {
+	return h.publicationAllowed == nil || h.publicationAllowed()
+}
+
+func canPublish(host shardnode.EvidenceHost) bool {
+	gated, ok := host.(*PeerGatedHost)
+	return !ok || gated.canPublish()
 }
 
 func (h *PeerGatedHost) CreateStream(ctx context.Context, id peer.ID, protocolID string) (libp2pnetwork.Stream, error) {

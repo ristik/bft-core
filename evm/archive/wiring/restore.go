@@ -856,13 +856,17 @@ func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (a
 			}
 			continue
 		}
-		if enriched && r.Base == nil { // a base's record stays here until it is known to be ordinary history (BaseServing); the publisher sends it then
+		// A base or a seatless replay retains the completed record locally. Pruning still needs independent read-backs.
+		if enriched && r.Base == nil && canPublish(r.Host) {
 			// Backfill publishes to both independent copies and requires complete
 			// read-backs before the record can serve as pruning coverage. Only a
 			// checked record gets here: a write on a replica cannot be undone.
 			complete := true
 			for _, replica := range r.Replicas {
 				if putErr := PutAndReadBack(ctx, r.Host, replica, q, rec, r.Limits); putErr != nil {
+					if errors.Is(putErr, ErrArchiveReadOnly) {
+						break // the seat was lost during backfill: continue with only the local copy
+					}
 					transient = transient || transientFetchError(ctx, putErr)
 					lastFetch = putErr
 					complete = false

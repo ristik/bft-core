@@ -1418,10 +1418,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if !flags.ArchivePrune {
 				replicaPolicy.Untracked() // no frontier worker owns storage obligations: a switch grants no retired peer archive access
 			}
-			archiveHost, e = archivewiring.NewPeerGatedHost(peer, archiveTransportLimits.PerPeer)
+			gatedHost, e := archivewiring.NewPeerGatedHost(peer, archiveTransportLimits.PerPeer)
 			if e != nil {
 				return e
 			}
+			gatedHost.SetPublicationAllowed(activePeers.Member)
+			archiveHost = gatedHost
+			monitoring.New(flags.observe.PrometheusRegisterer()).CounterFunc("unicity_archive_put_attempts_total",
+				"Outbound archive record and bundle PUT frame write attempts.", func() float64 { return float64(gatedHost.PutAttempts()) })
 			receiptSource, ok := executor.(*engineapi.Adapter)
 			if !ok {
 				return errors.New("receipt-complete archive requires an EVM adapter")

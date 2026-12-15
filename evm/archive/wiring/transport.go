@@ -28,6 +28,7 @@ const maxArchiveFrameBytes = archive.MaxBundleBytes + archive.MaxRequestBytes + 
 var ErrTransport = errors.New("archive wiring: replica transport failed")
 var ErrReplica = errors.New("archive wiring: replica refused or changed record")
 var ErrPeerNotAllowed = errors.New("archive wiring: archive peer is not allowed")
+var ErrArchiveReadOnly = errors.New("archive wiring: outbound publication requires an installed validator seat")
 var ErrPeerLimit = errors.New("archive wiring: archive peer stream limit reached")
 var ErrPendingLimit = errors.New("archive wiring: global archive stream limit reached")
 var ErrVerifier = errors.New("archive wiring: archive request verifier failed")
@@ -1026,6 +1027,11 @@ func exchange(parent context.Context, host shardnode.EvidenceHost, id peer.ID, p
 }
 
 func exchangeOnce(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, payload []byte) ([]byte, error) {
+	gated, _ := host.(*PeerGatedHost)
+	put := gated != nil && len(payload) > 0 && (payload[0] == 1 || payload[0] == 5)
+	if put && !gated.canPublish() {
+		return nil, ErrArchiveReadOnly
+	}
 	stream, err := host.CreateStream(ctx, id, ProtocolArchive)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrTransport, err)
@@ -1041,6 +1047,14 @@ func exchangeOnce(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, 
 			reset() // Wait for an in-flight reset before closing the stream.
 		}
 	}()
+	if put {
+		// Membership may have changed while waiting for the peer slot or opening the stream.
+		if !gated.canPublish() {
+			reset()
+			return nil, ErrArchiveReadOnly
+		}
+		gated.putAttempts.Add(1)
+	}
 	if err := writeFrame(stream, payload); err != nil {
 		reset()
 		return nil, fmt.Errorf("%w: %v", ErrTransport, err)
