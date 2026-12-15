@@ -1577,6 +1577,9 @@ class ProofOfStake(unittest.TestCase):
             root = Path(tmp)
             class Fake:
                 gen, evidence, n, target, calls, joiners = root / 'gen', root / 'ev', 4, 2, [], set()
+                network_id = rehearse.Rehearsal.network_id
+                previous_trust_base = rehearse.Rehearsal.previous_trust_base
+
                 def view_text(self, *args):
                     return '[(1, 1, 1, 1, 0xaa), (2, 1, 1, 1, 0xbb), (3, 1, 1, 1, 0xcc), (4, 1, 2, 2, 0xdd)]'
                 def expect(self, cond, what, detail=''):
@@ -1584,18 +1587,16 @@ class ProofOfStake(unittest.TestCase):
                 def host_ubft(self, *args):
                     self.calls.append(args)
                     return ''
-                def previous_trust_base(self):
-                    path = self.gen / 'network' / 'trust-base.json'
-                    path.write_text('{}')
-                    return path
             Fake.elected_weights, Fake.next_trust_base = rehearse.Rehearsal.elected_weights, rehearse.Rehearsal.next_trust_base
             fake = Fake()
             (fake.gen / 'network').mkdir(parents=True)
+            (fake.gen / 'network' / 'trust-base.json').write_text(json.dumps({'networkId': 17}))
             (fake.gen / 'network' / 'pos-deployment.json').write_text(json.dumps({'election': '0xe', 'custody': '0xc'}))
             (fake.gen / 'network' / 'pos-plan.json').write_text(json.dumps({'identities': [{'stakingId': i} for i in (1, 2, 3, 4)]}))
             fake.evidence.mkdir()
             fake.next_trust_base('result')
             generate_call = [c for c in fake.calls if c[:2] == ('trust-base', 'generate')][0]
+            self.assertEqual(generate_call[generate_call.index('--network-id') + 1], 17)
             self.assertEqual(generate_call[generate_call.index('--root-weights') + 1], '1,1,1,2')
             self.assertEqual(fake.elected_weights('result'), {1: 1, 2: 1, 3: 1, 4: 2})
     def test_a_higher_lots_cap_must_name_the_hook_reservation_its_measurement_admits(self):
