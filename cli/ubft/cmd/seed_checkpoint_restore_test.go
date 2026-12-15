@@ -19,8 +19,29 @@ import (
 	"github.com/unicitynetwork/bft-core/core/archive"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
+	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
+
+func TestLoadBaseActivationsBindsTheCheckpointToTheRestorePin(t *testing.T) {
+	dir := t.TempDir()
+	_, genesisID := writeLocalCheckpoint(t, dir)
+	genesis, err := util.ReadJsonFile(filepath.Join(dir, "trust-base.json"), &types.RootTrustBaseV1{})
+	require.NoError(t, err)
+	conf, err := util.ReadJsonFile(filepath.Join(dir, "full-shard-conf.json"), &types.PartitionDescriptionRecord{})
+	require.NoError(t, err)
+	uc, tr, err := loadRestorePin(filepath.Join(dir, seed.TipUCFile), filepath.Join(dir, seed.TipTRFile))
+	require.NoError(t, err)
+	opt := seed.CheckpointOptions{Pins: seed.Pins{GenesisID: genesisID, ShardConf: conf}, Genesis: genesis}
+	verified, err := seed.ReadCheckpointPin(dir, opt)
+	require.NoError(t, err)
+	loaded, err := loadBaseActivations(dir, opt, uc, tr, hex0x(verified.Pin.BodyID[:]))
+	require.NoError(t, err)
+	require.Empty(t, loaded.bundles)
+	tr.Round++
+	_, err = loadBaseActivations(dir, opt, uc, tr, hex0x(verified.Pin.BodyID[:]))
+	require.ErrorIs(t, err, archivewiring.ErrPin)
+}
 
 func TestSeedRestorePinChecksLocalCheckpointConfirmationBeforeStaging(t *testing.T) {
 	dir := t.TempDir()
