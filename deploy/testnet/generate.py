@@ -526,7 +526,8 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--profile-3','--q3-lane','--b1-registry'] + root_flags + [
             '--shard-conf','/network/full-shard-conf.json','--shard-conf','/network/aggregator-conf.json',
             '--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'--metrics','prometheus'] + utb_node_flags(utb, utb_protocol_pin) + common,
-            root_mounts, memory='384m', cpu=root_cpus, pod='pod%d'%i)
+            # 2g: an aged root maps ~1.2 GiB of Bolt files; at 384m every handoff boundary thrashed page cache
+            root_mounts, memory='2g', cpu=root_cpus, pod='pod%d'%i)
         service('authority%d'%i, node, ['ubft','signing-authority','run','--home','/authority',
             '--client-socket','/authority/client/client.sock','--operator-socket','/authority/operator.sock',
             '--operator-credential','/authority/operator.cred','--authority-id','paired-evm-%d'%i,
