@@ -794,7 +794,7 @@ class LiveGate:
         command = ['docker', 'run', '-d', '--name', self.container(role), *docker_guard.label_args(self.project),
                    '--network', f'container:{self.transport.holder(self.i)}',
                    '--restart', 'no', '--user', '10001:10001', '--read-only', '--tmpfs', '/tmp:size=64m,mode=1777', '--cap-drop', 'ALL',
-                   '--security-opt', 'no-new-privileges:true', '--memory', '384m', '--pids-limit', '128', *mounts,
+                   '--security-opt', 'no-new-privileges:true', '--memory', '2g', '--pids-limit', '128', *mounts,
                    self.image, 'root-node', 'run', *self.run_args(home, **kw), *suffix]
         subprocess.run(command, check=True, capture_output=True, timeout=120)
         self.mark(f'{role}-started')
