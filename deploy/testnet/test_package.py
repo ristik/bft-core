@@ -419,10 +419,10 @@ class UtbProfile(unittest.TestCase):
     which is passed as its own argument next to the mounted genesis entry; without a pin the package is exactly the one without the profile."""
     PIN='0x'+'ab'*32
     images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
-    def topo(self,n,pin):
+    def topo(self,n,pin,**kwargs):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
-            return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',(),30000000,False,'127.0.0.1',pin)
+            return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',(),30000000,False,'127.0.0.1',pin,**kwargs)
     def flags(self,entry):
         at=entry.index('--utb-genesis')
         return entry[at:at+6]
@@ -808,15 +808,15 @@ class UtbProfile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
             roots,evms=['r%d'%i for i in range(4)],['e%d'%i for i in range(4)]
-            cfg=generate.topology(out,4,{'root':roots,'evm':evms},self.images,'captcha',(),30000000,False,'127.0.0.1',self.PIN,'upstream')
+            cfg=generate.topology(out,4,{'root':roots,'evm':evms},self.images,'captcha',(),30000000,False,'127.0.0.1',self.PIN,'upstream',network_id=17)
         agg=cfg['services']['aggregator']
         env=agg['environment']
-        self.assertEqual((env['UTB_BUNDLE_FILE'],env['UTB_GENESIS_ID'],env['UTB_EXPECTED_NETWORK']),('/network/utb-bundle.cbor',self.PIN,str(generate.TRUST_BASE_NETWORK_ID)))
+        self.assertEqual((env['UTB_BUNDLE_FILE'],env['UTB_GENESIS_ID'],env['UTB_EXPECTED_NETWORK']),('/network/utb-bundle.cbor',self.PIN,'17'))
         for name in ('UTB_GENESIS_FILE','UTB_ENTRIES_DB'):
             self.assertNotIn(name,env,'the two aggregators read the same names with different meaning: each gets only its own')
         self.assertNotIn('./aggregator-utb:/utb',agg['volumes'])
         self.assertIn('./aggregator:/state:ro',agg['volumes'])
-        integration=self.topo(4,self.PIN)
+        integration=self.topo(4,self.PIN,network_id=17)
         for name in cfg['services']:
             if name != 'aggregator': self.assertEqual(cfg['services'][name],integration['services'][name],name)
     def test_the_upstream_aggregator_history_lives_on_its_own_persistent_mongo_volume_and_the_bundle_is_read_only(self):

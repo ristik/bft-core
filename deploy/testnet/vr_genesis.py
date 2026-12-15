@@ -37,10 +37,15 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+
+import compose_guard
+import network_ids
+import root_keys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-NETWORK_ID, PARTITION, CHAIN_ID = 3, 8, 3
+PARTITION, CHAIN_ID = 8, 3
 FEE_COLLECTOR = '0x00000000000000000000000000000000000000fe'   # generate.py FEE: the shard nodes' --engine-fee-collector
 CONTINUITY = '1/2'                                                # generate.py EVM_CONTINUITY_MAX_DISTANCE
 MAX_EPOCHS, DELTA_EV, DELTA_HOLD = 2, 16, 17                      # generate.py
@@ -418,7 +423,7 @@ def verify_compose_pos(ubft, net, generation, configs=None, *, output=None):
         '--utb-genesis', net / 'utb-genesis.cbor', '--utb-genesis-id', net / 'utb-genesis.id',
         '--funded-accounts', net / 'funded-accounts.json', '--dev-generation', generation)
 
-def plan(a):
+def plan(a, network_id):
     out = Path(a.out).resolve()
     if out.exists():
         raise VRGenesisError(f'{out} exists: a generation is never regenerated in place')
@@ -453,11 +458,11 @@ def plan(a):
         run(ubft, 'shard-node', 'init', '--home', home / f'evm{i}', '--generate')
         roots.append(run(ubft, 'node-id', '--home', home / f'root{i}').strip().splitlines()[-1])
         evms.append(run(ubft, 'node-id', '--home', home / f'evm{i}').strip().splitlines()[-1])
-    run(ubft, 'trust-base', 'generate', '--home', home, '--epoch', '1', '--epoch-start', '1', '--network-id', NETWORK_ID,
+    run(ubft, 'trust-base', 'generate', '--home', home, '--epoch', '1', '--epoch-start', '1', '--network-id', network_id,
         *sum((['--node-info', home / f'root{i}/node-info.json'] for i in range(1, a.validators + 1)), []))
     for i in range(1, a.validators + 1):
         run(ubft, 'trust-base', 'sign', '--home', home / f'root{i}', '--trust-base', home / 'trust-base.json')
-    run(ubft, 'shard-conf', 'generate', '--home', home, '--network-id', NETWORK_ID, '--partition-id', PARTITION, '--partition-type-id', PARTITION,
+    run(ubft, 'shard-conf', 'generate', '--home', home, '--network-id', network_id, '--partition-id', PARTITION, '--partition-type-id', PARTITION,
         '--shard-id', '0x80', '--epoch-start', '1', '--t2-timeout', '5000', '--partition-params',
         partition_params(a.chain_id, measurement, a.freeze_commit_release_digest),
         *interval_flags,
@@ -544,7 +549,7 @@ def plan(a):
                    '--utb-genesis', out / 'utb-genesis.cbor', '--utb-genesis-id', out / 'utb-genesis.id',
                    *(['--funded-accounts', out / 'dev-funded-accounts.json', '--dev-generation', generation] if a.dev_fund else []))
     print(verified.strip())
-    summary = {'generation': generation, 'validators': a.validators, 'chainId': a.chain_id, 'networkId': NETWORK_ID,
+    summary = {'generation': generation, 'validators': a.validators, 'chainId': a.chain_id, 'networkId': network_id,
                'deployment': json.loads((out / 'vr/deployment.json').read_text()), 'profile': {k: profile[k] for k in ('hRecords', 'hookRecordGas', 'electGas', 'systemGas', 'maxGas')},
                'utbGenesisId': (out / 'utb-genesis.id').read_text().strip(), 'ureth': ureth, 'roots': roots, 'evms': evms, 'freshMeasurement': provenance, 'devFunded': funded}
     if interval_flags:
@@ -588,8 +593,15 @@ def main():
     if bool(a.ureth) == bool(a.fresh_measurement):
         p.error('the fresh measurement is a generation step: pass --ureth (run it now) or --fresh-measurement (an external one), exactly one')
     try:
-        summary = plan(a)
-    except VRGenesisError as e:
+        target = Path(a.out).resolve()
+        if compose_guard.is_public(target.name):
+            raise VRGenesisError('use generate.py for the public testnet')
+        public_networks = set()
+        root_keys.public_generation_hashes({compose_guard.DEFAULT_ROOT, compose_guard.root(), target.parent},
+                                           compose_guard.is_public, str(Path(a.ubft).resolve()), public_networks)
+        with tempfile.TemporaryDirectory() as work, network_ids.reserve(target, Path(work), public_networks) as network_id:
+            summary = plan(a, network_id)
+    except (OSError, ValueError, VRGenesisError, root_keys.RetiredKeyError) as e:
         sys.exit(f'vr-genesis: {e}')
     print(json.dumps({k: summary[k] for k in ('generation', 'validators', 'profile')}, indent=1))
 

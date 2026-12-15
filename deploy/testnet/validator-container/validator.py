@@ -656,7 +656,7 @@ def authority_process(a, pins):
         # A lost process must never be recreated with the old enrollment.
         write(d/'lifetime', b'fail-stop\n')
         args = ['handoff-ubft', 'signing-authority', 'run', '--home', d, '--authority-id', node,
-                '--network-id', 3, '--partition-id', 8, '--shard-id', '0x80', '--node-id', node,
+                '--network-id', read(RELEASE/'trust-base.json')['networkId'], '--partition-id', 8, '--shard-id', '0x80', '--node-id', node,
                 '--shard-epoch', n['shardEpoch'], '--root-epoch', n['rootEpoch'], '--trust-base', trust,
                 '--client-socket', d/'client.sock', *auth_flags(d),
                 '--pop-socket', d/'pop.sock', '--pop-credential', d/'pop.cred',

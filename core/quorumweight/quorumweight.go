@@ -4,6 +4,7 @@
 package quorumweight
 
 import (
+	"crypto"
 	"errors"
 	"fmt"
 	"math"
@@ -24,6 +25,8 @@ var (
 	ErrInvalidSignature = errors.New("invalid quorum signature")
 	// ErrZeroWeight is returned for an empty member set or a zero total/threshold; a real quorum is at least 1.
 	ErrZeroWeight = errors.New("zero quorum weight")
+	// ErrSealNetwork is returned when a seal names another network than its trust base.
+	ErrSealNetwork = errors.New("seal network differs from trust base")
 	// ErrQuorumNotReached is returned when the verified signer weight is below the threshold.
 	ErrQuorumNotReached = errors.New("quorum not reached")
 )
@@ -214,6 +217,31 @@ func VerifySealSigned(tb Verifier, data []byte, signatures map[string]hex.Bytes)
 		return tally.Weight(), notReached{weight: tally.Weight(), threshold: threshold}
 	}
 	return tally.Weight(), nil
+}
+
+// VerifyUC checks a UC under its own network's expected trust base.
+func VerifyUC(uc *types.UnicityCertificate, tb types.RootTrustBase, hash crypto.Hash, partition types.PartitionID, shard types.ShardID, conf []byte) error {
+	if uc != nil {
+		if err := checkSealNetwork(uc.UnicitySeal, tb); err != nil {
+			return err
+		}
+	}
+	return uc.Verify(Checked(tb), hash, partition, shard, conf)
+}
+
+// VerifySeal verifies a bare native seal under its expected trust base.
+func VerifySeal(seal *types.UnicitySeal, tb types.RootTrustBase) error {
+	if err := checkSealNetwork(seal, tb); err != nil {
+		return err
+	}
+	return seal.Verify(Checked(tb))
+}
+
+func checkSealNetwork(seal *types.UnicitySeal, tb types.RootTrustBase) error {
+	if seal != nil && tb != nil && seal.NetworkID != tb.GetNetworkID() {
+		return fmt.Errorf("%w: seal %d, expected %d", ErrSealNetwork, seal.NetworkID, tb.GetNetworkID())
+	}
+	return nil
 }
 
 // Checked returns tb with VerifyQuorumSignatures replaced by VerifySealSigned, so that go-base verifiers that take a

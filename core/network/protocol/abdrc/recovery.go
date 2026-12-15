@@ -386,7 +386,7 @@ func verifyRecoveryUC(c ShardInfo, trust types.RootTrustBase, hashAlgorithm cryp
 	if historical {
 		partition, shard, conf = c.Partition, c.Shard, c.ShardConfHash
 	}
-	return c.UC.Verify(quorumweight.Checked(trust), hashAlgorithm, partition, shard, conf)
+	return quorumweight.VerifyUC(c.UC, trust, hashAlgorithm, partition, shard, conf)
 }
 
 // v2UCTrustBase adapts an authenticated WP1 body to the legacy UC signature

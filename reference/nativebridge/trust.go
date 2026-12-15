@@ -139,7 +139,7 @@ func (t *TrustInput) ucCheck(uc *types.UnicityCertificate, partition types.Parti
 	if err != nil {
 		return err
 	}
-	if err := uc.UnicitySeal.Verify(quorumweight.Checked(entry)); err != nil {
+	if err := quorumweight.VerifySeal(uc.UnicitySeal, entry); err != nil {
 		return failf(ErrQuorumNotMet, "%v", err)
 	}
 	return nil

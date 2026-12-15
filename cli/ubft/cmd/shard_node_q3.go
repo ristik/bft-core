@@ -535,7 +535,7 @@ func (i *shardQ3Installer) checkShardCertificate(ctx context.Context, target abd
 	if err != nil {
 		return refuse(fmt.Sprintf("is of epoch %d, whose trust base is unavailable", issued), err)
 	}
-	if err := uc.Verify(quorumweight.Checked(tb), crypto.SHA256, i.Partition, i.Shard, uc.ShardConfHash); err != nil {
+	if err := quorumweight.VerifyUC(uc, tb, crypto.SHA256, i.Partition, i.Shard, uc.ShardConfHash); err != nil {
 		return refuse("does not verify", err)
 	}
 	return nil

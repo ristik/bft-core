@@ -116,7 +116,7 @@ func readProgressPoint(ctx context.Context, rpc ethExecution, n uint64, entry ma
 	}
 	// The signed shard path binds the configuration hash. A supplied PDR is
 	// needed only for reconstructing the proposer schedule for that hash.
-	if err := uc.Verify(quorumweight.Checked(e), crypto.SHA256, partition, types.ShardID{}, nil); err != nil {
+	if err := quorumweight.VerifyUC(&uc, e, crypto.SHA256, partition, types.ShardID{}, nil); err != nil {
 		return p, fmt.Errorf("verify execution companion at height %d: %w", n, err)
 	}
 	if err := types.Cbor.Unmarshal(result.Companion.Witnesses[1], &p.next); err != nil {

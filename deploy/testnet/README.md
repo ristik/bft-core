@@ -324,6 +324,13 @@ The generator derives each candidate public key from its node home and
 compares it with the verified inventory before signing the genesis trust
 base. This also covers private runs using `--first-generation`.
 
+Private generations reserve a Unicity network ID from 5–23 on the generation
+host, excluding the verified public histories. The pre-pass reserves the ID
+before generating keys, and the final pass checks the same reservation. Keep
+the generation and its pre-pass on the same host and generations root. The
+pool reuses IDs once the generation and its pre-pass key home are removed.
+The public testnet keeps network ID 3. The EVM chain ID is independent.
+
 For a checkpoint-voting package, run `--prepare-only --prepare-for "$GEN"`
 with a fresh `--keys-dir`. `--out` for the pre-pass is a different scratch
 path. Once the images are built for the reported UTB genesis ID, generate

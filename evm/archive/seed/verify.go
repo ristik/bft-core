@@ -184,7 +184,7 @@ func verifyEvidence(manifestRaw []byte, m *Manifest, evidence []File, files map[
 		return nil, refuse("the checkpoint UC is of network %d, the history's is %d", uc.UnicitySeal.NetworkID, bundle.Network)
 	}
 	partition, shard := uc.GetPartitionID(), uc.GetShardID()
-	if err := uc.Verify(quorumweight.Checked(tb), crypto.SHA256, partition, shard, uc.ShardConfHash); err != nil {
+	if err := quorumweight.VerifyUC(&uc, tb, crypto.SHA256, partition, shard, uc.ShardConfHash); err != nil {
 		return nil, refuse("the checkpoint UC does not verify against the trust base of root epoch %d: %v", rootEpoch, err)
 	}
 	if p.Partition != nil && *p.Partition != partition {

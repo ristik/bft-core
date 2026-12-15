@@ -375,7 +375,7 @@ func verify(ctx context.Context, c Context, sr storedRecord) (Loaded, error) {
 	if err != nil {
 		return Loaded{}, fmt.Errorf("%w: root epoch %d: %v", ErrCertificate, uc.GetRootEpoch(), err)
 	}
-	if err := uc.Verify(quorumweight.Checked(tb), gocrypto.SHA256, c.PartitionID, c.ShardID, conf); err != nil {
+	if err := quorumweight.VerifyUC(&uc, tb, gocrypto.SHA256, c.PartitionID, c.ShardID, conf); err != nil {
 		return Loaded{}, fmt.Errorf("%w: %v", ErrCertificate, err)
 	}
 	trHash, err := tr.Hash()

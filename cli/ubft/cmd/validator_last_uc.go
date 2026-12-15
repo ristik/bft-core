@@ -150,7 +150,7 @@ func verifyParentUC(ctx context.Context, rpc ethExecution, root, signer string, 
 	if err != nil {
 		return nil, err
 	}
-	if err := uc.Verify(quorumweight.Checked(trust), crypto.SHA256, evmPartition, types.ShardID{}, h); err != nil {
+	if err := quorumweight.VerifyUC(&uc, trust, crypto.SHA256, evmPartition, types.ShardID{}, h); err != nil {
 		return nil, fmt.Errorf("verify UC for %s: %w", child.Parent, err)
 	}
 	if !sealSignedBy(uc.UnicitySeal, trust, signer) {

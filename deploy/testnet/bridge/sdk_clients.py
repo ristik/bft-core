@@ -32,7 +32,6 @@ import sdkaccept   # noqa: E402
 import utbcbor   # noqa: E402
 
 LANGS = ('js', 'rust', 'java')
-TRUST_BASE_NETWORK_ID = 3   # generate.py TRUST_BASE_NETWORK_ID (`trust-base generate --network-id`): the package's network; the clients also check the shipped genesis declares it
 MIN_TIP_ABOVE_GENESIS = 2   # run after the second handoff (root epoch genesis + 2)
 RUN_TIMEOUT = 600
 
@@ -69,7 +68,7 @@ class SdkClients:
 
     def sdk_run(self, lang, mode, store, public, negatives, out):
         """One run of the client in its image on the validators network: the published directory and the negatives read-only, its store writable. Returns the client's JSON."""
-        args = ['--agg-url', self.sdk_agg_url, '--network-id', str(TRUST_BASE_NETWORK_ID), '--genesis-pin', self.sdk_pin, '--genesis', '/public/trust-base.bundle.cbor',
+        args = ['--agg-url', self.sdk_agg_url, '--network-id', str(self.network_id), '--genesis-pin', self.sdk_pin, '--genesis', '/public/trust-base.bundle.cbor',
                 '--store', '/store', '--mode', mode]
         mounts = ['-v', f'{public}:/public:ro', '-v', f'{store}:/store', '-v', f'{negatives}:/negatives:ro']
         if mode == 'cold':
@@ -116,7 +115,7 @@ class SdkClients:
         negatives = out / 'negatives'
         shutil.rmtree(negatives, ignore_errors=True)
         facts = utbcbor.build_negatives(history0.read_bytes(), negatives)
-        self.expect(facts['network'] == TRUST_BASE_NETWORK_ID, 'the served history is of the package\'s trust-base network', str(facts['network']))
+        self.expect(facts['network'] == self.network_id, 'the served history is of the package\'s trust-base network', str(facts['network']))
         self.say(f'  negatives from the real served entries: {json.dumps(facts)}')
 
         results, work = {}, self.gen / 'bridge' / 'sdk-clients'
@@ -142,7 +141,7 @@ class SdkClients:
                 checks.append({'ok': ok, 'what': what, 'detail': detail})
                 if not ok:
                     failed.append((what, detail))
-        (out / 'summary.json').write_text(json.dumps({'generation': self.gen.name, 'aggUrl': self.sdk_agg_url, 'networkId': TRUST_BASE_NETWORK_ID, 'genesisPin': self.sdk_pin,
+        (out / 'summary.json').write_text(json.dumps({'generation': self.gen.name, 'aggUrl': self.sdk_agg_url, 'networkId': self.network_id, 'genesisPin': self.sdk_pin,
                                                       'servedTip': [int(tip0), int(tip1)], 'pins': self.sdk_pins(), 'images': images,
                                                       'scope': 'trust-base entry objects through each SDK\'s session/store; not a bridge verifier',
                                                       'pass': not failed, 'checks': checks}, indent=2) + '\n')

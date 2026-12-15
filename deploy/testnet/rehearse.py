@@ -238,6 +238,10 @@ class Rehearsal:
         self.n = self.manifest['validators']
         self.chain_id, self.genesis = self.manifest['chain_id'], self.manifest['genesis_hash'].lower()
 
+    @property
+    def network_id(self):
+        return json.loads((self.gen / 'network/trust-base.json').read_text())['networkId']
+
     def reset_inventory_args(self, a):
         """(reset.py flags, generator arguments) for the old generation's retired-key inventory (#1297): a generation with a signed history
         supplies its own, the history its aggregator serves, verified against the pinned genesis and exported with --keys-out; a --no-utb
@@ -977,7 +981,7 @@ class Rehearsal:
         ok = set(range(1, self.n + 1)) | ({self.n + 1} if self.joiners else set())
         self.expect(not elected or set(elected) == ok, 'the result elects exactly this run\'s entities', str(elected))
         weights = ','.join(str(elected.get(i, 1)) for i in range(1, self.n + 1))
-        self.host_ubft('trust-base', 'generate', '--home', work, '--network-id', '3', '--epoch', str(self.target), '--epoch-start', str(200000 * (self.target - 1)), '--previous-trust-base', self.previous_trust_base(),
+        self.host_ubft('trust-base', 'generate', '--home', work, '--network-id', self.network_id, '--epoch', str(self.target), '--epoch-start', str(200000 * (self.target - 1)), '--previous-trust-base', self.previous_trust_base(),
                        '--root-weights', weights, '--output-file-name', f'trust-base-epoch{self.target}.json',
                        *[x for i in range(1, self.n + 1) for x in ('--node-info', self.gen / f'validator{i}' / 'root' / 'node-info.json')])
         for i in range(1, self.n + 1):

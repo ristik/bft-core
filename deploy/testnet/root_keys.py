@@ -94,7 +94,7 @@ def home_signing_key(home):
     return pub
 
 
-def public_generation_hashes(directories, is_public, ubft):
+def public_generation_hashes(directories, is_public, ubft, networks):
     """Collect each local public generation's verified current and retired keys."""
     protected = set()
     for path in directories:
@@ -107,7 +107,9 @@ def public_generation_hashes(directories, is_public, ubft):
                 continue
             try:
                 if stat.S_ISDIR(gen.stat().st_mode):
-                    protected.update(current_generation_hashes(gen, ubft))
+                    keys, network = current_generation_hashes(gen, ubft)
+                    protected.update(keys)
+                    networks.add(network)
             except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, subprocess.SubprocessError,
                     compose_guard.Refused, RetiredKeyError) as error:
                 raise RetiredKeyError(f'public root key inventory for {gen}: cannot prove completeness: {error}') from error
@@ -150,7 +152,7 @@ def current_generation_hashes(gen, ubft):
     if covered_epoch < latest:
         raise RetiredKeyError(f'verified UTB history ends at epoch {covered_epoch}, latest installed epoch is {latest}')
     named_genesis = {key_hash(entry['key']) for entry in manifest.get('root_signing_keys', ())}
-    return retired | keys | named_genesis
+    return retired | keys | named_genesis, network
 
 
 def verified_public_history(gen, ubft, pin, network):
