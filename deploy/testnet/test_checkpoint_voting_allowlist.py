@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -118,6 +119,8 @@ class GenerationSide(unittest.TestCase):
 
 
 class GenerationKeyIsolation(unittest.TestCase):
+    root_genesis = '0x' + '99' * 32
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -130,6 +133,9 @@ class GenerationKeyIsolation(unittest.TestCase):
         self.pre = self.scratch / 'tn-pin'
         self.calls = []
         self.allow_signing = False
+        self.installed_epochs = {'root1': 1, 'root2': 1, 'root3': 1}
+        self.verified_epochs = []
+        self.history_error = None
 
     @staticmethod
     def public_key(n):
@@ -141,15 +147,45 @@ class GenerationKeyIsolation(unittest.TestCase):
         generate.write(home / 'keys.json', {'sigKey': {'algorithm': 'secp256k1', 'privateKey': f'0x{n:064x}'}})
         generate.write(home / 'node-info.json', {'sigKey': self.public_key(n if info is None else info)})
 
-    def public_generation(self, n, rotated=None):
+    def public_generation(self, n, rotated=None, retired=None):
         gen = self.inventory / 'tn-public-fixture'
         net = gen / 'network'
-        (net / 'handoff').mkdir(parents=True)
-        generate.write(gen / 'manifest.json', {'root_signing_keys': [{'key': self.public_key(n)}]})
-        generate.write(net / 'trust-base.json', {'rootNodes': [{'sigKey': self.public_key(n)}]})
+        net.mkdir(parents=True)
+        protocol = net / generate.utb_protocol.MANIFEST
+        generate.write(protocol, {'inputs': {'networkId': 3}, 'derived': {
+            'rootGenesisId': self.root_genesis, 'utbGenesisEntryId': ONE}})
+        pins = {protocol.name: hashlib.sha256(protocol.read_bytes()).hexdigest()}
+        if retired is not None:
+            generate.root_keys.write(net, {generate.root_keys.key_hash(self.public_key(retired))})
+            path = net / generate.root_keys.FILE
+            pins[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        generate.write(gen / 'manifest.json', {'generation': gen.name, 'validators': 3, 'utb': {'genesis_id': ONE},
+                                              'config_sha256': pins, 'root_signing_keys': [{'key': self.public_key(n)}]})
+        services = {'rpc': {'ports': ['127.0.0.1:9545:8545']}}
+        services.update({root: {'entrypoint': ['ubft', '--rpc-server-address', '127.0.0.1:8001']}
+                         for root in self.installed_epochs})
+        generate.write(gen / 'compose.yaml', {'name': gen.name, 'services': services})
+        self.verified_epochs = [{'epoch': 1, 'keys': [self.public_key(n)]}]
+        self.installed_epochs['root3'] = 1
         if rotated is not None:
-            generate.write(net / 'handoff' / 'trust-base-epoch2.json',
-                           {'rootNodes': [{'sigKey': self.public_key(rotated)}]})
+            self.verified_epochs.append({'epoch': 2, 'keys': [self.public_key(rotated)]})
+            self.installed_epochs['root3'] = 2
+        return gen
+
+    def verify_utb(self, argv, **_):
+        self.assertIn('utb-verify', argv)
+        self.assertEqual(argv[argv.index('--utb-genesis-id') + 1], ONE)
+        if self.history_error:
+            raise self.history_error
+        output = pathlib.Path(argv[argv.index('--keys-out') + 1])
+        generate.write(output, {'format': generate.root_keys.HISTORY_FORMAT, 'genesisId': ONE,
+                                'networkId': 3, 'epochs': self.verified_epochs})
+
+    def root_status(self, gen, service, command, **_):
+        epoch = self.installed_epochs[service]
+        if epoch is None:
+            raise subprocess.CalledProcessError(1, command)
+        return json.dumps({'network': 3, 'genesis': self.root_genesis[2:], 'activeEpoch': epoch})
 
     def ceremony(self, args):
         stderr = io.StringIO()
@@ -162,7 +198,11 @@ class GenerationKeyIsolation(unittest.TestCase):
               mock.patch.object(generate, 'load_image_records', return_value={}),
               mock.patch.object(generate, 'require_pinned_bft_tools'),
               mock.patch.object(generate, 'certified_pacing', return_value=([], 2500)),
+              mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
               mock.patch.object(generate.subprocess, 'check_output', side_effect=self.ubft),
+              mock.patch.object(generate.compose_guard, 'output',
+                                side_effect=lambda gen, *_args, **_kw: (gen / 'compose.yaml').read_text()),
+              mock.patch.object(generate.compose_guard, 'exec_output', side_effect=self.root_status),
               contextlib.redirect_stderr(stderr)):
             with self.assertRaises(SystemExit) as failure:
                 generate.main()
@@ -200,6 +240,51 @@ class GenerationKeyIsolation(unittest.TestCase):
                     self.assertIn('locally published root history', message)
                     self.assertNotIn(('trust-base', 'sign'), self.calls)
                     self.assertFalse(self.pre.exists())
+
+    def assert_incomplete_inventory_refused(self, message):
+        prepass = ['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)]
+        final = ['--out', str(self.gen), '--offline-validation', '--checkpoint-voting-generation', ONE]
+        for args in (prepass, final):
+            with self.subTest(args=args):
+                result = self.ceremony(args)
+                self.assertIn('cannot prove completeness', result)
+                self.assertIn(message, result)
+                self.assertEqual(self.calls, [])
+                self.assertFalse(self.keys.exists())
+
+    def test_signed_prefix_cannot_cover_a_later_installed_epoch(self):
+        self.public_generation(99, rotated=98)
+        self.verified_epochs.pop()
+        self.assert_incomplete_inventory_refused('ends at epoch 1, latest installed epoch is 2')
+
+    def test_verified_history_must_be_contiguous(self):
+        self.public_generation(99, rotated=98)
+        self.verified_epochs[1]['epoch'] = 3
+        self.assert_incomplete_inventory_refused('does not contain every epoch from genesis')
+
+    def test_unreadable_signed_history_cannot_fall_back_to_genesis(self):
+        self.public_generation(99, rotated=98)
+        self.history_error = subprocess.CalledProcessError(1, ['utb-verify'])
+        self.assert_incomplete_inventory_refused('utb-verify')
+
+    def test_unavailable_root_cannot_be_ignored_when_checking_installed_epoch(self):
+        self.public_generation(99, rotated=98)
+        self.installed_epochs['root3'] = None
+        self.assert_incomplete_inventory_refused('root3 did not provide its installed epoch')
+
+    def test_required_retired_history_must_exist_and_match_its_pin(self):
+        gen = self.public_generation(99, retired=98)
+        path = gen / 'network' / generate.root_keys.FILE
+        generate.root_keys.write(path.parent, set())
+        self.assert_incomplete_inventory_refused('differs from its manifest digest')
+        path.unlink()
+        self.assert_incomplete_inventory_refused('the pinned retired list is unavailable')
+
+    def test_matching_pinned_retired_key_is_refused(self):
+        self.public_generation(99, retired=2)
+        message = self.ceremony(['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)])
+        self.assertIn('locally published root history', message)
+        self.assertNotIn(('trust-base', 'sign'), self.calls)
 
     def test_existing_template_cannot_claim_a_new_private_prepass(self):
         for i in range(1, 4):
@@ -246,31 +331,29 @@ class GenerationKeyIsolation(unittest.TestCase):
         with self.assertRaisesRegex(generate.root_keys.RetiredKeyError, 'does not match node-info'):
             generate.root_keys.home_signing_key(self.keys)
 
-    def test_unprivileged_reader_falls_back_to_matching_local_public_release(self):
-        name = 'tn-public-fixture'
-        gen = self.inventory / name
-        gen.mkdir()
-        web = self.scratch / 'web'
-        release = web / f'pos-staging-{name}' / 'release'
-        release.mkdir(parents=True)
-        generate.write(release / 'manifest.json', {'generation': name})
-        key = self.public_key(99)
-        generate.write(release / 'trust-base.json', {'rootNodes': [{'sigKey': key}]})
-        read_text = pathlib.Path.read_text
+    def test_unreadable_live_inventory_is_refused(self):
+        gen = self.public_generation(99, rotated=98)
+        read_bytes = pathlib.Path.read_bytes
 
-        def restrict_live_metadata(path, *args, **kwargs):
+        def restrict_manifest(path):
             if path == gen / 'manifest.json':
-                raise PermissionError(path)
-            return read_text(path, *args, **kwargs)
+                raise PermissionError('live manifest is unreadable')
+            return read_bytes(path)
 
-        keys = generate.root_keys
-        with (mock.patch.object(keys, 'PUBLIC_WEB_ROOT', web),
-              mock.patch.object(pathlib.Path, 'read_text', restrict_live_metadata)):
-            self.assertEqual(keys.public_generation_hashes({self.inventory}, generate.compose_guard.is_public),
-                             {keys.key_hash(key)})
-            generate.write(release / 'manifest.json', {'generation': 'tn-public-other'})
-            with self.assertRaisesRegex(keys.RetiredKeyError, 'belongs to a different generation'):
-                keys.public_generation_hashes({self.inventory}, generate.compose_guard.is_public)
+        with mock.patch.object(pathlib.Path, 'read_bytes', restrict_manifest):
+            self.assert_incomplete_inventory_refused('live manifest is unreadable')
+
+    def test_unreadable_live_root_roster_is_refused(self):
+        gen = self.public_generation(99, rotated=98)
+        iterdir = pathlib.Path.iterdir
+
+        def restrict_roster(path):
+            if path == gen:
+                raise PermissionError('live root roster is unreadable')
+            return iterdir(path)
+
+        with mock.patch.object(pathlib.Path, 'iterdir', restrict_roster):
+            self.assert_incomplete_inventory_refused('live root roster is unreadable')
 
 
 class ShippedBinary(unittest.TestCase):

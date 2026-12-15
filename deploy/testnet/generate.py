@@ -819,10 +819,12 @@ def main():
             retired|=root_keys.load(prior)
     except (OSError,ValueError,KeyError,root_keys.RetiredKeyError) as error:
         p.error(f'--prior-generation: {error}')
+    ubft=str(a.ubft.resolve())
     try:
-        public_keys = root_keys.public_generation_hashes(
-            {compose_guard.DEFAULT_ROOT.resolve(), compose_guard.root(), target.parent}, compose_guard.is_public)
-    except (OSError, root_keys.RetiredKeyError) as error:
+        require_pinned_bft_tools(ubft, a.b1genesis.resolve())
+        if a.utb_rule:
+            utb_protocol.require_binary(ubft, a.utb_rule)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         p.error(str(error))
     records=load_image_records(a, p.error)
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
@@ -833,13 +835,6 @@ def main():
                                               records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)
         if participant_runtime.returncode:
             p.error('the node image has no participant runtime: rebuild it with build-images.py')
-    ubft=str(a.ubft.resolve())
-    try:
-        require_pinned_bft_tools(ubft, a.b1genesis.resolve())
-        if a.utb_rule:
-            utb_protocol.require_binary(ubft, a.utb_rule)
-    except (ValueError, OSError, subprocess.SubprocessError) as err:
-        p.error(str(err))
     if a.block_interval_ms and '--target-block-interval' not in subprocess.run([ubft,'shard-node','run','--help'],capture_output=True,text=True).stdout:
         p.error('the pinned ubft has no shard-node run --target-block-interval (bft-core#1167): bump pins.json past it, or pass --block-interval-ms 0')
     try:
@@ -869,6 +864,11 @@ def main():
         # before any key: compose would fail only at `up`, after the authorities hold their keys in memory (the 2026-11-12 dev generation hit this)
         clash=subnet_conflicts(subnets,docker_subnets())
         if clash: p.error('subnet in use: '+'; '.join(f'--{ours}-subnet overlaps Docker network {other} ({sub})' for ours,other,sub in clash)+'. Choose free subnets, or remove that (stopped) generation\'s network.')
+    try:
+        public_keys = root_keys.public_generation_hashes(
+            {compose_guard.DEFAULT_ROOT.resolve(), compose_guard.root(), target.parent}, compose_guard.is_public, ubft)
+    except (OSError, root_keys.RetiredKeyError) as error:
+        p.error(str(error))
     os.umask(0o077)
     processes=[]
     with tempfile.TemporaryDirectory(prefix='tn-',dir='/tmp') as tmp:
