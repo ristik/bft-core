@@ -59,6 +59,15 @@ type baseActivations struct {
 	bundles [][]byte // epochs 2 through the pinned epoch
 }
 
+type certifiedBaseCatchUp struct {
+	seed     *baseActivations
+	follower *q3shard.Q3Follower
+}
+
+func (c certifiedBaseCatchUp) CatchUp(ctx context.Context, target uint64) error {
+	return c.seed.catchUp(ctx, c.follower, target)
+}
+
 func loadBaseActivations(dir string, opt seed.CheckpointOptions, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, body string) (*baseActivations, error) {
 	verified, err := seed.ReadCheckpointPin(dir, opt)
 	if err != nil {

@@ -1786,6 +1786,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		// An unfinished base has a client at a block of an epoch this node has not installed yet: its head is admitted after the history is
 		// caught up and before the base is written (installBase). Nothing is built or imported in between.
 		pendingBase := flags.Restore && flags.CertifiedBase
+		if pendingBase {
+			catcher = certifiedBaseCatchUp{seed: checkpointActivations, follower: q3Follower}
+		}
 		if q3Admit != nil && !pendingBase {
 			// everything the restart replayed is verified; the execution client's head is admitted from this node's own derivation
 			if err := admitRestartedHead(ctx, q3Admit); err != nil {
@@ -1882,13 +1885,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 						return fmt.Errorf("restore bootstrap connect: %w", err)
 					}
 				}
-				var err error
-				if pendingBase {
-					err = checkpointActivations.catchUp(ctx, q3Follower, uc.GetRootEpoch())
-				} else {
-					err = catcher.CatchUp(ctx, uc.GetRootEpoch())
-				}
-				if err != nil {
+				if err := catcher.CatchUp(ctx, uc.GetRootEpoch()); err != nil {
 					return err
 				}
 				bodyID, err := hexToHash(flags.RestoreTrustBodyID)
