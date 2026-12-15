@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
+	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -46,8 +48,68 @@ type basePinCheck struct {
 	Sources  []libp2ppeer.ID // follow sources and archive replicas, beside the verified shard validators
 	Fetch    func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error)
 	Log      *slog.Logger
+	Seed     *baseActivations
 
 	PinPolicy checkpointFetchPolicy
+}
+
+// baseActivations holds one checked copy of the checkpoint's activation bytes
+// for both pin preflight and durable installation.
+type baseActivations struct {
+	bundles [][]byte // epochs 2 through the pinned epoch
+}
+
+func loadBaseActivations(dir string, opt seed.CheckpointOptions, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, body string) (*baseActivations, error) {
+	verified, err := seed.ReadCheckpointPin(dir, opt)
+	if err != nil {
+		return nil, fmt.Errorf("reading checkpoint seed: %w", err)
+	}
+	bodyID, err := hexToHash(body)
+	if err != nil {
+		return nil, err
+	}
+	ucRaw, err := types.Cbor.Marshal(uc)
+	if err != nil {
+		return nil, err
+	}
+	trRaw, err := types.Cbor.Marshal(tr)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(verified.Pin.UC, ucRaw) || !bytes.Equal(verified.Pin.TR, trRaw) || verified.Pin.BodyID != [32]byte(bodyID) {
+		return nil, fmt.Errorf("%w: checkpoint seed does not match the restore UC, technical record and trust BodyID", archivewiring.ErrPin)
+	}
+	return &baseActivations{bundles: verified.ActivationBundles()}, nil
+}
+
+// catchUp verifies and applies the same sequence in either runtime. A supplied
+// seed must cover the pin. The remote path is for restores without a seed.
+func (s *baseActivations) catchUp(ctx context.Context, f *q3shard.Q3Follower, target uint64) error {
+	if s == nil {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		return f.CatchUpWithRetry(ctx, target)
+	}
+	for f.Runtime.ActiveEpoch() < target {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		epoch := f.Runtime.ActiveEpoch() + 1
+		if epoch < 2 || epoch-2 >= uint64(len(s.bundles)) {
+			return fmt.Errorf("checkpoint seed is missing activation for epoch %d", epoch)
+		}
+		bundle, _, err := q3active.DecodeBundle(s.bundles[epoch-2])
+		if err != nil {
+			return fmt.Errorf("decoding checkpoint seed activation for epoch %d: %w", epoch, err)
+		}
+		if err := f.Runtime.Activate(ctx, bundle); err != nil {
+			return fmt.Errorf("applying checkpoint seed activation for epoch %d: %w", epoch, err)
+		}
+		if f.Runtime.ActiveEpoch() != epoch {
+			return fmt.Errorf("checkpoint seed activation did not install epoch %d", epoch)
+		}
+	}
+	return nil
 }
 
 // baseCheckClient is what the check of a pin asks the execution client. Production supplies *engineapi.Adapter.
@@ -99,7 +161,7 @@ func checkCertifiedBasePin(ctx context.Context, c basePinCheck) error {
 			func() bool { return true }, // a node that starts from a base only follows: it asks no root
 			knownRoots(anchor, history.ActiveEpoch, history.GetByEpoch), c.Fetch)
 	}
-	if err := follower(history).CatchUp(ctx, c.UC.GetRootEpoch()); err != nil {
+	if err := c.Seed.catchUp(ctx, follower(history), c.UC.GetRootEpoch()); err != nil {
 		return fmt.Errorf("%w: verifying the activations up to the pin's root epoch %d: %w", archivewiring.ErrPin, c.UC.GetRootEpoch(), err)
 	}
 	verified := history.Verified()

@@ -56,6 +56,7 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/admission/configured"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/archive"
+	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
@@ -347,6 +348,7 @@ type shardNodeRunFlags struct {
 	RestoreTipTR         string
 	RestoreTrustBodyID   string
 	CertifiedBase        bool
+	CheckpointSeed       string // the checked catalog directory for a certified-base restore
 	CheckpointDutyRPC    string
 	CheckpointVoter      bool // a completed certified base, admitted by the validator supervisor with an independent signer
 	RestorePinPolicy     checkpointFetchPolicy
@@ -420,6 +422,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 		cmd.Flags().StringVar(&flags.RestoreTrustBodyID, "trust-body-id", "", "0x-prefixed BodyID of the pinned current trust base")
 		cmd.Flags().BoolVar(&flags.CertifiedBase, "certified-base", false, "start at the pinned block instead of replaying from genesis: the execution client must "+
 			"hold the imported state of exactly that block as its head and finality. The node has no history below the block and follows by default")
+		cmd.Flags().StringVar(&flags.CheckpointSeed, "checkpoint-seed", "", "use the activation history from this downloaded checkpoint directory with --certified-base")
 		flags.RestorePinPolicy.addPinFlags(cmd)
 	}
 
@@ -630,6 +633,9 @@ func restoreStart(flags *shardNodeRunFlags) (restoreStartup, error) {
 	}
 	if flags.CertifiedBase && !flags.Q3Lane {
 		return out, errors.New("--certified-base requires --q3-lane: the pin and the execution client's head are checked against the verified activation history")
+	}
+	if flags.CheckpointSeed != "" && !flags.CertifiedBase {
+		return out, errors.New("--checkpoint-seed requires --certified-base")
 	}
 	checkpoint, anchor, err := checkRestorePaths(flags)
 	if err != nil {
@@ -1024,6 +1030,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	var q3Admit headAdmitter
 	var q3Trust *q3shard.Q3TrustStore
 	var q3Follower *q3shard.Q3Follower
+	var checkpointActivations *baseActivations
 	var epochTrust shardEpochTrust
 	var catcher shardCatchUp
 	var bootstrapConnected bool
@@ -1048,7 +1055,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				return fmt.Errorf("checking cross-epoch restore descriptor: %w", err)
 			}
 		}
-		if flags.Restore && flags.TrustHistoryProfile2 && restoreUC == nil {
+		freshRestore := flags.Restore && restoreUC == nil
+		if freshRestore && flags.TrustHistoryProfile2 {
 			restoreUC, restoreTR, err = loadRestorePin(flags.RestoreTipUC, flags.RestoreTipTR)
 			if err != nil {
 				return err
@@ -1057,6 +1065,20 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if err != nil {
 				return err
 			}
+		}
+		if flags.Restore && flags.CheckpointSeed != "" {
+			genesisID, err := seed.ParseGenesisID(flags.UTBGenesisID)
+			if err != nil {
+				return err
+			}
+			opt := seed.CheckpointOptions{Pins: seed.Pins{GenesisID: genesisID, ShardConf: shardConf}, Genesis: trustBases[0], Protocol: protocol}
+			checkpointActivations, err = loadBaseActivations(flags.CheckpointSeed, opt, restoreUC, restoreTR, flags.RestoreTrustBodyID)
+			if err != nil {
+				return err
+			}
+			operatorLog.Info("loaded certified-base activation history from checkpoint seed", "bundles", len(checkpointActivations.bundles), "rootEpoch", restoreUC.GetRootEpoch())
+		}
+		if freshRestore && flags.TrustHistoryProfile2 {
 			if flags.CertifiedBase {
 				// checked completely first: a request that this node's own verification refuses must never take the journal's place
 				restoreCheckpoint, err = requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket, journalCtx, restoreUC, restoreTR, restoreScope, func(ctx context.Context) error {
@@ -1070,7 +1092,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					}
 					return checkCertifiedBasePin(ctx, basePinCheck{Genesis: trustBases[0], Protocol: protocol, Shard: shard, UC: restoreUC, TR: restoreTR,
 						BodyID: flags.RestoreTrustBodyID, Limits: archivewiring.PinLimits{MemberCeiling: q3MemberCeiling(flags), Fence: gateCheckpoint(activationGate)}, Client: adapter, Origin: [32]byte(origin.BlockHash()),
-						Self: peer.ID(), Boot: bootNodes, Sources: baseHistorySources(followSources, flags.ArchiveReplicas), PinPolicy: flags.RestorePinPolicy,
+						Self: peer.ID(), Boot: bootNodes, Sources: baseHistorySources(followSources, flags.ArchiveReplicas), PinPolicy: flags.RestorePinPolicy, Seed: checkpointActivations,
 						Fetch: func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 							return q3delivery.Request(ctx, peer, id, epoch)
 						}, Log: flags.observe.Logger()})
@@ -1860,7 +1882,13 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 						return fmt.Errorf("restore bootstrap connect: %w", err)
 					}
 				}
-				if err := catcher.CatchUp(ctx, uc.GetRootEpoch()); err != nil {
+				var err error
+				if pendingBase {
+					err = checkpointActivations.catchUp(ctx, q3Follower, uc.GetRootEpoch())
+				} else {
+					err = catcher.CatchUp(ctx, uc.GetRootEpoch())
+				}
+				if err != nil {
 					return err
 				}
 				bodyID, err := hexToHash(flags.RestoreTrustBodyID)

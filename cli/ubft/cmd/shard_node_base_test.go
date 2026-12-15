@@ -100,6 +100,9 @@ func TestARefusedBasePinLeavesNothingBehind(t *testing.T) {
 	good := check()
 	activation, err := good.Fetch(ctx, "", 2)
 	require.NoError(t, err)
+	rawActivation, err := q3active.EncodeBundle(activation)
+	require.NoError(t, err)
+	good.Seed = &baseActivations{bundles: [][]byte{rawActivation}}
 	journalCtx, scope := baseJournalContext(t), [32]byte{7}
 	dir := t.TempDir()
 	journal := filepath.Join(dir, "journal.db")
@@ -268,7 +271,27 @@ func TestARealEpochTwoPinIsAccepted(t *testing.T) {
 	plain, err := q3format.ConfigOf(c.Genesis, q3format.Q3Config)
 	require.NoError(t, err)
 	c.Protocol = plain
+	rawActivation, err := os.ReadFile("testdata/certified-base-pin/activation-2.cbor")
+	require.NoError(t, err)
+	c.Seed = &baseActivations{bundles: [][]byte{rawActivation}}
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
+}
+
+func TestCertifiedBaseUsesItsSeedForRequiredActivations(t *testing.T) {
+	check, _ := realEpochTwoPin(t)
+	c := check()
+	c.Fetch = func(_ context.Context, _ libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
+		require.EqualValues(t, 3, epoch, "only the optional epoch-end proof can use the network")
+		return q3active.Bundle{}, errors.New("the epoch still runs")
+	}
+	raw, err := os.ReadFile("testdata/certified-base-pin/activation-2.cbor")
+	require.NoError(t, err)
+	c.Seed = &baseActivations{bundles: [][]byte{raw}}
+	require.NoError(t, checkCertifiedBasePin(t.Context(), c))
+	c.Seed = &baseActivations{}
+	require.ErrorContains(t, checkCertifiedBasePin(t.Context(), c), "checkpoint seed is missing activation for epoch 2")
+	c.Seed = &baseActivations{bundles: [][]byte{{1}}}
+	require.ErrorContains(t, checkCertifiedBasePin(t.Context(), c), "decoding checkpoint seed activation for epoch 2")
 }
 
 func TestDirectCertifiedBaseChecksConfirmationForVerifiedEpochTwoEntry(t *testing.T) {
@@ -326,6 +349,9 @@ func TestAPinTheRuntimeWouldRefuseLeavesNothingBehind(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := check()
+			raw, err := os.ReadFile("testdata/certified-base-pin/activation-2.cbor")
+			require.NoError(t, err)
+			c.Seed = &baseActivations{bundles: [][]byte{raw}}
 			c.Limits = tt.limits
 			require.ErrorContains(t, request(c), tt.want.Error())
 			left, err := os.ReadDir(dir)

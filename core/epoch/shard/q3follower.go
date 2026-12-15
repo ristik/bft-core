@@ -132,6 +132,7 @@ func (f *Q3Follower) awaitEpoch(ctx context.Context, epoch uint64, retry time.Du
 			<-stopped
 		}()
 	}
+	var last error
 	for ctx.Err() == nil {
 		if f.current() >= epoch {
 			return nil
@@ -139,15 +140,15 @@ func (f *Q3Follower) awaitEpoch(ctx context.Context, epoch uint64, retry time.Du
 		if errors.Is(context.Cause(discovery), errPairedActivationReady) {
 			discovery = ctx
 		}
-		err := f.activate(ctx, discovery, epoch)
-		if err == nil {
+		last = f.activate(ctx, discovery, epoch)
+		if last == nil {
 			return nil
 		}
 		if errors.Is(context.Cause(discovery), errPairedActivationReady) {
 			continue
 		}
 		if retry == 0 {
-			return err
+			return last
 		}
 		timer := time.NewTimer(retry)
 		select {
@@ -156,7 +157,7 @@ func (f *Q3Follower) awaitEpoch(ctx context.Context, epoch uint64, retry time.Du
 		}
 		timer.Stop()
 	}
-	return ctx.Err()
+	return errors.Join(ctx.Err(), last)
 }
 
 // sources is the order in which the bundle of epoch is asked for: mirrors only for a non-active node, roots first then mirrors for an active
@@ -217,16 +218,37 @@ func (f *Q3Follower) sources(ctx context.Context, epoch uint64) []peer.ID {
 var ErrQ3FollowerConfig = errors.New("q3 follower: incomplete configuration")
 
 func (f *Q3Follower) CatchUp(ctx context.Context, target uint64) error {
+	return f.catchUp(ctx, target, 0)
+}
+
+// CatchUpWithRetry waits between failed sweeps of the sources for an epoch until
+// the caller's deadline. A certified-base restore uses this for required remote
+// history, where a temporarily busy mirror is not evidence that the epoch is missing.
+func (f *Q3Follower) CatchUpWithRetry(ctx context.Context, target uint64) error {
+	if _, ok := ctx.Deadline(); !ok {
+		return fmt.Errorf("%w: catch-up retry requires a deadline", ErrQ3FollowerConfig)
+	}
+	return f.catchUp(ctx, target, f.retryDelay())
+}
+
+func (f *Q3Follower) catchUp(ctx context.Context, target uint64, retry time.Duration) error {
 	if f == nil || f.Runtime == nil || f.Fetch == nil || f.AnchorEpoch == 0 {
 		return ErrQ3FollowerConfig
 	}
 	for f.current() < target {
 		epoch := f.current() + 1
-		if err := f.awaitEpoch(ctx, epoch, 0); err != nil {
+		if err := f.awaitEpoch(ctx, epoch, retry); err != nil {
 			return fmt.Errorf("epoch %d: %w", epoch, err)
 		}
 	}
 	return nil
+}
+
+func (f *Q3Follower) retryDelay() time.Duration {
+	if f == nil || f.Retry <= 0 {
+		return time.Second
+	}
+	return f.Retry
 }
 
 // Run follows the roots for as long as ctx lives: whenever the next epoch's bundle is available it is activated, otherwise the follower
@@ -235,10 +257,7 @@ func (f *Q3Follower) Run(ctx context.Context) error {
 	if f == nil || f.Runtime == nil || f.Fetch == nil || f.AnchorEpoch == 0 {
 		return ErrQ3FollowerConfig
 	}
-	pause := f.Retry
-	if pause == 0 {
-		pause = time.Second
-	}
+	pause := f.retryDelay()
 	for ctx.Err() == nil {
 		_ = f.awaitEpoch(ctx, f.current()+1, pause)
 	}

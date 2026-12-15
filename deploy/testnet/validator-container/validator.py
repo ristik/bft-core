@@ -888,6 +888,7 @@ def shard_command(n, pins, k, *, checkpoint_voter=False):
                     '--follow-source', ','.join(shards)]
         pin = read(checkpoint_start())['pin']
         return ['handoff-ubft', 'shard-node', 'restore', *args, '--certified-base', '--follow-source', ','.join(shards),
+                '--checkpoint-seed', HOME/'checkpoint-seed',
                 '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor', '--trust-body-id', pin['bodyId']]
     if active_file(k).exists():
         return ['ubft', 'shard-node', 'run', *args]
