@@ -1165,6 +1165,12 @@ class ValidatorContainer(unittest.TestCase):
                             self.assertEqual(flag in shard, bool(expected))
                             query.assert_called_once_with('handoff-ubft', *query_args, output=True)
 
+                validator.checkpoint_start().write_text('{"pin":{"bodyId":"0x01"}}')
+                conf.write_text('{}')
+                restore = validator.shard_command(node, pins, 2)
+                self.assertEqual(restore[:3], ['handoff-ubft', 'shard-node', 'restore'])
+                self.assertEqual(restore[restore.index('--checkpoint-seed') + 1], home/'checkpoint-seed')
+
 
     def test_root_command_carries_the_manifests_recovery_deadline_only_when_it_has_one(self):
         with tempfile.TemporaryDirectory() as path:
