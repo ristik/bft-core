@@ -213,3 +213,40 @@ class WeightedRosterTest(unittest.TestCase):
         shard['validators'][0]['stake'] = 1
         with self.assertRaisesRegex(AssertionError, 'installed shard weights'):
             vr_weighted_roster.assert_weights(r, seats, election, root, shard)
+
+    def test_leaver_stop_requires_fresh_shard_and_root_progress(self):
+        with tempfile.TemporaryDirectory() as work:
+            ev = Path(work)
+            rec = Mock(gen=ev)
+            rec.dc.return_value = SimpleNamespace(stdout='', stderr='')
+            watch = vr_weighted_roster.DepartureWatch(rec, 7, ev / 'departing.jsonl')
+            running = [dict(service=service, project=ev.name, id=service, running=True,
+                            paused=False, restarting=False, startedAt='before retirement', restarts=0)
+                       for service in watch.services]
+            stopped = [dict(row, running=False) for row in running]
+
+            def wait(_label, probe, _seconds, **kwargs):
+                if not kwargs:
+                    rec.dc.assert_called_once_with('stop', *watch.services, timeout=180)
+                    return probe()
+                self.assertIsNone(probe(), 'fresh root QC alone is insufficient')
+                self.assertIsNone(probe(), 'fresh shard UC alone is insufficient')
+                return probe()
+
+            rec.verified_uc.side_effect = [{'rootEpoch': 6, 'blockHash': str(h)} for h in (100, 100, 110, 110)]
+            rec.block.side_effect = lambda block_hash: {'number': hex(int(block_hash))}
+            rec.transport.post.side_effect = [(200, json.dumps({'epoch': 6, 'round': round_number,
+                                                                'signers': [{'nodeId': 'remaining'}],
+                                                                'signedTotal': 5, 'threshold': 5, 'quorum': True}))
+                                              for round_number in (200, 211, 200, 211)]
+            rehearsal = vr_weighted_roster.Rehearsal.__new__(vr_weighted_roster.Rehearsal)
+            rehearsal.rec, rehearsal.ev = rec, ev
+            rehearsal.active = lambda: 6
+            rehearsal.r = SimpleNamespace(wait=wait, keep_redacted=Mock(), expect=self.assertTrue)
+            with patch.object(watch, 'snapshot', side_effect=[running, stopped, stopped]):
+                watch.check('after successful check-stop')
+                rehearsal.verify_after_stop({'root': 'leaver', 'evm': 'leaver-evm'}, watch)
+            evidence = json.loads((ev / 'leaver-stopped.json').read_text())
+            self.assertEqual(evidence['afterStopBaseline']['height'], 100)
+            self.assertEqual(evidence['after']['height'], 110)
+            self.assertEqual(evidence['after']['qc']['round'], 211)
