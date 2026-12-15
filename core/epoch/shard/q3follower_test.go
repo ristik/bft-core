@@ -122,6 +122,48 @@ func TestQ3FollowerCatchUpRetriesRefusingMirrorsUntilDeadline(t *testing.T) {
 	})
 }
 
+func TestQ3FollowerCatchUpKeepsActivationRefusalAlongsideDeliveryError(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		refuseHistory func(attempt int) bool
+	}{
+		{"first mirror refuses in every sweep", func(attempt int) bool { return attempt%2 == 0 }},
+		{"both mirrors refuse only in the first sweep", func(attempt int) bool { return attempt < 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mirrors := ids(t, 2)
+				act := &fakeActivator{active: 1, refuse: map[string]bool{"bad": true}}
+				reset := errors.New("stream reset by remote")
+				var asked []peer.ID
+				f := &Q3Follower{Runtime: act, AnchorEpoch: 1, NonActive: func() bool { return true },
+					Mirrors: func() []peer.ID { return mirrors },
+					Fetch: func(_ context.Context, id peer.ID, epoch uint64) (q3active.Bundle, error) {
+						require.EqualValues(t, 2, epoch)
+						attempt := len(asked)
+						asked = append(asked, id)
+						if tc.refuseHistory(attempt) {
+							return q3active.Bundle{Candidate: []byte("bad")}, nil
+						}
+						return q3active.Bundle{}, reset
+					}}
+				started := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+				defer cancel()
+				err := f.CatchUpWithRetry(ctx, 2)
+				require.ErrorIs(t, err, ErrQ3Unavailable)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.ErrorIs(t, err, reset)
+				require.ErrorContains(t, err, "refused by the history")
+				require.ErrorContains(t, err, "epoch 2")
+				require.Equal(t, []peer.ID{mirrors[0], mirrors[1], mirrors[0], mirrors[1], mirrors[0], mirrors[1]}, asked)
+				require.Equal(t, 2500*time.Millisecond, time.Since(started))
+				require.EqualValues(t, 1, act.ActiveEpoch())
+			})
+		})
+	}
+}
+
 func TestQ3FollowerRefusesAnActivationThatLeavesTheEpochInactive(t *testing.T) {
 	act := &fakeActivator{active: 1, stall: true}
 	f := &Q3Follower{Runtime: act, AnchorEpoch: 1, CurrentRoots: ids(t, 1),

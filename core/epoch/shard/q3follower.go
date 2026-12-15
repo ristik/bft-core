@@ -64,18 +64,23 @@ func (f *Q3Follower) current() uint64 {
 	return f.AnchorEpoch
 }
 
-// activate fetches the bundle of epoch from each source in turn and activates the first the runtime accepts. A bundle that is refused is
-// not retried from the same peer in this round; the error of the last refusal is kept.
-func (f *Q3Follower) activate(ctx, discovery context.Context, epoch uint64) error {
-	var last error
+// activationErrors holds one error of each kind for the requested epoch, even across multiple sweeps.
+type activationErrors struct {
+	activation error
+	delivery   error
+}
+
+// activate tries each source in turn until the runtime accepts a bundle and activates epoch.
+func (f *Q3Follower) activate(ctx, discovery context.Context, epoch uint64, failures *activationErrors) bool {
 	if f.Local != nil {
 		bundle, err := f.Local(ctx, epoch)
-		if err == nil {
-			if err = f.Runtime.Activate(ctx, bundle); err == nil && f.Runtime.ActiveEpoch() >= epoch {
-				return nil
-			}
+		if err != nil {
+			failures.delivery = err
+		} else if err := f.applyActivation(ctx, bundle, epoch); err != nil {
+			failures.activation = err
+		} else {
+			return true
 		}
-		last = err
 	}
 	for _, id := range f.sources(discovery, epoch) {
 		if discovery.Err() != nil {
@@ -83,20 +88,26 @@ func (f *Q3Follower) activate(ctx, discovery context.Context, epoch uint64) erro
 		}
 		bundle, err := f.Fetch(discovery, id, epoch)
 		if err != nil {
-			last = err
+			failures.delivery = err
 			continue
 		}
-		if err := f.Runtime.Activate(ctx, bundle); err != nil {
-			last = err
+		if err := f.applyActivation(ctx, bundle, epoch); err != nil {
+			failures.activation = err
 			continue
 		}
-		if f.Runtime.ActiveEpoch() < epoch {
-			last = fmt.Errorf("epoch %d is not active after its activation", epoch)
-			continue
-		}
-		return nil
+		return true
 	}
-	return errors.Join(ErrQ3Unavailable, last)
+	return false
+}
+
+func (f *Q3Follower) applyActivation(ctx context.Context, bundle q3active.Bundle, epoch uint64) error {
+	if err := f.Runtime.Activate(ctx, bundle); err != nil {
+		return err
+	}
+	if f.Runtime.ActiveEpoch() < epoch {
+		return fmt.Errorf("epoch %d is not active after its activation", epoch)
+	}
+	return nil
 }
 
 // awaitEpoch gives the wake reader the lifetime of this epoch's discovery,
@@ -105,6 +116,9 @@ func (f *Q3Follower) activate(ctx, discovery context.Context, epoch uint64) erro
 // If that check fails, peers get uninterrupted attempts until the follower
 // advances to a new epoch.
 func (f *Q3Follower) awaitEpoch(ctx context.Context, epoch uint64, retry time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	discovery := ctx
 	if f.Local != nil && f.Wake != nil && f.LocalTip != nil {
 		watched, cancel := context.WithCancelCause(ctx)
@@ -132,7 +146,7 @@ func (f *Q3Follower) awaitEpoch(ctx context.Context, epoch uint64, retry time.Du
 			<-stopped
 		}()
 	}
-	var last error
+	var failures activationErrors
 	for ctx.Err() == nil {
 		if f.current() >= epoch {
 			return nil
@@ -140,15 +154,14 @@ func (f *Q3Follower) awaitEpoch(ctx context.Context, epoch uint64, retry time.Du
 		if errors.Is(context.Cause(discovery), errPairedActivationReady) {
 			discovery = ctx
 		}
-		last = f.activate(ctx, discovery, epoch)
-		if last == nil {
+		if f.activate(ctx, discovery, epoch, &failures) {
 			return nil
 		}
 		if errors.Is(context.Cause(discovery), errPairedActivationReady) {
 			continue
 		}
 		if retry == 0 {
-			return last
+			break
 		}
 		timer := time.NewTimer(retry)
 		select {
@@ -157,7 +170,7 @@ func (f *Q3Follower) awaitEpoch(ctx context.Context, epoch uint64, retry time.Du
 		}
 		timer.Stop()
 	}
-	return errors.Join(ctx.Err(), last)
+	return errors.Join(ctx.Err(), ErrQ3Unavailable, failures.activation, failures.delivery)
 }
 
 // sources is the order in which the bundle of epoch is asked for: mirrors only for a non-active node, roots first then mirrors for an active
