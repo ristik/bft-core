@@ -6,7 +6,7 @@ This guide operates one validator on a Validator Registry (VR) proof-of-stake ge
 
 The current identity (generation, chain ID, genesis hash, UTB genesis EntryID, RPC URL) is in the [public manifest](https://pos.staging.unicity.network/release/manifest.json) and in the [network identity and RPC check](testnet/TESTER.md#public-testnet-current-generation); take pins from there, not from older copies. Test value only.
 
-Use the [manual installation](#1-install-the-release) and sections 2–3 to follow the public testnet. The public release provides the Linux amd64 binaries, the signed seed, and routable root and shard peers. The current release also publishes a validator image bundle under `/release/validator-container/`, so the container quick start applies. No sync time is promised: how long a new node takes to catch up depends on the published trust-base bundle and the network's age, and a faster bundle is not yet available.
+The public release provides Linux amd64 binaries, a signed seed, and routable root and shard peers. The validator image bundle under `/release/validator-container/` supports both full replay and starting from a verified execution checkpoint. Catch-up time depends on the checkpoint's age and the amount of certified history still to follow. [Manual installation](#1-install-the-release) · [Container quick start](#quick-start-with-the-validator-container) · [Public checkpoint catalog](https://pos.staging.unicity.network/release/checkpoints/index.json)
 
 ## Quick start with the validator container
 
@@ -103,6 +103,8 @@ docker run --rm --name unicity-follower --network host \
 The command selects the highest published checkpoint that verifies. It checks the trust-base history and block certificate from your pin, checks the downloaded files against the manifest, and verifies the imported execution state against the certified block. The log shows download progress, import time, and time to the head once catch-up has a measurable rate. After an interruption, use the same volume, which holds the selected checkpoint and completed downloads. `init` with `--seed-url` and `run` are also available as separate stages.
 
 A checkpoint follower runs without a signing authority and can serve its local execution RPC. To join as a validator, select the catalog with `init --seed-url URL --utb-genesis-id ID`, then use `authority`, `run` and `join --yes` as in the quick start. The node first follows from the verified checkpoint. It enables duties after the local execution state reaches a verified certified head and the installed shard configuration and finalized trust history agree with the active epoch. The paired signing authority must be ready before enrollment or voting.
+
+A stock checkpoint start on regen11 can import the execution state and then stop during Q3 activation preflight if the mirrors' delivery limits are exhausted. The issue tracks the fix and public verification. [bft-core #1688](https://github.com/ristik/bft-core/issues/1688)
 
 Keep the root signing store and the surviving authority when restarting the same identity. A lost authority or missing signing store leaves duties closed. You can set `--freshness-rpc HTTPS_URL` at `init` as a fallback for comparing the local verified tip with an upstream finalized head. Use a fresh replay volume with `init --full-replay` when you choose full replay.
 
