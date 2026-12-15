@@ -145,8 +145,8 @@ func (a *ActivePeers) Installed() (epoch uint64, member bool, key []byte) {
 	return a.epoch, a.member, append([]byte(nil), a.selfKey...)
 }
 
-// Member reports whether this node is a validator of the installed (active) assignment. It is a role fact for source selection only:
-// whether the node may sign is decided by its signing gates and authority, never by this.
+// Member reports whether this node is a validator of the installed (active) assignment. Signing authorization is decided separately
+// by the signing gates and authority.
 func (a *ActivePeers) Member() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()

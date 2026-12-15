@@ -386,6 +386,9 @@ func (p *Publisher) switchReplicas(next []peer.ID) {
 }
 
 func (p *Publisher) publishBundles(ctx context.Context) error {
+	if !canPublish(p.Host) {
+		return nil
+	}
 	epochs, err := p.Archive.BundleEpochs(p.Subject)
 	if err != nil {
 		return err
@@ -419,6 +422,9 @@ func (p *Publisher) publishBundles(ctx context.Context) error {
 				continue
 			}
 			if err := PutBundleAndReadBack(ctx, p.Host, id, q, raw, p.Limits, p.BundleVerifier); err != nil {
+				if errors.Is(err, ErrArchiveReadOnly) {
+					return waiting
+				}
 				if errors.Is(err, archive.ErrBundleConflict) {
 					// The replica holds a verified bundle for this epoch that is semantically different from ours: two honest
 					// bundles for one epoch cannot differ, so this is equivocation or a bug. Retrying cannot change it, and the
@@ -673,6 +679,9 @@ func (p *Publisher) replicaLoop(ctx context.Context, index int) {
 }
 
 func (p *Publisher) replicaPass(ctx context.Context, index int) error {
+	if !canPublish(p.Host) {
+		return nil
+	}
 	image, err := p.Journal.LoadJournal(ctx, p.Context, p.JournalLimits)
 	if err != nil {
 		return err
@@ -760,6 +769,9 @@ func (p *Publisher) replicaPass(ctx context.Context, index int) error {
 		}
 		if err == nil {
 			err = PutAndReadBack(ctx, p.Host, p.Replicas[index], q, rec, p.Limits)
+		}
+		if errors.Is(err, ErrArchiveReadOnly) {
+			return first
 		}
 		if err != nil {
 			p.setReplicaError(index, err.Error())

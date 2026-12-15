@@ -496,7 +496,7 @@ func (receiptExecutor) GetBlockReceipts(context.Context, [32]byte) ([][]byte, er
 func TestARefusedRecordReachesNoReplica(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for name, tt := range map[string]struct{ receipts, replay, refused bool }{
+	for name, tt := range map[string]struct{ receipts, replay, refused, seatless bool }{
 		"base, complete record, refused":       {receipts: true, refused: true},
 		"base, completed here, refused":        {refused: true},
 		"base, complete record, accepted":      {receipts: true},
@@ -504,6 +504,7 @@ func TestARefusedRecordReachesNoReplica(t *testing.T) {
 		"replay, complete record, refused":     {receipts: true, replay: true, refused: true},
 		"replay, completed here, refused":      {replay: true, refused: true},
 		"replay, completed here, backfills it": {replay: true},
+		"seatless replay, completed locally":   {replay: true, seatless: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -513,6 +514,12 @@ func TestARefusedRecordReachesNoReplica(t *testing.T) {
 			q := archive.Request{Context: f.restore.Subject, BlockHash: [32]byte(f.base.Hash)}
 			if tt.replay {
 				f.restore.Base = nil
+				if tt.seatless {
+					host, err := NewPeerGatedHost(f.restore.Host, f.restore.Limits.PerPeer)
+					require.NoError(t, err)
+					host.SetPublicationAllowed(func() bool { return false })
+					f.restore.Host = host
+				}
 				if tt.refused {
 					for _, e := range f.chain.entries {
 						if e.Candidate.Number == 1 {
@@ -541,7 +548,7 @@ func TestARefusedRecordReachesNoReplica(t *testing.T) {
 					require.NoError(t, err)
 				}
 			}
-			backfilled := tt.replay && !tt.refused
+			backfilled := tt.replay && !tt.refused && !tt.seatless
 			if !backfilled {
 				require.Zero(t, offered.Load())
 			}
