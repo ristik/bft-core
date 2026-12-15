@@ -144,6 +144,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     '8758f1cb2a41424fdbb5b5e9f2d47148b04d9f89',  # ureth#139 on #137: test-only changes (hook fixtures), the execution sources are c05f8082f's
     'c810e615ba0ca62d3ba42b4656ac69c93471af6b',  # ureth#141 on #139: test-only measured pins and the contracts #126 fixtures, the execution sources are c05f8082f's
     '0ec4f30eca74258ac50e0ede7b6c902f997097c0',  # ureth #143 changes tx-gossip test teardown only
+    '9500ad3e15520e687fd40053f652e24392ca63a0',  # ureth #144 and #145 change only CI and test configuration
 })
 
 
