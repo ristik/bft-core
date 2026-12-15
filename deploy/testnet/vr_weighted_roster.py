@@ -122,6 +122,18 @@ class DepartureWatch:
             raise value
         return value
 
+    def stopped(self):
+        rows = self.snapshot()
+        by_service = {row['service']: row for row in rows}
+        if len(rows) != len(self.services) or by_service.keys() != set(self.services):
+            raise DepartureError('departing service status is incomplete after stop')
+        for service, row in by_service.items():
+            if row['project'] != self.rec.gen.name or row['running'] or row['paused'] or row['restarting']:
+                raise DepartureError(f'departing service {service} is not stopped in {self.rec.gen.name}')
+            if any(row[key] != self.original[service][key] for key in ('id', 'startedAt', 'restarts')):
+                raise DepartureError(f'departing service {service} was restarted or replaced')
+        return by_service
+
 
 class Rehearsal:
     def __init__(self, r):
@@ -277,6 +289,44 @@ class Rehearsal:
 
         departure.wait(r, 'before checking whether the weighted leaver can safely stop', can_stop, 600)
         departure.check('after successful check-stop')
+        self.verify_after_stop(heavy, departure)
+
+    def verify_after_stop(self, heavy, departure):
+        r, rec = self.r, self.rec
+        stop = rec.dc('stop', *departure.services, timeout=180)
+        r.keep_redacted(self.ev / 'leaver-stop.log', stop.stdout + stop.stderr)
+        stopped = departure.stopped()
+
+        def certified_head():
+            epoch = self.active()
+            uc = rec.verified_uc(1, epoch) if epoch else None
+            if not uc:
+                return None
+            code, data = rec.transport.post(1, '/api/v1/q3/signers', b'{}')
+            qc = json.loads(data) if code == 200 else None
+            if not qc or qc['epoch'] != uc['rootEpoch']:
+                return None
+            return {'uc': uc, 'height': int(rec.block(uc['blockHash'])['number'], 16), 'qc': qc}
+
+        # Sample only once all services have stopped. Progress during Compose's shutdown does not count.
+        baseline = r.wait('a certified head after the leaver stopped', certified_head, 120)
+
+        def progressed():
+            head = certified_head()
+            if (head and head['height'] >= baseline['height'] + 10
+                    and head['qc']['round'] > baseline['qc']['round'] + 10):
+                return head
+
+        later = r.wait('the network certifies new blocks after the leaver stopped', progressed, 300, every=5)
+        r.expect(departure.stopped() == stopped, 'the leaver services stayed stopped during the progress check')
+        qc = later['qc']
+        r.expect(heavy['root'] not in {s['nodeId'] for s in qc['signers']} and qc['quorum']
+                 and qc['signedTotal'] >= qc['threshold'],
+                 'root certificates after the stop reach quorum without the leaver')
+        (self.ev / 'leaver-stopped.json').write_text(json.dumps({
+            'leaverRoot': heavy['root'], 'leaverEvm': heavy['evm'], 'stoppedServices': list(stopped.values()),
+            'afterStopBaseline': baseline, 'after': later,
+        }, indent=2) + '\n')
 
 
 def run(r):
