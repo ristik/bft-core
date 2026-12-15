@@ -101,6 +101,9 @@ jobs:
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
         env:
           FOUNDRY_THREADS: '4'
-      - run: python3 deploy/testnet/ci_images.py -f deploy/testnet/Dockerfile.rpc -t testnet-rpc:test deploy/testnet
-      - run: docker run --rm --entrypoint python3 testnet-rpc:test -c 'import gateway; assert "eth_sign" not in gateway.PUBLIC'
+      - name: Build and import the RPC gateway from a restrictive checkout
+        run: |
+          chmod 0600 deploy/testnet/*.py deploy/testnet/faucet/gateway.py
+          python3 deploy/testnet/ci_images.py -f deploy/testnet/Dockerfile.rpc -t testnet-rpc:test deploy/testnet
+          docker run --rm --entrypoint python3 testnet-rpc:test -c 'import os, gateway; assert os.geteuid() == 10001; assert "eth_sign" not in gateway.PUBLIC'
       - run: docker run --rm --entrypoint python3 testnet-rpc:test -B /app/liveness_watch.py --help
