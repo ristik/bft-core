@@ -5693,10 +5693,15 @@ class RootKeyIsolation(unittest.TestCase):
 
     def test_the_generator_reads_the_prior_histories_before_any_key_and_records_and_publishes(self):
         source = (generate.HERE / 'generate.py').read_text().split('def main')[1]
-        self.assertLess(source.index('retired|=root_keys.load(prior)'), source.index("'init','--home'"))
-        self.assertLess(source.index("root_keys.check_fresh(root_signing,retired,'generate')"), source.index("cli('trust-base','generate'"))
-        self.assertIn("root_keys.write(out/'network',retired)", source)
-        self.assertIn("'root_signing_keys':root_keys.manifest_entries(roots,root_signing)", source)
+        node_init = source.index("'init','--home'")
+        trust_base = source.index("cli('trust-base','generate'")
+        self.assertLess(source.index('retired|=root_keys.load(prior)'), node_init)
+        self.assertLess(source.index('public_keys = root_keys.public_generation_hashes('), node_init)
+        self.assertLess(source.index("root_keys.check_fresh(root_signing, retired, 'generate')"), trust_base)
+        self.assertLess(source.index("root_keys.check_fresh(root_signing, public_keys,"), trust_base)
+        self.assertIn("root_keys.write(out/'network',retired | public_keys)", source)
+        self.assertIn("root_identities = root_keys.manifest_entries(roots, root_signing)", source)
+        self.assertIn("'root_signing_keys':root_identities", source)
         for name in ('joiner.py', 'pos_join.py', 'remote_joiner.py'):
             self.assertIn('root_keys.check_', (generate.HERE / name).read_text(), name)
 

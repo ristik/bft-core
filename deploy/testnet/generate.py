@@ -302,9 +302,12 @@ def shipped_checkpoint_voting_generations(records, ubft, host_permitted, image_p
         raise SystemExit('--ubft is not the binary recorded in images.json (binary_sha256.ubft): use the ubft the images were built with')
     return image_permitted
 
+KEY_PREPASS = 'key-prepass.json'
+
+
 def scrub_keys_dir(home, validators):
-    """Leave only the root and shard node homes in a --keys-dir: every other file is public or secret material of one run."""
-    keep = {f'{kind}{i}' for i in range(1, validators + 1) for kind in ('root', 'evm')}
+    """Keep the node homes and any unconsumed pre-pass claim."""
+    keep = {KEY_PREPASS, *(f'{kind}{i}' for i in range(1, validators + 1) for kind in ('root', 'evm'))}
     if home.is_dir():
         for entry in home.iterdir():
             if entry.name in keep: continue
@@ -633,8 +636,9 @@ def build_parser(require_all=True):
     p.add_argument('--keygen',type=Path,default=REPO/'build/tn-keygen')
     p.add_argument('--images',type=Path,default=HERE/'artifacts/images.json')
     p.add_argument('--offline-validation',action='store_true',help='native ceremony with fixture images; output CANNOT be deployed')
-    p.add_argument('--keys-dir',type=Path,help='keep the root and shard node homes here (mode 0700) instead of a temporary directory. A `--prepare-only` pass writes them; a real generation reuses them only with --checkpoint-voting-generation, and only if every home is present. Everything else in it is removed when the run ends. Delete it when the generation is live: it holds the roots\' node keys')
+    p.add_argument('--keys-dir',type=Path,help='keep the root and shard node homes here (mode 0700). A --prepare-only pass starts with fresh keys, and only the named generation may consume them with --checkpoint-voting-generation. Delete this directory once the generation is live')
     p.add_argument('--prepare-only',action='store_true',help='derive the node keys, the trust base and the UTB genesis id, write them under --out, and stop before the EVM genesis and any container. The pin pre-pass of a build-time allowlisted package: build the images for that pin, then generate for real with the same --keys-dir')
+    p.add_argument('--prepare-for',type=Path,help='the final generation path whose keys --prepare-only is making. The final --out must resolve to this path')
     p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--vr-pos',action='store_true',help='VR/P85 with the #1215 sixteen-seat profile, four genesis validators and UTB')
@@ -723,6 +727,9 @@ def main():
     if a.prepare_only:
         if not a.keys_dir: p.error('--prepare-only needs --keys-dir: the pin is derived from the keys it keeps')
         if not a.utb: p.error('--prepare-only derives the UTB genesis id: it needs the UTB profile (the default)')
+        if not a.prepare_for: p.error('--prepare-only needs --prepare-for with the final generation path')
+    elif a.prepare_for:
+        p.error('--prepare-for is only for --prepare-only')
     if a.vr_freeze_commit_release_digest is not None:
         try:
             vr_genesis.check_freeze_commit_ureth(PINS['ureth'])
@@ -790,6 +797,16 @@ def main():
         except ValueError as error:
             p.error(str(error))
     if out.exists(): p.error('output exists: choose a new generation directory')
+    target = out
+    if a.prepare_only:
+        try:
+            target = output_target(a.prepare_for, public_project_name=compose_guard.is_public(a.prepare_for.resolve().name))
+        except ValueError as error:
+            p.error(f'--prepare-for: {error}')
+        if target == out or target.exists():
+            p.error('--prepare-for must be an unused generation path distinct from the pre-pass output')
+    if a.checkpoint_voting_generation and not a.keys_dir:
+        p.error('--checkpoint-voting-generation needs --keys-dir from the generation\'s pre-pass')
     # the earlier root histories, read before any key exists (an unreadable or keyless prior manifest is refused, never skipped)
     retired=set()
     if a.first_generation and a.prior_generation:
@@ -802,6 +819,13 @@ def main():
             retired|=root_keys.load(prior)
     except (OSError,ValueError,KeyError,root_keys.RetiredKeyError) as error:
         p.error(f'--prior-generation: {error}')
+    ubft=str(a.ubft.resolve())
+    try:
+        require_pinned_bft_tools(ubft, a.b1genesis.resolve())
+        if a.utb_rule:
+            utb_protocol.require_binary(ubft, a.utb_rule)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        p.error(str(error))
     records=load_image_records(a, p.error)
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
     if a.utb_rule and not a.utb:
@@ -811,13 +835,6 @@ def main():
                                               records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)
         if participant_runtime.returncode:
             p.error('the node image has no participant runtime: rebuild it with build-images.py')
-    ubft=str(a.ubft.resolve())
-    try:
-        require_pinned_bft_tools(ubft, a.b1genesis.resolve())
-        if a.utb_rule:
-            utb_protocol.require_binary(ubft, a.utb_rule)
-    except (ValueError, OSError, subprocess.SubprocessError) as err:
-        p.error(str(err))
     if a.block_interval_ms and '--target-block-interval' not in subprocess.run([ubft,'shard-node','run','--help'],capture_output=True,text=True).stdout:
         p.error('the pinned ubft has no shard-node run --target-block-interval (bft-core#1167): bump pins.json past it, or pass --block-interval-ms 0')
     try:
@@ -847,6 +864,11 @@ def main():
         # before any key: compose would fail only at `up`, after the authorities hold their keys in memory (the 2026-11-12 dev generation hit this)
         clash=subnet_conflicts(subnets,docker_subnets())
         if clash: p.error('subnet in use: '+'; '.join(f'--{ours}-subnet overlaps Docker network {other} ({sub})' for ours,other,sub in clash)+'. Choose free subnets, or remove that (stopped) generation\'s network.')
+    try:
+        public_keys = root_keys.public_generation_hashes(
+            {compose_guard.DEFAULT_ROOT.resolve(), compose_guard.root(), target.parent}, compose_guard.is_public, ubft)
+    except (OSError, root_keys.RetiredKeyError) as error:
+        p.error(str(error))
     os.umask(0o077)
     processes=[]
     with tempfile.TemporaryDirectory(prefix='tn-',dir='/tmp') as tmp:
@@ -854,15 +876,35 @@ def main():
         # --prepare-only pin pre-pass and the real generation, so a package built after the pre-pass can carry the pin's
         # allowlist and still generate the same generation. Without it the homes live in this temporary directory only.
         home = a.keys_dir.resolve() if a.keys_dir else Path(tmp)
+        if a.keys_dir and any((p / 'compose.yaml').is_file() or (p / 'manifest.json').is_file() for p in (home, *home.parents)):
+            p.error('--keys-dir must be outside an existing generation')
         home.mkdir(parents=True, exist_ok=True)
         home.chmod(0o700)
+        prepass = home / KEY_PREPASS
+        key_scope = {'generation': str(target), 'chain_id': a.chain_id, 'validators': a.validators}
+        prepared = None
         if a.keys_dir:
             homes = [home/f'{kind}{i}'/'keys.json' for i in range(1,a.validators+1) for kind in ('root','evm')]
             present = [h.exists() for h in homes]
             if any(present) and not all(present):
                 p.error(f'--keys-dir {home} holds some node homes but not all {len(homes)}: remove it and run the pre-pass again')
-            if all(present) and not a.prepare_only and not a.checkpoint_voting_generation:
-                p.error(f'--keys-dir {home} already holds node homes: only a --checkpoint-voting-generation run reuses them (a generation always has fresh root keys)')
+            if a.prepare_only:
+                if any(home.iterdir()):
+                    p.error('--prepare-only needs an empty --keys-dir for fresh node homes')
+                try:
+                    prepass.touch(exist_ok=False, mode=0o600)
+                except FileExistsError:
+                    p.error('--prepare-only needs an unclaimed --keys-dir')
+            elif a.checkpoint_voting_generation:
+                try:
+                    prepared = json.loads(prepass.read_text())
+                except (OSError, ValueError):
+                    p.error('--checkpoint-voting-generation needs the completed pre-pass in --keys-dir')
+                if not all(present) or not isinstance(prepared, dict) or prepared.get('scope') != key_scope or \
+                        prepared.get('utb_genesis_id') != a.checkpoint_voting_generation:
+                    p.error('--keys-dir pre-pass belongs to a different generation, or its node homes are incomplete')
+            elif any(home.iterdir()):
+                p.error(f'--keys-dir {home} must be empty unless consuming the generation\'s pre-pass')
             scrub_keys_dir(home, a.validators)
             if not a.prepare_only: atexit.register(scrub_keys_dir, home, a.validators)   # a failed run keeps no faucet, funder or deployer key, and can be retried
         def cli(*args):
@@ -875,12 +917,22 @@ def main():
                         cli('root-node' if kind=='root' else 'shard-node','init','--home',home/f'{kind}{i}','--generate')
                 roots += [cli('node-id','--home',home/f'root{i}').strip().splitlines()[-1]]
                 evms += [cli('node-id','--home',home/f'evm{i}').strip().splitlines()[-1]]
-            # fresh root keys unless a --keys-dir pre-pass of the allowlisted generation made them: refuse any key of an earlier root history (#1297: the seal bytes bind N, not the root genesis)
-            root_signing=[root_keys.node_info_key(home/f'root{i}/node-info.json') for i in range(1,a.validators+1)]
             try:
-                root_keys.check_fresh(root_signing,retired,'generate')
-            except root_keys.RetiredKeyError as error:
+                root_signing = [root_keys.home_signing_key(home / f'root{i}') for i in range(1, a.validators+1)]
+                root_keys.check_fresh(root_signing, public_keys, 'generate: locally published root history')
+                root_keys.check_fresh(root_signing, retired, 'generate')
+            except (OSError, ValueError, KeyError, root_keys.RetiredKeyError) as error:
                 p.error(str(error))
+            root_identities = root_keys.manifest_entries(roots, root_signing)
+            if prepared is not None:
+                if prepared.get('roots') != root_identities:
+                    p.error('--keys-dir root identities changed since the pre-pass')
+                # Claim the one allowed use before signing or starting any
+                # authority, even when two callers read the same receipt.
+                try:
+                    prepass.unlink()
+                except FileNotFoundError:
+                    p.error('--keys-dir pre-pass has already been consumed')
             cli('trust-base','generate','--home',home,'--epoch','1','--epoch-start','1','--network-id','3',
                 *sum((['--node-info',home/f'root{i}/node-info.json'] for i in range(1,a.validators+1)),[]))
             for i in range(1,a.validators+1):
@@ -888,7 +940,7 @@ def main():
             out.mkdir(parents=True)
             (out/'network').mkdir()
             shutil.copy2(home/'trust-base.json',out/'network/trust-base.json')
-            root_keys.write(out/'network',retired)
+            root_keys.write(out/'network',retired | public_keys)
             utb_pin = protocol_pin = None
             if a.utb:
                 # The pin is the EntryID of the genesis entry derived from THIS trust base at generation time, recorded in the manifest and passed to every process as its own
@@ -925,6 +977,7 @@ def main():
                        'protocol_config_id':protocol_pin,
                        'retired_root_keys_sha256':hashlib.sha256((out/'network'/root_keys.FILE).read_bytes()).hexdigest()}
                 write(out/'utb-pin.json',pin)
+                write(prepass, {'scope': key_scope, 'roots': root_identities, 'utb_genesis_id': utb_pin})
                 print(json.dumps(pin,indent=2))
                 print(f'UTB pin pre-pass only: node keys are in {home}; the EVM genesis and the containers were not started')
                 return 0
@@ -1207,7 +1260,7 @@ def main():
                     'rewardPool':genesis.deployment['rewardPool'],
                     'contracts':PINS['contracts'],'owner_keys':'pos-owner-keys','cadence_rounds':a.pos_cadence_rounds,'cadence_seconds':a.pos_cadence_seconds} if genesis else None),
             'authority_status':{str(i):json.loads(authority(i,'status','--operator-socket',out/f'validator{i}/auth/operator.sock','--operator-credential',out/f'validator{i}/auth/operator.cred')) for i in range(1,a.validators+1)} if not a.offline_validation else {},
-            'root_signing_keys':root_keys.manifest_entries(roots,root_signing),
+            'root_signing_keys':root_identities,
             'config_sha256':{f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in network_files}}
         # deploy_nb2.py reads the spacing from here. A manifest without it predates the rule, and its vaults are deployed unpaced.
         manifest['nb2']={'seal_spacing_blocks':nb2_seal_spacing}

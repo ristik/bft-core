@@ -14,15 +14,42 @@ with a fresh consensus key, including when it joins later and when it rotates. T
 
 The key hash is keccak256 of the 33-byte compressed key: the root key hash custody and the validator registry store. Stdlib only.
 """
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 from pathlib import Path
 import re
+import stat
+import subprocess
+import tempfile
 
-from evm_keys import keccak256
+import compose_guard
+import handoff_ops
+import operator_rpc
+import utb_protocol
+from evm_keys import keccak256, public_point
 
 FORMAT = 'unicity-retired-root-keys/1'
 HISTORY_FORMAT = 'unicity-utb-root-keys/1'   # `ubft trust-base utb-verify --keys-out`
 FILE = 'retired-root-keys.json'   # under the generation's network/ directory
+
+# Query the running root in its own network namespace. The request uses the
+# configured loopback listener without a proxy or redirect.
+EPOCH_PROBE = """
+import http.client
+import sys
+
+host, port = sys.argv[1:]
+conn = http.client.HTTPConnection(host, int(port), timeout=12)
+conn.request('POST', '/api/v1/q3/status', b'{}', {'Content-Type': 'application/json'})
+response = conn.getresponse()
+if response.status != 200:
+    raise SystemExit(f'root status HTTP {response.status}')
+body = response.read((1 << 20) + 1)
+if len(body) > 1 << 20:
+    raise SystemExit('root status exceeds the response limit')
+sys.stdout.buffer.write(body)
+"""
 
 
 class RetiredKeyError(Exception):
@@ -44,6 +71,148 @@ def key_hash(key):
 def node_info_key(path):
     """The signing key a root node's node-info.json names."""
     return json.loads(Path(path).read_text())['sigKey']
+
+
+def home_signing_key(home):
+    """Derive the public key from the actual key file before trusting node-info."""
+    try:
+        data = json.loads((home / 'keys.json').read_text())
+        key = data['sigKey']
+        secret = key['privateKey'].removeprefix('0x')
+        if key['algorithm'] != 'secp256k1' or not re.fullmatch(r'[0-9a-fA-F]{64}', secret):
+            raise ValueError
+        x, y = public_point(int(secret, 16))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise RetiredKeyError(f'{home / "keys.json"}: malformed root signing key') from None
+    pub = bytes([2 + (y & 1)]) + x.to_bytes(32, 'big')
+    try:
+        advertised = key_bytes(node_info_key(home / 'node-info.json'))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise RetiredKeyError(f'{home / "node-info.json"}: malformed root signing public key') from None
+    if pub != advertised:
+        raise RetiredKeyError(f'{home}: root signing key does not match node-info')
+    return pub
+
+
+def public_generation_hashes(directories, is_public, ubft):
+    """Collect each local public generation's verified current and retired keys."""
+    protected = set()
+    for path in directories:
+        try:
+            generations = list(path.iterdir())
+        except FileNotFoundError:
+            continue
+        for gen in generations:
+            if not is_public(gen.name):
+                continue
+            try:
+                if stat.S_ISDIR(gen.stat().st_mode):
+                    protected.update(current_generation_hashes(gen, ubft))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, subprocess.SubprocessError,
+                    compose_guard.Refused, RetiredKeyError) as error:
+                raise RetiredKeyError(f'public root key inventory for {gen}: cannot prove completeness: {error}') from error
+    return protected
+
+
+def pinned_public_file(path, digests):
+    raw = path.read_bytes()
+    if path.name in digests and hashlib.sha256(raw).hexdigest() != digests[path.name]:
+        raise RetiredKeyError(f'{path} differs from its manifest digest')
+    return raw
+
+
+def current_generation_hashes(gen, ubft):
+    manifest = json.loads((gen / 'manifest.json').read_bytes())
+    if manifest.get('generation') != gen.name:
+        raise RetiredKeyError('the live manifest belongs to a different generation')
+    digests = manifest.get('config_sha256', {})
+    net = gen / 'network'
+    try:
+        retired = read_list_text(pinned_public_file(net / FILE, digests), net / FILE)
+    except FileNotFoundError:
+        if FILE in digests:
+            raise RetiredKeyError(f'{net / FILE}: the pinned retired list is unavailable') from None
+        # A generation made before this list existed has no such digest.
+        retired = set()
+    if any(not re.fullmatch(r'0x[0-9a-f]{64}', key) for key in retired):
+        raise RetiredKeyError(f'{net / FILE}: malformed retired public-key fingerprint')
+
+    pin = (manifest.get('utb') or {}).get('genesis_id')
+    if not isinstance(pin, str) or not re.fullmatch(r'0x[0-9a-f]{64}', pin) or utb_protocol.MANIFEST not in digests:
+        raise RetiredKeyError('the live manifest lacks pinned UTB and root genesis identities')
+    protocol = json.loads(pinned_public_file(net / utb_protocol.MANIFEST, digests))
+    genesis = protocol['derived']['rootGenesisId']
+    if protocol['derived']['utbGenesisEntryId'] != pin or not re.fullmatch(r'0x[0-9a-f]{64}', genesis):
+        raise RetiredKeyError('the UTB manifest identities do not match the live manifest')
+    network = protocol['inputs']['networkId']
+    keys, covered_epoch = verified_public_history(gen, ubft, pin, network)
+    latest = latest_installed_epoch(gen, manifest['validators'], network, genesis)
+    if covered_epoch < latest:
+        raise RetiredKeyError(f'verified UTB history ends at epoch {covered_epoch}, latest installed epoch is {latest}')
+    named_genesis = {key_hash(entry['key']) for entry in manifest.get('root_signing_keys', ())}
+    return retired | keys | named_genesis
+
+
+def verified_public_history(gen, ubft, pin, network):
+    # Read the signed pages through this generation's loopback-published gateway.
+    # Verify against the live manifest pin instead of trusting an exported JSON list.
+    ports = compose_guard.load(gen / 'compose.yaml')['services']['rpc']['ports']
+    gateway = re.fullmatch(r'127\.0\.0\.1:([1-9][0-9]{0,4}):8545', ports[0]) if len(ports) == 1 else None
+    if gateway is None or int(gateway[1]) > 65535:
+        raise RetiredKeyError('cannot identify the public generation\'s loopback UTB gateway')
+    with tempfile.TemporaryDirectory() as work:
+        output = Path(work) / 'public-root-keys.json'
+        try:
+            subprocess.run([ubft, '--home', work, 'trust-base', 'utb-verify',
+                            '--url', f'http://127.0.0.1:{gateway[1]}', '--forwarded-for', '127.0.0.1',
+                            '--utb-genesis-id', pin, '--keys-out', str(output)],
+                           check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
+        except subprocess.SubprocessError as error:
+            raise RetiredKeyError(f'utb-verify failed while reading the signed public history ({type(error).__name__})') from error
+        history = json.loads(output.read_bytes())
+    if history['format'] != HISTORY_FORMAT or history['genesisId'] != pin or history['networkId'] != network:
+        raise RetiredKeyError('verified history does not match the public generation')
+    epochs = history['epochs']
+    if not epochs or any(type(e['epoch']) is not int or e['epoch'] != i or not e['keys'] for i, e in enumerate(epochs, 1)):
+        raise RetiredKeyError('verified history does not contain every epoch from genesis')
+    return {key_hash(key) for epoch in epochs for key in epoch['keys']}, len(epochs)
+
+
+def latest_installed_epoch(gen, validators, network, genesis):
+    # The gateway may serve a valid prefix while roots have already installed a
+    # successor. Read the actual roots, including any configured joiner.
+    overrides = {p.name: p for p in gen.iterdir()}
+    extra_files = [overrides[name] for name in (handoff_ops.JOINER_OVERRIDE, handoff_ops.RESTORE_OVERRIDE,
+                                               handoff_ops.RECOVER_OVERRIDE) if name in overrides]
+    env = compose_guard.env()
+    env.pop('DOCKER_CONTEXT', None)
+    env['DOCKER_HOST'] = 'unix:///var/run/docker.sock'
+    controls = dict(public=True, extra_files=extra_files, env=env, timeout=25)
+    services = json.loads(compose_guard.output(gen, 'config', '--format', 'json', **controls))['services']
+    roots = {name: data for name, data in services.items() if re.fullmatch(r'root[1-9][0-9]*', name)}
+    if type(validators) is not int or not 1 <= validators <= len(roots) or not all(
+            f'root{i}' in roots for i in range(1, validators + 1)):
+        raise RetiredKeyError('the installed root roster is incomplete')
+
+    def installed(item):
+        root, service = item
+        host, port = operator_rpc.address_of(service['entrypoint']).split(':')
+        operator_rpc.check_bind(host)
+        try:
+            raw = compose_guard.exec_output(gen, root, ['python3', '-B', '-c', EPOCH_PROBE, host, port], **controls)
+        except subprocess.SubprocessError as error:
+            raise RetiredKeyError(f'{root} did not provide its installed epoch ({type(error).__name__})') from error
+        status = json.loads(raw)
+        if status['network'] != network or status['genesis'] != genesis.removeprefix('0x'):
+            raise RetiredKeyError(f'{root} is reporting another root history')
+        switch = status.get('switch') or {}
+        epochs = [status['activeEpoch'], *(switch[field] for field in ('epoch', 'target', 'declined') if field in switch)]
+        if any(type(epoch) is not int or epoch < 0 for epoch in epochs) or epochs[0] == 0:
+            raise RetiredKeyError(f'{root} did not report its installed epoch')
+        return max(epochs)
+
+    with ThreadPoolExecutor(max_workers=min(len(roots), 8)) as pool:
+        return max(pool.map(installed, roots.items()))
 
 
 def manifest_entries(node_ids, keys):

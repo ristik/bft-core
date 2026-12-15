@@ -311,6 +311,27 @@ sudo -E python3 deploy/testnet/generate.py --out /srv/testnet/tn-NEXT ... \
 `tn-public-20261126` predates the list, so its signed history is the whole
 inventory.
 
+On a shared dev server, the generator checks each public generation under
+`/srv/testnet`, the configured generations root, and the final output's parent.
+It verifies the signed UTB history against the live manifest pin, reads the
+running roots for the latest installed epoch, and checks the pinned retired
+list digest. Run the pre-pass and final ceremony with access to the live
+public generation metadata and the local Docker daemon. An unavailable root,
+incomplete history, or missing pinned list stops the ceremony. The static
+release cannot establish the latest installed epoch.
+
+The generator derives each candidate public key from its node home and
+compares it with the verified inventory before signing the genesis trust
+base. This also covers private runs using `--first-generation`.
+
+For a checkpoint-voting package, run `--prepare-only --prepare-for "$GEN"`
+with a fresh `--keys-dir`. `--out` for the pre-pass is a different scratch
+path. Once the images are built for the reported UTB genesis ID, generate
+with `--out "$GEN" --keys-dir "$KEYS" --checkpoint-voting-generation "$PIN"`.
+The generator binds the pre-pass to that final path, chain ID, and root
+identities and consumes it before signing. Generate fresh keys for another
+generation, including a private rehearsal of a public package.
+
 The Compose project of a generation is its directory's basename (`-p` on every
 call), so the generator refuses a `tn-public*` output name unless it is passed
 `--public-project-name`: only the published testnet's own regeneration may

@@ -4,18 +4,26 @@ The allowlist is security-relevant: a ubft built with a generation in the list m
 binary must permit none and a testnet package binary must permit exactly the generation it was built for. These tests cover the
 build side (`build-images.py`) and the generation side (`generate.py`) without building anything.
 """
+import contextlib
 import hashlib
+import io
 import importlib.util
+import json
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import generate  # noqa: E402
+from evm_keys import public_point  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location('build_images', HERE / 'build-images.py')
 build_images = importlib.util.module_from_spec(_spec)
@@ -108,6 +116,244 @@ class GenerationSide(unittest.TestCase):
             binary.chmod(0o755)
             self.assertEqual(generate.build_checkpoint_voting_generations(binary), [ONE])
 
+
+
+class GenerationKeyIsolation(unittest.TestCase):
+    root_genesis = '0x' + '99' * 32
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.scratch = pathlib.Path(scratch.name).resolve()
+        self.inventory = self.scratch / 'generations'
+        self.inventory.mkdir()
+        self.keys = self.scratch / 'keys'
+        self.gen = self.inventory / 'tn-private'
+        self.pre = self.scratch / 'tn-pin'
+        self.calls = []
+        self.allow_signing = False
+        self.installed_epochs = {'root1': 1, 'root2': 1, 'root3': 1}
+        self.verified_epochs = []
+        self.history_error = None
+
+    @staticmethod
+    def public_key(n):
+        x, y = public_point(n)
+        return (bytes([2 + (y & 1)]) + x.to_bytes(32, 'big')).hex()
+
+    def write_home(self, home, n, info=None):
+        home.mkdir(parents=True, exist_ok=True)
+        generate.write(home / 'keys.json', {'sigKey': {'algorithm': 'secp256k1', 'privateKey': f'0x{n:064x}'}})
+        generate.write(home / 'node-info.json', {'sigKey': self.public_key(n if info is None else info)})
+
+    def public_generation(self, n, rotated=None, retired=None):
+        gen = self.inventory / 'tn-public-fixture'
+        net = gen / 'network'
+        net.mkdir(parents=True)
+        protocol = net / generate.utb_protocol.MANIFEST
+        generate.write(protocol, {'inputs': {'networkId': 3}, 'derived': {
+            'rootGenesisId': self.root_genesis, 'utbGenesisEntryId': ONE}})
+        pins = {protocol.name: hashlib.sha256(protocol.read_bytes()).hexdigest()}
+        if retired is not None:
+            generate.root_keys.write(net, {generate.root_keys.key_hash(self.public_key(retired))})
+            path = net / generate.root_keys.FILE
+            pins[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        generate.write(gen / 'manifest.json', {'generation': gen.name, 'validators': 3, 'utb': {'genesis_id': ONE},
+                                              'config_sha256': pins, 'root_signing_keys': [{'key': self.public_key(n)}]})
+        services = {'rpc': {'ports': ['127.0.0.1:9545:8545']}}
+        services.update({root: {'entrypoint': ['ubft', '--rpc-server-address', '127.0.0.1:8001']}
+                         for root in self.installed_epochs})
+        generate.write(gen / 'compose.yaml', {'name': gen.name, 'services': services})
+        self.verified_epochs = [{'epoch': 1, 'keys': [self.public_key(n)]}]
+        self.installed_epochs['root3'] = 1
+        if rotated is not None:
+            self.verified_epochs.append({'epoch': 2, 'keys': [self.public_key(rotated)]})
+            self.installed_epochs['root3'] = 2
+        return gen
+
+    def verify_utb(self, argv, **_):
+        self.assertIn('utb-verify', argv)
+        self.assertEqual(argv[argv.index('--utb-genesis-id') + 1], ONE)
+        if self.history_error:
+            raise self.history_error
+        output = pathlib.Path(argv[argv.index('--keys-out') + 1])
+        generate.write(output, {'format': generate.root_keys.HISTORY_FORMAT, 'genesisId': ONE,
+                                'networkId': 3, 'epochs': self.verified_epochs})
+
+    def root_status(self, gen, service, command, **_):
+        epoch = self.installed_epochs[service]
+        if epoch is None:
+            raise subprocess.CalledProcessError(1, command)
+        return json.dumps({'network': 3, 'genesis': self.root_genesis[2:], 'activeEpoch': epoch})
+
+    def ceremony(self, args):
+        stderr = io.StringIO()
+        argv = ['generate.py', '--validators', '3', '--chain-id', '101', '--first-generation',
+                '--captcha-sitekey', 'synthetic', '--captcha-secret-file', str(self.scratch / 'unused'),
+                '--block-interval-ms', '0', '--keys-dir', str(self.keys), *args]
+        with (mock.patch.object(sys, 'argv', argv),
+              mock.patch.object(generate.compose_guard, 'DEFAULT_ROOT', self.inventory),
+              mock.patch.object(generate.compose_guard, 'root', return_value=self.inventory),
+              mock.patch.object(generate, 'load_image_records', return_value={}),
+              mock.patch.object(generate, 'require_pinned_bft_tools'),
+              mock.patch.object(generate, 'certified_pacing', return_value=([], 2500)),
+              mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
+              mock.patch.object(generate.subprocess, 'check_output', side_effect=self.ubft),
+              mock.patch.object(generate.compose_guard, 'output',
+                                side_effect=lambda gen, *_args, **_kw: (gen / 'compose.yaml').read_text()),
+              mock.patch.object(generate.compose_guard, 'exec_output', side_effect=self.root_status),
+              contextlib.redirect_stderr(stderr)):
+            with self.assertRaises(SystemExit) as failure:
+                generate.main()
+        self.assertEqual(failure.exception.code, 2)
+        return stderr.getvalue()
+
+    def ubft(self, argv, **_):
+        command = tuple(argv[1:3])
+        self.calls.append(command)
+        if command in (('root-node', 'init'), ('shard-node', 'init')):
+            home = pathlib.Path(argv[argv.index('--home') + 1])
+            self.write_home(home, int(home.name[-1]) + (command[0] == 'shard-node') * 10)
+            return ''
+        if argv[1] == 'node-id':
+            return 'synthetic-id-' + pathlib.Path(argv[argv.index('--home') + 1]).name
+        if self.allow_signing and command == ('trust-base', 'generate'):
+            return ''
+        if self.allow_signing and command == ('trust-base', 'sign'):
+            self.assertFalse((self.keys / generate.KEY_PREPASS).exists())
+            raise SystemExit(2)
+        self.fail(f'unexpected call past the key gate: {command}')
+
+    def test_private_prepass_rejects_a_published_signing_key_before_signing(self):
+        # A copied genesis key and one introduced by a later public epoch
+        # are each barred, including on a private --first-generation run.
+        for scenario, genesis, rotated in [('genesis', 1, None), ('rotated', 99, 2)]:
+            with self.subTest(scenario=scenario):
+                keys = self.scratch / scenario
+                public = self.inventory / 'tn-public-fixture'
+                if public.exists():
+                    shutil.rmtree(public)
+                self.public_generation(genesis, rotated)
+                with mock.patch.object(self, 'keys', keys):
+                    message = self.ceremony(['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)])
+                    self.assertIn('locally published root history', message)
+                    self.assertNotIn(('trust-base', 'sign'), self.calls)
+                    self.assertFalse(self.pre.exists())
+
+    def assert_incomplete_inventory_refused(self, message):
+        prepass = ['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)]
+        final = ['--out', str(self.gen), '--offline-validation', '--checkpoint-voting-generation', ONE]
+        for args in (prepass, final):
+            with self.subTest(args=args):
+                result = self.ceremony(args)
+                self.assertIn('cannot prove completeness', result)
+                self.assertIn(message, result)
+                self.assertEqual(self.calls, [])
+                self.assertFalse(self.keys.exists())
+
+    def test_signed_prefix_cannot_cover_a_later_installed_epoch(self):
+        self.public_generation(99, rotated=98)
+        self.verified_epochs.pop()
+        self.assert_incomplete_inventory_refused('ends at epoch 1, latest installed epoch is 2')
+
+    def test_verified_history_must_be_contiguous(self):
+        self.public_generation(99, rotated=98)
+        self.verified_epochs[1]['epoch'] = 3
+        self.assert_incomplete_inventory_refused('does not contain every epoch from genesis')
+
+    def test_unreadable_signed_history_cannot_fall_back_to_genesis(self):
+        self.public_generation(99, rotated=98)
+        self.history_error = subprocess.CalledProcessError(1, ['utb-verify'])
+        self.assert_incomplete_inventory_refused('utb-verify')
+
+    def test_unavailable_root_cannot_be_ignored_when_checking_installed_epoch(self):
+        self.public_generation(99, rotated=98)
+        self.installed_epochs['root3'] = None
+        self.assert_incomplete_inventory_refused('root3 did not provide its installed epoch')
+
+    def test_required_retired_history_must_exist_and_match_its_pin(self):
+        gen = self.public_generation(99, retired=98)
+        path = gen / 'network' / generate.root_keys.FILE
+        generate.root_keys.write(path.parent, set())
+        self.assert_incomplete_inventory_refused('differs from its manifest digest')
+        path.unlink()
+        self.assert_incomplete_inventory_refused('the pinned retired list is unavailable')
+
+    def test_matching_pinned_retired_key_is_refused(self):
+        self.public_generation(99, retired=2)
+        message = self.ceremony(['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)])
+        self.assertIn('locally published root history', message)
+        self.assertNotIn(('trust-base', 'sign'), self.calls)
+
+    def test_existing_template_cannot_claim_a_new_private_prepass(self):
+        for i in range(1, 4):
+            self.write_home(self.keys / f'root{i}', i)
+            self.write_home(self.keys / f'evm{i}', i + 10)
+        message = self.ceremony(['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)])
+        self.assertIn('needs an empty --keys-dir', message)
+        self.assertFalse(self.calls)
+
+    def test_other_generation_cannot_consume_the_prepass(self):
+        for i in range(1, 4):
+            self.write_home(self.keys / f'root{i}', i)
+            self.write_home(self.keys / f'evm{i}', i + 10)
+        receipt = self.keys / generate.KEY_PREPASS
+        generate.write(receipt, {'scope': {'generation': str(self.inventory / 'tn-public-fixture'),
+                                         'chain_id': 101, 'validators': 3}, 'utb_genesis_id': ONE})
+        message = self.ceremony(['--out', str(self.gen), '--offline-validation',
+                                 '--checkpoint-voting-generation', ONE])
+        self.assertIn('pre-pass belongs to a different generation', message)
+        self.assertTrue(receipt.is_file())
+        self.assertFalse(self.calls)
+
+    def test_only_the_named_generation_consumes_a_fresh_prepass_once(self):
+        self.public_generation(99)
+        for i in range(1, 4):
+            self.write_home(self.keys / f'root{i}', i)
+            self.write_home(self.keys / f'evm{i}', i + 10)
+        receipt = self.keys / generate.KEY_PREPASS
+        identities = generate.root_keys.manifest_entries(
+            [f'synthetic-id-root{i}' for i in range(1, 4)], [self.public_key(i) for i in range(1, 4)])
+        generate.write(receipt, {'scope': {'generation': str(self.gen), 'chain_id': 101, 'validators': 3},
+                                 'utb_genesis_id': ONE, 'roots': identities})
+        args = ['--out', str(self.gen), '--offline-validation', '--checkpoint-voting-generation', ONE]
+        self.allow_signing = True
+        message = self.ceremony(args)
+        self.assertIn(('trust-base', 'sign'), self.calls, message)
+        self.assertFalse(receipt.exists())
+        self.calls.clear()
+        self.assertIn('needs the completed pre-pass', self.ceremony(args))
+        self.assertFalse(self.calls)
+
+    def test_root_key_is_derived_instead_of_trusting_stale_node_info(self):
+        self.write_home(self.keys, 1, info=2)
+        with self.assertRaisesRegex(generate.root_keys.RetiredKeyError, 'does not match node-info'):
+            generate.root_keys.home_signing_key(self.keys)
+
+    def test_unreadable_live_inventory_is_refused(self):
+        gen = self.public_generation(99, rotated=98)
+        read_bytes = pathlib.Path.read_bytes
+
+        def restrict_manifest(path):
+            if path == gen / 'manifest.json':
+                raise PermissionError('live manifest is unreadable')
+            return read_bytes(path)
+
+        with mock.patch.object(pathlib.Path, 'read_bytes', restrict_manifest):
+            self.assert_incomplete_inventory_refused('live manifest is unreadable')
+
+    def test_unreadable_live_root_roster_is_refused(self):
+        gen = self.public_generation(99, rotated=98)
+        iterdir = pathlib.Path.iterdir
+
+        def restrict_roster(path):
+            if path == gen:
+                raise PermissionError('live root roster is unreadable')
+            return iterdir(path)
+
+        with mock.patch.object(pathlib.Path, 'iterdir', restrict_roster):
+            self.assert_incomplete_inventory_refused('live root roster is unreadable')
 
 
 class ShippedBinary(unittest.TestCase):

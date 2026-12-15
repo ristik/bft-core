@@ -311,7 +311,7 @@ echo "== pin pre-pass"
 # The keys and pin directories were refused above if they existed and are claimed by this invocation: the trap removes exactly those two, and only
 # while it holds their claims, so a failed pre-pass leaves nothing of another run's behind.
 timeout --foreground "${GENERATE_SECONDS:-3600}" env PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 python3 -B "$TN/generate.py" --out "$PINOUT" --keys-dir "$KEYS" "${tools[@]}" "${genargs[@]}" \
-  --prepare-only </dev/null
+  --prepare-only --prepare-for "$GEN" </dev/null
 gid=$(timeout 120 python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["utb_genesis_id"])' "$PINOUT/utb-pin.json")
 echo "generation UTB genesis id $gid"
 
