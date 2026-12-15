@@ -106,11 +106,8 @@ func (f *fixture) cert(t *testing.T, certified, authorized, rootRound uint64, pr
 	return uc, tr
 }
 
-// sealWith seals the certificate the way a root chain does and signs it with signer 0 plus the given
-// subset. The helper exists because the shared test-certificate builder leaves UnicitySeal.NetworkID
-// unset and signs with a single signer, while a real seal names its network and carries a quorum —
-// and because a case that tampers with sealed content must re-seal, or it would fail as a bad
-// signature rather than for the reason it is testing.
+// sealWith signs the certificate with signer 0 plus the given subset. Re-signing a certificate
+// after changing sealed content lets tests exercise checks beyond signature verification.
 func (f *fixture) sealWith(t *testing.T, uc *types.UnicityCertificate, subset ...int) {
 	t.Helper()
 	uc.UnicitySeal.NetworkID = testNetworkID

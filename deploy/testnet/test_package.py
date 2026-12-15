@@ -3677,6 +3677,16 @@ class NB2DriverKeys(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'require B1 execution revision 2'):
                     m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
 
+            tb = gen / 'network/trust-base.json'
+            b1 = gen / 'network/b1-profile.json'
+            b1.write_text(json.dumps({'executionRevision': 2, 'network': 5}))
+            tb.write_text(json.dumps({'networkId': 3}))
+            with self.assertRaisesRegex(SystemExit, 'trust-base network ID differs'):
+                m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
+            tb.write_text(json.dumps({'networkId': 5}))
+            with self.assertRaisesRegex(SystemExit, 'must be an executable file'):
+                m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
+
     def test_nb2_creation_and_readback_use_the_generated_rpc_layout(self):
         import compose_guard
         m = self.deploy_module()

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from shutil import rmtree
 from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
@@ -42,6 +43,30 @@ class PrivateNetworkIDs(unittest.TestCase):
                     self.fail('accepted a different network')
             with network_ids.reserve(target, keys, directory=ledger, claimed=claimed, resuming=True) as network:
                 self.assertEqual(network, claimed)
+
+    def test_clean_rerun_at_the_same_paths_reclaims_the_id(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            ledger = root / 'reservations'
+            keys, target = root / 'keys', root / 'tn-private'
+            keys.mkdir()
+            with network_ids.reserve(target, keys, directory=ledger) as claimed:
+                pass
+            with network_ids.reserve(target, keys, directory=ledger, claimed=claimed, resuming=True):
+                target.mkdir()
+            rmtree(keys)
+            keys.mkdir()
+            with self.assertRaisesRegex(ValueError, 'already has a private network reservation'):
+                with network_ids.reserve(target, keys, directory=ledger):
+                    self.fail('accepted a new claim while the old output exists')
+            rmtree(target)
+            with network_ids.reserve(target, keys, directory=ledger) as network:
+                self.assertEqual(network, claimed)
+            rmtree(keys)
+            keys.mkdir()
+            with self.assertRaisesRegex(ValueError, 'no matching reservation'):
+                with network_ids.reserve(target, keys, directory=ledger, claimed=claimed, resuming=True):
+                    self.fail('accepted a final pass in a recreated home')
 
     def test_public_generation_keeps_its_id(self):
         with TemporaryDirectory() as work:

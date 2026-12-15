@@ -309,7 +309,7 @@ KEY_PREPASS = 'key-prepass.json'
 
 def scrub_keys_dir(home, validators):
     """Keep the node homes and any unconsumed pre-pass claim."""
-    keep = {KEY_PREPASS, *(f'{kind}{i}' for i in range(1, validators + 1) for kind in ('root', 'evm'))}
+    keep = {KEY_PREPASS, network_ids.RESERVATION_MARKER, *(f'{kind}{i}' for i in range(1, validators + 1) for kind in ('root', 'evm'))}
     if home.is_dir():
         for entry in home.iterdir():
             if entry.name in keep: continue

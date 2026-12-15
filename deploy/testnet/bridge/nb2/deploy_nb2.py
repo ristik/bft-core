@@ -45,7 +45,7 @@ REPO = HERE.parents[3]
 RELEASE_URETH = 'fe30ad3b7ae52e72f90d04c1e301280fce6b8cee'
 RELEASE_URETH_LOCK = '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e'
 REGISTRY = '0xff00000000000000000000000000000000000002'
-NETWORK_ID, EVM_PARTITION, EVM_SHARD, AGG_PARTITION = 3, 8, '0x80', 7
+EVM_PARTITION, EVM_SHARD, AGG_PARTITION = 8, '0x80', 7
 NATIVE_QMAX_DEFAULT = 10 ** 27
 ERC20_QMAX = (1 << 144) - 1
 DESCRIPTORS = ('cert-batch-v2', 'rsmt-member-v1', 'registry-layout', 'execution', 'build-index', 'primitive-vectors')
@@ -331,7 +331,7 @@ def require_nonce(gen, target, deployer, nonce, label):
             raise SystemExit(f'{label}: the bridge deployer\'s {tag} nonce is {have}, the plan\'s {nonce}: aborting on nonce drift')
 
 
-def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target, *, wuct_instances=0):
+def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target, *, network_id, wuct_instances=0):
     reviewed = json.loads((REPO / 'scripts/nb2-t7/pins.json').read_text())
     templates = reviewed['artifactKeccak']
     code = {name: artifact(gen, name, templates[name]) for name in CONTRACT_NAMES}
@@ -394,7 +394,7 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target, *
     if latest != pending:
         raise SystemExit('the deployer has pending transactions')
     predicted = cast(gen, 'compute-address', '--nonce', str(latest + 1), deployer).split()[-1].lower()
-    config = json.loads(subprocess.check_output([str(evidence_bin), 'gamma', '-flat', '-network', str(NETWORK_ID),
+    config = json.loads(subprocess.check_output([str(evidence_bin), 'gamma', '-flat', '-network', str(network_id),
         '-root-genesis', pin, '-execution-genesis', manifest['genesis_hash'], '-chain-id', str(manifest['chain_id']),
         '-evm-partition', str(EVM_PARTITION), '-evm-shard', EVM_SHARD, '-aggregator-partition', str(AGG_PARTITION),
         '-vault', predicted, '-verifier', ordinary, '-verifier-code-hash', ordinary_hash, '-profile-hash', profile,
@@ -433,7 +433,8 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target, *
             'compiler': {'solc': '0.8.37', 'evm': 'cancun', 'viaIR': True,
                          'optimizerRuns': {'src/nb2/verifier/**': 1, 'default': 200}}}
     if erc20:
-        result['erc20'] = deploy_erc20(gen, target, work, manifest, pin, result, erc20, erc20_code, spacing, wuct_instances=wuct_instances)
+        result['erc20'] = deploy_erc20(gen, target, work, manifest, pin, result, erc20, erc20_code, spacing,
+                                       network_id=network_id, wuct_instances=wuct_instances)
     return result
 
 
@@ -495,7 +496,7 @@ def prior_activation(gen, target, factory, topics, first_block, repeat):
     return receipt, log
 
 
-def deploy_erc20(gen, target, work, manifest, pin, native, graph, code, spacing, *, wuct_instances):
+def deploy_erc20(gen, target, work, manifest, pin, native, graph, code, spacing, *, network_id, wuct_instances):
     dest = work / 'public/descriptors'
     profile_bytes = tools(gen, 'cat', f'{NBP}/protocol/profile-erc20.json', capture=True).encode()
     profile = digest(profile_bytes)
@@ -532,7 +533,7 @@ def deploy_erc20(gen, target, work, manifest, pin, native, graph, code, spacing,
     factory, factory_hash = part(
         'ERC20BridgeFactory',
         'f((uint16,bytes32,bytes32,uint32,bytes,uint32,uint144),(address,bytes32,bytes32,bytes32,bytes32,bytes32,(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32),uint64))',
-        f'({NETWORK_ID},{pin},{manifest["genesis_hash"]},{EVM_PARTITION},{EVM_SHARD},{AGG_PARTITION},{ERC20_QMAX})',
+        f'({network_id},{pin},{manifest["genesis_hash"]},{EVM_PARTITION},{EVM_SHARD},{AGG_PARTITION},{ERC20_QMAX})',
         f'({ordinary},{ordinary_hash},{profile},{salt},{vault_template},{recovery_template},({",".join(fields)}),{spacing})',
     )
     same('ERC20 factory seal spacing', factory_spacing(gen, target, factory), str(spacing))
@@ -676,6 +677,12 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
     profile = json.loads((gen / 'network/b1-profile.json').read_bytes())
     if type(profile.get('executionRevision')) is not int or profile['executionRevision'] != 2:
         raise SystemExit('NB2 imported-tip semantics require B1 execution revision 2')
+    network_id = json.loads((gen / 'network/trust-base.json').read_bytes()).get('networkId')
+    profile_network = profile.get('network')
+    if type(network_id) is not int or not 0 < network_id <= 0xffff:
+        raise SystemExit('NB2 requires a valid trust-base network ID')
+    if type(profile_network) is not int or profile_network != network_id:
+        raise SystemExit('NB2 trust-base network ID differs from the B1 profile')
     if not evidence_bin.is_file() or not os.access(evidence_bin, os.X_OK):
         raise SystemExit('nb2-evidence must be an executable file')
     if not 0 < qmax < 2 ** 144:
@@ -696,7 +703,8 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
           '--out', '/work/nb2/public/trust-base.bundle.cbor', '--out-pin', '/work/nb2/public/trust-base.genesis.entryid')
     pin = '0x' + (output / 'public/trust-base.genesis.entryid').read_text().strip().removeprefix('0x')
     same('trust bundle genesis', pin, '0x' + manifest['utb']['genesis_id'].removeprefix('0x'))
-    record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax, targets[0], wuct_instances=wuct_instances)
+    record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax, targets[0],
+                          network_id=network_id, wuct_instances=wuct_instances)
     record['certifiedBlockInterval'] = interval
     record['walletRevision'] = sources['native-bridge-plugins']
     record_path = output / 'deployment.json'

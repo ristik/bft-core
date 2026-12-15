@@ -218,6 +218,7 @@ func stateMsgFixtureFull(t *testing.T) (validStateMsg func() StateMsg, uc *types
 	}
 
 	shardConf := types.PartitionDescriptionRecord{
+		NetworkID:   types.NetworkLocal,
 		PartitionID: 1,
 	}
 
@@ -367,9 +368,9 @@ func TestStateMsg_Verify(t *testing.T) {
 	})
 
 	t.Run("profile 2 checks each inherited LastCR under its own epoch", func(t *testing.T) {
-		first := testtb.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
+		first := testtb.NewTrustBaseForNetwork(t, uc.UnicitySeal.NetworkID, signer)
 		secondSigner, _ := testsig.CreateSignerAndVerifier(t)
-		secondGenesis := testtb.NewTrustBase(t, secondSigner).(*types.RootTrustBaseV1)
+		secondGenesis := testtb.NewTrustBaseForNetwork(t, first.NetworkID, secondSigner)
 		identity := sha256.Sum256([]byte("recovery-test-execution"))
 		history, err := trusthistorystore.Open(context.Background(), memorydb.New(), first, identity, recoveryHistoryProof{})
 		require.NoError(t, err)
@@ -386,7 +387,7 @@ func TestStateMsg_Verify(t *testing.T) {
 			BodyIdentity: bodyID[:], EpochStart: 11, ActivationCommitID: bytes.Repeat([]byte{5}, 32)}}
 		require.NoError(t, history.AppendVerified(context.Background(), interval, []byte("proof")))
 
-		secondConf := types.PartitionDescriptionRecord{PartitionID: 2}
+		secondConf := types.PartitionDescriptionRecord{NetworkID: first.NetworkID, PartitionID: 2}
 		secondUC := testcertificates.CreateUnicityCertificate(t, secondSigner, headIR, &secondConf, 11,
 			make([]byte, 32), make([]byte, 32))
 		secondUC.UnicitySeal.Epoch = 2

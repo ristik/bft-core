@@ -122,8 +122,7 @@ func newX2World(t *testing.T, genesisParent bool) *x2World {
 	for _, s := range w.signers {
 		w.ids = append(w.ids, nodeID(t, s))
 	}
-	tb, ok := testtrustbase.NewTrustBase(t, w.signers...).(*types.RootTrustBaseV1)
-	require.True(t, ok)
+	tb := testtrustbase.NewTrustBaseForNetwork(t, c.TrustBase.NetworkID, w.signers...)
 	for epoch := uint64(1); epoch <= x2RootEpoch; epoch++ {
 		cp := *tb
 		cp.Epoch, cp.Signatures = epoch, nil

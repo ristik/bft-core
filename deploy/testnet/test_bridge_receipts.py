@@ -159,7 +159,7 @@ class ERC20PriorActivationTest(unittest.TestCase):
                 def deploy():
                     calls.clear()
                     return deploy_nb2.deploy_erc20(work, None, work, {'genesis_hash': runtime}, runtime, native, graph,
-                                                   {name: '0x1234' for name in br.ERC20_TEMPLATES}, 11, wuct_instances=2)
+                                                   {name: '0x1234' for name in br.ERC20_TEMPLATES}, 11, network_id=5, wuct_instances=2)
 
                 for case, canonical_logs in (
                     ('missing', [unrelated]),
@@ -180,6 +180,7 @@ class ERC20PriorActivationTest(unittest.TestCase):
         self.assertEqual(result['sealSpacing'], 11)
         factory_args = next(args for args in encoded if args[0].startswith('f((uint16'))
         self.assertTrue(factory_args[0].endswith(',uint64))'))
+        self.assertEqual(factory_args[1].split(',', 1)[0], '(5')
         self.assertEqual(int(factory_args[1].removesuffix(')').rsplit(',', 1)[1]), (1 << 144) - 1)
         self.assertTrue(factory_args[2].endswith('),11)'))
 
@@ -197,6 +198,7 @@ class NativeLiabilityCapTest(unittest.TestCase):
         def gamma_command(command, *, text):
             cap = int(command[command.index('-qmax') + 1])
             self.assertEqual(cap, 10 ** 27)
+            self.assertEqual(command[command.index('-network') + 1], str(network_id))
             gamma = '0x' + cap.to_bytes(18, 'big').hex()
             return _json.dumps({'gamma': gamma, 'domain': deploy_nb2.digest(bytes.fromhex(gamma[2:]))})
 
@@ -227,8 +229,12 @@ class NativeLiabilityCapTest(unittest.TestCase):
                            descriptors=lambda *a: {name: genesis for name in (*deploy_nb2.DESCRIPTORS, 'semantic-profile')},
                            hash_fields=lambda *a: genesis, deploy_erc20=lambda *a, **k: {}),
         ):
-            deploy_nb2.deploy_graph(None, 'nb2-evidence', {'chain_id': 1, 'genesis_hash': genesis},
-                                    _Path(tmp), None, genesis, deploy_nb2.NATIVE_QMAX_DEFAULT, None)
+            for network_id in (3, 5):
+                with self.subTest(network=network_id):
+                    work = _Path(tmp) / str(network_id)
+                    work.mkdir()
+                    deploy_nb2.deploy_graph(None, 'nb2-evidence', {'chain_id': 1, 'genesis_hash': genesis},
+                                            work, None, genesis, deploy_nb2.NATIVE_QMAX_DEFAULT, None, network_id=network_id)
 
         args = calls['f(bytes,address,bytes32,bytes32,uint64)']
         self.assertEqual(int(args[0], 16), 10 ** 27)
