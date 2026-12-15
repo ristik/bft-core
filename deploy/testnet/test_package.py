@@ -419,10 +419,10 @@ class UtbProfile(unittest.TestCase):
     which is passed as its own argument next to the mounted genesis entry; without a pin the package is exactly the one without the profile."""
     PIN='0x'+'ab'*32
     images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
-    def topo(self,n,pin):
+    def topo(self,n,pin,**kwargs):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
-            return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',(),30000000,False,'127.0.0.1',pin)
+            return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',(),30000000,False,'127.0.0.1',pin,**kwargs)
     def flags(self,entry):
         at=entry.index('--utb-genesis')
         return entry[at:at+6]
@@ -808,15 +808,15 @@ class UtbProfile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
             roots,evms=['r%d'%i for i in range(4)],['e%d'%i for i in range(4)]
-            cfg=generate.topology(out,4,{'root':roots,'evm':evms},self.images,'captcha',(),30000000,False,'127.0.0.1',self.PIN,'upstream')
+            cfg=generate.topology(out,4,{'root':roots,'evm':evms},self.images,'captcha',(),30000000,False,'127.0.0.1',self.PIN,'upstream',network_id=17)
         agg=cfg['services']['aggregator']
         env=agg['environment']
-        self.assertEqual((env['UTB_BUNDLE_FILE'],env['UTB_GENESIS_ID'],env['UTB_EXPECTED_NETWORK']),('/network/utb-bundle.cbor',self.PIN,str(generate.TRUST_BASE_NETWORK_ID)))
+        self.assertEqual((env['UTB_BUNDLE_FILE'],env['UTB_GENESIS_ID'],env['UTB_EXPECTED_NETWORK']),('/network/utb-bundle.cbor',self.PIN,'17'))
         for name in ('UTB_GENESIS_FILE','UTB_ENTRIES_DB'):
             self.assertNotIn(name,env,'the two aggregators read the same names with different meaning: each gets only its own')
         self.assertNotIn('./aggregator-utb:/utb',agg['volumes'])
         self.assertIn('./aggregator:/state:ro',agg['volumes'])
-        integration=self.topo(4,self.PIN)
+        integration=self.topo(4,self.PIN,network_id=17)
         for name in cfg['services']:
             if name != 'aggregator': self.assertEqual(cfg['services'][name],integration['services'][name],name)
     def test_the_upstream_aggregator_history_lives_on_its_own_persistent_mongo_volume_and_the_bundle_is_read_only(self):
@@ -1577,6 +1577,9 @@ class ProofOfStake(unittest.TestCase):
             root = Path(tmp)
             class Fake:
                 gen, evidence, n, target, calls, joiners = root / 'gen', root / 'ev', 4, 2, [], set()
+                network_id = rehearse.Rehearsal.network_id
+                previous_trust_base = rehearse.Rehearsal.previous_trust_base
+
                 def view_text(self, *args):
                     return '[(1, 1, 1, 1, 0xaa), (2, 1, 1, 1, 0xbb), (3, 1, 1, 1, 0xcc), (4, 1, 2, 2, 0xdd)]'
                 def expect(self, cond, what, detail=''):
@@ -1584,18 +1587,16 @@ class ProofOfStake(unittest.TestCase):
                 def host_ubft(self, *args):
                     self.calls.append(args)
                     return ''
-                def previous_trust_base(self):
-                    path = self.gen / 'network' / 'trust-base.json'
-                    path.write_text('{}')
-                    return path
             Fake.elected_weights, Fake.next_trust_base = rehearse.Rehearsal.elected_weights, rehearse.Rehearsal.next_trust_base
             fake = Fake()
             (fake.gen / 'network').mkdir(parents=True)
+            (fake.gen / 'network' / 'trust-base.json').write_text(json.dumps({'networkId': 17}))
             (fake.gen / 'network' / 'pos-deployment.json').write_text(json.dumps({'election': '0xe', 'custody': '0xc'}))
             (fake.gen / 'network' / 'pos-plan.json').write_text(json.dumps({'identities': [{'stakingId': i} for i in (1, 2, 3, 4)]}))
             fake.evidence.mkdir()
             fake.next_trust_base('result')
             generate_call = [c for c in fake.calls if c[:2] == ('trust-base', 'generate')][0]
+            self.assertEqual(generate_call[generate_call.index('--network-id') + 1], 17)
             self.assertEqual(generate_call[generate_call.index('--root-weights') + 1], '1,1,1,2')
             self.assertEqual(fake.elected_weights('result'), {1: 1, 2: 1, 3: 1, 4: 2})
     def test_a_higher_lots_cap_must_name_the_hook_reservation_its_measurement_admits(self):
@@ -3675,6 +3676,16 @@ class NB2DriverKeys(unittest.TestCase):
                 (gen / 'network/b1-profile.json').write_text(json.dumps(revision))
                 with self.assertRaisesRegex(SystemExit, 'require B1 execution revision 2'):
                     m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
+
+            tb = gen / 'network/trust-base.json'
+            b1 = gen / 'network/b1-profile.json'
+            b1.write_text(json.dumps({'executionRevision': 2, 'network': 5}))
+            tb.write_text(json.dumps({'networkId': 3}))
+            with self.assertRaisesRegex(SystemExit, 'trust-base network ID differs'):
+                m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
+            tb.write_text(json.dumps({'networkId': 5}))
+            with self.assertRaisesRegex(SystemExit, 'must be an executable file'):
+                m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
 
     def test_nb2_creation_and_readback_use_the_generated_rpc_layout(self):
         import compose_guard

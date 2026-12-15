@@ -54,6 +54,8 @@ func TestEveryProductionUCVerifyRoutesThroughChecked(t *testing.T) {
 				t.Errorf("%s: Verify(nil) is go-base's genesis trust base check; use quorumweight.VerifyTrustBase", pos)
 			case sel.Sel.Name == "VerifySignatures":
 				t.Errorf("%s: direct call of go-base VerifySignatures; use quorumweight.VerifyTrustBase", pos)
+			case sel.Sel.Name == "VerifyUC" && len(call.Args) == 6 && isPackage(sel.X, "quorumweight"):
+				verifyCalls++
 			case sel.Sel.Name == "Verify" && len(call.Args) == 5 && !isPackage(sel.X, "handoffdelivery"):
 				// (handoffdelivery.Verify is a bundle verifier that checks the old commit proof, not a UC.)
 				// UnicityCertificate.Verify(tb, algorithm, partition, shard, shardConfHash)

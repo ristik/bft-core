@@ -485,7 +485,7 @@ func verifyRestoredLUC(uc *types.UnicityCertificate, trustBaseStore TrustBaseSto
 	if err != nil {
 		return fmt.Errorf("loading trust base for root epoch %d: %w", uc.GetRootEpoch(), err)
 	}
-	if err := uc.Verify(quorumweight.Checked(tb), crypto.SHA256, partitionID, shardID, shardConfHash); err != nil {
+	if err := quorumweight.VerifyUC(uc, tb, crypto.SHA256, partitionID, shardID, shardConfHash); err != nil {
 		return fmt.Errorf("verifying certificate: %w", err)
 	}
 	return nil

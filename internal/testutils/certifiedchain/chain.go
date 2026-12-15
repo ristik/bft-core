@@ -82,8 +82,7 @@ func NewV2(t *testing.T, network types.NetworkID, blocks int) *Chain {
 func newChain(t *testing.T, network types.NetworkID, blocks int, layout uint64) *Chain {
 	signer, err := abcrypto.NewInMemorySecp256K1SignerFromKey(Key)
 	require.NoError(t, err)
-	tb, ok := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
-	require.True(t, ok)
+	tb := testtrustbase.NewTrustBaseForNetwork(t, network, signer)
 
 	var art registrygenesis.Artifact
 	if layout == 2 {

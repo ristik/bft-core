@@ -315,7 +315,10 @@ class GenerationKeyIsolation(unittest.TestCase):
         receipt = self.keys / generate.KEY_PREPASS
         identities = generate.root_keys.manifest_entries(
             [f'synthetic-id-root{i}' for i in range(1, 4)], [self.public_key(i) for i in range(1, 4)])
-        generate.write(receipt, {'scope': {'generation': str(self.gen), 'chain_id': 101, 'validators': 3},
+        with mock.patch.object(generate.compose_guard, 'root', return_value=self.inventory), \
+                generate.network_ids.reserve(self.gen, self.keys) as network_id:
+            self.assertIn(network_id, generate.network_ids.PRIVATE_POOL)
+        generate.write(receipt, {'scope': {'generation': str(self.gen), 'chain_id': 101, 'validators': 3, 'network_id': network_id},
                                  'utb_genesis_id': ONE, 'roots': identities})
         args = ['--out', str(self.gen), '--offline-validation', '--checkpoint-voting-generation', ONE]
         self.allow_signing = True

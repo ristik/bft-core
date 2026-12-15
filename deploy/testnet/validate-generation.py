@@ -42,9 +42,32 @@ def paced(generation, manifest, block, *, minimum_s):
     assert pdr['partitionParams']['min_certified_block_interval'] == f'{minimum_s}s'
     assert manifest['nb2'] == {'seal_spacing_blocks': 11}
 
+def network_ok(generation, compose, manifest):
+    if 'network_id' not in manifest:
+        return  # releases from before the allocated private network IDs
+    network = manifest['network_id']
+    net = generation / 'network'
+    for name in ('trust-base.json', 'full-shard-conf.json', 'aggregator-conf.json'):
+        assert json.loads((net / name).read_text())['networkId'] == network, name
+    assert json.loads((net / 'b1-profile.json').read_text())['network'] == network
+    if manifest.get('utb'):
+        assert json.loads((net / utb_protocol.MANIFEST).read_text())['inputs']['networkId'] == network
+        if manifest['utb']['aggregator'] == 'upstream':
+            env = compose['services']['aggregator']['environment']
+            assert env['UTB_EXPECTED_NETWORK'] == str(network)
+    for i in range(1, manifest['validators'] + 1):
+        entry = compose['services'][f'authority{i}']['entrypoint']
+        assert entry[entry.index('--network-id') + 1] == str(network)
+    if (net / 'vr-input.json').is_file():
+        assert json.loads((net / 'vr-input.json').read_text())['pos']['rootNetwork'] == network
+        assert json.loads((net / 'vr-deployment.json').read_text())['rootNetwork'] == network
+        flags = (net / 'ureth-flags.txt').read_text().split()
+        assert f'--unicity.network-id={network}' in flags
+
 def flags_ok(generation):
     compose = json.loads((generation/'compose.yaml').read_text())
     manifest = json.loads((generation/'manifest.json').read_text())
+    network_ok(generation, compose, manifest)
     pin = utb_protocol.generation_pin(generation/'network', manifest.get('utb'), config_sha256=manifest['config_sha256'])
     utb_protocol.check_compose(compose, pin, manifest['validators'])
     errors=ubft_flags.check(a.ubft.resolve(),[compose])
@@ -187,6 +210,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
             subprocess.run([str(a.ubft.resolve()), 'trust-base', 'utb-manifest', '--check', str(release/utb_protocol.MANIFEST)], check=True)
         assert {file.name for file in release.iterdir()} == expected
         print(json.dumps({'vr_release_genesis_files':'PASS', 'utb_genesis_id':document['utb']['genesis_id']}))
+    assert generations[0]['network_id'] != generations[1]['network_id']
     assert generations[0]['genesis_hash']!=generations[1]['genesis_hash']
     assert generations[0]['faucet_address']!=generations[1]['faucet_address']
     print(json.dumps({'validation':'offline fixtures; optional native aggregator probe; no deployable cluster',

@@ -118,7 +118,7 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3f
 	pin := &RestorePin{UC: bytes.Clone(v.Files[TipUCFile]), TR: bytes.Clone(v.Files[TipTRFile]), RootEpoch: epoch, Protocol: protocol}
 	if epoch == 1 {
 		// whatever the deployment's profile, the checkpoint must verify against the supplied native genesis trust base itself
-		if err := v.UC.Verify(quorumweight.Checked(genesis), crypto.SHA256, v.UC.GetPartitionID(), v.UC.GetShardID(), v.UC.ShardConfHash); err != nil {
+		if err := quorumweight.VerifyUC(v.UC, genesis, crypto.SHA256, v.UC.GetPartitionID(), v.UC.GetShardID(), v.UC.ShardConfHash); err != nil {
 			return nil, refuse("the checkpoint does not verify against the supplied genesis trust base: %v", err)
 		}
 		raw, err := genesis.Hash(crypto.SHA256)

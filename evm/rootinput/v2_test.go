@@ -309,8 +309,7 @@ func TestV2QuorumSubsetAuthenticationAndContextRefusals(t *testing.T) {
 		require.NoError(t, err)
 		signers, ids = append(signers, s), append(ids, id.String())
 	}
-	tb, ok := testtrustbase.NewTrustBase(t, signers...).(*types.RootTrustBaseV1)
-	require.True(t, ok)
+	tb := testtrustbase.NewTrustBaseForNetwork(t, f.c.TrustBase.NetworkID, signers...)
 	c := f.obsContext()
 	c.TrustBases = stubTrustBases{tb: tb}
 	ir := &types.InputRecord{Version: 1}

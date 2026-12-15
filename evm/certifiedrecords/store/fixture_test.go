@@ -102,8 +102,7 @@ func newFixture(t *testing.T, blocks int) *fixture { return newFixtureFor(t, 3, 
 func newFixtureFor(t *testing.T, network types.NetworkID, blocks int) *fixture {
 	signer, err := abcrypto.NewInMemorySecp256K1SignerFromKey(fixtureKey)
 	require.NoError(t, err)
-	tb, ok := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
-	require.True(t, ok)
+	tb := testtrustbase.NewTrustBaseForNetwork(t, network, signer)
 
 	art, err := registrygenesis.PinnedArtifact()
 	require.NoError(t, err)

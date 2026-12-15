@@ -45,7 +45,7 @@ func CreateUnicityCertificate(
 		t.Error(err)
 	}
 	rootHash := ut.RootHash()
-	unicitySeal := createUnicitySeal(rootHash, rootRound, previousHash)
+	unicitySeal := createUnicitySeal(shardConf.NetworkID, rootHash, rootRound, previousHash)
 
 	verifier, err := signer.Verifier()
 	require.NoError(t, err)
@@ -76,9 +76,10 @@ func CreateUnicityCertificate(
 // a second. A test that needs another time sets UnicitySeal.Timestamp itself before signing.
 const SealTimestamp uint64 = 1_700_000_000
 
-func createUnicitySeal(rootHash []byte, roundNumber uint64, previousHash []byte) *types.UnicitySeal {
+func createUnicitySeal(network types.NetworkID, rootHash []byte, roundNumber uint64, previousHash []byte) *types.UnicitySeal {
 	return &types.UnicitySeal{
 		Version:              1,
+		NetworkID:            network,
 		Epoch:                1,
 		RootChainRoundNumber: roundNumber,
 		Timestamp:            SealTimestamp,

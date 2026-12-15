@@ -95,13 +95,13 @@ func certificateVerificationKey(u *types.UnicityCertificate, tb *types.RootTrust
 // verifyCertificate is UnicityCertificate.Verify through the optional memo.
 func verifyCertificate(c observation.ObservationContextV2, u *types.UnicityCertificate, tb *types.RootTrustBaseV1, conf []byte) error {
 	if c.VerifyMemo == nil {
-		return u.Verify(quorumweight.Checked(tb), crypto.SHA256, c.PartitionID, c.ShardID, conf)
+		return quorumweight.VerifyUC(u, tb, crypto.SHA256, c.PartitionID, c.ShardID, conf)
 	}
 	key, ok := certificateVerificationKey(u, tb, c.PartitionID, c.ShardID, conf)
 	if ok && c.VerifyMemo.Verified(key) {
 		return nil
 	}
-	err := u.Verify(quorumweight.Checked(tb), crypto.SHA256, c.PartitionID, c.ShardID, conf)
+	err := quorumweight.VerifyUC(u, tb, crypto.SHA256, c.PartitionID, c.ShardID, conf)
 	if err == nil && ok {
 		c.VerifyMemo.Remember(key)
 	}
@@ -490,7 +490,7 @@ func (o VerifiedObservationV2) VerifyRootCommittee(tb *types.RootTrustBaseV1) er
 	if err := shard.UnmarshalCBOR(raw); err != nil {
 		return errors.Join(ErrUnauthenticated, err)
 	}
-	if err := o.uc.Verify(quorumweight.Checked(tb), crypto.SHA256, o.partition, shard, o.conf); err != nil {
+	if err := quorumweight.VerifyUC(o.uc, tb, crypto.SHA256, o.partition, shard, o.conf); err != nil {
 		return errors.Join(ErrUnauthenticated, err)
 	}
 	return nil

@@ -97,8 +97,7 @@ func TestReviewObservationIdentitySignatureSubsetAndPreviousHashConflict(t *test
 		require.NoError(t, err)
 		signers = append(signers, signer)
 	}
-	tb, ok := testtrustbase.NewTrustBase(t, signers...).(*types.RootTrustBaseV1)
-	require.True(t, ok)
+	tb := testtrustbase.NewTrustBaseForNetwork(t, f.c.TrustBase.NetworkID, signers...)
 	f.ctx.Observation.TrustBases = testTrust{tb}
 	f.ctx.Record.TrustBases = testTrust{tb}
 

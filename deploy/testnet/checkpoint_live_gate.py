@@ -44,7 +44,6 @@ import handoff_ops
 import vr_recover
 from vr_recover import Recovery, utc
 
-NETWORK_ID = 3
 STOP_SECONDS = 30
 FAULT_LINE = 'signer custody faulted'
 SUFFIX_PORT = 18002
@@ -711,7 +710,7 @@ class LiveGate:
         self.tool(r.checkpoint_archive, 'records', '--db', db, '--bundle', raw / f'proof-envelope-{epoch}.cbor',
                   '--count', count, '--out', pages)
         files += [f'record-page=records/{f.name}' for f in sorted(pages.glob('records-*.cbor'))]
-        export = [r.ubft, 'root-node', 'checkpoint-export', '--dir', archive, '--network', NETWORK_ID, '--utb-genesis-id', self.gid,
+        export = [r.ubft, 'root-node', 'checkpoint-export', '--dir', archive, '--network', r.network_id, '--utb-genesis-id', self.gid,
                   '--config-id', self.config_id, '--entry-id', entry_id]
         for f in files:
             export += ['--file', f]
@@ -808,7 +807,7 @@ class LiveGate:
         self.chown(self.work)
         epoch, entry_id, names = self.archive(boundary)
         self.boundary_mode, self.boundary_epoch = boundary, epoch
-        self.ubft('root-node', 'checkpoint-import', '--target-home', '/w/home', '--network', NETWORK_ID, '--utb-genesis-id', self.gid,
+        self.ubft('root-node', 'checkpoint-import', '--target-home', '/w/home', '--network', self.r.network_id, '--utb-genesis-id', self.gid,
                   '--config-id', self.config_id, '--confirmed-entry-id', entry_id, '--archive', '/w/archive',
                   '--genesis', '/network/trust-base.json', '--genesis-entry', '/network/utb-genesis.cbor',
                   '--history', ','.join(f'/w/history/{n}' for n in names),

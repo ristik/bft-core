@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func journalWithEntries(t *testing.T) (*Store, *fixture) {
@@ -54,8 +53,7 @@ func TestLoadJournalMemoDoesNotOutliveTheTrustBase(t *testing.T) {
 
 	signer, err := abcrypto.NewInMemorySecp256K1Signer()
 	require.NoError(t, err)
-	other, ok := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
-	require.True(t, ok)
+	other := testtrustbase.NewTrustBaseForNetwork(t, f.c.TrustBase.NetworkID, signer)
 	changed := f.ctx
 	changed.Observation.TrustBases = testTrust{other}
 	changed.Record.TrustBases = testTrust{other}

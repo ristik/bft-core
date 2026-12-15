@@ -196,6 +196,16 @@ func sealSignedBy(t *testing.T, signers map[string]abcrypto.Signer, ids ...strin
 	return seal
 }
 
+func TestSealNetwork(t *testing.T) {
+	private, signers := realTrust(t, map[string]uint64{"a": 1, "b": 1, "c": 1, "d": 1}, 3)
+	public := *private
+	public.NetworkID = 3
+	seal := sealSignedBy(t, signers, "a", "b", "c")
+	require.NoError(t, VerifySeal(seal, private), "the native bare seal is sufficient on its own network")
+	require.ErrorIs(t, VerifySeal(seal, &public), ErrSealNetwork)
+	require.ErrorIs(t, VerifyUC(&types.UnicityCertificate{UnicitySeal: seal}, &public, crypto.SHA256, 8, types.ShardID{}, nil), ErrSealNetwork)
+}
+
 func TestCheckedRoutesGoBaseSealVerificationThroughTheCheckedSum(t *testing.T) {
 	tb, signers := realTrust(t, map[string]uint64{"heavy": 6, "l1": 1, "l2": 1, "l3": 1}, 7)
 	stranger, err := abcrypto.NewInMemorySecp256K1Signer()

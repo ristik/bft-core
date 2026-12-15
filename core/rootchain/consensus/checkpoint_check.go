@@ -67,7 +67,7 @@ func checkCheckpointCertificates(head *abdrc.CommittedBlock, epoch uint64, trust
 		if err != nil {
 			return fmt.Errorf("shard %s - %s: the root trust base of epoch %d: %w", d.Partition, d.Shard, issued, err)
 		}
-		if err := d.UC.Verify(quorumweight.Checked(tb), crypto.SHA256, d.Partition, d.Shard, d.UC.ShardConfHash); err != nil {
+		if err := quorumweight.VerifyUC(d.UC, tb, crypto.SHA256, d.Partition, d.Shard, d.UC.ShardConfHash); err != nil {
 			return fmt.Errorf("shard %s - %s: the last certificate: %w", d.Partition, d.Shard, err)
 		}
 	}

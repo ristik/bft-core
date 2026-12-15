@@ -197,7 +197,7 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 			signer, err := abcrypto.NewInMemorySecp256K1Signer()
 			require.NoError(t, err)
 			signers[e] = signer
-			next := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
+			next := testtrustbase.NewTrustBaseForNetwork(t, chain.TrustBase.NetworkID, signer)
 			next.Epoch, next.Signatures = e, nil
 			bases[e] = next
 		}

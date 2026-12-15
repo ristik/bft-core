@@ -238,7 +238,7 @@ type reached struct {
 
 func (e *recFuzzEnv) exercise(sm *abdrc.StateMsg) (r reached) {
 	r.decoded = true
-	r.verified = sm.Verify(crypto.SHA256, &testtb.AlwaysValidTrustBase{}, e.pin) == nil
+	r.verified = sm.Verify(crypto.SHA256, &testtb.AlwaysValidTrustBase{NetworkID: e.orch.NetworkID()}, e.pin) == nil
 	_ = sm.CanRecoverToRound(sm.CommittedHead.GetRound())
 	if sm.CommittedHead == nil {
 		return

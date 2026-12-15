@@ -166,7 +166,7 @@ func Derive(ctx context.Context, c Context, uc *types.UnicityCertificate, tr *ce
 	}
 	// Quorum signatures, both inclusion paths, the partition and shard, and the configuration
 	// commitment — all against values this node was configured with, never the certificate's own.
-	if err := ownedUC.Verify(quorumweight.Checked(tb), crypto.SHA256, c.PartitionID, c.ShardID, confHash); err != nil {
+	if err := quorumweight.VerifyUC(ownedUC, tb, crypto.SHA256, c.PartitionID, c.ShardID, confHash); err != nil {
 		return Result{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
 	}
 	if uint64(ownedUC.UnicitySeal.NetworkID) != uint64(c.NetworkID) {

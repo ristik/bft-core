@@ -932,7 +932,7 @@ func (a *Authority) Authenticate(ctx context.Context, req Request) (*Authorizati
 	if tb.GetNetworkID() != enroll.NetworkID {
 		return nil, fmt.Errorf("%w: trust base is for network %d, this authority is enrolled for %d", ErrContextMismatch, tb.GetNetworkID(), enroll.NetworkID)
 	}
-	if err := own.UC.Verify(quorumweight.Checked(tb), gocrypto.SHA256, enroll.PartitionID, enroll.ShardID, enroll.ShardConfHash); err != nil {
+	if err := quorumweight.VerifyUC(own.UC, tb, gocrypto.SHA256, enroll.PartitionID, enroll.ShardID, enroll.ShardConfHash); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
 	}
 	if err := own.Technical.IsValid(); err != nil {

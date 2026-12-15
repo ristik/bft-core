@@ -12,9 +12,16 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
-type AlwaysValidTrustBase struct{}
+type AlwaysValidTrustBase struct {
+	NetworkID types.NetworkID
+}
 
 func NewTrustBase(t *testing.T, signers ...abcrypto.Signer) types.RootTrustBase {
+	return NewTrustBaseForNetwork(t, 5, signers...)
+}
+
+func NewTrustBaseForNetwork(t *testing.T, network types.NetworkID, signers ...abcrypto.Signer) *types.RootTrustBaseV1 {
+	t.Helper()
 	var nodes []*types.NodeInfo
 	signerMap := make(map[string]abcrypto.Signer)
 	for _, s := range signers {
@@ -34,7 +41,7 @@ func NewTrustBase(t *testing.T, signers ...abcrypto.Signer) types.RootTrustBase 
 		})
 		signerMap[peerID.String()] = s
 	}
-	tb, err := types.NewTrustBase(5, nodes)
+	tb, err := types.NewTrustBase(network, nodes)
 	require.NoError(t, err)
 
 	for nodeID, signer := range signerMap {
@@ -85,6 +92,9 @@ func (a AlwaysValidTrustBase) GetVersion() types.Version {
 }
 
 func (a AlwaysValidTrustBase) GetNetworkID() types.NetworkID {
+	if a.NetworkID != 0 {
+		return a.NetworkID
+	}
 	return types.NetworkLocal
 }
 

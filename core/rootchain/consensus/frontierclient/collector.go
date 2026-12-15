@@ -499,7 +499,7 @@ func (c *Collector) authenticatePair(pair frontiercodec.Pair) ([32]byte, pairCla
 	if signatureBounds(pair.UC.UnicitySeal.Signatures) != nil {
 		return [32]byte{}, 0, nil, ErrUnauthentic
 	}
-	if err := pair.TR.IsValid(); err != nil || pair.TR.HashMatches(pair.UC.TRHash) != nil || pair.UC.Verify(quorumweight.Checked(c.trust), crypto.SHA256, c.partition, c.shard, c.conf) != nil {
+	if err := pair.TR.IsValid(); err != nil || pair.TR.HashMatches(pair.UC.TRHash) != nil || quorumweight.VerifyUC(pair.UC, c.trust, crypto.SHA256, c.partition, c.shard, c.conf) != nil {
 		return [32]byte{}, 0, nil, ErrUnauthentic
 	}
 	seal := pair.UC.UnicitySeal

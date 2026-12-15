@@ -3,6 +3,7 @@
 import compose_guard
 import docker_guard
 import argparse
+from contextlib import ExitStack
 import atexit
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -21,6 +22,7 @@ from urllib.parse import urlsplit
 
 import operator_rpc
 import pos
+import network_ids
 import root_keys
 import bridge_receipts
 import ureth_key
@@ -307,7 +309,7 @@ KEY_PREPASS = 'key-prepass.json'
 
 def scrub_keys_dir(home, validators):
     """Keep the node homes and any unconsumed pre-pass claim."""
-    keep = {KEY_PREPASS, *(f'{kind}{i}' for i in range(1, validators + 1) for kind in ('root', 'evm'))}
+    keep = {KEY_PREPASS, network_ids.RESERVATION_MARKER, *(f'{kind}{i}' for i in range(1, validators + 1) for kind in ('root', 'evm'))}
     if home.is_dir():
         for entry in home.iterdir():
             if entry.name in keep: continue
@@ -329,7 +331,7 @@ def check_checkpoint_voting(utb_pin, requested, permitted):
         raise SystemExit(f'the pinned ubft admits checkpoint-started voting in {permitted}: a generation made without '
                          '--checkpoint-voting-generation cannot run such a package build')
 
-def aggregator_environment(root_boot, rpc_bind, utb=None, utb_aggregator='integration'):
+def aggregator_environment(root_boot, rpc_bind, utb=None, utb_aggregator='integration', network_id=network_ids.PUBLIC_NETWORK_ID):
     """aggregator-go reads its configuration from the environment. One full-range shard runs SHARDING_MODE=standalone with BFT (aggregator-go refuses
     bft-shard mode for the empty shard ID, scripts/lib/agg-lib.sh). Its signing key is the shard-node key file; BFT_RPC_ADDRESS is root 1's operator
     endpoint, which serves the trust bases of later root epochs and is loopback-only: hence the aggregator shares validator 1's namespace."""
@@ -344,17 +346,16 @@ def aggregator_environment(root_boot, rpc_bind, utb=None, utb_aggregator='integr
         'BFT_SHARD_CONF_CHECKPOINT_FILE':AGGREGATOR_CONF_DIR+'/shard-conf-checkpoint.json',
         # the integration aggregator's UTB mode (enabled by the pin; the genesis entry file is the fresh chain's history; its own append-only store). In this mode it uses neither the V1
         # trust-base files nor root REST for authority: the history it verifies and routes from comes from the roots (V3 attachments and GetTrustBase)
-        **(utb_aggregator_environment(utb,utb_aggregator) if utb else {})}
+        **(utb_aggregator_environment(utb,utb_aggregator,network_id) if utb else {})}
 
-TRUST_BASE_NETWORK_ID = 3   # `trust-base generate --network-id`: the package's network
 UTB_BUNDLE_FILE = '/network/utb-bundle.cbor'
 
-def utb_aggregator_environment(pin, variant):
+def utb_aggregator_environment(pin, variant, network_id=network_ids.PUBLIC_NETWORK_ID):
     """The aggregator's side of the UTB profile. The integration aggregator (ristik/aggregator-go integration/enshrined-evm) starts from the genesis entry and keeps its own append-only
     store. The upstream-facing aggregator (Mongo trust-base history, the fork's main) starts from a tagged BUNDLE (here the one-entry bundle of the genesis, pin passed separately) and
     the network it expects; its history is the durable tail in its own MongoDB. The two read the same names with different meaning (owner-questions Q25): each is configured explicitly."""
     if variant == 'upstream':
-        return {'UTB_BUNDLE_FILE':UTB_BUNDLE_FILE,'UTB_GENESIS_ID':pin,'UTB_EXPECTED_NETWORK':str(TRUST_BASE_NETWORK_ID)}
+        return {'UTB_BUNDLE_FILE':UTB_BUNDLE_FILE,'UTB_GENESIS_ID':pin,'UTB_EXPECTED_NETWORK':str(network_id)}
     if variant == 'integration':
         return {'UTB_GENESIS_FILE':UTB_GENESIS_FILE,'UTB_GENESIS_ID':pin,'UTB_ENTRIES_DB':UTB_AGGREGATOR_DIR+'/utb-entries.db'}
     raise ValueError('unknown UTB aggregator variant '+repr(variant))
@@ -448,7 +449,7 @@ def check_shipped_ureth_flags(compose, path, n):
             raise RuntimeError(f'ureth{i} does not run the shipped ureth-flags.txt vector: {entry[-len(shipped):]} != {shipped}')
 
 
-def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *,
+def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *, network_id=network_ids.PUBLIC_NETWORK_ID,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
              ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False, vr_recovery_after=TESTNET_VR_RECOVERY_AFTER):
@@ -534,7 +535,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         service('authority%d'%i, node, ['ubft','signing-authority','run','--home','/authority',
             '--client-socket','/authority/client/client.sock','--operator-socket','/authority/operator.sock',
             '--operator-credential','/authority/operator.cred','--authority-id','paired-evm-%d'%i,
-            '--node-id',ids['evm'][i-1],'--network-id','3','--partition-id','8','--shard-id','0x80',
+            '--node-id',ids['evm'][i-1],'--network-id',str(network_id),'--partition-id','8','--shard-id','0x80',
             '--shard-epoch','0','--root-epoch','1'] + common
             # bft-core#1085: the authority verifies every activation itself from the generation's genesis trust base (advance-with-proof); the
             # operator-trusted advance-epoch is then refused (a recovery policy needs --recovery-unchecked-advance)
@@ -594,7 +595,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
     services['mongo']['tmpfs'].append('/data/configdb:size=1m,mode=1777')   # the image declares it a volume: unused here, and no anonymous volume per recreate
     services['mongo']['stop_grace_period']='30s'   # a clean mongod shutdown before backup.py archives the stopped generation
     service('aggregator',node,['aggregator'],['./aggregator:/state:ro',network,'./aggregator-conf:'+AGGREGATOR_CONF_DIR]+(['./aggregator-utb:'+UTB_AGGREGATOR_DIR] if utb and utb_aggregator == 'integration' else []),memory='512m',cpu=0.75,pod='pod1',
-        environment=aggregator_environment(root_boot,rpc_bind,utb,utb_aggregator),depends_on={'mongo':{'condition':'service_healthy'}})
+        environment=aggregator_environment(root_boot,rpc_bind,utb,utb_aggregator,network_id),depends_on={'mongo':{'condition':'service_healthy'}})
     service('rpc',images['rpc'],['python3','-u','gateway.py'],[network],memory='128m',networks=['validators','edge'],environment={'TRUSTED_PROXY_IP':subnets['edge']['gateway']},
         ports=[f"127.0.0.1:{HOST_PORTS['rpc']+port_offset}:8545"],healthcheck={'test':['CMD','python3','-c',"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8545/healthz', timeout=10)"],'interval':'30s','timeout':'12s','retries':3})
     service('relay',images['guard'],['python3','-u','-m','faucet.relay'],['./network/network.json:/config/network.json:ro'],memory='128m',networks=['validators','faucet'])
@@ -864,14 +865,15 @@ def main():
         # before any key: compose would fail only at `up`, after the authorities hold their keys in memory (the 2026-11-12 dev generation hit this)
         clash=subnet_conflicts(subnets,docker_subnets())
         if clash: p.error('subnet in use: '+'; '.join(f'--{ours}-subnet overlaps Docker network {other} ({sub})' for ours,other,sub in clash)+'. Choose free subnets, or remove that (stopped) generation\'s network.')
+    public_networks = set()
     try:
         public_keys = root_keys.public_generation_hashes(
-            {compose_guard.DEFAULT_ROOT.resolve(), compose_guard.root(), target.parent}, compose_guard.is_public, ubft)
+            {compose_guard.DEFAULT_ROOT.resolve(), compose_guard.root(), target.parent}, compose_guard.is_public, ubft, public_networks)
     except (OSError, root_keys.RetiredKeyError) as error:
         p.error(str(error))
     os.umask(0o077)
     processes=[]
-    with tempfile.TemporaryDirectory(prefix='tn-',dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='tn-',dir='/tmp') as tmp, ExitStack() as reservations:
         # --keys-dir keeps the node homes (the identities the trust base and the UTB genesis derive from) across a
         # --prepare-only pin pre-pass and the real generation, so a package built after the pre-pass can carry the pin's
         # allowlist and still generate the same generation. Without it the homes live in this temporary directory only.
@@ -900,13 +902,22 @@ def main():
                     prepared = json.loads(prepass.read_text())
                 except (OSError, ValueError):
                     p.error('--checkpoint-voting-generation needs the completed pre-pass in --keys-dir')
-                if not all(present) or not isinstance(prepared, dict) or prepared.get('scope') != key_scope or \
+                if not all(present) or not isinstance(prepared, dict) or not isinstance(prepared.get('scope'), dict) or \
                         prepared.get('utb_genesis_id') != a.checkpoint_voting_generation:
                     p.error('--keys-dir pre-pass belongs to a different generation, or its node homes are incomplete')
             elif any(home.iterdir()):
                 p.error(f'--keys-dir {home} must be empty unless consuming the generation\'s pre-pass')
             scrub_keys_dir(home, a.validators)
             if not a.prepare_only: atexit.register(scrub_keys_dir, home, a.validators)   # a failed run keeps no faucet, funder or deployer key, and can be retried
+        claimed = prepared['scope'].get('network_id') if prepared is not None else None
+        if prepared is not None and prepared['scope'] != {**key_scope, 'network_id': claimed}:
+            p.error('--keys-dir pre-pass belongs to a different generation')
+        try:
+            network_id = reservations.enter_context(network_ids.reserve(target, home, public_networks,
+                                                        claimed=claimed, resuming=prepared is not None))
+        except (OSError, ValueError, KeyError) as error:
+            p.error(str(error))
+        key_scope['network_id'] = network_id
         def cli(*args):
             return subprocess.check_output([ubft,*map(str,args)],text=True)
         try:
@@ -933,7 +944,7 @@ def main():
                     prepass.unlink()
                 except FileNotFoundError:
                     p.error('--keys-dir pre-pass has already been consumed')
-            cli('trust-base','generate','--home',home,'--epoch','1','--epoch-start','1','--network-id','3',
+            cli('trust-base','generate','--home',home,'--epoch','1','--epoch-start','1','--network-id',str(network_id),
                 *sum((['--node-info',home/f'root{i}/node-info.json'] for i in range(1,a.validators+1)),[]))
             for i in range(1,a.validators+1):
                 cli('trust-base','sign','--home',home/f'root{i}','--trust-base',home/'trust-base.json')
@@ -973,7 +984,7 @@ def main():
                                   None if a.offline_validation else image_checkpoint_voting_generations(records['images']['node']))
             check_checkpoint_voting(utb_pin, a.checkpoint_voting_generation, permitted)
             if a.prepare_only:
-                pin = {'utb_genesis_id':utb_pin,'utb_genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),
+                pin = {'network_id':network_id,'utb_genesis_id':utb_pin,'utb_genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),
                        'protocol_config_id':protocol_pin,
                        'retired_root_keys_sha256':hashlib.sha256((out/'network'/root_keys.FILE).read_bytes()).hexdigest()}
                 write(out/'utb-pin.json',pin)
@@ -1000,12 +1011,12 @@ def main():
                 # authority pins at start; the custody and election it names are constants of the contracts build, read from a sample deployment
                 standing_sample = vr_genesis.pos_sample_deployment(a.pos_contracts.resolve(), home / 'standing-sample')
                 for i in range(1, a.validators+1):
-                    write(out/f'validator{i}/auth/registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, 3, root_genesis,
+                    write(out/f'validator{i}/auth/registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, network_id, root_genesis,
                         standing_sample['custody'], standing_sample['election']))
             # the authorities are started from THIS compose and never recreated (their keys exist only in their memory): every argument their
             # entrypoint takes, the UTB lineage pin included, must be known here already (bft-core#1091: started without --lineage-utb-genesis,
             # every authority of a --utb generation refused the first activation); main() checks the final compose names the same entrypoints
-            topology_options=dict(utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
+            topology_options=dict(network_id=network_id,utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
                 utb_protocol_pin=protocol_pin,vr_standing=vr_standing,
                 require_certified_block_interval=bool(certified_interval_flags),
                 root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),block_interval_ms=a.block_interval_ms,
@@ -1040,7 +1051,7 @@ def main():
                     proc=subprocess.Popen([ubft,'signing-authority','run','--home',str(auth),
                         '--client-socket',str(auth/'client' / 'client.sock'),'--operator-socket',str(auth/'operator.sock'),
                         '--operator-credential',str(auth/'operator.cred'),'--authority-id',f'paired-evm-{i}',
-                        '--node-id',evms[i-1],'--network-id','3','--partition-id','8','--shard-id','0x80',
+                        '--node-id',evms[i-1],'--network-id',str(network_id),'--partition-id','8','--shard-id','0x80',
                         '--shard-epoch','0','--root-epoch','1','--trust-base',str(home/'trust-base.json'),*vr_flags,
                         *utb_protocol.flag(protocol_pin, utb_protocol.AUTHORITY_FLAG)],stdout=log,stderr=log)
                     processes.append((proc,log))
@@ -1069,7 +1080,7 @@ def main():
                         'table':bridge_receipts.TABLE,'emitters':[{'address':e,'role':r} for e,r in emitters],'native':native,'erc20':erc20,
                         'keys':'bridge-deployer-secrets','alloc':deployer_alloc}
                 partition_params=','.join([partition_params,*bridge_receipts.partition_params(pins)])
-            cli('shard-conf','generate','--home',home,'--network-id','3','--partition-id','8','--partition-type-id','8',
+            cli('shard-conf','generate','--home',home,'--network-id',str(network_id),'--partition-id','8','--partition-type-id','8',
                 '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(shard_t2_ms),'--partition-params',partition_params,
                 *certified_interval_flags, *shard_conf_protocol,
                 *sum((['--node-info',out/f'validator{i}/auth/node-info.json'] for i in range(1,a.validators+1)),[]))
@@ -1125,7 +1136,7 @@ def main():
                 proofs=[]
                 for i in range(1,a.validators+1):
                     auth=out/f'validator{i}/auth'
-                    write(auth/'registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, 3, root_genesis,
+                    write(auth/'registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, network_id, root_genesis,
                         standing_sample['custody'], standing_sample['election'], vr_genesis.standing_authorizations(offers, evms[i-1])))
                     shutil.copy2(requests, auth/'standing-requests.json')
                     if not a.offline_validation:
@@ -1192,7 +1203,7 @@ def main():
         (home/'agg-conf').mkdir()
         # No proof_type: aggregator-go sends no SMT consistency proof, and the root's aggregator_rsmt_v1 verifier would refuse every nonempty request
         # (docs/operations/dnb/stage2-live-round-trip.md finding 2). The root checks the aggregator's signature only, as in the DN-B lanes (README).
-        cli('shard-conf','generate','--home',home/'agg-conf','--network-id','3','--partition-id','7','--partition-type-id','7',
+        cli('shard-conf','generate','--home',home/'agg-conf','--network-id',str(network_id),'--partition-id','7','--partition-type-id','7',
             '--shard-id','0x80','--epoch','0','--epoch-start','1','--t2-timeout','5000','--node-info',out/'aggregator/node-info.json')
         # The PoS roots take pos-genesis-identities.json instead (the two flags exclude each other): the PoA records are not shipped beside them.
         for name in ('trust-base.json','full-shard-conf.json','genesis.json','b1-profile.json','b1-identities.json')+(() if genesis else ('genesis-identities.json',)):
@@ -1242,7 +1253,7 @@ def main():
         network_files = list((out/'network').glob('*.json'))
         if vr_info:
             network_files.extend(out/'network'/name for name in ('ureth-flags.txt', 'fee-collector.txt', 'vr-participant.py'))
-        manifest={'offline_validation_only':a.offline_validation,'generation':out.name,'chain_id':a.chain_id,'genesis_hash':'0x'+block,'validators':a.validators,'operator_rpc':{'bind':a.rpc_bind,'root_port':operator_rpc.ROOT_PORT,'shard_port':operator_rpc.SHARD_PORT},
+        manifest={'offline_validation_only':a.offline_validation,'generation':out.name,'chain_id':a.chain_id,'network_id':network_id,'genesis_hash':'0x'+block,'validators':a.validators,'operator_rpc':{'bind':a.rpc_bind,'root_port':operator_rpc.ROOT_PORT,'shard_port':operator_rpc.SHARD_PORT},
             'faucet_address':faucet_address, 'funder_address':funder_address, 'artifacts':records,
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
@@ -1254,7 +1265,7 @@ def main():
                     'aggregator':a.utb_aggregator,
                     **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0]}
                        if protocol_pin is not None else {}),
-                    **({'bundle_file':'network/utb-bundle.cbor','bundle_sha256':hashlib.sha256((out/'network/utb-bundle.cbor').read_bytes()).hexdigest(),'expected_network':TRUST_BASE_NETWORK_ID}
+                    **({'bundle_file':'network/utb-bundle.cbor','bundle_sha256':hashlib.sha256((out/'network/utb-bundle.cbor').read_bytes()).hexdigest(),'expected_network':network_id}
                        if a.utb_aggregator == 'upstream' else {'aggregator_store':'aggregator-utb'})} if utb_pin else None),
             'pos':vr_info or ({'genesis_assignment':genesis.assignment,'first_pass_assignment':genesis.first,'custody':genesis.deployment['custody'],'election':genesis.deployment['election'],
                     'rewardPool':genesis.deployment['rewardPool'],
