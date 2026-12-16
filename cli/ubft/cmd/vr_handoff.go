@@ -20,7 +20,6 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/spf13/cobra"
-	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -106,30 +105,23 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		member.DecisionWrites = memberWrites
 		member.ShardDuty = pairedShardDuty(ctx, shardRPC, authoritySocket, shardReplayedOf(evm, evmConf, "", ""), checkpointPair)
 	}
-	reader := vrschedule.RPC{Client: client, Pins: pins, StandingConsent: dep.StandingConsent}
-	observerReader := reader
-	observerReader.RetryMissingProofBlock = true
 	var opener vrschedule.Opener
 	if host != nil {
 		opener = vrschedule.FromLibp2p(host)
 	}
-	coordinator, err := vrroot.New(ctx, cm, vrroot.VRHandoffConfig{
-		Intents:           &vrschedule.Intents{Deployment: dep, Pins: pins, Sources: sources, Outputs: vrschedule.NewOutputs()},
-		Reader:            reader,
-		ObservationReader: observerReader,
-		EVM:               types.PartitionShardID{PartitionID: evm.PartitionID, ShardID: evm.ShardID.Key()},
-		Witness: func(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error) {
-			return reader.OutputState(ctx, blockHash, stateRoot, result)
-		},
-		StandingWitness: reader.StandingOutputState,
-		Signer:          signer,
-		Opener:          opener,
-		Member:          member,
-		HoldFreeze:      devFreezeHold(home),
-		ShardStaged:     shard,
-		ShardStampPath:  filepath.Join(home, "vr-shard-stamp"),
-		BoundaryWrites:  writes,
-	})
+	cfg := vrroot.VRHandoffConfig{
+		Intents:        &vrschedule.Intents{Deployment: dep, Pins: pins, Sources: sources, Outputs: vrschedule.NewOutputs()},
+		EVM:            types.PartitionShardID{PartitionID: evm.PartitionID, ShardID: evm.ShardID.Key()},
+		Signer:         signer,
+		Opener:         opener,
+		Member:         member,
+		HoldFreeze:     devFreezeHold(home),
+		ShardStaged:    shard,
+		ShardStampPath: filepath.Join(home, "vr-shard-stamp"),
+		BoundaryWrites: writes,
+	}
+	setVRProofReaders(&cfg, vrschedule.RPC{Client: client, Pins: pins, StandingConsent: dep.StandingConsent})
+	coordinator, err := vrroot.New(ctx, cm, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +184,17 @@ func enableVRHandoffInVRMode(ctx context.Context, cm *consensus.ConsensusManager
 		return nil, err
 	}
 	return enableVRHandoff(ctx, cm, dep, pins, shardConfs, rpcURL, home, evmKeys, shardRPC, signer, host, writes, memberWrites, authority...)
+}
+
+func setVRProofReaders(cfg *vrroot.VRHandoffConfig, reader vrschedule.RPC) {
+	// The observation and witness workers can wait for the state at the certified hash.
+	// Keep the reader used during execution on its immediate proof path.
+	background := reader
+	background.RetryMissingProofBlock = true
+	cfg.Reader = reader
+	cfg.ObservationReader = background
+	cfg.Witness = background.OutputState
+	cfg.StandingWitness = background.StandingOutputState
 }
 
 // vrEVMAuthority is the node's signing authority as the member reaches it: its possession-proof socket and the member's credential.
