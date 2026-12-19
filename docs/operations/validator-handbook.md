@@ -67,12 +67,29 @@ docker run -d --name unicity-authority --restart=no --network host \
   -v unicity-validator:/data "$IMAGE" authority
 docker run -d --name unicity-node --network host \
   -v unicity-validator:/data "$IMAGE" run
-docker exec unicity-node ubft-validator status
+docker logs --tail 50 unicity-node
 ```
 
 ### Join and check activation
 
-Compare the finalized block hash at the same height on the local execution RPC (loopback port 18552) and the public RPC. Allow the node to catch up and verify its signing state. Fund the payee with 200 test UCT from the [faucet](https://pos.staging.unicity.network/faucet/) or a funded test account. For a new identity the container waits for at least 101 test UCT to cover the default 100 test UCT bond and gas.
+Watch the node logs during catch-up. Before registration, this image’s `status` command can exceed the gateway’s 10,000-block log window. It can also report the supported bridge receipt rule as an upcoming upgrade. Check the release manifest before acting on an upgrade warning. [Status fixes](https://github.com/ristik/bft-core/pull/1705)
+
+Compare the finalized block hash at the same height on the local execution RPC (loopback port 18552) and the public RPC. For example, take the height from your local finalized block and request that block from the public endpoint. Repeat after catch-up to confirm that the local head continues to advance.
+
+```bash
+read_block() {
+  curl -fsS -H 'Content-Type: application/json' --data \
+    "$(jq -nc --arg tag "$2" '{jsonrpc:"2.0",id:1,method:"eth_getBlockByNumber",params:[$tag,false]}')" "$1" |
+    jq -e '.result | select(.number and .hash)'
+}
+LOCAL_BLOCK=$(read_block http://localhost:18552 finalized)
+HEIGHT=$(jq -er .number <<<"$LOCAL_BLOCK")
+PUBLIC_BLOCK=$(read_block "https://pos.staging.unicity.network/rpc/$CHAIN_ID" "$HEIGHT")
+jq -en --argjson local "$LOCAL_BLOCK" --argjson remote "$PUBLIC_BLOCK" \
+  '$local.number == $remote.number and $local.hash == $remote.hash'
+```
+
+If the hashes differ, stop and check the deployment and local sync state. Fund the payee with 200 test UCT from the [faucet](https://pos.staging.unicity.network/faucet/) or a funded test account. For a new identity the container waits for at least 101 test UCT to cover the default 100 test UCT bond and gas.
 
 Run the following command only when ready to register and bond. It waits for local checkpoint readiness, submits the [standing consent, delegation and bond](#4-apply-stake-and-join), and waits for election and activation. Keep both containers running. If the command times out, check status and resume with the same volume and identity.
 
