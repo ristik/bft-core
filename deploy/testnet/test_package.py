@@ -4905,6 +4905,21 @@ class StagingKnobs(unittest.TestCase):
         filters = [entry.args[0]['params'][0] for entry in forward.call_args_list[1:]]
         self.assertEqual([(f['fromBlock'], f['toBlock']) for f in filters], [('0x0', '0x270f'), ('0x2710', '0x2710')])
 
+    def test_operator_registration_lookup_pages_an_explicit_certified_head(self):
+        import validator_rpc
+        logs = {'method': 'eth_getLogs', 'id': 42, 'params': [
+            {'address': '0x' + '12' * 20, 'fromBlock': '0x0', 'toBlock': '0x2710'}]}
+        forward = unittest.mock.Mock(side_effect=[(200, {'result': '0x9000'}), (200, {'result': [1]}), (200, {'result': [2]})])
+        self.assertEqual(validator_rpc.operator_request(logs, forward), (200, {'jsonrpc': '2.0', 'id': 42, 'result': [1, 2]}))
+        filters = [entry.args[0]['params'][0] for entry in forward.call_args_list[1:]]
+        self.assertEqual([(f['fromBlock'], f['toBlock']) for f in filters], [('0x0', '0x270f'), ('0x2710', '0x2710')])
+        self.assertEqual(logs['params'][0]['toBlock'], '0x2710')
+
+        forward = unittest.mock.Mock(return_value=(200, {'result': '0x270f'}))
+        with self.assertRaisesRegex(ValueError, 'log range ends after latest'):
+            validator_rpc.operator_request(logs, forward)
+        forward.assert_called_once()
+
     def test_vr_release_does_not_forward_caller_stdin(self):
         child = 'import sys; print(repr(sys.stdin.read()))'
         exporter = f'import sys, vr_release; print(vr_release.checked(sys.executable, "-c", {child!r}))'

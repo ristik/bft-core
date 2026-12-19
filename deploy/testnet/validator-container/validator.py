@@ -1384,8 +1384,8 @@ def node(a, pins):
 
 
 def local_status(*extra):
-    return ubft('validator', 'status', '--custody', read(RELEASE/'deployment.json')['custody'],
-                '--json', *extra, output=True, check=False, timeout=25)
+    return command('handoff-ubft', 'validator', 'status', '--custody', read(RELEASE/'deployment.json')['custody'],
+                   '--json', *extra, output=True, check=False, timeout=25)
 
 
 def show_status(_a, _pins):
