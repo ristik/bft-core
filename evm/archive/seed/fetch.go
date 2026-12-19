@@ -104,6 +104,10 @@ func isUnreserved(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~'
 }
 
+type httpRateLimited string
+
+func (e httpRateLimited) Error() string { return string(e) }
+
 func get(ctx context.Context, c *http.Client, base, name string, max int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/"+name, nil)
 	if err != nil {
@@ -114,6 +118,9 @@ func get(ctx context.Context, c *http.Client, base, name string, max int64) ([]b
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, httpRateLimited(fmt.Sprintf("%s: %s", name, resp.Status))
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", name, resp.Status)
 	}
