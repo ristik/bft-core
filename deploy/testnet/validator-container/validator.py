@@ -913,6 +913,8 @@ def run(a, pins):
     except RetiredCheckpointAuthority:
         # Use the same retired-reader startup as a documented node-container
         # restart, preserving the bound signing store and surviving authority.
+        # A claim may have the transaction lock or an RPC in flight; its logs
+        # and transaction recovery journal survive the short service outage.
         print('validator: checkpoint authority retired; restarting the node as a fenced reader', flush=True)
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
@@ -1251,11 +1253,21 @@ def node(a, pins):
                     try:
                         return live_checkpoint_duty()
                     except (OSError, ValueError):
-                        sync_checkpoint_authority(n)
+                        synced = sync_checkpoint_authority(n)
+                        # The supervisor may already have stopped the root. The
+                        # participant cannot query that root to report exclusion,
+                        # but sync verifies the authority's retirement against the
+                        # installed checkpoint history. Confirm the same epoch
+                        # and identity independently through the operator RPC.
+                        if synced and synced.get('retired') and retirement_membership(synced['lineageEpoch'], execution=RPC) is False:
+                            retirement.set()
+                            raise RetiredCheckpointAuthority()
                         return None
 
                 admitted = wait_for('the admitted shard and surviving authority', read_admission, limit=120)
                 print(f"Certified checkpoint ready at root epoch {admitted['rootEpoch']}, installed shard epoch {admitted['shardEpoch']}", flush=True)
+                if retirement.is_set():
+                    raise RetiredCheckpointAuthority()
             start('root', args)
 
         d = auth_dir(k)
@@ -1438,6 +1450,20 @@ def journal(path, phase, **data):
     write(path, json.dumps({'phase':phase, **data}).encode())
 
 
+def retirement_membership(epoch, *, execution, member=None):
+    """The known identity's membership at the authority's verified retirement epoch."""
+    try:
+        args = ['--id', member] if member is not None else []
+        result = local_status('--rpc', execution, '--sample', 0, *args)
+        report = json.loads(result.stdout)
+        if (isinstance(report, dict) and report.get('rootEpoch') == epoch and report.get('identity') == 'found'
+                and isinstance(report.get('member'), bool)):
+            return report['member']
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def participate(halted, *, execution=RPC, root=ROOT, member=None, retirement=None):
     deployment = read(RELEASE/'deployment.json')
     manifest = RELEASE/'manifest.json' if member is None else HOME/'deployment-manifest.json'
@@ -1453,25 +1479,19 @@ def participate(halted, *, execution=RPC, root=ROOT, member=None, retirement=Non
     def report_retirement(epoch):
         if said.get('retired_epoch') == epoch:
             return
-        try:
-            args = ['--id', member] if member is not None else []
-            result = local_status('--rpc', execution, '--sample', 0, *args)
-            report = json.loads(result.stdout)
-            if (isinstance(report, dict) and report.get('rootEpoch') == epoch and report.get('identity') == 'found'
-                    and isinstance(report.get('member'), bool)):
-                said['retired_epoch'] = epoch
-                if report.get('member') is False:
-                    once('retired', f'authority handoff: the verified activation of root epoch {epoch} retired this '
-                         'authority: the identity left the committee and signs nothing more')
-                    if retirement is not None:
-                        retirement.set()
-                    return
-                once('retired', f'ERROR: authority handoff: the verified activation of root epoch {epoch} unexpectedly '
-                     'retired this authority while its identity remains in the committee; check this validator immediately',
-                     error=True)
+        remaining_member = retirement_membership(epoch, execution=execution, member=member)
+        if remaining_member is not None:
+            said['retired_epoch'] = epoch
+            if remaining_member is False:
+                once('retired', f'authority handoff: the verified activation of root epoch {epoch} retired this '
+                     'authority: the identity left the committee and signs nothing more')
+                if retirement is not None:
+                    retirement.set()
                 return
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+            once('retired', f'ERROR: authority handoff: the verified activation of root epoch {epoch} unexpectedly '
+                 'retired this authority while its identity remains in the committee; check this validator immediately',
+                 error=True)
+            return
         once('retired', f'ERROR: authority handoff: the verified activation of root epoch {epoch} retired this authority; '
              'could not confirm the identity left the committee', error=True)
 

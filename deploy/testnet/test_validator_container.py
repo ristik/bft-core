@@ -803,6 +803,12 @@ class CheckpointContainer(unittest.TestCase):
             (home/'checkpoint-start.json').write_text(json.dumps({'genesis': 'g', 'pin': self.pin}))
             (home/'authority').mkdir()
             (home/'authority/fingerprint').touch()
+            claim_log = home/'exit-logs/claim-test.log'
+            claim_log.parent.mkdir()
+            claim_log.write_text('claim in flight\n')
+            claim_journal = home/'vr-transactions/test/claim.json'
+            claim_journal.parent.mkdir(parents=True)
+            claim_journal.write_text('pending transaction\n')
             children = []
             starts = []
             scope = {'rootEpoch': 2, 'shardEpoch': 1}
@@ -817,6 +823,16 @@ class CheckpointContainer(unittest.TestCase):
                 self.assertIs(target, validator.participate)
                 self.assertIsNotNone(kwargs['retirement'])
                 return Mock(start=Mock(side_effect=kwargs['retirement'].set))
+
+            def restart_during_claim():
+                # The claim can hold the transaction lock through its maturity
+                # attempt. Retirement must not wait on it or discard its durable
+                # recovery state while replacing the node's child services.
+                with validator.lock('.tx.lock'):
+                    with self.assertRaises(Restarted):
+                        validator.run(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+                    with self.assertRaises(BlockingIOError), validator.lock('.tx.lock'):
+                        self.fail('the in-flight claim lock was released')
 
             with patch.multiple(validator, HOME=home, CONFIG=config), \
                  patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64), \
@@ -834,13 +850,65 @@ class CheckpointContainer(unittest.TestCase):
                  patch.object(validator.threading, 'Thread', side_effect=participant), \
                  patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
                  patch.object(validator.os, 'execv', side_effect=Restarted) as restart:
-                with self.assertRaises(Restarted):
-                    validator.run(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+                restart_during_claim()
                 restart.assert_called_once_with(validator.sys.executable, [validator.sys.executable, *validator.sys.argv])
                 admitted.assert_called_once()
                 self.assertEqual(len([args for args in starts if args[1:2] == ['root-node']]), 1)
                 for child in children:
                     child.terminate.assert_called_once()
+                self.assertEqual(claim_log.read_text(), 'claim in flight\n')
+                self.assertEqual(claim_journal.read_text(), 'pending transaction\n')
+
+    def test_retirement_verified_during_root_admission_does_not_need_the_stopped_root(self):
+        class Restarted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            config = home/'validator.json'
+            config.write_text('{"id":5}')
+            (home/'network.json').write_text('{"rpc":"public"}')
+            (home/'checkpoint-start.json').write_text(json.dumps({'genesis': 'g', 'pin': self.pin}))
+            (home/'authority').mkdir()
+            (home/'authority/fingerprint').touch()
+            starts = []
+            scope = {'rootEpoch': 2, 'shardEpoch': 1}
+
+            def process(args, **_):
+                child = Mock(poll=Mock(return_value=None))
+                starts.append((args, child))
+                return child
+
+            def check_exclusion(*_, **__):
+                roots = [(args, child) for args, child in starts if args[1:2] == ['root-node']]
+                self.assertEqual(len(roots), 1)
+                roots[0][1].terminate.assert_called_once()
+                return SimpleNamespace(stdout='{"identity":"found","member":false,"rootEpoch":3}')
+
+            patches = [
+                patch.multiple(validator, HOME=home, CONFIG=config),
+                patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64),
+                patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']),
+                patch.object(validator, 'root_command', return_value=['ubft', 'root-node']),
+                patch.object(validator, 'shard_command', return_value=['shard']), patch.object(validator, 'link_authority'),
+                patch.object(validator, 'checkpoint_scope', return_value=scope),
+                patch.object(validator, 'authority_status', return_value={'rootEpoch': 2}),
+                patch.object(validator, 'sync_checkpoint_authority', side_effect=[{'retired': False}, {'retired': True, 'lineageEpoch': 3}]),
+                patch.object(validator, 'checkpoint_duty_status', return_value=scope),
+                patch.object(validator, 'live_checkpoint_duty', side_effect=[scope, OSError('retired')]),
+                patch.object(validator, 'local_status', side_effect=check_exclusion),
+                patch.object(validator, 'follower_root_catchup_epoch', return_value=3),
+                patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())),
+                patch.object(validator, 'HTTPServer', return_value=MagicMock()),
+                patch.object(validator.threading, 'Thread'), patch.object(validator.signal, 'signal'),
+                patch.object(validator.subprocess, 'Popen', side_effect=process),
+            ]
+            with validator.contextlib.ExitStack() as stack:
+                for override in patches:
+                    stack.enter_context(override)
+                restart = stack.enter_context(patch.object(validator.os, 'execv', side_effect=Restarted))
+                self.assertRaises(Restarted, validator.run, SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+                restart.assert_called_once()
 
 
 class ValidatorContainer(unittest.TestCase):
