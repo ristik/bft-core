@@ -1125,7 +1125,7 @@ def follow_progress(network, started, previous):
     return now, gap
 
 
-def serve_checkpoint_follower(network, procs):
+def serve_checkpoint_follower(network, procs, *, refresh_root=None):
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
             try:
@@ -1142,6 +1142,8 @@ def serve_checkpoint_follower(network, procs):
     with HTTPServer(('127.0.0.1', 29452), Health) as health:
         health.timeout = 1
         while True:
+            if refresh_root is not None:
+                refresh_root()
             for name, process in procs.items():
                 if process.poll() is not None:
                     raise RuntimeError(f'{name} exited with status {process.returncode}')
@@ -1240,8 +1242,51 @@ def node(a, pins):
             if not signing_id:
                 raise ValueError('the retired checkpoint reader needs the original root store')
             observed = wait_for('the installed departure history', lambda: checkpoint_scope(n), limit=120)
-            start('root', [*root_args, '--checkpoint-stop-reader', '--install-handoff-epoch', observed['rootEpoch']])
-            return serve_checkpoint_follower(n, procs)
+            reader_args = [*root_args, '--checkpoint-stop-reader']
+            hinted_install = observed['rootEpoch']
+            next_check = time.monotonic() + 30
+            install_deadline = time.monotonic() + 120
+            start('root', [*reader_args, '--install-handoff-epoch', hinted_install])
+
+            def refresh_reader():
+                nonlocal hinted_install, next_check, install_deadline
+                now = time.monotonic()
+                if hinted_install is not None and (procs['root'].poll() is not None or now >= install_deadline):
+                    print(f'validator: retired reader install for epoch {hinted_install} failed; reopening the fenced reader', flush=True)
+                    stop('root')
+                    start('root', reader_args)
+                    hinted_install = None
+                    next_check = now + 60
+                    return
+                if procs['root'].poll() is not None:
+                    return
+                if now < next_check:
+                    return
+                next_check = now + 30
+                try:
+                    view = root_status()
+                    if not view or not view.get('follower', False):
+                        return
+                    if hinted_install is not None:
+                        if view['activeEpoch'] < hinted_install:
+                            return
+                        hinted_install = None
+                    scope = checkpoint_scope(n)
+                    if not scope or scope.get('member') is not False or scope['rootEpoch'] <= view['activeEpoch']:
+                        return
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return
+                # The retired authority is permanently fenced. Install the
+                # follower shard's verified newer epoch in the same root store,
+                # keeping execution, the shard follower and operator RPC up for
+                # the maturity wait and claim.
+                hinted_install = scope['rootEpoch']
+                install_deadline = now + 120
+                print(f'validator: catching up the fenced reader to epoch {hinted_install}', flush=True)
+                stop('root')
+                start('root', [*reader_args, '--install-handoff-epoch', hinted_install])
+
+            return serve_checkpoint_follower(n, procs, refresh_root=refresh_reader)
 
         def start_admitted_root(args):
             if checkpoint_voter:

@@ -762,25 +762,63 @@ class CheckpointContainer(unittest.TestCase):
             (home/'authority').mkdir()
             (home/'authority/fingerprint').touch()
             starts = []
+            children = []
+            now = [0]
+            scope = {'rootEpoch': 4, 'member': False}
 
             def process(args, **_):
                 starts.append(args)
-                return Mock(poll=Mock(return_value=None))
+                child = Mock(poll=Mock(return_value=None))
+                children.append(child)
+                return child
 
-            def serve(_network, procs):
+            def serve(_network, procs, *, refresh_root):
                 self.assertIn('root', procs)
                 root, = [args for args in starts if args[1:2] == ['root-node']]
                 self.assertIn('--checkpoint-stop-reader', root)
                 self.assertIn('--retained-signing-store', root)
                 self.assertNotIn('--vr-evm-authority-socket', root)
                 validator.check_stop()
+                original_root = procs['root']
+                original_shard = procs['shard']
+                scope.update(rootEpoch=5, member=True)
+                now[0] = 31
+                refresh_root()
+                self.assertIs(procs['root'], original_root, 'do not refresh an unconfirmed departure')
+                scope['member'] = False
+                now[0] = 62
+                refresh_root()
+                original_root.terminate.assert_called_once()
+                original_shard.terminate.assert_not_called()
+                self.assertEqual(starts[-1][-2:], ['--install-handoff-epoch', '5'])
+                self.assertIn('--checkpoint-stop-reader', starts[-1])
+                self.assertNotIn('--vr-evm-authority-socket', starts[-1])
+                self.assertIn('--retained-signing-store', starts[-1])
+                procs['root'].poll.return_value = 1
+                now[0] = 63
+                refresh_root()
+                self.assertNotIn('--install-handoff-epoch', starts[-1])
+                self.assertIn('--checkpoint-stop-reader', starts[-1])
+                original_shard.terminate.assert_not_called()
+                now[0] = 124
+                refresh_root()
+                self.assertEqual(starts[-1][-2:], ['--install-handoff-epoch', '5'])
+                stalled_reader = procs['root']
+                now[0] = 245
+                refresh_root()
+                stalled_reader.terminate.assert_called_once()
+                self.assertNotIn('--install-handoff-epoch', starts[-1])
+                self.assertIn('--checkpoint-stop-reader', starts[-1])
+                original_shard.terminate.assert_not_called()
 
             with patch.multiple(validator, HOME=home, CONFIG=config), \
                  patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64), \
                  patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
                  patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
                  patch.object(validator, 'shard_command', return_value=['follower-shard']) as shard, patch.object(validator, 'link_authority'), \
-                 patch.object(validator, 'checkpoint_scope', return_value={'rootEpoch': 4}), \
+                 patch.object(validator, 'checkpoint_scope', side_effect=lambda n: dict(scope)), \
+                 patch.object(validator, 'root_status', return_value={'activeEpoch': 4, 'follower': True}), \
+                 patch.object(validator.time, 'monotonic', side_effect=lambda: now[0]), \
                  patch.object(validator, 'authority_status', return_value={'retired': True, 'lineageEpoch': 4,
                                'signingKeyFingerprint': '', 'faulted': False, 'keyLost': False}), \
                  patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
