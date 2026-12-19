@@ -762,25 +762,66 @@ class CheckpointContainer(unittest.TestCase):
             (home/'authority').mkdir()
             (home/'authority/fingerprint').touch()
             starts = []
+            children = []
+            now = [0]
+            scope = {'rootEpoch': 4, 'member': False}
 
             def process(args, **_):
                 starts.append(args)
-                return Mock(poll=Mock(return_value=None))
+                child = Mock(poll=Mock(return_value=None))
+                children.append(child)
+                return child
 
-            def serve(_network, procs):
+            def serve(_network, procs, *, refresh_root):
                 self.assertIn('root', procs)
                 root, = [args for args in starts if args[1:2] == ['root-node']]
                 self.assertIn('--checkpoint-stop-reader', root)
                 self.assertIn('--retained-signing-store', root)
                 self.assertNotIn('--vr-evm-authority-socket', root)
                 validator.check_stop()
+                original_root = procs['root']
+                original_shard = procs['shard']
+                scope.update(rootEpoch=5, member=True)
+                now[0] = 31
+                refresh_root()
+                self.assertIs(procs['root'], original_root, 'do not refresh an unconfirmed departure')
+                scope['member'] = False
+                now[0] = 62
+                refresh_root()
+                original_root.terminate.assert_called_once()
+                original_shard.terminate.assert_not_called()
+                self.assertEqual(starts[-1][-2:], ['--install-handoff-epoch', '5'])
+                self.assertIn('--checkpoint-stop-reader', starts[-1])
+                self.assertNotIn('--vr-evm-authority-socket', starts[-1])
+                self.assertIn('--retained-signing-store', starts[-1])
+                procs['root'].poll.return_value = 1
+                now[0] = 63
+                refresh_root()
+                self.assertNotIn('--install-handoff-epoch', starts[-1])
+                self.assertIn('--checkpoint-stop-reader', starts[-1])
+                original_shard.terminate.assert_not_called()
+                now[0] = 124
+                refresh_root()
+                self.assertEqual(starts[-1][-2:], ['--install-handoff-epoch', '5'])
+                stalled_reader = procs['root']
+                now[0] = 245
+                refresh_root()
+                stalled_reader.terminate.assert_called_once()
+                self.assertNotIn('--install-handoff-epoch', starts[-1])
+                self.assertIn('--checkpoint-stop-reader', starts[-1])
+                original_shard.terminate.assert_not_called()
+                procs['root'].poll.return_value = 7
+                with self.assertRaisesRegex(RuntimeError, 'root exited with status 7'):
+                    refresh_root()
 
             with patch.multiple(validator, HOME=home, CONFIG=config), \
                  patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64), \
                  patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
                  patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
                  patch.object(validator, 'shard_command', return_value=['follower-shard']) as shard, patch.object(validator, 'link_authority'), \
-                 patch.object(validator, 'checkpoint_scope', return_value={'rootEpoch': 4}), \
+                 patch.object(validator, 'checkpoint_scope', side_effect=lambda n: dict(scope)), \
+                 patch.object(validator, 'root_status', return_value={'activeEpoch': 4, 'follower': True}), \
+                 patch.object(validator.time, 'monotonic', side_effect=lambda: now[0]), \
                  patch.object(validator, 'authority_status', return_value={'retired': True, 'lineageEpoch': 4,
                                'signingKeyFingerprint': '', 'faulted': False, 'keyLost': False}), \
                  patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
@@ -790,6 +831,149 @@ class CheckpointContainer(unittest.TestCase):
                 self.assertEqual(stopped.call_args.args[0][:6],
                                  ['handoff-ubft', 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT])
                 shard.assert_called_once_with({'rpc': 'public'}, {'utb_genesis_id': 'g'}, 1)
+
+    def test_retired_reader_refresh_owns_root_supervision(self):
+        root = Mock(poll=Mock(side_effect=[None, 1]))
+        replacement = Mock(poll=Mock(return_value=None))
+        shard = Mock(poll=Mock(return_value=None))
+        procs = {'root': root, 'shard': shard}
+        health = MagicMock()
+
+        def refresh():
+            if procs['root'].poll() is not None:
+                procs['root'] = replacement
+
+        def request():
+            if procs['root'] is replacement:
+                shard.poll.return_value = 2
+                shard.returncode = 2
+
+        health.__enter__.return_value.handle_request.side_effect = request
+        with patch.object(validator, 'HTTPServer', return_value=health), \
+             patch.object(validator, 'follow_progress', return_value=None):
+            with self.assertRaisesRegex(RuntimeError, 'shard exited with status 2'):
+                validator.serve_checkpoint_follower({}, procs, refresh_root=refresh)
+        self.assertIs(procs['root'], replacement)
+        self.assertEqual(root.poll.call_count, 2)
+
+    def test_running_checkpoint_validator_restarts_after_confirmed_retirement(self):
+        class Restarted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            config = home/'validator.json'
+            config.write_text('{"id":5}')
+            (home/'network.json').write_text('{"rpc":"public"}')
+            (home/'checkpoint-start.json').write_text(json.dumps({'genesis': 'g', 'pin': self.pin}))
+            (home/'authority').mkdir()
+            (home/'authority/fingerprint').touch()
+            claim_log = home/'exit-logs/claim-test.log'
+            claim_log.parent.mkdir()
+            claim_log.write_text('claim in flight\n')
+            claim_journal = home/'vr-transactions/test/claim.json'
+            claim_journal.parent.mkdir(parents=True)
+            claim_journal.write_text('pending transaction\n')
+            children = []
+            starts = []
+            scope = {'rootEpoch': 2, 'shardEpoch': 1}
+
+            def process(args, **_):
+                starts.append(args)
+                child = Mock(poll=Mock(return_value=None))
+                children.append(child)
+                return child
+
+            def participant(*, target, args, kwargs, daemon):
+                self.assertIs(target, validator.participate)
+                self.assertIsNotNone(kwargs['retirement'])
+                return Mock(start=Mock(side_effect=kwargs['retirement'].set))
+
+            def restart_during_claim():
+                # The claim can hold the transaction lock through its maturity
+                # attempt. Retirement must not wait on it or discard its durable
+                # recovery state while replacing the node's child services.
+                with validator.lock('.tx.lock'):
+                    with self.assertRaises(Restarted):
+                        validator.run(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+                    with self.assertRaises(BlockingIOError), validator.lock('.tx.lock'):
+                        self.fail('the in-flight claim lock was released')
+
+            with patch.multiple(validator, HOME=home, CONFIG=config), \
+                 patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64), \
+                 patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
+                 patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
+                 patch.object(validator, 'shard_command', side_effect=lambda n,p,k,checkpoint_voter=False:
+                              ['voting-shard' if checkpoint_voter else 'follower-shard']), \
+                 patch.object(validator, 'link_authority'), patch.object(validator, 'checkpoint_scope', return_value=scope), \
+                 patch.object(validator, 'authority_status', return_value={'rootEpoch': 2}), \
+                 patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': False}), \
+                 patch.object(validator, 'checkpoint_duty_status', return_value=scope), \
+                 patch.object(validator, 'live_checkpoint_duty', return_value=scope) as admitted, \
+                 patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())), \
+                 patch.object(validator, 'HTTPServer', return_value=MagicMock()), \
+                 patch.object(validator.threading, 'Thread', side_effect=participant), \
+                 patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
+                 patch.object(validator.os, 'execv', side_effect=Restarted) as restart:
+                restart_during_claim()
+                restart.assert_called_once_with(validator.sys.executable, [validator.sys.executable, *validator.sys.argv])
+                admitted.assert_called_once()
+                self.assertEqual(len([args for args in starts if args[1:2] == ['root-node']]), 1)
+                for child in children:
+                    child.terminate.assert_called_once()
+                self.assertEqual(claim_log.read_text(), 'claim in flight\n')
+                self.assertEqual(claim_journal.read_text(), 'pending transaction\n')
+
+    def test_retirement_verified_during_root_admission_does_not_need_the_stopped_root(self):
+        class Restarted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            config = home/'validator.json'
+            config.write_text('{"id":5}')
+            (home/'network.json').write_text('{"rpc":"public"}')
+            (home/'checkpoint-start.json').write_text(json.dumps({'genesis': 'g', 'pin': self.pin}))
+            (home/'authority').mkdir()
+            (home/'authority/fingerprint').touch()
+            starts = []
+            scope = {'rootEpoch': 2, 'shardEpoch': 1}
+
+            def process(args, **_):
+                child = Mock(poll=Mock(return_value=None))
+                starts.append((args, child))
+                return child
+
+            def check_exclusion(*_, **__):
+                roots = [(args, child) for args, child in starts if args[1:2] == ['root-node']]
+                self.assertEqual(len(roots), 1)
+                roots[0][1].terminate.assert_called_once()
+                return SimpleNamespace(stdout='{"identity":"found","member":false,"rootEpoch":3}')
+
+            patches = [
+                patch.multiple(validator, HOME=home, CONFIG=config),
+                patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64),
+                patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']),
+                patch.object(validator, 'root_command', return_value=['ubft', 'root-node']),
+                patch.object(validator, 'shard_command', return_value=['shard']), patch.object(validator, 'link_authority'),
+                patch.object(validator, 'checkpoint_scope', return_value=scope),
+                patch.object(validator, 'authority_status', return_value={'rootEpoch': 2}),
+                patch.object(validator, 'sync_checkpoint_authority', side_effect=[{'retired': False}, {'retired': True, 'lineageEpoch': 3}]),
+                patch.object(validator, 'checkpoint_duty_status', return_value=scope),
+                patch.object(validator, 'live_checkpoint_duty', side_effect=[scope, OSError('retired')]),
+                patch.object(validator, 'local_status', side_effect=check_exclusion),
+                patch.object(validator, 'follower_root_catchup_epoch', return_value=3),
+                patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())),
+                patch.object(validator, 'HTTPServer', return_value=MagicMock()),
+                patch.object(validator.threading, 'Thread'), patch.object(validator.signal, 'signal'),
+                patch.object(validator.subprocess, 'Popen', side_effect=process),
+            ]
+            with validator.contextlib.ExitStack() as stack:
+                for override in patches:
+                    stack.enter_context(override)
+                restart = stack.enter_context(patch.object(validator.os, 'execv', side_effect=Restarted))
+                self.assertRaises(Restarted, validator.run, SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+                restart.assert_called_once()
 
 
 class ValidatorContainer(unittest.TestCase):
@@ -1920,7 +2104,7 @@ class JoinerUrethFlags(unittest.TestCase):
 class LeavingValidator(unittest.TestCase):
     """#1316: once the identity left, the node container sends no election transactions and stops advancing its retired authority."""
 
-    def run_participate(self, *, status, publish_out, rounds=3, member=False, advance_retired=None):
+    def run_participate(self, *, status, publish_out, rounds=3, member=False, advance_retired=None, retirement=None):
         halted = SimpleNamespace(n=0)
 
         def wait(_):
@@ -1949,7 +2133,7 @@ class LeavingValidator(unittest.TestCase):
             (Path(d)/'manifest.json').write_text(json.dumps({'genesis_hash': '0xgen'}))
             (Path(d)/'join.json').write_text(json.dumps({'phase': 'activated'}))
             (Path(d)/'shard-active.json').write_text(json.dumps({'rootEpoch': 4}))
-            validator.participate(SimpleNamespace(wait=wait))
+            validator.participate(SimpleNamespace(wait=wait), retirement=retirement)
         return calls, advance, [c.args[0] for c in printed.call_args_list if c.args]
 
     def test_a_retired_authority_is_not_advanced_again_and_said_once(self):
@@ -1977,6 +2161,19 @@ class LeavingValidator(unittest.TestCase):
         retired = {'retired': True, 'lineageEpoch': 5, 'rootEpoch': 4, 'sessionIssued': False}
         _, _, said = self.run_participate(status=retired, publish_out='', member=None)
         self.assertEqual(sum(s.startswith('ERROR:') and 'could not confirm' in s for s in said), 1, said)
+
+    def test_only_confirmed_exclusion_requests_the_retired_reader(self):
+        retired = {'retired': True, 'lineageEpoch': 5, 'rootEpoch': 4, 'sessionIssued': False}
+        for member in (False, True, None):
+            with self.subTest(member=member):
+                retirement = validator.threading.Event()
+                self.run_participate(status=retired, publish_out='', member=member, retirement=retirement)
+                self.assertEqual(retirement.is_set(), member is False)
+
+        active = {'retired': False, 'lineageEpoch': 4, 'rootEpoch': 4, 'sessionIssued': True}
+        retirement = validator.threading.Event()
+        self.run_participate(status=active, publish_out='', rounds=1, member=False, advance_retired=5, retirement=retirement)
+        self.assertTrue(retirement.is_set())
 
     def test_a_new_epoch_is_verified_once_more(self):
         calls, advance, _ = self.run_participate(status={'retired': True, 'lineageEpoch': 4, 'rootEpoch': 4, 'sessionIssued': False},

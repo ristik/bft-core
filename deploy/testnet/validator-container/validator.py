@@ -817,6 +817,10 @@ class SlotChanged(Exception):
     """`recover` switched the node slot: the node process restarts every service on the new slot."""
 
 
+class RetiredCheckpointAuthority(Exception):
+    """An excluded checkpoint validator must reopen its root as a fenced reader."""
+
+
 def ureth_command(n, k):
     """The execution client of slot k: its own data directory, key, listeners and JWT, then the release's chain-bound vector
     (ureth-flags.txt: the certified --unicity.* flags, the builder's gas limit and the persistence threshold the genesis ureths run with,
@@ -905,6 +909,13 @@ def run(a, pins):
     except SlotChanged:
         # every child has stopped and the lock is released (its descriptor is close-on-exec): start over on the new slot
         print('validator: the node slot changed; restarting the node services on the recovered authority', flush=True)
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+    except RetiredCheckpointAuthority:
+        # Use the same retired-reader startup as a documented node-container
+        # restart, preserving the bound signing store and surviving authority.
+        # A claim may have the transaction lock or an RPC in flight; its logs
+        # and transaction recovery journal survive the short service outage.
+        print('validator: checkpoint authority retired; restarting the node as a fenced reader', flush=True)
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
@@ -1114,7 +1125,7 @@ def follow_progress(network, started, previous):
     return now, gap
 
 
-def serve_checkpoint_follower(network, procs):
+def serve_checkpoint_follower(network, procs, *, refresh_root=None):
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
             try:
@@ -1131,7 +1142,14 @@ def serve_checkpoint_follower(network, procs):
     with HTTPServer(('127.0.0.1', 29452), Health) as health:
         health.timeout = 1
         while True:
+            if refresh_root is not None:
+                refresh_root()
             for name, process in procs.items():
+                # The refresh callback owns root supervision and recovery. A
+                # second poll could observe an install failure before it can
+                # reopen the fenced reader.
+                if name == 'root' and refresh_root is not None:
+                    continue
                 if process.poll() is not None:
                     raise RuntimeError(f'{name} exited with status {process.returncode}')
             if time.monotonic() >= next_report:
@@ -1183,6 +1201,7 @@ def node(a, pins):
         signing_id = require_checkpoint_signer_history(check_live=False)
     k = slot()
     procs = {}
+    retirement = threading.Event() if checkpoint_voter else None
 
     def start(name, args):
         procs[name] = subprocess.Popen([str(x) for x in args], cwd=HOME, stdin=subprocess.DEVNULL)
@@ -1228,22 +1247,78 @@ def node(a, pins):
             if not signing_id:
                 raise ValueError('the retired checkpoint reader needs the original root store')
             observed = wait_for('the installed departure history', lambda: checkpoint_scope(n), limit=120)
-            start('root', [*root_args, '--checkpoint-stop-reader', '--install-handoff-epoch', observed['rootEpoch']])
-            return serve_checkpoint_follower(n, procs)
+            reader_args = [*root_args, '--checkpoint-stop-reader']
+            hinted_install = observed['rootEpoch']
+            next_check = time.monotonic() + 30
+            install_deadline = time.monotonic() + 120
+            start('root', [*reader_args, '--install-handoff-epoch', hinted_install])
+
+            def refresh_reader():
+                nonlocal hinted_install, next_check, install_deadline
+                now = time.monotonic()
+                root_exit = procs['root'].poll()
+                if hinted_install is not None and (root_exit is not None or now >= install_deadline):
+                    print(f'validator: retired reader install for epoch {hinted_install} failed; reopening the fenced reader', flush=True)
+                    stop('root')
+                    start('root', reader_args)
+                    hinted_install = None
+                    next_check = now + 60
+                    return
+                if root_exit is not None:
+                    raise RuntimeError(f'root exited with status {root_exit}')
+                if now < next_check:
+                    return
+                next_check = now + 30
+                try:
+                    view = root_status()
+                    if not view or not view.get('follower', False):
+                        return
+                    if hinted_install is not None:
+                        if view['activeEpoch'] < hinted_install:
+                            return
+                        hinted_install = None
+                    scope = checkpoint_scope(n)
+                    if not scope or scope.get('member') is not False or scope['rootEpoch'] <= view['activeEpoch']:
+                        return
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return
+                # The retired authority is permanently fenced. Install the
+                # follower shard's verified newer epoch in the same root store,
+                # keeping execution, the shard follower and operator RPC up for
+                # the maturity wait and claim.
+                hinted_install = scope['rootEpoch']
+                install_deadline = now + 120
+                print(f'validator: catching up the fenced reader to epoch {hinted_install}', flush=True)
+                stop('root')
+                start('root', [*reader_args, '--install-handoff-epoch', hinted_install])
+
+            return serve_checkpoint_follower(n, procs, refresh_root=refresh_reader)
 
         def start_admitted_root(args):
             if checkpoint_voter:
                 if require_checkpoint_signer_history() != signing_id:
                     raise ValueError('the root signing-store identity changed before admission')
                 def read_admission():
+                    if retirement.is_set():
+                        raise RetiredCheckpointAuthority()
                     try:
                         return live_checkpoint_duty()
                     except (OSError, ValueError):
-                        sync_checkpoint_authority(n)
+                        synced = sync_checkpoint_authority(n)
+                        # The supervisor may already have stopped the root. The
+                        # participant cannot query that root to report exclusion,
+                        # but sync verifies the authority's retirement against the
+                        # installed checkpoint history. Confirm the same epoch
+                        # and identity independently through the operator RPC.
+                        if synced and synced.get('retired') and retirement_membership(synced['lineageEpoch'], execution=RPC) is False:
+                            retirement.set()
+                            raise RetiredCheckpointAuthority()
                         return None
 
                 admitted = wait_for('the admitted shard and surviving authority', read_admission, limit=120)
                 print(f"Certified checkpoint ready at root epoch {admitted['rootEpoch']}, installed shard epoch {admitted['shardEpoch']}", flush=True)
+                if retirement.is_set():
+                    raise RetiredCheckpointAuthority()
             start('root', args)
 
         d = auth_dir(k)
@@ -1330,11 +1405,13 @@ def node(a, pins):
         with HTTPServer(('127.0.0.1', 29452), Health) as health:
             health.timeout = 1
             halted = threading.Event()
-            participant = threading.Thread(target=participate, args=(halted,), daemon=True)
+            participant = threading.Thread(target=participate, args=(halted,), kwargs={'retirement': retirement}, daemon=True)
             participant.start()
             while True:
                 if slot() != k:
                     raise SlotChanged()
+                if retirement is not None and retirement.is_set():
+                    raise RetiredCheckpointAuthority()
                 if active.exists() and active.read_bytes() != enrolled:
                     if not checkpoint_voter:
                         stop('shard')
@@ -1424,7 +1501,21 @@ def journal(path, phase, **data):
     write(path, json.dumps({'phase':phase, **data}).encode())
 
 
-def participate(halted, *, execution=RPC, root=ROOT, member=None):
+def retirement_membership(epoch, *, execution, member=None):
+    """The known identity's membership at the authority's verified retirement epoch."""
+    try:
+        args = ['--id', member] if member is not None else []
+        result = local_status('--rpc', execution, '--sample', 0, *args)
+        report = json.loads(result.stdout)
+        if (isinstance(report, dict) and report.get('rootEpoch') == epoch and report.get('identity') == 'found'
+                and isinstance(report.get('member'), bool)):
+            return report['member']
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def participate(halted, *, execution=RPC, root=ROOT, member=None, retirement=None):
     deployment = read(RELEASE/'deployment.json')
     manifest = RELEASE/'manifest.json' if member is None else HOME/'deployment-manifest.json'
     expected_genesis = read(manifest)['genesis_hash']
@@ -1439,23 +1530,19 @@ def participate(halted, *, execution=RPC, root=ROOT, member=None):
     def report_retirement(epoch):
         if said.get('retired_epoch') == epoch:
             return
-        try:
-            args = ['--id', member] if member is not None else []
-            result = local_status('--rpc', execution, '--sample', 0, *args)
-            report = json.loads(result.stdout)
-            if (isinstance(report, dict) and report.get('rootEpoch') == epoch and report.get('identity') == 'found'
-                    and isinstance(report.get('member'), bool)):
-                said['retired_epoch'] = epoch
-                if report.get('member') is False:
-                    once('retired', f'authority handoff: the verified activation of root epoch {epoch} retired this '
-                         'authority: the identity left the committee and signs nothing more')
-                    return
-                once('retired', f'ERROR: authority handoff: the verified activation of root epoch {epoch} unexpectedly '
-                     'retired this authority while its identity remains in the committee; check this validator immediately',
-                     error=True)
+        remaining_member = retirement_membership(epoch, execution=execution, member=member)
+        if remaining_member is not None:
+            said['retired_epoch'] = epoch
+            if remaining_member is False:
+                once('retired', f'authority handoff: the verified activation of root epoch {epoch} retired this '
+                     'authority: the identity left the committee and signs nothing more')
+                if retirement is not None:
+                    retirement.set()
                 return
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+            once('retired', f'ERROR: authority handoff: the verified activation of root epoch {epoch} unexpectedly '
+                 'retired this authority while its identity remains in the committee; check this validator immediately',
+                 error=True)
+            return
         once('retired', f'ERROR: authority handoff: the verified activation of root epoch {epoch} retired this authority; '
              'could not confirm the identity left the committee', error=True)
 
