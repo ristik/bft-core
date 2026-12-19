@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -501,6 +502,43 @@ type checkpointTransport struct {
 }
 
 func (t checkpointTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Public checkpoint catalogs can have hundreds of small evidence files.
+	// Respect a mirror's request limit without discarding the evidence received
+	// by the caller so far. Limit retries to this request and never retry early
+	// when a mirror asks for a longer pause than the local retry budget.
+	const maxRetries = 3
+	const maxDelay = 30 * time.Second
+	for attempt := 0; ; attempt++ {
+		resp, err := t.roundTrip(req)
+		if err != nil || resp.StatusCode != http.StatusTooManyRequests || req.Method != http.MethodGet || attempt == maxRetries {
+			return resp, err
+		}
+		delay := time.Second << attempt
+		if retryAfter := resp.Header.Get("Retry-After"); retryAfter != "" {
+			if seconds, err := strconv.ParseUint(retryAfter, 10, 64); err == nil {
+				if seconds > uint64(maxDelay/time.Second) {
+					return resp, nil
+				}
+				delay = max(delay, time.Duration(seconds)*time.Second)
+			} else if when, err := http.ParseTime(retryAfter); err == nil {
+				delay = max(delay, time.Until(when))
+			}
+		}
+		if delay > maxDelay {
+			return resp, nil
+		}
+		resp.Body.Close()
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-req.Context().Done():
+			timer.Stop()
+			return nil, req.Context().Err()
+		}
+	}
+}
+
+func (t checkpointTransport) roundTrip(req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(req.Context())
 	resp, err := t.Transport.RoundTrip(req.WithContext(ctx))
 	if err != nil {

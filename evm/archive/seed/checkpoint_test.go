@@ -293,6 +293,61 @@ func TestCheckpointHTTPOnlyTimesOutWhileIdle(t *testing.T) {
 	require.ErrorContains(t, err, "transfer stalled")
 }
 
+func TestCheckpointHTTPRespectsRateLimit(t *testing.T) {
+	var evidenceRequests, stateRequests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/evidence":
+			if evidenceRequests.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+		case "/state/file":
+			if stateRequests.Add(1) == 1 {
+				w.Header().Set("Retry-After", "2")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+		case "/later":
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		case "/cancel":
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte("data"))
+	}))
+	t.Cleanup(srv.Close)
+	c := checkpointClient(time.Second)
+	t.Cleanup(c.CloseIdleConnections)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	data, err := get(ctx, c, srv.URL, "evidence", 4)
+	require.NoError(t, err)
+	require.Equal(t, []byte("data"), data)
+	require.EqualValues(t, 2, evidenceRequests.Load())
+	require.GreaterOrEqual(t, time.Since(start), time.Second)
+
+	out := filepath.Join(t.TempDir(), "state")
+	start = time.Now()
+	require.NoError(t, fetchCheckpointFile(ctx, c, srv.URL, out, File{Name: "state/file", Size: 4, SHA256: sum([]byte("data"))}))
+	require.EqualValues(t, 2, stateRequests.Load())
+	require.GreaterOrEqual(t, time.Since(start), 2*time.Second)
+	stored, err := os.ReadFile(out)
+	require.NoError(t, err)
+	require.Equal(t, []byte("data"), stored)
+
+	// An excessive Retry-After is returned to the caller without retrying.
+	_, err = get(ctx, c, srv.URL, "later", 4)
+	require.ErrorContains(t, err, "429 Too Many Requests")
+	shortCtx, shortCancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer shortCancel()
+	_, err = get(shortCtx, c, srv.URL, "cancel", 4)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 func TestCheckpointExplicitResetCanDiscardAnUncommittedStage(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "seed")
 	stage := out + ".download"
