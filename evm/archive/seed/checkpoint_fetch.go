@@ -383,6 +383,10 @@ func newestCheckpoint(ctx context.Context, c *http.Client, source string, opt Ch
 		base := source + "/" + digest
 		raw, err := get(ctx, c, base, ManifestName, MaxManifestBytes)
 		if err != nil {
+			var limited httpRateLimited
+			if errors.As(err, &limited) {
+				return nil, fmt.Errorf("checkpoint %s: %w", digest, err)
+			}
 			rejected = append(rejected, fmt.Errorf("checkpoint %s: %w", digest, err))
 			continue
 		}
@@ -406,6 +410,10 @@ func newestCheckpoint(ctx context.Context, c *http.Client, source string, opt Ch
 		})
 		if err == nil {
 			return v, nil
+		}
+		var limited httpRateLimited
+		if errors.As(err, &limited) {
+			return nil, fmt.Errorf("checkpoint %s: %w", entry.digest, err)
 		}
 		rejected = append(rejected, fmt.Errorf("checkpoint %s: %w", entry.digest, err))
 	}

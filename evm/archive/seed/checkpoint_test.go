@@ -348,6 +348,54 @@ func TestCheckpointHTTPRespectsRateLimit(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
+func TestCheckpointCatalogStopsOnTerminalRateLimit(t *testing.T) {
+	newest, _, opt := checkpointFixture(t, 3)
+	older, _, _ := checkpointFixture(t, 2)
+	newRaw, err := newest.Encode()
+	require.NoError(t, err)
+	oldRaw, err := older.Encode()
+	require.NoError(t, err)
+	newID, oldID := ManifestDigest(newRaw), ManifestDigest(oldRaw)
+	index, err := json.Marshal(checkpointIndex{Format: checkpointIndexFormat, Checkpoints: []string{newID, oldID}})
+	require.NoError(t, err)
+	for _, stage := range []struct {
+		name         string
+		limitedPath  string
+		wantRequests int64
+	}{
+		{"manifest", "/" + newID + "/" + ManifestName, 2},
+		{"evidence", "/" + newID + "/" + newest.Files[0].Name, 4},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			var requests atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.URL.Path == stage.limitedPath {
+					w.Header().Set("Retry-After", "120")
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				switch r.URL.Path {
+				case "/" + checkpointIndexName:
+					_, _ = w.Write(index)
+				case "/" + newID + "/" + ManifestName:
+					_, _ = w.Write(newRaw)
+				case "/" + oldID + "/" + ManifestName:
+					_, _ = w.Write(oldRaw)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			client := checkpointClient(time.Second)
+			t.Cleanup(client.CloseIdleConnections)
+			_, err := newestCheckpoint(context.Background(), client, srv.URL, opt)
+			require.ErrorContains(t, err, "429 Too Many Requests")
+			require.Equal(t, stage.wantRequests, requests.Load(), "a terminal rate limit stops further requests to this catalog")
+		})
+	}
+}
+
 func TestCheckpointExplicitResetCanDiscardAnUncommittedStage(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "seed")
 	stage := out + ".download"
