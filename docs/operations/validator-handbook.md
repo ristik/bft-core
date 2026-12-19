@@ -16,7 +16,7 @@ Use a Linux amd64 Docker host with Bash, Python 3.11 or later, curl, jq and GNU 
 
 ### Verify the release and image
 
-Start in an empty directory. The [release inventory](https://pos.staging.unicity.network/release/SHA256SUMS) and [validator inventory](https://pos.staging.unicity.network/release/validator-container/SHA256SUMS) have different digests. The [validator manifest](https://pos.staging.unicity.network/release/validator-container/manifest.json) binds the image and handoff binary to the release. Verify the inventory before running the loader.
+Start in an empty directory. The [release inventory](https://pos.staging.unicity.network/release/SHA256SUMS) and [validator inventory](https://pos.staging.unicity.network/release/validator-container/SHA256SUMS) have different digests. The [validator manifest](https://pos.staging.unicity.network/release/validator-container/manifest.json) binds the image and handoff binary to the release. Confirm the pinned digest against the operator's [image announcement](https://pos.staging.unicity.network/release/validator-container/announcement.json) and verify the inventory before running the loader.
 
 ```bash
 set -euo pipefail
@@ -26,20 +26,25 @@ CHAIN_ID=1451541132
 GENESIS_HASH=0x750fe4c6e92e067101d428d1a753b9bf027e76dd78c556d7b3052f85e49bba4b
 PIN=0xeccee8b870b02a78a8fb24f4e71e51a74b95cb6e55e51a39e086577485fd6d69
 RELEASE_DIGEST=6483afa08c25a4086cb1252a51712e9636b94a4679cd23834c78abac189e8a15
-BUNDLE_DIGEST=dd1e36c6da80f55f8e9c8378f3bff15d51838be52f968c4d3c2d4d76a53b9e1d
-curl -fsS "$BUNDLE/SHA256SUMS" -o SHA256SUMS
+BUNDLE_DIGEST=96ed738dbec019b71f752a988366eff9f5388638586bed9b4b6d23011a90c268
+IMAGE_ID=sha256:718c255e89f03adb8cdc9aaf3bc2e7d9b5b383a37548adf4cf558f7ccd1fd9ef
+HANDOFF_REVISION=6d0ce7aaea43385650e3199943abe5101ff62905
+curl -fsS --connect-timeout 8 --max-time 30 "$BUNDLE/announcement.json" -o announcement.json
+jq -e --arg sha "$BUNDLE_DIGEST" --arg image "$IMAGE_ID" --arg rev "$HANDOFF_REVISION" \
+  '.bundleSha256 == $sha and .imageId == $image and .handoffUbftRevision == $rev' announcement.json
+curl -fsS --connect-timeout 8 --max-time 30 "$BUNDLE/SHA256SUMS" -o SHA256SUMS
 printf '%s  SHA256SUMS\n' "$BUNDLE_DIGEST" | sha256sum -c -
 for name in manifest.json load.py validator-image.tar.gz handoff-ubft root-peers.txt shard-peers.txt; do
-    curl -fsS "$BUNDLE/$name" -o "$name"
+    curl -fsS --connect-timeout 8 --max-time 900 "$BUNDLE/$name" -o "$name"
 done
 sha256sum -c SHA256SUMS
 jq -e --argjson chain "$CHAIN_ID" --arg genesis "$GENESIS_HASH" \
-  --arg pin "$PIN" --arg release "$RELEASE_DIGEST" '
+  --arg pin "$PIN" --arg release "$RELEASE_DIGEST" \
+  --arg handoff "$HANDOFF_REVISION" --arg image "$IMAGE_ID" '
     .format == "unicity.validator-container.v1" and .platform == "linux/amd64" and
     .chainId == $chain and .genesisHash == $genesis and .utbGenesisId == $pin and
     .sourceReleaseSha256 == $release and
-    .handoffUbftRevision == "9384285ba8061586e824b7aa06c77658c546caec" and
-    .imageId == "sha256:98e50a7ed9bc0ae9b29343ff74802ab6b70f26c06f164efbad431450225c61df"
+    .handoffUbftRevision == $handoff and .imageId == $image
   ' manifest.json
 IMAGE=$(python3 load.py "$PWD" "$BUNDLE_DIGEST")
 ```
@@ -53,26 +58,26 @@ For an observer without a seat or a signing authority, skip to [Start from a sna
 ```bash
 read -rp 'Public IPv4 address for the P2P listeners: ' PUBLIC_P2P_IP
 docker volume create unicity-validator
-docker run --rm --network host -v unicity-validator:/data "$IMAGE" \
+timeout 10m docker run --rm --network host -v unicity-validator:/data "$IMAGE" \
   init --announce-addresses "/ip4/$PUBLIC_P2P_IP" \
   --seed-url "$RELEASE/checkpoints" --utb-genesis-id "$PIN"
 ```
 
-Record the payee printed by a successful `init`. If a download receives HTTP 429, wait before retrying on the same volume. The published image can hit the delivery limit when fetching a long activation history. If the limit persists, use an operator-provided mirror of the same catalog with the same genesis pin or wait for an updated, verified bundle. [Download retry work](https://github.com/ristik/bft-core/pull/1704)
+Record the payee printed by a successful `init`. The refreshed image backs off when the checkpoint server sends HTTP 429, including when restoring a long activation history. If the limit persists after bounded retries, wait before retrying on the same volume or use an operator-provided mirror of the same catalog with the same genesis pin. [Download retry fix](https://github.com/ristik/bft-core/pull/1704)
 
 Start the authority once. Keep it running through node restarts and upgrades. A replacement node must use the same volume. If the authority process exits, preserve its state and see [Authority loss](#authority-loss).
 
 ```bash
 docker run -d --name unicity-authority --restart=no --network host \
   -v unicity-validator:/data "$IMAGE" authority
-docker run -d --name unicity-node --network host \
+docker run -d --name unicity-node --restart=no --network host \
   -v unicity-validator:/data "$IMAGE" run
 docker logs --tail 50 unicity-node
 ```
 
 ### Join and check activation
 
-Watch the node logs during catch-up. Before registration, this image’s `status` command can exceed the gateway’s 10,000-block log window. It can also report the supported bridge receipt rule as an upcoming upgrade. Check the release manifest before acting on an upgrade warning. [Status fixes](https://github.com/ristik/bft-core/pull/1705)
+Watch the node logs during catch-up. The refreshed image pages the public gateway's registration log queries and reports the supported bridge receipt rule correctly before registration. [Status fixes](https://github.com/ristik/bft-core/pull/1705)
 
 Compare the finalized block hash at the same height on the local execution RPC (loopback port 18552) and the public RPC. For example, take the height from your local finalized block and request that block from the public endpoint. Repeat after catch-up to confirm that the local head continues to advance.
 
@@ -94,8 +99,10 @@ If the hashes differ, stop and check the deployment and local sync state. Fund t
 Run the following command only when ready to register and bond. It waits for local checkpoint readiness, submits the [standing consent, delegation and bond](#4-apply-stake-and-join), and waits for election and activation. Keep both containers running. If the command times out, check status and resume with the same volume and identity.
 
 ```bash
-docker exec unicity-node ubft-validator join --yes
-docker exec unicity-node ubft-validator status
+timeout 45m bash -c 'until curl -fsS --max-time 4 http://127.0.0.1:29452/ 2>/dev/null | jq -e ".ready == true and (.followOnly // false) == false" >/dev/null; do sleep 10; done'
+timeout 30s docker exec unicity-node ubft-validator status
+timeout 45m docker exec unicity-node ubft-validator join --yes
+timeout 30s docker exec unicity-node ubft-validator status
 ```
 
 Check `member`, `seat` and `rootEpoch` against the activated committee. Watch `certifiedTip` advance and look for `lastSignedUC` as evidence of a verified certificate signed by this node. Registration alone does not grant voting rights.
@@ -121,7 +128,7 @@ A checkpoint follower runs without a signing authority and can serve its local e
 
 Keep the root signing store and the surviving authority when restarting the same identity. A lost authority or missing signing store leaves duties closed. You can set `--freshness-rpc HTTPS_URL` at `init` as a fallback for comparing the local verified tip with an upstream finalized head. Use a fresh replay volume with `init --full-replay` when you choose full replay.
 
-If the node restarts on the same volume after the authority has retired, it catches up as a shard follower and starts a fenced root reader for `exit --check-stop`. Keep the authority and node available until the check verifies the successor and confirms the safe stop.
+After the authority retires and exclusion is confirmed, the refreshed node transitions to a shard follower and a fenced root reader for `exit --check-stop`. The reader updates its installed trust history while waiting for the maturity and claim gates. A restart of the node on the same volume also selects this path. Keep the authority and node available until the withdrawal and successor safe-stop check succeed. [Retired reader fix](https://github.com/ristik/bft-core/pull/1707)
 
 If the selected checkpoint becomes unavailable, `follow` keeps the download. Repeat on the same volume with `--seed-url` pointing to a mirror that still has it. Before the execution import completes or a BFT journal exists, `--new-checkpoint` discards the selection and chooses the newest verified checkpoint, skipping recently refused snapshots. If all the listed snapshots were refused, use another `--seed-url`. When the previous height is still verifiable and the replacement is older, the command shows both heights and the new snapshot’s age. Omit `--new-checkpoint` on retries to resume the new selection.
 
