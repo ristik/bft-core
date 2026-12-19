@@ -1145,6 +1145,11 @@ def serve_checkpoint_follower(network, procs, *, refresh_root=None):
             if refresh_root is not None:
                 refresh_root()
             for name, process in procs.items():
+                # The refresh callback owns root supervision and recovery. A
+                # second poll could observe an install failure before it can
+                # reopen the fenced reader.
+                if name == 'root' and refresh_root is not None:
+                    continue
                 if process.poll() is not None:
                     raise RuntimeError(f'{name} exited with status {process.returncode}')
             if time.monotonic() >= next_report:
@@ -1251,15 +1256,16 @@ def node(a, pins):
             def refresh_reader():
                 nonlocal hinted_install, next_check, install_deadline
                 now = time.monotonic()
-                if hinted_install is not None and (procs['root'].poll() is not None or now >= install_deadline):
+                root_exit = procs['root'].poll()
+                if hinted_install is not None and (root_exit is not None or now >= install_deadline):
                     print(f'validator: retired reader install for epoch {hinted_install} failed; reopening the fenced reader', flush=True)
                     stop('root')
                     start('root', reader_args)
                     hinted_install = None
                     next_check = now + 60
                     return
-                if procs['root'].poll() is not None:
-                    return
+                if root_exit is not None:
+                    raise RuntimeError(f'root exited with status {root_exit}')
                 if now < next_check:
                     return
                 next_check = now + 30

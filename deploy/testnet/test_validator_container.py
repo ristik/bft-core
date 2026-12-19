@@ -810,6 +810,9 @@ class CheckpointContainer(unittest.TestCase):
                 self.assertNotIn('--install-handoff-epoch', starts[-1])
                 self.assertIn('--checkpoint-stop-reader', starts[-1])
                 original_shard.terminate.assert_not_called()
+                procs['root'].poll.return_value = 7
+                with self.assertRaisesRegex(RuntimeError, 'root exited with status 7'):
+                    refresh_root()
 
             with patch.multiple(validator, HOME=home, CONFIG=config), \
                  patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64), \
@@ -828,6 +831,30 @@ class CheckpointContainer(unittest.TestCase):
                 self.assertEqual(stopped.call_args.args[0][:6],
                                  ['handoff-ubft', 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT])
                 shard.assert_called_once_with({'rpc': 'public'}, {'utb_genesis_id': 'g'}, 1)
+
+    def test_retired_reader_refresh_owns_root_supervision(self):
+        root = Mock(poll=Mock(side_effect=[None, 1]))
+        replacement = Mock(poll=Mock(return_value=None))
+        shard = Mock(poll=Mock(return_value=None))
+        procs = {'root': root, 'shard': shard}
+        health = MagicMock()
+
+        def refresh():
+            if procs['root'].poll() is not None:
+                procs['root'] = replacement
+
+        def request():
+            if procs['root'] is replacement:
+                shard.poll.return_value = 2
+                shard.returncode = 2
+
+        health.__enter__.return_value.handle_request.side_effect = request
+        with patch.object(validator, 'HTTPServer', return_value=health), \
+             patch.object(validator, 'follow_progress', return_value=None):
+            with self.assertRaisesRegex(RuntimeError, 'shard exited with status 2'):
+                validator.serve_checkpoint_follower({}, procs, refresh_root=refresh)
+        self.assertIs(procs['root'], replacement)
+        self.assertEqual(root.poll.call_count, 2)
 
     def test_running_checkpoint_validator_restarts_after_confirmed_retirement(self):
         class Restarted(Exception):
