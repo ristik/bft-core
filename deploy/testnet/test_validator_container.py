@@ -791,6 +791,57 @@ class CheckpointContainer(unittest.TestCase):
                                  ['handoff-ubft', 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT])
                 shard.assert_called_once_with({'rpc': 'public'}, {'utb_genesis_id': 'g'}, 1)
 
+    def test_running_checkpoint_validator_restarts_after_confirmed_retirement(self):
+        class Restarted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            config = home/'validator.json'
+            config.write_text('{"id":5}')
+            (home/'network.json').write_text('{"rpc":"public"}')
+            (home/'checkpoint-start.json').write_text(json.dumps({'genesis': 'g', 'pin': self.pin}))
+            (home/'authority').mkdir()
+            (home/'authority/fingerprint').touch()
+            children = []
+            starts = []
+            scope = {'rootEpoch': 2, 'shardEpoch': 1}
+
+            def process(args, **_):
+                starts.append(args)
+                child = Mock(poll=Mock(return_value=None))
+                children.append(child)
+                return child
+
+            def participant(*, target, args, kwargs, daemon):
+                self.assertIs(target, validator.participate)
+                self.assertIsNotNone(kwargs['retirement'])
+                return Mock(start=Mock(side_effect=kwargs['retirement'].set))
+
+            with patch.multiple(validator, HOME=home, CONFIG=config), \
+                 patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64), \
+                 patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
+                 patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
+                 patch.object(validator, 'shard_command', side_effect=lambda n,p,k,checkpoint_voter=False:
+                              ['voting-shard' if checkpoint_voter else 'follower-shard']), \
+                 patch.object(validator, 'link_authority'), patch.object(validator, 'checkpoint_scope', return_value=scope), \
+                 patch.object(validator, 'authority_status', return_value={'rootEpoch': 2}), \
+                 patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': False}), \
+                 patch.object(validator, 'checkpoint_duty_status', return_value=scope), \
+                 patch.object(validator, 'live_checkpoint_duty', return_value=scope) as admitted, \
+                 patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())), \
+                 patch.object(validator, 'HTTPServer', return_value=MagicMock()), \
+                 patch.object(validator.threading, 'Thread', side_effect=participant), \
+                 patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
+                 patch.object(validator.os, 'execv', side_effect=Restarted) as restart:
+                with self.assertRaises(Restarted):
+                    validator.run(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+                restart.assert_called_once_with(validator.sys.executable, [validator.sys.executable, *validator.sys.argv])
+                admitted.assert_called_once()
+                self.assertEqual(len([args for args in starts if args[1:2] == ['root-node']]), 1)
+                for child in children:
+                    child.terminate.assert_called_once()
+
 
 class ValidatorContainer(unittest.TestCase):
     def test_active_status_omits_the_follower_flag(self):
@@ -1920,7 +1971,7 @@ class JoinerUrethFlags(unittest.TestCase):
 class LeavingValidator(unittest.TestCase):
     """#1316: once the identity left, the node container sends no election transactions and stops advancing its retired authority."""
 
-    def run_participate(self, *, status, publish_out, rounds=3, member=False, advance_retired=None):
+    def run_participate(self, *, status, publish_out, rounds=3, member=False, advance_retired=None, retirement=None):
         halted = SimpleNamespace(n=0)
 
         def wait(_):
@@ -1949,7 +2000,7 @@ class LeavingValidator(unittest.TestCase):
             (Path(d)/'manifest.json').write_text(json.dumps({'genesis_hash': '0xgen'}))
             (Path(d)/'join.json').write_text(json.dumps({'phase': 'activated'}))
             (Path(d)/'shard-active.json').write_text(json.dumps({'rootEpoch': 4}))
-            validator.participate(SimpleNamespace(wait=wait))
+            validator.participate(SimpleNamespace(wait=wait), retirement=retirement)
         return calls, advance, [c.args[0] for c in printed.call_args_list if c.args]
 
     def test_a_retired_authority_is_not_advanced_again_and_said_once(self):
@@ -1977,6 +2028,19 @@ class LeavingValidator(unittest.TestCase):
         retired = {'retired': True, 'lineageEpoch': 5, 'rootEpoch': 4, 'sessionIssued': False}
         _, _, said = self.run_participate(status=retired, publish_out='', member=None)
         self.assertEqual(sum(s.startswith('ERROR:') and 'could not confirm' in s for s in said), 1, said)
+
+    def test_only_confirmed_exclusion_requests_the_retired_reader(self):
+        retired = {'retired': True, 'lineageEpoch': 5, 'rootEpoch': 4, 'sessionIssued': False}
+        for member in (False, True, None):
+            with self.subTest(member=member):
+                retirement = validator.threading.Event()
+                self.run_participate(status=retired, publish_out='', member=member, retirement=retirement)
+                self.assertEqual(retirement.is_set(), member is False)
+
+        active = {'retired': False, 'lineageEpoch': 4, 'rootEpoch': 4, 'sessionIssued': True}
+        retirement = validator.threading.Event()
+        self.run_participate(status=active, publish_out='', rounds=1, member=False, advance_retired=5, retirement=retirement)
+        self.assertTrue(retirement.is_set())
 
     def test_a_new_epoch_is_verified_once_more(self):
         calls, advance, _ = self.run_participate(status={'retired': True, 'lineageEpoch': 4, 'rootEpoch': 4, 'sessionIssued': False},

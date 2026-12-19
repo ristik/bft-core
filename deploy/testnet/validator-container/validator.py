@@ -817,6 +817,10 @@ class SlotChanged(Exception):
     """`recover` switched the node slot: the node process restarts every service on the new slot."""
 
 
+class RetiredCheckpointAuthority(Exception):
+    """An excluded checkpoint validator must reopen its root as a fenced reader."""
+
+
 def ureth_command(n, k):
     """The execution client of slot k: its own data directory, key, listeners and JWT, then the release's chain-bound vector
     (ureth-flags.txt: the certified --unicity.* flags, the builder's gas limit and the persistence threshold the genesis ureths run with,
@@ -905,6 +909,11 @@ def run(a, pins):
     except SlotChanged:
         # every child has stopped and the lock is released (its descriptor is close-on-exec): start over on the new slot
         print('validator: the node slot changed; restarting the node services on the recovered authority', flush=True)
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+    except RetiredCheckpointAuthority:
+        # Use the same retired-reader startup as a documented node-container
+        # restart, preserving the bound signing store and surviving authority.
+        print('validator: checkpoint authority retired; restarting the node as a fenced reader', flush=True)
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
@@ -1183,6 +1192,7 @@ def node(a, pins):
         signing_id = require_checkpoint_signer_history(check_live=False)
     k = slot()
     procs = {}
+    retirement = threading.Event() if checkpoint_voter else None
 
     def start(name, args):
         procs[name] = subprocess.Popen([str(x) for x in args], cwd=HOME, stdin=subprocess.DEVNULL)
@@ -1236,6 +1246,8 @@ def node(a, pins):
                 if require_checkpoint_signer_history() != signing_id:
                     raise ValueError('the root signing-store identity changed before admission')
                 def read_admission():
+                    if retirement.is_set():
+                        raise RetiredCheckpointAuthority()
                     try:
                         return live_checkpoint_duty()
                     except (OSError, ValueError):
@@ -1330,11 +1342,13 @@ def node(a, pins):
         with HTTPServer(('127.0.0.1', 29452), Health) as health:
             health.timeout = 1
             halted = threading.Event()
-            participant = threading.Thread(target=participate, args=(halted,), daemon=True)
+            participant = threading.Thread(target=participate, args=(halted,), kwargs={'retirement': retirement}, daemon=True)
             participant.start()
             while True:
                 if slot() != k:
                     raise SlotChanged()
+                if retirement is not None and retirement.is_set():
+                    raise RetiredCheckpointAuthority()
                 if active.exists() and active.read_bytes() != enrolled:
                     if not checkpoint_voter:
                         stop('shard')
@@ -1424,7 +1438,7 @@ def journal(path, phase, **data):
     write(path, json.dumps({'phase':phase, **data}).encode())
 
 
-def participate(halted, *, execution=RPC, root=ROOT, member=None):
+def participate(halted, *, execution=RPC, root=ROOT, member=None, retirement=None):
     deployment = read(RELEASE/'deployment.json')
     manifest = RELEASE/'manifest.json' if member is None else HOME/'deployment-manifest.json'
     expected_genesis = read(manifest)['genesis_hash']
@@ -1449,6 +1463,8 @@ def participate(halted, *, execution=RPC, root=ROOT, member=None):
                 if report.get('member') is False:
                     once('retired', f'authority handoff: the verified activation of root epoch {epoch} retired this '
                          'authority: the identity left the committee and signs nothing more')
+                    if retirement is not None:
+                        retirement.set()
                     return
                 once('retired', f'ERROR: authority handoff: the verified activation of root epoch {epoch} unexpectedly '
                      'retired this authority while its identity remains in the committee; check this validator immediately',
