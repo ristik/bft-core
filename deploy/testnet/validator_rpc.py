@@ -8,23 +8,35 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
-from gateway import LOG_BLOCK_RANGE, MAX_BODY, MAX_RESULT_BYTES, check_log_filter
+from gateway import LOG_BLOCK_RANGE, MAX_BODY, MAX_RESULT_BYTES, _quantity, check_log_filter
 
 
 def operator_request(request, forward):
     if request.get('method') != 'eth_getLogs':
         return forward(request)
     params = request.get('params')
-    if not (isinstance(params, list) and len(params) == 1 and isinstance(params[0], dict)
-            and params[0].get('toBlock') == 'latest'):
+    if not (isinstance(params, list) and len(params) == 1 and isinstance(params[0], dict)):
         return forward(request)
     bounds = params[0]
+    first = _quantity(bounds.get('fromBlock'))
+    latest = bounds.get('toBlock') == 'latest'
+    last = _quantity(bounds.get('toBlock'))
+    if not latest and (first is None or last is None or last - first + 1 <= LOG_BLOCK_RANGE):
+        return forward(request)
     if 'blockHash' in bounds:
         raise ValueError('log filter mixes a block hash and a range')
+    if first is None:
+        raise ValueError('log range needs a numeric fromBlock')
     status, head = forward({'jsonrpc': '2.0', 'id': 0, 'method': 'eth_blockNumber', 'params': []})
-    if status != 200 or 'result' not in head:
+    head_number = _quantity(head.get('result')) if status == 200 else None
+    if head_number is None:
         raise ValueError('could not resolve latest')
-    first, last = int(bounds['fromBlock'], 16), int(head['result'], 16)
+    # A status read pins its head numerically; keep that exact upper bound. The
+    # live head check also prevents a caller supplying an out-of-chain range.
+    if latest:
+        last = head_number
+    elif last > head_number:
+        raise ValueError('log range ends after latest')
     if first > last:
         raise ValueError('log range begins after latest')
     logs = []

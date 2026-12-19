@@ -72,6 +72,15 @@ class CheckpointContainer(unittest.TestCase):
     pin = {'network': 5, 'epoch': 2, 'height': 777, 'blockHash': '0x' + '1'*64,
            'bodyId': '0x' + '2'*64, 'entryId': '0x' + '3'*64, 'stateRoot': '0x' + '4'*64}
 
+    def test_operator_status_uses_the_reviewed_handoff_tooling(self):
+        with tempfile.TemporaryDirectory() as d:
+            release = Path(d)
+            (release/'deployment.json').write_text(json.dumps({'custody': '0x' + 'ab'*20}))
+            with patch.object(validator, 'RELEASE', release), patch.object(validator, 'command') as run:
+                validator.local_status('--sample', 0)
+                run.assert_called_once_with('handoff-ubft', 'validator', 'status', '--custody', '0x' + 'ab'*20,
+                                            '--json', '--sample', 0, output=True, check=False, timeout=25)
+
     def test_checkpoint_seed_commands_and_resume_use_the_locked_protocol(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)

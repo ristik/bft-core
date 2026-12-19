@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
+	bridgereceipts "github.com/unicitynetwork/bft-core/evm/bridge/receipts"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 )
@@ -138,6 +139,25 @@ func TestStatusAndExporterPreserveModuleFaultWhenScheduleIsUnknown(t *testing.T)
 	require.Contains(t, text, "activation schedule: empty")
 	require.NotContains(t, text, "activation schedule: unknown")
 
+}
+
+func TestStatusReportsOnlyUnsupportedScheduledRules(t *testing.T) {
+	chain, url := fakeNetwork(t)
+	chain.With(func(c *vrfake.Chain) {
+		c.HeadTime = uint64(time.Now().Unix())
+		c.Activations = []vrclient.Activation{
+			{RuleId: bridgereceipts.RuleID(), ReleaseDigest: [32]byte{0x55}, RootEpoch: 1, State: 3},
+			{RuleId: [32]byte{0xff}, ReleaseDigest: [32]byte{0x66}, RootEpoch: 10, State: 1},
+		}
+	})
+	home := initHome(t, url)
+	out, err := runValidator(t, home, "status", "--json")
+	require.NoError(t, err)
+	var report validatorStatusReport
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	require.True(t, report.ScheduleKnown)
+	require.Len(t, report.Activations, 2)
+	require.Equal(t, []statusUpgrade{{Rule: "ff00000000000000", Release: "6600000000000000", RootEpoch: 10, State: "Active"}}, report.UpgradeRequired)
 }
 
 func TestHeadOfRejectsOversizedResponse(t *testing.T) {
