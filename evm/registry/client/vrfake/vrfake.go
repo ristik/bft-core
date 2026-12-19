@@ -110,6 +110,8 @@ type Chain struct {
 	FailSyncing bool
 	// FailActivations makes activationCount fail.
 	FailActivations bool
+	// Activations is the schedule returned by activationCount and activationAt.
+	Activations []vrclient.Activation
 	// FinalizedDelegations, when set, are the election's delegations as the finalized block (eth_getBlockByNumber "finalized") reads
 	// them: a certified view that lags the latest one. Reads at any other block see Pos.Delegations.
 	FinalizedDelegations map[[2]uint64]*Delegated
@@ -1011,7 +1013,9 @@ func (c *Chain) vr(from ethcommon.Address, method string, in []any, write bool) 
 		if c.FailActivations {
 			return nil, &rpcError{Code: -32603, Message: "activation schedule unavailable"}
 		}
-		return pack(a, method, uint32(0)), nil
+		return pack(a, method, uint32(len(c.Activations))), nil
+	case "activationAt":
+		return pack(a, method, c.Activations[in[0].(uint32)]), nil
 	case "recordCursor":
 		return pack(a, method, c.RecordCursor), nil
 	case "queue", "execute", "cancel":

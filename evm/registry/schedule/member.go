@@ -50,6 +50,12 @@ import (
 // today (the PoA generation has no activation rule); a release that implements a rule adds its pair here.
 var ImplementedRules = map[[2]vrword.Word]bool{}
 
+// SupportsRule reports the binary's default support for a scheduled rule. The
+// release digest is advisory for a rule in the binary's compiled-in set.
+func SupportsRule(ruleID, releaseDigest vrword.Word) bool {
+	return vrrules.Known().Has(ruleID) || ImplementedRules[[2]vrword.Word{ruleID, releaseDigest}]
+}
+
 // ErrMember reports a member step this node refuses.
 var ErrMember = errors.New("vrschedule: member")
 
@@ -598,7 +604,7 @@ func (m *Member) supports(a rules.Activation) bool {
 	}
 	// rule support decides; the release digest is advisory (design section 7.4): a rule of this binary's compiled-in set (vrrules) is supported
 	// whatever release digest the schedule names
-	return vrrules.Known().Has(a.RuleID) || ImplementedRules[[2]vrword.Word{a.RuleID, a.ReleaseDigest}]
+	return SupportsRule(a.RuleID, a.ReleaseDigest)
 }
 
 // commitments are the support commitments of every effective or latched rule the gate needs for a successor of this root epoch (strictly

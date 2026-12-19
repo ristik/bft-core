@@ -13,7 +13,6 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/spf13/cobra"
-	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 )
@@ -503,7 +502,7 @@ func (r *validatorStatusReport) readActivations(ctx context.Context, vr *vrclien
 	}
 	r.ScheduleKnown = true
 	for _, a := range acts {
-		if (a.State == 1 || a.State == 3) && !vrschedule.ImplementedRules[[2]vrword.Word{a.RuleId, a.ReleaseDigest}] { // Active or Latched
+		if (a.State == 1 || a.State == 3) && !vrschedule.SupportsRule(a.RuleId, a.ReleaseDigest) { // Active or Latched
 			r.UpgradeRequired = append(r.UpgradeRequired, statusUpgrade{Rule: fmt.Sprintf("%x", a.RuleId[:8]), Release: fmt.Sprintf("%x", a.ReleaseDigest[:8]),
 				RootEpoch: a.RootEpoch, State: vrclient.ActivationState(a.State)})
 		}

@@ -72,6 +72,15 @@ class CheckpointContainer(unittest.TestCase):
     pin = {'network': 5, 'epoch': 2, 'height': 777, 'blockHash': '0x' + '1'*64,
            'bodyId': '0x' + '2'*64, 'entryId': '0x' + '3'*64, 'stateRoot': '0x' + '4'*64}
 
+    def test_operator_status_uses_the_reviewed_handoff_tooling(self):
+        with tempfile.TemporaryDirectory() as d:
+            release = Path(d)
+            (release/'deployment.json').write_text(json.dumps({'custody': '0x' + 'ab'*20}))
+            with patch.object(validator, 'RELEASE', release), patch.object(validator, 'command') as run:
+                validator.local_status('--sample', 0)
+                run.assert_called_once_with('handoff-ubft', 'validator', 'status', '--custody', '0x' + 'ab'*20,
+                                            '--json', '--sample', 0, output=True, check=False, timeout=25)
+
     def test_checkpoint_seed_commands_and_resume_use_the_locked_protocol(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
@@ -82,12 +91,14 @@ class CheckpointContainer(unittest.TestCase):
             pins = {'utb_genesis_id': '0x' + '5'*64, 'utb_protocol_config_id': protocol}
             commands = []
 
-            def ubft(*args, **_):
+            def ubft(*args, **options):
                 commands.append(args[:2])
                 self.assertEqual(utb_protocol.flag_values(list(map(str, args)), utb_protocol.NODE_FLAG), [protocol])
                 if args[:2] == ('seed', 'fetch'):
+                    self.assertEqual(options['executable'], 'handoff-ubft')
                     (home/'checkpoint-seed').mkdir()
                     return
+                self.assertNotIn('executable', options)
                 raise subprocess.CalledProcessError(-15, 'seed restore-pin')
 
             with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
@@ -103,6 +114,14 @@ class CheckpointContainer(unittest.TestCase):
                     validator.node(settings, wrong)
                 bootstrap.assert_called_once()
                 self.assertEqual(commands, [('seed', 'fetch'), ('seed', 'restore-pin')])
+
+    def test_ubft_uses_the_requested_tooling_executable(self):
+        with patch.object(validator, 'command') as run:
+            validator.ubft('seed', 'fetch', executable='handoff-ubft', timeout=None)
+            run.assert_called_once_with('handoff-ubft', 'seed', 'fetch', timeout=None)
+            run.reset_mock()
+            validator.ubft('seed', 'restore-pin', output=True)
+            run.assert_called_once_with(validator.BINARIES['ubft'], 'seed', 'restore-pin', output=True)
 
     def test_import_retry_uses_the_same_checkpoint_and_the_certified_hash(self):
         with tempfile.TemporaryDirectory() as d:
