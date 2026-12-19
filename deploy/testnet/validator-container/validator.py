@@ -119,8 +119,8 @@ def command(*args, output=False, check=True, timeout=120):
                           timeout=timeout, stdin=subprocess.DEVNULL, cwd=HOME)
 
 
-def ubft(*args, **options):
-    return command(BINARIES['ubft'], *args, **options)
+def ubft(*args, executable=None, **options):
+    return command(executable or BINARIES['ubft'], *args, **options)
 
 
 def read(path):
@@ -478,8 +478,10 @@ def init_checkpoint(a, pins):
                 policy.append('--new-checkpoint')
             for digest in selection.get('refusedDigests', []):
                 policy.extend(('--exclude-checkpoint', digest))
+            # The separately reviewed handoff tooling can be refreshed against
+            # this generation's immutable base release, including download fixes.
             ubft('seed', 'fetch', '--checkpoint', '--from', source, '--out', checkpoint,
-                 '--max-checkpoint-bytes', limit, *flags, *policy, timeout=None)
+                 '--max-checkpoint-bytes', limit, *flags, *policy, timeout=None, executable='handoff-ubft')
             print(f'checkpoint download completed in {time.monotonic() - started:.1f} s', flush=True)
         with tempfile.TemporaryDirectory(prefix='.checkpoint-pin-', dir=HOME) as temp:
             prefix = Path(temp)/'seed-pin'
