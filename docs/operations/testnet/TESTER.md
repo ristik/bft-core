@@ -8,25 +8,26 @@ There is a single aggregator, and the root trusts its signature: it does not ver
 
 | Field | Value |
 |---|---|
-| Generation | `tn-public-regen10` |
-| RPC | `https://pos.staging.unicity.network/rpc/1634792822` |
+| Generation | `tn-public-regen12` |
+| RPC | `https://pos.staging.unicity.network/rpc/1451541132` |
 | Faucet | [Get test UCT](https://pos.staging.unicity.network/faucet/) |
-| EVM chain ID | `1634792822` (`0x6170f576`) |
-| EVM block-zero hash | `0x3a7847251a627ec5fed97eb069568b9fddb8da95d50d4fd9d1606714426c2bf5` |
-| Signed UTB genesis EntryID | `0x8a6d5f37808d8a0156524131e896004f4da93e6c1eef16b2bc31d8693119e2d8` |
-| NB2 release SHA-256 | `2334542364ef95dca04ccfd45afe24a582b7f0820b7fb3fe55b0626e1d89809e` |
+| EVM chain ID | `1451541132` (`0x5684c28c`) |
+| EVM block-zero hash | `0x750fe4c6e92e067101d428d1a753b9bf027e76dd78c556d7b3052f85e49bba4b` |
+| Signed UTB genesis EntryID | `0xeccee8b870b02a78a8fb24f4e71e51a74b95cb6e55e51a39e086577485fd6d69` |
+| NB2 release SHA-256 | `5a54561deae6b96f0f84cf347984e9f02faff9341632a9dfd6de8a73c653e13d` |
 | EVM block interval | 1 s target and 1 s certified minimum |
+| PoS election cadence | 1,334 units of certified progress and 1,200 seconds of certified time |
 
-The [public manifest](https://pos.staging.unicity.network/release/manifest.json) is the authority for these values (`generation`, `chain_id`, `genesis_hash`, `utb.genesis_id`, `rpc_url`); the table repeats them for convenience, and if the two differ, the manifest wins and this page is out of date. After a reset, get fresh pins from the operator's release announcement and set up a new wallet profile for that generation. New releases publish the wallet RPC as `rpc_url` in the manifest, for example `https://pos.staging.unicity.network/rpc/<chain-id>`. Use that generation-specific URL in MetaMask. `/rpc` remains available for scripts and the demo.
+Compare the [public manifest](https://pos.staging.unicity.network/release/manifest.json) and [NB2 release digest](https://pos.staging.unicity.network/release/SHA256SUMS) with the operator’s authenticated announcement. Stop on any mismatch. After a reset, obtain fresh pins and add a new wallet profile with the generation-specific RPC above.
 
 ## 1. Check that the endpoint is the published network
 
 Run from the bft-core checkout.
 
 ```bash
-export ETH_RPC_URL=https://pos.staging.unicity.network/rpc/1634792822
-python3 deploy/testnet/tester-check.py --rpc "$ETH_RPC_URL" --chain-id 1634792822 \
-  --genesis-hash 0x3a7847251a627ec5fed97eb069568b9fddb8da95d50d4fd9d1606714426c2bf5
+export ETH_RPC_URL=https://pos.staging.unicity.network/rpc/1451541132
+python3 deploy/testnet/tester-check.py --rpc "$ETH_RPC_URL" --chain-id 1451541132 \
+  --genesis-hash 0x750fe4c6e92e067101d428d1a753b9bf027e76dd78c556d7b3052f85e49bba4b
 ```
 
 It needs only Python 3 and sends no transaction. `ok` on chain ID, `net_version` and block-zero hash means the endpoint serves the published network. Exit status 1
@@ -40,9 +41,9 @@ Any EVM wallet works. Add a custom network with:
 
 | field | value |
 |---|---|
-| network name | Unicity testnet 1634792822 |
-| RPC URL | `https://pos.staging.unicity.network/rpc/1634792822` |
-| chain ID | `1634792822` |
+| network name | Unicity testnet 1451541132 |
+| RPC URL | `https://pos.staging.unicity.network/rpc/1451541132` |
+| chain ID | `1451541132` |
 | currency symbol | `UCT` (18 decimals) |
 
 Create a **new** account for it. The gateway does not serve `eth_feeHistory`, so a wallet that cannot estimate fees without it needs a legacy (gas-price) transaction: choose that option, or set the gas price by hand (`eth_gasPrice` returns it). A wallet that pinned a previous generation's chain ID or block-zero hash is wrong after a reset; remove that network and add it again.
@@ -51,7 +52,7 @@ With command-line tools (Foundry's `cast`):
 
 ```sh
 cast wallet new                      # prints an address and a private key; keep the key private
-cast chain-id                        # must print 1634792822
+cast chain-id                        # must print 1451541132
 cast block 0 --field hash            # compare with the block-zero hash above
 ```
 
@@ -89,13 +90,13 @@ or request you sent, the response you got, and the output of `tester-check.py`. 
 
 ## 6. If the network runs the proof-of-stake profile
 
-Only if the operator's `manifest.json` has a `pos` block. Everything in [NOTICE](../../../deploy/testnet/NOTICE.txt) applies, and **stake and reward credits are test value that vanishes on reset**.
+Regen12 runs the `vr-pos16` profile. The release manifest lists the contract addresses under `pos`. Everything in [NOTICE](../../../deploy/testnet/NOTICE.txt) applies, and **stake and reward credits are test value that vanishes on reset**.
 
 The following commands read the current contracts without registering a validator. To run your own validator, follow the [validator handbook](../validator-handbook.md#public-testnet-current-generation).
 
 ```bash
 POS=$(curl -fsS https://pos.staging.unicity.network/release/manifest.json | jq -e --arg genesis \
-  0x3a7847251a627ec5fed97eb069568b9fddb8da95d50d4fd9d1606714426c2bf5 \
+  0x750fe4c6e92e067101d428d1a753b9bf027e76dd78c556d7b3052f85e49bba4b \
   'select(.genesis_hash == $genesis) | .pos')
 REG=0xff00000000000000000000000000000000000002
 CUSTODY=$(jq -er .custody <<< "$POS")
@@ -110,9 +111,9 @@ cast call "$REWARD_POOL" 'available()(uint256)'       # funded balance yet to al
 cast balance "$REWARD_POOL"
 ```
 
-A `progress` that stops rising, or `recordCursor` staying below `recordCount` for long, is worth reporting (section 5). Anyone can call the reward pool's permissionless `closeInterval()` (it closes the next interval and credits the committee's payees; it fails with `NothingToDo` when none is due); only a payee can claim its credit, so a tester cannot claim anyone's reward. The operator's staking, exit and claim procedure is [OPERATOR.md section 5c](OPERATOR.md).
+A `progress` that stops rising, or `recordCursor` staying below `recordCount` for long, is worth reporting (section 5). Anyone can call the reward pool's permissionless `closeInterval()` (it closes the next interval and credits the committee's payees; it fails with `NothingToDo` when none is due); only a payee can claim its credit, so a tester cannot claim anyone's reward. For staking, retirement and withdrawal see the [validator handbook](../validator-handbook.md#4-apply-stake-and-join).
 
 
 ## 7. Integrate with the wallet or NB2
 
-Use the [browser wallet](https://pos.staging.unicity.network/demo/) or the [pinned NB2 CLI setup](https://github.com/ristik/native-bridge-plugins/blob/main/docs/nb2-wallet-guide.md#connect-the-cli-to-regen9). Use the SHA-256 and UTB EntryID above to pin the [NB2 manifest](https://pos.staging.unicity.network/release/nb2-release.json) and trust history. The [aggregator endpoint](https://pos.staging.unicity.network/aggregator) and [UTB history endpoint](https://pos.staging.unicity.network/api/v1/trustbases) share the RPC origin.
+Use the [browser wallet](https://pos.staging.unicity.network/demo/) or the [pinned NB2 CLI setup](https://github.com/ristik/native-bridge-plugins/blob/main/docs/nb2-wallet-guide.md#connect-the-cli-to-the-public-testnet). Use the SHA-256 and UTB EntryID above to pin the [NB2 manifest](https://pos.staging.unicity.network/release/nb2-release.json) and trust history. The [aggregator endpoint](https://pos.staging.unicity.network/aggregator) and [UTB history endpoint](https://pos.staging.unicity.network/api/v1/trustbases) share the RPC origin.
