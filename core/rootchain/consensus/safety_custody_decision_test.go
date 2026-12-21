@@ -268,11 +268,21 @@ func TestCustodyDoesNotRelabelAGenesisMark(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, state.Epoch)
 	require.EqualValues(t, 41, state.HighestVotedRound)
+	for _, audit := range []bool{false, true} {
+		summary, err := custody.PeekSigningSummary(audit)
+		require.NoError(t, err)
+		require.Equal(t, state, summary)
+	}
 
 	r.root.epoch = 2 // the journal is anchored in epoch 2, the root store's safety record is still of the genesis epoch
 	_, err = custody.PeekSigningState()
 	require.Error(t, err)
 	require.NotErrorIs(t, err, storage.ErrCorruptSigningState)
+	for _, audit := range []bool{false, true} {
+		_, err := custody.PeekSigningSummary(audit)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, storage.ErrCorruptSigningState)
+	}
 	cm := &ConsensusManager{safety: &SafetyModule{peerID: "node1", storage: custody}}
 	require.ErrorIs(t, cm.CheckSigningContinuity(), ErrSigningUnavailable, "the start stays fenced and reads again")
 }

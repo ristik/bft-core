@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -39,4 +40,38 @@ func TestASwitchDoesNotAdoptAnActivationThatContradictsTheSigningState(t *testin
 	require.NoError(t, err)
 	_, activated = r.rt.Activated(f.Claim.Epoch)
 	require.False(t, activated, "adoption stages nothing: Activate is still the only way in")
+}
+
+func TestSwitchChecksSigningSummaryOnOwnAndPeerActivation(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{})
+	r := newQ3Replica(t, f, f.OldNodes[0])
+	r.mustOpen(true)
+	t.Cleanup(r.close)
+	ctx := context.Background()
+	require.NoError(t, r.rt.Recover(ctx))
+	qc := f.Snapshot.CommitQc
+	require.True(t, namesSigner(qc, r.manager.safety.peerID))
+	require.NoError(t, r.db.SetHighestVotedRound(qc.GetRound()))
+	probe := &signingSummaryProbe{BoltDB: *r.db}
+	r.manager.safety.storage = probe
+	raw, err := q3active.EncodeBundle(r.bundle())
+	require.NoError(t, err)
+	s := &Q3EpochSwitch{
+		Runtime: r.rt,
+		Bundle:  func(context.Context, uint64) (q3active.Bundle, error) { return r.bundle(), nil },
+		Check:   func(b q3active.Bundle) error { return r.manager.SigningConflict(b.Snapshot.CommitQc) },
+	}
+	_, err = s.Capture(ctx, f.Claim.Epoch)
+	require.NoError(t, err)
+	_, err = s.AdoptActivation(ctx, raw, f.Claim.Epoch)
+	require.NoError(t, err)
+	_, err = r.db.RecordSignedDecision(storage.DecisionVote, qc.VoteInfo.Epoch, qc.GetRound(), []byte{0xff}, []byte{1})
+	require.NoError(t, err)
+	_, err = s.Capture(ctx, f.Claim.Epoch)
+	require.ErrorIs(t, err, ErrSigningConflict)
+	_, err = s.AdoptActivation(ctx, raw, f.Claim.Epoch)
+	require.ErrorIs(t, err, ErrSigningConflict)
+	require.Equal(t, []bool{false, false, false, false}, probe.audits)
+	_, activated := r.rt.Activated(f.Claim.Epoch)
+	require.False(t, activated)
 }

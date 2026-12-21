@@ -47,7 +47,9 @@ func decisionValue(statement, message []byte) []byte {
 	return append(v, message...)
 }
 
-func splitDecisionValue(v []byte) (statement, message []byte, err error) {
+// decisionParts returns views into the stored value. They are valid only as long
+// as the caller holds the transaction that owns v.
+func decisionParts(v []byte) (statement, message []byte, err error) {
 	if len(v) < 4 {
 		return nil, nil, ErrCorruptDecision
 	}
@@ -55,7 +57,15 @@ func splitDecisionValue(v []byte) (statement, message []byte, err error) {
 	if uint64(n) > uint64(len(v)-4) {
 		return nil, nil, ErrCorruptDecision
 	}
-	return bytes.Clone(v[4 : 4+n]), bytes.Clone(v[4+n:]), nil
+	return v[4 : 4+n], v[4+n:], nil
+}
+
+func splitDecisionValue(v []byte) (statement, message []byte, err error) {
+	statement, message, err = decisionParts(v)
+	if err != nil {
+		return nil, nil, err
+	}
+	return bytes.Clone(statement), bytes.Clone(message), nil
 }
 
 // SignedDecision returns the statement and the complete signed message recorded for (kind, epoch, round), or nils when there

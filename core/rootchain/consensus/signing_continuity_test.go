@@ -517,6 +517,9 @@ func (unreadableStore) SetHighestQcRound(uint64, uint64) error { return nil }
 func (unreadableStore) PeekSigningState() (storage.SigningState, error) {
 	return storage.SigningState{}, errors.New("the store is not readable")
 }
+func (s unreadableStore) PeekSigningSummary(bool) (storage.SigningState, error) {
+	return s.PeekSigningState()
+}
 
 // fixedMembership is a membership gate that answers with one error.
 type fixedMembership struct{ err error }
@@ -619,4 +622,57 @@ func TestALegacyCertificateWithAnInvalidEntryOfThisRoot(t *testing.T) {
 	require.NotErrorIs(t, err, ErrSigningConflict)
 
 	require.ErrorIs(t, r.cm.SigningConflict(r.legacyCertificate(t, 9, "1", "2", "3")), ErrSigningConflict, "a valid statement above the mark still is one")
+}
+
+// The activation and diagnostic readers must never request the full inventory.
+// Startup alone asks for the streaming framing audit.
+type signingSummaryProbe struct {
+	storage.BoltDB
+	audits      []bool
+	auditErr    error
+	decisionErr error
+}
+
+func (s *signingSummaryProbe) PeekSigningState() (storage.SigningState, error) {
+	return storage.SigningState{}, errors.New("unexpected full journal read")
+}
+
+func (s *signingSummaryProbe) PeekSigningSummary(audit bool) (storage.SigningState, error) {
+	s.audits = append(s.audits, audit)
+	if audit && s.auditErr != nil {
+		return storage.SigningState{}, s.auditErr
+	}
+	return s.BoltDB.PeekSigningSummary(audit)
+}
+
+func (s *signingSummaryProbe) SignedDecision(kind storage.DecisionKind, epoch, round uint64) ([]byte, []byte, error) {
+	if s.decisionErr != nil {
+		return nil, nil, s.decisionErr
+	}
+	return s.BoltDB.SignedDecision(kind, epoch, round)
+}
+
+func TestSigningComparisonUsesBoundedSummaryAndStartupAudits(t *testing.T) {
+	r := newContinuityRoot(t)
+	r.anchor(t)
+	slot := newSlot(2, 5, 4, 0xbb)
+	r.retain(t, slot)
+	cert := r.certificate(t, slot)
+	probe := &signingSummaryProbe{BoltDB: r.db}
+	r.cm.safety.storage = probe
+	require.NoError(t, r.cm.SigningConflict(cert))
+	require.EqualValues(t, 5, r.cm.HighestSignedRound())
+	ours, theirs := r.cm.SigningEvidence(cert)
+	require.NotEmpty(t, ours)
+	require.Equal(t, ours, theirs)
+	require.NoError(t, r.cm.CheckSigningContinuity())
+	require.Equal(t, []bool{false, false, false, true}, probe.audits)
+
+	probe.auditErr = storage.ErrCorruptDecision
+	require.ErrorIs(t, r.cm.CheckSigningContinuity(), ErrSigningConflict)
+	require.NoError(t, r.cm.SigningConflict(cert))
+	probe.decisionErr = storage.ErrCorruptDecision
+	require.ErrorIs(t, r.cm.SigningConflict(cert), ErrSigningConflict)
+	probe.decisionErr = errors.New("unreadable slot")
+	require.ErrorIs(t, r.cm.SigningConflict(cert), ErrSigningUnavailable)
 }

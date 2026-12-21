@@ -50,17 +50,16 @@ engine protocol are supplied by the pinned BFT/ureth builds.
 
 The generated `compose.yaml` is JSON (valid YAML), default N=4, configurable N=3..16 (the registry's committee ceiling; a PoS generation is further limited to the election cap, 6).
 All services have CPU/memory/PID limits, explicit restart policies, read-only root filesystems
-and bounded Docker JSON logs (30 MiB/service). Each pod caps memory at about 4.2 GiB (4.125 GiB of its four services, of which the shard node's 2 GiB also covers the kernel cache of its archive tree, #1018:
+and bounded Docker JSON logs (30 MiB/service). Each pod caps memory at about 9.8 GiB (including the root's 6 GiB memory limit and the shard node's 2 GiB, which also covers the kernel cache of its archive tree, #1018:
 a record is one file since #1049, measured at 1.05 inodes and about 3 KB of slab per archived block (13 inodes and about 20 KB in the
 directory layout before it), so at about 2800 blocks/h the archive slab reaches 1.4 GB after 7 days if the kernel never reclaims it; a node
 started on an archive an earlier binary wrote migrates it in the background, giving back about 17 KB per block;
 the observer's memory alert below is the early warning,
-plus a 16 MiB namespace holder and a 64 MiB metrics relay); shared services cap another 2.375 GiB, approximately **19.2 GiB for N=4** and
-**15.0 GiB for N=3**, plus Docker/OS/page cache/build overhead. Plan at least 24 GiB
-server RAM, 8 cores, 100 GiB initial SSD and off-host backup space; these are initial
+plus the execution client, authority, sentinel, 16 MiB namespace holder and 64 MiB metrics relay); shared services cap another 2.375 GiB, approximately **41.7 GiB for N=4** and
+**31.9 GiB for N=3**, plus Docker/OS/page cache/build overhead. Plan at least 48 GiB
+server RAM (each root has a combined memory and swap limit of 8 GiB), 8 cores, 100 GiB initial SSD and off-host backup space; these are initial
 planning budgets, not measured capacity. Each root node gets `--root-cpus` CPUs (default 2: its per-round work grows with the epoch count, and
-at 0.5 the staging roots were throttled after 34 handoffs). On the shared 16 GiB development Mac use
-N=3 only when memory is available. Never build Rust while rehearsing the cluster.
+at 0.5 the staging roots were throttled after 34 handoffs). The default container memory budgets exceed the shared 16 GiB development Mac. Never build Rust while rehearsing the cluster.
 Monitor disks: retention bounds metrics/logs but does not bound chain databases.
 
 Only public RPC (8545), faucet (8088) and Prometheus (9090) bind **host loopback** (`generate.py --port-offset N` adds N to all three, so a second generation can share the host; lane slots use 1000 per slot, docs/lane-slots.md).

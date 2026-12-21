@@ -72,11 +72,11 @@ var _ interface {
 	DecisionStorage
 	RoundsDecisionStorage
 	signingStateReader
+	signingSummaryReader
 } = (*frontierPersistentStore)(nil)
 
-// signingStateReader is the retained signing state the continuity check and the start's gate read (#1611). Without the forwarding the assertion in
-// signingState fails and a healthy root would look like one whose state cannot be read -- which is exactly what happened to the start's gate: every
-// UTB root held itself at start for ever.
+// signingStateReader forwards the full retained signing inventory. Continuity
+// checks use signingSummaryReader to avoid copying decision history.
 type signingStateReader interface {
 	PeekSigningState() (storage.SigningState, error)
 }
@@ -88,6 +88,18 @@ func (s *frontierPersistentStore) PeekSigningState() (storage.SigningState, erro
 		return storage.SigningState{}, errors.New("the signing store cannot report its retained state")
 	}
 	return store.PeekSigningState()
+}
+
+type signingSummaryReader interface {
+	PeekSigningSummary(audit bool) (storage.SigningState, error)
+}
+
+func (s *frontierPersistentStore) PeekSigningSummary(audit bool) (storage.SigningState, error) {
+	store, ok := s.PersistentStore.(signingSummaryReader)
+	if !ok {
+		return storage.SigningState{}, errors.New("the signing store cannot report its retained state")
+	}
+	return store.PeekSigningSummary(audit)
 }
 
 // LastTCRound forwards the cheap stored-TC round of the real store; otherwise it decodes the stored TC.

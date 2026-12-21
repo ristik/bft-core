@@ -100,6 +100,10 @@ func TestACorruptSigningStateIsReportedNotSubstituted(t *testing.T) {
 	t.Run("an anchor that does not decode", func(t *testing.T) {
 		db := newStore(t)
 		put(t, db, keyEpochAnchor, []byte{0xff})
+		for _, audit := range []bool{false, true} {
+			_, err := db.PeekSigningSummary(audit)
+			require.ErrorIs(t, err, ErrCorruptSigningState)
+		}
 		_, err := db.PeekSigningState()
 		require.ErrorIs(t, err, ErrCorruptSigningState)
 	})
@@ -107,6 +111,10 @@ func TestACorruptSigningStateIsReportedNotSubstituted(t *testing.T) {
 	t.Run("a mark that cannot be read", func(t *testing.T) {
 		db := newStore(t)
 		put(t, db, keyHighestVoted, []byte{0x01})
+		for _, audit := range []bool{false, true} {
+			_, err := db.PeekSigningSummary(audit)
+			require.Error(t, err)
+		}
 		_, err := db.PeekSigningState()
 		require.Error(t, err, "a mark of the wrong width is not a genesis round")
 	})
@@ -116,6 +124,10 @@ func TestACorruptSigningStateIsReportedNotSubstituted(t *testing.T) {
 		raw, err := types.Cbor.Marshal(VoteStore{VoteType: 10})
 		require.NoError(t, err)
 		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketVotes).Put(keyVote, raw) }))
+		for _, audit := range []bool{false, true} {
+			_, err := db.PeekSigningSummary(audit)
+			require.ErrorIs(t, err, ErrCorruptVote)
+		}
 		_, err = db.PeekSigningState()
 		require.ErrorIs(t, err, ErrCorruptVote)
 	})
@@ -123,7 +135,58 @@ func TestACorruptSigningStateIsReportedNotSubstituted(t *testing.T) {
 	t.Run("a kept message that does not decode", func(t *testing.T) {
 		db := newStore(t)
 		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketVotes).Put(keyVote, []byte("foobar")) }))
+		for _, audit := range []bool{false, true} {
+			_, err := db.PeekSigningSummary(audit)
+			require.ErrorIs(t, err, ErrCorruptVote)
+		}
 		_, err := db.PeekSigningState()
 		require.ErrorIs(t, err, ErrCorruptVote)
 	})
+}
+
+func TestSigningSummaryAndStreamingAudit(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(map[bool]string{false: "transfer", true: "unrelated corruption"}[corrupt], func(t *testing.T) {
+			db, err := OpenRootBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			require.NoError(t, db.FenceLegacyProposals(1))
+			for _, round := range []uint64{3, 5, 7} {
+				_, err := db.RecordSignedDecision(DecisionVote, 1, round, []byte{byte(round)}, []byte("kept"))
+				require.NoError(t, err)
+			}
+			full, err := db.PeekSigningState()
+			require.NoError(t, err)
+			require.Len(t, full.Decisions, 3)
+			decisions := full.Decisions
+			full.Decisions = nil
+			for _, audit := range []bool{false, true} {
+				summary, err := db.PeekSigningSummary(audit)
+				require.NoError(t, err)
+				require.Equal(t, full, summary)
+			}
+			if !corrupt {
+				transferred, err := db.FenceSignerTransfer([32]byte{1})
+				require.NoError(t, err)
+				require.Equal(t, decisions, transferred.Decisions)
+				return
+			}
+			require.NoError(t, db.signingDB().Update(func(tx *bbolt.Tx) error {
+				return tx.Bucket(bucketDecisions).Put(decisionKey(DecisionVote, 1, 3), []byte{1})
+			}))
+			summary, err := db.PeekSigningSummary(false)
+			require.NoError(t, err)
+			require.Equal(t, full, summary)
+			statement, message, err := db.SignedDecision(DecisionVote, 1, 7)
+			require.NoError(t, err)
+			require.Equal(t, []byte{7}, statement)
+			require.Equal(t, []byte("kept"), message)
+			_, _, err = db.SignedDecision(DecisionVote, 1, 3)
+			require.ErrorIs(t, err, ErrCorruptDecision)
+			_, err = db.PeekSigningSummary(true)
+			require.ErrorIs(t, err, ErrCorruptDecision)
+			_, err = db.PeekSigningState()
+			require.ErrorIs(t, err, ErrCorruptDecision)
+		})
+	}
 }
