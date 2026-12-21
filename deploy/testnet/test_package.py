@@ -2638,6 +2638,9 @@ class Topology(unittest.TestCase):
                     self.assertEqual(svc['logging']['options']['max-file'],'3')
                     for port in svc.get('ports',[]): self.assertTrue(port.startswith('127.0.0.1:'))
                     if name.startswith(('root','shard','authority','ureth')): self.assertNotIn('ports',svc)
+                    if name.startswith('root'):
+                        self.assertEqual(svc['mem_limit'], '6g')
+                        self.assertEqual(svc['memswap_limit'], '8g')
                 # Compose overrides the image entrypoint: verify the actual invocation.
                 script=Path(__file__).parent/'faucet/backend-entrypoint.sh'
                 signer=cfg['services']['signer']['entrypoint']

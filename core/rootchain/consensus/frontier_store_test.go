@@ -107,7 +107,7 @@ func TestFrontierProxyForwardsEveryHandoffMethodOfTheStore(t *testing.T) {
 func forwardedByAssertion(name string) bool {
 	switch name {
 	case "PendingObservations", "AckObservation", "ObservationHistory", "StageSuffixReplay", "SuffixReplay", "ObservationCursor",
-		"PeekSigningState":
+		"PeekSigningState", "PeekSigningSummary":
 		return true
 	}
 	return false
@@ -133,6 +133,19 @@ func TestFrontierProxyForwardsTheRetainedSigningState(t *testing.T) {
 	require.EqualValues(t, 7, state.HighestVotedRound, "the marks are the store's")
 	require.NotNil(t, state.LastVote, "and so is the message it keeps beside them")
 	require.Equal(t, storage.TimeoutVoteMsg, state.LastVoteKind)
+	_, err = db.RecordSignedDecision(storage.DecisionTimeout, 1, 7, []byte{1}, []byte{2})
+	require.NoError(t, err)
+	for _, audit := range []bool{false, true} {
+		summary, err := proxy.(signingSummaryReader).PeekSigningSummary(audit)
+		require.NoError(t, err)
+		require.Equal(t, state, summary)
+	}
+	probe := &signingSummaryProbe{BoltDB: db, auditErr: storage.ErrCorruptDecision}
+	forwarding := &frontierPersistentStore{PersistentStore: probe, sampler: &frontierSampler{}, reader: db}
+	_, err = forwarding.PeekSigningSummary(false)
+	require.NoError(t, err)
+	_, err = forwarding.PeekSigningSummary(true)
+	require.ErrorIs(t, err, storage.ErrCorruptDecision, "the frontier adapter must forward the startup audit")
 }
 
 // A forwarder is only a forwarder if its signature is the one it forwards. An assertion of the shape `x.(interface{ M(epoch, round) })` fails

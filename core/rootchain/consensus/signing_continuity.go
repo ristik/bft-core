@@ -54,7 +54,7 @@ func (x *ConsensusManager) SigningConflict(cert *drctypes.QuorumCert) error {
 		return nil // the genesis certificate is made at genesis, not by the signing path: no mark or decision is about it
 	}
 	epoch, round := cert.VoteInfo.Epoch, cert.VoteInfo.RoundNumber
-	state, err := x.signingState()
+	state, err := x.signingState(false)
 	if err != nil {
 		return err
 	}
@@ -327,14 +327,14 @@ func hexMap[T ~[]byte](m map[string]T) map[string][]byte {
 // HighestSignedRound is the highest round this root durably recorded a decision for in the epoch of its safety record. It is raised in the same write
 // as the decision, before the signature is released, so it never runs behind what this root may have signed.
 func (x *ConsensusManager) HighestSignedRound() uint64 {
-	state, err := x.signingState()
+	state, err := x.signingState(false)
 	if err != nil {
 		return 0
 	}
 	return state.HighestVotedRound
 }
 
-// CheckSigningContinuity reads this root's retained signing state without comparing it with anything, so that a state that cannot be used is never
+// CheckSigningContinuity audits the retained decision framing and reads this root's signing summary at startup, so that a state that cannot be used is never
 // resumed on the strength of its own silence. An unreadable store is ErrSigningUnavailable, and a retained state that contradicts itself -- a message
 // that does not decode, a message of another node, a message of another epoch than the one its marks are bound to (the genesis epoch included), a
 // message above its own mark -- is ErrSigningConflict.
@@ -342,7 +342,7 @@ func (x *ConsensusManager) CheckSigningContinuity() error {
 	if x.safety == nil {
 		return fmt.Errorf("%w: this root has no signing history", ErrSigningUnavailable)
 	}
-	state, err := x.signingState()
+	state, err := x.signingState(true)
 	if err != nil {
 		return err
 	}
@@ -406,7 +406,7 @@ func (x *ConsensusManager) SigningEvidence(cert *drctypes.QuorumCert) (ours, the
 	if s, err := x.attestedStatement(cfg, cert, x.safety.peerID); err == nil {
 		theirs = s.encode()
 	}
-	state, err := x.signingState()
+	state, err := x.signingState(false)
 	if err != nil {
 		return "", theirs
 	}
@@ -452,17 +452,17 @@ func (x *ConsensusManager) CommittedPosition() (epoch, round uint64) {
 
 // signingState reads the store's retained signing state with its errors. A read that failed is never a default: it is ErrSigningUnavailable, and a
 // state the store read and refused is ErrSigningConflict.
-func (x *ConsensusManager) signingState() (storage.SigningState, error) {
+func (x *ConsensusManager) signingState(audit bool) (storage.SigningState, error) {
 	if x.safety == nil || x.safety.storage == nil {
 		return storage.SigningState{}, fmt.Errorf("%w: this root has no signing store", ErrSigningUnavailable)
 	}
 	reader, ok := x.safety.storage.(interface {
-		PeekSigningState() (storage.SigningState, error)
+		PeekSigningSummary(audit bool) (storage.SigningState, error)
 	})
 	if !ok {
 		return storage.SigningState{}, fmt.Errorf("%w: the signing store cannot report its retained state", ErrSigningUnavailable)
 	}
-	state, err := reader.PeekSigningState()
+	state, err := reader.PeekSigningSummary(audit)
 	switch {
 	case err == nil:
 		return state, nil
@@ -494,6 +494,9 @@ func (x *ConsensusManager) retainedDecision(kind storage.DecisionKind, epoch, ro
 	decisions, err := x.safety.decisions()
 	if err != nil {
 		return nil, nil, err
+	}
+	if custody, ok := decisions.(*custodySafetyStore); ok {
+		return custody.comparedDecision(kind, epoch, round)
 	}
 	return decisions.SignedDecision(kind, epoch, round)
 }

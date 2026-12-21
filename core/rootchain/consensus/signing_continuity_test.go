@@ -4,6 +4,7 @@ import (
 	"bytes"
 	gocrypto "crypto"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
+	"go.etcd.io/bbolt"
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network"
@@ -21,6 +23,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 )
@@ -517,6 +520,9 @@ func (unreadableStore) SetHighestQcRound(uint64, uint64) error { return nil }
 func (unreadableStore) PeekSigningState() (storage.SigningState, error) {
 	return storage.SigningState{}, errors.New("the store is not readable")
 }
+func (s unreadableStore) PeekSigningSummary(bool) (storage.SigningState, error) {
+	return s.PeekSigningState()
+}
 
 // fixedMembership is a membership gate that answers with one error.
 type fixedMembership struct{ err error }
@@ -619,4 +625,144 @@ func TestALegacyCertificateWithAnInvalidEntryOfThisRoot(t *testing.T) {
 	require.NotErrorIs(t, err, ErrSigningConflict)
 
 	require.ErrorIs(t, r.cm.SigningConflict(r.legacyCertificate(t, 9, "1", "2", "3")), ErrSigningConflict, "a valid statement above the mark still is one")
+}
+
+// The activation and diagnostic readers must never request the full inventory.
+// Startup alone asks for the streaming framing audit.
+type signingSummaryProbe struct {
+	storage.BoltDB
+	audits      []bool
+	auditErr    error
+	decisionErr error
+}
+
+func (s *signingSummaryProbe) PeekSigningState() (storage.SigningState, error) {
+	return storage.SigningState{}, errors.New("unexpected full journal read")
+}
+
+func (s *signingSummaryProbe) PeekSigningSummary(audit bool) (storage.SigningState, error) {
+	s.audits = append(s.audits, audit)
+	if audit && s.auditErr != nil {
+		return storage.SigningState{}, s.auditErr
+	}
+	return s.BoltDB.PeekSigningSummary(audit)
+}
+
+func (s *signingSummaryProbe) SignedDecision(kind storage.DecisionKind, epoch, round uint64) ([]byte, []byte, error) {
+	if s.decisionErr != nil {
+		return nil, nil, s.decisionErr
+	}
+	return s.BoltDB.SignedDecision(kind, epoch, round)
+}
+
+func TestSigningComparisonUsesBoundedSummaryAndStartupAudits(t *testing.T) {
+	r := newContinuityRoot(t)
+	r.anchor(t)
+	slot := newSlot(2, 5, 4, 0xbb)
+	r.retain(t, slot)
+	cert := r.certificate(t, slot)
+	probe := &signingSummaryProbe{BoltDB: r.db}
+	r.cm.safety.storage = probe
+	require.NoError(t, r.cm.SigningConflict(cert))
+	require.EqualValues(t, 5, r.cm.HighestSignedRound())
+	ours, theirs := r.cm.SigningEvidence(cert)
+	require.NotEmpty(t, ours)
+	require.Equal(t, ours, theirs)
+	require.NoError(t, r.cm.CheckSigningContinuity())
+	require.Equal(t, []bool{false, false, false, true}, probe.audits)
+
+	probe.auditErr = storage.ErrCorruptDecision
+	require.ErrorIs(t, r.cm.CheckSigningContinuity(), ErrSigningConflict)
+	require.NoError(t, r.cm.SigningConflict(cert))
+	probe.decisionErr = storage.ErrCorruptDecision
+	require.ErrorIs(t, r.cm.SigningConflict(cert), ErrSigningConflict)
+	probe.decisionErr = errors.New("unreadable slot")
+	require.ErrorIs(t, r.cm.SigningConflict(cert), ErrSigningUnavailable)
+}
+
+// A comparison with a journal-backed vote also checks the framing of the local
+// copy. The local copy may legitimately be missing after a journal-first write.
+type countedCustodyRoot struct {
+	storage.BoltDB
+	reads int
+}
+
+func (r *countedCustodyRoot) SignedDecision(kind storage.DecisionKind, epoch, round uint64) ([]byte, []byte, error) {
+	r.reads++
+	return r.BoltDB.SignedDecision(kind, epoch, round)
+}
+
+func TestCustodyComparisonChecksLocalCopyAndUsesJournalMark(t *testing.T) {
+	r := newContinuityRoot(t)
+	home := t.TempDir()
+	_, err := signerjournal.InitHome(home)
+	require.NoError(t, err)
+	binding := signerjournal.Binding{Network: 5, Generation: r.cfg.Genesis, NodeID: continuityAuthor}
+	journal, err := signerjournal.CreateFirstUse(home, binding, signerjournal.FirstUse{Statement: []byte("fresh key"), Epoch: 2})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, journal.Close()) })
+	require.NoError(t, journal.SetGate(true, binding.Generation))
+
+	path := filepath.Join(t.TempDir(), "local.db")
+	db, err := storage.NewBoltStorage(path, storage.WithNoSync())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, db.InstallEpochAnchorSafety(&drctypes.EpochAnchor{GenesisID: bytes32(0x11), Epoch: 2, Slot: 1, StateRoot: bytes32(0x22)}))
+	require.NoError(t, db.SetHighestVotedRound(3))
+	root := &countedCustodyRoot{BoltDB: db}
+	custody := &custodySafetyStore{root: root, journal: journal}
+	r.cm.safety.storage = custody
+
+	slot := newSlot(2, 5, 4, 0xbb)
+	vote := r.vote(t, slot, continuityAuthor)
+	statement, err := abdrc.VoteDecisionStatement(r.cfg, vote.VoteInfo, vote.LedgerCommitInfo, slot.entry)
+	require.NoError(t, err)
+	_, err = journal.RecordSignedDecision(signerjournal.DecisionVote, slot.epoch, slot.round, statement, cborOf(t, vote))
+	require.NoError(t, err)
+	require.NoError(t, journal.Raise(2, 8, 0, nil))
+	for _, audit := range []bool{false, true} {
+		summary, err := custody.PeekSigningSummary(audit)
+		require.NoError(t, err)
+		require.EqualValues(t, 8, summary.HighestVotedRound)
+	}
+	cert := r.certificate(t, slot)
+	require.NoError(t, r.cm.SigningConflict(cert), "the journal can have committed before the local copy exists")
+	require.Equal(t, 1, root.reads)
+	require.NoError(t, r.cm.SigningConflict(r.certificate(t, newSlot(2, 8, 7, 0xbb))), "the journal mark covers this round")
+	require.ErrorIs(t, r.cm.SigningConflict(r.certificate(t, newSlot(2, 9, 8, 0xbb))), ErrSigningConflict)
+
+	// A readable copy is checked for its framing; the authoritative statement
+	// remains the journal's, exactly as with the previous full-store check.
+	_, err = db.RecordSignedDecision(storage.DecisionVote, slot.epoch, slot.round, []byte{0xff}, []byte{1})
+	require.NoError(t, err)
+	root.reads = 0
+	require.NoError(t, r.cm.SigningConflict(cert))
+	require.Equal(t, 1, root.reads)
+
+	// Damage the actual on-disk framing of the compared local slot.
+	require.NoError(t, db.Close())
+	raw, err := bbolt.Open(path, 0600, nil)
+	require.NoError(t, err)
+	key := binary.BigEndian.AppendUint64([]byte{byte(storage.DecisionVote)}, slot.epoch)
+	key = binary.BigEndian.AppendUint64(key, slot.round)
+	require.NoError(t, raw.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket([]byte("decisions")).Put(key, []byte{1})
+	}))
+	require.NoError(t, raw.Close())
+	db, err = storage.NewBoltStorage(path, storage.WithNoSync())
+	require.NoError(t, err)
+	root.BoltDB = db
+
+	_, err = custody.PeekSigningSummary(false)
+	require.NoError(t, err)
+	_, err = custody.PeekSigningSummary(true)
+	require.ErrorIs(t, err, storage.ErrCorruptDecision, "the custody adapter must forward the startup audit")
+	root.reads = 0
+	require.ErrorIs(t, r.cm.SigningConflict(cert), ErrSigningConflict)
+	require.Equal(t, 1, root.reads, "the comparison reads only the local copy of the slot")
+	// The signing-path lookup itself still uses the journal as before.
+	got, _, err := custody.SignedDecision(storage.DecisionVote, slot.epoch, slot.round)
+	require.NoError(t, err)
+	require.Equal(t, statement, got)
+	require.Equal(t, 1, root.reads)
 }

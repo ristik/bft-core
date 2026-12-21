@@ -150,12 +150,31 @@ func (db BoltDB) FenceSignerTransfer(destination [32]byte) (st SigningState, err
 }
 
 // PeekSigningState reads the store's signing state without fencing it, so that the store can be judged before anything is changed.
-func (db BoltDB) PeekSigningState() (st SigningState, err error) {
+func (db BoltDB) PeekSigningState() (SigningState, error) {
+	return db.peekSigningState(readSigningState)
+}
+
+// PeekSigningSummary reads the safety metadata and kept vote without retaining
+// any decision history. When audit is true (at startup), it also checks the
+// framing of every retained decision in the same transaction, without copying.
+func (db BoltDB) PeekSigningSummary(audit bool) (SigningState, error) {
+	return db.peekSigningState(func(tx *bbolt.Tx, st *SigningState) error {
+		if err := readSigningSummary(tx, st); err != nil {
+			return err
+		}
+		if audit {
+			return scanSigningDecisions(tx, nil)
+		}
+		return nil
+	})
+}
+
+func (db BoltDB) peekSigningState(read func(*bbolt.Tx, *SigningState) error) (st SigningState, err error) {
 	err = db.signingDB().View(func(tx *bbolt.Tx) error {
 		if tx.Bucket(bucketMetadata) == nil || tx.Bucket(bucketSafety) == nil {
 			return errNoSafetyBucket
 		}
-		if err := readSigningState(tx, &st); err != nil {
+		if err := read(tx, &st); err != nil {
 			return err
 		}
 		if tx.Bucket(bucketMetadata).Get(transferredProposalKey) == nil {
@@ -184,6 +203,16 @@ func encodeProposal(p ProposalRecord) []byte {
 }
 
 func readSigningState(tx *bbolt.Tx, st *SigningState) error {
+	if err := readSigningSummary(tx, st); err != nil {
+		return err
+	}
+	return scanSigningDecisions(tx, func(k, statement, message []byte) {
+		st.Decisions = append(st.Decisions, RecordedDecision{Kind: DecisionKind(k[0]), Epoch: beUint64(k[1:9]), Round: beUint64(k[9:17]),
+			Statement: bytes.Clone(statement), Message: bytes.Clone(message)})
+	})
+}
+
+func readSigningSummary(tx *bbolt.Tx, st *SigningState) error {
 	safety := tx.Bucket(bucketSafety)
 	st.Epoch, st.FirstRound = 1, rctypes.GenesisRootRound // a store that installed no successor anchor signs in the genesis epoch
 	if data := safety.Get(keyEpochAnchor); data != nil {
@@ -220,6 +249,12 @@ func readSigningState(tx *bbolt.Tx, st *SigningState) error {
 			st.LastVote, st.LastVoteKind = bytes.Clone(stored.VoteMsg), stored.VoteType
 		}
 	}
+	return nil
+}
+
+// scanSigningDecisions validates the same key and value framing for startup
+// and transfer. A visitor must copy the transaction-owned slices it retains.
+func scanSigningDecisions(tx *bbolt.Tx, visit func(k, statement, message []byte)) error {
 	decisions := tx.Bucket(bucketDecisions)
 	if decisions == nil {
 		return nil
@@ -228,12 +263,13 @@ func readSigningState(tx *bbolt.Tx, st *SigningState) error {
 		if len(k) != 17 {
 			return ErrCorruptDecision
 		}
-		statement, message, err := splitDecisionValue(v)
+		statement, message, err := decisionParts(v)
 		if err != nil {
 			return err
 		}
-		st.Decisions = append(st.Decisions, RecordedDecision{Kind: DecisionKind(k[0]), Epoch: beUint64(k[1:9]), Round: beUint64(k[9:17]),
-			Statement: statement, Message: message})
+		if visit != nil {
+			visit(k, statement, message)
+		}
 		return nil
 	})
 }
