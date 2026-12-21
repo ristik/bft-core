@@ -1077,6 +1077,7 @@ func createHost(ctx context.Context, keyConf *KeyConf, flags *rootNodeRunFlags, 
 	if err != nil {
 		return nil, err
 	}
+	peerConf.MaxConnectionsPerIP = flags.MaxConnectionsPerIP
 	return network.NewPeer(ctx, peerConf, obs.Logger(), obs.PrometheusRegisterer())
 }
 

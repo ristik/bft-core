@@ -179,6 +179,7 @@ func frameworkChecks(flags *shardNodeDoctorFlags) []doctorCheck {
 				if err != nil {
 					return false, err.Error(), ""
 				}
+				peerConf.MaxConnectionsPerIP = flags.MaxConnectionsPerIP
 				p, err := network.NewPeer(ctx, peerConf, flags.observe.Logger(), nil)
 				if err != nil {
 					return false, err.Error(), ""

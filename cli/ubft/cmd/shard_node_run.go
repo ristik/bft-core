@@ -886,6 +886,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return fmt.Errorf("creating peer configuration: %w", err)
 	}
+	peerConf.MaxConnectionsPerIP = flags.MaxConnectionsPerIP
 	peerConf.Gater = &network.RoleGater{Deny: follower.deny}
 	peer, err := network.NewPeer(ctx, peerConf, flags.observe.Logger(), flags.observe.PrometheusRegisterer())
 	if err != nil {

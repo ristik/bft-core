@@ -459,6 +459,8 @@ read -rp 'Public IPv4 address for your external node: ' PUBLIC_P2P_IP
 
 Leave `PUBLIC_P2P_IP` unset during the rehearsal.
 
+Root and shard nodes default to `--max-connections-per-ip 64` because validators and followers sharing a public address can exceed libp2p’s default of eight concurrent connections.
+
 ```bash
 read -r -a URETH_FLAGS <<< "$(paste -sd' ' release/ureth-flags.txt)"
 ROOT_PEERS=$(paste -sd, release/root-peers.txt)
