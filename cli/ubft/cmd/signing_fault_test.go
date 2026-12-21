@@ -487,6 +487,31 @@ func TestAClearedConflictDoesNotFenceTheRootAgain(t *testing.T) {
 	require.EqualValues(t, 2, active.Epoch, "the slot is the certificate's own epoch")
 }
 
+// An operator's clearance predating indexed corruption evidence is a judgment
+// about the original evidence. The changed evidence needs its own review.
+func TestGenericCorruptionClearanceDoesNotClearIndexedEvidence(t *testing.T) {
+	h := newFaultHome(t)
+	log := h.open(t)
+	gate := newSigningGate(log)
+	state := &fakeSigningState{key: "02aa", conflict: fmt.Errorf("%w: %v", consensus.ErrSigningConflict, storage.ErrCorruptDecision)}
+	installation := bundleWithCertificate(newSlotCertificate(2, 7))
+	require.ErrorIs(t, refuseContradictingActivation(state, gate, installation), ErrSigningFenced)
+	active, err := log.Active()
+	require.NoError(t, err)
+	require.NotNil(t, active)
+	require.NoError(t, log.Clear(active.ID, "reviewed original framing error", time.Now()))
+	require.NoError(t, refuseContradictingActivation(state, gate, installation))
+	state.conflict = fmt.Errorf("%w: the decision of epoch 2 round 7: %v", consensus.ErrSigningConflict, storage.ErrCorruptDecision)
+	require.ErrorIs(t, refuseContradictingActivation(state, gate, installation), ErrSigningFenced)
+	indexed, err := log.Active()
+	require.NoError(t, err)
+	require.NotNil(t, indexed)
+	require.NotEqual(t, active.ID, indexed.ID)
+	require.Equal(t, active.Round, indexed.Round)
+	require.Equal(t, active.Epoch, indexed.Epoch)
+	require.Contains(t, indexed.Evidence, "the decision of epoch 2 round 7")
+}
+
 // failFaultSync makes every directory sync of the record fail while fail returns true, and puts the real one back afterwards.
 func failFaultSync(t *testing.T, fail func() bool) {
 	t.Helper()

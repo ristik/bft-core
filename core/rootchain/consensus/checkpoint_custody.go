@@ -518,6 +518,22 @@ func (s *custodySafetyStore) SignedDecision(kind storage.DecisionKind, epoch, ro
 	return s.root.SignedDecision(kind, epoch, round)
 }
 
+// comparedDecision is the continuity comparison's indexed read. The local
+// copy must still have readable framing when present, as it did under the
+// full-store check. A journal commit can precede the local write, so absence
+// is allowed. The journal's statement and message remain authoritative.
+func (s *custodySafetyStore) comparedDecision(kind storage.DecisionKind, epoch, round uint64) ([]byte, []byte, error) {
+	localStatement, localMessage, err := s.root.SignedDecision(kind, epoch, round)
+	if err != nil {
+		return nil, nil, err
+	}
+	statement, message, err := s.journal.SignedDecision(signerjournal.DecisionKind(kind), epoch, round)
+	if err != nil || statement != nil {
+		return statement, message, err
+	}
+	return localStatement, localMessage, nil
+}
+
 // RecordSignedDecision records the decision in the journal first and then in the root store. The message it returns, and the one the root
 // store is given, is the journal's: the message first recorded for the statement, which is the only one that may leave the node.
 func (s *custodySafetyStore) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) ([]byte, error) {

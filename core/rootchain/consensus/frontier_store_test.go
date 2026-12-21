@@ -140,6 +140,12 @@ func TestFrontierProxyForwardsTheRetainedSigningState(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, state, summary)
 	}
+	probe := &signingSummaryProbe{BoltDB: db, auditErr: storage.ErrCorruptDecision}
+	forwarding := &frontierPersistentStore{PersistentStore: probe, sampler: &frontierSampler{}, reader: db}
+	_, err = forwarding.PeekSigningSummary(false)
+	require.NoError(t, err)
+	_, err = forwarding.PeekSigningSummary(true)
+	require.ErrorIs(t, err, storage.ErrCorruptDecision, "the frontier adapter must forward the startup audit")
 }
 
 // A forwarder is only a forwarder if its signature is the one it forwards. An assertion of the shape `x.(interface{ M(epoch, round) })` fails

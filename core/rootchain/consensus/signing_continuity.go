@@ -495,6 +495,9 @@ func (x *ConsensusManager) retainedDecision(kind storage.DecisionKind, epoch, ro
 	if err != nil {
 		return nil, nil, err
 	}
+	if custody, ok := decisions.(*custodySafetyStore); ok {
+		return custody.comparedDecision(kind, epoch, round)
+	}
 	return decisions.SignedDecision(kind, epoch, round)
 }
 
