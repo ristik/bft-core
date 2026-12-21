@@ -55,7 +55,7 @@ a record is one file since #1049, measured at 1.05 inodes and about 3 KB of slab
 directory layout before it), so at about 2800 blocks/h the archive slab reaches 1.4 GB after 7 days if the kernel never reclaims it; a node
 started on an archive an earlier binary wrote migrates it in the background, giving back about 17 KB per block;
 the observer's memory alert below is the early warning,
-plus the execution client, authority, sentinel, 16 MiB namespace holder and 64 MiB metrics relay); shared services cap another 2.375 GiB, approximately **41.7 GiB for N=4** and
+plus the execution client, authority, 16 MiB namespace holder and 64 MiB metrics relay, with another 256 MiB per pod in VR mode); shared services cap another 2.375 GiB, approximately **41.7 GiB for N=4** and
 **31.9 GiB for N=3**, plus Docker/OS/page cache/build overhead. Plan at least 48 GiB
 server RAM (each root has a combined memory and swap limit of 8 GiB), 8 cores, 100 GiB initial SSD and off-host backup space; these are initial
 planning budgets, not measured capacity. Each root node gets `--root-cpus` CPUs (default 2: its per-round work grows with the epoch count, and

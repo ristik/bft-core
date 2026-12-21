@@ -17,7 +17,9 @@ import (
 func BenchmarkSigningStateHistory(b *testing.B) {
 	for _, size := range []int{1000, 100000, 1000000} {
 		b.Run(fmt.Sprintf("decisions=%d", size), func(b *testing.B) {
-			db := syntheticSigningHistory(b, size)
+			path := syntheticSigningHistory(b, size)
+			db, err := OpenRootBoltStorage(path)
+			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, db.Close()) })
 			compare := func(b *testing.B, full bool) {
 				b.ReportAllocs()
@@ -44,13 +46,14 @@ func BenchmarkSigningStateHistory(b *testing.B) {
 	}
 }
 
-// Create actual Bolt pages with the production decision framing. Close and
-// reopen the file so the startup benchmark reads a restored journal.
-func syntheticSigningHistory(b *testing.B, size int) BoltDB {
+// Create actual Bolt pages with the production decision framing in a split
+// signing store, then close it so the benchmark can reopen the files.
+func syntheticSigningHistory(b *testing.B, size int) string {
 	b.Helper()
 	path := filepath.Join(b.TempDir(), "root.db")
-	db, err := NewBoltStorage(path, WithNoSync())
+	db, err := OpenRootBoltStorage(path)
 	require.NoError(b, err)
+	db.signing.NoSync = true // fixture creation only
 	value := decisionValue(bytes.Repeat([]byte{1}, 128), bytes.Repeat([]byte{2}, 1408))
 	for begin := 0; begin < size; begin += 1000 {
 		require.NoError(b, db.signingDB().Update(func(tx *bbolt.Tx) error {
@@ -67,21 +70,37 @@ func syntheticSigningHistory(b *testing.B, size int) BoltDB {
 		}))
 	}
 	require.NoError(b, db.Close())
-	info, err := os.Stat(path)
+	info, err := os.Stat(signingPath(path))
 	require.NoError(b, err)
 	b.Logf("synthetic journal: %d decisions, %d file bytes", size, info.Size())
-	db, err = NewBoltStorage(path, WithNoSync())
-	require.NoError(b, err)
-	return db
+	return path
 }
 
+// Run each sub-benchmark with -benchtime=1x in a separate process to
+// measure peak RSS including both fixture creation and reopen/admission.
 func BenchmarkSigningJournalRestart(b *testing.B) {
-	db := syntheticSigningHistory(b, 760000)
-	b.Cleanup(func() { require.NoError(b, db.Close()) })
-	b.ReportAllocs()
-	for b.Loop() {
-		state, err := db.PeekSigningSummary(true)
-		require.NoError(b, err)
-		require.Empty(b, state.Decisions)
+	path := syntheticSigningHistory(b, 760000)
+	for _, audit := range []bool{false, true} {
+		name := "before"
+		if audit {
+			name = "after"
+		}
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				db, err := OpenRootBoltStorage(path)
+				require.NoError(b, err)
+				if audit {
+					state, err := db.PeekSigningSummary(true)
+					require.NoError(b, err)
+					require.Empty(b, state.Decisions)
+				} else {
+					state, err := db.PeekSigningState()
+					require.NoError(b, err)
+					require.Len(b, state.Decisions, 760000)
+				}
+				require.NoError(b, db.Close())
+			}
+		})
 	}
 }
