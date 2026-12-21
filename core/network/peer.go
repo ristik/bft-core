@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -22,12 +23,16 @@ import (
 	"github.com/libp2p/go-libp2p/core/routing"
 	drouting "github.com/libp2p/go-libp2p/p2p/discovery/routing"
 	"github.com/libp2p/go-libp2p/p2p/host/peerstore/pstoremem"
+	rcmgr "github.com/libp2p/go-libp2p/p2p/host/resource-manager"
 	ma "github.com/multiformats/go-multiaddr"
 	msmux "github.com/multiformats/go-multistream"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
 const (
+	// DefaultMaxConnectionsPerIP accommodates several validators and followers behind one NAT.
+	DefaultMaxConnectionsPerIP = 64
+
 	defaultAddress                    = "/ip4/0.0.0.0/tcp/0"
 	dhtProtocolPrefix                 = "/ab/dht/0.1.0"
 	defaultBootstrapConnectRetry      = 0
@@ -47,6 +52,7 @@ type (
 		KeyPair               *PeerKeyPair    // keypair for the peer.
 		BootstrapPeers        []peer.AddrInfo // a list of seed peers to connect to.
 		BootstrapConnectRetry *BootstrapConnectRetry
+		MaxConnectionsPerIP   int // inbound and outbound connections combined
 		// Gater, when set, gates every connection (see RoleGater).
 		Gater *RoleGater
 	}
@@ -82,6 +88,28 @@ func NewPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 	return newPeer(ctx, conf, log, prom)
 }
 
+// ValidateMaxConnectionsPerIP checks that the IPv6 /48 limit also fits in an int.
+func ValidateMaxConnectionsPerIP(limit int) error {
+	if limit <= 0 || limit > math.MaxInt/8 {
+		return fmt.Errorf("max-connections-per-ip must be between 1 and %d", math.MaxInt/8)
+	}
+	return nil
+}
+
+func newPeerResourceManager(limit int) (network.ResourceManager, error) {
+	if err := ValidateMaxConnectionsPerIP(limit); err != nil {
+		return nil, err
+	}
+	// Match libp2p.DefaultResourceManager except for concurrent subnet counts.
+	// Keep its loopback exemptions, IPv6 ratios and connection-attempt rate limits.
+	limits := rcmgr.DefaultLimits
+	libp2p.SetDefaultServiceLimits(&limits)
+	return rcmgr.NewResourceManager(rcmgr.NewFixedLimiter(limits.AutoScale()), rcmgr.WithLimitPerSubnet(
+		[]rcmgr.ConnLimitPerSubnet{{PrefixLength: 32, ConnCount: limit}},
+		[]rcmgr.ConnLimitPerSubnet{{PrefixLength: 56, ConnCount: limit}, {PrefixLength: 48, ConnCount: 8 * limit}},
+	))
+}
+
 // newPeer is NewPeer with additional libp2p options (tests).
 func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, prom prometheus.Registerer, extra ...config.Option) (*Peer, error) {
 	if conf == nil {
@@ -99,10 +127,13 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 		address = conf.Address
 	}
 
-	// create a new peerstore
-	peerStore, err := newPeerStore()
+	rm, err := newPeerResourceManager(conf.MaxConnectionsPerIP)
 	if err != nil {
 		return nil, err
+	}
+	peerStore, err := newPeerStore()
+	if err != nil {
+		return nil, errors.Join(err, rm.Close())
 	}
 
 	var kademliaDHT *dht.IpfsDHT
@@ -113,6 +144,7 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 		libp2p.ListenAddrStrings(address),
 		libp2p.Identity(privateKey),
 		libp2p.Peerstore(peerStore),
+		libp2p.ResourceManager(rm),
 		// Let this host use the DHT to find other hosts
 		libp2p.Routing(func(h host.Host) (routing.PeerRouting, error) {
 			kademliaDHT, err = newDHT(ctx, h, startedBootstrapPeers(&hostStarted, conf.BootstrapPeers), dht.ModeServer, log)
@@ -149,7 +181,7 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 	})
 	h, err := libp2p.New(opts...)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, rm.Close())
 	}
 	p := &Peer{host: h, conf: conf, dht: kademliaDHT}
 	if err := h.Network().Listen(listenAddrs...); err != nil {
@@ -725,6 +757,7 @@ func NewPeerConfiguration(
 		KeyPair:               keyPair,
 		BootstrapPeers:        bootstrapPeers,
 		BootstrapConnectRetry: bootstrapConnectRetry,
+		MaxConnectionsPerIP:   DefaultMaxConnectionsPerIP,
 	}, nil
 }
 

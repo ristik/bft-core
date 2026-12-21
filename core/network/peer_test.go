@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"math"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/routing"
 	"github.com/libp2p/go-libp2p/p2p/protocol/identify"
 	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	test "github.com/unicitynetwork/bft-core/internal/testutils"
@@ -125,6 +128,57 @@ func TestNewPeer_NewPeerCanBeCreated(t *testing.T) {
 	require.Equal(t, 1, len(p.host.Peerstore().Peers()))
 }
 
+func TestPeerConnectionsPerIP(t *testing.T) {
+	// Reserve real libp2p scopes without dialing. Keep them open together.
+	reserve := func(rm libp2pnetwork.ResourceManager, ip net.IP, dir libp2pnetwork.Direction) error {
+		t.Helper()
+		addr, err := manet.FromIP(ip)
+		require.NoError(t, err)
+		scope, err := rm.OpenConnection(dir, false, addr)
+		if err == nil {
+			t.Cleanup(scope.Done)
+		}
+		return err
+	}
+	in, out := libp2pnetwork.DirInbound, libp2pnetwork.DirOutbound
+	first, second := net.IPv4(192, 0, 2, 1), net.IPv4(192, 0, 2, 2)
+	p := createPeer(t)
+	require.Equal(t, 64, p.conf.MaxConnectionsPerIP)
+	for range 6 {
+		require.NoError(t, reserve(p.host.Network().ResourceManager(), first, in))
+		require.NoError(t, reserve(p.host.Network().ResourceManager(), first, out))
+	}
+
+	rm, err := newPeerResourceManager(1)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, rm.Close()) })
+	require.NoError(t, reserve(rm, first, in))
+	require.ErrorContains(t, reserve(rm, first, out), "connections per ip limit exceeded")
+	require.NoError(t, reserve(rm, second, out))
+	for range 2 {
+		require.NoError(t, reserve(rm, net.IPv4(127, 0, 0, 1), in))
+		require.NoError(t, reserve(rm, net.IPv6loopback, out))
+	}
+
+	// Eight distinct /56s fill one /48. A different address in an
+	// occupied /56 shares its budget even before the /48 fills.
+	ip := net.IP{0x20, 0x01, 0x0d, 0xb8, 15: 1}
+	require.NoError(t, reserve(rm, ip, in))
+	ip[15]++
+	require.ErrorContains(t, reserve(rm, ip, out), "connections per ip limit exceeded")
+	for ip[6] = 1; ip[6] < 8; ip[6]++ {
+		require.NoError(t, reserve(rm, ip, in))
+	}
+	require.ErrorContains(t, reserve(rm, ip, in), "connections per ip limit exceeded")
+}
+
+func TestInvalidMaxConnectionsPerIP(t *testing.T) {
+	for _, limit := range []int{0, -1, math.MaxInt/8 + 1} {
+		_, err := newPeerResourceManager(limit)
+		require.ErrorContains(t, err, "max-connections-per-ip")
+	}
+}
+
 func TestNewPeer_InvalidPrivateKey(t *testing.T) {
 	conf := &PeerConfiguration{
 		KeyPair: &PeerKeyPair{
@@ -160,7 +214,8 @@ func TestNewPeer_LoadsKeyPairCorrectly(t *testing.T) {
 			PrivateKey: keyBytes,
 			PublicKey:  pubKeyBytes,
 		},
-		Address: randomTestAddressStr,
+		Address:             randomTestAddressStr,
+		MaxConnectionsPerIP: DefaultMaxConnectionsPerIP,
 	}
 	peer, err := NewPeer(context.Background(), conf, logger.New(t), nil)
 	require.NoError(t, err)
