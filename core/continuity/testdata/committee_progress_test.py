@@ -156,6 +156,25 @@ def trace(old, targets, kind, health, overdue, funded):
 
 
 class Progress(unittest.TestCase):
+    def test_silent_light_seat_after_two_failed_heavy_departures(self):
+        old = tuple(ref.Seat(i, 2, 2) if i <= 6 else ref.Seat(i) for i in range(1, 12))
+        silent = frozenset((1, 2, 7))
+        barred = frozenset((3,))
+        bids = tuple(ref.Offer(ref.Seat(12+i, price)) for i, price in enumerate((3, 2, 1)))
+
+        def page(c, done):
+            return ref.select(old, c, bids, barred=barred, exits=((1, 1),),
+                              double_signed=barred, resume=done)
+
+        first = page(classes(old, silent, silent), 0)
+        self.assertEqual(first.resume, 3 << 112)
+        self.assertFalse(first.departures)
+        ordinary = page(classes(old, EMPTY, EMPTY), first.resume)
+        self.assertEqual(ordinary.resume >> 112, 3)
+        second = page(classes(old, silent, silent), ordinary.resume)
+        self.assertEqual(second.departures, ((7, "service"),))
+        self.assertEqual(second.resume >> 112, 0)
+
     def test_budget_preserves_departures_and_repricing_cannot_restart_a_page(self):
         for cap, heavy in ((2, 3), (4, 0)):
             p = ref.Parameters(max_voting_stake=cap)

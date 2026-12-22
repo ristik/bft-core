@@ -417,6 +417,9 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
 
     slots = {s.identity: i for i, s in enumerate(old)}
     pending = {s.identity for s in rebindings}
+    # The 20-offer bound includes at least four incumbents. Keep 16
+    # displacement ranks and a disjoint repair departure per position.
+    repair = 0xffff << 112
     done, current, trials, stopped = resume, 0, 0, False
     failed = None
 
@@ -499,6 +502,8 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
         actual = ("excluded" if identity in barred else
                   "governance" if identity in scheduled_ids else reason)
         group = {"excluded": 0, "governance": 16}.get(actual, 32)
+        if m == Mode.REPAIR:
+            group = 112
         if not begin(group + slots[identity]):
             return False
         outgoing = next(s for s in roster if s.identity == identity)
@@ -589,7 +594,7 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
                 candidate = evaluate(trial)
                 if candidate is not None and any(a.weight != b.weight for a,b in zip(candidate,roster)):
                     roster = candidate
-    resume = done ^ current if stopped else 0
+    resume = done ^ current if stopped else done & (repair if m == Mode.ROUTINE else ~repair)
     if roster == old:
         return Decision(m, old, (), resume)
     service = next((i for i, why in reasons.items() if why in ("service", "excluded")), None)
