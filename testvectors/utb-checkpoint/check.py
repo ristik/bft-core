@@ -123,7 +123,7 @@ CHECKPOINT_PROFILE = "D3-checkpoint-consent-v2"
 
 
 def config_preimage(revision, network, root_genesis, codec, selector):  # section 4
-    return enc(["UNICITY_Q3_PROTOCOL_CONFIG", [revision, network, root_genesis, 2, codec, selector, "root-reputation-v1", "mirrored-root-v1", "unit-v1"]])
+    return enc(["UNICITY_Q3_PROTOCOL_CONFIG", [revision, network, root_genesis, 2, codec, selector, "root-reputation-v2", "mirrored-root-v1", "unit-v1"]])
 
 
 def decode_descriptor(raw):  # section 1

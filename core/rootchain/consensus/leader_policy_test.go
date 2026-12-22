@@ -131,6 +131,9 @@ func TestEpochLeaderRefusesWithoutFallback(t *testing.T) {
 	_, err = newEpochLeader(&fakePolicies{policy: "root-wrr-v9"}, 2, 5, nodes, legacy, nil)
 	require.ErrorIs(t, err, ErrLeaderPolicy, "unknown policy")
 
+	_, err = newEpochLeader(&fakePolicies{policy: "root-reputation-v1"}, 2, 5, nodes, legacy, legacy)
+	require.ErrorIs(t, err, ErrLeaderPolicy, "a prior deployment cannot select the fresh order")
+
 	weighted := &fakePolicies{policy: trustbase.LeaderPolicyWeightedV1}
 	_, err = newEpochLeader(weighted, 2, 0, nodes, legacy, nil)
 	require.ErrorIs(t, err, leader.ErrInvalidStart)
@@ -156,7 +159,7 @@ func TestEpochLeaderReputationConditions(t *testing.T) {
 	anchor := &rctypes.EpochAnchor{GenesisID: make([]byte, 32), Epoch: 2, Slot: 39, StateRoot: make([]byte, 32)}
 	store := func() leaderHeads { return nil }
 	scheme2 := fakeSigning{cfg: votesig.Config{Scheme: votesig.SchemeDomainBound}}
-	policies := &fakePolicies{policy: trustbase.LeaderPolicyReputationV1}
+	policies := &fakePolicies{policy: trustbase.LeaderPolicyReputationV2}
 	build := func(profile uint64, a *rctypes.EpochAnchor, signing signingConfigs) func() (Leader, error) {
 		return func() (Leader, error) { return reputationLeader(profile, a, trust, signing, store) }
 	}
@@ -226,7 +229,7 @@ func TestTrustLeaderInputs(t *testing.T) {
 	for name, tc := range map[string]struct {
 		policy string
 		want   bool
-	}{"reputation": {trustbase.LeaderPolicyReputationV1, true}, "weighted": {trustbase.LeaderPolicyWeightedV1, false}, "legacy": {trustbase.LeaderPolicyLegacy, false}} {
+	}{"reputation": {trustbase.LeaderPolicyReputationV2, true}, "weighted": {trustbase.LeaderPolicyWeightedV1, false}, "legacy": {trustbase.LeaderPolicyLegacy, false}} {
 		committee, reputation, err := trustLeaderInputs{store: &fakeInputStore{fakePolicies: fakePolicies{policy: tc.policy}, nodes: nodes}}.LeaderCommittee(2)
 		require.NoError(t, err, name)
 		require.Equal(t, tc.want, reputation, name)

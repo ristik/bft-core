@@ -235,7 +235,7 @@ func (o *utbWorldOptions) useScheme(scheme uint64) {
 	}
 }
 
-// utbRecoveryRun is root-reputation-v1 with every member active: its weighted rotation, and its recovery runs of four rounds of one member.
+// utbRecoveryRun is root-reputation-v2 with every member active: its weighted rotation, and its recovery runs of four rounds of one member.
 type utbRecoveryRun struct {
 	Leader
 	runs *leader.EpochReputation
@@ -311,7 +311,7 @@ func (w *utbWorld4) heardTimeouts(round uint64) (high *drctypes.QuorumCert, tc *
 	return high, tc
 }
 
-// The recovery run of root-reputation-v1, the policy of every later epoch, gives the faulty root four rounds in a row, and with them the votes of the
+// The recovery run of root-reputation-v2, the policy of every later epoch, gives the faulty root four rounds in a row, and with them the votes of the
 // round before and of its first three. Here it signs two proposals of one round, which its key alone allows.
 func TestUTBAbandonedOrderingInARecoveryRun(t *testing.T) {
 	eachEndorsementRule(t, playUTBRecoveryRun)

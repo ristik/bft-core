@@ -37,7 +37,7 @@ type LeaderHead struct {
 	Sealed bool
 }
 
-// EpochReputation is the selector of policy root-reputation-v1 (#886). It is a pure function of the authenticated epoch (genesis, number,
+// EpochReputation is the selector of policy root-reputation-v2 (#886). It is a pure function of the authenticated epoch (genesis, number,
 // first round, committee and quorum), the round and the committed head's ring: two honest nodes that return a leader for one epoch and
 // round return the same one, and a node without enough committed state returns ErrHistoryUnavailable. Nothing a node observes locally
 // changes an answer, and Update does nothing: missing history must not reach the paths that treat an Update error as corruption.
@@ -54,6 +54,8 @@ type EpochReputation struct {
 
 	mu     sync.Mutex
 	active map[string]*Weighted
+	cycle  uint64
+	order  []uint8
 }
 
 // NewEpochReputation builds the selector. head reads the manager's current committed head; it is called for every normal-round lookup.
@@ -110,7 +112,7 @@ func (e *EpochReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
 		return "", fmt.Errorf("%w: round %d, start %d", ErrBeforeStart, round, e.start)
 	}
 	if round-e.start < e.lag { // A <= r < A+B; timed-out rounds count toward B
-		return e.bootstrap.GetLeaderForRound(round)
+		return e.orderedLeader(round, e.bootstrap), nil
 	}
 	if member, ok := e.recoveryMember(round); ok {
 		return member, nil
@@ -136,7 +138,7 @@ func (e *EpochReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
 	if err != nil {
 		return "", err
 	}
-	return table.GetLeaderForRound(round)
+	return e.orderedLeader(round, table), nil
 }
 
 // table is the weighted table of an active set: the voters with their original weights from zero priorities at A, whatever other sets the

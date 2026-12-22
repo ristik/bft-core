@@ -58,7 +58,7 @@ func NewWithVR(t *testing.T, vr []byte) Fixture {
 	return newFixture(t, nil, 0, nil, vr)
 }
 
-// NewWithLeaderState is New with a leader-state leaf in the certified state, as the checkpoint of a root-reputation-v1 epoch carries: the
+// NewWithLeaderState is New with a leader-state leaf in the certified state, as the checkpoint of a root-reputation-v2 epoch carries: the
 // commit QC signs the root it is a leaf of. The ring is of epoch 1 and its last record is the closing block, round 4.
 func NewWithLeaderState(t *testing.T) Fixture {
 	t.Helper()
