@@ -255,14 +255,14 @@ func TestDomainBoundVoteCrashAfterRecordBeforeTheRoundIsPersisted(t *testing.T) 
 	db, err := storage.NewBoltStorage(r.path, storage.WithNoSync())
 	require.NoError(t, err)
 	r.db = &db
-	before := db.GetHighestVotedRound()
+	before := mustRound(t, db.GetHighestVotedRound)
 	store := &crashingStorage{BoltDB: db, failQc: true}
 	m := r.module(store, r.signer, r.scheme2())
 	_, hqc := r.nonCommittingBlock(8) // a high QC the first vote carried
 	carried := hqc.Timeout.HighQc
 	_, err = m.MakeVote(r.committingBlock(5), hash32(1), carried, nil)
 	require.ErrorIs(t, err, errCrash)
-	require.Equal(t, before, db.GetHighestVotedRound(), "the crash left the round unpersisted")
+	require.Equal(t, before, mustRound(t, db.GetHighestVotedRound), "the crash left the round unpersisted")
 	r.closeDB()
 
 	restarted, db2 := r.open(r.signer, r.scheme2())
@@ -279,7 +279,7 @@ func TestDomainBoundVoteCrashAfterRecordBeforeTheRoundIsPersisted(t *testing.T) 
 	again, err := types.Cbor.Marshal(v)
 	require.NoError(t, err)
 	require.Equal(t, recorded, again, "the returned vote is the recorded message byte for byte")
-	require.EqualValues(t, 5, db2.GetHighestVotedRound(), "the reproduction persisted the round")
+	require.EqualValues(t, 5, mustRound(t, db2.GetHighestVotedRound), "the reproduction persisted the round")
 }
 
 func TestDomainBoundVoteStillObeysTheVotingRules(t *testing.T) {
@@ -382,7 +382,7 @@ func TestDomainBoundTimeoutCrashAfterTheRecordReplaysTheRecordedMessage(t *testi
 	ver, err := r.signer.Verifier()
 	require.NoError(t, err)
 	require.NoError(t, ver.VerifyBytes(recorded.Signature, pt))
-	require.EqualValues(t, 8, db2.GetHighestVotedRound(), "reading it back fences the round as the signing did")
+	require.EqualValues(t, 8, mustRound(t, db2.GetHighestVotedRound), "reading it back fences the round as the signing did")
 
 	none, err := restarted.RecordedTimeout(1, 9)
 	require.NoError(t, err)
@@ -503,16 +503,16 @@ func TestWouldVoteDecidesWithoutRecordingOrSigning(t *testing.T) {
 	m, db := r.open(r.signer, r.scheme2())
 
 	block := r.committingBlock(5)
-	beforeVoted, beforeQc := db.GetHighestVotedRound(), db.GetHighestQcRound()
+	beforeVoted, beforeQc := mustRound(t, db.GetHighestVotedRound), mustRound(t, db.GetHighestQcRound)
 	require.NoError(t, m.WouldVote(block, r.executed.RootHash, nil, nil))
-	require.Equal(t, beforeVoted, db.GetHighestVotedRound(), "the decision is not recorded")
-	require.Equal(t, beforeQc, db.GetHighestQcRound(), "no voting round is advanced")
+	require.Equal(t, beforeVoted, mustRound(t, db.GetHighestVotedRound), "the decision is not recorded")
+	require.Equal(t, beforeQc, mustRound(t, db.GetHighestQcRound), "no voting round is advanced")
 
 	// The real vote still decides and records: the dry run left no trace that would refuse it.
 	vote, err := m.MakeVote(block, r.executed.RootHash, nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, vote)
-	require.Equal(t, uint64(5), db.GetHighestVotedRound())
+	require.Equal(t, uint64(5), mustRound(t, db.GetHighestVotedRound))
 
 	// The same stored vote gets the same answer from both: the recorded vote is not a second vote, so the decision is the accepted one
 	// MakeVote returns, not a refusal.
@@ -524,7 +524,7 @@ func TestWouldVoteDecidesWithoutRecordingOrSigning(t *testing.T) {
 	require.ErrorIs(t, m.WouldVote(&other, r.executed.RootHash, nil, nil), storage.ErrDecisionConflict)
 	// A nil block and a round below the highest voted one record nothing.
 	require.Error(t, m.WouldVote(nil, nil, nil, nil))
-	require.Equal(t, uint64(5), db.GetHighestVotedRound(), "a refused decision records nothing")
+	require.Equal(t, uint64(5), mustRound(t, db.GetHighestVotedRound), "a refused decision records nothing")
 	older := r.committingBlock(3)
 	require.ErrorIs(t, m.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
 }
@@ -575,8 +575,39 @@ func TestACheckpointFollowerReachesTheDecisionItCannotCast(t *testing.T) {
 	older := r.committingBlock(3)
 	require.ErrorIs(t, follower.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
 	require.ErrorIs(t, validator.WouldVote(older, r.executed.RootHash, nil, nil), ErrAlreadyVotedForRound)
-	require.Equal(t, uint64(5), db.GetHighestVotedRound(), "the decisions record nothing")
+	require.Equal(t, uint64(5), mustRound(t, db.GetHighestVotedRound), "the decisions record nothing")
 }
 
 // errOf is the error of a record call, for an assertion about the error alone.
 func errOf(_ []byte, err error) error { return err }
+
+type failingRoundStore struct {
+	storage.BoltDB
+	votedErr, qcErr error
+}
+
+func (s failingRoundStore) GetHighestVotedRound() (uint64, error) { return 0, s.votedErr }
+func (s failingRoundStore) GetHighestQcRound() (uint64, error)    { return 0, s.qcErr }
+
+func TestUnreadableRoundsRefuseBeforeSigning(t *testing.T) {
+	r := newDecisionRig(t)
+	_, db := r.open(r.signer, r.scheme2())
+	signer := &crashingSigner{Signer: r.signer}
+	m := r.module(failingRoundStore{BoltDB: db, votedErr: errCrash}, signer, r.scheme2())
+	block := r.committingBlock(5)
+	require.ErrorIs(t, m.WouldVote(block, hash32(1), nil, nil), errCrash)
+	vote, err := m.MakeVote(block, hash32(1), nil, nil)
+	require.ErrorIs(t, err, errCrash)
+	require.ErrorIs(t, err, ErrNotSafeToVote)
+	require.Nil(t, vote)
+
+	_, tc := r.nonCommittingBlock(8)
+	for _, module := range []*SafetyModule{m, r.module(failingRoundStore{BoltDB: db, qcErr: errCrash}, signer, r.scheme2())} {
+		msg := abdrc.NewTimeoutMsg(&drctypes.Timeout{Epoch: 1, Round: 8, HighQc: tc.Timeout.HighQc}, "node1", tc)
+		err := module.SignTimeout(msg, tc)
+		require.ErrorIs(t, err, errCrash)
+		require.ErrorIs(t, err, ErrNotSafeToTimeout)
+		require.Empty(t, msg.Signature)
+	}
+	require.Zero(t, signer.calls)
+}

@@ -498,7 +498,7 @@ func TestEpochAnchorRestartKeepsSuccessorVoteLock(t *testing.T) {
 	proposal := replicas[leader].net.WaitRootProposal(t)
 	replica := replicas[leader]
 	require.NoError(t, replica.manager.onProposalMsg(ctx, proposal))
-	require.EqualValues(t, anchor.Slot+1, replica.db.GetHighestVotedRound())
+	require.EqualValues(t, anchor.Slot+1, mustRound(t, replica.db.GetHighestVotedRound))
 	replica.manager.pacemaker.Stop()
 	obs := testobservability.Default(t)
 	restarted, err := NewConsensusManager(leader, replica.store, replica.manager.orchestration,
@@ -510,7 +510,7 @@ func TestEpochAnchorRestartKeepsSuccessorVoteLock(t *testing.T) {
 		WithConsensusParams(*replica.manager.params), WithRecoveryProfile2(replica.history))
 	require.NoError(t, err)
 	require.Equal(t, anchor, restarted.epochAnchor)
-	require.EqualValues(t, anchor.Slot+1, replica.db.GetHighestVotedRound())
+	require.EqualValues(t, anchor.Slot+1, mustRound(t, replica.db.GetHighestVotedRound))
 	block, err := restarted.blockStore().Block(anchor.Slot + 1)
 	require.NoError(t, err)
 	_, err = restarted.safety.MakeVote(proposal.Block, block.RootHash, nil, nil)

@@ -874,20 +874,9 @@ func (db BoltDB) ReadSafetySnapshot() (snapshot SafetySnapshot, err error) {
 	return snapshot, nil
 }
 
-func (db BoltDB) GetHighestVotedRound() (round uint64) {
-	err := db.signingDB().View(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketSafety)
-		if b == nil {
-			return errNoSafetyBucket
-		}
-		var err error
-		round, err = readUint64(b, keyHighestVoted)
-		return err
-	})
-	if err != nil {
-		return rctypes.GenesisRootRound
-	}
-	return round
+func (db BoltDB) GetHighestVotedRound() (uint64, error) {
+	snapshot, err := db.ReadSafetySnapshot()
+	return snapshot.HighestVotedRound, err
 }
 
 func (db BoltDB) SetHighestVotedRound(round uint64) error {
@@ -904,20 +893,9 @@ func (db BoltDB) SetHighestVotedRound(round uint64) error {
 	})
 }
 
-func (db BoltDB) GetHighestQcRound() (round uint64) {
-	err := db.signingDB().View(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketSafety)
-		if b == nil {
-			return errNoSafetyBucket
-		}
-		var err error
-		round, err = readUint64(b, keyHighestQc)
-		return err
-	})
-	if err != nil {
-		return rctypes.GenesisRootRound
-	}
-	return round
+func (db BoltDB) GetHighestQcRound() (uint64, error) {
+	snapshot, err := db.ReadSafetySnapshot()
+	return snapshot.HighestQCRound, err
 }
 
 func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {

@@ -147,9 +147,9 @@ type (
 
 	// Persistent storage for SafetyModule state
 	SafetyStorage = interface {
-		GetHighestVotedRound() uint64
+		GetHighestVotedRound() (uint64, error)
 		SetHighestVotedRound(uint64) error
-		GetHighestQcRound() uint64
+		GetHighestQcRound() (uint64, error)
 		SetHighestQcRound(qcRound, votedRound uint64) error
 	}
 )
@@ -329,7 +329,11 @@ func (s *SafetyModule) isSafeToVote(block *drctypes.BlockData, lastRoundTC *drct
 	}
 	blockRound := block.Round
 	// never vote for the same round twice
-	if hvr := s.storage.GetHighestVotedRound(); blockRound <= hvr {
+	hvr, err := s.storage.GetHighestVotedRound()
+	if err != nil {
+		return fmt.Errorf("reading highest voted round: %w", err)
+	}
+	if blockRound <= hvr {
 		return fmt.Errorf("%w %d, last voted round %d", ErrAlreadyVotedForRound, blockRound, hvr)
 	}
 	qcRound := block.GetParentRound()
@@ -614,7 +618,11 @@ func (s reservedProposalSigner) SignHash(hash []byte) ([]byte, error) {
 }
 
 func (s *SafetyModule) isSafeToTimeout(round, tmoHighQCRound uint64, lastRoundTC *drctypes.TimeoutCert) error {
-	if hqc := s.storage.GetHighestQcRound(); tmoHighQCRound < hqc {
+	hqc, err := s.storage.GetHighestQcRound()
+	if err != nil {
+		return fmt.Errorf("reading highest QC round: %w", err)
+	}
+	if tmoHighQCRound < hqc {
 		// respect highest qc round
 		return &ruleError{fmt.Sprintf("timeout high qc round %d is smaller than highest qc round %d seen", tmoHighQCRound, hqc), ErrHighQcRoundTooLow}
 	}
@@ -622,7 +630,11 @@ func (s *SafetyModule) isSafeToTimeout(round, tmoHighQCRound uint64, lastRoundTC
 		return fmt.Errorf("timeout round %v is in the past, timeout msg high qc is for round %v",
 			round, tmoHighQCRound)
 	}
-	if hvr := s.storage.GetHighestVotedRound(); round < hvr {
+	hvr, err := s.storage.GetHighestVotedRound()
+	if err != nil {
+		return fmt.Errorf("reading highest voted round: %w", err)
+	}
+	if round < hvr {
 		// don’t time out in a past round
 		return fmt.Errorf("timeout round %d is in the past, already signed vote for round %d", round, hvr)
 	}

@@ -21,6 +21,13 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
+func mustRound(t *testing.T, read func() (uint64, error)) uint64 {
+	t.Helper()
+	round, err := read()
+	require.NoError(t, err)
+	return round
+}
+
 func initSafetyModule(t *testing.T, id string, db SafetyStorage) *SafetyModule {
 	t.Helper()
 	signer, err := abcrypto.NewInMemorySecp256K1Signer()
@@ -820,13 +827,15 @@ type mockSafetyStorage struct {
 	setHighestQcRound    func(qcRound, votedRound uint64) error
 }
 
-func (m mockSafetyStorage) GetHighestVotedRound() uint64 { return m.getHighestVotedRound() }
+func (m mockSafetyStorage) GetHighestVotedRound() (uint64, error) {
+	return m.getHighestVotedRound(), nil
+}
 
 func (m mockSafetyStorage) SetHighestVotedRound(round uint64) error {
 	return m.setHighestVotedRound(round)
 }
 
-func (m mockSafetyStorage) GetHighestQcRound() uint64 { return m.getHighestQcRound() }
+func (m mockSafetyStorage) GetHighestQcRound() (uint64, error) { return m.getHighestQcRound(), nil }
 
 func (m mockSafetyStorage) SetHighestQcRound(qcRound, votedRound uint64) error {
 	return m.setHighestQcRound(qcRound, votedRound)

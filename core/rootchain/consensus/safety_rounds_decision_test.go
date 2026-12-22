@@ -43,8 +43,8 @@ func TestAVoteIsOneBoltTransactionThroughTheFrontierProxy(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, proxy.WriteVote(v), "castVote stores the vote before it sends it")
 	require.Equal(t, before+1, lastWriteTx(t, db), "one transaction per vote")
-	require.EqualValues(t, 4, db.GetHighestQcRound())
-	require.EqualValues(t, 5, db.GetHighestVotedRound())
+	require.EqualValues(t, 4, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 5, mustRound(t, db.GetHighestVotedRound))
 	last, err := db.ReadLastVote()
 	require.NoError(t, err)
 	require.Equal(t, v, last)
@@ -55,7 +55,7 @@ func TestAVoteIsOneBoltTransactionThroughTheFrontierProxy(t *testing.T) {
 	require.NoError(t, m.SignTimeout(tmo, hqc))
 	require.NoError(t, proxy.WriteVote(tmo), "sendTimeoutVote stores the timeout before it sends it")
 	require.Equal(t, before+1, lastWriteTx(t, db), "one transaction per timeout")
-	require.EqualValues(t, 8, db.GetHighestVotedRound())
+	require.EqualValues(t, 8, mustRound(t, db.GetHighestVotedRound))
 
 	// the timeout a restart resends is decoded from the record: stored again, it is still the recorded bytes and writes nothing
 	recorded, err := m.RecordedTimeout(1, 8)
@@ -96,7 +96,7 @@ func TestOneWriteVoteCrashAtEachPoint(t *testing.T) {
 			db, err := storage.NewBoltStorage(r.path, storage.WithNoSync())
 			require.NoError(t, err)
 			r.db = &db
-			genesisVoted := db.GetHighestVotedRound()
+			genesisVoted := mustRound(t, db.GetHighestVotedRound)
 			store := &commitCrash{BoltDB: db, before: point == "before the transaction", after: point == "after the commit"}
 			m := r.module(store, r.signer, r.scheme2())
 			v, err := m.MakeVote(r.committingBlock(5), hash32(1), nil, nil)
@@ -113,7 +113,7 @@ func TestOneWriteVoteCrashAtEachPoint(t *testing.T) {
 				d, err := db2.Decision(storage.DecisionVote, 1, 5)
 				require.NoError(t, err)
 				require.Nil(t, d)
-				require.Equal(t, genesisVoted, db2.GetHighestVotedRound(), "no round was raised")
+				require.Equal(t, genesisVoted, mustRound(t, db2.GetHighestVotedRound), "no round was raised")
 				last, err := db2.ReadLastVote()
 				require.NoError(t, err)
 				require.Nil(t, last)
@@ -121,8 +121,8 @@ func TestOneWriteVoteCrashAtEachPoint(t *testing.T) {
 				require.NoError(t, err, "nothing was released, so another statement is still the node's first")
 				return
 			}
-			require.EqualValues(t, 4, db2.GetHighestQcRound(), "the rounds are on disk with the decision")
-			require.EqualValues(t, 5, db2.GetHighestVotedRound())
+			require.EqualValues(t, 4, mustRound(t, db2.GetHighestQcRound), "the rounds are on disk with the decision")
+			require.EqualValues(t, 5, mustRound(t, db2.GetHighestVotedRound))
 			_, recorded, err := db2.SignedDecision(storage.DecisionVote, 1, 5)
 			require.NoError(t, err)
 			last, err := db2.ReadLastVote()
@@ -154,7 +154,7 @@ func TestOneWriteTimeoutCrashAtEachPoint(t *testing.T) {
 			db, err := storage.NewBoltStorage(r.path, storage.WithNoSync())
 			require.NoError(t, err)
 			r.db = &db
-			genesisVoted := db.GetHighestVotedRound()
+			genesisVoted := mustRound(t, db.GetHighestVotedRound)
 			store := &commitCrash{BoltDB: db, before: point == "before the transaction", after: point == "after the commit"}
 			m := r.module(store, r.signer, r.scheme2())
 			_, hqc := r.nonCommittingBlock(8)
@@ -176,11 +176,11 @@ func TestOneWriteTimeoutCrashAtEachPoint(t *testing.T) {
 			if point == "before the transaction" {
 				require.Nil(t, recorded)
 				require.Nil(t, last)
-				require.Equal(t, genesisVoted, db2.GetHighestVotedRound())
+				require.Equal(t, genesisVoted, mustRound(t, db2.GetHighestVotedRound))
 				return
 			}
 			require.NotNil(t, recorded)
-			require.EqualValues(t, 8, db2.GetHighestVotedRound())
+			require.EqualValues(t, 8, mustRound(t, db2.GetHighestVotedRound))
 			require.Equal(t, recorded, last, "the last vote is the recorded timeout")
 		})
 	}

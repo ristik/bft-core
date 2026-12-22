@@ -21,6 +21,13 @@ import (
 	test "github.com/unicitynetwork/bft-core/internal/testutils"
 )
 
+func mustRound(t *testing.T, read func() (uint64, error)) uint64 {
+	t.Helper()
+	round, err := read()
+	require.NoError(t, err)
+	return round
+}
+
 func TestEpochAnchorSafetyInstallPreservesNewLocks(t *testing.T) {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "anchor.db"), WithNoSync())
 	require.NoError(t, err)
@@ -28,12 +35,12 @@ func TestEpochAnchorSafetyInstallPreservesNewLocks(t *testing.T) {
 	require.NoError(t, db.SetHighestQcRound(100, 101))
 	a := &rctypes.EpochAnchor{GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 12, StateRoot: bytes.Repeat([]byte{2}, 32)}
 	require.NoError(t, db.InstallEpochAnchorSafety(a))
-	require.EqualValues(t, 12, db.GetHighestQcRound())
-	require.EqualValues(t, 12, db.GetHighestVotedRound())
+	require.EqualValues(t, 12, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 12, mustRound(t, db.GetHighestVotedRound))
 	require.NoError(t, db.SetHighestQcRound(20, 21))
 	require.NoError(t, db.InstallEpochAnchorSafety(a))
-	require.EqualValues(t, 20, db.GetHighestQcRound())
-	require.EqualValues(t, 21, db.GetHighestVotedRound())
+	require.EqualValues(t, 20, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 21, mustRound(t, db.GetHighestVotedRound))
 	installed, err := db.ReadEpochAnchorSafety()
 	require.NoError(t, err)
 	require.Equal(t, a, installed)
@@ -105,8 +112,8 @@ func TestEpochAnchorRootAdvancesOneEpochAndPersistsNewLock(t *testing.T) {
 	require.NoError(t, db.InstallEpochAnchorRoot(root(a3), a3, nil))
 	require.NoError(t, db.InstallEpochAnchorRoot(root(a3), a3, nil))
 	require.ErrorIs(t, db.InstallEpochAnchorRoot(root(a2), a2, nil), rctypes.ErrEpochAnchor)
-	require.EqualValues(t, 22, db.GetHighestQcRound())
-	require.EqualValues(t, 22, db.GetHighestVotedRound())
+	require.EqualValues(t, 22, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 22, mustRound(t, db.GetHighestVotedRound))
 	require.NoError(t, db.Close())
 	db, err = NewBoltStorage(path, WithNoSync())
 	require.NoError(t, err)
@@ -173,8 +180,8 @@ func TestEpochAnchorRootInstallRollsBackAtEveryWriteAndRestarts(t *testing.T) {
 			installed, err := db.ReadEpochAnchorSafety()
 			require.NoError(t, err)
 			require.Nil(t, installed)
-			require.EqualValues(t, 20, db.GetHighestQcRound())
-			require.EqualValues(t, 21, db.GetHighestVotedRound())
+			require.EqualValues(t, 20, mustRound(t, db.GetHighestQcRound))
+			require.EqualValues(t, 21, mustRound(t, db.GetHighestVotedRound))
 			vote, err := db.ReadLastVote()
 			require.NoError(t, err)
 			require.NotNil(t, vote)
@@ -205,8 +212,8 @@ func TestEpochAnchorRootInstallRollsBackAtEveryWriteAndRestarts(t *testing.T) {
 			installed, err = db.ReadEpochAnchorSafety()
 			require.NoError(t, err)
 			require.Equal(t, anchor, installed)
-			require.EqualValues(t, anchor.Slot, db.GetHighestQcRound())
-			require.EqualValues(t, anchor.Slot, db.GetHighestVotedRound())
+			require.EqualValues(t, anchor.Slot, mustRound(t, db.GetHighestQcRound))
+			require.EqualValues(t, anchor.Slot, mustRound(t, db.GetHighestVotedRound))
 			vote, err = db.ReadLastVote()
 			require.NoError(t, err)
 			require.Nil(t, vote)
@@ -525,45 +532,47 @@ func Test_BoltDB_SafetyModule_API(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	// empty DB must have been initialized to genesis round
-	require.Equal(t, rctypes.GenesisRootRound, db.GetHighestQcRound())
-	require.Equal(t, rctypes.GenesisRootRound, db.GetHighestVotedRound())
+	require.Equal(t, rctypes.GenesisRootRound, mustRound(t, db.GetHighestQcRound))
+	require.Equal(t, rctypes.GenesisRootRound, mustRound(t, db.GetHighestVotedRound))
 
 	// set new values, voted round
 	require.NoError(t, db.SetHighestVotedRound(10))
-	require.EqualValues(t, 10, db.GetHighestVotedRound())
+	require.EqualValues(t, 10, mustRound(t, db.GetHighestVotedRound))
 	// shouldn't be able to reset into the past
 	require.NoError(t, db.SetHighestVotedRound(9))
-	require.EqualValues(t, 10, db.GetHighestVotedRound())
+	require.EqualValues(t, 10, mustRound(t, db.GetHighestVotedRound))
 
 	// set new values, high QC round (and voted round)
 	require.NoError(t, db.SetHighestQcRound(20, 21))
-	require.EqualValues(t, 20, db.GetHighestQcRound())
-	require.EqualValues(t, 21, db.GetHighestVotedRound())
+	require.EqualValues(t, 20, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 21, mustRound(t, db.GetHighestVotedRound))
 	// shouldn't be able to reset into the past
 	require.NoError(t, db.SetHighestQcRound(10, 10))
-	require.EqualValues(t, 20, db.GetHighestQcRound())
-	require.EqualValues(t, 21, db.GetHighestVotedRound())
+	require.EqualValues(t, 20, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 21, mustRound(t, db.GetHighestVotedRound))
 	// moving one forward mustn't allow to set other into past
 	require.NoError(t, db.SetHighestQcRound(10, 22))
-	require.EqualValues(t, 20, db.GetHighestQcRound())
-	require.EqualValues(t, 22, db.GetHighestVotedRound())
+	require.EqualValues(t, 20, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 22, mustRound(t, db.GetHighestVotedRound))
 	require.NoError(t, db.SetHighestQcRound(21, 10))
-	require.EqualValues(t, 21, db.GetHighestQcRound())
-	require.EqualValues(t, 22, db.GetHighestVotedRound())
+	require.EqualValues(t, 21, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 22, mustRound(t, db.GetHighestVotedRound))
 
 	// close and reopen, should get back to the last state saved
 	require.NoError(t, db.Close())
 	db, err = NewBoltStorage(dbName)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
-	require.EqualValues(t, 21, db.GetHighestQcRound())
-	require.EqualValues(t, 22, db.GetHighestVotedRound())
+	require.EqualValues(t, 21, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 22, mustRound(t, db.GetHighestVotedRound))
 
 	// invalid db - missing bucket
 	err = db.db.Update(func(tx *bbolt.Tx) error { return tx.DeleteBucket(bucketSafety) })
 	require.NoError(t, err)
-	require.Equal(t, rctypes.GenesisRootRound, db.GetHighestQcRound())
-	require.Equal(t, rctypes.GenesisRootRound, db.GetHighestVotedRound())
+	_, err = db.GetHighestQcRound()
+	require.ErrorIs(t, err, errNoSafetyBucket)
+	_, err = db.GetHighestVotedRound()
+	require.ErrorIs(t, err, errNoSafetyBucket)
 	require.ErrorIs(t, db.SetHighestQcRound(20, 21), errNoSafetyBucket)
 }
 
@@ -659,6 +668,10 @@ func Test_BoltDB_ReadSafetySnapshot(t *testing.T) {
 			got, err := db.ReadSafetySnapshot()
 			require.ErrorContains(t, err, testCase.want)
 			require.Zero(t, got, "failed reads must not return a partial snapshot")
+			_, err = db.GetHighestVotedRound()
+			require.ErrorContains(t, err, testCase.want)
+			_, err = db.GetHighestQcRound()
+			require.ErrorContains(t, err, testCase.want)
 			if testCase.name != "missing bucket" {
 				require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
 					b := tx.Bucket(bucketSafety)

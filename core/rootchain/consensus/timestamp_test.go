@@ -101,7 +101,7 @@ func TestVoteTimestampGuards(t *testing.T) {
 						block.Qc.Scheme = votesig.SchemeDomainBound
 						block.Qc.VoteInfo.Timestamp = 0
 					}
-					before := db.GetHighestVotedRound()
+					before := mustRound(t, db.GetHighestVotedRound)
 					v, err := m.MakeVote(block, hash32(2), nil, cert)
 					require.Equal(t, block.GetParentRound(), parentRound)
 					if tc.want == nil {
@@ -111,7 +111,7 @@ func TestVoteTimestampGuards(t *testing.T) {
 						require.ErrorIs(t, err, tc.want)
 						require.ErrorIs(t, err, ErrNotSafeToVote)
 						require.Nil(t, v)
-						require.Equal(t, before, db.GetHighestVotedRound(), "refusal must not persist a vote lock")
+						require.Equal(t, before, mustRound(t, db.GetHighestVotedRound), "refusal must not persist a vote lock")
 					}
 				})
 			}

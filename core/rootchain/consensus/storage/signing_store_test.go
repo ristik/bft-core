@@ -39,7 +39,7 @@ func TestRootSigningStoreResumesPendingMigration(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, statement, got)
 			require.Equal(t, message, recorded)
-			require.EqualValues(t, 8, restored.GetHighestVotedRound())
+			require.EqualValues(t, 8, mustRound(t, restored.GetHighestVotedRound))
 			require.NoError(t, restored.db.View(func(tx *bbolt.Tx) error {
 				require.Equal(t, signingMigrationDone, tx.Bucket(bucketMetadata).Get(keySigningStore)[0])
 				return nil
@@ -85,7 +85,7 @@ func TestRootSigningStoreMigrationPreservesTheLastDecision(t *testing.T) {
 	got, err = db.ReadProposalRecord()
 	require.NoError(t, err)
 	require.EqualValues(t, 6, got.Round)
-	require.EqualValues(t, 5, db.GetHighestVotedRound())
+	require.EqualValues(t, 5, mustRound(t, db.GetHighestVotedRound))
 }
 
 func TestRootSigningStoreRefusesAMissingFile(t *testing.T) {
@@ -160,7 +160,7 @@ func TestRootSigningStoreResumesAnIncompleteAnchorTransition(t *testing.T) {
 	last, err = db.ReadLastVote()
 	require.NoError(t, err)
 	require.Nil(t, last)
-	require.Equal(t, anchor.Slot, db.GetHighestVotedRound())
+	require.Equal(t, anchor.Slot, mustRound(t, db.GetHighestVotedRound))
 	statement, recorded, err := db.SignedDecision(DecisionVote, 1, 5)
 	require.NoError(t, err)
 	require.Equal(t, []byte("first epoch"), statement)

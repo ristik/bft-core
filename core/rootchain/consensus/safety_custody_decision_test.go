@@ -286,3 +286,66 @@ func TestCustodyDoesNotRelabelAGenesisMark(t *testing.T) {
 	cm := &ConsensusManager{safety: &SafetyModule{peerID: "node1", storage: custody}}
 	require.ErrorIs(t, cm.CheckSigningContinuity(), ErrSigningUnavailable, "the start stays fenced and reads again")
 }
+
+func TestCustodyRepairsJournalDecisionAfterRestart(t *testing.T) {
+	for _, path := range []string{"marked", "decide"} {
+		t.Run(path, func(t *testing.T) {
+			r := newCustodyRig(t)
+			store := r.open("root decision").storage.(*custodySafetyStore)
+			in := r.decisionVote(t, 1, 5)
+			decide := func() ([]byte, error) {
+				return store.decideVote(func() error { return nil }, func() (uint64, error) { return 1, nil }, in)
+			}
+			_, err := decide()
+			require.ErrorIs(t, err, errCrash)
+			require.NoError(t, r.root.SetHighestQcRound(6, 7))
+			store = r.restart().storage.(*custodySafetyStore)
+			if path == "marked" {
+				store.root = &frontierPersistentStore{PersistentStore: r.root, sampler: &frontierSampler{}, reader: r.root}
+			}
+			statement, message, err := r.journal.SignedDecision(signerjournal.DecisionVote, 1, 5)
+			require.NoError(t, err)
+			require.NotEmpty(t, message)
+			local, err := r.root.Decision(storage.DecisionVote, 1, 5)
+			require.NoError(t, err)
+			require.Nil(t, local)
+			before := lastWriteTx(t, r.root.BoltDB)
+			var got []byte
+			if path == "marked" {
+				got, err = store.RecordSignedDecisionMarked(storage.DecisionVote, 1, 5, statement, []byte("retry"), DecisionMarks{Voted: 5, QCRound: 4})
+			} else {
+				got, err = decide()
+			}
+			require.NoError(t, err)
+			require.Equal(t, message, got)
+			require.Equal(t, before+1, lastWriteTx(t, r.root.BoltDB))
+			local, recorded, err := r.root.SignedDecision(storage.DecisionVote, 1, 5)
+			require.NoError(t, err)
+			require.Equal(t, statement, local)
+			require.Equal(t, message, recorded)
+			require.EqualValues(t, 7, mustRound(t, r.root.GetHighestVotedRound))
+			require.EqualValues(t, 6, mustRound(t, r.root.GetHighestQcRound))
+			last, err := r.root.ReadLastVote()
+			require.NoError(t, err)
+			require.Equal(t, message, mustMarshal(t, last))
+		})
+	}
+}
+
+func TestCustodyMirrorRequiresJournalEntryAndRefusesLocalConflict(t *testing.T) {
+	r := newCustodyRig(t)
+	store := r.open("").storage.(*custodySafetyStore)
+	before := lastWriteTx(t, r.root.BoltDB)
+	require.ErrorIs(t, r.root.MirrorJournalDecision(r.journal, storage.DecisionVote, 1, 5, 4, 5), storage.ErrEmptyDecision)
+	require.Equal(t, before, lastWriteTx(t, r.root.BoltDB))
+
+	_, err := r.journal.RecordSignedDecision(signerjournal.DecisionVote, 1, 5, []byte("journal"), []byte("recorded"))
+	require.NoError(t, err)
+	_, err = r.root.RecordSignedDecision(storage.DecisionVote, 1, 5, []byte("local"), []byte("first"))
+	require.NoError(t, err)
+	before = lastWriteTx(t, r.root.BoltDB)
+	got, err := store.RecordSignedDecisionMarked(storage.DecisionVote, 1, 5, []byte("journal"), []byte("retry"), DecisionMarks{Voted: 5, QCRound: 4})
+	require.ErrorIs(t, err, storage.ErrDecisionConflict)
+	require.Nil(t, got)
+	require.Equal(t, before, lastWriteTx(t, r.root.BoltDB))
+}

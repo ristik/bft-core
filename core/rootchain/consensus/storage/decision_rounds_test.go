@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"path/filepath"
 	"testing"
 
@@ -45,8 +46,8 @@ func TestDecisionWithRoundsIsOneWrite(t *testing.T) {
 	before := writeTx(t, db)
 	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), msg, 4, 5)))
 	require.Equal(t, before+1, writeTx(t, db), "one transaction")
-	require.EqualValues(t, 4, db.GetHighestQcRound())
-	require.EqualValues(t, 5, db.GetHighestVotedRound())
+	require.EqualValues(t, 4, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 5, mustRound(t, db.GetHighestVotedRound))
 	statement, recorded, err := db.SignedDecision(DecisionVote, 1, 5)
 	require.NoError(t, err)
 	require.Equal(t, []byte("s5"), statement)
@@ -64,8 +65,8 @@ func TestDecisionWithRoundsIsOneWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionTimeout, 1, 6, []byte("t6"), tmoMsg, 0, 6)))
 	require.Equal(t, before+2, writeTx(t, db))
-	require.EqualValues(t, 4, db.GetHighestQcRound(), "a mark never goes down")
-	require.EqualValues(t, 6, db.GetHighestVotedRound())
+	require.EqualValues(t, 4, mustRound(t, db.GetHighestQcRound), "a mark never goes down")
+	require.EqualValues(t, 6, mustRound(t, db.GetHighestVotedRound))
 	last, err = db.ReadLastVote()
 	require.NoError(t, err)
 	require.IsType(t, &abdrc.TimeoutMsg{}, last)
@@ -124,19 +125,18 @@ func TestDecisionWithRoundsIsIdempotentAndExclusive(t *testing.T) {
 	before := writeTx(t, db)
 	require.ErrorIs(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("other"), second, 9, 9)), ErrDecisionConflict)
 	require.Equal(t, before, writeTx(t, db), "a refused statement writes nothing")
-	require.EqualValues(t, 4, db.GetHighestQcRound())
-	require.EqualValues(t, 5, db.GetHighestVotedRound())
+	require.EqualValues(t, 4, mustRound(t, db.GetHighestQcRound))
+	require.EqualValues(t, 5, mustRound(t, db.GetHighestVotedRound))
 
 	require.ErrorIs(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, nil, second, 5, 6)), ErrEmptyDecision)
 	require.ErrorIs(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 6, []byte("s6"), nil, 5, 6)), ErrEmptyDecision)
 	require.Equal(t, before, writeTx(t, db))
 }
 
-// A failure at each write inside the transaction leaves none of it: not the decision, not a round, not the last vote. bbolt commits a
-// transaction whole or not at all, so these are the points a crash inside the write can stop at.
+// A failed mark read or last-vote write must leave the entire decision uncommitted.
 func TestDecisionWithRoundsFailsWhole(t *testing.T) {
 	for name, drop := range map[string][]byte{
-		"at the rounds, after the decision":  bucketSafety,
+		"reading the rounds":                 bucketSafety,
 		"at the last vote, after the rounds": bucketVotes,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -145,18 +145,17 @@ func TestDecisionWithRoundsFailsWhole(t *testing.T) {
 			require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 3, []byte("s3"), prior, 2, 3)))
 			lastBefore, err := db.ReadLastVote()
 			require.NoError(t, err)
-			hqc, hvr := db.GetHighestQcRound(), db.GetHighestVotedRound()
+			hqc, hvr := mustRound(t, db.GetHighestQcRound), mustRound(t, db.GetHighestVotedRound)
 
-			// the bucket the write reaches last is gone: the write fails there, after the earlier writes of the same transaction
 			require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.DeleteBucket(drop) }))
 			_, msg := testVote(5, "a")
 			require.Error(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 5, []byte("s5"), msg, 4, 5)))
 			d, err := db.Decision(DecisionVote, 1, 5)
 			require.NoError(t, err)
-			require.Nil(t, d, "the decision was rolled back with the failed write")
+			require.Nil(t, d, "no decision was committed")
 			if string(drop) == string(bucketVotes) {
-				require.Equal(t, hqc, db.GetHighestQcRound(), "the rounds were rolled back with it")
-				require.Equal(t, hvr, db.GetHighestVotedRound())
+				require.Equal(t, hqc, mustRound(t, db.GetHighestQcRound), "the rounds were rolled back with it")
+				require.Equal(t, hvr, mustRound(t, db.GetHighestVotedRound))
 			} else {
 				last, err := db.ReadLastVote()
 				require.NoError(t, err)
@@ -201,4 +200,80 @@ func mustCbor(t *testing.T, v any) []byte {
 	b, err := types.Cbor.Marshal(v)
 	require.NoError(t, err)
 	return b
+}
+
+func TestDecisionWithRoundsChecksVotedMarkInTransaction(t *testing.T) {
+	db := openRoundsDB(t)
+	require.NoError(t, db.SetHighestVotedRound(5))
+	before := writeTx(t, db)
+	for _, tc := range []struct {
+		kind  DecisionKind
+		round uint64
+	}{{DecisionVote, 4}, {DecisionVote, 5}, {DecisionTimeout, 4}} {
+		recorded, err := db.RecordSignedDecisionWithRounds(tc.kind, 1, tc.round, []byte("stale"), []byte("message"), 0, tc.round)
+		require.ErrorIs(t, err, ErrBelowMark)
+		require.Nil(t, recorded)
+		require.Equal(t, before, writeTx(t, db), "no decision, marks or last vote committed")
+		statement, err := db.Decision(tc.kind, 1, tc.round)
+		require.NoError(t, err)
+		require.Nil(t, statement)
+	}
+	// A timeout may still follow the vote in its round.
+	timeout := abdrc.NewTimeoutMsg(&rctypes.Timeout{Epoch: 1, Round: 5}, "a", nil)
+	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionTimeout, 1, 5, []byte("t5"), mustCbor(t, timeout), 0, 5)))
+}
+
+func TestDecisionWithRoundsChecksSigningEpoch(t *testing.T) {
+	anchor := &rctypes.EpochAnchor{GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 7, StateRoot: bytes.Repeat([]byte{2}, 32)}
+	for _, layout := range []string{"legacy", "split"} {
+		for _, tc := range []struct {
+			name    string
+			epoch   uint64
+			anchor  *rctypes.EpochAnchor
+			corrupt []byte
+			accept  bool
+		}{
+			{"genesis", 1, nil, nil, true},
+			{"no successor anchor", 2, nil, nil, false},
+			{"installed", 2, anchor, nil, true},
+			{"previous epoch", 1, anchor, nil, false},
+			{"future epoch", 3, anchor, nil, false},
+			{"malformed", 2, anchor, []byte{0xff}, false},
+			{"null", 1, anchor, []byte{0xf6}, false},
+			{"invalid", 2, anchor, mustCbor(t, &rctypes.EpochAnchor{Epoch: 2}), false},
+		} {
+			t.Run(layout+"/"+tc.name, func(t *testing.T) {
+				var db BoltDB
+				if layout == "split" {
+					var err error
+					db, err = OpenRootBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, db.Close()) })
+				} else {
+					db = openRoundsDB(t)
+				}
+				if tc.anchor != nil {
+					require.NoError(t, db.InstallEpochAnchorSafety(tc.anchor))
+				}
+				if tc.corrupt != nil {
+					require.NoError(t, db.updateSigning(func(tx *bbolt.Tx) error { return tx.Bucket(bucketSafety).Put(keyEpochAnchor, tc.corrupt) }))
+				}
+				v, _ := testVote(9, "a")
+				v.VoteInfo.Epoch = tc.epoch
+				before := writeTx(t, db)
+				got, err := db.RecordSignedDecisionWithRounds(DecisionVote, tc.epoch, 9, []byte("vote"), mustCbor(t, v), 8, 9)
+				if tc.accept {
+					require.NoError(t, err)
+					require.Equal(t, before+1, writeTx(t, db))
+					return
+				}
+				require.Error(t, err)
+				require.Nil(t, got)
+				require.Equal(t, before, writeTx(t, db))
+				statement, err := db.Decision(DecisionVote, tc.epoch, 9)
+				require.NoError(t, err)
+				require.Nil(t, statement)
+			})
+		}
+	}
 }

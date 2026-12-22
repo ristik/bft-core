@@ -718,12 +718,12 @@ func TestSkewedWeightRestartMidRoundKeepsOneDecisionAndNeverDoubleSigns(t *testi
 
 	c.reopen(victim)
 	n := c.nodes[victim]
-	highWater := n.db.GetHighestVotedRound()
+	highWater := mustRound(t, n.db.GetHighestVotedRound)
 	require.GreaterOrEqual(t, highWater, lastVoted, "the highest voted round read back from disk covers the last delivered vote")
 
 	c.start(victim)
 	restarted := c.manager(victim)
-	require.GreaterOrEqual(t, restarted.safety.storage.GetHighestVotedRound(), highWater, "the restarted node reads the durable decision")
+	require.GreaterOrEqual(t, mustRound(t, restarted.safety.storage.GetHighestVotedRound), highWater, "the restarted node reads the durable decision")
 	// a second statement for a round already voted is refused by the restarted safety module
 	parent, err := restarted.blockStore().Block(highWater - 1)
 	require.NoError(t, err)

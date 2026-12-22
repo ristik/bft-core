@@ -295,7 +295,11 @@ func (x *ConsensusManager) HoldsVerifiedEpoch(entry q3format.Entry) error {
 	case anchor.Epoch < g.Epoch:
 		return fmt.Errorf("%w: the root database is of epoch %d and the installation of epoch %d is finished, the database is an older copy", ErrStaleRootDatabase, anchor.Epoch, g.Epoch)
 	}
-	if voted := x.safety.storage.GetHighestVotedRound(); voted < anchor.Slot {
+	voted, err := x.safety.storage.GetHighestVotedRound()
+	if err != nil {
+		return fmt.Errorf("reading highest voted round: %w", err)
+	}
+	if voted < anchor.Slot {
 		return fmt.Errorf("%w: the highest voted round %d is below the anchor of epoch %d at %d", ErrStaleRootDatabase, voted, anchor.Epoch, anchor.Slot)
 	}
 	if signing, err := x.trustBaseStore.SigningConfig(g.Epoch - 1); err != nil {
