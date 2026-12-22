@@ -313,6 +313,17 @@ func (o *evidenceOverlay) HandoffReceipts(id []byte) ([]byte, error) {
 	return nil, nil
 }
 
+// Recovery's memory store also consults the retained finalized freeze to
+// check the staged execution. An unrelated staged candidate must not hide it.
+func (o *evidenceOverlay) FinalizedFreeze(body []byte) (*FreezeEvidence, error) {
+	if local, ok := o.PersistentStore.(interface {
+		FinalizedFreeze([]byte) (*FreezeEvidence, error)
+	}); ok {
+		return local.FinalizedFreeze(body)
+	}
+	return nil, nil
+}
+
 // HandoffEvidence serves the retained evidence of the given hash to a root that needs it: the successor body (by its identity) or the committed
 // candidate (by its digest) of a body some control of the block tree names (the committed root's or a pending block's). ErrWitnessUnavailable
 // otherwise.

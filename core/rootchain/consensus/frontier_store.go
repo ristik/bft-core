@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // frontierPersistentStore is installed only with the sampler. Both safety and
@@ -642,4 +644,65 @@ func (s *frontierPersistentStore) ReadReplayProofGap() (*storage.ReplayProofGap,
 		return r.ReadReplayProofGap()
 	}
 	return nil, errors.New("the persistent store keeps no replay record")
+}
+
+// QualityPair serves the exact retained preimage used by quality restoration
+// and by the shard's certification response fetcher.
+func (s *frontierPersistentStore) QualityPair(network types.NetworkID, partition types.PartitionID, shard types.ShardID, hash [32]byte) ([]byte, error) {
+	if store, ok := s.PersistentStore.(interface {
+		QualityPair(types.NetworkID, types.PartitionID, types.ShardID, [32]byte) ([]byte, error)
+	}); ok {
+		return store.QualityPair(network, partition, shard, hash)
+	}
+	return nil, quality.ErrMissing
+}
+
+func (s *frontierPersistentStore) ReadCheckpointReplayGap() (*storage.CheckpointReplayGap, error) {
+	if store, ok := s.PersistentStore.(interface {
+		ReadCheckpointReplayGap() (*storage.CheckpointReplayGap, error)
+	}); ok {
+		return store.ReadCheckpointReplayGap()
+	}
+	return nil, nil
+}
+
+func (s *frontierPersistentStore) ReadReplayGapHead() (*storage.ObservationInput, error) {
+	if store, ok := s.PersistentStore.(interface {
+		ReadReplayGapHead() (*storage.ObservationInput, error)
+	}); ok {
+		return store.ReadReplayGapHead()
+	}
+	return nil, nil
+}
+
+func (s *frontierPersistentStore) DiscardSuffixRun(pending bool) error {
+	if store, ok := s.PersistentStore.(interface{ DiscardSuffixRun(bool) error }); ok {
+		return store.DiscardSuffixRun(pending)
+	}
+	return nil
+}
+
+func (s *frontierPersistentStore) MarkFrozenTail(tail storage.UnverifiedReplay) error {
+	if store, ok := s.PersistentStore.(interface {
+		MarkFrozenTail(storage.UnverifiedReplay) error
+	}); ok {
+		return s.fault(store.MarkFrozenTail(tail))
+	}
+	return errors.New("the persistent store keeps no replay record")
+}
+
+func (s *frontierPersistentStore) FrozenTails() ([]storage.UnverifiedReplay, error) {
+	if store, ok := s.PersistentStore.(interface {
+		FrozenTails() ([]storage.UnverifiedReplay, error)
+	}); ok {
+		return store.FrozenTails()
+	}
+	return nil, nil
+}
+
+func (s *frontierPersistentStore) ReplayLegacy() bool {
+	if store, ok := s.PersistentStore.(interface{ ReplayLegacy() bool }); ok {
+		return store.ReplayLegacy()
+	}
+	return false
 }
