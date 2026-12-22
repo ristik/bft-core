@@ -277,7 +277,20 @@ func reapplyHandoffTerminalCertificatesWithArchive(ctx context.Context, store ha
 		q.Context = archiveContext
 		copy(q.BlockHash[:], terminal.uc.InputRecord.BlockHash)
 		// The base representation is read here on purpose (bft-core#876): the record is authenticated below and nothing compares it with a journal-derived manifest; a selected variant certifies the same input record.
-		record, archiveErr := localArchive.Get(q)
+		retained := false
+		retain := func(record *archive.Record) error {
+			return archivewiring.RetainTerminalCandidate(ctx, candidateWriter, journalCtx, limits, q, record, terminal.uc)
+		}
+		reader := localArchive
+		if fallback, ok := localArchive.(remoteFallbackArchive); ok {
+			fallback.accept = func(record *archive.Record) error {
+				err := retain(record)
+				retained = err == nil
+				return err
+			}
+			reader = fallback
+		}
+		record, archiveErr := reader.Get(q)
 		if errors.Is(archiveErr, archive.ErrUnavailable) {
 			return fmt.Errorf("%w: handoff terminal body %x is unavailable in both journal and archive",
 				configuredprogress.ErrUnavailable, q.BlockHash)
@@ -285,31 +298,10 @@ func reapplyHandoffTerminalCertificatesWithArchive(ctx context.Context, store ha
 		if archiveErr != nil {
 			return fmt.Errorf("loading handoff terminal body %x from archive: %w", q.BlockHash, archiveErr)
 		}
-		var originalUC types.UnicityCertificate
-		var originalTR certification.TechnicalRecord
-		var resultingUC types.UnicityCertificate
-		var resultingTR certification.TechnicalRecord
-		if record == nil || types.Cbor.Unmarshal(record.OriginalUC, &originalUC) != nil || types.Cbor.Unmarshal(record.OriginalTR, &originalTR) != nil ||
-			types.Cbor.Unmarshal(record.ResultingUC, &resultingUC) != nil || types.Cbor.Unmarshal(record.ResultingTR, &resultingTR) != nil {
-			return fmt.Errorf("%w: archived handoff terminal body has invalid certificate binding", configuredprogress.ErrUntrusted)
-		}
-		block, blockErr := engineapi.BlockFromArchive(q, record, originalUC.GetRootRoundNumber(), terminal.uc.InputRecord.RoundNumber)
-		if blockErr != nil {
-			return fmt.Errorf("verifying archived handoff terminal body %x: %w", q.BlockHash, blockErr)
-		}
-		if block.Number == 0 || !bytes.Equal(block.Hash, terminal.uc.InputRecord.BlockHash) || !bytes.Equal(block.StateRoot, terminal.uc.InputRecord.Hash) {
-			return fmt.Errorf("%w: archived handoff terminal body differs from its verified certificate",
-				configuredprogress.ErrUntrusted)
-		}
-		candidate := configuredprogress.JournalCandidate{
-			Round: terminal.uc.InputRecord.RoundNumber, Number: block.Number, ParentNumber: block.Number - 1,
-			Hash: bytes.Clone(block.Hash), StateRoot: bytes.Clone(block.StateRoot), ParentHash: bytes.Clone(block.ParentHash),
-			ParentState: bytes.Clone(terminal.uc.InputRecord.PreviousHash),
-			Raw:         bytes.Clone(block.Raw), BlockSize: block.BlockSize, StateSize: block.StateSize,
-			AuthorizingUC: &originalUC, AuthorizingTR: &originalTR,
-		}
-		if err := candidateWriter.PutHistoricalCertifiedJournalCandidate(ctx, journalCtx, limits, candidate, &resultingUC, &resultingTR); err != nil {
-			return fmt.Errorf("retaining verified archived handoff terminal body %x: %w", q.BlockHash, err)
+		if !retained {
+			if err := retain(record); err != nil {
+				return err
+			}
 		}
 		if err := store.BackfillJournalObservation(ctx, journalCtx, limits, terminal.uc, terminal.tr); err != nil {
 			return fmt.Errorf("backfilling handoff terminal certificate at root epoch %d round %d after archive recovery: %w",
@@ -1634,6 +1626,28 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			refreshArchivePolicy()
 			return nil
 		}
+		archiveFollower := followsArchiveHeads(follower.enabled, q3rt != nil, archiveLocal != nil)
+		if archiveFollower {
+			// the root-free certificate source: the newest verified archive head, offered while this node is not active. A Q3 node
+			// that is not active never subscribes to the roots (its role lease makes it a follower), with or without --follow-source:
+			// a joiner restored from a seed pin, or a validator the installed assignment no longer names, takes its certificates from
+			// the shard's archive replicas and installed validators, verified against its own history from the pin (bft-core#1309:
+			// without it, such a node advanced only to the terminal certificate of each handoff it installed)
+			headFollower = &archivewiring.HeadFollower{Binding: archivewiring.CertifiedBinding{Context: journalCtx, Subject: archiveSubject},
+				Host: archiveHost, Limits: archiveTransportLimits, QualityLookup: qualityLookup, Active: role.active, Offer: node.FollowCertificate, Accepted: node.Holds,
+				// a fresh journal begins with the bootstrap certificate: taken from the sources' first record, never from a root quorum
+				NeedsBootstrap: func() bool {
+					st, _, err := journalStore.Load(ctx, journalCtx)
+					if err != nil {
+						return false
+					}
+					_, observed := st.Observed()
+					return !observed
+				}, Log: flags.observe.Logger(),
+				Sources: func() []libp2ppeer.ID {
+					return follower.nonRoot(append(append(followSourceIDs(followSources), readableArchiveReplicas(replicaPolicy, archiveReplicas)...), activePeers.Peers()...))
+				}}
+		}
 		restoringHandoffHistory := flags.TrustHistoryProfile2
 		var restoredHandoffTerminals []handoffTerminalCertificate
 		if flags.TrustHistoryProfile2 && q3rt == nil {
@@ -1773,8 +1787,13 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				Signing: q3rt.Signing,
 				History: q3rt.History,
 				CheckTerminal: func(ctx context.Context, verified handoffdelivery.Verified) error {
-					_, _, err := authenticateTerminal(ctx, verified)
-					return err
+					if _, _, err := authenticateTerminal(ctx, verified); err != nil {
+						return err
+					}
+					if !restoringHandoffHistory && headFollower != nil {
+						return headFollower.CheckHandoff(ctx, journalStore)
+					}
+					return nil
 				},
 				Terminal: func(ctx context.Context, verified handoffdelivery.Verified) error {
 					terminalCtx, terminal, err := authenticateTerminal(ctx, verified)
@@ -1968,6 +1987,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			}
 			// The terminal repair runs only now, against the authenticated frontier and restore base: a terminal they already discharge
 			// is skipped, not resurrected into the hot journal (the frontier cannot be enabled any earlier, as it needs the validated set).
+			if len(restoredHandoffTerminals) > 0 && headFollower != nil {
+				if err := headFollower.RepairBootstrap(ctx, journalStore, limits); err != nil {
+					return fmt.Errorf("recovering bootstrap before saved handoff terminals: %w", err)
+				}
+			}
 			if err := repairUndischargedHandoffTerminals(ctx, journalStore, terminalArchive(), archiveSubject, journalCtx, limits, restoredHandoffTerminals); err != nil {
 				flags.observe.Logger().Error("profile2 handoff terminal repair failed", "error", err)
 				return fmt.Errorf("repairing saved handoff observations: %w", err)
@@ -2100,7 +2124,6 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		freshness := &configuredadmission.Freshness{Opener: peer, TrustBase: trustBases[0], Mode: frontierMode, Logger: flags.observe.Logger()}
 		freshness.Signing = freshnessSigning(q3rt, flags.UTBGenesisFile != "", trustBases[0])
 		// a node that follows the archive heads while non-active asks no root quorum for a bootstrap receipt then either
-		archiveFollower := followsArchiveHeads(follower.enabled, q3rt != nil, archiveLocal != nil)
 		if follower.enabled || archiveFollower {
 			freshness.RootFree = func() bool { return !role.active() }
 		}
@@ -2129,27 +2152,6 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					}
 					return follower.nonRoot(activePeers.Peers())
 				}
-			}
-			if archiveFollower {
-				// the root-free certificate source: the newest verified archive head, offered while this node is not active. A Q3 node
-				// that is not active never subscribes to the roots (its role lease makes it a follower), with or without --follow-source:
-				// a joiner restored from a seed pin, or a validator the installed assignment no longer names, takes its certificates from
-				// the shard's archive replicas and installed validators, verified against its own history from the pin (bft-core#1309:
-				// without it, such a node advanced only to the terminal certificate of each handoff it installed)
-				headFollower = &archivewiring.HeadFollower{Binding: archivewiring.CertifiedBinding{Context: journalCtx, Subject: archiveSubject},
-					Host: archiveHost, Limits: archiveTransportLimits, Active: role.active, Offer: node.FollowCertificate, Accepted: node.Holds,
-					// a fresh journal begins with the bootstrap certificate: taken from the sources' first record, never from a root quorum
-					NeedsBootstrap: func() bool {
-						st, _, err := journalStore.Load(ctx, journalCtx)
-						if err != nil {
-							return false
-						}
-						_, observed := st.Observed()
-						return !observed
-					}, Log: flags.observe.Logger(),
-					Sources: func() []libp2ppeer.ID {
-						return follower.nonRoot(append(append(followSourceIDs(followSources), readableArchiveReplicas(replicaPolicy, archiveReplicas)...), activePeers.Peers()...))
-					}}
 			}
 			archiveCatchUp = &archivewiring.CatchUp{Source: source}
 			coordinator.FetchArchive = func(ctx context.Context, after shardnode.BlockRef, target []byte) ([]shardnode.JournalFetchEntry, error) {

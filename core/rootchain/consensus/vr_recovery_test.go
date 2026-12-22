@@ -9,6 +9,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
@@ -359,9 +360,19 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	control.Phase, control.OrderedRound, control.RecordBytes, control.FrozenParent = "prepared", prepare.OrderedRound, records[0], bytes.Clone(parentHash)
 	control.PreviousDigest = bytes.Repeat([]byte{9}, 32)
 	prepared := w.committedAt(t, &control, parentHash)
-	require.NoError(t, x.endorseHandoffAtState(ctx, plan, prepared))
+	var receipt RecoveryEndorsement
+	require.NoError(t, x.endorseHandoffAtStateWithReceipt(ctx, plan, prepared, &receipt))
 	stored := x.handoffPlans[body.id]
 	require.NotNil(t, stored)
+	incumbent, err := q3format.DecodeBody(receipt.IncumbentBody)
+	require.NoError(t, err)
+	incumbentID := incumbent.Identity()
+	require.Equal(t, stored.record.PredecessorBodyID, incumbentID[:])
+	require.Equal(t, x.trustBase.Load().QuorumThreshold, incumbent.RootThreshold)
+	require.Equal(t, stored.plan.Signer, receipt.Signer)
+	require.Equal(t, stored.plan.FrozenParent, receipt.FrozenParent)
+	require.Equal(t, []byte(stored.plan.Signature), receipt.Signature)
+	require.Equal(t, []byte(stored.plan.AbortSignature), receipt.AbortSignature)
 	domain, err := storage.EndorsementBytes(stored.record)
 	require.NoError(t, err)
 	abortDomain, err := storage.AbortEndorsementBytes(stored.record)

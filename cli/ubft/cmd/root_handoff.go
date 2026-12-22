@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-go-base/types"
 	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -145,6 +146,23 @@ func rootHandoffEndorseHandler(operator rootHandoffOperator) http.HandlerFunc {
 			http.Error(w, "invalid handoff endorsement", http.StatusBadRequest)
 			return
 		}
+		if r.URL.Query().Get("receipt") == "1" {
+			endorser, ok := operator.(interface {
+				EndorseRecovery(context.Context, abdrc.HandoffApprovalMsg) (consensus.RecoveryEndorsement, error)
+			})
+			if !ok {
+				http.Error(w, "this root cannot return a recovery endorsement", http.StatusUnprocessableEntity)
+				return
+			}
+			receipt, err := endorser.EndorseRecovery(r.Context(), plan)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(receipt)
+			return
+		}
 		if err := operator.EndorseHandoff(r.Context(), plan); err != nil {
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return
@@ -233,7 +251,7 @@ func newRootCmd() *cobra.Command {
 		}
 		client := &http.Client{Timeout: 5 * time.Second}
 		for attemptNo := 1; ; attemptNo++ {
-			accepted, err := proposeOnce(cmd.Context(), client, endpoints, request, prepareTimeout, attemptNo > 1)
+			accepted, err := proposeOnce(cmd.Context(), client, endpoints, request, prepareTimeout, attemptNo > 1, vrRecovery)
 			if err == nil {
 				if vrRecovery {
 					_, err = fmt.Fprintf(cmd.OutOrStdout(), "submitted %d root endorsements for the VR recovery\n", accepted)
@@ -505,14 +523,24 @@ var ErrHandoffLapsed = errors.New("root handoff: the Prepare lapsed before it wa
 // for the Prepare. It returns the number of endorsements, or ErrHandoffLapsed when the validators report that the attempt's Prepare
 // lapsed. A re-plan right after a lapse may find a validator that has not yet committed far enough to see the lapse, so its plan
 // request is retried briefly.
-func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, request []byte, prepareTimeout time.Duration, replan bool) (int, error) {
+func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, request []byte, prepareTimeout time.Duration, replan, vrRecovery bool) (int, error) {
 	var plan abdrc.HandoffApprovalMsg
 	planDeadline := time.Now()
 	if replan {
 		planDeadline = planDeadline.Add(30 * time.Second)
 	}
+	planner := 0
 	for {
-		err := handoffPost(ctx, client, endpoints[0]+"/api/v1/handoff/plan", request, &plan)
+		var err error
+		// A governed recovery can proceed with an available weighted quorum.
+		// A missing first endpoint need not prevent reaching that quorum.
+		for i, endpoint := range endpoints {
+			planner = i
+			err = handoffPost(ctx, client, endpoint+"/api/v1/handoff/plan", request, &plan)
+			if err == nil || !vrRecovery || (replan && time.Now().After(planDeadline)) {
+				break
+			}
+		}
 		if err == nil {
 			break
 		}
@@ -529,49 +557,97 @@ func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, r
 	if err != nil {
 		return 0, err
 	}
-	for _, endpoint := range endpoints[1:] {
-		if err = handoffPost(ctx, client, endpoint+"/api/v1/handoff/intent", data, nil); err != nil {
-			return 0, fmt.Errorf("validator %s refused the plan: %w", endpoint, err)
+	var refusals []error
+	endorsers := []string{endpoints[planner]}
+	for i, endpoint := range endpoints {
+		// Preserve each configured endpoint for duplicate-author detection.
+		// Only the selected planning request already registered an intent.
+		if i == planner {
+			continue
 		}
+		// Ordinary handoffs still register every intent before endorsing.
+		if !vrRecovery {
+			if err := handoffPost(ctx, client, endpoint+"/api/v1/handoff/intent", data, nil); err != nil {
+				return 0, fmt.Errorf("validator %s refused the plan: %w", endpoint, err)
+			}
+		}
+		endorsers = append(endorsers, endpoint)
 	}
 	deadline := time.Now().Add(prepareTimeout)
 	var wg sync.WaitGroup
-	results := make(chan error, len(endpoints))
-	for _, endpoint := range endpoints {
+	type endorsementResult struct {
+		receipt consensus.RecoveryEndorsement
+		err     error
+		lapsed  bool
+	}
+	results := make(chan endorsementResult, len(endorsers))
+	for i, endpoint := range endorsers {
 		wg.Add(1)
-		go func(endpoint string) {
+		go func(endpoint string, needsIntent bool, deadline time.Time) {
 			defer wg.Done()
+			// The planner already holds the intent. In VR recovery each other
+			// endpoint accepts the intent and endorses independently, so an
+			// unavailable endpoint cannot consume the healthy roots' Prepare window.
+			if needsIntent {
+				if err := handoffPost(ctx, client, endpoint+"/api/v1/handoff/intent", data, nil); err != nil {
+					results <- endorsementResult{err: fmt.Errorf("validator %s refused the plan: %w", endpoint, err)}
+					return
+				}
+				deadline = time.Now().Add(prepareTimeout)
+			}
 			for {
-				err := handoffPost(ctx, client, endpoint+"/api/v1/handoff/endorse", data, nil)
+				var receipt consensus.RecoveryEndorsement
+				url := endpoint + "/api/v1/handoff/endorse"
+				var out any
+				if vrRecovery {
+					url += "?receipt=1"
+					out = &receipt
+				}
+				err := handoffPost(ctx, client, url, data, out)
 				if err == nil || !strings.Contains(err.Error(), "before the handoff is prepared") || time.Now().After(deadline) {
-					results <- err
+					results <- endorsementResult{receipt: receipt, err: err,
+						lapsed: err != nil && strings.Contains(err.Error(), "the Prepare's freeze has lapsed")}
 					return
 				}
 				select {
 				case <-ctx.Done():
-					results <- ctx.Err()
+					results <- endorsementResult{err: ctx.Err()}
 					return
 				case <-time.After(time.Second):
 				}
 			}
-		}(endpoint)
+		}(endpoint, vrRecovery && i != 0, deadline)
 	}
 	wg.Wait()
 	close(results)
 	accepted, lapsed := 0, false
-	var refusals []error
+	var recovery recoveryEndorsementTally
 	for result := range results {
-		switch {
-		case result == nil:
-			accepted++
-		default:
-			lapsed = lapsed || strings.Contains(result.Error(), "the Prepare's freeze has lapsed")
-			refusals = append(refusals, result)
+		if result.err != nil {
+			lapsed = lapsed || result.lapsed
+			refusals = append(refusals, result.err)
+			continue
 		}
+		if vrRecovery {
+			if err := recovery.add(plan, result.receipt); err != nil {
+				return accepted, err
+			}
+		}
+		accepted++
 	}
-	if accepted < len(endpoints)*2/3+1 {
+	quorum := accepted >= len(endpoints)*2/3+1
+	if vrRecovery {
+		quorum = recovery.votes.Reached(recovery.threshold)
+	}
+	if !quorum {
 		if lapsed {
 			return accepted, fmt.Errorf("%w: %w", ErrHandoffLapsed, errors.Join(refusals...))
+		}
+		if vrRecovery {
+			if recovery.threshold == 0 {
+				return accepted, errors.Join(errors.New("no authenticated recovery endorsements"), errors.Join(refusals...))
+			}
+			return accepted, errors.Join(fmt.Errorf("only %d distinct validators endorsed with %d votes (incumbent quorum %d)", accepted, recovery.votes.Weight(), recovery.threshold), errors.Join(refusals...))
 		}
 		return accepted, fmt.Errorf("only %d/%d validators endorsed: %w", accepted, len(endpoints), errors.Join(refusals...))
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
@@ -751,4 +753,97 @@ func TestUndescribableReceiveIsRecordedNotAFault(t *testing.T) {
 	err := f.net.Send(context.Background(), m, f.a)
 	require.NoError(t, err, "an undescribable send is passed on")
 	require.NotEmpty(t, f.net.Faults(), "and is a fault of the run")
+}
+
+// Both role-specific shims must retain the real network's consumer-facing
+// methods. The underlying owner handles lifecycle and registration. SendMsgs
+// would bypass the fault rules, and the root and partition transports have
+// different protocol-specific capabilities.
+func TestNetworkShimCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		wrapper  any
+		roleOnly []string
+	}{
+		{(*Net)(nil), []string{"SendCertificationResponse"}},
+		{(*ShardGate)(nil), []string{"TakeOrigin", "TrackOrigins", "SetRootConsensusGate"}},
+	} {
+		excluded := map[string]bool{
+			"SendMsgs": true, "SetSendFault": true, "Delivered": true,
+			"RegisterReceiveProtocols": true, "RegisterSendProtocols": true,
+		}
+		for _, name := range tc.roleOnly {
+			excluded[name] = true
+		}
+		real, wrapper := reflect.TypeOf((*network.LibP2PNetwork)(nil)), reflect.TypeOf(tc.wrapper)
+		for i := 0; i < real.NumMethod(); i++ {
+			method := real.Method(i)
+			if excluded[method.Name] {
+				delete(excluded, method.Name)
+				continue
+			}
+			m, ok := wrapper.MethodByName(method.Name)
+			if !ok {
+				t.Errorf("%s does not forward %s", wrapper, method.Name)
+				continue
+			}
+			require.Equal(t, method.Type.IsVariadic(), m.Type.IsVariadic(), method.Name)
+			require.Equal(t, method.Type.NumIn(), m.Type.NumIn(), method.Name)
+			require.Equal(t, method.Type.NumOut(), m.Type.NumOut(), method.Name)
+			for i := 1; i < method.Type.NumIn(); i++ {
+				require.Equal(t, method.Type.In(i), m.Type.In(i), method.Name)
+			}
+			for i := 0; i < method.Type.NumOut(); i++ {
+				require.Equal(t, method.Type.Out(i), m.Type.Out(i), method.Name)
+			}
+		}
+		require.Empty(t, excluded)
+	}
+}
+
+type originInner struct {
+	*fakeInner
+	tracking bool
+	gate     network.RootConsensusGate
+	sender   peer.ID
+	message  any
+}
+
+func (f *originInner) TrackOrigins()                                       { f.tracking = true }
+func (f *originInner) SetRootConsensusGate(gate network.RootConsensusGate) { f.gate = gate }
+func (f *originInner) TakeOrigin(msg any) (peer.ID, uint64, bool) {
+	if !f.tracking || msg != f.message {
+		return "", 0, false
+	}
+	f.message = nil
+	return f.sender, 42, true
+}
+
+type testRootGate struct{}
+
+func (*testRootGate) KnownRoot(peer.ID) bool        { return true }
+func (*testRootGate) EligibleProposer(peer.ID) bool { return true }
+
+func TestRootShimPreservesIngressGateAndMessageOrigin(t *testing.T) {
+	msg := &abdrc.VoteMsg{}
+	inner := &originInner{fakeInner: newFakeInner(), sender: testPeer(t), message: msg}
+	shim := New(inner, Config{})
+	t.Cleanup(shim.Close)
+	gate := &testRootGate{}
+	shim.SetRootConsensusGate(gate)
+	require.Same(t, gate, inner.gate)
+	shim.TrackOrigins()
+	require.True(t, inner.tracking)
+	inner.in <- msg
+	select {
+	case received := <-shim.ReceivedChannel():
+		require.Same(t, msg, received)
+		from, size, ok := shim.TakeOrigin(received)
+		require.True(t, ok)
+		require.Equal(t, inner.sender, from)
+		require.EqualValues(t, 42, size)
+		_, _, ok = shim.TakeOrigin(received)
+		require.False(t, ok, "the origin is consumed once")
+	case <-time.After(time.Second):
+		t.Fatal("shim did not deliver the message")
+	}
 }
