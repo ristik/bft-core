@@ -12,7 +12,7 @@ import (
 )
 
 func TestRootSigningStoreResumesPendingMigration(t *testing.T) {
-	for _, stage := range []string{"before copy", "after copy"} {
+	for _, stage := range []string{"before create", "empty installed file", "partial installed file", "initialized installed file", "empty temp", "partial temp", "initialized temp", "copied temp", "after copy"} {
 		t.Run(stage, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "root.db")
 			db, err := NewBoltStorage(path)
@@ -22,12 +22,28 @@ func TestRootSigningStoreResumesPendingMigration(t *testing.T) {
 			require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 8, statement, message, 7, 8)))
 			marker := append([]byte{signingMigrationPending}, bytes.Repeat([]byte{9}, 32)...)
 			require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return setSigningMigration(tx, marker) }))
-			if stage == "after copy" {
-				signing, err := bbolt.Open(signingPath(path), 0600, nil)
+			// These are the on-disk interruptions of first-use creation:
+			// before metadata, partial metadata, an initialized Bolt, a
+			// committed copy awaiting rename, and the final installed copy
+			// awaiting the source's binding-done commit.
+			sidecar := signingPath(path)
+			if stage == "empty temp" || stage == "partial temp" || stage == "initialized temp" || stage == "copied temp" {
+				sidecar += ".init"
+			}
+			switch stage {
+			case "empty installed file", "empty temp":
+				require.NoError(t, os.WriteFile(sidecar, nil, 0600))
+			case "partial installed file", "partial temp":
+				// Creation can stop with only part of the first metapage.
+				require.NoError(t, os.WriteFile(sidecar, bytes.Repeat([]byte{0}, 80), 0600))
+			case "initialized installed file", "initialized temp", "copied temp", "after copy":
+				signing, err := bbolt.Open(sidecar, 0600, nil)
 				require.NoError(t, err)
-				require.NoError(t, db.db.View(func(src *bbolt.Tx) error {
-					return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
-				}))
+				if stage == "after copy" || stage == "copied temp" {
+					require.NoError(t, db.db.View(func(src *bbolt.Tx) error {
+						return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
+					}))
+				}
 				require.NoError(t, signing.Close())
 			}
 			require.NoError(t, db.Close())
@@ -40,6 +56,8 @@ func TestRootSigningStoreResumesPendingMigration(t *testing.T) {
 			require.Equal(t, statement, got)
 			require.Equal(t, message, recorded)
 			require.EqualValues(t, 8, mustRound(t, restored.GetHighestVotedRound))
+			_, err = os.Stat(signingPath(path) + ".init")
+			require.ErrorIs(t, err, os.ErrNotExist)
 			require.NoError(t, restored.db.View(func(tx *bbolt.Tx) error {
 				require.Equal(t, signingMigrationDone, tx.Bucket(bucketMetadata).Get(keySigningStore)[0])
 				return nil
