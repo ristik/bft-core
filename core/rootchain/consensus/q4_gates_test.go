@@ -63,6 +63,12 @@ var q4LookupSites = []q4Site{
 		Prerequisite: "A read-only diagnostic uses the operator's committed snapshot. Each missed round lies on a parent-linked edge of at most 2^20 rounds between cuts of the same network and epoch or from that epoch's start anchor. " +
 			"The selector uses that epoch's start and committee. Terminal suffixes are excluded from attribution. Unavailable history leaves the leader unknown. No vote or proposal uses the result.",
 		Evidence: []string{"TestValidatorProgressReadsRootCutAfterTimeout", "TestValidatorProgressClassifiesRootHandoffsAndRecovery", "TestEpochReputationARingOfAnotherEpochIsNotHistory"}},
+	{File: "core/rootchain/consensus/leader_policy.go", Func: "QualityLeader", Arg: "round", Source: "snapshot",
+		Prerequisite: "Quality execution uses the authenticated epoch committee and the exact ordinary proposal parent or the verified recovery branch; the second lookup is only for the last missed round inside the 4n+4 gap bound. The weighted table lookup is constant in the round distance.",
+		Evidence:     []string{"TestQualityRootExecutionForkAndRestart", "TestQualityScheduleUsesExistingBranchSelector", "TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked"}},
+	{File: "core/rootchain/consensus/leader_policy.go", Func: "QualityLeader/GetLeaderForRoundOnHead", Arg: "round", Source: "snapshot",
+		Prerequisite: "The same admitted ordinary branch and bounded last missed round select over the verified parent's retained native scheduler ring before eviction. Cutoffs outside its coverage are refused; recovery slots use the existing selector.",
+		Evidence:     []string{"TestQualityRootExecutionForkAndRestart", "TestQualityScheduleUsesExistingBranchSelector", "TestEpochReputationARingOfAnotherEpochIsNotHistory"}},
 }
 
 func q4ParseCalls(t *testing.T, path string) (out []q4Site) {
@@ -76,11 +82,19 @@ func q4ParseCalls(t *testing.T, path string) (out []q4Site) {
 			continue
 		}
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok && len(c.Args) == 1 {
-				if s, ok := c.Fun.(*ast.SelectorExpr); ok && (s.Sel.Name == "GetLeaderForRound" || s.Sel.Name == "leaderAfter") {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if s, ok := c.Fun.(*ast.SelectorExpr); ok {
+					name := fd.Name.Name
+					switch {
+					case len(c.Args) == 1 && (s.Sel.Name == "GetLeaderForRound" || s.Sel.Name == "leaderAfter"):
+					case len(c.Args) == 2 && s.Sel.Name == "GetLeaderForRoundOnHead":
+						name += "/" + s.Sel.Name
+					default:
+						return true
+					}
 					var b strings.Builder
 					require.NoError(t, printer.Fprint(&b, fset, c.Args[0]))
-					out = append(out, q4Site{Func: fd.Name.Name, Arg: b.String()})
+					out = append(out, q4Site{Func: name, Arg: b.String()})
 				}
 			}
 			return true
@@ -114,7 +128,7 @@ func TestQ4LookupCallSites(t *testing.T) {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(string(raw), "GetLeaderForRound(") {
+		if err != nil || (!strings.Contains(string(raw), "GetLeaderForRound(") && !strings.Contains(string(raw), "GetLeaderForRoundOnHead(")) {
 			return err
 		}
 		for _, s := range q4ParseCalls(t, path) {
