@@ -235,7 +235,8 @@ func (o *utbWorldOptions) useScheme(scheme uint64) {
 	}
 }
 
-// utbRecoveryRun is root-reputation-v2 with every member active: its weighted rotation, and its recovery runs of four rounds of one member.
+// utbRecoveryRun isolates the four unconditional recovery rounds. The surrounding
+// rounds use the fixture's fixed rotation so the same messages reach the run.
 type utbRecoveryRun struct {
 	Leader
 	runs *leader.EpochReputation
