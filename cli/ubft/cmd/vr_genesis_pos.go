@@ -422,7 +422,11 @@ func vrPosElectionExpected(in vrGenesisInput, d vrDeploymentFile, network []byte
 	e.set(vrword.U64(vrElectionReaderSlot), vrword.AddrWord(reader))
 	e.set(vrword.U64(vrElectionHookCallerSlot), vrword.AddrWord(vrGenesisAddress(7)))
 	e.set(vrword.U64(vrElectionRegistrySlot), vrword.AddrWord(common.Address(vrschema.ValidatorRegistry)))
-	e.set(vrword.U64(vrElectionIndexLenSlot), vrword.U64(uint64(len(in.Identities))))
+	// Current deployments delegate the offer index to the registry.
+	// Only the pre-quality stack populated ElectionPolicy's own live index.
+	if d.Views == "" {
+		e.set(vrword.U64(vrElectionIndexLenSlot), vrword.U64(uint64(len(in.Identities))))
+	}
 	for i, id := range in.Identities {
 		sid := uint64(i + 1)
 		rootKey, err1 := vrHex("rootKey", id.RootKey, 33)
@@ -442,6 +446,9 @@ func vrPosElectionExpected(in vrGenesisInput, d vrDeploymentFile, network []byte
 			wb(vrschema.Keccak(rootKey)), wb(evmNode), wb(vrschema.Keccak(evmKey)), wb(vrword.AddrWord(payee))))
 		e.set(vrschema.SlotAdd(base, 7), vrschema.Keccak(rootKey))
 		e.set(vrschema.SlotAdd(base, 8), vrschema.Keccak(evmKey))
+		if d.Views != "" {
+			continue
+		}
 		// the live index: entry i is identity i+1 (four uint64 to a word), and the reverse position is 1-based
 		entry := vrschema.SlotAdd(vrschema.Keccak(wb(vrword.U64(vrElectionIndexLenSlot))), uint64(i)/4)
 		cur := e[entry]
