@@ -1368,6 +1368,15 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				if raw, err := journalStore.QualityPair(key); err == nil && verify(raw) == nil {
 					return raw, nil
 				}
+				// Archive recovery can hold a verified native pair whose
+				// journal preimage is missing. Restore it durably before
+				// handing it to the Engine adapter, just like a peer fetch.
+				if raw := tr.QualityPair; len(raw) != 0 && verify(raw) == nil {
+					if err := journalStore.RememberQualityPair(ctx, journalCtx, uc, tr, raw); err != nil {
+						return nil, err
+					}
+					return journalStore.QualityPair(key)
+				}
 				raw, err := fetcher.Fetch(ctx, key, peer.Network().Peers(), verify)
 				if err != nil {
 					return nil, err
@@ -1375,7 +1384,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				if err := journalStore.RememberQualityPair(ctx, journalCtx, uc, tr, raw); err != nil {
 					return nil, err
 				}
-				return raw, nil
+				return journalStore.QualityPair(key)
 			}
 			verifierContext.QualityLookup = qualityLookup
 			peer.RegisterProtocolHandler(network.ProtocolQualityPair, network.NewQualityPairServer(func(key network.QualityPairKey) bool {

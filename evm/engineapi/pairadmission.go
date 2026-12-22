@@ -134,16 +134,8 @@ func (c *EthClient) header(ctx context.Context, tag string) (pairHeader, error) 
 }
 
 type pairCompanionLookup struct {
-	Status    string `json:"status"`
-	Companion struct {
-		RootInput   string   `json:"rootInput"`
-		PairBinding string   `json:"pairBinding"`
-		Witnesses   []string `json:"witnesses"`
-		// B1Update and Records are the canonical B1 update and root-record import companion the root input commits to (fresh B1 profile); a
-		// historical companion has neither.
-		B1Update string `json:"b1Update"`
-		Records  string `json:"records"`
-	} `json:"companion"`
+	Status    string        `json:"status"`
+	Companion SealCompanion `json:"companion"`
 }
 
 // ErrPairCompanion is returned when the execution client holds no companion for a block.
@@ -167,30 +159,13 @@ func (c *EthClient) retainedBuild(ctx context.Context, hash string) (retainedBui
 	if l.Status != "found" {
 		return retainedBuild{}, fmt.Errorf("%w: %s (%s)", ErrPairCompanion, hash, l.Status)
 	}
-	var r retainedBuild
-	var err error
-	if r.RootInput, err = hexBytes(l.Companion.RootInput, -1); err != nil {
-		return retainedBuild{}, err
-	}
-	if r.Binding, err = hexBytes(l.Companion.PairBinding, -1); err != nil {
-		return retainedBuild{}, err
-	}
-	if l.Companion.B1Update != "" {
-		if r.B1Update, err = hexBytes(l.Companion.B1Update, -1); err != nil {
-			return retainedBuild{}, err
-		}
-	}
-	if l.Companion.Records != "" {
-		if r.Records, err = hexBytes(l.Companion.Records, -1); err != nil {
-			return retainedBuild{}, err
-		}
-	}
-	return r, nil
+	return retainedBuild{RootInput: l.Companion.RootInput, Binding: l.Companion.Pair, B1Update: l.Companion.B1Update, Records: l.Companion.RootRecords}, nil
 }
 
 // storedCompanionRecord is everything the client retains under a block's exact hash.
 type storedCompanionRecord struct {
 	RootInput, Binding, B1Update, Records []byte
+	QualityProof                          data
 	Witnesses                             []data
 }
 
@@ -205,31 +180,8 @@ func (c *EthClient) storedCompanion(ctx context.Context, hash string) (storedCom
 	if l.Status != "found" {
 		return out, fmt.Errorf("%w: %s (%s)", ErrPairCompanion, hash, l.Status)
 	}
-	var err error
-	if out.RootInput, err = hexBytes(l.Companion.RootInput, -1); err != nil {
-		return out, err
-	}
-	if out.Binding, err = hexBytes(l.Companion.PairBinding, -1); err != nil {
-		return out, err
-	}
-	if l.Companion.B1Update != "" {
-		if out.B1Update, err = hexBytes(l.Companion.B1Update, -1); err != nil {
-			return out, err
-		}
-	}
-	if l.Companion.Records != "" {
-		if out.Records, err = hexBytes(l.Companion.Records, -1); err != nil {
-			return out, err
-		}
-	}
-	for _, w := range l.Companion.Witnesses {
-		raw, err := hexBytes(w, -1)
-		if err != nil {
-			return out, err
-		}
-		out.Witnesses = append(out.Witnesses, data(raw))
-	}
-	return out, nil
+	return storedCompanionRecord{RootInput: l.Companion.RootInput, Binding: l.Companion.Pair, B1Update: l.Companion.B1Update,
+		Records: l.Companion.RootRecords, QualityProof: l.Companion.QualityProof, Witnesses: l.Companion.Witnesses}, nil
 }
 
 func (c *EthClient) companionWithWitnesses(ctx context.Context, hash string) (rootInput, binding []byte, witnesses []data, err error) {
@@ -240,20 +192,7 @@ func (c *EthClient) companionWithWitnesses(ctx context.Context, hash string) (ro
 	if l.Status != "found" {
 		return nil, nil, nil, fmt.Errorf("%w: %s (%s)", ErrPairCompanion, hash, l.Status)
 	}
-	if rootInput, err = hexBytes(l.Companion.RootInput, -1); err != nil {
-		return nil, nil, nil, err
-	}
-	if binding, err = hexBytes(l.Companion.PairBinding, -1); err != nil {
-		return nil, nil, nil, err
-	}
-	for _, w := range l.Companion.Witnesses {
-		raw, err := hexBytes(w, -1)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		witnesses = append(witnesses, data(raw))
-	}
-	return rootInput, binding, witnesses, nil
+	return l.Companion.RootInput, l.Companion.Pair, l.Companion.Witnesses, nil
 }
 
 func (c *EthClient) headerByHash(ctx context.Context, hash string) (pairHeader, error) {
@@ -355,11 +294,11 @@ func (a *Adapter) readmitRoundParent(ctx context.Context, parent shardnode.Block
 }
 
 func (a *Adapter) admitHead(ctx context.Context, head pairHeader, number uint64) error {
-	rootInput, _, witnesses, err := a.eth.companionWithWitnesses(ctx, head.Hash)
+	stored, err := a.eth.storedCompanion(ctx, head.Hash)
 	if err != nil {
 		return err
 	}
-	uc, tr, err := decodeSealCompanionWitnesses(witnesses)
+	uc, tr, err := decodeSealCompanionWitnesses(stored.Witnesses)
 	if err != nil {
 		return err
 	}
@@ -385,8 +324,14 @@ func (a *Adapter) admitHead(ctx context.Context, head pairHeader, number uint64)
 	if err != nil {
 		return fmt.Errorf("engineapi: re-deriving the head's root input: %w", err)
 	}
-	if !bytes.Equal(derived.Encoded, rootInput) {
+	if !bytes.Equal(derived.Encoded, stored.RootInput) {
 		return fmt.Errorf("%w: block %d", ErrAdmissionInput, number)
+	}
+	if err := checkQualityProof(stored.QualityProof, derived.Observation.TechnicalRecord().QualityPair); err != nil {
+		return err
+	}
+	if a.verifier.QualityVerifier != nil && (!bytes.Equal(stored.B1Update, derived.B1Update) || !bytes.Equal(stored.Records, derived.RecordsImport)) {
+		return fmt.Errorf("%w: stored companion data for block %d", ErrAdmissionInput, number)
 	}
 	return a.AdmitRecoveredHead(ctx, derived, [32]byte(parentHash), number-1, [32]byte(headHash))
 }
