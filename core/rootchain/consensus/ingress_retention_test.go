@@ -81,6 +81,46 @@ func (f *retentionFixture) sends() []*abdrc.IrChangeReqMsg {
 	return append([]*abdrc.IrChangeReqMsg(nil), f.sent...)
 }
 
+func TestRetainedRequestNeedsVerifiedProofWhileApplicationIsPending(t *testing.T) {
+	k := newCustodyKey(t, nil)
+	permitCheckpointVoting(t, k.binding.Generation)
+	tb, err := k.x.trustBaseStore.GetByEpoch(3)
+	require.NoError(t, err)
+	g := &votingGate{journal: k.j, binding: k.binding, trust: k.x.trustBaseStore,
+		installed: func() uint64 { return 3 }, committed: func() (uint64, uint64) { return 3, 10 },
+		duties: dutiesFunc(func(uint64, uint64) error { return pendingApplication{storage.DutyRange{From: 1, To: 2}} })}
+	gate := &scriptedGate{}
+	cm := newRetentionFixture(t).cm
+	cm.id, cm.leaderSelector = k.x.id, unknownLeader{}
+	cm.trustBase.Store(tb)
+	cm.safety = &SafetyModule{voting: g, signer: g.signer(requireApplied), gate: gate}
+	shard := newFixture(t)
+	view := viewOf(t, shard.infos, viewOpts{})
+	for _, proof := range []*drctypes.IRChangeReq{shard.proof(t, view, 1), shard.notPossible(t, view)} {
+		t.Run(proof.CertReason.String(), func(t *testing.T) {
+			cm.SetViewResolver(failingResolver{ErrRequestStateUnavailable})
+			require.ErrorIs(t, cm.retainRequest(t.Context(), proof), ErrCheckpointVotingClosed)
+			cm.SetViewResolver(&fixedResolver{view: view})
+			incomplete := *proof
+			incomplete.Requests = proof.Requests[:1]
+			require.ErrorIs(t, cm.retainRequest(t.Context(), &incomplete), drctypes.ErrInvalidRequest)
+			gate.refuse(3, errNotAdmitted)
+			require.ErrorIs(t, cm.retainRequest(t.Context(), proof), errNotAdmitted)
+			require.Empty(t, cm.retained)
+			gate.refuse(3, nil)
+			require.NoError(t, cm.retainRequest(t.Context(), proof))
+			key := types.PartitionShardID{PartitionID: proof.Partition, ShardID: proof.Shard.Key()}
+			require.Contains(t, cm.retained, key)
+			require.NoError(t, cm.retained[key].msg.Verify(tb))
+			// Even a journal hit for the same bytes needs the verifier's verdict.
+			delete(cm.retained, key)
+			msg := &abdrc.IrChangeReqMsg{Author: k.id, IrChangeReq: proof}
+			require.ErrorIs(t, cm.safety.Sign(3, msg), ErrCheckpointVotingClosed)
+			require.Empty(t, msg.Signature)
+		})
+	}
+}
+
 // A lost forward needs no shard retry: the same signed request goes out once per round, byte for byte, whatever else happens to it.
 func TestRetainedRequestIsSentOncePerRoundUnchanged(t *testing.T) {
 	f := newRetentionFixture(t)
