@@ -133,6 +133,7 @@ type vrInputPos struct {
 	AssignmentID   string `json:"assignmentId"`
 	RewardFunding  string `json:"rewardFunding"`
 	RewardRate     string `json:"rewardRate"`
+	GenesisUCTime  uint64 `json:"genesisUcTime"`
 	CadenceRounds  uint64 `json:"cadenceRounds"`
 	CadenceSeconds uint64 `json:"cadenceSeconds"`
 	ReportProfile  string `json:"reportProfile,omitempty"`
@@ -386,6 +387,11 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		Continuity: vrInputContinuity{MaxM: policy.MaxM, DistNum: policy.MaxDistNum, DistDen: policy.MaxDistDen}, IdentityCount: len(bindings)}
 	if in.pos != nil {
 		pos := *in.pos
+		// Replanning independently derives the start from the profile, never from input.json.
+		pos.GenesisUCTime = in.profile.GenesisUCTime
+		if pos.GenesisUCTime == 0 {
+			return out, nil, fmt.Errorf("%w: zero genesis UC time for PoS", ErrVRGenesis)
+		}
 		if err := vrCheckPos(&pos, in.tb); err != nil {
 			return out, nil, err
 		}
