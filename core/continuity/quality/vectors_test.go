@@ -89,6 +89,7 @@ func loadCorpus(t *testing.T) []vector {
 		return b
 	}
 	source, vectors, manifest := read("cases.json"), read("vectors.json"), read("manifest.json")
+	require.Equal(t, "0x2d787cddd322477e470e2f7bb8f0431f47e8e2bcf6152e56cac9882ac8960b63", hashString(manifest))
 	var m struct{ Schema, Paper, ModelCommit, SourceSha256, VectorsSha256, Count string }
 	require.NoError(t, json.Unmarshal(manifest, &m))
 	require.Equal(t, "validator-quality/1", m.Schema)
