@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
@@ -403,6 +404,16 @@ func TestB1ProfileCommand_PinsFreshPosGenerationTime(t *testing.T) {
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, got.GenesisUCTime, start)
 			require.LessOrEqual(t, got.GenesisUCTime, types.NewTimestamp())
+			anchor := got.GenesisUCTime
+			require.EqualError(t, checkGenesisClock(anchor, anchor-3600, false),
+				fmt.Sprintf("certified genesis start %d is more than 30s ahead of node time %d (Unix seconds): check the genesis generator clock and this node's clock", anchor, anchor-3600))
+			require.Error(t, checkGenesisClock(anchor, anchor-31, false))
+			require.NoError(t, checkGenesisClock(anchor, anchor-30, false))
+			require.NoError(t, checkGenesisClock(anchor, anchor-3600, true))
+			require.NoError(t, checkGenesisClock(anchor, anchor, false))
+			first, err := rootrecords.BuildImport(nil, rootrecords.Cursor{Progress: 12, UCTime: anchor}, rootrecords.Registry{UCTime: anchor})
+			require.NoError(t, err)
+			require.Empty(t, first.Entries)
 		})
 	}
 }

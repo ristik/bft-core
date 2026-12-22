@@ -80,6 +80,16 @@ const lucStoreFileName = "shard-node-luc.json"
 // handoff; a later anchor leaves the earlier epochs' trust, assignment transitions and shard configurations uninstalled.
 var ErrRestoreTrustAnchorEpoch = errors.New("restore trust anchor is not the genesis root epoch")
 
+// A future lower bound on the first records import can leave a fresh shard
+// waiting silently. Once there is a certified head, the parent registry supplies
+// that bound and restarting must not depend on the genesis generator's clock.
+func checkGenesisClock(start, now uint64, certified bool) error {
+	if !certified && start > now && start-now > uint64(consensus.MaxClockSkew/time.Second) {
+		return fmt.Errorf("certified genesis start %d is more than %s ahead of node time %d (Unix seconds): check the genesis generator clock and this node's clock", start, consensus.MaxClockSkew, now)
+	}
+	return nil
+}
+
 // requireRestoreTrustAnchor refuses a restore whose CLI trust base is not at the genesis root epoch. It reads only the checked origin and
 // the trust epoch, so it can run before anything is constructed or written. Ordinary runs are not restricted: a later trust base remains
 // valid for a node that has its own history. A restore without a checked origin is refused later by the journal requirements.
@@ -943,6 +953,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		if flags.B1Profile != "" {
 			if b1Profile, b1History, err = loadB1Deployment(flags.B1Profile, trustBases[0], shardConf); err != nil {
 				return err
+			}
+			if flags.ExecutionJournal == "" {
+				if err := checkGenesisClock(b1Profile.GenesisUCTime, types.NewTimestamp(), false); err != nil {
+					return err
+				}
 			}
 			origin, bootstrap, err = loadB1GenesisOrigin(shardConf, b1Profile, b1History, flags.GenesisFile, flags.ExpectedOriginIdentity)
 		} else {
@@ -1954,6 +1969,10 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		progress, _, loadErr := journalStore.Load(ctx, journalCtx)
 		if loadErr != nil {
 			return fmt.Errorf("loading execution progress: %w", loadErr)
+		}
+		_, certified := progress.Head()
+		if err := checkGenesisClock(b1Profile.GenesisUCTime, types.NewTimestamp(), certified); err != nil {
+			return err
 		}
 		if observed, ok := progress.Observed(); ok {
 			node.MarkJournalRestored(observed.Certificate().GetRoundNumber())
