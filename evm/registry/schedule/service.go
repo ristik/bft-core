@@ -536,7 +536,7 @@ func newIntentState(c Committed) (*intentState, error) {
 	if len(ids) == 0 {
 		return nil, errors.New("no incumbents")
 	}
-	st := &intentState{d: c.Derived, standing: cand.Version == assignment.StandingCandidateVersion, digest: c.Derived.Digest, order: vrhandoff.AssemblerOrder(c.Derived.Digest, ids), incumbents: c.Incumbents,
+	st := &intentState{d: c.Derived, standing: cand.IsStanding(), digest: c.Derived.Digest, order: vrhandoff.AssemblerOrder(c.Derived.Digest, ids), incumbents: c.Incumbents,
 		successors: cand.Identities, byRoot: map[string]assignment.Identity{}, byEVM: map[string]assignment.Identity{}, trustBase: tb,
 		pops: map[string]vrhandoff.PoPOffer{}, popRefused: map[string]int{}, views: map[uint64]*viewState{}, assembled: map[uint64]bool{},
 		relayed: map[string]bool{}}

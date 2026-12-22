@@ -710,6 +710,10 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 	if err != nil {
 		return errors.Join(ErrVRUnavailable, err)
 	}
+	profile, err := assignment.QualityProfile(installed)
+	if err != nil || !cand.MatchesProfile(body.Config.StandingConsent(), profile) {
+		return fmt.Errorf("%w: candidate codec disagrees with the pinned profile", rootregistry.ErrH3)
+	}
 	vc := vrH3Context(x.ShardState.Control.Network, attempt, predecessor, body, installed, authority.CurrentRoot())
 	return rootregistry.VerifyCandidateRules(cand, vc, lctx)
 }
