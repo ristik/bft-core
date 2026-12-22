@@ -122,8 +122,13 @@ func (e *EpochReputation) SilentRecoveryOwner(round uint64) bool {
 		s.Members != uint64(len(e.members)) || !bytes.Equal(s.Genesis, e.genesis) {
 		return false
 	}
+	// Recheck on every round, including collection. When commits stall,
+	// give a returning owner the full wait even while the cutoff is covered.
+	const maxCommitAge = 8
+	if head.Round >= round || round-head.Round > maxCommitAge {
+		return false
+	}
 	// Select validates the ring and both bounds of the covered prefix.
-	// Once commits stop, recovery must work even with no recent history.
 	if _, err := s.Select(round-e.lag, head.Round, false); err != nil {
 		return false
 	}

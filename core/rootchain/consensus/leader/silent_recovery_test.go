@@ -31,8 +31,19 @@ func TestSilentRecoveryOwner(t *testing.T) {
 	// A covered checkpoint with 31 sampled QCs plus empty markers is short.
 	head = history(run-3, 2*n-1)
 	require.False(t, e.SilentRecoveryOwner(run))
+	// Age is measured in the current round, including the collection round.
+	// A five-round gap starting at age four fits exactly. One round older
+	// at entry restores the full timeout in the last slot of the same run.
+	for r := run - 1; r <= run+3; r++ {
+		head = history(r-8, 2*n)
+		require.True(t, e.SilentRecoveryOwner(r), r)
+		head = history(r-9, 2*n)
+		require.False(t, e.SilentRecoveryOwner(r), r)
+	}
+	head = history(run-6, 2*n)
+	require.True(t, e.SilentRecoveryOwner(run+2))
+	require.False(t, e.SilentRecoveryOwner(run+3))
 	head = history(run-e.lag, 2*n)
-	require.True(t, e.SilentRecoveryOwner(run))
 	require.False(t, e.SilentRecoveryOwner(run+1), "the cutoff has overtaken the last commit")
 	require.False(t, e.SilentRecoveryOwner(run+RecoverySpacing*n), "no help from stale history even a rotation later")
 	owner, err := e.GetLeaderForRound(run + 1)
@@ -69,24 +80,32 @@ func TestSilentRecoveryOwner(t *testing.T) {
 }
 
 func TestSilentRecoveryOwnersReturnTogether(t *testing.T) {
-	const n, start = 16, 100
-	var head LeaderHead
-	e := erSelector(t, erNodes(t, slices.Repeat([]uint64{1}, n)...), start, 11, &head)
-	for index := 11; index < n; index++ {
-		r := start + e.lag + uint64(index+1)*RecoverySpacing - RecoveryRun
-		ring := erRing(t, n, start)
-		var err error
-		for at := r - 36; at <= r-4; at++ {
-			ring, err = ring.Next(at, []byte{0xff, 0x07})
+	const start = 100
+	for _, tc := range []struct {
+		n, quorum     int
+		before, after []byte
+	}{
+		{10, 7, []byte{0x7f, 0}, []byte{0xf8, 3}},
+		{16, 11, []byte{0xff, 7}, []byte{0xe0, 0xff}},
+	} {
+		var head LeaderHead
+		e := erSelector(t, erNodes(t, slices.Repeat([]uint64{1}, tc.n)...), start, uint64(tc.quorum), &head)
+		for index := tc.quorum; index < tc.n; index++ {
+			r := start + e.lag + uint64(index+1)*RecoverySpacing - RecoveryRun
+			ring := erRing(t, uint64(tc.n), start)
+			var err error
+			for at := r - uint64(2*tc.n) - 3; at <= r-4; at++ {
+				ring, err = ring.Next(at, tc.before)
+				require.NoError(t, err)
+			}
+			head = LeaderHead{Round: r - 4, State: ring}
+			require.True(t, e.SilentRecoveryOwner(r-1))
+			// The next QC includes all returners as an equal number leave.
+			head.State, err = ring.Next(r-3, tc.after)
 			require.NoError(t, err)
+			head.Round = r - 3
+			require.False(t, e.SilentRecoveryOwner(r-1))
+			require.False(t, e.SilentRecoveryOwner(r))
 		}
-		head = LeaderHead{Round: r - 4, State: ring}
-		require.True(t, e.SilentRecoveryOwner(r-1))
-		// The next QC includes all five returners, with five different voters away.
-		head.State, err = ring.Next(r-3, []byte{0xe0, 0xff})
-		require.NoError(t, err)
-		head.Round = r - 3
-		require.False(t, e.SilentRecoveryOwner(r-1))
-		require.False(t, e.SilentRecoveryOwner(r))
 	}
 }
