@@ -174,7 +174,7 @@ func newQualityContext(profile quality.Profile, root QualityRoot, orch Orchestra
 	return ctx, nil
 }
 
-func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, orchestration Orchestration, bootstrap bool, leaders LeaderInputs) (*qualityStep, error) {
+func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, orchestration Orchestration, bootstrap, preview bool, leaders LeaderInputs) (*qualityStep, error) {
 	key, p, err := qualityConfig(configs)
 	if err != nil {
 		return nil, err
@@ -287,6 +287,9 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 	leader, err := inputs.QualityLeader(root, ring, block.Round)
 	if err != nil {
 		return nil, err
+	}
+	if !preview && block.Author != leader {
+		return nil, fmt.Errorf("%w: ordinary child has a different scheduled leader", ErrLeaderInputs)
 	}
 	event := quality.OrdinaryChild{ParentRound: base, ChildRound: block.Round, ParentEpoch: block.Epoch, ChildEpoch: block.Epoch, ParentOrdinary: !reset, Leader: step.rootIDs[leader]}
 	if gap := block.Round - base - 1; gap > 0 && gap <= uint64(4*a.Size()+4) {

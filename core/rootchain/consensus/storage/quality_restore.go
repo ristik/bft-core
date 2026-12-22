@@ -268,7 +268,7 @@ func replayQualityChild(parent, child *ExecutedBlock, orch Orchestration, inputs
 	}
 	copyShard := *actual
 	next.States[key] = &copyShard
-	step, err := startQuality(parent, child.BlockData, &next, configs, orch, isEpochAnchorRoot(parent), inputs)
+	step, err := startQuality(parent, child.BlockData, &next, configs, orch, isEpochAnchorRoot(parent), false, inputs)
 	if err != nil {
 		return err
 	}

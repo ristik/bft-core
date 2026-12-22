@@ -8,7 +8,7 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// Only immutable cut history lives exclusively in the durable store after a
+// Immutable cut and authorization history lives exclusively in the durable store after a
 // projection. The event head, source identity and backfill cursor are mutable
 // metadata and continue to be replicated with the recovery boundary.
 var cutHistoryPrefixes = [][]byte{keyCut, cutControlPrefix, cutVotePrefix, cutEventPrefix, cutIndexedPrefix, qualityPairPrefix}

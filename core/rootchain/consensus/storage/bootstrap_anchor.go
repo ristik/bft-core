@@ -457,8 +457,9 @@ func installCommittedAssignmentFrom(db PersistentStore, orchestration Orchestrat
 	return InstallDerived(orchestration, confs, provenance)
 }
 
-// rootOnlySuccessor is the rule for an H with no retained candidate: it must commit the frozen shard's own technical record. An H that
-// commits another one names an assignment whose candidate this root does not hold.
+// rootOnlySuccessor is the rule for an H with no retained candidate: it must
+// commit the frozen shard's round, recertified with empty quality where
+// governed. Any other commitment requires a retained assignment.
 func rootOnlySuccessor(si *ShardInfo, record handoffstate.OrderedHandoffRecord) error {
 	if si == nil {
 		return ErrAssignmentHistory

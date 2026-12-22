@@ -127,11 +127,12 @@ func (t trustLeaderInputs) QualityRoot(epoch uint64) (storage.QualityRoot, error
 	if err != nil {
 		return storage.QualityRoot{}, err
 	}
+	if trust == nil {
+		return storage.QualityRoot{}, ErrLeaderPolicy
+	}
 	return storage.QualityRoot{Policy: policy, Members: trust.RootNodes, Quorum: trust.QuorumThreshold}, nil
 }
 
-// QualityLeader uses the existing scheduling algorithms over the executing
-// branch's retained history, before that branch evicts any records.
 type qualityScheduleCache struct {
 	mu           sync.Mutex
 	epoch, start uint64
@@ -141,6 +142,8 @@ type qualityScheduleCache struct {
 	reputation   *leader.EpochReputation
 }
 
+// QualityLeader uses the existing schedule over the executing branch before
+// the child evicts its parent's retained records.
 func (t trustLeaderInputs) QualityLeader(root storage.QualityRoot, ring *rctypes.LeaderState, round uint64) (string, error) {
 	cache := t.quality
 	if cache == nil {
@@ -148,23 +151,26 @@ func (t trustLeaderInputs) QualityLeader(root storage.QualityRoot, ring *rctypes
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if len(ring.Genesis) != 32 {
-		return "", rctypes.ErrLeaderState
+	if err := ring.Valid(); err != nil {
+		return "", err
 	}
 	genesis := [32]byte(ring.Genesis)
 	if cache.epoch != ring.Epoch || cache.start != ring.Start || cache.genesis != genesis || cache.policy != root.Policy {
 		var err error
+		var weighted *leader.Weighted
+		var reputation *leader.EpochReputation
 		switch root.Policy {
 		case trustbase.LeaderPolicyWeightedV1:
-			cache.weighted, err = leader.NewWeighted(ring.Start, root.Members)
+			weighted, err = leader.NewWeighted(ring.Start, root.Members)
 		case trustbase.LeaderPolicyReputationV1:
-			cache.reputation, err = leader.NewEpochReputation(ring.Genesis, ring.Epoch, ring.Start, root.Quorum, root.Members, func() (leader.LeaderHead, error) { return leader.LeaderHead{}, rctypes.ErrHistoryUnavailable })
+			reputation, err = leader.NewEpochReputation(ring.Genesis, ring.Epoch, ring.Start, root.Quorum, root.Members, func() (leader.LeaderHead, error) { return leader.LeaderHead{}, rctypes.ErrHistoryUnavailable })
 		default:
 			return "", ErrLeaderPolicy
 		}
 		if err != nil {
 			return "", err
 		}
+		cache.weighted, cache.reputation = weighted, reputation
 		cache.epoch, cache.start, cache.genesis, cache.policy = ring.Epoch, ring.Start, genesis, root.Policy
 	}
 	if root.Policy == trustbase.LeaderPolicyWeightedV1 {

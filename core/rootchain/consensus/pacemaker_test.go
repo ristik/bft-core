@@ -736,3 +736,21 @@ func Test_paceMakerStatus_String(t *testing.T) {
 		}
 	}
 }
+
+func TestQualityLateAlternateVoteRetainsCompletedQuorum(t *testing.T) {
+	pm, err := NewPacemaker(8*time.Second, 10*time.Second, observability.Default(t))
+	require.NoError(t, err)
+	defer pm.Stop()
+	pm.Reset(context.Background(), 5, nil, nil)
+	quorum := NewDummyQuorum(3, 0)
+	for _, id := range []string{"node1", "node2", "node3"} {
+		_, _, err = pm.RegisterVote(NewDummyVote(t, id, 6, []byte{2, 2, 2, 2}), quorum)
+		require.NoError(t, err)
+	}
+	qc, mature, err := pm.RegisterVote(NewDummyVote(t, "node4", 6, []byte{3, 3, 3, 3}), quorum)
+	require.NoError(t, err)
+	require.False(t, mature)
+	require.NotNil(t, qc)
+	require.Len(t, qc.Signatures, 3)
+	require.NotContains(t, qc.Signatures, "node4")
+}

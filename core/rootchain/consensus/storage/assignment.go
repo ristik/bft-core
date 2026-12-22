@@ -635,7 +635,8 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 // its absence a root-only one. What this root retained is evidence only. An assignment H needs retained bytes of exactly that digest (the
 // canonical v6 bytes on a VR handoff) and is deferred with ErrAssignmentEvidence without them (or with bytes of another digest, a partial
 // retention included); its record is the one the candidate's configuration derives. A root-only H commits the frozen shard's unchanged
-// technical record, which installation requires; a root-only state contradicted by a retained candidate is refused (#1381). It runs at Commit
+// technical record (recertified with empty quality in the governed profile),
+// which installation requires; a root-only state contradicted by a retained candidate is refused (#1381). It runs at Commit
 // admission and never reads local schedules.
 func expectedCommitSuccessorTR(candidates candidateSource, endorsed *handoffstate.ControlState, record handoffstate.OrderedHandoffRecord, si *ShardInfo, hashAlg crypto.Hash) ([]byte, bool, error) {
 	if endorsed == nil || si == nil {

@@ -307,7 +307,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			log.Info("shard configuration switched", "partition", key.PartitionID.String(), "fromEpoch", from.TR.Epoch, "toEpoch", to.TR.Epoch, "rootRound", newBlock.Round)
 		}
 	}
-	quality, err := startQuality(x, newBlock, &nextShardState, shardConfs, orchestration, bootstrapChild, leaders)
+	quality, err := startQuality(x, newBlock, &nextShardState, shardConfs, orchestration, bootstrapChild, services != nil && services.boundary, leaders)
 	if err != nil {
 		return nil, fmt.Errorf("deriving validator quality: %w", err)
 	}

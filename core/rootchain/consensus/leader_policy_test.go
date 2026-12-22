@@ -252,3 +252,57 @@ func (f *fakeInputStore) GetByEpoch(uint64) (*types.RootTrustBaseV1, error) {
 	slices.SortFunc(reversed, func(a, b *types.NodeInfo) int { return strings.Compare(b.NodeID, a.NodeID) })
 	return &types.RootTrustBaseV1{RootNodes: reversed}, nil
 }
+
+func TestQualityScheduleUsesExistingBranchSelector(t *testing.T) {
+	nodes := policyCommittee(t, 2, 2, 2, 1, 1)
+	genesis := make([]byte, 32)
+	genesis[0] = 1
+	ring, err := rctypes.NewLeaderState(genesis, 2, 10, 5, 10)
+	require.NoError(t, err)
+	names := make([]string, len(nodes))
+	for i, n := range nodes {
+		names[i] = n.NodeID
+	}
+	for r := uint64(11); r < 40; r++ {
+		voters := names
+		if r%2 == 0 {
+			voters = names[:3]
+		}
+		bitmap, err := rctypes.LeaderBitmap(names, voters)
+		require.NoError(t, err)
+		ring, err = ring.Next(r, bitmap)
+		require.NoError(t, err)
+	}
+	inputs := trustLeaderInputs{quality: &qualityScheduleCache{}}
+	root := storage.QualityRoot{Policy: trustbase.LeaderPolicyReputationV1, Members: nodes, Quorum: 6}
+	// The same cache can be used for a sibling with another carried QC at
+	// the selection cutoff. Each lookup uses that branch's own history.
+	sibling := ring.Clone()
+	cutoff := ring.Records[len(ring.Records)-1].Round + 1 - ring.Lag
+	for i, r := range sibling.Records {
+		if r.Round == cutoff {
+			sibling.Records[i].Voters, _ = rctypes.LeaderBitmap(names, names)
+		}
+	}
+	for _, branch := range []*rctypes.LeaderState{ring, sibling, ring} {
+		head := leader.LeaderHead{Round: branch.Records[len(branch.Records)-1].Round, State: branch}
+		direct, err := leader.NewEpochReputation(branch.Genesis, branch.Epoch, branch.Start, root.Quorum, nodes, func() (leader.LeaderHead, error) { return head, nil })
+		require.NoError(t, err)
+		for _, round := range []uint64{head.Round, head.Round + 1, branch.Start + branch.Lag + 252} {
+			want, err := direct.GetLeaderForRound(round)
+			require.NoError(t, err)
+			got, err := inputs.QualityLeader(root, branch, round)
+			require.NoError(t, err)
+			require.Equal(t, want.String(), got)
+		}
+	}
+	// An invalid preview cannot replace the cached schedule of the active epoch.
+	bad := ring.Clone()
+	bad.Genesis[0] = 2
+	invalid := root
+	invalid.Members = nil
+	_, err = inputs.QualityLeader(invalid, bad, 40)
+	require.Error(t, err)
+	_, err = inputs.QualityLeader(root, ring, 40)
+	require.NoError(t, err)
+}

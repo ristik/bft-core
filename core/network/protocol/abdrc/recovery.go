@@ -617,6 +617,11 @@ func (si *ShardInfo) QualityPreimagesValid() error {
 	if err != nil {
 		return err
 	}
+	if record.Summary.ShardEpoch != si.IRTR.Epoch ||
+		previous.Summary.RootEpoch > record.Summary.RootEpoch ||
+		previous.Summary.ShardEpoch > record.Summary.ShardEpoch {
+		return quality.ErrMismatch
+	}
 	pairBytes, err := quality.EncodePair(previous, record)
 	if err != nil {
 		return err
@@ -645,8 +650,11 @@ func (si *ShardInfo) QualityPreimagesValid() error {
 		return quality.ErrMismatch
 	}
 	summary := last.Current().Summary
+	previousSummary := last.Previous().Summary
 	if summary.RootEpoch != si.UC.UnicitySeal.Epoch || summary.ShardEpoch != si.TR.Epoch ||
-		summary.ObservationRound > si.UC.UnicitySeal.RootChainRoundNumber {
+		summary.ObservationRound > si.UC.UnicitySeal.RootChainRoundNumber ||
+		previousSummary.RootEpoch > summary.RootEpoch || previousSummary.ShardEpoch > summary.ShardEpoch ||
+		previousSummary.ObservationRound > si.UC.UnicitySeal.RootChainRoundNumber {
 		return quality.ErrMismatch
 	}
 	return nil

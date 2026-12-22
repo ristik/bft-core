@@ -99,6 +99,11 @@ func (f qualityFixture) child(t testing.TB, parent *ExecutedBlock, round uint64,
 		qc.Signatures[m.NodeID] = []byte{1}
 	}
 	block := &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: round, Epoch: parent.BlockData.Epoch, Timestamp: parent.BlockData.Timestamp + 1, Qc: qc, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}}
+	start := parent.GetRound() + 1
+	if parent.ShardState.Leader != nil {
+		start = parent.ShardState.Leader.Start
+	}
+	block.Author = f.root.Members[(round-start)%uint64(len(f.root.Members))].NodeID
 	var verifier IRChangeReqVerifier
 	if resolve {
 		block.Payload.Requests = []*rctypes.IRChangeReq{{Partition: f.key.PartitionID, Shard: f.conf.ShardID, CertReason: rctypes.T2Timeout}}
@@ -157,6 +162,20 @@ func TestQualityRootExecutionForkAndRestart(t *testing.T) {
 	require.Equal(t, firstService, []byte(first.ShardState.Leader.Service))
 	require.Equal(t, a.Stat.Summary, fork.ShardState.States[f.key].Stat.Summary)
 	require.NoError(t, replayQualityChild(first, second, f.orch, f))
+	// A stored child whose carried QC changes but whose service snapshot has
+	// not changed must be refused even if the snapshot is structurally valid.
+	changedQC := *second
+	blockData := *second.BlockData
+	qc := *blockData.Qc
+	qc.Signatures = make(map[string]hex.Bytes)
+	for id, sig := range blockData.Qc.Signatures {
+		if id != f.root.Members[0].NodeID {
+			qc.Signatures[id] = sig
+		}
+	}
+	blockData.Qc = &qc
+	changedQC.BlockData = &blockData
+	require.Error(t, replayQualityChild(first, &changedQC, f.orch, f))
 	// A valid but different branch window cannot replace the carried branch.
 	bad := *second
 	bad.ShardState.Leader = second.ShardState.Leader.Clone()
@@ -195,9 +214,18 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 	f := newQualityFixture(t, 5, "1")
 	first := f.child(t, f.genesis(t), 2, false)
 	closing := f.child(t, first, 3, true)
+	f.commit(t, closing)
 	old := closing.ShardState.States[f.key]
 	oldStat, err := types.Cbor.Marshal(old.Stat)
 	require.NoError(t, err)
+	frozen := *closing
+	closed := *closing.ShardState.Control
+	closed.Phase, closed.OrderedRound = "committed", closing.GetRound()
+	frozen.ShardState.Control = &closed
+	suffix := f.child(t, &frozen, 4, false)
+	require.Equal(t, closing.RootHash, suffix.RootHash)
+	require.Equal(t, closing.ShardState.Leader.Service, suffix.ShardState.Leader.Service)
+	require.Equal(t, old.LastCR.QualityPair, suffix.ShardState.States[f.key].LastCR.QualityPair)
 	for _, rotate := range []bool{false, true} {
 		t.Run(fmt.Sprint(rotate), func(t *testing.T) {
 			nextFixture := f
@@ -228,9 +256,9 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 			nextControl.Epoch = 2
 			nextControl.Phase = "idle"
 			next := ShardStates{Control: &nextControl, States: map[types.PartitionShardID]*ShardInfo{f.key: &target}}
-			block := &rctypes.BlockData{Epoch: 2, Round: 51, Anchor: anchor}
+			block := &rctypes.BlockData{Epoch: 2, Round: 51, Anchor: anchor, Author: nextFixture.root.Members[0].NodeID}
 			configs, _ := nextFixture.orch.ShardConfigs(51)
-			step, err := startQuality(&parent, block, &next, configs, nextFixture.orch, true, nextFixture)
+			step, err := startQuality(&parent, block, &next, configs, nextFixture.orch, true, false, nextFixture)
 			require.NoError(t, err)
 			current := next.States[f.key]
 			sum, err := quality.DecodeSummary(current.Stat.Summary)
@@ -250,6 +278,16 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 				require.Equal(t, old.TR.FeeHash, current.TR.FeeHash)
 			}
 			require.NotEqual(t, old.TR.StatHash, current.TR.StatHash)
+			if !rotate {
+				stale, err := old.TR.Hash()
+				require.NoError(t, err)
+				record.SuccessorTRHash = stale
+				control.RecordBytes = record.Bytes()
+				badTarget := *old
+				next.States[f.key] = &badTarget
+				_, err = startQuality(&parent, block, &next, configs, nextFixture.orch, true, false, nextFixture)
+				require.ErrorIs(t, err, ErrAssignmentHistory)
+			}
 		})
 	}
 }
@@ -304,6 +342,19 @@ func TestQualityHistoryProjectionAndRecovery(t *testing.T) {
 	normal := f.child(t, second, 4, true)
 	replayed := f.child(t, head, 4, true)
 	require.Equal(t, normal.RootHash, replayed.RootHash)
+	require.NoError(t, db.WriteBlock(replayed, false))
+	require.NoError(t, db.Close())
+	db, err = OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	defer db.Close()
+	tree, err := NewBlockTree(db, f.orch, GenesisPins{}, ProfileHandoff)
+	require.NoError(t, err)
+	store := withTree(&BlockStore{storage: db, orchestration: f.orch}, tree)
+	store.SetLeaderInputs(f)
+	require.NoError(t, store.ValidateQualityReplay())
+	pending, err := tree.FindBlock(4)
+	require.NoError(t, err)
+	require.Equal(t, normal.RootHash, pending.RootHash)
 }
 
 func TestQualityProjectionCrash(t *testing.T) {
@@ -390,7 +441,16 @@ func BenchmarkQualityRootExecution(b *testing.B) {
 				raw, err = types.Cbor.Marshal(child)
 				require.NoError(b, err)
 				committedBytes := len(raw)
-				pairBytes := len(child.ShardState.States[f.key].LastCR.QualityPair)
+				last := child.ShardState.States[f.key].LastCR
+				pairBytes := len(last.QualityPair)
+				historyBytes := 0
+				if pairBytes != 0 {
+					hash, err := last.Technical.Hash()
+					require.NoError(b, err)
+					key, err := qualityPairKey(5, f.key.PartitionID, f.conf.ShardID, [32]byte(hash))
+					require.NoError(b, err)
+					historyBytes = len(key) + pairBytes
+				}
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					_ = f.child(b, parent, parent.GetRound()+1, true)
@@ -398,6 +458,7 @@ func BenchmarkQualityRootExecution(b *testing.B) {
 				b.ReportMetric(float64(pendingBytes), "pending-B/block")
 				b.ReportMetric(float64(committedBytes), "committed-B/block")
 				b.ReportMetric(float64(pairBytes), "pair-B/resolution")
+				b.ReportMetric(float64(historyBytes), "immutable-B/resolution")
 			})
 		}
 	}

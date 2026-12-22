@@ -140,6 +140,10 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 		boundary := *services
 		boundary.boundary = true
 		services = &boundary
+	} else if _, profile, err := qualityConfig(at); err != nil {
+		return nil, err
+	} else if profile != 0 {
+		services = &PosServices{boundary: true}
 	}
 	preview := previewOrchestration{Orchestration: orchestration, from: record.ActivationRound, configs: at}
 	if len(preimage) != 0 {
