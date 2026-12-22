@@ -53,6 +53,20 @@ func precedingTC(t *testing.T, c *pairedCommittee, round uint64, hqc *drctypes.Q
 	return tc
 }
 
+// The paired committee signs timeouts in epoch 2. Install its boundary on
+// each fresh store and let restarted nodes recover it from disk.
+func (c *pairedCommittee) newTimeoutStore(t *testing.T, path string) storage.BoltDB {
+	t.Helper()
+	tb, err := c.store.GetByEpoch(2)
+	require.NoError(t, err)
+	db, err := storage.NewBoltStorage(path, storage.WithNoSync())
+	require.NoError(t, err)
+	require.NoError(t, db.InstallEpochAnchorSafety(&drctypes.EpochAnchor{
+		Epoch: tb.GetEpoch(), Slot: tb.GetEpochStart() - 1, GenesisID: c.cfg.Genesis[:], StateRoot: hash32(0x5e),
+	}))
+	return db
+}
+
 func (c *pairedCommittee) module(t *testing.T, id string, store SafetyStorage) *SafetyModule {
 	t.Helper()
 	m, err := NewSafetyModule(types.NetworkID(c.cfg.Network), id, c.signers[id], store, WithDomainBoundSigning(c.store, nil))
@@ -75,8 +89,7 @@ func TestTwoRestartedNodesStillFormATCWithAllFourNodesOnline(t *testing.T) {
 	var replayed []*abdrc.TimeoutMsg
 	for _, id := range c.ids[:2] {
 		path := filepath.Join(t.TempDir(), "rc.db")
-		db, err := storage.NewBoltStorage(path, storage.WithNoSync())
-		require.NoError(t, err)
+		db := c.newTimeoutStore(t, path)
 		// the crash: the decision and the signed timeout are recorded, the message is never returned
 		m := c.module(t, id, &crashingStorage{BoltDB: db, failVoted: true})
 		first := abdrc.NewTimeoutMsg(drctypes.NewTimeout(14, 2, oldQC), id, previous)
@@ -102,8 +115,7 @@ func TestTwoRestartedNodesStillFormATCWithAllFourNodesOnline(t *testing.T) {
 
 	var fresh []*abdrc.TimeoutMsg
 	for _, id := range c.ids[2:] {
-		db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "rc.db"), storage.WithNoSync())
-		require.NoError(t, err)
+		db := c.newTimeoutStore(t, filepath.Join(t.TempDir(), "rc.db"))
 		msg := abdrc.NewTimeoutMsg(drctypes.NewTimeout(14, 2, newQC), id, previous)
 		require.NoError(t, c.module(t, id, db).SignTimeout(msg, previous))
 		require.NoError(t, msg.Verify(c.store))
@@ -141,8 +153,7 @@ func TestSafetyModuleTimeoutsAssembleIntoAVerifiableScheme2TC(t *testing.T) {
 
 	var msgs []*abdrc.TimeoutMsg
 	for _, id := range c.ids[:3] {
-		db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "rc.db"), storage.WithNoSync())
-		require.NoError(t, err)
+		db := c.newTimeoutStore(t, filepath.Join(t.TempDir(), "rc.db"))
 		msg := abdrc.NewTimeoutMsg(drctypes.NewTimeout(13, 2, qc), id, nil)
 		require.NoError(t, c.module(t, id, db).SignTimeout(msg, nil))
 		require.NoError(t, msg.Verify(c.store))

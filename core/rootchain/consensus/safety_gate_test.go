@@ -122,8 +122,7 @@ func TestAGatedModuleWithoutSigningHistoryNeverFallsBackToSchemeOne(t *testing.T
 func TestTheActivationGateCoversTimeoutsAndTheirRebroadcast(t *testing.T) {
 	c := newPairedCommittee(t)
 	g := &scriptedGate{}
-	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "rc.db"), storage.WithNoSync())
-	require.NoError(t, err)
+	db := c.newTimeoutStore(t, filepath.Join(t.TempDir(), "rc.db"))
 	t.Cleanup(func() { _ = db.Close() })
 	m, err := NewSafetyModule(types.NetworkID(c.cfg.Network), "1", c.signers["1"], db, WithDomainBoundSigning(c.store, nil), WithActivationGate(g))
 	require.NoError(t, err)
