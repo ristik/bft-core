@@ -277,7 +277,20 @@ func reapplyHandoffTerminalCertificatesWithArchive(ctx context.Context, store ha
 		q.Context = archiveContext
 		copy(q.BlockHash[:], terminal.uc.InputRecord.BlockHash)
 		// The base representation is read here on purpose (bft-core#876): the record is authenticated below and nothing compares it with a journal-derived manifest; a selected variant certifies the same input record.
-		record, archiveErr := localArchive.Get(q)
+		retained := false
+		retain := func(record *archive.Record) error {
+			return archivewiring.RetainTerminalCandidate(ctx, candidateWriter, journalCtx, limits, q, record, terminal.uc)
+		}
+		reader := localArchive
+		if fallback, ok := localArchive.(remoteFallbackArchive); ok {
+			fallback.accept = func(record *archive.Record) error {
+				err := retain(record)
+				retained = err == nil
+				return err
+			}
+			reader = fallback
+		}
+		record, archiveErr := reader.Get(q)
 		if errors.Is(archiveErr, archive.ErrUnavailable) {
 			return fmt.Errorf("%w: handoff terminal body %x is unavailable in both journal and archive",
 				configuredprogress.ErrUnavailable, q.BlockHash)
@@ -285,8 +298,10 @@ func reapplyHandoffTerminalCertificatesWithArchive(ctx context.Context, store ha
 		if archiveErr != nil {
 			return fmt.Errorf("loading handoff terminal body %x from archive: %w", q.BlockHash, archiveErr)
 		}
-		if err := archivewiring.RetainTerminalCandidate(ctx, candidateWriter, journalCtx, limits, q, record, terminal.uc); err != nil {
-			return err
+		if !retained {
+			if err := retain(record); err != nil {
+				return err
+			}
 		}
 		if err := store.BackfillJournalObservation(ctx, journalCtx, limits, terminal.uc, terminal.tr); err != nil {
 			return fmt.Errorf("backfilling handoff terminal certificate at root epoch %d round %d after archive recovery: %w",

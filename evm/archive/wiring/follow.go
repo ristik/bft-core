@@ -158,6 +158,13 @@ func (f *HeadFollower) Poll(ctx context.Context) bool {
 // the first observation is durable. Q3 retries before staging a handoff.
 func (f *HeadFollower) CheckHandoff(ctx context.Context, store *configuredprogress.Store) error {
 	if f.Active != nil && f.Active() {
+		// An active validator does not wait. With an empty journal it cannot
+		// follow the change until restarted, so tell the operator.
+		if state, _, err := store.Load(ctx, f.Binding.Context); err == nil && f.Log != nil {
+			if _, ok := state.Observed(); !ok {
+				f.Log.WarnContext(ctx, "committee change while the execution journal holds no certificate: if this validator was started with empty data, restart it, or restore it with shard-node restore")
+			}
+		}
 		return nil
 	}
 	state, _, err := store.Load(ctx, f.Binding.Context)
