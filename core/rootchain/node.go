@@ -72,7 +72,9 @@ type (
 		net              PartitionNet
 		consensusManager ConsensusManager
 		zkRegistry       *zkverifier.Registry
-		offers           EntryOffers    // nil: the legacy certificate protocol only
+		offers           EntryOffers // nil: the legacy certificate protocol only
+		qualityScope     func(types.PartitionID, types.ShardID) bool
+		qualityLookup    func(network.QualityPairKey) ([]byte, error)
 		early            *earlyRequests // near-future requests held until the committed context advances (#1032)
 		afterCount       func()         // tests only: called between counting a request and handing its outcome over
 		epochMu          sync.Mutex
@@ -140,6 +142,14 @@ func New(
 func (v *Node) SetEntryOffers(o EntryOffers) {
 	v.offers = o
 	v.subscription.offers = o
+	v.subscription.offerSender = v.net.Send
+}
+
+// SetQualityDelivery selects the governed route from the pinned deployment
+// scope, never from the presence of a sidecar supplied by a response.
+func (v *Node) SetQualityDelivery(scope func(types.PartitionID, types.ShardID) bool, lookup func(network.QualityPairKey) ([]byte, error)) {
+	v.qualityScope, v.qualityLookup = scope, lookup
+	v.subscription.qualityScope, v.subscription.qualityLookup = scope, lookup
 	v.subscription.offerSender = v.net.Send
 }
 
@@ -246,11 +256,16 @@ func (v *Node) sendResponse(ctx context.Context, nodeID string, cr *certificatio
 	if err := cr.IsValid(); err != nil {
 		return fmt.Errorf("invalid certification response: %w", err)
 	}
-	if v.offers == nil {
+	governed := v.qualityScope != nil && v.qualityScope(cr.Partition, cr.Shard)
+	cr, err = prepareResponseQuality(cr, governed, v.qualityLookup)
+	if err != nil {
+		return err
+	}
+	if v.offers == nil && !governed {
 		// no trust-base entries to attach: the network chooses between the sidecar and the legacy protocol from what the receiver announced
 		return v.net.SendCertificationResponse(ctx, cr, peerID)
 	}
-	msg, sent := withOffers(v.offers, peerID, cr)
+	msg, sent := withOffers(v.offers, peerID, cr, governed)
 	if err := v.net.Send(ctx, msg, peerID); err != nil {
 		return err
 	}
