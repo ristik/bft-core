@@ -195,25 +195,46 @@ def require(value, stage, reason):
 
 
 class Reader:
-    def __init__(self, raw):
+    def __init__(self, raw, stage="record"):
+        self.stage = stage
         self.raw, self.i = raw, 0
 
     def take(self, n):
-        require(self.i + n <= len(self.raw), "record", "length")
+        require(self.i + n <= len(self.raw), self.stage, "length")
         b = self.raw[self.i:self.i+n]
         self.i += n
         return b
 
     def item(self, major):
         b = self.take(1)[0]
-        require(b >> 5 == major, "record", "canonical")
+        require(b >> 5 == major, self.stage, "canonical")
         arg = b & 31
         if arg < 24:
             return arg
-        require(arg < 28, "record", "canonical")
+        require(arg < 28, self.stage, "canonical")
         val = int.from_bytes(self.take(1 << (arg-24)), "big")
-        require(val >= (24, 256, 65536, 1 << 32)[arg-24], "record", "canonical")
+        require(val >= (24, 256, 65536, 1 << 32)[arg-24], self.stage, "canonical")
         return val
+
+
+def witness_stat_hash(raw):
+    require(len(raw) <= 217, "trHash", "length")
+    reader = Reader(raw, "trHash")
+    require(reader.item(4) == 5, "trHash", "canonical")
+    round_number = reader.item(0)
+    reader.item(0)
+    leader = reader.take(reader.item(3))
+    require(len(leader) <= 128, "trHash", "length")
+    stat = reader.take(reader.item(2))
+    fee = reader.take(reader.item(2))
+    require(len(stat) == len(fee) == 32, "trHash", "length")
+    require(reader.i == len(raw), "trHash", "canonical")
+    require(round_number and leader, "trHash", "bounds")
+    try:
+        leader.decode()
+    except UnicodeDecodeError:
+        raise Failure("trHash", "bounds") from None
+    return stat
 
 
 def decode_record(raw):
@@ -304,12 +325,12 @@ def expected(case):
         stat = h(a+b)
         leader = next(x["evmNodeID"] for x in case["bindings"] if x["id"]==case["old"][0]["id"])
         tr = cbor([int(auth["authorizedRound"]),int(auth["authorizedEpoch"]),leader,stat,bytes(32)])
-        # The supplied TR override is a complete native fixture. Negative
-        # statHash tests retain the known original TR while changing a row.
+        # Decode the supplied witness before comparing it to the original commitment.
         if auth["tr"] is not None:
+            supplied = unhex(auth["tr"])
+            require(witness_stat_hash(supplied) == stat, "statHash", "mismatch")
             original = cbor([int(auth["authorizedRound"]),int(auth["authorizedEpoch"]),leader,h(derived_a+derived_b),bytes(32)])
-            require(unhex(auth["tr"]) == original, "trHash", "mismatch")
-            require(tr==original, "statHash", "mismatch")
+            require(supplied == original, "trHash", "mismatch")
         expected_a,expected_b=decode_record(derived_a),decode_record(derived_b)
         context_check(br,expected_b,case["old"])
         context_check(ar,expected_a,prior_roster)
@@ -455,6 +476,8 @@ def make_cases():
     altered=bytearray(b0);altered[off+25]^=1;negative("wrong-assignment",current=bytes(altered))
     altered=bytearray(b0);altered[off+8]^=1;negative("wrong-epoch",current=bytes(altered))
     original=cbor([100,1,good["bindings"][0]["evmNodeID"],h(a+b0),bytes(32)])
+    negative("tr-trailing", tr=original + bytes(1))
+    negative("tr-wrong-stat", tr=cbor([100,1,good["bindings"][0]["evmNodeID"],bytes(32),bytes(32)]))
     altered=bytearray(b0);altered[1]=1;negative("stat-hash",current=bytes(altered),tr=original)
     half=next(x for x in cases if x["id"]=="test-exact-half")
     _,ha,hb,_=derive(half);offset=len(hb)-140

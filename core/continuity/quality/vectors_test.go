@@ -271,10 +271,11 @@ func TestSharedQualityVectors(t *testing.T) {
 			frame = append(frame, a...)
 			frame = append(frame, b...)
 			tr := nativeTR(t, f, sha256.Sum256(frame[2:]))
+			// A witness override must leave the UC and origin commitments intact.
+			trHash := sha256.Sum256(tr)
 			if f.Authorization.TR != nil {
 				tr = unhexFixture(t, *f.Authorization.TR)
 			}
-			trHash := sha256.Sum256(tr)
 			calls := 0
 			pair, err := VerifyPair(frame, tr, trHash, &trHash, func(got TechnicalRecord) (PairContext, error) {
 				calls++
