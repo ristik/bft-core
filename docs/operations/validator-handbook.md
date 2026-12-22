@@ -26,9 +26,9 @@ CHAIN_ID=1451541132
 GENESIS_HASH=0x750fe4c6e92e067101d428d1a753b9bf027e76dd78c556d7b3052f85e49bba4b
 PIN=0xeccee8b870b02a78a8fb24f4e71e51a74b95cb6e55e51a39e086577485fd6d69
 RELEASE_DIGEST=6483afa08c25a4086cb1252a51712e9636b94a4679cd23834c78abac189e8a15
-BUNDLE_DIGEST=96ed738dbec019b71f752a988366eff9f5388638586bed9b4b6d23011a90c268
-IMAGE_ID=sha256:718c255e89f03adb8cdc9aaf3bc2e7d9b5b383a37548adf4cf558f7ccd1fd9ef
-HANDOFF_REVISION=6d0ce7aaea43385650e3199943abe5101ff62905
+BUNDLE_DIGEST=6904a4206799f0817584e4e8a761c517b9ea40dd01fb8566387336b6255d2678
+IMAGE_ID=sha256:dbd0212f280327e3750ad4ab627ea04322147be3f28b6d515634e4b2dfdd0f27
+HANDOFF_REVISION=f5d99402854afc436ef753f18a4acfa6b226c449
 curl -fsS --connect-timeout 8 --max-time 30 "$BUNDLE/announcement.json" -o announcement.json
 jq -e --arg sha "$BUNDLE_DIGEST" --arg image "$IMAGE_ID" --arg rev "$HANDOFF_REVISION" \
   '.bundleSha256 == $sha and .imageId == $image and .handoffUbftRevision == $rev' announcement.json
@@ -74,6 +74,18 @@ docker run -d --name unicity-node --restart=no --network host \
   -v unicity-validator:/data "$IMAGE" run
 docker logs --tail 50 unicity-node
 ```
+
+### Upgrade an existing checkpoint-started validator
+
+In an empty directory, repeat [Verify the release and image](#verify-the-release-and-image) to obtain the new `IMAGE`. The f5d994028 release upgrades the root store format on first open. Older images cannot reopen the upgraded store. Keep `unicity-authority` running and retain the original `unicity-validator` volume. Replace only the node container.
+
+```bash
+docker stop --time 60 unicity-node && docker rm unicity-node
+docker run -d --name unicity-node --restart=no --network host -v unicity-validator:/data "$IMAGE" run
+timeout 30s docker exec unicity-node ubft-validator status
+```
+
+Wait for catch-up and repeat status until ready. Starting a replacement authority on the existing checkpoint volume is refused by the lifetime marker. If the authority process has exited, follow [Authority loss](#authority-loss). For a new network use a fresh volume, `init`, fund the new payee and `join`.
 
 ### Join and check activation
 
