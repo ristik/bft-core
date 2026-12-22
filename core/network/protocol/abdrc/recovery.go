@@ -183,10 +183,10 @@ func (si *ShardInfo) UnmarshalCBOR(raw []byte) error {
 	var native nativeShardInfo
 	if len(raw) != 0 && raw[0] == 0x83 {
 		var governed struct {
-			_      struct{} `cbor:",toarray"`
+			_       struct{} `cbor:",toarray"`
 			Version uint64
-			Native nativeShardInfo
-			Pair   []byte
+			Native  nativeShardInfo
+			Pair    []byte
 		}
 		if err := types.Cbor.Unmarshal(raw, &governed); err != nil {
 			return err
@@ -610,13 +610,21 @@ func (si *ShardInfo) QualityPreimagesValid() error {
 		return quality.ErrLength
 	}
 	previous, err := quality.DecodeRecord(si.PrevEpochStat)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	record, err := quality.DecodeRecord(current)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	pairBytes, err := quality.EncodePair(previous, record)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	pair, err := quality.DecodePair(pairBytes)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	digest := pair.StatHash()
 	if !bytes.Equal(digest[:], si.IRTR.StatHash) {
 		return quality.ErrMismatch
@@ -625,7 +633,9 @@ func (si *ShardInfo) QualityPreimagesValid() error {
 		return quality.ErrMissing
 	}
 	last, err := quality.DecodePair(si.LastQualityPair)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	digest = last.StatHash()
 	if !bytes.Equal(digest[:], si.TR.StatHash) {
 		return quality.ErrMismatch
