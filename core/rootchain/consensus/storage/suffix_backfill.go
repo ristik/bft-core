@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -28,8 +29,8 @@ last is the head the jump installed - every round in between carries its own sha
 reconstruction of the observer's history rather than a peer's assertion about it.
 
 What this record is, and is not: it states that the observations of (Below, To] were reconstructed from a certified replay and staged in the
-observer's queue, not that those blocks were executed. The store keeps that distinction durably - CheckpointReplayGap still says the rounds
-were reached over unexecuted blocks, and ContiguousRound still stops at them - and only the observer's duty reads this record, to know that
+observer's queue, or retained or acknowledged by the checkpoint follower's held-back observer. CheckpointReplayGap still records the
+rounds reached over unexecuted blocks, and ContiguousRound still stops at them. Only the observer's duty reads this record, to know that
 the history it needs for those rounds was reconstructed.
 */
 type SuffixReplay struct {
@@ -46,6 +47,11 @@ type SuffixReplay struct {
 	// epoch only through it. A tail is reported as frozen once the observer's cursor has passed that position (ReplayStatus); until then it is
 	// inside the gap, which keeps the duty backfilling.
 	Tails []UnverifiedReplay `cbor:",omitempty"`
+
+	// Local are disjoint runs of observations retained by normal local commits
+	// while a previous gap is open. They are read from their own durable record.
+	// Only runs joined to the main prefix are reachable by the observer.
+	Local []SuffixSegment `cbor:"-" json:"-"`
 }
 
 // SuffixSegment is a reconstructed run (Below, To] that is not joined to the main one yet.
@@ -63,6 +69,7 @@ type SuffixRange struct {
 }
 
 var keySuffixReplay = []byte("checkpoint/suffix-replay")
+var keyLocalObservationRuns = []byte("checkpoint/local-observation-runs")
 
 // ErrSuffixReplay is the refusal of a reconstruction that does not name the range it covers.
 var ErrSuffixReplay = errors.New("the suffix replay does not name the rounds it covers")
@@ -115,6 +122,9 @@ func recordSuffixReplayTx(meta metadataBucket, rec SuffixReplay) error {
 		if !slices.ContainsFunc(merged.Tails, func(t UnverifiedReplay) bool { return t.FromEpoch == tail.FromEpoch }) {
 			merged.Tails = append(merged.Tails, tail)
 		}
+	}
+	if prior != nil {
+		joinLocalRuns(&merged, prior.Local)
 	}
 	raw, err := basetypes.Cbor.Marshal(merged)
 	if err != nil {
@@ -228,7 +238,7 @@ func joinSegments(a, b SuffixSegment) (SuffixSegment, bool) {
 // in, which the caller resolves (a gap recorded before it named the epoch has it only in the observer's cursor); zero means the start of the
 // range cannot be named and nothing is owed, rather than guessed.
 //
-// The range is decided from the reconstruction, never from the last installed round: a failed attempt leaves the record where it was, so the
+// The range is decided from the reconstruction and the authenticated observation prefix, never from the last installed round: a failed attempt leaves the record where it was, so the
 // next install retries the whole range still owed instead of skipping the rounds the failure left behind. A gap nothing has reconstructed is
 // owed in full on every install, whether a jump or a head one round above the last installed one is what hands it over, because the rounds
 // between the gap and the head are the observer's history either way. A round installed one at a time above what a reconstruction covers is
@@ -262,14 +272,214 @@ func sameGapStart(replay *SuffixReplay, gap *CheckpointReplayGap) bool {
 
 func readSuffixReplay(meta metadataBucket) (*SuffixReplay, error) {
 	raw := meta.Get(keySuffixReplay)
+	var out SuffixReplay
+	if raw != nil {
+		if err := basetypes.Cbor.Unmarshal(raw, &out); err != nil {
+			return nil, fmt.Errorf("reading the suffix replay: %w", err)
+		}
+	}
+	local, err := readLocalRuns(meta)
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		if len(local) == 0 {
+			return nil, nil
+		}
+		// With no reconstruction, the only covered position is the one
+		// before the first jump. Local runs above it remain disjoint.
+		held, err := observerHeldBackTx(meta)
+		if err != nil || !held {
+			return nil, err
+		}
+		gap, err := decodeReplayGap(meta.Tx().Bucket(bucketSafety).Get(replayPositionKey))
+		if err != nil {
+			return nil, err
+		}
+		out.BelowEpoch, out.Below, out.ToEpoch, out.To = gap.BelowEpoch, gap.Below, gap.BelowEpoch, gap.Below
+	}
+	if err := extendReplayThroughCursor(meta, &out); err != nil {
+		return nil, err
+	}
+	joinLocalRuns(&out, local)
+	return &out, nil
+}
+
+// extendReplayThroughCursor accounts for the live history consumed after a gap was reconstructed.
+// Only a checkpoint follower with a named gap has a queue that was held back at every unproved
+// round. Its cursor can pass the replay's end only once the gap was covered, and then only by
+// acknowledging the observations of subsequent commits in order. An ordinary root's cursor can
+// pass an unresolved gap, so it is never evidence of this coverage. Likewise do not infer coverage
+// for an unfinished import or an archive with an unproved range.
+//
+// The calculation also repairs a home written before this accounting was introduced: a subsequent
+// jump can have extended the physical gap without extending the replay record, but it cannot have
+// moved the held-back observer's already acknowledged cursor over the new hole.
+func extendReplayThroughCursor(meta metadataBucket, replay *SuffixReplay) error {
+	held, err := observerHeldBackTx(meta)
+	if err != nil || !held {
+		return err
+	}
+	if !replayFormatMarked(meta) || meta.Get(checkpointImportKey) != nil ||
+		meta.Get(replayProofGapKey) != nil || meta.Get(keyUnverifiedReplay) != nil {
+		return nil
+	}
+	gap, err := decodeReplayGap(meta.Tx().Bucket(bucketSafety).Get(replayPositionKey))
+	if err != nil {
+		return err
+	}
+	if gap.LastEpoch == 0 || !sameGapStart(replay, gap) {
+		return nil
+	}
+	cursor, err := readObservationCursor(meta)
+	if err != nil {
+		return err
+	}
+	if !cursor.Set || cursor.ID.Epoch == 0 || !posBefore(replay.ToEpoch, replay.To, cursor.ID.Epoch, cursor.ID.Round) {
+		return nil
+	}
+	replay.ToEpoch, replay.To = cursor.ID.Epoch, cursor.ID.Round
+	if replay.Pending != nil {
+		main := SuffixSegment{BelowEpoch: replay.BelowEpoch, Below: replay.Below, ToEpoch: replay.ToEpoch, To: replay.To}
+		if joined, ok := joinSegments(main, *replay.Pending); ok {
+			replay.ToEpoch, replay.To, replay.Pending = joined.ToEpoch, joined.To, nil
+		}
+	}
+	return nil
+}
+
+// persistObservedReplayTx preserves the observer's proven progress in the same transaction
+// as a new gap. Physical replay position and jump count remain independent of it.
+func persistObservedReplayTx(meta metadataBucket) error {
+	if meta == nil || meta.Get(checkpointEntryKey) == nil {
+		return nil
+	}
+	replay, err := readSuffixReplay(meta)
+	if err != nil || replay == nil {
+		return err
+	}
+	if !posBefore(replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To) && replay.Pending == nil {
+		return nil // no main or pending reconstruction to persist yet
+	}
+	raw, err := basetypes.Cbor.Marshal(replay)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(raw, meta.Get(keySuffixReplay)) {
+		return nil
+	}
+	return meta.Put(keySuffixReplay, raw)
+}
+
+// readLocalRuns reads only records made in the normal root commit transaction.
+// In particular, an install's carried head or a staged foreign replay cannot
+// manufacture local execution coverage. The queue retains the inputs of these
+// runs until they are acknowledged, at which point its held-back cursor can
+// account for them instead.
+func readLocalRuns(meta metadataBucket) ([]SuffixSegment, error) {
+	raw := meta.Get(keyLocalObservationRuns)
 	if raw == nil {
 		return nil, nil
 	}
-	var out SuffixReplay
-	if err := basetypes.Cbor.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("reading the suffix replay: %w", err)
+	var runs []SuffixSegment
+	if err := basetypes.Cbor.Unmarshal(raw, &runs); err != nil {
+		return nil, fmt.Errorf("reading the local observation runs: %w", err)
 	}
-	return &out, nil
+	for _, run := range runs {
+		if run.BelowEpoch == 0 || run.ToEpoch != run.BelowEpoch || run.Below >= run.To {
+			return nil, fmt.Errorf("%w: invalid local observation run %+v", ErrSuffixReplay, run)
+		}
+	}
+	return runs, nil
+}
+
+// recordLocalRunsTx records the parent links of the observations actually
+// retained by a normal commit. Skipped observations past the gated window
+// remain owed. Only joins within an epoch are recorded here; an epoch crossing
+// still needs the verified sealed snapshot and anchor.
+func recordLocalRunsTx(meta metadataBucket, reach obsReach, obs []ObservationInput) error {
+	held, err := observerHeldBackTx(meta)
+	if err != nil || !held {
+		return err
+	}
+	cursor, err := readObservationCursor(meta)
+	if err != nil {
+		return err
+	}
+	runs, err := readLocalRuns(meta)
+	if err != nil {
+		return err
+	}
+	runs = slices.DeleteFunc(runs, func(run SuffixSegment) bool {
+		return cursor.Set && !posBefore(cursor.ID.Epoch, cursor.ID.Round, run.ToEpoch, run.To)
+	})
+	for _, o := range obs {
+		if o.RootEpoch == 0 || o.ParentRound == 0 || o.ParentRound >= o.RootRound || reach.skips(o) ||
+			cursor.Set && !posBefore(cursor.ID.Epoch, cursor.ID.Round, o.RootEpoch, o.RootRound) {
+			continue
+		}
+		run := SuffixSegment{BelowEpoch: o.RootEpoch, Below: o.ParentRound, ToEpoch: o.RootEpoch, To: o.RootRound}
+		if len(runs) > 0 {
+			last := &runs[len(runs)-1]
+			if joined, ok := joinSegments(*last, run); ok {
+				*last = joined
+				continue
+			}
+		}
+		runs = append(runs, run)
+	}
+	prior := meta.Get(keyLocalObservationRuns)
+	if len(runs) == 0 {
+		if prior == nil {
+			return nil
+		}
+		return meta.Delete(keyLocalObservationRuns)
+	}
+	raw, err := basetypes.Cbor.Marshal(runs)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(raw, prior) {
+		return nil
+	}
+	return meta.Put(keyLocalObservationRuns, raw)
+}
+
+// joinLocalRuns attaches retained observations only where their authenticated
+// parent position meets the reconstructed prefix or its pending run. The
+// disjoint remainder can guide the backfill planner, but cannot open the gate.
+func joinLocalRuns(replay *SuffixReplay, runs []SuffixSegment) {
+	if len(runs) == 0 {
+		return
+	}
+	main := SuffixSegment{BelowEpoch: replay.BelowEpoch, Below: replay.Below, ToEpoch: replay.ToEpoch, To: replay.To}
+	local := slices.Clone(runs)
+	for {
+		joined := false
+		local = slices.DeleteFunc(local, func(run SuffixSegment) bool {
+			if merged, ok := joinSegments(main, run); ok {
+				main, joined = merged, true
+				return true
+			}
+			if replay.Pending != nil {
+				if merged, ok := joinSegments(*replay.Pending, run); ok {
+					replay.Pending, joined = &merged, true
+					return true
+				}
+			}
+			return false
+		})
+		if replay.Pending != nil {
+			if merged, ok := joinSegments(main, *replay.Pending); ok {
+				main, replay.Pending, joined = merged, nil, true
+			}
+		}
+		if !joined {
+			break
+		}
+	}
+	replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To = main.BelowEpoch, main.Below, main.ToEpoch, main.To
+	replay.Local = local
 }
 
 // DiscardSuffixRun drops one run of the record: the pending run, or the main one (the pending run, when there is one, takes its place). The

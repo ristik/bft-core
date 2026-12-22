@@ -396,7 +396,8 @@ func (x *ConsensusManager) runBackfill(ctx context.Context) {
 			x.continueOwed(item)
 			continue
 		}
-		x.failBackfill(fmt.Sprintf("the positions %s were reached over unexecuted blocks and no suffix source could reconstruct them: %v",
+		x.failBackfill(fmt.Sprintf("the positions %s were reached over unexecuted blocks and no suffix source could reconstruct them: %v. "+
+			"If the observations are no longer retained, restore from a verified checkpoint with the required duty inputs, or configure a source retaining that history",
 			item.rng, err), err)
 		// The range is still owed: keep it for the retry, unless a newer install already named the work to do.
 		x.backfillMu.Lock()
@@ -615,30 +616,48 @@ func suffixSpans(rng suffixRange, crossings []suffixCrossing) ([]suffixSpan, err
 // certified block the chain never committed, and nothing below could tell.
 func (item backfillItem) chunk(store *storage.BlockStore) (suffixChunk, bool, error) {
 	var runs []storage.SuffixSegment
-	if rec, err := store.SuffixReplay(); err == nil && rec != nil {
+	var local []storage.SuffixSegment
+	rec, err := store.SuffixReplay()
+	if err != nil {
+		return suffixChunk{}, false, err
+	}
+	if rec != nil {
 		runs = append(runs, storage.SuffixSegment{BelowEpoch: rec.BelowEpoch, Below: rec.Below, ToEpoch: rec.ToEpoch, To: rec.To})
 		if rec.Pending != nil {
 			runs = append(runs, *rec.Pending)
 		}
+		local = rec.Local
 	}
 	size := backfillChunk
 	if item.size > 0 {
 		size = min(size, item.size)
 	}
-	return planSuffixChunk(item.rng, item.crossings, runs, size)
+	return planSuffixChunk(item.rng, item.crossings, runs, size, local...)
 }
 
 // planSuffixChunk is chunk's decision, from the range still owed, the crossings it spans and the runs the record holds. In the lowest epoch
 // part the runs do not cover yet, the highest run inside the part is extended up to the part's end when that is within one chunk of it, and
 // otherwise the next chunk ends at the part's end (a new run) or, once a run reaches the end, exactly at that run's start, which its first
 // observation's certificate proved committed.
-func planSuffixChunk(rng suffixRange, crossings []suffixCrossing, runs []storage.SuffixSegment, size uint64) (suffixChunk, bool, error) {
+func planSuffixChunk(rng suffixRange, crossings []suffixCrossing, runs []storage.SuffixSegment, size uint64, local ...storage.SuffixSegment) (suffixChunk, bool, error) {
 	spans, err := suffixSpans(rng, crossings)
 	if err != nil {
 		return suffixChunk{}, false, err
 	}
 	for _, span := range spans {
-		c, more, err := planSpan(span, runs, size)
+		// Local commit coverage is in one epoch. In an entered epoch, do not
+		// replace the authenticated crossing at its anchor with a local run.
+		// Once the first child is accounted for, the store joins that run to
+		// the reconstructed prefix.
+		available := slices.Clone(runs)
+		for _, run := range local {
+			if run.BelowEpoch != span.epoch || run.ToEpoch != span.epoch ||
+				span.entering != nil && span.after.Epoch != span.epoch && run.Below <= span.base {
+				continue
+			}
+			available = append(available, run)
+		}
+		c, more, err := planSpan(span, available, size)
 		if err != nil || more {
 			return c, more, err
 		}
@@ -716,6 +735,15 @@ func planSpan(span suffixSpan, runs []storage.SuffixSegment, size uint64) (suffi
 		below := span.base
 		c.below = &below
 	}
+	// An authenticated local run below this chunk is already available.
+	// Request only the hole above its end, rather than asking a pruned
+	// source to send observations which this root committed itself.
+	for _, run := range runs {
+		if run.ToEpoch == span.epoch && run.To < c.end && run.To >= c.from {
+			below := run.To
+			c.from, c.below = below+1, &below
+		}
+	}
 	return c, true, nil
 }
 
@@ -728,7 +756,7 @@ func idBefore(a, b storage.ObservationID) bool {
 func (x *ConsensusManager) failBackfill(detail string, err error) {
 	x.setBackfillAttempt(detail)
 	x.backfillFailed(time.Now())
-	x.log.WarnContext(context.Background(), "the rounds a peer's commit QC carried this root over are not reconstructed", "error", err)
+	x.log.WarnContext(context.Background(), "the rounds a peer's commit QC carried this root over are not reconstructed", "error", err, "detail", detail)
 }
 
 // judgeSuffixReplay holds a source's set to the chunk it was asked for and returns the position the set continues from, which is what the run
