@@ -22,6 +22,7 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -67,14 +68,15 @@ func (p RequestPurpose) valid() bool { return p >= PurposeCollect && p <= Purpos
 // activation that leaves this shard unchanged, so the exact root identity equality the resolver demands holds across it. It owns private
 // copies of everything it holds. NewRequestAnchor, ActivationFromHandoff and the V3 constructors are the only exported ways to make one.
 type RequestActivation struct {
-	pdr       *types.PartitionDescriptionRecord
-	confHash  []byte
-	ctx       *quorumweight.RequestContext
-	rootEpoch uint64
-	rootBody  []byte
-	start     uint64 // A*: first root round the interval is in force; zero for the anchor
-	trHash    []byte // committed successor technical record digest of the ASSIGNMENT; nil for the anchor; a continuation carries its original
-	version   uint64 // certified protocol version
+	pdr               *types.PartitionDescriptionRecord
+	confHash          []byte
+	ctx               *quorumweight.RequestContext
+	rootEpoch         uint64
+	rootBody          []byte
+	start             uint64 // A*: first root round the interval is in force; zero for the anchor
+	trHash            []byte // committed successor technical record digest of the ASSIGNMENT; nil for the anchor; a continuation carries its original
+	version           uint64 // certified protocol version
+	qualityIdentities []assignment.Identity
 
 	// continuation marks a root-only continuation of the preceding record's assignment; predecessorRootBody is the root body it follows.
 	continuation        bool
@@ -516,7 +518,7 @@ func expectedTR(snap *RequestSnapshot, idx int) (certification.TechnicalRecord, 
 	case idx > 0 && act.pdr.Epoch > 0 && p.lastTR.Epoch < act.pdr.Epoch:
 		switch {
 		case p.tr.Epoch == act.pdr.Epoch-1: // predecessor
-			derived, err := successorTechnicalRecordWith(snap.frozen, act.pdr, snap.hashAlg, resetMembers)
+			derived, err := successorTechnicalRecordWith(snap.frozen, act.pdr, snap.hashAlg, resetMembers, act.qualityIdentities)
 			if err != nil {
 				return derived, errors.Join(ErrAssignmentHistory, err)
 			}

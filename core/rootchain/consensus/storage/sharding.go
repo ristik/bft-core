@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
@@ -32,7 +33,9 @@ type ShardStates struct {
 	Records []rootrecords.Record `cbor:",omitempty"`
 
 	// cache schemes of the block
-	schemes map[types.PartitionID]types.ShardingScheme
+	schemes        map[types.PartitionID]types.ShardingScheme
+	qualityContext *qualityContext
+	qualityLive    *quality.State
 
 	// viewEncodeHook, when set (tests), is called for every partition view encoded by
 	// the operations on this value. It is not propagated to the states derived from it.
@@ -402,7 +405,11 @@ func (ss ShardStates) MarshalCBOR() ([]byte, error) {
 		if ss.Control == nil {
 			return nil, ErrNetworkProfile
 		}
-		return types.Cbor.Marshal(ssItemsV3{Version: 3, Data: d.Data, Changes: d.Changes, Control: ss.Control, Leader: ss.Leader})
+		version := uint32(3)
+		if ss.Leader.Service != nil {
+			version = 4
+		}
+		return types.Cbor.Marshal(ssItemsV3{Version: version, Data: d.Data, Changes: d.Changes, Control: ss.Control, Leader: ss.Leader})
 	}
 	if ss.Control != nil {
 		return types.Cbor.Marshal(ssItemsV2{Version: 2, Data: d.Data, Changes: d.Changes, Control: ss.Control})
@@ -417,7 +424,8 @@ func (ss ShardStates) MarshalCBOR() ([]byte, error) {
 func (ss *ShardStates) UnmarshalCBOR(data []byte) error {
 	var v2, v3 ssItemsV3 // v3 apart: a failed decode can leave it partly filled
 	if err := types.Cbor.Unmarshal(data, &v3); err == nil {
-		if v3.Version != 3 || v3.Control == nil || v3.Leader == nil {
+		if v3.Control == nil || v3.Leader == nil ||
+			(v3.Version != 3 && v3.Version != 4) || (v3.Version == 4) != (v3.Leader.Service != nil) {
 			return errors.New("invalid leader-state shard state")
 		}
 		v2 = v3
@@ -625,6 +633,13 @@ func (si ShardInfo) MarshalCBOR() ([]byte, error) {
 		TR:              si.TR,
 		PartitionParams: si.PartitionParams,
 	}
+	if si.Stat.Summary != nil {
+		var pair []byte
+		if si.LastCR != nil {
+			pair = si.LastCR.QualityPair
+		}
+		return types.Cbor.Marshal([]any{uint64(3), v2, pair})
+	}
 	return types.Cbor.Marshal(v2)
 }
 
@@ -633,7 +648,30 @@ func (si ShardInfo) MarshalCBOR() ([]byte, error) {
 func (si *ShardInfo) UnmarshalCBOR(data []byte) error {
 	// Try v2 format first (with PartitionParams)
 	var v2 shardInfoV2
-	if err := types.Cbor.Unmarshal(data, &v2); err == nil {
+	var governed bool
+	var pair []byte
+	var decodeErr error
+	if len(data) != 0 && data[0] == 0x83 {
+		var envelope struct {
+			_       struct{} `cbor:",toarray"`
+			Version uint64
+			State   shardInfoV2
+			Pair    []byte
+		}
+		if err := types.Cbor.Unmarshal(data, &envelope); err != nil {
+			return err
+		}
+		if envelope.Version != 3 || envelope.State.Stat.Summary == nil {
+			return ErrNetworkProfile
+		}
+		v2, pair, governed = envelope.State, envelope.Pair, true
+	} else {
+		decodeErr = types.Cbor.Unmarshal(data, &v2)
+	}
+	if decodeErr == nil {
+		if (v2.Stat.Summary != nil) != governed {
+			return ErrNetworkProfile
+		}
 		si.PartitionID = v2.PartitionID
 		si.ShardID = v2.ShardID
 		si.T2Timeout = v2.T2Timeout
@@ -644,6 +682,11 @@ func (si *ShardInfo) UnmarshalCBOR(data []byte) error {
 		si.PrevEpochFees = v2.PrevEpochFees
 		si.Fees = v2.Fees
 		si.LastCR = v2.LastCR
+		if si.LastCR != nil {
+			si.LastCR.QualityPair = pair
+		} else if pair != nil {
+			return ErrNetworkProfile
+		}
 		si.IR = v2.IR
 		si.TR = v2.TR
 		si.PartitionParams = v2.PartitionParams

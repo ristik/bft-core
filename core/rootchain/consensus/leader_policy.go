@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -82,7 +83,8 @@ func reputationLeader(profile uint64, anchor *rctypes.EpochAnchor, trust *types.
 
 // trustLeaderInputs names an epoch's policy and committee to execution, from the authenticated trust-base history.
 type trustLeaderInputs struct {
-	store interface {
+	quality *qualityScheduleCache
+	store   interface {
 		leaderPolicies
 		GetByEpoch(epoch uint64) (*types.RootTrustBaseV1, error)
 	}
@@ -106,4 +108,69 @@ func (t trustLeaderInputs) LeaderCommittee(epoch uint64) ([]string, bool, error)
 	}
 	slices.Sort(committee)
 	return committee, true, nil
+}
+
+func (t trustLeaderInputs) QualityRoot(epoch uint64) (storage.QualityRoot, error) {
+	policy, err := t.store.LeaderPolicy(epoch)
+	if err != nil {
+		return storage.QualityRoot{}, err
+	}
+	signing, ok := t.store.(signingConfigs)
+	if !ok {
+		return storage.QualityRoot{}, ErrReputationScheme
+	}
+	cfg, err := signing.SigningConfig(epoch)
+	if err != nil || cfg.Scheme != votesig.SchemeDomainBound {
+		return storage.QualityRoot{}, errors.Join(ErrReputationScheme, err)
+	}
+	trust, err := t.store.GetByEpoch(epoch)
+	if err != nil {
+		return storage.QualityRoot{}, err
+	}
+	return storage.QualityRoot{Policy: policy, Members: trust.RootNodes, Quorum: trust.QuorumThreshold}, nil
+}
+
+// QualityLeader uses the existing scheduling algorithms over the executing
+// branch's retained history, before that branch evicts any records.
+type qualityScheduleCache struct {
+	mu           sync.Mutex
+	epoch, start uint64
+	genesis      [32]byte
+	policy       string
+	weighted     *leader.Weighted
+	reputation   *leader.EpochReputation
+}
+
+func (t trustLeaderInputs) QualityLeader(root storage.QualityRoot, ring *rctypes.LeaderState, round uint64) (string, error) {
+	cache := t.quality
+	if cache == nil {
+		cache = &qualityScheduleCache{}
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if len(ring.Genesis) != 32 {
+		return "", rctypes.ErrLeaderState
+	}
+	genesis := [32]byte(ring.Genesis)
+	if cache.epoch != ring.Epoch || cache.start != ring.Start || cache.genesis != genesis || cache.policy != root.Policy {
+		var err error
+		switch root.Policy {
+		case trustbase.LeaderPolicyWeightedV1:
+			cache.weighted, err = leader.NewWeighted(ring.Start, root.Members)
+		case trustbase.LeaderPolicyReputationV1:
+			cache.reputation, err = leader.NewEpochReputation(ring.Genesis, ring.Epoch, ring.Start, root.Quorum, root.Members, func() (leader.LeaderHead, error) { return leader.LeaderHead{}, rctypes.ErrHistoryUnavailable })
+		default:
+			return "", ErrLeaderPolicy
+		}
+		if err != nil {
+			return "", err
+		}
+		cache.epoch, cache.start, cache.genesis, cache.policy = ring.Epoch, ring.Start, genesis, root.Policy
+	}
+	if root.Policy == trustbase.LeaderPolicyWeightedV1 {
+		id, err := cache.weighted.GetLeaderForRound(round)
+		return id.String(), err
+	}
+	id, err := cache.reputation.GetLeaderForRoundOnHead(round, leader.LeaderHead{Round: ring.Records[len(ring.Records)-1].Round, State: ring})
+	return id.String(), err
 }

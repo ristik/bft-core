@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -161,15 +162,17 @@ func (v *VoteRegister) InsertVote(vote *abdrc.VoteMsg, quorumInfo QuorumInfo) (*
 		return nil, fmt.Errorf("vote weight: %w", err)
 	}
 	if reached(weight, quorumInfo) {
-		qc := drctypes.NewQuorumCertificateFromVote(quorum.voteInfo, quorum.commitInfo, quorum.signatures)
+		// Freeze each snapshot. A matching later vote before round advance
+		// produces a new QC, never mutates a certificate already handed out.
+		qc := drctypes.NewQuorumCertificateFromVote(quorum.voteInfo, quorum.commitInfo, maps.Clone(quorum.signatures))
 		if quorum.scheme == votesig.SchemeDomainBound {
 			// the certificate is made of the two signature maps of the one set of voters; the seal map is the only one a UC takes
-			qc.Scheme, qc.SealSignatures = votesig.SchemeDomainBound, quorum.sealSignatures
+			qc.Scheme, qc.SealSignatures = votesig.SchemeDomainBound, maps.Clone(quorum.sealSignatures)
 		}
 		if votesig.IsEnvelopeUTB(quorum.envelope) {
 			qc.Envelope = quorum.envelope
 			if quorum.utbSignature != nil {
-				qc.UTB = &drctypes.UTBCertificate{Unsigned: bytes.Clone(quorum.utbUnsigned), Signatures: quorum.utbSignature}
+				qc.UTB = &drctypes.UTBCertificate{Unsigned: bytes.Clone(quorum.utbUnsigned), Signatures: maps.Clone(quorum.utbSignature)}
 			}
 		}
 		return qc, nil

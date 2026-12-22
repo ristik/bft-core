@@ -141,7 +141,17 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 		boundary.boundary = true
 		services = &boundary
 	}
-	executed, err := root.extendWithAuthority(first, nil, previewOrchestration{Orchestration: orchestration, from: record.ActivationRound, configs: at},
+	preview := previewOrchestration{Orchestration: orchestration, from: record.ActivationRound, configs: at}
+	if len(preimage) != 0 {
+		candidate, err := assignment.DecodeCommittedCandidate(preimage)
+		if err != nil {
+			return nil, err
+		}
+		preview.identities = candidate.Identities
+		preview.identityShard = key
+		preview.identityEpoch = at[key].Epoch
+	}
+	executed, err := root.extendWithAuthority(first, nil, preview,
 		hashAlg, log, successor, candidates, services, successorLeaders)
 	if err != nil {
 		return nil, fmt.Errorf("the first block of epoch %d: %w", anchor.Epoch, err)
@@ -188,8 +198,11 @@ func previewConfigs(orchestration Orchestration, confs []*types.PartitionDescrip
 // orchestration are the installed ones: a derived configuration enters them only at its installation.
 type previewOrchestration struct {
 	Orchestration
-	from    uint64
-	configs map[types.PartitionShardID]*types.PartitionDescriptionRecord
+	from          uint64
+	configs       map[types.PartitionShardID]*types.PartitionDescriptionRecord
+	identities    []assignment.Identity
+	identityShard types.PartitionShardID
+	identityEpoch uint64
 }
 
 func (o previewOrchestration) ShardConfigs(round uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
@@ -210,6 +223,14 @@ func (o previewOrchestration) ShardConfig(partition types.PartitionID, shard typ
 }
 
 func (o previewOrchestration) AcknowledgedIdentities(partition types.PartitionID, shard types.ShardID, epoch uint64) ([]assignment.Identity, [32]byte, error) {
+	if epoch == o.identityEpoch && o.identityShard == (types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}) && len(o.identities) != 0 {
+		digest, err := assignment.IdentitiesDigest(o.identities)
+		if err != nil {
+			return nil, [32]byte{}, err
+		}
+		hash, err := assignment.AssignmentHash(o.configs[o.identityShard], digest)
+		return o.identities, hash, err
+	}
 	h, ok := o.Orchestration.(identityHistory)
 	if !ok {
 		return nil, [32]byte{}, fmt.Errorf("%w: orchestration keeps no incumbent baseline", ErrLifecycle)
@@ -254,4 +275,28 @@ func (l boundaryLeaders) LeaderCommittee(epoch uint64) ([]string, bool, error) {
 	}
 	slices.Sort(committee)
 	return committee, true, nil
+}
+
+func (l boundaryLeaders) QualityRoot(epoch uint64) (QualityRoot, error) {
+	if epoch != l.epoch {
+		if inputs, ok := l.LeaderInputs.(qualityLeaderInputs); ok {
+			return inputs.QualityRoot(epoch)
+		}
+		return QualityRoot{}, ErrLeaderInputs
+	}
+	if l.body.Config.SigningScheme != 2 {
+		return QualityRoot{}, ErrLeaderInputs
+	}
+	root := QualityRoot{Policy: l.body.Config.LeaderPolicy, Quorum: l.body.RootThreshold}
+	for _, m := range l.body.Members {
+		root.Members = append(root.Members, &types.NodeInfo{NodeID: m.NodeID, SigKey: m.ConsensusKey, Stake: m.Weight})
+	}
+	return root, nil
+}
+
+func (l boundaryLeaders) QualityLeader(root QualityRoot, ring *rctypes.LeaderState, round uint64) (string, error) {
+	if inputs, ok := l.LeaderInputs.(qualityLeaderInputs); ok {
+		return inputs.QualityLeader(root, ring, round)
+	}
+	return "", ErrLeaderInputs
 }

@@ -91,6 +91,10 @@ func (bt *BlockTree) ReadFrontierStorageView(partition types.PartitionID, shard 
 	if err != nil {
 		return nil, fmt.Errorf("copying requested shard LastCR: %w", err)
 	}
+	lastCR.QualityPair, err = copyFrontierBytes(si.LastCR.QualityPair, &budget)
+	if err != nil {
+		return nil, err
+	}
 	configHash, err := copyFrontierBytes(si.ShardConfHash, &budget)
 	if err != nil {
 		return nil, fmt.Errorf("copying requested shard configuration identity: %w", err)

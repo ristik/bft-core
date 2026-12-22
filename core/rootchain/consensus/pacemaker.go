@@ -211,8 +211,10 @@ func (x *Pacemaker) RegisterVote(vote *abdrc.VoteMsg, quorum QuorumInfo) (*types
 	if err != nil {
 		return nil, false, fmt.Errorf("vote register error: %w", err)
 	}
-	x.currentQC = qc
-	return qc, x.roundIsMature(), nil
+	if qc != nil {
+		x.currentQC = qc
+	}
+	return x.currentQC, x.roundIsMature(), nil
 }
 
 /*

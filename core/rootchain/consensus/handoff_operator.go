@@ -1536,7 +1536,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 			// configuration installs, not the retiring one.
 			record.SuccessorTRHash, err = storage.AssignmentSuccessorTRHash(shard, plan.plan.CandidatePreimage, record.ActivationRound, x.params.HashAlgorithm)
 		} else {
-			record.SuccessorTRHash, err = shard.TR.Hash()
+			record.SuccessorTRHash, err = storage.RootOnlySuccessorTRHash(shard, record.Epoch+1)
 		}
 		if err != nil {
 			return nil, err
@@ -1779,7 +1779,7 @@ func (x *ConsensusManager) buildAuthenticatedCommit(round uint64, parent *storag
 		if err != nil {
 			return nil, err
 		}
-	} else if record.SuccessorTRHash, err = shard.TR.Hash(); err != nil {
+	} else if record.SuccessorTRHash, err = storage.RootOnlySuccessorTRHash(shard, record.Epoch+1); err != nil {
 		return nil, err
 	}
 	record.OrderedRound, record.ActivationRound, record.Kind = round, activation, "commit"

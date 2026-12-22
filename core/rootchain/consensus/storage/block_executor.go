@@ -161,10 +161,11 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		}
 		if d.UC != nil {
 			si.LastCR = &certification.CertificationResponse{
-				Partition: d.Partition,
-				Shard:     d.Shard,
-				Technical: *d.TR,
-				UC:        *d.UC,
+				Partition:   d.Partition,
+				Shard:       d.Shard,
+				Technical:   *d.TR,
+				UC:          *d.UC,
+				QualityPair: bytes.Clone(d.LastQualityPair),
 			}
 		}
 		// every profile: a recovered head is judged by the same invariant as an executed one (the new execution rule is the only rule)
@@ -181,6 +182,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		if err := validateShardSet(block, shardConfs); err != nil {
 			return nil, fmt.Errorf("invalid recovery state: %w", err)
 		}
+	}
+	if err = validateQualityState(shardState, block.Block, shardConfs, orchestration); err != nil {
+		return nil, fmt.Errorf("restored quality state: %w", err)
 	}
 
 	ut, _, err := shardState.UnicityTree(hash)
@@ -302,6 +306,10 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if from != nil && to != nil {
 			log.Info("shard configuration switched", "partition", key.PartitionID.String(), "fromEpoch", from.TR.Epoch, "toEpoch", to.TR.Epoch, "rootRound", newBlock.Round)
 		}
+	}
+	quality, err := startQuality(x, newBlock, &nextShardState, shardConfs, orchestration, bootstrapChild, leaders)
+	if err != nil {
+		return nil, fmt.Errorf("deriving validator quality: %w", err)
 	}
 	pos, err := loadPos(nextShardState.Control)
 	if err != nil {
@@ -524,6 +532,9 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if _, switching := switched[shardKey]; switching {
 			return nil, fmt.Errorf("%w: shard %s", ErrShardSwitching, shardKey)
 		}
+		if quality != nil && quality.key == shardKey && quality.reset {
+			return nil, ErrShardSwitching
+		}
 		// a committed assignment handoff waits for this shard's certified acknowledgement: its IR epoch catches up with the installed one
 		awaiting := pos.pendingAck() && si.TR.Epoch != si.IR.Epoch
 
@@ -595,6 +606,11 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if len(irChReq.Requests) > 0 {
 			req = irChReq.Requests[0]
 		}
+		if quality != nil && quality.key == shardKey {
+			if err = quality.resolve(si, irChReq.CertReason, newBlock.Round); err != nil {
+				return nil, fmt.Errorf("scoring EVM resolution: %w", err)
+			}
+		}
 		if err = si.nextRound(req); err != nil {
 			return nil, fmt.Errorf("updating shard info for the next round: %w", err)
 		}
@@ -643,8 +659,12 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		}
 	}
 	nextShardState.Records = pos.records
-	if nextShardState.Leader, err = nextLeaderState(x, newBlock, bootstrapChild, leaders); err != nil {
-		return nil, err
+	if quality != nil {
+		nextShardState.Leader.Service = quality.state.Encode()
+	} else {
+		if nextShardState.Leader, err = nextLeaderState(x, newBlock, bootstrapChild, leaders); err != nil {
+			return nil, err
+		}
 	}
 	ut, _, err := nextShardState.UnicityTree(hash)
 	if err != nil {
@@ -1112,7 +1132,15 @@ func (x *ExecutedBlock) GenerateCertificates(commitQc *rctypes.QuorumCert, logs 
 	}
 	for _, cr := range crs {
 		cr.UC.UnicitySeal = uSeal
-		x.ShardState.States[types.PartitionShardID{PartitionID: cr.Partition, ShardID: cr.Shard.Key()}].LastCR = cr
+		shard := x.ShardState.States[types.PartitionShardID{PartitionID: cr.Partition, ShardID: cr.Shard.Key()}]
+		if shard.Stat.Summary != nil {
+			pair, err := executingQualityPair(shard)
+			if err != nil {
+				return nil, err
+			}
+			cr.QualityPair = pair.Bytes()
+		}
+		shard.LastCR = cr
 	}
 	return crs, nil
 }

@@ -106,6 +106,16 @@ func (e *EpochReputation) RecoveryRunStart(round uint64) bool {
 // GetLeaderForRound returns the round's leader, or ErrHistoryUnavailable (no leader yet: the caller times the round out, never recovers
 // because of it) or ErrHistoryRefused (an obsolete lookup below the coverage).
 func (e *EpochReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
+	return e.leaderForRound(round, e.head)
+}
+
+// GetLeaderForRoundOnHead uses the same schedule with an authenticated branch
+// head during deterministic execution or replay.
+func (e *EpochReputation) GetLeaderForRoundOnHead(round uint64, head LeaderHead) (peer.ID, error) {
+	return e.leaderForRound(round, func() (LeaderHead, error) { return head, nil })
+}
+
+func (e *EpochReputation) leaderForRound(round uint64, loadHead func() (LeaderHead, error)) (peer.ID, error) {
 	if round < e.start {
 		return "", fmt.Errorf("%w: round %d, start %d", ErrBeforeStart, round, e.start)
 	}
@@ -115,7 +125,7 @@ func (e *EpochReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
 	if member, ok := e.recoveryMember(round); ok {
 		return member, nil
 	}
-	head, err := e.head()
+	head, err := loadHead()
 	if err != nil {
 		return "", err
 	}
