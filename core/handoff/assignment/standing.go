@@ -62,6 +62,9 @@ func (s StandingCandidate) Encode() ([]byte, error) {
 		if err = c.AttachQuality(QualityStandingVersion, c.Quality); err != nil {
 			return nil, err
 		}
+		if !bytes.Equal(s.SourceRef, c.Authorization.ResultID) {
+			return nil, ErrQualityResult
+		}
 		return WrapQualityCandidate(raw, QualityStandingVersion, c.Quality)
 	}
 	if c.Version != CandidateVersion || len(c.Quality) != 0 || c.Kind != KindPrimary || c.Authorization == nil ||
@@ -101,6 +104,9 @@ func DecodeStandingCandidate(data []byte) (StandingCandidate, error) {
 		}
 		if err = s.Candidate.AttachQuality(QualityStandingVersion, q); err != nil {
 			return StandingCandidate{}, err
+		}
+		if !bytes.Equal(s.SourceRef, s.Candidate.Authorization.ResultID) {
+			return StandingCandidate{}, ErrQualityResult
 		}
 		return s, nil
 	}

@@ -122,6 +122,7 @@ type RPC struct {
 	Pins            vrstate.Pins
 	Timeout         time.Duration
 	StandingConsent bool
+	QualityProfile  uint8
 	// RetryMissingProofBlock is for the background observation reader. OpenOutput's timeout bounds its retries.
 	RetryMissingProofBlock bool
 }
@@ -180,6 +181,18 @@ func (r RPC) OpenOutput(ctx context.Context, blockHash, stateRoot [32]byte) (*vr
 		}
 	}
 	out := &vrhandoff.Output{State: s, Members: members, Changes: changes}
+	if r.QualityProfile != 0 {
+		selector := vrword.Keccak([]byte("qualityOutput(bytes32)"))
+		data := append(selector[:4:4], res[:]...)
+		var ret hexutil.Bytes
+		if err := r.Client.CallContext(ctx, &ret, "eth_call", map[string]any{"to": common.Address(r.Pins.Registry), "data": hexutil.Bytes(data)}, map[string]string{"blockHash": hexutil.Encode(blockHash[:])}); err != nil {
+			return nil, errors.Join(ErrRead, err)
+		}
+		out.Quality, err = assignment.DecodeQualityOutput(ret)
+		if err != nil {
+			return nil, errors.Join(ErrRead, err)
+		}
+	}
 	// The views are not proven: a read whose preimages do not hash to the proven record is incomplete, so it is not cached and is retried.
 	if err := vrhandoff.VerifyServed(*out); err != nil {
 		return nil, errors.Join(ErrRead, err)

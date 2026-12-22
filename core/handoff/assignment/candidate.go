@@ -196,7 +196,7 @@ func NewCandidateWith(r epochtrust.Rules, c PoPContext, root []epochtrust.RootMe
 		return Candidate{}, err
 	}
 	if len(lc.Quality) != 0 {
-		if err := validateIdentityProjection(lc.Identities, root, succ, bindings); err != nil {
+		if err := ValidateIdentityProjection(lc.Identities, root, succ, bindings); err != nil {
 			return Candidate{}, err
 		}
 	} else if err := ValidateIdentities(lc.Identities, root, succ, bindings); err != nil {
@@ -570,6 +570,9 @@ func CheckMemberCeiling(c Candidate, current *types.PartitionDescriptionRecord) 
 
 // VerifyInstalledWith is VerifyInstalled under the rules r.
 func VerifyInstalledWith(r epochtrust.Rules, c Candidate, succ, current *types.PartitionDescriptionRecord, currentRoot []epochtrust.RootMember) error {
+	if r == nil {
+		r = epochtrust.UnitRules
+	}
 	if err := c.checkQualityProfile(current); err != nil {
 		return err
 	}

@@ -1,11 +1,13 @@
 package registry
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
@@ -87,6 +89,9 @@ func VerifyCandidateRules(c CandidateV6, vc assignment.VerifyContext, lctx assig
 		}
 	}
 	if profile != 0 {
+		if err := CheckQualityCandidateCommitments(c); err != nil {
+			return errors.Join(ErrH3, err)
+		}
 		if err := assignment.VerifyLifecycle(v5, lctx); err != nil {
 			return errors.Join(ErrH3, err)
 		}
@@ -116,6 +121,43 @@ func supersessionChanges(c CandidateV6) error {
 			uint8(rc.Kind) == KindUpdatePartition) {
 			return fmt.Errorf("%w: a supersession carries Accepted root-side change %d", ErrH3, rc.ID)
 		}
+	}
+	return nil
+}
+
+// BaseChangesDigest is the native VR changes commitment over the exact ordered payloads.
+func BaseChangesDigest(changes []RegistryChange) (vrword.Word, error) {
+	if err := CheckRegistryBounds(changes); err != nil {
+		return vrword.Word{}, err
+	}
+	b := vrword.Encode(vrword.Keccak([]byte("unicity.vr.changes.v1")), vrword.U64(uint64(len(changes))))
+	for _, c := range changes {
+		b = append(b, vrword.Encode(vrword.U64(c.ID), vrword.U64(c.Kind), vrword.Keccak(c.Payload))...)
+	}
+	return vrword.Keccak(b), nil
+}
+
+// CheckQualityCandidateCommitments is shared by intent/Prepare and Freeze.
+// In particular a candidate cannot attach an unrelated ordered changes preimage.
+func CheckQualityCandidateCommitments(c CandidateV6) error {
+	q, err := assignment.DecodeQualityResult(c.Quality)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(q.ResultId[:], c.SourceRef) {
+		return fmt.Errorf("%w: quality source reference", ErrH3)
+	}
+	for _, change := range c.RegistryChanges {
+		if change.Kind == uint64(KindCommitteeLimits) && change.Verdict == uint64(VerdictAccepted) {
+			values, err := DecodeChangePayload(KindCommitteeLimits, change.Payload)
+			if err != nil || values[0].(uint64) < continuity.MinGovernedSeats {
+				return fmt.Errorf("%w: governed committee limits change", ErrH3)
+			}
+		}
+	}
+	base, err := BaseChangesDigest(c.RegistryChanges)
+	if err != nil || base != q.BaseChanges {
+		return fmt.Errorf("%w: quality base changes", ErrH3)
 	}
 	return nil
 }

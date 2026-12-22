@@ -67,6 +67,9 @@ func DecodeCandidateV6View(data []byte) (Candidate, []byte, []RegistryChangeView
 		if err = c.AttachQuality(QualityCandidateVersion, q); err != nil {
 			return Candidate{}, nil, nil, err
 		}
+		if !bytes.Equal(ref, c.Authorization.ResultID) {
+			return Candidate{}, nil, nil, ErrQualityResult
+		}
 		return c, ref, changes, nil
 	}
 	return decodeLegacyV6View(data)

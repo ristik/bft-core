@@ -185,7 +185,8 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	if c.Kind != assignment.KindPrimary || c.Authorization == nil || len(c.SourceRef) != 32 {
 		return out, fmt.Errorf("%w: not a primary registry candidate", rootregistry.ErrH3)
 	}
-	if a.Deployment.StandingConsent != (c.Version == assignment.StandingCandidateVersion) {
+	profile, err := assignment.QualityProfile(a.Verify.Current)
+	if err != nil || !c.MatchesProfile(a.Deployment.StandingConsent, profile) {
 		return out, fmt.Errorf("%w: candidate codec disagrees with the registry profile", ErrCommit)
 	}
 	r := vrword.Word(c.SourceRef)
@@ -201,7 +202,7 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 		s.PendingPair != (vrword.Word{}) {
 		return out, ErrNotOpen
 	}
-	if c.Version == assignment.StandingCandidateVersion {
+	if c.IsStanding() {
 		if !slices.Equal(c.Standing, s.Standing) || len(s.Standing) == 0 {
 			return out, fmt.Errorf("%w: captured standing consent differs from the candidate", ErrCommit)
 		}
@@ -228,7 +229,7 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	if err := errors.Join(err1, err2); err != nil || inc != kid {
 		return out, errors.Join(ErrCommit, errors.New("K is not the acknowledged committee"), err)
 	}
-	chd, err := vrschema.ChangesDigestOf(c.RegistryChanges)
+	chd, err := QualityChangesCommit(c.Quality, s, c.RegistryChanges)
 	if err != nil {
 		return out, errors.Join(ErrCommit, err)
 	}
@@ -240,7 +241,7 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	}
 	// (4)
 	n := len(c.Identities)
-	if n < 1 || n > backoff.MaxCommittee || (!o.Native && !LimitsSatisfied(s.Limits, len(auth.K), n)) {
+	if n < 1 || n > backoff.MaxCommittee || ((profile != 0 || !o.Native) && !LimitsSatisfied(s.Limits, len(auth.K), n)) {
 		return out, fmt.Errorf("%w: %d members under %+v from %d", ErrLimits, n, s.Limits, len(auth.K))
 	}
 	// (5)

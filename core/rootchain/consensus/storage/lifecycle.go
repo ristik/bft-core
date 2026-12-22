@@ -31,6 +31,13 @@ func ContinuityPolicy(installed *types.PartitionDescriptionRecord) (continuity.P
 	if installed == nil {
 		return p, ErrLifecycle
 	}
+	profile, err := assignment.QualityProfile(installed)
+	if err != nil {
+		return p, errors.Join(ErrLifecycle, err)
+	}
+	if profile != 0 {
+		return continuity.Policy{}, nil
+	} // governed limits come solely from the certified quality result
 	if v, ok := installed.PartitionParams[ParamContinuityMaxM]; ok {
 		m, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {

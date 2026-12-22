@@ -123,13 +123,13 @@ func Members(ids []Identity) []continuity.Member {
 // arrays are in different orders (root members and bindings by root node id, EVM validators by EVM node id), so correspondence is
 // established by identifier lookup, never positionally.
 func ValidateIdentities(ids []Identity, root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) error {
-	if err := validateIdentityProjection(ids, root, succ, bindings); err != nil {
+	if err := ValidateIdentityProjection(ids, root, succ, bindings); err != nil {
 		return err
 	}
 	return CheckQuantized(ids)
 }
 
-func validateIdentityProjection(ids []Identity, root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) error {
+func ValidateIdentityProjection(ids []Identity, root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) error {
 	if succ == nil || len(ids) == 0 || len(ids) != len(root) || len(ids) != len(bindings) || len(ids) != len(succ.Validators) {
 		return fmt.Errorf("%w: %d identities, %d root members, %d EVM validators, %d bindings", ErrIdentity, len(ids), len(root), epochtrust.ValidatorCount(succ), len(bindings))
 	}
@@ -332,6 +332,9 @@ var ErrSpan = errors.New("evmassign: the unacknowledged chain would exceed the t
 // VerifyLifecycle is the state-dependent half of the kind rules, run wherever a candidate is admitted next to VerifyInstalled: exact
 // incumbent K, the continuity predicates of the candidate's own boundary, and for a recovery the lineage and the spent allowance.
 func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
+	if CandidateQualityVersion(c.Version) != (len(c.Quality) != 0) {
+		return ErrQualityResult
+	}
 	a := c.Authorization
 	if a == nil {
 		return fmt.Errorf("%w: missing", ErrAuthorization)
@@ -368,8 +371,10 @@ func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
 			if c.Version == QualityRecoveryVersion {
 				return ErrKind
 			}
-			_, err := VerifyQualityResult(c.Quality, c.Identities, ctx.Incumbent)
-			return err
+			if _, err := VerifyQualityResult(c.Quality, c.Identities, ctx.Incumbent); err != nil {
+				return errors.Join(ErrContinuity, err)
+			}
+			return nil
 		}
 		return continuityError(ctx.Incumbent, c.Identities, ctx.Policy)
 	case KindRecovery:
@@ -431,16 +436,25 @@ func VerifyKind(c Candidate, succ *types.PartitionDescriptionRecord) error {
 // acknowledged incumbent K that the committed primary's authorization names, under the consent that installed K, and carries no proofs
 // (validShape), so it has no standing encoding.
 func VerifyCommittedKind(raw []byte, c Candidate, succ *types.PartitionDescriptionRecord, standing bool) error {
+	if err := c.checkQualityProfile(succ); err != nil {
+		return err
+	}
 	if s, err := DecodeStandingCandidate(raw); err == nil {
 		if !standing {
 			return ErrStandingCandidate
 		}
-		return verifyKind(s.Candidate, succ, true)
+		if err := verifyKind(s.Candidate, succ, true); err != nil {
+			return err
+		}
+		return verifyCommittedQuality(s.Candidate)
 	}
 	if standing && c.Kind != KindRecovery {
 		return fmt.Errorf("%w: a primary of the standing-consent profile is a standing candidate", ErrStandingCandidate)
 	}
-	return VerifyKind(c, succ)
+	if err := VerifyKind(c, succ); err != nil {
+		return err
+	}
+	return verifyCommittedQuality(c)
 }
 
 func verifyKind(c Candidate, succ *types.PartitionDescriptionRecord, standing bool) error {
@@ -453,7 +467,7 @@ func verifyKind(c Candidate, succ *types.PartitionDescriptionRecord, standing bo
 			return err
 		}
 	}
-	if err := validateIdentityProjection(c.Identities, c.RootMembers, succ, c.Bindings); err != nil {
+	if err := ValidateIdentityProjection(c.Identities, c.RootMembers, succ, c.Bindings); err != nil {
 		return err
 	}
 	if CandidateQualityVersion(c.Version) {

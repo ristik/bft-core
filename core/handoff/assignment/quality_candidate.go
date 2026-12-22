@@ -25,9 +25,11 @@ func QualityProfile(p *types.PartitionDescriptionRecord) (uint8, error) {
 	if p == nil {
 		return 0, ErrCandidate
 	}
-	switch p.PartitionParams[QualityProfileParam] {
-	case "":
+	value, ok := p.PartitionParams[QualityProfileParam]
+	if !ok {
 		return 0, nil
+	}
+	switch value {
 	case "1":
 		return 1, nil
 	case "2":
@@ -47,11 +49,7 @@ func WrapQualityCandidate(base []byte, version uint64, quality []byte) ([]byte, 
 	if !CandidateQualityVersion(version) {
 		return nil, ErrCandidate
 	}
-	q, err := DecodeQualityResult(quality)
-	if err != nil {
-		return nil, err
-	}
-	if err = q.validate(); err != nil {
+	if _, err := DecodeQualityResult(quality); err != nil {
 		return nil, err
 	}
 	var outer []cbor.RawMessage
@@ -113,9 +111,6 @@ func (c *Candidate) AttachQuality(version uint64, raw []byte) error {
 	}
 	q, err := DecodeQualityResult(raw)
 	if err != nil {
-		return err
-	}
-	if err = q.validate(); err != nil {
 		return err
 	}
 	if !bytes.Equal(q.ResultId[:], c.Authorization.ResultID) || !bytes.Equal(q.PolicyDigest[:], c.Authorization.Policies) {

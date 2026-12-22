@@ -6,13 +6,16 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"math/big"
+	"unicode/utf8"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/weightcap"
 )
 
 var ErrQualityResult = errors.New("evmassign: invalid quality result")
@@ -162,6 +165,9 @@ func DecodeQualityResult(raw []byte) (QualityResult, error) {
 	if err != nil || !bytes.Equal(b, raw) {
 		return QualityResult{}, ErrQualityResult
 	}
+	if err = r.validate(); err != nil {
+		return QualityResult{}, err
+	}
 	return r, nil
 }
 
@@ -208,17 +214,26 @@ func reduced(r QualityRate) bool {
 	return a == 1
 }
 
-func (p QualityPolicy) validate() error {
+func (r QualityResult) posAuthority() bool {
+	return r.Authority == uint8(continuity.ServicePoS) || (r.Authority == uint8(continuity.Native) && r.Policy.ModuleTag == domain("unicity.vr.pos-p85.v1"))
+}
+
+func (p QualityPolicy) validate(pos bool) error {
+	if (p.Profile != 1 && p.Profile != 2) || p.MinSeats < 4 || p.MaxSeats > 16 || p.MinSeats > p.MaxSeats || p.MaxVotes != 65536 || p.ShareCap != (QualityRate{1, 4}) || p.Turnover != (QualityRate{1, 4}) || p.RoutineDistance != (QualityRate{1, 2}) || p.RepairDistance != (QualityRate{2, 3}) {
+		return fmt.Errorf("%w: hard policy limits", ErrQualityResult)
+	}
+	// The other authorities have their own module policies. Their service and
+	// collateral parameters are inapplicable to the hard continuity checks.
+	if !pos {
+		return nil
+	}
 	l := uint8(8)
 	if p.Profile == 2 {
 		l = 64
 	}
-	if (p.Profile != 1 && p.Profile != 2) || p.Turns != l || p.CollectorMin != l/2 || p.TurnMin == 0 || p.TurnMin > l || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 ||
-		p.MinSeats < 4 || p.MaxSeats > 16 || p.MinSeats > p.MaxSeats || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 || p.MaxVotes != 65536 ||
-		p.ShareCap != (QualityRate{1, 4}) || p.Turnover != (QualityRate{1, 4}) || p.RoutineDistance != (QualityRate{1, 2}) || p.RepairDistance != (QualityRate{2, 3}) ||
-		!reduced(p.PoorRate) || !reduced(p.HealthyRate) || uint32(p.PoorRate.Num)*uint32(p.HealthyRate.Den) >= uint32(p.HealthyRate.Num)*uint32(p.PoorRate.Den) || p.OtherPoorMax != 1 ||
-		p.FirstExclusion != 2 || p.MaxExclusion != 8 || p.NewcomerDeferral != 1 || p.Regular.Rounds == 0 || p.Regular.Rounds > p.Regular.UcSeconds/2 || p.Regular != p.EmergencyMin {
-		return fmt.Errorf("%w: policy", ErrQualityResult)
+	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin == 0 || p.TurnMin > l || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 ||
+		!reduced(p.PoorRate) || !reduced(p.HealthyRate) || uint32(p.PoorRate.Num)*uint32(p.HealthyRate.Den) >= uint32(p.HealthyRate.Num)*uint32(p.PoorRate.Den) || p.OtherPoorMax != 1 || p.FirstExclusion != 2 || p.MaxExclusion != 8 || p.NewcomerDeferral != 1 || p.Regular.Rounds == 0 || p.Regular.Rounds > p.Regular.UcSeconds/2 || p.Regular != p.EmergencyMin {
+		return fmt.Errorf("%w: PoS policy", ErrQualityResult)
 	}
 	return nil
 }
@@ -228,6 +243,18 @@ func (r QualityResult) validate() error {
 	if r.Version != QualityResultVersion || r.Authority < uint8(continuity.ServicePoS) || r.Authority > uint8(continuity.Hybrid) || r.Mode > uint8(continuity.EmergencyRepair) ||
 		r.ResultId == zero || r.Predecessor == zero || r.Attempt == 0 || r.Origin == zero || r.TrHash == zero || r.AcknowledgedDigest == zero {
 		return ErrQualityResult
+	}
+	if len(r.Primary) < continuity.MinGovernedSeats || len(r.Recovery) < continuity.MinGovernedSeats || len(r.Primary) > continuity.MaxGovernedSeats || len(r.Recovery) > continuity.MaxGovernedSeats || len(r.Departures) != len(r.Recovery) {
+		return fmt.Errorf("%w: committee or reasons length", ErrQualityResult)
+	}
+	c := r.Classes
+	if uint32(c.Healthy|c.Poor|c.Unmeasured|c.Silent|c.PoorVotes|c.PoorRoot|c.PoorEvm)>>len(r.Recovery) != 0 || c.Poor != c.PoorVotes|c.PoorRoot|c.PoorEvm || c.Silent & ^c.Poor != 0 || c.Poor&c.Unmeasured != 0 || c.Healthy&(c.Poor|c.Unmeasured) != 0 {
+		return fmt.Errorf("%w: classes", ErrQualityResult)
+	}
+	for _, reason := range r.Departures {
+		if reason > uint8(continuity.AuthorizedRebinding) {
+			return fmt.Errorf("%w: unknown departure reason", ErrQualityResult)
+		}
 	}
 	if r.Authority == uint8(continuity.ServicePoS) {
 		if r.StatHash == zero || r.EvidenceDigest == zero || r.QueueDigest == zero {
@@ -243,7 +270,7 @@ func (r QualityResult) validate() error {
 	if err != nil || pd != r.PolicyDigest {
 		return fmt.Errorf("%w: policy commitment", ErrQualityResult)
 	}
-	return r.Policy.validate()
+	return r.Policy.validate(r.posAuthority())
 }
 
 func qualitySeatMatches(s QualitySeat, i Identity) bool {
@@ -252,15 +279,48 @@ func qualitySeatMatches(s QualitySeat, i Identity) bool {
 }
 
 func (r QualityResult) verifyRoster(seats []QualitySeat, ids []Identity) error {
-	if len(seats) != len(ids) || len(seats) < continuity.MinGovernedSeats || len(seats) > continuity.MaxGovernedSeats {
+	if len(seats) != len(ids) {
 		return fmt.Errorf("%w: seat count", ErrQualityResult)
 	}
-	pos := r.Authority == uint8(continuity.ServicePoS) || r.Authority == uint8(continuity.Native)
-	units := make([]uint64, len(seats))
+	if err := r.verifySeatWeights(seats); err != nil {
+		return err
+	}
 	for j, s := range seats {
-		if !qualitySeatMatches(s, ids[j]) || (j > 0 && seats[j-1].Id >= s.Id) {
+		if !qualitySeatMatches(s, ids[j]) {
 			return fmt.Errorf("%w: seat projection", ErrQualityResult)
 		}
+		for _, node := range []string{ids[j].RootNodeID, ids[j].EVMNodeID} {
+			if len(node) == 0 || len(node) > 128 || !utf8.ValidString(node) {
+				return fmt.Errorf("%w: node binding", ErrQualityResult)
+			}
+		}
+		for _, key := range [][]byte{ids[j].RootKey, ids[j].EVMKey} {
+			if len(key) != 33 {
+				return fmt.Errorf("%w: key binding", ErrQualityResult)
+			}
+			if _, err := abcrypto.NewVerifierSecp256k1(key); err != nil {
+				return fmt.Errorf("%w: key point", ErrQualityResult)
+			}
+		}
+	}
+	return nil
+}
+
+// The result's hashed bindings and full principal survive into a recovery,
+// even though that candidate has native key preimages only for K.
+func (r QualityResult) verifySeatWeights(seats []QualitySeat) error {
+	if len(seats) < continuity.MinGovernedSeats || len(seats) > continuity.MaxGovernedSeats {
+		return fmt.Errorf("%w: seat count", ErrQualityResult)
+	}
+	pos := r.posAuthority()
+	units := make([]uint64, len(seats))
+	nodes, keys := map[vrword.Word]bool{}, map[vrword.Word]bool{}
+	for j, s := range seats {
+		if s.Id == 0 || (j > 0 && seats[j-1].Id >= s.Id) || nodes[s.RootNodeWord] || nodes[s.EvmNodeWord] || s.RootNodeWord == s.EvmNodeWord || keys[s.RootKeyHash] || keys[s.EvmKeyHash] || s.RootKeyHash == s.EvmKeyHash {
+			return fmt.Errorf("%w: seat authority", ErrQualityResult)
+		}
+		nodes[s.RootNodeWord], nodes[s.EvmNodeWord] = true, true
+		keys[s.RootKeyHash], keys[s.EvmKeyHash] = true, true
 		if pos {
 			if s.Principal.Cmp(r.Policy.MinBond) < 0 {
 				return fmt.Errorf("%w: min bond", ErrQualityResult)
@@ -270,20 +330,27 @@ func (r QualityResult) verifyRoster(seats []QualitySeat, ids []Identity) error {
 				return fmt.Errorf("%w: principal units", ErrQualityResult)
 			}
 			units[j] = x.Uint64()
-		} else if s.Principal.Sign() != 0 || (r.Authority == uint8(continuity.PoA) && (s.Weight != 1 || s.RawWeight != 1)) {
-			return fmt.Errorf("%w: non-PoS weight or principal", ErrQualityResult)
+		} else {
+			if s.Principal.Sign() != 0 || ((r.Authority == uint8(continuity.PoA) || r.Policy.ModuleTag == domain("unicity.vr.poa.v1")) && (s.Weight != 1 || s.RawWeight != 1)) {
+				return fmt.Errorf("%w: non-PoS weight or principal", ErrQualityResult)
+			}
+			units[j] = s.RawWeight
 		}
 	}
-	if !pos {
-		return CheckQuantized(ids)
+	var raw, votes []uint64
+	var err error
+	if pos {
+		raw, votes, err = continuity.CappedVotes(units)
+	} else {
+		raw = units
+		votes, _, err = Quantize(units, weightcap.B)
 	}
-	y, b, err := continuity.CappedVotes(units)
 	if err != nil {
 		return errors.Join(ErrQualityResult, err)
 	}
 	for j, s := range seats {
-		if s.RawWeight != y[j] || s.Weight != b[j] {
-			return fmt.Errorf("%w: capped conversion at seat %d", ErrQualityResult, j)
+		if s.RawWeight != raw[j] || s.Weight != votes[j] {
+			return fmt.Errorf("%w: weight conversion at seat %d", ErrQualityResult, j)
 		}
 	}
 	return nil
@@ -306,9 +373,6 @@ func VerifyQualityResult(raw []byte, primary, incumbent []Identity) (QualityResu
 	if err != nil {
 		return r, err
 	}
-	if err = r.validate(); err != nil {
-		return r, err
-	}
 	if r.AcknowledgedDigest != AcknowledgedQualityDigest(incumbent) {
 		return r, fmt.Errorf("%w: acknowledged digest", ErrQualityResult)
 	}
@@ -316,17 +380,66 @@ func VerifyQualityResult(raw []byte, primary, incumbent []Identity) (QualityResu
 		return r, err
 	}
 	for i, s := range r.Recovery {
-		if incumbent[i].Principal == nil || incumbent[i].Principal.Cmp(s.Principal) != 0 {
+		if (incumbent[i].Principal == nil && (r.posAuthority() || s.Principal.Sign() != 0)) || (incumbent[i].Principal != nil && incumbent[i].Principal.Cmp(s.Principal) != 0) {
 			return r, fmt.Errorf("%w: incumbent principal", ErrQualityResult)
 		}
 	}
-	if !continuity.TowardRange(len(incumbent), len(primary), int(r.Policy.MinSeats), int(r.Policy.MaxSeats)) {
-		return r, fmt.Errorf("%w: governed size range", ErrQualityResult)
+	return r, r.checkLimits(Members(incumbent), Members(primary))
+}
+
+func (r QualityResult) checkLimits(old, next []continuity.Member) error {
+	if !continuity.TowardRange(len(old), len(next), int(r.Policy.MinSeats), int(r.Policy.MaxSeats)) {
+		return fmt.Errorf("%w: governed size range", ErrQualityResult)
 	}
 	c := r.Classes
 	d := continuity.Decision{Authority: continuity.Authority(r.Authority), Mode: continuity.Mode(r.Mode), Classes: continuity.Classes{Healthy: c.Healthy, Poor: c.Poor, Unmeasured: c.Unmeasured, Silent: c.Silent, PoorVotes: c.PoorVotes, PoorRoot: c.PoorRoot, PoorEVM: c.PoorEvm}, Reasons: make([]continuity.Departure, len(r.Departures))}
 	for i, reason := range r.Departures {
 		d.Reasons[i] = continuity.Departure(reason)
 	}
-	return r, continuity.CheckGoverned(Members(incumbent), Members(primary), d)
+	return continuity.CheckGoverned(old, next, d)
+}
+
+func qualityMembers(seats []QualitySeat) []continuity.Member {
+	out := make([]continuity.Member, len(seats))
+	for i, s := range seats {
+		m := &out[i]
+		binary.BigEndian.PutUint64(m.ID[24:], s.Id)
+		m.RootNodeID = string(s.RootNodeWord[:])
+		m.RootKey = bytes.Clone(s.RootKeyHash[:])
+		m.EVMNodeID = string(s.EvmNodeWord[:])
+		m.EVMKey = bytes.Clone(s.EvmKeyHash[:])
+		m.Weight = s.Weight
+	}
+	return out
+}
+
+// A signed candidate at installation still carries the original direction's
+// exact result. Hash equality is the same authority comparison because the
+// native binding preimages were checked at the primary's admission.
+func verifyCommittedQuality(c Candidate) error {
+	if !CandidateQualityVersion(c.Version) {
+		return nil
+	}
+	r, err := DecodeQualityResult(c.Quality)
+	if err != nil {
+		return err
+	}
+	if err = errors.Join(r.verifySeatWeights(r.Primary), r.verifySeatWeights(r.Recovery)); err != nil {
+		return err
+	}
+	return r.checkLimits(qualityMembers(r.Recovery), qualityMembers(r.Primary))
+}
+
+// DecodeQualityOutput extracts the one-tuple preimage from qualityOutput's
+// (exists, result) ABI return. The tuple offset and exact return length are
+// canonical. Publication requires exists=true.
+func DecodeQualityOutput(raw []byte) ([]byte, error) {
+	if len(raw) < 64 || len(raw) > maxQualityBytes+32 || vrword.At(raw, 0) != vrword.U64(1) || vrword.At(raw, 1) != vrword.U64(64) {
+		return nil, ErrQualityResult
+	}
+	b := append(vrword.Encode(vrword.U64(32)), raw[64:]...)
+	if _, err := DecodeQualityResult(b); err != nil {
+		return nil, err
+	}
+	return b, nil
 }

@@ -143,6 +143,9 @@ func (c CandidateV6) Encode() ([]byte, error) {
 		if err = v.AttachQuality(c.Version, c.Quality); err != nil {
 			return nil, err
 		}
+		if !bytes.Equal(c.SourceRef, v.Authorization.ResultID) {
+			return nil, assignment.ErrQualityResult
+		}
 		return assignment.WrapQualityCandidate(raw, c.Version, c.Quality)
 	}
 	if c.Version == assignment.StandingCandidateVersion || c.Version == assignment.QualityStandingVersion {
@@ -221,6 +224,9 @@ func DecodeCandidateV6(data []byte) (CandidateV6, error) {
 		v := V5Of(c)
 		if err = v.AttachQuality(assignment.QualityCandidateVersion, q); err != nil {
 			return CandidateV6{}, err
+		}
+		if !bytes.Equal(c.SourceRef, v.Authorization.ResultID) {
+			return CandidateV6{}, assignment.ErrQualityResult
 		}
 		c.Version = v.Version
 		c.Quality = v.Quality
@@ -314,7 +320,14 @@ func (c CandidateV6) MatchesProfile(standing bool, quality uint8) bool {
 			want = assignment.QualityStandingVersion
 		}
 	}
-	return c.Version == want
+	if c.Version != want {
+		return false
+	}
+	if quality == 0 {
+		return len(c.Quality) == 0
+	}
+	q, err := assignment.DecodeQualityResult(c.Quality)
+	return err == nil && q.Policy.Profile == quality
 }
 
 func (c CandidateV6) IsStanding() bool {
