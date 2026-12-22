@@ -62,7 +62,7 @@ func TestGovernedGenesisFirstCertification(t *testing.T) {
 		ids = append(ids, assignment.Identity{StakingID: stakingID, Generation: 1, RootNodeID: root.NodeID, RootKey: root.SigKey, EVMNodeID: evm.NodeID, EVMKey: evm.SigKey, Weight: votes[i], RawWeight: raw[i], Principal: principals[i], OperatorPayee: bytes.Repeat([]byte{byte(i + 1)}, 20), ExposureDigest: bytes.Repeat([]byte{byte(i + 1)}, 32)})
 	}
 	slices.SortFunc(evms, func(a, b *types.NodeInfo) int { return strings.Compare(a.NodeID, b.NodeID) })
-	tb, err := quorumweight.NewTrustBase(network, roots)
+	tb, err := quorumweight.NewTrustBase(network, roots, types.WithEpochStart(1))
 	require.NoError(t, err)
 	for _, n := range nodes {
 		require.NoError(t, tb.Sign(n.PeerConf.ID.String(), n.Signer))

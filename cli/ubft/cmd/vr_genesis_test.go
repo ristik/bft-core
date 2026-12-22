@@ -616,7 +616,7 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	v.full.Validators = shardInfo
 	v.full.PartitionParams[qualityProfileParam] = "1"
 	v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = "100"
-	tb, err := quorumweight.NewTrustBase(v.full.NetworkID, rootInfo)
+	tb, err := quorumweight.NewTrustBase(v.full.NetworkID, rootInfo, types.WithEpochStart(1))
 	require.NoError(t, err)
 	for _, n := range nodes {
 		require.NoError(t, tb.Sign(n.PeerConf.ID.String(), n.Signer))
