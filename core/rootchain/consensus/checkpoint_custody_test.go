@@ -729,3 +729,33 @@ func TestCheckpointCustodyKeepsSigningAfterVotingOnAnEpochsFirstBlock(t *testing
 	_, conflicts := log.snapshot()
 	require.Empty(t, conflicts, "no conflicting statement was released under the identity")
 }
+
+func TestCheckpointOnlyOrdinaryConsensusAcceptsPendingApplication(t *testing.T) {
+	all := []storage.DutyStatus{
+		{Kind: storage.DutyRecords, State: storage.DutyReconstructed},
+		{Kind: storage.DutyVR, State: storage.DutyReconstructed},
+		{Kind: storage.DutyCustody, State: storage.DutyPending, Pending: &storage.DutyRange{From: 1, To: 2}},
+	}
+	report := storage.Duties{Epoch: 2, Round: 9, Duties: all}
+	g := &votingGate{installed: func() uint64 { return 2 }, committed: func() (uint64, uint64) { return 2, 9 },
+		duties: dutiesFunc(func(epoch, round uint64) error {
+			require.Equal(t, report.Epoch, epoch)
+			require.Equal(t, report.Round, round)
+			return dutiesComplete(report)
+		})}
+	require.NoError(t, g.suffixAndDuties(2, ordinaryConsensus))
+	require.ErrorContains(t, g.suffixAndDuties(2, requireApplied), "[1,2]")
+	require.Error(t, g.suffixAndDuties(3, ordinaryConsensus))
+	for _, i := range []int{0, 1} {
+		report.Duties = slices.Clone(all)
+		report.Duties[i].State = storage.DutyMissing
+		require.Error(t, g.suffixAndDuties(2, ordinaryConsensus))
+	}
+	report.Duties = append(slices.Clone(all), storage.DutyStatus{Kind: "other"})
+	require.Error(t, g.suffixAndDuties(2, ordinaryConsensus))
+	report.Duties = slices.Clone(all)
+	report.Duties[2].Pending = nil
+	require.Error(t, g.suffixAndDuties(2, ordinaryConsensus))
+	report.Duties[2].Pending = &storage.DutyRange{From: 3, To: 2}
+	require.Error(t, g.suffixAndDuties(2, ordinaryConsensus))
+}
