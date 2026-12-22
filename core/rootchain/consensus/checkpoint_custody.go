@@ -352,10 +352,10 @@ func (g *votingGate) status() VotingStatus {
 	return s
 }
 
-// The generic signer requires application, including for operator statements,
-// IR forwarding and independent endorsements. Only the reserved proposal and
-// the journal's vote and timeout decisions select ordinaryConsensus. The
-// journal runs the selected admission even when returning a stored signature.
+// The generic signer requires application, including for operator statements
+// and independent endorsements. Reserved proposals, votes, timeouts and
+// verified shard forwards use ordinaryConsensus. The journal runs the
+// selected admission even when returning a stored signature.
 func (g *votingGate) signer(scope signingScope) *custodySigner {
 	return &custodySigner{journal: g.journal, admit: func() (uint64, error) {
 		epoch := g.installed()
