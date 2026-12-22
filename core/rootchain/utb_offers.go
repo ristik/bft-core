@@ -8,6 +8,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/types/hex"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
@@ -29,8 +30,9 @@ const maxOfferHints = 4096
 // StoreOffers offers the entries of a utbstore.Store. The hint per recipient is the highest epoch offered to it and was sent successfully; it is
 // best-effort and in memory only (a restart resets it), never an acknowledgement or an authority: a missed delivery is repaired by GetTrustBase.
 type StoreOffers struct {
-	store *utbstore.Store
-	tap   func(recipient peer.ID, msg *certification.CertificationResponseV3)
+	store      *utbstore.Store
+	tap        func(recipient peer.ID, msg *certification.CertificationResponseV3)
+	qualityTap func(recipient peer.ID, msg *certification.CertificationResponseV4)
 
 	mu    sync.Mutex
 	hints map[peer.ID]uint64
@@ -102,6 +104,16 @@ func (o *StoreOffers) Tap(recipient peer.ID, msg *certification.CertificationRes
 	}
 }
 
+func (o *StoreOffers) SetQualityTap(tap func(peer.ID, *certification.CertificationResponseV4)) {
+	o.qualityTap = tap
+}
+
+func (o *StoreOffers) TapQuality(recipient peer.ID, msg *certification.CertificationResponseV4) {
+	if o.qualityTap != nil && len(msg.TrustBaseUpdates) > 0 {
+		o.qualityTap(recipient, msg)
+	}
+}
+
 type tapper interface {
 	Tap(recipient peer.ID, msg *certification.CertificationResponseV3)
 }
@@ -113,22 +125,38 @@ func NewResponseCapture(dir string) (func(peer.ID, *certification.CertificationR
 		return nil, err
 	}
 	return func(recipient peer.ID, msg *certification.CertificationResponseV3) {
-		last, err := types.DecodeRootTrustBaseV2(msg.TrustBaseUpdates[len(msg.TrustBaseUpdates)-1])
-		if err != nil {
-			return
-		}
-		raw, err := types.Cbor.Marshal(msg)
-		if err != nil {
-			return
-		}
-		id := recipient.String()
-		if len(id) > 8 {
-			id = id[len(id)-8:]
-		}
-		name := filepath.Join(dir, fmt.Sprintf("ucresp-e%d-%s.cbor", last.Epoch, id))
-		if _, err := os.Stat(name); err == nil {
-			return
-		}
-		_ = os.WriteFile(name, raw, 0o644)
+		captureResponse(dir, recipient, msg.TrustBaseUpdates, msg)
 	}, nil
+}
+
+func NewQualityResponseCapture(dir string) (func(peer.ID, *certification.CertificationResponseV4), error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return func(recipient peer.ID, msg *certification.CertificationResponseV4) {
+		captureResponse(dir, recipient, msg.TrustBaseUpdates, msg)
+	}, nil
+}
+
+func captureResponse(dir string, recipient peer.ID, updates []hex.Bytes, msg any) {
+	if len(updates) == 0 {
+		return
+	}
+	last, err := types.DecodeRootTrustBaseV2(updates[len(updates)-1])
+	if err != nil {
+		return
+	}
+	raw, err := types.Cbor.Marshal(msg)
+	if err != nil {
+		return
+	}
+	id := recipient.String()
+	if len(id) > 8 {
+		id = id[len(id)-8:]
+	}
+	name := filepath.Join(dir, fmt.Sprintf("ucresp-e%d-%s.cbor", last.Epoch, id))
+	if _, err := os.Stat(name); err == nil {
+		return
+	}
+	_ = os.WriteFile(name, raw, 0o644)
 }

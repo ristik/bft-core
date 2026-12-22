@@ -1,7 +1,9 @@
 package engineapi
 
 import (
+	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -42,6 +44,25 @@ func sampleCompanion() *SealCompanion {
 		RootInput:  data{0x01, 0x02, 0x03},
 		Witnesses:  []data{{0xaa, 0xbb}, {0xcc}},
 		Provenance: "build",
+	}
+}
+
+func TestQualityProofStrictCompanion(t *testing.T) {
+	c := sampleCompanion()
+	c.QualityProof = bytes.Repeat([]byte{9}, 302)
+	block, err := EncodeBlockWithSealCompanion(samplePayload(), c)
+	require.NoError(t, err)
+	decoded, err := DecodeBlock(block)
+	require.NoError(t, err)
+	require.Equal(t, c, decoded.SealCompanion)
+	for _, raw := range []string{
+		`{"qualityProof":null}`, `{"qualityProof":"0x"}`,
+		`{"qualityProof":"0x` + strings.Repeat("12", 849) + `"}`,
+		`{"qualityProof":"0x` + strings.Repeat("12", 301) + `"}`,
+		`{"qualityPair":"0x"}`, `{"provenance":"build","provenance":"reexec"}`,
+	} {
+		var companion SealCompanion
+		require.Error(t, json.Unmarshal([]byte(raw), &companion), raw[:min(48, len(raw))])
 	}
 }
 

@@ -59,12 +59,16 @@ func FromJournal(ctx context.Context, c configuredprogress.Context, subject arch
 	if len(b.Hash) != 32 || len(b.StateRoot) != 32 || len(b.ParentHash) != 32 || len(b.ParentState) != 32 {
 		return archive.Request{}, nil, ErrBinding
 	}
-	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, b.AuthorizingUC, b.AuthorizingTR); err != nil {
+	verifiedOriginal, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, b.AuthorizingUC, b.AuthorizingTR)
+	if err != nil {
 		return archive.Request{}, nil, fmt.Errorf("%w: original pair: %v", ErrBinding, err)
 	}
-	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, resultUC, resultTR); err != nil {
+
+	verifiedResult, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, resultUC, resultTR)
+	if err != nil {
 		return archive.Request{}, nil, fmt.Errorf("%w: resulting pair: %v", ErrBinding, err)
 	}
+
 	if resultUC.InputRecord.RoundNumber != b.Round || !bytes.Equal(resultUC.InputRecord.BlockHash, b.Hash) || !bytes.Equal(resultUC.InputRecord.Hash, b.StateRoot) || rootinput.CheckEpochCertificates(b.AuthorizingUC, resultUC) != nil || b.AuthorizingUC.GetRootEpoch() == resultUC.GetRootEpoch() && b.AuthorizingUC.GetRootRoundNumber() >= resultUC.GetRootRoundNumber() {
 		return archive.Request{}, nil, ErrBinding
 	}
@@ -107,6 +111,31 @@ func FromJournal(ctx context.Context, c configuredprogress.Context, subject arch
 	q := archive.Request{Context: subject}
 	copy(q.BlockHash[:], b.Hash)
 	rec := &archive.Record{Header: header, Body: body, CanonicalRootInput: root, OriginalUC: originalUC, OriginalTR: originalTR, ResultingUC: resultingUC, ResultingTR: resultingTR, Companion: companion}
+	// Presence is fixed with the journal association. A late repair of a
+	// missing preimage must not silently change a published archive manifest.
+	originalQuality, resultingQuality := e.AuthorizingQuality, e.ResultingQuality
+	if e.Archive != nil {
+		originalQuality, resultingQuality = e.Archive.OriginalQuality, e.Archive.ResultingQuality
+	}
+	for _, field := range []struct {
+		present bool
+		key     string
+		raw     []byte
+	}{
+		{originalQuality, archive.OriginalQualityPairKey, verifiedOriginal.TechnicalRecord().QualityPair},
+		{resultingQuality, archive.ResultingQualityPairKey, verifiedResult.TechnicalRecord().QualityPair},
+	} {
+		if !field.present {
+			continue
+		}
+		if len(field.raw) == 0 {
+			return archive.Request{}, nil, archive.ErrUnavailable
+		}
+		if rec.Extensions == nil {
+			rec.Extensions = make(map[string][]byte)
+		}
+		rec.Extensions[field.key] = bytes.Clone(field.raw)
+	}
 	var archivedBody gethtypes.Body
 	if rlp.DecodeBytes(body, &archivedBody) != nil {
 		return archive.Request{}, nil, ErrBinding

@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	test "github.com/unicitynetwork/bft-core/internal/testutils"
 	"github.com/unicitynetwork/bft-core/internal/testutils/observability"
 )
@@ -49,7 +51,19 @@ func TestNewRootNodeLibP2PNetwork_Ok(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, net)
 	require.Equal(t, cap(net.receivedMsgs), 1000, "the receive queue; ReceivedChannel hands it over through the ingress forwarder")
-	require.Equal(t, 4, len(net.sendProtocols), "the legacy and the version 2 certificate protocols, two entries each")
+	require.Len(t, net.sendProtocols, 6, "legacy, UTB and governed certificate protocols, two entries each")
+	for _, tc := range []struct {
+		message  any
+		protocol string
+	}{
+		{certification.CertificationResponse{}, ProtocolUnicityCertificates},
+		{certification.CertificationResponseV3{}, ProtocolUnicityCertificatesV3},
+		{certification.CertificationResponseV4{}, ProtocolUnicityCertificatesV4},
+	} {
+		typ := reflect.TypeOf(tc.message)
+		require.EqualValues(t, tc.protocol, net.sendProtocols[typ].protocolID)
+		require.Same(t, net.sendProtocols[typ], net.sendProtocols[reflect.PointerTo(typ)])
+	}
 }
 
 func Test_newLibP2PNetwork(t *testing.T) {

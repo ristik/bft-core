@@ -22,6 +22,8 @@ type TechnicalRecord struct {
 	Leader   string    // identifier of the round leader
 	StatHash hex.Bytes // hash of statistical records
 	FeeHash  hex.Bytes // hash of validator fee records
+	// QualityPair accompanies this authorization in process. It is not a native TR field.
+	QualityPair []byte `cbor:"-" json:"-"`
 }
 
 func (tr *TechnicalRecord) IsValid() error {

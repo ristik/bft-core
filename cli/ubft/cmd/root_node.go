@@ -952,6 +952,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("failed initiate root node: %w", err)
 	}
+	defer serveRootQualityDelivery(host, node, cm, shardConfs)()
 	if utbEntries != nil { // the UTB profile answers on the version 2 certificate protocol with the finalized signed entries
 		offers := rootchain.NewStoreOffers(utbEntries)
 		if flags.UTBCaptureUCResp != "" {
@@ -960,6 +961,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 				return tapErr
 			}
 			offers.SetTap(tap)
+			qualityTap, tapErr := rootchain.NewQualityResponseCapture(flags.UTBCaptureUCResp)
+			if tapErr != nil {
+				return tapErr
+			}
+			offers.SetQualityTap(qualityTap)
 		}
 		node.SetEntryOffers(offers)
 	}

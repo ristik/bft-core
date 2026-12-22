@@ -88,6 +88,7 @@ func loadBaseActivations(dir string, opt seed.CheckpointOptions, uc *types.Unici
 	if !bytes.Equal(verified.Pin.UC, ucRaw) || !bytes.Equal(verified.Pin.TR, trRaw) || verified.Pin.BodyID != [32]byte(bodyID) {
 		return nil, fmt.Errorf("%w: checkpoint seed does not match the restore UC, technical record and trust BodyID", archivewiring.ErrPin)
 	}
+	tr.QualityPair = bytes.Clone(verified.TR.QualityPair)
 	return &baseActivations{bundles: verified.ActivationBundles()}, nil
 }
 

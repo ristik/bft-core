@@ -2,6 +2,7 @@ package shardnode
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,7 +17,7 @@ import (
 
 // This is a non-consensus request/response protocol. The requester pins the
 // certified target and its retained ancestor. Peers supply bytes, not trust.
-const ProtocolJournalSuffix = "/unicity/shard-journal-suffix/1.0.0"
+const ProtocolJournalSuffix = "/unicity/shard-journal-suffix/2.0.0"
 
 type JournalFetchRequest struct {
 	_            struct{} `cbor:",toarray"`
@@ -27,14 +28,15 @@ type JournalFetchRequest struct {
 }
 
 type JournalFetchEntry struct {
-	_             struct{} `cbor:",toarray"`
-	Block         Block
-	ParentState   []byte
-	Round         uint64
-	AuthorizingUC *types.UnicityCertificate
-	AuthorizingTR *certification.TechnicalRecord
-	ResultingUC   *types.UnicityCertificate
-	ResultingTR   *certification.TechnicalRecord
+	_                                    struct{} `cbor:",toarray"`
+	Block                                Block
+	ParentState                          []byte
+	Round                                uint64
+	AuthorizingUC                        *types.UnicityCertificate
+	AuthorizingTR                        *certification.TechnicalRecord
+	ResultingUC                          *types.UnicityCertificate
+	ResultingTR                          *certification.TechnicalRecord
+	AuthorizingQuality, ResultingQuality []byte
 }
 
 type journalFetchResponse struct {
@@ -165,8 +167,15 @@ func (s *JournalServer) Serve(ctx context.Context, rw io.ReadWriter) error {
 		return writeFrame(rw, journalFetchResponse{Error: "suffix outside block limit"}, s.limits.MaxResponseBytes)
 	}
 	var total int64
-	for _, e := range entries {
-		total += int64(len(e.Block.Raw))
+	for i := range entries {
+		e := &entries[i]
+		if e.AuthorizingTR != nil {
+			e.AuthorizingQuality = e.AuthorizingTR.QualityPair
+		}
+		if e.ResultingTR != nil {
+			e.ResultingQuality = e.ResultingTR.QualityPair
+		}
+		total += int64(len(e.Block.Raw) + len(e.AuthorizingQuality) + len(e.ResultingQuality))
 		if total > s.limits.MaxTotalBytes {
 			return writeFrame(rw, journalFetchResponse{Error: "suffix outside byte limit"}, s.limits.MaxResponseBytes)
 		}
@@ -231,8 +240,25 @@ func RequestJournalEntries(ctx context.Context, host EvidenceHost, p peer.ID, re
 		return nil, fmt.Errorf("journal transport: peer %s returned %d entries outside limit", p, len(resp.Entries))
 	}
 	var total int64
-	for _, e := range resp.Entries {
-		total += int64(len(e.Block.Raw))
+	for i := range resp.Entries {
+		e := &resp.Entries[i]
+		total += int64(len(e.Block.Raw) + len(e.AuthorizingQuality) + len(e.ResultingQuality))
+		for _, item := range []struct {
+			uc  *types.UnicityCertificate
+			tr  *certification.TechnicalRecord
+			raw []byte
+		}{
+			{e.AuthorizingUC, e.AuthorizingTR, e.AuthorizingQuality}, {e.ResultingUC, e.ResultingTR, e.ResultingQuality},
+		} {
+			if len(item.raw) != 0 {
+				if _, err := certification.CheckQualityPair(item.uc, item.tr, item.raw); err == nil {
+					item.tr.QualityPair = bytes.Clone(item.raw)
+				}
+			}
+		}
+		// The admission path authenticates each native pair and any attached
+		// quality preimage. Missing or invalid optional data cannot advance it.
+		e.AuthorizingQuality, e.ResultingQuality = nil, nil
 		if total > limits.MaxTotalBytes {
 			return nil, fmt.Errorf("journal transport: peer %s exceeded byte limit", p)
 		}

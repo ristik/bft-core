@@ -147,6 +147,11 @@ var required = []string{"header", "body", "root-input", "original-uc", "original
 // consensus receipt envelopes, encoded as an RLP list of byte strings.
 const ReceiptListKey = "consensus-receipts-v2"
 
+// Quality preimages are scoped to the corresponding original or resulting TR.
+// They do not alter the native certificate, record, or execution commitment.
+const OriginalQualityPairKey = "original-quality-pair-v1"
+const ResultingQualityPairKey = "resulting-quality-pair-v1"
+
 func HasReceiptList(r *Record) bool {
 	if r == nil {
 		return false

@@ -85,5 +85,10 @@ func shardReceiveProtocols() []ReceiveProtocolDescription {
 			TypeFn:       func() any { return &certification.CertificationResponseV3{} },
 			MaxFrameSize: certification.MaxCertificationResponseV3Frame,
 		},
+		{
+			ProtocolID:   ProtocolUnicityCertificatesV4,
+			TypeFn:       func() any { return &certification.CertificationResponseV4{} },
+			MaxFrameSize: certification.MaxCertificationResponseV4Frame,
+		},
 	}
 }

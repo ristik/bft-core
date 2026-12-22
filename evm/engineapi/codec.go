@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -56,10 +57,11 @@ type ProposalEnvelope struct {
 type SealCompanion struct {
 	B1Update data `json:"b1Update"`
 	// RootRecords is the canonical root-record import companion whose SHA-256 the root input commits to (rootRecordsHash); ureth wire.rs names the field "records" and requires it (empty when there is no import).
-	RootRecords data   `json:"records"`
-	RootInput   data   `json:"rootInput"`
-	Witnesses   []data `json:"witnesses"`
-	Provenance  string `json:"provenance"`
+	RootRecords  data   `json:"records"`
+	RootInput    data   `json:"rootInput"`
+	Witnesses    []data `json:"witnesses"`
+	Provenance   string `json:"provenance"`
+	QualityProof data   `json:"qualityProof,omitempty"`
 
 	// Pair is the canonical pair binding (pairbinding.go). It is the receiving pair's own, set only on the request to the local execution
 	// client; it is never part of the disseminated block, so a decoded or encoded dissemination companion never carries one.
@@ -143,20 +145,88 @@ func (c SealCompanion) MarshalJSON() ([]byte, error) {
 		witnesses = []data{}
 	}
 	return json.Marshal(struct {
-		B1Update    data   `json:"b1Update"`
-		RootRecords data   `json:"records"`
-		RootInput   data   `json:"rootInput"`
-		Witnesses   []data `json:"witnesses"`
-		Provenance  string `json:"provenance"`
+		B1Update     data   `json:"b1Update"`
+		RootRecords  data   `json:"records"`
+		RootInput    data   `json:"rootInput"`
+		Witnesses    []data `json:"witnesses"`
+		Provenance   string `json:"provenance"`
+		QualityProof data   `json:"qualityProof,omitempty"`
 		pairWire
 	}{
-		B1Update:    c.B1Update,
-		RootRecords: c.RootRecords,
-		RootInput:   c.RootInput,
-		Witnesses:   witnesses,
-		Provenance:  c.Provenance,
-		pairWire:    pairWire{PairBinding: pairField(c.Pair, false)},
+		B1Update:     c.B1Update,
+		RootRecords:  c.RootRecords,
+		RootInput:    c.RootInput,
+		Witnesses:    witnesses,
+		Provenance:   c.Provenance,
+		QualityProof: c.QualityProof,
+		pairWire:     pairWire{PairBinding: pairField(c.Pair, false)},
 	})
+}
+
+// UnmarshalJSON checks the exact field names and rejects duplicate fields. The
+// local binding is decoded only to validate its shape and is never retained.
+func (c *SealCompanion) UnmarshalJSON(raw []byte) error {
+	var result SealCompanion
+	var localBinding data
+	fields := map[string]any{
+		"b1Update": &result.B1Update, "records": &result.RootRecords,
+		"rootInput": &result.RootInput, "witnesses": &result.Witnesses,
+		"provenance": &result.Provenance, "pairBinding": &localBinding,
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return fmt.Errorf("engineapi: invalid seal companion object")
+	}
+	seen := make(map[string]bool, len(fields)+1)
+	for d.More() {
+		token, err := d.Token()
+		if err != nil {
+			return err
+		}
+		name, ok := token.(string)
+		if !ok || seen[name] {
+			return fmt.Errorf("engineapi: duplicate or invalid seal companion key %q", name)
+		}
+		seen[name] = true
+		if name == "qualityProof" {
+			var encoded json.RawMessage
+			if err := d.Decode(&encoded); err != nil {
+				return err
+			}
+			result.QualityProof, err = decodeQualityBytes(encoded)
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		field, ok := fields[name]
+		if !ok {
+			return fmt.Errorf("engineapi: unknown seal companion key %q", name)
+		}
+		if err := d.Decode(field); err != nil {
+			return err
+		}
+	}
+	if token, err := d.Token(); err != nil || token != json.Delim('}') {
+		return fmt.Errorf("engineapi: invalid seal companion end")
+	}
+	*c = result
+	return nil
+}
+
+func decodeQualityBytes(raw []byte) (data, error) {
+	// Quotes, 0x and two hex digits per byte. Refuse before decoding hex.
+	if len(raw) < 4+2*quality.MinPairBytes || len(raw) > 4+2*quality.MaxPairBytes {
+		return nil, quality.ErrBounds
+	}
+	var value data
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, err
+	}
+	if len(value) < quality.MinPairBytes || len(value) > quality.MaxPairBytes {
+		return nil, quality.ErrBounds
+	}
+	return value, nil
 }
 
 // SealBuildInput is the sealBuildInput parameter of
@@ -175,6 +245,7 @@ type SealBuildInput struct {
 	RootRecords data   `json:"records"`
 	RootInput   data   `json:"rootInput"`
 	Transitions []data `json:"transitions"`
+	QualityPair data   `json:"qualityPair,omitempty"`
 
 	// Pair is the canonical pair binding for this build job (pairbinding.go); empty for a client without one.
 	Pair data `json:"-"`
@@ -195,12 +266,14 @@ func (s SealBuildInput) MarshalJSON() ([]byte, error) {
 		RootRecords data   `json:"records"`
 		RootInput   data   `json:"rootInput"`
 		Transitions []data `json:"transitions"`
+		QualityPair data   `json:"qualityPair,omitempty"`
 		pairWire
 	}{
 		B1Update:    s.B1Update,
 		RootRecords: s.RootRecords,
 		RootInput:   s.RootInput,
 		Transitions: transitions,
+		QualityPair: s.QualityPair,
 		pairWire:    pairWire{PairBinding: pairField(s.Pair, s.PairEmpty)},
 	})
 }

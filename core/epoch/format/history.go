@@ -72,6 +72,9 @@ type Entry struct {
 	// preimage is the canonical candidate preimage the committed digest names (empty for a root-only entry). The next link's recovery
 	// exemption chains to it: a recovery replaces exactly this primary.
 	preimage []byte
+	// lastAssignment retains a reference to the latest assignment-bearing
+	// verified preimage, including across root-only epochs.
+	lastAssignment []byte
 	// utbEntry is the unsigned signed-trust-base entry of this epoch, derived once when the entry is minted on a chain of the final-handoff endorsement
 	// rule and nil on any other: what the old committee must have endorsed, and the predecessor of the next one.
 	utbEntry *types.RootTrustBaseV2
@@ -144,6 +147,10 @@ func (e Entry) Handoff() (handoffmodel.VerifiedHandoff, handoffstate.EpochGenesi
 // BodyEncoding is a copy of the canonical V3 body bytes this activation's identity is the hash of; nil for a legacy entry. A consumer
 // that retains the body for derivation (the root's candidate-bearing install) takes it from here, never from the caller.
 func (e Entry) BodyEncoding() []byte { return bytes.Clone(e.body) }
+
+// AssignmentPreimage returns the most recent authenticated assignment-bearing
+// candidate at this epoch. A nil value identifies the pinned genesis roster.
+func (e Entry) AssignmentPreimage() []byte { return bytes.Clone(e.lastAssignment) }
 
 // Claim is what an envelope asserts about an entry; the verifier derives the same value and compares every field.
 type Claim struct {
@@ -327,6 +334,11 @@ func (h *History) Ordinary(epoch, round uint64) error {
 // than the whole history per epoch. Any further extension of the same history (a second envelope verified against it, a verify racing an
 // adopt) copies into an array of its own, so no two extensions ever write the same slot.
 func (h *History) extend(e Entry) *History {
+	if !e.rootOnly && len(e.preimage) != 0 {
+		e.lastAssignment = e.preimage
+	} else if len(h.entries) != 0 {
+		e.lastAssignment = h.entries[len(h.entries)-1].lastAssignment
+	}
 	entries := h.entries
 	if len(entries) == cap(entries) || h.tail == nil || !h.tail.CompareAndSwap(false, true) {
 		entries = append(make([]Entry, 0, 2*len(h.entries)+1), h.entries...)

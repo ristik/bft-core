@@ -91,6 +91,10 @@ type BFTClientOptions struct {
 	// the store already holds (strictly, by the old committee's quorum) and appended; an invalid or conflicting entry is dropped and never installed. A
 	// client without a store ignores the entries and answers its certificates exactly as before.
 	UTBStore *utbstore.Store
+	// QualityVerifier selects the governed response route and checks the pair
+	// against independently authenticated historical assignments.
+	QualityVerifier certification.QualityVerifier
+	QualityLookup   func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) ([]byte, error)
 	// OnTrustBaseGap is called when an attached entry does not directly follow the store's tip (epochs were missed, or the store is behind): the
 	// consumer fetches the missing range from a root (GetTrustBase). have is the store's tip epoch, got the offered entry's epoch.
 	OnTrustBaseGap func(have, got uint64)
@@ -1051,6 +1055,19 @@ type queuedCertificationMessage struct {
 // trusted by the queue coalescer. handleCertificationResponse repeats these checks on delivery: the
 // queue check is an ordering guard, not an alternate certificate acceptance path.
 func (c *BFTClient) verifyCertificationAuthorization(ctx context.Context, cr *certification.CertificationResponse) (*certificationAuthorization, error) {
+	a, err := c.verifyNativeCertificationAuthorization(ctx, cr)
+	if err != nil {
+		return nil, err
+	}
+	if c.opts.QualityVerifier != nil {
+		if err := c.opts.QualityVerifier(ctx, &cr.UC, &cr.Technical, cr.QualityPair); err != nil {
+			return nil, fmt.Errorf("checking governed certification evidence: %w", err)
+		}
+	}
+	return a, nil
+}
+
+func (c *BFTClient) verifyNativeCertificationAuthorization(ctx context.Context, cr *certification.CertificationResponse) (*certificationAuthorization, error) {
 	if err := cr.IsValid(); err != nil {
 		return nil, fmt.Errorf("invalid certification response: %w", err)
 	}
@@ -1289,6 +1306,7 @@ func ownConfiguredPair(uc *types.UnicityCertificate, tr *certification.Technical
 	if err = types.Cbor.Unmarshal(tb, &t); err != nil {
 		return nil, nil, err
 	}
+	t.QualityPair = bytes.Clone(tr.QualityPair)
 	return &u, &t, nil
 }
 
@@ -1483,6 +1501,14 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 			}
 			return ErrProfile2Unready
 		}
+	}
+	if c.opts.QualityVerifier != nil {
+		if _, err := c.verifyCertificationAuthorization(ctx, cr); err != nil {
+			return err
+		}
+		// The admission boundary retains the immutable sidecar with the native
+		// authorization. Never propagate a pair from a refused response.
+		cr.Technical.QualityPair = bytes.Clone(cr.QualityPair)
 	}
 	if admission != nil {
 		if cr.Partition != c.partitionID || !cr.Shard.Equal(c.shardID) {
