@@ -113,3 +113,66 @@ func TestNativeGovernedRoutineBounds(t *testing.T) {
 	d.Mode = EmergencyRepair
 	require.Error(t, CheckGoverned(old, old[:4], d))
 }
+
+// These are the same inputs as test/p85/fixtures/registry-feasibility.json
+// in the contracts repository. The registry owns age, consent and scheduling.
+// Go checks the exact proposed roster, independently of those clocks.
+func TestRegistryFeasibility(t *testing.T) {
+	var vectors struct {
+		Removals []struct {
+			Seats    int
+			Feasible bool
+		}
+		Exits []struct {
+			Boundary, Excluded, Reserved bool
+		}
+	}
+	data, err := os.ReadFile("testdata/registry-feasibility.json")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &vectors))
+	require.Len(t, vectors.Removals, 4)
+	require.Len(t, vectors.Exits, 3)
+	roster := func(first, n int) []Member {
+		t.Helper()
+		units := make([]uint64, n)
+		for i := range units {
+			units[i] = 1
+		}
+		_, votes, err := CappedVotes(units)
+		require.NoError(t, err)
+		members := make([]Member, n)
+		for i := range members {
+			m := &members[i]
+			binary.BigEndian.PutUint64(m.ID[24:], uint64(first+i))
+			m.Weight = votes[i]
+			m.RootNodeID = strconv.Itoa(first + i)
+			m.EVMNodeID = m.RootNodeID
+		}
+		return members
+	}
+	for _, row := range vectors.Removals {
+		old, next := roster(1, row.Seats), roster(2, row.Seats-1)
+		d := Decision{Authority: Native, Mode: Routine, Reasons: make([]Departure, len(old))}
+		d.Reasons[0] = GovernanceRemoval
+		err := CheckGoverned(old, next, d)
+		require.Equal(t, row.Feasible, err == nil && TowardRange(len(old), len(next), 4, 16), "%d seats: %v", row.Seats, err)
+		if !row.Feasible {
+			require.ErrorContains(t, err, "shrink")
+		}
+	}
+	old := roster(1, 4)
+	for _, row := range vectors.Exits {
+		d := Decision{Authority: ServicePoS, Mode: Routine, Classes: Classes{Healthy: 15}, Reasons: make([]Departure, 4)}
+		d.Reasons[0] = VoluntaryExit
+		require.Error(t, CheckGoverned(old, old[1:], d))
+		d.Reasons[0] = Retained
+		// An excluded second seat cannot be both retained and marked as
+		// excluded. Removing it would also cross the hard floor.
+		if row.Excluded {
+			d.Reasons[1] = EvidenceExclusion
+			require.Error(t, CheckGoverned(old, []Member{old[0], old[2], old[3]}, d))
+		}
+		err := CheckGoverned(old, old, d)
+		require.Equal(t, row.Reserved, row.Boundary && err == nil, "%+v: %v", row, err)
+	}
+}
