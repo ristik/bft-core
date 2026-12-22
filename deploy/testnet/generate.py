@@ -636,6 +636,7 @@ def build_parser(require_all=True):
     p.add_argument('--b1genesis',type=Path,default=REPO/'build/b1genesis',help='scripts/b1genesis built from the pinned BFT source: independent regeneration of the genesis registry')
     p.add_argument('--keygen',type=Path,default=REPO/'build/tn-keygen')
     p.add_argument('--images',type=Path,default=HERE/'artifacts/images.json')
+    p.add_argument('--offline-ureth',type=Path,help='check governed genesis by initializing the pinned host in a temporary database')
     p.add_argument('--offline-validation',action='store_true',help='native ceremony with fixture images; output CANNOT be deployed')
     p.add_argument('--keys-dir',type=Path,help='keep the root and shard node homes here (mode 0700). A --prepare-only pass starts with fresh keys, and only the named generation may consume them with --checkpoint-voting-generation. Delete this directory once the generation is live')
     p.add_argument('--prepare-only',action='store_true',help='derive the node keys, the trust base and the UTB genesis id, write them under --out, and stop before the EVM genesis and any container. The pin pre-pass of a build-time allowlisted package: build the images for that pin, then generate for real with the same --keys-dir')
@@ -707,6 +708,8 @@ def main():
             p.error('FOUNDRY_BIN must be an absolute Foundry bin directory')
         os.environ['PATH'] += os.pathsep + str(directory)
     governed = a.utb_rule == utb_protocol.GOVERNED_GENESIS
+    if a.offline_ureth and not (governed and a.offline_validation and not a.prepare_only):
+        p.error('--offline-ureth requires a full offline governed ceremony')
     if governed:
         if not a.vr_pos or not a.utb or a.quality_profile is None or not 4 <= a.validators <= 16:
             p.error('--governed-genesis needs VR PoS, UTB, an explicit quality profile and 4..16 validators')
@@ -1295,6 +1298,19 @@ def main():
         network_files = list((out/'network').glob('*.json'))
         if vr_info:
             network_files.extend(out/'network'/name for name in ('ureth-flags.txt', 'fee-collector.txt', 'vr-participant.py'))
+        if governed:
+            import governed_artifacts as artifacts
+            net = out / 'network'
+            inputs = (net, a.pos_contracts.resolve(), PINS, '0x'+block, network_files + [net/'utb-genesis.cbor'])
+            evidence = artifacts.manifest(*inputs)
+            if a.offline_validation and evidence != artifacts.manifest(*inputs):
+                raise ValueError('non-reproducible governed manifest')
+            if a.offline_ureth:
+                artifacts.verify_host(a.offline_ureth, PINS['ureth'], net/'genesis.json', '0x'+block)
+                print('ureth init matches the Go genesis hash')
+            (net / artifacts.FILE).write_bytes(evidence)
+            network_files.append(net / artifacts.FILE)
+            print('governed manifest sha256', hashlib.sha256(evidence).hexdigest())
         manifest={'offline_validation_only':a.offline_validation,'generation':out.name,'chain_id':a.chain_id,'network_id':network_id,'genesis_hash':'0x'+block,'validators':a.validators,'operator_rpc':{'bind':a.rpc_bind,'root_port':operator_rpc.ROOT_PORT,'shard_port':operator_rpc.SHARD_PORT},
             'genesis_uc_time':start_time,
             'faucet_address':faucet_address, 'funder_address':funder_address, 'artifacts':records,

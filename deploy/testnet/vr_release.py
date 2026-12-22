@@ -78,7 +78,7 @@ def stage_network_files(source, stage, manifest):
             "whose manifest must pin both files."
         )
     # Older generations have neither a pinned participant helper nor a pinned retired-key list.
-    optional = tuple(name for name in ('vr-participant.py', root_keys.FILE) if config_digests.get(name))
+    optional = tuple(name for name in ('vr-participant.py', root_keys.FILE, 'governed-genesis.json') if config_digests.get(name))
     # Archived deployments also need their checked manifest at restoration.
     optional += (utb_protocol.MANIFEST,)
     for name in NETWORK_FILES + optional:

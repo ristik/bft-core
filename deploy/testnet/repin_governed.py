@@ -1,0 +1,85 @@
+"""Refresh the provisional release from clean, reviewed checkouts."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+PIN_FILE = HERE / 'pins.json'
+FIXTURES = REPO / 'xrepo/fixtures.json'
+CORPUS = ('cases.json', 'manifest.json', 'vectors.json')
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def git(repo, *args):
+    return subprocess.check_output(['git', '-C', repo, *args], text=True).strip()
+
+
+def head(repo):
+    if git(repo, 'status', '--porcelain'):
+        raise ValueError(f'{repo} must be a clean checkout')
+    return git(repo, 'rev-parse', 'HEAD')
+
+
+def release(bft, contracts, ureth):
+    commits = {'bft': head(bft), 'vr-contracts': head(contracts), 'ureth': head(ureth)}
+    host = ureth / 'crates/unicity/execution/testdata'
+    seal = bft / 'evm/registry/artifact/quality-seal-registry.json'
+    shared = [(seal, contracts / 'artifacts/seal-registry.json'), (seal, host / seal.name)]
+    shared.extend((bft / 'core/continuity/testdata/validator_quality' / name,
+                   host / 'validator_quality' / name) for name in CORPUS)
+    for row in json.loads(FIXTURES.read_text())['fixtures']:
+        shared.extend((bft / name, contracts / row['contracts']) for name in row['bftCore'])
+    for left, right in shared:
+        if left.read_bytes() != right.read_bytes():
+            raise ValueError(f'fixture mismatch between {left} and {right}')
+    files = {str(left.relative_to(bft)): sha(left) for left, _ in shared}
+    for path in (host / 'quality-hook.json', ureth / 'Cargo.lock', host / 'pair-binding-vectors.json'):
+        files['ureth/' + str(path.relative_to(ureth))] = sha(path)
+    for path in [HERE / 'vr-hook-measurement.json', *sorted((HERE / 'measurements').glob('*.json')),
+                 *sorted((HERE / 'bridge/nb2').glob('*-tip.json')), HERE / 'bridge/pins.json']:
+        files[str(path.relative_to(REPO))] = sha(path)
+    return {'commits': commits, 'sha256': files}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('bft', 'contracts', 'ureth'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--check', action='store_true')
+    args = parser.parse_args()
+    data = release(args.bft, args.contracts, args.ureth)
+    pins = json.loads(PIN_FILE.read_text())
+    new = data['commits']
+    changes = {}
+    if new['ureth'] != pins['ureth']:
+        # A merge may change the SHA. Never carry an admission decision over
+        # a change to the host without an explicit code and measurement review.
+        for path in ('Cargo.lock', 'Cargo.toml', 'crates', 'bin/unicity-reth'):
+            if git(args.ureth, 'diff', '--name-only', pins['ureth'], 'HEAD', '--', path):
+                raise ValueError(f'ureth {path} changed, review host and measurements first')
+        for name in ('bridge_receipts.py', 'vr_genesis.py', 'bridge/nb2/deploy_nb2.py'):
+            path = HERE / name
+            text = path.read_text()
+            if text.count(pins['ureth']) != 1:
+                raise ValueError(f'check host admission in {path}')
+            changes[path] = text.replace(pins['ureth'], new['ureth'])
+    old = json.loads(FIXTURES.read_text())['contracts']['commit']
+    changes[FIXTURES] = FIXTURES.read_text().replace(old, new['vr-contracts'])
+    changes[PIN_FILE] = json.dumps({**pins, **new}, indent=2) + '\n'
+    changes[HERE / 'governed-inputs.json'] = json.dumps(data, sort_keys=True, indent=2) + '\n'
+    for path, text in changes.items():
+        if args.check:
+            if path.read_text() != text:
+                raise ValueError(f'stale package input {path}')
+        else:
+            path.write_text(text)
+
+
+if __name__ == '__main__':
+    main()
