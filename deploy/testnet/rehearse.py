@@ -431,8 +431,8 @@ class Rehearsal:
 
     # --- stages ----------------------------------------------------------------------------------------------------------------
     def up(self):
-        start_generation.check_start(self.gen)
         self.check_compose_protocol()
+        start_generation.check_start(self.gen)
         self.compose('config', '--quiet')
         # every service except the signing authorities (live since generation, never restarted) and the faucet signer (it verifies hCaptcha itself and
         # is the only service that talks to a third party: the host starts it, the rehearsal does not); the faucet guard has no dependency on it
