@@ -59,7 +59,8 @@ FILES = frozenset({
 # #1297/#1309: shipped by a release made after the retired-root-key list existed (vr_release.py, root_keys.FILE). `ubft validator apply` and
 # `rotate` read release/retired-root-keys.json under the validator home (/data) by default, as the host package's do; a release without it
 # checks nothing.
-OPTIONAL_FILES = frozenset({'retired-root-keys.json', utb_protocol.MANIFEST})
+OPTIONAL_FILES = frozenset({'retired-root-keys.json', utb_protocol.MANIFEST, 'governed-genesis.json',
+                            'vr-input.json', 'vr-hook-measurement-fresh.json', 'funded-accounts.json'})
 # Root startup and bootstrap invoke the same ubft path that bootstrap hashes.
 BINARIES = {'ubft': '/usr/local/bin/ubft', 'unicity-reth': '/usr/local/bin/unicity-reth'}
 

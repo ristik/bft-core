@@ -57,7 +57,7 @@ func hexWord(s string) (common.Hash, error) {
 func verifyDeployed(g *registrygenesis.Genesis, profileRuntimeHash [32]byte, deployed []byte) (words int, err error) {
 	code, err := b1registry.RuntimeFor(profileRuntimeHash)
 	if err != nil {
-		return 0, err
+		return 0, errors.Join(ErrRegeneratedCode, err)
 	}
 	if crypto.Keccak256Hash(code) != common.Hash(profileRuntimeHash) {
 		return 0, ErrRegeneratedCode

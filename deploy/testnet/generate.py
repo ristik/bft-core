@@ -865,7 +865,9 @@ def main():
         p.error(str(error))
     quality_weights = []
     if governed:
+        import governed_artifacts as artifacts
         try:
+            artifacts.checked_inputs(PINS)
             conversion = json.loads(subprocess.check_output([ubft, 'vr-genesis', 'quality-votes',
                 '--principals', ','.join(map(str, a.quality_principals)), '--bond-unit', str(vr_genesis.POS_BOND_UNIT)], text=True, timeout=30))
             quality_weights = conversion['votes']
@@ -1302,9 +1304,8 @@ def main():
         if vr_info:
             network_files.extend(out/'network'/name for name in ('ureth-flags.txt', 'fee-collector.txt', 'vr-participant.py'))
         if governed:
-            import governed_artifacts as artifacts
             net = out / 'network'
-            inputs = (net, a.pos_contracts.resolve(), PINS, '0x'+block, network_files + [net/'utb-genesis.cbor'])
+            inputs = (net, a.pos_contracts.resolve(), records['sources'], '0x'+block, network_files + [net/'utb-genesis.cbor'])
             evidence = artifacts.manifest(*inputs)
             if a.offline_validation and evidence != artifacts.manifest(*inputs):
                 raise ValueError('non-reproducible governed manifest')

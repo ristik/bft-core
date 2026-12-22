@@ -10,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
@@ -38,12 +40,16 @@ func TestOfflineExportBindsFreshAllocationAndRefusesOverwrite(t *testing.T) {
 	raw, err = os.ReadFile(filepath.Join(out, "manifest.json"))
 	require.NoError(t, err)
 	var manifest struct {
+		ContractsSource      string            `json:"contractsSource"`
+		CodeHash             [32]byte          `json:"codeHash"`
 		Active               bool              `json:"active"`
 		StorageWords         map[string]string `json:"storageWords"`
 		ExecutionGenesisHash string            `json:"executionGenesisHash"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &manifest))
 	require.False(t, manifest.Active)
+	require.Equal(t, b1registry.Source, manifest.ContractsSource)
+	require.Equal(t, f.Pair.Profile.RuntimeHash, manifest.CodeHash)
 	require.Equal(t, f.Genesis.EVMGenesisHash().Hex(), manifest.ExecutionGenesisHash)
 	require.Len(t, manifest.StorageWords, len(f.Genesis.B1Words()))
 	for key, value := range f.Genesis.B1Words() {
@@ -51,6 +57,25 @@ func TestOfflineExportBindsFreshAllocationAndRefusesOverwrite(t *testing.T) {
 	}
 	flag.CommandLine = flag.NewFlagSet("b1genesis", flag.ContinueOnError)
 	require.ErrorIs(t, run(), os.ErrExist)
+
+	t.Run("governed runtime", func(t *testing.T) {
+		p := f.Pair.Profile
+		p.RuntimeHash = common.HexToHash(b1registry.QualityCodeHashHex)
+		p.RecordsCustody = common.HexToAddress("0xff00000000000000000000000000000000000003")
+		p.ElectionContract = p.RecordsCustody
+		p.HRecords, p.HookRecordGas = 16, b1state.GovernedRecordGas
+		p.ElectGas, p.SystemGas = b1state.GovernedElectGas, b1state.GovernedSystemGas
+		p.MaxGas = p.OrdinaryCapacity + p.SystemGas
+		target := filepath.Join(dir, "governed")
+		os.Args = []string{"b1genesis", "--profile", write("quality.json", p), "--root-genesis", filepath.Join(dir, "root.json"), "--shard-conf", filepath.Join(dir, "shard.json"), "--out", target}
+		flag.CommandLine = flag.NewFlagSet("b1genesis", flag.ContinueOnError)
+		require.NoError(t, run())
+		raw, err := os.ReadFile(filepath.Join(target, "manifest.json"))
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &manifest))
+		require.Equal(t, b1registry.QualitySource, manifest.ContractsSource)
+		require.Equal(t, p.RuntimeHash, manifest.CodeHash)
+	})
 }
 
 // mutateRegistry edits the registry account of a genesis JSON: each case changes exactly one thing.
@@ -177,6 +202,7 @@ func TestVerifyComparesTheDeployedRegistryAccountWithTheRegeneration(t *testing.
 		other[0] ^= 1
 		_, err := verifyDeployed(f.Genesis, other, genesis)
 		require.ErrorIs(t, err, ErrRegeneratedCode)
+		require.ErrorIs(t, err, b1registry.ErrArtifact)
 	})
 }
 

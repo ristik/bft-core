@@ -173,15 +173,28 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         import importlib.util
         generation=base/'tn-ceremony-pos'
         governed = a.utb_rule == utb_protocol.GOVERNED_GENESIS
-        utb_flags = [a.utb_rule or utb_protocol.FINAL_HANDOFF]
-        if governed:
-            utb_flags.extend(['--quality-profile','1','--quality-genesis-units','20000,20000,20000,10001,9999'])
+        def generate_pos(target, variant='integration', quality='1'):
+            utb_flags = [a.utb_rule or utb_protocol.FINAL_HANDOFF]
+            if governed:
+                utb_flags.extend(['--quality-profile',quality,'--quality-genesis-units','20000,20000,20000,10001,9999'])
+            records = json.loads(images.read_bytes())
+            if variant == 'upstream':
+                records['sources']['aggregator-go'] = records['sources']['aggregator-go-upstream']
+            selected = base/f'images-{variant}.json'
+            selected.write_text(json.dumps(records))
+            subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(target),'--validators','5' if governed else '4',
+                '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(selected),
+                '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),
+                '--vr-pos','--utb','--utb-aggregator',variant,'--pos-contracts',str(a.pos_contracts.resolve()),
+                '--vr-fresh-measurement',str(a.vr_fresh_measurement.resolve()),*utb_flags], check=True,stdout=subprocess.DEVNULL)
+            document = json.loads((target/'manifest.json').read_bytes())
+            if governed:
+                evidence = json.loads((target/'network/governed-genesis.json').read_bytes())
+                assert evidence['sources'] == document['artifacts']['sources'] == records['sources']
+            return document
+
         started = int(time.time())
-        subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(generation),'--validators','5' if governed else '4',
-            '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(images),
-            '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),
-            '--vr-pos','--utb','--pos-contracts',str(a.pos_contracts.resolve()),'--vr-fresh-measurement',str(a.vr_fresh_measurement.resolve()),*utb_flags],
-            check=True,stdout=subprocess.DEVNULL)
+        document = generate_pos(generation)
         compose_guard.run(generation,'--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet',check=True)
         flags_ok(generation)
         liveness_ok(generation)
@@ -191,7 +204,6 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         import vr_release
         release = base/'vr-public'
         release.mkdir()
-        document = json.loads((generation/'manifest.json').read_text())
         cadence = document['pos']
         planned = json.loads((generation/'network/vr-input.json').read_text())['pos']
         assert (cadence['cadence_rounds'], cadence['cadence_seconds']) == (600, 1200)
@@ -211,7 +223,13 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         # A fresh generation pins the participant helper and the retired root key list (empty for --first-generation).
         expected = {*vr_release.NETWORK_FILES, vr_release.root_keys.FILE, 'vr-participant.py'}
         if governed:
-            expected.add('governed-genesis.json')
+            upstream = generate_pos(base/'tn-ceremony-upstream', 'upstream', '2')
+            assert upstream['pos']['cadence_rounds'] == 302400 and upstream['pos']['cadence_seconds'] == 604800
+            expected.update(vr_release.GOVERNED_FILES)
+            import vr_genesis
+            verified = base/'verified-public-deployment.json'
+            vr_genesis.verify_compose_pos(a.ubft.resolve(), release, document['generation'], output=verified)
+            assert verified.read_bytes() == (release/'vr-deployment.json').read_bytes()
             evidence = json.loads((release/'governed-genesis.json').read_bytes())
             assert evidence['genesisHash'] == document['genesis_hash']
             assert evidence['clocks'] == {'cadence': [600,1200], 'emergency': [600,1200]}

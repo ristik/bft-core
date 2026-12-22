@@ -55,6 +55,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/mirror"
 	"github.com/unicitynetwork/bft-core/core/trustbase/profile"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/admission/configured"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/archive"
@@ -2089,7 +2090,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		// whose only known state is bootstrap stays unready until a live receipt exists, and a
 		// store that already holds ordinary progress never needs one. The operator trust pin of
 		// `shard-node restore` (D-M2-1) is unchanged and independent of it.
-		freshness := &configuredadmission.Freshness{Opener: peer, TrustBase: trustBases[0], Logger: flags.observe.Logger()}
+		frontierMode := weightvalidation.ModeUnit
+		if q3rt != nil {
+			frontierMode, err = q3rt.Mode(trustBases[0].GetEpoch())
+			if err != nil {
+				return fmt.Errorf("bootstrap freshness validation mode: %w", err)
+			}
+		}
+		freshness := &configuredadmission.Freshness{Opener: peer, TrustBase: trustBases[0], Mode: frontierMode, Logger: flags.observe.Logger()}
 		freshness.Signing = freshnessSigning(q3rt, flags.UTBGenesisFile != "", trustBases[0])
 		// a node that follows the archive heads while non-active asks no root quorum for a bootstrap receipt then either
 		archiveFollower := followsArchiveHeads(follower.enabled, q3rt != nil, archiveLocal != nil)

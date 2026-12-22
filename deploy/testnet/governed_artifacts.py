@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 import bridge_receipts
+import repin_governed
 import utb_protocol
 
 HERE = Path(__file__).resolve().parent
@@ -60,10 +61,22 @@ def layout(contracts, name):
     return digest(canonical([field(entry) for entry in schema['storage']]))
 
 
-def manifest(network, contracts, pins, genesis_hash, files):
+def checked_inputs(pins):
     inputs = read(HERE / 'governed-inputs.json')
     if any(pins[k] != sha for k, sha in inputs['commits'].items()):
         raise ValueError('governed inputs differ from package pins')
+    # The binary and host checkouts are checked in CI. Rehash every package
+    # input here too, including measurements which could change after pinning.
+    local = {str(path.relative_to(repin_governed.REPO)): digest(path.read_bytes())
+             for path in repin_governed.package_inputs()}
+    recorded = {name: value for name, value in inputs['sha256'].items() if name.startswith('deploy/testnet/')}
+    if recorded != local:
+        raise ValueError('stale governed package input digest')
+    return inputs
+
+
+def manifest(network, contracts, pins, genesis_hash, files):
+    inputs = checked_inputs(pins)
     deployment = read(network / 'deployment.json')
     plan = read(network / 'vr-input.json')
     profile = read(network / 'b1-profile.json')

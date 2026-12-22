@@ -89,7 +89,11 @@ func run() error {
 		words[k.Hex()] = v.Hex()
 	}
 	hash, _ := p.Hash()
-	manifest := map[string]any{"active": false, "contractsSource": b1registry.Source, "codeHash": p.RuntimeHash, "compilerHash": p.CompilerHash, "profileHash": hash, "genesisCommitment": g.GenesisCommitment().Hex(), "executionGenesisHash": g.EVMGenesisHash().Hex(), "executionGenesisStateRoot": g.StateRoot().Hex(), "originIdentity": origin.Identity().Hex(), "storageWords": words}
+	source, err := b1registry.SourceFor(p.RuntimeHash)
+	if err != nil {
+		return err
+	}
+	manifest := map[string]any{"active": false, "contractsSource": source, "codeHash": p.RuntimeHash, "compilerHash": p.CompilerHash, "profileHash": hash, "genesisCommitment": g.GenesisCommitment().Hex(), "executionGenesisHash": g.EVMGenesisHash().Hex(), "executionGenesisStateRoot": g.StateRoot().Hex(), "originIdentity": origin.Identity().Hex(), "storageWords": words}
 	fullJSON, err := json.MarshalIndent(full, "", "  ")
 	if err != nil {
 		return err

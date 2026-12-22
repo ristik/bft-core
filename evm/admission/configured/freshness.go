@@ -16,6 +16,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierrequester"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -49,6 +50,8 @@ type Freshness struct {
 	Logger    *slog.Logger
 	// Signing is the signing configuration of a root epoch, from the verified history: the wire form of the QCs the requester accepts. Nil is the legacy scheme.
 	Signing func(epoch uint64) (votesig.Config, error)
+	// Mode is the validation rule from the pinned root epoch, not inferred from its weights. Zero is the legacy unit rule.
+	Mode weightvalidation.Mode
 	// RootFree, when set and true at start, is a root-free follower (#1050): it never asks a root quorum for a bootstrap receipt (its role
 	// gater refuses the roots). Its bootstrap certificate comes from its follow sources, and readiness requires authenticated ordinary
 	// progress, which it reaches by following; until then Require reports the freshness unavailable.
@@ -137,7 +140,7 @@ func (f *Freshness) start(ctx context.Context, c configuredprogress.Context, sto
 	}
 	r, err := frontierrequester.New(frontierrequester.Config{
 		Process: ctx,
-		Profile: frontierclient.Profile{TrustBase: f.TrustBase, NetworkID: o.NetworkID, PartitionID: o.PartitionID, ShardID: o.ShardID, FullShardConfHash: o.ShardConfHash, RootEpoch: o.RootEpoch, GenesisOriginIdentity: c.Origin.Identity().Bytes(), Signing: signing},
+		Profile: frontierclient.Profile{TrustBase: f.TrustBase, NetworkID: o.NetworkID, PartitionID: o.PartitionID, ShardID: o.ShardID, FullShardConfHash: o.ShardConfHash, RootEpoch: o.RootEpoch, GenesisOriginIdentity: c.Origin.Identity().Bytes(), Signing: signing, Mode: f.Mode},
 		Peers:   peers, Opener: f.Opener, Admission: g,
 		Report: func(err error) {
 			if f.Logger == nil {

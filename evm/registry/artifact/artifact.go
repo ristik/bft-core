@@ -37,13 +37,31 @@ var qualityArtifact []byte
 // QualityCodeHashHex identifies the governed SealRegistry with a mandatory gate receipt.
 const QualityCodeHashHex = "0x428192412625b96143d970fe0f75ebdd4fd8d46332ad7523d77569c261dea47a"
 
+const QualitySource = "ristik/unicity-pos-contracts@6db70430216ed4611b5c48d0e3c644f9fdeedcf3:artifacts/seal-registry.json"
+
+// SourceFor identifies the immutable compiler artifact selected by the profile.
+func SourceFor(hash [32]byte) (string, error) {
+	switch hash {
+	case common.HexToHash(CodeHashHex):
+		return Source, nil
+	case common.HexToHash(QualityCodeHashHex):
+		return QualitySource, nil
+	default:
+		return "", ErrArtifact
+	}
+}
+
 func Runtime() ([]byte, error) { return RuntimeFor(common.HexToHash(CodeHashHex)) }
 
 // RuntimeFor accepts only the two reviewed compiler artifacts. The shard's
 // authenticated profile selects the layout, never a caller-provided bytecode file.
 func RuntimeFor(hash [32]byte) ([]byte, error) {
 	raw, digest := artifact, "df52dd8c34fb938a7ff9040f51f0107b2ead35748bef5fe73ad4fb83abedfff4"
-	quality := hash == common.HexToHash(QualityCodeHashHex)
+	source, err := SourceFor(hash)
+	if err != nil {
+		return nil, err
+	}
+	quality := source == QualitySource
 	if quality {
 		raw, digest = qualityArtifact, "de5eb4223957ad1ac0a14b126375f5dfdc05ebcf9e78c8eacd995ea9b9eff189"
 	}

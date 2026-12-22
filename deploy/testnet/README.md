@@ -363,6 +363,27 @@ The optional `--export-execution-fixture` writes seven checked public execution 
 a new private sibling directory suffixed `-execution`. It never exports authority, operator
 or node homes.
 
+The governed public release carries `vr-input.json`, `funded-accounts.json` and
+`vr-hook-measurement-fresh.json` with the deployment. After verifying the release
+checksums, run the full registry check from `deploy/testnet` with the pinned
+`ubft` and unpacked release directory. No operator home is required.
+
+```sh
+python3 -B - /path/to/ubft /path/to/release <<'PYTHON'
+import json, sys, tempfile
+from pathlib import Path
+import vr_genesis
+ubft, release = map(Path, sys.argv[1:])
+generation = json.loads((release/'manifest.json').read_bytes())['generation']
+with tempfile.TemporaryDirectory() as tmp:
+    result = Path(tmp)/'vr-deployment.json'
+    vr_genesis.verify_compose_pos(ubft.resolve(), release.resolve(), generation, output=result)
+    if result.read_bytes() != (release/'vr-deployment.json').read_bytes():
+        raise SystemExit('verified deployment differs from release')
+print('Registry deployment verified')
+PYTHON
+```
+
 ### Checkpoint voting
 
 For a checkpoint-voting package, run `--prepare-only --prepare-for "$GEN"`
@@ -681,9 +702,11 @@ when it matches the committed coordinate. Other shards use time observed at
 the same `(epoch, round)` as a lower bound on UC age. The initial observation
 starts that timer when there is no timestamp or saved history.
 
-The root quorum check counts members in the latest observed epoch against
-`floor(2 * committee_size / 3) + 1`. It measures reachable and progressing
-members in the monitored Compose project and assumes unit voting weights. A
+The root quorum check sums installed votes in the latest observed epoch against
+the installed quorum threshold. It reports reachable votes and votes from roots
+whose rounds and commits both progress. Duplicate seats or conflicting thresholds
+degrade the check. Governed generations require vote metrics. Archived unit-vote
+nodes without these metrics use `floor(2 * committee_size / 3) + 1`. A
 latched execution stop is read from shard health or its recovery-stop counter.
 The health endpoint can identify an untrusted journal such as #1395. A root
 frontier-fault counter also reports a latched refusal when the binary exports it.
