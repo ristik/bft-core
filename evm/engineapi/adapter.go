@@ -185,8 +185,12 @@ func (v *VerifierContext) InstallVerifiedTransition(bundle handoffdelivery.Bundl
 	if err != nil {
 		return handoff.ErrBoundary
 	}
+	tr, err := checked.TransitionTechnicalRecord(step)
+	if err != nil {
+		return handoff.ErrBoundary
+	}
 	t, err := handoff.BuildTransition(bundle.Proof.Record, bundle.Proof.Control.FrozenParent, newEpoch,
-		checked.Genesis.ID(), checked.Shard.IRTR, step)
+		checked.Genesis.ID(), tr, step)
 	if err != nil {
 		return handoff.ErrBoundary
 	}

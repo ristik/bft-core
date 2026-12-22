@@ -16,6 +16,7 @@ import (
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
@@ -81,6 +82,16 @@ type Verified struct {
 	// NextConfHash is the full shard configuration hash the root certifies once this handoff activates: the
 	// activated assignment's for an EVM assignment step, otherwise the unchanged expected hash.
 	NextConfHash []byte
+}
+
+// TransitionTechnicalRecord supplies the record used to build the handoff
+// acknowledgement. A root-only change in the governed profile recertifies
+// the same shard round with a new empty quality summary.
+func (v Verified) TransitionTechnicalRecord(step handoff.AssignmentStep) (certification.TechnicalRecord, error) {
+	if step.Assignment {
+		return v.Shard.IRTR, nil
+	}
+	return handoff.RecertifiedTechnicalRecord(v.Shard.IRTR, v.Shard.Stat, v.Shard.PrevEpochStat, v.Genesis.Epoch)
 }
 
 // Verify requires the caller's authenticated old trust base and exact local
@@ -200,6 +211,9 @@ func snapshotRoot(s *abdrc.CommittedBlock, partition types.PartitionID, shard ty
 		}
 		if _, duplicate := seen[key]; duplicate {
 			return nil, nil, ErrBundle
+		}
+		if err := entry.QualityPreimagesValid(); err != nil {
+			return nil, nil, errors.Join(ErrBundle, err)
 		}
 		stat := abhash.New(crypto.SHA256.New())
 		stat.WriteRaw(entry.PrevEpochStat)

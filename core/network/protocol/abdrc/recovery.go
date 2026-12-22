@@ -1,12 +1,14 @@
 package abdrc
 
 import (
+	"bytes"
 	"crypto"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
@@ -51,7 +53,11 @@ type CommittedBlock struct {
 
 func (r CommittedBlock) MarshalCBOR() ([]byte, error) {
 	if r.Leader != nil {
-		return types.Cbor.Marshal([]any{uint64(4), r.Block, r.ShardInfo, r.Qc, r.CommitQc, r.Control, r.Anchor, r.Leader})
+		version := uint64(4)
+		if r.Leader.Service != nil {
+			version = 5
+		}
+		return types.Cbor.Marshal([]any{version, r.Block, r.ShardInfo, r.Qc, r.CommitQc, r.Control, r.Anchor, r.Leader})
 	}
 	if r.Anchor != nil {
 		return types.Cbor.Marshal([]any{uint64(3), r.Block, r.ShardInfo, r.Qc, r.CommitQc, r.Control, r.Anchor})
@@ -75,7 +81,8 @@ func (r *CommittedBlock) UnmarshalCBOR(data []byte) error {
 		Leader    *rctypes.LeaderState
 	}
 	if err := types.Cbor.Unmarshal(data, &v4); err == nil {
-		if v4.Version != 4 || v4.Control == nil || v4.Leader == nil {
+		if v4.Control == nil || v4.Leader == nil ||
+			(v4.Version != 4 && v4.Version != 5) || (v4.Version == 5) != (v4.Leader.Service != nil) {
 			return errors.New("invalid leader-state checkpoint")
 		}
 		*r = CommittedBlock{Block: v4.Block, ShardInfo: v4.ShardInfo, Qc: v4.Qc, CommitQc: v4.CommitQc, Control: v4.Control, Anchor: v4.Anchor, Leader: v4.Leader}
@@ -154,9 +161,51 @@ type ShardInfo struct {
 	TR *certification.TechnicalRecord
 
 	// input data of the block
-	IR            *types.InputRecord
-	IRTR          certification.TechnicalRecord
-	ShardConfHash []byte
+	IR              *types.InputRecord
+	IRTR            certification.TechnicalRecord
+	ShardConfHash   []byte
+	LastQualityPair []byte `cbor:"-"`
+}
+
+type nativeShardInfo ShardInfo
+
+func (si ShardInfo) MarshalCBOR() ([]byte, error) {
+	if si.Stat.Summary != nil {
+		return types.Cbor.Marshal([]any{uint64(2), nativeShardInfo(si), si.LastQualityPair})
+	}
+	if si.LastQualityPair != nil {
+		return nil, ErrRecoveryState
+	}
+	return types.Cbor.Marshal(nativeShardInfo(si))
+}
+
+func (si *ShardInfo) UnmarshalCBOR(raw []byte) error {
+	var native nativeShardInfo
+	if len(raw) != 0 && raw[0] == 0x83 {
+		var governed struct {
+			_       struct{} `cbor:",toarray"`
+			Version uint64
+			Native  nativeShardInfo
+			Pair    []byte
+		}
+		if err := types.Cbor.Unmarshal(raw, &governed); err != nil {
+			return err
+		}
+		if governed.Version != 2 || governed.Native.Stat.Summary == nil {
+			return ErrRecoveryState
+		}
+		native = governed.Native
+		native.LastQualityPair = governed.Pair
+	} else {
+		if err := types.Cbor.Unmarshal(raw, &native); err != nil {
+			return err
+		}
+		if native.Stat.Summary != nil {
+			return ErrRecoveryState
+		}
+	}
+	*si = ShardInfo(native)
+	return nil
 }
 
 type StateMsg struct {
@@ -540,6 +589,74 @@ func (si *ShardInfo) LastResponseIsValid() error {
 		}
 	}
 
+	return si.QualityPreimagesValid()
+}
+
+// QualityPreimagesValid checks the bounded native records and both TR
+// commitments. Restoring roots additionally validate their historic
+// assignment contexts and live measurement windows.
+func (si *ShardInfo) QualityPreimagesValid() error {
+	if si.Stat.Summary == nil {
+		if si.LastQualityPair != nil {
+			return quality.ErrMismatch
+		}
+		return nil
+	}
+	current, err := types.Cbor.Marshal(si.Stat)
+	if err != nil {
+		return err
+	}
+	if len(si.PrevEpochStat) > quality.MaxRecordBytes || len(current) > quality.MaxRecordBytes {
+		return quality.ErrLength
+	}
+	previous, err := quality.DecodeRecord(si.PrevEpochStat)
+	if err != nil {
+		return err
+	}
+	record, err := quality.DecodeRecord(current)
+	if err != nil {
+		return err
+	}
+	if record.Summary.ShardEpoch != si.IRTR.Epoch ||
+		previous.Summary.RootEpoch > record.Summary.RootEpoch ||
+		previous.Summary.ShardEpoch > record.Summary.ShardEpoch {
+		return quality.ErrMismatch
+	}
+	pairBytes, err := quality.EncodePair(previous, record)
+	if err != nil {
+		return err
+	}
+	pair, err := quality.DecodePair(pairBytes)
+	if err != nil {
+		return err
+	}
+	digest := pair.StatHash()
+	if !bytes.Equal(digest[:], si.IRTR.StatHash) {
+		return quality.ErrMismatch
+	}
+	if si.UC == nil || si.UC.UnicitySeal == nil || si.TR == nil {
+		return quality.ErrMissing
+	}
+	last, err := quality.DecodePair(si.LastQualityPair)
+	if err != nil {
+		return err
+	}
+	digest = last.StatHash()
+	if !bytes.Equal(digest[:], si.TR.StatHash) {
+		return quality.ErrMismatch
+	}
+	trHash, err := si.TR.Hash()
+	if err != nil || !bytes.Equal(trHash, si.UC.TRHash) {
+		return quality.ErrMismatch
+	}
+	summary := last.Current().Summary
+	previousSummary := last.Previous().Summary
+	if summary.RootEpoch != si.UC.UnicitySeal.Epoch || summary.ShardEpoch != si.TR.Epoch ||
+		summary.ObservationRound > si.UC.UnicitySeal.RootChainRoundNumber ||
+		previousSummary.RootEpoch > summary.RootEpoch || previousSummary.ShardEpoch > summary.ShardEpoch ||
+		previousSummary.ObservationRound > si.UC.UnicitySeal.RootChainRoundNumber {
+		return quality.ErrMismatch
+	}
 	return nil
 }
 

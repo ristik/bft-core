@@ -1151,7 +1151,20 @@ func (x *BlockStore) SwitchingShardsForBlock(parentRound, blockRound uint64) (Sh
 	if err != nil {
 		return nil, err
 	}
-	return switchingShards(parent.ShardState, configs, x.hash)
+	switching, err := switchingShards(parent.ShardState, configs, x.hash)
+	if err != nil {
+		return nil, err
+	}
+	if isEpochAnchorRoot(parent) || parent.GetRound() == rctypes.GenesisRootRound {
+		key, profile, err := qualityConfig(configs)
+		if err != nil {
+			return nil, err
+		}
+		if profile != 0 {
+			switching[key] = struct{}{}
+		}
+	}
+	return switching, nil
 }
 
 // switchingShards is the pure plan: the shards of state whose applied configuration hash is not their configuration's.

@@ -1,0 +1,115 @@
+package continuity
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"math"
+	"os"
+	"strconv"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestGovernedDifferential(t *testing.T) {
+	data, err := os.ReadFile("testdata/governed-limits.json")
+	require.NoError(t, err)
+	var corpus struct {
+		Model  string
+		Shared string
+		Cases  []struct {
+			Old, Next                      [][]json.RawMessage
+			Minimum, Maximum               int
+			Mode                           Mode
+			Healthy, Poor, Silent, Unknown uint16
+			Reasons                        []Departure
+			Accepted                       bool
+		}
+	}
+	require.NoError(t, json.Unmarshal(data, &corpus))
+	require.Equal(t, "1b003bee6e4cebcae285c5eb6b03753ef87c50c9", corpus.Model)
+	require.Equal(t, "15fb75af17f59215acd8f78d987dfa3ab29195fd", corpus.Shared)
+	require.Len(t, corpus.Cases, 13*26+6)
+	decode := func(rows [][]json.RawMessage) []Member {
+		units := make([]uint64, len(rows))
+		raw, votes := make([]uint64, len(rows)), make([]uint64, len(rows))
+		members := make([]Member, len(rows))
+		for i, row := range rows {
+			require.Len(t, row, 5)
+			var id, binding uint64
+			require.NoError(t, json.Unmarshal(row[0], &id))
+			require.NoError(t, json.Unmarshal(row[1], &binding))
+			for j, dst := range []*uint64{&units[i], &raw[i], &votes[i]} {
+				var str string
+				require.NoError(t, json.Unmarshal(row[j+2], &str))
+				*dst, err = strconv.ParseUint(str, 10, 64)
+				require.NoError(t, err)
+			}
+			binary.BigEndian.PutUint64(members[i].ID[24:], id)
+			members[i].RootNodeID = strconv.FormatUint(id, 10)
+			members[i].EVMNodeID = strconv.FormatUint(binding, 10)
+			members[i].Weight = votes[i]
+		}
+		gotRaw, gotVotes, err := CappedVotes(units)
+		require.NoError(t, err)
+		require.Equal(t, raw, gotRaw)
+		require.Equal(t, votes, gotVotes)
+		return members
+	}
+	var accepted int
+	for i, c := range corpus.Cases {
+		o, n := decode(c.Old), decode(c.Next)
+		d := Decision{Authority: ServicePoS, Mode: c.Mode, Classes: Classes{Healthy: c.Healthy, Poor: c.Poor, Silent: c.Silent, Unmeasured: c.Unknown, PoorVotes: c.Poor}, Reasons: c.Reasons}
+		err := CheckGoverned(o, n, d)
+		ok := err == nil && TowardRange(len(o), len(n), c.Minimum, c.Maximum)
+		require.Equal(t, c.Accepted, ok, "case %d: %v", i, err)
+		if ok {
+			accepted++
+		}
+	}
+	require.Positive(t, accepted)
+	require.Less(t, accepted, len(corpus.Cases))
+}
+
+func TestGovernedFullWidthAndRange(t *testing.T) {
+	y, b, err := CappedVotes([]uint64{math.MaxUint64 - 3, 1, 1, 1})
+	require.NoError(t, err)
+	require.Equal(t, []uint64{1, 1, 1, 1}, y)
+	require.Equal(t, y, b)
+	_, _, err = CappedVotes([]uint64{math.MaxUint64 - 2, 1, 1, 1})
+	require.Error(t, err)
+	for _, c := range []struct {
+		old, next, min, max int
+		ok                  bool
+	}{{7, 8, 8, 16, true}, {7, 8, 9, 16, true}, {7, 7, 8, 16, false}, {8, 7, 4, 7, true}, {8, 7, 4, 6, true}, {7, 8, 4, 6, false}} {
+		require.Equal(t, c.ok, TowardRange(c.old, c.next, c.min, c.max))
+	}
+}
+
+func TestHoldRefusesUniformWeightChange(t *testing.T) {
+	old, next := make([]Member, 4), make([]Member, 4)
+	for i := range old {
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = 1
+		next[i] = old[i]
+		next[i].Weight = 2
+	}
+	d := Decision{Authority: ServicePoS, Mode: Hold, Reasons: make([]Departure, 4)}
+	require.Error(t, CheckGoverned(old, next, d))
+	require.NoError(t, CheckGoverned(old, old, d))
+}
+
+func TestNativeGovernedRoutineBounds(t *testing.T) {
+	old := make([]Member, 5)
+	for i := range old {
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = 1
+	}
+	d := Decision{Authority: Native, Mode: Routine, Reasons: []Departure{Retained, Retained, Retained, Retained, GovernanceRemoval}}
+	require.NoError(t, CheckGoverned(old, old[:4], d))
+	replacement := append([]Member(nil), old...)
+	replacement[4].ID[31] = 6
+	require.Error(t, CheckGoverned(old, replacement, d))
+	d.Mode = EmergencyRepair
+	require.Error(t, CheckGoverned(old, old[:4], d))
+}

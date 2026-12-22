@@ -243,6 +243,9 @@ func (db BoltDB) CommitBlockReplayWithHandoffCheckpoint(block *ExecutedBlock, be
 		if err := storeHandoffCheckpointTx(meta, record.Epoch+1, checkpoint); err != nil {
 			return err
 		}
+		if err := retainQualityPairs(meta, block); err != nil {
+			return err
+		}
 		if below != 0 {
 			return writeRootReplayTx(tx, block, data, below)
 		}
@@ -264,6 +267,9 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		successorEpoch = record.Epoch + 1
 	}
 	write := func(tx *bbolt.Tx, meta metadataBucket) error {
+		if err := retainQualityPairs(meta, block); err != nil {
+			return err
+		}
 		if checkpoint != nil {
 			if err := storeHandoffCheckpointTx(meta, successorEpoch, checkpoint); err != nil {
 				return err

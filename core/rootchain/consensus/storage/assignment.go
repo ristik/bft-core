@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -109,13 +112,13 @@ type candidateSource interface {
 // set's leader and the rolled fee/stat commitments. It is what Commit binds in
 // SuccessorTRHash, and exactly what the shard's next ordinary round would
 // produce, so activation and ordinary progression cannot disagree.
-func successorTechnicalRecord(si *ShardInfo, pdr *types.PartitionDescriptionRecord, hashAlg crypto.Hash) (certification.TechnicalRecord, error) {
-	return successorTechnicalRecordWith(si, pdr, hashAlg, (*ShardInfo).resetTrustBase)
+func successorTechnicalRecord(si *ShardInfo, pdr *types.PartitionDescriptionRecord, hashAlg crypto.Hash, identities ...[]assignment.Identity) (certification.TechnicalRecord, error) {
+	return successorTechnicalRecordWith(si, pdr, hashAlg, (*ShardInfo).resetTrustBase, identities...)
 }
 
 // successorTechnicalRecordWith is successorTechnicalRecord with the successor's trust base derivation supplied.
 func successorTechnicalRecordWith(si *ShardInfo, pdr *types.PartitionDescriptionRecord, hashAlg crypto.Hash,
-	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error) (certification.TechnicalRecord, error) {
+	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error, identities ...[]assignment.Identity) (certification.TechnicalRecord, error) {
 	if si == nil || pdr == nil || si.TR.Epoch == ^uint64(0) || pdr.Epoch != si.TR.Epoch+1 {
 		return certification.TechnicalRecord{}, ErrAssignmentHistory
 	}
@@ -124,7 +127,43 @@ func successorTechnicalRecordWith(si *ShardInfo, pdr *types.PartitionDescription
 	if err != nil {
 		return certification.TechnicalRecord{}, fmt.Errorf("deriving successor technical record: %w", err)
 	}
+	if si.Stat.Summary != nil {
+		if len(identities) != 1 {
+			return certification.TechnicalRecord{}, quality.ErrMissing
+		}
+		old, err := quality.DecodeSummary(si.Stat.Summary)
+		if err != nil || old.RootEpoch == math.MaxUint64 {
+			return certification.TechnicalRecord{}, errors.Join(quality.ErrBounds, err)
+		}
+		a, _, err := qualityMembers(identities[0], pdr)
+		if err != nil {
+			return certification.TechnicalRecord{}, err
+		}
+		live, err := quality.NewState(old.Profile, old.RootEpoch+1, a)
+		if err != nil {
+			return certification.TechnicalRecord{}, err
+		}
+		next.Stat.Summary, err = live.Summary(pdr.Epoch, 0).Encode()
+		if err != nil {
+			return certification.TechnicalRecord{}, err
+		}
+		next.TR.StatHash, err = next.statHash(hashAlg)
+		if err != nil {
+			return certification.TechnicalRecord{}, err
+		}
+	}
 	return next.TR, nil
+}
+
+func RootOnlySuccessorTRHash(si *ShardInfo, rootEpoch uint64) ([]byte, error) {
+	if si == nil {
+		return nil, ErrAssignmentHistory
+	}
+	tr, err := handoff.RecertifiedTechnicalRecord(si.TR, si.Stat, si.PrevEpochStat, rootEpoch)
+	if err != nil {
+		return nil, err
+	}
+	return tr.Hash()
 }
 
 // candidateActivatedPDR decodes a verified preimage and applies the committed
@@ -245,7 +284,12 @@ func ActivationFromHandoff(committed CommittedHandoffs, record handoffstate.Orde
 			return nil, errors.Join(ErrAssignmentHistory, err)
 		}
 	}
-	return newRequestActivation(pdr, hashAlg, quorumweight.PolicyUnit, nil, record.Epoch+1, record.NextBodyID, record.ActivationRound, record.SuccessorTRHash, version)
+	activation, err := newRequestActivation(pdr, hashAlg, quorumweight.PolicyUnit, nil, record.Epoch+1, record.NextBodyID, record.ActivationRound, record.SuccessorTRHash, version)
+	if err != nil {
+		return nil, err
+	}
+	activation.qualityIdentities = c.Identities
+	return activation, nil
 }
 
 // VerifiedActivation is the verified Q3 history's entry for an activated epoch (q3format.Entry, which only the history mints, from
@@ -296,7 +340,12 @@ func ActivationFromVerifiedV3(entry VerifiedActivation, record handoffstate.Orde
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
 	coupling := &quorumweight.Coupling{RootEpoch: entry.Epoch(), RootBodyID: bytes.Clone(body[:]), Root: c.RootMembers, Bindings: c.Bindings}
-	return newRequestActivation(pdr, hashAlg, quorumweight.PolicyEVMWeighted, coupling, entry.Epoch(), body[:], record.ActivationRound, record.SuccessorTRHash, version)
+	activation, err := newRequestActivation(pdr, hashAlg, quorumweight.PolicyEVMWeighted, coupling, entry.Epoch(), body[:], record.ActivationRound, record.SuccessorTRHash, version)
+	if err != nil {
+		return nil, err
+	}
+	activation.qualityIdentities = c.Identities
+	return activation, nil
 }
 
 // VerifiedContinuation is a VerifiedActivation that also says whether its committed candidate is the root-only operator candidate of its
@@ -573,7 +622,7 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 			return nil, err
 		}
 		digest, err := next.TR.Hash()
-		if err != nil || !bytes.Equal(digest, record.SuccessorTRHash) {
+		if err != nil || (si.Stat.Summary == nil && !bytes.Equal(digest, record.SuccessorTRHash)) {
 			return nil, fmt.Errorf("%w: committed successor technical record differs from the derived assignment", ErrControlCheckpoint)
 		}
 		out[key] = next
@@ -586,7 +635,8 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 // its absence a root-only one. What this root retained is evidence only. An assignment H needs retained bytes of exactly that digest (the
 // canonical v6 bytes on a VR handoff) and is deferred with ErrAssignmentEvidence without them (or with bytes of another digest, a partial
 // retention included); its record is the one the candidate's configuration derives. A root-only H commits the frozen shard's unchanged
-// technical record, which installation requires; a root-only state contradicted by a retained candidate is refused (#1381). It runs at Commit
+// technical record (recertified with empty quality in the governed profile),
+// which installation requires; a root-only state contradicted by a retained candidate is refused (#1381). It runs at Commit
 // admission and never reads local schedules.
 func expectedCommitSuccessorTR(candidates candidateSource, endorsed *handoffstate.ControlState, record handoffstate.OrderedHandoffRecord, si *ShardInfo, hashAlg crypto.Hash) ([]byte, bool, error) {
 	if endorsed == nil || si == nil {
@@ -603,7 +653,7 @@ func expectedCommitSuccessorTR(candidates candidateSource, endorsed *handoffstat
 		if len(preimage) != 0 {
 			return nil, false, fmt.Errorf("%w: the endorsed state names no candidate, this root retains one", ErrAssignmentEvidence)
 		}
-		own, err := si.TR.Hash()
+		own, err := RootOnlySuccessorTRHash(si, record.Epoch+1)
 		return own, false, err
 	}
 	if len(preimage) == 0 {
@@ -616,11 +666,11 @@ func expectedCommitSuccessorTR(candidates candidateSource, endorsed *handoffstat
 	if !bytes.Equal(cc.digest[:], endorsed.CandidateDigest) {
 		return nil, true, fmt.Errorf("%w: the retained candidate is not the one the endorsed Freeze bound", ErrAssignmentEvidence)
 	}
-	_, pdr, err := candidateActivatedPDR(cc.view, record.ActivationRound)
+	c, pdr, err := candidateActivatedPDR(cc.view, record.ActivationRound)
 	if err != nil {
 		return nil, true, err
 	}
-	tr, err := successorTechnicalRecord(si, pdr, hashAlg)
+	tr, err := successorTechnicalRecord(si, pdr, hashAlg, c.Identities)
 	if err != nil {
 		return nil, true, err
 	}
@@ -661,11 +711,11 @@ func CommitEvidence(c *handoffstate.ControlState) (bodyID, digest []byte, ok boo
 // AssignmentSuccessorTRHash is the successor technical record hash a leader
 // commits in H for a retained candidate preimage.
 func AssignmentSuccessorTRHash(si *ShardInfo, preimage []byte, activation uint64, hashAlg crypto.Hash) ([]byte, error) {
-	_, pdr, err := candidateActivatedPDR(preimage, activation)
+	c, pdr, err := candidateActivatedPDR(preimage, activation)
 	if err != nil {
 		return nil, err
 	}
-	tr, err := successorTechnicalRecord(si, pdr, hashAlg)
+	tr, err := successorTechnicalRecord(si, pdr, hashAlg, c.Identities)
 	if err != nil {
 		return nil, err
 	}

@@ -63,6 +63,9 @@ var q4LookupSites = []q4Site{
 		Prerequisite: "A read-only diagnostic uses the operator's committed snapshot. Each missed round lies on a parent-linked edge of at most 2^20 rounds between cuts of the same network and epoch or from that epoch's start anchor. " +
 			"The selector uses that epoch's start and committee. Terminal suffixes are excluded from attribution. Unavailable history leaves the leader unknown. No vote or proposal uses the result.",
 		Evidence: []string{"TestValidatorProgressReadsRootCutAfterTimeout", "TestValidatorProgressClassifiesRootHandoffsAndRecovery", "TestEpochReputationARingOfAnotherEpochIsNotHistory"}},
+	{File: "core/rootchain/consensus/leader_policy.go", Func: "QualityLeader", Arg: "round", Source: "snapshot",
+		Prerequisite: "Quality execution uses the authenticated epoch policy, committee and exact ordinary proposal parent or verified recovery branch. The second lookup is only for the last missed round inside the 4n+4 gap bound. The shared selector reads the verified parent's ring before eviction; out-of-coverage cutoffs are refused and recovery slots retain their scheduled owner.",
+		Evidence:     []string{"TestQualityRootExecutionForkAndRestart", "TestQualityScheduleUsesExistingBranchSelector", "TestQualitySchedulePolicyBootstrapOracle", "TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked"}},
 }
 
 func q4ParseCalls(t *testing.T, path string) (out []q4Site) {
@@ -76,11 +79,17 @@ func q4ParseCalls(t *testing.T, path string) (out []q4Site) {
 			continue
 		}
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok && len(c.Args) == 1 {
-				if s, ok := c.Fun.(*ast.SelectorExpr); ok && (s.Sel.Name == "GetLeaderForRound" || s.Sel.Name == "leaderAfter") {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if s, ok := c.Fun.(*ast.SelectorExpr); ok {
+					name := fd.Name.Name
+					switch {
+					case len(c.Args) == 1 && (s.Sel.Name == "GetLeaderForRound" || s.Sel.Name == "leaderAfter"):
+					default:
+						return true
+					}
 					var b strings.Builder
 					require.NoError(t, printer.Fprint(&b, fset, c.Args[0]))
-					out = append(out, q4Site{Func: fd.Name.Name, Arg: b.String()})
+					out = append(out, q4Site{Func: name, Arg: b.String()})
 				}
 			}
 			return true

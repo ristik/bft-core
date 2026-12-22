@@ -114,6 +114,11 @@ func (bt *BlockTree) ReadFrontierCutSnapshot(partition types.PartitionID, shard 
 				bt.m.RUnlock()
 				return nil, fmt.Errorf("copying requested shard LastCR: %w", copyErr)
 			}
+			requested.QualityPair, copyErr = copyFrontierBytes(source.LastCR.QualityPair, &budget)
+			if copyErr != nil {
+				bt.m.RUnlock()
+				return nil, copyErr
+			}
 		}
 	}
 	bt.m.RUnlock()

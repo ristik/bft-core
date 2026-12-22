@@ -533,7 +533,12 @@ func (db BoltDB) WriteBlock(block *ExecutedBlock, root bool) error {
 
 	write := func(tx *bbolt.Tx) error { return writeBlockTx(tx, block, data, root) }
 	if root {
-		return db.updateRootBoundary(func(tx *bbolt.Tx, _ metadataBucket) error { return write(tx) })
+		return db.updateRootBoundary(func(tx *bbolt.Tx, meta metadataBucket) error {
+			if err := retainQualityPairs(meta, block); err != nil {
+				return err
+			}
+			return write(tx)
+		})
 	}
 	return db.writeReplicaBlock(binary.BigEndian.AppendUint64(nil, block.GetRound()), write)
 }
@@ -545,7 +550,10 @@ func (db BoltDB) WriteRootReplay(block *ExecutedBlock, below uint64) error {
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
 	}
-	return db.updateRootBoundary(func(tx *bbolt.Tx, _ metadataBucket) error {
+	return db.updateRootBoundary(func(tx *bbolt.Tx, meta metadataBucket) error {
+		if err := retainQualityPairs(meta, block); err != nil {
+			return err
+		}
 		return writeRootReplayTx(tx, block, data, below)
 	})
 }
@@ -1010,7 +1018,10 @@ func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctype
 		}
 		return afterWrite(name)
 	}
-	return db.updateRootBoundary(func(tx *bbolt.Tx, _ metadataBucket) error {
+	return db.updateRootBoundary(func(tx *bbolt.Tx, meta metadataBucket) error {
+		if err := retainQualityPairs(meta, block); err != nil {
+			return err
+		}
 		blocks := tx.Bucket(bucketBlocks)
 		safety := tx.Bucket(bucketSafety)
 		votes := tx.Bucket(bucketVotes)

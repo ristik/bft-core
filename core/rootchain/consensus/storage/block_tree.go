@@ -186,7 +186,7 @@ func initBlock(block *ExecutedBlock, orchestration Orchestration) error {
 			return fmt.Errorf("init shard trustbase (%s): %w", k, err)
 		}
 	}
-	return nil
+	return validateQualityState(block.ShardState, block.BlockData, shardConfs, orchestration)
 }
 
 func NewBlockTree(bDB PersistentStore, orchestration Orchestration, genesis GenesisPins, networkProfile ...uint64) (*BlockTree, error) {
@@ -1012,6 +1012,7 @@ func toRecoveryShardInfo(block *ExecutedBlock) ([]rcnet.ShardInfo, error) {
 		if v.LastCR != nil {
 			si[idx].UC = &v.LastCR.UC
 			si[idx].TR = &v.LastCR.Technical
+			si[idx].LastQualityPair = bytes.Clone(v.LastCR.QualityPair)
 		}
 
 		idx++

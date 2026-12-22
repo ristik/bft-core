@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
+	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
@@ -73,4 +74,52 @@ type StatisticalRecord struct {
 	MaxFee       uint64   // maximum block fee of the epoch
 	MaxBlockSize uint64   // maximum block size of the epoch
 	MaxStateSize uint64   // maximum state size of the epoch
+	// Summary is present on the governed EVM route.
+	Summary []byte
+}
+
+func (s StatisticalRecord) MarshalCBOR() ([]byte, error) {
+	counters := []any{s.Blocks, s.BlockFees, s.BlockSize, s.StateSize,
+		s.MaxFee, s.MaxBlockSize, s.MaxStateSize}
+	if s.Summary != nil {
+		counters = append(counters, s.Summary)
+	}
+	return types.Cbor.Marshal(counters)
+}
+
+func (s *StatisticalRecord) UnmarshalCBOR(raw []byte) error {
+	if len(raw) > 423 {
+		return errors.New("statistical record exceeds maximum length")
+	}
+	var fields []types.RawCBOR
+	if err := types.Cbor.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if len(fields) != 7 && len(fields) != 8 {
+		return errors.New("invalid statistical record arity")
+	}
+	var decoded StatisticalRecord
+	for i, dest := range []*uint64{&decoded.Blocks, &decoded.BlockFees, &decoded.BlockSize,
+		&decoded.StateSize, &decoded.MaxFee, &decoded.MaxBlockSize, &decoded.MaxStateSize} {
+		if err := types.Cbor.Unmarshal(fields[i], dest); err != nil {
+			return err
+		}
+	}
+	if len(fields) == 8 {
+		if err := types.Cbor.Unmarshal(fields[7], &decoded.Summary); err != nil {
+			return err
+		}
+		if len(decoded.Summary) == 0 {
+			return errors.New("missing governed statistical summary")
+		}
+		encoded, err := decoded.MarshalCBOR()
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(raw, encoded) {
+			return errors.New("noncanonical governed statistical record")
+		}
+	}
+	*s = decoded
+	return nil
 }
