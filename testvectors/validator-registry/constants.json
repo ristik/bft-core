@@ -176,13 +176,13 @@
   },
   {
    "name": "FORCE_DEADLINE",
-   "value": "maxElectionInterval + 2*LIFETIME",
+   "value": "progress > start + maxElectionInterval + 2*LIFETIME and ucTime >= startTime + maxElectionSeconds",
    "kind": "rule",
    "owner": "VR"
   },
   {
    "name": "STALL_DEADLINE",
-   "value": "maxElectionInterval + 2*LIFETIME",
+   "value": "progress > start + maxElectionInterval + 2*LIFETIME and ucTime >= startTime + maxElectionSeconds",
    "kind": "rule",
    "owner": "VR"
   },
@@ -254,7 +254,7 @@
   },
   {
    "name": "MAX_RET_METADATA",
-   "value": "256 (32 x 8), exact per getter: moduleTag 32, capabilities 32, gasBounds 256, maxElectionInterval 32, liabilityHolder 64",
+   "value": "256 (32 x 8), exact per getter: moduleTag 32, capabilities 32, gasBounds 256, maxElectionInterval 64, liabilityHolder 64",
    "kind": "rule",
    "owner": "VR"
   },

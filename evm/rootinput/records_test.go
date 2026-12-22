@@ -69,6 +69,26 @@ func TestTheRootInputCommitsTheNextRequiredPrefixOfTheSourceLog(t *testing.T) {
 	require.Empty(t, imp.Entries)
 }
 
+func TestOnlyAnImportBeforeGenesisTriggersClockDiagnostic(t *testing.T) {
+	f := b1fixture.New(t)
+	start := f.Pair.Profile.GenesisUCTime
+	var warnings []uint64
+	f.Pair.OnImportBeforeGenesis = func(uc uint64) { warnings = append(warnings, uc) }
+	for _, tc := range []struct {
+		uc   uint64
+		fail bool
+	}{{start - 1, true}, {start, false}, {start + 1, false}} {
+		f.Pair.Records = b1fixture.EmptyRecords{UCTime: tc.uc}
+		_, err := f.Pair.DeriveRecords(context.Background(), f.Parent, f.Observation)
+		if tc.fail {
+			require.ErrorIs(t, err, rootinput.ErrRecordsAdmission)
+		} else {
+			require.NoError(t, err)
+		}
+	}
+	require.Equal(t, []uint64{start - 1}, warnings)
+}
+
 func TestTheRecordsImportRefusesWhatTheRegistryWouldRefuse(t *testing.T) {
 	f := b1fixture.New(t)
 	c := rootinput.ContextV2{Context: context.Background(), Genesis: f.Origin, Parent: f.Parent, Round: 1, ParentHash: f.Parent.ParentHash().Bytes(), B1: f.Pair}

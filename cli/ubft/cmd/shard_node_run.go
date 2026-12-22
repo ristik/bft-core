@@ -81,6 +81,32 @@ const lucStoreFileName = "shard-node-luc.json"
 // handoff; a later anchor leaves the earlier epochs' trust, assignment transitions and shard configurations uninstalled.
 var ErrRestoreTrustAnchorEpoch = errors.New("restore trust anchor is not the genesis root epoch")
 
+// Local time is diagnostic only. A lagging validator can already have an
+// authenticated observation without having a certified execution head.
+func monitorGenesisClock(cfg *b1paired.Config, log *slog.Logger, now func() time.Time) {
+	start := cfg.Profile.GenesisUCTime
+	var mu sync.Mutex
+	var last time.Time
+	warn := func(ucTime uint64) {
+		mu.Lock()
+		defer mu.Unlock()
+		t := now()
+		if !last.IsZero() && t.Sub(last) < time.Minute {
+			return
+		}
+		last = t
+		fields := []any{"genesisUnix", start, "nodeUnix", t.Unix()}
+		if ucTime != 0 {
+			fields = append(fields, "importUCUnix", ucTime)
+		}
+		log.Warn("future certified genesis start can delay the first records import. Check the genesis generator clock and this node's clock", fields...)
+	}
+	cfg.OnImportBeforeGenesis = warn
+	if local := uint64(now().Unix()); start > local && start-local > uint64(consensus.MaxClockSkew/time.Second) {
+		warn(0)
+	}
+}
+
 // requireRestoreTrustAnchor refuses a restore whose CLI trust base is not at the genesis root epoch. It reads only the checked origin and
 // the trust epoch, so it can run before anything is constructed or written. Ordinary runs are not restricted: a later trust base remains
 // valid for a node that has its own history. A restore without a checked origin is refused later by the journal requirements.
@@ -3082,6 +3108,7 @@ func attachShardRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots
 	if err != nil {
 		return err
 	}
+	monitorGenesisClock(cfg, log, time.Now)
 	return attachRecordsFeed(cfg, host, roots, role, cuts, func(err error) {
 		log.Error("root-record retention failed: this node no longer mirrors its full record history", "error", err)
 	})

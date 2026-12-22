@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import ubft_flags   # noqa: E402  every flag a generated compose file passes ubft must be one the pinned ubft accepts (bft-core#1075)
@@ -172,6 +173,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         import importlib.util
         generation=base/'tn-ceremony-pos'
         utb_flags = [a.utb_rule] if a.utb_rule else []
+        started = int(time.time())
         subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(generation),'--validators','4',
             '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(images),
             '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),
@@ -189,8 +191,10 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         document = json.loads((generation/'manifest.json').read_text())
         cadence = document['pos']
         planned = json.loads((generation/'network/vr-input.json').read_text())['pos']
-        assert (cadence['cadence_rounds'], cadence['cadence_seconds']) == (1333, 1200)
-        assert (planned['cadenceRounds'], planned['cadenceSeconds']) == (1333, 1200)
+        assert (cadence['cadence_rounds'], cadence['cadence_seconds']) == (600, 1200)
+        assert (planned['cadenceRounds'], planned['cadenceSeconds']) == (600, 1200)
+        profile = json.loads((generation/'network/b1-profile.json').read_text())
+        assert started <= planned['genesisUcTime'] == profile['genesisUcTime'] == document['genesis_uc_time'] <= int(time.time())
         import bridge_receipts
         bridge = document['bridge_receipts']
         assert bridge['ruleId'] == bridge_receipts.rule_id(), 'VR-PoS enables the bridge-receipt rule by default'
