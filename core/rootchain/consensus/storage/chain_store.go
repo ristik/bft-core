@@ -203,6 +203,14 @@ func (db *BoltDB) openChain(version uint64, readOnly bool, wait time.Duration) e
 		return fmt.Errorf("open replicated root database: %w", err)
 	}
 	if !readOnly {
+		// Finish an interrupted enable even for offline writers. A later
+		// role update must not project an unmarked replica version over the
+		// durable fence.
+		if version&internedCutVersionBit != 0 {
+			if err := markCutInterning(chain); err != nil {
+				return errors.Join(err, chain.Close())
+			}
+		}
 		chain.NoSync, chain.NoGrowSync = true, true
 	}
 	db.boundary, db.db = base, chain

@@ -265,7 +265,9 @@ func TestCutInterningResumesMarkerAndKeepsItOnRoleChange(t *testing.T) {
 		return writeUint64(meta, keyDbVersion, v|internedCutVersionBit)
 	}))
 	require.NoError(t, legacy.Close())
-	db := internedStore(t, path)
+	// An offline writer can be the first opener after the interrupted enable.
+	db, err := NewBoltStorage(path)
+	require.NoError(t, err)
 	require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
 	for _, store := range []*bbolt.DB{db.db, db.boundary} {
 		require.NoError(t, store.View(func(tx *bbolt.Tx) error {
@@ -279,4 +281,12 @@ func TestCutInterningResumesMarkerAndKeepsItOnRoleChange(t *testing.T) {
 			return nil
 		}))
 	}
+	require.NoError(t, db.Close())
+	db = internedStore(t, path)
+	require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
+		enabled, err := cutInterningEnabled(tx.Bucket(bucketMetadata))
+		require.NoError(t, err)
+		require.True(t, enabled)
+		return nil
+	}))
 }

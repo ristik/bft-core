@@ -29,27 +29,35 @@ var (
 // Offline imports continue to use legacy rows until opened as a root writer.
 func (db BoltDB) enableCutInterning() error {
 	for _, store := range []*bbolt.DB{db.boundary, db.db} {
-		var enabled bool
-		if err := store.View(func(tx *bbolt.Tx) error {
-			var err error
-			enabled, err = cutInterningEnabled(tx.Bucket(bucketMetadata))
-			return err
-		}); err != nil {
+		if err := markCutInterning(store); err != nil {
 			return err
 		}
-		if enabled {
-			continue
+	}
+	return nil
+}
+
+func markCutInterning(store *bbolt.DB) error {
+	var enabled bool
+	if err := store.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("missing root metadata bucket")
 		}
-		if err := store.Update(func(tx *bbolt.Tx) error {
-			meta := tx.Bucket(bucketMetadata)
-			version, err := readUint64(meta, keyDbVersion)
-			if err != nil {
-				return err
-			}
-			return writeUint64(meta, keyDbVersion, version|internedCutVersionBit)
-		}); err != nil {
-			return fmt.Errorf("enabling cut control interning: %w", err)
+		var err error
+		enabled, err = cutInterningEnabled(meta)
+		return err
+	}); err != nil || enabled {
+		return err
+	}
+	if err := store.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		version, err := readUint64(meta, keyDbVersion)
+		if err != nil {
+			return err
 		}
+		return writeUint64(meta, keyDbVersion, version|internedCutVersionBit)
+	}); err != nil {
+		return fmt.Errorf("enabling cut control interning: %w", err)
 	}
 	return nil
 }

@@ -169,16 +169,25 @@ func TestValidatorProgressReadsRootCutAfterTimeout(t *testing.T) {
 			Qc: qcFor(12, 10, root, &types.UnicitySeal{Version: 1}),
 			CommitQc: qcFor(13, 12, bytes.Repeat([]byte{2}, 32), &types.UnicitySeal{Version: 1, NetworkID: network,
 				Epoch: epoch, RootChainRoundNumber: 12, Timestamp: 12, Hash: root})}}
-	snapshot := filepath.Join(t.TempDir(), "root.db")
-	db, err := storage.NewBoltStorage(snapshot)
-	require.NoError(t, err)
-	writeErr := db.PutCut(cut)
-	require.NoError(t, db.Close())
-	require.NoError(t, writeErr)
-
 	trust := &types.RootTrustBaseV2{NetworkID: network, Epoch: epoch, EpochStart: 10}
-	report := validatorProgressReport{Epochs: []progressEpoch{{Epoch: epoch, Start: trust.EpochStart}}}
-	require.NoError(t, report.readRoot(t.Context(), snapshot, []*types.RootTrustBaseV2{trust}))
+	for _, layout := range []string{"legacy", "interned"} {
+		t.Run(layout, func(t *testing.T) {
+			snapshot := filepath.Join(t.TempDir(), "root.db")
+			var db storage.BoltDB
+			var err error
+			if layout == "interned" {
+				db, err = storage.OpenRootBoltStorageWithDurability(snapshot, storage.RootDurability{})
+			} else {
+				db, err = storage.NewBoltStorage(snapshot)
+			}
+			require.NoError(t, err)
+			writeErr := db.PutCut(cut)
+			require.NoError(t, db.Close())
+			require.NoError(t, writeErr)
+			report := validatorProgressReport{Epochs: []progressEpoch{{Epoch: epoch, Start: trust.EpochStart}}}
+			require.NoError(t, report.readRoot(t.Context(), snapshot, []*types.RootTrustBaseV2{trust}))
+		})
+	}
 	cut.Cut.CommitQc.LedgerCommitInfo.NetworkID = 0
 	require.Error(t, verifyProgressCut(cut, trust), "the seal committing the cut must name its network")
 }
