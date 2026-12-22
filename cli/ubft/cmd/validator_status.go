@@ -608,7 +608,14 @@ func (r *validatorStatusReport) text(w io.Writer) {
 		fmt.Fprintf(w, "  regular %d rounds / %d s, emergency %d rounds / %d s; due progress %s, UC time %s\n", q.Regular.Rounds, q.Regular.UCSeconds, q.EmergencyMinimum.Rounds, q.EmergencyMinimum.UCSeconds, q.DueProgress, q.DueTime)
 		fmt.Fprintf(w, "  last ack %d / %d, last attempt %d / %d\n", q.LastAck.Progress, q.LastAck.UCTime, q.LastAttempt.Progress, q.LastAttempt.UCTime)
 		if a := q.LastAssessment; a != nil {
-			fmt.Fprintf(w, "  last assessment %d: %s, outcome %d, reason %d, progress %d / UC time %d\n", a.Attempt, a.Mode, a.Outcome, a.Reason, a.EvaluatedAt.Progress, a.EvaluatedAt.UCTime)
+			label := "current"
+			if a.Historical {
+				label = "historical"
+			}
+			fmt.Fprintf(w, "  last assessment %d (%s): %s, outcome %d, reason %d, progress %d / UC time %d\n", a.Attempt, label, a.Mode, a.Outcome, a.Reason, a.EvaluatedAt.Progress, a.EvaluatedAt.UCTime)
+			fmt.Fprintf(w, "    root epoch %d, shard epoch %d, assignment %s, observation round %d, age %d progress / %d s, %d seats, %d samples, collector weight %d\n", a.RootEpoch, a.ShardEpoch, a.AssignmentDigest, a.ObservationRound, a.AgeProgress, a.AgeUCSeconds, a.EvaluatedSeats, a.Samples, a.CollectorWeight)
+		} else {
+			fmt.Fprintln(w, "  last assessment unavailable")
 		}
 	}
 	fmt.Fprintf(w, "next boundary: %s\n", r.NextBoundary)

@@ -41,13 +41,26 @@ func TestGovernedQualityStatusReadsPinnedOverview(t *testing.T) {
 		row[0], row[1], row[2], row[3], row[10] = u(uint64(i+1)), u(1), u(weight), u(weight*2), u(weight*200)
 		seats = append(seats, row...)
 	}
-	// Static prefix of the ABI Assessment followed by a five-seat departures
-	// array. Later dynamic evidence/queue fields are not consumed by status.
-	assessment := make([]vrword.Word, 26)
-	assessment[0], assessment[1], assessment[3], assessment[4], assessment[9], assessment[10], assessment[11], assessment[19], assessment[20] = u(2), u(99), u(700), u(1400), u(1), u(3), u(0), u(20*32), u(5)
-	rawAssessment := vrword.Encode(u(1), u(160), u(160+26*32), u(160+27*32), u(160+28*32))
-	rawAssessment = append(rawAssessment, vrword.Encode(assessment...)...)
-	rawAssessment = append(rawAssessment, make([]byte, 96)...)
+	// A bounded, complete assessment/evidence tuple from the prior committee.
+	// The retained historical rows still identify the evaluated assignment.
+	assessment := func(rootEpoch, shardEpoch uint64, priorID, priorDigest vrword.Word) []byte {
+		a := make([]vrword.Word, 26)
+		a[0], a[1], a[2], a[3], a[4], a[9], a[10], a[11], a[19], a[20] = u(2), u(99), priorID, u(700), u(1400), u(1), u(3), u(0), u(20*32), u(5)
+		e := make([]vrword.Word, 14+5*10)
+		e[0], e[3], e[4], e[5], e[6], e[7], e[8], e[9], e[10], e[11], e[12], e[13] = u(42), u(12), u(1), u(rootEpoch), u(shardEpoch), u(90), priorDigest, u(5), u(32), u(39996), u(13*32), u(5)
+		rawEvidence := vrword.Encode(e...)
+		domain, offset := vrword.Keccak([]byte("unicity.vr.evidence.v1")), u(64)
+		a[7] = vrword.Keccak(domain[:], offset[:], rawEvidence)
+		evaluated := make([]vrword.Word, 1+5*11)
+		evaluated[0] = u(5)
+		queue := vrword.Encode(u(128), u(160), u(0), u(0), u(0), u(0))
+		raw := vrword.Encode(u(1), u(160), u(160+uint64(len(a))*32), u(160+uint64(len(a)+len(e))*32), u(160+uint64(len(a)+len(e)+len(evaluated))*32))
+		raw = append(raw, vrword.Encode(a...)...)
+		raw = append(raw, rawEvidence...)
+		raw = append(raw, vrword.Encode(evaluated...)...)
+		return append(raw, queue...)
+	}
+	rawAssessment := assessment(1, 0, u(2), u(90))
 	call := func(s string) string { h := vrword.Keccak([]byte(s)); return hexutil.Encode(h[:4]) }
 	rpc := qualityStatusRPC{call("qualityStatus()"): vrword.Encode(status...), call("qualityPolicy()"): rawPolicy, call("qualityAssignment()"): vrword.Encode(seats...), call("lastAssessment()"): rawAssessment}
 	client := New(rpc, DefaultRegistry)
@@ -60,6 +73,28 @@ func TestGovernedQualityStatusReadsPinnedOverview(t *testing.T) {
 	require.Equal(t, QualityClock{Progress: 700, UCTime: 1400}, got.LastAttempt)
 	require.Equal(t, QualityInterval{Rounds: 600, UCSeconds: 1200}, got.EmergencyMinimum)
 	require.Equal(t, "Routine", got.LastAssessment.Mode)
+	require.True(t, got.LastAssessment.Historical)
+	require.EqualValues(t, 1, got.LastAssessment.RootEpoch)
+	require.Zero(t, got.LastAssessment.ShardEpoch)
+	require.EqualValues(t, 90, got.LastAssessment.ObservationRound)
+	require.EqualValues(t, 100, got.LastAssessment.AgeProgress)
+	require.EqualValues(t, 200, got.LastAssessment.AgeUCSeconds)
+	require.EqualValues(t, 32, got.LastAssessment.Samples)
+	require.EqualValues(t, 39996, got.LastAssessment.CollectorWeight)
+	require.EqualValues(t, 5, got.LastAssessment.EvaluatedSeats)
+	rpc[call("lastAssessment()")] = assessment(2, 1, u(1), assignment)
+	got, err = client.QualityOverview(context.Background(), 1)
+	require.NoError(t, err)
+	require.False(t, got.LastAssessment.Historical)
+	// Same digest and seats, earlier root epoch: the old evaluation is still historical.
+	rpc[call("lastAssessment()")] = assessment(1, 1, u(1), assignment)
+	got, err = client.QualityOverview(context.Background(), 1)
+	require.NoError(t, err)
+	require.True(t, got.LastAssessment.Historical)
+	rpc[call("lastAssessment()")] = vrword.Encode(u(0), u(160), u(160), u(160), u(160))
+	got, err = client.QualityOverview(context.Background(), 1)
+	require.NoError(t, err)
+	require.Nil(t, got.LastAssessment)
 	_, err = client.QualityOverview(context.Background(), 2)
 	require.Error(t, err)
 	rpc[call("lastAssessment()")] = rawAssessment[:5*32]

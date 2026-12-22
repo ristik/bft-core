@@ -297,6 +297,12 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 		return [32]byte{}, err
 	}
 	defer func() { err = errors.Join(err, orch.Close()) }()
+	if err := checkGenesisQualityProfile(i.protocol, i.shards...); err != nil {
+		return [32]byte{}, err
+	}
+	if i.protocol.GovernedGenesis() {
+		orch.EnableGovernedGenesis()
+	}
 	if err := loadShardConfs(orch, true, i.shards); err != nil {
 		return [32]byte{}, err
 	}
