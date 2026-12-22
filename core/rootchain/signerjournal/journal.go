@@ -819,6 +819,42 @@ func (j *Journal) SignedDecision(kind DecisionKind, epoch, round uint64) (statem
 	return statement, message, err
 }
 
+// MarkedDecision is a retained vote or timeout at the journal's voted mark.
+type MarkedDecision struct {
+	Kind               DecisionKind
+	Statement, Message []byte
+}
+
+// MarkedDecisions reads the mark and both exact decision keys under the same
+// journal fence and Bolt snapshot. A journal-first commit may precede the
+// root store's mirror, so the caller can verify these messages independently.
+func (j *Journal) MarkedDecisions(epoch uint64) (marks Marks, rows []MarkedDecision, err error) {
+	j.wmu.Lock()
+	defer j.wmu.Unlock()
+	if j.broken != nil {
+		return marks, nil, j.broken
+	}
+	err = j.db.View(func(tx *bbolt.Tx) error {
+		var err error
+		marks, err = readMarks(tx, epoch)
+		if err != nil {
+			return err
+		}
+		for _, kind := range []DecisionKind{DecisionVote, DecisionTimeout} {
+			key := decisionKey(kind, epoch, marks.Voted)
+			if raw := tx.Bucket(bucketDecisions).Get(key); raw != nil {
+				statement, message, err := splitDecision(raw)
+				if err != nil || len(statement) == 0 || len(message) == 0 {
+					return fmt.Errorf("%w: decision key %x", ErrCorrupt, key)
+				}
+				rows = append(rows, MarkedDecision{Kind: kind, Statement: statement, Message: message})
+			}
+		}
+		return nil
+	})
+	return marks, rows, err
+}
+
 // RecordSignedDecision records the statement and the complete signed message for (kind, epoch, round) and raises the epoch's voted mark to
 // the round, in one transaction, before the message may leave. The same statement again is a no-op; a different one is a conflict. A new
 // decision below the epoch's voted mark is refused (a vote also at the mark: one vote per round; a timeout may follow a vote of its round).

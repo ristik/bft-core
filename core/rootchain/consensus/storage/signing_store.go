@@ -147,7 +147,7 @@ func OpenRetainedSigningReadOnly(path string, id []byte) (BoltDB, error) {
 	if err := db.requireRetainedSigningID(version, id); err != nil {
 		return BoltDB{}, errors.Join(err, db.Close())
 	}
-	db.signing, err = bbolt.Open(signingPath(path), 0600, &bbolt.Options{ReadOnly: true, Timeout: wait, OpenFile: openExistingDatabase})
+	db.signing, err = bbolt.Open(signingPath(path), 0600, &bbolt.Options{ReadOnly: true, Timeout: wait, OpenFile: openWithSigningExtent})
 	if err != nil {
 		return BoltDB{}, errors.Join(err, db.Close())
 	}
@@ -226,24 +226,98 @@ func copySigningStore(src, dst *bbolt.Tx, id []byte) error {
 	return dst.Bucket(bucketMetadata).Put(keySigningStore, id)
 }
 
+// A canonical signing file may be newer than the pending source marker.
+// Never rebuild it from that marker. Only the private initialization file
+// can be discarded under the source lock.
+func pendingSigningDestination(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return "", errors.New("pending root signing database is not a regular file")
+		}
+		return path, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	tmp := path + ".init"
+	return tmp, discardSigningInit(tmp)
+}
+
+func discardSigningInit(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("pending root signing temporary file is not regular")
+	}
+	return os.Remove(path)
+}
+
 func (db *BoltDB) finishSigningMigration(marker []byte) (err error) {
 	path := signingPath(db.db.Path())
-	signing, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: 3 * time.Second})
+	destination, err := pendingSigningDestination(path)
+	if err != nil {
+		return err
+	}
+	options := &bbolt.Options{Timeout: 3 * time.Second}
+	if destination == path {
+		// Validate the existing file and binding read-only before any
+		// writable open. Even an initialized but unbound file is refused.
+		check, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: true, Timeout: options.Timeout, OpenFile: openWithSigningExtent})
+		if err != nil {
+			return fmt.Errorf("open pending root signing database: %w", err)
+		}
+		if err := errors.Join(check.View(func(tx *bbolt.Tx) error { return checkSigningBinding(tx, marker[1:]) }), check.Close()); err != nil {
+			return err
+		}
+		options.OpenFile = openWithSigningExtent
+	} else {
+		defer os.Remove(destination)
+	}
+	signing, err := bbolt.Open(destination, 0600, options)
 	if err != nil {
 		return fmt.Errorf("open root signing database: %w", err)
 	}
 	defer func() {
-		if err != nil {
+		if err != nil && signing != nil {
 			_ = signing.Close()
 		}
 	}()
-	if err := db.db.View(func(src *bbolt.Tx) error {
-		return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
-	}); err != nil {
-		return fmt.Errorf("copy root signing database: %w", err)
+	if destination != path {
+		if err := db.db.View(func(src *bbolt.Tx) error {
+			return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
+		}); err != nil {
+			return fmt.Errorf("copy root signing database: %w", err)
+		}
+		if err := signing.Close(); err != nil {
+			return err
+		}
+		signing = nil
+		// Link installs the complete synced image atomically and refuses
+		// an existing canonical name, even if it appeared after inspection.
+		if err := os.Link(destination, path); err != nil {
+			return err
+		}
+		options.OpenFile = openWithSigningExtent
+		signing, err = bbolt.Open(path, 0600, options)
+		if err != nil {
+			return fmt.Errorf("reopen root signing database: %w", err)
+		}
 	}
-	// A committed transaction doesn't guarantee the new file's directory
-	// entry is durable. Both must survive before the source is retired.
+	if err := signing.View(func(tx *bbolt.Tx) error { return checkSigningBinding(tx, marker[1:]) }); err != nil {
+		return err
+	}
+	// If a crash followed the link, the two names refer to the same
+	// verified file. Removing the private name cannot remove the canonical
+	// name. Sync the directory before making the binding authoritative.
+	if err := discardSigningInit(path + ".init"); err != nil {
+		return err
+	}
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -312,7 +386,7 @@ func (db *BoltDB) openBoundSigning(id []byte, readOnly bool, wait time.Duration)
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("root signing database: %w", err)
 	}
-	signing, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: readOnly, Timeout: wait, OpenFile: openExistingDatabase})
+	signing, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: readOnly, Timeout: wait, OpenFile: openWithSigningExtent})
 	if err != nil {
 		return err
 	}

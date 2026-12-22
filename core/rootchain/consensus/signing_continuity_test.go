@@ -37,6 +37,7 @@ const continuityAuthor = "1"
 type continuityRoot struct {
 	cm      *ConsensusManager
 	db      storage.BoltDB
+	path    string
 	store   *trustbase.TrustBaseStore
 	signers map[string]abcrypto.Signer
 	cfg     votesig.Config
@@ -84,7 +85,8 @@ func newContinuityRootWith(t *testing.T, utb bool) *continuityRoot {
 	}
 	require.NoError(t, store.ActivateSigning(2, r.cfg))
 	r.store = store
-	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "root.db"), storage.WithNoSync())
+	r.path = filepath.Join(t.TempDir(), "root.db")
+	db, err := storage.NewBoltStorage(r.path, storage.WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	r.db = db
@@ -168,9 +170,17 @@ func (r *continuityRoot) record(t *testing.T, s slot, statement, message []byte)
 func (r *continuityRoot) timeout(t *testing.T, epoch, round uint64) {
 	t.Helper()
 	timeout := &abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: epoch, Round: round}, Author: continuityAuthor}
+	statement := []byte{0x01}
+	if epoch == 2 {
+		timeout.Timeout.HighQc = r.certificate(t, newSlot(epoch, round-1, round-2, 0xbb))
+		require.NoError(t, timeout.SignDomainBound(r.signers[continuityAuthor], r.cfg))
+		var err error
+		statement, err = timeout.Preimage(r.cfg)
+		require.NoError(t, err)
+	}
 	message, err := types.Cbor.Marshal(timeout)
 	require.NoError(t, err)
-	recorded, err := r.db.RecordSignedDecisionWithRounds(storage.DecisionTimeout, epoch, round, []byte{0x01}, message, 0, round)
+	recorded, err := r.db.RecordSignedDecisionWithRounds(storage.DecisionTimeout, epoch, round, statement, message, 0, round)
 	require.NoError(t, err)
 	require.Equal(t, message, recorded)
 }
@@ -760,7 +770,7 @@ func TestCustodyComparisonChecksLocalCopyAndUsesJournalMark(t *testing.T) {
 	_, err = custody.PeekSigningSummary(false)
 	require.NoError(t, err)
 	_, err = custody.PeekSigningSummary(true)
-	require.ErrorIs(t, err, storage.ErrCorruptDecision, "the custody adapter must forward the startup audit")
+	require.NoError(t, err, "an older local slot is checked by the scrub, or by comparison when used")
 	root.reads = 0
 	require.ErrorIs(t, r.cm.SigningConflict(cert), ErrSigningConflict)
 	require.Equal(t, 1, root.reads, "the comparison reads only the local copy of the slot")
@@ -769,4 +779,77 @@ func TestCustodyComparisonChecksLocalCopyAndUsesJournalMark(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, statement, got)
 	require.Equal(t, 1, root.reads)
+}
+
+func TestSigningAdmissionChecksBothCurrentDecisionRows(t *testing.T) {
+	for _, kind := range []storage.DecisionKind{storage.DecisionVote, storage.DecisionTimeout} {
+		for _, missing := range []bool{false, true} {
+			t.Run(map[storage.DecisionKind]string{storage.DecisionVote: "vote", storage.DecisionTimeout: "timeout"}[kind]+map[bool]string{true: "/missing", false: "/conflict"}[missing], func(t *testing.T) {
+				r := newContinuityRoot(t)
+				r.anchor(t)
+				if kind == storage.DecisionVote {
+					r.retain(t, newSlot(2, 6, 5, 0xaa))
+				} else {
+					r.timeout(t, 2, 6)
+				}
+				require.NoError(t, r.cm.CheckSigningContinuity())
+				require.NoError(t, r.db.Close())
+				raw, err := bbolt.Open(r.path, 0600, nil)
+				require.NoError(t, err)
+				key := binary.BigEndian.AppendUint64([]byte{byte(kind)}, 2)
+				key = binary.BigEndian.AppendUint64(key, 6)
+				require.NoError(t, raw.Update(func(tx *bbolt.Tx) error {
+					b := tx.Bucket([]byte("decisions"))
+					if missing {
+						return b.Delete(key)
+					}
+					// The row is well framed but its statement differs from
+					// the exact signed message stored beside the mark.
+					value := bytes.Clone(b.Get(key))
+					require.Greater(t, len(value), 4)
+					value[4] ^= 0x01
+					return b.Put(key, value)
+				}))
+				require.NoError(t, raw.Close())
+				db, err := storage.NewBoltStorage(r.path, storage.WithNoSync())
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, db.Close()) })
+				r.cm.safety.storage = db
+				require.ErrorIs(t, r.cm.CheckSigningContinuity(), ErrSigningConflict)
+			})
+		}
+	}
+}
+
+func TestSigningAdmissionAllowsMarkAdvancedWithoutDecision(t *testing.T) {
+	r := newContinuityRoot(t)
+	r.anchor(t)
+	r.retain(t, newSlot(2, 5, 4, 0xaa))
+	require.NoError(t, r.db.SetHighestVotedRound(6))
+	require.NoError(t, r.cm.CheckSigningContinuity())
+}
+
+func TestSigningAdmissionChecksVoteEvenWhenTimeoutIsKept(t *testing.T) {
+	r := newContinuityRoot(t)
+	r.anchor(t)
+	r.retain(t, newSlot(2, 6, 5, 0xaa))
+	r.timeout(t, 2, 6)
+	require.NoError(t, r.cm.CheckSigningContinuity())
+	require.NoError(t, r.db.Close())
+	raw, err := bbolt.Open(r.path, 0600, nil)
+	require.NoError(t, err)
+	key := binary.BigEndian.AppendUint64([]byte{byte(storage.DecisionVote)}, 2)
+	key = binary.BigEndian.AppendUint64(key, 6)
+	require.NoError(t, raw.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("decisions"))
+		value := bytes.Clone(b.Get(key))
+		value[4] ^= 0x01
+		return b.Put(key, value)
+	}))
+	require.NoError(t, raw.Close())
+	db, err := storage.NewBoltStorage(r.path, storage.WithNoSync())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	r.cm.safety.storage = db
+	require.ErrorIs(t, r.cm.CheckSigningContinuity(), ErrSigningConflict)
 }
