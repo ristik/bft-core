@@ -9,7 +9,6 @@ import (
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -34,13 +33,6 @@ func checkGenesisQualityProfile(cfg q3format.ProtocolConfig, confs ...*types.Par
 		return fmt.Errorf("governed genesis: the shard quality profile and pinned protocol tuple must agree")
 	}
 	return nil
-}
-
-// For offline EVM genesis/profile composition the PDR already selects the
-// new profile. At node startup the independently provided tuple is compared
-// to the actual shard configuration before selecting this history.
-func genesisHistoryForShard(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) (*q3format.History, error) {
-	return registrygenesis.HistoryForShard(tb, conf)
 }
 
 // parseGenesisPrincipals validates the genesis custody amounts (one uint128 lot per seat).
