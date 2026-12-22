@@ -1295,6 +1295,39 @@
    }
   },
   {
+   "name": "election interval rounds only",
+   "op": "codec.metadata",
+   "input": {
+    "returndata": "0x0000000000000000000000000000000000000000000000000000000000000258",
+    "size": 32
+   },
+   "expect": {
+    "result": "Length"
+   }
+  },
+  {
+   "name": "election interval time above uint64",
+   "op": "codec.metadata",
+   "input": {
+    "returndata": "0x000000000000000000000000000000000000000000000000000000000000025801000000000000000000000000000000000000000000000000000000000004b0",
+    "size": 64
+   },
+   "expect": {
+    "result": "Narrow"
+   }
+  },
+  {
+   "name": "election interval two clocks",
+   "op": "codec.metadata",
+   "input": {
+    "returndata": "0x000000000000000000000000000000000000000000000000000000000000025800000000000000000000000000000000000000000000000000000000000004b0",
+    "size": 64
+   },
+   "expect": {
+    "result": "OK"
+   }
+  },
+  {
    "name": "gasBounds 224",
    "op": "codec.metadata",
    "input": {

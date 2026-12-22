@@ -145,6 +145,14 @@ func genEncoding() ([]Vector, error) {
 	b.decodeCase("codec.adoption", "128 bytes oversize", Envelope(vrword.Encode(vrword.U64(0), vrword.Word{})), CodecOversize, da)
 	b.decodeCase("codec.void", "empty", nil, CodecOK, func(r []byte) error { return DecodeVoid(r) })
 	b.decodeCase("codec.void", "one word", make([]byte, 32), CodecOversize, func(r []byte) error { return DecodeVoid(r) })
+	interval := vrword.Encode(vrword.U64(600), vrword.U64(1200))
+	di := func(r []byte) error {
+		_, e := DecodeMetadataWords(r, MetadataWords["maxElectionInterval"], []int{64, 64})
+		return e
+	}
+	b.decodeCase("codec.metadata", "election interval two clocks", interval, CodecOK, di)
+	b.decodeCase("codec.metadata", "election interval rounds only", interval[:32], CodecLength, di)
+	b.decodeCase("codec.metadata", "election interval time above uint64", mutate(interval, 32, 1), CodecNarrow, di)
 	gb := vrword.Encode(vrword.U64(1), vrword.U64(2), vrword.U64(3), vrword.U64(4), vrword.U64(5), vrword.U64(6), vrword.U64(7), vrword.U64(8))
 	dg := func(r []byte) error {
 		_, e := DecodeMetadataWords(r, 8, []int{64, 64, 64, 64, 64, 64, 64, 64})

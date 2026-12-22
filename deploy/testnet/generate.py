@@ -127,9 +127,8 @@ BLOCK_INTERVAL_MS = 10000
 # The T2 of a shard without a block interval: what every lane and earlier generation used.
 BASE_T2_MS = 5000
 ROOT_BLOCK_RATE_MS = 900   # the roots' --block-rate default (consensus.BlockRate); the package does not change it
-# VR elections require both clocks. Round to the nearest nominal root round; certified time still supplies the exact 20-minute floor.
-VR_POS_CADENCE_SECONDS = 1200
-VR_POS_CADENCE_ROUNDS = (VR_POS_CADENCE_SECONDS * 1000 + ROOT_BLOCK_RATE_MS // 2) // ROOT_BLOCK_RATE_MS
+# Election thresholds are independent of --block-rate and shard pacing.
+VR_POS_CADENCE_ROUNDS, VR_POS_CADENCE_SECONDS = vr_genesis.POS_CADENCE
 FOLLOWER_AWAIT_CAP_MS = 5000   # shardnode.DefaultAwaitTimeout, the cap of a follower's wait for its leader's block
 
 # The host loopback ports the package publishes. --port-offset adds to all of them; keep the offset a multiple of the lane slot stride (1000) so the
@@ -719,6 +718,11 @@ def main():
         a.pos_cadence_rounds = VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS
     if a.pos_cadence_seconds is None:
         a.pos_cadence_seconds = VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS
+    if a.vr_pos:
+        try:
+            vr_genesis.check_election_cadence(a.pos_cadence_rounds, a.pos_cadence_seconds)
+        except vr_genesis.VRGenesisError as e:
+            p.error(str(e))
     if a.vr_freeze_commit_release_digest is not None and not a.vr_pos:
         p.error('--vr-freeze-commit-release-digest requires --vr-pos')
     if a.checkpoint_voting_generation is not None and not re.fullmatch(r'0x[0-9a-f]{64}', a.checkpoint_voting_generation):
@@ -823,14 +827,13 @@ def main():
     ubft=str(a.ubft.resolve())
     try:
         require_pinned_bft_tools(ubft, a.b1genesis.resolve())
+        a.utb_rule = utb_protocol.fresh_rule(a.utb, a.utb_rule, offline=a.offline_validation)
         if a.utb_rule:
             utb_protocol.require_binary(ubft, a.utb_rule)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         p.error(str(error))
     records=load_image_records(a, p.error)
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
-    if a.utb_rule and not a.utb:
-        p.error(f'{a.utb_rule} needs --utb')
     if a.vr_pos and not a.offline_validation and not a.prepare_only:
         participant_runtime = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python3',
                                               records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)
@@ -957,7 +960,7 @@ def main():
                 # The pin is the EntryID of the genesis entry derived from THIS trust base at generation time, recorded in the manifest and passed to every process as its own
                 # argument; no process derives its trust from the file it validates. The tool's --check recomputes the manifest from the files.
                 utb_dir = out/'network'
-                manifest_flags = [a.utb_rule] if a.utb_rule else []
+                manifest_flags = [a.utb_rule]
                 text=cli('trust-base','utb-manifest','--trust-base',utb_dir/'trust-base.json','--out-dir',utb_dir,'--relative-paths',*manifest_flags)
                 found=re.search(r'^utb genesis id +(0x[0-9a-f]{64})$',text,re.M)
                 if not found: raise RuntimeError('the manifest tool printed no UTB genesis id:\n'+text)
@@ -1101,7 +1104,9 @@ def main():
             profile_out=cli('engine-api','b1-profile','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--max-epochs-per-update',MAX_EPOCHS,'--delta-ev',DELTA_EV,'--delta-hold',DELTA_HOLD,'--out',home/'b1-profile.json',*profile_args)
             if genesis: print(genesis.check_hook_gas(home/'b1-profile.json'))
             flags=ureth_flags_of(profile_out)
-            max_gas=int(json.loads((home/'b1-profile.json').read_text())['maxGas'])
+            profile=json.loads((home/'b1-profile.json').read_text())
+            max_gas=int(profile['maxGas'])
+            start_time=profile['genesisUcTime']
             alloc=json.loads(subprocess.check_output([str(a.keygen.resolve()),str(home/'faucet-secrets'),str(faucet['balance_wei'])],text=True))
             if [v.get('balance') for v in alloc.values()] != [str(faucet['balance_wei'])]: raise SystemExit('keygen did not fund the faucet account with --faucet-balance')
             faucet_address=next(iter(alloc))
@@ -1254,6 +1259,7 @@ def main():
         if vr_info:
             network_files.extend(out/'network'/name for name in ('ureth-flags.txt', 'fee-collector.txt', 'vr-participant.py'))
         manifest={'offline_validation_only':a.offline_validation,'generation':out.name,'chain_id':a.chain_id,'network_id':network_id,'genesis_hash':'0x'+block,'validators':a.validators,'operator_rpc':{'bind':a.rpc_bind,'root_port':operator_rpc.ROOT_PORT,'shard_port':operator_rpc.SHARD_PORT},
+            'genesis_uc_time':start_time,
             'faucet_address':faucet_address, 'funder_address':funder_address, 'artifacts':records,
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
@@ -1283,6 +1289,7 @@ def main():
                 'ubft_revision': records['sources']['bft'], 'shard_image': records['images']['node']}
         write(out/'manifest.json',manifest)
         print(json.dumps(manifest,indent=2))
+        print(f"Certified genesis start {start_time} ({time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(start_time))})")
         if a.offline_validation:
             # Refuse accidental up: this ceremony's in-memory keys have been destroyed.
             compose=json.loads((out/'compose.yaml').read_text())
@@ -1292,6 +1299,6 @@ def main():
         else:
             for path in [out,*out.rglob('*')]:
                 if not path.is_socket(): os.chown(path,10001,10001)
-            print('Authorities are live and enrolled. Do NOT restart them. Start remaining services with docker compose up -d.')
+            print(f'Authorities are live and enrolled. Do NOT restart them. Start remaining services with python3 deploy/testnet/start_generation.py {out}')
 
 if __name__=='__main__': main()

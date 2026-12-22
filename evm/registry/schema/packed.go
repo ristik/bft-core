@@ -35,7 +35,7 @@ const (
 const MaxRetMetadata = 32 * 8
 
 // MetadataWords are the exact word counts of the metadata getters.
-var MetadataWords = map[string]int{"moduleTag": 1, "capabilities": 1, "gasBounds": 8, "maxElectionInterval": 1, "liabilityHolder": 2}
+var MetadataWords = map[string]int{"moduleTag": 1, "capabilities": 1, "gasBounds": 8, "maxElectionInterval": 2, "liabilityHolder": 2}
 
 var (
 	errCount = errors.New("vrschema: member count out of range or not the header's")

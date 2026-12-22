@@ -26,6 +26,8 @@ type VRModel struct {
 	Log         []LogRecord
 	Progress    uint64
 	UCTime      uint64
+	Cadence     ElectionInterval // UCSeconds == 0 for PoA
+	Anchor      CertifiedClock   // later of last ordinary Ack and last attempt on each axis
 	NextChange  uint64
 	Effects     []string // emitted effects, in order
 }
@@ -40,23 +42,25 @@ type ModelOutput struct {
 
 // ModelChange is one change.
 type ModelChange struct {
-	Kind         uint8
-	State        uint8
-	RejectReason uint8
-	NotBeforeP   uint64
-	NotBeforeT   uint64
-	ScheduledAt  uint64
-	BoundTo      vrword.Word
-	PayloadSize  int
-	Released     int
+	Kind          uint8
+	State         uint8
+	RejectReason  uint8
+	NotBeforeP    uint64
+	NotBeforeT    uint64
+	ScheduledAt   uint64
+	ScheduledTime uint64
+	BoundTo       vrword.Word
+	PayloadSize   int
+	Released      int
 }
 
 // LogRecord is one imported root record as VR applies it.
 type LogRecord struct {
-	Kind           uint8       `json:"kind"`
-	ResultID       vrword.Word `json:"-"`
-	Recovered      bool        `json:"recovered,omitempty"`
-	RejectedBitmap uint16      `json:"rejectedBitmap,omitempty"`
+	Clock          CertifiedClock `json:"-"`
+	Kind           uint8          `json:"kind"`
+	ResultID       vrword.Word    `json:"-"`
+	Recovered      bool           `json:"recovered,omitempty"`
+	RejectedBitmap uint16         `json:"rejectedBitmap,omitempty"`
 }
 
 // NewVRModel is the genesis state: lastAcked = GENESIS_RESULT, the given active module, healthy, nothing open.
@@ -78,6 +82,7 @@ var (
 	ErrTooManyPending     = errors.New("TooManyPending")
 	ErrNoWork             = errors.New("NoScheduledWork")
 	ErrEpochGap           = errors.New("EpochGap")
+	ErrElectionInterval   = errors.New("ElectionInterval")
 )
 
 func (m *VRModel) emit(f string, a ...any) { m.Effects = append(m.Effects, fmt.Sprintf(f, a...)) }
@@ -154,7 +159,7 @@ func (m *VRModel) Execute(id uint64, target [20]byte, step StepOutcome) error {
 		m.emit("ModuleActionExecuted(%d,%s)", id, ChangeStateNames[c.State])
 		return nil
 	}
-	c.State, c.ScheduledAt = ChScheduled, m.Progress
+	c.State, c.ScheduledAt, c.ScheduledTime = ChScheduled, m.Progress, m.UCTime
 	m.emit("Scheduled(%d)", id)
 	return nil
 }
@@ -170,12 +175,18 @@ func (m *VRModel) Cancel(id uint64) error {
 	return nil
 }
 
+// NoteAttempt also covers a completed NoCandidate without a reservation.
+// Disabled/NotDue gates do not consume a cadence.
+func (m *VRModel) NoteAttempt() {
+	m.Anchor.advance(CertifiedClock{m.Progress, m.UCTime})
+}
+
 // Reserve opens an output. The gates hold for module and native reservations alike: not Inconsistent, no open output, no pending
 // pair, and VR's cursor caught up with the SealRegistry's imported count (imported records all applied). A module reservation must
 // come from the active module; a native one requires Faulted or Stalled health. Every bound id must be Scheduled.
 //
 // Native repair additionally needs Scheduled boundary work to bind (at least one id) and MIN_EPOCH_GAP progress units since the epoch's
-// first ordinary round (sinceEpochStart), design section 3.6.2. A module reservation's due rule (design section 3.7.2: no open output,
+// first ordinary round (sinceEpochStart) and, for PoS, both cadence floors. A module reservation's due rule (design section 3.7.2: no open output,
 // MIN_EPOCH_GAP since the last boundary and the epoch start, pending work) is the module's own and a precondition of the call here.
 func (m *VRModel) Reserve(r vrword.Word, source [20]byte, native bool, bind []uint64, imported uint64, sinceEpochStart uint64) error {
 	switch {
@@ -191,6 +202,8 @@ func (m *VRModel) Reserve(r vrword.Word, source [20]byte, native bool, bind []ui
 		return ErrPreconditionFailed
 	case native && m.Health != HealthFaulted && m.Health != HealthStalled:
 		return ErrPreconditionFailed
+	case native && m.Cadence.UCSeconds != 0 && !m.Cadence.Due(m.Anchor, CertifiedClock{m.Progress, m.UCTime}):
+		return ErrElectionInterval
 	case native && len(bind) == 0:
 		return ErrNoWork
 	case native && sinceEpochStart < MinEpochGap:
@@ -213,6 +226,7 @@ func (m *VRModel) Reserve(r vrword.Word, source [20]byte, native bool, bind []ui
 		state = OutPublished
 	}
 	m.Outputs[r] = &ModelOutput{State: state, Source: source, Native: native, Bound: ids}
+	m.NoteAttempt()
 	m.OpenOutput = r
 	m.emit("Reserved(%x)", r[:4])
 	return nil
@@ -326,6 +340,9 @@ func (m *VRModel) applyOne(rec LogRecord) {
 			if m.PendingPair != (vrword.Word{}) {
 				m.anomaly("a second pending pair")
 				return
+			}
+			if rec.Kind == recordcodec.RecAck {
+				m.Anchor.advance(rec.Clock)
 			}
 			m.PendingPair, m.PendingRec = rec.ResultID, rec.Kind == recordcodec.RecRecoveryAck
 			m.emit("PairStaged(%x)", rec.ResultID[:4])

@@ -104,6 +104,11 @@
         "internalType": "uint64"
        },
        {
+        "name": "maxElectionSeconds",
+        "type": "uint64",
+        "internalType": "uint64"
+       },
+       {
         "name": "gasBounds",
         "type": "uint64[8]",
         "internalType": "uint64[8]"
@@ -137,6 +142,11 @@
      },
      {
       "name": "stallDeadline",
+      "type": "uint64",
+      "internalType": "uint64"
+     },
+     {
+      "name": "workSinceTime",
       "type": "uint64",
       "internalType": "uint64"
      }

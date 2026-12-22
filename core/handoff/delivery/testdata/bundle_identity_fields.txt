@@ -297,6 +297,7 @@ Bundle.Snapshot.ShardInfo[].IR.Version hashed
 Bundle.Snapshot.ShardInfo[].IRTR.Epoch hashed
 Bundle.Snapshot.ShardInfo[].IRTR.FeeHash hashed
 Bundle.Snapshot.ShardInfo[].IRTR.Leader hashed
+Bundle.Snapshot.ShardInfo[].IRTR.QualityPair excluded
 Bundle.Snapshot.ShardInfo[].IRTR.Round hashed
 Bundle.Snapshot.ShardInfo[].IRTR.StatHash hashed
 Bundle.Snapshot.ShardInfo[].LastQualityPair hashed
@@ -318,6 +319,7 @@ Bundle.Snapshot.ShardInfo[].T2Timeout hashed
 Bundle.Snapshot.ShardInfo[].TR.Epoch hashed
 Bundle.Snapshot.ShardInfo[].TR.FeeHash hashed
 Bundle.Snapshot.ShardInfo[].TR.Leader hashed
+Bundle.Snapshot.ShardInfo[].TR.QualityPair excluded
 Bundle.Snapshot.ShardInfo[].TR.Round hashed
 Bundle.Snapshot.ShardInfo[].TR.StatHash hashed
 Bundle.Snapshot.ShardInfo[].UC.InputRecord.BlockHash hashed

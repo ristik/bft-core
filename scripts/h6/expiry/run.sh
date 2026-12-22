@@ -14,7 +14,7 @@ contracts=$(realpath -e "$5")
 cast=$(realpath -e "$6")
 shift 6
 fresh=0
-cadence_rounds=400
+cadence_rounds=150
 cadence_seconds=300
 shard_interval=4000
 shard_timeout_ms=0
@@ -25,7 +25,7 @@ for option in "$@"; do
         fresh=1
     fi
     if [[ $previous == --exact-recovery ]]; then
-        cadence_rounds=80
+        cadence_rounds=60
         cadence_seconds=120
     fi
     if [[ $previous == --exact-recovery && $option == available ]]; then
