@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -217,6 +218,15 @@ func reachesProgressHead(cut *storage.CutEntry, head leader.LeaderHead) bool {
 }
 
 func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.CutEntry, selector *leader.EpochReputation, seats uint64) error {
+	// The verified local cut identifies the frozen committing-vote profile.
+	// Use the same order as the live selector over the whole edge.
+	var order consensus.Leader
+	if selector != nil {
+		order = selector
+		if child.Cut.Qc.Envelope == votesig.EnvelopeUTB {
+			order = leader.CommittingVoteReputation{EpochReputation: selector}
+		}
+	}
 	first := child.Cut.Qc.GetParentRound() + 1
 	for round := first; ; round++ {
 		if (round-first)%256 == 0 {
@@ -251,14 +261,8 @@ func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.
 			(*c).Rounds++
 			if round != child.Key.Round {
 				var id string
-				if selector != nil && !(at != nil && at.Cut.Control.Phase == "committed") {
-					// Only the frozen committing-vote epoch used the original table
-					// order. Read its envelope from the verified local cut.
-					lookup := selector.GetLeaderForRound
-					if child.Cut.Qc.Envelope == votesig.EnvelopeUTB {
-						lookup = leader.CommittingVoteReputation{EpochReputation: selector}.GetLeaderForRound
-					}
-					if p, err := lookup(round); err == nil {
+				if order != nil && !(at != nil && at.Cut.Control.Phase == "committed") {
+					if p, err := order.GetLeaderForRound(round); err == nil {
 						id = p.String()
 					}
 				}
