@@ -7,7 +7,7 @@ from collections import Counter
 from math import lcm
 
 from validator_quality_reference import (
-    Evidence, Mode, Offer, Parameters, Row, Sample, Seat, Turn,
+    Classes, Evidence, Mode, Offer, Parameters, Row, Sample, Seat, Turn,
     ceiling, classify, cooldown, due, effective, fault, limits, mode,
     reweight, root_observations, select, summarize, total,
 )
@@ -18,6 +18,26 @@ from validator_quality_simulation import (
 
 
 class QualityReferenceTest(unittest.TestCase):
+    def test_native_governance_same_roster_outside_range(self):
+        classes = Classes(frozenset(), frozenset(), frozenset(), frozenset(), {})
+        old = tuple(Seat(i + 1) for i in range(5))
+        for p in (replace(Parameters(), minimum=6), replace(Parameters(), maximum=4)):
+            with self.subTest(p=p):
+                self.assertEqual(limits(old, old, classes, Mode.ROUTINE, p,
+                                        native=True, scheduled_work=True), ())
+                self.assertIn("size", limits(old, old, classes, Mode.ROUTINE, p, native=True))
+                self.assertIn("size", limits(old, old, classes, Mode.ROUTINE, p))
+                changed = reweight(old[:-1] + (replace(old[-1], principal=2),), p)
+                self.assertIn("size", limits(old, changed, classes, Mode.ROUTINE, p,
+                                             native=True, scheduled_work=True))
+                rebound = old[:-1] + (replace(old[-1], binding=1),)
+                self.assertIn("size", limits(old, rebound, classes, Mode.ROUTINE, p,
+                                             native=True, scheduled_work=True))
+        self.assertIn("size", limits(old, old[:-1], classes, Mode.ROUTINE,
+                                      replace(Parameters(), minimum=6), native=True, scheduled_work=True))
+        self.assertEqual(limits(old, old[:-1], classes, Mode.ROUTINE,
+                                replace(Parameters(), maximum=4), native=True, scheduled_work=True), ())
+
     def test_tables_examples_and_sizes(self):
         a = arithmetic()
         self.assertEqual(a["loss_table"], [

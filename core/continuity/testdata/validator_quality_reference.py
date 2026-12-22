@@ -320,18 +320,22 @@ def toward_range(old_size: int, new_size: int, p: Parameters) -> bool:
 
 def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
            m: Mode, p: Parameters = Parameters(), *,
-           service_departure: int | None = None) -> tuple[str, ...]:
+           service_departure: int | None = None, native: bool = False,
+           scheduled_work: bool = False) -> tuple[str, ...]:
     """Primary and authorized exact return to old; use original classes on return."""
     if not old or not new:
         return ("size",)
     if min(s.weight for s in old + new) <= 0:
         return ("weights",)
     errors = list(structural(old, new, m, p))
-    if not toward_range(len(old), len(new), p):
+    unchanged = tuple(sorted(old, key=lambda s: s.identity)) == tuple(sorted(new, key=lambda s: s.identity))
+    if not toward_range(len(old), len(new), p) and not (native and scheduled_work and unchanged):
         errors.insert(0, "size")
     errors.extend("return-" + e for e in structural(new, old, m, p))
     o, n, u = shared(old, new)
     d, a = len(o) - len(u), len(n) - len(u)
+    if native and (m != Mode.ROUTINE or a or classes.healthy or classes.poor or classes.silent or classes.unmeasured):
+        errors.append("native-authority")
     survivors = {n[k].identity for k in u}
     removed = {o[k].identity for k in o.keys() - u}
     arriving = {n[k].identity for k in n.keys() - u}
@@ -342,7 +346,7 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
             errors.append("repair-departures")
         if Q(nf - weight(new, classes.silent & survivors), total(new)) <= margin:
             errors.append("repair-margin")
-    if m != Mode.HOLD and (a or d or share_distance(old, new)):
+    if not native and m != Mode.HOLD and (a or d or share_distance(old, new)):
         uncertain = weight(new, ((classes.poor | classes.unmeasured) & survivors) | arriving)
         allowed = max(mu, nf - mu) if m == Mode.ROUTINE else nf - ceil(total(new) * margin)
         if uncertain > allowed:
