@@ -192,11 +192,11 @@ func TestNoSignatureIsMadeBeforeTheJournalIsComplete(t *testing.T) {
 	// the leader proposes; the stuck replica receives the proposal and signs nothing
 	leader.manager.processNewRoundEvent(ctx)
 	proposal := leader.net.WaitRootProposal(t)
-	before := stuck.db.GetHighestVotedRound()
+	before := mustRound(t, stuck.db.GetHighestVotedRound)
 	err = stuck.manager.onProposalMsg(ctx, proposal)
 	require.ErrorIs(t, err, q3active.ErrNotActive)
 	require.Empty(t, stuck.net.SentMessages(network.ProtocolRootVote), "no vote left the node")
-	require.Equal(t, before, stuck.db.GetHighestVotedRound(), "no voting state moved")
+	require.Equal(t, before, mustRound(t, stuck.db.GetHighestVotedRound), "no voting state moved")
 	_, err = stuck.manager.safety.RecordedTimeout(2, anchor.Slot+1)
 	require.ErrorIs(t, err, q3active.ErrNotActive, "nor is an earlier timeout sent again")
 
@@ -218,7 +218,7 @@ func TestRestartAcrossTheBoundary(t *testing.T) {
 		voter = c.replicas[1]
 	}
 	vote := c.voteOf(voter)
-	require.EqualValues(t, anchor.Slot+1, voter.db.GetHighestVotedRound())
+	require.EqualValues(t, anchor.Slot+1, mustRound(t, voter.db.GetHighestVotedRound))
 
 	t.Run("a binary that does not know the history cannot take the activated epoch", func(t *testing.T) {
 		voter.close()
@@ -237,7 +237,7 @@ func TestRestartAcrossTheBoundary(t *testing.T) {
 		require.NoError(t, voter.rt.Recover(ctx))
 		require.NoError(t, voter.rt.Admit(2))
 		require.EqualValues(t, 7, voter.manager.trustBase.Load().QuorumThreshold)
-		require.EqualValues(t, anchor.Slot+1, voter.db.GetHighestVotedRound(), "the vote lock survived")
+		require.EqualValues(t, anchor.Slot+1, mustRound(t, voter.db.GetHighestVotedRound), "the vote lock survived")
 		cfg, err := voter.trust.SigningConfig(2)
 		require.NoError(t, err)
 		require.EqualValues(t, votesig.SchemeDomainBound, cfg.Scheme)

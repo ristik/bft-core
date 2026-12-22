@@ -235,7 +235,7 @@ func Test_Followup_QCBindsTheTimestampOfTheRecoveredTip(t *testing.T) {
 			err := f.cm.onStateResponse(f.ctx, f.state)
 			require.ErrorContains(t, err, "already in store", "abstains on the honest proposal")
 			require.Empty(t, f.votes())
-			require.EqualValues(t, 3, f.cm.safety.storage.GetHighestVotedRound())
+			require.EqualValues(t, 3, mustRound(t, f.cm.safety.storage.GetHighestVotedRound))
 			require.Empty(t, f.db.written())
 
 			tip, err := f.cm.blockStore().Block(4)
@@ -256,7 +256,7 @@ func Test_Followup_QCBindsTheTimestampOfTheRecoveredTip(t *testing.T) {
 			require.Equal(t, emitted, f.emittedCount(), "no certificates were emitted")
 			require.Empty(t, f.votes(), "no vote on top of that QC")
 			require.Empty(t, f.db.written())
-			require.EqualValues(t, 3, f.cm.safety.storage.GetHighestVotedRound())
+			require.EqualValues(t, 3, mustRound(t, f.cm.safety.storage.GetHighestVotedRound))
 			stored := f.persisted(4)
 			require.NotNil(t, stored)
 			require.Nil(t, stored.Qc, "nothing was persisted for the QC")
@@ -272,7 +272,7 @@ func Test_Followup_QCBindsTheTimestampOfTheRecoveredTip(t *testing.T) {
 			require.EqualValues(t, 4, f.cm.blockStore().GetHighQc().GetRound())
 			require.Len(t, f.votes(), 1)
 			require.EqualValues(t, 5, f.votes()[0].Message.(*abdrc.VoteMsg).VoteInfo.RoundNumber)
-			require.EqualValues(t, 5, f.cm.safety.storage.GetHighestVotedRound())
+			require.EqualValues(t, 5, mustRound(t, f.cm.safety.storage.GetHighestVotedRound))
 			require.NotNil(t, f.persisted(4).Qc)
 
 			// the served state passes the verification and the staged recovery of another node
@@ -292,7 +292,7 @@ func Test_Followup_QCBindsTheTimestampOfTheRecoveredTip(t *testing.T) {
 			err = f.cm.onStateResponse(f.ctx, clone(t, f.honest))
 			require.ErrorContains(t, err, "already voted for round 5")
 			require.Empty(t, f.votes())
-			require.EqualValues(t, 5, f.cm.safety.storage.GetHighestVotedRound())
+			require.EqualValues(t, 5, mustRound(t, f.cm.safety.storage.GetHighestVotedRound))
 		})
 	}
 }
@@ -388,7 +388,7 @@ func Test_Followup_LeaderOfTheRoundBeforeTheRecoveryVote(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, before, after)
 			require.Nil(t, f.cm.pacemaker.GetVoted())
-			require.EqualValues(t, 3, f.cm.safety.storage.GetHighestVotedRound())
+			require.EqualValues(t, 3, mustRound(t, f.cm.safety.storage.GetHighestVotedRound))
 			// the installed recovery is complete and the buffer is housekept
 			require.False(t, f.cm.recovery.InRecovery())
 			require.Empty(t, f.cm.voteBuffer)
@@ -404,7 +404,7 @@ func Test_Followup_LeaderOfTheRoundBeforeTheRecoveryVote(t *testing.T) {
 		require.ErrorContains(t, err, "stale proposal for round 4")
 		require.Empty(t, f.votes())
 		require.Empty(t, f.db.written())
-		require.EqualValues(t, 3, f.cm.safety.storage.GetHighestVotedRound())
+		require.EqualValues(t, 3, mustRound(t, f.cm.safety.storage.GetHighestVotedRound))
 	})
 }
 
@@ -556,14 +556,14 @@ func Test_Followup_LastVoteOfTheRecoveryVote(t *testing.T) {
 		require.ErrorContains(t, f.cm.onStateResponse(f.ctx, f.state), "storing it failed")
 		require.Empty(t, f.votes())
 		require.Empty(t, f.db.written())
-		require.EqualValues(t, 4, f.cm.safety.storage.GetHighestVotedRound())
+		require.EqualValues(t, 4, mustRound(t, f.cm.safety.storage.GetHighestVotedRound))
 		f.net.ResetSentMessages(network.ProtocolRootVote)
 		_, err := f.cm.recovery.Set(f.proposal4())
 		require.NoError(t, err)
 		err = f.cm.onStateResponse(f.ctx, clone(t, f.state))
 		require.ErrorContains(t, err, "already voted for round 4")
 		require.Empty(t, f.votes())
-		require.EqualValues(t, 4, f.cm.safety.storage.GetHighestVotedRound())
+		require.EqualValues(t, 4, mustRound(t, f.cm.safety.storage.GetHighestVotedRound))
 	})
 
 	t.Run("a failing send: the vote is stored and set, the round is never signed twice", func(t *testing.T) {
@@ -576,7 +576,7 @@ func Test_Followup_LastVoteOfTheRecoveryVote(t *testing.T) {
 		require.Equal(t, 1, down.sent)
 		require.Len(t, f.db.written(), 1)
 		require.NotNil(t, f.cm.pacemaker.GetVoted())
-		require.EqualValues(t, 4, f.cm.safety.storage.GetHighestVotedRound())
+		require.EqualValues(t, 4, mustRound(t, f.cm.safety.storage.GetHighestVotedRound))
 		_, err = f.cm.recovery.Set(f.proposal4())
 		require.NoError(t, err)
 		err = f.cm.onStateResponse(f.ctx, clone(t, f.state))

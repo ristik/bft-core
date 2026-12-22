@@ -202,7 +202,7 @@ func TestHandoffBoundaryCrashReopen(t *testing.T) {
 					require.Equal(t, want, anchor)
 					require.Equal(t, owed.Head, gap)
 					require.Equal(t, want.Slot, root.GetRound())
-					require.Equal(t, want.Slot, db.GetHighestVotedRound())
+					require.Equal(t, want.Slot, mustRound(t, db.GetHighestVotedRound))
 					require.NoError(t, db.signing.View(func(tx *bbolt.Tx) error {
 						got, err := readEpochAnchorTx(tx)
 						require.Equal(t, want, got, "reopen completes the signing barrier before returning the store")
@@ -211,7 +211,7 @@ func TestHandoffBoundaryCrashReopen(t *testing.T) {
 				} else {
 					require.Nil(t, anchor)
 					require.Nil(t, gap)
-					require.EqualValues(t, 4, db.GetHighestVotedRound())
+					require.EqualValues(t, 4, mustRound(t, db.GetHighestVotedRound))
 					if phase == "anchor" || side == "after" {
 						require.EqualValues(t, 4, root.GetRound())
 					}

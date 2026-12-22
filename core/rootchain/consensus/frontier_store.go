@@ -171,7 +171,7 @@ func (s *frontierPersistentStore) RecordSignedDecisionWithRounds(kind storage.De
 		return recorded, nil
 	}
 	recorded, err := store.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
-	if errors.Is(err, storage.ErrDecisionConflict) {
+	if errors.Is(err, storage.ErrDecisionConflict) || errors.Is(err, storage.ErrBelowMark) {
 		return nil, err // a refusal, not a storage fault
 	}
 	if err != nil {

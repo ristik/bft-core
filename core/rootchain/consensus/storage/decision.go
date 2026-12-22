@@ -24,6 +24,8 @@ var (
 
 	// ErrDecisionConflict is returned when a different statement is already recorded for the same (epoch, round, kind).
 	ErrDecisionConflict = errors.New("conflicting signing decision already recorded")
+	// ErrBelowMark refuses a new vote at or below the voted round or a new timeout below it.
+	ErrBelowMark = errors.New("decision round conflicts with the highest voted round")
 	// ErrEmptyDecision is returned for a decision recorded without its statement or without its signed message.
 	ErrEmptyDecision = errors.New("decision needs a statement and a signed message")
 	// ErrCorruptDecision is returned for a stored decision that cannot be split into statement and message.
@@ -158,7 +160,8 @@ func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round 
 		}
 		key := decisionKey(kind, epoch, round)
 		recorded = message
-		if v := b.Get(key); v != nil {
+		v := b.Get(key)
+		if v != nil {
 			prior, priorMessage, err := splitDecisionValue(v)
 			if err != nil {
 				return err
@@ -167,8 +170,6 @@ func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round 
 				return fmt.Errorf("%w: kind %d epoch %d round %d", ErrDecisionConflict, kind, epoch, round)
 			}
 			recorded = priorMessage
-		} else if err := b.Put(key, decisionValue(statement, message)); err != nil {
-			return err
 		}
 		safety := tx.Bucket(bucketSafety)
 		if safety == nil {
@@ -181,6 +182,15 @@ func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round 
 		hVR, err := readUint64(safety, keyHighestVoted)
 		if err != nil {
 			return err
+		}
+		if v == nil {
+			// A timeout may follow a vote in the same round. A new vote must advance the mark.
+			if round < hVR || (kind == DecisionVote && round == hVR) {
+				return fmt.Errorf("%w: kind %d epoch %d round %d, voted %d", ErrBelowMark, kind, epoch, round, hVR)
+			}
+			if err := b.Put(key, decisionValue(statement, message)); err != nil {
+				return err
+			}
 		}
 		if err := writeUint64(safety, keyHighestQc, max(qcRound, hQC)); err != nil {
 			return err

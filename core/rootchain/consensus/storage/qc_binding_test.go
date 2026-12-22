@@ -116,8 +116,8 @@ func Test_BoltDB_LastVoteAndVotingRoundsSurviveReopen(t *testing.T) {
 	require.True(t, ok)
 	require.EqualValues(t, 7, got.VoteInfo.RoundNumber)
 	require.Equal(t, vote.Signature, got.Signature)
-	require.EqualValues(t, 7, db.GetHighestVotedRound())
-	require.EqualValues(t, 6, db.GetHighestQcRound())
+	require.EqualValues(t, 7, mustRound(t, db.GetHighestVotedRound))
+	require.EqualValues(t, 6, mustRound(t, db.GetHighestQcRound))
 }
 
 // ProcessQc checks a retained block against a QC at or below the high QC too (a higher QC is not proof of the binding

@@ -688,7 +688,7 @@ func TestQ4Fault(t *testing.T) {
 
 		// the heavy identity restarts: 3 of 9 remain, an explicit stall; the stores reopen and the cluster recovers
 		hi := run.idx("H")[0]
-		votedBefore := run.c.nodes[hi].db.GetHighestVotedRound()
+		votedBefore := mustRound(t, run.c.nodes[hi].db.GetHighestVotedRound)
 		run.stopNode("H")
 		run.requireStalled("a", "b", "c")
 		run.c.reopen(hi)
@@ -696,7 +696,7 @@ func TestQ4Fault(t *testing.T) {
 		heal := run.mark()
 		run.startNodes("H")
 		run.requireRecovery(heal, q4RecoverRound, r.Names()...)
-		require.GreaterOrEqual(t, run.c.manager(hi).safety.storage.GetHighestVotedRound(), votedBefore, "the restarted heavy identity reads its durable decisions")
+		require.GreaterOrEqual(t, mustRound(t, run.c.manager(hi).safety.storage.GetHighestVotedRound), votedBefore, "the restarted heavy identity reads its durable decisions")
 		run.requireChainsAgree(r.Names()...)
 
 		// every identity restarts together

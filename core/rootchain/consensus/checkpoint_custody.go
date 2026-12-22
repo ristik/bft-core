@@ -395,19 +395,20 @@ func (s *custodySafetyStore) epoch() (uint64, error) {
 	return a.Epoch, nil
 }
 
-// failClosed is the mark a read reports when it cannot read the journal: no round is above it.
-const failClosed = ^uint64(0)
-
-func (s *custodySafetyStore) GetHighestVotedRound() uint64 {
+func (s *custodySafetyStore) GetHighestVotedRound() (uint64, error) {
 	epoch, err := s.epoch()
 	if err != nil {
-		return failClosed
+		return 0, err
 	}
 	m, err := s.journal.Marks(epoch)
 	if err != nil {
-		return failClosed
+		return 0, err
 	}
-	return max(s.root.GetHighestVotedRound(), m.Voted)
+	root, err := s.root.GetHighestVotedRound()
+	if err != nil {
+		return 0, err
+	}
+	return max(root, m.Voted), nil
 }
 
 func (s *custodySafetyStore) SetHighestVotedRound(round uint64) error {
@@ -427,16 +428,20 @@ func (s *custodySafetyStore) setHighestVotedRound(round uint64) error {
 	return s.root.SetHighestVotedRound(round)
 }
 
-func (s *custodySafetyStore) GetHighestQcRound() uint64 {
+func (s *custodySafetyStore) GetHighestQcRound() (uint64, error) {
 	epoch, err := s.epoch()
 	if err != nil {
-		return failClosed
+		return 0, err
 	}
 	m, err := s.journal.Marks(epoch)
 	if err != nil {
-		return failClosed
+		return 0, err
 	}
-	return max(s.root.GetHighestQcRound(), m.QCRound)
+	root, err := s.root.GetHighestQcRound()
+	if err != nil {
+		return 0, err
+	}
+	return max(root, m.QCRound), nil
 }
 
 // PeekSigningState reports the signing state of both stores with their errors: the journal's marks are authoritative and outside the replaceable
