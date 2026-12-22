@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-go-base/crypto"
 )
 
@@ -214,6 +215,32 @@ func New(inner Inner, cfg Config) *Net {
 	}
 	return &Net{inner: inner, cfg: cfg, released: map[string]struct{}{}, nth: map[string]int{}, actions: map[string]Action{},
 		ownLast: map[Class]ownMsg{}, ownPrev: map[Class]ownMsg{}, recv: make(chan any), stopRecv: make(chan struct{})}
+}
+
+// Keep the authentic sender accounting and proposal admission of the wrapped
+// root network in fault lanes as well. The receive shim delivers the original
+// message to the manager, which consumes its origin.
+func (n *Net) TrackOrigins() {
+	if inner, ok := n.inner.(interface{ TrackOrigins() }); ok {
+		inner.TrackOrigins()
+	}
+}
+
+func (n *Net) TakeOrigin(msg any) (peer.ID, uint64, bool) {
+	if inner, ok := n.inner.(interface {
+		TakeOrigin(any) (peer.ID, uint64, bool)
+	}); ok {
+		return inner.TakeOrigin(msg)
+	}
+	return "", 0, false
+}
+
+func (n *Net) SetRootConsensusGate(gate network.RootConsensusGate) {
+	if inner, ok := n.inner.(interface {
+		SetRootConsensusGate(network.RootConsensusGate)
+	}); ok {
+		inner.SetRootConsensusGate(gate)
+	}
 }
 
 // ReceivedChannel is the wrapped network's channel, with every message recorded as a Recv event on its way through. The order and
