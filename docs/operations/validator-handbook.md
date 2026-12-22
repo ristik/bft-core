@@ -1092,48 +1092,82 @@ Regen13 is not live yet. These rules do not apply to regen12. Values written as 
 
 ### Seats and elections
 
-A regen13 committee has 4 to 16 seats. An election is due when both a number of root rounds and an amount of certified time have passed since the last one (`<regen13 election cadence>`). Only one election result is in progress at a time, and a new committee takes over through a certified handoff as before.
+A regen13 committee has 4 to 16 seats.
 
-- A free seat is filled from the applicants. They are ordered by stake, largest first, then by how long they have waited. Changing your stake, keys or payee, or losing eligibility, starts your waiting time again.
-- When all 16 seats are taken and nobody is waiting to be removed or to leave, an applicant with strictly more stake than the smallest reliably serving validator can replace it. The replaced validator stays an applicant.
-- A regular election changes at most a quarter of the seats, rounded down: one seat for committees of 4 to 7. A change that would move too much voting weight at once is also refused.
-- A newcomer has no service record. If it would bring more unproven voting weight than the committee can tolerate, it is not admitted at that election.
-- A newcomer whose nodes are not ready in time is skipped for one election.
-- The number of applicants, including seated validators, is limited to 20.
+**When elections happen** (`<regen13 election cadence>`):
+
+1. Both a number of root rounds and an amount of certified time must have passed.
+2. Each is counted from the later of the last committee change that took effect and the last election evaluation.
+3. A handoff that is still open, or registry records still waiting to be applied, can delay it.
+
+**Who gets a seat:**
+
+1. Eligible applicants are ordered by their whole remaining stake, largest first. Equal stakes are ordered by how long the application, with its consent, has been complete, and then by the lower identity number.
+2. They are tried in that order. A change that the rules do not permit is skipped, so a free seat can stay empty.
+3. Changing your stake, keys or consent, or losing eligibility, puts you at the back.
+4. When all 16 seats are taken and no member is unreliable or leaving, an applicant with strictly more stake can replace the reliable member with the smallest stake (the highest identity number if several are equal). The replaced validator stays an applicant.
+
+**Limits:**
+
+- In a regular election at most a quarter of the seats can leave, and at most a quarter can arrive. The quarter is of the smaller of the old and new committee, rounded down: one seat for committees of 4 to 7. A change that moves too much voting weight at once is also refused.
+- A newcomer has no service record. If it would bring more unproven voting weight than the committee can tolerate, it is not admitted.
+- If a new committee expires because not enough of it got ready, all newcomers in it are skipped at the next election evaluation. One validator that is not ready does not cause this if the others are enough.
+- There are 20 places for seated members and complete applications together. When they are full, a new application with strictly more stake takes the place of the smallest unseated one (the latest first if equal). Otherwise it is refused. Seated members, and applications that are part of an election result still in progress, keep their places. Losing a place does not move your funds or change your exit duties. When you complete an application again, your waiting time starts anew.
 
 ### Stake and votes
 
-Stake is counted in whole bond units (100 UCT in the current package) and must be at least `<regen13 minimum stake>`. Your votes follow your stake, and they count in both the root chain and the EVM chain. No validator holds more than a quarter of the votes: with four seats all votes are equal. Large totals are scaled down. Stake above the cap stays locked and adds no votes.
-
-You bond once per application, as one lot. You cannot top it up later, so choose the amount before the first application. The container's `join` bonds one unit. To bond more, apply with `ubft validator apply --bond <amount in base units>` as in [section 4](#4-apply-stake-and-join).
+- Stake must be at least `<regen13 minimum stake>` (100 UCT, one bond unit, in the current package).
+- All your stake stays locked and counts for the applicant order. Only whole 100 UCT units count as votes.
+- Votes count in both the root chain and the EVM chain. No validator holds more than a quarter of them, so with four seats all votes are equal. Large totals are scaled down to at most 65,536 votes, and the quarter limit is applied again.
+- You bond once, as one lot. You cannot top it up later, so choose the amount before you apply.
+- The container's `join` bonds one unit. To bond more, use the manual installation and [section 4](#4-apply-stake-and-join) from the start, and add `--bond <amount in base units>` to the application commands of the verified handoff binary. Keep `--pin-pos-policy authority/pos-policy-template.json` on the real application, and use the same amount on every retry.
 
 ### How service is measured
 
-The network uses only certified data. Nothing needs to be renewed or submitted.
+The network uses only certified data. Nothing needs to be renewed or submitted. These are the test network's numbers.
 
-- **Votes:** whether your root vote is included in the certificates of recent rounds. A vote that arrives too late to be included counts as missing.
-- **Root leader turns:** whether your rounds as root leader succeed.
-- **EVM leader turns:** whether your turns to propose an EVM block succeed. An empty block counts as success.
+**Votes** (is your root vote included in certificates):
 
-On the test network the network looks at your last 8 leader turns of each kind, and at your votes over the last 8 certificates per seat (32 with four seats). Reliable service needs at least 7 out of every 8 in all three. Half or less in any of them, with at least four leader turns or a full set of certificates, makes a validator unreliable. A missed root turn counts against you only if enough different validators saw it.
+1. A full window of 8 certificates per seat is needed (32 with four seats).
+2. Each validator that collected at least 4 of them has its own inclusion rate for you.
+3. Votes are reliable if collectors with more than half of all voting weight each show at least 7/8. They are unreliable if collectors with more than half show at most 1/2. A vote that arrives too late to be included counts as missing.
+
+**Leader turns** (root leader, and proposing EVM blocks; counted separately, up to the last 8 scored turns of each):
+
+- Reliable: at least 4 turns and at least 7/8 successful.
+- Unreliable: at least 4 **missed** turns and at most half successful. For example, 2 successes in 4 turns is neither.
+- An empty EVM block counts as success.
+- A missed root turn counts against you only if the validators who saw the misses together exceed the voting weight that may be faulty. When several turns in a row are skipped, only the last one is scored as missed, and none after a gap longer than four times the committee size plus four.
+
+Reliable service needs all three to be reliable. One unreliable duty is enough for poor service.
 
 ### Removal and return
 
-At an election the committee's state decides what can happen:
+At an election the first case that applies decides what can happen:
 
-- If more than half of the voting weight cannot be shown to be serving reliably, for example during a network-wide slowdown, the membership stays as it is.
-- If silent validators have used up the margin so far that one more loss could stop the chain, a repair election removes only silent validators (no votes and no successful turns), with at most one replacement each.
-- Otherwise silent validators are removed, plus at most one other unreliable validator per election, within the quarter limit.
+1. **Hold.** If the reliably serving validators have half of the voting weight or less, for example during a network-wide slowdown, the membership is not changed.
+2. **Repair.** A validator is silent if it has poor service, none of its votes were included in a full window, it had no successful leader turn and at least 4 EVM turns. If the silent validators have used up so much of the fault margin that what is left is smaller than the smallest member's vote weight, only silent validators can be removed, with at most one replacement each. The committee does not grow, and it can stay unchanged if no permitted change exists.
+3. **Regular.** Removals that are mandatory or already scheduled come first. Then silent validators, largest vote weight first. Then at most one other validator with poor service. A removal that the limits do not permit waits.
 
-Removal for poor service does not slash your stake. Your bond and rewards already earned stay subject to the usual custody and waiting rules. You stop earning when the new committee has taken over.
+**What removal means:**
 
-A removed validator's application and standing consent are cancelled. It has to wait two election intervals after the first removal, four after the second and eight after later ones. The wait must pass both in root rounds and in certified time. Nothing restores the application automatically.
+- Your stake is not slashed. Your bond and earned rewards stay subject to the usual custody and waiting rules.
+- Your application and standing consent are cancelled when the removal takes effect.
+- You wait two election intervals after your first removal for poor service, four after the second and eight after each later one. The count never resets. The wait starts when the removal takes effect and must pass both in root rounds and in certified time.
+- Then you need a new application. Nothing restores it automatically.
+- A proposal that fails, a recovery, or being replaced by a larger stake starts no waiting period.
 
 **Returning with the same identity:** `<regen13 return procedure>`. Running `ubft validator apply` again is not enough: it finds the cancelled consent and stops. Until the procedure is published, fix the cause, [leave](#leaving) with the old identity and join with a new one in a fresh volume. The new identity needs its own bond, because the old one is released only after the exit waiting period. Run the two on separate hosts, or finish the old exit first: they use the same ports.
 
 ### Leaving
 
-The commands are the same as on regen12: see [Retire and stop](#retire-and-stop) and [section 6](#6-exit-and-retire). The exit is processed at an election and counts toward the number of seats that can change. It can be delayed while the membership is held unchanged, or when a committee of four has no applicant to take your place. Keep your nodes running and serving until `exit --check-stop` succeeds. A validator that stops early is measured as unreliable.
+The commands are the same as on regen12: see [Retire and stop](#retire-and-stop) and [section 6](#6-exit-and-retire).
+
+- Asking to exit does not remove a seated validator. Its duties, consent and locked stake stay until an election accepts the departure.
+- A regular election handles exits after removals for poor service, in the order requested. It can be delayed by Hold, by a repair election or by the limits, for example when a committee of four has no applicant to take your place.
+- A pending exit does not protect you from removal for poor service.
+- If you are not seated, asking to exit cancels your application at once.
+- Keep your nodes running and serving until `exit --check-stop` succeeds, and complete the usual retirement and claim steps.
 
 ### Status on regen13
 
@@ -1146,12 +1180,13 @@ The container's `ubft-validator status` includes the same data under `quality`, 
 | Line | Meaning |
 | --- | --- |
 | `quality profile 1, ... caught up, acknowledged` | Whether the registry is up to date and the installed committee is acknowledged. |
-| `seat N generation G: votes, raw, principal` | Each member's votes, the value before the quarter cap, and its stake in base units. |
+| `seat N generation G: votes, raw, principal` | N is the member's identity number. `votes` is its final vote weight. `raw` is its whole bond units after the first quarter cap, before scaling. `principal` is its full locked stake in base units. |
 | `regular ... due progress, UC time` | The election interval and the earliest next election. |
-| `offer N generation G: eligible, removals, eligible progress, UC time, defer next, exit pending` | Your application: whether you can be elected, how often you were removed, when a waiting period ends, whether you are skipped once, and whether an exit is pending. |
-| `last assessment N (current or historical): mode, outcome, reason` | The latest election evaluation. Mode is `Hold`, `Routine` or `EmergencyRepair`. Outcome 2 means a new committee was reserved, 3 that there is none. Reason: 0 reserved, 1 held, 2 no change needed, 3 no permitted change, 4 the reservation failed. |
+| `offer N generation G: eligible, removals, eligible progress, UC time, defer next, exit pending` | Your application: how often you were removed, when a waiting period ends, whether you are skipped once, and whether an exit is pending. `eligible true` alone is not enough: both waiting times must have passed, with no skip or pending exit, and the election must permit the change. A missing line does not mean zero removals. |
+| `last assessment N (current or historical): mode, outcome, reason` | The latest election evaluation; `current` means it concerns the committee and epochs installed now. Mode is `Hold`, `Routine` or `EmergencyRepair`. Outcome 2 means a new committee was reserved, not that it has taken over. Outcome 3 means the present committee stays. Reason: 0 reserved, 1 held, 2 no change needed, 3 no permitted change, 4 the reservation failed. |
+| `root epoch, shard epoch, assignment, origin, observation round, assessment age, seats, samples, collector weight` | The line below it: what was evaluated, the origin of the data and the round it was observed in, and how long ago the evaluation ran (not the age of the data). |
 
-In JSON these are `quality.seats`, `quality.identityOffer` and `quality.lastAssessment`. Status does not show your own service counts. Watch your node's metrics, logs and `lastSignedUC`. The `parked` line of regen12 does not appear on regen13.
+In JSON these are `quality.seats`, `quality.identityOffer` and `quality.lastAssessment`. In the container, the top-level `seat` is your position in the committee, counted from 1, and the top-level `generation` describes the release. Your custody generation is `quality.identityOffer.generation`. Status does not show your own service counts. Watch your node's metrics, logs and `lastSignedUC`. The `parked` line of regen12 does not appear on regen13.
 
 ## Missed admission
 
