@@ -126,15 +126,15 @@ func (ss ShardStates) unicityTree(algo crypto.Hash) (*types.UnicityTree, map[typ
 		}
 		utData = append(utData, &types.UnicityTreeData{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: ss.Control.Digest()})
 	}
-	if ss.Leader != nil {
-		if _, exists := schemes[rctypes.LeaderPartition]; exists {
-			return nil, nil, nil, errors.New("leader partition is also configured as a shard")
-		}
-		digest, err := ss.Leader.Digest()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		utData = append(utData, &types.UnicityTreeData{Partition: rctypes.LeaderPartition, ShardTreeRoot: digest})
+	if _, exists := schemes[rctypes.LeaderPartition]; exists {
+		return nil, nil, nil, errors.New("leader partition is also configured as a shard")
+	}
+	reserved, err := rctypes.ReservedLeaf(ss.Leader, ss.referenceEntries())
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if reserved != nil {
+		utData = append(utData, reserved)
 	}
 	shardTrees := make(map[types.PartitionID]types.ShardTree)
 	inputs := make(map[types.PartitionID][]types.ShardTreeInput, len(schemes))
@@ -176,6 +176,15 @@ func (ss ShardStates) unicityTree(algo crypto.Hash) (*types.UnicityTree, map[typ
 		return nil, nil, nil, err
 	}
 	return ut, shardTrees, inputs, nil
+}
+
+// referenceEntries are the references of all shards, as the reserved leaf binds them.
+func (ss ShardStates) referenceEntries() []rctypes.ShardReferenceEntry {
+	entries := make([]rctypes.ShardReferenceEntry, 0, len(ss.States))
+	for _, si := range ss.States {
+		entries = append(entries, rctypes.ShardReferenceEntry{Partition: si.PartitionID, Shard: si.ShardID, Reference: si.Reference})
+	}
+	return entries
 }
 
 /*
@@ -565,10 +574,12 @@ type ShardInfo struct {
 	IR *types.InputRecord
 	TR certification.TechnicalRecord
 
+	// Reference is the seal the shard's timeouts and requests are judged against, derived from the chain and bound by the state root.
+	// LastCR is only what is delivered to the shard: no decision about a block reads it.
+	Reference rctypes.ShardReference
+
 	// PartitionParams contains proof configuration from PartitionDescriptionRecord.
 	// Used for per-partition ZK proof verification settings.
-	// NOTE: This field MUST remain at the end of the exported fields for backward
-	// compatibility with CBOR deserialization of older data.
 	PartitionParams map[string]string
 
 	nodeIDs   []string // sorted list of partition node IDs
@@ -578,27 +589,8 @@ type ShardInfo struct {
 	requestCtx *quorumweight.RequestContext
 }
 
-// shardInfoV1 is used for CBOR serialization/deserialization with toarray format.
-// This is the format without PartitionParams (pre-v2 format).
-type shardInfoV1 struct {
-	_             struct{} `cbor:",toarray"`
-	PartitionID   types.PartitionID
-	ShardID       types.ShardID
-	T2Timeout     time.Duration
-	ShardConfHash []byte
-	RootHash      []byte
-	PrevEpochStat types.RawCBOR
-	Stat          certification.StatisticalRecord
-	PrevEpochFees types.RawCBOR
-	Fees          map[string]uint64
-	LastCR        *certification.CertificationResponse
-	IR            *types.InputRecord
-	TR            certification.TechnicalRecord
-}
-
-// shardInfoV2 is used for CBOR serialization/deserialization with toarray format.
-// This is the format with PartitionParams (v2 format).
-type shardInfoV2 struct {
+// shardInfoRecord is the stored form of a ShardInfo. An entry of an earlier format has fewer fields (no Reference) and is refused.
+type shardInfoRecord struct {
 	_               struct{} `cbor:",toarray"`
 	PartitionID     types.PartitionID
 	ShardID         types.ShardID
@@ -613,12 +605,12 @@ type shardInfoV2 struct {
 	IR              *types.InputRecord
 	TR              certification.TechnicalRecord
 	PartitionParams map[string]string
+	Reference       rctypes.ShardReference
 }
 
 // MarshalCBOR implements cbor.Marshaler for ShardInfo.
-// Always uses the v2 format (with PartitionParams).
 func (si ShardInfo) MarshalCBOR() ([]byte, error) {
-	v2 := shardInfoV2{
+	rec := shardInfoRecord{
 		PartitionID:     si.PartitionID,
 		ShardID:         si.ShardID,
 		T2Timeout:       si.T2Timeout,
@@ -632,30 +624,28 @@ func (si ShardInfo) MarshalCBOR() ([]byte, error) {
 		IR:              si.IR,
 		TR:              si.TR,
 		PartitionParams: si.PartitionParams,
+		Reference:       si.Reference,
 	}
 	if si.Stat.Summary != nil {
 		var pair []byte
 		if si.LastCR != nil {
 			pair = si.LastCR.QualityPair
 		}
-		return types.Cbor.Marshal([]any{uint64(3), v2, pair})
+		return types.Cbor.Marshal([]any{uint64(3), rec, pair})
 	}
-	return types.Cbor.Marshal(v2)
+	return types.Cbor.Marshal(rec)
 }
 
 // UnmarshalCBOR implements cbor.Unmarshaler for ShardInfo.
-// Supports both v1 (without PartitionParams) and v2 (with PartitionParams) formats.
 func (si *ShardInfo) UnmarshalCBOR(data []byte) error {
-	// Try v2 format first (with PartitionParams)
-	var v2 shardInfoV2
+	var rec shardInfoRecord
 	var governed bool
 	var pair []byte
-	var decodeErr error
 	if len(data) != 0 && data[0] == 0x83 {
 		var envelope struct {
 			_       struct{} `cbor:",toarray"`
 			Version uint64
-			State   shardInfoV2
+			State   shardInfoRecord
 			Pair    []byte
 		}
 		if err := types.Cbor.Unmarshal(data, &envelope); err != nil {
@@ -664,54 +654,32 @@ func (si *ShardInfo) UnmarshalCBOR(data []byte) error {
 		if envelope.Version != 3 || envelope.State.Stat.Summary == nil {
 			return ErrNetworkProfile
 		}
-		v2, pair, governed = envelope.State, envelope.Pair, true
-	} else {
-		decodeErr = types.Cbor.Unmarshal(data, &v2)
-	}
-	if decodeErr == nil {
-		if (v2.Stat.Summary != nil) != governed {
-			return ErrNetworkProfile
-		}
-		si.PartitionID = v2.PartitionID
-		si.ShardID = v2.ShardID
-		si.T2Timeout = v2.T2Timeout
-		si.ShardConfHash = v2.ShardConfHash
-		si.RootHash = v2.RootHash
-		si.PrevEpochStat = v2.PrevEpochStat
-		si.Stat = v2.Stat
-		si.PrevEpochFees = v2.PrevEpochFees
-		si.Fees = v2.Fees
-		si.LastCR = v2.LastCR
-		if si.LastCR != nil {
-			si.LastCR.QualityPair = pair
-		} else if pair != nil {
-			return ErrNetworkProfile
-		}
-		si.IR = v2.IR
-		si.TR = v2.TR
-		si.PartitionParams = v2.PartitionParams
-		return nil
-	}
-
-	// Fall back to v1 format (without PartitionParams)
-	var v1 shardInfoV1
-	if err := types.Cbor.Unmarshal(data, &v1); err != nil {
+		rec, pair, governed = envelope.State, envelope.Pair, true
+	} else if err := types.Cbor.Unmarshal(data, &rec); err != nil {
 		return fmt.Errorf("decoding ShardInfo: %w", err)
 	}
-
-	si.PartitionID = v1.PartitionID
-	si.ShardID = v1.ShardID
-	si.T2Timeout = v1.T2Timeout
-	si.ShardConfHash = v1.ShardConfHash
-	si.RootHash = v1.RootHash
-	si.PrevEpochStat = v1.PrevEpochStat
-	si.Stat = v1.Stat
-	si.PrevEpochFees = v1.PrevEpochFees
-	si.Fees = v1.Fees
-	si.LastCR = v1.LastCR
-	si.IR = v1.IR
-	si.TR = v1.TR
-	si.PartitionParams = nil // v1 format doesn't have this field
+	if (rec.Stat.Summary != nil) != governed {
+		return ErrNetworkProfile
+	}
+	si.PartitionID = rec.PartitionID
+	si.ShardID = rec.ShardID
+	si.T2Timeout = rec.T2Timeout
+	si.ShardConfHash = rec.ShardConfHash
+	si.RootHash = rec.RootHash
+	si.PrevEpochStat = rec.PrevEpochStat
+	si.Stat = rec.Stat
+	si.PrevEpochFees = rec.PrevEpochFees
+	si.Fees = rec.Fees
+	si.LastCR = rec.LastCR
+	if si.LastCR != nil {
+		si.LastCR.QualityPair = pair
+	} else if pair != nil {
+		return ErrNetworkProfile
+	}
+	si.IR = rec.IR
+	si.TR = rec.TR
+	si.PartitionParams = rec.PartitionParams
+	si.Reference = rec.Reference
 	return nil
 }
 
@@ -899,6 +867,7 @@ func advanceShardConfigurationHistory(parent *ShardInfo, target *types.Partition
 		LastCR:          parent.LastCR,
 		IR:              parent.IR,
 		TR:              parent.TR,
+		Reference:       parent.Reference,
 		PartitionParams: maps.Clone(target.PartitionParams),
 	}
 	if next.PrevEpochFees, err = types.Cbor.Marshal(parent.Fees); err != nil {

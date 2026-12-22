@@ -699,11 +699,14 @@ func New(t *testing.T, o Options) *Fixture {
 		states.States[extraKey] = extra
 		states.Changed[extraKey] = struct{}{}
 	}
+	stamp := types.NewTimestamp() - o.Age
+	for _, si := range states.States { // changed in the checkpoint's own block, after an earlier certificate of the old epoch
+		si.Reference = rctypes.ShardReference{Round: o.CommitSealRound - 1, Time: stamp, Epoch: oldEpoch, Own: true}
+	}
 	tree, _, err := states.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	stamp := types.NewTimestamp() - o.Age
 	f.OldEpoch, f.OldSigning = oldEpoch, oldCfg
 	qc := f.certify(t, oldCfg, oldEpoch, o.CommitSealRound+1, o.SignedBy, stamp, tree.RootHash())
 	f.Proof = handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
@@ -749,14 +752,14 @@ func New(t *testing.T, o Options) *Fixture {
 	require.Len(t, certificates, 1+len(o.ExtraShards))
 	shardInfo := abdrc.ShardInfo{Partition: PartitionID, Shard: types.ShardID{}, T2Timeout: state.T2Timeout, RootHash: state.RootHash,
 		PrevEpochStat: state.PrevEpochStat, Stat: state.Stat, PrevEpochFees: state.PrevEpochFees, Fees: state.Fees, IR: state.IR, IRTR: state.TR,
-		ShardConfHash: state.ShardConfHash, UC: &state.LastCR.UC, TR: &state.LastCR.Technical, LastQualityPair: state.LastCR.QualityPair}
+		ShardConfHash: state.ShardConfHash, Reference: &state.Reference, UC: &state.LastCR.UC, TR: &state.LastCR.Technical, LastQualityPair: state.LastCR.QualityPair}
 	f.Snapshot = &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: oldEpoch, Round: o.CommitSealRound, Timestamp: stamp, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}},
 		ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, Leader: qualityLeader, CommitQc: qc}
 	for _, conf := range f.ExtraConfs {
 		si := states.States[types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}]
 		f.Snapshot.ShardInfo = append(f.Snapshot.ShardInfo, abdrc.ShardInfo{Partition: conf.PartitionID, Shard: conf.ShardID, T2Timeout: si.T2Timeout, RootHash: si.RootHash,
 			PrevEpochStat: si.PrevEpochStat, Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR,
-			ShardConfHash: si.ShardConfHash, UC: &si.LastCR.UC, TR: &si.LastCR.Technical})
+			ShardConfHash: si.ShardConfHash, Reference: &si.Reference, UC: &si.LastCR.UC, TR: &si.LastCR.Technical})
 	}
 
 	f.Link = q3format.Link{Body: body, Evidence: f.Evidence, Preimage: bytes.Clone(f.Candidate), Proof: f.ProofBytes, Receipts: f.Receipts}

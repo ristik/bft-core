@@ -1009,6 +1009,8 @@ func toRecoveryShardInfo(block *ExecutedBlock) ([]rcnet.ShardInfo, error) {
 		si[idx].IR = v.IR
 		si[idx].IRTR = v.TR
 		si[idx].ShardConfHash = v.ShardConfHash
+		reference := v.Reference
+		si[idx].Reference = &reference
 		if v.LastCR != nil {
 			si[idx].UC = &v.LastCR.UC
 			si[idx].TR = &v.LastCR.Technical

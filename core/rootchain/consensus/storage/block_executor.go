@@ -133,6 +133,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		if d.IR == nil {
 			return nil, fmt.Errorf("recovered shard %s - %s: input record is missing", d.Partition, d.Shard)
 		}
+		if d.Reference == nil {
+			return nil, fmt.Errorf("recovered shard %s - %s: %w: it is missing", d.Partition, d.Shard, rctypes.ErrShardReference)
+		}
 		// These operational fields are derived from the input record and
 		// configuration even when the checkpoint uses an anchor instead of QCs.
 		if err := validateRecoveredFields(d, shardConf); err != nil {
@@ -151,6 +154,7 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 			Fees:          d.Fees,
 			IR:            d.IR,
 			TR:            d.IRTR,
+			Reference:     *d.Reference,
 			// The head carries no partition parameters: they are the local configuration's, whose hash was checked against the head's above.
 			// Without them a verifier with no request history takes the shard for one without a proof and accepts any proof (#941).
 			PartitionParams: maps.Clone(shardConf.PartitionParams),

@@ -295,11 +295,16 @@ func build(epoch uint64, raw, entriesDir, out, gateway string) {
 		groups[e.Partition] = append(groups[e.Partition], e)
 	}
 	leaves := []*types.UnicityTreeData{{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: snap.Control.Digest()}}
-	if snap.Leader != nil {
-		d, err := snap.Leader.Digest()
-		must(err, "leader")
-		leaves = append(leaves, &types.UnicityTreeData{Partition: rctypes.LeaderPartition, ShardTreeRoot: d})
+	references := make([]rctypes.ShardReferenceEntry, 0, len(snap.ShardInfo))
+	for _, e := range snap.ShardInfo {
+		if e.Reference == nil {
+			die("the snapshot's leaf of partition %d shard %x has no reference", e.Partition, e.Shard.Key())
+		}
+		references = append(references, rctypes.ShardReferenceEntry{Partition: e.Partition, Shard: e.Shard, Reference: *e.Reference})
 	}
+	reserved, err := rctypes.ReservedLeaf(snap.Leader, references)
+	must(err, "reserved leaf")
+	leaves = append(leaves, reserved)
 	partitions := make([]types.PartitionID, 0, len(groups))
 	for p := range groups {
 		partitions = append(partitions, p)

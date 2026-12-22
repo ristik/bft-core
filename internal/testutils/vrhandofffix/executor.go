@@ -82,6 +82,7 @@ func (f *Fixture) root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:], SummaryValue: []byte{},
 		BlockHash: bytes.Clone(f.Src.EVMBlockHash), Timestamp: timestamp}
 	si.RootHash = root[:]
+	si.Reference = rctypes.ShardReference{Round: parent.GetRound(), Time: timestamp, Epoch: parent.BlockData.Epoch} // the head is its own commit certificate's block
 	shard := types.PartitionShardID{PartitionID: pdr.PartitionID, ShardID: pdr.ShardID.Key()}
 	parent.ShardState.States[shard] = si
 	parent.ShardState.Changed = storage.ShardSet{shard: struct{}{}} // the shard is activated in this block, so its commit certifies it

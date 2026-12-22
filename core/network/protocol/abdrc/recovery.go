@@ -165,6 +165,8 @@ type ShardInfo struct {
 	IRTR            certification.TechnicalRecord
 	ShardConfHash   []byte
 	LastQualityPair []byte `cbor:"-"`
+	// Reference is the seal the shard is judged against. The state root binds it; an entry without it is refused, never read as "nothing pending".
+	Reference *rctypes.ShardReference
 }
 
 type nativeShardInfo ShardInfo

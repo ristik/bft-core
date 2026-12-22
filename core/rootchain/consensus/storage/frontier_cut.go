@@ -103,7 +103,7 @@ func (bt *BlockTree) ReadFrontierCutSnapshot(partition types.PartitionID, shard 
 			bt.m.RUnlock()
 			return nil, fmt.Errorf("copying shard identity: %w", copyErr)
 		}
-		states.States[key] = &ShardInfo{PartitionID: source.PartitionID, ShardID: ownedShard, IR: ir, TR: *tr, ShardConfHash: conf}
+		states.States[key] = &ShardInfo{PartitionID: source.PartitionID, ShardID: ownedShard, IR: ir, TR: *tr, ShardConfHash: conf, Reference: source.Reference}
 		if source.PartitionID == partition && source.ShardID.Equal(shard) {
 			if source.LastCR == nil {
 				bt.m.RUnlock()
