@@ -355,18 +355,17 @@ func TestQualityProofBuildAndSealedAvailability(t *testing.T) {
 	available = true
 	derived, err := a.deriveV2(ctx, params, params.AuthorizingCertificate, params.AuthorizingTechnicalRecord)
 	require.NoError(t, err)
-	derived.Observation, err = a.verifiedQuality(ctx, derived.Observation)
-	require.NoError(t, err)
 	require.Equal(t, pair, []byte(sealBuildInput(derived).QualityPair))
-	require.NoError(t, a.verifySealedQuality(ctx, derived.Observation, pair))
+	require.NoError(t, checkQualityProof(pair, derived.Observation.TechnicalRecord().QualityPair))
 	wrong := bytes.Clone(pair)
 	wrong[len(wrong)-1] ^= 1
-	require.Error(t, a.verifySealedQuality(ctx, derived.Observation, wrong))
+	require.ErrorIs(t, checkQualityProof(wrong, derived.Observation.TechnicalRecord().QualityPair), ErrQualityBinding)
 	available = false
-	require.ErrorIs(t, a.verifySealedQuality(ctx, derived.Observation, pair), quality.ErrMissing)
-	require.NoError(t, a.verifySealedQuality(ctx, derived.Observation, nil))
+	_, err = a.deriveV2(ctx, params, params.AuthorizingCertificate, params.AuthorizingTechnicalRecord)
+	require.ErrorIs(t, err, quality.ErrMissing, "even a governed block whose gate omits the proof needs the native pair")
+	require.NoError(t, checkQualityProof(nil, pair), "gate presence stays with ureth")
 	verifier.QualityVerifier = nil
-	require.ErrorIs(t, a.verifySealedQuality(ctx, derived.Observation, pair), quality.ErrMismatch)
+	require.ErrorIs(t, checkQualityProof(pair, nil), ErrQualityBinding)
 }
 
 func TestAdapterV2BuildSendsTransitionInEngineSealInput(t *testing.T) {

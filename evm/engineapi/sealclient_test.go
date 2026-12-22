@@ -177,7 +177,7 @@ func TestGetPayloadWithSealV1SendsMethodAndDecodesAllThreeFields(t *testing.T) {
 			"excessBlobGas": "0x0"
 		},
 		"blockValue": "0x1234",
-		"sealCompanion": {"rootInput": "0x010203", "witnesses": [], "provenance": "build"}
+		"sealCompanion": {"b1Update": "0x", "records": "0x", "rootInput": "0x010203", "witnesses": [], "provenance": "build"}
 	}`, hash("11"), hash("33"), hash("44"), hash("55"), hash("66")))
 
 	srv, capture := stubEngine(t, result)

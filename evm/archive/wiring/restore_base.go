@@ -115,8 +115,21 @@ func (r *ArchiveRestore) installBase(ctx context.Context) error {
 	}); ok {
 		bindingCtx = adapter.HistoricalContext(ctx)
 	}
+	checkBinding := r.Base.Executor.CheckBlockBinding
+	if r.Context.Observation.QualityVerifier != nil {
+		// A governed checkpoint already holds the execution block. Check
+		// its retained proof's exact presence and bytes against the archive
+		// in addition to authenticating the native pair from history.
+		held, ok := r.Base.Executor.(interface {
+			CheckHeldBlock(context.Context, shardnode.Block, shardnode.RoundParams) error
+		})
+		if !ok {
+			return fmt.Errorf("%w: governed base requires retained companion verification", ErrRestore)
+		}
+		checkBinding = held.CheckHeldBlock
+	}
 	if err := shardnode.RetryBlockBinding(bindingCtx, func(ctx context.Context) error {
-		return r.Base.Executor.CheckBlockBinding(ctx, block, params)
+		return checkBinding(ctx, block, params)
 	}); err != nil {
 		return restoreCause(err, "block %d does not carry this node's derivation of its root input: %v", block.Number, err)
 	}

@@ -366,3 +366,25 @@ func TestAdapterV2VerifyRefusesEachDivergentPayloadFieldBeforeExecution(t *testi
 		})
 	}
 }
+
+// Even without governed quality jobs, a reused Engine payload ID cannot
+// replace the retained native root input of an outstanding build.
+func TestUngovernedPayloadIDCollisionPreservesPendingInput(t *testing.T) {
+	g := newPostGenesis(t)
+	a, _, builds := g.follower()
+	ctx := t.Context()
+	first := g.params(g.certifyAt(5))
+	second := g.params(g.certifyAt(7))
+	id, err := a.Build(ctx, first)
+	require.NoError(t, err)
+	prior := a.pending[id]
+	require.Nil(t, prior.qualityJob)
+	same, err := a.Build(ctx, first)
+	require.NoError(t, err)
+	require.Equal(t, id, same)
+	_, err = a.Build(ctx, second)
+	require.ErrorIs(t, err, ErrCompanionBinding)
+	require.Equal(t, 3, *builds)
+	require.Equal(t, prior.b1Input, a.pending[id].b1Input)
+	require.Equal(t, prior.b1Commitment, a.pending[id].b1Commitment)
+}

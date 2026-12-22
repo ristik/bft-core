@@ -1391,17 +1391,33 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				}
 				key := network.QualityPairKey{Network: shardConf.NetworkID, Partition: shardConf.PartitionID, Shard: shardConf.ShardID, TRHash: [32]byte(uc.TRHash)}
 				verify := func(raw []byte) error { return qualityVerifier(ctx, uc, tr, raw) }
-				if raw, err := journalStore.QualityPair(key); err == nil && verify(raw) == nil {
+				if raw, err := journalStore.QualityPair(key); err == nil {
+					// A retained preimage must pass its certified context. A
+					// conflict is not a missing value that a peer can repair.
+					if err := verify(raw); err != nil {
+						return nil, err
+					}
 					return raw, nil
+				} else if !errors.Is(err, quality.ErrMissing) {
+					return nil, err
 				}
-				raw, err := fetcher.Fetch(ctx, key, peer.Network().Peers(), verify)
+				// Archive recovery can hold a verified native pair whose
+				// journal preimage is missing. Restore it durably before
+				// handing it to the Engine adapter, just like a peer fetch.
+				if raw := tr.QualityPair; len(raw) != 0 && verify(raw) == nil {
+					if err := journalStore.RememberQualityPair(ctx, journalCtx, uc, tr, raw); err != nil {
+						return nil, err
+					}
+					return journalStore.QualityPair(key)
+				}
+				raw, err := fetcher.Fetch(ctx, key, peer.QualityPairPeers(activePeers.Peers()), verify)
 				if err != nil {
 					return nil, err
 				}
 				if err := journalStore.RememberQualityPair(ctx, journalCtx, uc, tr, raw); err != nil {
 					return nil, err
 				}
-				return raw, nil
+				return journalStore.QualityPair(key)
 			}
 			verifierContext.QualityLookup = qualityLookup
 			peer.RegisterProtocolHandler(network.ProtocolQualityPair, network.NewQualityPairServer(func(key network.QualityPairKey) bool {
@@ -2009,7 +2025,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 						return &f
 					}, flags.observe.Logger())
 					restorer.Base = &archivewiring.CertifiedBase{Executor: executor.(*engineapi.Adapter),
-						Admit: func(ctx context.Context) error { return admitRestartedHead(ctx, q3Admit) }, Ordinary: intervals.Ordinary}
+						Admit: q3Admit.AdmitHead, Ordinary: intervals.Ordinary}
 				}
 				return restorer.Restore(ctx)
 			}

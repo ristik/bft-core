@@ -298,7 +298,13 @@ func (w *x2World) path(mutate func(*VerifierContext), epoch uint64) *x2Path {
 	eth.on("eth_getBlockByHash", func(json.RawMessage) (any, *rpcError) {
 		return blockHeaderJSON{Number: quantity(w.parent.Number), Hash: data32(w.parent.Hash), Timestamp: 0}, nil
 	})
+	var pair *PairConfig
+	if v.QualityVerifier != nil {
+		pair = pairTestConfig(v.GenesisOrigin.BlockHash())
+		engine.on("engine_sealConfigV1", pairSealConfigHandler(3, pair.Pins.RootGenesisID))
+	}
 	a, closeFn := newTestAdapterWithVerifier(w.t, engine, eth, v)
+	a.pair = pair
 	w.t.Cleanup(closeFn)
 	if source != nil {
 		a.parentWitness = source

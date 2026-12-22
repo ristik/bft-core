@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
@@ -57,14 +58,15 @@ type ProposalEnvelope struct {
 type SealCompanion struct {
 	B1Update data `json:"b1Update"`
 	// RootRecords is the canonical root-record import companion whose SHA-256 the root input commits to (rootRecordsHash); ureth wire.rs names the field "records" and requires it (empty when there is no import).
-	RootRecords  data   `json:"records"`
-	RootInput    data   `json:"rootInput"`
-	Witnesses    []data `json:"witnesses"`
-	Provenance   string `json:"provenance"`
-	QualityProof data   `json:"qualityProof,omitempty"`
+	RootRecords data   `json:"records"`
+	RootInput   data   `json:"rootInput"`
+	Witnesses   []data `json:"witnesses"`
+	Provenance  string `json:"provenance"`
+	// QualityProof is present only when ureth executes the Service gate.
+	QualityProof data `json:"qualityProof,omitempty"`
 
-	// Pair is the canonical pair binding (pairbinding.go). It is the receiving pair's own, set only on the request to the local execution
-	// client; it is never part of the disseminated block, so a decoded or encoded dissemination companion never carries one.
+	// Pair is the local pair binding (pairbinding.go). Engine requests and
+	// local build replies carry it. Disseminated blocks must omit it.
 	Pair data `json:"-"`
 }
 
@@ -140,6 +142,9 @@ func decodeCanonicalWitness(b []byte, v any) error {
 // empty witness list has to be [] instead. See Client.NewPayloadV3 for the
 // same normalization of expectedBlobVersionedHashes, and the same bug.
 func (c SealCompanion) MarshalJSON() ([]byte, error) {
+	if err := checkQualitySize(c.QualityProof); err != nil {
+		return nil, err
+	}
 	witnesses := c.Witnesses
 	if witnesses == nil {
 		witnesses = []data{}
@@ -163,70 +168,90 @@ func (c SealCompanion) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalJSON checks the exact field names and rejects duplicate fields. The
-// local binding is decoded only to validate its shape and is never retained.
-func (c *SealCompanion) UnmarshalJSON(raw []byte) error {
-	var result SealCompanion
-	var localBinding data
-	fields := map[string]any{
-		"b1Update": &result.B1Update, "records": &result.RootRecords,
-		"rootInput": &result.RootInput, "witnesses": &result.Witnesses,
-		"provenance": &result.Provenance, "pairBinding": &localBinding,
+// A nil quality field is absent. A present field must fit the native framed
+// pair's bounds, even when execution would omit it from the block.
+func checkQualitySize(raw []byte) error {
+	if raw != nil && (len(raw) < quality.MinPairBytes || len(raw) > quality.MaxPairBytes) {
+		return fmt.Errorf("engineapi: quality field: %w", quality.ErrLength)
 	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	if token, err := d.Token(); err != nil || token != json.Delim('{') {
-		return fmt.Errorf("engineapi: invalid seal companion object")
-	}
-	seen := make(map[string]bool, len(fields)+1)
-	for d.More() {
-		token, err := d.Token()
-		if err != nil {
-			return err
-		}
-		name, ok := token.(string)
-		if !ok || seen[name] {
-			return fmt.Errorf("engineapi: duplicate or invalid seal companion key %q", name)
-		}
-		seen[name] = true
-		if name == "qualityProof" {
-			var encoded json.RawMessage
-			if err := d.Decode(&encoded); err != nil {
-				return err
-			}
-			result.QualityProof, err = decodeQualityBytes(encoded)
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		field, ok := fields[name]
-		if !ok {
-			return fmt.Errorf("engineapi: unknown seal companion key %q", name)
-		}
-		if err := d.Decode(field); err != nil {
-			return err
-		}
-	}
-	if token, err := d.Token(); err != nil || token != json.Delim('}') {
-		return fmt.Errorf("engineapi: invalid seal companion end")
-	}
-	*c = result
 	return nil
 }
 
-func decodeQualityBytes(raw []byte) (data, error) {
-	// Quotes, 0x and two hex digits per byte. Refuse before decoding hex.
+type qualityData data
+
+func (d *qualityData) UnmarshalJSON(raw []byte) error {
+	// Quotes and the 0x prefix occupy four bytes. Bound the raw string before
+	// the DATA decoder allocates the decoded binary buffer.
 	if len(raw) < 4+2*quality.MinPairBytes || len(raw) > 4+2*quality.MaxPairBytes {
-		return nil, quality.ErrBounds
+		return fmt.Errorf("engineapi: quality field: %w", quality.ErrLength)
 	}
-	var value data
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, err
+	return (*data)(d).UnmarshalJSON(raw)
+}
+
+// sealField rejects null without copying the complete encoded value into a
+// RawMessage. The DATA bound is checked against the decoder's input slice.
+type sealField struct{ target any }
+
+func (f sealField) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(raw, []byte("null")) {
+		return fmt.Errorf("null seal field")
 	}
-	if len(value) < quality.MinPairBytes || len(value) > quality.MaxPairBytes {
-		return nil, quality.ErrBounds
+	return json.Unmarshal(raw, f.target)
+}
+
+// decodeSealFields accepts the exact wire keys, disallows repetitions (even
+// when the first value is empty), and requires every nonoptional field.
+func decodeSealFields(raw []byte, required, optional map[string]any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return fmt.Errorf("engineapi: expected seal object")
 	}
-	return value, nil
+	seen := make(map[string]bool, len(required)+len(optional))
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := tok.(string)
+		if !ok || seen[key] {
+			return fmt.Errorf("engineapi: duplicate or invalid seal field %q", key)
+		}
+		seen[key] = true
+		field, ok := required[key]
+		if !ok {
+			field, ok = optional[key]
+		}
+		if !ok {
+			return fmt.Errorf("engineapi: unknown seal field %q", key)
+		}
+		if err := dec.Decode(&sealField{target: field}); err != nil {
+			return fmt.Errorf("engineapi: seal field %q: %w", key, err)
+		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return fmt.Errorf("engineapi: incomplete seal object")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("engineapi: trailing seal object data")
+	}
+	for key := range required {
+		if !seen[key] {
+			return fmt.Errorf("engineapi: missing seal field %q", key)
+		}
+	}
+	return nil
+}
+
+func (c *SealCompanion) UnmarshalJSON(raw []byte) error {
+	var decoded SealCompanion
+	if err := decodeSealFields(raw, map[string]any{
+		"rootInput": &decoded.RootInput, "b1Update": &decoded.B1Update, "records": &decoded.RootRecords,
+		"witnesses": &decoded.Witnesses, "provenance": &decoded.Provenance,
+	}, map[string]any{"pairBinding": &decoded.Pair, "qualityProof": (*qualityData)(&decoded.QualityProof)}); err != nil {
+		return err
+	}
+	*c = decoded
+	return nil
 }
 
 // SealBuildInput is the sealBuildInput parameter of
@@ -257,6 +282,12 @@ type SealBuildInput struct {
 // same reason SealCompanion normalizes its witnesses: a nil Go slice marshals
 // to JSON null, and ureth's Vec<Bytes> will not accept null.
 func (s SealBuildInput) MarshalJSON() ([]byte, error) {
+	if err := checkQualitySize(s.QualityPair); err != nil {
+		return nil, err
+	}
+	if s.QualityPair != nil && len(s.Pair) == 0 && !s.PairEmpty {
+		return nil, fmt.Errorf("%w: governed build requires a local binding", ErrPairBinding)
+	}
 	transitions := s.Transitions
 	if transitions == nil {
 		transitions = []data{}
@@ -281,6 +312,21 @@ func (s SealBuildInput) MarshalJSON() ([]byte, error) {
 // EncodeBlock wraps a sealed, non-quiet ExecutionPayloadV3 into a
 // shardnode.Block with no dissemination companion. It is
 // EncodeBlockWithSealCompanion with a nil companion.
+func (s *SealBuildInput) UnmarshalJSON(raw []byte) error {
+	var decoded SealBuildInput
+	if err := decodeSealFields(raw, map[string]any{
+		"rootInput": &decoded.RootInput, "transitions": &decoded.Transitions, "b1Update": &decoded.B1Update, "records": &decoded.RootRecords,
+	}, map[string]any{"pairBinding": &decoded.Pair, "qualityPair": (*qualityData)(&decoded.QualityPair)}); err != nil {
+		return err
+	}
+	if decoded.QualityPair != nil && decoded.Pair == nil {
+		return fmt.Errorf("%w: governed build requires a local binding", ErrPairBinding)
+	}
+	decoded.PairEmpty = decoded.Pair != nil && len(decoded.Pair) == 0
+	*s = decoded
+	return nil
+}
+
 func EncodeBlock(payload ExecutionPayloadV3) (shardnode.Block, error) {
 	return EncodeBlockWithSealCompanion(payload, nil)
 }
@@ -293,6 +339,9 @@ func EncodeBlock(payload ExecutionPayloadV3) (shardnode.Block, error) {
 // of the execution payload alone, never the envelope's, so attaching one cannot
 // move a value the root chain hashes into its quorum key.
 func EncodeBlockWithSealCompanion(payload ExecutionPayloadV3, companion *SealCompanion) (shardnode.Block, error) {
+	if companion != nil && companion.Pair != nil {
+		return shardnode.Block{}, fmt.Errorf("engineapi: local pair binding in disseminated companion")
+	}
 	envelope := ProposalEnvelope{
 		ExecutionPayload:            payload,
 		ExpectedBlobVersionedHashes: []data32{},
@@ -330,6 +379,9 @@ func DecodeBlock(b shardnode.Block) (ProposalEnvelope, error) {
 	var envelope ProposalEnvelope
 	if err := json.Unmarshal(b.Raw, &envelope); err != nil {
 		return ProposalEnvelope{}, fmt.Errorf("engineapi: decoding proposal envelope: %w", err)
+	}
+	if envelope.SealCompanion != nil && envelope.SealCompanion.Pair != nil {
+		return ProposalEnvelope{}, fmt.Errorf("engineapi: local pair binding in disseminated companion")
 	}
 	return envelope, nil
 }

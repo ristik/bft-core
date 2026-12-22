@@ -82,7 +82,7 @@ func laneRetained(t *testing.T) (*httptest.Server, []byte, [][]byte) {
 	return rpcServer(t, map[string]func(json.RawMessage) rpcResult{
 		"eth_getBlockByNumber": func(json.RawMessage) rpcResult { return rpcResult{result: header} },
 		"unicity_getSealCompanionV1": func(json.RawMessage) rpcResult {
-			return rpcResult{result: map[string]any{"status": "found", "companion": map[string]any{"rootInput": hexOf(rootInput), "pairBinding": hexOf(binding)}}}
+			return rpcResult{result: map[string]any{"status": "found", "companion": map[string]any{"rootInput": hexOf(rootInput), "pairBinding": hexOf(binding), "b1Update": "0x", "records": "0x", "witnesses": []string{}, "provenance": "build"}}}
 		},
 	}), rootInput, transitions
 }

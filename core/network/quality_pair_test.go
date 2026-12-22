@@ -9,6 +9,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -75,4 +76,39 @@ func TestQualityPairFrameRequiresCanonicalSingleBoundedMessage(t *testing.T) {
 	require.Error(t, readQualityFrame(bytes.NewReader(frameMsg(make([]byte, MaxQualityPairRequest+1))), &back, MaxQualityPairRequest))
 	noncanonical := append([]byte{0x98, 2}, raw[1:]...)
 	require.ErrorIs(t, readQualityFrame(bytes.NewReader(frameMsg(noncanonical)), &back, MaxQualityPairRequest), quality.ErrCanonical)
+}
+
+func TestQualityPairFetchRedialsDisconnectedConfiguredSource(t *testing.T) {
+	server := createPeer(t)
+	net := server.Network().(*swarm.Swarm)
+	listeners := net.ListenAddresses()
+	configured := peer.AddrInfo{ID: server.ID(), Addrs: server.MultiAddresses()}
+	net.ListenClose(listeners...)
+	client := createBootstrappedPeer(t, []peer.AddrInfo{configured})
+	raw := qualityFrameFixture(t)
+	key := QualityPairKey{Network: 3, Partition: 8, TRHash: sha256.Sum256([]byte("restart TR"))}
+	server.RegisterProtocolHandler(ProtocolQualityPair, NewQualityPairServer(func(k QualityPairKey) bool {
+		return key.Equal(k)
+	}, func(QualityPairKey) ([]byte, error) { return raw, nil }).Handler)
+	fetcher := NewQualityPairFetcher(client)
+	verify := func(got []byte) error {
+		if !bytes.Equal(got, raw) {
+			return quality.ErrMismatch
+		}
+		return nil
+	}
+	attempt := func() ([]byte, error) {
+		return fetcher.Fetch(t.Context(), key, client.QualityPairPeers(nil), verify)
+	}
+	require.Empty(t, client.Network().Peers())
+	require.Equal(t, []peer.ID{server.ID()}, client.QualityPairPeers(nil))
+	_, err := attempt()
+	require.ErrorIs(t, err, quality.ErrMissing)
+	require.Empty(t, client.Network().Peers())
+	// The same endpoint becomes reachable, without running BootstrapConnect.
+	require.NoError(t, net.Listen(listeners...))
+	require.Eventually(t, func() bool {
+		got, err := attempt()
+		return err == nil && bytes.Equal(got, raw)
+	}, 15*time.Second, 500*time.Millisecond)
 }

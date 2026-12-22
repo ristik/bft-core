@@ -402,7 +402,26 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 			params := shardnode.RoundParams{Round: resulting.InputRecord.RoundNumber, Epoch: originalTR.Epoch,
 				Timestamp: original.UnicitySeal.Timestamp, SealHash: seal, Leader: originalTR.Leader, Parent: parent,
 				AuthorizingCertificate: original, AuthorizingTechnicalRecord: originalTR}
-			status, err := r.Adapter.Verify(replayCtx, block, params)
+			var status shardnode.Status
+			if r.Context.Observation.QualityVerifier != nil {
+				// Use the same binding and bounded retry as peer recovery.
+				// No forkchoice advances on locally unavailable evidence.
+				fetched, ok := r.Adapter.(interface {
+					VerifyFetched(context.Context, shardnode.Block, shardnode.RoundParams) (shardnode.Status, error, error)
+				})
+				if !ok {
+					return fmt.Errorf("%w: governed replay requires verified block binding", ErrRestore)
+				}
+				if bindingErr := shardnode.RetryBlockBinding(replayCtx, func(ctx context.Context) error {
+					var bindingErr error
+					status, err, bindingErr = fetched.VerifyFetched(ctx, block, params)
+					return bindingErr
+				}); bindingErr != nil {
+					return restoreCause(bindingErr, "binding governed replay block %d: %v", block.Number, bindingErr)
+				}
+			} else {
+				status, err = r.Adapter.Verify(replayCtx, block, params)
+			}
 			if err != nil || status != shardnode.StatusValid {
 				return restoreCause(err, "paired seal import %d returned %s: %v", block.Number, status, err)
 			}
