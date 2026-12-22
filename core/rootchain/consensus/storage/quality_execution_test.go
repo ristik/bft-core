@@ -463,3 +463,48 @@ func BenchmarkQualityRootExecution(b *testing.B) {
 		}
 	}
 }
+
+// Measure the actual private split-store commit path at full windows, including
+// the existing batched immutable projection. No network or signing is timed.
+func BenchmarkQualityRootCommit(b *testing.B) {
+	for _, n := range []int{5, 16} {
+		for _, profile := range []string{"", "2"} {
+			b.Run(fmt.Sprintf("n%d/profile%s", n, profile), func(b *testing.B) {
+				f := newQualityFixture(b, n, profile)
+				parent := f.child(b, f.genesis(b), 2, false)
+				if profile == "" {
+					parent.ShardState.Leader, _ = rctypes.NewLeaderState(bytes.Repeat([]byte{1}, 32), 1, 2, uint64(n), 2)
+				}
+				for i := 0; i < n*64+2; i++ {
+					parent = f.child(b, parent, parent.GetRound()+1, true)
+				}
+				f.commit(b, parent)
+				path := filepath.Join(b.TempDir(), "root.db")
+				db, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+				require.NoError(b, err)
+				defer db.Close()
+				require.NoError(b, db.WriteBlock(parent, true))
+				size := func(p string) int64 { info, err := os.Stat(p); require.NoError(b, err); return info.Size() }
+				history := func() int64 {
+					var total int64
+					require.NoError(b, db.viewHistory(func(h historySnapshot) error {
+						return h.walk(qualityPairPrefix, qualityPairPrefix, false, func(k, v []byte) (bool, error) { total += int64(len(k) + len(v)); return true, nil })
+					}))
+					return total
+				}
+				beforeBase, beforeReplica, beforeHistory := size(path), size(chainPath(path)), history()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					child := f.child(b, parent, parent.GetRound()+1, true)
+					f.commit(b, child)
+					require.NoError(b, db.CommitBlock(child, nil, nil, nil))
+					parent = child
+				}
+				b.StopTimer()
+				b.ReportMetric(float64(size(path)-beforeBase)/float64(b.N), "durable-file-B/round")
+				b.ReportMetric(float64(size(chainPath(path))-beforeReplica)/float64(b.N), "replica-file-B/round")
+				b.ReportMetric(float64(history()-beforeHistory)/float64(b.N), "immutable-B/round")
+			})
+		}
+	}
+}
