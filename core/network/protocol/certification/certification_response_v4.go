@@ -96,6 +96,15 @@ func (v4 *CertificationResponseV4) IsValid() error {
 	if len(v4.Response.Message) > MaxStatusMessageLen {
 		return ErrResponseV4
 	}
+	var priorEpoch uint64
+	for _, raw := range v4.TrustBaseUpdates {
+		entry, err := types.DecodeRootTrustBaseV2(raw)
+		if err != nil || entry.Epoch <= priorEpoch {
+			return ErrResponseV4
+		}
+		priorEpoch = entry.Epoch
+	}
+
 	if _, err := CheckQualityPair(&v4.Response.UC, &v4.Response.Technical, v4.QualityPair); err != nil {
 		return errors.Join(ErrResponseV4, err)
 	}
