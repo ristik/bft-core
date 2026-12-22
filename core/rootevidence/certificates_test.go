@@ -3,6 +3,7 @@ package rootevidence_test
 import (
 	"context"
 	"crypto"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -210,4 +211,86 @@ func TestCertificateBudgetRefusalDefersOnlyTheConflictsThatDoNotFit(t *testing.T
 	require.NoError(t, err)
 	require.Len(t, col.Pairs(), 2)
 	require.EqualValues(t, 1, col.BudgetRefusals, "retries do not count as additional refusals")
+}
+
+func TestRebuiltCertificateSourceReplaysDeferredAndReusedSequence(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	rootPath, journalPath := filepath.Join(dir, "root.db"), filepath.Join(dir, "evidence.db")
+	first := f.Observe(t, "1", 2, 12, false, 1)
+	second := f.Observe(t, "1", 2, 13, false, 1)
+	third := f.Observe(t, "1", 2, 14, false, 1)
+	large := f.Vote(t, "1", 2, 12, true, 2)
+	small := f.Vote(t, "1", 2, 13, false, 2)
+	newVote := f.Vote(t, "1", 2, 14, false, 2)
+	smallHalf, err := Observe(small, f.Store)
+	require.NoError(t, err)
+	size := func(v any) uint64 {
+		raw, err := types.Cbor.Marshal(v)
+		require.NoError(t, err)
+		return uint64(len(raw))
+	}
+	open := func(budget uint64) (storage.BoltDB, *boltdb.BoltDB, *Journal) {
+		root, err := storage.OpenRootBoltStorageWithDurability(rootPath, storage.RootDurability{})
+		require.NoError(t, err)
+		db, err := boltdb.New(journalPath)
+		require.NoError(t, err)
+		j, err := NewJournal(db, budget)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = root.Close(); _ = db.Close() })
+		return root, db, j
+	}
+	start := func(root storage.BoltDB, j *Journal) func() {
+		o := NewObserver(j, f.Store, nil, 0).WithCertificates(root)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); o.Run(ctx) }()
+		stop := func() { cancel(); <-done }
+		t.Cleanup(stop)
+		return stop
+	}
+	paired := func(j *Journal, s Slot) bool {
+		r, err := j.Get(s)
+		return err == nil && r != nil && r.Paired()
+	}
+	root, db, j := open(size(first) + size(second) + size(third) + size(smallHalf))
+	for _, v := range []*Observation{first, second, third} {
+		_, err := j.Record(v)
+		require.NoError(t, err)
+	}
+	oldID, err := root.CutCertificateSource()
+	require.NoError(t, err)
+	require.NoError(t, root.PutCut(evidenceCut(t, 11, certificateFor(large))))
+	// Project the first sequence with the ordinary root boundary. The second
+	// remains in the disposable replica, but the observer can already see it.
+	require.NoError(t, root.WriteBlock(&storage.ExecutedBlock{
+		BlockData: &rctypes.BlockData{Version: 3, Epoch: 1, Round: 1, Payload: &rctypes.Payload{Version: 3}},
+		CommitQc:  &rctypes.QuorumCert{},
+	}, true))
+	require.NoError(t, root.PutCut(evidenceCut(t, 12, certificateFor(small))))
+	stop := start(root, j)
+	require.Eventually(t, func() bool { return paired(j, second.Slot()) }, 3*time.Second, time.Millisecond)
+	require.False(t, paired(j, first.Slot()))
+	stop()
+	require.NoError(t, db.Close())
+	require.NoError(t, root.Close())
+	require.NoError(t, os.Remove(rootPath+".chain"))
+
+	root, _, j = open(0)
+	id, err := root.CutCertificateSource()
+	require.NoError(t, err)
+	require.NotEqual(t, oldID, id)
+	require.NoError(t, root.PutCut(evidenceCut(t, 13, certificateFor(newVote))))
+	page, err := root.CutCertificateEvents(0, 10)
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	require.EqualValues(t, 2, page[1].Seq, "the rebuilt stream reuses the lost sequence under a new source")
+	stop = start(root, j)
+	defer stop()
+	require.Eventually(t, func() bool { return paired(j, first.Slot()) && paired(j, third.Slot()) }, 3*time.Second, time.Millisecond)
+	require.True(t, paired(j, second.Slot()), "already collected evidence remains")
+	col, err := Collect(j)
+	require.NoError(t, err)
+	require.Len(t, col.Pairs(), 3)
+	require.EqualValues(t, 1, col.BudgetRefusals)
 }

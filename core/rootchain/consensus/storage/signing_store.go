@@ -67,9 +67,6 @@ func OpenRootBoltStorageWithDurability(path string, durability RootDurability) (
 			return BoltDB{}, errors.Join(err, db.Close())
 		}
 	}
-	if err := db.enableCutInterning(); err != nil {
-		return BoltDB{}, errors.Join(err, db.Close())
-	}
 	if err := db.startChainSession(); err != nil {
 		return BoltDB{}, errors.Join(err, db.Close())
 	}
@@ -293,6 +290,10 @@ func checkSigningBinding(tx *bbolt.Tx, id []byte) error {
 	meta := tx.Bucket(bucketMetadata)
 	if meta == nil || !bytes.Equal(meta.Get(keySigningStore), id) || tx.Bucket(bucketVotes) == nil || tx.Bucket(bucketDecisions) == nil {
 		return errors.New("root signing database does not match the root store")
+	}
+	version, err := readUint64(meta, keyDbVersion)
+	if err != nil || version&splitSigningVersionBit == 0 || version&splitChainVersionBit != 0 || !supportedDBVersion(version&^rootVersionBits) {
+		return errors.Join(fmt.Errorf("unsupported root signing database version %d", version), err)
 	}
 	safety := tx.Bucket(bucketSafety)
 	if safety == nil {

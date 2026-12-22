@@ -44,8 +44,9 @@ func cutEventKey(seq uint64) []byte {
 
 func indexCutCertificates(meta metadataBucket, key []byte, cut DurableCut) error {
 	marked := append(bytes.Clone(cutIndexedPrefix), key...)
-	if meta.Get(marked) != nil {
-		return nil
+	old, err := cutHistoryOf(meta).value(marked)
+	if err != nil || old != nil {
+		return err
 	}
 	indexed := false
 	for i, qc := range cut.Certificates() {
@@ -53,7 +54,7 @@ func indexCutCertificates(meta metadataBucket, key []byte, cut DurableCut) error
 			continue
 		}
 		ref := append(voteCutKey(qc.VoteInfo.Epoch, qc.VoteInfo.RoundNumber), key...)
-		if err := meta.Put(append(ref, byte(i)), []byte{}); err != nil {
+		if err := putExactHistory(meta, append(ref, byte(i)), []byte{}); err != nil {
 			return err
 		}
 		indexed = true
@@ -69,47 +70,53 @@ func indexCutCertificates(meta metadataBucket, key []byte, cut DurableCut) error
 		seq = binary.BigEndian.Uint64(head)
 	}
 	seq++
-	if err := meta.Put(cutEventKey(seq), key); err != nil {
+	if err := putExactHistory(meta, cutEventKey(seq), key); err != nil {
 		return err
 	}
 	if err := meta.Put(cutEventHead, binary.BigEndian.AppendUint64(nil, seq)); err != nil {
 		return err
 	}
-	return meta.Put(marked, []byte{1})
+	return putExactHistory(meta, marked, []byte{1})
 }
 
 // BackfillCutCertificates indexes a bounded batch of cuts written before the index existed.
 // New commits and restored cuts are indexed when they are retained, even below the backfill cursor.
 func (db BoltDB) BackfillCutCertificates() (more bool, err error) {
 	err = db.updateReplica(func(_ *bbolt.Tx, meta metadataBucket) error {
-		c := meta.Cursor()
 		resume := meta.Get(cutScanCursor)
 		if len(resume) == 1 && resume[0] == 0 {
 			return nil
 		}
-		key, raw := c.Seek(keyCut)
+		start := keyCut
 		if resume != nil {
-			key, raw = c.Seek(resume)
-			if bytes.Equal(key, resume) {
-				key, raw = c.Next()
+			start = resume
+		}
+		history := cutHistoryOf(meta)
+		// Collect a bounded page first; inserting an index can invalidate the
+		// working bucket's cursor. The durable cursor shares this snapshot.
+		var page []CutEntry
+		if err := history.walk(keyCut, start, resume != nil, func(key, raw []byte) (bool, error) {
+			k, err := parseCutKey(key)
+			if err != nil {
+				return false, err
+			}
+			cut, err := decodeCut(history, raw)
+			if err != nil {
+				return false, err
+			}
+			page = append(page, CutEntry{Key: k, Cut: cut})
+			return len(page) < MaxCutPage, nil
+		}); err != nil {
+			return err
+		}
+		for _, entry := range page {
+			if err := indexCutCertificates(meta, entry.Key.bytes(), entry.Cut); err != nil {
+				return err
 			}
 		}
-		for i := 0; bytes.HasPrefix(key, keyCut); i++ {
-			// Seek again after Put, which can invalidate a Bolt cursor's position.
-			last := bytes.Clone(key)
-			cut, err := decodeCut(meta, raw)
-			if err != nil {
-				return err
-			}
-			if err := indexCutCertificates(meta, last, cut); err != nil {
-				return err
-			}
-			if i+1 == MaxCutPage {
-				more = true
-				return meta.Put(cutScanCursor, last)
-			}
-			c.Seek(last)
-			key, raw = c.Next()
+		if len(page) == MaxCutPage {
+			more = true
+			return meta.Put(cutScanCursor, page[len(page)-1].Key.bytes())
 		}
 		return meta.Put(cutScanCursor, []byte{0})
 	})
@@ -134,39 +141,42 @@ func (db BoltDB) CutCertificateSource() (id [16]byte, err error) {
 	return id, err
 }
 
-func retainedIndexedCut(meta *bbolt.Bucket, key []byte) (e CutEntry, err error) {
+func retainedIndexedCut(history historySnapshot, key []byte) (e CutEntry, err error) {
 	e.Key, err = parseCutKey(key)
 	if err != nil {
 		return e, err
 	}
-	if raw := meta.Get(key); raw != nil {
-		if e.Cut, err = decodeCut(meta, raw); err == nil {
-			err = VerifyDurableCut(e.Key, e.Cut)
-		}
+	raw, err := history.value(key)
+	if err != nil {
 		return e, err
 	}
-	return e, ErrCutUnavailable
+	if raw == nil {
+		return e, ErrCutUnavailable
+	}
+	if e.Cut, err = decodeCut(history, raw); err == nil {
+		err = VerifyDurableCut(e.Key, e.Cut)
+	}
+	return e, err
 }
 
 // CutCertificateEvents returns a bounded page after the committed observer cursor.
 func (db BoltDB) CutCertificateEvents(after uint64, limit int) (out []CutCertificateEvent, err error) {
-	if after == math.MaxUint64 {
+	if after == math.MaxUint64 || limit <= 0 {
 		return nil, nil
 	}
-	err = db.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		c := meta.Cursor()
-		for key, ref := c.Seek(cutEventKey(after + 1)); bytes.HasPrefix(key, cutEventPrefix) && len(out) < min(limit, MaxCutPage); key, ref = c.Next() {
+	limit = min(limit, MaxCutPage)
+	err = db.viewHistory(func(history historySnapshot) error {
+		return history.walk(cutEventPrefix, cutEventKey(after+1), false, func(key, ref []byte) (bool, error) {
 			if len(key) != len(cutEventPrefix)+8 {
-				return errCutIndex
+				return false, errCutIndex
 			}
-			e, err := retainedIndexedCut(meta, ref)
+			e, err := retainedIndexedCut(history, ref)
 			if err != nil {
-				return err
+				return false, err
 			}
 			out = append(out, CutCertificateEvent{Seq: binary.BigEndian.Uint64(key[len(cutEventPrefix):]), Cut: e})
-		}
-		return nil
+			return len(out) < limit, nil
+		})
 	})
 	return out, err
 }
@@ -176,25 +186,23 @@ func (db BoltDB) CutCertificateEvents(after uint64, limit int) (out []CutCertifi
 // The callback runs under a read transaction and must not call back into the cut database.
 func (db BoltDB) VisitCutCertificates(epoch, round uint64, author string, visit func(*types.QuorumCert) bool) error {
 	prefix := voteCutKey(epoch, round)
-	return db.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		c := meta.Cursor()
-		for key, _ := c.Seek(prefix); bytes.HasPrefix(key, prefix); key, _ = c.Next() {
+	return db.viewHistory(func(history historySnapshot) error {
+		return history.walk(prefix, prefix, false, func(key, _ []byte) (bool, error) {
 			if len(key) != len(prefix)+len(keyCut)+57 || key[len(key)-1] > 1 {
-				return errCutIndex
+				return false, errCutIndex
 			}
-			e, err := retainedIndexedCut(meta, key[len(prefix):len(key)-1])
+			e, err := retainedIndexedCut(history, key[len(prefix):len(key)-1])
 			if err != nil {
-				return err
+				return false, err
 			}
 			qc := e.Cut.Certificates()[key[len(key)-1]]
 			if qc == nil || qc.VoteInfo == nil || qc.VoteInfo.Epoch != epoch || qc.VoteInfo.RoundNumber != round {
-				return errCutIndex
+				return false, errCutIndex
 			}
-			if (author == "" || len(qc.Signatures[author]) > 0) && !visit(qc) {
-				break
+			if author == "" || len(qc.Signatures[author]) > 0 {
+				return visit(qc), nil
 			}
-		}
-		return nil
+			return true, nil
+		})
 	})
 }
