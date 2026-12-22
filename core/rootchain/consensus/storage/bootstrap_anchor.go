@@ -621,7 +621,7 @@ func validateCommittedAssignment(orchestration Orchestration, hashAlg crypto.Has
 	if err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	lctx, err := lifecycleOver(history, si.PartitionID, si.ShardID, si.IR.Epoch, policy, chain)
+	lctx, err := lifecycleOver(history, si.PartitionID, si.ShardID, si.IR.Epoch, configs[key], policy, chain)
 	if err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}

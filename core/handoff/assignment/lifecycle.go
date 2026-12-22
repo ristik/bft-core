@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math/big"
 	"sort"
 
 	"github.com/unicitynetwork/bft-core/core/continuity"
@@ -65,6 +66,7 @@ type Identity struct {
 	RawWeight      uint64   `json:"rawWeight"` // the raw bonded weight x >= q the collateral must cover; q = quant(x over the set, B)
 	OperatorPayee  []byte   `json:"operatorPayee"`
 	ExposureDigest []byte   `json:"exposureDigest"`
+	Principal      *big.Int `cbor:"-" json:"-"` // recovered from the governed candidate extension
 }
 
 func (i Identity) valid() error {
@@ -121,6 +123,13 @@ func Members(ids []Identity) []continuity.Member {
 // arrays are in different orders (root members and bindings by root node id, EVM validators by EVM node id), so correspondence is
 // established by identifier lookup, never positionally.
 func ValidateIdentities(ids []Identity, root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) error {
+	if err := ValidateIdentityProjection(ids, root, succ, bindings); err != nil {
+		return err
+	}
+	return CheckQuantized(ids)
+}
+
+func ValidateIdentityProjection(ids []Identity, root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) error {
 	if succ == nil || len(ids) == 0 || len(ids) != len(root) || len(ids) != len(bindings) || len(ids) != len(succ.Validators) {
 		return fmt.Errorf("%w: %d identities, %d root members, %d EVM validators, %d bindings", ErrIdentity, len(ids), len(root), epochtrust.ValidatorCount(succ), len(bindings))
 	}
@@ -157,7 +166,7 @@ func ValidateIdentities(ids []Identity, root []epochtrust.RootMember, succ *type
 			return fmt.Errorf("%w: %x has no binding between its root and EVM node", ErrIdentity, i.StakingID)
 		}
 	}
-	return CheckQuantized(ids)
+	return nil
 }
 
 // CheckQuantized requires the committed weights of a committee to be the quantization of its raw weights under the profile cap B:
@@ -236,6 +245,7 @@ type Lifecycle struct {
 	Identities         []Identity
 	Authorization      *Authorization
 	ReplacedAssignment []byte
+	Quality            []byte
 }
 
 func (l Lifecycle) validShape(pops int) error {
@@ -322,6 +332,9 @@ var ErrSpan = errors.New("evmassign: the unacknowledged chain would exceed the t
 // VerifyLifecycle is the state-dependent half of the kind rules, run wherever a candidate is admitted next to VerifyInstalled: exact
 // incumbent K, the continuity predicates of the candidate's own boundary, and for a recovery the lineage and the spent allowance.
 func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
+	if CandidateQualityVersion(c.Version) != (len(c.Quality) != 0) {
+		return ErrQualityResult
+	}
 	a := c.Authorization
 	if a == nil {
 		return fmt.Errorf("%w: missing", ErrAuthorization)
@@ -354,6 +367,15 @@ func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
 		if !bytes.Equal(a.BaseRootBodyID, c.Predecessor) {
 			return fmt.Errorf("%w: K is based on another root body", ErrAuthorization)
 		}
+		if CandidateQualityVersion(c.Version) {
+			if c.Version == QualityRecoveryVersion {
+				return ErrKind
+			}
+			if _, err := VerifyQualityResult(c.Quality, c.Identities, ctx.Incumbent); err != nil {
+				return errors.Join(ErrContinuity, err)
+			}
+			return nil
+		}
 		return continuityError(ctx.Incumbent, c.Identities, ctx.Policy)
 	case KindRecovery:
 		h := ctx.Head
@@ -375,6 +397,19 @@ func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
 		replaced, err := AssignmentHash(h.Successor, hd)
 		if err != nil || !bytes.Equal(replaced[:], c.ReplacedAssignment) {
 			return fmt.Errorf("%w: replaced assignment is not the committed primary's", ErrRecoveryLineage)
+		}
+		if CandidateQualityVersion(c.Version) || CandidateQualityVersion(h.Candidate.Version) {
+			if c.Version != QualityRecoveryVersion || !CandidateQualityVersion(h.Candidate.Version) || h.Candidate.Version == QualityRecoveryVersion || !bytes.Equal(c.Quality, h.Candidate.Quality) {
+				return ErrRecoveryLineage
+			}
+			if err := VerifyAuthorization(c); err != nil {
+				return err
+			}
+			q, err := VerifyQualityResult(h.Candidate.Quality, h.Candidate.Identities, ctx.Incumbent)
+			if err != nil {
+				return err
+			}
+			return q.verifyRoster(q.Recovery, c.Identities)
 		}
 		return continuityError(h.Candidate.Identities, c.Identities, ctx.Policy)
 	}
@@ -401,16 +436,25 @@ func VerifyKind(c Candidate, succ *types.PartitionDescriptionRecord) error {
 // acknowledged incumbent K that the committed primary's authorization names, under the consent that installed K, and carries no proofs
 // (validShape), so it has no standing encoding.
 func VerifyCommittedKind(raw []byte, c Candidate, succ *types.PartitionDescriptionRecord, standing bool) error {
+	if err := c.checkQualityProfile(succ); err != nil {
+		return err
+	}
 	if s, err := DecodeStandingCandidate(raw); err == nil {
 		if !standing {
 			return ErrStandingCandidate
 		}
-		return verifyKind(s.Candidate, succ, true)
+		if err := verifyKind(s.Candidate, succ, true); err != nil {
+			return err
+		}
+		return verifyCommittedQuality(s.Candidate)
 	}
 	if standing && c.Kind != KindRecovery {
 		return fmt.Errorf("%w: a primary of the standing-consent profile is a standing candidate", ErrStandingCandidate)
 	}
-	return VerifyKind(c, succ)
+	if err := VerifyKind(c, succ); err != nil {
+		return err
+	}
+	return verifyCommittedQuality(c)
 }
 
 func verifyKind(c Candidate, succ *types.PartitionDescriptionRecord, standing bool) error {
@@ -423,7 +467,17 @@ func verifyKind(c Candidate, succ *types.PartitionDescriptionRecord, standing bo
 			return err
 		}
 	}
-	if err := ValidateIdentities(c.Identities, c.RootMembers, succ, c.Bindings); err != nil {
+	if err := ValidateIdentityProjection(c.Identities, c.RootMembers, succ, c.Bindings); err != nil {
+		return err
+	}
+	if CandidateQualityVersion(c.Version) {
+		if (c.Version == QualityStandingVersion) != standing {
+			return ErrKind
+		}
+		if err := c.AttachQuality(c.Version, c.Quality); err != nil {
+			return err
+		}
+	} else if err := CheckQuantized(c.Identities); err != nil {
 		return err
 	}
 	if err := VerifyAuthorization(c); err != nil {
@@ -466,7 +520,7 @@ func DeriveRecovery(head Head, installed *types.PartitionDescriptionRecord) (Lif
 	if err != nil {
 		return Lifecycle{}, nil, nil, nil, err
 	}
-	return Lifecycle{Kind: KindRecovery, Identities: a.K, Authorization: a, ReplacedAssignment: replaced[:]}, succ, root, bindings, nil
+	return Lifecycle{Kind: KindRecovery, Identities: a.K, Authorization: a, Quality: bytes.Clone(head.Candidate.Quality), ReplacedAssignment: replaced[:]}, succ, root, bindings, nil
 }
 
 // AssignmentID is the assignment hash of the candidate's successor assignment under its frozen identity records: the identifier a

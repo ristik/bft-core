@@ -120,7 +120,11 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		ShardStampPath: filepath.Join(home, "vr-shard-stamp"),
 		BoundaryWrites: writes,
 	}
-	setVRProofReaders(&cfg, vrschedule.RPC{Client: client, Pins: pins, StandingConsent: dep.StandingConsent})
+	qualityProfile, err := assignment.QualityProfile(evm)
+	if err != nil {
+		return nil, err
+	}
+	setVRProofReaders(&cfg, vrschedule.RPC{Client: client, Pins: pins, StandingConsent: dep.StandingConsent, QualityProfile: qualityProfile})
 	coordinator, err := vrroot.New(ctx, cm, cfg)
 	if err != nil {
 		return nil, err
