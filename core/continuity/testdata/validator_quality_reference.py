@@ -1,4 +1,4 @@
-"""Pure reference for Yellowpaper 0e7dba5, sections 4.1.3, 7.3 and F.7.
+"""Yellowpaper service elections and continuity, including the step 6 revisions.
 
 Synthetic integer identities stand for lexicographically ordered stable IDs.
 All ratios use Fraction. Only committed observations enter this module.
@@ -294,7 +294,8 @@ def structural(old: tuple[Seat, ...], new: tuple[Seat, ...], m: Mode,
                     errors.append("quantization")
             except ValueError:
                 errors.append("quantization")
-    if 3 * sum(o[k].weight for k in u) <= 2 * total(old) or        3 * sum(n[k].weight for k in u) <= 2 * total(new):
+    if (3 * sum(o[k].weight for k in u) <= 2 * total(old)
+            or 3 * sum(n[k].weight for k in u) <= 2 * total(new)):
         errors.append("overlap")
     d, a = len(o) - len(u), len(n) - len(u)
     delta = share_distance(old, new)
@@ -311,7 +312,8 @@ def structural(old: tuple[Seat, ...], new: tuple[Seat, ...], m: Mode,
 
 
 def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
-           m: Mode, p: Parameters = Parameters()) -> tuple[str, ...]:
+           m: Mode, p: Parameters = Parameters(), *,
+           service_departure: int | None = None) -> tuple[str, ...]:
     """Primary and authorized exact return to old; use original classes on return."""
     if not old or not new:
         return ("size",)
@@ -335,7 +337,15 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
         uncertain = weight(new, ((classes.poor | classes.unmeasured) & survivors) | arriving)
         allowed = max(mu, nf - mu) if m == Mode.ROUTINE else nf - ceil(total(new) * margin)
         if uncertain > allowed:
-            errors.append("uncertain-weight")
+            # Only the ordinary reserve may yield, for one certified service
+            # swap. A rebind of the same identity is not a new applicant.
+            prior = weight(old, classes.poor | classes.unmeasured)
+            if not (m == Mode.ROUTINE and d == a == 1
+                    and removed == {service_departure} and removed <= classes.poor
+                    and arriving.isdisjoint(s.identity for s in old)
+                    and prior >= f and uncertain <= nf
+                    and (nf - uncertain) * total(old) >= (f - prior) * total(new)):
+                errors.append("uncertain-weight")
     # The reference for the shrink test in either direction is the acknowledged O.
     for source, target in ((old, new), (new, old)):
         if len(target) < len(source):
@@ -369,14 +379,15 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
     scheduled_ids = {i for _, _, i in scheduled}
     exit_ids = {i for _, i in exits}
 
-    def admissible(trial):
+    def admissible(trial, service=None):
         if not p.minimum <= len(trial) <= p.maximum:
             return None
         try:
             candidate = reweight(trial, p)
         except ValueError:
             return None
-        return candidate if not limits(old, candidate, classes, m, p) else None
+        errors = limits(old, candidate, classes, m, p, service_departure=service)
+        return candidate if not errors else None
 
     def depart(identity, reason):
         nonlocal roster
@@ -384,12 +395,13 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
             return False
         rest = tuple(s for s in roster if s.identity != identity)
         unused = [o.seat for o in queue if o.seat.identity not in {s.identity for s in roster}]
+        actual = ("excluded" if identity in barred else
+                  "governance" if identity in scheduled_ids else reason)
         for additions in [(s,) for s in unused] + [()]:
-            trial = admissible(rest + additions)
+            trial = admissible(rest + additions, identity if actual == "service" else None)
             if trial is not None:
                 roster = trial
-                reasons[identity] = ("excluded" if identity in barred else
-                                     "governance" if identity in scheduled_ids else reason)
+                reasons[identity] = actual
                 return True
         return False
 
@@ -434,7 +446,8 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
                     reasons[lowest.identity] = "displacement"
     if roster == old:
         return Decision(m, old, ())
-    final = admissible(roster)
+    service = next((i for i, why in reasons.items() if why == "service"), None)
+    final = admissible(roster, service)
     if final is None or any(s.identity in barred for s in final):
         return Decision(m, old, ())
     return Decision(m, final, tuple(sorted(reasons.items())))
