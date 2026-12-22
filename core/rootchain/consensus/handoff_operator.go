@@ -1027,18 +1027,56 @@ func (x *ConsensusManager) validateHandoffApproval(msg *abdrc.HandoffApprovalMsg
 // committed state, and the plan may name no other parent.
 func (x *ConsensusManager) EndorseHandoff(ctx context.Context, plan abdrc.HandoffApprovalMsg) error {
 	// an operator entry point runs in one published consensus context, never during an in-process epoch switch (#1086)
-	return x.operator(func() error { return x.opEndorseHandoff(ctx, plan) })
+	return x.operator(func() error { return x.opEndorseHandoff(ctx, plan, nil) })
 }
 
-func (x *ConsensusManager) opEndorseHandoff(ctx context.Context, plan abdrc.HandoffApprovalMsg) error {
+// RecoveryEndorsement is the existing signed approval together with the
+// authenticated incumbent body. It is returned only to the local operator.
+// The successor plan commits to the body's identity, including its weights.
+type RecoveryEndorsement struct {
+	IncumbentBody  []byte `json:"incumbentBody"`
+	Signer         string `json:"signer"`
+	FrozenParent   []byte `json:"frozenParent"`
+	Signature      []byte `json:"signature"`
+	AbortSignature []byte `json:"abortSignature"`
+}
+
+// EndorseRecovery returns evidence of the same endorsement the ordinary
+// operator method disseminates. The incumbent body and signing both come
+// from one published, authenticated epoch under the operator barrier.
+func (x *ConsensusManager) EndorseRecovery(ctx context.Context, plan abdrc.HandoffApprovalMsg) (RecoveryEndorsement, error) {
+	var receipt RecoveryEndorsement
+	err := x.operator(func() error { return x.opEndorseHandoff(ctx, plan, &receipt) })
+	if err != nil {
+		return RecoveryEndorsement{}, err
+	}
+	return receipt, nil
+}
+
+func (x *ConsensusManager) opEndorseHandoff(ctx context.Context, plan abdrc.HandoffApprovalMsg, receipt *RecoveryEndorsement) error {
 	state, err := x.blockStore().GetState()
 	if err != nil {
 		return ErrHandoffApproval
 	}
-	return x.endorseHandoffAtState(ctx, plan, state)
+	return x.endorseHandoffAtStateWithReceipt(ctx, plan, state, receipt)
 }
 
 func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc.HandoffApprovalMsg, state *abdrc.StateMsg) error {
+	return x.endorseHandoffAtStateWithReceipt(ctx, plan, state, nil)
+}
+
+func (x *ConsensusManager) endorseHandoffAtStateWithReceipt(ctx context.Context, plan abdrc.HandoffApprovalMsg, state *abdrc.StateMsg, receipt *RecoveryEndorsement) error {
+	if receipt != nil {
+		old := x.trustBase.Load()
+		if _, recovery := isRecoveryPlan(plan); !recovery || x.q3 == nil || old == nil {
+			return ErrHandoffApproval
+		}
+		entry, ok := x.q3.Activated(old.Epoch)
+		if !ok || x.q3.Admit(old.Epoch) != nil {
+			return fmt.Errorf("%w: recovery needs an installed V3 incumbent", ErrHandoffApproval)
+		}
+		receipt.IncumbentBody = entry.BodyEncoding()
+	}
 	if plan.Signer != "" || len(plan.Signature) != 0 || len(plan.AbortSignature) != 0 {
 		return ErrHandoffApproval
 	}
@@ -1142,6 +1180,12 @@ func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc
 		if err := x.net.Send(sendCtx, &plan, validator); err != nil {
 			x.log.WarnContext(ctx, "could not disseminate root handoff endorsement", "validator", validator.String(), "error", err)
 		}
+	}
+	if receipt != nil {
+		receipt.Signer = plan.Signer
+		receipt.FrozenParent = plan.FrozenParent
+		receipt.Signature = plan.Signature
+		receipt.AbortSignature = plan.AbortSignature
 	}
 	return nil
 }
