@@ -500,7 +500,7 @@ func (x *ConsensusManager) resetVolatile() {
 	if x.deferred != nil && x.deferred.timer != nil {
 		x.deferred.timer.Stop()
 	}
-	x.residence, x.deferred = nil, nil
+	x.residence, x.deferred, x.heldBack = nil, nil, nil
 	x.acq.resetAttempts() // what this root learnt of later epochs is kept: a root several epochs behind goes on with the next one
 }
 

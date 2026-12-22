@@ -106,3 +106,26 @@ func TestCustodyProofRefreshesWhenTheSameEVMBlockGetsNewObligations(t *testing.T
 	require.Len(t, asked, 2)
 	require.Equal(t, storage.VRReservation{BodyID: vr.StagedBody, ResultID: vr.StagedResult, Acknowledged: vr.Acknowledged}, asked[1].VRReservation)
 }
+
+// The observer reads the same execution client as the custody proof: once it has read the head, a proof that failed on it is not held back by
+// the cooldown.
+func TestCustodyProofIsRetriedOnceTheObserverReadTheHead(t *testing.T) {
+	shortCustodyRace(t)
+	x := &ConsensusManager{log: testobservability.Default(t).Logger()}
+	store := &storage.BlockStore{}
+	x.storeRef.Store(store)
+	x.duties = newDutyDeriver(func() (dutyPos, error) { return dutyPos{}, errors.New("not derived here") }, func() (dutyResult, bool) { return dutyResult{}, false })
+	var imported atomic.Bool
+	prover := proverFunc(func(context.Context, [32]byte, [32]byte, storage.CustodyObligations) (storage.CustodyFacts, error) {
+		if !imported.Load() {
+			return storage.CustodyFacts{}, errors.New("block not found")
+		}
+		return storage.CustodyFacts{}, nil
+	})
+	head := custodyProofPosition{root: [32]byte{1}, block: [32]byte{2}}
+	require.Nil(t, x.proveCustodyHead(prover, head, storage.CustodyObligations{}))
+	imported.Store(true)
+	require.Nil(t, x.proveCustodyHead(prover, head, storage.CustodyObligations{}), "within the cooldown")
+	x.RefreshVRDuties(store)
+	require.NotNil(t, x.proveCustodyHead(prover, head, storage.CustodyObligations{}))
+}

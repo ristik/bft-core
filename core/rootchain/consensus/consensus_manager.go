@@ -114,7 +114,9 @@ type (
 		voting *votingGate
 		// duties derives the gate's duty report in the background, one committed head at a time; nil without custody (or with a test's own)
 		duties *dutyDeriver
-		follow checkpointFollow
+		// heldBack is what this root owes the current round because its gate was closed when it was asked (loop-owned, checkpoint_duties.go)
+		heldBack *silencedRound
+		follow   checkpointFollow
 		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the sources are fixed
 		// at startup, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
 		// first round it owes on the next install, backing off so an unreachable source costs one attempt per interval.
@@ -1064,6 +1066,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			x.handleFrontierRequest(ctx, req)
 		case <-x.deferredReady:
 			x.voteDeferred(ctx)
+		case <-x.dutiesReady():
+			x.resumeSilenced(ctx)
 		}
 		x.timeoutUnknownLeader(ctx)
 		x.profile.report(x.log, time.Now())
@@ -1198,6 +1202,7 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 // sendTimeoutVote signs, stores and broadcasts the node's timeout vote of the current round, or sends the one it holds.
 func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) {
 	if x.checkpointSilent() {
+		x.holdBack(func(s *silencedRound) { s.timeout = true })
 		return
 	}
 	// has the validator voted in this round, if true send the same (timeout)vote
@@ -1926,6 +1931,7 @@ func (x *ConsensusManager) WouldVote(block *drctypes.BlockData, execStateID []by
 
 func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockData, execStateId []byte) error {
 	if x.checkpointSilent() {
+		x.holdBack(func(s *silencedRound) { s.vote = &deferredVote{block: block, stateID: execStateId} })
 		return nil
 	}
 	voteMsg, err := x.safety.MakeVote(block, execStateId, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
@@ -2255,6 +2261,7 @@ func (x *ConsensusManager) refreshProposers() {
 
 func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	if x.checkpointSilent() {
+		x.holdBack(func(s *silencedRound) { s.propose = true })
 		return
 	}
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.processNewRoundEvent")
@@ -2933,6 +2940,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 		return fmt.Errorf("recovery failed to execute proposal: %w", err)
 	}
 	if x.checkpointSilent() {
+		x.holdBack(func(s *silencedRound) { s.vote = &deferredVote{block: prop.Block, stateID: stateHash} })
 		return nil
 	}
 	// the residence rule applies after recovery as well; a recovered root re-learns the view at its re-learning time
