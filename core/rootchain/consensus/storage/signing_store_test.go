@@ -12,7 +12,7 @@ import (
 )
 
 func TestRootSigningStoreResumesPendingMigration(t *testing.T) {
-	for _, stage := range []string{"before create", "empty installed file", "partial installed file", "initialized installed file", "empty temp", "partial temp", "initialized temp", "copied temp", "after copy"} {
+	for _, stage := range []string{"before create", "empty temp", "partial temp", "initialized temp", "copied temp", "after copy", "after link before temp removal"} {
 		t.Run(stage, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "root.db")
 			db, err := NewBoltStorage(path)
@@ -27,24 +27,27 @@ func TestRootSigningStoreResumesPendingMigration(t *testing.T) {
 			// committed copy awaiting rename, and the final installed copy
 			// awaiting the source's binding-done commit.
 			sidecar := signingPath(path)
-			if stage == "empty temp" || stage == "partial temp" || stage == "initialized temp" || stage == "copied temp" {
+			if stage == "empty temp" || stage == "partial temp" || stage == "initialized temp" || stage == "copied temp" || stage == "after link before temp removal" {
 				sidecar += ".init"
 			}
 			switch stage {
-			case "empty installed file", "empty temp":
+			case "empty temp":
 				require.NoError(t, os.WriteFile(sidecar, nil, 0600))
-			case "partial installed file", "partial temp":
+			case "partial temp":
 				// Creation can stop with only part of the first metapage.
 				require.NoError(t, os.WriteFile(sidecar, bytes.Repeat([]byte{0}, 80), 0600))
-			case "initialized installed file", "initialized temp", "copied temp", "after copy":
+			case "initialized temp", "copied temp", "after copy", "after link before temp removal":
 				signing, err := bbolt.Open(sidecar, 0600, nil)
 				require.NoError(t, err)
-				if stage == "after copy" || stage == "copied temp" {
+				if stage == "after copy" || stage == "copied temp" || stage == "after link before temp removal" {
 					require.NoError(t, db.db.View(func(src *bbolt.Tx) error {
 						return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
 					}))
 				}
 				require.NoError(t, signing.Close())
+				if stage == "after link before temp removal" {
+					require.NoError(t, os.Link(sidecar, signingPath(path)))
+				}
 			}
 			require.NoError(t, db.Close())
 
@@ -203,4 +206,71 @@ func TestRootSigningStoreTransferLeavesAuthorityIntactOnUnreadableLock(t *testin
 	destination, err := db.SignerTransferred()
 	require.NoError(t, err)
 	require.Empty(t, destination)
+}
+
+func TestPendingSigningBindingPreservesUnreadableCanonicalFile(t *testing.T) {
+	for _, damage := range []string{"empty", "partial", "unbound initialized", "truncated newer signing state"} {
+		t.Run(damage, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "root.db")
+			db, err := NewBoltStorage(path)
+			require.NoError(t, err)
+			_, message := testVote(8, "root")
+			require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 8, []byte("vote eight"), message, 7, 8)))
+			marker := append([]byte{signingMigrationPending}, bytes.Repeat([]byte{9}, 32)...)
+			require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return setSigningMigration(tx, marker) }))
+			sidecar := signingPath(path)
+			switch damage {
+			case "empty":
+				require.NoError(t, os.WriteFile(sidecar, nil, 0600))
+			case "partial":
+				require.NoError(t, os.WriteFile(sidecar, bytes.Repeat([]byte{0}, 80), 0600))
+			case "unbound initialized", "truncated newer signing state":
+				signing, err := bbolt.Open(sidecar, 0600, nil)
+				require.NoError(t, err)
+				if damage == "truncated newer signing state" {
+					require.NoError(t, db.db.View(func(src *bbolt.Tx) error {
+						return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
+					}))
+					// Simulate a later committed signing history next to a
+					// stale pending root binding. Damage only its extent,
+					// leaving both valid metapages and the earlier commit.
+					require.NoError(t, signing.Update(func(tx *bbolt.Tx) error {
+						if err := writeUint64(tx.Bucket(bucketSafety), keyHighestVoted, 9); err != nil {
+							return err
+						}
+						return tx.Bucket(bucketDecisions).Put(decisionKey(DecisionVote, 1, 9), decisionValue([]byte("newer"), bytes.Repeat([]byte{9}, 1<<20)))
+					}))
+				}
+				require.NoError(t, signing.Close())
+				if damage == "truncated newer signing state" {
+					f, err := os.OpenFile(sidecar, os.O_RDWR, 0600)
+					require.NoError(t, err)
+					first, ok := readSigningMeta(f, 0)
+					require.True(t, ok)
+					second, ok := readSigningMeta(f, int64(first.pageSize))
+					require.True(t, ok)
+					latest, earlier := first, second
+					if second.txid > first.txid {
+						latest, earlier = second, first
+					}
+					require.Greater(t, latest.pages, earlier.pages)
+					require.NoError(t, f.Truncate(int64(latest.pages*latest.pageSize)-1))
+					require.NoError(t, f.Close())
+				}
+			}
+			require.NoError(t, db.Close())
+			before, err := os.ReadFile(sidecar)
+			require.NoError(t, err)
+			restored, err := OpenRootBoltStorage(path)
+			if err == nil {
+				defer restored.Close()
+			}
+			require.Error(t, err)
+			after, err := os.ReadFile(sidecar)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(before, after), "canonical signing file must be preserved byte for byte")
+			_, err = os.Stat(sidecar + ".init")
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
 }

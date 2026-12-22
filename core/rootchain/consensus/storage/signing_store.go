@@ -226,47 +226,36 @@ func copySigningStore(src, dst *bbolt.Tx, id []byte) error {
 	return dst.Bucket(bucketMetadata).Put(keySigningStore, id)
 }
 
-// pendingSigningDestination is used only while the synced source binding
-// says migration is pending. A complete existing copy is opened and checked
-// with its original binding, including any journal-ahead state. A missing or
-// incomplete candidate can be rebuilt from the still-authoritative source.
-// Install a new copy by rename so interrupted file creation never leaves a
-// partially initialized canonical destination.
+// A canonical signing file may be newer than the pending source marker.
+// Never rebuild it from that marker. Only the private initialization file
+// can be discarded under the source lock.
 func pendingSigningDestination(path string) (string, error) {
 	info, err := os.Lstat(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
 	if err == nil {
 		if !info.Mode().IsRegular() {
 			return "", errors.New("pending root signing database is not a regular file")
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			return "", err
-		}
-		extentErr := checkSigningExtent(f, info.Size())
-		if err := f.Close(); err != nil {
-			return "", err
-		}
-		if extentErr == nil {
-			return path, nil
-		}
+		return path, nil
 	}
-	// The source lock excludes any other migration. This private name is
-	// never opened as authoritative signing state, even after a crash.
-	tmp := path + ".init"
-	if info, err := os.Lstat(tmp); err == nil {
-		if !info.Mode().IsRegular() {
-			return "", errors.New("pending root signing temporary file is not regular")
-		}
-		if err := os.Remove(tmp); err != nil {
-			return "", err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	return tmp, nil
+	tmp := path + ".init"
+	return tmp, discardSigningInit(tmp)
+}
+
+func discardSigningInit(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("pending root signing temporary file is not regular")
+	}
+	return os.Remove(path)
 }
 
 func (db *BoltDB) finishSigningMigration(marker []byte) (err error) {
@@ -277,6 +266,15 @@ func (db *BoltDB) finishSigningMigration(marker []byte) (err error) {
 	}
 	options := &bbolt.Options{Timeout: 3 * time.Second}
 	if destination == path {
+		// Validate the existing file and binding read-only before any
+		// writable open. Even an initialized but unbound file is refused.
+		check, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: true, Timeout: options.Timeout, OpenFile: openWithSigningExtent})
+		if err != nil {
+			return fmt.Errorf("open pending root signing database: %w", err)
+		}
+		if err := errors.Join(check.View(func(tx *bbolt.Tx) error { return checkSigningBinding(tx, marker[1:]) }), check.Close()); err != nil {
+			return err
+		}
 		options.OpenFile = openWithSigningExtent
 	} else {
 		defer os.Remove(destination)
@@ -290,29 +288,36 @@ func (db *BoltDB) finishSigningMigration(marker []byte) (err error) {
 			_ = signing.Close()
 		}
 	}()
-	if err := db.db.View(func(src *bbolt.Tx) error {
-		return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
-	}); err != nil {
-		return fmt.Errorf("copy root signing database: %w", err)
-	}
 	if destination != path {
+		if err := db.db.View(func(src *bbolt.Tx) error {
+			return signing.Update(func(dst *bbolt.Tx) error { return copySigningStore(src, dst, marker[1:]) })
+		}); err != nil {
+			return fmt.Errorf("copy root signing database: %w", err)
+		}
 		if err := signing.Close(); err != nil {
 			return err
 		}
 		signing = nil
-		if err := os.Rename(destination, path); err != nil {
+		// Link installs the complete synced image atomically and refuses
+		// an existing canonical name, even if it appeared after inspection.
+		if err := os.Link(destination, path); err != nil {
 			return err
 		}
-		// Reopen the synced installed file with the same extent guard used
-		// for a bound authoritative file, before retiring the root source.
 		options.OpenFile = openWithSigningExtent
 		signing, err = bbolt.Open(path, 0600, options)
 		if err != nil {
 			return fmt.Errorf("reopen root signing database: %w", err)
 		}
 	}
-	// A committed transaction doesn't guarantee the new file's directory
-	// entry is durable. Both must survive before the source is retired.
+	if err := signing.View(func(tx *bbolt.Tx) error { return checkSigningBinding(tx, marker[1:]) }); err != nil {
+		return err
+	}
+	// If a crash followed the link, the two names refer to the same
+	// verified file. Removing the private name cannot remove the canonical
+	// name. Sync the directory before making the binding authoritative.
+	if err := discardSigningInit(path + ".init"); err != nil {
+		return err
+	}
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
