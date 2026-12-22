@@ -127,7 +127,7 @@ From now on:
 
 ### 5. Fund and join
 
-1. Read [Stake and votes](../validator-handbook.md#stake-and-votes) and choose your bond. It is 100 UCT unless you add `--bond <UCT>`, a multiple of 100. You cannot top it up later. Check that it meets the minimum stake (`<regen13 minimum stake>`).
+1. Read [Stake and votes](../validator-handbook.md#stake-and-votes) and choose your bond. It is 100 UCT unless you add `--bond <UCT>`, a multiple of 100. You can change the amount only until `join` starts to apply, and you cannot top it up later. Check that it meets the minimum stake (`<regen13 minimum stake>`).
 2. Fund only the new payee, from `<regen13 faucet URL>` or a funded account. The container waits for your bond plus 1 UCT for gas: 101 test UCT by default.
 3. Join.
 

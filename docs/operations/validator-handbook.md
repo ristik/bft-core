@@ -1120,7 +1120,14 @@ A regen13 committee has 4 to 16 seats.
 - All your stake stays locked and counts for the applicant order. Only whole 100 UCT units count as votes.
 - Votes count in both the root chain and the EVM chain. No validator holds more than a quarter of them, so with four seats all votes are equal. Large totals are scaled down to at most 65,536 votes, and the quarter limit is applied again.
 - You bond once, as one lot. You cannot top it up later, so choose the amount before you apply.
-- The container's `join` bonds 100 UCT. To bond more, add `--bond <UCT>`, a multiple of 100, on your first `join`. With a manual installation, add `--bond <amount in base units>` to the application commands of [section 4](#4-apply-stake-and-join) and use the same amount on every retry.
+- The container's `join` bonds 100 UCT. To bond more, add `--bond <UCT>`, a multiple of 100. This is for a new identity only, and you can change the amount only until `join` starts to apply. With a manual installation, add `--bond <amount in base units>` to the application commands of [section 4](#4-apply-stake-and-join) and use the same amount on every retry.
+
+**Planned change, not final:**
+
+- Only up to 200 UCT of a validator's stake would count as votes. The minimum bond stays 100 UCT.
+- Stake above that would still help to get and keep a seat, and all of it could still be slashed.
+- A new validator could start with one vote and get the second later.
+- A validator with two votes might have to wait before leaving, until there is enough other stake.
 
 ### How service is measured
 
@@ -1157,7 +1164,9 @@ At an election the first case that applies decides what can happen:
 - Then you need a new application. Nothing restores it automatically.
 - A proposal that fails, a recovery, or being replaced by a larger stake starts no waiting period.
 
-**Returning with the same identity:** you keep your identity, keys and stake. Keep the authority running the whole time, because your EVM key exists only there. A validator excluded for proven double signing cannot return this way.
+**Returning with the same identity:** you keep your identity, keys and stake. Keep the authority running the whole time, because your EVM key exists only there.
+
+A validator excluded for proven double signing can never return. It can only [leave](#leaving): run `docker exec unicity-node ubft-validator exit --yes`, and after the waiting period `docker exec unicity-node ubft-validator exit --claim --yes` (manual installation: `ubft validator exit`, then `ubft validator claim`).
 
 1. Find and fix the cause of the poor service. Start the node again and let it catch up.
 2. Check the status. `nextStep` shows the root progress and the certified time from which you can return. Both must have passed.
@@ -1176,11 +1185,15 @@ At an election the first case that applies decides what can happen:
 
    If you run it too early, it sends nothing and shows the same two values.
 4. The command offers your unchanged keys again and renews your application. You pay only gas, with no new bond. If it is interrupted, run it again.
-5. You are now an applicant like any other. In the container, the node starts signing again by itself when you are elected. `join` waits for this, and you can stop it without harm.
+5. You are now an applicant like any other. In the container, the node starts signing again by itself when you are elected. `join` waits until your validator can vote again. You can stop it and run it again.
 
-If you or a duty key paused the validator on purpose, the command stops and says so. Add `--resume-paused` if you want to return. It also asks for this option if it cannot read whether there was a pause.
+The command can stop and ask for `--resume-paused`. It does so if you or a duty key paused the validator, or if it cannot read the full history of your consent. The second case is likely for a genesis validator at its first return. Add the option only if nobody paused the validator on purpose, or if you now want to end that pause:
 
-If the authority was restarted or lost, its key is gone. Follow [Authority loss](#authority-loss) and use `ubft-validator recover --yes` instead, following the steps it prints. You keep the identity and stake and get a new EVM key. The waiting period still applies.
+```bash
+docker exec unicity-node ubft-validator join --yes --resume-paused
+```
+
+If the authority was restarted or lost, its key is gone. Wait until the waiting period has passed; before that, recovery refuses and prepares nothing. Then follow [Authority loss](#authority-loss), use `ubft-validator recover --yes` instead of `join`, and follow the steps it prints. You keep the identity and stake and get a new EVM key.
 
 ### Leaving
 
