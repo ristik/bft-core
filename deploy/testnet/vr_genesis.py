@@ -118,15 +118,7 @@ def run(*args, cwd=None, env=None):
 # The P85 retirement report profile the contracts' genesis scripts take (#1297/#1298): a resettable testnet is always the testnet profile
 # (reportWindow 1,800 s + settlementMargin 1,800 s <= timeFloor 3,600 s), never an operator's ambient P85_PROFILE. Older contracts ignore it.
 def pos_genesis_env():
-    env = dict(os.environ, P85_PROFILE='testnet')
-    # sudo's secure_path can exclude the operator's installed Foundry.
-    # Limit the override to the contracts script, after system programs.
-    if env.get('FOUNDRY_BIN'):
-        directory = Path(env['FOUNDRY_BIN'])
-        if not directory.is_absolute() or not (directory / 'forge').is_file():
-            raise VRGenesisError('FOUNDRY_BIN must be an absolute Foundry bin directory')
-        env['PATH'] += os.pathsep + str(directory)
-    return env
+    return dict(os.environ, P85_PROFILE='testnet')
 
 
 # A development generation's premine (--dev-fund): each identity owner and governor signer, whose keys the plan generates, holds this many

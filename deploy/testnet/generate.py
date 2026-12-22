@@ -699,6 +699,13 @@ def build_parser(require_all=True):
 def main():
     p=build_parser()
     a=p.parse_args()
+    # sudo's secure_path can exclude the operator's installed Foundry.
+    # Limit the override to the VR ceremony, after system programs.
+    if a.vr_pos and os.environ.get('FOUNDRY_BIN'):
+        directory = Path(os.environ['FOUNDRY_BIN'])
+        if not directory.is_absolute() or not (directory / 'forge').is_file():
+            p.error('FOUNDRY_BIN must be an absolute Foundry bin directory')
+        os.environ['PATH'] += os.pathsep + str(directory)
     governed = a.utb_rule == utb_protocol.GOVERNED_GENESIS
     if governed:
         if not a.vr_pos or not a.utb or a.quality_profile is None or not 4 <= a.validators <= 16:
