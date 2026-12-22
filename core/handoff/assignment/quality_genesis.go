@@ -19,7 +19,7 @@ func QualityGenesisVotes(principals []*big.Int, bondUnit *big.Int) (raw, votes [
 	}
 	units := make([]uint64, len(principals))
 	for i, principal := range principals {
-		if !uintFits(principal, 256) {
+		if !uintFits(principal, 128) { // the initial release admits one genesis custody lot per seat
 			return nil, nil, fmt.Errorf("%w: genesis principal at seat %d", ErrQualityResult, i)
 		}
 		x := new(big.Int).Quo(principal, bondUnit)

@@ -630,6 +630,12 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	input, ids, err := vrPlan(plan)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, input.QualityProfile)
+	bonds, derivedVotes, err := vrGenesisBonds(input)
+	require.NoError(t, err)
+	require.Equal(t, votes, derivedVotes)
+	for i, bond := range bonds {
+		require.Equal(t, principalText[i], bond.String())
+	}
 	for i, id := range ids {
 		require.Equal(t, votes[i], id.Weight)
 		require.Equal(t, principalText[i], input.Identities[i].Principal)
