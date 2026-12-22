@@ -565,12 +565,11 @@ func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, r
 		if i == planner {
 			continue
 		}
-		if err = handoffPost(ctx, client, endpoint+"/api/v1/handoff/intent", data, nil); err != nil {
-			if !vrRecovery {
+		// Ordinary handoffs still register every intent before endorsing.
+		if !vrRecovery {
+			if err := handoffPost(ctx, client, endpoint+"/api/v1/handoff/intent", data, nil); err != nil {
 				return 0, fmt.Errorf("validator %s refused the plan: %w", endpoint, err)
 			}
-			refusals = append(refusals, fmt.Errorf("validator %s refused the plan: %w", endpoint, err))
-			continue
 		}
 		endorsers = append(endorsers, endpoint)
 	}
@@ -579,12 +578,23 @@ func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, r
 	type endorsementResult struct {
 		receipt consensus.RecoveryEndorsement
 		err     error
+		lapsed  bool
 	}
 	results := make(chan endorsementResult, len(endorsers))
-	for _, endpoint := range endorsers {
+	for i, endpoint := range endorsers {
 		wg.Add(1)
-		go func(endpoint string) {
+		go func(endpoint string, needsIntent bool, deadline time.Time) {
 			defer wg.Done()
+			// The planner already holds the intent. In VR recovery each other
+			// endpoint accepts the intent and endorses independently, so an
+			// unavailable endpoint cannot consume the healthy roots' Prepare window.
+			if needsIntent {
+				if err := handoffPost(ctx, client, endpoint+"/api/v1/handoff/intent", data, nil); err != nil {
+					results <- endorsementResult{err: fmt.Errorf("validator %s refused the plan: %w", endpoint, err)}
+					return
+				}
+				deadline = time.Now().Add(prepareTimeout)
+			}
 			for {
 				var receipt consensus.RecoveryEndorsement
 				url := endpoint + "/api/v1/handoff/endorse"
@@ -595,7 +605,8 @@ func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, r
 				}
 				err := handoffPost(ctx, client, url, data, out)
 				if err == nil || !strings.Contains(err.Error(), "before the handoff is prepared") || time.Now().After(deadline) {
-					results <- endorsementResult{receipt: receipt, err: err}
+					results <- endorsementResult{receipt: receipt, err: err,
+						lapsed: err != nil && strings.Contains(err.Error(), "the Prepare's freeze has lapsed")}
 					return
 				}
 				select {
@@ -605,7 +616,7 @@ func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, r
 				case <-time.After(time.Second):
 				}
 			}
-		}(endpoint)
+		}(endpoint, vrRecovery && i != 0, deadline)
 	}
 	wg.Wait()
 	close(results)
@@ -613,7 +624,7 @@ func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, r
 	var recovery recoveryEndorsementTally
 	for result := range results {
 		if result.err != nil {
-			lapsed = lapsed || strings.Contains(result.err.Error(), "the Prepare's freeze has lapsed")
+			lapsed = lapsed || result.lapsed
 			refusals = append(refusals, result.err)
 			continue
 		}

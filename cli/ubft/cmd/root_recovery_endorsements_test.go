@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
@@ -178,4 +180,68 @@ func TestVRRecoveryProposeCountsAuthenticatedIncumbentVotes(t *testing.T) {
 		_, err = run(t, operators...)
 		require.ErrorContains(t, err, "3 votes (incumbent quorum 4)")
 	})
+}
+
+func TestVRRecoverySlowIntentsCannotDelayAvailableQuorum(t *testing.T) {
+	plan, receipts := recoveryReceiptFixture(t, []uint64{9000, 9000, 9000, 9000, 1000, 1000, 1000}, q3format.Q3ConfigGovernedGenesis(5, [32]byte{1}))
+	const requestTimeout = time.Second
+	// Three serial intent timeouts would outlast the Prepare window. The
+	// available roots carry 36000 votes against a threshold of 26001.
+	const prepareWindow = 2500 * time.Millisecond
+	var prepared atomic.Pointer[time.Time]
+	var slowIntents, slowEndorsements, retriedEndorsements atomic.Int32
+	var endpoints []string
+	for _, i := range []int{0, 4, 5, 6, 1, 2, 3} {
+		operator := &recoveryReceiptOperator{plan: plan, receipt: receipts[i]}
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /api/v1/handoff/plan", func(w http.ResponseWriter, r *http.Request) {
+			now := time.Now()
+			prepared.Store(&now)
+			rootHandoffPlanHandler(operator)(w, r)
+		})
+		mux.HandleFunc("POST /api/v1/handoff/intent", func(w http.ResponseWriter, r *http.Request) {
+			if i >= 4 {
+				slowIntents.Add(1)
+				// Withhold the response past the client's request deadline.
+				time.Sleep(requestTimeout + 100*time.Millisecond)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			rootHandoffIntentHandler(operator)(w, r)
+		})
+		mux.HandleFunc("POST /api/v1/handoff/endorse", func(w http.ResponseWriter, r *http.Request) {
+			if i >= 4 {
+				slowEndorsements.Add(1)
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if start := prepared.Load(); start == nil || time.Since(*start) > prepareWindow {
+				http.Error(w, "the Prepare's freeze has lapsed", http.StatusUnprocessableEntity)
+				return
+			}
+			operator.mu.Lock()
+			intents := operator.intents
+			operator.mu.Unlock()
+			if (i == 0 && intents != 0) || (i != 0 && intents != 1) {
+				http.Error(w, "unexpected intent registration", http.StatusUnprocessableEntity)
+				return
+			}
+			if i == 1 && retriedEndorsements.Add(1) == 1 {
+				http.Error(w, "before the handoff is prepared", http.StatusUnprocessableEntity)
+				return
+			}
+			rootHandoffEndorseHandler(operator)(w, r)
+		})
+		server := httptest.NewServer(mux)
+		t.Cleanup(server.Close)
+		endpoints = append(endpoints, server.URL)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	accepted, err := proposeOnce(ctx, &http.Client{Timeout: requestTimeout}, endpoints, []byte(`{"vrRecovery":true}`), 5*time.Second, false, true)
+	require.NoError(t, err)
+	require.Equal(t, 4, accepted)
+	require.EqualValues(t, 3, slowIntents.Load())
+	require.Zero(t, slowEndorsements.Load())
+	require.EqualValues(t, 2, retriedEndorsements.Load())
 }
