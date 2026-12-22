@@ -19,11 +19,12 @@ import subprocess
 import sys
 import types
 from fractions import Fraction
+from dataclasses import replace
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
-MODEL = "fa1c9977cebd02b7808c8e6211d339aa11da2205"
-MODEL_HASH = "23256f776ef431f02193c3a007502e179f258380b389f4f7612ca7f47b2196a5"
+MODEL = "1b003bee6e4cebcae285c5eb6b03753ef87c50c9"
+MODEL_HASH = "1904d9a2aeb0960f0f721473ea42af20e54d36bd6056d9e80a403ebad73fd026"
 MODEL_PATH = "core/continuity/testdata/validator_quality_reference.py"
 SCHEMA, PAPER = "validator-quality/1", "59cdba6"
 ZERO32 = "0x" + "00" * 32
@@ -198,25 +199,46 @@ def require(value, stage, reason):
 
 
 class Reader:
-    def __init__(self, raw):
+    def __init__(self, raw, stage="record"):
+        self.stage = stage
         self.raw, self.i = raw, 0
 
     def take(self, n):
-        require(self.i + n <= len(self.raw), "record", "length")
+        require(self.i + n <= len(self.raw), self.stage, "length")
         b = self.raw[self.i:self.i+n]
         self.i += n
         return b
 
     def item(self, major):
         b = self.take(1)[0]
-        require(b >> 5 == major, "record", "canonical")
+        require(b >> 5 == major, self.stage, "canonical")
         arg = b & 31
         if arg < 24:
             return arg
-        require(arg < 28, "record", "canonical")
+        require(arg < 28, self.stage, "canonical")
         val = int.from_bytes(self.take(1 << (arg-24)), "big")
-        require(val >= (24, 256, 65536, 1 << 32)[arg-24], "record", "canonical")
+        require(val >= (24, 256, 65536, 1 << 32)[arg-24], self.stage, "canonical")
         return val
+
+
+def witness_stat_hash(raw):
+    require(len(raw) <= 217, "trHash", "length")
+    reader = Reader(raw, "trHash")
+    require(reader.item(4) == 5, "trHash", "canonical")
+    round_number = reader.item(0)
+    reader.item(0)
+    leader = reader.take(reader.item(3))
+    require(len(leader) <= 128, "trHash", "length")
+    stat = reader.take(reader.item(2))
+    fee = reader.take(reader.item(2))
+    require(len(stat) == len(fee) == 32, "trHash", "length")
+    require(reader.i == len(raw), "trHash", "canonical")
+    require(round_number and leader, "trHash", "bounds")
+    try:
+        leader.decode()
+    except UnicodeDecodeError:
+        raise Failure("trHash", "bounds") from None
+    return stat
 
 
 def decode_record(raw):
@@ -294,6 +316,41 @@ def derive(case):
     return t, previous, materialize(), prior_roster
 
 
+def narrowed_verdicts(case, trace):
+    """Use the independent model for both structural directions and the forward limits."""
+    policy = case["policy"]
+    p = replace(trace.p, minimum=int(policy["minSeats"]), maximum=int(policy["maxSeats"]),
+                bond_unit=int(policy["bondUnit"]), turn_min=int(policy["turnMin"]))
+    def roster(seats):
+        return tuple(model.Seat(int(s["id"]), int(s["principal"]), int(s["weight"])) for s in seats)
+    old, trial, recovery = map(roster, (case["old"], case["trial"], case["return"]))
+    evidence = model.summarize(old, trace.samples, trace.roots, trace.evms,
+                               trace.root_slot, trace.evm_slot, p)
+    classes = model.classify(old, evidence, p)
+    mode = model.mode(old, classes)
+    assert mode == model.Mode.ROUTINE and classes.healthy == {s.identity for s in old}
+    forward_errors = tuple(e for e in model.limits(old, trial, classes, mode, p)
+                           if not e.startswith("return-"))
+    reverse_errors = model.structural(trial, recovery, mode, p)
+    if case["return"] != case["old"]:
+        reverse_errors += ("exactReturn",)
+    def reason(errors):
+        return {"routine-count":"routineCount", "routine-distance":"routineDistance",
+                "repair-distance":"repairDistance", "uncertain-weight":"uncertainty"}.get(errors[0], errors[0]) if errors else ""
+    o, n, u = model.shared(old, trial)
+    prior = model.weight(old, classes.poor | classes.unmeasured)
+    risk = sum(n[k].weight for k in n.keys() - u)
+    budget = max(min(s.weight for s in trial), model.fault(trial) - min(s.weight for s in trial))
+    def verdict(a, b, errors):
+        oi, ni, ui = model.shared(a, b)
+        distance = model.share_distance(a, b)
+        return dict(accept=not errors, error=reason(errors), departures=str(len(oi)-len(ui)),
+                    arrivals=str(len(ni)-len(ui)), distanceNum=str(distance.numerator),
+                    distanceDen=str(distance.denominator), priorUncertain=str(prior),
+                    uncertain=str(risk), budget=str(budget), serviceSwap=False)
+    return verdict(old, trial, forward_errors), verdict(trial, recovery, reverse_errors)
+
+
 def expected(case):
     out = dict.fromkeys(EXPECTED)
     try:
@@ -307,12 +364,12 @@ def expected(case):
         stat = h(a+b)
         leader = next(x["evmNodeID"] for x in case["bindings"] if x["id"]==case["old"][0]["id"])
         tr = cbor([int(auth["authorizedRound"]),int(auth["authorizedEpoch"]),leader,stat,bytes(32)])
-        # The supplied TR override is a complete native fixture. Negative
-        # statHash tests retain the known original TR while changing a row.
+        # Decode the supplied witness before comparing it to the original commitment.
         if auth["tr"] is not None:
+            supplied = unhex(auth["tr"])
+            require(witness_stat_hash(supplied) == stat, "statHash", "mismatch")
             original = cbor([int(auth["authorizedRound"]),int(auth["authorizedEpoch"]),leader,h(derived_a+derived_b),bytes(32)])
-            require(unhex(auth["tr"]) == original, "trHash", "mismatch")
-            require(tr==original, "statHash", "mismatch")
+            require(supplied == original, "trHash", "mismatch")
         expected_a,expected_b=decode_record(derived_a),decode_record(derived_b)
         context_check(br,expected_b,case["old"])
         context_check(ar,expected_a,prior_roster)
@@ -327,6 +384,12 @@ def expected(case):
         fields="inclusions lowerNum lowerDen upperNum upperDen rootTurns rootSuccesses nextCollectorWeight evmTurns evmSuccesses".split()
         evidence=dict(origin=auth["origin"],trHash=hx(h(tr)),statHash=hx(stat),authorizedRound=auth["authorizedRound"],profile=str(p),rootEpoch=str(e),shardEpoch=str(se),observationRound=str(r),assignmentDigest=hx(digest),n=str(n),samples=str(m),collectorWeight=str(w),rows=[dict(zip(fields,map(str,row))) for row in br[1]])
         out.update(stage="accept",error="",assignmentPreimage=hx(t.preimage),assignmentDigest=hx(h(t.preimage)),service=hx(service),leaderDigest=hx(leaf),previous=hx(a),current=hx(b),previousHash=hx(h(a)),currentHash=hx(h(b)),pair=hx(pair),statHash=hx(stat),tr=hx(tr),trHash=hx(h(tr)),evidence=evidence,restoredLeaderDigest=hx(leaf))
+        if case["group"] == "continuity":
+            out["forward"], out["reverse"] = narrowed_verdicts(case, t)
+            for direction in ("forward", "reverse"):
+                if not out[direction]["accept"]:
+                    out.update(stage=direction, error=out[direction]["error"])
+                    break
     except Failure as err:
         out.update(stage=err.stage,error=err.error)
     return out
@@ -464,6 +527,8 @@ def make_cases():
     altered=bytearray(b0);altered[off+25]^=1;negative("wrong-assignment",current=bytes(altered))
     altered=bytearray(b0);altered[off+8]^=1;negative("wrong-epoch",current=bytes(altered))
     original=cbor([100,1,good["bindings"][0]["evmNodeID"],h(a+b0),bytes(32)])
+    negative("tr-trailing", tr=original + bytes(1))
+    negative("tr-wrong-stat", tr=cbor([100,1,good["bindings"][0]["evmNodeID"],bytes(32),bytes(32)]))
     altered=bytearray(b0);altered[1]=1;negative("stat-hash",current=bytes(altered),tr=original)
     half=next(x for x in cases if x["id"]=="test-exact-half")
     _,ha,hb,_=derive(half);offset=len(hb)-140
@@ -478,6 +543,28 @@ def make_cases():
     _,ra,rb,_=derive(reset);offset=len(ra)-(68+18*5)
     altered=bytearray(ra);altered[offset+25]^=1
     negative("wrong-previous-assignment",prev=bytes(altered),base=reset)
+    for name, old_n, new_n, minimum, maximum in (
+        ("grow-into", 7, 8, 8, 16),
+        ("grow-toward", 7, 8, 9, 16),
+        ("unchanged-below", 7, 7, 8, 16),
+        ("shrink-into", 8, 7, 4, 7),
+        ("shrink-toward", 8, 7, 4, 6),
+        ("grow-away", 7, 8, 4, 6),
+    ):
+        all_seats, bindings = fixtures(max(old_n, new_n), [1] * max(old_n, new_n))
+        old, trial = all_seats[:old_n], all_seats[:new_n]
+        voters = tuple(range(1, old_n + 1))
+        history = [event("genesis", 0)]
+        # Full healthy window with an extra round to supply the first QC.
+        for r in range(1, old_n * 8 + 2):
+            leader = 1 + (r - 1) % old_n
+            history.append(event("ordinary", r, leader=leader, voters=voters,
+                                 resolution="block", evm=leader))
+        case = source_case("continuity-range-" + name, "test", old, bindings, history)
+        case["group"] = "continuity"
+        case["policy"].update(minSeats=str(minimum), maxSeats=str(maximum))
+        case["trial"], case["return"] = trial, old
+        cases.append(case)
     return sorted(cases,key=lambda x:x["id"])
 
 

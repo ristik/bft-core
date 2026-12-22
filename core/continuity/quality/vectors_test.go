@@ -89,12 +89,12 @@ func loadCorpus(t *testing.T) []vector {
 		return b
 	}
 	source, vectors, manifest := read("cases.json"), read("vectors.json"), read("manifest.json")
-	require.Equal(t, "0x2d787cddd322477e470e2f7bb8f0431f47e8e2bcf6152e56cac9882ac8960b63", hashString(manifest))
+	require.Equal(t, "0xd900241b75d79593e885f2b3427b0e8246d1823282fde791fdaf141c44d9f4bc", hashString(manifest))
 	var m struct{ Schema, Paper, ModelCommit, SourceSha256, VectorsSha256, Count string }
 	require.NoError(t, json.Unmarshal(manifest, &m))
 	require.Equal(t, "validator-quality/1", m.Schema)
 	require.Equal(t, "59cdba6", m.Paper)
-	require.Equal(t, "fa1c9977cebd02b7808c8e6211d339aa11da2205", m.ModelCommit)
+	require.Equal(t, "1b003bee6e4cebcae285c5eb6b03753ef87c50c9", m.ModelCommit)
 	require.Equal(t, hashString(source), m.SourceSha256)
 	require.Equal(t, hashString(vectors), m.VectorsSha256)
 	var inputs struct {
@@ -293,17 +293,20 @@ func TestSharedQualityVectors(t *testing.T) {
 			frame = append(frame, a...)
 			frame = append(frame, b...)
 			tr := nativeTR(t, f, sha256.Sum256(frame[2:]))
+			// A witness override must leave the UC and origin commitments intact.
+			trHash := sha256.Sum256(tr)
 			if f.Authorization.TR != nil {
 				tr = unhexFixture(t, *f.Authorization.TR)
 			}
-			trHash := sha256.Sum256(tr)
 			calls := 0
 			pair, err := VerifyPair(frame, tr, trHash, &trHash, func(got TechnicalRecord) (PairContext, error) {
 				calls++
 				require.Equal(t, number(t, f.Authorization.AuthorizedRound), got.Round)
 				return PairContext{Previous: r.previous, Current: r.current, SealRound: number(t, f.Authorization.SealRound), Genesis: len(f.History) == 1}, nil
 			})
-			if ex.Stage != "accept" {
+			// Continuity verdicts are downstream of the codec; these cases
+			// still require the complete accepted measurement and pair bytes.
+			if ex.Stage != "accept" && ex.Stage != "forward" && ex.Stage != "reverse" {
 				var stage *StageError
 				require.ErrorAs(t, err, &stage)
 				require.Equal(t, ex.Stage, stage.Stage)
