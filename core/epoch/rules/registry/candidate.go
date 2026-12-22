@@ -50,6 +50,7 @@ type CandidateV6 struct {
 	SourceRef          []byte
 	RegistryChanges    []RegistryChange
 	Standing           []assignment.StandingReference `cbor:"-"`
+	Quality            []byte                         `cbor:"-"`
 }
 
 // DerivedChangeKind maps a VR root-side kind to the evmassign candidate change kind it is derived into.
@@ -130,7 +131,21 @@ func RejectedBitmap(rc []RegistryChange) uint16 {
 
 // Encode is the canonical CBOR [domain, candidate]; only the v6-specific shape is checked here (VT-05a adds the v5 lifecycle checks).
 func (c CandidateV6) Encode() ([]byte, error) {
-	if c.Version == assignment.StandingCandidateVersion {
+	if c.Version == assignment.QualityCandidateVersion {
+		base := c
+		base.Version = CandidateV6Version
+		base.Quality = nil
+		raw, err := base.Encode()
+		if err != nil {
+			return nil, err
+		}
+		v := V5Of(c)
+		if err = v.AttachQuality(c.Version, c.Quality); err != nil {
+			return nil, err
+		}
+		return assignment.WrapQualityCandidate(raw, c.Version, c.Quality)
+	}
+	if c.Version == assignment.StandingCandidateVersion || c.Version == assignment.QualityStandingVersion {
 		if c.Changes != nil {
 			return nil, fmt.Errorf("%w: registry candidate carries direct changes", vrword.ErrCanonical)
 		}
@@ -139,7 +154,7 @@ func (c CandidateV6) Encode() ([]byte, error) {
 		}
 		return c.standingCandidate().Encode()
 	}
-	if c.Version != CandidateV6Version || len(c.SourceRef) != 32 || vrword.IsZero(c.SourceRef) || c.Changes != nil || len(c.Standing) != 0 {
+	if c.Version != CandidateV6Version || len(c.Quality) != 0 || len(c.SourceRef) != 32 || vrword.IsZero(c.SourceRef) || c.Changes != nil || len(c.Standing) != 0 {
 		return nil, fmt.Errorf("%w: candidate v6 shape", vrword.ErrCanonical)
 	}
 	if err := CheckRegistryChanges(c.RegistryChanges); err != nil {
@@ -198,6 +213,25 @@ func (c CandidateV6) Digest() ([32]byte, error) {
 
 // DecodeCandidateV6 accepts exactly the canonical encoding.
 func DecodeCandidateV6(data []byte) (CandidateV6, error) {
+	if base, q, err := assignment.UnwrapQualityCandidate(data, assignment.QualityCandidateVersion, CandidateV6Version); err == nil {
+		c, err := decodeLegacyCandidateV6(base)
+		if err != nil {
+			return CandidateV6{}, err
+		}
+		v := V5Of(c)
+		if err = v.AttachQuality(assignment.QualityCandidateVersion, q); err != nil {
+			return CandidateV6{}, err
+		}
+		c.Version = v.Version
+		c.Quality = v.Quality
+		c.Identities = v.Identities
+		c.Authorization = v.Authorization
+		return c, nil
+	}
+	return decodeLegacyCandidateV6(data)
+}
+
+func decodeLegacyCandidateV6(data []byte) (CandidateV6, error) {
 	var w struct {
 		_      struct{} `cbor:",toarray"`
 		Domain string
@@ -230,11 +264,14 @@ func DecodeCandidate(data []byte, standing bool) (CandidateV6, error) {
 	}
 	v := s.Candidate
 	c := CandidateV6{
-		Version: assignment.StandingCandidateVersion, Kind: v.Kind, Network: v.Network, Predecessor: v.Predecessor,
+		Version: assignment.StandingCandidateVersion, Quality: v.Quality, Kind: v.Kind, Network: v.Network, Predecessor: v.Predecessor,
 		Attempt: v.Attempt, RootMembers: v.RootMembers, OldShardEpoch: v.OldShardEpoch, OldActiveHash: v.OldActiveHash,
 		Assignment: v.Assignment, Supersedes: v.Supersedes, Bindings: v.Bindings, Identities: v.Identities,
 		Authorization: v.Authorization, SourceRef: s.SourceRef, Standing: s.References,
 		RegistryChanges: make([]RegistryChange, len(s.RegistryChanges)),
+	}
+	if v.Version == assignment.QualityStandingVersion {
+		c.Version = v.Version
 	}
 	for i, rc := range s.RegistryChanges {
 		c.RegistryChanges[i] = RegistryChange{ID: rc.ID, Kind: rc.Kind, Payload: rc.Payload, Verdict: rc.Verdict}
@@ -252,4 +289,34 @@ func DecodeCandidateView(data []byte) (CandidateV6, error) {
 		return c, nil
 	}
 	return DecodeCandidate(data, true)
+}
+
+// DecodeCandidateForProfile only accepts the codec pinned by the deployment.
+func DecodeCandidateForProfile(data []byte, standing bool, quality uint8) (CandidateV6, error) {
+	c, err := DecodeCandidate(data, standing)
+	if err != nil {
+		return CandidateV6{}, err
+	}
+	if !c.MatchesProfile(standing, quality) {
+		return CandidateV6{}, vrword.ErrCanonical
+	}
+	return c, nil
+}
+
+func (c CandidateV6) MatchesProfile(standing bool, quality uint8) bool {
+	want := uint64(CandidateV6Version)
+	if standing {
+		want = assignment.StandingCandidateVersion
+	}
+	if quality != 0 {
+		want = assignment.QualityCandidateVersion
+		if standing {
+			want = assignment.QualityStandingVersion
+		}
+	}
+	return c.Version == want
+}
+
+func (c CandidateV6) IsStanding() bool {
+	return c.Version == assignment.StandingCandidateVersion || c.Version == assignment.QualityStandingVersion
 }

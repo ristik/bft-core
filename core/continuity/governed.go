@@ -263,3 +263,9 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 	}
 	return nil
 }
+
+// TowardRange checks only the proposed roster; exact return is judged against the hard protocol range.
+func TowardRange(oldSize, newSize, minimum, maximum int) bool {
+	distance := func(n int) int { return max(minimum-n, n-maximum, 0) }
+	return minimum >= MinGovernedSeats && maximum <= MaxGovernedSeats && minimum <= maximum && (distance(newSize) == 0 || distance(newSize) < distance(oldSize))
+}

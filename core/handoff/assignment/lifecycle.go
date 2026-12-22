@@ -123,6 +123,13 @@ func Members(ids []Identity) []continuity.Member {
 // arrays are in different orders (root members and bindings by root node id, EVM validators by EVM node id), so correspondence is
 // established by identifier lookup, never positionally.
 func ValidateIdentities(ids []Identity, root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) error {
+	if err := validateIdentityProjection(ids, root, succ, bindings); err != nil {
+		return err
+	}
+	return CheckQuantized(ids)
+}
+
+func validateIdentityProjection(ids []Identity, root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) error {
 	if succ == nil || len(ids) == 0 || len(ids) != len(root) || len(ids) != len(bindings) || len(ids) != len(succ.Validators) {
 		return fmt.Errorf("%w: %d identities, %d root members, %d EVM validators, %d bindings", ErrIdentity, len(ids), len(root), epochtrust.ValidatorCount(succ), len(bindings))
 	}
@@ -159,7 +166,7 @@ func ValidateIdentities(ids []Identity, root []epochtrust.RootMember, succ *type
 			return fmt.Errorf("%w: %x has no binding between its root and EVM node", ErrIdentity, i.StakingID)
 		}
 	}
-	return CheckQuantized(ids)
+	return nil
 }
 
 // CheckQuantized requires the committed weights of a committee to be the quantization of its raw weights under the profile cap B:
@@ -238,6 +245,7 @@ type Lifecycle struct {
 	Identities         []Identity
 	Authorization      *Authorization
 	ReplacedAssignment []byte
+	Quality            []byte
 }
 
 func (l Lifecycle) validShape(pops int) error {
@@ -356,6 +364,13 @@ func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
 		if !bytes.Equal(a.BaseRootBodyID, c.Predecessor) {
 			return fmt.Errorf("%w: K is based on another root body", ErrAuthorization)
 		}
+		if CandidateQualityVersion(c.Version) {
+			if c.Version == QualityRecoveryVersion {
+				return ErrKind
+			}
+			_, err := VerifyQualityResult(c.Quality, c.Identities, ctx.Incumbent)
+			return err
+		}
 		return continuityError(ctx.Incumbent, c.Identities, ctx.Policy)
 	case KindRecovery:
 		h := ctx.Head
@@ -377,6 +392,19 @@ func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
 		replaced, err := AssignmentHash(h.Successor, hd)
 		if err != nil || !bytes.Equal(replaced[:], c.ReplacedAssignment) {
 			return fmt.Errorf("%w: replaced assignment is not the committed primary's", ErrRecoveryLineage)
+		}
+		if CandidateQualityVersion(c.Version) || CandidateQualityVersion(h.Candidate.Version) {
+			if c.Version != QualityRecoveryVersion || !CandidateQualityVersion(h.Candidate.Version) || h.Candidate.Version == QualityRecoveryVersion || !bytes.Equal(c.Quality, h.Candidate.Quality) {
+				return ErrRecoveryLineage
+			}
+			if err := VerifyAuthorization(c); err != nil {
+				return err
+			}
+			q, err := VerifyQualityResult(h.Candidate.Quality, h.Candidate.Identities, ctx.Incumbent)
+			if err != nil {
+				return err
+			}
+			return q.verifyRoster(q.Recovery, c.Identities)
 		}
 		return continuityError(h.Candidate.Identities, c.Identities, ctx.Policy)
 	}
@@ -425,7 +453,17 @@ func verifyKind(c Candidate, succ *types.PartitionDescriptionRecord, standing bo
 			return err
 		}
 	}
-	if err := ValidateIdentities(c.Identities, c.RootMembers, succ, c.Bindings); err != nil {
+	if err := validateIdentityProjection(c.Identities, c.RootMembers, succ, c.Bindings); err != nil {
+		return err
+	}
+	if CandidateQualityVersion(c.Version) {
+		if (c.Version == QualityStandingVersion) != standing {
+			return ErrKind
+		}
+		if err := c.AttachQuality(c.Version, c.Quality); err != nil {
+			return err
+		}
+	} else if err := CheckQuantized(c.Identities); err != nil {
 		return err
 	}
 	if err := VerifyAuthorization(c); err != nil {
@@ -468,7 +506,7 @@ func DeriveRecovery(head Head, installed *types.PartitionDescriptionRecord) (Lif
 	if err != nil {
 		return Lifecycle{}, nil, nil, nil, err
 	}
-	return Lifecycle{Kind: KindRecovery, Identities: a.K, Authorization: a, ReplacedAssignment: replaced[:]}, succ, root, bindings, nil
+	return Lifecycle{Kind: KindRecovery, Identities: a.K, Authorization: a, Quality: bytes.Clone(head.Candidate.Quality), ReplacedAssignment: replaced[:]}, succ, root, bindings, nil
 }
 
 // AssignmentID is the assignment hash of the candidate's successor assignment under its frozen identity records: the identifier a

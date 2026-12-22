@@ -12,7 +12,11 @@ import (
 // V5Of is the candidate v6 as the v5 candidate the H3 checks and the install path read: the same fields, Version 5, no Changes and no
 // SourceRef (the aggregator changes are derived from the Accepted RegistryChanges, never carried twice).
 func V5Of(c CandidateV6) assignment.Candidate {
-	return assignment.Candidate{Version: assignment.CandidateVersion, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor, Attempt: c.Attempt,
+	version := assignment.CandidateVersion
+	if assignment.CandidateQualityVersion(c.Version) {
+		version = c.Version
+	}
+	return assignment.Candidate{Quality: c.Quality, Version: version, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor, Attempt: c.Attempt,
 		RootMembers: c.RootMembers, OldShardEpoch: c.OldShardEpoch, OldActiveHash: c.OldActiveHash, Assignment: c.Assignment, PoPs: c.PoPs,
 		Supersedes: c.Supersedes, Bindings: c.Bindings, Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment}
 }
@@ -23,6 +27,13 @@ func V5Of(c CandidateV6) assignment.Candidate {
 // which change between a Prepare and its Freeze, so a leader runs it before it orders a Prepare (#1306): a candidate it refuses would
 // make every root refuse the Freeze.
 func VerifyCandidateRules(c CandidateV6, vc assignment.VerifyContext, lctx assignment.LifecycleContext) error {
+	profile, err := assignment.QualityProfile(vc.Current)
+	if err != nil {
+		return errors.Join(ErrH3, err)
+	}
+	if !c.MatchesProfile(c.IsStanding(), profile) {
+		return fmt.Errorf("%w: candidate quality profile", ErrH3)
+	}
 	if c.Authorization == nil {
 		return fmt.Errorf("%w: not a primary registry candidate", ErrH3)
 	}
@@ -36,7 +47,7 @@ func VerifyCandidateRules(c CandidateV6, vc assignment.VerifyContext, lctx assig
 	// (5) the H3/#85 checks, unchanged: coupling, identities, quantization, continuity O->J and J->K, span and supersession, the
 	// root-context PoP of every successor key (readiness of every member is item 9)
 	v5 := V5Of(c)
-	if c.Version == assignment.StandingCandidateVersion {
+	if c.IsStanding() {
 		succ, err := assignment.VerifyStandingCandidateBinding(c.standingCandidate(), vc.BindingContext)
 		if err != nil {
 			return errors.Join(ErrH3, err)
@@ -48,6 +59,22 @@ func VerifyCandidateRules(c CandidateV6, vc assignment.VerifyContext, lctx assig
 		if err := assignment.CheckMemberCeiling(v5, vc.Current); err != nil {
 			return errors.Join(ErrH3, err)
 		}
+	} else if profile != 0 {
+		if _, err := c.Encode(); err != nil {
+			return errors.Join(ErrH3, err)
+		}
+		succ, err := assignment.VerifyCandidateBinding(v5, vc.BindingContext)
+		if err != nil {
+			return errors.Join(ErrH3, err)
+		}
+		if err = assignment.VerifyInstalledWith(vc.Rules, v5, succ, vc.Current, vc.CurrentRoot); err != nil {
+			return errors.Join(ErrH3, err)
+		}
+		if vc.Derived {
+			if err = assignment.CheckMemberCeiling(v5, vc.Current); err != nil {
+				return errors.Join(ErrH3, err)
+			}
+		}
 	} else {
 		raw, err := v5.Encode()
 		if err != nil {
@@ -58,6 +85,12 @@ func VerifyCandidateRules(c CandidateV6, vc assignment.VerifyContext, lctx assig
 		if _, _, err := assignment.Verify(raw, vc); err != nil {
 			return errors.Join(ErrH3, err)
 		}
+	}
+	if profile != 0 {
+		if err := assignment.VerifyLifecycle(v5, lctx); err != nil {
+			return errors.Join(ErrH3, err)
+		}
+		return nil
 	}
 	if err := errors.Join(assignment.CheckQuantized(c.Identities), assignment.CheckQuantized(auth.K)); err != nil {
 		return errors.Join(ErrH3, err)

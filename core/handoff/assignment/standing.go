@@ -51,7 +51,20 @@ type standingCandidateWire struct {
 
 func (s StandingCandidate) Encode() ([]byte, error) {
 	c := s.Candidate
-	if c.Version != CandidateVersion || c.Kind != KindPrimary || c.Authorization == nil ||
+	if c.Version == QualityStandingVersion {
+		base := s
+		base.Candidate.Version = CandidateVersion
+		base.Candidate.Quality = nil
+		raw, err := base.Encode()
+		if err != nil {
+			return nil, err
+		}
+		if err = c.AttachQuality(QualityStandingVersion, c.Quality); err != nil {
+			return nil, err
+		}
+		return WrapQualityCandidate(raw, QualityStandingVersion, c.Quality)
+	}
+	if c.Version != CandidateVersion || len(c.Quality) != 0 || c.Kind != KindPrimary || c.Authorization == nil ||
 		len(c.PoPs) != 0 || len(c.Changes) != 0 || len(c.SourceRef) != 0 || len(c.ReplacedAssignment) != 0 ||
 		len(s.SourceRef) != DigestLen || isZero(s.SourceRef) || len(s.References) == 0 || len(s.References) > B1MaxValidators ||
 		len(s.References) != len(c.Identities) || len(c.RootMembers) != len(c.Identities) || len(c.Bindings) != len(c.Identities) {
@@ -81,6 +94,20 @@ func (s StandingCandidate) Encode() ([]byte, error) {
 }
 
 func DecodeStandingCandidate(data []byte) (StandingCandidate, error) {
+	if base, q, err := UnwrapQualityCandidate(data, QualityStandingVersion, StandingCandidateVersion); err == nil {
+		s, err := decodeLegacyStandingCandidate(base)
+		if err != nil {
+			return StandingCandidate{}, err
+		}
+		if err = s.Candidate.AttachQuality(QualityStandingVersion, q); err != nil {
+			return StandingCandidate{}, err
+		}
+		return s, nil
+	}
+	return decodeLegacyStandingCandidate(data)
+}
+
+func decodeLegacyStandingCandidate(data []byte) (StandingCandidate, error) {
 	var envelope struct {
 		_      struct{} `cbor:",toarray"`
 		Domain string

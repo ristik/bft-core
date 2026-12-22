@@ -62,11 +62,12 @@ type Candidate struct {
 	ReplacedAssignment []byte
 	Changes            []Change // aggregator validator replacements, at most one per shard (kind 1 only)
 	SourceRef          []byte   // reserved: must be empty
+	Quality            []byte   `cbor:"-"` // exact extension, encoded by the governed envelope
 }
 
 // Lifecycle is the candidate's kind-defining part.
 func (c Candidate) Lifecycle() Lifecycle {
-	return Lifecycle{Kind: c.Kind, Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment}
+	return Lifecycle{Kind: c.Kind, Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment, Quality: c.Quality}
 }
 
 // PoPContext is the context every possession proof of this candidate signs.
@@ -94,7 +95,20 @@ func VerifyCandidatePoPs(c Candidate, succ *types.PartitionDescriptionRecord) er
 }
 
 func (c Candidate) Encode() ([]byte, error) {
-	if c.Version != CandidateVersion {
+	if c.Version == QualityRecoveryVersion {
+		base := c
+		base.Version = CandidateVersion
+		base.Quality = nil
+		raw, err := base.Encode()
+		if err != nil {
+			return nil, err
+		}
+		if err = c.AttachQuality(QualityRecoveryVersion, c.Quality); err != nil {
+			return nil, err
+		}
+		return WrapQualityCandidate(raw, QualityRecoveryVersion, c.Quality)
+	}
+	if c.Version != CandidateVersion || len(c.Quality) != 0 {
 		return nil, ErrCandidate
 	}
 	if err := c.Lifecycle().validShape(len(c.PoPs)); err != nil {
@@ -119,6 +133,20 @@ func (c Candidate) Digest() ([32]byte, error) {
 
 // DecodeCandidate accepts exactly one canonical encoding.
 func DecodeCandidate(data []byte) (Candidate, error) {
+	if base, q, err := UnwrapQualityCandidate(data, QualityRecoveryVersion, CandidateVersion); err == nil {
+		c, err := decodeLegacyCandidate(base)
+		if err != nil {
+			return Candidate{}, err
+		}
+		if err = c.AttachQuality(QualityRecoveryVersion, q); err != nil {
+			return Candidate{}, err
+		}
+		return c, nil
+	}
+	return decodeLegacyCandidate(data)
+}
+
+func decodeLegacyCandidate(data []byte) (Candidate, error) {
 	var c Candidate
 	if len(data) == 0 || len(data) > MaxCandidateBytes {
 		return c, ErrCandidate
@@ -167,7 +195,11 @@ func NewCandidateWith(r epochtrust.Rules, c PoPContext, root []epochtrust.RootMe
 	if err := epochtrust.ValidateCoupling(root, succ, bindings); err != nil {
 		return Candidate{}, err
 	}
-	if err := ValidateIdentities(lc.Identities, root, succ, bindings); err != nil {
+	if len(lc.Quality) != 0 {
+		if err := validateIdentityProjection(lc.Identities, root, succ, bindings); err != nil {
+			return Candidate{}, err
+		}
+	} else if err := ValidateIdentities(lc.Identities, root, succ, bindings); err != nil {
 		return Candidate{}, err
 	}
 	digest, err := IdentitiesDigest(lc.Identities)
@@ -192,6 +224,14 @@ func NewCandidateWith(r epochtrust.Rules, c PoPContext, root []epochtrust.RootMe
 		Attempt: c.Attempt, RootMembers: root, OldShardEpoch: current.Epoch,
 		OldActiveHash: old[:], Assignment: raw, PoPs: pops, Supersedes: supersedes, Bindings: bindings,
 		Identities: lc.Identities, Authorization: lc.Authorization, ReplacedAssignment: lc.ReplacedAssignment, Changes: changes}
+	if len(lc.Quality) != 0 {
+		if err := out.AttachQuality(QualityRecoveryVersion, lc.Quality); err != nil {
+			return Candidate{}, err
+		}
+	}
+	if err := out.checkQualityProfile(succ); err != nil {
+		return Candidate{}, err
+	}
 	if _, err := out.Encode(); err != nil {
 		return Candidate{}, err
 	}
@@ -343,6 +383,9 @@ func verifyCandidateBinding(c Candidate, v BindingContext, standing bool) (*type
 	}
 	succ, err := c.Successor()
 	if err != nil {
+		return nil, err
+	}
+	if err := c.checkQualityProfile(succ); err != nil {
 		return nil, err
 	}
 	if err := ValidateAssignmentWith(v.rules(), succ); err != nil {
@@ -527,6 +570,9 @@ func CheckMemberCeiling(c Candidate, current *types.PartitionDescriptionRecord) 
 
 // VerifyInstalledWith is VerifyInstalled under the rules r.
 func VerifyInstalledWith(r epochtrust.Rules, c Candidate, succ, current *types.PartitionDescriptionRecord, currentRoot []epochtrust.RootMember) error {
+	if err := c.checkQualityProfile(current); err != nil {
+		return err
+	}
 	if err := ValidateSuccessorWith(r, current, succ); err != nil {
 		return err
 	}

@@ -252,7 +252,7 @@ func qualitySeatMatches(s QualitySeat, i Identity) bool {
 }
 
 func (r QualityResult) verifyRoster(seats []QualitySeat, ids []Identity) error {
-	if len(seats) != len(ids) || len(seats) < int(r.Policy.MinSeats) || len(seats) > int(r.Policy.MaxSeats) {
+	if len(seats) != len(ids) || len(seats) < continuity.MinGovernedSeats || len(seats) > continuity.MaxGovernedSeats {
 		return fmt.Errorf("%w: seat count", ErrQualityResult)
 	}
 	pos := r.Authority == uint8(continuity.ServicePoS) || r.Authority == uint8(continuity.Native)
@@ -316,9 +316,12 @@ func VerifyQualityResult(raw []byte, primary, incumbent []Identity) (QualityResu
 		return r, err
 	}
 	for i, s := range r.Recovery {
-		if incumbent[i].Principal != nil && incumbent[i].Principal.Cmp(s.Principal) != 0 {
+		if incumbent[i].Principal == nil || incumbent[i].Principal.Cmp(s.Principal) != 0 {
 			return r, fmt.Errorf("%w: incumbent principal", ErrQualityResult)
 		}
+	}
+	if !continuity.TowardRange(len(incumbent), len(primary), int(r.Policy.MinSeats), int(r.Policy.MaxSeats)) {
+		return r, fmt.Errorf("%w: governed size range", ErrQualityResult)
 	}
 	c := r.Classes
 	d := continuity.Decision{Authority: continuity.Authority(r.Authority), Mode: continuity.Mode(r.Mode), Classes: continuity.Classes{Healthy: c.Healthy, Poor: c.Poor, Unmeasured: c.Unmeasured, Silent: c.Silent, PoorVotes: c.PoorVotes, PoorRoot: c.PoorRoot, PoorEVM: c.PoorEvm}, Reasons: make([]continuity.Departure, len(r.Departures))}

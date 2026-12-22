@@ -59,6 +59,20 @@ var ErrCandidateV6 = errors.New("evmassign: not a canonical candidate v6")
 // DecodeCandidateV6View reads a canonical candidate v6 and returns its evmassign view (the same fields, Version 5, no Changes) with its
 // source reference and registry changes.
 func DecodeCandidateV6View(data []byte) (Candidate, []byte, []RegistryChangeView, error) {
+	if base, q, err := UnwrapQualityCandidate(data, QualityCandidateVersion, candidateV6Version); err == nil {
+		c, ref, changes, err := decodeLegacyV6View(base)
+		if err != nil {
+			return Candidate{}, nil, nil, err
+		}
+		if err = c.AttachQuality(QualityCandidateVersion, q); err != nil {
+			return Candidate{}, nil, nil, err
+		}
+		return c, ref, changes, nil
+	}
+	return decodeLegacyV6View(data)
+}
+
+func decodeLegacyV6View(data []byte) (Candidate, []byte, []RegistryChangeView, error) {
 	var w struct {
 		_      struct{} `cbor:",toarray"`
 		Domain string
