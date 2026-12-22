@@ -275,3 +275,59 @@ func TestGovernedPoAUsesUnitWeightsAndNoStake(t *testing.T) {
 	_, err = VerifyRegistryOutput(w.admission())
 	require.NoError(t, err)
 }
+
+func TestGovernedGenesisAndFullWidthPrincipal(t *testing.T) {
+	w, q := governedWorld(t)
+	unit := new(big.Int).Lsh(big.NewInt(1), 100)
+	q.Policy.BondUnit, q.Policy.MinBond = unit, unit
+	for i := range w.k {
+		w.k[i].Principal = new(big.Int).Set(unit)
+		q.Recovery[i].Principal = new(big.Int).Set(unit)
+	}
+	for i := range q.Primary {
+		q.Primary[i].Principal = new(big.Int).Set(unit)
+	}
+	// The full bid does not fit u64. Its quotient fits, but the four-seat cap
+	// leaves precisely one backing unit and one effective vote for every seat.
+	q.Primary[3].Principal = new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 150), big.NewInt(123))
+	var err error
+	q.PolicyDigest, err = q.Policy.Digest()
+	require.NoError(t, err)
+	snapshot, err := assignment.EncodeQualityGenesisPrincipals(w.current.Epoch, w.k)
+	require.NoError(t, err)
+	w.current.PartitionParams[assignment.QualityGenesisPrincipalsParam] = snapshot
+	legacy := append([]assignment.Identity(nil), w.k...)
+	for i := range legacy {
+		legacy[i].Principal = nil
+	}
+	restored, err := assignment.BindQualityIncumbent(w.current, w.current.Epoch, legacy)
+	require.NoError(t, err)
+	for i := range restored {
+		require.Equal(t, w.k[i].Principal, restored[i].Principal)
+	}
+	_, err = assignment.BindQualityIncumbent(w.current, w.current.Epoch+1, legacy)
+	require.Error(t, err)
+	invalid := append([]assignment.Identity(nil), legacy...)
+	invalid[0].Weight++
+	_, err = assignment.BindQualityIncumbent(w.current, w.current.Epoch, invalid)
+	require.Error(t, err)
+	w.succ, err = epochtrust.NewSuccessor(w.current, w.succ.Validators)
+	require.NoError(t, err)
+	kd, err := assignment.IdentitiesDigest(w.k)
+	require.NoError(t, err)
+	w.baseHash, err = assignment.AssignmentHash(w.current, kd)
+	require.NoError(t, err)
+	w.build()
+	w.cand.RegistryChanges[0].Payload, err = rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(7), uint64(7))
+	require.NoError(t, err)
+	q.BaseChanges, err = vrschema.ChangesDigestOf(w.cand.RegistryChanges)
+	require.NoError(t, err)
+	publishQuality(t, w, q)
+	a := w.admission()
+	a.Lifecycle.Incumbent = restored
+	_, err = VerifyRegistryOutput(a)
+	require.NoError(t, err)
+	result, err := assignment.DecodeQualityResult(w.cand.Quality)
+	require.NoError(t, err)
+	require.Equal(t, q.Primary[3].Principal, result.Primary[3].Principal)
+}

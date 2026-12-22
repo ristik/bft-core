@@ -2,12 +2,16 @@ package assignment
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/unicitynetwork/bft-core/core/continuity"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -165,4 +169,64 @@ func (c Candidate) checkQualityProfile(p *types.PartitionDescriptionRecord) erro
 		}
 	}
 	return nil
+}
+
+// QualityGenesisPrincipalsParam carries the original full principal snapshot
+// in the immutable genesis EVM configuration. The generation composer must
+// verify it against the genesis allocation. It is abi.encode(shardEpoch,
+// assignmentDigest, uint256[] principals), as canonical lowercase 0x hex.
+// This keeps the original ten-word member and persisted identity encodings
+// intact; later acknowledged rosters obtain principal from retained candidates.
+const QualityGenesisPrincipalsParam = "validator_quality_genesis_principals"
+
+func EncodeQualityGenesisPrincipals(epoch uint64, ids []Identity) (string, error) {
+	if len(ids) < continuity.MinGovernedSeats || len(ids) > continuity.MaxGovernedSeats {
+		return "", ErrQualityResult
+	}
+	b := vrword.Encode(vrword.U64(epoch), AcknowledgedQualityDigest(ids), vrword.U64(96), vrword.U64(uint64(len(ids))))
+	for _, id := range ids {
+		if !uintFits(id.Principal, 256) {
+			return "", ErrQualityResult
+		}
+		var principal vrword.Word
+		id.Principal.FillBytes(principal[:])
+		b = append(b, principal[:]...)
+	}
+	return "0x" + hex.EncodeToString(b), nil
+}
+
+// BindQualityIncumbent restores the authenticated genesis stake snapshot only
+// when the acknowledged epoch and assignment match the genesis pin. A later
+// incumbent must have the complete principal snapshot in its committed
+// candidate; it cannot substitute the genesis values or a live custody read.
+func BindQualityIncumbent(installed *types.PartitionDescriptionRecord, epoch uint64, ids []Identity) ([]Identity, error) {
+	profile, err := QualityProfile(installed)
+	if err != nil || profile == 0 {
+		return ids, err
+	}
+	missing := false
+	for _, id := range ids {
+		missing = missing || id.Principal == nil
+	}
+	if !missing {
+		return ids, nil
+	}
+	text := installed.PartitionParams[QualityGenesisPrincipalsParam]
+	if len(ids) < continuity.MinGovernedSeats || len(ids) > continuity.MaxGovernedSeats || len(text) != 2+64*(4+len(ids)) || !strings.HasPrefix(text, "0x") {
+		return nil, fmt.Errorf("%w: missing genesis principal snapshot", ErrQualityResult)
+	}
+	b, err := hex.DecodeString(text[2:])
+	if err != nil || "0x"+hex.EncodeToString(b) != text || vrword.At(b, 0) != vrword.U64(epoch) || vrword.At(b, 1) != AcknowledgedQualityDigest(ids) || vrword.At(b, 2) != vrword.U64(96) || vrword.At(b, 3) != vrword.U64(uint64(len(ids))) {
+		return nil, fmt.Errorf("%w: genesis principal snapshot scope", ErrQualityResult)
+	}
+	out := slices.Clone(ids)
+	for i := range out {
+		word := vrword.At(b, i+4)
+		p := new(big.Int).SetBytes(word[:])
+		if out[i].Principal != nil && out[i].Principal.Cmp(p) != 0 {
+			return nil, ErrQualityResult
+		}
+		out[i].Principal = p
+	}
+	return out, nil
 }
