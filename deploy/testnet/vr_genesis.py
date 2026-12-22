@@ -159,6 +159,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     'c810e615ba0ca62d3ba42b4656ac69c93471af6b',  # ureth#141 on #139: test-only measured pins and the contracts #126 fixtures, the execution sources are c05f8082f's
     '0ec4f30eca74258ac50e0ede7b6c902f997097c0',  # ureth #143 changes tx-gossip test teardown only
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda',  # ureth #133 checks RPC log history without changing the execution rules
+    '3c723d351691b15225f825acd236c09c30754bbc',
 })
 
 
@@ -291,7 +292,7 @@ def pos_sample_deployment(contracts, work):
     custody, election and PosElectionAdapter are the same: the standing consent changes the VR core and adds its facet only (its genesis
     needs signed proofs, so no sample of it exists; `ubft vr-genesis verify` holds the real generation's module to the measurement)."""
     sample = json.loads((contracts / 'test/vr/fixtures/vr-genesis-input.json').read_text())
-    sample['limits'].update(nMax=5, vMax=8, lMax=1, rMax=4)
+    sample['limits'].update(nMax=16, vMax=20, lMax=1, rMax=4)
     sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
                      'assignmentId': '0x' + '22' * 32, 'rewardFunding': str(POS_REWARD_FUNDING), 'rewardRate': str(POS_REWARD_RATE),
                      'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1],
@@ -408,6 +409,12 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
             raise VRGenesisError('the VR plan disagrees with the authority ceremony UTB genesis')
     contracts = a.pos_contracts.resolve()
     run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', home / 'vr-contracts', cwd=contracts, env=pos_genesis_env())
+    if quality_args and a.offline_validation:
+        repeat = home / 'repeat-contracts'
+        run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', repeat, cwd=contracts, env=pos_genesis_env())
+        for name in ('alloc.json', 'deployment.json'):
+            if (repeat / name).read_bytes() != (home / 'vr-contracts' / name).read_bytes():
+                raise VRGenesisError(f'non-reproducible governed deployment: {name}')
     shutil.copy2(home / 'vr-contracts/deployment.json', network / 'deployment.json')
     contracts_alloc = json.loads((home / 'vr-contracts/alloc.json').read_text())
     if bridge:
@@ -415,7 +422,14 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
         import bridge_receipts
         key = next(k for k in contracts_alloc if k.lower().removeprefix('0x') == VR.removeprefix('0x'))
         contracts_alloc[key] = bridge_receipts.patch_vr(contracts_alloc[key], bridge['pins'])
-    identity = finalize(merge_alloc(funded, contracts_alloc))
+    combined = merge_alloc(funded, contracts_alloc)
+    identity = finalize(combined)
+    if quality_args and a.offline_validation:
+        finalize(combined, 'repeat-')
+        for name in ('genesis.json', 'full-shard-conf.json', 'b1-identities.json'):
+            if (home / ('repeat-' + name)).read_bytes() != (home / name).read_bytes():
+                raise VRGenesisError(f'non-reproducible governed genesis: {name}')
+        print('reproduced governed allocation, deployment, genesis, shard configuration and identities')
     full = home / 'full-shard-conf.json'
     if full.read_bytes() != reconciled.read_bytes():
         raise VRGenesisError('the contracts allocation changed the full shard configuration')

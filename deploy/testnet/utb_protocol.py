@@ -10,9 +10,8 @@ AUTHORITY_FLAG = '--lineage-protocol-config-id'
 FINAL_HANDOFF = '--final-handoff-endorsement'
 SUCCESSOR_DERIVATION = '--successor-derivation'
 GOVERNED_GENESIS = '--governed-genesis'
-# Match the ubft release in pins.json for archive reads and its
-# non-startable offline ceremony. Move this to v2 with the new binary pin.
-CODEC4_ORDER = 'root-reputation-v1'
+# Fresh codec-4 networks use the order authenticated by the pinned binary.
+CODEC4_ORDER = 'root-reputation-v2'
 # protocolConfigId binds network, root genesis and the complete tuple.
 ARCHIVED_UTB = {
     '0x59b774cd32b26a797af6afe109a4ad089d0b8313669dfd923eb32d4eb105088e': '0x41af5cb5ff74d81617d72cb6e6dfa58575a56efa8cdf976cb015f55fd8b09256',

@@ -2,7 +2,7 @@
   "format": "UNICITY_XREPO_FIXTURES/v1",
   "contracts": {
     "repo": "https://github.com/ristik/unicity-pos-contracts",
-    "commit": "fc7d666c524452e951eb23d30539c7a37492b464"
+    "commit": "bdbb0dcd148ea1c1583878434313e7b5a3b2716e"
   },
   "fixtures": [
     {"producer": "contracts", "contracts": "test/p85/fixtures/publication.json", "bftCore": ["evm/assignment/testdata/publication.json", "evm/pos/state/testdata/publication.json"],
@@ -37,6 +37,8 @@
      "pair": "registry import calls, companions, rootRecordsHash -> RootRecordsImport.t.sol"},
     {"producer": "bft-core", "contracts": "test/p85/fixtures/continuity-vectors.json", "bftCore": ["core/continuity/testdata/continuity-vectors.json"],
      "pair": "continuity checks -> Continuity.sol port"},
+    {"producer": "contracts", "contracts": "test/p85/fixtures/registry-feasibility.json", "bftCore": ["core/continuity/testdata/registry-feasibility.json"],
+     "pair": "overdue removal and deferred voluntary exit -> governed continuity of proposed committees"},
     {"producer": "bft-core", "contracts": "test/p85/fixtures/selection-vectors.json", "bftCore": ["core/continuity/testdata/selection-vectors.json"],
      "pair": "committee selection -> Selection.sol port"},
     {"producer": "bft-core", "contracts": "test/vr/fixtures/encoding.json", "bftCore": ["testvectors/validator-registry/encoding.json"],

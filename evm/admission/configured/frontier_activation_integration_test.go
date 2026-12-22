@@ -119,15 +119,16 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 		PartitionParams: map[string]string{registrygenesis.ChainIDParam: "1337"}}
 	var ids []assignment.Identity
 	if governed {
-		// Exact unequal principals and capped weights from the real
-		// private regen13 generation, with fresh test-only keys.
+		// Three capped bids and two minimum bonds. The heavy trio
+		// alone can certify, the mixed trio below cannot.
+		unit := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
 		var principals []*big.Int
-		for _, units := range []int64{20000, 20000, 20000, 10001, 9999} {
-			principals = append(principals, big.NewInt(units))
+		for _, units := range []int64{20000, 20000, 20000, 1, 1} {
+			principals = append(principals, new(big.Int).Mul(big.NewInt(units), unit))
 		}
-		raw, votes, err := assignment.QualityGenesisVotes(principals, big.NewInt(1))
+		raw, votes, err := assignment.QualityGenesisVotes(principals, unit)
 		require.NoError(t, err)
-		require.Equal(t, []uint64{9999, 9999, 9999, 5000, 4999}, votes)
+		require.Equal(t, []uint64{2, 2, 2, 1, 1}, votes)
 		for i, root := range rootInfos {
 			evm := shardInfos[i]
 			root.Stake, evm.Stake = votes[i], votes[i]
@@ -143,7 +144,7 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 		pdr.PartitionTypeID = epochtrust.EVMPartitionTypeID
 		pdr.PartitionParams[epochtrust.CouplingParam] = "true"
 		pdr.PartitionParams[assignment.QualityProfileParam] = "1"
-		pdr.PartitionParams[assignment.QualityGenesisBondUnitParam] = "1"
+		pdr.PartitionParams[assignment.QualityGenesisBondUnitParam] = unit.String()
 		pdr.PartitionParams[assignment.QualityGenesisPrincipalsParam] = pin
 		require.NoError(t, assignment.ValidateQualityGenesisWeights(pdr, ids))
 	}
@@ -271,8 +272,8 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 	}
 	if governed {
 		// One heavy and two light peers are three authors, but their
-		// signed weight (19998) is less than the required 26665.
-		require.EqualValues(t, 26665, trust.QuorumThreshold)
+		// signed weight (4) is less than the required 6.
+		require.EqualValues(t, 6, trust.QuorumThreshold)
 		opener.mu.Lock()
 		opener.blocked = map[peer.ID]bool{roots[0].PeerConf.ID: true, roots[1].PeerConf.ID: true}
 		opener.mu.Unlock()

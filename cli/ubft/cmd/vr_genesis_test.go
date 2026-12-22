@@ -156,6 +156,55 @@ func TestTheRootsVRDeploymentIsTheGenesisPDRs(t *testing.T) {
 	require.ErrorIs(t, err, ErrVRGenesis, "a deployment the genesis PDR does not pin")
 }
 
+func TestVRRootDeploymentRequiresReviewedProfile(t *testing.T) {
+	defer b1state.AcceptLegacyVRBuildsForTests(false)()
+	conf, err := readShardConf(vrTestdata(t, "full-shard-conf.json"))
+	require.NoError(t, err)
+	var deployment vrRootDeployment
+	require.NoError(t, vrStrictJSON(vrTestdata(t, "vr-deployment.json"), &deployment))
+
+	for _, tc := range []struct {
+		name     string
+		hash     [32]byte
+		cadence  uint64
+		standing bool
+		wantErr  string
+	}{
+		{"unknown core", [32]byte{1}, 1200, true, "not a reviewed build"},
+		{"legacy core", b1state.VRBuildPoALegacy.RegistryCodeHash, 0, false, "not a reviewed build"},
+		{"PoA", b1state.VRBuildPoA.RegistryCodeHash, 0, false, ""},
+		{"PoS", b1state.VRBuildPos16.RegistryCodeHash, 1200, false, ""},
+		{"standing PoS", b1state.VRBuildPos16Standing.RegistryCodeHash, 1200, true, ""},
+		{"PoA with PoS cadence", b1state.VRBuildPoA.RegistryCodeHash, 1200, false, "profile"},
+		{"PoS without cadence", b1state.VRBuildPos16.RegistryCodeHash, 0, false, "profile"},
+		{"plain with standing", b1state.VRBuildPos16.RegistryCodeHash, 1200, true, "profile"},
+		{"standing as plain", b1state.VRBuildPos16Standing.RegistryCodeHash, 1200, false, "profile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Both inputs agree even in the refusal cases.
+			d := deployment
+			d.RegistryCodeHash = lowerHex(tc.hash[:])
+			d.GenesisCadenceSeconds, d.StandingConsent = tc.cadence, tc.standing
+			conf.PartitionParams["validator_registry_code_hash"] = d.RegistryCodeHash
+			path := filepath.Join(t.TempDir(), "vr-deployment.json")
+			raw, err := json.Marshal(d)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, raw, 0600))
+			dep, pins, err := loadVRRootDeployment(path, d.RootNetwork, []*types.PartitionDescriptionRecord{conf})
+			if tc.wantErr != "" {
+				require.ErrorIs(t, err, ErrVRGenesis)
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Zero(t, dep)
+				require.Zero(t, pins)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.hash, pins.RegistryCode)
+			require.Equal(t, tc.hash, dep.RegistryCode)
+		})
+	}
+}
+
 func TestTheComposerInertScanSkipsPushData(t *testing.T) {
 	require.True(t, inertCode([]byte{0x60, 0x55, 0x60, 0xf4}))
 	for _, op := range []byte{0xf0, 0xf1, 0xf2, 0xf4, 0xf5, 0xff, 0x55} {
@@ -597,13 +646,14 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	slices.SortFunc(nodes, func(a, b *testutils.TestNode) int {
 		return strings.Compare(a.PeerConf.ID.String(), b.PeerConf.ID.String())
 	})
-	units := []string{"20000", "20000", "20000", "10001", "9999"}
+	units := []string{"20000", "20000", "20000", "1", "1"}
+	unit := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
 	var principalText []string
 	for _, text := range units {
 		u, _ := new(big.Int).SetString(text, 10)
-		principalText = append(principalText, u.Mul(u, big.NewInt(100)).String())
+		principalText = append(principalText, u.Mul(u, unit).String())
 	}
-	votes := []uint64{9999, 9999, 9999, 5000, 4999}
+	votes := []uint64{2, 2, 2, 1, 1}
 	var bindings []epochtrust.Binding
 	var rootInfo, shardInfo []*types.NodeInfo
 	for i, n := range nodes {
@@ -615,7 +665,7 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	}
 	v.full.Validators = shardInfo
 	v.full.PartitionParams[qualityProfileParam] = "1"
-	v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = "100"
+	v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = unit.String()
 	tb, err := quorumweight.NewTrustBase(v.full.NetworkID, rootInfo, types.WithEpochStart(1))
 	require.NoError(t, err)
 	for _, n := range nodes {
@@ -625,7 +675,7 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	require.NoError(t, err)
 	word, err := vrHex("network", v.input.Network, 32)
 	require.NoError(t, err)
-	pos := &vrInputPos{BondUnit: "100", Treasury: v.input.Fees.FeeCollector, RootNetwork: uint64(tb.NetworkID), RootGenesis: lowerHex(rootID), AssignmentID: "0x" + strings.Repeat("11", 32), RewardFunding: "0", RewardRate: "0", CadenceRounds: 600, CadenceSeconds: 1200}
+	pos := &vrInputPos{BondUnit: unit.String(), Treasury: v.input.Fees.FeeCollector, RootNetwork: uint64(tb.NetworkID), RootGenesis: lowerHex(rootID), AssignmentID: "0x" + strings.Repeat("11", 32), RewardFunding: "0", RewardRate: "0", CadenceRounds: 600, CadenceSeconds: 1200}
 	plan := vrPlanInput{tb: tb, conf: v.full, bindings: bindings, profile: v.profile, network: [32]byte(word), governorSigners: v.input.GovernorSigners, limits: vrInputLimits{NMin: 4, NTarget: 5, NMax: 5}, fees: v.input.Fees, pos: pos, principals: principalText, authorQualityPin: true}
 	input, ids, err := vrPlan(plan)
 	require.NoError(t, err)
@@ -657,7 +707,7 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	require.ErrorContains(t, err, "clock pairs must agree")
 	plan.pos.EmergencyRounds, plan.pos.EmergencySeconds = 600, 1200
 	plan.principals = slices.Clone(principalText)
-	plan.principals[0] = "2000001" // same raw units and votes, a different principal pin
+	plan.principals[0] = new(big.Int).Add(bonds[0], big.NewInt(1)).String() // same raw units and votes, a different principal pin
 	_, _, err = vrPlan(plan)
 	require.Error(t, err)
 	require.Equal(t, pin, v.full.PartitionParams[assignment.QualityGenesisPrincipalsParam])
