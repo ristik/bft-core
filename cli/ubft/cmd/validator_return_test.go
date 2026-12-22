@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/stretchr/testify/require"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 )
@@ -19,14 +20,21 @@ import (
 // 1000 and UC time 2000, and the clock is before both.
 func removedNetwork(t *testing.T) (*vrfake.Chain, string, uint64) {
 	t.Helper()
-	chain, home, _ := standingNetwork(t)
-	chain.With(func(c *vrfake.Chain) { c.Pos.Quality = map[uint64]*vrfake.Quality{} })
-	out, err := runValidator(t, home, "apply")
-	require.NoError(t, err, out)
+	chain, home := appliedNetwork(t)
 	id := readConfig(t, home).ID
 	setClock(chain, 900, 1900)
 	chain.RemoveForPoorService(id, 1000, 2000)
 	return chain, home, id
+}
+
+// appliedNetwork is the applicant (identity 5) of a governed registry.
+func appliedNetwork(t *testing.T) (*vrfake.Chain, string) {
+	t.Helper()
+	chain, home, _ := standingNetwork(t)
+	chain.With(func(c *vrfake.Chain) { c.Pos.Quality = map[uint64]*vrfake.Quality{} })
+	out, err := runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	return chain, home
 }
 
 func setClock(chain *vrfake.Chain, progress, ucTime uint64) {
@@ -68,7 +76,7 @@ func TestApplyReturnsAValidatorRemovedForPoorService(t *testing.T) {
 	out, err = runValidator(t, home, "apply")
 	require.NoError(t, err, out)
 	require.Contains(t, out, "was removed for poor service (1 so far)")
-	require.Contains(t, out, "identity 5 is an applicant again")
+	require.Contains(t, out, "identity 5 is an eligible applicant")
 	require.Equal(t, [][]byte{offerSelector(), admitSelector()}, sentAfter(chain, sent), "no new identity, custody or bond")
 	chain.With(func(c *vrfake.Chain) {
 		st := c.StandingStates[id]
@@ -131,128 +139,124 @@ func TestAnInterruptedReturnIsFinishedByTheNextRun(t *testing.T) {
 	}
 }
 
-// A transaction still pending when the run was interrupted is waited for, whether this home's journal has it or only the node, and is not
-// sent again.
+// A transaction still pending when the run was interrupted is waited for, also when only the node knows it, and is not sent again.
 func TestAResumedReturnWaitsForItsPendingTransaction(t *testing.T) {
-	for name, tc := range map[string]struct {
-		lose    bool
-		waiting string
-	}{
-		"in the journal":   {false, "waiting for transaction 0x"},
-		"only at the node": {true, "waiting for 1 transaction(s) of 0x"},
-	} {
+	for name, lose := range map[string]bool{"in the journal": false, "only at the node": true} {
 		t.Run(name, func(t *testing.T) {
-			chain, home, id := removedNetwork(t)
+			chain, home, _ := removedNetwork(t)
 			setClock(chain, 1000, 2000)
 			start := chain.Sends()
 			chain.With(func(c *vrfake.Chain) {
-				c.AfterSend = func(c *vrfake.Chain, data []byte) {
-					if bytes.Equal(selector(data), offerSelector()) {
-						c.HoldPolls = 1000 // the delegation stays pending
-					}
-				}
+				c.AfterSend = func(c *vrfake.Chain, _ []byte) { c.HoldPolls = 1000 } // the delegation stays pending
 			})
 			out, err := runValidator(t, home, "apply", "--wait", "1s")
 			require.ErrorContains(t, err, "was not mined within 1s", out)
-			require.Equal(t, [][]byte{offerSelector()}, sentAfter(chain, start))
-			if tc.lose {
+			if lose {
 				require.NoError(t, os.RemoveAll(filepath.Join(home, "vr-transactions")))
 			}
-			out, err = runValidator(t, home, "apply", "--wait", "1s")
-			require.ErrorContains(t, err, "mined within 1s", out)
-			require.Contains(t, out, tc.waiting)
+			_, err = runValidator(t, home, "apply", "--wait", "1s")
+			require.ErrorContains(t, err, "`ubft validator tx resolve` handles a transaction that was dropped or replaced")
 			chain.With(func(c *vrfake.Chain) { c.AfterSend, c.HoldPolls = nil, 3 })
 			out, err = runValidator(t, home, "apply")
 			require.NoError(t, err, out)
-			require.Contains(t, out, tc.waiting)
-			require.Contains(t, out, "is an applicant again")
+			require.Contains(t, out, "waiting for 1 transaction(s) of 0x")
+			require.Contains(t, out, "is an eligible applicant")
 			require.Equal(t, [][]byte{offerSelector(), admitSelector()}, sentAfter(chain, start), "nothing is sent twice")
-			chain.With(func(c *vrfake.Chain) { require.True(t, c.Pos.Quality[id].Applied) })
 		})
 	}
 }
 
-// When the chain accepted the offer and the delegation and still does not list the identity, apply fails, says what is missing and never
-// sends the same transactions again. Only a new reason (another removal, or a lost place among the applicants) lets it apply again.
-func TestAnAcceptedReturnWithoutEffectIsAnError(t *testing.T) {
-	refused := func(t *testing.T, chain *vrfake.Chain, home, missing string, sends int) {
-		t.Helper()
-		sent := chain.Sends()
-		out, err := runValidator(t, home, "apply")
-		require.ErrorIs(t, err, errNotApplicant, out)
-		require.ErrorContains(t, err, missing)
-		require.NotContains(t, out, "applied: ")
-		require.NotContains(t, out, "nothing to do")
-		require.Equal(t, sent+sends, chain.Sends(), out)
-	}
-	const byRegistry = "the registry itself does not list it"
-	t.Run("removed", func(t *testing.T) {
-		chain, home, id := removedNetwork(t)
-		setClock(chain, 1000, 2000)
-		chain.With(func(c *vrfake.Chain) { c.Pos.Quality[id].Unlisted = true })
-		refused(t, chain, home, byRegistry, 2)
-		refused(t, chain, home, byRegistry, 0)
-		q := &vrclient.QualityOfferStatus{ID: id, Principal: "5"}
-		v, _ := loadHome(t, home)
-		ch, err := v.dial(t.Context())
-		require.NoError(t, err)
-		defer ch.close()
-		custody, _, err := ch.posAddrs(t.Context())
-		require.NoError(t, err)
-		require.ErrorContains(t, ch.notApplicant(t.Context(), custody, q), "its stake of 5 base units is below the minimum bond of 1000000000000000000")
-
-		// fixed, and removed once more: a new offer needs the delegation again
-		chain.With(func(c *vrfake.Chain) { c.Pos.Quality[id].Unlisted = false })
-		chain.RemoveForPoorService(id, 1000, 2000)
-		sent := chain.Sends()
-		out, err := runValidator(t, home, "apply")
-		require.NoError(t, err, out)
-		require.Equal(t, [][]byte{offerSelector(), admitSelector()}, sentAfter(chain, sent))
-		// a higher bid took its place among the applicants: the delegation alone applies again
-		chain.Displace(id)
-		sent = chain.Sends()
-		out, err = runValidator(t, home, "apply")
-		require.NoError(t, err, out)
-		require.Equal(t, [][]byte{admitSelector()}, sentAfter(chain, sent))
-	})
-	t.Run("interrupted after the delegation", func(t *testing.T) {
-		chain, home, id := removedNetwork(t)
-		setClock(chain, 1000, 2000)
-		chain.With(func(c *vrfake.Chain) {
-			c.Pos.Quality[id].Unlisted = true
-			c.AfterSend = func(c *vrfake.Chain, data []byte) { c.HideReceipts = bytes.Equal(selector(data), admitSelector()) }
+// When the registry does not list the identity, apply fails and says what is missing. It admits the delegation at most once per run, and only
+// when exit, consent and stake are in order.
+func TestApplyFailsWhenTheRegistryDoesNotListTheIdentity(t *testing.T) {
+	unlisted := func(c *vrfake.Chain) { c.Pos.Quality[5] = &vrfake.Quality{Unlisted: true} }
+	for name, tc := range map[string]struct {
+		change func(c *vrfake.Chain)
+		want   string
+		sent   [][]byte
+	}{
+		"by the registry": {unlisted, "the registry does not list it", [][]byte{admitSelector()}},
+		"stake":           {func(c *vrfake.Chain) { unlisted(c); c.MinBond = big.NewInt(2e18) }, "below the minimum bond of 2000000000000000000", nil},
+		"exit":            {func(c *vrfake.Chain) { unlisted(c); c.Pos.Positions[5].RetirementRequested = true }, "it requested its exit", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chain, home := appliedNetwork(t)
+			chain.With(tc.change)
+			for range 2 {
+				sent := chain.Sends()
+				out, err := runValidator(t, home, "apply")
+				require.ErrorIs(t, err, errNotListed, out)
+				require.ErrorContains(t, err, tc.want)
+				require.NotContains(t, out, "applied: ")
+				require.NotContains(t, out, "nothing to do")
+				require.Equal(t, tc.sent, sentAfter(chain, sent), out)
+			}
 		})
-		out, err := runValidator(t, home, "apply", "--wait", "1s")
-		require.ErrorContains(t, err, "was not mined within 1s", out)
-		chain.With(func(c *vrfake.Chain) { c.AfterSend, c.HideReceipts = nil, false })
-		refused(t, chain, home, byRegistry, 0)
-		refused(t, chain, home, byRegistry, 0)
-	})
-	t.Run("logs unreadable", func(t *testing.T) {
+	}
+	t.Run("after a removal", func(t *testing.T) {
 		chain, home, id := removedNetwork(t)
 		setClock(chain, 1000, 2000)
 		chain.With(func(c *vrfake.Chain) { c.Pos.Quality[id].Unlisted = true })
-		refused(t, chain, home, byRegistry, 2)
-		chain.With(func(c *vrfake.Chain) { c.NoLogs = true })
 		sent := chain.Sends()
 		_, err := runValidator(t, home, "apply")
-		require.ErrorContains(t, err, "could not be read. Nothing was sent")
-		require.Equal(t, sent, chain.Sends())
+		require.ErrorIs(t, err, errNotListed)
+		require.Equal(t, [][]byte{offerSelector(), admitSelector()}, sentAfter(chain, sent))
 	})
-	t.Run("paused", func(t *testing.T) {
-		chain, home, _ := standingNetwork(t)
-		chain.With(func(c *vrfake.Chain) { c.Pos.Quality = map[uint64]*vrfake.Quality{} })
-		out, err := runValidator(t, home, "apply")
-		require.NoError(t, err, out)
-		id := readConfig(t, home).ID
-		chain.With(func(c *vrfake.Chain) { c.Pos.Quality[id] = &vrfake.Quality{Unlisted: true} })
-		chain.PauseStanding(id)
-		sent := chain.Sends()
-		_, err = runValidator(t, home, "apply", "--resume-paused")
-		require.ErrorIs(t, err, errNotApplicant)
-		require.Equal(t, [][]byte{offerSelector()}, sentAfter(chain, sent))
-		refused(t, chain, home, byRegistry, 0)
+}
+
+// A lost place among the applicants needs the delegation again, whether or not the identity was ever removed.
+func TestADisplacedApplicantAppliesAgain(t *testing.T) {
+	for name, before := range map[string]func(t *testing.T, chain *vrfake.Chain, home string){
+		"never removed": func(*testing.T, *vrfake.Chain, string) {},
+		"paused and resumed": func(t *testing.T, chain *vrfake.Chain, home string) {
+			chain.PauseStanding(5)
+			out, err := runValidator(t, home, "apply", "--resume-paused")
+			require.NoError(t, err, out)
+		},
+		"removed and returned": func(t *testing.T, chain *vrfake.Chain, home string) {
+			chain.RemoveForPoorService(5, 1000, 2000)
+			out, err := runValidator(t, home, "apply")
+			require.NoError(t, err, out)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chain, home := appliedNetwork(t)
+			before(t, chain, home)
+			chain.Displace(5)
+			for _, want := range [][][]byte{{admitSelector()}, nil} {
+				sent := chain.Sends()
+				out, err := runValidator(t, home, "apply")
+				require.NoError(t, err, out)
+				require.Equal(t, want, sentAfter(chain, sent), out)
+			}
+		})
+	}
+}
+
+// An admission that lands after the state was read is not taken for a fault of the registry, and is not repeated.
+func TestAnAdmissionDuringApplyIsNotARegistryFault(t *testing.T) {
+	chain, home := appliedNetwork(t)
+	chain.Displace(5)
+	offer := vrword.Keccak([]byte("qualityOffer(uint64)"))
+	chain.With(func(c *vrfake.Chain) {
+		c.AfterCall = func(c *vrfake.Chain, _ common.Address, data []byte, _ common.Hash) {
+			if bytes.Equal(selector(data), offer[:4]) {
+				c.AfterCall = nil
+				c.MoveHeadLocked(func(c *vrfake.Chain) {
+					c.Pos.Quality[5].Applied = true
+					c.Pos.Delegations[[2]uint64{5, 1}].NextNonce++
+				})
+			}
+		}
 	})
+	sent := chain.Sends()
+	_, err := runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "DelegationNonceMismatch")
+	require.NotErrorIs(t, err, errNotListed)
+	out, err := runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "nothing to do")
+	require.Equal(t, sent, chain.Sends())
 }
 
 // A pause by the owner or a duty key is undone only with --resume-paused, also when the network then removed the silent validator, and
@@ -345,7 +349,7 @@ func TestAMissingFirstOfferLogIsUnknown(t *testing.T) {
 	chain.With(func(c *vrfake.Chain) { c.PrunedGenesis = false })
 	out, err = runValidator(t, home, "apply")
 	require.NoError(t, err, out)
-	require.Contains(t, out, "is an applicant again")
+	require.Contains(t, out, "is an eligible applicant")
 }
 
 // The search reads the log window by window, and also finds the pause of the offered binding when a newer offer was staged.

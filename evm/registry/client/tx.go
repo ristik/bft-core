@@ -2,10 +2,12 @@ package vrclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"strings"
 	"time"
@@ -242,61 +244,34 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	return s.waitForReceipt(ctx, []ethcommon.Hash{tx.Hash()})
 }
 
-// WaitSent waits, at most Wait, until the transactions of this account that the node holds are mined: the journaled one, and any other. A
-// state read before that misses their effect. A journaled transaction the node does not hold is left to Send. waiting is told what is
-// waited for.
-func (s Sender) WaitSent(ctx context.Context, waiting func(what string)) error {
-	count := func(block string) (n hexutil.Uint64, err error) {
-		err = s.RPC.CallContext(ctx, &n, "eth_getTransactionCount", s.From(), block)
-		return n, err
-	}
-	sent, err := count("pending")
-	if err != nil {
-		return err
-	}
-	if s.journal != nil && s.journal.pending != nil && s.journal.pending.Mined == nil {
-		txs, err := s.decodeAttempts(s.journal.pending)
-		if err != nil {
-			return err
+// WaitSent waits until the transactions of this account that the node holds are mined, whoever sent them, and records the receipt of the
+// journaled one: a state read before that misses their effect. Wait bounds everything, also an RPC that does not answer. A journaled
+// transaction the node does not hold is left to Send and to the explicit resolve.
+func (s Sender) WaitSent(ctx context.Context, w io.Writer) error {
+	wait, poll := cmp.Or(s.Wait, 2*time.Minute), cmp.Or(s.Poll, 500*time.Millisecond)
+	bounded, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	var sent, mined hexutil.Uint64
+	err := s.RPC.CallContext(bounded, &sent, "eth_getTransactionCount", s.From(), "pending")
+	for told := false; err == nil; told = true {
+		if err = s.RPC.CallContext(bounded, &mined, "eth_getTransactionCount", s.From(), "latest"); err == nil && mined >= sent {
+			err = s.Reconcile(bounded)
+			break
 		}
-		if txs[0].Nonce() < uint64(sent) {
-			waiting(fmt.Sprintf("transaction %s", txs[len(txs)-1].Hash()))
-			if _, _, err := s.waitJournaled(ctx, txs); err != nil {
-				return err
-			}
-		}
-	}
-	wait, poll := s.waits()
-	deadline := time.Now().Add(wait)
-	for told := false; ; told = true {
-		mined, err := count("latest")
-		if err != nil || mined >= sent {
-			return err
-		}
-		if !told {
-			waiting(fmt.Sprintf("%d transaction(s) of %s", sent-mined, s.From()))
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%d transaction(s) of %s, from nonce %d, were not mined within %s. Nothing more was sent. Run this again later", sent-mined, s.From(), mined, wait)
+		if err == nil && !told {
+			fmt.Fprintf(w, "waiting for %d transaction(s) of %s sent earlier\n", sent-mined, s.From())
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-bounded.Done():
+			err = bounded.Err()
 		case <-time.After(poll):
 		}
 	}
-}
-
-// waits are the receipt wait and its poll interval, with their defaults.
-func (s Sender) waits() (wait, poll time.Duration) {
-	wait, poll = s.Wait, s.Poll
-	if wait == 0 {
-		wait = 2 * time.Minute
+	if err != nil && bounded.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("transactions of %s sent earlier were not mined within %s, or the node did not answer. Nothing more was sent. Run this again later; "+
+			"`%s resolve` handles a transaction that was dropped or replaced", s.From(), wait, s.recoveryCommand())
 	}
-	if poll == 0 {
-		poll = 500 * time.Millisecond
-	}
-	return wait, poll
+	return err
 }
 
 func (s Sender) planNonce(ctx context.Context, from ethcommon.Address) (uint64, uint64, error) {
@@ -376,7 +351,13 @@ func (s Sender) minedReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethc
 }
 
 func (s Sender) waitForReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethcommon.Hash, *Receipt, error) {
-	wait, poll := s.waits()
+	wait, poll := s.Wait, s.Poll
+	if wait == 0 {
+		wait = 2 * time.Minute
+	}
+	if poll == 0 {
+		poll = 500 * time.Millisecond
+	}
 	bounded, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for {

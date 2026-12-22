@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -221,6 +223,39 @@ func TestReceiptTimeoutReplacementKeepsNonceAndHonorsCap(t *testing.T) {
 	require.Equal(t, big.NewInt(9), replacement.GasTipCap())
 	require.Equal(t, big.NewInt(18), replacement.GasFeeCap())
 	require.Equal(t, 1, rpc.nonceReads)
+}
+
+// stalledRPC answers nothing for one block tag's nonce or for a method, until the caller gives up.
+type stalledRPC struct{ at string }
+
+func (r stalledRPC) CallContext(ctx context.Context, result any, method string, args ...any) error {
+	if method == r.at || slices.Contains(args, any(r.at)) {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if n, ok := result.(*hexutil.Uint64); ok && args[1] == "pending" {
+		*n = 8
+	} else if ok && r.at != "never mined" {
+		*n = 8
+	}
+	return nil
+}
+
+// Wait bounds the whole wait for earlier transactions, also when the node stops answering.
+func TestWaitSentEndsAtItsWait(t *testing.T) {
+	for _, at := range []string{"pending", "latest", "eth_getTransactionReceipt", "never mined"} {
+		s, p, _ := retrySender(t)
+		s, err := s.WithJournal(t.TempDir())
+		require.NoError(t, err)
+		_, _, err = s.Send(t.Context(), p)
+		require.ErrorContains(t, err, "was not mined")
+		s.RPC = stalledRPC{at}
+		start := time.Now()
+		err = s.WaitSent(t.Context(), io.Discard)
+		require.ErrorContains(t, err, "within 10ms, or the node did not answer", at)
+		require.Less(t, time.Since(start), 5*time.Second, at)
+		s.CloseJournal()
+	}
 }
 
 func TestMinedOriginalWinsBeforeReplacementOrReplanning(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -20,9 +21,6 @@ import (
 
 // errReturnWaits is apply during the waiting period after a removal.
 var errReturnWaits = errors.New("the waiting period after the removal has not passed")
-
-// errNotApplicant is a return the chain accepted without making the identity an applicant.
-var errNotApplicant = errors.New("the return is not complete")
 
 // qualityOffer is identity id's state in the governed registry, nil on a registry without a quality policy.
 func (ch *validatorChain) qualityOffer(ctx context.Context, id uint64) (*vrclient.QualityOfferStatus, error) {
@@ -193,47 +191,63 @@ func (ch *validatorChain) followerReturns(ctx context.Context, custody, election
 		sameDelegation(st.Delegation, delegationOf(want)), nil
 }
 
-// reportReturn says after apply whether an identity that was removed or offered before is an applicant again. If it is not, apply did not succeed.
-func (ch *validatorChain) reportReturn(ctx context.Context, w io.Writer, custody common.Address, id uint64, offeredBefore bool) error {
+// listed reports whether the governed registry lists identity id as an eligible applicant, or as a member. Without a quality policy (q is
+// nil) there is no such list, and it is true.
+func (ch *validatorChain) listed(ctx context.Context, id uint64) (*vrclient.QualityOfferStatus, bool, error) {
 	q, err := ch.qualityOffer(ctx, id)
-	if err != nil || q == nil || (q.Removals == 0 && !offeredBefore) {
-		return err
+	if err != nil || q == nil || q.Eligible {
+		return q, err == nil, err
 	}
-	if !q.Eligible {
-		return ch.notApplicant(ctx, custody, q)
-	}
-	fmt.Fprintf(w, "identity %d is an applicant again\n", id)
-	return nil
+	members, err := ch.vr.Committee(ctx)
+	return q, slices.ContainsFunc(members, func(m vrclient.Member) bool { return m.Id == id }), err
 }
 
-// notApplicant is the error when the chain accepted every transaction of a return and still does not list the identity as an applicant. The
-// same transactions again would change nothing.
-func (ch *validatorChain) notApplicant(ctx context.Context, custody common.Address, q *vrclient.QualityOfferStatus) error {
-	var st vrclient.StandingState // stays zero on a registry without standing consent
-	standing, err := ch.vr.StandingEnabled(ctx)
-	if err == nil && standing {
-		st, err = ch.vr.StandingState(ctx, q.ID)
+var errNotListed = errors.New("not an eligible applicant")
+
+func notListed(id uint64, why string) error {
+	return fmt.Errorf("%w: identity %d is %w, so it cannot be elected: %s", ErrValidator, id, errNotListed, why)
+}
+
+// qualified refuses when the exit, consent or stake of an identity that is not listed keeps it from applying.
+func (ch *validatorChain) qualified(ctx context.Context, custody common.Address, q *vrclient.QualityOfferStatus) error {
+	if q.ExitPending {
+		return notListed(q.ID, "it requested its exit")
 	}
-	if err != nil {
+	if standing, err := ch.vr.StandingEnabled(ctx); err != nil {
 		return err
+	} else if standing {
+		if st, err := ch.vr.StandingState(ctx, q.ID); err != nil {
+			return err
+		} else if st.FirstEligible > st.Version {
+			return notListed(q.ID, "its consent to be elected ended; see `ubft validator status`")
+		}
 	}
 	var minBond *big.Int
 	if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "minBond", &minBond); err != nil {
 		return err
 	}
-	stake, ok := new(big.Int).SetString(q.Principal, 10)
-	missing := "its offer, delegation and stake are in place, so the registry itself does not list it: the list of applicants may be full, or the contract has a fault. " +
-		"Report this with the output of `ubft validator status --json`"
-	switch {
-	case q.ExitPending:
-		missing = "it requested its exit"
-	case st.Version != 0 && st.FirstEligible > st.Version:
-		missing = "its consent to be elected ended again. Run `ubft validator status`"
-	case ok && stake.Cmp(minBond) < 0:
-		missing = fmt.Sprintf("its stake of %s base units is below the minimum bond of %s", stake, minBond)
+	if stake, ok := new(big.Int).SetString(q.Principal, 10); !ok || stake.Cmp(minBond) < 0 {
+		return notListed(q.ID, fmt.Sprintf("its stake of %s base units is below the minimum bond of %s", q.Principal, minBond))
 	}
-	return fmt.Errorf("%w: %w: the chain accepted all transactions of identity %d, but it is not an eligible applicant and cannot be elected. What is missing: %s. "+
-		"The transactions are not sent again", ErrValidator, errNotApplicant, q.ID, missing)
+	return nil
+}
+
+// reportListed is apply's last check: unless the registry lists the identity, apply did not succeed.
+func (ch *validatorChain) reportListed(ctx context.Context, w io.Writer, custody common.Address, id uint64) error {
+	q, ok, err := ch.listed(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if err := ch.qualified(ctx, custody, q); err != nil {
+			return err
+		}
+		return notListed(id, "the registry does not list it, although its consent, delegation and stake are in order. Report this with the output of `ubft validator status --json`")
+	}
+	if q != nil && q.Eligible {
+		fmt.Fprintf(w, "identity %d is an eligible applicant\n", id)
+	}
+	return nil
 }
 
 // returnAdvice is what `validator status` tells the operator of an identity that is not in the committee because its application or its

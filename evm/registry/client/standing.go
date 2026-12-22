@@ -147,51 +147,6 @@ func (c *Client) StandingPaused(ctx context.Context, id uint64, st StandingState
 	return false, fmt.Errorf("%w: no log of identity %d's offers in the last %d blocks", ErrVR, id, standingLogWindows*standingLogWindow)
 }
 
-var (
-	delegationAdmitted = vrword.Keccak([]byte("DelegationAdmitted(uint64,bytes32,address,uint64)"))
-	liveIndexChanged   = vrword.Keccak([]byte("LiveIndexChanged(uint64,bool)"))
-)
-
-// DelegationRenewed reports whether the election already took a delegation of identity id after VR's last event that calls for one: a standing
-// offer, or the end of its place among the applicants. The state does not say it: a removal and a refused application look the same there.
-func (c *Client) DelegationRenewed(ctx context.Context, election ethcommon.Address, id uint64) (bool, error) {
-	subject := ethcommon.BigToHash(new(big.Int).SetUint64(id))
-	events := []ethcommon.Hash{StandingABI.Events["StandingBindingOffered"].ID, liveIndexChanged, delegationAdmitted}
-	var to hexutil.Uint64
-	if err := c.RPC.CallContext(ctx, &to, "eth_blockNumber"); err != nil {
-		return false, fmt.Errorf("reading the delegation log of identity %d: %w", id, err)
-	}
-	for range standingLogWindows {
-		from := to - min(to, standingLogWindow-1)
-		var logs []Log
-		if err := c.RPC.CallContext(ctx, &logs, "eth_getLogs", map[string]any{"address": []ethcommon.Address{c.Registry, election}, "fromBlock": from,
-			"toBlock": to, "topics": []any{events, subject}}); err != nil {
-			return false, fmt.Errorf("reading the delegation log of identity %d in blocks %d to %d: %w", id, from, to, err)
-		}
-		for _, l := range slices.Backward(logs) {
-			if len(l.Topics) < 2 || l.Topics[1] != subject {
-				return false, fmt.Errorf("%w: eth_getLogs answered a log other than of identity %d", ErrVR, id)
-			}
-			switch {
-			case l.Address == election && l.Topics[0] == delegationAdmitted:
-				return true, nil
-			case l.Address == c.Registry && (l.Topics[0] == events[0] || l.Topics[0] == liveIndexChanged):
-				return false, nil
-			}
-		}
-		if from == 0 {
-			break
-		}
-		to = from - 1
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(standingLogPause):
-		}
-	}
-	return false, fmt.Errorf("%w: the endpoint has no log of identity %d's offers or delegations", ErrVR, id)
-}
-
 // genesisOffer returns nil when id's first offer is part of the genesis state.
 func (c *Client) genesisOffer(ctx context.Context, id uint64) error {
 	first, err := c.StandingOffer(ctx, id, 1)

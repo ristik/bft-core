@@ -132,9 +132,10 @@ type Chain struct {
 	genesisStanding []uint64
 	txValue         *big.Int
 	mined           []minedAttempt
-	// HoldPolls keeps the next transactions pending until the chain was asked this many times for a receipt or a latest nonce.
+	// HoldPolls keeps the next transactions pending until the chain was asked this many times for a latest nonce.
 	HoldPolls int
 	held      []json.RawMessage
+	MinBond   *big.Int // custody's minimum bond
 }
 
 type minedAttempt struct {
@@ -231,7 +232,7 @@ func New() *Chain {
 		Tag: vrclient.ModuleTagPoA, Identities: map[uint64]*Identity{}, RegNonce: map[ethcommon.Address]uint64{}, KeyOwner: map[[32]byte]uint64{},
 		NodeOwner: map[[32]byte]uint64{}, Poa: map[uint64][2]uint64{}, Changes: map[uint64]vrclient.ChangeView{}, Outputs: map[[32]byte]vrclient.OutputView{},
 		Head: 100, HeadTime: 1_700_000_000, BaseFee: big.NewInt(1_000_000), Nonces: map[ethcommon.Address]uint64{},
-		Balances: map[ethcommon.Address]*big.Int{}, Receipts: map[ethcommon.Hash]map[string]any{}, Progress: 5000, UcTime: 1_700_000_000}
+		Balances: map[ethcommon.Address]*big.Int{}, Receipts: map[ethcommon.Hash]map[string]any{}, Progress: 5000, UcTime: 1_700_000_000, MinBond: big.NewInt(1e18)}
 	c.Governor = ethcommon.HexToAddress("0xff00000000000000000000000000000000000009")
 	c.NextChangeID = 1
 	c.Config = vrclient.ConfigView{Governor: c.Governor, Network: c.Network, NMin: 4, NTarget: 4, NMax: 16, VMax: 16, LMax: 1, RMax: 4, MaxBatch: 32,
@@ -366,21 +367,6 @@ type callArgs struct {
 	Data hexutil.Bytes      `json:"data"`
 }
 
-// pollHeld counts a poll while transactions are held, and mines them after the last one.
-func (c *Chain) pollHeld() {
-	if len(c.held) == 0 {
-		return
-	}
-	if c.HoldPolls--; c.HoldPolls > 0 {
-		return
-	}
-	held := c.held
-	c.held = nil
-	for _, raw := range held {
-		_, _ = c.dispatch(request{Method: "eth_sendRawTransaction", Params: []json.RawMessage{raw}})
-	}
-}
-
 func (c *Chain) dispatch(req request) (any, *rpcError) {
 	switch req.Method {
 	case "eth_chainId":
@@ -459,7 +445,14 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		if tag == "pending" {
 			return hexutil.Uint64(c.Nonces[a] + uint64(len(c.held))), nil // tests hold one sender's transactions at a time
 		}
-		c.pollHeld()
+		if held := c.held; len(held) > 0 {
+			if c.HoldPolls--; c.HoldPolls <= 0 {
+				c.held = nil
+				for _, raw := range held {
+					_, _ = c.dispatch(request{Method: "eth_sendRawTransaction", Params: []json.RawMessage{raw}})
+				}
+			}
+		}
 		return hexutil.Uint64(c.Nonces[a]), nil
 	case "eth_call", "eth_estimateGas":
 		var a callArgs
@@ -558,7 +551,6 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 			"logs": append([]map[string]any(nil), c.Logs[start:]...)}
 		return tx.Hash(), nil
 	case "eth_getTransactionReceipt":
-		c.pollHeld()
 		if c.HideReceipts {
 			return nil, nil
 		}
@@ -842,7 +834,7 @@ func (c *Chain) custody(from ethcommon.Address, data []byte, write bool) ([]byte
 	case "bondUnit":
 		return pack(a, "bondUnit", big.NewInt(1e18)), nil
 	case "minBond":
-		return pack(a, "minBond", big.NewInt(1e18)), nil
+		return pack(a, "minBond", c.MinBond), nil
 	case "registerNonce":
 		return pack(a, "registerNonce", uint64(0)), nil
 	case "positions":

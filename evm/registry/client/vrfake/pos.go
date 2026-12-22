@@ -39,7 +39,7 @@ type Quality struct {
 	Removals                       uint64
 	EligibleProgress, EligibleTime uint64
 	Cancelled, Applied             bool
-	// Unlisted: the registry never lists the identity as an applicant, whatever was accepted (a full list, a fault in the contract).
+	// Unlisted: the registry never lists the identity as an applicant, whatever was accepted.
 	Unlisted bool
 }
 
@@ -235,8 +235,6 @@ func (c *Chain) election(from ethcommon.Address, data []byte, write bool) ([]byt
 			}
 			c.Pos.Delegations[key] = &Delegated{Binding: r.Binding, NextNonce: next + 1}
 			c.Pos.Admitted++
-			c.Logs = append(c.Logs, map[string]any{"address": c.Election, "topics": []ethcommon.Hash{vrword.Keccak([]byte("DelegationAdmitted(uint64,bytes32,address,uint64)")),
-				idTopic(r.Id)}, "data": hexutil.Bytes{}, "blockNumber": hexutil.Uint64(c.Head)})
 			c.Pos.Order = append(c.Pos.Order, "admit")
 		}
 		return nil, nil
