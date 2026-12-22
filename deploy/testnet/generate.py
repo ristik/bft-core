@@ -119,11 +119,10 @@ ROOT_CPUS = 2.0
 # (about one per root round, about 2 rounds/s: ~2 minutes; the mainnet trial value is 1200). One value per generation: every compose root gets it here and the release
 # manifest ('vr_recovery_after') carries the same constant to the off-host validator container (consensus.TestnetVRRecoveryAfter).
 TESTNET_VR_RECOVERY_AFTER = 240
-# The EVM shard's target block interval (bft-core#1167, owner 2026-11-16: about one block every 10 s is fine for the testnet; 0 is one block per certification
-# round trip, about 1.6 to 2 s). Best effort and per node (`shard-node run --target-block-interval`): the leader delays its build, nothing checks it. The shard
-# conf's T2 must cover it, so it is derived from it (t2_for_block_interval); rehearsals and CI pass --block-interval-ms 0 and keep today's cadence and T2.
-# The current package pin supports pacing. This default applies when generating a new network.
+# Preserve the legacy build target outside governed genesis. Revision 4
+# derives the certified minimum from the target and T2 from both waits.
 BLOCK_INTERVAL_MS = 10000
+GOVERNED_BLOCK_INTERVAL_MS = {1: 1000, 2: 8000}
 # The T2 of a shard without a block interval: what every lane and earlier generation used.
 BASE_T2_MS = 5000
 ROOT_BLOCK_RATE_MS = 900   # the roots' --block-rate default (consensus.BlockRate); the package does not change it
@@ -684,7 +683,7 @@ def build_parser(require_all=True):
     p.add_argument('--faucet-daily-claims',type=int,default=FAUCET_DAILY_CLAIMS,help=f'claims in any 24 hours (default {FAUCET_DAILY_CLAIMS})')
     p.add_argument('--faucet-per-ip-limit',action='store_true',help='also one claim per client IP per 24 hours (off by default: clients behind one NAT would share a claim)')
     p.add_argument('--faucet-subnet',default=DEFAULT_SUBNETS['faucet'],help=f'the faucet network (default {DEFAULT_SUBNETS["faucet"]}); its first address is the guard\'s trusted proxy')
-    p.add_argument('--block-interval-ms',type=int,default=BLOCK_INTERVAL_MS,help=f'the EVM shard nodes\' target block interval in ms (default {BLOCK_INTERVAL_MS}; 0 for one block per certification round trip, as in the rehearsal lanes); the shard conf\'s T2 is derived from it')
+    p.add_argument('--block-interval-ms', type=int, help='EVM build target in ms (governed test 1000, main 8000, otherwise 10000; 0 disables build pacing). Shard T2 covers both waits')
     p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (defaults to 1000 ms, or the target if larger on revision 4; 0 disables the signing wait)')
     p.add_argument('--nb2-seal-spacing', type=int, help='minimum execution blocks between NB2 vault seals, fixed in the native vault and the ERC20 factory at '
                    f'deployment (default {NB2_SEAL_SPACING} with the certified block interval enabled, otherwise 0; 0 disables it)')
@@ -696,6 +695,17 @@ def build_parser(require_all=True):
     if require_all:   # a caller that only resolves --out (reset.py) does not have to supply the ceremony's other inputs
         out.required = sitekey.required = secret.required = True
     return p
+
+
+def apply_timing_defaults(a):
+    """Select EVM pacing and registry clocks independently, preserving explicit overrides."""
+    governed = a.utb_rule == utb_protocol.GOVERNED_GENESIS
+    if a.block_interval_ms is None:
+        a.block_interval_ms = GOVERNED_BLOCK_INTERVAL_MS[a.quality_profile] if governed else BLOCK_INTERVAL_MS
+    if a.pos_cadence_rounds is None:
+        a.pos_cadence_rounds = (600 if a.quality_profile == 1 else 302400) if governed else (VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS)
+    if a.pos_cadence_seconds is None:
+        a.pos_cadence_seconds = (1200 if a.quality_profile == 1 else 604800) if governed else (VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS)
 
 
 def main():
@@ -745,10 +755,7 @@ def main():
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
     if a.pos and utb_protocol.derived(a.utb_rule):
         p.error('revision 4 requires --vr-pos for standing consent; standalone --pos is unsupported')
-    if a.pos_cadence_rounds is None:
-        a.pos_cadence_rounds = (600 if a.quality_profile == 1 else 302400) if governed else (VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS)
-    if a.pos_cadence_seconds is None:
-        a.pos_cadence_seconds = (1200 if a.quality_profile == 1 else 604800) if governed else (VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS)
+    apply_timing_defaults(a)
     if a.vr_pos:
         try:
             vr_genesis.check_election_cadence(a.pos_cadence_rounds, a.pos_cadence_seconds)

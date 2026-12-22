@@ -86,6 +86,34 @@ class CertifiedBlockInterval(unittest.TestCase):
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 1500), [flag, '1500ms'])
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 0), [])
 
+    def test_governed_profile_pacing_and_independent_registry_clocks(self):
+        import generate
+
+        parser = generate.build_parser(require_all=False)
+        flag = '--min-certified-block-interval'
+        help_text = f'{flag} certified-block-interval-flag {vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL}'
+        certification_ms = 1100  # measured in the five-validator private run
+        with patch.object(vr_genesis, 'run', return_value=help_text):
+            for profile, target, t2, clocks in [(1, 1000, 5000, (600, 1200)), (2, 8000, 18000, (302400, 604800))]:
+                with self.subTest(profile=profile):
+                    args = ['--vr-pos', '--governed-genesis', '--quality-profile', str(profile)]
+                    a = parser.parse_args(args)
+                    generate.apply_timing_defaults(a)
+                    self.assertEqual(a.block_interval_ms, target)
+                    flags, timeout = generate.certified_pacing(
+                        'ubft', a.block_interval_ms, a.min_certified_block_interval_ms, utb_rule=a.utb_rule)
+                    self.assertEqual((flags, timeout), ([flag, f'{target}ms'], t2))
+                    minimum = int(flags[1].removesuffix('ms'))
+                    self.assertLess(minimum + certification_ms, 10000)
+                    self.assertEqual((a.pos_cadence_rounds, a.pos_cadence_seconds), clocks)
+                    fast = parser.parse_args(args + ['--block-interval-ms', '0'])
+                    generate.apply_timing_defaults(fast)
+                    self.assertEqual(fast.block_interval_ms, 0)
+                    self.assertEqual((fast.pos_cadence_rounds, fast.pos_cadence_seconds), clocks)
+        legacy = parser.parse_args([])
+        generate.apply_timing_defaults(legacy)
+        self.assertEqual(legacy.block_interval_ms, 10000)
+
     def test_package_defaults_the_certified_minimum_by_protocol(self):
         import generate
         import utb_protocol
