@@ -127,13 +127,15 @@ From now on:
 
 ### 5. Fund and join
 
-1. Read [Stake and votes](../validator-handbook.md#stake-and-votes). The container's `join` bonds one bond unit, and you cannot add to it later. To bond more, use the manual installation ([sections 1 to 4](../validator-handbook.md#1-install-the-release)) from the start.
-2. Fund only the new payee, from `<regen13 faucet URL>` or a funded account. The container waits for at least 101 test UCT: the 100 UCT bond plus gas. Check that one unit meets the minimum stake (`<regen13 minimum stake>`).
+1. Read [Stake and votes](../validator-handbook.md#stake-and-votes) and choose your bond. It is 100 UCT unless you add `--bond <UCT>`, a multiple of 100. You cannot top it up later. Check that it meets the minimum stake (`<regen13 minimum stake>`).
+2. Fund only the new payee, from `<regen13 faucet URL>` or a funded account. The container waits for your bond plus 1 UCT for gas: 101 test UCT by default.
 3. Join.
 
    ```bash
    timeout 45m docker exec unicity-node ubft-validator join --yes
    ```
+
+   For a larger bond, add for example `--bond 300` to this command.
 
    A free seat is filled at an election (`<regen13 election cadence>`), and only a limited number of seats change at each one. The timeout does not necessarily stop the command inside the container. Before you run it again, check the status and that the first run has ended. Resume only with the same volume.
 
