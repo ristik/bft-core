@@ -18,7 +18,10 @@ import (
 )
 
 const splitChainVersionBit uint64 = 1 << 62
-const rootVersionBits = splitSigningVersionBit | splitChainVersionBit
+
+// An older executable masks only the two split-store bits and refuses this layout.
+const internedCutVersionBit uint64 = 1 << 61
+const rootVersionBits = splitSigningVersionBit | splitChainVersionBit | internedCutVersionBit
 
 var (
 	keyChainID            = []byte("replicated-chain-id")
@@ -187,7 +190,7 @@ func (db *BoltDB) openChain(version uint64, readOnly bool, wait time.Duration) e
 	} else {
 		chain, err = openReplica(base, id, generation, cleanHead, readOnly, wait)
 	}
-	if errors.Is(err, bbolt.ErrTimeout) {
+	if errors.Is(err, bbolt.ErrTimeout) || errors.Is(err, errCutLayoutAhead) {
 		return err
 	}
 	if err != nil && !readOnly {
@@ -300,6 +303,17 @@ func openReplica(base *bbolt.DB, id []byte, generation uint64, expectedHead [sha
 			return errors.New("replica committed head differs from its durable checkpoint")
 		}
 		return base.View(func(durable *bbolt.Tx) error {
+			replicaInterned, err := cutInterningEnabled(meta)
+			if err != nil {
+				return err
+			}
+			boundaryInterned, err := cutInterningEnabled(durable.Bucket(bucketMetadata))
+			if err != nil {
+				return err
+			}
+			if replicaInterned && !boundaryInterned {
+				return errCutLayoutAhead
+			}
 			return validateAnchorRecoveryWindow(tx, durable)
 		})
 	})
@@ -424,7 +438,7 @@ func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
 		}
 		if changes := current.Bucket(bucketBoundaryChanges); changes != nil {
 			if err := changes.ForEach(func(key, _ []byte) error {
-				return copyBoundaryValue(current, durable, bucketMetadata, key)
+				return copyBoundaryMetadata(current, durable, key)
 			}); err != nil {
 				return err
 			}
@@ -447,6 +461,28 @@ func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
 		return current.DeleteBucket(bucketBoundaryChanges)
 	}
 	return nil
+}
+
+func copyBoundaryMetadata(src, dst *bbolt.Tx, key []byte) error {
+	from, to := src.Bucket(bucketMetadata), dst.Bucket(bucketMetadata)
+	raw := from.Get(key)
+	switch {
+	case bytes.HasPrefix(key, cutControlPrefix):
+		// Control blobs are immutable. Never overwrite another retained value or
+		// project a deletion. A reference may outlive this particular change set.
+		return putProjectedCutControl(to, key, raw)
+	case bytes.HasPrefix(key, keyCut) && isInternedCut(raw):
+		blobKey, control, err := resolveCutControl(from, raw)
+		if err != nil {
+			return err
+		}
+		// Ensure the dependency exists in the same durable transaction even if
+		// the blob was installed by an earlier replica transaction.
+		if err := putProjectedCutControl(to, blobKey, control); err != nil {
+			return err
+		}
+	}
+	return copyBoundaryValue(src, dst, bucketMetadata, key)
 }
 
 func (db BoltDB) updateBoundaryValue(bucket, key []byte, update func(*bbolt.Tx) error) error {
