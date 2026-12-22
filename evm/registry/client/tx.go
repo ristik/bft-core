@@ -242,6 +242,64 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	return s.waitForReceipt(ctx, []ethcommon.Hash{tx.Hash()})
 }
 
+// WaitSent waits, at most Wait, until the transactions this account already sent are mined: the journaled one, and any other the node still
+// holds. A state read before that misses their effect. waiting is told what is waited for.
+func (s Sender) WaitSent(ctx context.Context, waiting func(what string)) error {
+	if s.journal != nil && s.journal.pending != nil && s.journal.pending.Mined == nil {
+		p := s.journal.pending
+		txs, err := s.decodeAttempts(p)
+		if err != nil {
+			return err
+		}
+		if p.Attempts[len(txs)-1].NeverBroadcast {
+			return nil // signed, but not sent
+		}
+		waiting(fmt.Sprintf("transaction %s", txs[len(txs)-1].Hash()))
+		if _, _, err := s.waitJournaled(ctx, txs); err != nil {
+			return err
+		}
+	}
+	count := func(block string) (n hexutil.Uint64, err error) {
+		err = s.RPC.CallContext(ctx, &n, "eth_getTransactionCount", s.From(), block)
+		return n, err
+	}
+	sent, err := count("pending")
+	if err != nil {
+		return err
+	}
+	wait, poll := s.waits()
+	deadline := time.Now().Add(wait)
+	for told := false; ; told = true {
+		mined, err := count("latest")
+		if err != nil || mined >= sent {
+			return err
+		}
+		if !told {
+			waiting(fmt.Sprintf("%d transaction(s) of %s", sent-mined, s.From()))
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%d transaction(s) of %s, from nonce %d, were not mined within %s. Nothing more was sent. Run this again later", sent-mined, s.From(), mined, wait)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(poll):
+		}
+	}
+}
+
+// waits are the receipt wait and its poll interval, with their defaults.
+func (s Sender) waits() (wait, poll time.Duration) {
+	wait, poll = s.Wait, s.Poll
+	if wait == 0 {
+		wait = 2 * time.Minute
+	}
+	if poll == 0 {
+		poll = 500 * time.Millisecond
+	}
+	return wait, poll
+}
+
 func (s Sender) planNonce(ctx context.Context, from ethcommon.Address) (uint64, uint64, error) {
 	if s.participating {
 		view, height, err := New(s.RPC, ethcommon.Address{}).PinCanonical(ctx, "finalized")
@@ -319,13 +377,7 @@ func (s Sender) minedReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethc
 }
 
 func (s Sender) waitForReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethcommon.Hash, *Receipt, error) {
-	wait, poll := s.Wait, s.Poll
-	if wait == 0 {
-		wait = 2 * time.Minute
-	}
-	if poll == 0 {
-		poll = 500 * time.Millisecond
-	}
+	wait, poll := s.waits()
 	bounded, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for {

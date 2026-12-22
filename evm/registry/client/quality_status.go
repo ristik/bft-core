@@ -65,6 +65,8 @@ type QualityOfferStatus struct {
 	DeferNext        bool   `json:"deferNext"`
 	// Applied is a complete application (completeAt is set). A removal for poor service, or a pause, clears it.
 	Applied bool `json:"applied"`
+	// Principal is the open stake in base units, decimal.
+	Principal string `json:"-"`
 }
 
 // Cancelled reports that the network removed the identity for poor service and it has not applied again: the election takes a new
@@ -150,7 +152,7 @@ func (c *Client) QualityOffer(ctx context.Context, id uint64) (*QualityOfferStat
 	}
 	o := &QualityOfferStatus{ID: r.uint(1, 64), Generation: r.uint(2, 64), Eligible: r.boolean(9),
 		ExitPending: r.boolean(10), Removals: r.uint(13, 64), EligibleProgress: r.decimal(14),
-		EligibleTime: r.decimal(15), DeferNext: r.boolean(16), Applied: r.uint(8, 64) != 0}
+		EligibleTime: r.decimal(15), DeferNext: r.boolean(16), Applied: r.uint(8, 64) != 0, Principal: r.decimal(3)}
 	if r.err != nil || o.ID != id {
 		return nil, fmt.Errorf("qualityOffer: invalid identity or fields")
 	}

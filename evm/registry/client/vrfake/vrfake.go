@@ -132,6 +132,9 @@ type Chain struct {
 	genesisStanding []uint64
 	txValue         *big.Int
 	mined           []minedAttempt
+	// HoldPolls keeps the next transactions pending until the chain was asked this many times for a receipt or a latest nonce.
+	HoldPolls int
+	held      []json.RawMessage
 }
 
 type minedAttempt struct {
@@ -363,6 +366,21 @@ type callArgs struct {
 	Data hexutil.Bytes      `json:"data"`
 }
 
+// pollHeld counts a poll while transactions are held, and mines them after the last one.
+func (c *Chain) pollHeld() {
+	if len(c.held) == 0 {
+		return
+	}
+	if c.HoldPolls--; c.HoldPolls > 0 {
+		return
+	}
+	held := c.held
+	c.held = nil
+	for _, raw := range held {
+		_, _ = c.dispatch(request{Method: "eth_sendRawTransaction", Params: []json.RawMessage{raw}})
+	}
+}
+
 func (c *Chain) dispatch(req request) (any, *rpcError) {
 	switch req.Method {
 	case "eth_chainId":
@@ -434,6 +452,14 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 			}
 			return nil, &rpcError{Code: -32000, Message: "unknown block hash"}
 		}
+		var tag string
+		if len(req.Params) > 1 {
+			_ = json.Unmarshal(req.Params[1], &tag)
+		}
+		if tag == "pending" {
+			return hexutil.Uint64(c.Nonces[a] + uint64(len(c.held))), nil // tests hold one sender's transactions at a time
+		}
+		c.pollHeld()
 		return hexutil.Uint64(c.Nonces[a]), nil
 	case "eth_call", "eth_estimateGas":
 		var a callArgs
@@ -500,6 +526,10 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		if tx.ChainId().Cmp(c.ChainID) != 0 {
 			return nil, &rpcError{Code: -32000, Message: "wrong chain id"}
 		}
+		if c.HoldPolls > 0 {
+			c.held = append(c.held, req.Params[0])
+			return tx.Hash(), nil
+		}
 		if tx.Nonce() != c.Nonces[from] {
 			return nil, &rpcError{Code: -32000, Message: "nonce too low"}
 		}
@@ -528,6 +558,7 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 			"logs": append([]map[string]any(nil), c.Logs[start:]...)}
 		return tx.Hash(), nil
 	case "eth_getTransactionReceipt":
+		c.pollHeld()
 		if c.HideReceipts {
 			return nil, nil
 		}
@@ -810,6 +841,8 @@ func (c *Chain) custody(from ethcommon.Address, data []byte, write bool) ([]byte
 		return pack(a, "network", c.Network), nil
 	case "bondUnit":
 		return pack(a, "bondUnit", big.NewInt(1e18)), nil
+	case "minBond":
+		return pack(a, "minBond", big.NewInt(1e18)), nil
 	case "registerNonce":
 		return pack(a, "registerNonce", uint64(0)), nil
 	case "positions":

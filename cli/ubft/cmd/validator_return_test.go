@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -127,6 +129,130 @@ func TestAnInterruptedReturnIsFinishedByTheNextRun(t *testing.T) {
 			require.Equal(t, sent+len(tc.left), chain.Sends())
 		})
 	}
+}
+
+// A transaction still pending when the run was interrupted is waited for, whether this home's journal has it or only the node, and is not
+// sent again.
+func TestAResumedReturnWaitsForItsPendingTransaction(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lose    bool
+		waiting string
+	}{
+		"in the journal":   {false, "waiting for transaction 0x"},
+		"only at the node": {true, "waiting for 1 transaction(s) of 0x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chain, home, id := removedNetwork(t)
+			setClock(chain, 1000, 2000)
+			start := chain.Sends()
+			chain.With(func(c *vrfake.Chain) {
+				c.AfterSend = func(c *vrfake.Chain, data []byte) {
+					if bytes.Equal(selector(data), offerSelector()) {
+						c.HoldPolls = 1000 // the delegation stays pending
+					}
+				}
+			})
+			out, err := runValidator(t, home, "apply", "--wait", "1s")
+			require.ErrorContains(t, err, "was not mined within 1s", out)
+			require.Equal(t, [][]byte{offerSelector()}, sentAfter(chain, start))
+			if tc.lose {
+				require.NoError(t, os.RemoveAll(filepath.Join(home, "vr-transactions")))
+			}
+			out, err = runValidator(t, home, "apply", "--wait", "1s")
+			require.ErrorContains(t, err, "mined within 1s", out)
+			require.Contains(t, out, tc.waiting)
+			chain.With(func(c *vrfake.Chain) { c.AfterSend, c.HoldPolls = nil, 3 })
+			out, err = runValidator(t, home, "apply")
+			require.NoError(t, err, out)
+			require.Contains(t, out, tc.waiting)
+			require.Contains(t, out, "is an applicant again")
+			require.Equal(t, [][]byte{offerSelector(), admitSelector()}, sentAfter(chain, start), "nothing is sent twice")
+			chain.With(func(c *vrfake.Chain) { require.True(t, c.Pos.Quality[id].Applied) })
+		})
+	}
+}
+
+// When the chain accepted the offer and the delegation and still does not list the identity, apply fails, says what is missing and never
+// sends the same transactions again. Only a new reason (another removal, or a lost place among the applicants) lets it apply again.
+func TestAnAcceptedReturnWithoutEffectIsAnError(t *testing.T) {
+	refused := func(t *testing.T, chain *vrfake.Chain, home, missing string, sends int) {
+		t.Helper()
+		sent := chain.Sends()
+		out, err := runValidator(t, home, "apply")
+		require.ErrorIs(t, err, errNotApplicant, out)
+		require.ErrorContains(t, err, missing)
+		require.NotContains(t, out, "applied: ")
+		require.NotContains(t, out, "nothing to do")
+		require.Equal(t, sent+sends, chain.Sends(), out)
+	}
+	const byRegistry = "the registry itself does not list it"
+	t.Run("removed", func(t *testing.T) {
+		chain, home, id := removedNetwork(t)
+		setClock(chain, 1000, 2000)
+		chain.With(func(c *vrfake.Chain) { c.Pos.Quality[id].Unlisted = true })
+		refused(t, chain, home, byRegistry, 2)
+		refused(t, chain, home, byRegistry, 0)
+		q := &vrclient.QualityOfferStatus{ID: id, Principal: "5"}
+		v, _ := loadHome(t, home)
+		ch, err := v.dial(t.Context())
+		require.NoError(t, err)
+		defer ch.close()
+		custody, _, err := ch.posAddrs(t.Context())
+		require.NoError(t, err)
+		require.ErrorContains(t, ch.notApplicant(t.Context(), custody, q), "its stake of 5 base units is below the minimum bond of 1000000000000000000")
+
+		// fixed, and removed once more: a new offer needs the delegation again
+		chain.With(func(c *vrfake.Chain) { c.Pos.Quality[id].Unlisted = false })
+		chain.RemoveForPoorService(id, 1000, 2000)
+		sent := chain.Sends()
+		out, err := runValidator(t, home, "apply")
+		require.NoError(t, err, out)
+		require.Equal(t, [][]byte{offerSelector(), admitSelector()}, sentAfter(chain, sent))
+		// a higher bid took its place among the applicants: the delegation alone applies again
+		chain.Displace(id)
+		sent = chain.Sends()
+		out, err = runValidator(t, home, "apply")
+		require.NoError(t, err, out)
+		require.Equal(t, [][]byte{admitSelector()}, sentAfter(chain, sent))
+	})
+	t.Run("interrupted after the delegation", func(t *testing.T) {
+		chain, home, id := removedNetwork(t)
+		setClock(chain, 1000, 2000)
+		chain.With(func(c *vrfake.Chain) {
+			c.Pos.Quality[id].Unlisted = true
+			c.AfterSend = func(c *vrfake.Chain, data []byte) { c.HideReceipts = bytes.Equal(selector(data), admitSelector()) }
+		})
+		out, err := runValidator(t, home, "apply", "--wait", "1s")
+		require.ErrorContains(t, err, "was not mined within 1s", out)
+		chain.With(func(c *vrfake.Chain) { c.AfterSend, c.HideReceipts = nil, false })
+		refused(t, chain, home, byRegistry, 0)
+		refused(t, chain, home, byRegistry, 0)
+	})
+	t.Run("logs unreadable", func(t *testing.T) {
+		chain, home, id := removedNetwork(t)
+		setClock(chain, 1000, 2000)
+		chain.With(func(c *vrfake.Chain) { c.Pos.Quality[id].Unlisted = true })
+		refused(t, chain, home, byRegistry, 2)
+		chain.With(func(c *vrfake.Chain) { c.NoLogs = true })
+		sent := chain.Sends()
+		_, err := runValidator(t, home, "apply")
+		require.ErrorContains(t, err, "could not be read. Nothing was sent")
+		require.Equal(t, sent, chain.Sends())
+	})
+	t.Run("paused", func(t *testing.T) {
+		chain, home, _ := standingNetwork(t)
+		chain.With(func(c *vrfake.Chain) { c.Pos.Quality = map[uint64]*vrfake.Quality{} })
+		out, err := runValidator(t, home, "apply")
+		require.NoError(t, err, out)
+		id := readConfig(t, home).ID
+		chain.With(func(c *vrfake.Chain) { c.Pos.Quality[id] = &vrfake.Quality{Unlisted: true} })
+		chain.PauseStanding(id)
+		sent := chain.Sends()
+		_, err = runValidator(t, home, "apply", "--resume-paused")
+		require.ErrorIs(t, err, errNotApplicant)
+		require.Equal(t, [][]byte{offerSelector()}, sentAfter(chain, sent))
+		refused(t, chain, home, byRegistry, 0)
+	})
 }
 
 // A pause by the owner or a duty key is undone only with --resume-paused, also when the network then removed the silent validator, and

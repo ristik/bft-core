@@ -91,6 +91,12 @@ func checkPosPolicyTemplate(p signingauthority.PosPolicy, network [32]byte, chai
 func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedValidator, keys *validatorKeys, ch *validatorChain, s vrclient.Sender) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
+	if !f.DryRun {
+		// an interrupted run may have sent more than it reported: what is missing is decided only once that is mined (#1741)
+		if err := s.WaitSent(ctx, func(what string) { fmt.Fprintf(w, "waiting for %s, sent earlier\n", what) }); err != nil {
+			return fmt.Errorf("%w: %w", ErrValidator, err)
+		}
+	}
 	custody, election, err := ch.posAddrs(ctx)
 	if err != nil {
 		return err
@@ -158,6 +164,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	var standingDeployment vrregistration.StandingDeployment
 	generation := uint64(1)       // a first enrollment: custody registration opens generation 1
 	var returning *standingReturn // the identity's consent ended: its unchanged binding is offered again first (#1741)
+	offeredBefore := false        // this apply is a return, or follows one
 	if standing {
 		if standingDeployment, err = v.applyStandingDeployment(ctx, ch.vr, f.ShardRPC, f.followsOnly != nil); err != nil {
 			return err
@@ -223,6 +230,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 				ErrValidator, id, journaledGeneration, generation)
 		}
 		if have && st.Version != 0 {
+			offeredBefore = st.Version > 1 || st.FirstEligible > st.Version
 			// never register custody, admit or bond under consent for another binding or another custody generation than this apply's
 			if returning, err = ch.returns(ctx, w, owner, custody, id, st, want, generation, leaving, pf.ResumePaused); err != nil {
 				return err
@@ -472,6 +480,15 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			if err := ch.checkReturnWait(ctx, q); err != nil {
 				return nil, err
 			}
+			if returning == nil { // an offer of this run always needs the delegation again; after an earlier run it may be accepted already
+				renewed, err := ch.vr.DelegationRenewed(ctx, election, id)
+				if err != nil {
+					return nil, fmt.Errorf("%w: whether identity %d's delegation was accepted again could not be read. Nothing was sent: %w", ErrValidator, id, err)
+				}
+				if renewed {
+					return nil, ch.notApplicant(ctx, custody, q)
+				}
+			}
 		}
 		var digest [32]byte
 		if err := ch.vr.CallPos(ctx, election, vrclient.PosElectionABI, "delegationDigest", &digest, req); err != nil {
@@ -633,10 +650,10 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		}
 	}
 	if len(steps) == 0 {
-		fmt.Fprintf(w, "identity %d is already registered, bonded and its delegation staged: nothing to do\n", id)
-		if returning != nil {
-			return ch.reportReturn(ctx, w, id)
+		if err := ch.reportReturn(ctx, w, custody, id, offeredBefore); err != nil {
+			return err
 		}
+		fmt.Fprintf(w, "identity %d is already registered, bonded and its delegation staged: nothing to do\n", id)
 		return nil
 	}
 	// the chain of steps: each receipt names the next; stage is the step just done
@@ -706,9 +723,11 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		return err
 	}
 	if !f.DryRun {
+		if err := ch.reportReturn(ctx, w, custody, id, offeredBefore); err != nil {
+			return err
+		}
 		fmt.Fprintf(w, "applied: identity %d is registered, bonded and its delegation admitted; it is elected at the next election and joins at the boundary.\n"+
 			"Follow it with `ubft validator status`.\n", id)
-		return ch.reportReturn(ctx, w, id)
 	}
 	return nil
 }

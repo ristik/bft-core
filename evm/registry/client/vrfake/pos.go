@@ -39,12 +39,14 @@ type Quality struct {
 	Removals                       uint64
 	EligibleProgress, EligibleTime uint64
 	Cancelled, Applied             bool
+	// Unlisted: the registry never lists the identity as an applicant, whatever was accepted (a full list, a fault in the contract).
+	Unlisted bool
 }
 
 // refreshQuality is refreshOffer's result for id: a complete application needs a live consent and no cancellation.
 func (c *Chain) refreshQuality(id uint64) {
 	if q := c.Pos.Quality[id]; q != nil {
-		q.Applied = !q.Cancelled && c.consentLive(id)
+		q.Applied = !q.Cancelled && !q.Unlisted && c.consentLive(id)
 	}
 }
 
@@ -67,6 +69,7 @@ func (c *Chain) quality(data []byte) ([]byte, bool) {
 		words[0], words[1] = vrword.U64(1), vrword.U64(id)
 		if p != nil {
 			words[2] = vrword.U64(p.Generation)
+			new(big.Int).Mul(big.NewInt(int64(p.OpenLots)), big.NewInt(1e18)).FillBytes(words[3][:])
 			if p.RetirementRequested {
 				words[10] = vrword.U64(1)
 			}
@@ -232,6 +235,8 @@ func (c *Chain) election(from ethcommon.Address, data []byte, write bool) ([]byt
 			}
 			c.Pos.Delegations[key] = &Delegated{Binding: r.Binding, NextNonce: next + 1}
 			c.Pos.Admitted++
+			c.Logs = append(c.Logs, map[string]any{"address": c.Election, "topics": []ethcommon.Hash{vrword.Keccak([]byte("DelegationAdmitted(uint64,bytes32,address,uint64)")),
+				idTopic(r.Id)}, "data": hexutil.Bytes{}, "blockNumber": hexutil.Uint64(c.Head)})
 			c.Pos.Order = append(c.Pos.Order, "admit")
 		}
 		return nil, nil

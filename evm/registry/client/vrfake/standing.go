@@ -77,7 +77,7 @@ func (c *Chain) logPause(id, version uint64) {
 }
 
 // RemoveForPoorService is QualityHistoryFacet.updateQuality for an acknowledged PoorService departure of id: the consent and the application
-// end, without a log, and a new application waits for both thresholds.
+// end, and a new application waits for both thresholds. Only the lost place among the applicants leaves a log.
 func (c *Chain) RemoveForPoorService(id, eligibleProgress, eligibleTime uint64) {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
@@ -92,6 +92,20 @@ func (c *Chain) RemoveForPoorService(id, eligibleProgress, eligibleTime uint64) 
 	q.Removals++
 	q.EligibleProgress, q.EligibleTime, q.Cancelled, q.Applied = eligibleProgress, eligibleTime, true, false
 	c.endStanding(id)
+	c.logPlaceLost(id)
+}
+
+// Displace is a higher bid taking id's place among the applicants: its application ends, its consent does not.
+func (c *Chain) Displace(id uint64) {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	c.Pos.Quality[id].Applied = false
+	c.logPlaceLost(id)
+}
+
+func (c *Chain) logPlaceLost(id uint64) {
+	c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{vrword.Keccak([]byte("LiveIndexChanged(uint64,bool)")), idTopic(id)},
+		"data": hexutil.Bytes(make([]byte, 32)), "blockNumber": hexutil.Uint64(c.Head)})
 }
 
 // endStanding is VRShared._cancelStanding.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -19,6 +20,9 @@ import (
 
 // errReturnWaits is apply during the waiting period after a removal.
 var errReturnWaits = errors.New("the waiting period after the removal has not passed")
+
+// errNotApplicant is a return the chain accepted without making the identity an applicant.
+var errNotApplicant = errors.New("the return is not complete")
 
 // qualityOffer is identity id's state in the governed registry, nil on a registry without a quality policy.
 func (ch *validatorChain) qualityOffer(ctx context.Context, id uint64) (*vrclient.QualityOfferStatus, error) {
@@ -189,18 +193,47 @@ func (ch *validatorChain) followerReturns(ctx context.Context, custody, election
 		sameDelegation(st.Delegation, delegationOf(want)), nil
 }
 
-// reportReturn says after apply whether a once removed identity is an applicant again.
-func (ch *validatorChain) reportReturn(ctx context.Context, w io.Writer, id uint64) error {
+// reportReturn says after apply whether an identity that was removed or offered before is an applicant again. If it is not, apply did not succeed.
+func (ch *validatorChain) reportReturn(ctx context.Context, w io.Writer, custody common.Address, id uint64, offeredBefore bool) error {
 	q, err := ch.qualityOffer(ctx, id)
-	if err != nil || q == nil || q.Removals == 0 {
+	if err != nil || q == nil || (q.Removals == 0 && !offeredBefore) {
 		return err
 	}
-	if q.Eligible {
-		fmt.Fprintf(w, "identity %d is an applicant again\n", id)
-	} else {
-		fmt.Fprintf(w, "note: identity %d is not eligible yet: check its stake against the minimum bond, and `ubft validator status`\n", id)
+	if !q.Eligible {
+		return ch.notApplicant(ctx, custody, q)
 	}
+	fmt.Fprintf(w, "identity %d is an applicant again\n", id)
 	return nil
+}
+
+// notApplicant is the error when the chain accepted every transaction of a return and still does not list the identity as an applicant. The
+// same transactions again would change nothing.
+func (ch *validatorChain) notApplicant(ctx context.Context, custody common.Address, q *vrclient.QualityOfferStatus) error {
+	var st vrclient.StandingState // stays zero on a registry without standing consent
+	standing, err := ch.vr.StandingEnabled(ctx)
+	if err == nil && standing {
+		st, err = ch.vr.StandingState(ctx, q.ID)
+	}
+	if err != nil {
+		return err
+	}
+	var minBond *big.Int
+	if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "minBond", &minBond); err != nil {
+		return err
+	}
+	stake, ok := new(big.Int).SetString(q.Principal, 10)
+	missing := "its offer, delegation and stake are in place, so the registry itself does not list it: the list of applicants may be full, or the contract has a fault. " +
+		"Report this with the output of `ubft validator status --json`"
+	switch {
+	case q.ExitPending:
+		missing = "it requested its exit"
+	case st.Version != 0 && st.FirstEligible > st.Version:
+		missing = "its consent to be elected ended again. Run `ubft validator status`"
+	case ok && stake.Cmp(minBond) < 0:
+		missing = fmt.Sprintf("its stake of %s base units is below the minimum bond of %s", stake, minBond)
+	}
+	return fmt.Errorf("%w: %w: the chain accepted all transactions of identity %d, but it is not an eligible applicant and cannot be elected. What is missing: %s. "+
+		"The transactions are not sent again", ErrValidator, errNotApplicant, q.ID, missing)
 }
 
 // returnAdvice is what `validator status` tells the operator of an identity that is not in the committee because its application or its
