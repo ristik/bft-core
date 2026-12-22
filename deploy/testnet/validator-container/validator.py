@@ -1467,11 +1467,65 @@ def local_status(*extra):
                    '--json', *extra, output=True, check=False, timeout=25)
 
 
+def governed_generation_status():
+    """The local release's pinned generation and build identities for operator status."""
+    raw = (RELEASE/'manifest.json').read_bytes()
+    manifest = json.loads(raw)
+    utb = manifest.get('utb') or {}
+    if utb_protocol.generation_rule(utb) != utb_protocol.GOVERNED_GENESIS:
+        return None
+    profile = (read(RELEASE/'full-shard-conf.json').get('partitionParams') or {}).get('validator_quality_profile')
+    if profile not in ('1', '2'):
+        raise ValueError('governed release has no valid quality profile')
+    deployment = read(RELEASE/'deployment.json')
+    return {'generation': manifest.get('generation'), 'manifestSha256': hashlib.sha256(raw).hexdigest(),
+            'profile': int(profile), 'protocolConfigId': utb['protocol_config_id'],
+            'genesisHash': manifest.get('genesis_hash'), 'utbGenesisId': utb.get('genesis_id'),
+            'sources': (manifest.get('artifacts') or {}).get('sources'),
+            'configSha256': manifest.get('config_sha256'),
+            'contractCodeHashes': {k: v for k, v in deployment.items() if k.endswith(('CodeHash', 'CodeHashes'))}}
+
+
+def append_governed_observations(report, generation):
+    if generation is None:
+        return
+    report['generation'] = generation
+    try:
+        report['rootProgress'] = root_status()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        report['rootProgress'] = None
+    try:
+        with urllib.request.urlopen(ROOT + '/api/v1/roundInfo', timeout=2) as response:
+            root = json.load(response)
+        report['rootCommitted'] = {'round': int(root['roundNumber']), 'epoch': int(root['epochNumber'])}
+    except (OSError, ValueError, KeyError, TypeError):
+        report['rootCommitted'] = None
+    try:
+        with urllib.request.urlopen(SHARD + '/api/v1/health', timeout=2) as response:
+            health = json.load(response)
+        report['shardProgress'] = {k: health.get(k) for k in ('lastUCRound', 'lastUCRootRound', 'lastSubmittedRound', 'voting', 'nonVotingReason')}
+        report['qualityPair'] = health.get('qualityPair')
+    except (OSError, ValueError):
+        report['shardProgress'] = None
+        report['qualityPair'] = None
+
+
 def show_status(_a, _pins):
+    generation = governed_generation_status()
+    quality_args = ['--quality-profile', generation['profile']] if generation else []
     if checkpoint_start().exists() and (not CONFIG.exists() or checkpoint_status().get('followOnly')):
-        print(json.dumps(checkpoint_status(), indent=2))
+        report = checkpoint_status()
+        if generation:
+            try:
+                chain = ubft('validator', 'status', '--rpc', RPC, '--sample', 0, '--no-keys', '--json', *quality_args,
+                             output=True, check=False, timeout=20)
+                report['quality'] = json.loads(chain.stdout).get('quality') if chain.stdout else None
+            except (OSError, ValueError, subprocess.SubprocessError):
+                report['quality'] = None
+        append_governed_observations(report, generation)
+        print(json.dumps(report, indent=2))
         return 0
-    result = local_status()
+    result = local_status(*quality_args)
     report = json.loads(result.stdout)
     try:
         info = authority_status()
@@ -1495,6 +1549,7 @@ def show_status(_a, _pins):
                            '--root-rpc', ROOT, '--signer', report['rootNodeId'], output=True, check=False)
         if observed.returncode == 0:
             report['lastSignedUC'] = json.loads(observed.stdout)
+    append_governed_observations(report, generation)
     print(json.dumps(report, indent=2))
     return result.returncode
 

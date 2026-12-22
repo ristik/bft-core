@@ -55,24 +55,25 @@ type validatorStatusReport struct {
 	PoaSince uint64 `json:"poaSinceProgress,omitempty"`
 	// ParkedUntil is the P85 PoS election's parkedUntil of the identity (#1303), when it is past the current progress: an expired result
 	// it did not prove for parked it, and elections skip it until the SealRegistry's progress reaches this value.
-	ParkedUntil  uint64            `json:"parkedUntilProgress,omitempty"`
-	Member       bool              `json:"member"`
-	Pending      []string          `json:"pendingGovernance,omitempty"`
-	Module       string            `json:"module"`
-	ModuleTag    string            `json:"moduleTag"`
-	Health       string            `json:"health"`
-	Epoch        uint64            `json:"rootEpoch"`
-	EpochStart   uint64            `json:"epochStartProgress"`
-	Committee    []uint64          `json:"committee"`
-	Limits       string            `json:"limits"`
-	Fees         validatorFeeState `json:"fees"`
-	Progress     uint64            `json:"progress"`
-	UcTime       uint64            `json:"ucTime"`
-	RecordCursor uint64            `json:"recordCursor"`
-	RecordCount  uint64            `json:"recordCount"`
-	NextBoundary string            `json:"nextBoundary"`
-	Activations  []string          `json:"activations,omitempty"`
-	PublicHead   *uint64           `json:"publicHead"` // null when the public head could not be read, never 0
+	ParkedUntil  uint64                    `json:"parkedUntilProgress,omitempty"`
+	Member       bool                      `json:"member"`
+	Pending      []string                  `json:"pendingGovernance,omitempty"`
+	Module       string                    `json:"module"`
+	ModuleTag    string                    `json:"moduleTag"`
+	Health       string                    `json:"health"`
+	Epoch        uint64                    `json:"rootEpoch"`
+	EpochStart   uint64                    `json:"epochStartProgress"`
+	Committee    []uint64                  `json:"committee"`
+	Limits       string                    `json:"limits"`
+	Quality      *vrclient.QualityOverview `json:"quality,omitempty"`
+	Fees         validatorFeeState         `json:"fees"`
+	Progress     uint64                    `json:"progress"`
+	UcTime       uint64                    `json:"ucTime"`
+	RecordCursor uint64                    `json:"recordCursor"`
+	RecordCount  uint64                    `json:"recordCount"`
+	NextBoundary string                    `json:"nextBoundary"`
+	Activations  []string                  `json:"activations,omitempty"`
+	PublicHead   *uint64                   `json:"publicHead"` // null when the public head could not be read, never 0
 	// PublicHeadUnknown: the public head could not be read, so PublicHead is not a measurement (see Unknown).
 	PublicHeadUnknown bool    `json:"publicHeadUnknown,omitempty"`
 	PublicHeadAge     string  `json:"publicHeadAge"`
@@ -136,9 +137,10 @@ type statusOutput struct {
 
 type validatorStatusFlags struct {
 	validatorFlags
-	JSON     bool
-	Sample   time.Duration
-	ExitCode bool
+	JSON           bool
+	QualityProfile uint8
+	Sample         time.Duration
+	ExitCode       bool
 	// NoKeys never reads the operator's or the node's key files (the exporter's mode: it needs the identity id, and compares nothing with local keys)
 	NoKeys bool
 	// Custody is the PoS custody contract (holder 0) whose recordCursor joins the record counters; RootMetrics the root's metrics URL its
@@ -183,6 +185,8 @@ func validatorStatusCmd(base *baseFlags) *cobra.Command {
 	f.validatorFlags.add(cmd)
 	cmd.Flags().DurationVar(&f.Sample, "sample", 3*time.Second, "how long to sample the local and public heads for the catch-up rate (0: no rate)")
 	cmd.Flags().BoolVar(&f.JSON, "json", false, "print the status as JSON (it carries the numeric fields, the verdict and its findings)")
+	cmd.Flags().Uint8Var(&f.QualityProfile, "quality-profile", 0, "include governed quality status for the pinned profile (1 testnet, 2 production)")
+	cmd.Flags().BoolVar(&f.NoKeys, "no-keys", false, "report chain state without opening local key files")
 	cmd.Flags().BoolVar(&f.ExitCode, "exit-code", false, "exit with the verdict: 0 ok, 1 warning, 2 critical, 3 unknown (a read failed); for scripts and alerting. Without it status exits 0 unless a read failed")
 	cmd.Flags().StringVar(&f.Custody, "custody", "", "PoS generation: the custody contract (holder 0) whose recordCursor is read with the other record counters")
 	cmd.Flags().StringVar(&f.RootMetrics, "root-metrics", "", "the root's metrics URL (http://host:port/api/v1/metrics): its projected-record count joins the record counters")
@@ -333,6 +337,14 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		r.readParked(ctx, vr, ch.module, id)
 	}
 	r.readCounters(ctx, f, vr)
+	if f.QualityProfile != 0 {
+		overview, err := vr.QualityOverview(ctx, f.QualityProfile)
+		if err != nil {
+			r.Unknown = append(r.Unknown, "validator quality: "+err.Error())
+		} else {
+			r.Quality = overview
+		}
+	}
 
 	// governance in flight that names this identity
 	pending, err := vr.PendingChanges(ctx)
@@ -587,6 +599,18 @@ func (r *validatorStatusReport) text(w io.Writer) {
 	fmt.Fprintf(w, "module: %s (tag %s), health %s\n", r.Module, r.ModuleTag, r.Health)
 	fmt.Fprintf(w, "clock: progress %d, UC time %d, epoch started at progress %d; root records %d of %d imported\n", r.Progress, r.UcTime, r.EpochStart,
 		r.RecordCursor, r.RecordCount)
+	if q := r.Quality; q != nil {
+		fmt.Fprintf(w, "quality profile %d, policy %d (%s), caught up %v, acknowledged %v\n", q.Profile, q.PolicyID, q.PolicyDigest, q.CaughtUp, q.Acknowledged)
+		fmt.Fprintf(w, "  acknowledged committee %s, root epoch %d, shard epoch %d\n", q.AssignmentDigest, q.RootEpoch, q.ShardEpoch)
+		for _, seat := range q.Seats {
+			fmt.Fprintf(w, "  seat %d generation %d: votes %d, raw %d, principal %s\n", seat.ID, seat.Generation, seat.Weight, seat.RawWeight, seat.Principal)
+		}
+		fmt.Fprintf(w, "  regular %d rounds / %d s, emergency %d rounds / %d s; due progress %s, UC time %s\n", q.Regular.Rounds, q.Regular.UCSeconds, q.EmergencyMinimum.Rounds, q.EmergencyMinimum.UCSeconds, q.DueProgress, q.DueTime)
+		fmt.Fprintf(w, "  last ack %d / %d, last attempt %d / %d\n", q.LastAck.Progress, q.LastAck.UCTime, q.LastAttempt.Progress, q.LastAttempt.UCTime)
+		if a := q.LastAssessment; a != nil {
+			fmt.Fprintf(w, "  last assessment %d: %s, outcome %d, reason %d, progress %d / UC time %d\n", a.Attempt, a.Mode, a.Outcome, a.Reason, a.EvaluatedAt.Progress, a.EvaluatedAt.UCTime)
+		}
+	}
 	fmt.Fprintf(w, "next boundary: %s\n", r.NextBoundary)
 	if r.Stop != nil {
 		fmt.Fprint(w, "stop: ")

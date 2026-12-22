@@ -1390,8 +1390,15 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		}
 		defer journalStore.Close()
 		if qualityHistory != nil {
+			node.Health().EnableQualityPairHealth()
 			fetcher := network.NewQualityPairFetcher(peer)
-			qualityLookup = func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) ([]byte, error) {
+			qualityLookup = func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (pair []byte, lookupErr error) {
+				var round uint64
+				if uc != nil {
+					round = uc.GetRootRoundNumber()
+				}
+				started := time.Now()
+				defer func() { node.Health().RecordQualityPairLookup(round, time.Since(started), lookupErr) }()
 				if uc == nil || len(uc.TRHash) != 32 || tr == nil {
 					return nil, quality.ErrMissing
 				}
