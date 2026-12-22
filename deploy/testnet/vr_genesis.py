@@ -57,7 +57,9 @@ POS_BOND_UNIT = 100 * 10**18
 POS_TREASURY = '0x00000000000000000000000000000000000000ee'
 POS_REWARD_FUNDING = 10_000 * 10**18
 POS_REWARD_RATE = 10**18
-POS_CADENCE = (400, 300)
+# A design bound for pairing floors, independent of consensus and EVM pacing.
+SLOW_ROOT_SECONDS = 2
+POS_CADENCE = (600, 1200)
 POS_LIMITS = '4,5,5'   # nMin,nTarget,nMax: nTarget 5 so the fifth identity (the joiner) is elected
 COMPOSE_POS_LIMITS = (4, 5, 16)
 WEIGHTED_REHEARSAL_LIMITS = (4, 7, 16)
@@ -97,6 +99,13 @@ def ureth_runtime_flags(flags, max_gas):
 
 class VRGenesisError(RuntimeError):
     pass
+
+
+def check_election_cadence(rounds, seconds):
+    if not (0 < rounds < 2**64 and 0 < seconds < 2**64):
+        raise VRGenesisError('election cadence needs positive uint64 rounds and UC seconds')
+    if rounds * SLOW_ROOT_SECONDS > seconds:
+        raise VRGenesisError(f'election cadence of {rounds} rounds at {SLOW_ROOT_SECONDS} s exceeds {seconds} UC seconds')
 
 
 def run(*args, cwd=None, env=None):

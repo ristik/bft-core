@@ -1,5 +1,43 @@
 # Sixteen-seat PoS hook measurement
 
+## Regen13 election clocks
+
+These measurements use the three hook fixtures from `unicity-pos-contracts` at
+`6f2f472510c7aee792a1a70961ef4b53fe5dfd64`. The two PoS builds use
+the adapter runtime returned by `vr_genesis.pos_module_hash` with the 600-round,
+1,200-second sample. PoA uses the fixture's own election module.
+
+| Build | Records | Boundary | Elect | Batch requirement | HookRecordGas | ElectGas |
+|---|---:|---:|---:|---:|---:|---:|
+| poa | 52,289,192 | 18,302,525 | 8,782,235 | 70,591,717 | 2,757,489 | 15,890,148 |
+| pos | 43,627,341 | 20,259,292 | 12,394,237 | 63,886,633 | 4,991,144 | 19,760,140 |
+| pos-standing | 43,363,600 | 20,313,993 | 15,763,887 | 101,294,958 | 7,913,669 | 19,760,140 |
+
+The standing batch is limited by `standing-foreign-split-staged`. Its
+`native-stall-tail` election still fits the 15,808,112 gas repair budget before
+the 5/4 margin. The two runs for each build produced identical files.
+
+For reproduction, use a scratch checkout of ureth
+`28fdd458dbaa4e65294fb161afacaa1f0a5edcda`. The pinned harness still contains
+the previous fixtures. Copy all three `test/vr/fixtures/vr-hook*.json` files
+into `crates/unicity/execution/testdata`. In `tests/vr_hook.rs` under that
+crate, set the three fixture SHA-256 constants to the hashes of those files and
+replace the contracts revision and PR in each source label with
+`unicity-pos-contracts regen13 election clocks`. For calibration, set all three
+`record_requirement` bounds to 21,000,000 and the PoA and PoS
+`elect_requirement` bounds to 9,100,000 and 12,700,000. The standing build
+inherits the PoS bound. These are search bounds. The table uses the measured
+minima with the standard profile rules. Execution code and the parity and
+landing checks are unchanged.
+
+Run the measurement command below twice per build, each time with a distinct
+absolute output path. Omit the module override for PoA. Before using the
+in-tree ureth measurement path for release, coordinate the matching fixture
+and gas pins in ureth. The Compose tests use the recorded and independent
+measurements in this directory.
+
+## Earlier measurements and reproduction command
+
 Use a private ureth worktree at the `ureth` pin in `deploy/testnet/pins.json`. Its `crates/unicity/execution/testdata/vr-hook*.json`
 (`vr-hook.json`, `vr-hook-pos.json`, `vr-hook-pos-standing.json`) are byte-identical to `test/vr/fixtures/vr-hook*.json` at the `vr-contracts`
 pin `40897069d` (unicity-pos-contracts main, the #126 merge, test-only over `e0a918fa5`, the #124 merge), and ureth's test refuses any other bytes (`FIXTURE_SHA256_*`). ureth carries the

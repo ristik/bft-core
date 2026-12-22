@@ -127,9 +127,8 @@ BLOCK_INTERVAL_MS = 10000
 # The T2 of a shard without a block interval: what every lane and earlier generation used.
 BASE_T2_MS = 5000
 ROOT_BLOCK_RATE_MS = 900   # the roots' --block-rate default (consensus.BlockRate); the package does not change it
-# VR elections require both clocks. Round to the nearest nominal root round; certified time still supplies the exact 20-minute floor.
-VR_POS_CADENCE_SECONDS = 1200
-VR_POS_CADENCE_ROUNDS = (VR_POS_CADENCE_SECONDS * 1000 + ROOT_BLOCK_RATE_MS // 2) // ROOT_BLOCK_RATE_MS
+# Election thresholds are independent of --block-rate and shard pacing.
+VR_POS_CADENCE_ROUNDS, VR_POS_CADENCE_SECONDS = vr_genesis.POS_CADENCE
 FOLLOWER_AWAIT_CAP_MS = 5000   # shardnode.DefaultAwaitTimeout, the cap of a follower's wait for its leader's block
 
 # The host loopback ports the package publishes. --port-offset adds to all of them; keep the offset a multiple of the lane slot stride (1000) so the
@@ -719,6 +718,11 @@ def main():
         a.pos_cadence_rounds = VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS
     if a.pos_cadence_seconds is None:
         a.pos_cadence_seconds = VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS
+    if a.vr_pos:
+        try:
+            vr_genesis.check_election_cadence(a.pos_cadence_rounds, a.pos_cadence_seconds)
+        except vr_genesis.VRGenesisError as e:
+            p.error(str(e))
     if a.vr_freeze_commit_release_digest is not None and not a.vr_pos:
         p.error('--vr-freeze-commit-release-digest requires --vr-pos')
     if a.checkpoint_voting_generation is not None and not re.fullmatch(r'0x[0-9a-f]{64}', a.checkpoint_voting_generation):

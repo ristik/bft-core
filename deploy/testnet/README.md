@@ -446,13 +446,14 @@ keeps it off by default with an older pin and rejects an explicit positive
 interval with that pin.
 
 **Election cadence for the next generation.** Use the `--vr-pos` defaults of
-1,333 ordinary root progress rounds and 1,200 certified UC seconds. The nominal
-root round is 900 ms, so 1,333 rounds take 1,199.7 s. Both thresholds must be
-met, and stalls can lengthen the interval. Keep the public generation's
-`--block-interval-ms 1000` and one-second certified minimum. The EVM pacing is
-independent of the election. For the private membership track, explicitly pass
-`--pos-cadence-rounds 400 --pos-cadence-seconds 300` to exercise several transitions
-in one run.
+600 qualified root progress rounds and 1,200 certified UC seconds. Both must
+elapse after the later of the last ordinary acknowledgement and the last
+attempt on each clock. At the design limit of two seconds per round the
+progress threshold must be reachable within the time interval. The generator
+rejects larger round counts. A one-week example is 302,400 rounds and 604,800
+seconds. This pairing changes neither root nor EVM timing. A slow EVM block
+can cross many intervals but triggers at most one attempt. For a shorter
+private run use `--pos-cadence-rounds 150 --pos-cadence-seconds 300`.
 
 Before opening a newly generated network, record `pos.cadence_rounds` and
 `pos.cadence_seconds` from `manifest.json`, and the corresponding
@@ -465,7 +466,7 @@ election=$(jq -er .pos.election "$GEN/manifest.json")
 cast call --rpc-url "$RPC" --block 0 "$election" 'thresholds()(uint256,uint256)'
 ```
 
-With the genesis anchors at zero, the results must be 1,333 and 1,200. At later
+With the genesis anchors at zero, the results must be 600 and 1,200. At later
 blocks, each result is that cadence plus the greater of its acknowledgement and
 last-attempt anchors. Compare against `anchorProgress()` and `attemptProgress()`,
 and `anchorTime()` and `attemptTime()`, at the same block.
