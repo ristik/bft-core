@@ -198,17 +198,17 @@ func (b VRBuild) CustodyRepairElect() uint64 {
 var (
 	VRBuildPoA = VRBuild{
 		Name: "poa", Caps: VRCaps,
-		RegistryCodeHash: mustHash32("3cce752943be0cf31b2f255f0022d9800e902e30f27408d8d7d694c3fbc6c9db"),
+		RegistryCodeHash: mustHash32("3367bac6448ab165bfda45c8d5a2d1cd8197a316978b1f0d02ef2d4798a2862e"),
 		GovernanceFacet:  mustHash32("82570920b2b36676f0055fb2c0d52851dba41768adaadf811c4162f0627fe6e1"),
-		RepairFacet:      mustHash32("c2d70f310ef1d7eeceff0abdf53df6c03b50673070a7af42fe3c553c15288505"),
+		RepairFacet:      mustHash32("1ee6c2efaef7bcee28e0733f118ed65b60aed9fc67df2e65255aeb33b9fd758b"),
 		RecordsFacet:     mustHash32("8aebc294be923062a0f31a568420fc682091a72fa6efea8eb743f92beb48e64d"),
 		NativeVRGas:      7_500_000,
 	}
 	VRBuildPos16 = VRBuild{
 		Name: "pos16", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("301152dd715b13820024c058a8a0c5fc640021ecf12e67fb6190872a3fcb9a00"),
+		RegistryCodeHash: mustHash32("1b3160bb0eaa56a9f7661ddf64f50f788fe543c54c1bb6576674fc82d4735ee9"),
 		GovernanceFacet:  mustHash32("035b1473920f8435330ce74e3aeffaa48114bf1992b814ef49acd27b3f84d101"),
-		RepairFacet:      mustHash32("5dbdd2daf546eba97ab294675b4a1418eba33ae44128ea9caed1f19e90d55534"),
+		RepairFacet:      mustHash32("5b9cb989d050b90911791e0107b78375b45bfaaf5e7c638c2a0c36594831811f"),
 		RecordsFacet:     mustHash32("0fdfef914be4037afd44dfeb6ff36e00b4f513b72b680dffe33632c1e4d2af93"),
 		NativeVRGas:      7_500_000,
 	}
@@ -217,9 +217,9 @@ var (
 	// batch at CAP_RECORD, so its measured hook envelope is far larger than the plain build's.
 	VRBuildPos16Standing = VRBuild{
 		Name: "pos16-standing", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("775196e046908b6e2d9d4047d0e45057fbb6e17ead29889022f180a2314a5173"),
+		RegistryCodeHash: mustHash32("e6f602c481a3c3eb92c633d36e8b1c6ba23f497d31be493ff6c765c56718d214"),
 		GovernanceFacet:  mustHash32("035b1473920f8435330ce74e3aeffaa48114bf1992b814ef49acd27b3f84d101"),
-		RepairFacet:      mustHash32("5dbdd2daf546eba97ab294675b4a1418eba33ae44128ea9caed1f19e90d55534"),
+		RepairFacet:      mustHash32("5b9cb989d050b90911791e0107b78375b45bfaaf5e7c638c2a0c36594831811f"),
 		RecordsFacet:     mustHash32("0fdfef914be4037afd44dfeb6ff36e00b4f513b72b680dffe33632c1e4d2af93"),
 		StandingFacet:    mustHash32("e7f3333bdc3ff31f5796443f77995f50f1c5aa9a2a8c28a4ce3217e9623492cb"),
 		NativeVRGas:      7_500_000,
