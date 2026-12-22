@@ -162,6 +162,7 @@ func TestFrontierProxyForwardsStoreCapabilities(t *testing.T) {
 		"RecordCheckpointReplayGap": "live replay records gaps atomically with the commit",
 	}
 	real, proxy := reflect.TypeOf((*storage.BoltDB)(nil)), reflect.TypeOf((*frontierPersistentStore)(nil))
+	value := reflect.TypeOf(storage.BoltDB{}) // startup passes the store by value
 	for i := 0; i < real.NumMethod(); i++ {
 		method := real.Method(i)
 		if reason, ok := ownerOnly[method.Name]; ok {
@@ -169,6 +170,8 @@ func TestFrontierProxyForwardsStoreCapabilities(t *testing.T) {
 			delete(ownerOnly, method.Name)
 			continue
 		}
+		_, ok := value.MethodByName(method.Name)
+		require.Truef(t, ok, "storage.BoltDB value does not implement live method %s", method.Name)
 		m, ok := proxy.MethodByName(method.Name)
 		if !ok {
 			t.Errorf("frontierPersistentStore does not forward %s", method.Name)
@@ -383,11 +386,28 @@ func TestFrontierProxyPreservesReplayState(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	proxy := &frontierPersistentStore{PersistentStore: db, sampler: &frontierSampler{}, reader: db}
 
-	gap, err := db.RecordCheckpointReplayGap(41, 60)
+	// A commit that jumps from round 41 to 60 records the gap and keeps the observation at its top.
+	block := func(round uint64) *storage.ExecutedBlock {
+		qc := &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{Epoch: 1, RoundNumber: round - 1, ParentRoundNumber: round - 2},
+			LedgerCommitInfo: &types.UnicitySeal{Version: 1}}
+		return &storage.ExecutedBlock{BlockData: &drctypes.BlockData{Epoch: 1, Round: round, Qc: qc}, CommitQc: qc,
+			ShardState: storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{}}, HashAlgo: crypto.SHA256}
+	}
+	head := storage.ObservationInput{RootEpoch: 1, RootRound: 60, ParentRound: 59, RootUCTime: 1000,
+		BlockHash: [32]byte{3}, StateRoot: [32]byte{4}, ShardRound: 5}
+	require.NoError(t, db.WriteBlock(block(41), true))
+	require.NoError(t, proxy.CommitBlockReplay(block(60), 41, []storage.ObservationInput{head}))
+	gap, err := db.ReadCheckpointReplayGap()
 	require.NoError(t, err)
+	require.NotNil(t, gap)
+	require.EqualValues(t, 41, gap.Below)
+	require.EqualValues(t, 60, gap.Round)
 	got, err := proxy.ReadCheckpointReplayGap()
 	require.NoError(t, err)
 	require.Equal(t, gap, got)
+	gotHead, err := proxy.ReadReplayGapHead()
+	require.NoError(t, err)
+	require.Equal(t, &head, gotHead)
 
 	tail := storage.UnverifiedReplay{FromEpoch: 1, FromRound: 61, ToEpoch: 1, ToRound: 62}
 	require.NoError(t, proxy.MarkFrozenTail(tail))
