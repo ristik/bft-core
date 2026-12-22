@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""Encode PR A's portion of the shared corpus using the pinned reference model.
+
+The independent model owns the measurement arithmetic. This adapter encodes its
+rows and service state in the agreed wire format; no Go expected output is used.
+Run from a checkout containing the pinned revision, or pass --reference with its
+exact file. --make-cases produces deterministic source traces; normal runs only
+read cases.json. Later stages are null until their corresponding PRs land.
+"""
+import argparse
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import random
+import struct
+import subprocess
+import sys
+import types
+from fractions import Fraction
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[3]
+MODEL = "fa1c9977cebd02b7808c8e6211d339aa11da2205"
+MODEL_HASH = "23256f776ef431f02193c3a007502e179f258380b389f4f7612ca7f47b2196a5"
+MODEL_PATH = "core/continuity/testdata/validator_quality_reference.py"
+SCHEMA, PAPER = "validator-quality/1", "59cdba6"
+ZERO32 = "0x" + "00" * 32
+ZERO20 = "0x" + "00" * 20
+ROW = struct.Struct(">HHHHHBBIBB")
+HEADER = struct.Struct(">BQQQ32sBHQ")
+EXPECTED = "stage error assignmentPreimage assignmentDigest service leaderDigest orders previous current previousHash currentHash pair statHash tr trHash response gate required evidence assessment result qualityDigest outputCommit candidate forward reverse companionJson restoredLeaderDigest".split()
+
+
+def load_model(path):
+    if path:
+        raw = Path(path).read_bytes()
+    else:
+        raw = subprocess.check_output(["git", "-C", str(REPO), "show", f"{MODEL}:{MODEL_PATH}"])
+    if hashlib.sha256(raw).hexdigest() != MODEL_HASH:
+        raise ValueError("reference model digest differs from the reviewed revision")
+    model = types.ModuleType("validator_quality_reference")
+    sys.modules[model.__name__] = model
+    exec(compile(raw, MODEL_PATH, "exec"), model.__dict__)
+    return model
+
+
+def canon(obj):
+    return (json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+
+
+def no_duplicates(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key {k}")
+        out[k] = v
+    return out
+
+
+def h(b):
+    return hashlib.sha256(b).digest()
+
+
+def hx(b):
+    return "0x" + b.hex()
+
+
+def unhex(s):
+    if s is None:
+        return None
+    if not s.startswith("0x") or s != s.lower():
+        raise ValueError("noncanonical hex")
+    return bytes.fromhex(s[2:])
+
+
+def head(major, value):
+    if value < 24:
+        return bytes([major << 5 | value])
+    for i, size in enumerate((1, 2, 4, 8)):
+        if value < 1 << (size * 8):
+            return bytes([major << 5 | (24 + i)]) + value.to_bytes(size, "big")
+    raise ValueError("unsigned integer out of range")
+
+
+def cbor(obj):
+    if obj is None:
+        return b"\xf6"
+    if isinstance(obj, int) and not isinstance(obj, bool) and obj >= 0:
+        return head(0, obj)
+    if isinstance(obj, bytes):
+        return head(2, len(obj)) + obj
+    if isinstance(obj, str):
+        raw = obj.encode()
+        return head(3, len(raw)) + raw
+    if isinstance(obj, (tuple, list)):
+        return head(4, len(obj)) + b"".join(cbor(x) for x in obj)
+    raise ValueError(f"unsupported CBOR item {obj!r}")
+
+
+def assignment(seats, bindings):
+    lookup = {int(b["id"]): b for b in bindings}
+    def row(s):
+        i = int(s["id"])
+        b = lookup[i]
+        return [i.to_bytes(32, "big"), b["rootNodeID"].encode(), unhex(b["rootKey"]),
+                b["evmNodeID"].encode(), unhex(b["evmKey"]), int(s["weight"])]
+    return cbor([row(s) for s in seats])
+
+
+def parameters(network):
+    l, q = (8, 4) if network == "test" else (64, 32)
+    return model.Parameters(window=l, collector_min=q)
+
+
+def row_fields(r):
+    return (r.included, r.lower.numerator, r.lower.denominator, r.upper.numerator,
+            r.upper.denominator, r.root_attempts, r.root_successes, r.collector_weight,
+            r.evm_attempts, r.evm_successes)
+
+
+class Trace:
+    def __init__(self, case, seats, event):
+        self.case = case
+        self.seats = seats
+        self.ids = [int(s["id"]) for s in seats]
+        self.roster = tuple(model.Seat(int(s["id"]), weight=int(s["weight"])) for s in seats)
+        self.preimage = assignment(seats, case["bindings"])
+        self.p = parameters(case["network"])
+        self.profile = 1 if case["network"] == "test" else 2
+        self.epoch, self.shard = int(event["rootEpoch"]), int(event["shardEpoch"])
+        self.parent = int(event["round"])
+        self.parent_ordinary = False
+        self.root_slot, self.evm_slot = 0, 0
+        self.samples, self.roots, self.evms = [], [], []
+
+    def ordinary(self, event):
+        epoch, child = int(event["rootEpoch"]), int(event["round"])
+        if epoch != self.epoch or child <= self.parent:
+            raise ValueError("invalid ordinary event")
+        leader, missed = int(event["leader"]), int(event["missedLeader"])
+        distance = child - self.parent
+        if distance == 1 and self.parent_ordinary:
+            voters = tuple(map(int, event["voters"]))
+            if len(voters) != len(set(voters)):
+                raise ValueError("duplicate voter in input")
+            self.samples.append(model.Sample(leader, frozenset(voters)))
+        # The independent model scores only the last miss within the gap
+        # limit. Slots use the ordinary-round distance, not absolute rounds.
+        new_slot = self.root_slot + distance
+        self.roots.extend(model.root_observations(self.root_slot, new_slot,
+                                                  {new_slot: leader, new_slot - 1: missed}, len(self.ids)))
+        self.root_slot, self.parent, self.parent_ordinary = new_slot, child, True
+        if event["resolution"] in ("block", "timeout", "impossible"):
+            self.evm_slot += 1
+            self.evms.append(model.Turn(self.evm_slot, int(event["evmLeader"]), event["resolution"] == "block"))
+            return True
+        return False
+
+    def evidence(self, issue_round):
+        e = model.summarize(self.roster, self.samples, self.roots, self.evms,
+                            self.root_slot, self.evm_slot, self.p)
+        header = HEADER.pack(self.profile, self.epoch, self.shard, issue_round,
+                             h(self.preimage), len(self.ids), e.samples, e.qualifying_weight)
+        return header + b"".join(ROW.pack(*row_fields(e.rows[i])) for i in self.ids)
+
+    def record(self, counters, issue_round):
+        return cbor([*counters, self.evidence(issue_round)])
+
+    def service(self):
+        n, l = len(self.ids), self.p.window
+        def bitmap(voters):
+            b = bytearray((n + 7) // 8)
+            for i, identity in enumerate(self.ids):
+                if identity in voters:
+                    b[i // 8] |= 128 >> (i % 8)
+            return bytes(b)
+        def turns(history, counter, identity, root):
+            entries = [t for t in history if t.member == identity and max(0, counter - 2*n*l) < t.slot <= counter][-l:]
+            return [[t.slot, int(t.success)] + ([self.ids.index(t.next_collector)] if root and not t.success else []) for t in entries]
+        samples = [[self.ids.index(s.collector), bitmap(s.voters)] for s in self.samples[-n*l:]]
+        return cbor([self.epoch, h(self.preimage), self.root_slot, self.evm_slot, samples,
+                     [[turns(self.roots, self.root_slot, i, True), turns(self.evms, self.evm_slot, i, False)] for i in self.ids]])
+
+
+class Failure(Exception):
+    def __init__(self, stage, error):
+        self.stage, self.error = stage, error
+
+
+def require(value, stage, reason):
+    if not value:
+        raise Failure(stage, reason)
+
+
+class Reader:
+    def __init__(self, raw):
+        self.raw, self.i = raw, 0
+
+    def take(self, n):
+        require(self.i + n <= len(self.raw), "record", "length")
+        b = self.raw[self.i:self.i+n]
+        self.i += n
+        return b
+
+    def item(self, major):
+        b = self.take(1)[0]
+        require(b >> 5 == major, "record", "canonical")
+        arg = b & 31
+        if arg < 24:
+            return arg
+        require(arg < 28, "record", "canonical")
+        val = int.from_bytes(self.take(1 << (arg-24)), "big")
+        require(val >= (24, 256, 65536, 1 << 32)[arg-24], "record", "canonical")
+        return val
+
+
+def decode_record(raw):
+    require(150 <= len(raw) <= 423, "record", "length")
+    reader = Reader(raw)
+    require(reader.item(4) == 8, "record", "canonical")
+    for _ in range(7):
+        reader.item(0)
+    s = reader.take(reader.item(2))
+    require(reader.i == len(raw), "record", "canonical")
+    require(140 <= len(s) <= 356, "record", "length")
+    p, e, se, r, digest, n, m, w = HEADER.unpack(s[:68])
+    require(4 <= n <= 16 and len(s) == 68+18*n, "record", "length")
+    require(p in (1, 2), "record", "bounds")
+    l, q = (8, 4) if p == 1 else (64, 32)
+    require(m <= n*l and (m >= q or w == 0), "record", "bounds")
+    rows = list(ROW.iter_unpack(s[68:]))
+    for included, ln, ld, un, ud, rt, rs, cw, et, es in rows:
+        require(0 < ld <= max(1,m) and 0 < ud <= max(1,m), "record", "bounds")
+        lower, upper = Fraction(ln,ld), Fraction(un,ud)
+        require((ln,ld)==(lower.numerator,lower.denominator) and (un,ud)==(upper.numerator,upper.denominator)
+                and 0 <= lower <= upper <= 1 and included <= m and rs <= rt <= l and es <= et <= l
+                and (cw == 0) == (rs == rt), "record", "bounds")
+    return (p,e,se,r,digest,n,m,w), rows
+
+
+def context_check(actual, derived, seats):
+    ah, rows = actual
+    dh, _ = derived
+    require(ah[:3] == dh[:3] and ah[4:6] == dh[4:6], "context", "mismatch")
+    w = sum(int(s["weight"]) for s in seats)
+    require(ah[7] <= w and all(x[7] <= w for x in rows), "context", "bounds")
+    if 2*ah[7] <= w:
+        require(all(x[1:5] == (0,1,1,1) for x in rows), "context", "bounds")
+    require(sum(x[0]*int(s["weight"]) for x,s in zip(rows,seats)) >= ah[6]*(2*w//3+1), "context", "bounds")
+
+
+def derive(case):
+    events = case["history"]
+    context = case["context"]
+    old = case["old"]
+    previous_seats = context["previousSeats"] or old
+    t = Trace(case, previous_seats if any(x["kind"] == "reset" for x in events) else old, events[0])
+    zero = [0]*7
+    counters = zero
+    previous = current = t.record(counters,0)
+    prior_roster = t.seats
+    # Delay summary derivation until the issued bytes are needed. Retain the
+    # issuing slot and lengths of the append-only histories; the reference
+    # model still evaluates the exact same prefix, independent of later turns.
+    issued = None
+    def materialize():
+        if issued is None:
+            return current
+        snapshot, issued_round, issued_counters = issued
+        return snapshot.record(issued_counters, issued_round)
+    for event in events[1:]:
+        kind = event["kind"]
+        if kind == "ordinary":
+            if t.ordinary(event):
+                counters = list(map(int,context["counters"]))
+                snap = copy.copy(t)
+                snap.samples, snap.roots, snap.evms = t.samples[:], t.roots[:], t.evms[:]
+                issued = (snap,t.parent,counters)
+        elif kind == "reset":
+            current = materialize()
+            issued = None
+            changed_shard = int(event["shardEpoch"]) != t.shard
+            if changed_shard:
+                previous, prior_roster, counters = current, t.seats, zero
+            t = Trace(case,old,event)
+            current = t.record(counters,0)
+        elif kind not in ("suffix","anchor","repeat"):
+            raise ValueError(f"unsupported trace event {kind}")
+    return t, previous, materialize(), prior_roster
+
+
+def expected(case):
+    out = dict.fromkeys(EXPECTED)
+    try:
+        t, derived_a, derived_b, prior_roster = derive(case)
+        auth = case["authorization"]
+        a = derived_a if auth["previous"] is None else unhex(auth["previous"])
+        b = derived_b if auth["current"] is None else unhex(auth["current"])
+        require(150 <= len(a) <= 423 and 150 <= len(b) <= 423,"frame","length")
+        ar, br = decode_record(a), decode_record(b)
+        pair = len(a).to_bytes(2,"big")+a+b
+        stat = h(a+b)
+        leader = next(x["evmNodeID"] for x in case["bindings"] if x["id"]==case["old"][0]["id"])
+        tr = cbor([int(auth["authorizedRound"]),int(auth["authorizedEpoch"]),leader,stat,bytes(32)])
+        # The supplied TR override is a complete native fixture. Negative
+        # statHash tests retain the known original TR while changing a row.
+        if auth["tr"] is not None:
+            original = cbor([int(auth["authorizedRound"]),int(auth["authorizedEpoch"]),leader,h(derived_a+derived_b),bytes(32)])
+            require(unhex(auth["tr"]) == original, "trHash", "mismatch")
+            require(tr==original, "statHash", "mismatch")
+        expected_a,expected_b=decode_record(derived_a),decode_record(derived_b)
+        context_check(br,expected_b,case["old"])
+        context_check(ar,expected_a,prior_roster)
+        for actual,reference in ((br,expected_b),(ar,expected_a)):
+            require(actual[0][3]==reference[0][3] and actual[0][3]<=int(auth["sealRound"]),"context","stale")
+            if actual[0][3]==0:
+                require(actual[0][6:8]==(0,0) and all(row==(0,0,1,1,1,0,0,0,0,0) for row in actual[1]),"context","bounds")
+        service=t.service()
+        scheduler=unhex(case["context"]["scheduler"])
+        leaf=h(b"\x82"+cbor("unicity/root-leader-state/v2")+b"\x87"+scheduler[1:]+service)
+        p,e,se,r,digest,n,m,w=br[0]
+        fields="inclusions lowerNum lowerDen upperNum upperDen rootTurns rootSuccesses nextCollectorWeight evmTurns evmSuccesses".split()
+        evidence=dict(origin=auth["origin"],trHash=hx(h(tr)),statHash=hx(stat),authorizedRound=auth["authorizedRound"],profile=str(p),rootEpoch=str(e),shardEpoch=str(se),observationRound=str(r),assignmentDigest=hx(digest),n=str(n),samples=str(m),collectorWeight=str(w),rows=[dict(zip(fields,map(str,row))) for row in br[1]])
+        out.update(stage="accept",error="",assignmentPreimage=hx(t.preimage),assignmentDigest=hx(h(t.preimage)),service=hx(service),leaderDigest=hx(leaf),previous=hx(a),current=hx(b),previousHash=hx(h(a)),currentHash=hx(h(b)),pair=hx(pair),statHash=hx(stat),tr=hx(tr),trHash=hx(h(tr)),evidence=evidence,restoredLeaderDigest=hx(leaf))
+    except Failure as err:
+        out.update(stage=err.stage,error=err.error)
+    return out
+
+
+def fixtures(n, weights):
+    # Distinct valid compressed points used purely as public fixture inputs.
+    prime=(1<<256)-(1<<32)-977
+    keys=[]; x=1
+    while len(keys)<2*n:
+        if pow((pow(x,3,prime)+7)%prime,(prime-1)//2,prime)==1:
+            keys.append(b"\x02"+x.to_bytes(32,"big"))
+        x+=1
+    # Use the repository's independent Keccak for the ABI seat binding words.
+    spec=importlib.util.spec_from_file_location("fixture_keccak",REPO/"scripts/shadow/keccak.py")
+    mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+    def node(key):
+        data=b"\x00\x25\x08\x02\x12\x21"+key
+        alphabet="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        v=int.from_bytes(data,"big");name=""
+        while v:
+            v,r=divmod(v,58);name=alphabet[r]+name
+        return "1"+name
+    seats=[]; bindings=[]
+    for i,w in enumerate(weights):
+        rk,ek=keys[2*i:2*i+2];rn,en=node(rk),node(ek);identity=str(i+1)
+        seats.append(dict(id=identity,generation="1",weight=str(w),rawWeight=str(w),rootNodeWord=hx(mod.keccak256(rn.encode())),rootKeyHash=hx(mod.keccak256(rk)),evmNodeWord=hx(mod.keccak256(en.encode())),evmKeyHash=hx(mod.keccak256(ek)),payee=ZERO20,exposureDigest=ZERO32,principal=str(100*10**18*w)))
+        bindings.append(dict(id=identity,rootNodeID=rn,rootKey=hx(rk),evmNodeID=en,evmKey=hx(ek)))
+    return seats,bindings
+
+
+def event(kind,round_,epoch=1,shard=1,leader=0,missed=0,voters=(),resolution="none",evm=0):
+    return dict(kind=kind,rootEpoch=str(epoch),shardEpoch=str(shard),round=str(round_),leader=str(leader),missedLeader=str(missed),voters=list(map(str,voters)),evmLeader=str(evm),resolution=resolution)
+
+
+def policy(network):
+    l,q=(8,4) if network=="test" else (64,32)
+    interval=dict(rounds="600" if network=="test" else "302400",ucSeconds="1200" if network=="test" else "604800")
+    rate=lambda n,d:dict(num=str(n),den=str(d))
+    return dict(policyId="1",moduleTag=ZERO32,economicDigest=ZERO32,profile="1" if network=="test" else "2",turns=str(l),collectorMin=str(q),turnMin=str(q),horizonFactor="2",gapFactor="4",gapOffset="4",regular=interval,emergencyMin=interval,minSeats="4",maxSeats="16",maxOffers="20",maxLots="1",bondUnit=str(100*10**18),minBond=str(100*10**18),maxVotes="65536",shareCap=rate(1,4),poorRate=rate(1,2),healthyRate=rate(7,8),turnover=rate(1,4),otherPoorMax="1",routineDistance=rate(1,2),repairDistance=rate(2,3),firstExclusion="2",maxExclusion="8",newcomerDeferral="1")
+
+
+def source_case(id,network,seats,bindings,history,counters=None,previous=None):
+    reset=next((x for x in reversed(history) if x["kind"] in ("genesis","reset")),None)
+    start=int(reset["round"])+1;epoch=int(reset["rootEpoch"])
+    last=next((x for x in reversed(history) if x["kind"] in ("ordinary","reset","genesis")),None)
+    head=int(last["round"]);n=len(seats)
+    records=[[start-1,None]]+([[head,None]] if head>start-1 else [])
+    scheduler=cbor([bytes(32),epoch,start,4*n+4,n,records])
+    ctx=dict.fromkeys("deploymentNetwork chainId registry authority assignmentId lastAcked resultId baseSnapshot baseChanges previousSeats trustBase shardConfig scheduler responseBase candidateBase counters".split())
+    ctx.update(previousSeats=previous,scheduler=hx(scheduler),counters=list(map(str,counters or [0]*7)))
+    auth=dict(networkId="5",partitionId="1",shardId="0x",sealRound=history[-1]["round"],rootEpoch=reset["rootEpoch"],authorizedEpoch=reset["shardEpoch"],authorizedRound="100",origin=ZERO32,uc=None,tr=None,previous=None,current=None,rootInput=None)
+    return dict(id=id,group="window",network=network,policy=policy(network),old=seats,bindings=bindings,queue=None,history=history,orderCases=None,authorization=auth,context=ctx,gateState=None,trial=None,**{"return":None},wire=None)
+
+
+def random_history(weights,length,seed,long=False):
+    rng=random.Random(seed); ids=list(range(1,len(weights)+1));n=len(ids);total=sum(weights);round_=0
+    history=[event("genesis",0)]
+    for i in range(length):
+        advance=1 if long and i<length-15 else rng.choice([1]*12+[2,3,4*n+5,4*n+6,2*n*64+1])
+        round_+=advance
+        voters=ids[:];rng.shuffle(voters);w=total
+        while len(voters)>1 and w-weights[voters[-1]-1]>=2*total//3+1 and rng.randrange(3)!=0:
+            w-=weights[voters.pop()-1]
+        resolution=rng.choice(["none","none","block","timeout","impossible","cancelled","recertified"])
+        if i==length-1: resolution="block"
+        history.append(event("ordinary",round_,leader=rng.choice(ids),missed=rng.choice(ids) if advance>1 else 0,voters=voters,resolution=resolution,evm=rng.choice(ids) if resolution in ("block","timeout","impossible") else 0))
+    return history
+
+
+def make_cases():
+    cases=[]
+    for network in ("test","main"):
+        for n in (4,5,7,10,13,16):
+            weights=[1]*n if n==4 else [2+i%2 for i in range(n)]
+            seats,bindings=fixtures(n,weights)
+            cases.append(source_case(f"{network}-{n:02}-genesis",network,seats,bindings,[event("genesis",0)]))
+            length=(1400 if n==16 else 400) if network=="main" else 180
+            history=random_history(weights,length,4400+n+(0 if network=="test" else 100),long=network=="main" and n in (4,16))
+            counters=[(1<<64)-1]*7 if n==16 else [12,23,34,45,56,67,78]
+            cases.append(source_case(f"{network}-{n:02}-random",network,seats,bindings,history,counters))
+    seats,b=fixtures(4,[1]*4)
+    history=[event("genesis",0),event("ordinary",1,leader=1,resolution="block",evm=1)]
+    # Full qualifying support, exact half of collector weight includes voter 1.
+    for i in range(16):
+        collector=1+i%4;voters=(1,2,3) if collector<=2 else (2,3,4)
+        history.append(event("ordinary",i+2,leader=collector,voters=voters,resolution="block",evm=collector))
+    cases.append(source_case("test-exact-half","test",seats,b,history))
+    sparse=[event("genesis",0),event("ordinary",1,leader=1,resolution="block",evm=1)]
+    for i in range(8):
+        sparse.append(event("ordinary",i+2,leader=1+i%2,voters=(1,2,3),resolution="block",evm=1))
+    cases.append(source_case("test-sparse-collectors-half","test",seats,b,sparse))
+    base=history[:8]
+    for tag, leader in (("a",1),("b",3)):
+        fork=base+[event("ordinary",int(base[-1]["round"])+2,leader=leader,missed=2,resolution="impossible",evm=3)]
+        cases.append(source_case("fork-"+tag,"test",seats,b,fork))
+    for tag,delta in (("first",0),("second",1),("expiry",2)):
+        trace=[event("genesis",0),event("ordinary",2,leader=2,missed=1,resolution="none"), event("ordinary",4,leader=2,missed=1,resolution="timeout",evm=2)]
+        if delta: trace.append(event("ordinary",65,leader=3,voters=(1,2,3),resolution="cancelled"))
+        if delta==2: trace.append(event("ordinary",70,leader=4,missed=3,resolution="block",evm=1))
+        cases.append(source_case("test-repeated-miss-"+tag,"test",seats,b,trace))
+    # Root-only vs shard-epoch rotation. The earlier roster for the shard
+    # change differs in size; its exact last record is the new previous.
+    for changed in (False,True):
+        earlier,bindings=fixtures(5,[2,2,2,2,2]) if changed else (seats,b)
+        current=seats
+        if changed:
+            # Keep shared binding preimages from the old roster (fixture keys
+            # are assigned by ID, not by roster size).
+            current=[dict(s,weight="1",rawWeight="1") for s in earlier[:4]]
+        trace=[event("genesis",0),event("ordinary",1,leader=1,resolution="block",evm=1),event("suffix",40),event("anchor",50),event("reset",50,2,2 if changed else 1,resolution="recertified"),event("ordinary",51,2,2 if changed else 1,leader=2,resolution="none"),event("repeat",52,2,2 if changed else 1)]
+        cases.append(source_case("reset-shard" if changed else "reset-root-only","test",current,bindings,trace,[1,2,3,4,5,6,7],earlier))
+    # Canonical wire overrides are recorded in the source, not generated by
+    # a consumer. Negative cases use the exact previous/current operands.
+    good=next(x for x in cases if x["id"]=="test-04-genesis")
+    t,a,b0,_=derive(good)
+    def negative(name,prev=None,current=None,tr=None,base=None):
+        base = good if base is None else base
+        _,pa,pb,_=derive(base)
+        case=copy.deepcopy(base);case["id"]="codec-"+name;case["group"]="codec"
+        case["authorization"].update(previous=hx(pa if prev is None else prev),current=hx(pb if current is None else current),tr=None if tr is None else hx(tr))
+        cases.append(case)
+    negative("bad-prefix",prev=b"")
+    negative("noncanonical-integer",current=b0[:1]+b"\x18\x00"+b0[2:])
+    negative("trailing",current=b0+b"\x00")
+    off=len(b0)-140
+    altered=bytearray(b0);altered[off+68+4:off+68+6]=b"\x00\x00";negative("zero-denominator",current=bytes(altered))
+    altered=bytearray(b0);altered[off]=3;negative("unknown-profile",current=bytes(altered))
+    altered=bytearray(b0);altered[off+25]^=1;negative("wrong-assignment",current=bytes(altered))
+    altered=bytearray(b0);altered[off+8]^=1;negative("wrong-epoch",current=bytes(altered))
+    original=cbor([100,1,good["bindings"][0]["evmNodeID"],h(a+b0),bytes(32)])
+    altered=bytearray(b0);altered[1]=1;negative("stat-hash",current=bytes(altered),tr=original)
+    half=next(x for x in cases if x["id"]=="test-exact-half")
+    _,ha,hb,_=derive(half);offset=len(hb)-140
+    altered=bytearray(hb);altered[offset+68:offset+86],altered[offset+86:offset+104]=hb[offset+86:offset+104],hb[offset+68:offset+86]
+    half_tr=cbor([100,1,half["bindings"][0]["evmNodeID"],h(ha+hb),bytes(32)])
+    negative("permuted-rows",current=bytes(altered),tr=half_tr,base=half)
+    altered=bytearray(hb);altered[offset+17:offset+25]=bytes(8)
+    negative("stale-issuance",current=bytes(altered),base=half)
+    altered=bytearray(hb);altered[offset+60:offset+68]=(65536).to_bytes(8,"big")
+    negative("collector-weight",current=bytes(altered),base=half)
+    reset=next(x for x in cases if x["id"]=="reset-shard")
+    _,ra,rb,_=derive(reset);offset=len(ra)-(68+18*5)
+    altered=bytearray(ra);altered[offset+25]^=1
+    negative("wrong-previous-assignment",prev=bytes(altered),base=reset)
+    return sorted(cases,key=lambda x:x["id"])
+
+
+def main():
+    global model
+    ap=argparse.ArgumentParser();ap.add_argument("--reference");ap.add_argument("--make-cases",action="store_true");ap.add_argument("--check",action="store_true");args=ap.parse_args()
+    model=load_model(args.reference)
+    if args.make_cases:
+        if args.check: ap.error("choose --make-cases or --check")
+        (HERE/"cases.json").write_bytes(canon(dict(schema=SCHEMA,paper=PAPER,cases=make_cases())))
+    raw=(HERE/"cases.json").read_bytes();source=json.loads(raw,object_pairs_hook=no_duplicates)
+    if raw!=canon(source) or source["schema"]!=SCHEMA or source["paper"]!=PAPER:
+        raise ValueError("source is not the canonical current schema")
+    cases=sorted(source["cases"],key=lambda x:x["id"])
+    if len(set(x["id"] for x in cases))!=len(cases): raise ValueError("duplicate case id")
+    vectors=canon(dict(schema=SCHEMA,paper=PAPER,cases=[dict(input=c,expect=expected(c)) for c in cases]))
+    manifest=canon(dict(schema=SCHEMA,paper=PAPER,modelCommit=MODEL,sourceSha256=hx(h(raw)),vectorsSha256=hx(h(vectors)),count=str(len(cases))))
+    for name,value in (("vectors.json",vectors),("manifest.json",manifest)):
+        path=HERE/name
+        if args.check:
+            if path.read_bytes()!=value: raise ValueError(f"{name} drift")
+        else: path.write_bytes(value)
+    print(f"{len(cases)} cases, {MODEL}, {hx(h(vectors))}")
+
+
+if __name__=="__main__":
+    main()

@@ -270,6 +270,30 @@ func (p *Pair) PreviousBytes() []byte { return bytes.Clone(p.raw[2:p.previousEnd
 func (p *Pair) CurrentBytes() []byte  { return bytes.Clone(p.raw[p.previousEnd:]) }
 func (p *Pair) StatHash() [32]byte    { return sha256.Sum256(p.raw[2:]) }
 
+// ResetSummary performs the accounting rotation at a successor root epoch.
+// The successor summary is empty; if the shard changes, the old current
+// record becomes previous verbatim and the new native counters are zero.
+// A root-only change keeps the previous bytes and current counters intact.
+func (p *Pair) ResetSummary(next Summary) (*Pair, error) {
+	prior := p.current.Summary
+	if next.RootEpoch <= prior.RootEpoch || next.ShardEpoch < prior.ShardEpoch || next.ObservationRound != 0 || !next.empty() {
+		return nil, ErrBounds
+	}
+	previous := p.raw[2:p.previousEnd]
+	current := Record{Counters: p.current.Counters, Summary: next}
+	if next.ShardEpoch != prior.ShardEpoch {
+		previous = p.raw[p.previousEnd:]
+		current.Counters = [7]uint64{}
+	}
+	raw, err := current.Encode()
+	if err != nil {
+		return nil, err
+	}
+	frame := binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(previous)+len(raw)), uint16(len(previous)))
+	frame = append(frame, previous...)
+	return DecodePair(append(frame, raw...))
+}
+
 // RecordContext supplies the profile, assignment and verified issuance of a
 // record. In particular Previous must have its own historical context.
 type RecordContext struct {

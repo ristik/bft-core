@@ -85,7 +85,7 @@ func (r *reader) array(max int) int {
 }
 
 func (r *reader) exactArray(n int) {
-	if r.array(n) != n {
+	if r.head(4) != uint64(n) {
 		r.fail(ErrCanonical)
 	}
 }

@@ -2,9 +2,12 @@ package quality
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"slices"
+
+	"github.com/fxamacker/cbor/v2"
 
 	"github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
 )
@@ -150,6 +153,9 @@ func (s *State) ApplyOrdinary(e OrdinaryChild) error {
 	}
 	var voters []byte
 	if gap == 0 && e.ParentOrdinary && e.ParentEpoch == s.rootEpoch {
+		if s.rootSlot == 0 {
+			return fmt.Errorf("%w: initial parent is not an ordinary sample", ErrBounds)
+		}
 		voters, err = s.assignment.bitmap(e.ParentVoters)
 		if err != nil {
 			return err
@@ -343,6 +349,25 @@ func (s *State) Encode() []byte {
 		turns[i] = canonicalcbor.Array{encodeTurns(m.root, true), encodeTurns(m.evm, false)}
 	}
 	return canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Uint(s.rootEpoch), canonicalcbor.Bytes(s.assignment.digest[:]), canonicalcbor.Uint(s.rootSlot), canonicalcbor.Uint(s.evmSlot), samples, turns})
+}
+
+// LeaderDigest extends the already verified canonical six-field native
+// scheduler encoding by appending service inline, with the new leaf domain.
+// Scheduler ordering, bitmaps, quorum and head validation remain the native
+// scheduler's responsibility. The maximum legacy ring has 4n+6 records.
+func (s *State) LeaderDigest(scheduler []byte) ([32]byte, error) {
+	if len(scheduler) == 0 || len(scheduler) > 2048 || scheduler[0] != 0x86 {
+		return [32]byte{}, ErrCanonical
+	}
+	var fields []cbor.RawMessage
+	if err := cbor.Unmarshal(scheduler, &fields); err != nil || len(fields) != 6 {
+		return [32]byte{}, ErrCanonical
+	}
+	preimage := append([]byte{0x82}, canonicalcbor.Marshal(canonicalcbor.Text("unicity/root-leader-state/v2"))...)
+	preimage = append(preimage, 0x87)
+	preimage = append(preimage, scheduler[1:]...)
+	preimage = append(preimage, s.Encode()...)
+	return sha256.Sum256(preimage), nil
 }
 
 func readTurns(r *reader, root bool, n, l int, counter, horizon uint64, seen map[uint64]bool) []turn {
