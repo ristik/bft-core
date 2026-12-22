@@ -13,6 +13,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	ethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
@@ -334,6 +335,64 @@ func TestValidatorStatusShowsAPoSPark(t *testing.T) {
 	out, err = runValidator(t, f.home, "status", "--id", fmt.Sprint(f.id))
 	require.NoError(t, err, out)
 	require.NotContains(t, out, "parked ")
+}
+
+func TestGovernedValidatorStatusUsesDualClockOffer(t *testing.T) {
+	f := newRecoverFixture(t)
+	u := vrword.U64
+	call := func(sig string, args ...vrword.Word) string {
+		h := vrword.Keccak([]byte(sig))
+		return hexutil.Encode(append(append([]byte(nil), h[:4]...), vrword.Encode(args...)...))
+	}
+	policy := make([]vrword.Word, 37)
+	policy[0], policy[3] = u(1), u(1)
+	policy[10], policy[11], policy[12], policy[13] = u(30), u(60), u(30), u(60)
+	rawPolicy := vrword.Encode(policy...)
+	domain := vrword.Keccak([]byte("unicity.vr.policy.v1"))
+	digest := vrword.Keccak(domain[:], rawPolicy)
+	assignment := u(91)
+	status := []vrword.Word{u(0), u(1), u(1), u(1), assignment, u(0), u(0), u(30), u(60), u(0), u(0), u(0), u(0), u(30), u(60), u(30), u(60), u(30), u(60), u(1), digest}
+	seats := []vrword.Word{u(1), u(1), u(0), assignment, u(160), u(4)}
+	for i := uint64(1); i <= 4; i++ {
+		row := make([]vrword.Word, 11)
+		row[0], row[1], row[2], row[3], row[10] = u(i), u(1), u(2), u(2), u(2)
+		seats = append(seats, row...)
+	}
+	offer := make([]vrword.Word, 17)
+	offer[0], offer[1], offer[2], offer[13], offer[14], offer[15], offer[16] = u(1), u(f.id), u(1), u(2), u(90), u(180), u(1)
+	parkedSelector := vrword.Keccak([]byte("parkedUntil(uint64)"))
+	var parkedCalls int
+	f.chain.With(func(c *vrfake.Chain) {
+		c.QualityViews = map[string][]byte{
+			call("qualityStatus()"):               vrword.Encode(status...),
+			call("qualityPolicy()"):               rawPolicy,
+			call("qualityAssignment()"):           vrword.Encode(seats...),
+			call("lastAssessment()"):              vrword.Encode(u(0), u(160), u(160), u(160), u(160)),
+			call("qualityOffer(uint64)", u(f.id)): vrword.Encode(offer...),
+		}
+		c.AfterCall = func(_ *vrfake.Chain, _ ethcommon.Address, data []byte, _ ethcommon.Hash) {
+			if len(data) >= 4 && bytes.Equal(data[:4], parkedSelector[:4]) {
+				parkedCalls++
+			}
+		}
+	})
+	for _, flags := range [][]string{nil, {"--quality-profile", "1"}} {
+		args := append([]string{"status", "--id", fmt.Sprint(f.id), "--no-keys", "--sample", "0", "--json"}, flags...)
+		out, err := runValidator(t, f.home, args...)
+		require.NoError(t, err, out)
+		var report validatorStatusReport
+		require.NoError(t, json.Unmarshal([]byte(out), &report))
+		require.NotNil(t, report.Quality)
+		require.NotNil(t, report.Quality.IdentityOffer)
+		require.Equal(t, "90", report.Quality.IdentityOffer.EligibleProgress)
+		require.Equal(t, "180", report.Quality.IdentityOffer.EligibleTime)
+		require.True(t, report.Quality.IdentityOffer.DeferNext)
+		require.EqualValues(t, 2, report.Quality.IdentityOffer.Removals)
+		require.Zero(t, report.ParkedUntil)
+	}
+	f.chain.With(func(_ *vrfake.Chain) {
+		require.Zero(t, parkedCalls, "the governed registry must not call the legacy parkedUntil selector")
+	})
 }
 
 // chainPosSource is the fresh authority's execution client over the fake chain (#1222): an id is bound once VR's current or staged binding
