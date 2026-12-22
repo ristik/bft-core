@@ -165,8 +165,10 @@ func TestCompactRootCutHistoryCrashAndResume(t *testing.T) {
 			require.ErrorContains(t, err, "cut compaction is pending")
 			_, err = OpenBoltStorageReadOnly(path)
 			require.ErrorContains(t, err, "cut compaction is pending")
-			_, err = CompactRootCutHistory(t.Context(), path)
+			result, err := CompactRootCutHistory(t.Context(), path)
 			require.NoError(t, err)
+			require.Equal(t, stage == "replica-installed" || stage == "durable-ready" || stage == "durable-installed", result.Replica.ResumedInstalled)
+			require.Equal(t, stage == "durable-installed", result.Durable.ResumedInstalled)
 			checkCompaction(t, path, before, entries)
 		})
 	}

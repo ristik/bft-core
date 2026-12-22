@@ -25,12 +25,13 @@ const cutCompactionBatchBytes = 16 << 20
 
 // CutCompactionFile describes one verified compacted image.
 type CutCompactionFile struct {
-	LegacyCuts      uint64 `json:"legacyCuts"`
-	ExistingRefs    uint64 `json:"existingRefs"`
-	BeforeBytes     int64  `json:"beforeBytes"`
-	AfterBytes      int64  `json:"afterBytes"`
-	BeforeAllocated int64  `json:"beforeAllocatedBytes"`
-	AfterAllocated  int64  `json:"afterAllocatedBytes"`
+	ResumedInstalled bool   `json:"resumedInstalled"`
+	LegacyCuts       uint64 `json:"legacyCuts"`
+	ExistingRefs     uint64 `json:"existingRefs"`
+	BeforeBytes      int64  `json:"beforeBytes"`
+	AfterBytes       int64  `json:"afterBytes"`
+	BeforeAllocated  int64  `json:"beforeAllocatedBytes"`
+	AfterAllocated   int64  `json:"afterAllocatedBytes"`
 }
 
 // CutCompactionReport reports the two independently verified compact images.
@@ -252,12 +253,19 @@ func compactRootCutHistory(ctx context.Context, path string, phase func(string) 
 		if i == 1 {
 			name, result = "durable", &report.Durable
 		}
-		*result, err = compactCutFile(ctx, file, func() error {
-			if phase != nil {
-				return phase(name + "-ready")
-			}
-			return nil
-		})
+		// A different inode from the durable original link is proof that the
+		// previous attempt reached the verified atomic install. It was checked
+		// again on opening the pair above. Never rebuild it just because the
+		// other file's conversion was interrupted.
+		*result, err = recognizeInstalledCutFile(ctx, file)
+		if err == nil && !result.ResumedInstalled {
+			*result, err = compactCutFile(ctx, file, func() error {
+				if phase != nil {
+					return phase(name + "-ready")
+				}
+				return nil
+			})
+		}
 		if err != nil {
 			return report, fmt.Errorf("compact %s (rerun while stopped): %w", file.Path(), err)
 		}
@@ -286,11 +294,14 @@ func compactRootCutHistory(ctx context.Context, path string, phase func(string) 
 			return report, err
 		}
 	}
-	installed, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: wait, OpenFile: openExistingDatabase})
-	if err != nil {
-		return report, err
+	installed := base
+	if !report.Durable.ResumedInstalled {
+		installed, err = bbolt.Open(path, 0600, &bbolt.Options{Timeout: wait, OpenFile: openExistingDatabase})
+		if err != nil {
+			return report, err
+		}
+		defer func() { err = errors.Join(err, installed.Close()) }()
 	}
-	defer func() { err = errors.Join(err, installed.Close()) }()
 	if err := installed.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
 		v, err := readUint64(meta, keyDbVersion)
@@ -324,6 +335,40 @@ func syncCutDirectory(path string) error {
 		return err
 	}
 	return errors.Join(dir.Sync(), dir.Close())
+}
+
+// A source link is created and synced before either file can be replaced.
+// A different inode at the current path can therefore only be the compacted
+// candidate that passed validation and was atomically installed. A resumed
+// report counts its already-interned rows and the original source allocation.
+func recognizeInstalledCutFile(ctx context.Context, file *bbolt.DB) (report CutCompactionFile, err error) {
+	original, err := regularCutFile(file.Path() + ".cut-source")
+	if err != nil {
+		return report, err
+	}
+	current, err := regularCutFile(file.Path())
+	if err != nil || os.SameFile(original, current) {
+		return report, err
+	}
+	report.ResumedInstalled = true
+	report.BeforeBytes, report.AfterBytes = original.Size(), current.Size()
+	report.BeforeAllocated = original.Sys().(*syscall.Stat_t).Blocks * 512
+	report.AfterAllocated = current.Sys().(*syscall.Stat_t).Blocks * 512
+	err = file.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		c := meta.Cursor()
+		for k, v := c.Seek(keyCut); bytes.HasPrefix(k, keyCut); k, v = c.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !isInternedCut(v) {
+				return errors.New("installed compact file contains a legacy cut")
+			}
+			report.ExistingRefs++
+		}
+		return nil
+	})
+	return report, err
 }
 
 func compactCutFile(ctx context.Context, src *bbolt.DB, beforeInstall func() error) (report CutCompactionFile, err error) {
