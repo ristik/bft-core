@@ -896,6 +896,8 @@ func (x *ConsensusManager) startAndLoop(ctx context.Context, started bool) error
 		}
 	}
 	x.beginContext(ctx)
+	// A restart can enter a recovery run before any network or timer event.
+	x.timeoutUnknownLeader(ctx)
 	return x.loop(ctx)
 }
 
@@ -1093,6 +1095,8 @@ func (x *ConsensusManager) timeoutUnknownLeader(ctx context.Context) {
 	if _, err := x.leaderSelector.GetLeaderForRound(round); errors.Is(err, drctypes.ErrHistoryUnavailable) {
 		x.log.DebugContext(ctx, "the round's leader is not known yet: timing the round out", "round", round)
 		x.sendTimeoutVote(ctx, "leader_history_unavailable")
+	} else if selector, ok := x.leaderSelector.(*leader.EpochReputation); err == nil && ok && selector.SilentRecoveryOwner(round) {
+		x.sendTimeoutVote(ctx, "silent_recovery_owner")
 	}
 	x.forwardRetained(ctx)
 }

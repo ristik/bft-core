@@ -105,6 +105,42 @@ func (e *EpochReputation) RecoveryRunStart(round uint64) bool {
 	return (round-e.start-e.lag)%RecoverySpacing == RecoverySpacing-RecoveryRun
 }
 
+// SilentRecoveryOwner is a local timing hint only. The run owner collects
+// the preceding round and leads the next four. Use all retained parent QCs,
+// including newer votes than the cutoff used to schedule an ordinary turn.
+func (e *EpochReputation) SilentRecoveryOwner(round uint64) bool {
+	if round < e.start+e.lag {
+		return false
+	}
+	t := round - e.start - e.lag
+	if t%RecoverySpacing < RecoverySpacing-RecoveryRun-1 {
+		return false
+	}
+	head, err := e.head()
+	s := head.State
+	if err != nil || head.Sealed || s == nil || s.Epoch != e.epoch || s.Start != e.start ||
+		s.Members != uint64(len(e.members)) || !bytes.Equal(s.Genesis, e.genesis) {
+		return false
+	}
+	// Select validates the ring and both bounds of the covered prefix.
+	// Once commits stop, recovery must work even with no recent history.
+	if _, err := s.Select(round-e.lag, head.Round, false); err != nil {
+		return false
+	}
+	owner := (t / RecoverySpacing) % s.Members
+	samples := 0
+	for _, rec := range s.Records {
+		if len(rec.Voters) == 0 {
+			continue
+		}
+		if rec.Voters[owner/8]&(1<<(owner%8)) != 0 {
+			return false
+		}
+		samples++
+	}
+	return samples >= 2*len(e.members)
+}
+
 // GetLeaderForRound returns the round's leader, or ErrHistoryUnavailable (no leader yet: the caller times the round out, never recovers
 // because of it) or ErrHistoryRefused (an obsolete lookup below the coverage).
 func (e *EpochReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
