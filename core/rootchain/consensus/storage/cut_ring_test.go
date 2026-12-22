@@ -157,7 +157,14 @@ func TestAConflictingCutFailsTheWholeCommit(t *testing.T) {
 	forged.Control = &other
 	raw, err := types.Cbor.Marshal(forged)
 	require.NoError(t, err)
-	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketMetadata).Put(entry.Key.bytes(), raw) }))
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		ref, err := internCut(meta, raw)
+		if err != nil {
+			return err
+		}
+		return meta.Put(entry.Key.bytes(), ref)
+	}))
 
 	before, err := db.RecordCount()
 	require.NoError(t, err)

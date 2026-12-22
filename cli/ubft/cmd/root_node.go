@@ -143,7 +143,6 @@ func newRootNodeCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.AddCommand(rootCheckpointImportCmd(baseFlags))
 	cmd.AddCommand(rootSignerCustodyCmd(baseFlags))
 	cmd.AddCommand(rootSigningFaultCmd(baseFlags))
-	cmd.AddCommand(rootCutCompactionCmd())
 	return cmd
 }
 

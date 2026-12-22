@@ -142,8 +142,12 @@ func putCutTx(meta metadataBucket, e CutEntry) error {
 	if err != nil {
 		return fmt.Errorf("serializing the cut of round %d: %w", e.Key.Round, err)
 	}
-	if old := meta.Get(e.Key.bytes()); old != nil {
-		prior, err := decodeCut(meta, old)
+	old, err := cutHistoryOf(meta).value(e.Key.bytes())
+	if err != nil {
+		return err
+	}
+	if old != nil {
+		prior, err := decodeCut(cutHistoryOf(meta), old)
 		if err != nil {
 			return fmt.Errorf("reading the retained cut of round %d: %w", e.Key.Round, err)
 		}
@@ -178,16 +182,15 @@ func (db BoltDB) PutCut(e CutEntry) error {
 
 // GetCut returns a retained cut after checking its integrity.
 func (db BoltDB) GetCut(key CutKey) (cut DurableCut, err error) {
-	err = db.db.View(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return errors.New("metadata bucket not found")
+	err = db.viewHistory(func(history historySnapshot) error {
+		raw, err := history.value(key.bytes())
+		if err != nil {
+			return err
 		}
-		raw := b.Get(key.bytes())
 		if raw == nil {
 			return ErrCutUnavailable
 		}
-		cut, err = decodeCut(b, raw)
+		cut, err = decodeCut(history, raw)
 		if err != nil {
 			return fmt.Errorf("reading the retained cut of round %d: %w", key.Round, err)
 		}
@@ -461,35 +464,30 @@ func (db BoltDB) CutPage(after *CutKey, max int) ([]CutEntry, error) {
 // CutPageContext checks cancellation before decoding each retained cut.
 func (db BoltDB) CutPageContext(ctx context.Context, after *CutKey, max int) (out []CutEntry, err error) {
 	max = min(max, MaxCutPage)
-	err = db.db.View(func(tx *bbolt.Tx) error {
-		if err := ctx.Err(); err != nil {
+	err = db.viewHistory(func(history historySnapshot) error {
+		if err := ctx.Err(); err != nil || max <= 0 {
 			return err
 		}
-		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return errors.New("metadata bucket not found")
-		}
-		c := b.Cursor()
-		k, v := c.Seek(keyCut)
+		start := keyCut
 		if after != nil {
-			k, v = c.Seek(after.bytes())
-			if k != nil && bytes.Equal(k, after.bytes()) {
-				k, v = c.Next()
-			}
+			start = after.bytes()
 		}
-		for ; k != nil && bytes.HasPrefix(k, keyCut) && len(out) < max; k, v = c.Next() {
+		if err := history.walk(keyCut, start, after != nil, func(k, v []byte) (bool, error) {
 			if err := ctx.Err(); err != nil {
-				return err
+				return false, err
 			}
 			key, err := parseCutKey(k)
 			if err != nil {
-				return err
+				return false, err
 			}
-			cut, err := decodeCut(b, v)
+			cut, err := decodeCut(history, v)
 			if err != nil {
-				return fmt.Errorf("reading the retained cut of round %d: %w", key.Round, err)
+				return false, fmt.Errorf("reading the retained cut of round %d: %w", key.Round, err)
 			}
 			out = append(out, CutEntry{Key: key, Cut: cut})
+			return len(out) < max, nil
+		}); err != nil {
+			return err
 		}
 		return ctx.Err()
 	})

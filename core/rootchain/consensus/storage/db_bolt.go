@@ -302,6 +302,8 @@ type BoltDB struct {
 	replica      *replicaLifecycle
 	// boundaryPrepared lets crash tests stop at the durable transaction's commit.
 	boundaryPrepared func(*bbolt.Tx)
+	// historyReclaimed lets crash tests interrupt before the replica commit.
+	historyReclaimed func(*bbolt.Tx)
 	// lastTC remembers the round of the stored TC for the bytes it was decoded from (LastTCRound); copies of the store share it
 	lastTC *lastTCMemo
 }
@@ -314,7 +316,8 @@ type lastTCMemo struct {
 	round uint64
 }
 
-const currentDBVersion uint64 = 1
+// Versions 1–4 (including their split and cut-layout flags) belong to regen12.
+const currentDBVersion uint64 = 5
 
 // supportedDBVersion reports the store versions this executable reads: a plain store, one bound to a signing rule, a checkpoint follower
 // and one whose signing state was transferred out. A store written by a newer executable is refused, never misinterpreted.
@@ -380,11 +383,8 @@ func newBoltStorage(file string, retainedSigningID []byte, opts ...BoltOption) (
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
-	if ver&cutCompactionPendingBit != 0 {
-		return db, errors.New("root cut compaction is pending; rerun compact-cuts while stopped")
-	}
 	if !supportedDBVersion(ver &^ rootVersionBits) {
-		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
+		return db, fmt.Errorf("unsupported root database version %d (fresh genesis format starts at %d)", ver, currentDBVersion)
 	}
 	if _, err := db.CheckpointFollowerEntry(); err != nil {
 		return db, fmt.Errorf("reading checkpoint follower marker: %w", err)
@@ -1140,14 +1140,6 @@ func writeDBVersion(b metadataBucket, version uint64) error {
 	if b.Get(keyChainID) != nil {
 		version |= splitChainVersionBit
 	}
-	// Role/version updates must never clear a history layout already in use.
-	if raw := b.Get(keyDbVersion); raw != nil {
-		old, err := readUint64(b, keyDbVersion)
-		if err != nil {
-			return err
-		}
-		version |= old & internedCutVersionBit
-	}
 	return writeUint64(b, keyDbVersion, version)
 }
 
@@ -1278,10 +1270,6 @@ func openBoltMainReadOnly(file string, wait time.Duration) (BoltDB, uint64, erro
 	}
 	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
 	version, err := db.getVersion()
-	if err == nil && version&cutCompactionPendingBit != 0 {
-		_ = raw.Close()
-		return BoltDB{}, 0, errors.New("root cut compaction is pending; rerun compact-cuts while stopped")
-	}
 	if err != nil || !supportedDBVersion(version&^rootVersionBits) {
 		_ = raw.Close()
 		return BoltDB{}, 0, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
