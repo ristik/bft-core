@@ -444,5 +444,6 @@ func copyPair(uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (
 	if err := types.Cbor.Unmarshal(trBytes, trCopy); err != nil {
 		return nil, nil, 0, fmt.Errorf("decoding technical record copy: %w", err)
 	}
-	return ucCopy, trCopy, len(ucBytes) + len(trBytes), nil
+	trCopy.QualityPair = bytes.Clone(tr.QualityPair)
+	return ucCopy, trCopy, len(ucBytes) + len(trBytes) + len(trCopy.QualityPair), nil
 }

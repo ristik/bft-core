@@ -145,6 +145,7 @@ type QualityPairFetcher struct {
 	host   qualityStreamOpener
 	mu     sync.Mutex
 	active map[string]bool
+	next   uint64
 }
 
 func NewQualityPairFetcher(host qualityStreamOpener) *QualityPairFetcher {
@@ -166,15 +167,20 @@ func (f *QualityPairFetcher) Fetch(ctx context.Context, key QualityPairKey, peer
 		return nil, quality.ErrMissing
 	}
 	f.active[id] = true
+	start := f.next
+	f.next++
 	f.mu.Unlock()
 	defer func() { f.mu.Lock(); delete(f.active, id); f.mu.Unlock() }()
 	ctx, cancel := context.WithTimeout(ctx, qualityPairDeadline)
 	defer cancel()
-	for _, candidate := range peers {
+	for i := range peers {
 		if ctx.Err() != nil {
 			break
 		}
-		raw, err := f.fetchOne(ctx, candidate, key, data)
+		candidate := peers[(start+uint64(i))%uint64(len(peers))]
+		attempt, endAttempt := context.WithTimeout(ctx, qualityPairDeadline/4)
+		raw, err := f.fetchOne(attempt, candidate, key, data)
+		endAttempt()
 		if err == nil && verify(raw) == nil {
 			return raw, nil
 		}

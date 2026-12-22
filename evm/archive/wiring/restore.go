@@ -607,6 +607,19 @@ func decodeRestorePairs(rec *archive.Record) (*types.UnicityCertificate, *certif
 		types.Cbor.Unmarshal(rec.ResultingUC, &b) != nil || types.Cbor.Unmarshal(rec.ResultingTR, &bt) != nil || b.InputRecord == nil {
 		return nil, nil, nil, nil, archive.ErrInvalid
 	}
+	for _, item := range []struct {
+		uc  *types.UnicityCertificate
+		tr  *certification.TechnicalRecord
+		key string
+	}{
+		{&a, &at, archive.OriginalQualityPairKey}, {&b, &bt, archive.ResultingQualityPairKey},
+	} {
+		if raw := rec.Extensions[item.key]; len(raw) != 0 {
+			if _, err := certification.CheckQualityPair(item.uc, item.tr, raw); err == nil {
+				item.tr.QualityPair = bytes.Clone(raw)
+			}
+		}
+	}
 	return &a, &at, &b, &bt, nil
 }
 

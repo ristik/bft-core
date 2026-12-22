@@ -127,14 +127,16 @@ type Config struct {
 // Round and the certified parent come from RoundParams on every call.
 type VerifierContext struct {
 	// B1 is configured only by inactive acceptance fixtures until PR4.
-	B1             *b1paired.Config
-	NetworkID      types.NetworkID
-	PartitionID    types.PartitionID
-	ShardID        types.ShardID
-	ShardConfHash  []byte
-	RootEpoch      uint64
-	TrustBases     observation.TrustBases
-	EpochAuthority observation.RootEpochAuthority
+	B1              *b1paired.Config
+	NetworkID       types.NetworkID
+	PartitionID     types.PartitionID
+	ShardID         types.ShardID
+	ShardConfHash   []byte
+	RootEpoch       uint64
+	TrustBases      observation.TrustBases
+	EpochAuthority  observation.RootEpochAuthority
+	QualityVerifier certification.QualityVerifier
+	QualityLookup   func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) ([]byte, error)
 	// Transition is the canonical acknowledgement derived from an installed
 	// profile-2 anchor and delivered through the authenticated local link.
 	Transition   []byte
@@ -625,7 +627,8 @@ func (a *Adapter) deriveV2(ctx context.Context, p shardnode.RoundParams, uc *typ
 		ShardID: a.verifier.ShardID, ShardConfHash: a.verifier.ShardConfHash,
 		ConfForEpoch: a.verifier.installedConfForEpoch(),
 		RootEpoch:    a.verifier.RootEpoch, TrustBases: a.verifier.TrustBases,
-		EpochAuthority: a.verifier.EpochAuthority,
+		EpochAuthority:  a.verifier.EpochAuthority,
+		QualityVerifier: a.verifier.QualityVerifier,
 	}
 	if a.verifier.EpochAuthority == nil {
 		observationContext.RootEpoch = rootEpoch
@@ -728,6 +731,20 @@ func (a *Adapter) PrepareBuild(ctx context.Context, p shardnode.RoundParams) (fu
 	if err != nil {
 		return nil, fmt.Errorf("engineapi: deriving root input for round %d: %w", p.Round, err)
 	}
+	if a.verifier.QualityVerifier != nil {
+		uc, tr := derived.Observation.Certificate(), derived.Observation.TechnicalRecord()
+		raw := tr.QualityPair
+		if len(raw) == 0 && a.verifier.QualityLookup != nil {
+			raw, err = a.verifier.QualityLookup(ctx, uc, tr)
+			if err != nil {
+				return nil, fmt.Errorf("%w: quality pair: %w", shardnode.ErrBuildUnavailable, err)
+			}
+		}
+		derived.Observation, err = derived.Observation.WithQualityPair(ctx, a.verifier.QualityVerifier, raw)
+		if err != nil {
+			return nil, fmt.Errorf("%w: quality pair: %w", shardnode.ErrBuildUnavailable, err)
+		}
+	}
 	collector, err := a.collectorFor(ctx, p.Parent)
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolving parent fee state: %w", shardnode.ErrBuildUnavailable, err)
@@ -812,7 +829,11 @@ func sealBuildInput(derived rootinput.ResultV2) SealBuildInput {
 	for i, transition := range derived.Input.Transitions {
 		transitions[i] = data(bytes.Clone(transition))
 	}
-	return SealBuildInput{RootInput: data(bytes.Clone(derived.Encoded)), Transitions: transitions, B1Update: data(bytes.Clone(derived.B1Update)), RootRecords: data(bytes.Clone(derived.RecordsImport))}
+	var qualityPair []byte
+	if derived.Observation.Valid() {
+		qualityPair = derived.Observation.TechnicalRecord().QualityPair
+	}
+	return SealBuildInput{RootInput: data(bytes.Clone(derived.Encoded)), Transitions: transitions, B1Update: data(bytes.Clone(derived.B1Update)), RootRecords: data(bytes.Clone(derived.RecordsImport)), QualityPair: data(qualityPair)}
 }
 
 // Seal retrieves the built payload. An empty user transaction list still

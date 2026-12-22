@@ -175,6 +175,7 @@ type SealBuildInput struct {
 	RootRecords data   `json:"records"`
 	RootInput   data   `json:"rootInput"`
 	Transitions []data `json:"transitions"`
+	QualityPair data   `json:"qualityPair,omitempty"`
 
 	// Pair is the canonical pair binding for this build job (pairbinding.go); empty for a client without one.
 	Pair data `json:"-"`
@@ -195,12 +196,14 @@ func (s SealBuildInput) MarshalJSON() ([]byte, error) {
 		RootRecords data   `json:"records"`
 		RootInput   data   `json:"rootInput"`
 		Transitions []data `json:"transitions"`
+		QualityPair data   `json:"qualityPair,omitempty"`
 		pairWire
 	}{
 		B1Update:    s.B1Update,
 		RootRecords: s.RootRecords,
 		RootInput:   s.RootInput,
 		Transitions: transitions,
+		QualityPair: s.QualityPair,
 		pairWire:    pairWire{PairBinding: pairField(s.Pair, s.PairEmpty)},
 	})
 }

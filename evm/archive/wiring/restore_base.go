@@ -147,6 +147,9 @@ func (r *ArchiveRestore) installBase(ctx context.Context) error {
 		Hash: block.Hash, StateRoot: block.StateRoot, ParentHash: block.ParentHash, ParentState: parent.StateRoot, Raw: block.Raw,
 		BlockSize: block.BlockSize, StateSize: block.StateSize, AuthorizingUC: original, AuthorizingTR: originalTR}
 	anchor := configuredprogress.RestoreAnchor{Height: block.Number, Hash: target, StateRoot: [32]byte(block.StateRoot), RootRound: result.GetRootRoundNumber()}
+	if len(r.TipTR.QualityPair) == 0 && bytes.Equal(result.TRHash, r.TipUC.TRHash) {
+		r.TipTR.QualityPair = bytes.Clone(resultTR.QualityPair)
+	}
 	if err := r.Journal.InstallCertifiedBase(ctx, r.Context, r.JournalLimits, candidate, result, resultTR, r.TipUC, r.TipTR, anchor, checkpoint, manifest, r.Base.Ordinary); err != nil {
 		return fmt.Errorf("%w: installing the certified base: %w", ErrRestore, err)
 	}
