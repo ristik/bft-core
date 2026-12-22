@@ -171,7 +171,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
     if a.pos_contracts:
         import importlib.util
         generation=base/'tn-ceremony-pos'
-        utb_flags = [a.utb_rule] if a.utb_rule else []
+        utb_flags = [a.utb_rule or utb_protocol.FINAL_HANDOFF]
         subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(generation),'--validators','4',
             '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(images),
             '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),
@@ -203,7 +203,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         vr_release.stage_network_files(generation/'network', release, document)
         # A fresh generation pins the participant helper and the retired root key list (empty for --first-generation).
         expected = {*vr_release.NETWORK_FILES, vr_release.root_keys.FILE, 'vr-participant.py'}
-        if a.utb_rule:
+        if document.get("utb"):
             expected.add(utb_protocol.MANIFEST)
             pin = document['utb']['protocol_config_id']
             assert utb_protocol.generation_pin(release, document['utb']) == pin

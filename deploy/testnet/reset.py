@@ -114,6 +114,7 @@ except compose_guard.Refused as error:
     p.error(f'--old: {error}')
 try:
     generate.output_target(new)
+    utb_protocol.fresh_rule(known.utb, known.utb_rule, offline=False)
 except ValueError as error:
     p.error(f'new generation: {error}')
 compose_guard.run(old, 'down', require_root=True, root_dir=a.generations_root, check=True, timeout=1800)

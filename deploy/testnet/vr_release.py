@@ -68,7 +68,7 @@ def stage_wallet_files(source, stage, manifest):
 
 def stage_network_files(source, stage, manifest):
     utb = manifest['utb']
-    protocol_pin = utb_protocol.generation_pin(source, utb)
+    utb_protocol.generation_pin(source, utb)
     config_digests = manifest.get('config_sha256', {})
     missing = [name for name in ('ureth-flags.txt', 'fee-collector.txt') if not config_digests.get(name)]
     if missing:
@@ -79,8 +79,8 @@ def stage_network_files(source, stage, manifest):
         )
     # Older generations have neither a pinned participant helper nor a pinned retired-key list.
     optional = tuple(name for name in ('vr-participant.py', root_keys.FILE) if config_digests.get(name))
-    if protocol_pin is not None:
-        optional += (utb_protocol.MANIFEST,)
+    # Archived deployments also need their checked manifest at restoration.
+    optional += (utb_protocol.MANIFEST,)
     for name in NETWORK_FILES + optional:
         target = stage / name
         copy_regular(source, name, target)

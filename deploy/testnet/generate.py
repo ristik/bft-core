@@ -823,14 +823,13 @@ def main():
     ubft=str(a.ubft.resolve())
     try:
         require_pinned_bft_tools(ubft, a.b1genesis.resolve())
+        a.utb_rule = utb_protocol.fresh_rule(a.utb, a.utb_rule, offline=a.offline_validation)
         if a.utb_rule:
             utb_protocol.require_binary(ubft, a.utb_rule)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         p.error(str(error))
     records=load_image_records(a, p.error)
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
-    if a.utb_rule and not a.utb:
-        p.error(f'{a.utb_rule} needs --utb')
     if a.vr_pos and not a.offline_validation and not a.prepare_only:
         participant_runtime = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python3',
                                               records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)
@@ -957,7 +956,7 @@ def main():
                 # The pin is the EntryID of the genesis entry derived from THIS trust base at generation time, recorded in the manifest and passed to every process as its own
                 # argument; no process derives its trust from the file it validates. The tool's --check recomputes the manifest from the files.
                 utb_dir = out/'network'
-                manifest_flags = [a.utb_rule] if a.utb_rule else []
+                manifest_flags = [a.utb_rule]
                 text=cli('trust-base','utb-manifest','--trust-base',utb_dir/'trust-base.json','--out-dir',utb_dir,'--relative-paths',*manifest_flags)
                 found=re.search(r'^utb genesis id +(0x[0-9a-f]{64})$',text,re.M)
                 if not found: raise RuntimeError('the manifest tool printed no UTB genesis id:\n'+text)
