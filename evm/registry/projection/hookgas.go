@@ -126,8 +126,19 @@ type VRCallbackCaps struct {
 // VRCaps are the caps of the VR v1 bytecode (the PoA build).
 var VRCaps = VRCallbackCaps{Elect: 4_000_000, Output: 1_000_000, Record: 1_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}
 
+var vrCapsPosLegacy = func() VRCallbackCaps { caps := VRCapsPos16; caps.Elect = 7_000_000; return caps }()
+
+// Governed profiles additionally open the quality gate, verify the reader
+// commitments and consume a service decision. The callback fits inside elect.
+// The cold thresholds and batch minima are in deploy/testnet/measurements.
+const (
+	GovernedElectGas  = 71_000_000
+	GovernedRecordGas = 8_000_000
+	GovernedSystemGas = 230_000_000
+)
+
 // VRCapsPos16 raises the election stipend for the compact-custody generation.
-var VRCapsPos16 = VRCallbackCaps{Elect: 7_000_000, Output: 1_500_000, Record: 2_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}
+var VRCapsPos16 = VRCallbackCaps{Elect: 10_000_000, Output: 1_500_000, Record: 2_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}
 
 // VRBuild binds a cap tuple to the code that enforces it: the compile-time constants of a VR build live in its core and its three facets, so a
 // tuple is only meaningful for exactly those runtimes (astra's ruling, item 3; #1217 r1 item 4). The hashes are the runtimes at the genesis
@@ -187,18 +198,18 @@ func (b VRBuild) CustodyRepairElect() uint64 {
 var (
 	VRBuildPoA = VRBuild{
 		Name: "poa", Caps: VRCaps,
-		RegistryCodeHash: mustHash32("1352b5ddb2565b2829bf11f826a28a6ae3b80ef9d2fe72a2025f2b6f57d4b451"),
-		GovernanceFacet:  mustHash32("f3ff26787017cf8d1a6eb7444247ebc4519fd3a19383815d5c0b1eb46f48b63b"),
-		RepairFacet:      mustHash32("a989851a01e81206a1fd14bb597fec687893cc43ef834986bfd56fe3f7c31b7c"),
-		RecordsFacet:     mustHash32("87d0b3d809268f8f857eef3e1bccd8c76fc799722ba0c4db271adafdfe011e09"),
+		RegistryCodeHash: mustHash32("3cce752943be0cf31b2f255f0022d9800e902e30f27408d8d7d694c3fbc6c9db"),
+		GovernanceFacet:  mustHash32("82570920b2b36676f0055fb2c0d52851dba41768adaadf811c4162f0627fe6e1"),
+		RepairFacet:      mustHash32("c2d70f310ef1d7eeceff0abdf53df6c03b50673070a7af42fe3c553c15288505"),
+		RecordsFacet:     mustHash32("8aebc294be923062a0f31a568420fc682091a72fa6efea8eb743f92beb48e64d"),
 		NativeVRGas:      7_500_000,
 	}
 	VRBuildPos16 = VRBuild{
 		Name: "pos16", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("4f744e0e7adca46369ef44929f2b6ef3e4e984fa28f722c699fd7eb055c0c054"),
-		GovernanceFacet:  mustHash32("7a1fa157a7487723a6cd77ff617cd18fff673ce48532743e89659424364b3dcd"),
-		RepairFacet:      mustHash32("0dd17c33030e62e7ab592d6a285044ca763ac4437cf319a27563112d478983ae"),
-		RecordsFacet:     mustHash32("714c49c562c05ce95b96d74c345b9c542a44156e34bf4cee76c286c133e76c79"),
+		RegistryCodeHash: mustHash32("301152dd715b13820024c058a8a0c5fc640021ecf12e67fb6190872a3fcb9a00"),
+		GovernanceFacet:  mustHash32("035b1473920f8435330ce74e3aeffaa48114bf1992b814ef49acd27b3f84d101"),
+		RepairFacet:      mustHash32("5dbdd2daf546eba97ab294675b4a1418eba33ae44128ea9caed1f19e90d55534"),
+		RecordsFacet:     mustHash32("0fdfef914be4037afd44dfeb6ff36e00b4f513b72b680dffe33632c1e4d2af93"),
 		NativeVRGas:      7_500_000,
 	}
 	// VRBuildPos16Standing is the sixteen-seat PoS build with standing consent: its own core (the standing facet's address is an immutable
@@ -206,11 +217,11 @@ var (
 	// batch at CAP_RECORD, so its measured hook envelope is far larger than the plain build's.
 	VRBuildPos16Standing = VRBuild{
 		Name: "pos16-standing", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("79c1914f83a7731e62c13c42a842b53daa5d8dad44ef4e6d15feb24aa0328d4e"),
-		GovernanceFacet:  mustHash32("7a1fa157a7487723a6cd77ff617cd18fff673ce48532743e89659424364b3dcd"),
-		RepairFacet:      mustHash32("0dd17c33030e62e7ab592d6a285044ca763ac4437cf319a27563112d478983ae"),
-		RecordsFacet:     mustHash32("714c49c562c05ce95b96d74c345b9c542a44156e34bf4cee76c286c133e76c79"),
-		StandingFacet:    mustHash32("f8db9d73277160109ffd169759e0eec4d9a22fa28452a1770f373ac4f9a3b46d"),
+		RegistryCodeHash: mustHash32("775196e046908b6e2d9d4047d0e45057fbb6e17ead29889022f180a2314a5173"),
+		GovernanceFacet:  mustHash32("035b1473920f8435330ce74e3aeffaa48114bf1992b814ef49acd27b3f84d101"),
+		RepairFacet:      mustHash32("5dbdd2daf546eba97ab294675b4a1418eba33ae44128ea9caed1f19e90d55534"),
+		RecordsFacet:     mustHash32("0fdfef914be4037afd44dfeb6ff36e00b4f513b72b680dffe33632c1e4d2af93"),
+		StandingFacet:    mustHash32("e7f3333bdc3ff31f5796443f77995f50f1c5aa9a2a8c28a4ce3217e9623492cb"),
 		NativeVRGas:      7_500_000,
 	}
 	VRBuildPoALegacy = VRBuild{
@@ -221,7 +232,7 @@ var (
 		RecordsFacet:     mustHash32("b4a2d13c53a52d0b0a994ff414528442e21718cff1c1278008ad53bb9b07c1aa"),
 	}
 	VRBuildPos16Legacy = VRBuild{
-		Name: "pos16-legacy", Caps: VRCapsPos16, Pos: true,
+		Name: "pos16-legacy", Caps: vrCapsPosLegacy, Pos: true,
 		RegistryCodeHash: mustHash32("e1a8cc6bae5801ef7b2d9f87154fbe65094a428961cf1e082134dd12ec78f39a"),
 		GovernanceFacet:  mustHash32("a9479510a1a78aff1c589fbe6b6c95904e61609d27debab1c4966e65e58069f9"),
 		RepairFacet:      mustHash32("f6ca6bba00e97a6736334b0c3f77bb4515ab7a816cb93a5995964e261d532418"),
