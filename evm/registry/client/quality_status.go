@@ -28,13 +28,26 @@ type QualityStatusSeat struct {
 	Principal  string `json:"principal"`
 }
 type QualityAssessmentStatus struct {
-	Attempt        uint64       `json:"attempt"`
-	ResultID       common.Hash  `json:"resultId"`
-	EvaluatedAt    QualityClock `json:"evaluatedAt"`
-	Mode           string       `json:"mode"`
-	Outcome        uint64       `json:"outcome"`
-	Reason         uint64       `json:"reason"`
-	EvidenceDigest common.Hash  `json:"evidenceDigest"`
+	Attempt          uint64       `json:"attempt"`
+	ResultID         common.Hash  `json:"resultId"`
+	EvaluatedAt      QualityClock `json:"evaluatedAt"`
+	Mode             string       `json:"mode"`
+	Outcome          uint64       `json:"outcome"`
+	Reason           uint64       `json:"reason"`
+	EvidenceDigest   common.Hash  `json:"evidenceDigest"`
+	Origin           common.Hash  `json:"origin"`
+	AssignmentID     common.Hash  `json:"assignmentId"`
+	AssignmentDigest common.Hash  `json:"assignmentDigest"`
+	RootEpoch        uint64       `json:"rootEpoch"`
+	ShardEpoch       uint64       `json:"shardEpoch"`
+	ObservationRound uint64       `json:"observationRound"`
+	AuthorizedRound  uint64       `json:"authorizedRound"`
+	EvaluatedSeats   uint64       `json:"evaluatedSeats"`
+	Samples          uint64       `json:"samples"`
+	CollectorWeight  uint64       `json:"collectorWeight"`
+	Historical       bool         `json:"historical"`
+	AgeProgress      uint64       `json:"ageProgress"`
+	AgeUCSeconds     uint64       `json:"ageUCSeconds"`
 }
 type QualityOverview struct {
 	Profile          uint64                   `json:"profile"`
@@ -104,6 +117,14 @@ func (c *Client) QualityOverview(ctx context.Context, profile uint8) (*QualityOv
 	if err != nil {
 		return nil, err
 	}
+	if a := out.LastAssessment; a != nil {
+		if a.EvaluatedAt.Progress > out.Now.Progress || a.EvaluatedAt.UCTime > out.Now.UCTime {
+			return nil, fmt.Errorf("lastAssessment: evaluation is ahead of the certified clock")
+		}
+		a.Historical = a.RootEpoch != out.RootEpoch || a.ShardEpoch != out.ShardEpoch || a.AssignmentID != out.AssignmentID || a.AssignmentDigest != out.AssignmentDigest
+		a.AgeProgress = out.Now.Progress - a.EvaluatedAt.Progress
+		a.AgeUCSeconds = out.Now.UCTime - a.EvaluatedAt.UCTime
+	}
 	return out, nil
 }
 
@@ -144,9 +165,9 @@ func (o *QualityOverview) readAssignment(raw []byte) error {
 }
 
 // lastAssessment is a five-result ABI tuple containing several dynamic
-// values. Only the assessment header is needed for status. Require its
-// canonical offset and validate the bounded departures extent before reading
-// the prefix; the large evidence and queue are not copied or interpreted.
+// values. Read the bounded assessment and evidence headers, including the
+// evaluated assignment scope and coverage. Validate the dynamic extents
+// before reading their fields; the queue and per-seat rows are not copied.
 func readQualityAssessment(raw []byte) (*QualityAssessmentStatus, error) {
 	if len(raw) < 5*32 {
 		return nil, fmt.Errorf("lastAssessment: truncated header")
@@ -160,7 +181,9 @@ func readQualityAssessment(raw []byte) (*QualityAssessmentStatus, error) {
 		return nil, nil
 	}
 	start, next := r.uint(1, 64), r.uint(2, 64)
-	if r.err != nil || start != 5*32 || next < start+21*32 || next > uint64(len(raw)) || next%32 != 0 {
+	seatsStart, queueStart := r.uint(3, 64), r.uint(4, 64)
+	if r.err != nil || start != 5*32 || next < start+21*32 || next > uint64(len(raw)) || next%32 != 0 ||
+		seatsStart < next || seatsStart-next < 14*32 || seatsStart%32 != 0 || queueStart < seatsStart || queueStart-seatsStart < 32 || queueStart%32 != 0 || queueStart > uint64(len(raw)) {
 		return nil, fmt.Errorf("lastAssessment: invalid assessment offset")
 	}
 	a := qualityWordReader{raw: raw[start:next]}
@@ -173,9 +196,23 @@ func readQualityAssessment(raw []byte) (*QualityAssessmentStatus, error) {
 	if mode >= uint64(len(modes)) {
 		return nil, fmt.Errorf("lastAssessment: unknown mode")
 	}
-	result := &QualityAssessmentStatus{Attempt: a.uint(0, 64), ResultID: a.hash(1), EvaluatedAt: a.clock(3), Mode: modes[mode], Outcome: a.uint(10, 8), Reason: a.uint(11, 8), EvidenceDigest: a.hash(7)}
-	if a.err != nil {
-		return nil, a.err
+	e := qualityWordReader{raw: raw[next:seatsStart]}
+	n := e.uint(9, 8)
+	if n < 4 || n > 16 || departures != n || e.uint(12, 64) != 13*32 || e.uint(13, 64) != n || uint64(len(e.raw)) != (14+10*n)*32 {
+		return nil, fmt.Errorf("lastAssessment: invalid quality evidence rows")
+	}
+	seats := qualityWordReader{raw: raw[seatsStart:queueStart]}
+	if seats.uint(0, 64) != n || uint64(len(seats.raw)) != (1+11*n)*32 || seats.err != nil {
+		return nil, fmt.Errorf("lastAssessment: invalid evaluated seats extent")
+	}
+	result := &QualityAssessmentStatus{Attempt: a.uint(0, 64), ResultID: a.hash(1), AssignmentID: a.hash(2), EvaluatedAt: a.clock(3), Mode: modes[mode], Outcome: a.uint(10, 8), Reason: a.uint(11, 8), EvidenceDigest: a.hash(7),
+		Origin: e.hash(0), AuthorizedRound: e.uint(3, 64), RootEpoch: e.uint(5, 64), ShardEpoch: e.uint(6, 64), ObservationRound: e.uint(7, 64), AssignmentDigest: e.hash(8), EvaluatedSeats: n, Samples: e.uint(10, 16), CollectorWeight: e.uint(11, 64)}
+	if a.err != nil || e.err != nil || result.RootEpoch == 0 {
+		return nil, fmt.Errorf("lastAssessment: malformed evaluation or evidence header")
+	}
+	domain, offset := vrword.Keccak([]byte("unicity.vr.evidence.v1")), vrword.U64(64)
+	if vrword.Keccak(domain[:], offset[:], e.raw) != vrword.Word(result.EvidenceDigest) {
+		return nil, fmt.Errorf("lastAssessment: evidence digest mismatch")
 	}
 	return result, nil
 }

@@ -26,6 +26,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
@@ -60,6 +61,8 @@ type Options struct {
 	// Checkpoint is Derived with the amended revision-4 tuple (q3format.Q3ConfigCheckpointConsent): the successor entry commits to the checkpoint
 	// descriptor of the handoff's state.
 	Checkpoint bool
+	// Governed selects a weighted genesis and the governed standing-consent profile.
+	Governed bool
 	// Commitment, on a Checkpoint chain, is the state commitment the old committee endorses in place of the descriptor's hash: a correctly endorsed
 	// entry that a history accepts unopened and that does not open to the state at H.
 	Commitment []byte
@@ -163,6 +166,7 @@ type Fixture struct {
 	Derived bool
 	// Checkpoint is Derived with the amended revision-4 tuple (q3format.Q3ConfigCheckpointConsent).
 	Checkpoint      bool
+	Governed        bool
 	Old             *types.RootTrustBaseV1
 	Genesis         [32]byte
 	OldNodes        []*testutils.TestNode
@@ -268,9 +272,7 @@ func Signers(nodes []*testutils.TestNode) map[string]abcrypto.Signer {
 // NewHistory is a fresh history from the chain's genesis, a UTB one when the chain is.
 func (f *Fixture) NewHistory(t *testing.T) *q3format.History {
 	t.Helper()
-	h, err := q3format.NewHistory(f.Old)
-	require.NoError(t, err)
-	h, err = h.WithProtocol(f.Protocol())
+	h, err := q3format.NewHistoryWithProtocol(f.Old, f.Protocol())
 	require.NoError(t, err)
 	return h
 }
@@ -278,6 +280,8 @@ func (f *Fixture) NewHistory(t *testing.T) *q3format.History {
 // Protocol is the chain's pinned protocol tuple.
 func (f *Fixture) Protocol() q3format.ProtocolConfig {
 	switch {
+	case f.Governed:
+		return q3format.Q3ConfigGovernedGenesis(Network, f.Genesis)
 	case f.Checkpoint:
 		return q3format.Q3ConfigCheckpointConsent(Network, f.Genesis)
 	case f.Derived:
@@ -399,7 +403,12 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	require.GreaterOrEqual(t, len(o.Weights), 4)
 	f := &Fixture{FrozenParent: bytes.Clone(o.Frozen), CommitSealRound: o.CommitSealRound, seed: o.DeterministicSeed}
-	f.Checkpoint = o.Checkpoint || (o.After != nil && o.After.Checkpoint) || (o.Chain != nil && o.Chain.Checkpoint)
+	f.Governed = o.Governed
+	if f.Governed {
+		require.Nil(t, o.After, "the governed fixture builds the first handoff")
+		require.Nil(t, o.Chain, "the governed fixture builds its signed genesis")
+	}
+	f.Checkpoint = f.Governed || o.Checkpoint || (o.After != nil && o.After.Checkpoint) || (o.Chain != nil && o.Chain.Checkpoint)
 	f.Derived = f.Checkpoint || o.Derived || (o.After != nil && o.After.Derived) || (o.Chain != nil && o.Chain.Derived)
 	f.UTBFinal = f.Derived || o.UTBFinal || (o.After != nil && o.After.UTBFinal) || (o.Chain != nil && o.Chain.UTBFinal)
 	f.UTB = f.UTBFinal || o.UTB || (o.After != nil && o.After.UTB) || (o.Chain != nil && o.Chain.UTB)
@@ -418,7 +427,22 @@ func New(t *testing.T, o Options) *Fixture {
 		for i := range f.OldNodes {
 			f.OldNodes[i] = f.newNode(t)
 		}
-		f.Old = testtrustbase.NewTrustBaseFromSigners(t, Signers(f.OldNodes)).(*types.RootTrustBaseV1)
+		if f.Governed {
+			var roots []*types.NodeInfo
+			for _, n := range f.OldNodes {
+				info := n.NodeInfo(t)
+				info.Stake = governedGenesisWeight
+				roots = append(roots, info)
+			}
+			var err error
+			f.Old, err = quorumweight.NewTrustBase(Network, roots, types.WithEpochStart(1))
+			require.NoError(t, err)
+			for _, n := range f.OldNodes {
+				require.NoError(t, f.Old.Sign(n.PeerConf.ID.String(), n.Signer))
+			}
+		} else {
+			f.Old = testtrustbase.NewTrustBaseFromSigners(t, Signers(f.OldNodes)).(*types.RootTrustBaseV1)
+		}
 	}
 	genesisID, err := f.Old.Hash(crypto.SHA256)
 	require.NoError(t, err)
@@ -429,6 +453,10 @@ func New(t *testing.T, o Options) *Fixture {
 	_ = oldCfg
 	bodyEpoch, aMin, activate, ordered := uint64(2), uint64(7), uint64(7), uint64(4)
 	hOld := f.NewHistory(t) // the verified history up to the committee that commits this handoff
+	if f.Governed {
+		oldCfg, err = hOld.Signing(1)
+		require.NoError(t, err)
+	}
 	if o.After != nil {
 		h := o.After.History
 		if h == nil || !o.LastLinkOnly {
@@ -511,6 +539,15 @@ func New(t *testing.T, o Options) *Fixture {
 		PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: t2, Validators: validators, Epoch: 0, EpochStart: 1,
 		PartitionParams: map[string]string{storage.ParamContinuityMaxDist: "2/1"}}
 	maps.Copy(shardConf.PartitionParams, o.Params)
+	if f.Governed {
+		require.True(t, o.Assignment, "governed fixture requires the committed assignment")
+		shardConf.PartitionParams[assignment.QualityProfileParam] = "1"
+		shardConf.PartitionParams[assignment.QualityGenesisBondUnitParam] = "1"
+		shardConf.PartitionParams[epochtrust.CouplingParam] = "true"
+		for _, v := range validators {
+			v.Stake = governedGenesisWeight
+		}
+	}
 	f.GenesisEVM = genesisEVM
 	if o.After != nil {
 		shardConf = o.After.ShardConf // the same shard: the node's orchestration holds one configuration of it
@@ -568,6 +605,10 @@ func New(t *testing.T, o Options) *Fixture {
 		if state.IR.Timestamp == 0 {
 			state.IR.Timestamp = types.NewTimestamp() - o.Age
 		}
+	}
+	var qualityLeader *rctypes.LeaderState
+	if f.Governed {
+		qualityLeader = f.governedClosingState(t, state, hOld)
 	}
 	state.RootHash = bytes.Clone(state.IR.Hash) // the last certified root hash is the state hash of the input record
 	if body.Config.Derived() {
@@ -641,7 +682,7 @@ func New(t *testing.T, o Options) *Fixture {
 		control.UnackedParent = bytes.Clone(control.FrozenParent) // the executor's root-only H: pending until the EVM certifies after this parent
 	}
 	key := types.PartitionShardID{PartitionID: PartitionID, ShardID: types.ShardID{}.Key()}
-	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control}
+	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control, Leader: qualityLeader}
 	for i, conf := range f.ExtraConfs {
 		extra, err := storage.NewShardInfo(conf, crypto.SHA256)
 		require.NoError(t, err)
@@ -708,9 +749,9 @@ func New(t *testing.T, o Options) *Fixture {
 	require.Len(t, certificates, 1+len(o.ExtraShards))
 	shardInfo := abdrc.ShardInfo{Partition: PartitionID, Shard: types.ShardID{}, T2Timeout: state.T2Timeout, RootHash: state.RootHash,
 		PrevEpochStat: state.PrevEpochStat, Stat: state.Stat, PrevEpochFees: state.PrevEpochFees, Fees: state.Fees, IR: state.IR, IRTR: state.TR,
-		ShardConfHash: state.ShardConfHash, UC: &state.LastCR.UC, TR: &state.LastCR.Technical}
+		ShardConfHash: state.ShardConfHash, UC: &state.LastCR.UC, TR: &state.LastCR.Technical, LastQualityPair: state.LastCR.QualityPair}
 	f.Snapshot = &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: oldEpoch, Round: o.CommitSealRound, Timestamp: stamp, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}},
-		ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, CommitQc: qc}
+		ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, Leader: qualityLeader, CommitQc: qc}
 	for _, conf := range f.ExtraConfs {
 		si := states.States[types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}]
 		f.Snapshot.ShardInfo = append(f.Snapshot.ShardInfo, abdrc.ShardInfo{Partition: conf.PartitionID, Shard: conf.ShardID, T2Timeout: si.T2Timeout, RootHash: si.RootHash,
@@ -852,6 +893,14 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 			incBindings = append(incBindings, epochtrust.Binding{RootNodeID: id, EVMNodeID: v.NodeID})
 		}
 		f.Incumbent = identityfix.Identities(incRoot, f.ShardConf, incBindings)
+		if f.Governed {
+			f.governedIdentities(t)
+			succ, err = epochtrust.NewSuccessor(f.ShardConf, validators)
+			require.NoError(t, err)
+			f.Successor = succ
+			ctx.Identities, err2 = assignment.IdentitiesDigest(f.Identities)
+			require.NoError(t, err2)
+		}
 		incDigest, err2 := assignment.IdentitiesDigest(f.Incumbent)
 		require.NoError(t, err2)
 		f.BaseAssignment, err2 = assignment.AssignmentHash(f.ShardConf, incDigest)
@@ -874,12 +923,15 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	if o.MutateCandidate != nil {
 		o.MutateCandidate(&c)
 	}
-	if o.Checkpoint && o.Registry == nil && !o.V6 {
+	if (o.Checkpoint || f.Governed) && o.Registry == nil && !o.V6 {
 		// The checkpoint profile uses committed standing-offer references in place of per-result possession proofs.
 		c.PoPs = nil
 		refs := make([]assignment.StandingReference, len(c.Identities))
 		for i, m := range c.Identities {
 			refs[i] = assignment.StandingReference{Version: 1, Digest: sha256.Sum256(m.StakingID)}
+		}
+		if f.Governed {
+			f.governedResult(t, &c)
 		}
 		f.Candidate, err = (assignment.StandingCandidate{Candidate: c, SourceRef: f.Authorization.ResultID, References: refs}).Encode()
 		require.NoError(t, err)

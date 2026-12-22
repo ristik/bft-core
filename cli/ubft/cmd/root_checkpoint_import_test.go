@@ -2,26 +2,35 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
+	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
 )
 
 func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
@@ -626,4 +635,95 @@ func consistentProof(t *testing.T, o storage.ObservationInput) *storage.Observat
 	trHash, err := tr.Hash()
 	require.NoError(t, err)
 	return &storage.ObservationProof{IR: ir, TR: tr, UC: &types.UnicityCertificate{Version: 1, InputRecord: ir, TRHash: trHash}}
+}
+
+func TestGovernedRootCheckpointImport(t *testing.T) {
+	c := newCheckpointImportFixtureWith(t, 1, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}})
+	target := filepath.Join(c.dir, "governed-follower")
+	c.export(t, c.bundle, c.records)
+	require.NoError(t, c.importHome(t, target))
+	c.requirePublishedHome(t, target)
+
+	// A new process opens the imported stores with only a transport key,
+	// recovers the authenticated activation and serves its committed state.
+	keys, err := generateKeys()
+	require.NoError(t, err)
+	require.NoError(t, writeJSONFile(filepath.Join(target, keyConfFileName), keys))
+	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	app := New(testobserve.NewFactory(t))
+	app.baseCmd.SetArgs([]string{"--home", target, "root-node", "run", "--profile-3", "--q3-lane",
+		"--trust-base", c.genesisTrust, "--utb-genesis", c.genesisFile, "--utb-genesis-id", "0x" + c.genesisID,
+		"--utb-protocol-config-id", c.configID, "--genesis-identities", c.identities,
+		"--shard-conf", c.shardConf + "," + c.extraConf, "--address", "/ip4/127.0.0.1/tcp/0", "--rpc-server-address", addr})
+	done := make(chan error, 1)
+	go func() { done <- app.Execute(ctx) }()
+	var info roundInfoResponse
+	client := &http.Client{Timeout: time.Second}
+	var startupErr error
+	exited := false
+	require.Eventually(t, func() bool {
+		select {
+		case startupErr = <-done:
+			exited = true
+			return true
+		default:
+		}
+		resp, err := client.Get("http://" + addr + "/api/v1/roundInfo")
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&info) == nil
+	}, 10*time.Second, 100*time.Millisecond)
+	require.False(t, exited, "root start exited before serving its checkpoint: %v", startupErr)
+	require.GreaterOrEqual(t, info.RoundNumber, c.descriptor.OrderedRound)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			require.ErrorIs(t, err, context.Canceled)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("checkpoint follower did not stop")
+	}
+}
+
+func TestGovernedShardQualityAcrossHandoffAndColdStart(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		t.Run(map[bool]string{false: "committee-change", true: "unchanged-native-repair"}[same], func(t *testing.T) {
+			c := newCheckpointImportFixtureWith(t, 1, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}, SameCommitteeGenesis: same})
+			f := c.fixture
+			target := filepath.Join(c.dir, "checkpoint")
+			c.export(t, c.bundle, c.records)
+			require.NoError(t, c.importHome(t, target))
+			// Authentic native successor UC/TR and the exact reset pair
+			// whose hash the predecessor committed at H.
+			cr, _ := f.SuccessorQualityCertificate(t)
+			// Reopen from the completed on-disk journal, with no memoized
+			// quality assignment or issuance context.
+			db, err := boltdb.New(filepath.Join(target, q3JournalDBFileName))
+			require.NoError(t, err)
+			defer db.Close()
+			rt, err := newRootQ3Runtime(db, f.Old, f.Protocol())
+			require.NoError(t, err)
+			root := q3process.NewRoot()
+			root.Held[f.Claim.Epoch] = f.Claim
+			require.NoError(t, rt.Attach(q3active.Participants{Root: root, Safety: rt.Trust(nil), Shard: rt.Trust(nil), Authority: rt.Trust(nil)}))
+			require.NoError(t, rt.Recover(t.Context()))
+			h, err := newShardQualityHistory(f.ShardConf, f.Old, c.identities, rt)
+			require.NoError(t, err)
+			require.NoError(t, h.verify(t.Context(), &cr.UC, &cr.Technical, cr.QualityPair))
+			old := f.Snapshot.ShardInfo[0]
+			hash, err := f.ShardConf.Hash(crypto.SHA256)
+			require.NoError(t, err)
+			require.NoError(t, old.UC.Verify(f.Old, crypto.SHA256, f.ShardConf.PartitionID, f.ShardConf.ShardID, hash))
+			// A cold verifier can also reconstruct an earlier issuance
+			// from its authenticated historical committee.
+			h, err = newShardQualityHistory(f.ShardConf, f.Old, c.identities, rt)
+			require.NoError(t, err)
+			require.NoError(t, h.verify(t.Context(), old.UC, old.TR, old.LastQualityPair))
+		})
+	}
 }
