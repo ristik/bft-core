@@ -94,6 +94,7 @@ If your validator is part of the regen13 genesis, follow the operator's genesis 
 
 From now on:
 
+- The handbook's commands name the volume `unicity-validator`. On regen13, replace it with `unicity-validator-regen13` in every command, including authority loss. The old name holds your regen12 data.
 - Keep the authority running across node restarts, and keep the volume with its signing records and authority marker.
 - If the authority exits, stop signing and follow [Authority loss](../validator-handbook.md#authority-loss).
 - Never copy the volume, restore a signing key from a backup, or run two nodes or authorities with the same key, even on different hosts.
