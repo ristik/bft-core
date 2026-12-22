@@ -347,7 +347,9 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     quality_principals = getattr(a, "quality_principals", None)
     if quality_principals is not None:
         ordered = [principal for _, principal in sorted(zip(roots, quality_principals, strict=True))]
-        quality_args = ["--pos-genesis-principals", ",".join(map(str, ordered))]
+        quality_args = ["--pos-genesis-principals", ",".join(map(str, ordered)),
+                        "--pos-emergency-rounds", a.pos_cadence_rounds,
+                        "--pos-emergency-seconds", a.pos_cadence_seconds]
         limits = (4, a.validators, 16)
     keys = dev_keys(home, a.validators)
     balances = {addr: hex(int(value['balance'])) for addr, value in funded['alloc'].items()}

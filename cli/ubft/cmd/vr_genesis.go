@@ -128,17 +128,19 @@ type vrGenesisInput struct {
 // Evidence module verifies votes under, the genesis assignment id of the FULL shard configuration (the id the roots close), the reward
 // pool's funding and rate, the election cadence, and the retirement report profile. Decimal strings for the amounts (forge parses them exactly).
 type vrInputPos struct {
-	BondUnit       string `json:"bondUnit"`
-	Treasury       string `json:"treasury"`
-	RootNetwork    uint64 `json:"rootNetwork"`
-	RootGenesis    string `json:"rootGenesis"`
-	AssignmentID   string `json:"assignmentId"`
-	RewardFunding  string `json:"rewardFunding"`
-	RewardRate     string `json:"rewardRate"`
-	GenesisUCTime  uint64 `json:"genesisUcTime"`
-	CadenceRounds  uint64 `json:"cadenceRounds"`
-	CadenceSeconds uint64 `json:"cadenceSeconds"`
-	ReportProfile  string `json:"reportProfile,omitempty"`
+	BondUnit         string `json:"bondUnit"`
+	Treasury         string `json:"treasury"`
+	RootNetwork      uint64 `json:"rootNetwork"`
+	RootGenesis      string `json:"rootGenesis"`
+	AssignmentID     string `json:"assignmentId"`
+	RewardFunding    string `json:"rewardFunding"`
+	RewardRate       string `json:"rewardRate"`
+	GenesisUCTime    uint64 `json:"genesisUcTime"`
+	CadenceRounds    uint64 `json:"cadenceRounds"`
+	CadenceSeconds   uint64 `json:"cadenceSeconds"`
+	EmergencyRounds  uint64 `json:"emergencyRounds,omitempty"`
+	EmergencySeconds uint64 `json:"emergencySeconds,omitempty"`
+	ReportProfile    string `json:"reportProfile,omitempty"`
 }
 
 // vrOwner is one identity's owner and payee (the --owners file, in id order).
@@ -412,6 +414,16 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		Continuity: vrInputContinuity{MaxM: policy.MaxM, DistNum: policy.MaxDistNum, DistDen: policy.MaxDistDen}, IdentityCount: len(bindings), QualityProfile: profile}
 	if in.pos != nil {
 		pos := *in.pos
+		if profile != 0 {
+			if pos.EmergencyRounds == 0 && pos.EmergencySeconds == 0 {
+				pos.EmergencyRounds, pos.EmergencySeconds = pos.CadenceRounds, pos.CadenceSeconds
+			}
+			if pos.EmergencyRounds != pos.CadenceRounds || pos.EmergencySeconds != pos.CadenceSeconds {
+				return out, nil, fmt.Errorf("%w: governed genesis regular and emergency clock pairs must agree", ErrVRGenesis)
+			}
+		} else if pos.EmergencyRounds != 0 || pos.EmergencySeconds != 0 {
+			return out, nil, fmt.Errorf("%w: emergency clock input requires governed genesis", ErrVRGenesis)
+		}
 		// Replanning independently derives the start from the profile, never from input.json.
 		pos.GenesisUCTime = in.profile.GenesisUCTime
 		if pos.GenesisUCTime == 0 {
@@ -1501,6 +1513,8 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	f.StringVar(&posIn.RewardRate, "pos-reward-rate", "1000000000000000000", "PoS: the genesis operator reward rate per 1,000 progress units")
 	f.Uint64Var(&posIn.CadenceRounds, "pos-cadence-rounds", 600, "PoS: ordinary progress rounds between elections")
 	f.Uint64Var(&posIn.CadenceSeconds, "pos-cadence-seconds", 1200, "PoS: UC seconds between elections")
+	f.Uint64Var(&posIn.EmergencyRounds, "pos-emergency-rounds", 0, "governed genesis emergency minimum rounds (defaults to regular)")
+	f.Uint64Var(&posIn.EmergencySeconds, "pos-emergency-seconds", 0, "governed genesis emergency minimum UC seconds (defaults to regular)")
 	f.StringVar(&posIn.ReportProfile, "pos-report-profile", "", "PoS: retirement report profile (testnet by default, or production)")
 	f.StringVar(&outInput, "out-input", "", "the contracts genesis input to write")
 	f.StringVar(&outIDs, "out-identities", "", "the roots' genesis identities to write")

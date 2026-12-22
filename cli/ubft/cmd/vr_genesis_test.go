@@ -630,6 +630,8 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	input, ids, err := vrPlan(plan)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, input.QualityProfile)
+	require.EqualValues(t, 600, input.Pos.EmergencyRounds)
+	require.EqualValues(t, 1200, input.Pos.EmergencySeconds)
 	bonds, derivedVotes, err := vrGenesisBonds(input)
 	require.NoError(t, err)
 	require.Equal(t, votes, derivedVotes)
@@ -650,6 +652,10 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	again, _, err := vrPlan(plan)
 	require.NoError(t, err)
 	require.Equal(t, input, again)
+	plan.pos.EmergencyRounds, plan.pos.EmergencySeconds = 601, 1200
+	_, _, err = vrPlan(plan)
+	require.ErrorContains(t, err, "clock pairs must agree")
+	plan.pos.EmergencyRounds, plan.pos.EmergencySeconds = 600, 1200
 	plan.principals = slices.Clone(principalText)
 	plan.principals[0] = "2000001" // same raw units and votes, a different principal pin
 	_, _, err = vrPlan(plan)

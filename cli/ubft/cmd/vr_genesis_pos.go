@@ -143,6 +143,9 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 	set(V(17), packed([3]uint64{0, 4, 1}, [3]uint64{4, 8, in.Pos.CadenceRounds}, [3]uint64{12, 8, in.Pos.CadenceSeconds}))
 	// Both the VR mirror and the ordinary policy start at progress 0, UC time from B1.
 	set(V(27), packed([3]uint64{8, 8, in.Pos.GenesisUCTime}))
+	if in.QualityProfile != 0 {
+		set(V(29), packed([3]uint64{0, 8, in.Pos.EmergencyRounds}, [3]uint64{8, 8, in.Pos.EmergencySeconds}))
+	}
 	gasBounds := vrPosGasBounds
 	if d.ElectionPublication != "" {
 		gasBounds[0] = 7_000_000
@@ -169,9 +172,6 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 	return nil
 }
 
-// vrCheckPosStack binds the P85 stack to the plan: every account allocated with the code hash the report names, custody holding exactly the
-// bonds and the reward pool exactly its funding, custody's deployment domain VR, and each genesis identity's member digest in custody the
-// one the roots' genesis identity carries (so a closure of the genesis assignment derives the digest custody stored).
 // vrGenesisBonds uses the full committed principal in governed genesis,
 // including any collateral above the clipped raw units. Legacy plans have
 // the existing raw-weight-times-unit bond.
@@ -210,6 +210,9 @@ func vrGenesisBonds(in vrGenesisInput) ([]*big.Int, []uint64, error) {
 	return bonds, votes, nil
 }
 
+// vrCheckPosStack binds the P85 stack to the plan: every account allocated with the code hash the report names, custody holding exactly the
+// bonds and the reward pool exactly its funding, custody's deployment domain VR, and each genesis identity's member digest in custody the
+// one the roots' genesis identity carries (so a closure of the genesis assignment derives the digest custody stored).
 func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []assignment.Identity, alloc map[common.Address]vrAllocAccount, posAccts map[common.Address]string) error {
 	fail := func(f string, a ...any) error { return fmt.Errorf("%w: "+f, append([]any{ErrVRGenesis}, a...)...) }
 	hashes := map[string]string{"custody": d.CustodyCodeHash, "election": d.ElectionCodeHash, "policy": d.PolicyCodeHash, "rewardPool": d.RewardPoolCodeHash}
