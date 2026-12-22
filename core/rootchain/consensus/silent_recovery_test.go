@@ -1,12 +1,15 @@
 package consensus
 
 import (
+	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
@@ -114,5 +117,98 @@ func TestSilentRecoveryRestart(t *testing.T) {
 		t.Fatal("restart waited for the ordinary timer")
 	}
 	require.Eventually(t, func() bool { return c.committedRound(live[1]) > run+leader.RecoveryRun }, timeout/2, 10*time.Millisecond, "the other three recovery slots also timed out early")
+	c.stopAll()
+}
+
+// Observe the first event-loop select. Even an immediate timer tick or a
+// message from another restarted manager must come after the startup send.
+type recoveryStartupNet struct {
+	RootNet
+	firstPoll func()
+}
+
+func (n *recoveryStartupNet) ReceivedChannel() <-chan any {
+	if n.firstPoll != nil {
+		n.firstPoll()
+		n.firstPoll = nil
+	}
+	return n.RootNet.ReceivedChannel()
+}
+
+func TestSilentRecoveryRestartAll(t *testing.T) {
+	t.Parallel()
+	q4Slot(t)
+	const timeout = 10 * time.Second
+	c := newEqualLiveRate(t, timeout, 80*time.Millisecond, q3fixture.Options{}, nil, "H", "a", "b", "c")
+	m := c.nodes[0].r.manager
+	sel := m.leaderSelector.(*leader.EpochReputation)
+	run := m.epochAnchor.Slot + 1
+	for !sel.RecoveryRunStart(run) {
+		run++
+	}
+	owner, err := sel.GetLeaderForRound(run)
+	require.NoError(t, err)
+
+	// Keep the owner online but absent from committed QCs. Freeze every
+	// manager after its first recovery timeout and before a TC can form.
+	var before, after sync.Map
+	base := c.net.getFilter()
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
+		if _, ok := msg.(*abdrc.VoteMsg); ok && from == owner {
+			return true
+		}
+		if vote, ok := msg.(*abdrc.TimeoutMsg); ok && vote.GetRound() == run {
+			before.Store(from, vote.Signature)
+			return true
+		}
+		return base(from, to, msg)
+	})
+	c.start(c.all()...)
+	require.Eventually(t, func() bool {
+		for _, name := range c.all() {
+			if _, ok := before.Load(c.id(name)); !ok {
+				return false
+			}
+		}
+		return true
+	}, 2*time.Minute, 10*time.Millisecond)
+	c.stopAll()
+
+	// Reopen all stores and install all fresh connections before releasing
+	// the managers together. No running peer supplies a wake-up event.
+	start := make(chan struct{})
+	checked := make(chan peer.ID, len(c.nodes))
+	c.net.setFilter(func(from, to peer.ID, msg any) bool {
+		if vote, ok := msg.(*abdrc.TimeoutMsg); ok && vote.GetRound() == run {
+			after.Store(from, vote.Signature)
+		}
+		return base(from, to, msg)
+	})
+	c.run = func(_ int, cm *ConsensusManager) func(context.Context) error {
+		cm.net = &recoveryStartupNet{cm.net, func() {
+			want, _ := before.Load(cm.id)
+			got, ok := after.Load(cm.id)
+			if !ok {
+				t.Errorf("%s entered the event loop before replaying its timeout", cm.id)
+			} else {
+				assert.Equal(t, want, got)
+			}
+			checked <- cm.id
+		}}
+		return func(ctx context.Context) error {
+			select {
+			case <-start:
+				return cm.Run(ctx)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	for _, name := range c.all() {
+		c.restart(name)
+	}
+	close(start)
+	require.Eventually(t, func() bool { return len(checked) == len(c.nodes) }, timeout/2, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return c.committedRound("H") > run+leader.RecoveryRun }, timeout/2, 10*time.Millisecond)
 	c.stopAll()
 }

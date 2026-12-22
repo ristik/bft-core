@@ -1080,12 +1080,12 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	}
 }
 
-// timeoutUnknownLeader is the one entry action of a certified round whose leader the committed state cannot name yet (#886 B1), whichever
-// path entered it: the node cannot vote in the round, so it sends its ordinary timeout at once, once for the round, through the same
-// durable signing path as a local timeout. A stretch of such rounds then advances at certificate speed, one real TC at a time, and never
-// jumps; a TC still needs a quorum and a lone lagging node forces nothing. The ordinary timer goes on retransmitting. This is not state
-// recovery (B2): nobody may have the missing history, so it asks no peer and leaves the node's APIs available. Every new round, known leader
-// or not, ends with the retained requests forwarded to its next leader.
+// timeoutUnknownLeader checks once on entry to each round, including on restart.
+// If committed history cannot name the leader (#886 B1), or the recovery owner
+// is silent in the collection round or its four turns, send the ordinary timeout
+// immediately through the durable signing path. The timer still retransmits and
+// a TC still needs a quorum. Missing history alone starts no state recovery.
+// Forward retained requests to the next leader in every case.
 func (x *ConsensusManager) timeoutUnknownLeader(ctx context.Context) {
 	round := x.pacemaker.GetCurrentRound()
 	if round == x.leaderCheckedRound {

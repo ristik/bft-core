@@ -31,6 +31,36 @@ func TestSilentRecoveryOwner(t *testing.T) {
 	// A covered checkpoint with 31 sampled QCs plus empty markers is short.
 	head = history(run-3, 2*n-1)
 	require.False(t, e.SilentRecoveryOwner(run))
+	// Enough samples, but the first retained record is one round too late.
+	cutoff := run - e.lag
+	head = history(run-3, 2*n+1)
+	head.State.Records[0].Round = cutoff + 1
+	_, err := head.State.Select(cutoff, head.Round, false)
+	require.ErrorIs(t, err, rctypes.ErrHistoryRefused)
+	require.False(t, e.SilentRecoveryOwner(run))
+	head.State.Records[0].Round = cutoff
+	require.True(t, e.SilentRecoveryOwner(run))
+	// Each ring is well formed but belongs to a different assignment.
+	for _, change := range []func(*rctypes.LeaderState){
+		func(s *rctypes.LeaderState) { s.Start++ },
+		func(s *rctypes.LeaderState) { s.Genesis[0] ^= 1 },
+		func(s *rctypes.LeaderState) {
+			s.Members--
+			s.Lag, err = rctypes.LeaderLag(s.Members)
+			require.NoError(t, err)
+			// Rank 15 wraps to zero in the smaller committee. Keep both absent.
+			for _, row := range s.Records {
+				if len(row.Voters) > 0 {
+					row.Voters[0], row.Voters[1] = 0xfe, 0x0f
+				}
+			}
+		},
+	} {
+		head = history(run-3, 2*n)
+		change(head.State)
+		require.NoError(t, head.State.Valid())
+		require.False(t, e.SilentRecoveryOwner(run))
+	}
 	// Age is measured in the current round, including the collection round.
 	// A five-round gap starting at age four fits exactly. One round older
 	// at entry restores the full timeout in the last slot of the same run.
