@@ -19,21 +19,27 @@ import (
 
 const splitChainVersionBit uint64 = 1 << 62
 
-// An older executable masks only the two split-store bits and refuses this layout.
-const internedCutVersionBit uint64 = 1 << 61
-const rootVersionBits = splitSigningVersionBit | splitChainVersionBit | internedCutVersionBit
+const rootVersionBits = splitSigningVersionBit | splitChainVersionBit
 
-var (
-	keyChainID            = []byte("replicated-chain-id")
-	keyBoundarySequence   = []byte("boundary-sequence")
-	keyChainSession       = []byte("active-replicated-chain-session")
-	keyCleanReplicaHead   = []byte("clean-replica-head")
-	keyAnchorRecovery     = []byte("anchor-recovery-window")
-	bucketBoundaryChanges = []byte("boundary-metadata-changes")
+const (
+	maxPendingHistoryKeys  = 1024
+	maxPendingHistoryBytes = 16 << 20
 )
 
-// replicaLifecycle excludes writers from the final sync and clean-marker update.
-// Store copies share the same admission lock.
+var (
+	keyChainID             = []byte("replicated-chain-id")
+	keyBoundarySequence    = []byte("boundary-sequence")
+	keyChainSession        = []byte("active-replicated-chain-session")
+	keyCleanReplicaHead    = []byte("clean-replica-head")
+	keyAnchorRecovery      = []byte("anchor-recovery-window")
+	bucketBoundaryChanges  = []byte("boundary-metadata-changes")
+	keyPendingHistoryKeys  = []byte("pending-cut-history-keys")
+	keyPendingHistoryBytes = []byte("pending-cut-history-bytes")
+	errReplicaFormat       = errors.New("unsupported root replica format; fresh genesis required")
+)
+
+// replicaLifecycle serializes projection, two-store snapshots and the final
+// sync and clean-marker update. Store copies share the same admission lock.
 type replicaLifecycle struct {
 	sync.RWMutex
 	closed   bool
@@ -42,8 +48,8 @@ type replicaLifecycle struct {
 
 func (db BoltDB) updateChain(update func(*bbolt.Tx) error) error {
 	if db.replica != nil {
-		db.replica.RLock()
-		defer db.replica.RUnlock()
+		db.replica.Lock()
+		defer db.replica.Unlock()
 		if db.replica.closed {
 			return bbolt.ErrDatabaseNotOpen
 		}
@@ -62,10 +68,60 @@ type metadataBucket interface {
 type trackedMetadata struct {
 	*bbolt.Bucket
 	changes *bbolt.Bucket
+	durable *bbolt.Bucket
+}
+
+func pendingHistory(meta *bbolt.Bucket, key []byte) (uint64, error) {
+	if meta.Get(key) == nil {
+		return 0, nil
+	}
+	return readUint64(meta, key)
+}
+
+func addPendingHistory(meta *bbolt.Bucket, key, value []byte) error {
+	count, err := pendingHistory(meta, keyPendingHistoryKeys)
+	if err != nil {
+		return err
+	}
+	size, err := pendingHistory(meta, keyPendingHistoryBytes)
+	if err != nil {
+		return err
+	}
+	n := uint64(len(key)) + uint64(len(value))
+	if count == math.MaxUint64 || size > math.MaxUint64-n {
+		return errors.New("pending cut history counter overflow")
+	}
+	if err := writeUint64(meta, keyPendingHistoryKeys, count+1); err != nil {
+		return err
+	}
+	return writeUint64(meta, keyPendingHistoryBytes, size+n)
+}
+
+func historyBoundaryDue(meta *bbolt.Bucket) (bool, error) {
+	count, err := pendingHistory(meta, keyPendingHistoryKeys)
+	if err != nil {
+		return false, err
+	}
+	size, err := pendingHistory(meta, keyPendingHistoryBytes)
+	return count >= maxPendingHistoryKeys || size >= maxPendingHistoryBytes, err
 }
 
 func (m trackedMetadata) Put(key, value []byte) error {
-	if old := m.Get(key); old != nil && bytes.Equal(old, value) {
+	if cutHistoryPrefix(key) != nil {
+		old, err := cutHistoryOf(m).value(key)
+		if err != nil {
+			return err
+		}
+		if old != nil {
+			if !bytes.Equal(old, value) {
+				return fmt.Errorf("%w: conflicting immutable history row %x", ErrCutCorrupt, key)
+			}
+			return nil
+		}
+		if err := addPendingHistory(m.Bucket, key, value); err != nil {
+			return err
+		}
+	} else if old := m.Get(key); old != nil && bytes.Equal(old, value) {
 		return nil
 	}
 	if err := m.Bucket.Put(key, value); err != nil {
@@ -75,6 +131,9 @@ func (m trackedMetadata) Put(key, value []byte) error {
 }
 
 func (m trackedMetadata) Delete(key []byte) error {
+	if cutHistoryPrefix(key) != nil {
+		return fmt.Errorf("%w: cannot delete immutable cut history", ErrCutCorrupt)
+	}
 	if m.Get(key) == nil {
 		return nil
 	}
@@ -84,28 +143,42 @@ func (m trackedMetadata) Delete(key []byte) error {
 	return m.Bucket.Delete(key)
 }
 
-func (db BoltDB) replicaMetadata(tx *bbolt.Tx) (metadataBucket, error) {
-	meta := tx.Bucket(bucketMetadata)
-	if meta == nil {
-		return nil, errors.New("metadata bucket not found")
-	}
-	if db.boundary == nil {
-		return meta, nil
-	}
-	changes, err := tx.CreateBucketIfNotExists(bucketBoundaryChanges)
-	if err != nil {
-		return nil, err
-	}
-	return trackedMetadata{Bucket: meta, changes: changes}, nil
+func (db BoltDB) updateReplica(update func(*bbolt.Tx, metadataBucket) error) error {
+	return db.updateReplicaAndProject(update, false, false)
 }
 
-func (db BoltDB) updateReplica(update func(*bbolt.Tx, metadataBucket) error) error {
-	return db.updateChain(func(tx *bbolt.Tx) error {
-		meta, err := db.replicaMetadata(tx)
+func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) error, boundary, committed bool) error {
+	return db.updateChain(func(current *bbolt.Tx) error {
+		meta := current.Bucket(bucketMetadata)
+		if meta == nil {
+			return errors.New("metadata bucket not found")
+		}
+		if db.boundary == nil {
+			return update(current, meta)
+		}
+		changes, err := current.CreateBucketIfNotExists(bucketBoundaryChanges)
 		if err != nil {
 			return err
 		}
-		return update(tx, meta)
+		// Close the durable read transaction before opening a durable writer.
+		// The replica lifecycle exclusion keeps these views consistent.
+		if err := db.boundary.View(func(durable *bbolt.Tx) error {
+			b := durable.Bucket(bucketMetadata)
+			if b == nil {
+				return errors.New("durable metadata bucket not found")
+			}
+			return update(current, trackedMetadata{Bucket: meta, changes: changes, durable: b})
+		}); err != nil {
+			return err
+		}
+		due, err := historyBoundaryDue(meta)
+		if err != nil {
+			return err
+		}
+		if boundary || due || (committed && meta.Get(keyAnchorRecovery) != nil) {
+			return db.projectChangedRoot(current)
+		}
+		return nil
 	})
 }
 
@@ -190,11 +263,12 @@ func (db *BoltDB) openChain(version uint64, readOnly bool, wait time.Duration) e
 	} else {
 		chain, err = openReplica(base, id, generation, cleanHead, readOnly, wait)
 	}
-	if errors.Is(err, bbolt.ErrTimeout) || errors.Is(err, errCutLayoutAhead) {
+	if errors.Is(err, bbolt.ErrTimeout) || errors.Is(err, errReplicaFormat) {
 		return err
 	}
 	if err != nil && !readOnly {
-		if err := restoreReplica(base, path); err != nil {
+		generation, err = restoreReplica(base, path)
+		if err != nil {
 			return fmt.Errorf("restoring the replicated root database: %w", err)
 		}
 		chain, err = openReplica(base, id, generation, checkpointHead, false, wait)
@@ -203,14 +277,6 @@ func (db *BoltDB) openChain(version uint64, readOnly bool, wait time.Duration) e
 		return fmt.Errorf("open replicated root database: %w", err)
 	}
 	if !readOnly {
-		// Finish an interrupted enable even for offline writers. A later
-		// role update must not project an unmarked replica version over the
-		// durable fence.
-		if version&internedCutVersionBit != 0 {
-			if err := markCutInterning(chain); err != nil {
-				return errors.Join(err, chain.Close())
-			}
-		}
 		chain.NoSync, chain.NoGrowSync = true, true
 	}
 	db.boundary, db.db = base, chain
@@ -310,17 +376,17 @@ func openReplica(base *bbolt.DB, id []byte, generation uint64, expectedHead [sha
 		if head != expectedHead {
 			return errors.New("replica committed head differs from its durable checkpoint")
 		}
+		version, err := readUint64(meta, keyDbVersion)
+		if err != nil {
+			return err
+		}
+		if !supportedDBVersion(version&^rootVersionBits) || version&rootVersionBits != rootVersionBits {
+			return fmt.Errorf("%w: version %d", errReplicaFormat, version)
+		}
 		return base.View(func(durable *bbolt.Tx) error {
-			replicaInterned, err := cutInterningEnabled(meta)
-			if err != nil {
-				return err
-			}
-			boundaryInterned, err := cutInterningEnabled(durable.Bucket(bucketMetadata))
-			if err != nil {
-				return err
-			}
-			if replicaInterned && !boundaryInterned {
-				return errCutLayoutAhead
+			v, err := readUint64(durable.Bucket(bucketMetadata), keyDbVersion)
+			if err != nil || v != version {
+				return errors.Join(errors.New("replica role differs from its durable checkpoint"), err)
 			}
 			return validateAnchorRecoveryWindow(tx, durable)
 		})
@@ -383,22 +449,97 @@ func replicaHead(blocks *bbolt.Bucket) (head [sha256.Size]byte, err error) {
 	return head, nil
 }
 
-func restoreReplica(base *bbolt.DB, path string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".root-replica-*")
-	if err != nil {
+// Copy small mutable metadata and the recovery window only. Seek over the
+// ordered immutable prefixes instead of traversing the full retained history.
+func copyReplicaBucket(src, dst *bbolt.Bucket, metadata bool) error {
+	if err := dst.SetSequence(src.Sequence()); err != nil {
 		return err
 	}
+	c := src.Cursor()
+	for key, value := c.First(); key != nil; {
+		if metadata {
+			if prefix := cutHistoryPrefix(key); prefix != nil {
+				end := bytes.Clone(prefix)
+				end[len(end)-1]++ // all history prefixes end in '/'
+				key, value = c.Seek(end)
+				continue
+			}
+		}
+		if value == nil {
+			child, err := dst.CreateBucket(key)
+			if err != nil {
+				return err
+			}
+			if err := copyReplicaBucket(src.Bucket(key), child, false); err != nil {
+				return err
+			}
+		} else if err := dst.Put(key, value); err != nil {
+			return err
+		}
+		key, value = c.Next()
+	}
+	return nil
+}
+
+func restoreReplica(base *bbolt.DB, path string) (uint64, error) {
+	// The crashed replica may have published events beyond the durable head.
+	// Rotate the durable incarnation and sequence together so no surviving
+	// old replica can reuse the previous observer cursor.
+	var generation uint64
+	if err := base.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		var err error
+		generation, err = readUint64(meta, keyBoundarySequence)
+		if err != nil {
+			return err
+		}
+		if old := meta.Get(cutSourceID); old != nil {
+			if len(old) != 16 || generation == math.MaxUint64 {
+				return errCutIndex
+			}
+			var id [16]byte
+			if _, err := rand.Read(id[:]); err != nil {
+				return err
+			}
+			if err := meta.Put(cutSourceID, id[:]); err != nil {
+				return err
+			}
+			generation++
+			return writeUint64(meta, keyBoundarySequence, generation)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".root-replica-*")
+	if err != nil {
+		return 0, err
+	}
 	defer os.Remove(tmp.Name())
-	err = base.View(func(tx *bbolt.Tx) error {
-		_, err := tx.WriteTo(tmp)
-		return err
+	if err := tmp.Close(); err != nil {
+		return 0, err
+	}
+	replica, err := bbolt.Open(tmp.Name(), 0600, nil)
+	if err != nil {
+		return 0, err
+	}
+	err = base.View(func(src *bbolt.Tx) error {
+		return replica.Update(func(dst *bbolt.Tx) error {
+			return src.ForEach(func(name []byte, bucket *bbolt.Bucket) error {
+				out, err := dst.CreateBucket(name)
+				if err != nil {
+					return err
+				}
+				return copyReplicaBucket(bucket, out, bytes.Equal(name, bucketMetadata))
+			})
+		})
 	})
-	if err := errors.Join(err, tmp.Close()); err != nil {
-		return err
+	if err := errors.Join(err, replica.Close()); err != nil {
+		return 0, err
 	}
 	// base remains the canonical recovery image if the rename or the new file
 	// is lost on an unclean shutdown.
-	return os.Rename(tmp.Name(), path)
+	return generation, os.Rename(tmp.Name(), path)
 }
 
 func (db BoltDB) updateRootBoundary(update func(*bbolt.Tx, metadataBucket) error) error {
@@ -408,15 +549,7 @@ func (db BoltDB) updateRootBoundary(update func(*bbolt.Tx, metadataBucket) error
 // updateCommittedReplica projects dirty metadata for a record-bearing commit
 // and any commit that changes the local anchor recovery window.
 func (db BoltDB) updateCommittedReplica(update func(*bbolt.Tx, metadataBucket) error, boundary bool) error {
-	return db.updateReplica(func(current *bbolt.Tx, meta metadataBucket) error {
-		if err := update(current, meta); err != nil {
-			return err
-		}
-		if db.boundary == nil || (!boundary && meta.Get(keyAnchorRecovery) == nil) {
-			return nil
-		}
-		return db.projectChangedRoot(current)
-	})
+	return db.updateReplicaAndProject(update, boundary, true)
 }
 
 // An exact-quorum peer can only serve a head that recovery has to refuse
@@ -440,13 +573,22 @@ func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) erro
 }
 
 func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
+	changes := current.Bucket(bucketBoundaryChanges)
 	if err := db.recordBoundary(current, func(durable *bbolt.Tx) error {
 		if err := copyCommittedRoot(current, durable); err != nil {
 			return err
 		}
-		if changes := current.Bucket(bucketBoundaryChanges); changes != nil {
+		if changes != nil {
 			if err := changes.ForEach(func(key, _ []byte) error {
 				return copyBoundaryMetadata(current, durable, key)
+			}); err != nil {
+				return err
+			}
+			// All referenced cuts and control blobs must be present in this
+			// transaction before its index entries become authoritative.
+			meta := durable.Bucket(bucketMetadata)
+			if err := changes.ForEach(func(key, _ []byte) error {
+				return checkProjectedReference(meta, key)
 			}); err != nil {
 				return err
 			}
@@ -459,38 +601,104 @@ func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
 				return err
 			}
 		}
-		// A migrated image may still hold a timeout certificate. The root
-		// boundary never carries this replica cache forward across an install.
 		return durable.Bucket(bucketCertificates).Delete(keyTimeoutCert)
 	}); err != nil {
 		return err
 	}
-	if current.Bucket(bucketBoundaryChanges) != nil {
-		return current.DeleteBucket(bucketBoundaryChanges)
+	if changes == nil {
+		return nil
 	}
-	return nil
+	// The durable transaction has committed and synced. Read each immutable
+	// row back before reclaiming it. On failure the replica transaction aborts
+	// and the now-different boundary sequence forces reconstruction.
+	meta := current.Bucket(bucketMetadata)
+	var reclaim [][]byte
+	if err := db.boundary.View(func(tx *bbolt.Tx) error {
+		durable := tx.Bucket(bucketMetadata)
+		return changes.ForEach(func(key, _ []byte) error {
+			if cutHistoryPrefix(key) == nil {
+				return nil
+			}
+			want, got := meta.Get(key), durable.Get(key)
+			if want == nil || got == nil || !bytes.Equal(want, got) {
+				return fmt.Errorf("%w: projected history readback differs at %x", ErrCutCorrupt, key)
+			}
+			reclaim = append(reclaim, bytes.Clone(key))
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	for _, key := range reclaim {
+		// This is an eviction of a verified duplicate, not a durable delete.
+		if err := meta.Delete(key); err != nil {
+			return err
+		}
+	}
+	if err := meta.Delete(keyPendingHistoryKeys); err != nil {
+		return err
+	}
+	if err := meta.Delete(keyPendingHistoryBytes); err != nil {
+		return err
+	}
+	if db.historyReclaimed != nil {
+		db.historyReclaimed(current)
+	}
+	return current.DeleteBucket(bucketBoundaryChanges)
 }
 
 func copyBoundaryMetadata(src, dst *bbolt.Tx, key []byte) error {
 	from, to := src.Bucket(bucketMetadata), dst.Bucket(bucketMetadata)
 	raw := from.Get(key)
+	if cutHistoryPrefix(key) == nil {
+		return copyBoundaryValue(src, dst, bucketMetadata, key)
+	}
+	if raw == nil {
+		return fmt.Errorf("%w: missing pending history row %x", ErrCutCorrupt, key)
+	}
 	switch {
 	case bytes.HasPrefix(key, cutControlPrefix):
-		// Control blobs are immutable. Never overwrite another retained value or
-		// project a deletion. A reference may outlive this particular change set.
-		return putProjectedCutControl(to, key, raw)
-	case bytes.HasPrefix(key, keyCut) && isInternedCut(raw):
-		blobKey, control, err := resolveCutControl(from, raw)
+		return putCutControl(to, key, raw)
+	case bytes.HasPrefix(key, keyCut):
+		blobKey, control, err := resolveCutControl(historySnapshot{local: from, durable: to}, raw)
 		if err != nil {
 			return err
 		}
-		// Ensure the dependency exists in the same durable transaction even if
-		// the blob was installed by an earlier replica transaction.
-		if err := putProjectedCutControl(to, blobKey, control); err != nil {
+		if err := putCutControl(to, blobKey, control); err != nil {
 			return err
 		}
 	}
-	return copyBoundaryValue(src, dst, bucketMetadata, key)
+	return putExactHistory(to, key, raw)
+}
+
+// Validate dependencies of the newly projected rows, without scanning any
+// earlier history. The indexed marker and event each reference an exact cut.
+func checkProjectedReference(meta *bbolt.Bucket, key []byte) error {
+	var ref []byte
+	switch {
+	case bytes.HasPrefix(key, cutVotePrefix):
+		if len(key) != len(cutVotePrefix)+16+len(keyCut)+57 || key[len(key)-1] > 1 {
+			return errCutIndex
+		}
+		ref = key[len(cutVotePrefix)+16 : len(key)-1]
+	case bytes.HasPrefix(key, cutEventPrefix):
+		if len(key) != len(cutEventPrefix)+8 {
+			return errCutIndex
+		}
+		ref = meta.Get(key)
+	case bytes.HasPrefix(key, cutIndexedPrefix):
+		ref = key[len(cutIndexedPrefix):]
+	default:
+		return nil
+	}
+	if !bytes.HasPrefix(ref, keyCut) {
+		return errCutIndex
+	}
+	if _, err := parseCutKey(ref); err != nil || meta.Get(ref) == nil {
+		return errors.Join(errCutIndex, err)
+	}
+	_, _, err := resolveCutControl(cutHistoryOf(meta), meta.Get(ref))
+	return err
 }
 
 func (db BoltDB) updateBoundaryValue(bucket, key []byte, update func(*bbolt.Tx) error) error {

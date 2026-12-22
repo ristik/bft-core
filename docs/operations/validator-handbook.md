@@ -733,7 +733,9 @@ The VR member's local decision file is synced before it releases readiness or su
 
 The root joins its workers and flushes the pending files during orderly shutdown. Stop it through the service supervisor and wait for shutdown to finish before moving or backing up its home.
 
-The root database retains the recovery boundaries. Its `.signing` companion retains the incumbent's signing authority, and its `.chain` companion is the replicated block and certificate cache. Ordinary cache writes do not wait for a disk sync. Startup rebuilds an unreadable or incomplete cache from the local recovery boundary before opening the signer, and verifies peer-supplied state during catch-up. Keep the root database and signing companion together with any custody journal and key fence. Never replace a signing database with an older copy to recover the chain cache.
+The root database retains the recovery boundaries. Its `.signing` companion retains the incumbent's signing authority, and its `.chain` companion caches the working block state and pending history. A synced recovery boundary retains projected immutable cut and certificate history in the root database and reclaims those entries from the cache. An additional boundary runs at 1,024 pending history keys or 16 MiB. All retained history remains available locally. Ordinary cache writes do not wait for a disk sync. Startup rebuilds an unreadable or incomplete cache from the local recovery boundary before opening the signer, and verifies peer-supplied state during catch-up. Keep the root database and signing companion together with any custody journal and key fence. Never replace a signing database with an older copy to recover the chain cache.
+
+**Fresh-genesis format (regen13).** This version requires a fresh genesis or an offline import into the new root database format. The regen12 root stores are refused. For a regen12 hotfix, branch from `f5d99402854afc436ef753f18a4acfa6b226c449`.
 
 ### Disk space for long epochs
 
