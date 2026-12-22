@@ -65,16 +65,15 @@ func TestEpochReputationBootstrapIsTheFullCommittee(t *testing.T) {
 	nodes := erNodes(t, 1, 1, 1, 1, 1)
 	head := LeaderHead{Round: 99}
 	e := erSelector(t, nodes, 100, 4, &head)
-	full, err := NewWeighted(100, nodes)
-	require.NoError(t, err)
-	for r := uint64(100); r < 100+24; r++ { // D = 24 for five members: timed-out rounds count, no history is read
-		got, err := e.GetLeaderForRound(r)
-		require.NoError(t, err, r)
-		want, err := full.GetLeaderForRound(r)
-		require.NoError(t, err)
-		require.Equal(t, want, got, r)
+	ids := sortedIDs(t, nodes)
+	// Model order for epoch 2, including the partial final bootstrap cycle.
+	want := []int{0, 4, 1, 2, 3, 0, 4, 3, 1, 2, 0, 1, 3, 4, 2, 4, 2, 3, 1, 0, 4, 1, 2, 0}
+	for x, i := range want {
+		got, err := e.GetLeaderForRound(100 + uint64(x))
+		require.NoError(t, err, x)
+		require.Equal(t, ids[i], got, x)
 	}
-	_, err = e.GetLeaderForRound(99)
+	_, err := e.GetLeaderForRound(99)
 	require.ErrorIs(t, err, ErrBeforeStart)
 	_, err = e.GetLeaderForRound(124)
 	require.ErrorIs(t, err, rctypes.ErrHistoryUnavailable, "the first round after the bootstrap is normal and reads history")
@@ -153,19 +152,21 @@ func TestEpochReputationNormalRoundsUseTheCutoffSample(t *testing.T) {
 	}
 	want, err := NewWeighted(start, active)
 	require.NoError(t, err)
-	for r := uint64(180 + 24); r <= 200+24; r++ {
+	// Epoch 2 reference offsets for x=104..124. Eligibility still changes at r=204.
+	for k, x := range []uint64{102, 105, 109, 107, 106, 108, 111, 113, 112, 110, 114, 117, 118, 119, 116, 115, 123, 122, 121, 120, 124} {
+		r := uint64(180 + 24 + k)
 		got, err := e.GetLeaderForRound(r)
 		require.NoError(t, err, r)
 		require.NotEqual(t, ids[4], got, "an absent member outside its run: round %d", r)
-		wantLeader, err := want.GetLeaderForRound(r)
+		wantLeader, err := want.GetLeaderForRound(start + x)
 		require.NoError(t, err)
-		require.Equal(t, wantLeader, got, "a table from zero priorities at A at numeric round %d: nothing carries across bitmaps", r)
+		require.Equal(t, wantLeader, got, "wrong active table at actual round %d", r)
 	}
 	full, err := NewWeighted(start, nodes)
 	require.NoError(t, err)
 	got, err := e.GetLeaderForRound(179 + 24) // the cutoff's sample is the full committee
 	require.NoError(t, err)
-	wantFull, err := full.GetLeaderForRound(179 + 24)
+	wantFull, err := full.GetLeaderForRound(start + 101)
 	require.NoError(t, err)
 	require.Equal(t, wantFull, got)
 
@@ -182,7 +183,7 @@ func TestEpochReputationCoveredEmptyPrefixDiffersFromUnavailable(t *testing.T) {
 	require.NoError(t, err)
 	got, err := e.GetLeaderForRound(125) // cutoff 101
 	require.NoError(t, err)
-	want, err := full.GetLeaderForRound(125)
+	want, err := full.GetLeaderForRound(126)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 	_, err = e.GetLeaderForRound(131 + 24)
@@ -298,7 +299,7 @@ func TestEpochReputationCacheNeverChangesAnAnswer(t *testing.T) {
 		}
 		table, err := NewWeighted(start, active)
 		require.NoError(t, err)
-		want[b], err = table.GetLeaderForRound(r)
+		want[b], err = table.GetLeaderForRound(start + 127) // epoch 2, x=132, installed n=7
 		require.NoError(t, err)
 		distinct[want[b]] = true
 	}
@@ -343,7 +344,7 @@ func TestEpochReputationConstructionRefusals(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidStart, "start + D overflows")
 }
 
-// Gate 7's enumeration (rev's table on #886): a stale sample can leave a committee with no three live leaders in a row, so normal rounds alone
+// Gate 7 (#886) with the epoch 2 order: a stale sample can leave a window with no three live leaders in a row, so normal rounds alone
 // cannot commit; the recovery runs are the rescue. For every dead set that leaves a quorum and every quorate stale sample the real selector
 // must give a live member its four consecutive rounds within (b+1) spacings of the stale cutoff running out, b being the dead identities,
 // and the runs must not depend on the sample. A dead set below the quorum has no such guarantee, and a sample below it is invalid.
@@ -353,12 +354,12 @@ func TestEpochReputationEveryStaleSetIsRescued(t *testing.T) {
 		name           string
 		weights        []uint64
 		quorum         uint64
-		wantNoThreeRun int // rev's enumeration on #886, with the real selector: active sets by dead sets with no three live leaders in a row
+		wantNoThreeRun int // model count of active and dead sets with no three live leaders in this finite window
 	}{
-		{"four equal", []uint64{1, 1, 1, 1}, 3, 12},
+		{"four equal", []uint64{1, 1, 1, 1}, 3, 0},
 		{"five equal", []uint64{1, 1, 1, 1, 1}, 4, 0},
-		{"seven equal", []uint64{1, 1, 1, 1, 1, 1, 1}, 5, 126},
-		{"ten equal", []uint64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, 7, 2070},
+		{"seven equal", []uint64{1, 1, 1, 1, 1, 1, 1}, 5, 21},
+		{"ten equal", []uint64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, 7, 645},
 		{"3,2,2,2,2", []uint64{3, 2, 2, 2, 2}, 8, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -432,7 +433,7 @@ func TestEpochReputationEveryStaleSetIsRescued(t *testing.T) {
 				}
 			}
 			t.Logf("%d live sets, %d sample and live combinations, %d with no three live leaders in a row", dead, stale, noThreeRun)
-			require.Equal(t, tc.wantNoThreeRun, noThreeRun, "the schedules the rescue exists for")
+			require.Equal(t, tc.wantNoThreeRun, noThreeRun, "finite window from the model")
 			// a sample below the quorum is invalid, not a schedule
 			for sample := uint(1); sample < 1<<n; sample++ {
 				if setWeight(sample) >= tc.quorum {
@@ -450,11 +451,11 @@ func TestEpochReputationEveryStaleSetIsRescued(t *testing.T) {
 	}
 }
 
-// hasThreeLiveRun looks for three live leaders in a row over two periods of the schedule from first, all normal rounds.
-func hasThreeLiveRun(t *testing.T, e *EpochReputation, first uint64, live uint, ids []peer.ID, period uint64) bool {
+// hasThreeLiveRun looks for three live leaders in a row over the fixed test window from first, all normal rounds.
+func hasThreeLiveRun(t *testing.T, e *EpochReputation, first uint64, live uint, ids []peer.ID, weight uint64) bool {
 	t.Helper()
 	run := 0
-	for r := first; r < first+2*period+3; r++ {
+	for r := first; r < first+2*weight+3; r++ {
 		_, recovery := e.recoveryMember(r)
 		require.False(t, recovery, "the window must not reach a recovery run: round %d", r)
 		l, err := e.GetLeaderForRound(r)

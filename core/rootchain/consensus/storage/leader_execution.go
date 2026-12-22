@@ -12,7 +12,7 @@ import (
 // ErrLeaderInputs is an epoch whose leader state cannot be derived: a ring with nobody to name its committee, or an unusable answer.
 var ErrLeaderInputs = errors.New("leader state inputs unavailable")
 
-// LeaderInputs is what execution reads about an epoch: whether it runs root-reputation-v1 and, if so, its committee in canonical order. It
+// LeaderInputs is what execution reads about an epoch: whether it uses committed reputation history and, if so, its committee in canonical order. It
 // comes from the authenticated trust-base history, so every root executing a block derives the same leaf.
 type LeaderInputs interface {
 	LeaderCommittee(epoch uint64) (committee []string, reputation bool, err error)
