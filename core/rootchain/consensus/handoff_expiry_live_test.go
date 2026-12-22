@@ -44,8 +44,9 @@ type expiryCluster struct {
 	dbs      []storage.BoltDB
 	shard    *storage.ShardInfo
 	// committed records, per root, every block its store commits (round -> control digest and state root), from the commit observer
-	mu        sync.Mutex
-	committed []map[uint64]committedState
+	mu                     sync.Mutex
+	committed              []map[uint64]committedState
+	delayProtectedObserver bool
 }
 
 type committedState struct {
@@ -120,7 +121,17 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 		require.NoError(t, s.ConfigureHandoffAuthority(trust))
 		cm.storeRef.Store(s)
 		c.committed = append(c.committed, map[uint64]committedState{})
+		var delayOnce sync.Once
 		s.SetCommitObserver(func(blocks []*storage.ExecutedBlock) {
+			if i == 0 && c.delayProtectedObserver {
+				for _, b := range blocks {
+					ctl := b.ShardState.Control
+					if ctl.Phase == "aborted" && ctl.ProtectedBlocks == 0 {
+						// The store publishes its commit before invoking this observer.
+						delayOnce.Do(func() { time.Sleep(500 * time.Millisecond) })
+					}
+				}
+			}
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			for _, b := range blocks {
@@ -254,6 +265,7 @@ func stallCount(t *testing.T, x *ConsensusManager, phase string) float64 {
 // ordinary blocks follow and every root reports the expiry Abort in its status.
 func TestLiveRootsCommitTheExpiryAbortPastAFaultyLeader(t *testing.T) {
 	c := newExpiryCluster(t, 40, 3, false)
+	c.delayProtectedObserver = true
 	faulty := c.leaderOf(c.expiry)
 	refusal := errors.New("forced expiry trial refusal")
 	c.managers[faulty].handoffTrial = func(b *rctypes.BlockData) error {
@@ -293,8 +305,31 @@ func TestLiveRootsCommitTheExpiryAbortPastAFaultyLeader(t *testing.T) {
 				return false
 			}
 		}
+		// A committed store can be visible before its observer has run.
+		// Wait for the same Abort and final protected-block rounds in all
+		// four observations before comparing their recorded state digests.
+		ordered := abortRound(c.managers[0])
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		var lastProtected uint64
+		for round, state := range c.committed[0] {
+			if state.phase == "aborted" && state.protected == 0 && (lastProtected == 0 || round < lastProtected) {
+				lastProtected = round
+			}
+		}
+		if lastProtected == 0 {
+			return false
+		}
+		for _, observed := range c.committed {
+			if _, ok := observed[ordered]; !ok {
+				return false
+			}
+			if _, ok := observed[lastProtected]; !ok {
+				return false
+			}
+		}
 		return true
-	}, 60*time.Second, 50*time.Millisecond, "every root commits the expiry Abort and its protected blocks")
+	}, 60*time.Second, 50*time.Millisecond, "every root commits and observes the expiry Abort and its protected blocks")
 
 	ordered := abortRound(c.managers[0])
 	require.Greater(t, ordered, c.expiry, "the faulty leader's expiry round produced no block")
