@@ -80,14 +80,30 @@ const lucStoreFileName = "shard-node-luc.json"
 // handoff; a later anchor leaves the earlier epochs' trust, assignment transitions and shard configurations uninstalled.
 var ErrRestoreTrustAnchorEpoch = errors.New("restore trust anchor is not the genesis root epoch")
 
-// A future lower bound on the first records import can leave a fresh shard
-// waiting silently. Once there is a certified head, the parent registry supplies
-// that bound and restarting must not depend on the genesis generator's clock.
-func checkGenesisClock(start, now uint64, certified bool) error {
-	if !certified && start > now && start-now > uint64(consensus.MaxClockSkew/time.Second) {
-		return fmt.Errorf("certified genesis start %d is more than %s ahead of node time %d (Unix seconds): check the genesis generator clock and this node's clock", start, consensus.MaxClockSkew, now)
+// Local time is diagnostic only. A lagging validator can already have an
+// authenticated observation without having a certified execution head.
+func monitorGenesisClock(cfg *b1paired.Config, log *slog.Logger, now func() time.Time) {
+	start := cfg.Profile.GenesisUCTime
+	var mu sync.Mutex
+	var last time.Time
+	warn := func(ucTime uint64) {
+		mu.Lock()
+		defer mu.Unlock()
+		t := now()
+		if !last.IsZero() && t.Sub(last) < time.Minute {
+			return
+		}
+		last = t
+		fields := []any{"genesisUnix", start, "nodeUnix", t.Unix()}
+		if ucTime != 0 {
+			fields = append(fields, "importUCUnix", ucTime)
+		}
+		log.Warn("future certified genesis start can delay the first records import. Check the genesis generator clock and this node's clock", fields...)
 	}
-	return nil
+	cfg.OnImportBeforeGenesis = warn
+	if local := uint64(now().Unix()); start > local && start-local > uint64(consensus.MaxClockSkew/time.Second) {
+		warn(0)
+	}
 }
 
 // requireRestoreTrustAnchor refuses a restore whose CLI trust base is not at the genesis root epoch. It reads only the checked origin and
@@ -953,11 +969,6 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		if flags.B1Profile != "" {
 			if b1Profile, b1History, err = loadB1Deployment(flags.B1Profile, trustBases[0], shardConf); err != nil {
 				return err
-			}
-			if flags.ExecutionJournal == "" {
-				if err := checkGenesisClock(b1Profile.GenesisUCTime, types.NewTimestamp(), false); err != nil {
-					return err
-				}
 			}
 			origin, bootstrap, err = loadB1GenesisOrigin(shardConf, b1Profile, b1History, flags.GenesisFile, flags.ExpectedOriginIdentity)
 		} else {
@@ -1969,10 +1980,6 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		progress, _, loadErr := journalStore.Load(ctx, journalCtx)
 		if loadErr != nil {
 			return fmt.Errorf("loading execution progress: %w", loadErr)
-		}
-		_, certified := progress.Head()
-		if err := checkGenesisClock(b1Profile.GenesisUCTime, types.NewTimestamp(), certified); err != nil {
-			return err
 		}
 		if observed, ok := progress.Observed(); ok {
 			node.MarkJournalRestored(observed.Certificate().GetRoundNumber())
@@ -3038,6 +3045,7 @@ func attachShardRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots
 	if err != nil {
 		return err
 	}
+	monitorGenesisClock(cfg, log, time.Now)
 	return attachRecordsFeed(cfg, host, roots, role, cuts, func(err error) {
 		log.Error("root-record retention failed: this node no longer mirrors its full record history", "error", err)
 	})

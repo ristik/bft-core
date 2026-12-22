@@ -6,10 +6,12 @@ import (
 	"crypto"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -19,6 +21,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
+	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
@@ -405,12 +408,25 @@ func TestB1ProfileCommand_PinsFreshPosGenerationTime(t *testing.T) {
 			require.GreaterOrEqual(t, got.GenesisUCTime, start)
 			require.LessOrEqual(t, got.GenesisUCTime, types.NewTimestamp())
 			anchor := got.GenesisUCTime
-			require.EqualError(t, checkGenesisClock(anchor, anchor-3600, false),
-				fmt.Sprintf("certified genesis start %d is more than 30s ahead of node time %d (Unix seconds): check the genesis generator clock and this node's clock", anchor, anchor-3600))
-			require.Error(t, checkGenesisClock(anchor, anchor-31, false))
-			require.NoError(t, checkGenesisClock(anchor, anchor-30, false))
-			require.NoError(t, checkGenesisClock(anchor, anchor-3600, true))
-			require.NoError(t, checkGenesisClock(anchor, anchor, false))
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			cfg := &b1paired.Config{Profile: got}
+			tick := time.Unix(int64(anchor)-30, 0)
+			clock := func() time.Time { return tick }
+			monitorGenesisClock(cfg, logger, clock)
+			require.Empty(t, logs.String())
+			tick = tick.Add(-3570 * time.Second)
+			monitorGenesisClock(cfg, logger, clock)
+			require.Contains(t, logs.String(), "level=WARN")
+			require.Contains(t, logs.String(), fmt.Sprintf("genesisUnix=%d nodeUnix=%d", anchor, anchor-3600))
+			require.Contains(t, logs.String(), "Check the genesis generator clock and this node's clock")
+			tick = tick.Add(59 * time.Second)
+			cfg.OnImportBeforeGenesis(anchor - 3541)
+			require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"))
+			tick = tick.Add(time.Second)
+			cfg.OnImportBeforeGenesis(anchor - 3540)
+			require.Equal(t, 2, strings.Count(logs.String(), "level=WARN"))
+			require.Contains(t, logs.String(), fmt.Sprintf("importUCUnix=%d", anchor-3540))
 			first, err := rootrecords.BuildImport(nil, rootrecords.Cursor{Progress: 12, UCTime: anchor}, rootrecords.Registry{UCTime: anchor})
 			require.NoError(t, err)
 			require.Empty(t, first.Entries)
