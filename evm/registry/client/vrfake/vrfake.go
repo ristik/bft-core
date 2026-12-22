@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -535,15 +536,22 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 			return nil, &rpcError{Code: -32005, Message: "query returned more than 10000 results"}
 		}
 		var q struct {
-			Topics []*ethcommon.Hash `json:"topics"`
+			Topics []any `json:"topics"`
 		}
 		_ = json.Unmarshal(req.Params[0], &q)
-		var out []map[string]any
+		out := []map[string]any{}
 		for _, l := range c.Logs {
 			ts := l["topics"].([]ethcommon.Hash)
 			match := true
 			for i, t := range q.Topics {
-				if t != nil && (i >= len(ts) || ts[i] != *t) {
+				alternatives, several := t.([]any)
+				if !several {
+					alternatives = []any{t}
+				}
+				if t != nil && (i >= len(ts) || !slices.ContainsFunc(alternatives, func(a any) bool {
+					s, _ := a.(string)
+					return ethcommon.HexToHash(s) == ts[i]
+				})) {
 					match = false
 				}
 			}
@@ -686,6 +694,9 @@ func pack(a abi.ABI, method string, vals ...any) []byte {
 
 func (c *Chain) exec(from, to ethcommon.Address, data []byte, write bool) ([]byte, *rpcError) {
 	if !write && to == c.Registry {
+		if reply, ok := c.quality(data); ok && c.QualityViews == nil {
+			return reply, nil
+		}
 		if reply, ok := c.QualityViews[hexutil.Encode(data)]; ok {
 			return bytes.Clone(reply), nil
 		}

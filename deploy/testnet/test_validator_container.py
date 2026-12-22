@@ -812,6 +812,7 @@ class CheckpointContainer(unittest.TestCase):
                 original_shard = procs['shard']
                 scope.update(rootEpoch=5, member=True)
                 now[0] = 31
+                sync.return_value = {'retired': True}
                 refresh_root()
                 self.assertIs(procs['root'], original_root, 'do not refresh an unconfirmed departure')
                 scope['member'] = False
@@ -839,6 +840,10 @@ class CheckpointContainer(unittest.TestCase):
                 self.assertNotIn('--install-handoff-epoch', starts[-1])
                 self.assertIn('--checkpoint-stop-reader', starts[-1])
                 original_shard.terminate.assert_not_called()
+                now[0], scope['member'] = 306, True
+                sync.return_value = {'retired': False}
+                with self.assertRaises(validator.ReturnedCheckpointAuthority):
+                    refresh_root()
                 procs['root'].poll.return_value = 7
                 with self.assertRaisesRegex(RuntimeError, 'root exited with status 7'):
                     refresh_root()
@@ -853,6 +858,7 @@ class CheckpointContainer(unittest.TestCase):
                  patch.object(validator.time, 'monotonic', side_effect=lambda: now[0]), \
                  patch.object(validator, 'authority_status', return_value={'retired': True, 'lineageEpoch': 4,
                                'signingKeyFingerprint': '', 'faulted': False, 'keyLost': False}), \
+                 patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': True, 'lineageEpoch': 4}) as sync, \
                  patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
                  patch.object(validator, 'serve_checkpoint_follower', side_effect=serve), \
                  patch.object(validator.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as stopped:
@@ -2358,6 +2364,67 @@ class JoinInOneRun(unittest.TestCase):
         self.assertEqual(len(applies), 1, 'register, bond and delegation in one run')
         self.assertEqual(json.loads((self.home/'join.json').read_text()), {'phase': 'electing', 'id': 5})
         self.assertFalse(any(c[:2] == ('signing-authority', 'pos-policy') for c in calls), 'apply pins the policy itself')
+
+    def test_the_bond_is_one_unit_unless_chosen_and_survives_a_rerun(self):
+        class Stop(Exception):
+            pass
+        for given, recorded, amount in ((None, None, None), (300, None, 300), (None, 300, 300), (200, 300, 200)):
+            with self.subTest(given=given, recorded=recorded):
+                calls, balances = [], [((amount or 100) + 1) * 10**18 - 1, ((amount or 100) + 1) * 10**18]
+                (self.home/'join.json').write_text(json.dumps({'phase': 'waiting-funding', **({'bond': recorded} if recorded else {})}))
+
+                def command(*args, **kw):
+                    calls.append(args)
+                    self.assertEqual(json.loads((self.home/'join.json').read_text()), {'phase': 'applying', **({'bond': amount} if amount else {})})
+                    raise Stop
+
+                def wait_for(_description, value, limit=None):
+                    self.assertFalse(value(), 'bond and gas are not covered yet')
+                    self.assertTrue(value())
+                with patch.object(validator, 'command', command), patch.object(validator, 'wait_for', wait_for), \
+                        patch.object(validator, 'rpc', side_effect=lambda *_: hex(balances.pop(0))):
+                    with self.assertRaises(Stop):
+                        validator.join(SimpleNamespace(yes=True, bond=given), {})
+                (args,) = calls
+                self.assertEqual(args[args.index('--bond') + 1] if '--bond' in args else None, amount and amount * 10**18)
+
+    def rejoin(self, *, status, returncode=0, certified=False, **options):
+        """join on a volume that was a validator before; `status` is what `validator status` answers first."""
+        (self.home/'shard-active.json').write_text('{"rootEpoch":4}')
+        (self.home/'authority.json').unlink(missing_ok=True)
+        if certified:
+            (self.home/'checkpoint-start.json').write_text('{}')
+        reports, calls = [status, {'member': True}], []
+
+        def command(*args, **kw):
+            calls.append(args)
+            return SimpleNamespace(returncode=returncode)
+        with patch.object(validator, 'active_file', return_value=self.home/'shard-active.json'), patch.object(validator, 'command', command), \
+                patch.object(validator, 'local_status', side_effect=lambda *_: SimpleNamespace(stdout=json.dumps(reports.pop(0)))), \
+                patch.object(validator, 'authority_status', return_value={'retired': False, 'sessionIssued': True}), \
+                patch.object(validator, 'show_status') as shown:
+            validator.join(SimpleNamespace(yes=True, **options), {})
+        shown.assert_called_once()
+        return calls
+
+    def test_join_brings_a_removed_validator_back(self):
+        removed = {'member': False, 'nextStep': 'it can apply again now'}
+        (args,) = self.rejoin(status=removed)
+        self.assertEqual(args[:4], ('handoff-ubft', 'validator', 'apply', '--pin-pos-policy'))
+        self.assertEqual(args[5:], ())
+        (args,) = self.rejoin(status=removed, resume_paused=True)
+        self.assertEqual(args[5:], ('--resume-paused',))
+        (args,) = self.rejoin(status=removed, certified=True)
+        self.assertEqual(args[5:], ('--follower-until-elected',))
+        with self.assertRaisesRegex(RuntimeError, 'did not apply again'):
+            self.rejoin(status=removed, returncode=1)
+
+    def test_join_sends_nothing_for_a_serving_validator(self):
+        self.assertEqual(self.rejoin(status={'member': True}), [])
+
+    def test_the_bond_unit_is_the_generations(self):
+        import vr_genesis
+        self.assertEqual(validator.BOND_UNIT * 10**18, vr_genesis.POS_BOND_UNIT)
 
     def test_a_lagging_joiner_follower_installs_one_epoch_at_a_time(self):
         (self.home/'join.json').write_text(json.dumps({'phase': 'electing', 'id': 5}))

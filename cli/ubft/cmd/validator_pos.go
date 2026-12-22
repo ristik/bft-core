@@ -47,6 +47,8 @@ type posFlags struct {
 	// PosPolicy is a P85 pin template (network word, chain id, election; no ids) that apply pins on the signing authority for the identity
 	// it registers, just before the delegation possession (#1323): register, bond and delegation then land in one run.
 	PosPolicy string
+	// ResumePaused confirms the return of an identity whose consent did not end by a removal for poor service (#1741).
+	ResumePaused bool
 }
 
 func (p *posFlags) add(cmd *cobra.Command) {
@@ -55,6 +57,7 @@ func (p *posFlags) add(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&p.PosPolicy, "pin-pos-policy", "", "PoS with a signing authority that accepts a late P85 pin: a pin file without ids "+
 		"({\"network\":\"0x..\",\"chainId\":N,\"election\":\"0x..\"}); apply pins it on the authority for the identity it registers, just before the "+
 		"delegation possession, so registration, bond and delegation land in one run (#1323). It must name the chain's election; the same pin again is a no-op")
+	cmd.Flags().BoolVar(&p.ResumePaused, "resume-paused", false, "PoS: offer an identity again whose consent to be elected was paused on purpose (after a removal for poor service apply needs no flag)")
 }
 
 // readPosPolicyTemplate reads apply's --pin-pos-policy: a P85 pin without identity ids (apply adds the registered one).
@@ -153,8 +156,10 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		return fmt.Errorf("%w: the root node's key is in the signer custody of %s: pass %s; apply writes each request next to its file", ErrEnrollmentProof, c.dir, need)
 	}
 	var standingDeployment vrregistration.StandingDeployment
+	generation := uint64(1) // a first enrollment: custody registration opens generation 1
+	returning := false      // the identity's consent ended: its unchanged binding is offered again first (#1741)
 	if standing {
-		if standingDeployment, err = v.applyStandingDeployment(ctx, ch.vr, f.ShardRPC); err != nil {
+		if standingDeployment, err = v.applyStandingDeployment(ctx, ch.vr, f.ShardRPC, f.followsOnly != nil); err != nil {
 			return err
 		}
 		if err := checkStandingDeployment(standingDeployment, custody, election, network, vrword.U64(chainID.Uint64())); err != nil {
@@ -192,7 +197,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			}
 		}
 		var st vrclient.StandingState
-		generation := uint64(1) // a first enrollment: custody registration opens generation 1
+		leaving := false
 		if have {
 			if st, err = ch.vr.StandingState(ctx, id); err != nil {
 				return err
@@ -205,6 +210,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 				if generation, err = applyGeneration(pos, owner); err != nil {
 					return err
 				}
+				leaving = pos.RetirementRequested && pos.OpenLots != 0
 			}
 		}
 		if journaledGeneration != 0 && journaledGeneration != generation {
@@ -213,8 +219,13 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		}
 		if have && st.Version != 0 {
 			// never register custody, admit or bond under consent for another binding or another custody generation than this apply's
-			if err := checkStandingConsent(ctx, ch, id, st, want, generation); err != nil {
+			if returning, err = ch.returns(ctx, w, id, st, want, generation, leaving, pf.ResumePaused); err != nil {
 				return err
+			}
+			if !returning {
+				if err := checkStandingConsent(ctx, ch, id, st, want, generation); err != nil {
+					return err
+				}
 			}
 		}
 		if journaledOffer != nil && !f.DryRun {
@@ -237,6 +248,18 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			}
 		}
 	}
+	if f.followsOnly != nil && !returning {
+		// a return interrupted after its offer goes on: the identity was removed, and only its application is left
+		var q *vrclient.QualityOfferStatus
+		if have {
+			if q, err = ch.qualityOffer(ctx, id); err != nil {
+				return err
+			}
+		}
+		if q == nil || q.Removals == 0 {
+			return f.followsOnly
+		}
+	}
 	if pin != nil {
 		// before anything is sent: the pin is fixed for the authority's lifetime
 		if err := checkPosPolicyTemplate(*pin, network, chainID, election); err != nil {
@@ -257,13 +280,27 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		if err != nil {
 			return nil, err
 		}
-		if st.Version != 0 {
+		if st.Version != 0 && (!returning || st.FirstEligible <= st.Version) {
 			return nil, nil
+		}
+		// ENROLL at generation 1 (custody is not registered yet), or RESUME for a returning identity
+		offer, err := vrclient.NextStandingOffer(owner, id, generation, st, generation)
+		if err != nil {
+			return nil, err
 		}
 		r := want
 		r.Nonce = st.Nonce
-		stmt := vrclient.StandingStatement{Deployment: standingDeployment, Registration: r, Offer: vrregistration.StandingOffer{Owner: owner, ID: id,
-			CustodyGeneration: 1, Version: 1, Nonce: st.Nonce, Action: vrregistration.StandingEnroll}} // ENROLL: custody is not registered yet
+		stmt := vrclient.StandingStatement{Deployment: standingDeployment, Registration: r, Offer: offer}
+		if returning {
+			if err := keys.standingReady(ctx, standingDeployment, offer, want); err != nil {
+				return nil, err
+			}
+			if f.DryRun && keys.EVMAuth != nil {
+				data, err := vrclient.OfferStandingCalldata(stmt, vrclient.StandingProofs{})
+				return []step{{what: fmt.Sprintf("offer identity %d's unchanged binding again", id), tx: vrclient.Tx{To: ch.vr.Registry, Data: data},
+					note: "a dry run asks the signing authority for no signature: signing reloads its standing authorization"}}, err
+			}
+		}
 		proofs, err := keys.standingProofs(ctx, stmt)
 		if err != nil {
 			return nil, err
@@ -404,8 +441,22 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			}
 		}
 		if sameDelegation(d.Binding, req.Binding) {
-			fmt.Fprintf(w, "identity %d's delegation is already staged as configured\n", id)
-			return nil, nil
+			// a removal cancels the application, not the delegation: the election takes the same words again as a new application
+			q, err := ch.qualityOffer(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if !q.Cancelled() {
+				fmt.Fprintf(w, "identity %d's delegation is already staged as configured\n", id)
+				return nil, nil
+			}
+			if !standing && keys.EVMAuth != nil {
+				// without standing consent the handoff asks the new member's EVM key for a possession proof, which a retired authority refuses
+				return nil, fmt.Errorf("%w: identity %d was removed for poor service, and this registry has no standing consent: it returns with a fresh signing authority (`ubft validator recover`)", ErrValidator, id)
+			}
+			if err := ch.checkReturnWait(ctx, q); err != nil {
+				return nil, err
+			}
 		}
 		var digest [32]byte
 		if err := ch.vr.CallPos(ctx, election, vrclient.PosElectionABI, "delegationDigest", &digest, req); err != nil {
@@ -467,6 +518,19 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		doBondThenAdmit // a re-bond after retirement opens a new generation
 		doAdmitLast
 	)
+	if returning {
+		steps, err := offerStep(id)
+		if err != nil {
+			return err
+		}
+		if err := runSteps(ctx, w, s, f.DryRun, steps, nil); err != nil {
+			return err
+		}
+		if f.DryRun {
+			fmt.Fprintf(w, "then: admit identity %d's delegation again as its new application, if the removal cancelled it: not simulated\n", id)
+			return nil
+		}
+	}
 	var steps []step
 	stage := doVRRegister
 	pendingOffer := false
@@ -552,6 +616,9 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	}
 	if len(steps) == 0 {
 		fmt.Fprintf(w, "identity %d is already registered, bonded and its delegation staged: nothing to do\n", id)
+		if returning {
+			return ch.reportReturn(ctx, w, id)
+		}
 		return nil
 	}
 	// the chain of steps: each receipt names the next; stage is the step just done
@@ -623,6 +690,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	if !f.DryRun {
 		fmt.Fprintf(w, "applied: identity %d is registered, bonded and its delegation admitted; it is elected at the next election and joins at the boundary.\n"+
 			"Follow it with `ubft validator status`.\n", id)
+		return ch.reportReturn(ctx, w, id)
 	}
 	return nil
 }

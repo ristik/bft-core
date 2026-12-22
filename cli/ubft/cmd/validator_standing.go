@@ -30,7 +30,7 @@ import (
 
 // applyStandingDeployment reads standing consent from the paired certified execution state for a checkpoint volume.
 // The public gateway serves a restricted set of storage queries. All other apply reads and transactions use the public RPC.
-func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *vrclient.Client, shardRPC string) (vrregistration.StandingDeployment, error) {
+func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *vrclient.Client, shardRPC string, follower bool) (vrregistration.StandingDeployment, error) {
 	var deployment vrregistration.StandingDeployment
 	if _, err := os.Stat(filepath.Join(v.home, "checkpoint-start.json")); errors.Is(err, os.ErrNotExist) {
 		return public.StandingDeployment(ctx)
@@ -50,7 +50,7 @@ func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *v
 		return deployment, err
 	}
 	tip := status.CertifiedTip
-	if status.StartedFrom != archivewiring.StartedFromCertifiedBase || status.FollowOnly || !status.CertifiedTipVerified ||
+	if status.StartedFrom != archivewiring.StartedFromCertifiedBase || (status.FollowOnly && !follower) || !status.CertifiedTipVerified ||
 		status.CurrentRootEpoch == 0 || status.UTBEpoch != status.CurrentRootEpoch || tip == nil {
 		return deployment, fmt.Errorf("%w: checkpoint enrollment needs a verified certified tip", ErrValidator)
 	}
@@ -241,7 +241,7 @@ func checkStandingConsent(ctx context.Context, ch *validatorChain, id uint64, st
 		found = append(found, "it has no current or staged offer")
 	}
 	return fmt.Errorf("%w: %w for this configuration's binding at custody generation %d, the generation apply "+
-		"continues at (%s): keys or payee changed since the offer, or the binding needs a new offer for that generation", ErrValidator,
+		"continues at (%s): keys or payee changed since the offer (`ubft validator rotate` or `recover` changes keys), or the binding needs a new offer for that generation", ErrValidator,
 		&noStandingConsentError{id: id}, generation, strings.Join(found, "; "))
 }
 

@@ -309,6 +309,18 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	if plan, err = planPosKeyChange(latest, operator, r.want, r.evmOnly, live, r.replaceStaged); err != nil {
 		return err
 	}
+	if plan.Admit {
+		// the election refuses a removed identity's delegation, whatever its keys, until the waiting period has passed (#1741)
+		q, err := r.ch.qualityOffer(ctx, r.id)
+		if err != nil {
+			return err
+		}
+		if q.Cancelled() {
+			if err := r.ch.checkReturnWait(ctx, q); err != nil {
+				return err
+			}
+		}
+	}
 	// a journaled standing offer is this change's only at custody's current generation; it is confirmed below only once the plan, which
 	// requires the live consent, says the binding is staged
 	proposalTx, recoveredProposal := recoveredBindingProposal(r.sender, r.ch.vr.Registry, r.id, r.want, latest.Position.Generation)

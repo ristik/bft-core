@@ -10,6 +10,8 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -32,8 +34,9 @@ verifies everything itself, inside its own trust boundary, from that pin:
     threshold): the tip it advances from is authenticated, not assumed. When the lineage reaches that epoch, the authority holds the
     lineage's trust of it from then on, boundary included, and every later step compares that trust in full;
   - the activated configuration is valid under the bounded weights, is this network's, partition's and shard's, and names this node
-    with THIS authority's key. One that does not fences the authority. Only the exact recovery of an unacknowledged primary
-    exclusion can restore the original node and key to a signing scope.
+    with THIS authority's key. One that does not fences the authority. Only an activation this authority verifies can restore the
+    original node and key to a signing scope: the exact recovery of an unacknowledged primary exclusion, or a later ordinary one that
+    elects the same node with the same key again (verifyReturn). A key change is final.
 
 Nothing a requester supplies is taken as a result: the bundle is evidence, and the only inputs are its bytes. A bundle for an epoch the
 lineage already holds is an exact replay (a no-op) or a conflict; a bundle that skips an epoch is refused (send them in order). The first
@@ -41,8 +44,9 @@ successor certificate is not needed: the old committee's committed activation au
 it still needs its own certificate under the installed context.
 
 Verification runs outside the authority's lock, so signing continues meanwhile; the result is published under the lock, and only if
-nothing changed since the snapshot it was verified against. A retired authority produces no signature of any kind: certification, the
-handoff possession proof and the EVM election and delegation possessions are all refused (ErrRetired, under the lock).
+nothing changed since the snapshot it was verified against. A retired authority certifies nothing and attests no handoff or election
+possession (ErrRetired, under the lock). While its key was not replaced it still signs what its validator applies to return with: a RESUME
+standing offer, and the delegation under a verified P85 pin.
 
 What this does not do: the scope an authority starts in (its enrollment and the root trust of its first epoch) is still provisioned by
 the operator, and an authority pinned at a late epoch can sign in that scope before its lineage has caught up to it. The lineage
@@ -105,6 +109,7 @@ func (a *Authority) AdvanceWithProof(ctx context.Context, bundle []byte) (Advanc
 		return AdvanceResult{}, fmt.Errorf("%w: this authority was enrolled without a lineage pin", ErrLineageUnverified)
 	}
 	enroll, lineage, trust, scope, retired, recovery := a.enroll.clone(), a.lineage, a.trust, a.scopeVersion, a.retired, a.recovery
+	returnable := a.returnable
 	pending := !enroll.complete() && a.pendingJoinScope
 	b1Chain, pos := a.posB1Chain, a.pos
 	pub, err := publicKeyOf(a.signer)
@@ -163,6 +168,11 @@ func (a *Authority) AdvanceWithProof(ctx context.Context, bundle []byte) (Advanc
 		if recovery != nil {
 			successor, err = recovery.verify(lineage, next, step, enroll, pub)
 			if err != nil {
+				return AdvanceResult{}, err
+			}
+		}
+		if successor == nil && returnable {
+			if successor, err = verifyReturn(lineage, next, step, enroll, pub); err != nil {
 				return AdvanceResult{}, err
 			}
 		}
@@ -230,7 +240,7 @@ func (a *Authority) AdvanceWithProof(ctx context.Context, bundle []byte) (Advanc
 			a.trust = currentTrust{base: adopted}
 		}
 	case successor.retire:
-		a.retired = true
+		a.retired, a.returnable = true, successor.returnable
 		a.recovery = successor.recovery
 		a.scopeVersion++
 		a.generation++
@@ -243,7 +253,10 @@ func (a *Authority) AdvanceWithProof(ctx context.Context, bundle []byte) (Advanc
 			}
 		}
 		a.publishScopeLocked(a.enroll, successor.shardEpoch, successor.confHash, successor.trust)
-		a.retired, result.Retired = false, false
+		if a.retired && a.irBaseKnown && a.enroll.ShardEpoch-a.irBase > handoff.MaxSupersessionSpan {
+			a.irBaseKnown = false // back after a long absence: a joiner's bound, not everything since it last operated
+		}
+		a.retired, a.returnable, result.Retired = false, false, false
 		result.Advanced = true
 	}
 	result.RootEpoch, result.ShardEpoch, result.LineageEpoch = pinnedRootEpoch(a.enroll.RootEpoch), a.enroll.ShardEpoch, a.lineage.Tip()
@@ -262,6 +275,7 @@ func (a *Authority) lineageEpochLocked() uint64 {
 // scopeChange is the verified successor scope of one proof advance.
 type scopeChange struct {
 	retire     bool
+	returnable bool // retire: excluded, with its key not replaced
 	recovery   *recoveryExclusion
 	shardEpoch uint64
 	confHash   []byte
@@ -324,7 +338,33 @@ func scopeForTransition(next *activationproof.Lineage, step activationproof.Step
 			return &scopeChange{shardEpoch: conf.Epoch, confHash: hash, trust: trust, conf: conf}, nil
 		}
 	}
-	return &scopeChange{retire: true, recovery: excludedByPrimary(step, enroll, pub, conf.Epoch, hash)}, nil
+	return &scopeChange{retire: true, returnable: true, recovery: excludedByPrimary(step, enroll, pub, conf.Epoch, hash)}, nil
+}
+
+// verifyReturn is the scope of an excluded authority when a later ordinary election names its node with its key again, nil while it does
+// not. The authority followed no configuration meanwhile, so the predecessor is the one the authenticated checkpoint certifies, as for a
+// newly admitted member. Every activation is authenticated in full, also one that changes nothing here: a bundle stripped of its candidate
+// must not move the lineage past the return. One that names the node with another key ends the possibility to return.
+func verifyReturn(prev, next *activationproof.Lineage, step activationproof.Step, enroll Enrollment, pub []byte) (*scopeChange, error) {
+	t, err := activationproof.ShardTransition(prev, step, enroll.PartitionID, enroll.ShardID, checkpointConfHash(step, enroll.PartitionID, enroll.ShardID))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrLineageUnverified, err)
+	}
+	if t.Conf == nil {
+		return nil, nil // root-only: the committee that excluded it stays
+	}
+	candidate, err := assignment.DecodeCommittedCandidate(step.Bundle.Candidate)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrLineageUnverified, err)
+	}
+	if candidate.Kind != assignment.KindPrimary {
+		return nil, nil // a recovery restores an authority only by recoveryExclusion.verify
+	}
+	scope, err := scopeForTransition(next, step, enroll, pub, t)
+	if err != nil || (scope.retire && scope.returnable) {
+		return nil, err
+	}
+	return scope, nil
 }
 
 // sameTrust authenticates the authority's held root trust of an epoch against its lineage's: the same network, epoch, boundary,

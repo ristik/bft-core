@@ -55,8 +55,10 @@ type validatorStatusReport struct {
 	PoaSince uint64 `json:"poaSinceProgress,omitempty"`
 	// ParkedUntil is the P85 PoS election's parkedUntil of the identity (#1303), when it is past the current progress: an expired result
 	// it did not prove for parked it, and elections skip it until the SealRegistry's progress reaches this value.
-	ParkedUntil  uint64                    `json:"parkedUntilProgress,omitempty"`
-	Member       bool                      `json:"member"`
+	ParkedUntil uint64 `json:"parkedUntilProgress,omitempty"`
+	Member      bool   `json:"member"`
+	// NextStep tells the operator of an identity whose application or consent to be elected ended how it comes back (#1741).
+	NextStep     string                    `json:"nextStep,omitempty"`
 	Pending      []string                  `json:"pendingGovernance,omitempty"`
 	Module       string                    `json:"module"`
 	ModuleTag    string                    `json:"moduleTag"`
@@ -359,6 +361,9 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 	} else if id != 0 && ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
 		r.readParked(ctx, vr, ch.module, id)
 	}
+	if id != 0 && ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
+		r.readNextStep(ctx, vr, ch.module, id)
+	}
 	r.readCounters(ctx, f, vr)
 
 	// governance in flight that names this identity
@@ -521,6 +526,40 @@ func (r *validatorStatusReport) readParked(ctx context.Context, vr *vrclient.Cli
 	r.Unknown = append(r.Unknown, "parked: "+err.Error())
 }
 
+// readNextStep fills NextStep from the quality offer already read, VR's standing state and custody. An identity that is leaving or has left
+// gets none.
+func (r *validatorStatusReport) readNextStep(ctx context.Context, vr *vrclient.Client, m vrclient.ModuleView, id uint64) {
+	var offer *vrclient.QualityOfferStatus
+	if r.Quality != nil {
+		offer = r.Quality.IdentityOffer
+	}
+	var state *vrclient.StandingState
+	standing, err := vr.StandingEnabled(ctx)
+	if err == nil && standing {
+		var st vrclient.StandingState
+		st, err = vr.StandingState(ctx, id)
+		state = &st
+	}
+	if err != nil {
+		r.Unknown = append(r.Unknown, "standing consent: "+err.Error())
+		return
+	}
+	if r.NextStep = returnAdvice(offer, state, r.Member, r.Progress, r.UcTime); r.NextStep == "" {
+		return
+	}
+	custody, _, err := vr.PosContracts(ctx, m)
+	var pos custodyPosition
+	if err == nil {
+		err = vr.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &pos, id)
+	}
+	if err != nil {
+		r.Unknown = append(r.Unknown, "custody position: "+err.Error())
+	}
+	if err != nil || pos.RetirementRequested {
+		r.NextStep = ""
+	}
+}
+
 func (r *validatorStatusReport) readActivations(ctx context.Context, vr *vrclient.Client) {
 	acts, err := vr.Activations(ctx)
 	if err != nil {
@@ -602,6 +641,9 @@ func (r *validatorStatusReport) text(w io.Writer) {
 				r.ParkedUntil, r.ParkedUntil-r.Progress)
 		}
 		fmt.Fprintf(w, "  member      %v\n", r.Member)
+		if r.NextStep != "" {
+			fmt.Fprintf(w, "  next step   %s\n", r.NextStep)
+		}
 		for _, p := range r.Pending {
 			fmt.Fprintf(w, "  governance  %s\n", p)
 		}

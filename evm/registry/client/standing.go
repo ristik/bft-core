@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	ethcommon "github.com/ethereum/go-ethereum/common"
@@ -31,7 +32,8 @@ var StandingABI = mustABI(`[
  {"type":"function","name":"standingOffer","stateMutability":"view","inputs":[{"name":"id","type":"uint64"},{"name":"version","type":"uint64"}],"outputs":[{"name":"","type":"tuple","components":[{"name":"bindingRef","type":"bytes32"},{"name":"digest","type":"bytes32"},{"name":"custodyGeneration","type":"uint64"}]}]},
  {"type":"function","name":"standingState","stateMutability":"view","inputs":[{"name":"id","type":"uint64"}],"outputs":[{"name":"","type":"tuple","components":[{"name":"version","type":"uint64"},{"name":"nonce","type":"uint64"},{"name":"current","type":"uint64"},{"name":"staged","type":"uint64"},{"name":"firstEligible","type":"uint64"}]}]},
  {"type":"event","name":"StandingIdAllocated","anonymous":false,"inputs":[{"name":"owner","type":"address","indexed":true},{"name":"allocationNonce","type":"uint64","indexed":true},{"name":"id","type":"uint64","indexed":true}]},
- {"type":"event","name":"StandingBindingOffered","anonymous":false,"inputs":[{"name":"id","type":"uint64","indexed":true},{"name":"version","type":"uint64","indexed":true},{"name":"digest","type":"bytes32","indexed":false}]}]`)
+ {"type":"event","name":"StandingBindingOffered","anonymous":false,"inputs":[{"name":"id","type":"uint64","indexed":true},{"name":"version","type":"uint64","indexed":true},{"name":"digest","type":"bytes32","indexed":false}]},
+ {"type":"event","name":"StandingBindingPaused","anonymous":false,"inputs":[{"name":"id","type":"uint64","indexed":true},{"name":"version","type":"uint64","indexed":true}]}]`)
 
 // CustodyStandingABI is StakeCustody.registerStanding: custody opens the position of an id VR allocated and admitted.
 var CustodyStandingABI = mustABI(`[
@@ -78,6 +80,57 @@ func (c *Client) StandingOffer(ctx context.Context, id, version uint64) (Standin
 		return out, fmt.Errorf("%w: decoding standingOffer(%d, %d): %v", ErrVR, id, version, err)
 	}
 	return *abi.ConvertType(vals[0], new(StandingOfferView)).(*StandingOfferView), nil
+}
+
+// standingLogWindow is the public gateway's eth_getLogs limit, and standingLogPause keeps a long search below its rate limit.
+const (
+	standingLogWindow = 10000
+	standingLogPause  = 250 * time.Millisecond
+)
+
+// StandingPaused reports whether the owner or a duty key paused offer version of identity id. VR's state says only that an offer ended,
+// the same after a pause as after a removal by the network, and only a pause leaves a log (StandingBindingPaused). The search goes back to
+// the log of the offer itself; the first offer of a genesis seat has none, so that search ends at block 0.
+func (c *Client) StandingPaused(ctx context.Context, id, version uint64) (bool, error) {
+	paused, offered := StandingABI.Events["StandingBindingPaused"].ID, StandingABI.Events["StandingBindingOffered"].ID
+	of := [2]ethcommon.Hash{ethcommon.BigToHash(new(big.Int).SetUint64(id)), ethcommon.BigToHash(new(big.Int).SetUint64(version))}
+	var to hexutil.Uint64
+	if err := c.RPC.CallContext(ctx, &to, "eth_blockNumber"); err != nil {
+		return false, fmt.Errorf("reading the pause log of identity %d: %w", id, err)
+	}
+	for {
+		from := to - min(to, standingLogWindow-1)
+		var logs []Log
+		if err := c.RPC.CallContext(ctx, &logs, "eth_getLogs", map[string]any{"address": c.Registry, "fromBlock": from, "toBlock": to,
+			"topics": []any{[]ethcommon.Hash{paused, offered}, of[0], of[1]}}); err != nil {
+			return false, fmt.Errorf("reading the pause log of identity %d in blocks %d to %d: %w", id, from, to, err)
+		}
+		if logs == nil {
+			return false, fmt.Errorf("%w: eth_getLogs answered null for blocks %d to %d", ErrVR, from, to)
+		}
+		found := false
+		for _, l := range logs {
+			if l.Address != c.Registry || len(l.Topics) != 3 || l.Topics[1] != of[0] || l.Topics[2] != of[1] || (l.Topics[0] != paused && l.Topics[0] != offered) {
+				return false, fmt.Errorf("%w: eth_getLogs answered a log other than identity %d's offer %d", ErrVR, id, version)
+			}
+			if l.Topics[0] == paused {
+				return true, nil
+			}
+			found = true
+		}
+		switch {
+		case found, from == 0 && version == 1:
+			return false, nil
+		case from == 0:
+			return false, fmt.Errorf("%w: the endpoint has no log of identity %d's offer %d", ErrVR, id, version)
+		}
+		to = from - 1
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(standingLogPause):
+		}
+	}
 }
 
 // NextStandingOffer is the offer offerStandingBinding derives for id's next binding at custodyGeneration

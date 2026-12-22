@@ -2,7 +2,8 @@ package vrfake
 
 // Standing consent (#1511 Part C, VRStandingFacet): when Standing is set the registry allocates identity ids, takes binding offers
 // (ENROLL, then REPLACE or RESUME, staged) with the four service-key signatures of their standing statement, refuses register and
-// proposeBinding, and custody opens a position only for an id VR admits (StakeCustody.registerStanding). Pause is not modelled.
+// proposeBinding, and custody opens a position only for an id VR admits (StakeCustody.registerStanding). PauseStanding and RemoveForPoorService end
+// an offer as pauseStandingBinding and a quality removal do.
 
 import (
 	"bytes"
@@ -42,6 +43,52 @@ func (c *Chain) StandMember(id uint64) {
 	}
 	c.StandingStates[id] = &vrclient.StandingState{Version: 1, Nonce: 1, Current: 1, FirstEligible: 1}
 	c.StandingOffers[id] = map[uint64]vrclient.StandingOfferView{1: {BindingRef: ref(c.Identities[id].Current), CustodyGeneration: gen}}
+}
+
+// PauseStanding ends id's latest offer as its owner's pauseStandingBinding does.
+func (c *Chain) PauseStanding(id uint64) {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	version := c.StandingStates[id].Version
+	c.endStanding(id)
+	if q := c.Pos.Quality[id]; q != nil {
+		q.Applied = false
+	}
+	c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{vrclient.StandingABI.Events["StandingBindingPaused"].ID, idTopic(id),
+		idTopic(version)}, "data": hexutil.Bytes{}})
+}
+
+// RemoveForPoorService is QualityHistoryFacet.updateQuality for an acknowledged PoorService departure of id: the consent and the application
+// end, without a log, and a new application waits for both thresholds.
+func (c *Chain) RemoveForPoorService(id, eligibleProgress, eligibleTime uint64) {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	if c.Pos.Quality == nil {
+		c.Pos.Quality = map[uint64]*Quality{}
+	}
+	q := c.Pos.Quality[id]
+	if q == nil {
+		q = &Quality{}
+		c.Pos.Quality[id] = q
+	}
+	q.Removals++
+	q.EligibleProgress, q.EligibleTime, q.Cancelled, q.Applied = eligibleProgress, eligibleTime, true, false
+	c.endStanding(id)
+}
+
+// endStanding is VRShared._cancelStanding.
+func (c *Chain) endStanding(id uint64) {
+	if st := c.StandingStates[id]; st.FirstEligible <= st.Version {
+		st.FirstEligible, st.Staged = st.Version+1, 0
+		st.Nonce++
+		c.Identities[id].Staged = nil
+	}
+}
+
+// consentLive reports a live consent of id at its custody generation.
+func (c *Chain) consentLive(id uint64) bool {
+	st, p := c.StandingStates[id], c.Pos.Positions[id]
+	return st != nil && p != nil && st.FirstEligible <= st.Version && c.StandingOffers[id][st.Version].CustodyGeneration == p.Generation
 }
 
 func reverted(name string) *rpcError {
@@ -184,6 +231,9 @@ func (c *Chain) offerStanding(from ethcommon.Address, in []any, write bool) ([]b
 			c.StandingOffers[id] = map[uint64]vrclient.StandingOfferView{}
 		}
 		c.StandingOffers[id][version] = vrclient.StandingOfferView{BindingRef: rf, Digest: d, CustodyGeneration: generation}
+		if c.Pos != nil {
+			c.refreshQuality(id)
+		}
 		ev := vrclient.StandingABI.Events["StandingBindingOffered"]
 		c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{ev.ID, idTopic(id), idTopic(version)}, "data": hexutil.Bytes(d[:])})
 	}

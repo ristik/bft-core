@@ -119,6 +119,10 @@ type txFlags struct {
 	// ShardRPC overrides the config's shardRpc (see checkEnrollment). takesShardDuty (apply, rejoin) makes openTx ask before anything is sent.
 	ShardRPC       string
 	takesShardDuty bool
+	// FollowsUntilElected (apply) lets a removed identity apply while its shard node only follows; followsOnly keeps that refusal for every
+	// other case, because only the chain says whether the identity returns (#1741).
+	FollowsUntilElected bool
+	followsOnly         error
 	// RootProof and CustodyPoP are the proof files of a signer custody home's root key (apply): see rootCustody.
 	RootProof, CustodyPoP string
 }
@@ -257,7 +261,11 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 		return nil, nil, nil, vrclient.Sender{}, fmt.Errorf("%w: --root-proof and --custody-pop are for a signer custody home; this root node's keys.json holds its consensus key", ErrValidator)
 	}
 	if f.takesShardDuty {
-		if err := f.checkEnrollment(cmd.Context(), cmd.ErrOrStderr(), v, true); err != nil {
+		err := f.checkEnrollment(cmd.Context(), cmd.ErrOrStderr(), v, true)
+		if f.FollowsUntilElected && errors.Is(err, ErrShardFollowOnly) {
+			f.followsOnly, err = err, nil
+		}
+		if err != nil {
 			return nil, nil, nil, vrclient.Sender{}, err
 		}
 	}
@@ -410,13 +418,19 @@ func validatorApplyCmd(base *baseFlags) *cobra.Command {
 		Long: `The deposit step: VR.register binds the root node and the EVM shard node keys (each signs a proof of possession) and the payee
 to a new identity owned by the operator account; PoaElection.submitApplication(id) applies it to the committee. An identity this
 operator already registered with exactly these keys is reused, so a second apply only applies. After applying, the Foundation
-multisig admits the validator (ModuleAction Admit), and it joins at a later boundary.`,
+multisig admits the validator (ModuleAction Admit), and it joins at a later boundary.
+
+On a PoS generation apply also brings back a validator the network removed for poor service, with its identity, keys and stake: once the
+waiting period has passed it offers the unchanged binding again and renews the application. Before that it sends nothing and says from
+when it can.`,
 		RunE: func(cmd *cobra.Command, _ []string) error { return validatorApply(cmd, f, pf) },
 	}
 	f.add(cmd)
 	f.addShardRPC(cmd)
 	f.addRootProofs(cmd)
 	pf.add(cmd)
+	cmd.Flags().BoolVar(&f.FollowsUntilElected, "follower-until-elected", false, "a removed validator's return only: its shard node follows now, and is restarted as a validator once "+
+		"it is elected (the validator container does that)")
 	return cmd
 }
 
@@ -430,6 +444,9 @@ func validatorApply(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 	defer ch.close()
 	if ch.isPoS() { // the PoS adapter: register, bond and admit the delegation (design 3.5.6)
 		return validatorApplyPoS(cmd, f, pf, v, keys, ch, s)
+	}
+	if f.followsOnly != nil {
+		return f.followsOnly
 	}
 	module, err := ch.poa()
 	if err != nil {
