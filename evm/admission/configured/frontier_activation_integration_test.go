@@ -166,9 +166,8 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 		require.NoError(t, consensus.ValidateFrontierProfileMode(trust, mode))
 		bad := *trust
 		bad.RootNodes = slices.Clone(trust.RootNodes)
-		wrong := *bad.RootNodes[0]
-		wrong.Stake++
-		bad.RootNodes[0] = &wrong
+		first := trust.RootNodes[0]
+		bad.RootNodes[0] = &types.NodeInfo{NodeID: first.NodeID, SigKey: first.SigKey, Stake: first.Stake + 1}
 		_, err = q3active.New(q3active.Config{DB: memorydb.New(), Genesis: &bad, Protocol: protocolConfig})
 		require.Error(t, err, "a different weight cannot authenticate under the pinned signed genesis")
 		bad.QuorumThreshold = trust.QuorumThreshold - 1

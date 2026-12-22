@@ -276,7 +276,7 @@ func bindB1Profile(p b1state.Profile, tb *types.RootTrustBaseV1, conf *types.Par
 	if err := b1state.CheckExecutionRevision(p.ExecutionRevision); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrB1Profile, err)
 	}
-	h, err := genesisHistoryForShard(tb, conf)
+	h, err := registrygenesis.HistoryForShard(tb, conf)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the root trust base has no verifiable history: %v", ErrB1Profile, err)
 	}
@@ -293,7 +293,7 @@ func bindB1Profile(p b1state.Profile, tb *types.RootTrustBaseV1, conf *types.Par
 
 // deriveB1Profile builds the profile of this deployment with the oracle's frozen envelope for the certificate window.
 func deriveB1Profile(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord, maxEpochs, deltaEV, deltaHold, ordinaryCapacity, genesisUCTime uint64, hooks ...b1Hooks) (b1state.Profile, error) {
-	h, err := genesisHistoryForShard(tb, conf)
+	h, err := registrygenesis.HistoryForShard(tb, conf)
 	if err != nil {
 		return b1state.Profile{}, fmt.Errorf("the root trust base has no verifiable history: %w", err)
 	}

@@ -158,8 +158,15 @@ func (g *votingGate) custody() (signerjournal.Header, error) {
 	return h, nil
 }
 
+type signingScope uint8
+
+const (
+	requireApplied signingScope = iota
+	ordinaryConsensus
+)
+
 // suffixAndDuties checks that the root executes the epoch it signs in and that its duties are reconstructed at the exact committed head.
-func (g *votingGate) suffixAndDuties(epoch uint64) error {
+func (g *votingGate) suffixAndDuties(epoch uint64, scope signingScope) error {
 	if installed := g.installed(); installed != epoch {
 		return closed(PrereqSuffix, "installed epoch %d, signing epoch %d", installed, epoch)
 	}
@@ -172,6 +179,9 @@ func (g *votingGate) suffixAndDuties(epoch uint64) error {
 	}
 	// the answer is of exactly this committed position; the manager's own derives it off the signing path and never blocks for long
 	if err := g.duties.DutiesComplete(committedEpoch, round); err != nil {
+		if _, pending := err.(pendingApplication); scope == ordinaryConsensus && pending {
+			return nil
+		}
 		return closed(PrereqDuties, "%v", err)
 	}
 	return nil
@@ -225,16 +235,24 @@ func (g *votingGate) lock(epoch uint64) error {
 // #1611) and then every prerequisite of admitVote. Eligibility questions -- is this root a voter of the epoch, is it silent -- ask admitVote alone: a
 // root whose signatures are held is still the voter it is.
 func (g *votingGate) admitSigning(epoch uint64) error {
+	return g.admitMemberSignature(epoch, ordinaryConsensus)
+}
+
+func (g *votingGate) admitMemberSignature(epoch uint64, scope signingScope) error {
 	if g.refuse != nil {
 		if err := g.refuse(epoch); err != nil {
 			return err
 		}
 	}
-	return g.admitVote(epoch)
+	return g.admitMember(epoch, scope)
 }
 
-// admitVote is every prerequisite of a consensus signature in the epoch: a proposal, vote, timeout or endorsement.
+// admitVote checks voter eligibility. Independent signatures also require the applied prefix at the journal.
 func (g *votingGate) admitVote(epoch uint64) error {
+	return g.admitMember(epoch, ordinaryConsensus)
+}
+
+func (g *votingGate) admitMember(epoch uint64, scope signingScope) error {
 	h, err := g.custody()
 	if err != nil {
 		return err
@@ -248,7 +266,7 @@ func (g *votingGate) admitVote(epoch uint64) error {
 	if h.Mode == signerjournal.ModeFirstUse && epoch <= h.AdmittedEpoch {
 		return closed(PrereqAdmission, "a first-use key admitted at epoch %d signs from a later epoch", h.AdmittedEpoch)
 	}
-	if err := g.suffixAndDuties(epoch); err != nil {
+	if err := g.suffixAndDuties(epoch, scope); err != nil {
 		return err
 	}
 	return g.lock(epoch)
@@ -271,7 +289,7 @@ func (g *votingGate) admitReadiness() (uint64, error) {
 	if epoch < h.MaxEpoch {
 		return 0, closed(PrereqHistory, "epoch %d is below the key's signing history (epoch %d)", epoch, h.MaxEpoch)
 	}
-	return epoch, g.suffixAndDuties(epoch)
+	return epoch, g.suffixAndDuties(epoch, requireApplied)
 }
 
 // member checks the installed roster of the epoch: this identity, with exactly the journal's key and a weight.
@@ -334,9 +352,18 @@ func (g *votingGate) status() VotingStatus {
 	return s
 }
 
-// custodySigner is the consensus module's signer of a checkpoint-started root: the consensus bytes this package constructs (votes, timeouts,
-// proposals, consensus endorsements) are signed by the journal under the full voting admission and recorded before the signature returns.
-// It is never handed out of this package.
+// The generic signer requires application, including for operator statements
+// and independent endorsements. Reserved proposals, votes, timeouts and
+// verified shard forwards use ordinaryConsensus. The journal runs the
+// selected admission even when returning a stored signature.
+func (g *votingGate) signer(scope signingScope) *custodySigner {
+	return &custodySigner{journal: g.journal, admit: func() (uint64, error) {
+		epoch := g.installed()
+		return epoch, g.admitMemberSignature(epoch, scope)
+	}}
+}
+
+// custodySigner is never handed out of this package.
 type custodySigner struct {
 	journal *signerjournal.Journal
 	admit   signerjournal.Admit
@@ -793,11 +820,7 @@ func checkpointCustodyOf(c CheckpointCustody, nodeID string, network types.Netwo
 	}
 	gate := &votingGate{journal: c.Journal, binding: binding, trust: trust, installed: installed, committed: committed, highQC: highQC,
 		anchor: root.ReadEpochAnchorSafety, duties: c.Duties, readFault: &atomic.Pointer[func(string) error]{}}
-	signer := &custodySigner{journal: c.Journal, admit: func() (uint64, error) {
-		epoch := installed()
-		return epoch, gate.admitSigning(epoch)
-	}}
-	return gate, signer, &custodySafetyStore{root: root, journal: c.Journal}, nil
+	return gate, gate.signer(requireApplied), &custodySafetyStore{root: root, journal: c.Journal}, nil
 }
 
 // CheckpointVoting reports a checkpoint-started root's signing: nil for a root without signer custody.

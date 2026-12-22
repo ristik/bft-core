@@ -109,12 +109,15 @@ func (x *ConsensusManager) SetCustodyFacts(f *storage.CustodyFacts) {
 //
 // custodyHeadRace is the paired execution client's import lag: it executes a block a round or two after the root certifies it, so the
 // head's certified block may not be readable yet when the head commits. A failed read is retried within the proof, custodyHeadRetries
-// times custodyHeadRace apart, before the head counts as failed; a miss is never latched, the duty only stays missing meanwhile.
+// times, before the head counts as failed; a miss is never latched, the duty only stays missing meanwhile. The client usually has the block
+// within milliseconds of its certificate, and this root cannot vote on the new head before the proof, so the first retries come quickly:
+// custodyHeadPoll, then twice as long each time, up to custodyHeadRace.
 var (
 	custodyProveTimeout  = 5 * time.Second
 	custodyProveCooldown = 10 * time.Second
+	custodyHeadPoll      = 50 * time.Millisecond
 	custodyHeadRace      = 400 * time.Millisecond
-	custodyHeadRetries   = 5
+	custodyHeadRetries   = 7
 )
 
 // checkpointDutyHead is implemented by the live store for consensus and by a fixed committed view for status.
@@ -183,23 +186,30 @@ func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, head custodyPr
 		x.dutiesMu.Unlock()
 		return nil
 	}
+	refreshes := x.custodyRefreshes
 	x.dutiesMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), custodyProveTimeout)
 	defer cancel()
 	facts, err := prover.ProveCustody(ctx, stateRoot, blockHash, want)
+	wait := custodyHeadPoll
 	for try := 0; err != nil && try < custodyHeadRetries && ctx.Err() == nil; try++ {
+		wait = min(wait, custodyHeadRace)
 		// the head race: the execution client has not imported the just-certified block yet
 		select {
 		case <-ctx.Done():
-		case <-time.After(custodyHeadRace):
+		case <-time.After(wait):
 			facts, err = prover.ProveCustody(ctx, stateRoot, blockHash, want)
+			wait *= 2
 		}
 	}
 	if err != nil {
 		// The duty stays missing and this head is tried again after the cooldown (a newer head at once); the error is what tells an
-		// operator whether the chain or the deployment is at fault.
+		// operator whether the chain or the deployment is at fault. If the observer advanced meanwhile, the derivation it asked for tries
+		// again at once.
 		x.dutiesMu.Lock()
-		x.custodyFailedAt, x.custodyFailedHead = time.Now(), head
+		if x.custodyRefreshes == refreshes {
+			x.custodyFailedAt, x.custodyFailedHead = time.Now(), head
+		}
 		x.dutiesMu.Unlock()
 		x.log.Warn("the custody facts could not be proven at the head's certified EVM state", "err", err, "stateRoot", stateRoot, "block", blockHash)
 		return nil
@@ -368,6 +378,14 @@ func replayExportRange(fromEpoch, fromRound, toEpoch, toRound, committedEpoch, c
 // dutyKinds are the observer duties a complete report names, each exactly once.
 var dutyKinds = []storage.DutyKind{storage.DutyRecords, storage.DutyVR, storage.DutyCustody}
 
+// Only this exact result allows ordinary consensus with outstanding imports.
+// Readiness and VR statements still require a nil result.
+type pendingApplication struct{ records storage.DutyRange }
+
+func (p pendingApplication) Error() string {
+	return fmt.Sprintf("custody: verified records %s await application", p.records)
+}
+
 // dutiesComplete is nil exactly when the report names every observer duty once, each reconstructed. A missing kind is incomplete: a report
 // that does not mention a duty has not accounted for it.
 func dutiesComplete(report storage.Duties) error {
@@ -378,12 +396,16 @@ func dutiesComplete(report storage.Duties) error {
 		}
 		seen[d.Kind] = d
 	}
+	var pending error
 	for _, kind := range dutyKinds {
 		d, ok := seen[kind]
 		switch {
 		case !ok:
 			return fmt.Errorf("%s: not derived", kind)
-		case d.State != storage.DutyReconstructed:
+		case kind == storage.DutyCustody && d.State == storage.DutyPending && d.Missing == nil &&
+			d.Pending != nil && d.Pending.From <= d.Pending.To && d.Pending.FromEpoch == 0 && d.Pending.ToEpoch == 0:
+			pending = pendingApplication{*d.Pending}
+		case d.State != storage.DutyReconstructed || d.Pending != nil || d.Missing != nil:
 			if d.Missing != nil {
 				return fmt.Errorf("%s: %s %s: %s", kind, d.State, d.Missing, d.Detail)
 			}
@@ -393,7 +415,7 @@ func dutiesComplete(report storage.Duties) error {
 	if len(seen) != len(dutyKinds) {
 		return fmt.Errorf("the duty report names %d duties, %d expected", len(seen), len(dutyKinds))
 	}
-	return nil
+	return pending
 }
 
 // replayStatus reports the observer's backlog without failing a status read: a store that keeps no queue has no backlog.
