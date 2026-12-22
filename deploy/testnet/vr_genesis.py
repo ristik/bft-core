@@ -159,6 +159,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     'c810e615ba0ca62d3ba42b4656ac69c93471af6b',  # ureth#141 on #139: test-only measured pins and the contracts #126 fixtures, the execution sources are c05f8082f's
     '0ec4f30eca74258ac50e0ede7b6c902f997097c0',  # ureth #143 changes tx-gossip test teardown only
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda',  # ureth #133 checks RPC log history without changing the execution rules
+    '57cb3ed5bc7507f2a88f243622c43a59aba92152',
 })
 
 
@@ -291,7 +292,7 @@ def pos_sample_deployment(contracts, work):
     custody, election and PosElectionAdapter are the same: the standing consent changes the VR core and adds its facet only (its genesis
     needs signed proofs, so no sample of it exists; `ubft vr-genesis verify` holds the real generation's module to the measurement)."""
     sample = json.loads((contracts / 'test/vr/fixtures/vr-genesis-input.json').read_text())
-    sample['limits'].update(nMax=5, vMax=8, lMax=1, rMax=4)
+    sample['limits'].update(nMax=16, vMax=20, lMax=1, rMax=4)
     sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
                      'assignmentId': '0x' + '22' * 32, 'rewardFunding': str(POS_REWARD_FUNDING), 'rewardRate': str(POS_REWARD_RATE),
                      'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1],
