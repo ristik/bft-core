@@ -2,11 +2,70 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+func TestShardQualityFirstTimeoutKeepsGenesisInputRecord(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{Assignment: true})
+	for i := range f.Incumbent {
+		// Governed staking identities are ordered, nonzero u64 values.
+		id := make([]byte, 32)
+		binary.BigEndian.PutUint64(id[24:], uint64(i+1))
+		f.Incumbent[i].StakingID = id
+	}
+	a, err := qualityAssignment(f.Incumbent)
+	require.NoError(t, err)
+	rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: f.Old})
+	require.NoError(t, err)
+	h := &shardQualityHistory{
+		profile: quality.TestProfile, genesis: f.ShardConf, genesisRoot: f.Old.GetEpoch(),
+		genesisAssignment: a, genesisIDs: f.Incumbent, runtime: rt,
+		assignments: make(map[uint64]quality.RecordContext), issuance: make(map[uint64]qualityIssuance),
+	}
+	state, err := quality.NewState(h.profile, h.genesisRoot, a)
+	require.NoError(t, err)
+	initial := quality.Record{Summary: state.Summary(f.ShardConf.Epoch, 0)}
+	verify := func(trRound, sealRound uint64, current quality.Record) error {
+		t.Helper()
+		raw, err := quality.EncodePair(initial, current)
+		require.NoError(t, err)
+		pair, err := quality.DecodePair(raw)
+		require.NoError(t, err)
+		statHash := pair.StatHash()
+		tr := &certification.TechnicalRecord{Round: trRound, Epoch: f.ShardConf.Epoch,
+			Leader: f.Incumbent[0].EVMNodeID, StatHash: statHash[:], FeeHash: make([]byte, 32)}
+		trHash, err := tr.Hash()
+		require.NoError(t, err)
+		// verify is called after native certificate authentication. Both
+		// authorizations retain the genesis IR but commit their own TR.
+		uc := &types.UnicityCertificate{
+			InputRecord: &types.InputRecord{RoundNumber: 0, Epoch: f.ShardConf.Epoch}, TRHash: trHash,
+			ShardTreeCertificate:   types.ShardTreeCertificate{Shard: f.ShardConf.ShardID},
+			UnicityTreeCertificate: &types.UnicityTreeCertificate{Partition: f.ShardConf.PartitionID},
+			UnicitySeal:            &types.UnicitySeal{NetworkID: f.ShardConf.NetworkID, Epoch: h.genesisRoot, RootChainRoundNumber: sealRound},
+		}
+		return h.verify(t.Context(), uc, tr, raw)
+	}
+	require.NoError(t, verify(1, 2, initial), "the initial TR carries the reset")
+	require.NoError(t, state.ApplyOrdinary(quality.OrdinaryChild{ParentRound: 1, ChildRound: 2, ParentEpoch: h.genesisRoot, ChildEpoch: h.genesisRoot, Leader: 1}))
+	require.NoError(t, state.ApplyOrdinary(quality.OrdinaryChild{ParentRound: 2, ChildRound: 3, ParentEpoch: h.genesisRoot, ChildEpoch: h.genesisRoot,
+		ParentOrdinary: true, Leader: 2, ParentVoters: []uint64{1, 2, 3}}))
+	require.NoError(t, state.ApplyEVMResolution(quality.Timeout, 1))
+	repeated := quality.Record{Summary: state.Summary(f.ShardConf.Epoch, 3)}
+	require.EqualValues(t, 1, repeated.Summary.Samples)
+	require.NoError(t, verify(2, 3, repeated), "the first timeout still certifies IR 0 but authorizes TR 2")
+	require.ErrorIs(t, verify(2, 3, initial), quality.ErrMismatch, "a later TR cannot reissue the reset")
+	require.ErrorIs(t, verify(1, 3, repeated), quality.ErrMismatch, "the initial TR cannot carry an ordinary observation")
+}
 
 func TestQualityIssuanceRequiresExactRotationAndReset(t *testing.T) {
 	summary := quality.Summary{Profile: quality.TestProfile, RootEpoch: 1, ShardEpoch: 1, Rows: make([]quality.Row, 4)}
