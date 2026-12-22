@@ -17,6 +17,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/util"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
@@ -46,13 +47,17 @@ func TestLoadBaseActivationsBindsTheCheckpointToTheRestorePin(t *testing.T) {
 func TestSeedRestorePinChecksLocalCheckpointConfirmationBeforeStaging(t *testing.T) {
 	dir := t.TempDir()
 	entry, id := writeLocalCheckpoint(t, dir)
+	genesis, err := util.ReadJsonFile(filepath.Join(dir, "trust-base.json"), &types.RootTrustBaseV1{})
+	require.NoError(t, err)
+	protocol, err := q3format.ConfigOf(genesis, q3format.Q3ConfigUTBFinal)
+	require.NoError(t, err)
 	stage := func(prefix string, extra ...string) (stdout, stderr string, err error) {
 		cmd := seedRestorePinCmd()
 		var out, warnings bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&warnings)
 		cmd.SilenceUsage = true
-		cmd.SetArgs(append([]string{"--checkpoint", "--dir", dir, "--trust-base", filepath.Join(dir, "trust-base.json"),
+		cmd.SetArgs(append([]string{"--checkpoint", "--utb-protocol-config-id", fmt.Sprintf("0x%x", protocol.Identity()), "--dir", dir, "--trust-base", filepath.Join(dir, "trust-base.json"),
 			"--full-shard-conf", filepath.Join(dir, "full-shard-conf.json"), "--utb-genesis-id", hex0x(id[:]), "--out", prefix}, extra...))
 		err = cmd.Execute()
 		return out.String(), warnings.String(), err

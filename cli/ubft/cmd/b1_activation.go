@@ -627,6 +627,11 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 				if err != nil {
 					return err
 				}
+				// Sample once when creating a fresh PoS profile, in the same Unix
+				// seconds as root proposals. Every subsequent step reads the pinned value.
+				if b1state.IsVRBuildPos16(m.RegistryCodeHash) && !cmd.Flags().Changed("genesis-uc-time") {
+					genesisUCTime = types.NewTimestamp()
+				}
 				if hooks, err = vrHooks(m); err != nil {
 					return err
 				}
@@ -671,7 +676,7 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 	cmd.Flags().StringVar(&hookMeasurementPath, "hook-measurement", "", "the cold measurement of the records hook's worst record: the JSON lines of unicity-pos-contracts script/measure-hook-gas.sh V L C at the deployment's caps (required with --records-custody); --hook-record-gas is refused below the largest figure x1.25")
 	cmd.Flags().StringVar(&electCapsFlag, "elect-caps", "", "vMax,lMax,nMax the contracts manifest is deployed with (limits.vMax, limits.lMax, election nMax); the measurement must be taken at exactly these caps. Devnet/testnet: 16,2,8")
 	cmd.Flags().StringVar(&vrMeasurementPath, "vr-hook-measurement", "", "a validator-registry generation (VT-14): the complete-path VR hook measurement (ureth tests/vr_hook.rs vr_hook_measurement); pins both hooks on VR with the fixed H-record batch allowance and ElectGas, and excludes the P85 hook flags")
-	cmd.Flags().Uint64Var(&genesisUCTime, "genesis-uc-time", 1000, "the pinned genesis UC time recorded in the registry (records.ucTime) before any import; a DEV value")
+	cmd.Flags().Uint64Var(&genesisUCTime, "genesis-uc-time", 1000, "the pinned genesis UC time recorded in the registry (records.ucTime) before any import (VR PoS defaults to generation time in Unix seconds)")
 	return cmd
 }
 

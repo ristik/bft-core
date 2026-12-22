@@ -28,7 +28,6 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
-	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
@@ -449,11 +448,9 @@ func seedRestorePinCmd() *cobra.Command {
 					}
 					raws = append(raws, raw)
 				}
-				var protocol q3format.ProtocolConfig // a UTB deployment without a pin: the activation bundles name the tuple
-				if noUTB || configID != "" {
-					if protocol, err = pinnedProtocol(genesis, !noUTB, true, configID); err != nil {
-						return err
-					}
+				protocol, err := pinnedProtocol(genesis, !noUTB, true, configID)
+				if err != nil {
+					return err
 				}
 				rp, err = seed.ResolveRestorePin(v, genesis, protocol, raws, pins.ShardConf)
 				if err != nil {

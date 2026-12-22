@@ -82,11 +82,13 @@
    "op": "arith.deadlines",
    "input": {
     "lifetime": 16384,
-    "maxElectionInterval": 1000
+    "maxElectionInterval": 1000,
+    "maxElectionSeconds": 2000
    },
    "expect": {
     "expiresAt(reserved=500)": 16884,
     "forceDeadline": 33768,
+    "minimumUCSeconds": 2000,
     "parkPeriod": 32768,
     "stallDeadline": 33768
    }

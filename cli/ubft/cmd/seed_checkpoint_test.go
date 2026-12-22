@@ -22,15 +22,14 @@ import (
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
-// The checkpoint commands take the tuple from the checkpoint's history unless --utb-protocol-config-id pins one, which must be of this genesis.
-func TestCheckpointOptionsPinTheTupleOnlyWhenAsked(t *testing.T) {
+// A fresh checkpoint needs an independent protocol pin before history is read.
+func TestCheckpointOptionsRequireFreshProtocolPin(t *testing.T) {
 	f := q3fixture.New(t, q3fixture.Options{})
 	tbPath := filepath.Join(t.TempDir(), "trust-base.json")
 	require.NoError(t, util.WriteJsonFile(tbPath, f.Old))
 	pins := seed.Pins{ShardConf: f.ShardConf}
 	opt, err := checkpointOptions(pins, tbPath, 0, "")
-	require.NoError(t, err)
-	require.Zero(t, opt.Protocol, "no pin: the history names the tuple")
+	require.ErrorContains(t, err, "requires the protocol config pin")
 	derived, err := q3format.ConfigOf(f.Old, q3format.Q3ConfigCheckpointConsent)
 	require.NoError(t, err)
 	id := derived.Identity()

@@ -131,6 +131,9 @@ func deriveUTBManifest(trustBasePath, outDir string, components map[string]strin
 	var genesis [32]byte
 	copy(genesis[:], rootID)
 	cfg, plain := tuple(uint64(tb.NetworkID), genesis), q3format.Q3Config(uint64(tb.NetworkID), genesis)
+	if archivedUTB(uint64(tb.NetworkID), genesis) != (cfg.VoteCodec == votesig.EnvelopeUTB) {
+		return nil, errors.New("the committing-vote protocol is reserved for its two archived UTB manifests")
+	}
 	cfgID, plainID := cfg.Identity(), plain.Identity()
 
 	m := &utbManifest{Schema: utbManifestSchema, Components: components}
@@ -195,7 +198,10 @@ func checkUTBManifest(manifestPath string) error {
 		}
 		return filepath.Join(filepath.Dir(manifestPath), p)
 	}
-	tuple := manifestTuple(m.Derived.VoteCodec == votesig.EnvelopeUTBFinal, m.Derived.ProtocolRevision == q3format.ConfigRevisionDerived)
+	tuple := manifestTuple(m.Derived.ProtocolRevision == q3format.ConfigRevisionDerived)
+	if m.Derived.VoteCodec == votesig.EnvelopeUTB {
+		tuple = q3format.Q3ConfigUTB // derive checks the two archive identities before writing
+	}
 	again, err := deriveUTBManifest(resolve(m.Inputs.TrustBaseFile), tmp, m.Components, false, tuple)
 	if err != nil {
 		return err
@@ -227,20 +233,17 @@ func checkUTBManifest(manifestPath string) error {
 	return nil
 }
 
-// manifestTuple is the protocol tuple a manifest is generated for. Protocol revision 4 contains the final-handoff endorsement.
-func manifestTuple(final, derived bool) func(uint64, [32]byte) q3format.ProtocolConfig {
-	switch {
-	case derived:
+// Fresh deployments always endorse after finality, including revision 4.
+func manifestTuple(derived bool) func(uint64, [32]byte) q3format.ProtocolConfig {
+	if derived {
 		return q3format.Q3ConfigCheckpointConsent
-	case final:
-		return q3format.Q3ConfigUTBFinal
 	}
-	return q3format.Q3ConfigUTB
+	return q3format.Q3ConfigUTBFinal
 }
 
 func trustBaseUTBManifestCmd() *cobra.Command {
 	var tbPath, outDir, check string
-	var relative, final, derived bool
+	var relative, derived bool
 	var components []string
 	cmd := &cobra.Command{Use: "utb-manifest", Short: "Generate (or --check) the manifest and genesis artifacts of a fresh UTB deployment from its genesis trust base",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -250,6 +253,9 @@ func trustBaseUTBManifestCmd() *cobra.Command {
 				}
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), "manifest ok")
 				return err
+			}
+			if final, _ := cmd.Flags().GetBool("final-handoff-endorsement"); !final {
+				return errors.New("fresh UTB deployments require final-handoff endorsement")
 			}
 			if tbPath == "" {
 				return errors.New("--trust-base is required")
@@ -262,7 +268,7 @@ func trustBaseUTBManifestCmd() *cobra.Command {
 				}
 				comp[name] = value
 			}
-			m, err := deriveUTBManifest(tbPath, outDir, comp, relative, manifestTuple(final, derived))
+			m, err := deriveUTBManifest(tbPath, outDir, comp, relative, manifestTuple(derived))
 			if err != nil {
 				return err
 			}
@@ -286,7 +292,7 @@ func trustBaseUTBManifestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&outDir, "out-dir", "utb-deployment", "where to write the genesis entry and the manifest")
 	cmd.Flags().StringArrayVar(&components, "component", nil, "a pinned build or checkout of the deployment, name=digest-or-commit (repeatable)")
 	cmd.Flags().BoolVar(&relative, "relative-paths", false, "name the trust base and the genesis entry relative to the manifest (a self-contained evidence pack)")
-	cmd.Flags().BoolVar(&final, "final-handoff-endorsement", false, "the deployment endorses the next trust-base entry only once the handoff is final (vote codec 4, #1493): every node then takes the manifest's protocolConfigId as --utb-protocol-config-id, every signing authority as --lineage-protocol-config-id")
+	cmd.Flags().Bool("final-handoff-endorsement", true, "endorse after finality (mandatory, vote codec 4). Pin protocolConfigId with --utb-protocol-config-id on nodes and --lineage-protocol-config-id on signing authorities")
 	cmd.Flags().BoolVar(&derived, "successor-derivation", false, "the deployment runs protocol revision 4 (#1511): it includes --final-handoff-endorsement, and every validator derives what the next epoch is installed with before the handoff is committed. The nodes take the protocolConfigId the same way")
 	cmd.Flags().StringVar(&check, "check", "", "recompute and compare a manifest instead of generating one")
 	return cmd

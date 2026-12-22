@@ -36,7 +36,7 @@ func TestManifestIsGeneratedFromTheGenesisTrustBaseAndChecksOut(t *testing.T) {
 	require.Equal(t, utbManifestSchema, m.Schema)
 	require.Equal(t, map[string]string{"ureth": "6e59b68cc29f", "aggregator": "sha256:abc"}, m.Components)
 	require.EqualValues(t, 3, m.Derived.ProtocolRevision)
-	require.EqualValues(t, 3, m.Derived.VoteCodec)
+	require.EqualValues(t, 4, m.Derived.VoteCodec)
 	require.EqualValues(t, 2, m.Derived.SigningScheme)
 	require.NotEqual(t, m.Derived.ProtocolConfigID, m.Derived.LegacyProtocolConfig)
 	require.Equal(t, []string{"trust-base", "root-genesis-id", "utb-genesis", "utb-genesis-entry-id", "protocol-config"}, m.Order)
@@ -54,7 +54,7 @@ func TestManifestIsGeneratedFromTheGenesisTrustBaseAndChecksOut(t *testing.T) {
 	rootRaw, err := hexDecode(m.Derived.RootGenesisID)
 	require.NoError(t, err)
 	copy(g[:], rootRaw)
-	cfg := q3format.Q3ConfigUTB(uint64(m.Inputs.NetworkID), g)
+	cfg := q3format.Q3ConfigUTBFinal(uint64(m.Inputs.NetworkID), g)
 	cid := cfg.Identity()
 	require.Equal(t, "0x"+string(bytesHex(cid[:])), m.Derived.ProtocolConfigID)
 

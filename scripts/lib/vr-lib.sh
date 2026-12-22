@@ -95,7 +95,7 @@ vr_plan() { # <genesis assignment id: only a PoS plan carries it>
     local g; g=$(build/ubft trust-base utb-manifest --trust-base test-nodes/trust-base.json --out-dir "$VR_DIR/root-identity" | sed -n 's/^root genesis id *\(0x[0-9a-f]\{64\}\)$/\1/p')
     [ -n "$g" ] || vr_die "the manifest tool printed no root genesis id" || return 1
     pos=(--pos --limits "${VR_POS_LIMITS:-4,5,5}" --pos-bond-unit 100000000000000000000 --pos-treasury 0x00000000000000000000000000000000000000ee
-         --pos-root-genesis "$g" --pos-assignment-id "$1" --pos-cadence-rounds "${VR_POS_CADENCE_ROUNDS:-400}" --pos-cadence-seconds "${VR_POS_CADENCE_SECONDS:-300}")
+         --pos-root-genesis "$g" --pos-assignment-id "$1" --pos-cadence-rounds "${VR_POS_CADENCE_ROUNDS:-150}" --pos-cadence-seconds "${VR_POS_CADENCE_SECONDS:-300}")
   fi
   build/ubft vr-genesis plan --trust-base test-nodes/trust-base.json --shard-conf "test-nodes/shard-conf-${partitionID:-8}_0.json" \
     --bindings "$VR_DIR/genesis-bindings.json" --owners "$VR_DIR/dev-keys/owners.json" --b1-profile test-nodes/b1-profile.json \

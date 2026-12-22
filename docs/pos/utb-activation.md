@@ -18,19 +18,20 @@ Design §11. The profile is one fresh-deployment choice made at genesis; nothing
 
 ## Selecting the endorsement rule
 
-A UTB deployment endorses with the committing vote (vote codec 3) unless its pinned protocol tuple says otherwise. To build a network of the final-handoff rule (codec 4,
-`utb-vote-endorsement.md`), generate the manifest with `ubft trust-base utb-manifest --final-handoff-endorsement` and give its `protocolConfigId` to every node:
+For a fresh deployment, `ubft trust-base utb-manifest` defaults to revision 3 with vote codec 4 and `root-reputation-v2`.
+Revision 4 uses the same order and final endorsement. Supply the checked manifest's `protocolConfigId` to each process.
 
 | Process | Flag |
 |---|---|
 | `root-node run`, `shard-node run`, `seed restore-pin` | `--utb-protocol-config-id 0x…` |
 | signing authority | `--lineage-protocol-config-id 0x…` |
 
-A pin that is neither tuple of this genesis is a start-up error, and without a pin the rule is codec 3. Codec 4 needs `--q3-lane` as well (`handoff.ErrFinalNeedsV3`). A root's
-database is bound to the rule at its first start, and a start under another one is refused (`storage.ErrSigningRule`), because a root that returned under codec 3 by a missing flag
-would sign too early. **The rule is fixed at genesis**: a running network cannot change it.
+Missing and foreign pins stop startup. Nodes also need `--q3-lane`. The two archived revision 3, codec 3 genesis identities retain their
+original committing votes and `root-reputation-v1`. Only these identities allow an omitted pin. A fresh manifest cannot relabel them.
+The signing database remains bound to its original rule.
 
-`deploy/testnet` does not set these flags yet. They have to be added with the generation that activates the rule.
+The testnet generator carries the protocol pin to the nodes and signing authorities. The old release pinned at `9384285b` can still
+run the offline ceremony. Repin ubft and the matching Python codec-4 order together before starting a fresh UTB deployment.
 
 ## Start-up refusals (`utbprofile.Check`)
 
