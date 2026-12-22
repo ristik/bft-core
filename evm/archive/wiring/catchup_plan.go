@@ -87,7 +87,16 @@ func (s *RecoverySource) extend(ctx context.Context, p *ArchivePlan, until time.
 		if len(pendingQ) == 0 {
 			return nil
 		}
-		if err := s.Local.PutBatch(pendingQ, pendingRec); err != nil {
+		err := s.Local.PutBatch(pendingQ, pendingRec)
+		if errors.Is(err, archive.ErrInvalid) {
+			// The local archive already holds another record of one of these blocks, for example one published from this journal with another
+			// valid certificate. Both are kept.
+			err = nil
+			for i := 0; i < len(pendingQ) && err == nil; i++ {
+				err = putExact(s.Local, pendingQ[i], pendingRec[i])
+			}
+		}
+		if err != nil {
 			return fmt.Errorf("%w: retaining walked records: %v", ErrArchiveRecoveryUnavailable, err)
 		}
 		pendingQ, pendingRec = pendingQ[:0], pendingRec[:0]
