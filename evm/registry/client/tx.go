@@ -242,23 +242,10 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	return s.waitForReceipt(ctx, []ethcommon.Hash{tx.Hash()})
 }
 
-// WaitSent waits, at most Wait, until the transactions this account already sent are mined: the journaled one, and any other the node still
-// holds. A state read before that misses their effect. waiting is told what is waited for.
+// WaitSent waits, at most Wait, until the transactions of this account that the node holds are mined: the journaled one, and any other. A
+// state read before that misses their effect. A journaled transaction the node does not hold is left to Send. waiting is told what is
+// waited for.
 func (s Sender) WaitSent(ctx context.Context, waiting func(what string)) error {
-	if s.journal != nil && s.journal.pending != nil && s.journal.pending.Mined == nil {
-		p := s.journal.pending
-		txs, err := s.decodeAttempts(p)
-		if err != nil {
-			return err
-		}
-		if p.Attempts[len(txs)-1].NeverBroadcast {
-			return nil // signed, but not sent
-		}
-		waiting(fmt.Sprintf("transaction %s", txs[len(txs)-1].Hash()))
-		if _, _, err := s.waitJournaled(ctx, txs); err != nil {
-			return err
-		}
-	}
 	count := func(block string) (n hexutil.Uint64, err error) {
 		err = s.RPC.CallContext(ctx, &n, "eth_getTransactionCount", s.From(), block)
 		return n, err
@@ -266,6 +253,18 @@ func (s Sender) WaitSent(ctx context.Context, waiting func(what string)) error {
 	sent, err := count("pending")
 	if err != nil {
 		return err
+	}
+	if s.journal != nil && s.journal.pending != nil && s.journal.pending.Mined == nil {
+		txs, err := s.decodeAttempts(s.journal.pending)
+		if err != nil {
+			return err
+		}
+		if txs[0].Nonce() < uint64(sent) {
+			waiting(fmt.Sprintf("transaction %s", txs[len(txs)-1].Hash()))
+			if _, _, err := s.waitJournaled(ctx, txs); err != nil {
+				return err
+			}
+		}
 	}
 	wait, poll := s.waits()
 	deadline := time.Now().Add(wait)
