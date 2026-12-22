@@ -29,7 +29,7 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 		{"identityImpl", d.IdentityImpl, d.IdentityImplCodeHash, "0x6f80810fc87ccff980a5377ae13e3ba0bca796d0", "0x296b7ceb011c8978935c1eb4ebbd1a7667bedacf08c608b8f036b369a07d2d7a", 1},
 		{"custody", d.Custody, d.CustodyCodeHash, "0xc399a50da6437b10e26aef8db67eb7f79f8f1d93", "0x033f5bbb884b8cf7fc83f76ce122f03f72af10cdf4e31755511edb0d119cec22", 2},
 		{"genesisImpl", d.GenesisImpl, d.GenesisImplCodeHash, "0xcd220ea34a9d650f58317411a2be2733e4f0c46f", "0xd93b84b89c9600237dc388ef1be087281ba69ba8ce9b1d063d7bc7cc5c6d1f10", 1},
-		{"evidence", d.Evidence, d.EvidenceCodeHash, "0x0436ae1d18f43e988e79066835ada48804614b54", "0xc89e53259c390f8aad52bebf70e67cda71ce0a698a650075a19d5294c232872b", 1},
+		{"evidence", d.Evidence, d.EvidenceCodeHash, "0x0436ae1d18f43e988e79066835ada48804614b54", "0xb9f25e540c185bee10cec2a8b170e933c894daf5e046bce11453ac18e4b05366", 1},
 		{"selection", d.Selection, d.SelectionCodeHash, "0xd4650d6e4ee28e85749877bb7e589973a9c3a14d", "0x7535720928a695d8d491ba89be65d80de23fa824fde9f4a95ad6ba00fb5e2ac8", 1},
 		{"reader", d.Reader, d.ReaderCodeHash, "0x42bf584fd95bf48119f9fd1626efb9ea7ae11dad", "0x3a3143986935859d344c11ac86d9ed5cc39b9f2eed662d85f4cdce7645f35874", 1},
 		{"election", d.Election, d.ElectionCodeHash, "0x051a08c2e5262403690784a4ff712809d55a53c3", "0xe278a5c1837d4ce4e303aee8094d89b9d9d3eab9493fb0513f21bf2f6c5bfea8", 2},
