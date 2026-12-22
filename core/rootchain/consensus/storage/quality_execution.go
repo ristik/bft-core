@@ -9,6 +9,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -82,6 +83,21 @@ func ValidateQualityGenesis(orchestration Orchestration, leaders LeaderInputs) e
 	}
 	root, err := inputs.QualityRoot(rctypes.GenesisRootEpoch)
 	if err != nil {
+		return err
+	}
+	if root.Policy != q3format.LeaderPolicyReputationV2 {
+		return fmt.Errorf("%w: governed genesis requires reputation v2", ErrLeaderInputs)
+	}
+	conf := configs[key]
+	history, ok := orchestration.(identityHistory)
+	if !ok {
+		return ErrAssignmentHistory
+	}
+	ids, _, err := history.AcknowledgedIdentities(conf.PartitionID, conf.ShardID, conf.Epoch)
+	if err != nil {
+		return err
+	}
+	if err := assignment.ValidateQualityGenesisWeights(conf, ids); err != nil {
 		return err
 	}
 	_, err = newQualityContext(profile, root, orchestration, configs[key])

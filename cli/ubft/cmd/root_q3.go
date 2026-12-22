@@ -544,7 +544,7 @@ func rootQ3StageHandler(operator interface {
 //
 // The same history judges the request authority of a successor at H from the start, the first H included (SetSuccessorRequestHistory).
 func selectRootQ3RequestHistory(rt *q3active.Runtime, cm *consensus.ConsensusManager, orchestration *partitions.Orchestration, network uint64) error {
-	h, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: cm,
+	h, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: cm, GenesisIdentities: orchestration.AcknowledgedIdentities,
 		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
 			return orchestration.ShardConfigByEpoch(p, s, 0)
 		}, HashAlg: crypto.SHA256, Network: network, Version: q3RequestProtocolVersion})
@@ -552,7 +552,7 @@ func selectRootQ3RequestHistory(rt *q3active.Runtime, cm *consensus.ConsensusMan
 		return fmt.Errorf("q3 request history: %w", err)
 	}
 	cm.SetSuccessorRequestHistory(h)
-	if !rootQ3HasActivation(rt) {
+	if !rootQ3HasActivation(rt) && !rt.History().Protocol().GovernedGenesis() {
 		return nil
 	}
 	return cm.SelectRequestHistory(h)

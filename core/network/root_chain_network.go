@@ -18,6 +18,7 @@ const (
 	// entries a deployment publishes. It is a separate protocol and an explicit version, so no consumer ever infers the format from an array length. A
 	// deployment that publishes entries sends only this one to its UTB peers (no silent fallback to a format that would lose the entries or the status).
 	ProtocolUnicityCertificatesV3 = "/ab/certificates/0.0.3"
+	ProtocolUnicityCertificatesV4 = "/ab/certificates/0.0.4"
 )
 
 /*
@@ -40,6 +41,7 @@ func NewLibP2PRootChainNetwork(self *Peer, capacity uint, sendCertificateTimeout
 	sendProtocolDescriptions := []SendProtocolDescription{
 		{ProtocolID: ProtocolUnicityCertificates, Timeout: sendCertificateTimeout, MsgType: certification.CertificationResponse{}},
 		{ProtocolID: ProtocolUnicityCertificatesV3, Timeout: sendCertificateTimeout, MsgType: certification.CertificationResponseV3{}},
+		{ProtocolID: ProtocolUnicityCertificatesV4, Timeout: sendCertificateTimeout, MsgType: certification.CertificationResponseV4{}},
 	}
 	if err = n.RegisterSendProtocols(sendProtocolDescriptions); err != nil {
 		return nil, fmt.Errorf("registering send protocols: %w", err)

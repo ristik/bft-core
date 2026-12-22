@@ -31,11 +31,13 @@ import (
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
 	"github.com/unicitynetwork/bft-core/core/archive/policy"
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/epoch/shard"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
@@ -346,7 +348,8 @@ type shardNodeRunFlags struct {
 	RegistryLayout uint64
 	// B1Profile enables the fresh-B1 deployment (registry layout 3): the profile `ubft engine-api b1-profile` derived. The genesis, the
 	// node's Update admission and the paired client's bindings are all checked against it.
-	B1Profile string
+	B1Profile                string
+	QualityGenesisIdentities string
 
 	LUCStoreFile         string
 	ExecutionJournal     string
@@ -488,6 +491,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().StringVar(&flags.B1Profile, "b1-profile", "",
 		"fresh-B1 deployment: the profile `ubft engine-api b1-profile` derived. Selects registry layout 3, admits the registry's committed Updates "+
 			"under it and requires --genesis, --full-shard-conf, --execution-journal and --trust-history-profile-2")
+	cmd.Flags().StringVar(&flags.QualityGenesisIdentities, "quality-genesis-identities", "", "genesis validator identities bound by the governed shard configuration's quality assignment digest")
 	cmd.Flags().StringVar(&flags.ExpectedOriginIdentity, "expected-origin-identity", "",
 		"optional 0x-prefixed 32-byte expected genesis origin identity; when set, startup refuses a mismatch")
 	cmd.Flags().StringVar(&flags.JWTSecret, "jwt-secret", "",
@@ -872,6 +876,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	protocol, err := pinnedProtocol(trustBases[0], flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
 	if err != nil {
 		return err
+	}
+	if shardConf.PartitionTypeID == epochtrust.EVMPartitionTypeID {
+		if err := checkGenesisQualityProfile(protocol, shardConf); err != nil {
+			return err
+		}
 	}
 	utbEntries, closeUTB, err := openShardUTBStore(flags, trustBases[0], operatorLog)
 	if err != nil {
@@ -1285,6 +1294,20 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		// authorizes nobody instead of a genesis set that a persisted step may have retired. Released right after the replay.
 		activePeers.Hold()
 	}
+	qualityHistory, err := newShardQualityHistory(shardConf, trustBases[0], flags.QualityGenesisIdentities, q3rt)
+	if err != nil {
+		return fmt.Errorf("governed shard quality history: %w", err)
+	}
+	var qualityVerifier certification.QualityVerifier
+	var qualityLookup func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) ([]byte, error)
+	if qualityHistory != nil {
+		if flags.ExecutionJournal == "" {
+			return errors.New("governed shard requires an execution journal")
+		}
+		qualityVerifier = qualityHistory.verify
+		journalCtx.Observation.QualityVerifier = qualityVerifier
+		verifierContext.QualityVerifier = qualityVerifier
+	}
 	node, err := shardnode.New(
 		peer,
 		shardNet,
@@ -1307,6 +1330,13 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			RootBlockRate:             rootBlockRate,
 			StartupHandshakeInterval:  flags.StartupHandshakeInterval,
 			UTBStore:                  utbEntries,
+			QualityVerifier:           qualityVerifier,
+			QualityLookup: func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) ([]byte, error) {
+				if qualityLookup == nil {
+					return nil, quality.ErrMissing
+				}
+				return qualityLookup(ctx, uc, tr)
+			},
 		},
 	)
 	if err != nil {
@@ -1359,6 +1389,55 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			return fmt.Errorf("opening execution journal: %w", openErr)
 		}
 		defer journalStore.Close()
+		if qualityHistory != nil {
+			node.Health().EnableQualityPairHealth()
+			fetcher := network.NewQualityPairFetcher(peer)
+			qualityLookup = func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (pair []byte, lookupErr error) {
+				var round uint64
+				if uc != nil {
+					round = uc.GetRootRoundNumber()
+				}
+				started := time.Now()
+				defer func() { node.Health().RecordQualityPairLookup(round, time.Since(started), lookupErr) }()
+				if uc == nil || len(uc.TRHash) != 32 || tr == nil {
+					return nil, quality.ErrMissing
+				}
+				key := network.QualityPairKey{Network: shardConf.NetworkID, Partition: shardConf.PartitionID, Shard: shardConf.ShardID, TRHash: [32]byte(uc.TRHash)}
+				verify := func(raw []byte) error { return qualityVerifier(ctx, uc, tr, raw) }
+				if raw, err := journalStore.QualityPair(key); err == nil {
+					// A retained preimage must pass its certified context. A
+					// conflict is not a missing value that a peer can repair.
+					if err := verify(raw); err != nil {
+						return nil, err
+					}
+					return raw, nil
+				} else if !errors.Is(err, quality.ErrMissing) {
+					return nil, err
+				}
+				// Archive recovery can hold a verified native pair whose
+				// journal preimage is missing. Restore it durably before
+				// handing it to the Engine adapter, just like a peer fetch.
+				if raw := tr.QualityPair; len(raw) != 0 && verify(raw) == nil {
+					if err := journalStore.RememberQualityPair(ctx, journalCtx, uc, tr, raw); err != nil {
+						return nil, err
+					}
+					return journalStore.QualityPair(key)
+				}
+				raw, err := fetcher.Fetch(ctx, key, peer.QualityPairPeers(activePeers.Peers()), verify)
+				if err != nil {
+					return nil, err
+				}
+				if err := journalStore.RememberQualityPair(ctx, journalCtx, uc, tr, raw); err != nil {
+					return nil, err
+				}
+				return journalStore.QualityPair(key)
+			}
+			verifierContext.QualityLookup = qualityLookup
+			peer.RegisterProtocolHandler(network.ProtocolQualityPair, network.NewQualityPairServer(func(key network.QualityPairKey) bool {
+				return key.Network == shardConf.NetworkID && key.Partition == shardConf.PartitionID && key.Shard.Equal(shardConf.ShardID)
+			}, journalStore.QualityPair).Handler)
+			defer peer.RemoveProtocolHandler(network.ProtocolQualityPair)
+		}
 		if flags.Restore {
 			checkpoint, err := journalStore.RestoreCheckpoint()
 			if err != nil {
@@ -1959,7 +2038,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 						return &f
 					}, flags.observe.Logger())
 					restorer.Base = &archivewiring.CertifiedBase{Executor: executor.(*engineapi.Adapter),
-						Admit: func(ctx context.Context) error { return admitRestartedHead(ctx, q3Admit) }, Ordinary: intervals.Ordinary}
+						Admit: q3Admit.AdmitHead, Ordinary: intervals.Ordinary}
 				}
 				return restorer.Restore(ctx)
 			}
@@ -2081,7 +2160,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			}
 		}
 		node.SetJournalRecovery(coordinator, coordinator)
-		if openErr = node.SetJournalAdmission(configuredadmission.JournalFactory{Store: journalStore, Origin: origin, ExecutionConfigV2: executionID, Limits: limits, CatchUp: coordinator.AcquireForCertificate, OnStop: node.ReportJournalStop, Logger: flags.observe.Logger(), EpochAuthority: journalCtx.Observation.EpochAuthority, Freshness: freshness}); openErr != nil {
+		if openErr = node.SetJournalAdmission(configuredadmission.JournalFactory{Store: journalStore, Origin: origin, ExecutionConfigV2: executionID, Limits: limits, CatchUp: coordinator.AcquireForCertificate, OnStop: node.ReportJournalStop, Logger: flags.observe.Logger(), EpochAuthority: journalCtx.Observation.EpochAuthority, QualityVerifier: qualityVerifier, Freshness: freshness}); openErr != nil {
 			return fmt.Errorf("enabling journal certification admission: %w", openErr)
 		}
 		flags.observe.Logger().Info("execution journal verified", "candidates", len(journalImage.Candidates), "observations", len(journalImage.Observations), "bytes", journalImage.Bytes)

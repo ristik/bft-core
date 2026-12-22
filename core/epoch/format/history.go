@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 
 	"github.com/fxamacker/cbor/v2"
@@ -72,6 +73,9 @@ type Entry struct {
 	// preimage is the canonical candidate preimage the committed digest names (empty for a root-only entry). The next link's recovery
 	// exemption chains to it: a recovery replaces exactly this primary.
 	preimage []byte
+	// lastAssignment retains a reference to the latest assignment-bearing
+	// verified preimage, including across root-only epochs.
+	lastAssignment []byte
 	// utbEntry is the unsigned signed-trust-base entry of this epoch, derived once when the entry is minted on a chain of the final-handoff endorsement
 	// rule and nil on any other: what the old committee must have endorsed, and the predecessor of the next one.
 	utbEntry *types.RootTrustBaseV2
@@ -145,6 +149,10 @@ func (e Entry) Handoff() (handoffmodel.VerifiedHandoff, handoffstate.EpochGenesi
 // that retains the body for derivation (the root's candidate-bearing install) takes it from here, never from the caller.
 func (e Entry) BodyEncoding() []byte { return bytes.Clone(e.body) }
 
+// AssignmentPreimage returns the most recent authenticated assignment-bearing
+// candidate at this epoch. A nil value identifies the pinned genesis roster.
+func (e Entry) AssignmentPreimage() []byte { return bytes.Clone(e.lastAssignment) }
+
 // Claim is what an envelope asserts about an entry; the verifier derives the same value and compares every field.
 type Claim struct {
 	Epoch, Start     uint64
@@ -189,8 +197,21 @@ func (h *History) WithProtocol(cfg ProtocolConfig) (*History, error) {
 	if len(h.entries) != 1 {
 		return nil, fmt.Errorf("%w: the tuple is pinned at the genesis and the history holds activations", ErrConfig)
 	}
+	if h.protocol.GovernedGenesis() && cfg != h.protocol {
+		return nil, fmt.Errorf("%w: a governed genesis cannot change its pinned protocol", ErrConfig)
+	}
 	c := *h
 	c.protocol = cfg
+	if cfg.GovernedGenesis() {
+		if err := weightvalidation.RootTrustBase(h.entries[0].tb, weightvalidation.ModeWeighted); err != nil {
+			return nil, errors.Join(ErrHistory, err)
+		}
+		// The first entry is still genesis, not a synthetic activation. It
+		// has no successor body, commitment or install journal to validate.
+		c.entries = slices.Clone(h.entries)
+		c.entries[0].scheme = cfg.SigningScheme
+		c.tail = new(atomic.Bool)
+	}
 	return &c, nil
 }
 
@@ -203,7 +224,24 @@ func (h *History) UTBFinal() bool { return h.protocol.UTBFinal() }
 // NewHistory starts a history at the deployment's genesis trust base: epoch 1, self-signed by a unit committee. Its network is the
 // authority's, and the root-genesis identity is its hash including signatures. No later bootstrap anchor exists.
 func NewHistory(genesis *types.RootTrustBaseV1) (*History, error) {
-	if err := weightvalidation.RootTrustBase(genesis, weightvalidation.ModeUnit); err != nil {
+	return newHistory(genesis, ProtocolConfig{})
+}
+
+// NewHistoryWithProtocol admits a fresh weighted genesis only under its exact
+// independently pinned governed tuple; legacy histories retain unit genesis.
+func NewHistoryWithProtocol(genesis *types.RootTrustBaseV1, cfg ProtocolConfig) (*History, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return newHistory(genesis, cfg)
+}
+
+func newHistory(genesis *types.RootTrustBaseV1, cfg ProtocolConfig) (*History, error) {
+	mode := weightvalidation.ModeUnit
+	if cfg.GovernedGenesis() {
+		mode = weightvalidation.ModeWeighted
+	}
+	if err := weightvalidation.RootTrustBase(genesis, mode); err != nil {
 		return nil, errors.Join(ErrHistory, err)
 	}
 	if err := quorumweight.VerifyTrustBase(genesis, nil); err != nil {
@@ -219,6 +257,9 @@ func NewHistory(genesis *types.RootTrustBaseV1) (*History, error) {
 	h.protocol = Q3Config(h.network, h.genesis)
 	e := Entry{epoch: 1, start: genesis.EpochStart, version: 1, scheme: 1, bodyID: h.genesis, tb: owned}
 	h.entries = []Entry{e}
+	if cfg != (ProtocolConfig{}) {
+		return h.WithProtocol(cfg)
+	}
 	return h, nil
 }
 
@@ -277,6 +318,9 @@ func (h *History) Signing(epoch uint64) (votesig.Config, error) {
 	}
 	if e.config == nil {
 		genesis := e.epoch == h.entries[0].epoch
+		if genesis && h.protocol.GovernedGenesis() {
+			return h.protocol.Signing(), nil
+		}
 		return votesig.Config{Scheme: votesig.SchemeLegacy, Network: h.network, UTB: genesis && h.UTB(), UTBFinal: genesis && h.UTBFinal()}, nil
 	}
 	return e.config.Signing(), nil
@@ -290,6 +334,9 @@ func (h *History) LeaderPolicy(epoch uint64) (string, error) {
 		return "", err
 	}
 	if e.config == nil {
+		if e.epoch == h.entries[0].epoch && h.protocol.GovernedGenesis() {
+			return h.protocol.LeaderPolicy, nil
+		}
 		return LeaderPolicyLegacy, nil
 	}
 	return e.config.LeaderPolicy, nil
@@ -327,6 +374,11 @@ func (h *History) Ordinary(epoch, round uint64) error {
 // than the whole history per epoch. Any further extension of the same history (a second envelope verified against it, a verify racing an
 // adopt) copies into an array of its own, so no two extensions ever write the same slot.
 func (h *History) extend(e Entry) *History {
+	if !e.rootOnly && len(e.preimage) != 0 {
+		e.lastAssignment = e.preimage
+	} else if len(h.entries) != 0 {
+		e.lastAssignment = h.entries[len(h.entries)-1].lastAssignment
+	}
 	entries := h.entries
 	if len(entries) == cap(entries) || h.tail == nil || !h.tail.CompareAndSwap(false, true) {
 		entries = append(make([]Entry, 0, 2*len(h.entries)+1), h.entries...)

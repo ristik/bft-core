@@ -9,6 +9,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 // genesisQC is the QC of the genesis round as the software builds it (storage.NewGenesisBlock): the vote info of round 1, a commit info that
@@ -34,6 +35,8 @@ func TestQuorumCert_VerifyRoundOne(t *testing.T) {
 
 	require.NoError(t, genesisQC(t, []byte{1, 2, 3}).Verify(rootTrust, pin), "the local genesis QC, as a peer would send it")
 	require.NoError(t, local.Verify(rootTrust, pin))
+	governed := votesig.Config{Scheme: votesig.SchemeDomainBound, Network: 5, UTB: true, UTBFinal: true}
+	require.NoError(t, local.VerifyScheme(rootTrust, governed, pin))
 
 	for name, tc := range map[string]struct {
 		qc   func() *QuorumCert
@@ -59,6 +62,7 @@ func TestQuorumCert_VerifyRoundOne(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.ErrorIs(t, tc.qc().Verify(rootTrust, tc.pins...), ErrNotGenesisQC)
+			require.ErrorIs(t, tc.qc().VerifyScheme(rootTrust, governed, tc.pins...), ErrNotGenesisQC)
 		})
 	}
 

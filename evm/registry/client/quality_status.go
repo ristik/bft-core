@@ -1,0 +1,249 @@
+package vrclient
+
+import (
+	"context"
+	"fmt"
+	"math/big"
+
+	"github.com/ethereum/go-ethereum/common"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+)
+
+// QualityClock and QualityInterval use the certified progress and UC-time
+// axes of the governed registry. Thresholds are printed as decimal integers
+// because the Solidity threshold calculation is uint256.
+type QualityClock struct {
+	Progress uint64 `json:"progress"`
+	UCTime   uint64 `json:"ucTime"`
+}
+type QualityInterval struct {
+	Rounds    uint64 `json:"rounds"`
+	UCSeconds uint64 `json:"ucSeconds"`
+}
+type QualityStatusSeat struct {
+	ID         uint64 `json:"id"`
+	Generation uint64 `json:"generation"`
+	Weight     uint64 `json:"weight"`
+	RawWeight  uint64 `json:"rawWeight"`
+	Principal  string `json:"principal"`
+}
+type QualityAssessmentStatus struct {
+	Attempt          uint64       `json:"attempt"`
+	ResultID         common.Hash  `json:"resultId"`
+	EvaluatedAt      QualityClock `json:"evaluatedAt"`
+	Mode             string       `json:"mode"`
+	Outcome          uint64       `json:"outcome"`
+	Reason           uint64       `json:"reason"`
+	EvidenceDigest   common.Hash  `json:"evidenceDigest"`
+	Origin           common.Hash  `json:"origin"`
+	AssignmentID     common.Hash  `json:"assignmentId"`
+	AssignmentDigest common.Hash  `json:"assignmentDigest"`
+	RootEpoch        uint64       `json:"rootEpoch"`
+	ShardEpoch       uint64       `json:"shardEpoch"`
+	ObservationRound uint64       `json:"observationRound"`
+	AuthorizedRound  uint64       `json:"authorizedRound"`
+	EvaluatedSeats   uint64       `json:"evaluatedSeats"`
+	Samples          uint64       `json:"samples"`
+	CollectorWeight  uint64       `json:"collectorWeight"`
+	Historical       bool         `json:"historical"`
+	AgeProgress      uint64       `json:"ageProgress"`
+	AgeUCSeconds     uint64       `json:"ageUCSeconds"`
+}
+type QualityOverview struct {
+	Profile          uint64                   `json:"profile"`
+	Operational      bool                     `json:"operational"`
+	CaughtUp         bool                     `json:"caughtUp"`
+	Acknowledged     bool                     `json:"acknowledged"`
+	Health           uint64                   `json:"health"`
+	AssignmentID     common.Hash              `json:"assignmentId"`
+	AssignmentDigest common.Hash              `json:"assignmentDigest"`
+	RootEpoch        uint64                   `json:"rootEpoch"`
+	ShardEpoch       uint64                   `json:"shardEpoch"`
+	Seats            []QualityStatusSeat      `json:"seats"`
+	PolicyID         uint64                   `json:"policyId"`
+	PolicyDigest     common.Hash              `json:"policyDigest"`
+	Now              QualityClock             `json:"now"`
+	LastAck          QualityClock             `json:"lastAck"`
+	LastAttempt      QualityClock             `json:"lastAttempt"`
+	Regular          QualityInterval          `json:"regular"`
+	EmergencyMinimum QualityInterval          `json:"emergencyMinimum"`
+	DueProgress      string                   `json:"dueProgress"`
+	DueTime          string                   `json:"dueTime"`
+	LastAssessment   *QualityAssessmentStatus `json:"lastAssessment"`
+}
+
+// QualityOverview reads the bounded governed status views at the same
+// already-pinned block as the caller's other registry observations.
+func (c *Client) QualityOverview(ctx context.Context, profile uint8) (*QualityOverview, error) {
+	if profile != 1 && profile != 2 {
+		return nil, fmt.Errorf("invalid quality profile %d", profile)
+	}
+	status, err := c.qualityWords(ctx, "qualityStatus()", 21*32)
+	if err != nil {
+		return nil, err
+	}
+	if len(status) != 21*32 {
+		return nil, fmt.Errorf("qualityStatus: invalid length")
+	}
+	policy, err := c.qualityWords(ctx, "qualityPolicy()", 37*32)
+	if err != nil {
+		return nil, err
+	}
+	if len(policy) != 37*32 {
+		return nil, fmt.Errorf("qualityPolicy: invalid length")
+	}
+	domain := vrword.Keccak([]byte("unicity.vr.policy.v1"))
+	if vrword.Keccak(domain[:], policy) != vrword.At(status, 20) {
+		return nil, fmt.Errorf("quality policy digest mismatch")
+	}
+	p := qualityWordReader{raw: policy}
+	r := qualityWordReader{raw: status}
+	out := &QualityOverview{Profile: p.uint(3, 8), PolicyID: r.uint(19, 32), PolicyDigest: r.hash(20), Health: r.uint(0, 8), Operational: r.boolean(1), CaughtUp: r.boolean(2), Acknowledged: r.boolean(3), AssignmentDigest: r.hash(4), Now: r.clock(7), LastAck: r.clock(9), LastAttempt: r.clock(11), DueProgress: r.decimal(13), DueTime: r.decimal(14), Regular: r.interval(15), EmergencyMinimum: r.interval(17)}
+	if out.Profile != uint64(profile) || out.PolicyID != p.uint(0, 32) || out.Regular != p.interval(10) || out.EmergencyMinimum != p.interval(12) || r.err != nil || p.err != nil {
+		return nil, fmt.Errorf("quality status differs from the selected policy")
+	}
+	raw, err := c.qualityWords(ctx, "qualityAssignment()", (6+16*11)*32)
+	if err != nil {
+		return nil, err
+	}
+	if err = out.readAssignment(raw); err != nil {
+		return nil, err
+	}
+	raw, err = c.qualityWords(ctx, "lastAssessment()", 128*1024)
+	if err != nil {
+		return nil, err
+	}
+	out.LastAssessment, err = readQualityAssessment(raw)
+	if err != nil {
+		return nil, err
+	}
+	if a := out.LastAssessment; a != nil {
+		if a.EvaluatedAt.Progress > out.Now.Progress || a.EvaluatedAt.UCTime > out.Now.UCTime {
+			return nil, fmt.Errorf("lastAssessment: evaluation is ahead of the certified clock")
+		}
+		a.Historical = a.RootEpoch != out.RootEpoch || a.ShardEpoch != out.ShardEpoch || a.AssignmentID != out.AssignmentID || a.AssignmentDigest != out.AssignmentDigest
+		a.AgeProgress = out.Now.Progress - a.EvaluatedAt.Progress
+		a.AgeUCSeconds = out.Now.UCTime - a.EvaluatedAt.UCTime
+	}
+	return out, nil
+}
+
+func (c *Client) qualityWords(ctx context.Context, signature string, maxBytes int) ([]byte, error) {
+	selector := vrword.Keccak([]byte(signature))
+	raw, err := c.CallRaw(ctx, c.Registry, selector[:4])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", signature, err)
+	}
+	if len(raw) == 0 || len(raw) > maxBytes || len(raw)%32 != 0 {
+		return nil, fmt.Errorf("%s: invalid response length %d", signature, len(raw))
+	}
+	return raw, nil
+}
+
+func (o *QualityOverview) readAssignment(raw []byte) error {
+	if len(raw) < 6*32 {
+		return fmt.Errorf("qualityAssignment: truncated header")
+	}
+	r := qualityWordReader{raw: raw}
+	n := r.uint(5, 64)
+	if r.uint(4, 64) != 5*32 || n > 16 || len(raw) != (6+int(n)*11)*32 || r.hash(3) != o.AssignmentDigest || r.err != nil {
+		return fmt.Errorf("qualityAssignment: inconsistent assignment")
+	}
+	o.AssignmentID, o.RootEpoch, o.ShardEpoch = r.hash(0), r.uint(1, 64), r.uint(2, 64)
+	o.Seats = make([]QualityStatusSeat, 0, n)
+	var previous uint64
+	for i := 0; i < int(n); i++ {
+		pos := 6 + 11*i
+		seat := QualityStatusSeat{ID: r.uint(pos, 64), Generation: r.uint(pos+1, 64), Weight: r.uint(pos+2, 64), RawWeight: r.uint(pos+3, 64), Principal: r.decimal(pos + 10)}
+		if seat.ID <= previous || seat.Weight == 0 || seat.RawWeight < seat.Weight {
+			return fmt.Errorf("qualityAssignment: invalid seat %d", i)
+		}
+		previous = seat.ID
+		o.Seats = append(o.Seats, seat)
+	}
+	return r.err
+}
+
+// lastAssessment is a five-result ABI tuple containing several dynamic
+// values. Read the bounded assessment and evidence headers, including the
+// evaluated assignment scope and coverage. Validate the dynamic extents
+// before reading their fields; the queue and per-seat rows are not copied.
+func readQualityAssessment(raw []byte) (*QualityAssessmentStatus, error) {
+	if len(raw) < 5*32 {
+		return nil, fmt.Errorf("lastAssessment: truncated header")
+	}
+	r := qualityWordReader{raw: raw}
+	exists := r.boolean(0)
+	if r.err != nil {
+		return nil, r.err
+	}
+	if !exists {
+		return nil, nil
+	}
+	start, next := r.uint(1, 64), r.uint(2, 64)
+	seatsStart, queueStart := r.uint(3, 64), r.uint(4, 64)
+	if r.err != nil || start != 5*32 || next < start+21*32 || next > uint64(len(raw)) || next%32 != 0 ||
+		seatsStart < next || seatsStart-next < 14*32 || seatsStart%32 != 0 || queueStart < seatsStart || queueStart-seatsStart < 32 || queueStart%32 != 0 || queueStart > uint64(len(raw)) {
+		return nil, fmt.Errorf("lastAssessment: invalid assessment offset")
+	}
+	a := qualityWordReader{raw: raw[start:next]}
+	departures := a.uint(20, 64)
+	if a.uint(19, 64) != 20*32 || departures > 16 || uint64(len(a.raw)) != (21+departures)*32 {
+		return nil, fmt.Errorf("lastAssessment: invalid departures length")
+	}
+	modes := []string{"Hold", "Routine", "EmergencyRepair"}
+	mode := a.uint(9, 8)
+	if mode >= uint64(len(modes)) {
+		return nil, fmt.Errorf("lastAssessment: unknown mode")
+	}
+	e := qualityWordReader{raw: raw[next:seatsStart]}
+	n := e.uint(9, 8)
+	if n < 4 || n > 16 || departures != n || e.uint(12, 64) != 13*32 || e.uint(13, 64) != n || uint64(len(e.raw)) != (14+10*n)*32 {
+		return nil, fmt.Errorf("lastAssessment: invalid quality evidence rows")
+	}
+	seats := qualityWordReader{raw: raw[seatsStart:queueStart]}
+	if seats.uint(0, 64) != n || uint64(len(seats.raw)) != (1+11*n)*32 || seats.err != nil {
+		return nil, fmt.Errorf("lastAssessment: invalid evaluated seats extent")
+	}
+	result := &QualityAssessmentStatus{Attempt: a.uint(0, 64), ResultID: a.hash(1), AssignmentID: a.hash(2), EvaluatedAt: a.clock(3), Mode: modes[mode], Outcome: a.uint(10, 8), Reason: a.uint(11, 8), EvidenceDigest: a.hash(7),
+		Origin: e.hash(0), AuthorizedRound: e.uint(3, 64), RootEpoch: e.uint(5, 64), ShardEpoch: e.uint(6, 64), ObservationRound: e.uint(7, 64), AssignmentDigest: e.hash(8), EvaluatedSeats: n, Samples: e.uint(10, 16), CollectorWeight: e.uint(11, 64)}
+	if a.err != nil || e.err != nil || result.RootEpoch == 0 {
+		return nil, fmt.Errorf("lastAssessment: malformed evaluation or evidence header")
+	}
+	domain, offset := vrword.Keccak([]byte("unicity.vr.evidence.v1")), vrword.U64(64)
+	if vrword.Keccak(domain[:], offset[:], e.raw) != vrword.Word(result.EvidenceDigest) {
+		return nil, fmt.Errorf("lastAssessment: evidence digest mismatch")
+	}
+	return result, nil
+}
+
+type qualityWordReader struct {
+	raw []byte
+	err error
+}
+
+func (r *qualityWordReader) uint(i, bits int) uint64 {
+	value, err := vrword.WordUint(vrword.At(r.raw, i), bits)
+	if err != nil {
+		r.err = err
+	}
+	return value
+}
+func (r *qualityWordReader) boolean(i int) bool {
+	value, err := vrword.WordBool(vrword.At(r.raw, i))
+	if err != nil {
+		r.err = err
+	}
+	return value
+}
+func (r *qualityWordReader) hash(i int) common.Hash { return common.Hash(vrword.At(r.raw, i)) }
+func (r *qualityWordReader) decimal(i int) string {
+	w := vrword.At(r.raw, i)
+	return new(big.Int).SetBytes(w[:]).String()
+}
+func (r *qualityWordReader) clock(i int) QualityClock {
+	return QualityClock{Progress: r.uint(i, 64), UCTime: r.uint(i+1, 64)}
+}
+func (r *qualityWordReader) interval(i int) QualityInterval {
+	return QualityInterval{Rounds: r.uint(i, 64), UCSeconds: r.uint(i+1, 64)}
+}

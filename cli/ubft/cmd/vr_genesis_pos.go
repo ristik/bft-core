@@ -143,6 +143,9 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 	set(V(17), packed([3]uint64{0, 4, 1}, [3]uint64{4, 8, in.Pos.CadenceRounds}, [3]uint64{12, 8, in.Pos.CadenceSeconds}))
 	// Both the VR mirror and the ordinary policy start at progress 0, UC time from B1.
 	set(V(27), packed([3]uint64{8, 8, in.Pos.GenesisUCTime}))
+	if in.QualityProfile != 0 {
+		set(V(29), packed([3]uint64{0, 8, in.Pos.EmergencyRounds}, [3]uint64{8, 8, in.Pos.EmergencySeconds}))
+	}
 	gasBounds := vrPosGasBounds
 	if d.ElectionPublication != "" {
 		gasBounds[0] = 7_000_000
@@ -167,6 +170,44 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 	_ = moduleCode
 	_ = identities
 	return nil
+}
+
+// vrGenesisBonds uses the full committed principal in governed genesis,
+// including any collateral above the clipped raw units. Legacy plans have
+// the existing raw-weight-times-unit bond.
+func vrGenesisBonds(in vrGenesisInput) ([]*big.Int, []uint64, error) {
+	unit, ok := new(big.Int).SetString(in.Pos.BondUnit, 10)
+	if !ok || unit.Sign() <= 0 {
+		return nil, nil, ErrVRGenesis
+	}
+	bonds := make([]*big.Int, len(in.Identities))
+	votes := make([]uint64, len(in.Identities))
+	if in.QualityProfile != 0 {
+		text := make([]string, len(in.Identities))
+		for i, id := range in.Identities {
+			text[i] = id.Principal
+		}
+		var err error
+		bonds, err = parseGenesisPrincipals(text)
+		if err != nil {
+			return nil, nil, err
+		}
+		raw, q, err := assignment.QualityGenesisVotes(bonds, unit)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i, id := range in.Identities {
+			if id.RawWeight != raw[i] {
+				return nil, nil, ErrVRGenesis
+			}
+		}
+		return bonds, q, nil
+	}
+	for i, id := range in.Identities {
+		bonds[i] = new(big.Int).Mul(new(big.Int).SetUint64(id.RawWeight), unit)
+		votes[i] = id.RawWeight
+	}
+	return bonds, votes, nil
 }
 
 // vrCheckPosStack binds the P85 stack to the plan: every account allocated with the code hash the report names, custody holding exactly the
@@ -219,10 +260,13 @@ func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []assignm
 			custody = a
 		}
 	}
-	bondUnit, _ := new(big.Int).SetString(in.Pos.BondUnit, 10)
+	bonds, _, err := vrGenesisBonds(in)
+	if err != nil {
+		return err
+	}
 	total := new(big.Int)
-	for _, p := range in.Identities {
-		total.Add(total, new(big.Int).Mul(new(big.Int).SetUint64(p.RawWeight), bondUnit))
+	for _, bond := range bonds {
+		total.Add(total, bond)
 	}
 	balance := func(a common.Address) *big.Int {
 		w, _ := bigWord(cmpOr(alloc[a].Balance, "0x0"))
@@ -532,6 +576,10 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 	expoIDs := make([]vrword.Word, 0, n)
 	expoDigest, keyDigest := vrCustodyExpoDigestDom, vrCustodyKeyDigestDom
 	nsB := vrschema.LiabilityNS
+	bonds, votes, err := vrGenesisBonds(in)
+	if err != nil {
+		return nil, err
+	}
 	for i, id := range in.Identities {
 		sid := uint64(i + 1)
 		owner, err1 := vrAddress("owner", id.Owner)
@@ -542,7 +590,7 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 			return nil, err
 		}
 		rootHash, evmHash := vrschema.Keccak(rootKey), vrschema.Keccak(evmKey)
-		bond := new(big.Int).Mul(new(big.Int).SetUint64(id.RawWeight), bondUnit)
+		bond := bonds[i]
 		if bond.BitLen() > 128 {
 			return nil, fmt.Errorf("%w: identity %d's genesis bond %s does not fit a custody lot (uint128): bond unit %s x raw weight %d", ErrVRGenesis, sid, bond, bondUnit, id.RawWeight)
 		}
@@ -583,11 +631,11 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 			e.set(vrschema.SlotAdd(binding, 5), A(payee))
 			e.set(vrschema.MapSlot(U(1), vrschema.MapSlot(U(sid), U(43))), U(sid))
 			row := vrschema.SlotAdd(vrschema.BytesDataSlot(vrschema.MapSlot(asg, U(44))), uint64(i))
-			e.set(row, packed([3]uint64{0, 8, sid}, [3]uint64{8, 8, sid}, [3]uint64{16, 8, id.RawWeight}, [3]uint64{24, 8, id.RawWeight}))
+			e.set(row, packed([3]uint64{0, 8, sid}, [3]uint64{8, 8, sid}, [3]uint64{16, 8, votes[i]}, [3]uint64{24, 8, id.RawWeight}))
 		} else {
 			ex := vrschema.MapSlot(eid, U(33))
 			e.set(ex, asg)
-			e.set(vrschema.SlotAdd(ex, 1), packed([3]uint64{0, 8, sid}, [3]uint64{8, 8, 1}, [3]uint64{16, 8, id.RawWeight}, [3]uint64{24, 8, id.RawWeight}))
+			e.set(vrschema.SlotAdd(ex, 1), packed([3]uint64{0, 8, sid}, [3]uint64{8, 8, 1}, [3]uint64{16, 8, votes[i]}, [3]uint64{24, 8, id.RawWeight}))
 			e.set(vrschema.SlotAdd(ex, 2), rootHash)
 			e.set(vrschema.SlotAdd(ex, 3), evmHash)
 			w4 := vrword.Word{}
@@ -611,7 +659,7 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 		if !compact {
 			e.set(vrschema.MapSlot(eid, U(40)), member)
 		}
-		expoDigest = vrschema.Keccak(wb(expoDigest), wb(eid), wb(U(sid)), wb(U(id.RawWeight)), wb(U(id.RawWeight)), wb(A(payee)), wb(member))
+		expoDigest = vrschema.Keccak(wb(expoDigest), wb(eid), wb(U(sid)), wb(U(votes[i])), wb(U(id.RawWeight)), wb(A(payee)), wb(member))
 		keyDigest = vrschema.Keccak(wb(keyDigest), wb(U(sid)), wb(rootHash), wb(evmHash))
 		_ = owner
 	}

@@ -134,6 +134,11 @@ func deriveUTBManifest(trustBasePath, outDir string, components map[string]strin
 	if archivedUTB(uint64(tb.NetworkID), genesis) != (cfg.VoteCodec == votesig.EnvelopeUTB) {
 		return nil, errors.New("the committing-vote protocol is reserved for its two archived UTB manifests")
 	}
+	if cfg.GovernedGenesis() {
+		if _, err := q3format.NewHistoryWithProtocol(tb, cfg); err != nil {
+			return nil, fmt.Errorf("validating governed genesis: %w", err)
+		}
+	}
 	cfgID, plainID := cfg.Identity(), plain.Identity()
 
 	m := &utbManifest{Schema: utbManifestSchema, Components: components}
@@ -198,7 +203,7 @@ func checkUTBManifest(manifestPath string) error {
 		}
 		return filepath.Join(filepath.Dir(manifestPath), p)
 	}
-	tuple := manifestTuple(m.Derived.ProtocolRevision == q3format.ConfigRevisionDerived)
+	tuple := manifestTuple(m.Derived.ProtocolRevision == q3format.ConfigRevisionDerived, m.Derived.QuorumProfile == q3format.QuorumProfileGovernedGenesis)
 	if m.Derived.VoteCodec == votesig.EnvelopeUTB {
 		tuple = q3format.Q3ConfigUTB // derive checks the two archive identities before writing
 	}
@@ -234,7 +239,10 @@ func checkUTBManifest(manifestPath string) error {
 }
 
 // Fresh deployments always endorse after finality, including revision 4.
-func manifestTuple(derived bool) func(uint64, [32]byte) q3format.ProtocolConfig {
+func manifestTuple(derived, governed bool) func(uint64, [32]byte) q3format.ProtocolConfig {
+	if governed {
+		return q3format.Q3ConfigGovernedGenesis
+	}
 	if derived {
 		return q3format.Q3ConfigCheckpointConsent
 	}
@@ -243,7 +251,7 @@ func manifestTuple(derived bool) func(uint64, [32]byte) q3format.ProtocolConfig 
 
 func trustBaseUTBManifestCmd() *cobra.Command {
 	var tbPath, outDir, check string
-	var relative, derived bool
+	var relative, derived, governed bool
 	var components []string
 	cmd := &cobra.Command{Use: "utb-manifest", Short: "Generate (or --check) the manifest and genesis artifacts of a fresh UTB deployment from its genesis trust base",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -268,7 +276,7 @@ func trustBaseUTBManifestCmd() *cobra.Command {
 				}
 				comp[name] = value
 			}
-			m, err := deriveUTBManifest(tbPath, outDir, comp, relative, manifestTuple(derived))
+			m, err := deriveUTBManifest(tbPath, outDir, comp, relative, manifestTuple(derived, governed))
 			if err != nil {
 				return err
 			}
@@ -294,6 +302,8 @@ func trustBaseUTBManifestCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&relative, "relative-paths", false, "name the trust base and the genesis entry relative to the manifest (a self-contained evidence pack)")
 	cmd.Flags().Bool("final-handoff-endorsement", true, "endorse after finality (mandatory, vote codec 4). Pin protocolConfigId with --utb-protocol-config-id on nodes and --lineage-protocol-config-id on signing authorities")
 	cmd.Flags().BoolVar(&derived, "successor-derivation", false, "the deployment runs protocol revision 4 (#1511): it includes --final-handoff-endorsement, and every validator derives what the next epoch is installed with before the handoff is committed. The nodes take the protocolConfigId the same way")
+	cmd.Flags().BoolVar(&governed, "governed-genesis", false, "fresh governed deployment: weighted, domain-bound signing and reputation v2 from genesis, including revision-4 successor rules")
+	cmd.MarkFlagsMutuallyExclusive("governed-genesis", "successor-derivation")
 	cmd.Flags().StringVar(&check, "check", "", "recompute and compare a manifest instead of generating one")
 	return cmd
 }

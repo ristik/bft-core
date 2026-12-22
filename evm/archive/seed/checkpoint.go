@@ -14,6 +14,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/archive"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
 
 const (
@@ -153,6 +154,11 @@ func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, 
 	if header.Number == nil || !header.Number.IsUint64() || header.Number.Uint64() != m.ExecutionCheckpoint.Height ||
 		!bytes.Equal(header.Hash().Bytes(), v.UC.InputRecord.BlockHash) || !bytes.Equal(header.Root.Bytes(), v.UC.InputRecord.Hash) {
 		return nil, nil, refuse("the checkpoint header does not match the certified block and manifest height")
+	}
+	if raw := evidence.ResultingQualityPair; len(raw) != 0 {
+		if _, err := certification.CheckQualityPair(v.UC, v.TR, raw); err == nil {
+			v.TR.QualityPair = bytes.Clone(raw)
+		}
 	}
 	pin, err := ResolveRestorePin(v, genesis, protocol, checkpointActivations(v), pins.ShardConf)
 	if err != nil {

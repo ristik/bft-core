@@ -64,13 +64,26 @@ func bindingsOf(ids []assignment.Identity) []epochtrust.Binding {
 	return out
 }
 
-// checkGenesisIdentities verifies the records against the genesis trust base and the coupled shard's genesis validators exactly as every
-// later candidate's records are verified (evmassign.ValidateIdentities and ValidateCoupling): one record per root member and per EVM
-// validator, keys and weights equal, bound one to one.
+// checkGenesisIdentities verifies the genesis records against the pinned
+// trust base and shard configuration, including the immutable genesis
+// principal commitment for a governed network.
 func checkGenesisIdentities(ids []assignment.Identity, tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) error {
 	root, bindings := genesisCommittee(tb), bindingsOf(ids)
 	if err := epochtrust.ValidateCoupling(root, conf, bindings); err != nil {
 		return errors.Join(ErrGenesisIdentities, err)
+	}
+	profile, err := assignment.QualityProfile(conf)
+	if err != nil {
+		return errors.Join(ErrGenesisIdentities, err)
+	}
+	if profile != 0 {
+		if err := assignment.ValidateIdentityProjection(ids, root, conf, bindings); err != nil {
+			return errors.Join(ErrGenesisIdentities, err)
+		}
+		if err := assignment.ValidateQualityGenesisWeights(conf, ids); err != nil {
+			return errors.Join(ErrGenesisIdentities, err)
+		}
+		return nil
 	}
 	if err := assignment.ValidateIdentities(ids, root, conf, bindings); err != nil {
 		return errors.Join(ErrGenesisIdentities, err)

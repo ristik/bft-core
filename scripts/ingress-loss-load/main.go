@@ -127,6 +127,8 @@ func run(ctx context.Context, confPath, keyPath, addresses, ready, start, stop s
 				cr = &response.Response
 			case *certification.CertificationResponseV3:
 				cr = &response.Response
+			case *certification.CertificationResponseV4:
+				cr = response.Legacy()
 			}
 			if cr == nil || cr.Partition != conf.PartitionID || !cr.Shard.Equal(conf.ShardID) || cr.UC.InputRecord == nil || cr.UC.UnicitySeal == nil {
 				continue

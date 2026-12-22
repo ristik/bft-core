@@ -81,6 +81,35 @@ class CheckpointContainer(unittest.TestCase):
                 run.assert_called_once_with('handoff-ubft', 'validator', 'status', '--custody', '0x' + 'ab'*20,
                                             '--json', '--sample', 0, output=True, check=False, timeout=25)
 
+    def test_governed_generation_status_reports_release_digests_and_pair_health(self):
+        with tempfile.TemporaryDirectory() as d:
+            release = Path(d)
+            manifest = {'generation':'tn-private', 'utb': {'protocol_revision':4,
+                'protocol_config_id':'0x'+'ab'*32, 'genesis_id':'0x'+'ef'*32,
+                'quorum_profile':utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]},
+                'genesis_hash':'0x'+'cd'*32, 'config_sha256':{'full-shard-conf.json':'0'*64},
+                'artifacts':{'sources':{'bft':'source-sha'}}}
+            raw = json.dumps(manifest).encode()
+            (release/'manifest.json').write_bytes(raw)
+            (release/'full-shard-conf.json').write_text(json.dumps({'partitionParams':{'validator_quality_profile':'1'}}))
+            (release/'deployment.json').write_text(json.dumps({'registryCodeHash':'0x'+'11'*32}))
+            with patch.object(validator, 'RELEASE', release):
+                status = validator.governed_generation_status()
+            self.assertEqual(status['manifestSha256'], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(status['profile'], 1)
+            self.assertEqual(status['sources'], {'bft':'source-sha'})
+            self.assertEqual(status['contractCodeHashes']['registryCodeHash'], '0x'+'11'*32)
+            with patch.object(validator, 'root_status', return_value={'activeEpoch':1}), patch.object(validator.urllib.request, 'urlopen') as fetch:
+                fetch.return_value.__enter__.side_effect = [io.BytesIO(b'{"roundNumber":"10","epochNumber":"1"}'),
+                    io.BytesIO(json.dumps({'lastUCRound':5, 'lastUCRootRound':9,
+                        'qualityPair':{'rootRound':9,'status':'available','lookups':3,'failures':1}}).encode())]
+                report = {}
+                validator.append_governed_observations(report, status)
+            self.assertEqual(report['shardProgress']['lastUCRootRound'], 9)
+            self.assertEqual(report['qualityPair']['status'], 'available')
+            self.assertEqual(report['rootProgress']['activeEpoch'], 1)
+            self.assertEqual(report['rootCommitted'], {'round':10,'epoch':1})
+
     def test_checkpoint_seed_commands_and_resume_use_the_locked_protocol(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)

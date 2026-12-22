@@ -48,13 +48,14 @@ type ctxIdentity struct {
 	authEpoch  uint64
 	authReady  bool
 	confFn     bool
+	qualityFn  bool
 }
 
 func identityOf(c Context) (ctxIdentity, bool) {
 	id := ctxIdentity{
 		network: c.Observation.NetworkID, partition: c.Observation.PartitionID, shard: string(c.Observation.ShardID.Bytes()),
 		conf: string(c.Observation.ShardConfHash), rootEpoch: c.Observation.RootEpoch, execConfig: c.ExecutionConfigV2,
-		trust: c.Observation.TrustBases, confFn: c.Observation.ConfForEpoch != nil,
+		trust: c.Observation.TrustBases, confFn: c.Observation.ConfForEpoch != nil, qualityFn: c.Observation.QualityVerifier != nil,
 	}
 	id.origin = c.Origin.BlockHash()
 	if c.Observation.EpochAuthority != nil {
@@ -288,8 +289,17 @@ func cloneValue(v reflect.Value) reflect.Value {
 		if v.IsNil() {
 			return v
 		}
-		if v.Type() == typeUC || v.Type() == typeTR {
+		if v.Type() == typeUC {
 			return v
+		}
+		if v.Type() == typeTR {
+			tr := v.Interface().(*certification.TechnicalRecord)
+			if len(tr.QualityPair) == 0 {
+				return v
+			}
+			owned := *tr
+			owned.QualityPair = bytes.Clone(tr.QualityPair)
+			return reflect.ValueOf(&owned)
 		}
 		out := reflect.New(v.Type().Elem())
 		out.Elem().Set(cloneValue(v.Elem()))

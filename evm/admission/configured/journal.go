@@ -31,6 +31,7 @@ type JournalFactory struct {
 	OnStop            func(error)
 	Logger            *slog.Logger
 	EpochAuthority    observation.RootEpochAuthority
+	QualityVerifier   certification.QualityVerifier
 	// Freshness, when set, is started with the admission: it runs the automatic root-quorum
 	// bootstrap acquisition and learns of ordinary progress the admission authenticates (#350).
 	Freshness *Freshness
@@ -83,6 +84,7 @@ func (f JournalFactory) Start(ctx context.Context, id shardnode.AdmissionIdentit
 	}
 	c.ExecutionConfigV2 = f.ExecutionConfigV2
 	c.Observation.EpochAuthority = f.EpochAuthority
+	c.Observation.QualityVerifier = f.QualityVerifier
 	c.Record.EpochAuthority = f.EpochAuthority
 	if _, err = f.Store.LoadJournal(ctx, c, f.Limits); err != nil {
 		return nil, fmt.Errorf("loading execution journal: %w", err)

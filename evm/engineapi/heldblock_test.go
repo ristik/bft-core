@@ -76,7 +76,7 @@ func TestCheckHeldBlockReadsTheCompanionTheClientRetains(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &args))
 			require.Equal(t, []string{"0x" + hexString(block.Hash)}, args, "the lookup names the skipped block's exact hash")
 			lookups.Add(1)
-			return map[string]any{"status": status, "companion": map[string]any{"rootInput": "0x" + hexString(rootInput), "pairBinding": "0x" + hexString(binding), "witnesses": ws, "provenance": "build"}}, nil
+			return map[string]any{"status": status, "companion": map[string]any{"b1Update": "0x", "records": "0x", "rootInput": "0x" + hexString(rootInput), "pairBinding": "0x" + hexString(binding), "witnesses": ws, "provenance": "build"}}, nil
 		})
 	}
 	check := func() error {

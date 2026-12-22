@@ -41,6 +41,7 @@ var (
 	ErrCompanionWitnesses = errors.New("engineapi: seal companion witnesses are not the required [certificate, technical record] pair")
 	// ErrCompanionBinding means the leader's published rootInput is not the bytes this node derives.
 	ErrCompanionBinding = errors.New("engineapi: seal companion rootInput does not match the canonical derivation")
+	ErrQualityBinding   = errors.New("engineapi: quality evidence differs from the certified pair")
 	// ErrCompanionCommitment means the block header does not commit to the derived input.
 	ErrCompanionCommitment = errors.New("engineapi: block extraData does not match the derived commitment")
 	// ErrCompanionUnauthenticated is retained for callers of the former v1 adapter.
@@ -100,6 +101,9 @@ type buildContext struct {
 	// witnesses — the certificate the block binds and the record it commits to.
 	certificate     *types.UnicityCertificate
 	technicalRecord *certification.TechnicalRecord
+	// Exact authenticated job bytes, retained only for governed builds.
+	qualityJob  []byte
+	pairBinding data
 }
 
 // FeeCollectorResolver authenticates the collector for a child of the certified parent.
@@ -127,14 +131,16 @@ type Config struct {
 // Round and the certified parent come from RoundParams on every call.
 type VerifierContext struct {
 	// B1 is configured only by inactive acceptance fixtures until PR4.
-	B1             *b1paired.Config
-	NetworkID      types.NetworkID
-	PartitionID    types.PartitionID
-	ShardID        types.ShardID
-	ShardConfHash  []byte
-	RootEpoch      uint64
-	TrustBases     observation.TrustBases
-	EpochAuthority observation.RootEpochAuthority
+	B1              *b1paired.Config
+	NetworkID       types.NetworkID
+	PartitionID     types.PartitionID
+	ShardID         types.ShardID
+	ShardConfHash   []byte
+	RootEpoch       uint64
+	TrustBases      observation.TrustBases
+	EpochAuthority  observation.RootEpochAuthority
+	QualityVerifier certification.QualityVerifier
+	QualityLookup   func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) ([]byte, error)
 	// Transition is the canonical acknowledgement derived from an installed
 	// profile-2 anchor and delivered through the authenticated local link.
 	Transition   []byte
@@ -606,6 +612,9 @@ func (a *Adapter) deriveV2(ctx context.Context, p shardnode.RoundParams, uc *typ
 		var ready bool
 		rootEpoch, ready = a.verifier.EpochAuthority.CurrentRootEpoch()
 		if !ready {
+			if a.verifier.QualityVerifier != nil {
+				return rootinput.ResultV2{}, qualityUnavailable{observation.ErrV2Context}
+			}
 			return rootinput.ResultV2{}, observation.ErrV2Context
 		}
 	} else {
@@ -630,6 +639,9 @@ func (a *Adapter) deriveV2(ctx context.Context, p shardnode.RoundParams, uc *typ
 	if a.verifier.EpochAuthority == nil {
 		observationContext.RootEpoch = rootEpoch
 	}
+	if a.verifier.QualityVerifier != nil && observationContext.TrustBases != nil {
+		observationContext.TrustBases = qualityTrustBases{observationContext.TrustBases}
+	}
 	historical, _ := ctx.Value(historicalReplayKey{}).(bool)
 	var o rootinput.VerifiedObservationV2
 	var err error
@@ -639,7 +651,19 @@ func (a *Adapter) deriveV2(ctx context.Context, p shardnode.RoundParams, uc *typ
 		o, err = rootinput.AuthenticateObservationV2(ctx, observationContext, uc, tr)
 	}
 	if err != nil {
+		if a.verifier.QualityVerifier != nil && errors.Is(err, rootinput.ErrConfEpochUnknown) {
+			return rootinput.ResultV2{}, qualityUnavailable{err}
+		}
 		return rootinput.ResultV2{}, err
+	}
+	// Native authentication above does not take a quality preimage from the
+	// caller. The journal (or a fetched and journaled repair) is the source
+	// of the certified bytes for both builds and imports, even on NotDue.
+	if a.verifier.QualityVerifier != nil {
+		o, err = a.certifiedQuality(ctx, o, tr.QualityPair)
+		if err != nil {
+			return rootinput.ResultV2{}, err
+		}
 	}
 	if !historical && p.Activation.Epoch != 0 {
 		authority, ok := a.verifier.EpochAuthority.(interface {
@@ -726,8 +750,13 @@ func (a *Adapter) PrepareBuild(ctx context.Context, p shardnode.RoundParams) (fu
 	}
 	derived, err := a.deriveV2(ctx, p, p.AuthorizingCertificate, p.AuthorizingTechnicalRecord)
 	if err != nil {
+		var unavailable qualityUnavailable
+		if errors.As(err, &unavailable) {
+			return nil, fmt.Errorf("%w: %w", shardnode.ErrBuildUnavailable, err)
+		}
 		return nil, fmt.Errorf("engineapi: deriving root input for round %d: %w", p.Round, err)
 	}
+
 	collector, err := a.collectorFor(ctx, p.Parent)
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolving parent fee state: %w", shardnode.ErrBuildUnavailable, err)
@@ -777,6 +806,20 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 	if buildInput.Pair, err = a.pairBuildBinding(ctx, derived, parentHeader, attrs); err != nil {
 		return "", fmt.Errorf("engineapi: pair binding for the build: %w", err)
 	}
+	var job []byte
+	if a.verifier.QualityVerifier != nil {
+		if len(buildInput.QualityPair) == 0 {
+			return "", fmt.Errorf("%w: missing authenticated quality pair", shardnode.ErrBuildUnavailable)
+		}
+		witnesses, err := encodeSealCompanionWitnesses(derived.Observation.Certificate(), derived.Observation.TechnicalRecord())
+		if err != nil {
+			return "", err
+		}
+		job, err = json.Marshal([]any{state, sealAttrs, buildInput, witnesses})
+		if err != nil {
+			return "", err
+		}
+	}
 	resp, err := a.engine.ForkchoiceUpdatedWithSealV1(ctx, state, &sealAttrs, buildInput)
 	if err != nil {
 		return "", fmt.Errorf("engineapi: forkchoiceUpdatedWithSealV1 (build): %w", err)
@@ -795,6 +838,16 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 
 	id := shardnode.BuildID(hex.EncodeToString(*resp.PayloadID))
 	a.mu.Lock()
+	if previous, exists := a.pending[id]; exists {
+		if job != nil && !bytes.Equal(previous.qualityJob, job) {
+			a.mu.Unlock()
+			return "", fmt.Errorf("%w: %w: engine reused a payload ID for different authenticated input", shardnode.ErrBuildUnavailable, ErrQualityBinding)
+		}
+		if job == nil && (!bytes.Equal(previous.b1Input, derived.Encoded) || !bytes.Equal(previous.technicalRecord.QualityPair, buildInput.QualityPair)) {
+			a.mu.Unlock()
+			return "", ErrCompanionBinding
+		}
+	}
 	a.pending[id] = buildContext{
 		payloadID: *resp.PayloadID,
 		collector: collector,
@@ -802,6 +855,8 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 		parent:          p.Parent,
 		certificate:     derived.Observation.Certificate(),
 		technicalRecord: derived.Observation.TechnicalRecord(),
+		qualityJob:      job,
+		pairBinding:     bytes.Clone(buildInput.Pair),
 	}
 	a.mu.Unlock()
 	return id, nil
@@ -812,7 +867,11 @@ func sealBuildInput(derived rootinput.ResultV2) SealBuildInput {
 	for i, transition := range derived.Input.Transitions {
 		transitions[i] = data(bytes.Clone(transition))
 	}
-	return SealBuildInput{RootInput: data(bytes.Clone(derived.Encoded)), Transitions: transitions, B1Update: data(bytes.Clone(derived.B1Update)), RootRecords: data(bytes.Clone(derived.RecordsImport))}
+	var qualityPair []byte
+	if derived.Observation.Valid() {
+		qualityPair = derived.Observation.TechnicalRecord().QualityPair
+	}
+	return SealBuildInput{RootInput: data(bytes.Clone(derived.Encoded)), Transitions: transitions, B1Update: data(bytes.Clone(derived.B1Update)), RootRecords: data(bytes.Clone(derived.RecordsImport)), QualityPair: data(qualityPair)}
 }
 
 // Seal retrieves the built payload. An empty user transaction list still
@@ -838,8 +897,29 @@ func (a *Adapter) Seal(ctx context.Context, id shardnode.BuildID) (shardnode.Blo
 		return shardnode.Block{}, fmt.Errorf("%w: built payload has wrong VR fee collector", ErrCompanionBinding)
 	}
 
-	if len(bc.b1Update) > 0 && (uint64(resp.ExecutionPayload.GasLimit) != a.verifier.B1.Profile.MaxGas || !bytes.Equal(resp.SealCompanion.B1Update, bc.b1Update) || !bytes.Equal(resp.SealCompanion.RootRecords, bc.b1Records) || !bytes.Equal(resp.SealCompanion.RootInput, bc.b1Input) || !bytes.Equal(resp.ExecutionPayload.ExtraData, bc.b1Commitment[:])) {
+	if len(bc.b1Update) > 0 && uint64(resp.ExecutionPayload.GasLimit) != a.verifier.B1.Profile.MaxGas {
 		return shardnode.Block{}, ErrCompanionBinding
+	}
+	if len(bc.b1Update) > 0 || bc.qualityJob != nil {
+		if !bytes.Equal(resp.SealCompanion.B1Update, bc.b1Update) || !bytes.Equal(resp.SealCompanion.RootRecords, bc.b1Records) || !bytes.Equal(resp.SealCompanion.RootInput, bc.b1Input) || !bytes.Equal(resp.ExecutionPayload.ExtraData, bc.b1Commitment[:]) {
+			return shardnode.Block{}, ErrCompanionBinding
+		}
+	}
+	if bc.qualityJob != nil {
+		if !bytes.Equal(resp.SealCompanion.Pair, bc.pairBinding) {
+			return shardnode.Block{}, ErrCompanionBinding
+		}
+		if len(resp.SealCompanion.Witnesses) != 0 {
+			return shardnode.Block{}, ErrCompanionWitnesses
+		}
+	}
+	if resp.SealCompanion.QualityProof != nil {
+		if bc.technicalRecord == nil {
+			return shardnode.Block{}, ErrQualityBinding
+		}
+		if err := checkQualityProof(resp.SealCompanion.QualityProof, bc.technicalRecord.QualityPair); err != nil {
+			return shardnode.Block{}, err
+		}
 	}
 	// Even an empty user transaction list is a real execution payload: system contracts
 	// (including the beacon-root update) may change state, and M1 must advance EVM
@@ -872,11 +952,12 @@ func (a *Adapter) Seal(ctx context.Context, id shardnode.BuildID) (shardnode.Blo
 		}
 	}
 	return EncodeBlockWithSealCompanion(resp.ExecutionPayload, &SealCompanion{
-		B1Update:    resp.SealCompanion.B1Update,
-		RootRecords: resp.SealCompanion.RootRecords,
-		RootInput:   resp.SealCompanion.RootInput,
-		Witnesses:   witnesses,
-		Provenance:  resp.SealCompanion.Provenance,
+		B1Update:     resp.SealCompanion.B1Update,
+		RootRecords:  resp.SealCompanion.RootRecords,
+		RootInput:    resp.SealCompanion.RootInput,
+		Witnesses:    witnesses,
+		Provenance:   resp.SealCompanion.Provenance,
+		QualityProof: resp.SealCompanion.QualityProof,
 	})
 }
 
@@ -919,6 +1000,9 @@ func (a *Adapter) checkBlockBinding(ctx context.Context, b shardnode.Block, p sh
 	if envelope.SealCompanion == nil || len(envelope.SealCompanion.Provenance) > 16 {
 		return errors.New("engineapi: missing or oversized seal companion")
 	}
+	if a.verifier.QualityVerifier == nil && envelope.SealCompanion.QualityProof != nil {
+		return ErrQualityBinding
+	}
 	companionUC, companionTR, err := decodeSealCompanionWitnesses(envelope.SealCompanion.Witnesses)
 	if err != nil {
 		return err
@@ -948,6 +1032,11 @@ func (a *Adapter) checkBlockBinding(ctx context.Context, b shardnode.Block, p sh
 			return fmt.Errorf("%w: %w", shardnode.ErrBlockBindingUnavailable, err)
 		}
 		return fmt.Errorf("engineapi: block binding authorizing pair: %w", err)
+	}
+	if envelope.SealCompanion.QualityProof != nil {
+		if err := checkQualityProof(envelope.SealCompanion.QualityProof, input.Observation.TechnicalRecord().QualityPair); err != nil {
+			return err
+		}
 	}
 	parentHash, err := toData32(p.Parent.Hash)
 	if err != nil {
@@ -1025,7 +1114,7 @@ func (a *Adapter) Verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 
 func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.RoundParams, bound *rootinput.ResultV2) (shardnode.Status, error) {
 	if len(b.Raw) == 0 {
-		if a.verifier != nil && a.verifier.B1 != nil {
+		if a.verifier != nil && (a.verifier.B1 != nil || a.verifier.QualityVerifier != nil) {
 			return shardnode.StatusInvalid, ErrCompanionMissing
 		}
 		// Quiet block: must be exactly the parent's Number/StateRoot,
@@ -1077,6 +1166,9 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 		return shardnode.StatusInvalid, fmt.Errorf("%w: round %d", ErrCompanionMissing, p.Round)
 	}
 	companion := envelope.SealCompanion
+	if a.verifier.QualityVerifier == nil && companion.QualityProof != nil {
+		return shardnode.StatusInvalid, ErrQualityBinding
+	}
 	if a.verifier.B1 != nil && uint64(envelope.ExecutionPayload.GasLimit) != a.verifier.B1.Profile.MaxGas {
 		return shardnode.StatusInvalid, b1paired.ErrAdmission
 	}
@@ -1087,6 +1179,13 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 	uc, tr, err := decodeSealCompanionWitnesses(companion.Witnesses)
 	if err != nil {
 		return shardnode.StatusInvalid, fmt.Errorf("engineapi: verifying round %d: %w", p.Round, err)
+	}
+
+	// A replay or a live round may already carry the native pair in its held
+	// authorization. Only use that source for the identical certified TR;
+	// the qualityProof in the sealed companion is never a source.
+	if p.AuthorizingCertificate != nil && p.AuthorizingTechnicalRecord != nil && bytes.Equal(p.AuthorizingCertificate.TRHash, uc.TRHash) {
+		tr.QualityPair = bytes.Clone(p.AuthorizingTechnicalRecord.QualityPair)
 	}
 
 	var derived rootinput.ResultV2
@@ -1101,6 +1200,10 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 				}
 				return shardnode.StatusSyncing, fmt.Errorf("engineapi: acquiring parent witness for round %d: %w", p.Round, err)
 			}
+			var unavailable qualityUnavailable
+			if errors.As(err, &unavailable) {
+				return shardnode.StatusSyncing, transientProofError{err}
+			}
 			if sourceUnavailable(err) {
 				// The root log the import is derived from is not available here yet (a non-active follower asks only mirrors, which may not
 				// hold it yet): this node cannot judge the block, it has not found it invalid. Reported as syncing, so recovery retries
@@ -1108,6 +1211,12 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 				return shardnode.StatusSyncing, fmt.Errorf("engineapi: the root log for round %d is not available yet: %w", p.Round, err)
 			}
 			return shardnode.StatusInvalid, fmt.Errorf("engineapi: authenticating the bound certificate for round %d: %w", p.Round, err)
+		}
+	}
+
+	if companion.QualityProof != nil {
+		if err := checkQualityProof(companion.QualityProof, derived.Observation.TechnicalRecord().QualityPair); err != nil {
+			return shardnode.StatusInvalid, err
 		}
 	}
 
@@ -1169,6 +1278,9 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 	own := *companion
 	if own.Pair, err = a.pairImportBinding(ctx, derived, parentHeader, envelope.ExecutionPayload.BlockHash); err != nil {
 		return shardnode.StatusInvalid, fmt.Errorf("engineapi: pair binding for the import: %w", err)
+	}
+	if a.verifier.QualityVerifier != nil && len(own.Pair) == 0 {
+		return shardnode.StatusInvalid, fmt.Errorf("%w: governed import requires a local binding", ErrPairBinding)
 	}
 	status, err := a.engine.NewPayloadWithSealV1(ctx, envelope.ExecutionPayload, envelope.ExpectedBlobVersionedHashes, attrs.ParentBeaconBlockRoot, own)
 	if err == nil && status.Status == PayloadStatusSyncing && a.readmitRoundParent(ctx, p.Parent) {

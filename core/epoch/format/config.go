@@ -30,6 +30,10 @@ const (
 	// first given to standing consent alone (#1546), and binaries of that state accept a "-v1" pin and run the rules without checkpoint
 	// commitments; an identity is never given a second meaning, so a pre-amendment binary refuses this tuple at startup (#1566).
 	QuorumProfileCheckpointConsent = "D3-checkpoint-consent-v2"
+	// QuorumProfileGovernedGenesis selects the fresh governed release. Its
+	// initial epoch already uses domain-bound signing and reputation v2.
+	// The distinct tuple identity prevents reinterpreting a retained genesis.
+	QuorumProfileGovernedGenesis = "D3-checkpoint-quality-v1"
 	// QuorumProfileConsentOnly is the retired selector of the intermediate revision 4 with standing consent and no checkpoint commitments. No
 	// tuple of this binary has it: Validate refuses it, and a pin of it is a pin of no tuple this binary knows.
 	QuorumProfileConsentOnly = "D3-checkpoint-consent-v1"
@@ -102,6 +106,18 @@ func Q3ConfigCheckpointConsent(network uint64, genesis [32]byte) ProtocolConfig 
 	return c
 }
 
+// Q3ConfigGovernedGenesis is the governed, fresh-genesis profile. It
+// retains all checkpoint/standing-consent successor rules.
+func Q3ConfigGovernedGenesis(network uint64, genesis [32]byte) ProtocolConfig {
+	c := Q3ConfigCheckpointConsent(network, genesis)
+	c.QuorumProfile = QuorumProfileGovernedGenesis
+	return c
+}
+
+func (c ProtocolConfig) GovernedGenesis() bool {
+	return c.Derived() && c.QuorumProfile == QuorumProfileGovernedGenesis
+}
+
 // ConfigOf binds a protocol tuple to a genesis trust base.
 func ConfigOf(genesis *types.RootTrustBaseV1, tuple func(network uint64, genesis [32]byte) ProtocolConfig) (ProtocolConfig, error) {
 	if genesis == nil {
@@ -124,7 +140,7 @@ func (c ProtocolConfig) Derived() bool { return c.Revision == ConfigRevisionDeri
 
 // StandingConsent reports whether the pinned tuple selects registry standing consent.
 func (c ProtocolConfig) StandingConsent() bool {
-	return c.Derived() && c.QuorumProfile == QuorumProfileCheckpointConsent
+	return c.Derived() && (c.QuorumProfile == QuorumProfileCheckpointConsent || c.GovernedGenesis())
 }
 
 // Checkpoint reports whether the pinned tuple is the amended revision 4, whose successor trust-base entries commit to the checkpoint descriptor of the
@@ -152,6 +168,8 @@ func (c ProtocolConfig) Validate() error {
 		w = Q3ConfigUTBFinal(c.Network, c.Genesis)
 	case c.Revision == ConfigRevisionUTB:
 		w = Q3ConfigUTB(c.Network, c.Genesis)
+	case c.GovernedGenesis():
+		w = Q3ConfigGovernedGenesis(c.Network, c.Genesis)
 	case c.StandingConsent():
 		w = Q3ConfigCheckpointConsent(c.Network, c.Genesis)
 	case c.Revision == ConfigRevisionDerived:

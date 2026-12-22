@@ -14,7 +14,6 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
-	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
@@ -268,17 +267,15 @@ func (s *RecoverySource) fetchVerifiedRecord(ctx context.Context, q archive.Requ
 }
 
 func (s *RecoverySource) decodeEntry(ctx context.Context, q archive.Request, rec *archive.Record) (shardnode.JournalFetchEntry, error) {
-	var original, resulting types.UnicityCertificate
-	var originalTR, resultingTR certification.TechnicalRecord
-	if rec == nil || types.Cbor.Unmarshal(rec.OriginalUC, &original) != nil || types.Cbor.Unmarshal(rec.OriginalTR, &originalTR) != nil ||
-		types.Cbor.Unmarshal(rec.ResultingUC, &resulting) != nil || types.Cbor.Unmarshal(rec.ResultingTR, &resultingTR) != nil || original.InputRecord == nil || resulting.InputRecord == nil {
+	original, originalTR, resulting, resultingTR, err := decodeRestorePairs(rec)
+	if err != nil || original.InputRecord == nil {
 		return shardnode.JournalFetchEntry{}, ErrBinding
 	}
 	var header gethtypes.Header
 	if rlp.DecodeBytes(rec.Header, &header) != nil || header.Number == nil || header.Hash() != q.BlockHash {
 		return shardnode.JournalFetchEntry{}, ErrBinding
 	}
-	fr := frontierRecordForRecovery(q, &header, &resulting)
+	fr := frontierRecordForRecovery(q, &header, resulting)
 	if err := (CertifiedBinding{Context: s.Context, Subject: s.Subject}).VerifyCertified(fr, rec); err != nil {
 		return shardnode.JournalFetchEntry{}, fmt.Errorf("certified binding: %w", err)
 	}
@@ -287,5 +284,5 @@ func (s *RecoverySource) decodeEntry(ctx context.Context, q archive.Request, rec
 		return shardnode.JournalFetchEntry{}, fmt.Errorf("archive body/header mismatch: %v", err)
 	}
 	return shardnode.JournalFetchEntry{Block: block, ParentState: bytes.Clone(original.InputRecord.Hash), Round: originalTR.Round,
-		AuthorizingUC: &original, AuthorizingTR: &originalTR, ResultingUC: &resulting, ResultingTR: &resultingTR}, nil
+		AuthorizingUC: original, AuthorizingTR: originalTR, ResultingUC: resulting, ResultingTR: resultingTR}, nil
 }

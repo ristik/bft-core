@@ -83,7 +83,7 @@ func wiringBlock(t *testing.T, parentHash, state [32]byte, number, rootRound uin
 	trBytes, err := types.Cbor.Marshal(tr)
 	require.NoError(t, err)
 	var companion engineapi.SealCompanion
-	require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{"rootInput":"0x%x","witnesses":["0x%x","0x%x"],"provenance":"build"}`, rootInput, ucBytes, trBytes)), &companion))
+	require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{"b1Update":"0x","records":"0x","rootInput":"0x%x","witnesses":["0x%x","0x%x"],"provenance":"build"}`, rootInput, ucBytes, trBytes)), &companion))
 	beacon := common.Hash(evmroot.DeriveBeaconRoot(rootRound, number))
 	withdrawals := gethtypes.DeriveSha(gethtypes.Withdrawals{}, trie.NewStackTrie(nil))
 	zero := uint64(0)

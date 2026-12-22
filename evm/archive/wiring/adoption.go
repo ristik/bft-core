@@ -44,10 +44,15 @@ func (w *FrontierWorker) equivalentRepresentation(entry configuredprogress.Journ
 	}
 	same := bytes.Equal(local.Header, offered.Header) && bytes.Equal(local.Body, offered.Body) && bytes.Equal(local.CanonicalRootInput, offered.CanonicalRootInput) &&
 		bytes.Equal(local.OriginalUC, offered.OriginalUC) && bytes.Equal(local.OriginalTR, offered.OriginalTR) && bytes.Equal(local.Companion, offered.Companion) &&
-		bytes.Equal(local.ParentAccounting, offered.ParentAccounting) && len(local.Extensions) == len(offered.Extensions)
-	for k, v := range local.Extensions {
-		if o, ok := offered.Extensions[k]; !ok || !bytes.Equal(o, v) {
-			same = false
+		bytes.Equal(local.ParentAccounting, offered.ParentAccounting)
+	for _, compare := range [][2]map[string][]byte{{local.Extensions, offered.Extensions}, {offered.Extensions, local.Extensions}} {
+		for k, v := range compare[0] {
+			if k == archive.OriginalQualityPairKey || k == archive.ResultingQualityPairKey {
+				continue
+			}
+			if o, ok := compare[1][k]; !ok || !bytes.Equal(o, v) {
+				same = false
+			}
 		}
 	}
 	if !same {
@@ -146,7 +151,7 @@ func (w *FrontierWorker) adoptEquivalent(ctx context.Context, entry configuredpr
 			return false, fmt.Errorf("staging the adopted representation: %w", err)
 		}
 		err := w.Journal.SelectArchiveRepresentation(ctx, w.Context, w.Limits, configuredprogress.ArchiveSelectionRequest{
-			BlockHash: q.BlockHash, Prior: configuredprogress.PairID(local.ResultingUC, local.ResultingTR), OldDigest: localDigest, NewDigest: d, UC: o.rec.ResultingUC, TR: o.rec.ResultingTR})
+			BlockHash: q.BlockHash, Prior: configuredprogress.PairID(local.ResultingUC, local.ResultingTR), OldDigest: localDigest, NewDigest: d, UC: o.rec.ResultingUC, TR: o.rec.ResultingTR, OriginalQuality: o.rec.Extensions[archive.OriginalQualityPairKey], ResultingQuality: o.rec.Extensions[archive.ResultingQualityPairKey]})
 		if err != nil {
 			say("the selection was refused", "err", err)
 			if errors.Is(err, configuredprogress.ErrStale) || errors.Is(err, configuredprogress.ErrConflict) {

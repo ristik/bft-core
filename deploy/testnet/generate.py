@@ -158,7 +158,7 @@ def t2_for_block_interval(interval_ms):
     return max(BASE_T2_MS, -(-need // 1000) * 1000)
 
 def certified_pacing(ubft, target_ms, minimum_ms, *, utb_rule):
-    default_ms = max(target_ms, 1000) if utb_rule == utb_protocol.SUCCESSOR_DERIVATION else 1000
+    default_ms = max(target_ms, 1000) if utb_protocol.derived(utb_rule) else 1000
     flags = vr_genesis.certified_block_interval_flags(ubft, minimum_ms, default_ms=default_ms)
     certified_ms = int(flags[1].removesuffix('ms')) if flags else 0
     return flags, t2_for_block_interval(max(target_ms, certified_ms))
@@ -451,7 +451,7 @@ def check_shipped_ureth_flags(compose, path, n):
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *, network_id=network_ids.PUBLIC_NETWORK_ID,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
-             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False, vr_recovery_after=TESTNET_VR_RECOVERY_AFTER):
+             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False, vr_recovery_after=TESTNET_VR_RECOVERY_AFTER, governed_genesis=False):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
@@ -569,6 +569,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--archive-prune','--archive-public-reads','--journal-candidates','256','--trust-history-profile-2','--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.SHARD_PORT),'--metrics','prometheus',
             '--signing-authority-socket','/authority/client/client.sock','--signing-authority-credential','/authority/client/client.cred']
             + (['--paired-activation-rpc', vr_paired_activation] if vr_pos and vr_paired_activation else [])
+            + (['--quality-genesis-identities', '/network/genesis-identities.json'] if governed_genesis else [])
             + ([vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL] if require_certified_block_interval else [])
             + block_interval_flags(block_interval_ms) + utb_node_flags(utb, utb_protocol_pin) + common,   # no --archive-replica: the node derives its replicas from the shard's validators (the next three in peer-ID order, any two make a block durable)
             [evm,*shard_auth,network,'./validator%d/jwt:/jwt:ro'%i,'./validator%d/archive:/archive'%i],memory='2048m',cpu=1.5,pod='pod%d'%i)
@@ -641,6 +642,8 @@ def build_parser(require_all=True):
     p.add_argument('--prepare-for',type=Path,help='the final generation path whose keys --prepare-only is making. The final --out must resolve to this path')
     p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
+    p.add_argument('--quality-profile',type=int,choices=(1,2),help='governed validator quality profile (testnet or production)')
+    p.add_argument('--quality-genesis-units',help='governed genesis full stake in whole bond units per validator, comma separated')
     p.add_argument('--vr-pos',action='store_true',help='VR/P85 with the #1215 sixteen-seat profile, four genesis validators and UTB')
     p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
@@ -696,6 +699,21 @@ def build_parser(require_all=True):
 def main():
     p=build_parser()
     a=p.parse_args()
+    governed = a.utb_rule == utb_protocol.GOVERNED_GENESIS
+    if governed:
+        if not a.vr_pos or not a.utb or a.quality_profile is None or not 4 <= a.validators <= 16:
+            p.error('--governed-genesis needs VR PoS, UTB, an explicit quality profile and 4..16 validators')
+        unit_text = a.quality_genesis_units or ','.join(['1'] * a.validators)
+        units = unit_text.split(',')
+        if len(units) != a.validators or any(not re.fullmatch(r'[1-9][0-9]{0,38}', u) for u in units):
+            p.error('--quality-genesis-units needs one positive whole bond-unit amount per validator')
+        a.quality_principals = [int(u) * vr_genesis.POS_BOND_UNIT for u in units]
+        if any(principal >= 2**128 for principal in a.quality_principals):
+            p.error('each governed genesis principal must fit one custody lot')
+    elif a.quality_profile is not None or a.quality_genesis_units is not None:
+        p.error('quality inputs require --governed-genesis')
+    else:
+        a.quality_principals = None
     if a.vr_weighted_rehearsal:
         if not a.vr_pos or a.utb_rule != utb_protocol.SUCCESSOR_DERIVATION or a.public_project_name:
             p.error('--vr-weighted-rehearsal needs a private generation with --vr-pos and --successor-derivation')
@@ -712,12 +730,12 @@ def main():
         try: operator_rpc.check_bind(a.rpc_bind)
         except operator_rpc.BindError as e: p.error(str(e))
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
-    if a.pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION:
+    if a.pos and utb_protocol.derived(a.utb_rule):
         p.error('revision 4 requires --vr-pos for standing consent; standalone --pos is unsupported')
     if a.pos_cadence_rounds is None:
-        a.pos_cadence_rounds = VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS
+        a.pos_cadence_rounds = (600 if a.quality_profile == 1 else 302400) if governed else (VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS)
     if a.pos_cadence_seconds is None:
-        a.pos_cadence_seconds = VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS
+        a.pos_cadence_seconds = (1200 if a.quality_profile == 1 else 604800) if governed else (VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS)
     if a.vr_pos:
         try:
             vr_genesis.check_election_cadence(a.pos_cadence_rounds, a.pos_cadence_seconds)
@@ -762,10 +780,10 @@ def main():
         except (OSError, ValueError, bridge_receipts.BridgeReceiptsError) as e:
             p.error(f'invalid pinned ERC20 factory build: {e}')
     if a.vr_pos:
-        if a.pos or a.pos_weights is not None or a.validators != 4 or not a.utb or not a.pos_contracts or not a.fresh_measurement:
+        if a.pos or a.pos_weights is not None or (not governed and a.validators != 4) or not a.utb or not a.pos_contracts or not a.fresh_measurement:
             p.error('--vr-pos needs four validators, UTB, --pos-contracts and --vr-fresh-measurement; it excludes --pos and --pos-weights')
         # a successor-derivation generation is a standing-consent one (revision 4): its VR core is the standing build, measured on its own
-        a.measurement = HERE / ('measurements/vr-hook-pos16-standing.json' if a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION else 'measurements/vr-hook-pos16.json')
+        a.measurement = HERE / ('measurements/vr-hook-pos16-standing.json' if utb_protocol.derived(a.utb_rule) else 'measurements/vr-hook-pos16.json')
         if vr_genesis.git_commit(a.pos_contracts) != PINS['vr-contracts']:
             p.error('--pos-contracts must be a clean checkout at the package pin')
         if a.fresh_measurement.resolve() == a.measurement or not a.fresh_measurement.is_file():
@@ -832,6 +850,14 @@ def main():
             utb_protocol.require_binary(ubft, a.utb_rule)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         p.error(str(error))
+    quality_weights = []
+    if governed:
+        try:
+            conversion = json.loads(subprocess.check_output([ubft, 'vr-genesis', 'quality-votes',
+                '--principals', ','.join(map(str, a.quality_principals)), '--bond-unit', str(vr_genesis.POS_BOND_UNIT)], text=True, timeout=30))
+            quality_weights = conversion['votes']
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+            p.error(f'governed genesis weights: {error}')
     records=load_image_records(a, p.error)
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
     if a.vr_pos and not a.offline_validation and not a.prepare_only:
@@ -846,7 +872,7 @@ def main():
             ubft, a.block_interval_ms, a.min_certified_block_interval_ms, utb_rule=a.utb_rule)
     except vr_genesis.VRGenesisError as e:
         p.error(str(e))
-    shard_conf_protocol = [a.utb_rule] if a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION else []
+    shard_conf_protocol = [a.utb_rule] if utb_protocol.derived(a.utb_rule) else []
     try:
         nb2_seal_spacing=nb2_spacing(a.nb2_seal_spacing,certified_interval_flags)
     except ValueError as e:
@@ -948,6 +974,7 @@ def main():
                 except FileNotFoundError:
                     p.error('--keys-dir pre-pass has already been consumed')
             cli('trust-base','generate','--home',home,'--epoch','1','--epoch-start','1','--network-id',str(network_id),
+                *(['--root-weights', ','.join(map(str, quality_weights))] if governed else []),
                 *sum((['--node-info',home/f'root{i}/node-info.json'] for i in range(1,a.validators+1)),[]))
             for i in range(1,a.validators+1):
                 cli('trust-base','sign','--home',home/f'root{i}','--trust-base',home/'trust-base.json')
@@ -1007,7 +1034,7 @@ def main():
                     # the fail-stop marker (as the validator container writes it): this directory never runs a second authority lifetime;
                     # `ubft validator recover` requires it in the lost authority's preserved directory (#1286)
                     (auth/'lifetime').write_text('fail-stop\n')
-            vr_standing = a.vr_pos and a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION
+            vr_standing = a.vr_pos and utb_protocol.derived(a.utb_rule)
             standing_sample = None
             if vr_standing:
                 # #1511 Part C: every genesis seat's EVM key signs its standing statement inside its authority, under a standing deployment the
@@ -1020,7 +1047,7 @@ def main():
             # entrypoint takes, the UTB lineage pin included, must be known here already (bft-core#1091: started without --lineage-utb-genesis,
             # every authority of a --utb generation refused the first activation); main() checks the final compose names the same entrypoints
             topology_options=dict(network_id=network_id,utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
-                utb_protocol_pin=protocol_pin,vr_standing=vr_standing,
+                utb_protocol_pin=protocol_pin,vr_standing=vr_standing,governed_genesis=governed,
                 require_certified_block_interval=bool(certified_interval_flags),
                 root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),block_interval_ms=a.block_interval_ms,
                 vr_pos=a.vr_pos,vr_recovery_after=a.vr_recovery_after,vr_authority_follow=vr_authority_follow,vr_paired_activation=vr_paired_activation,captcha_secret_file=secret,public_p2p_ip=a.public_p2p_ip)
@@ -1083,9 +1110,12 @@ def main():
                         'table':bridge_receipts.TABLE,'emitters':[{'address':e,'role':r} for e,r in emitters],'native':native,'erc20':erc20,
                         'keys':'bridge-deployer-secrets','alloc':deployer_alloc}
                 partition_params=','.join([partition_params,*bridge_receipts.partition_params(pins)])
+            if governed:
+                partition_params += f',validator_quality_profile={a.quality_profile},validator_quality_bond_unit={vr_genesis.POS_BOND_UNIT}'
             cli('shard-conf','generate','--home',home,'--network-id',str(network_id),'--partition-id','8','--partition-type-id','8',
                 '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(shard_t2_ms),'--partition-params',partition_params,
                 *certified_interval_flags, *shard_conf_protocol,
+                *(['--validator-weights', ','.join(map(str, quality_weights))] if governed else []),
                 *sum((['--node-info',out/f'validator{i}/auth/node-info.json'] for i in range(1,a.validators+1)),[]))
             # One B1 profile, then a genesis allocated from it (permanent registry layout), funded with the package's random faucet and unique entropy.
             trust=home/'trust-base.json'
@@ -1269,7 +1299,8 @@ def main():
             **({'checkpoint_voting_generation':a.checkpoint_voting_generation} if a.checkpoint_voting_generation else {}),
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
                     'aggregator':a.utb_aggregator,
-                    **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0]}
+                    **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0],
+                        **({'quorum_profile':utb_protocol.PROFILES[a.utb_rule]} if governed else {})}
                        if protocol_pin is not None else {}),
                     **({'bundle_file':'network/utb-bundle.cbor','bundle_sha256':hashlib.sha256((out/'network/utb-bundle.cbor').read_bytes()).hexdigest(),'expected_network':network_id}
                        if a.utb_aggregator == 'upstream' else {'aggregator_store':'aggregator-utb'})} if utb_pin else None),

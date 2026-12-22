@@ -54,7 +54,7 @@ func newImportedClient(t *testing.T) *importedClient {
 		header: map[string]any{"number": "0x8c", "hash": hex0x(uc.InputRecord.BlockHash), "parentHash": hex0x(b.ParentHash[:]), "stateRoot": hex0x(uc.InputRecord.Hash),
 			"timestamp": "0x1", "extraData": hex0x(b.Extra)},
 		parent: map[string]any{"number": "0x8b", "hash": hex0x(b.ParentHash[:]), "parentHash": hex0x(make([]byte, 32)), "stateRoot": hex0x(b.Certificate.InputRecord.Hash), "timestamp": "0x0"},
-		companion: map[string]any{"rootInput": hex0x(evidence.RootInput), "pairBinding": hex0x(exported),
+		companion: map[string]any{"rootInput": hex0x(evidence.RootInput), "pairBinding": hex0x(exported), "b1Update": "0x", "records": "0x", "provenance": "newPayload",
 			"witnesses": []string{hex0x(evidence.UC), hex0x(evidence.TR)}}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -117,7 +117,7 @@ func TestAnImportWithAnotherCompanionLeavesNothingBehind(t *testing.T) {
 	require.NoError(t, err)
 	ownTR, err := os.ReadFile("testdata/certified-base-pin/pin.tr.cbor")
 	require.NoError(t, err)
-	witnesses := func(c *importedClient, w ...string) { c.companion["witnesses"] = w }
+	witnesses := func(c *importedClient, w ...string) { c.companion["witnesses"] = append([]string{}, w...) }
 	genuine := func(c *importedClient) (uc, tr string) {
 		w := c.companion["witnesses"].([]string)
 		return w[0], w[1]
