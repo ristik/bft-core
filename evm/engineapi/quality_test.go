@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
@@ -146,11 +147,12 @@ func TestGovernedQualityBuildSealImportAndArchive(t *testing.T) {
 	p := g.params(uc)
 	g.verifier.QualityVerifier = qualityHistoryFixture(map[uint64]*quality.Assignment{1: a1})
 	var available atomic.Bool
-	var lookups atomic.Int32
+	var lookups, missingLookups atomic.Int32
 	g.verifier.QualityLookup = func(_ context.Context, got *types.UnicityCertificate, tr *certification.TechnicalRecord) ([]byte, error) {
 		lookups.Add(1)
 		require.Equal(t, uc.TRHash, got.TRHash)
 		if !available.Load() {
+			missingLookups.Add(1)
 			return nil, quality.ErrMissing
 		}
 		return bytes.Clone(pair), nil
@@ -312,12 +314,39 @@ func TestGovernedQualityBuildSealImportAndArchive(t *testing.T) {
 	setRetained(nil)
 	require.ErrorIs(t, a.CheckHeldBlock(a.HistoricalContext(ctx), block, p), ErrHeldCompanion)
 	setRetained(old)
-	require.ErrorIs(t, a.AdmitHead(ctx), ErrQualityBinding)
+	// The ordinary startup wait must refuse a conflicting retained proof,
+	// even though its actual historical pair is now available.
+	require.ErrorIs(t, AwaitHeadAdmission(ctx, a.AdmitHead), ErrQualityBinding)
 	require.Zero(t, admissions.Load())
 	setRetained(pair)
 	require.NoError(t, a.CheckHeldBlock(a.HistoricalContext(ctx), block, p))
-	require.NoError(t, a.AdmitHead(ctx))
+
+	// Exercise the actual ordinary-startup wait with the real adapter. The
+	// first bounded acquisition runs out, then the native pair arrives.
+	// No request can reach the Engine's admission/build/import paths while
+	// the startup wait is still fenced.
+	available.Store(false)
+	beforeMissing := missingLookups.Load()
+	beforeBuilds, beforeImports := builds.Load(), imports.Load()
+	startCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- AwaitHeadAdmission(startCtx, a.AdmitHead) }()
+	require.Eventually(t, func() bool { return missingLookups.Load() > beforeMissing }, time.Second, time.Millisecond,
+		"the first acquisition must exhaust while the pair is unavailable")
+	require.Zero(t, admissions.Load())
+	require.Equal(t, beforeBuilds, builds.Load())
+	require.Equal(t, beforeImports, imports.Load())
+	select {
+	case err := <-done:
+		t.Fatalf("startup ended instead of waiting for the pair: %v", err)
+	default:
+	}
+	available.Store(true)
+	require.NoError(t, <-done)
 	require.EqualValues(t, 1, admissions.Load())
+	require.Equal(t, beforeBuilds, builds.Load())
+	require.Equal(t, beforeImports, imports.Load())
 
 	// Both gate decisions round-trip through archive reconstruction exactly.
 	for _, proof := range []data{pair, nil} {
@@ -431,4 +460,27 @@ func TestGovernedQualityUsesHistoricalCommitteeAndReissuedPair(t *testing.T) {
 	_, err = path.a.deriveV2(path.a.HistoricalContext(ctx), w.params(oldUC, oldTR), oldUC, oldTR)
 	require.True(t, sourceUnavailable(err), "%v", err)
 	require.Equal(t, 1, path.seen.buildCalls)
+}
+
+// A canceled ordinary startup need not wait for another acquisition, and an
+// invalid quality pair is never mistaken for a missing one.
+func TestAwaitHeadAdmissionCancellationAndInvalidEvidence(t *testing.T) {
+	for _, cause := range []error{quality.ErrMismatch, quality.ErrCanonical, ErrQualityBinding} {
+		calls := 0
+		err := AwaitHeadAdmission(t.Context(), func(context.Context) error {
+			calls++
+			return qualityUnavailable{cause}
+		})
+		require.ErrorIs(t, err, cause)
+		require.Equal(t, 1, calls)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	calls := 0
+	err := AwaitHeadAdmission(ctx, func(context.Context) error {
+		calls++
+		cancel()
+		return qualityUnavailable{quality.ErrMissing}
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, calls)
 }
