@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"crypto"
 	"encoding/json"
+	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -582,4 +588,77 @@ func TestTheVerifyCommandTakesADevPremine(t *testing.T) {
 	require.ErrorContains(t, err, "premine only")
 	_, err = run("--dev-generation", "gen-other")
 	require.ErrorContains(t, err, "is not the network word")
+}
+
+func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
+	v := vrFixtureInput(t)
+	nodes, _ := testutils.CreateTestNodes(t, 5)
+	shards, _ := testutils.CreateTestNodes(t, 5)
+	slices.SortFunc(nodes, func(a, b *testutils.TestNode) int {
+		return strings.Compare(a.PeerConf.ID.String(), b.PeerConf.ID.String())
+	})
+	units := []string{"20000", "20000", "20000", "10001", "9999"}
+	var principalText []string
+	for _, text := range units {
+		u, _ := new(big.Int).SetString(text, 10)
+		principalText = append(principalText, u.Mul(u, big.NewInt(100)).String())
+	}
+	votes := []uint64{9999, 9999, 9999, 5000, 4999}
+	var bindings []epochtrust.Binding
+	var rootInfo, shardInfo []*types.NodeInfo
+	for i, n := range nodes {
+		r, e := n.NodeInfo(t), shards[i].NodeInfo(t)
+		r.Stake, e.Stake = votes[i], votes[i]
+		rootInfo = append(rootInfo, r)
+		shardInfo = append(shardInfo, e)
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: r.NodeID, EVMNodeID: e.NodeID})
+	}
+	v.full.Validators = shardInfo
+	v.full.PartitionParams[qualityProfileParam] = "1"
+	v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = "100"
+	tb, err := quorumweight.NewTrustBase(v.full.NetworkID, rootInfo, types.WithEpochStart(1))
+	require.NoError(t, err)
+	for _, n := range nodes {
+		require.NoError(t, tb.Sign(n.PeerConf.ID.String(), n.Signer))
+	}
+	rootID, err := tb.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	word, err := vrHex("network", v.input.Network, 32)
+	require.NoError(t, err)
+	pos := &vrInputPos{BondUnit: "100", Treasury: v.input.Fees.FeeCollector, RootNetwork: uint64(tb.NetworkID), RootGenesis: lowerHex(rootID), AssignmentID: "0x" + strings.Repeat("11", 32), RewardFunding: "0", RewardRate: "0", CadenceRounds: 600, CadenceSeconds: 1200}
+	plan := vrPlanInput{tb: tb, conf: v.full, bindings: bindings, profile: v.profile, network: [32]byte(word), governorSigners: v.input.GovernorSigners, limits: vrInputLimits{NMin: 4, NTarget: 5, NMax: 5}, fees: v.input.Fees, pos: pos, principals: principalText, authorQualityPin: true}
+	input, ids, err := vrPlan(plan)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, input.QualityProfile)
+	require.EqualValues(t, 600, input.Pos.EmergencyRounds)
+	require.EqualValues(t, 1200, input.Pos.EmergencySeconds)
+	bonds, derivedVotes, err := vrGenesisBonds(input)
+	require.NoError(t, err)
+	require.Equal(t, votes, derivedVotes)
+	for i, bond := range bonds {
+		require.Equal(t, principalText[i], bond.String())
+	}
+	for i, id := range ids {
+		require.Equal(t, votes[i], id.Weight)
+		require.Equal(t, principalText[i], input.Identities[i].Principal)
+	}
+	pin := v.full.PartitionParams[assignment.QualityGenesisPrincipalsParam]
+	require.NotEmpty(t, pin)
+	for i := range ids {
+		ids[i].Principal = nil
+	}
+	require.NoError(t, checkGenesisIdentities(ids, tb, v.full))
+	plan.authorQualityPin = false
+	again, _, err := vrPlan(plan)
+	require.NoError(t, err)
+	require.Equal(t, input, again)
+	plan.pos.EmergencyRounds, plan.pos.EmergencySeconds = 601, 1200
+	_, _, err = vrPlan(plan)
+	require.ErrorContains(t, err, "clock pairs must agree")
+	plan.pos.EmergencyRounds, plan.pos.EmergencySeconds = 600, 1200
+	plan.principals = slices.Clone(principalText)
+	plan.principals[0] = "2000001" // same raw units and votes, a different principal pin
+	_, _, err = vrPlan(plan)
+	require.Error(t, err)
+	require.Equal(t, pin, v.full.PartitionParams[assignment.QualityGenesisPrincipalsParam])
 }

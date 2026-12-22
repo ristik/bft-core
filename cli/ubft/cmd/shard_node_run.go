@@ -37,6 +37,7 @@ import (
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/epoch/shard"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
@@ -876,6 +877,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return err
 	}
+	if shardConf.PartitionTypeID == epochtrust.EVMPartitionTypeID {
+		if err := checkGenesisQualityProfile(protocol, shardConf); err != nil {
+			return err
+		}
+	}
 	utbEntries, closeUTB, err := openShardUTBStore(flags, trustBases[0], operatorLog)
 	if err != nil {
 		return err
@@ -1384,8 +1390,15 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		}
 		defer journalStore.Close()
 		if qualityHistory != nil {
+			node.Health().EnableQualityPairHealth()
 			fetcher := network.NewQualityPairFetcher(peer)
-			qualityLookup = func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) ([]byte, error) {
+			qualityLookup = func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (pair []byte, lookupErr error) {
+				var round uint64
+				if uc != nil {
+					round = uc.GetRootRoundNumber()
+				}
+				started := time.Now()
+				defer func() { node.Health().RecordQualityPairLookup(round, time.Since(started), lookupErr) }()
 				if uc == nil || len(uc.TRHash) != 32 || tr == nil {
 					return nil, quality.ErrMissing
 				}

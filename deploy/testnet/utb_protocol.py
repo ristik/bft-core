@@ -9,6 +9,7 @@ NODE_FLAG = '--utb-protocol-config-id'
 AUTHORITY_FLAG = '--lineage-protocol-config-id'
 FINAL_HANDOFF = '--final-handoff-endorsement'
 SUCCESSOR_DERIVATION = '--successor-derivation'
+GOVERNED_GENESIS = '--governed-genesis'
 # Match the ubft release in pins.json for archive reads and its
 # non-startable offline ceremony. Move this to v2 with the new binary pin.
 CODEC4_ORDER = 'root-reputation-v1'
@@ -18,10 +19,10 @@ ARCHIVED_UTB = {
     '0x702be29b9fe1d894d8c7e077fcdab5b7c60a785b851c5640ecdfa1ad14f69ee0': '0x9b202af37821fc52134083dcb6f93f84ff0c90e94a36bee12a675fd4b601ddec',
 }
 # (protocol revision, vote codec, signing scheme) from the runtime's manifest.
-TUPLES = {None: (3, 3, 2), FINAL_HANDOFF: (3, 4, 2), SUCCESSOR_DERIVATION: (4, 4, 2)}
+TUPLES = {None: (3, 3, 2), FINAL_HANDOFF: (3, 4, 2), SUCCESSOR_DERIVATION: (4, 4, 2), GOVERNED_GENESIS: (4, 4, 2)}
 # The quorum profile a manifest names: revision 4 exists only as the amended tuple (checkpoint commitments with standing consent); a manifest of the
 # pre-amendment revision 4 ("D3", omitted) is refused, and an older tuple names none.
-PROFILES = {None: None, FINAL_HANDOFF: None, SUCCESSOR_DERIVATION: 'D3-checkpoint-consent-v2'}
+PROFILES = {None: None, FINAL_HANDOFF: None, SUCCESSOR_DERIVATION: 'D3-checkpoint-consent-v2', GOVERNED_GENESIS: 'D3-checkpoint-quality-v1'}
 
 
 def add_rule_args(parser):
@@ -30,6 +31,13 @@ def add_rule_args(parser):
                        help='endorse the next trust-base entry after handoff finality (revision 3, vote codec 4)')
     rules.add_argument(SUCCESSOR_DERIVATION, dest='utb_rule', action='store_const', const=SUCCESSOR_DERIVATION,
                        help='derive and check the successor before committing the handoff (revision 4, vote codec 4)')
+
+    rules.add_argument(GOVERNED_GENESIS, dest='utb_rule', action='store_const', const=GOVERNED_GENESIS,
+                       help='weighted domain-bound genesis and reputation v2 with revision-4 handoffs')
+
+
+def derived(rule):
+    return rule in (SUCCESSOR_DERIVATION, GOVERNED_GENESIS)
 
 
 def fresh_rule(utb, rule, *, offline):
@@ -47,9 +55,9 @@ def require_binary(ubft, rule):
                 (('root-node', 'run'), NODE_FLAG), (('shard-node', 'run'), NODE_FLAG),
                 (('shard-node', 'restore'), NODE_FLAG), (('seed', 'restore-pin'), NODE_FLAG),
                 (('signing-authority', 'run'), AUTHORITY_FLAG), (('validator', 'exit'), '--check-stop'))
-    if rule == SUCCESSOR_DERIVATION:
+    if derived(rule):
         commands += ((('seed', 'fetch'), NODE_FLAG), (('seed', 'publish'), NODE_FLAG),
-                     (('shard-conf', 'generate'), SUCCESSOR_DERIVATION))
+                     (('shard-conf', 'generate'), rule))
     for path, required in commands:
         output = subprocess.check_output([ubft, *path, '--help'], text=True, timeout=30)
         if not re.search(r'^\s*' + re.escape(required) + r'(?:\s|$)', output, re.MULTILINE):
@@ -82,7 +90,7 @@ def config_id(revision, network, root_genesis, signing_scheme, vote_codec, quoru
     genesis = bytes.fromhex(root_genesis.removeprefix('0x'))
     if len(genesis) != 32:
         raise ValueError('UTB manifest root genesis id is not 32 bytes')
-    order = 'root-reputation-v1' if vote_codec == 3 else CODEC4_ORDER
+    order = 'root-reputation-v2' if quorum_profile == PROFILES[GOVERNED_GENESIS] else ('root-reputation-v1' if vote_codec == 3 else CODEC4_ORDER)
     tuple_ = [revision, network, genesis, signing_scheme, vote_codec, quorum_profile or 'D3', order, 'mirrored-root-v1', 'unit-v1']
     return '0x' + hashlib.sha256(_cbor(['UNICITY_Q3_PROTOCOL_CONFIG', tuple_])).hexdigest()
 
@@ -117,6 +125,10 @@ def generation_rule(utb):
             raise ValueError('generation UTB protocol revision requires a protocol config pin')
         return None
     revision = utb.get('protocol_revision', TUPLES[FINAL_HANDOFF][0])  # existing revision 3 releases
+    if 'quorum_profile' in utb:
+        if revision != 4 or utb['quorum_profile'] != PROFILES[GOVERNED_GENESIS]:
+            raise ValueError('unsupported explicit quorum profile')
+        return GOVERNED_GENESIS
     for rule in (FINAL_HANDOFF, SUCCESSOR_DERIVATION):
         if type(revision) is int and revision == TUPLES[rule][0]:
             return rule

@@ -136,3 +136,28 @@ func TestHistoryLeaderPolicyIsExplicitPerEpoch(t *testing.T) {
 		require.ErrorIs(t, err, ErrUnknownEpoch, "an epoch the history does not hold is never legacy: %d", epoch)
 	}
 }
+
+func TestGovernedGenesisSelectsAnIndependentPinnedTuple(t *testing.T) {
+	w := newWorld(t, 0)
+	legacy := w.h
+	genesis := legacy.Tip().Projection()
+	cfg, err := ConfigOf(genesis, Q3ConfigGovernedGenesis)
+	require.NoError(t, err)
+	require.NotEqual(t, Q3ConfigCheckpointConsent(cfg.Network, cfg.Genesis).Identity(), cfg.Identity())
+	governed, err := NewHistoryWithProtocol(genesis, cfg)
+	require.NoError(t, err)
+	signing, err := governed.Signing(1)
+	require.NoError(t, err)
+	require.Equal(t, cfg.Signing(), signing)
+	policy, err := governed.LeaderPolicy(1)
+	require.NoError(t, err)
+	require.Equal(t, LeaderPolicyReputationV2, policy)
+	_, err = governed.WithProtocol(Q3ConfigCheckpointConsent(cfg.Network, cfg.Genesis))
+	require.Error(t, err)
+	cfg.Genesis[0] ^= 1
+	_, err = NewHistoryWithProtocol(genesis, cfg)
+	require.Error(t, err)
+	signing, err = legacy.Signing(1)
+	require.NoError(t, err)
+	require.Equal(t, votesig.SchemeLegacy, signing.Scheme)
+}

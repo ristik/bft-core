@@ -111,26 +111,39 @@ func (h *shardQualityHistory) recordContext(summary quality.Summary) (quality.Re
 	defer h.mu.Unlock()
 	c, ok := h.assignments[summary.RootEpoch]
 	if !ok {
-		conf, a, ids := h.genesis, h.genesisAssignment, h.genesisIDs
+		conf, a := h.genesis, h.genesisAssignment
 		if raw := entry.AssignmentPreimage(); len(raw) != 0 {
 			candidate, err := assignment.DecodeCommittedCandidate(raw)
 			if err != nil {
 				return quality.RecordContext{}, err
 			}
-			var pdr types.PartitionDescriptionRecord
-			if err = types.Cbor.Unmarshal(candidate.Assignment, &pdr); err != nil {
+			pdr, err := candidate.Successor()
+			if err != nil {
 				return quality.RecordContext{}, err
 			}
 			if pdr.NetworkID != conf.NetworkID || pdr.PartitionID != conf.PartitionID || !pdr.ShardID.Equal(conf.ShardID) || pdr.PartitionParams[qualityProfileParam] != conf.PartitionParams[qualityProfileParam] {
 				return quality.RecordContext{}, quality.ErrMismatch
 			}
-			conf, ids = &pdr, candidate.Identities
-			a, err = qualityAssignment(ids)
+			// The verified history names this committed candidate, including
+			// the frozen full principals of J (or K for a recovery). Check
+			// that projection against this issuing entry. The immutable
+			// genesis principal commitment describes only the genesis source.
+			if err := assignment.VerifyCommittedKind(raw, candidate, pdr, h.runtime.History().Protocol().StandingConsent()); err != nil {
+				return quality.RecordContext{}, err
+			}
+			root := genesisCommittee(entry.Projection())
+			if err := epochtrust.ValidateCoupling(root, pdr, candidate.Bindings); err != nil {
+				return quality.RecordContext{}, err
+			}
+			if err := assignment.ValidateIdentityProjection(candidate.Identities, root, pdr, candidate.Bindings); err != nil {
+				return quality.RecordContext{}, err
+			}
+			conf = pdr
+			a, err = qualityAssignment(candidate.Identities)
 			if err != nil {
 				return quality.RecordContext{}, err
 			}
-		}
-		if err := checkGenesisIdentities(ids, entry.Projection(), conf); err != nil {
+		} else if err := checkGenesisIdentities(h.genesisIDs, entry.Projection(), conf); err != nil {
 			return quality.RecordContext{}, err
 		}
 		c = quality.RecordContext{Profile: h.profile, RootEpoch: summary.RootEpoch, ShardEpoch: conf.Epoch, Assignment: a}

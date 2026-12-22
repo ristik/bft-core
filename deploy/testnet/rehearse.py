@@ -350,7 +350,7 @@ class Rehearsal:
         if compose is None:
             compose = handoff_ops.load_compose(self.gen)
         utb_protocol.check_compose(compose, pin, self.n)
-        if utb_protocol.generation_rule(utb) == utb_protocol.SUCCESSOR_DERIVATION:
+        if utb_protocol.derived(utb_protocol.generation_rule(utb)):
             if self.ubft is None:
                 raise ValueError('revision 4 rehearsal startup needs --ubft to verify the UTB manifest')
             utb_protocol.check_manifest(self.ubft, network)
@@ -1157,7 +1157,7 @@ class Rehearsal:
             return path
 
         entities = range(1, self.n + 1)
-        if utb_protocol.generation_rule(self.manifest.get('utb') or {}) != utb_protocol.SUCCESSOR_DERIVATION:
+        if not utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {})):
             receipts = [save_receipt(i, attest(i)) for i in entities]
             return work, receipts, request_for(receipts), None
 
@@ -1205,7 +1205,7 @@ class Rehearsal:
         except handoff_ops.HandoffError as error:
             context = None
             self.say(f'  no evm-assignment context before the proposal: {error}')
-        revision4 = utb_protocol.generation_rule(self.manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION
+        revision4 = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
         output = []
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, output.append, intent_delay=1.5,
@@ -1258,7 +1258,7 @@ class Rehearsal:
         epoch must still certify, and the EVM must mine the held transaction. Then prepare the next attempt and derive its candidate."""
         transport = handoff_ops.proposal_transport(self.gen, self.members() if self.joiners else None)
         context = handoff_ops.abort_context(transport, transport.entities[0])
-        revision4 = utb_protocol.generation_rule(self.manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION
+        revision4 = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=revision4,
                                             incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:

@@ -635,8 +635,8 @@ def authority_process(a, pins):
         doc = {'network':deployment['networkWord'], 'chainId':read(RELEASE/'manifest.json')['chain_id'],
                'registry':read(RELEASE/'deployment.json')['registry'],
                'authorized':[{**entry, 'rootNodeId':root['nodeId'], 'rootKey':root['sigKey']}]}
-        if checkpoint_start().exists() and utb_protocol.generation_rule(
-                read(RELEASE/'manifest.json').get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION:
+        if checkpoint_start().exists() and utb_protocol.derived(utb_protocol.generation_rule(
+                read(RELEASE/'manifest.json').get('utb') or {})):
             utb_manifest = read(RELEASE/utb_protocol.MANIFEST)
             pos = read(RELEASE/'deployment.json')
             doc['authorized'] = []
@@ -787,8 +787,8 @@ def configure_authority(k):
     ident = ['--id', cfg['id']] if cfg.get('id') else []
     manifest = read(RELEASE/'manifest.json')
     transport = []
-    if checkpoint_start().exists() and utb_protocol.generation_rule(
-            manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION:
+    if checkpoint_start().exists() and utb_protocol.derived(utb_protocol.generation_rule(
+            manifest.get('utb') or {})):
         transport = ['--evm-transport-keys', f'{evm_name(k)}/keys.json']
     ubft('validator', 'init', '--force', '--rpc', RPC, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
          '--chain-id', manifest['chain_id'], '--ports', ','.join(map(str, n['ports'])), *ident, *transport,
@@ -884,6 +884,8 @@ def shard_command(n, pins, k, *, checkpoint_voter=False):
               ['--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred']),
             '--target-block-interval', f'{interval}ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id'],
             *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
+    if params.get('validator_quality_profile'):
+        args += ['--quality-genesis-identities', RELEASE/'genesis-identities.json']
     if 'min_certified_block_interval' in params:
         flag = command('handoff-ubft', 'shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
         if flag:
@@ -1465,11 +1467,65 @@ def local_status(*extra):
                    '--json', *extra, output=True, check=False, timeout=25)
 
 
+def governed_generation_status():
+    """The local release's pinned generation and build identities for operator status."""
+    raw = (RELEASE/'manifest.json').read_bytes()
+    manifest = json.loads(raw)
+    utb = manifest.get('utb') or {}
+    if utb_protocol.generation_rule(utb) != utb_protocol.GOVERNED_GENESIS:
+        return None
+    profile = (read(RELEASE/'full-shard-conf.json').get('partitionParams') or {}).get('validator_quality_profile')
+    if profile not in ('1', '2'):
+        raise ValueError('governed release has no valid quality profile')
+    deployment = read(RELEASE/'deployment.json')
+    return {'generation': manifest.get('generation'), 'manifestSha256': hashlib.sha256(raw).hexdigest(),
+            'profile': int(profile), 'protocolConfigId': utb['protocol_config_id'],
+            'genesisHash': manifest.get('genesis_hash'), 'utbGenesisId': utb.get('genesis_id'),
+            'sources': (manifest.get('artifacts') or {}).get('sources'),
+            'configSha256': manifest.get('config_sha256'),
+            'contractCodeHashes': {k: v for k, v in deployment.items() if k.endswith(('CodeHash', 'CodeHashes'))}}
+
+
+def append_governed_observations(report, generation):
+    if generation is None:
+        return
+    report['generation'] = generation
+    try:
+        report['rootProgress'] = root_status()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        report['rootProgress'] = None
+    try:
+        with urllib.request.urlopen(ROOT + '/api/v1/roundInfo', timeout=2) as response:
+            root = json.load(response)
+        report['rootCommitted'] = {'round': int(root['roundNumber']), 'epoch': int(root['epochNumber'])}
+    except (OSError, ValueError, KeyError, TypeError):
+        report['rootCommitted'] = None
+    try:
+        with urllib.request.urlopen(SHARD + '/api/v1/health', timeout=2) as response:
+            health = json.load(response)
+        report['shardProgress'] = {k: health.get(k) for k in ('lastUCRound', 'lastUCRootRound', 'lastSubmittedRound', 'voting', 'nonVotingReason')}
+        report['qualityPair'] = health.get('qualityPair')
+    except (OSError, ValueError):
+        report['shardProgress'] = None
+        report['qualityPair'] = None
+
+
 def show_status(_a, _pins):
+    generation = governed_generation_status()
+    quality_args = ['--quality-profile', generation['profile']] if generation else []
     if checkpoint_start().exists() and (not CONFIG.exists() or checkpoint_status().get('followOnly')):
-        print(json.dumps(checkpoint_status(), indent=2))
+        report = checkpoint_status()
+        if generation:
+            try:
+                chain = ubft('validator', 'status', '--rpc', RPC, '--sample', 0, '--no-keys', '--json', *quality_args,
+                             output=True, check=False, timeout=20)
+                report['quality'] = json.loads(chain.stdout).get('quality') if chain.stdout else None
+            except (OSError, ValueError, subprocess.SubprocessError):
+                report['quality'] = None
+        append_governed_observations(report, generation)
+        print(json.dumps(report, indent=2))
         return 0
-    result = local_status()
+    result = local_status(*quality_args)
     report = json.loads(result.stdout)
     try:
         info = authority_status()
@@ -1493,6 +1549,7 @@ def show_status(_a, _pins):
                            '--root-rpc', ROOT, '--signer', report['rootNodeId'], output=True, check=False)
         if observed.returncode == 0:
             report['lastSignedUC'] = json.loads(observed.stdout)
+    append_governed_observations(report, generation)
     print(json.dumps(report, indent=2))
     return result.returncode
 

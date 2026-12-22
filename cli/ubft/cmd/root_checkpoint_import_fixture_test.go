@@ -39,9 +39,10 @@ type checkpointImportFixture struct {
 	// history is what --history names: the entry files in order, or a page of them.
 	history string
 	// replay is the archive's duty-input object: historical certified EVM observations the importer stages in the observer's queue.
-	replay    []storage.ObservationInput
-	shardConf string
-	extraConf string
+	replay     []storage.ObservationInput
+	shardConf  string
+	extraConf  string
+	identities string
 }
 
 func newCheckpointImportFixture(t *testing.T) *checkpointImportFixture {
@@ -52,6 +53,11 @@ func newCheckpointImportFixture(t *testing.T) *checkpointImportFixture {
 // newCheckpointImportFixturePrefix is the fixture of a boundary whose committed source state already holds prefix records, so a test can
 // cross the archive's one-page bound.
 func newCheckpointImportFixturePrefix(t *testing.T, prefix int) *checkpointImportFixture {
+	t.Helper()
+	return newCheckpointImportFixtureWith(t, prefix, q3fixture.Options{})
+}
+
+func newCheckpointImportFixtureWith(t *testing.T, prefix int, opts q3fixture.Options) *checkpointImportFixture {
 	t.Helper()
 	out := &checkpointImportFixture{dir: t.TempDir()}
 	out.archive = filepath.Join(out.dir, "archive")
@@ -83,8 +89,9 @@ func newCheckpointImportFixturePrefix(t *testing.T, prefix int) *checkpointImpor
 	}
 	out.record = out.records[0]
 	pos := rootrecords.State{Epoch: 1, First: 1, Count: uint64(prefix), Tip: prev, LastProgress: uint64(prefix), LastTime: uint64(prefix)}
-	out.fixture = q3fixture.New(t, q3fixture.Options{Checkpoint: true, Frozen: frozen[:], SourceState: pos.Bytes(),
-		ExtraShards: []q3fixture.ExtraShard{{Partition: 11, TypeID: 1, Validators: 1}}})
+	opts.Checkpoint, opts.Frozen, opts.SourceState = true, frozen[:], pos.Bytes()
+	opts.ExtraShards = []q3fixture.ExtraShard{{Partition: 11, TypeID: 1, Validators: 1}}
+	out.fixture = q3fixture.New(t, opts)
 	f := out.fixture
 	genesis, err := utb.BuildUnsigned(nil, utb.FromProjection(f.Old))
 	require.NoError(t, err)
@@ -122,6 +129,9 @@ func newCheckpointImportFixturePrefix(t *testing.T, prefix int) *checkpointImpor
 	out.genesisTrust = write("genesis.json", jsonData(f.Old))
 	out.shardConf = write("evm.json", jsonData(f.ShardConf))
 	out.extraConf = write("extra.json", jsonData(f.ExtraConfs[0]))
+	if f.Governed {
+		out.identities = write("identities.json", jsonData(f.Incumbent))
+	}
 	out.genesisID = fmt.Sprintf("%x", genesisID)
 	out.configID = fmt.Sprintf("0x%x", f.Protocol().Identity())
 	// the snapshot is H, a block of a chain: it extends the certificate of the round before it, so its parent round is that round
@@ -239,6 +249,9 @@ func (c *checkpointImportFixture) importHomeFrom(t *testing.T, home string, dirs
 		"--config-id", c.configID, "--confirmed-entry-id", fmt.Sprintf("%x", c.entryID), "--target-home", home,
 		"--genesis", c.genesisTrust, "--genesis-entry", c.genesisFile, "--history", c.history,
 		"--shard-conf", c.shardConf + "," + c.extraConf}
+	if c.identities != "" {
+		args = append(args, "--genesis-identities", c.identities)
+	}
 	for _, dir := range dirs {
 		args = append(args, "--archive", dir)
 	}

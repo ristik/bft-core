@@ -166,3 +166,25 @@ func TestRelativeManifestCheckedAfterTheDirectoryMoves(t *testing.T) {
 	_, err = runManifest(t, "--check", filepath.Join(moved, "manifest", "utb-manifest.json"))
 	require.ErrorContains(t, err, "utbGenesisFile content")
 }
+
+func TestGovernedGenesisManifestRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	tbPath := writeGenesisTrustBase(t, dir)
+	tb, err := readTrustBase(tbPath)
+	require.NoError(t, err)
+	out := filepath.Join(dir, "governed")
+	_, err = runManifest(t, "--trust-base", tbPath, "--out-dir", out, "--governed-genesis")
+	require.NoError(t, err)
+	manifest := filepath.Join(out, "utb-manifest.json")
+	raw, err := os.ReadFile(manifest)
+	require.NoError(t, err)
+	var m utbManifest
+	require.NoError(t, json.Unmarshal(raw, &m))
+	require.Equal(t, q3format.QuorumProfileGovernedGenesis, m.Derived.QuorumProfile)
+	require.NoError(t, checkUTBManifest(manifest))
+	cfg, err := pinnedProtocol(tb, true, true, m.Derived.ProtocolConfigID)
+	require.NoError(t, err)
+	require.True(t, cfg.GovernedGenesis())
+	_, err = pinnedProtocol(tb, true, true, "")
+	require.Error(t, err)
+}
