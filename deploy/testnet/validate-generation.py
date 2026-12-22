@@ -172,9 +172,12 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
     if a.pos_contracts:
         import importlib.util
         generation=base/'tn-ceremony-pos'
+        governed = a.utb_rule == utb_protocol.GOVERNED_GENESIS
         utb_flags = [a.utb_rule or utb_protocol.FINAL_HANDOFF]
+        if governed:
+            utb_flags.extend(['--quality-profile','1','--quality-genesis-units','20000,20000,20000,10001,9999'])
         started = int(time.time())
-        subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(generation),'--validators','4',
+        subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(generation),'--validators','5' if governed else '4',
             '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(images),
             '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),
             '--vr-pos','--utb','--pos-contracts',str(a.pos_contracts.resolve()),'--vr-fresh-measurement',str(a.vr_fresh_measurement.resolve()),*utb_flags],
@@ -202,11 +205,21 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         entries = [(e['address'], e['role']) for e in bridge['emitters']]
         assert bridge_receipts.digest(entries) == bridge['pins']['digest']
         assert entries == bridge_receipts.emitters(bridge['native'], bridge['erc20'])
-        minimum_s = 10 if a.utb_rule == utb_protocol.SUCCESSOR_DERIVATION else 1
+        minimum_s = 10 if utb_protocol.derived(a.utb_rule) else 1
         paced(generation, document, {'interval_ms': 10000, 't2_ms': 20000}, minimum_s=minimum_s)
         vr_release.stage_network_files(generation/'network', release, document)
         # A fresh generation pins the participant helper and the retired root key list (empty for --first-generation).
         expected = {*vr_release.NETWORK_FILES, vr_release.root_keys.FILE, 'vr-participant.py'}
+        if governed:
+            expected.add('governed-genesis.json')
+            evidence = json.loads((release/'governed-genesis.json').read_bytes())
+            assert evidence['genesisHash'] == document['genesis_hash']
+            assert evidence['clocks'] == {'cadence': [600,1200], 'emergency': [600,1200]}
+            assert len(evidence['contracts']) == 24
+            accounts = json.loads((release/'genesis-identities.json').read_bytes())
+            assert sorted((int(row['rawWeight']),int(row['weight'])) for row in accounts) == [
+                (9999,4999),(10001,5000),*[(20000,9999)]*3]
+            assert [profile[k] for k in ('electGas','hookRecordGas','systemGas','hRecords')] == [71000000,8000000,230000000,16]
         if document.get("utb"):
             expected.add(utb_protocol.MANIFEST)
             pin = document['utb']['protocol_config_id']

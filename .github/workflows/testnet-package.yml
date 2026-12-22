@@ -104,6 +104,14 @@ jobs:
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
         env:
           FOUNDRY_THREADS: '4'
+      - name: Reproduce the governed five-seat allocation, genesis and release
+        run: >-
+          python3 deploy/testnet/validate-generation.py
+          --ubft pinned-bft/build/ubft --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
+          --pos-contracts pinned-contracts --governed-genesis
+          --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
+        env:
+          FOUNDRY_THREADS: '4'
       - name: Build and import the RPC gateway from a restrictive checkout
         run: |
           chmod 0600 deploy/testnet/*.py deploy/testnet/faucet/gateway.py
