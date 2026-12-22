@@ -16,9 +16,12 @@ There is a single aggregator, and the root trusts its signature: it does not ver
 | Signed UTB genesis EntryID | `0xeccee8b870b02a78a8fb24f4e71e51a74b95cb6e55e51a39e086577485fd6d69` |
 | NB2 release SHA-256 | `5a54561deae6b96f0f84cf347984e9f02faff9341632a9dfd6de8a73c653e13d` |
 | EVM block interval | 1 s target and 1 s certified minimum |
+| [Validator container inventory](https://pos.staging.unicity.network/release/validator-container/SHA256SUMS) SHA-256 | `6904a4206799f0817584e4e8a761c517b9ea40dd01fb8566387336b6255d2678` |
+| Validator image ID | `sha256:dbd0212f280327e3750ad4ab627ea04322147be3f28b6d515634e4b2dfdd0f27` |
+| Checkpoint runtime revision | `f5d99402854afc436ef753f18a4acfa6b226c449` |
 | PoS election cadence | 1,334 units of certified progress and 1,200 seconds of certified time |
 
-Compare the [public manifest](https://pos.staging.unicity.network/release/manifest.json) and [NB2 release digest](https://pos.staging.unicity.network/release/SHA256SUMS) with the operator’s authenticated announcement. Stop on any mismatch. After a reset, obtain fresh pins and add a new wallet profile with the generation-specific RPC above.
+Compare the [validator announcement](https://pos.staging.unicity.network/release/validator-container/announcement.json), [public manifest](https://pos.staging.unicity.network/release/manifest.json) and [NB2 release digest](https://pos.staging.unicity.network/release/SHA256SUMS) with the operator’s authenticated announcement. Stop on any mismatch. After a reset, obtain fresh pins and add a new wallet profile with the generation-specific RPC above.
 
 ## 1. Check that the endpoint is the published network
 
