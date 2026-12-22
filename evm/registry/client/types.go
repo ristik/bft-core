@@ -99,6 +99,7 @@ type ModuleMeta struct {
 	ModuleTag               [32]byte
 	Capabilities            uint32
 	MaxElectionInterval     uint64
+	MaxElectionSeconds      uint64
 	GasBounds               [8]uint64
 	LiabilityHolder         ethcommon.Address
 	LiabilityHolderCodeHash [32]byte
@@ -113,6 +114,7 @@ type ModuleView struct {
 	WorkPending   bool
 	WorkSince     uint64
 	StallDeadline uint64
+	WorkSinceTime uint64
 }
 
 // OutputView is VR.output(resultId).

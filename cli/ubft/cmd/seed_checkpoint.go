@@ -24,12 +24,9 @@ import (
 )
 
 // checkpointProtocolPinUsage is the usage of --utb-protocol-config-id on the commands that verify a checkpoint.
-const checkpointProtocolPinUsage = "the identity of the deployment's protocol tuple (protocolConfigId of its utb-manifest, 0x-prefixed SHA-256). " +
-	"Without it the tuple is the default a root without a pin takes (the committing-vote rule); a deployment of another profile must give it. " +
-	"A checkpoint whose activation history is of another tuple is refused"
+const checkpointProtocolPinUsage = utbProtocolPinUsage
 
-// checkpointOptions reads the genesis trust base and, if configID is given, the deployment's pinned protocol tuple; without one the default a
-// root without a pin takes is selected (seed.HistoryProtocol), never the evidence's own.
+// Resolve the local pin before opening the checkpoint.
 func checkpointOptions(pins seed.Pins, trustBase string, limit int64, configID string) (seed.CheckpointOptions, error) {
 	if pins.ShardConf == nil || trustBase == "" {
 		return seed.CheckpointOptions{}, errors.New("checkpoints require a local --trust-base and --full-shard-conf")
@@ -39,10 +36,8 @@ func checkpointOptions(pins seed.Pins, trustBase string, limit int64, configID s
 		return seed.CheckpointOptions{}, fmt.Errorf("reading --trust-base: %w", err)
 	}
 	opt := seed.CheckpointOptions{Pins: pins, Genesis: genesis, MaxBytes: limit}
-	if configID != "" {
-		if opt.Protocol, err = pinnedProtocol(genesis, true, true, configID); err != nil {
-			return seed.CheckpointOptions{}, err
-		}
+	if opt.Protocol, err = pinnedProtocol(genesis, true, true, configID); err != nil {
+		return seed.CheckpointOptions{}, err
 	}
 	return opt, nil
 }

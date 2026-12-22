@@ -26,16 +26,21 @@ utb_prepare_genesis() {
 
 # The flags a root or a shard node of the lane starts with. The pin is read from the file the generation wrote, never from a value copied into a script.
 utb_pin() { tr -d '[:space:]' <test-nodes/utb-genesis.id; }
+utb_protocol_pin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["derived"]["protocolConfigId"])' "$UTB_DIR/utb-manifest.json"; }
 utb_root_flags() { # node (unused: every root has the same profile)
   [ -s test-nodes/utb-genesis.cbor ] && [ -s test-nodes/utb-genesis.id ] || { echo "utb_root_flags: no UTB genesis (utb_prepare_genesis first)" >&2; return 1; }
   mkdir -p "test-nodes/utb-ucresp/root${1:-0}"
   local bundle=
   # VT-11: a seed run gives each root its isolated read-only bundle listener (38600 + the lane's port offset + node - 1), never the operator RPC
   if [ "${VR_SEED:-0}" = 1 ] || [ "${VR_SEED2:-0}" = 1 ]; then bundle=" --utb-bundle-address 127.0.0.1:$(lane_port "$((38600 + ${1:-1} - 1))")"; fi
-  echo "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(utb_pin) --utb-capture-ucresp test-nodes/utb-ucresp/root${1:-0}$bundle"
+  local protocol; protocol=$(utb_protocol_pin) || return 1
+  echo "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(utb_pin) --utb-protocol-config-id $protocol --utb-capture-ucresp test-nodes/utb-ucresp/root${1:-0}$bundle"
 }
 # a shard node takes the profile flags only (it sends no certification response, so it captures nothing)
-utb_shard_flags() { echo "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(utb_pin)"; }
+utb_shard_flags() {
+  local protocol; protocol=$(utb_protocol_pin) || return 1
+  echo "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(utb_pin) --utb-protocol-config-id $protocol"
+}
 
 # The environment of the aggregator (ristik/aggregator-go integration/enshrined-evm at the pinned AGG_COMMIT, built by utb_agg_build): UTB mode is enabled by UTB_GENESIS_ID; the
 # genesis entry file is the fresh chain's history (UTB_BUNDLE_FILE would be a complete tagged history instead); UTB_ENTRIES_DB is its own append-only store. In UTB mode
@@ -618,8 +623,10 @@ utb_selftest() {
     UBFT=$(cd "$cwd" && realpath "$UBFT") UTB_DIR="$t/test-nodes/utb" UTB_COMPONENTS="ureth=6e59b68c aggregator=sha256:00" utb_prepare_genesis ) \
     && echo "  ok    the genesis, its pin and the manifest are generated and check out" || { echo "  FAIL  utb_prepare_genesis"; UTB_ST_BAD=$((UTB_ST_BAD + 1)); }
   ( cd "$t" || exit 1
-    flags=$(utb_root_flags 1) && [ "$flags" = "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(tr -d '[:space:]' <test-nodes/utb-genesis.id) --utb-capture-ucresp test-nodes/utb-ucresp/root1" ] \
-      && [ "$(utb_shard_flags 1)" = "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(tr -d '[:space:]' <test-nodes/utb-genesis.id)" ] ) \
+    UTB_DIR="$t/test-nodes/utb"
+    protocol=$(utb_protocol_pin) && [[ $protocol =~ ^0x[0-9a-f]{64}$ ]] &&
+    flags=$(utb_root_flags 1) && [ "$flags" = "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(tr -d '[:space:]' <test-nodes/utb-genesis.id) --utb-protocol-config-id $protocol --utb-capture-ucresp test-nodes/utb-ucresp/root1" ] \
+      && [ "$(utb_shard_flags 1)" = "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(tr -d '[:space:]' <test-nodes/utb-genesis.id) --utb-protocol-config-id $protocol" ] ) \
     && echo "  ok    root and shard flags carry the generated file and the pin read from it (the root also its capture directory)" || { echo "  FAIL  utb_root_flags"; UTB_ST_BAD=$((UTB_ST_BAD + 1)); }
   utb_st_no "no flags without a generated genesis" bash -c "cd '$t/empty' 2>/dev/null || mkdir -p '$t/empty' && cd '$t/empty' && source '$cwd/scripts/lib/utb-lib.sh' && utb_root_flags 1"
   # the aggregator provenance: a binary built from a real commit (it reports its own VCS revision) is found by its digest; an unrecorded binary, a provenance whose

@@ -57,7 +57,9 @@ POS_BOND_UNIT = 100 * 10**18
 POS_TREASURY = '0x00000000000000000000000000000000000000ee'
 POS_REWARD_FUNDING = 10_000 * 10**18
 POS_REWARD_RATE = 10**18
-POS_CADENCE = (400, 300)
+# A design bound for pairing floors, independent of consensus and EVM pacing.
+SLOW_ROOT_SECONDS = 2
+POS_CADENCE = (600, 1200)
 POS_LIMITS = '4,5,5'   # nMin,nTarget,nMax: nTarget 5 so the fifth identity (the joiner) is elected
 COMPOSE_POS_LIMITS = (4, 5, 16)
 WEIGHTED_REHEARSAL_LIMITS = (4, 7, 16)
@@ -97,6 +99,13 @@ def ureth_runtime_flags(flags, max_gas):
 
 class VRGenesisError(RuntimeError):
     pass
+
+
+def check_election_cadence(rounds, seconds):
+    if not (0 < rounds < 2**64 and 0 < seconds < 2**64):
+        raise VRGenesisError('election cadence needs positive uint64 rounds and UC seconds')
+    if rounds * SLOW_ROOT_SECONDS > seconds:
+        raise VRGenesisError(f'election cadence of {rounds} rounds at {SLOW_ROOT_SECONDS} s exceeds {seconds} UC seconds')
 
 
 def run(*args, cwd=None, env=None):
@@ -285,7 +294,9 @@ def pos_sample_deployment(contracts, work):
     sample['limits'].update(nMax=5, vMax=8, lMax=1, rMax=4)
     sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
                      'assignmentId': '0x' + '22' * 32, 'rewardFunding': str(POS_REWARD_FUNDING), 'rewardRate': str(POS_REWARD_RATE),
-                     'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1]}
+                     'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1],
+                     # Code-only sample, never the deployed profile.
+                     'genesisUcTime': 1_797_900_000}
     work.mkdir(parents=True)
     (work / 'sample-input.json').write_text(json.dumps(sample))
     run(contracts / 'script/vr-pos-genesis.sh', work / 'sample-input.json', work / 'out', cwd=contracts, env=pos_genesis_env())

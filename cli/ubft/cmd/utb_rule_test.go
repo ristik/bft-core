@@ -24,7 +24,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 )
 
-// The manifest names the tuple, the pin selects the rule on every node, and without a pin everything is as before.
+// The manifest names the tuple, the pin selects the rule on every node, and a fresh UTB deployment cannot omit the pin.
 func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 	dir := t.TempDir()
 	tbPath := writeGenesisTrustBase(t, dir)
@@ -44,8 +44,8 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &m))
 		return m.Derived.ProtocolConfigID
 	}
-	committing, final, derived := pinOf("committing"), pinOf("final", "--final-handoff-endorsement"), pinOf("derived", "--successor-derivation")
-	require.NotEqual(t, committing, final)
+	defaultPin, final, derived := pinOf("default"), pinOf("final", "--final-handoff-endorsement"), pinOf("derived", "--successor-derivation")
+	require.Equal(t, defaultPin, final)
 	require.NotEqual(t, final, derived)
 	require.Equal(t, derived, pinOf("both", "--successor-derivation", "--final-handoff-endorsement"), "revision 4 contains the final-handoff rule")
 	plainTuple, err := q3format.ConfigOf(tb, q3format.Q3Config)
@@ -76,9 +76,14 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 		utb, v3   bool
 		want      q3format.ProtocolConfig
 	}{
-		{"no pin", "", true, true, utbTuple},
+		{"no pin", "", true, true, none},
 		{"no pin, no profile", "", false, false, plainTuple},
-		{"the committing-vote tuple", committing, true, false, utbTuple},
+		{"fresh codec 3", fmt.Sprintf("0x%x", utbTuple.Identity()), true, true, none},
+		{"stale codec 4", func() string {
+			old := finalTuple
+			old.LeaderPolicy = q3format.LeaderPolicyReputationV1
+			return fmt.Sprintf("0x%x", old.Identity())
+		}(), true, true, none},
 		{"the final-handoff tuple", final, true, true, finalTuple},
 		{"the combined tuple of revision 4", derived, true, true, derivedTuple},
 		{"the old revision-4 D3 pin", "0x" + string(bytesHex(oldDerivedID[:])), true, true, none},
@@ -272,4 +277,52 @@ func TestQ3EvidenceClassification(t *testing.T) {
 	} {
 		require.Equal(t, tc.want, classifyQ3Evidence(tc.err), name)
 	}
+}
+
+func TestUTBArchivedManifestPins(t *testing.T) {
+	for _, tc := range []struct{ path, pin string }{
+		{"../../../core/epoch/proof/testdata/utb-generation-trust-base.json", "0x59b774cd32b26a797af6afe109a4ad089d0b8313669dfd923eb32d4eb105088e"},
+		{"testdata/certified-base-pin/trust-base.json", "0x702be29b9fe1d894d8c7e077fcdab5b7c60a785b851c5640ecdfa1ad14f69ee0"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			tb, err := util.ReadJsonFile(tc.path, &types.RootTrustBaseV1{})
+			require.NoError(t, err)
+			dir := t.TempDir()
+			manifest, err := deriveUTBManifest(tc.path, dir, nil, true, q3format.Q3ConfigUTB)
+			require.NoError(t, err)
+			require.Equal(t, tc.pin, manifest.Derived.ProtocolConfigID)
+			data, err := json.Marshal(manifest)
+			require.NoError(t, err)
+			file := filepath.Join(dir, "utb-manifest.json")
+			require.NoError(t, os.WriteFile(file, data, 0600))
+			require.NoError(t, checkUTBManifest(file))
+			for _, pin := range []string{"", tc.pin} {
+				cfg, err := pinnedProtocol(tb, true, true, pin)
+				require.NoError(t, err)
+				require.Equal(t, q3format.LeaderPolicyReputationV1, cfg.LeaderPolicy)
+				require.Equal(t, tc.pin, fmt.Sprintf("0x%x", cfg.Identity()))
+			}
+			for _, tuple := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3ConfigUTBFinal, q3format.Q3ConfigCheckpointConsent} {
+				fresh, err := q3format.ConfigOf(tb, tuple)
+				require.NoError(t, err)
+				_, err = pinnedProtocol(tb, true, true, fmt.Sprintf("0x%x", fresh.Identity()))
+				require.Error(t, err)
+			}
+			_, err = runManifest(t, "--trust-base", tc.path, "--out-dir", t.TempDir())
+			require.Error(t, err)
+			tb.NetworkID++
+			_, err = pinnedProtocol(tb, true, true, tc.pin)
+			require.Error(t, err)
+			_, err = pinnedProtocol(tb, true, true, "")
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestFreshUTBManifestRefusesCommittingVote(t *testing.T) {
+	tb := writeGenesisTrustBase(t, t.TempDir())
+	_, err := runManifest(t, "--trust-base", tb, "--out-dir", t.TempDir(), "--final-handoff-endorsement=false")
+	require.Error(t, err)
+	_, err = deriveUTBManifest(tb, t.TempDir(), nil, false, q3format.Q3ConfigUTB)
+	require.Error(t, err)
 }

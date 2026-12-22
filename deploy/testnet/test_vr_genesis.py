@@ -20,6 +20,31 @@ import vr_dev_keys  # noqa: E402
 import vr_genesis  # noqa: E402
 
 
+class ElectionClocks(unittest.TestCase):
+    def test_testnet_and_weekly_pair(self):
+        import generate
+
+        self.assertEqual((generate.VR_POS_CADENCE_ROUNDS, generate.VR_POS_CADENCE_SECONDS), (600, 1200))
+        for rounds, seconds in [(600, 1200), (302400, 604800), (150, 301)]:
+            vr_genesis.check_election_cadence(rounds, seconds)
+
+    def test_reject_before_setup(self):
+        import generate
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / 'package'
+            for rounds, seconds in [(601, 1200), (302401, 604800), (0, 1200), (600, 0), (2**63, 2**64 - 1), (600, 2**64)]:
+                with self.subTest(rounds=rounds, seconds=seconds):
+                    argv = ['generate.py', '--vr-pos', '--out', str(out), '--captcha-sitekey', 'x',
+                            '--captcha-secret-file', str(Path(d) / 'absent'), '--block-interval-ms', '10000',
+                            '--pos-cadence-rounds', str(rounds), '--pos-cadence-seconds', str(seconds)]
+                    stderr = io.StringIO()
+                    with patch.object(sys, 'argv', argv), redirect_stderr(stderr), self.assertRaises(SystemExit):
+                        generate.main()
+                    self.assertIn('election cadence', stderr.getvalue())
+                    self.assertFalse(out.exists())
+
+
 class CertifiedBlockInterval(unittest.TestCase):
     def test_new_binary_defaults_to_one_second_and_accepts_explicit_values(self):
         flag = '--min-certified-block-interval'
