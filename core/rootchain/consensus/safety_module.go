@@ -566,6 +566,15 @@ func (s *SafetyModule) SignTimeout(tmoVote *abdrc.TimeoutMsg, lastRoundTC *drcty
 	return tmoVote.Sign(s.signer)
 }
 
+// ordinarySigner is only for the proposal reservation and the two atomic
+// consensus decisions. Never change the signer shared with operator calls.
+func (s *SafetyModule) ordinarySigner() crypto.Signer {
+	if c, ok := s.signer.(*custodySigner); ok && s.voting != nil && c.journal == s.voting.journal {
+		return s.voting.signer(ordinaryConsensus)
+	}
+	return s.signer
+}
+
 // Sign signs a proposal or an IR change request as a member of the admitted
 // epoch. A proposal must reserve its signing slot before using the key.
 func (s *SafetyModule) Sign(epoch uint64, msg Signable) error {
@@ -585,7 +594,7 @@ func (s *SafetyModule) Sign(epoch uint64, msg Signable) error {
 		if !ok {
 			return ErrNoProposalStore
 		}
-		return proposal.Sign(reservedProposalSigner{s.signer, store, epoch, proposal.Block.Round})
+		return proposal.Sign(reservedProposalSigner{s.ordinarySigner(), store, epoch, proposal.Block.Round})
 	}
 	return msg.Sign(s.signer)
 }
@@ -1003,7 +1012,7 @@ type journalSigner interface {
 }
 
 func (s *SafetyModule) journalDecider() (journalDecider, signerjournal.Admit, bool) {
-	js, ok := s.signer.(journalSigner)
+	js, ok := s.ordinarySigner().(journalSigner)
 	if !ok {
 		return nil, nil, false
 	}

@@ -247,7 +247,7 @@ func (g *votingGate) admitMemberSignature(epoch uint64, scope signingScope) erro
 	return g.admitMember(epoch, scope)
 }
 
-// admitVote is every prerequisite of a consensus signature in the epoch: a proposal, vote, timeout or endorsement.
+// admitVote checks voter eligibility. Independent signatures also require the applied prefix at the journal.
 func (g *votingGate) admitVote(epoch uint64) error {
 	return g.admitMember(epoch, ordinaryConsensus)
 }
@@ -352,9 +352,18 @@ func (g *votingGate) status() VotingStatus {
 	return s
 }
 
-// custodySigner is the consensus module's signer of a checkpoint-started root: the consensus bytes this package constructs (votes, timeouts,
-// proposals, consensus endorsements) are signed by the journal under the full voting admission and recorded before the signature returns.
-// It is never handed out of this package.
+// The generic signer requires application, including for operator statements,
+// IR forwarding and independent endorsements. Only the reserved proposal and
+// the journal's vote and timeout decisions select ordinaryConsensus. The
+// journal runs the selected admission even when returning a stored signature.
+func (g *votingGate) signer(scope signingScope) *custodySigner {
+	return &custodySigner{journal: g.journal, admit: func() (uint64, error) {
+		epoch := g.installed()
+		return epoch, g.admitMemberSignature(epoch, scope)
+	}}
+}
+
+// custodySigner is never handed out of this package.
 type custodySigner struct {
 	journal *signerjournal.Journal
 	admit   signerjournal.Admit
@@ -811,11 +820,7 @@ func checkpointCustodyOf(c CheckpointCustody, nodeID string, network types.Netwo
 	}
 	gate := &votingGate{journal: c.Journal, binding: binding, trust: trust, installed: installed, committed: committed, highQC: highQC,
 		anchor: root.ReadEpochAnchorSafety, duties: c.Duties, readFault: &atomic.Pointer[func(string) error]{}}
-	signer := &custodySigner{journal: c.Journal, admit: func() (uint64, error) {
-		epoch := installed()
-		return epoch, gate.admitSigning(epoch)
-	}}
-	return gate, signer, &custodySafetyStore{root: root, journal: c.Journal}, nil
+	return gate, gate.signer(requireApplied), &custodySafetyStore{root: root, journal: c.Journal}, nil
 }
 
 // CheckpointVoting reports a checkpoint-started root's signing: nil for a root without signer custody.

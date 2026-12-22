@@ -568,6 +568,37 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		require.False(t, status.Readiness)
 		require.Equal(t, consensus.PrereqDuties, status.ReadinessMissing)
 	}, 10*time.Second, 20*time.Millisecond)
+	// Exercise the operator entry, including witness storage and the real
+	// journal, before and after the same two statements become signable.
+	checkOperator := func(pending *storage.DutyRange) {
+		t.Helper()
+		for _, op := range []uint64{rctypes.OpRetirement, rctypes.OpRejectResult} {
+			witness := []byte{0x81, byte(op)}
+			control := rctypes.PosControl{Network: f.Dep.RootNetwork, ChainID: f.Dep.ChainID, Custody: f.Dep.Registry,
+				Registry: true, Op: op, WitnessHash: sha256.Sum256(witness), Data: make([]byte, 128)}
+			if op == rctypes.OpRetirement {
+				control.Retire = &rctypes.RetireContext{}
+			} else {
+				control.Reject = &rctypes.RejectContext{}
+			}
+			domain, err := abdrc.PosControlSigningBytes(control, 2)
+			require.NoError(t, err)
+			digest := signerjournal.RawDigest(domain, false)
+			err = fresh.cm.SubmitPosControl(t.Context(), control, witness)
+			if pending != nil {
+				require.ErrorIs(t, err, consensus.ErrPosSubmission)
+				require.ErrorIs(t, err, consensus.ErrCheckpointVotingClosed)
+				require.ErrorContains(t, err, fmt.Sprintf("verified records %s await application", pending))
+			} else {
+				require.NoError(t, err)
+			}
+			require.True(t, fresh.cm.VRStore().HasWitness(control.WitnessHash))
+			_, signed, err := journal.RawRecord(digest)
+			require.NoError(t, err)
+			require.Equal(t, pending == nil, signed, "operator signature for op %d", op)
+		}
+	}
+	checkOperator(&storage.DutyRange{From: 0, To: 0})
 	_, first, _ := fresh.head()
 	live := []*checkpointVRRoot{roots[0], roots[1], fresh}
 	laterCommit := func(round uint64) {
@@ -611,10 +642,12 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 			require.True(t, status.Readiness, "%+v", status)
 		}, 45*time.Second, 20*time.Millisecond, "quorum certifies registry import %d", pass+1)
 		if pass == 0 {
+			checkOperator(&storage.DutyRange{From: 1, To: 2})
 			checkCheckpointWitnesses(t, fresh, pins, world, next, blockHash)
 		}
 		seal, world = applied, next
 	}
 	_, certified, _ := fresh.head()
 	laterCommit(certified)
+	checkOperator(nil)
 }
