@@ -8,7 +8,9 @@ package vrclient
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/big"
+	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -82,47 +84,58 @@ func (c *Client) StandingOffer(ctx context.Context, id, version uint64) (Standin
 	return *abi.ConvertType(vals[0], new(StandingOfferView)).(*StandingOfferView), nil
 }
 
-// standingLogWindow is the public gateway's eth_getLogs limit, and standingLogPause keeps a long search below its rate limit.
-const (
-	standingLogWindow = 10000
-	standingLogPause  = 250 * time.Millisecond
+// standingLogWindow is the public gateway's eth_getLogs limit, and standingLogPause keeps a long search below its rate limit. A search ends
+// after standingLogWindows of them: 46 days of one-second blocks, in about two minutes.
+const standingLogWindow = 10000
+
+var (
+	standingLogWindows = 400
+	standingLogPause   = 250 * time.Millisecond
 )
 
-// StandingPaused reports whether the owner or a duty key paused offer version of identity id. VR's state says only that an offer ended,
-// the same after a pause as after a removal by the network, and only a pause leaves a log (StandingBindingPaused). The search goes back to
-// the log of the offer itself; the first offer of a genesis seat has none, so that search ends at block 0.
-func (c *Client) StandingPaused(ctx context.Context, id, version uint64) (bool, error) {
+// StandingPaused reports whether the owner or a duty key paused identity id's latest offer, or the current one while a newer one was
+// staged. VR's state (st) says only that the consent ended, the same after a pause as after a removal by the network, and only a pause
+// leaves a log (StandingBindingPaused). False needs the log of each offer: without them the history is incomplete and the answer an error.
+// Only the first offer of a genesis seat never had one, and that is shown by the state of block 0.
+func (c *Client) StandingPaused(ctx context.Context, id uint64, st StandingState) (bool, error) {
 	paused, offered := StandingABI.Events["StandingBindingPaused"].ID, StandingABI.Events["StandingBindingOffered"].ID
-	of := [2]ethcommon.Hash{ethcommon.BigToHash(new(big.Int).SetUint64(id)), ethcommon.BigToHash(new(big.Int).SetUint64(version))}
+	word := func(v uint64) ethcommon.Hash { return ethcommon.BigToHash(new(big.Int).SetUint64(v)) }
+	missing := map[ethcommon.Hash]uint64{word(st.Version): st.Version}
+	if st.Current != 0 {
+		missing[word(st.Current)] = st.Current
+	}
+	versions := slices.Collect(maps.Keys(missing))
 	var to hexutil.Uint64
 	if err := c.RPC.CallContext(ctx, &to, "eth_blockNumber"); err != nil {
 		return false, fmt.Errorf("reading the pause log of identity %d: %w", id, err)
 	}
-	for {
+	for range standingLogWindows {
 		from := to - min(to, standingLogWindow-1)
 		var logs []Log
 		if err := c.RPC.CallContext(ctx, &logs, "eth_getLogs", map[string]any{"address": c.Registry, "fromBlock": from, "toBlock": to,
-			"topics": []any{[]ethcommon.Hash{paused, offered}, of[0], of[1]}}); err != nil {
+			"topics": []any{[]ethcommon.Hash{paused, offered}, word(id), versions}}); err != nil {
 			return false, fmt.Errorf("reading the pause log of identity %d in blocks %d to %d: %w", id, from, to, err)
 		}
 		if logs == nil {
 			return false, fmt.Errorf("%w: eth_getLogs answered null for blocks %d to %d", ErrVR, from, to)
 		}
-		found := false
 		for _, l := range logs {
-			if l.Address != c.Registry || len(l.Topics) != 3 || l.Topics[1] != of[0] || l.Topics[2] != of[1] || (l.Topics[0] != paused && l.Topics[0] != offered) {
-				return false, fmt.Errorf("%w: eth_getLogs answered a log other than identity %d's offer %d", ErrVR, id, version)
+			if l.Address != c.Registry || len(l.Topics) != 3 || l.Topics[1] != word(id) || !slices.Contains(versions, l.Topics[2]) || (l.Topics[0] != paused && l.Topics[0] != offered) {
+				return false, fmt.Errorf("%w: eth_getLogs answered a log other than of identity %d's offers", ErrVR, id)
 			}
 			if l.Topics[0] == paused {
 				return true, nil
 			}
-			found = true
+			delete(missing, l.Topics[2])
 		}
-		switch {
-		case found, from == 0 && version == 1:
+		if len(missing) == 0 {
 			return false, nil
-		case from == 0:
-			return false, fmt.Errorf("%w: the endpoint has no log of identity %d's offer %d", ErrVR, id, version)
+		}
+		if from == 0 {
+			if _, first := missing[word(1)]; first && len(missing) == 1 {
+				return false, c.genesisOffer(ctx, id)
+			}
+			return false, fmt.Errorf("%w: the endpoint has no log of identity %d's offers", ErrVR, id)
 		}
 		to = from - 1
 		select {
@@ -131,6 +144,23 @@ func (c *Client) StandingPaused(ctx context.Context, id, version uint64) (bool, 
 		case <-time.After(standingLogPause):
 		}
 	}
+	return false, fmt.Errorf("%w: no log of identity %d's offers in the last %d blocks", ErrVR, id, standingLogWindows*standingLogWindow)
+}
+
+// genesisOffer returns nil when id's first offer is part of the genesis state.
+func (c *Client) genesisOffer(ctx context.Context, id uint64) error {
+	first, err := c.StandingOffer(ctx, id, 1)
+	if err != nil {
+		return err
+	}
+	genesis := *c
+	genesis.Block, genesis.BlockHash, genesis.Canonical = "0x0", "", false
+	if at0, err := genesis.StandingOffer(ctx, id, 1); err != nil {
+		return fmt.Errorf("the endpoint has no log of identity %d's first offer, and whether it is a genesis seat's could not be read: %w", id, err)
+	} else if at0 != first || first.Digest == ([32]byte{}) {
+		return fmt.Errorf("%w: the endpoint has no log of identity %d's first offer", ErrVR, id)
+	}
+	return nil
 }
 
 // NextStandingOffer is the offer offerStandingBinding derives for id's next binding at custodyGeneration

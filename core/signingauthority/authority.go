@@ -94,10 +94,11 @@ type Authority struct {
 	// recovery remembers the primary exclusion only when its committed K still names this authority and key. Guarded by mu.
 	retired  bool
 	recovery *recoveryExclusion
-	// returnable is a retirement by exclusion alone: no activation has named this node with another key. Such an authority still signs what
-	// its validator returns with (a RESUME standing offer, and the delegation under a verified P85 pin), and a later ordinary activation
-	// that names this node with this key restores its scope (verifyReturn). Guarded by mu.
-	returnable bool
+	// returnID is set while a retired authority may still return: the staking identity an election removed without giving it another
+	// binding and without evidence against it (departedIdentity). Such an authority still signs what its validator returns with (a RESUME
+	// standing offer, and the delegation under a verified P85 pin), and a later ordinary election of this identity with this node and key
+	// restores its scope (verifyReturn). nil on a retired authority is final. Guarded by mu.
+	returnID []byte
 	// sessionIssued is whether a session was issued since the last scope change: an advance fences the client, and the operator's
 	// single advance operation issues the next session only when this is false (a crash between the two is then repaired by a rerun).
 	sessionIssued bool

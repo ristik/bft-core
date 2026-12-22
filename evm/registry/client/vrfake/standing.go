@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	ethcommon "github.com/ethereum/go-ethereum/common"
@@ -42,20 +43,37 @@ func (c *Chain) StandMember(id uint64) {
 		gen = 0
 	}
 	c.StandingStates[id] = &vrclient.StandingState{Version: 1, Nonce: 1, Current: 1, FirstEligible: 1}
-	c.StandingOffers[id] = map[uint64]vrclient.StandingOfferView{1: {BindingRef: ref(c.Identities[id].Current), CustodyGeneration: gen}}
+	c.StandingOffers[id] = map[uint64]vrclient.StandingOfferView{1: {BindingRef: ref(c.Identities[id].Current), Digest: idTopic(id), CustodyGeneration: gen}}
+	c.genesisStanding = append(c.genesisStanding, id)
 }
 
 // PauseStanding ends id's latest offer as its owner's pauseStandingBinding does.
 func (c *Chain) PauseStanding(id uint64) {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
-	version := c.StandingStates[id].Version
+	c.logPause(id, c.StandingStates[id].Version)
 	c.endStanding(id)
 	if q := c.Pos.Quality[id]; q != nil {
 		q.Applied = false
 	}
+}
+
+// PauseCurrentStanding is a duty key's pauseStandingBinding of id's current offer while a newer one is staged: the newer one stays live.
+func (c *Chain) PauseCurrentStanding(id uint64) {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	st := c.StandingStates[id]
+	if st.Current >= st.Version {
+		panic("vrfake: no newer offer is staged")
+	}
+	st.FirstEligible = st.Current + 1
+	st.Nonce++
+	c.logPause(id, st.Current)
+}
+
+func (c *Chain) logPause(id, version uint64) {
 	c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{vrclient.StandingABI.Events["StandingBindingPaused"].ID, idTopic(id),
-		idTopic(version)}, "data": hexutil.Bytes{}})
+		idTopic(version)}, "data": hexutil.Bytes{}, "blockNumber": hexutil.Uint64(c.Head)})
 }
 
 // RemoveForPoorService is QualityHistoryFacet.updateQuality for an acknowledged PoorService departure of id: the consent and the application
@@ -89,6 +107,23 @@ func (c *Chain) endStanding(id uint64) {
 func (c *Chain) consentLive(id uint64) bool {
 	st, p := c.StandingStates[id], c.Pos.Positions[id]
 	return st != nil && p != nil && st.FirstEligible <= st.Version && c.StandingOffers[id][st.Version].CustodyGeneration == p.Generation
+}
+
+// genesisCall serves standingOffer at block 0: the first offers StandMember installed, and nothing for a later one.
+func (c *Chain) genesisCall(a callArgs) (any, *rpcError) {
+	m, err := vrclient.StandingABI.MethodById(a.Data[:4])
+	if c.PrunedGenesis || err != nil || m.Name != "standingOffer" {
+		return nil, &rpcError{Code: -32000, Message: "state at block 0 is not available"}
+	}
+	in, err := m.Inputs.Unpack(a.Data[4:])
+	if err != nil {
+		return nil, &rpcError{Code: 3, Message: "execution reverted"}
+	}
+	var offer vrclient.StandingOfferView
+	if id := in[0].(uint64); in[1].(uint64) == 1 && slices.Contains(c.genesisStanding, id) {
+		offer = c.StandingOffers[id][1]
+	}
+	return hexutil.Bytes(pack(vrclient.StandingABI, m.Name, offer)), nil
 }
 
 func reverted(name string) *rpcError {
@@ -235,7 +270,8 @@ func (c *Chain) offerStanding(from ethcommon.Address, in []any, write bool) ([]b
 			c.refreshQuality(id)
 		}
 		ev := vrclient.StandingABI.Events["StandingBindingOffered"]
-		c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{ev.ID, idTopic(id), idTopic(version)}, "data": hexutil.Bytes(d[:])})
+		c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": []ethcommon.Hash{ev.ID, idTopic(id), idTopic(version)}, "data": hexutil.Bytes(d[:]),
+			"blockNumber": hexutil.Uint64(c.Head)})
 	}
 	return nil, nil, true
 }

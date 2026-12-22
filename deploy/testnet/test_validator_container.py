@@ -1222,7 +1222,8 @@ class ValidatorContainer(unittest.TestCase):
                 Path(args[3]).mkdir()
             return SimpleNamespace(stdout='{}', returncode=0)
         settings = dict(HOME=home, CONFIG=home/'validator.json', ubft=tool,
-                        recovery_scope=lambda: {'rootEpoch':2, 'shardEpoch':2}, recovery_blocking_result=lambda *_, **__: None)
+                        recovery_scope=lambda: {'rootEpoch':2, 'shardEpoch':2}, recovery_blocking_result=lambda *_, **__: None,
+                        local_status=lambda *_: SimpleNamespace(stdout='{"member":true}'))
         settings.update(extra)
         return [patch.object(validator, k, v) for k, v in settings.items()]
 
@@ -1254,6 +1255,25 @@ class ValidatorContainer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'still answers and holds its key'):
                 self.run_patched([*self.patched(home, calls), alive], validator.recover, self.settings(), {'utb_genesis_id':'0x01'})
             self.assertEqual(calls, [])
+
+    def test_recover_prepares_nothing_while_a_removed_validator_waits(self):
+        offer = {'removals': 1, 'eligibleProgress': '1000', 'eligibleTime': '2000'}
+        for progress, uc_time, waits in ((999, 2000, True), (1000, 1999, True), (1000, 2000, False)):
+            with self.subTest(progress=progress, uc_time=uc_time), tempfile.TemporaryDirectory() as path:
+                home, calls = self.volume(path), []
+                report = json.dumps({'progress': progress, 'ucTime': uc_time, 'quality': {'identityOffer': offer}})
+                patches = [*self.patched(home, calls, local_status=lambda *_, report=report: SimpleNamespace(stdout=report)),
+                           patch.object(validator, 'authority_status', side_effect=OSError('no socket'))]
+
+                def run():
+                    return self.run_patched(patches, validator.recover, self.settings(), {'utb_genesis_id':'0x01'})
+                if waits:
+                    with self.assertRaisesRegex(ValueError, 'from root progress 1000 and certified time 2000'):
+                        run()
+                    self.assertEqual(calls, [])
+                else:
+                    self.assertEqual(run(), 0)
+                self.assertEqual((home/'recover.json').exists(), not waits)
 
     def test_recover_prepares_a_fresh_slot_and_keeps_the_marked_one(self):
         with tempfile.TemporaryDirectory() as path:
@@ -2388,23 +2408,64 @@ class JoinInOneRun(unittest.TestCase):
                 (args,) = calls
                 self.assertEqual(args[args.index('--bond') + 1] if '--bond' in args else None, amount and amount * 10**18)
 
-    def rejoin(self, *, status, returncode=0, certified=False, **options):
-        """join on a volume that was a validator before; `status` is what `validator status` answers first."""
+    def test_the_bond_of_a_started_join_is_fixed(self):
+        for phase in ('applying', 'electing', 'activation', 'activated'):
+            for recorded in (None, 300):
+                (self.home/'join.json').write_text(json.dumps({'phase': phase, **({'bond': recorded} if recorded else {})}))
+                with self.subTest(phase=phase, recorded=recorded), patch.object(validator, 'command') as command:
+                    with self.assertRaisesRegex(ValueError, f'already bonds {recorded or 100} UCT'):
+                        validator.join(SimpleNamespace(yes=True, bond=200), {})
+                    command.assert_not_called()
+
+    def test_the_chosen_bond_stays_recorded_after_applying(self):
+        class Stop(Exception):
+            pass
+        (self.home/'join.json').write_text(json.dumps({'phase': 'applying', 'bond': 300}))
+        cfg = json.loads((self.home/'validator.json').read_text())
+        (self.home/'validator.json').write_text(json.dumps({**cfg, 'id': 5}))
+        with patch.object(validator, 'command'), patch.object(validator, 'wait_for', side_effect=Stop), self.assertRaises(Stop):
+            validator.join(SimpleNamespace(yes=True, bond=300), {})
+        self.assertEqual(json.loads((self.home/'join.json').read_text()), {'phase': 'electing', 'id': 5, 'bond': 300})
+
+    def rejoin(self, *, status, returncode=0, certified=False, waits=(), stop=False, **options):
+        """join on a volume that was a validator before. `status` is what `validator status` answers first, `waits` the states (overrides of a
+        validator that signs) before it signs; with stop the operator ends the command after them."""
         (self.home/'shard-active.json').write_text('{"rootEpoch":4}')
         (self.home/'authority.json').unlink(missing_ok=True)
+        (self.home/'network.json').write_text('{}')
+        (self.home/'checkpoint-root-signing-id').write_text('store\n')
         if certified:
             (self.home/'checkpoint-start.json').write_text('{}')
-        reports, calls = [status, {'member': True}], []
+        signing = {'authority': {'retired': False, 'sessionIssued': True, 'rootEpoch': 5}, 'member': True, 'duty': {'ready': True},
+                   'root': {'activeEpoch': 5, 'signingStoreId': 'store'}}
+        reports, calls, seen = [status], [], []
+        now = {**signing}
 
         def command(*args, **kw):
             calls.append(args)
             return SimpleNamespace(returncode=returncode)
+
+        def wait_for(_description, value, limit=None):
+            for state in waits:
+                now.update({**signing, **state})
+                self.assertFalse(value(), state)
+                seen.append(state)
+            if stop:
+                raise KeyboardInterrupt
+            now.update(signing)
+            self.assertTrue(value())
+            seen.append(signing)
         with patch.object(validator, 'active_file', return_value=self.home/'shard-active.json'), patch.object(validator, 'command', command), \
-                patch.object(validator, 'local_status', side_effect=lambda *_: SimpleNamespace(stdout=json.dumps(reports.pop(0)))), \
-                patch.object(validator, 'authority_status', return_value={'retired': False, 'sessionIssued': True}), \
-                patch.object(validator, 'show_status') as shown:
+                patch.object(validator, 'local_status', side_effect=lambda *_: SimpleNamespace(stdout=json.dumps(
+                    reports.pop(0) if reports else {'member': now['member']}))), \
+                patch.object(validator, 'authority_status', side_effect=lambda *_: now['authority']), \
+                patch.object(validator, 'sync_checkpoint_authority', side_effect=lambda *_: now['authority']), \
+                patch.object(validator, 'live_checkpoint_duty', side_effect=lambda: now['duty']), \
+                patch.object(validator, 'root_status', side_effect=lambda: now['root']), \
+                patch.object(validator, 'wait_for', wait_for), patch.object(validator, 'show_status') as shown:
             validator.join(SimpleNamespace(yes=True, **options), {})
         shown.assert_called_once()
+        self.waited = seen
         return calls
 
     def test_join_brings_a_removed_validator_back(self):
@@ -2418,6 +2479,31 @@ class JoinInOneRun(unittest.TestCase):
         self.assertEqual(args[5:], ('--follower-until-elected',))
         with self.assertRaisesRegex(RuntimeError, 'did not apply again'):
             self.rejoin(status=removed, returncode=1)
+        self.assertFalse((self.home/'returning').exists())
+
+    def test_a_return_is_complete_only_when_the_validator_can_sign(self):
+        removed = {'member': False, 'nextStep': 'it can apply again now'}
+        still = {'activeEpoch': 5, 'signingStoreId': 'store', 'follower': True}
+        waits = [{'authority': {'retired': True, 'sessionIssued': False, 'rootEpoch': 4}}, {'member': False}, {'root': None}, {'root': still},
+                 {'root': {'activeEpoch': 6, 'signingStoreId': 'store'}}]
+        self.rejoin(status=removed, waits=waits)
+        self.assertEqual(len(self.waited), len(waits) + 1)
+        # a checkpoint volume is a follower until the node restarted it as a voter on its own store
+        self.rejoin(status=removed, certified=True, waits=[*waits, {'duty': None}, {'root': {'activeEpoch': 5, 'signingStoreId': 'other'}}])
+        self.assertEqual(len(self.waited), len(waits) + 3)
+
+    def test_a_stopped_join_goes_on_waiting_for_the_return(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.rejoin(status={'member': False, 'nextStep': 'it can apply again now'}, waits=[{'member': False}], stop=True)
+        applied = {'member': False}     # both transactions are mined: there is no next step
+        self.assertEqual(self.rejoin(status=applied, waits=[{'member': False}]), [])
+        self.assertEqual(len(self.waited), 2)
+        self.assertEqual(self.rejoin(status={'member': True}), [])
+        self.assertEqual(self.waited, [], 'the return is complete')
+
+    def test_an_existing_identity_takes_no_bond(self):
+        with self.assertRaisesRegex(ValueError, 'keeps the stake it has'):
+            self.rejoin(status={'member': False, 'nextStep': 'it can apply again now'}, bond=300)
 
     def test_join_sends_nothing_for_a_serving_validator(self):
         self.assertEqual(self.rejoin(status={'member': True}), [])

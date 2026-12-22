@@ -127,8 +127,11 @@ type Chain struct {
 	// history keeps the identities and the P85 state of the blocks MoveHeadLocked left behind, by block hash: an eth_call that names
 	// one (EIP-1898) reads that block's state, as a node does.
 	history map[ethcommon.Hash]*blockState
-	txValue *big.Int
-	mined   []minedAttempt
+	// PrunedGenesis makes a call at block 0 fail, as a node that no longer has that state.
+	PrunedGenesis   bool
+	genesisStanding []uint64
+	txValue         *big.Int
+	mined           []minedAttempt
 }
 
 type minedAttempt struct {
@@ -454,6 +457,9 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 				return nil, &rpcError{Code: -32000, Message: "unknown canonical block"}
 			}
 		}
+		if len(req.Params) > 1 && string(bytes.TrimSpace(req.Params[1])) == `"0x0"` {
+			return c.genesisCall(a)
+		}
 		c.atFinalized = c.FinalizedDelegations != nil && blockHash == finalizedHash
 		var ret []byte
 		var rerr *rpcError
@@ -536,13 +542,17 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 			return nil, &rpcError{Code: -32005, Message: "query returned more than 10000 results"}
 		}
 		var q struct {
-			Topics []any `json:"topics"`
+			Topics             []any `json:"topics"`
+			FromBlock, ToBlock *hexutil.Uint64
 		}
 		_ = json.Unmarshal(req.Params[0], &q)
 		out := []map[string]any{}
 		for _, l := range c.Logs {
 			ts := l["topics"].([]ethcommon.Hash)
 			match := true
+			if at, ok := l["blockNumber"].(hexutil.Uint64); ok && q.FromBlock != nil && q.ToBlock != nil { // a log without a number is in every range
+				match = at >= *q.FromBlock && at <= *q.ToBlock
+			}
 			for i, t := range q.Topics {
 				alternatives, several := t.([]any)
 				if !several {

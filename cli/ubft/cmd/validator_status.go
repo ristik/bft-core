@@ -544,19 +544,21 @@ func (r *validatorStatusReport) readNextStep(ctx context.Context, vr *vrclient.C
 		r.Unknown = append(r.Unknown, "standing consent: "+err.Error())
 		return
 	}
-	if r.NextStep = returnAdvice(offer, state, r.Member, r.Progress, r.UcTime); r.NextStep == "" {
-		return
-	}
 	custody, _, err := vr.PosContracts(ctx, m)
 	var pos custodyPosition
+	excluded := false
 	if err == nil {
 		err = vr.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &pos, id)
 	}
+	if err == nil {
+		excluded, err = excludedByEvidence(ctx, vr, custody, id)
+	}
 	if err != nil {
 		r.Unknown = append(r.Unknown, "custody position: "+err.Error())
+		return
 	}
-	if err != nil || pos.RetirementRequested {
-		r.NextStep = ""
+	if !pos.RetirementRequested {
+		r.NextStep = returnAdvice(offer, state, r.Member, excluded, r.Progress, r.UcTime)
 	}
 }
 

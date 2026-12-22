@@ -44,7 +44,7 @@ func proofAuthority(t *testing.T, f *q3fixture.Fixture, v int, opts ...Option) *
 	conf := f.ShardConf
 	enroll := Enrollment{AuthorityID: "a", NodeID: conf.Validators[v].NodeID, NetworkID: conf.NetworkID, PartitionID: conf.PartitionID, ShardID: conf.ShardID,
 		ShardEpoch: conf.Epoch, RootEpoch: PinRootEpoch(1), Profile: ProfileLegacyBCRv1}
-	a, err := New(enroll, currentTrust{base: f.Old}, append([]Option{WithLineage(f.Old, f.UTB)}, opts...)...)
+	a, err := New(enroll, currentTrust{base: f.Old}, append([]Option{WithPinnedLineage(f.Old, f.Protocol())}, opts...)...)
 	require.NoError(t, err)
 	giveKey(t, a, f.GenesisEVM[v].Signer)
 	require.NoError(t, a.CompleteEnrollment(conf))

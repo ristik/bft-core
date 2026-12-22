@@ -26,11 +26,15 @@ import (
 
 const governedGenesisWeight = 2
 
-func (f *Fixture) governedIdentities(t *testing.T) {
+// governedIdentities gives the committees their staking identities: a member keeps the one it has, a newcomer takes a number no earlier
+// handoff (epoch: the previous body's, 0 for the genesis) used.
+func (f *Fixture) governedIdentities(t *testing.T, epoch uint64) {
 	t.Helper()
 	for i := range f.Incumbent {
 		id := &f.Incumbent[i]
-		id.StakingID = binary.BigEndian.AppendUint64(make([]byte, 24), uint64(i+1))
+		if epoch == 0 {
+			id.StakingID = binary.BigEndian.AppendUint64(make([]byte, 24), uint64(i+1))
+		}
 		id.Principal = new(big.Int).SetUint64(id.RawWeight)
 	}
 	for i := range f.Identities {
@@ -39,11 +43,15 @@ func (f *Fixture) governedIdentities(t *testing.T) {
 		if j >= 0 {
 			id.StakingID = bytes.Clone(f.Incumbent[j].StakingID)
 		} else {
-			id.StakingID = binary.BigEndian.AppendUint64(make([]byte, 24), uint64(len(f.Incumbent)+i+1))
+			id.StakingID = binary.BigEndian.AppendUint64(make([]byte, 24), 100*epoch+uint64(len(f.Incumbent)+i+1))
 		}
 		id.Principal = new(big.Int).SetUint64(id.RawWeight)
 	}
 	slices.SortFunc(f.Identities, func(a, b assignment.Identity) int { return bytes.Compare(a.StakingID, b.StakingID) })
+}
+
+func (f *Fixture) governedGenesis(t *testing.T) {
+	t.Helper()
 	pin, err := assignment.EncodeQualityGenesisPrincipals(f.ShardConf.Epoch, f.Incumbent)
 	require.NoError(t, err)
 	f.ShardConf.PartitionParams[assignment.QualityGenesisPrincipalsParam] = pin
@@ -63,7 +71,7 @@ func governedSeats(ids []assignment.Identity) []assignment.QualitySeat {
 	return seats
 }
 
-func (f *Fixture) governedResult(t *testing.T, c *assignment.Candidate) {
+func (f *Fixture) governedResult(t *testing.T, c *assignment.Candidate, departed continuity.Departure) {
 	t.Helper()
 	interval := assignment.QualityInterval{Rounds: 30, UcSeconds: 60}
 	policy := assignment.QualityPolicy{
@@ -95,6 +103,9 @@ func (f *Fixture) governedResult(t *testing.T, c *assignment.Candidate) {
 			result.Classes.Poor |= bit
 			result.Classes.PoorEvm |= bit
 			result.Departures[i] = uint8(continuity.PoorService)
+			if departed != 0 {
+				result.Departures[i] = uint8(departed)
+			}
 		}
 	}
 	if result.Classes.Poor == 0 {

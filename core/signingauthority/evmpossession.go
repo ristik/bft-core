@@ -37,7 +37,7 @@ type DelegationPossessionRequest struct {
 }
 
 // ethSigner is the key for one Ethereum-style signature. returning is set for the statements a validator asks to be elected again with: an
-// authority retired by exclusion alone (returnable) signs those and nothing else.
+// authority retired by exclusion alone (returnID) signs those and nothing else.
 func (a *Authority) ethSigner(returning bool) (hashSigner, []byte, error) {
 	if a.signer == nil {
 		return nil, nil, ErrKeyLost
@@ -45,7 +45,7 @@ func (a *Authority) ethSigner(returning bool) (hashSigner, []byte, error) {
 	if a.state != healthActive {
 		return nil, nil, ErrStateUntrusted
 	}
-	if a.retired && !(returning && a.returnable) {
+	if a.retired && !(returning && a.returnID != nil) {
 		// a retired key attests nothing it could not sign for
 		return nil, nil, ErrRetired
 	}
@@ -116,7 +116,7 @@ func (a *Authority) SignElectionPoP(req ElectionPoPRequest) (assignment.EVMPoP, 
 }
 
 // SignDelegationPossession signs ElectionPolicy.delegationDigest for this authority's own key: the payload must nominate this key as the
-// identity's EVM key and this node as its EVM validator, and nothing else is signed. A returnable authority signs it only under its verified
+// identity's EVM key and this node as its EVM validator, and nothing else is signed. An authority that may return signs it only under its verified
 // P85 pin.
 func (a *Authority) SignDelegationPossession(req DelegationPossessionRequest) ([]byte, error) {
 	if _, err := a.fenceGate(); err != nil {

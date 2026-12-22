@@ -156,8 +156,8 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		return fmt.Errorf("%w: the root node's key is in the signer custody of %s: pass %s; apply writes each request next to its file", ErrEnrollmentProof, c.dir, need)
 	}
 	var standingDeployment vrregistration.StandingDeployment
-	generation := uint64(1) // a first enrollment: custody registration opens generation 1
-	returning := false      // the identity's consent ended: its unchanged binding is offered again first (#1741)
+	generation := uint64(1)       // a first enrollment: custody registration opens generation 1
+	var returning *standingReturn // the identity's consent ended: its unchanged binding is offered again first (#1741)
 	if standing {
 		if standingDeployment, err = v.applyStandingDeployment(ctx, ch.vr, f.ShardRPC, f.followsOnly != nil); err != nil {
 			return err
@@ -213,16 +213,21 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 				leaving = pos.RetirementRequested && pos.OpenLots != 0
 			}
 		}
+		if have {
+			if err := ch.refuseExcluded(ctx, custody, id); err != nil {
+				return err
+			}
+		}
 		if journaledGeneration != 0 && journaledGeneration != generation {
 			return fmt.Errorf("%w: the journaled standing offer for identity %d is for custody generation %d, apply continues at generation %d",
 				ErrValidator, id, journaledGeneration, generation)
 		}
 		if have && st.Version != 0 {
 			// never register custody, admit or bond under consent for another binding or another custody generation than this apply's
-			if returning, err = ch.returns(ctx, w, id, st, want, generation, leaving, pf.ResumePaused); err != nil {
+			if returning, err = ch.returns(ctx, w, owner, custody, id, st, want, generation, leaving, pf.ResumePaused); err != nil {
 				return err
 			}
-			if !returning {
+			if returning == nil {
 				if err := checkStandingConsent(ctx, ch, id, st, want, generation); err != nil {
 					return err
 				}
@@ -248,15 +253,19 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			}
 		}
 	}
-	if f.followsOnly != nil && !returning {
-		// a return interrupted after its offer goes on: the identity was removed, and only its application is left
-		var q *vrclient.QualityOfferStatus
-		if have {
-			if q, err = ch.qualityOffer(ctx, id); err != nil {
+	if have && !standing {
+		if err := ch.refuseExcluded(ctx, custody, id); err != nil {
+			return err
+		}
+	}
+	if f.followsOnly != nil && returning == nil {
+		returned := false
+		if have && standing {
+			if returned, err = ch.followerReturns(ctx, custody, election, id, want); err != nil {
 				return err
 			}
 		}
-		if q == nil || q.Removals == 0 {
+		if !returned {
 			return f.followsOnly
 		}
 	}
@@ -276,12 +285,11 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		}
 	}
 	offerStep := func(id uint64) ([]step, error) {
-		st, err := ch.vr.StandingState(ctx, id)
-		if err != nil {
+		var st vrclient.StandingState
+		if returning != nil {
+			st = returning.state // never a later one: a pause that landed meanwhile is not undone (standingReturn.unchanged)
+		} else if st, err = ch.vr.StandingState(ctx, id); err != nil || st.Version != 0 {
 			return nil, err
-		}
-		if st.Version != 0 && (!returning || st.FirstEligible <= st.Version) {
-			return nil, nil
 		}
 		// ENROLL at generation 1 (custody is not registered yet), or RESUME for a returning identity
 		offer, err := vrclient.NextStandingOffer(owner, id, generation, st, generation)
@@ -291,7 +299,10 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		r := want
 		r.Nonce = st.Nonce
 		stmt := vrclient.StandingStatement{Deployment: standingDeployment, Registration: r, Offer: offer}
-		if returning {
+		if returning != nil {
+			if err := returning.unchanged(ctx); err != nil {
+				return nil, err
+			}
 			if err := keys.standingReady(ctx, standingDeployment, offer, want); err != nil {
 				return nil, err
 			}
@@ -309,8 +320,12 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		if err != nil {
 			return nil, err
 		}
-		return []step{{what: fmt.Sprintf("offer identity %d's binding with its standing consent (owner, root, EVM and transport keys)", id),
-			tx: vrclient.Tx{To: ch.vr.Registry, Data: data}}}, nil
+		s := step{what: fmt.Sprintf("offer identity %d's binding with its standing consent (owner, root, EVM and transport keys)", id),
+			tx: vrclient.Tx{To: ch.vr.Registry, Data: data}}
+		if returning != nil {
+			s.guard = returning.unchanged
+		}
+		return []step{s}, nil
 	}
 	registerVR := func() ([]step, error) {
 		if standing {
@@ -518,7 +533,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		doBondThenAdmit // a re-bond after retirement opens a new generation
 		doAdmitLast
 	)
-	if returning {
+	if returning != nil {
 		steps, err := offerStep(id)
 		if err != nil {
 			return err
@@ -569,6 +584,9 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			return err
 		}
 		fmt.Fprintf(w, "identity %d is registered in VR\n", id)
+		if pf.Bond != "" && pos.OpenLots != 0 {
+			fmt.Fprintf(w, "note: identity %d's stake is bonded already: --bond changes nothing\n", id)
+		}
 		if pos.Owner == owner {
 			if custodyRegistered {
 				if cid, ok := vrclient.CustodyRegisteredID(custodyReceipt, custody); !ok || cid != id {
@@ -616,7 +634,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	}
 	if len(steps) == 0 {
 		fmt.Fprintf(w, "identity %d is already registered, bonded and its delegation staged: nothing to do\n", id)
-		if returning {
+		if returning != nil {
 			return ch.reportReturn(ctx, w, id)
 		}
 		return nil
@@ -1197,14 +1215,7 @@ func readPosParticipation(ctx context.Context, ch *validatorChain, id uint64) (p
 	if err := c.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &st.Position, id); err != nil {
 		return posParticipation{}, err
 	}
-	var evidence common.Address
-	if err := c.CallPos(ctx, custody, vrclient.CustodyABI, "evidence", &evidence); err != nil {
-		return posParticipation{}, err
-	}
-	if evidence == (common.Address{}) {
-		return posParticipation{}, fmt.Errorf("%w: custody %s names no evidence contract", ErrValidator, custody.Hex())
-	}
-	if err := c.CallPos(ctx, evidence, vrclient.EvidenceABI, "excluded", &st.Excluded, id); err != nil {
+	if st.Excluded, err = excludedByEvidence(ctx, c, custody, id); err != nil {
 		return posParticipation{}, err
 	}
 	return planPosParticipation(st), nil

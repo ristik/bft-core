@@ -190,14 +190,8 @@ func readPosBindingState(ctx context.Context, c *vrclient.Client, custody, elect
 	if err := c.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &st.Position, id); err != nil {
 		return st, err
 	}
-	var evidence common.Address
-	if err := c.CallPos(ctx, custody, vrclient.CustodyABI, "evidence", &evidence); err != nil {
-		return st, err
-	}
-	if evidence == (common.Address{}) {
-		return st, fmt.Errorf("%w: custody %s names no evidence contract", ErrValidator, custody.Hex())
-	}
-	if err := c.CallPos(ctx, evidence, vrclient.EvidenceABI, "excluded", &st.Excluded, id); err != nil {
+	var err error
+	if st.Excluded, err = excludedByEvidence(ctx, c, custody, id); err != nil {
 		return st, err
 	}
 	var d struct {
@@ -209,7 +203,6 @@ func readPosBindingState(ctx context.Context, c *vrclient.Client, custody, elect
 		return st, err
 	}
 	st.Delegation, st.DelegationNonce = d.Binding, d.NextNonce
-	var err error
 	if st.Identity, err = c.Identity(ctx, id); err != nil {
 		return st, err
 	}
