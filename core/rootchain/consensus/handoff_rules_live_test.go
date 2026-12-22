@@ -63,6 +63,8 @@ type rulesCluster struct {
 	tuple q3format.ProtocolConfig // the chain's protocol, pinned at the genesis
 	roots []*rulesRoot
 	fault atomic.Pointer[leaderFault]
+	// blockTime, when set before run, returns the time a leader proposes its block with, given the honest one
+	blockTime func(leader peer.ID, block *rctypes.BlockData) uint64
 	// fromGenesis starts every root on its genesis state instead of the round-40 certified seed: the whole root chain is then executed from
 	// genesis (a genesis-replay reference), which a differential against a checkpoint-started follower is judged on
 	fromGenesis bool
@@ -97,6 +99,16 @@ type leaderNet struct {
 func (n *leaderNet) Send(ctx context.Context, msg any, to ...peer.ID) error {
 	f := n.c.fault.Load()
 	p, ok := msg.(*abdrc.ProposalMsg)
+	if ok && n.c.blockTime != nil {
+		if time := n.c.blockTime(n.id, p.Block); time != p.Block.Timestamp {
+			changed, block := *p, *p.Block
+			block.Timestamp, changed.Block = time, &block
+			if err := changed.Sign(n.signer); err != nil {
+				return err
+			}
+			msg, p = &changed, &changed
+		}
+	}
 	if f == nil || !ok || len(p.Block.Payload.HandoffRecords) == 0 {
 		return n.skewedConn.Send(ctx, msg, to...)
 	}

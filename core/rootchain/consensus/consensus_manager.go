@@ -2409,7 +2409,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		x.log.WarnContext(ctx, "cannot read proposal parent timestamp", logger.Error(err))
 		return
 	}
-	timestamp := proposalTimestamp(types.NewTimestamp(), parent.BlockData.Timestamp)
+	timestamp := proposalTimestamp(types.NewTimestamp(), parent.EarliestChildTime())
 	if oldSuffix && x.blockStore().DerivedRules() { // the time stands still from the final handoff record on (storage.ErrHandoffSuffixTime)
 		timestamp = parent.BlockData.Timestamp
 	}

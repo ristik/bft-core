@@ -129,7 +129,7 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 	root := &ExecutedBlock{HashAlgo: hashAlg, RootHash: bytes.Clone(h.RootHash), ShardState: h.ShardState,
 		BlockData: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: anchor.Epoch, Round: anchor.Slot, Timestamp: h.BlockData.Timestamp,
 			Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}, Anchor: anchor}}
-	first := &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: anchor.Epoch, Round: genesis.Start, Timestamp: h.BlockData.Timestamp,
+	first := &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: anchor.Epoch, Round: genesis.Start, Timestamp: root.EarliestChildTime(),
 		Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}, Anchor: anchor}
 	successor := &v1HandoffAuthority{trust: tb, predecessor: bytes.Clone(record.NextBodyID), priorVersion: freezeV3Version, v3: v3RulesOf(authority)}
 	var successorLeaders LeaderInputs
