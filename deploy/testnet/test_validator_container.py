@@ -2427,9 +2427,9 @@ class JoinInOneRun(unittest.TestCase):
             validator.join(SimpleNamespace(yes=True, bond=300), {})
         self.assertEqual(json.loads((self.home/'join.json').read_text()), {'phase': 'electing', 'id': 5, 'bond': 300})
 
-    def rejoin(self, *, status, returncode=0, certified=False, waits=(), stop=False, **options):
+    def rejoin(self, *, status, returncode=0, certified=False, waits=(), stop=False, interrupt=False, **options):
         """join on a volume that was a validator before. `status` is what `validator status` answers first, `waits` the states (overrides of a
-        validator that signs) before it signs; with stop the operator ends the command after them."""
+        validator that signs) before it signs; with stop the operator ends the command after them, with interrupt right after apply is done."""
         (self.home/'shard-active.json').write_text('{"rootEpoch":4}')
         (self.home/'authority.json').unlink(missing_ok=True)
         (self.home/'network.json').write_text('{}')
@@ -2443,6 +2443,8 @@ class JoinInOneRun(unittest.TestCase):
 
         def command(*args, **kw):
             calls.append(args)
+            if interrupt:
+                raise KeyboardInterrupt
             return SimpleNamespace(returncode=returncode)
 
         def wait_for(_description, value, limit=None):
@@ -2479,7 +2481,6 @@ class JoinInOneRun(unittest.TestCase):
         self.assertEqual(args[5:], ('--follower-until-elected',))
         with self.assertRaisesRegex(RuntimeError, 'did not apply again'):
             self.rejoin(status=removed, returncode=1)
-        self.assertFalse((self.home/'returning').exists())
 
     def test_a_return_is_complete_only_when_the_validator_can_sign(self):
         removed = {'member': False, 'nextStep': 'it can apply again now'}
@@ -2500,6 +2501,17 @@ class JoinInOneRun(unittest.TestCase):
         self.assertEqual(len(self.waited), 2)
         self.assertEqual(self.rejoin(status={'member': True}), [])
         self.assertEqual(self.waited, [], 'the return is complete')
+
+    def test_a_join_interrupted_around_apply_goes_on_waiting(self):
+        # the application is mined, and join ended before it saw apply succeed: there is no next step, and the authority is still retired
+        retired = {'authority': {'retired': True, 'sessionIssued': False, 'rootEpoch': 4}, 'member': False}
+        for ended, how in ((KeyboardInterrupt, {'interrupt': True}), (RuntimeError, {'returncode': 1})):
+            with self.subTest(ended=ended):
+                with self.assertRaises(ended):
+                    self.rejoin(status={'member': False, 'nextStep': 'it can apply again now'}, **how)
+                self.assertEqual(self.rejoin(status={'member': False}, waits=[retired]), [], 'nothing is sent again')
+                self.assertEqual(len(self.waited), 2)
+                self.assertFalse((self.home/'returning').exists())
 
     def test_an_existing_identity_takes_no_bond(self):
         with self.assertRaisesRegex(ValueError, 'keeps the stake it has'):

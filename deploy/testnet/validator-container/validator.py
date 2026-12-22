@@ -1824,16 +1824,18 @@ def apply_command():
     return ['handoff-ubft', 'validator', 'apply', '--pin-pos-policy', template]
 
 
-RETURNING = 'returning'     # a return was applied for, and the validator does not sign yet: a stopped join goes on waiting
+RETURNING = 'returning'     # a return was started, and the validator does not sign yet: a stopped join goes on waiting
 
 
 def come_back(a, certified):
     """Apply again with the same identity and keys after a removal or a pause (#1741)."""
     options = [*(['--resume-paused'] if getattr(a, 'resume_paused', False) else []), *(['--follower-until-elected'] if certified else [])]
     with lock('.tx.lock', wait=True, waiting="validator: waiting for the node's election transaction to finish before applying"):
+        # before anything is sent, and kept when apply fails: its transactions can be mined all the same, and then no next step is left to
+        # tell the next join of the return
+        write(HOME/RETURNING, b'')
         if command(*apply_command(), *options, check=False, timeout=900).returncode:
             raise RuntimeError('the validator did not apply again; the reason is above')
-    write(HOME/RETURNING, b'')
 
 
 def wait_return(certified):
