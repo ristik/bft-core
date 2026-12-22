@@ -162,7 +162,11 @@ func (x *BlockStore) AnchoredTechnicalRecord(hash []byte) (certification.Technic
 		if shard == nil {
 			return certification.TechnicalRecord{}, rctypes.ErrEpochAnchor
 		}
-		digest, err := shard.TR.Hash()
+		tr, err := handoff.RecertifiedTechnicalRecord(shard.TR, shard.Stat, shard.PrevEpochStat, root.BlockData.Epoch)
+		if err != nil {
+			return certification.TechnicalRecord{}, err
+		}
+		digest, err := tr.Hash()
 		if err != nil {
 			return certification.TechnicalRecord{}, err
 		}
@@ -170,7 +174,6 @@ func (x *BlockStore) AnchoredTechnicalRecord(hash []byte) (certification.Technic
 			if matched != nil {
 				return certification.TechnicalRecord{}, rctypes.ErrEpochAnchor
 			}
-			tr := shard.TR
 			matched = &tr
 		}
 	}
@@ -232,7 +235,7 @@ func (x *BlockStore) AnchoredFrozenParent(trHash, parent []byte) error {
 		return rctypes.ErrEpochAnchor
 	}
 	shard := root.ShardState.States[selected]
-	digest, err := shard.TR.Hash()
+	digest, err := RootOnlySuccessorTRHash(shard, root.BlockData.Epoch)
 	if err != nil {
 		return err
 	}
@@ -302,6 +305,7 @@ func (x *BlockStore) reconstructAnchorHead(head *abdrc.CommittedBlock) (*Execute
 	checkpoint.ShardInfo = slices.Clone(head.ShardInfo)
 	for i := range checkpoint.ShardInfo {
 		checkpoint.ShardInfo[i].UC, checkpoint.ShardInfo[i].TR = nil, nil
+		checkpoint.ShardInfo[i].LastQualityPair = nil
 	}
 	block, err := NewRootBlock(&checkpoint, crypto.SHA256, x.orchestration, ProfileHandoff)
 	if err != nil {
@@ -453,13 +457,14 @@ func installCommittedAssignmentFrom(db PersistentStore, orchestration Orchestrat
 	return InstallDerived(orchestration, confs, provenance)
 }
 
-// rootOnlySuccessor is the rule for an H with no retained candidate: it must commit the frozen shard's own technical record. An H that
-// commits another one names an assignment whose candidate this root does not hold.
+// rootOnlySuccessor is the rule for an H with no retained candidate: it must
+// commit the frozen shard's round, recertified with empty quality where
+// governed. Any other commitment requires a retained assignment.
 func rootOnlySuccessor(si *ShardInfo, record handoffstate.OrderedHandoffRecord) error {
 	if si == nil {
 		return ErrAssignmentHistory
 	}
-	digest, err := si.TR.Hash()
+	digest, err := RootOnlySuccessorTRHash(si, record.Epoch+1)
 	if err != nil || !bytes.Equal(digest, record.SuccessorTRHash) {
 		return fmt.Errorf("%w: the committed successor technical record is neither the shard's own nor derived from a retained assignment",
 			ErrAssignmentHistory)
@@ -628,7 +633,7 @@ func validateCommittedAssignment(orchestration Orchestration, hashAlg crypto.Has
 	if err := assignment.VerifyLifecycle(c, lctx); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	tr, err := successorTechnicalRecord(si, pdr, hashAlg)
+	tr, err := successorTechnicalRecord(si, pdr, hashAlg, c.Identities)
 	if err != nil {
 		return nil, nil, err
 	}

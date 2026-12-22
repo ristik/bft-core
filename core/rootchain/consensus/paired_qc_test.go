@@ -165,6 +165,31 @@ func TestPairedQCFormationAndUCExport(t *testing.T) {
 	require.ErrorIs(t, err, votesig.ErrSignerSets)
 }
 
+func TestQualityCarriedQCUsesFrozenSignerSet(t *testing.T) {
+	c := newPairedCommittee(t)
+	_, root := committedBlock(t)
+	quorum, err := c.store.GetByEpoch(2)
+	require.NoError(t, err)
+	register := NewVoteRegister()
+	for _, id := range []string{"1", "2"} {
+		_, err := register.InsertVote(c.vote(t, id, root), quorum)
+		require.NoError(t, err)
+	}
+	first, err := register.InsertVote(c.vote(t, "3", root), quorum)
+	require.NoError(t, err)
+	require.Len(t, first.Signatures, 3)
+	original, err := types.Cbor.Marshal(first)
+	require.NoError(t, err)
+	later, err := register.InsertVote(c.vote(t, "4", root), quorum)
+	require.NoError(t, err)
+	require.Len(t, later.Signatures, 4)
+	require.Len(t, later.SealSignatures, 4)
+	require.NoError(t, later.VerifyWith(c.store))
+	unchanged, err := types.Cbor.Marshal(first)
+	require.NoError(t, err)
+	require.Equal(t, original, unchanged)
+}
+
 func TestPairedQCFormationNonCommitting(t *testing.T) {
 	c := newPairedCommittee(t)
 	quorum, err := c.store.GetByEpoch(2)

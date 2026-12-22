@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -32,6 +33,12 @@ func newEpochLeader(policies leaderPolicies, epoch, start uint64, nodes []*types
 	if err != nil {
 		return nil, err
 	}
+	return selectEpochLeader(policy, epoch, start, nodes, legacy, reputation)
+}
+
+// selectEpochLeader is shared by the live selector and deterministic quality
+// execution of a supplied branch. Both resolve the policy from trust history.
+func selectEpochLeader(policy string, epoch, start uint64, nodes []*types.NodeInfo, legacy, reputation func() (Leader, error)) (Leader, error) {
 	switch policy {
 	case trustbase.LeaderPolicyLegacy:
 		return legacy()
@@ -93,7 +100,8 @@ func reputationLeader(profile uint64, anchor *rctypes.EpochAnchor, trust *types.
 
 // trustLeaderInputs names an epoch's policy and committee to execution, from the authenticated trust-base history.
 type trustLeaderInputs struct {
-	store interface {
+	quality *qualityScheduleCache
+	store   interface {
 		leaderPolicies
 		GetByEpoch(epoch uint64) (*types.RootTrustBaseV1, error)
 	}
@@ -117,4 +125,70 @@ func (t trustLeaderInputs) LeaderCommittee(epoch uint64) ([]string, bool, error)
 	}
 	slices.Sort(committee)
 	return committee, true, nil
+}
+
+func (t trustLeaderInputs) QualityRoot(epoch uint64) (storage.QualityRoot, error) {
+	policy, err := t.store.LeaderPolicy(epoch)
+	if err != nil {
+		return storage.QualityRoot{}, err
+	}
+	signing, ok := t.store.(signingConfigs)
+	if !ok {
+		return storage.QualityRoot{}, ErrReputationScheme
+	}
+	cfg, err := signing.SigningConfig(epoch)
+	if err != nil || cfg.Scheme != votesig.SchemeDomainBound {
+		return storage.QualityRoot{}, errors.Join(ErrReputationScheme, err)
+	}
+	trust, err := t.store.GetByEpoch(epoch)
+	if err != nil {
+		return storage.QualityRoot{}, err
+	}
+	if trust == nil {
+		return storage.QualityRoot{}, ErrLeaderPolicy
+	}
+	return storage.QualityRoot{Policy: policy, Members: trust.RootNodes, Quorum: trust.QuorumThreshold}, nil
+}
+
+type qualityScheduleCache struct {
+	mu           sync.Mutex
+	epoch, start uint64
+	genesis      [32]byte
+	policy       string
+	selector     Leader
+	// The callback of the cached reputation selector reads this exact
+	// executing parent, while mu is held for the complete lookup.
+	head leader.LeaderHead
+}
+
+// QualityLeader uses the existing schedule over the executing branch before
+// the child evicts its parent's retained records.
+func (t trustLeaderInputs) QualityLeader(root storage.QualityRoot, ring *rctypes.LeaderState, round uint64) (string, error) {
+	cache := t.quality
+	if cache == nil {
+		cache = &qualityScheduleCache{}
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if err := ring.Valid(); err != nil {
+		return "", err
+	}
+	genesis := [32]byte(ring.Genesis)
+	if cache.epoch != ring.Epoch || cache.start != ring.Start || cache.genesis != genesis || cache.policy != root.Policy {
+		selector, err := selectEpochLeader(root.Policy, ring.Epoch, ring.Start, root.Members,
+			func() (Leader, error) { return nil, ErrLeaderPolicy },
+			func() (Leader, error) {
+				return leader.NewEpochReputation(ring.Genesis, ring.Epoch, ring.Start, root.Quorum, root.Members,
+					func() (leader.LeaderHead, error) { return cache.head, nil })
+			})
+		if err != nil {
+			return "", err
+		}
+		cache.selector = selector
+		cache.epoch, cache.start, cache.genesis, cache.policy = ring.Epoch, ring.Start, genesis, root.Policy
+	}
+	cache.head = leader.LeaderHead{Round: ring.Records[len(ring.Records)-1].Round, State: ring}
+	defer func() { cache.head = leader.LeaderHead{} }()
+	id, err := cache.selector.GetLeaderForRound(round)
+	return id.String(), err
 }
