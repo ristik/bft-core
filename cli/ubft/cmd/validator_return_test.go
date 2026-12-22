@@ -301,6 +301,31 @@ func TestAReturnIsNotOfferedAfterTheStateChanged(t *testing.T) {
 	}
 }
 
+// A removed validator that also lost its authority recovers with a new key under the same rule: nothing is sent during the waiting period,
+// and then the new binding is offered (RESUME) and its delegation admitted.
+func TestRecoverOfARemovedValidatorWaitsToo(t *testing.T) {
+	f := standingRecoverFixture(t)
+	f.chain.RemoveForPoorService(f.id, 1000, 2000)
+	setClock(f.chain, 1000, 1999)
+	out, err := f.recover(t)
+	require.ErrorIs(t, err, errReturnWaits, out)
+	require.Zero(t, f.chain.Sends())
+	setClock(f.chain, 1000, 2000)
+	out, err = f.recover(t)
+	require.NoError(t, err, out)
+	require.Equal(t, [][]byte{offerSelector(), admitSelector()}, sentAfter(f.chain, 0))
+	f.chain.With(func(c *vrfake.Chain) {
+		st := c.StandingStates[f.id]
+		require.EqualValues(t, 2, st.Version)
+		require.Equal(t, st.Version, st.FirstEligible)
+		require.Equal(t, f.want.EvmKey, c.Identities[f.id].Staged.EvmKey)
+		require.True(t, c.Pos.Quality[f.id].Applied)
+	})
+	out, err = f.recover(t)
+	require.NoError(t, err, out)
+	require.Equal(t, 2, f.chain.Sends())
+}
+
 // Proven double signing is final: apply says so before anything else, also for an identity removed for poor service before, and status
 // names the exit path.
 func TestAnExcludedIdentityIsNotOfferedAgain(t *testing.T) {
