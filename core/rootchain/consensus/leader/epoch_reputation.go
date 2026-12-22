@@ -37,7 +37,7 @@ type LeaderHead struct {
 	Sealed bool
 }
 
-// EpochReputation is the selector of policy root-reputation-v1 (#886). It is a pure function of the authenticated epoch (genesis, number,
+// EpochReputation is the selector of policy root-reputation-v2 (#886). It is a pure function of the authenticated epoch (genesis, number,
 // first round, committee and quorum), the round and the committed head's ring: two honest nodes that return a leader for one epoch and
 // round return the same one, and a node without enough committed state returns ErrHistoryUnavailable. Nothing a node observes locally
 // changes an answer, and Update does nothing: missing history must not reach the paths that treat an Update error as corruption.
@@ -54,6 +54,8 @@ type EpochReputation struct {
 
 	mu     sync.Mutex
 	active map[string]*Weighted
+	cycle  uint64
+	order  []uint8
 }
 
 // NewEpochReputation builds the selector. head reads the manager's current committed head; it is called for every normal-round lookup.
@@ -106,11 +108,23 @@ func (e *EpochReputation) RecoveryRunStart(round uint64) bool {
 // GetLeaderForRound returns the round's leader, or ErrHistoryUnavailable (no leader yet: the caller times the round out, never recovers
 // because of it) or ErrHistoryRefused (an obsolete lookup below the coverage).
 func (e *EpochReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
+	return e.lookup(round, func(t *Weighted, r uint64) (peer.ID, error) { return e.orderedLeader(r, t), nil })
+}
+
+// CommittingVoteReputation preserves the order of the signed revision 3, codec 3
+// profile. It shares the actual-round history and recovery rules with fresh epochs.
+type CommittingVoteReputation struct{ *EpochReputation }
+
+func (e CommittingVoteReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
+	return e.lookup(round, (*Weighted).GetLeaderForRound)
+}
+
+func (e *EpochReputation) lookup(round uint64, pick func(*Weighted, uint64) (peer.ID, error)) (peer.ID, error) {
 	if round < e.start {
 		return "", fmt.Errorf("%w: round %d, start %d", ErrBeforeStart, round, e.start)
 	}
 	if round-e.start < e.lag { // A <= r < A+B; timed-out rounds count toward B
-		return e.bootstrap.GetLeaderForRound(round)
+		return pick(e.bootstrap, round)
 	}
 	if member, ok := e.recoveryMember(round); ok {
 		return member, nil
@@ -136,7 +150,7 @@ func (e *EpochReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
 	if err != nil {
 		return "", err
 	}
-	return table.GetLeaderForRound(round)
+	return pick(table, round)
 }
 
 // table is the weighted table of an active set: the voters with their original weights from zero priorities at A, whatever other sets the

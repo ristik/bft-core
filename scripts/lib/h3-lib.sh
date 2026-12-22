@@ -341,13 +341,14 @@ h3_restore_validator() {
   # VT-11 preflight: a restore from a seed is checked BEFORE anything of the validator is stopped or cleared. The seed is verified, the BodyID of the
   # checkpoint's root epoch is resolved from authenticated history (the genesis trust base and the activation bundles H3_RESTORE_SEED_BUNDLES names, in epoch
   # order, for epochs 2 and later), and the exact UC and TR files the restore will read are staged and loaded back with the restore's own loader.
-  local seedPin= pinOut b
+  local seedPin= pinOut b protocol
   local -a bundleArgs=()
   if [ -n "${H3_RESTORE_SEED_DIR:-}" ]; then
     mkdir -p test-nodes
     seedPin=$(mktemp -d "test-nodes/seed-pin-XXXXXX")/pin
     for b in ${H3_RESTORE_SEED_BUNDLES:-}; do bundleArgs+=(--bundle "$b"); done
-    pinOut=$(build/ubft seed restore-pin --dir "$H3_RESTORE_SEED_DIR" --utb-genesis-id "$(tr -d '[:space:]' <test-nodes/utb-genesis.id)" \
+    protocol=$(utb_protocol_pin) || return 1
+    pinOut=$(build/ubft seed restore-pin --utb-protocol-config-id "$protocol" --dir "$H3_RESTORE_SEED_DIR" --utb-genesis-id "$(tr -d '[:space:]' <test-nodes/utb-genesis.id)" \
       --trust-base "$H3_RESTORE_TRUST_BASE" --full-shard-conf "$EVM_FULL_SHARD_CONF" ${bundleArgs[@]+"${bundleArgs[@]}"} --out "$seedPin" 2>&1) \
       || { echo "h3_restore_validator $i: the seed's restore pin is refused; nothing of the validator was touched: $pinOut" >&2; return 1; }
     bodyID=${pinOut##*bodyID=}

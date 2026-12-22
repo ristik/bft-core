@@ -497,14 +497,67 @@ class UtbProfile(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'differs from its UTB manifest'):
                 utb_protocol.generation_pin(network, meta)
 
+    def test_only_archived_utb_manifests_allow_an_unpinned_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            network = Path(tmp)
+            path = network / utb_protocol.MANIFEST
+            with self.assertRaises(ValueError):
+                utb_protocol.generation_pin(network, {'genesis_id': self.PIN})
+            path.write_text(json.dumps(utb_manifest(3, 3, self.PIN)[1]))
+            with self.assertRaisesRegex(ValueError, 'archived'):
+                utb_protocol.generation_pin(network, {'genesis_id': self.PIN})
+            for root, entry in (
+                ('0xdd8047c09553db1e74c9f5ee400e48425dca4348a938aa945d6f602f725227da', '0x41af5cb5ff74d81617d72cb6e6dfa58575a56efa8cdf976cb015f55fd8b09256'),
+                ('0x2f2516ba87c45e1859dddad9e842ccc1754da4d2ec8303a114e5b5b4f3fadf88', '0x9b202af37821fc52134083dcb6f93f84ff0c90e94a36bee12a675fd4b601ddec'),
+            ):
+                path.write_text(json.dumps(utb_manifest(3, 3, entry, root=root)[1]))
+                self.assertIsNone(utb_protocol.generation_pin(network, {'genesis_id': entry}))
+                pin, doc = utb_manifest(3, 4, entry, root=root)
+                path.write_text(json.dumps(doc))
+                with self.assertRaisesRegex(ValueError, 'relabel'):
+                    utb_protocol.generation_pin(network, {'genesis_id': entry, 'protocol_config_id': pin})
+
+    def test_fresh_generation_requires_the_new_order_and_pins_finality(self):
+        from unittest.mock import patch
+        self.assertIsNone(utb_protocol.fresh_rule(False, None, offline=False))
+        with patch.object(utb_protocol, 'CODEC4_ORDER', 'root-reputation-v1'):
+            with self.assertRaisesRegex(ValueError, 'root-reputation-v2'):
+                utb_protocol.fresh_rule(True, None, offline=False)
+            self.assertEqual(utb_protocol.FINAL_HANDOFF, utb_protocol.fresh_rule(True, None, offline=True))
+        with patch.object(utb_protocol, 'CODEC4_ORDER', 'root-reputation-v2'):
+            self.assertEqual(utb_protocol.FINAL_HANDOFF, utb_protocol.fresh_rule(True, None, offline=False))
+            self.assertEqual(utb_protocol.SUCCESSOR_DERIVATION, utb_protocol.fresh_rule(True, utb_protocol.SUCCESSOR_DERIVATION, offline=False))
+
+    def test_bridge_generation_only_skips_on_the_exact_old_pin_refusal(self):
+        from bridge import ci_generation
+        message = 'usage: generate.py [-h]\n    [--utb]\n' + ci_generation.REFUSAL + '\n'
+        command = ['python3', 'deploy/testnet/generate.py', '--utb']
+        with patch.object(subprocess, 'run') as run, patch('sys.stderr', io.StringIO()), redirect_stdout(io.StringIO()) as log:
+            run.return_value = subprocess.CompletedProcess(command, 2, '', message)
+            self.assertFalse(ci_generation.generate('root-reputation-v1', command))
+            self.assertIn('::notice::', log.getvalue())
+            for code, error in ((0, ''), (1, message), (2, ''), (2, message.rstrip() + ' extra'), (2, 'other error\n' + message)):
+                run.return_value = subprocess.CompletedProcess(command, code, '', error)
+                with self.assertRaises(SystemExit):
+                    ci_generation.generate('root-reputation-v1', command)
+            with self.assertRaises(SystemExit):
+                ci_generation.generate('unknown', command)
+            run.return_value = subprocess.CompletedProcess(command, 0)
+            self.assertTrue(ci_generation.generate('root-reputation-v2', command))
+            run.assert_called_with(command, check=True)
+            run.side_effect = subprocess.CalledProcessError(2, command, stderr=message)
+            with self.assertRaises(subprocess.CalledProcessError):
+                ci_generation.generate('root-reputation-v2', command)
+
     def test_package_validation_requires_the_default_utb_manifest_and_its_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             network = Path(tmp)
             path = network / utb_protocol.MANIFEST
-            utb = {'genesis_id': self.PIN}
-            path.write_text(json.dumps(utb_manifest(3, 3, self.PIN)[1]))
+            pin, doc = utb_manifest(3, 4, self.PIN)
+            utb = {'genesis_id': self.PIN, 'protocol_config_id': pin}
+            path.write_text(json.dumps(doc))
             digest = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
-            self.assertIsNone(utb_protocol.generation_pin(network, utb, config_sha256=digest))
+            self.assertEqual(utb_protocol.generation_pin(network, utb, config_sha256=digest), pin)
             with self.assertRaisesRegex(ValueError, 'differs from config_sha256'):
                 utb_protocol.generation_pin(network, utb, config_sha256={})
             path.write_text(path.read_text() + '\n')
@@ -760,7 +813,9 @@ class UtbProfile(unittest.TestCase):
             self.assertEqual(done.returncode,2,done.stderr); self.assertIn('names no root-genesis pin',done.stderr)
             self.assertFalse(spy.exists(),'no pin: docker must not be called')
             # the manifest's utb.genesis_id is the pin when network/utb-genesis.id is absent: a foreign history is refused against it
-            (old/'manifest.json').write_text(json.dumps({'genesis_hash':'0x1','utb':{'genesis_id':'0x'+'ab'*32}}))
+            config, doc = utb_manifest(3, 4, '0x'+'ab'*32)
+            (old/'network'/utb_protocol.MANIFEST).write_text(json.dumps(doc))
+            (old/'manifest.json').write_text(json.dumps({'genesis_hash':'0x1','utb':{'genesis_id':'0x'+'ab'*32, 'protocol_config_id':config}}))
             foreign=d/'foreign.json'; foreign.write_text(json.dumps({'format':root_keys.HISTORY_FORMAT,'genesisId':'0x'+'cd'*32,'epochs':[{'epoch':1,'keys':['0x02'+'11'*32]}]}))
             done=reset('--no-utb','--images',str(integration),'--prior-generation',str(foreign))
             self.assertEqual(done.returncode,2,done.stderr); self.assertIn('complete one',done.stderr)
@@ -4727,7 +4782,11 @@ class CheckpointPublication(unittest.TestCase):
             utb.update(protocol_revision=4, protocol_config_id=protocol)
             if bad_protocol:
                 manifest['derived']['utbGenesisEntryId'] = '0x' + 'ef' * 32
-            files[utb_protocol.MANIFEST] = json.dumps(manifest)
+        else:
+            utb['genesis_id'] = '0x41af5cb5ff74d81617d72cb6e6dfa58575a56efa8cdf976cb015f55fd8b09256'
+            files['utb-genesis.id'] = utb['genesis_id'] + '\n'
+            _, manifest = utb_manifest(3, 3, utb['genesis_id'], root='0xdd8047c09553db1e74c9f5ee400e48425dca4348a938aa945d6f602f725227da')
+        files[utb_protocol.MANIFEST] = json.dumps(manifest)
         files['manifest.json'] = json.dumps({'utb': utb})
         sums = ''.join(f'{hashlib.sha256(data.encode()).hexdigest()}  {name}\n' for name, data in files.items())
         for name, data in files.items():
@@ -4977,13 +5036,15 @@ class StagingKnobs(unittest.TestCase):
             net.mkdir()
             pin = '0x' + '31' * 32
             files = {name: b'{}' for name in vr_release.NETWORK_FILES}
+            protocol, doc = utb_manifest(3, 4, pin)
+            files[utb_protocol.MANIFEST] = json.dumps(doc).encode()
             files['utb-genesis.id'] = (pin + '\n').encode()
             files['utb-genesis.cbor'] = b'genesis record'
             files['ureth-flags.txt'] = f'--unicity.genesis-commitment={pin}\n'.encode()
             files['fee-collector.txt'] = b'0x00000000000000000000000000000000000000fe\n'
             for name, data in files.items():
                 (net / name).write_bytes(data)
-            manifest = {'utb': {'genesis_id': pin, 'genesis_sha256': sha(files['utb-genesis.cbor'])},
+            manifest = {'utb': {'genesis_id': pin, 'protocol_config_id': protocol, 'genesis_sha256': sha(files['utb-genesis.cbor'])},
                         'config_sha256': {name: sha(data) for name, data in files.items() if not name.startswith('utb-genesis.')}}
             good = Path(tmp) / 'verified'
             good.mkdir()

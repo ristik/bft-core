@@ -156,7 +156,7 @@ func TestEpochLeaderReputationConditions(t *testing.T) {
 	anchor := &rctypes.EpochAnchor{GenesisID: make([]byte, 32), Epoch: 2, Slot: 39, StateRoot: make([]byte, 32)}
 	store := func() leaderHeads { return nil }
 	scheme2 := fakeSigning{cfg: votesig.Config{Scheme: votesig.SchemeDomainBound}}
-	policies := &fakePolicies{policy: trustbase.LeaderPolicyReputationV1}
+	policies := &fakePolicies{policy: trustbase.LeaderPolicyReputationV2}
 	build := func(profile uint64, a *rctypes.EpochAnchor, signing signingConfigs) func() (Leader, error) {
 		return func() (Leader, error) { return reputationLeader(profile, a, trust, signing, store) }
 	}
@@ -226,7 +226,7 @@ func TestTrustLeaderInputs(t *testing.T) {
 	for name, tc := range map[string]struct {
 		policy string
 		want   bool
-	}{"reputation": {trustbase.LeaderPolicyReputationV1, true}, "weighted": {trustbase.LeaderPolicyWeightedV1, false}, "legacy": {trustbase.LeaderPolicyLegacy, false}} {
+	}{"committing vote": {trustbase.LeaderPolicyReputationV1, true}, "reputation": {trustbase.LeaderPolicyReputationV2, true}, "weighted": {trustbase.LeaderPolicyWeightedV1, false}, "legacy": {trustbase.LeaderPolicyLegacy, false}} {
 		committee, reputation, err := trustLeaderInputs{store: &fakeInputStore{fakePolicies: fakePolicies{policy: tc.policy}, nodes: nodes}}.LeaderCommittee(2)
 		require.NoError(t, err, name)
 		require.Equal(t, tc.want, reputation, name)

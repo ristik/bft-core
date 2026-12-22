@@ -197,6 +197,9 @@ class GenerationKeyIsolation(unittest.TestCase):
               mock.patch.object(generate.compose_guard, 'root', return_value=self.inventory),
               mock.patch.object(generate, 'load_image_records', return_value={}),
               mock.patch.object(generate, 'require_pinned_bft_tools'),
+              # This synthetic ceremony exercises the key gate with a matching fresh-network toolchain.
+              mock.patch.object(generate.utb_protocol, 'CODEC4_ORDER', 'root-reputation-v2'),
+              mock.patch.object(generate.utb_protocol, 'require_binary'),
               mock.patch.object(generate, 'certified_pacing', return_value=([], 2500)),
               mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
               mock.patch.object(generate.subprocess, 'check_output', side_effect=self.ubft),

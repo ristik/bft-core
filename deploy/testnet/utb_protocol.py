@@ -9,6 +9,14 @@ NODE_FLAG = '--utb-protocol-config-id'
 AUTHORITY_FLAG = '--lineage-protocol-config-id'
 FINAL_HANDOFF = '--final-handoff-endorsement'
 SUCCESSOR_DERIVATION = '--successor-derivation'
+# Match the ubft release in pins.json for archive reads and its
+# non-startable offline ceremony. Move this to v2 with the new binary pin.
+CODEC4_ORDER = 'root-reputation-v1'
+# protocolConfigId binds network, root genesis and the complete tuple.
+ARCHIVED_UTB = {
+    '0x59b774cd32b26a797af6afe109a4ad089d0b8313669dfd923eb32d4eb105088e': '0x41af5cb5ff74d81617d72cb6e6dfa58575a56efa8cdf976cb015f55fd8b09256',
+    '0x702be29b9fe1d894d8c7e077fcdab5b7c60a785b851c5640ecdfa1ad14f69ee0': '0x9b202af37821fc52134083dcb6f93f84ff0c90e94a36bee12a675fd4b601ddec',
+}
 # (protocol revision, vote codec, signing scheme) from the runtime's manifest.
 TUPLES = {None: (3, 3, 2), FINAL_HANDOFF: (3, 4, 2), SUCCESSOR_DERIVATION: (4, 4, 2)}
 # The quorum profile a manifest names: revision 4 exists only as the amended tuple (checkpoint commitments with standing consent); a manifest of the
@@ -22,6 +30,16 @@ def add_rule_args(parser):
                        help='endorse the next trust-base entry after handoff finality (revision 3, vote codec 4)')
     rules.add_argument(SUCCESSOR_DERIVATION, dest='utb_rule', action='store_const', const=SUCCESSOR_DERIVATION,
                        help='derive and check the successor before committing the handoff (revision 4, vote codec 4)')
+
+
+def fresh_rule(utb, rule, *, offline):
+    if not utb:
+        if rule:
+            raise ValueError(f'{rule} needs --utb')
+        return None
+    if not offline and CODEC4_ORDER != 'root-reputation-v2':
+        raise ValueError('fresh UTB networks require ubft and the matching root-reputation-v2 package pin')
+    return rule or FINAL_HANDOFF
 
 
 def require_binary(ubft, rule):
@@ -64,7 +82,8 @@ def config_id(revision, network, root_genesis, signing_scheme, vote_codec, quoru
     genesis = bytes.fromhex(root_genesis.removeprefix('0x'))
     if len(genesis) != 32:
         raise ValueError('UTB manifest root genesis id is not 32 bytes')
-    tuple_ = [revision, network, genesis, signing_scheme, vote_codec, quorum_profile or 'D3', 'root-reputation-v1', 'mirrored-root-v1', 'unit-v1']
+    order = 'root-reputation-v1' if vote_codec == 3 else CODEC4_ORDER
+    tuple_ = [revision, network, genesis, signing_scheme, vote_codec, quorum_profile or 'D3', order, 'mirrored-root-v1', 'unit-v1']
     return '0x' + hashlib.sha256(_cbor(['UNICITY_Q3_PROTOCOL_CONFIG', tuple_])).hexdigest()
 
 
@@ -83,7 +102,13 @@ def manifest_pin(path, genesis_id, rule):
     network, root_genesis = manifest.get('inputs', {}).get('networkId'), derived.get('rootGenesisId')
     if type(network) is not int or not isinstance(root_genesis, str) or pin != config_id(got[0], network, root_genesis, got[2], got[1], PROFILES[rule]):
         raise ValueError('UTB manifest protocolConfigId is not the identity of the tuple it names')
-    return pin if rule is not None else None
+    if rule is None:
+        if pin not in ARCHIVED_UTB or ARCHIVED_UTB[pin] != genesis_id:
+            raise ValueError('vote codec 3 is reserved for the two archived UTB manifests')
+        return None
+    if config_id(3, network, root_genesis, 2, 3, None) in ARCHIVED_UTB:
+        raise ValueError('cannot relabel an archived UTB deployment')
+    return pin
 
 
 def generation_rule(utb):
@@ -103,6 +128,8 @@ def generation_pin(network, utb, *, config_sha256=None):
     rule = generation_rule(utb)
     expected = utb.get('protocol_config_id')
     path = network / MANIFEST
+    if utb and not path.is_file() and rule is None:
+        raise ValueError(f'{MANIFEST} is missing for an unpinned UTB generation')
     if utb and config_sha256 is not None:
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != config_sha256.get(MANIFEST):
             raise ValueError(f'{MANIFEST} is missing or differs from config_sha256')

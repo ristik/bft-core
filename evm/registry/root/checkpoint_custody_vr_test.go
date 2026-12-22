@@ -285,13 +285,14 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		}
 	}
 
-	// Prevent a first successor QC until seat 3 is offline and the old seat 4 host is fenced.
+	// Prevent a first successor QC until seat 3 is muted and the old seat 4 host is fenced.
 	want := roots[3].id
 	var signed atomic.Uint64
-	var hold atomic.Bool
+	var hold, muted atomic.Bool
+	muted.Store(true)
 	hold.Store(true)
 	var successorTraffic atomic.Bool
-	net.filter = func(from, _ peer.ID, msg any) bool {
+	net.filter = func(from, to peer.ID, msg any) bool {
 		var epoch uint64
 		switch m := msg.(type) {
 		case *abdrc.ProposalMsg:
@@ -303,6 +304,12 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		}
 		if epoch != 2 || hold.Load() {
 			return epoch == 2
+		}
+		// Seat 3 follows the round traffic but contributes no statements
+		// and cannot collect a vote until its link is restored.
+		_, vote := msg.(*abdrc.VoteMsg)
+		if muted.Load() && (from == roots[2].id || vote && to == roots[2].id) {
+			return true
 		}
 		if from == want {
 			signed.Add(1)
@@ -323,9 +330,7 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		return true
 	}, 90*time.Second, 20*time.Millisecond, "the four incumbents install the real VR switch")
 	old, voter := roots[3], roots[0]
-	for _, r := range roots[2:] {
-		r.stop()
-	}
+	old.stop()
 	bundle, ok, err := voter.rt.StagedBundle(2)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -480,10 +485,28 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		status := fresh.cm.CheckpointVoting()
 		require.True(t, status.Voting, "%+v", status)
 	}, 10*time.Second, 20*time.Millisecond)
+	// The replacement can itself collect the first committing QC. Check the commit
+	// and the third signature there before letting the muted seat participate.
+	require.Eventually(t, func() bool {
+		e, h, _ := fresh.head()
+		return e == 2 && h > anchor
+	}, 45*time.Second, 20*time.Millisecond, "the successor commits an ordinary block with only three participating seats")
+	require.Contains(t, fresh.cm.VRStore().GetHighQc().Signatures, want.String(), "the replacement supplies the third vote")
+	require.Positive(t, signed.Load())
+
+	// The fixture has one fixed EVM state. The first closure advances the root
+	// log past its custody cursor. The checkpoint voter must then stop signing,
+	// even when the other two seats still need its timeout to learn the QC.
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		status := fresh.cm.CheckpointVoting()
+		require.False(t, status.Voting)
+		require.Equal(t, consensus.PrereqDuties, status.Missing)
+		require.Contains(t, status.Detail, "custody has applied 0 of 1 records")
+	}, 10*time.Second, 20*time.Millisecond)
+	_, first, _ := fresh.head()
+	muted.Store(false)
 	require.Eventually(t, func() bool {
 		e, h, _ := voter.head()
-		return e == 2 && h > anchor
-	}, 45*time.Second, 20*time.Millisecond, "the successor commits an ordinary block with only three seats online")
-	require.Contains(t, voter.cm.VRStore().GetHighQc().Signatures, want.String(), "the replacement supplies the third vote")
-	require.Eventually(t, func() bool { return signed.Load() > 0 }, 5*time.Second, 20*time.Millisecond)
+		return e == 2 && h > first
+	}, 45*time.Second, 20*time.Millisecond, "the full roots resume committing after the muted seat returns")
 }
