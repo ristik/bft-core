@@ -33,7 +33,7 @@ func (s importSource) Record(i uint64) (rootrecords.Record, error) {
 	return s[i], nil
 }
 
-// Execute the actual system call for the closure and later Ack + Boundary. The fixture supplies
+// Execute the system call for the closure, Ack + Boundary, and a caught-up block. The fixture supplies
 // the open phase of the next shard block. Carry every SSTORE into the new
 // proof trie, including the registry's own record and deduplication slots.
 func importRecords(t *testing.T, voter *checkpointVRRoot, seal evmstatetest.Contract, round uint64) evmstatetest.Contract {
@@ -68,10 +68,13 @@ func importRecords(t *testing.T, voter *checkpointVRRoot, seal evmstatetest.Cont
 	if reg.Count == 0 {
 		require.Len(t, batch.Entries, 1)
 		require.Equal(t, rootrecords.KindClosure, batch.Entries[0].Record.Kind)
-	} else {
+	} else if reg.Count == 1 {
 		require.Len(t, batch.Entries, 2)
 		require.Equal(t, rootrecords.KindAck, batch.Entries[0].Record.Kind)
 		require.Equal(t, rootrecords.KindBoundary, batch.Entries[1].Record.Kind)
+	} else {
+		require.EqualValues(t, 3, reg.Count)
+		require.Empty(t, batch.Entries)
 	}
 	var artifact struct {
 		ABI             abi.ABI
@@ -132,19 +135,20 @@ func importRecords(t *testing.T, voter *checkpointVRRoot, seal evmstatetest.Cont
 	return seal
 }
 
-func certifyImport(t *testing.T, f *vrhandofffix.Fixture, live []*checkpointVRRoot, seal, registry, stake evmstatetest.Contract, pins vrstate.Pins, original *evmstatetest.World) (evmstatetest.Contract, *evmstatetest.World, [32]byte) {
+func certifyImport(t *testing.T, f *vrhandofffix.Fixture, collectors []*checkpointVRRoot, seal, registry, stake evmstatetest.Contract, pins vrstate.Pins, original *evmstatetest.World) (evmstatetest.Contract, *evmstatetest.World, [32]byte) {
 	t.Helper()
 	p, s := f.RC.Installed.PartitionID, f.RC.Installed.ShardID
-	si, err := live[0].cm.ShardInfo(p, s)
+	si, err := collectors[0].cm.ShardInfo(p, s)
 	require.NoError(t, err)
 	require.NotNil(t, si.LastCR)
 	prev, tr := si.LastCR.UC, si.LastCR.Technical
-	fresh := live[2]
-	applied := importRecords(t, fresh, seal, tr.Round)
+	applied := importRecords(t, collectors[0], seal, tr.Round)
 	world := evmstatetest.NewWorld(t, registry, applied, stake)
 	stateRoot := world.Root()
 	blockHash := vrword.Keccak(prev.InputRecord.BlockHash, stateRoot[:])
-	fresh.cm.SetCustodyProver(checkpointVRProofSource{world: world, pins: pins, block: blockHash, original: original, parent: [32]byte(prev.InputRecord.BlockHash)})
+	for _, r := range collectors {
+		r.cm.SetCustodyProver(checkpointVRProofSource{world: world, pins: pins, block: blockHash, original: original, parent: [32]byte(prev.InputRecord.BlockHash)})
+	}
 	change := consensus.IRChangeRequest{RootEpoch: 2, Partition: p, Shard: s, Reason: consensus.Quorum}
 	for _, i := range []uint64{1, 2, 4} {
 		m := f.Members[i]
@@ -153,7 +157,7 @@ func certifyImport(t *testing.T, f *vrhandofffix.Fixture, live []*checkpointVRRo
 		require.NoError(t, req.Sign(m.EK.Signer))
 		change.Requests = append(change.Requests, req)
 	}
-	for _, r := range live {
+	for _, r := range collectors {
 		require.NoError(t, r.cm.RequestCertification(t.Context(), change))
 	}
 	return applied, world, blockHash
