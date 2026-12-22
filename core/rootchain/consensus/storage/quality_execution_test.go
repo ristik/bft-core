@@ -355,6 +355,12 @@ func TestQualityHistoryProjectionAndRecovery(t *testing.T) {
 	pending, err := tree.FindBlock(4)
 	require.NoError(t, err)
 	require.Equal(t, normal.RootHash, pending.RootHash)
+	ring := tree.root.data.ShardState.Leader
+	latest := &ring.Records[len(ring.Records)-1]
+	saved := latest.Voters
+	latest.Voters = []byte{1}
+	require.ErrorIs(t, store.ValidateQualityReplay(), quality.ErrBounds)
+	latest.Voters = saved
 }
 
 func TestQualityProjectionCrash(t *testing.T) {

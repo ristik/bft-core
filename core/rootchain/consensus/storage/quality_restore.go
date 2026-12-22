@@ -117,7 +117,8 @@ func validateQualityState(state ShardStates, block *rctypes.BlockData, configs m
 	if state.Control.Phase == "committed" {
 		round = state.Control.OrderedRound
 	}
-	if ring.Records[len(ring.Records)-1].Round != round || round < ring.Start {
+	if ring.Records[len(ring.Records)-1].Round != round || round < ring.Start ||
+		ring.Records[0].Round < ring.Start-1 {
 		return quality.ErrMismatch
 	}
 	live, err := quality.DecodeState(ring.Service, profile, ring.Epoch, a)
@@ -183,6 +184,9 @@ func (x *BlockStore) ValidateQualityReplay() error {
 	defer tree.m.Unlock()
 	root := tree.root.data
 	if ring := root.ShardState.Leader; ring != nil && ring.Service != nil {
+		if err := ring.Valid(); err != nil {
+			return err
+		}
 		configRound := root.GetRound()
 		if root.ShardState.Control.Phase == "committed" {
 			configRound = root.ShardState.Control.OrderedRound
@@ -206,6 +210,29 @@ func (x *BlockStore) ValidateQualityReplay() error {
 		ctx, err := newQualityContext(profile, installed, x.orchestration, configs[key])
 		if err != nil {
 			return err
+		}
+		if ring.Members != uint64(ctx.assignment.Size()) {
+			return quality.ErrMismatch
+		}
+		// Native scheduler records use the root-node bitmap order and
+		// convention, distinct from the service window's staking order.
+		weights := make(map[string]uint64, len(installed.Members))
+		for _, member := range installed.Members {
+			weights[member.NodeID] = member.Stake
+		}
+		for _, record := range ring.Records {
+			if record.Voters == nil {
+				continue
+			}
+			var total uint64
+			for i, node := range ctx.committee {
+				if record.Voters[i/8]&(1<<uint(i%8)) != 0 {
+					total += weights[node]
+				}
+			}
+			if total < installed.Quorum {
+				return quality.ErrBounds
+			}
 		}
 		state, err := quality.DecodeState(ring.Service, profile, ring.Epoch, ctx.assignment)
 		if err != nil {
