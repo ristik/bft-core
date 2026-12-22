@@ -1105,7 +1105,9 @@ def main():
             profile_out=cli('engine-api','b1-profile','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--max-epochs-per-update',MAX_EPOCHS,'--delta-ev',DELTA_EV,'--delta-hold',DELTA_HOLD,'--out',home/'b1-profile.json',*profile_args)
             if genesis: print(genesis.check_hook_gas(home/'b1-profile.json'))
             flags=ureth_flags_of(profile_out)
-            max_gas=int(json.loads((home/'b1-profile.json').read_text())['maxGas'])
+            profile=json.loads((home/'b1-profile.json').read_text())
+            max_gas=int(profile['maxGas'])
+            start_time=profile['genesisUcTime']
             alloc=json.loads(subprocess.check_output([str(a.keygen.resolve()),str(home/'faucet-secrets'),str(faucet['balance_wei'])],text=True))
             if [v.get('balance') for v in alloc.values()] != [str(faucet['balance_wei'])]: raise SystemExit('keygen did not fund the faucet account with --faucet-balance')
             faucet_address=next(iter(alloc))
@@ -1258,6 +1260,7 @@ def main():
         if vr_info:
             network_files.extend(out/'network'/name for name in ('ureth-flags.txt', 'fee-collector.txt', 'vr-participant.py'))
         manifest={'offline_validation_only':a.offline_validation,'generation':out.name,'chain_id':a.chain_id,'network_id':network_id,'genesis_hash':'0x'+block,'validators':a.validators,'operator_rpc':{'bind':a.rpc_bind,'root_port':operator_rpc.ROOT_PORT,'shard_port':operator_rpc.SHARD_PORT},
+            'genesis_uc_time':start_time,
             'faucet_address':faucet_address, 'funder_address':funder_address, 'artifacts':records,
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
@@ -1287,6 +1290,7 @@ def main():
                 'ubft_revision': records['sources']['bft'], 'shard_image': records['images']['node']}
         write(out/'manifest.json',manifest)
         print(json.dumps(manifest,indent=2))
+        print(f"Certified genesis start {start_time} ({time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(start_time))})")
         if a.offline_validation:
             # Refuse accidental up: this ceremony's in-memory keys have been destroyed.
             compose=json.loads((out/'compose.yaml').read_text())
@@ -1296,6 +1300,6 @@ def main():
         else:
             for path in [out,*out.rglob('*')]:
                 if not path.is_socket(): os.chown(path,10001,10001)
-            print('Authorities are live and enrolled. Do NOT restart them. Start remaining services with docker compose up -d.')
+            print(f'Authorities are live and enrolled. Do NOT restart them. Start remaining services with python3 deploy/testnet/start_generation.py {out}')
 
 if __name__=='__main__': main()

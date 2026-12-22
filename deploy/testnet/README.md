@@ -167,15 +167,19 @@ sudo -E python3 deploy/testnet/generate.py --out /srv/testnet/tn-20261007 \
   --captcha-sitekey YOUR_SITE_KEY \
   --captcha-secret-file /srv/secrets/hcaptcha-secret
 sudo chown -R 10001:10001 /srv/testnet/tn-20261007
+# Check the host clock before starting the remaining services. Leave authorities running.
+sudo python3 deploy/testnet/start_generation.py /srv/testnet/tn-20261007
 cd /srv/testnet/tn-20261007
-docker compose config --quiet
-# Authorities already run; start only the remaining services, preserving lifetimes.
-SERVICES=$(docker compose config --services | sed '/^authority/d')
-docker compose up -d $SERVICES
 docker compose ps
 curl --fail http://127.0.0.1:8545/healthz
 curl --fail http://127.0.0.1:8088/healthz
 ```
+
+For a fresh launch, compare the summary's certified start (manifest
+`genesis_uc_time`, Unix seconds) with the host clock. The start command and
+rehearsal refuse a start more than 30 seconds ahead. Check clock synchronization
+on the generator and validators before retrying. Shard nodes check independently
+until they have a certified head. Recovery uses the existing chain's clock.
 
 The generator must run as host root on Linux to assign UID 10001 ownership;
 containers run without root privileges. Never run `docker compose down`,

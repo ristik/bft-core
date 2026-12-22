@@ -194,7 +194,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         assert (cadence['cadence_rounds'], cadence['cadence_seconds']) == (600, 1200)
         assert (planned['cadenceRounds'], planned['cadenceSeconds']) == (600, 1200)
         profile = json.loads((generation/'network/b1-profile.json').read_text())
-        assert started <= planned['genesisUcTime'] == profile['genesisUcTime'] <= int(time.time())
+        assert started <= planned['genesisUcTime'] == profile['genesisUcTime'] == document['genesis_uc_time'] <= int(time.time())
         import bridge_receipts
         bridge = document['bridge_receipts']
         assert bridge['ruleId'] == bridge_receipts.rule_id(), 'VR-PoS enables the bridge-receipt rule by default'

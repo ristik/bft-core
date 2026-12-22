@@ -34,6 +34,7 @@ import handoff_ops
 import operator_rpc
 import recovery_election
 import compose_guard
+import start_generation
 import pos_crash
 import pos_join
 import pos_owner
@@ -430,6 +431,7 @@ class Rehearsal:
 
     # --- stages ----------------------------------------------------------------------------------------------------------------
     def up(self):
+        start_generation.check_start(self.gen)
         self.check_compose_protocol()
         self.compose('config', '--quiet')
         # every service except the signing authorities (live since generation, never restarted) and the faucet signer (it verifies hCaptcha itself and
