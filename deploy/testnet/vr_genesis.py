@@ -118,7 +118,15 @@ def run(*args, cwd=None, env=None):
 # The P85 retirement report profile the contracts' genesis scripts take (#1297/#1298): a resettable testnet is always the testnet profile
 # (reportWindow 1,800 s + settlementMargin 1,800 s <= timeFloor 3,600 s), never an operator's ambient P85_PROFILE. Older contracts ignore it.
 def pos_genesis_env():
-    return dict(os.environ, P85_PROFILE='testnet')
+    env = dict(os.environ, P85_PROFILE='testnet')
+    # sudo's secure_path can exclude the operator's installed Foundry.
+    # Limit the override to the contracts script, after system programs.
+    if env.get('FOUNDRY_BIN'):
+        directory = Path(env['FOUNDRY_BIN'])
+        if not directory.is_absolute() or not (directory / 'forge').is_file():
+            raise VRGenesisError('FOUNDRY_BIN must be an absolute Foundry bin directory')
+        env['PATH'] += os.pathsep + str(directory)
+    return env
 
 
 # A development generation's premine (--dev-fund): each identity owner and governor signer, whose keys the plan generates, holds this many
@@ -409,6 +417,12 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
             raise VRGenesisError('the VR plan disagrees with the authority ceremony UTB genesis')
     contracts = a.pos_contracts.resolve()
     run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', home / 'vr-contracts', cwd=contracts, env=pos_genesis_env())
+    if quality_args and a.offline_validation:
+        repeat = home / 'repeat-contracts'
+        run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', repeat, cwd=contracts, env=pos_genesis_env())
+        for name in ('alloc.json', 'deployment.json'):
+            if (repeat / name).read_bytes() != (home / 'vr-contracts' / name).read_bytes():
+                raise VRGenesisError(f'non-reproducible governed deployment: {name}')
     shutil.copy2(home / 'vr-contracts/deployment.json', network / 'deployment.json')
     contracts_alloc = json.loads((home / 'vr-contracts/alloc.json').read_text())
     if bridge:
@@ -416,7 +430,14 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
         import bridge_receipts
         key = next(k for k in contracts_alloc if k.lower().removeprefix('0x') == VR.removeprefix('0x'))
         contracts_alloc[key] = bridge_receipts.patch_vr(contracts_alloc[key], bridge['pins'])
-    identity = finalize(merge_alloc(funded, contracts_alloc))
+    combined = merge_alloc(funded, contracts_alloc)
+    identity = finalize(combined)
+    if quality_args and a.offline_validation:
+        finalize(combined, 'repeat-')
+        for name in ('genesis.json', 'full-shard-conf.json', 'b1-identities.json'):
+            if (home / ('repeat-' + name)).read_bytes() != (home / name).read_bytes():
+                raise VRGenesisError(f'non-reproducible governed genesis: {name}')
+        print('reproduced governed allocation, deployment, genesis, shard configuration and identities')
     full = home / 'full-shard-conf.json'
     if full.read_bytes() != reconciled.read_bytes():
         raise VRGenesisError('the contracts allocation changed the full shard configuration')
