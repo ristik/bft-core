@@ -23,8 +23,8 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-// The two committees have different signing keys and the service assignment
-// shrinks from five to four. Preserve the previous record across the reset.
+// Each committee has a new signing key. The service assignment shrinks
+// from five to four, then grows back to five in the two-handoff case. Preserve the previous record across the reset.
 type followQuality struct {
 	assignments   map[uint64]*quality.Assignment
 	state         *quality.State
@@ -47,7 +47,7 @@ func newFollowQuality(t *testing.T) *followQuality {
 		}
 	}
 	q := &followQuality{assignments: make(map[uint64]*quality.Assignment)}
-	for epoch, n := range map[uint64]int{1: 5, 2: 4} {
+	for epoch, n := range map[uint64]int{1: 5, 2: 4, 3: 5} {
 		a, err := quality.NewAssignment(members[:n])
 		require.NoError(t, err)
 		q.assignments[epoch] = a
@@ -107,9 +107,21 @@ func (e *governedReplayFixture) VerifyFetched(ctx context.Context, b shardnode.B
 }
 
 func TestLateGovernedFollower(t *testing.T) {
+	testGovernedCatchUp(t, 2, []string{"empty", "saved-before-bootstrap", "restart-during-replay", "validator-offline", "checkpoint-before", "checkpoint-after"})
+}
+
+func TestLateGovernedFollowerTwoHandoffs(t *testing.T) {
+	testGovernedCatchUp(t, 3, []string{"away-for-two-handoffs"})
+}
+
+func testGovernedCatchUp(t *testing.T, tipEpoch uint64, modes []string) {
+	t.Helper()
 	ctx := t.Context()
 	limits := configuredprogress.JournalLimits{Candidates: 32, Observations: 64, Bytes: 16 << 20}
 	src := newWiringFixtureOpts(t, wiringOpts{blocks: 9, limits: limits, quality: newFollowQuality(t), epochs: func(h int) uint64 {
+		if h > 7 {
+			return tipEpoch
+		}
 		if h > 4 {
 			return 2
 		}
@@ -160,12 +172,17 @@ func TestLateGovernedFollower(t *testing.T) {
 		require.NotNil(t, u)
 		require.Equal(t, want, tr.QualityPair)
 	})
-	for _, mode := range []string{"empty", "saved-before-bootstrap", "restart-during-replay", "validator-offline", "checkpoint-before", "checkpoint-after"} {
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			epoch := &fixtureEpoch{}
 			epoch.epoch.Store(1)
 			c := src.context
 			c.Observation.EpochAuthority, c.Record.EpochAuthority = epoch, epoch
+			trust := src.context.Observation.TrustBases.(fixtureEpochTrust)
+			installed := fixtureEpochTrust{1: trust[1]}
+			if mode == "away-for-two-handoffs" {
+				c.Observation.TrustBases, c.Record.TrustBases = installed, installed
+			}
 			path := t.TempDir() + "/follower.db"
 			open := func() *configuredprogress.Store {
 				s, e := configuredprogress.OpenConfiguredV2(path, configuredprogress.Settings{Retain: 16})
@@ -238,18 +255,35 @@ func TestLateGovernedFollower(t *testing.T) {
 				follower.Offer = admit
 				require.True(t, follower.Poll(ctx))
 				require.NoError(t, follower.CheckHandoff(ctx, journal))
-				if mode == "validator-offline" {
+				if mode == "validator-offline" || mode == "away-for-two-handoffs" {
 					e := src.entries[1]
 					admit(e.ResultingUC, e.ResultingTR)
 					_, err := recovery().Recover(ctx, nil)
 					require.NoError(t, err)
 					require.EqualValues(t, 2, exec.finalized.Number)
 					require.NoError(t, journal.Close())
+					if mode == "away-for-two-handoffs" {
+						// No live observation of either transition. Both verified
+						// committees are installed before reopening at height 2.
+						installed[2], installed[3] = trust[2], trust[3]
+						epoch.epoch.Store(3)
+					}
 					journal = open()
 				}
-				admit(terminal.ResultingUC, terminal.ResultingTR)
+				if mode == "away-for-two-handoffs" {
+					for i, index := range []int{3, 6} {
+						end := src.entries[index]
+						require.EqualValues(t, i+1, end.ResultingUC.GetRootEpoch())
+						q, rec := src.record(t, index)
+						require.NoError(t, RetainTerminalCandidate(ctx, journal, c, limits, q, rec, end.ResultingUC))
+						require.NoError(t, journal.BackfillJournalObservation(ctx, c, limits, end.ResultingUC, end.ResultingTR))
+					}
+					require.EqualValues(t, 2, exec.finalized.Number)
+				} else {
+					admit(terminal.ResultingUC, terminal.ResultingTR)
+				}
 			}
-			epoch.epoch.Store(2)
+			epoch.epoch.Store(tipEpoch)
 			if mode == "restart-during-replay" {
 				_, err := recovery().Recover(ctx, nil)
 				require.NoError(t, err)
@@ -271,6 +305,7 @@ func TestLateGovernedFollower(t *testing.T) {
 			defer admission.Close()
 			follower.NeedsBootstrap = nil
 			follower.Offer = func(uc *types.UnicityCertificate, tr *certification.TechnicalRecord) bool {
+				require.Equal(t, tipEpoch, uc.GetRootEpoch())
 				require.Equal(t, src.entries[8].ResultingTR.QualityPair, tr.QualityPair)
 				require.NoError(t, admission.Submit(ctx, uc, tr))
 				return true
