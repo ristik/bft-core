@@ -117,7 +117,16 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 	set(14, state[vrschema.VRSlot(27)])
 	set(15, state[vrschema.VRSlot(27)])
 	set(26, u(1))
-	set(28, vrword.Word(common.HexToHash("0x2d4c6060fdb1dbf50c4e4770850b4287b56555f0a27ed6cca7297293f3b312a5")))
+	policy := common.HexToAddress(d.Policy)
+	digest, err := genesisPolicyDigest(in, policy)
+	if err != nil {
+		return err
+	}
+	snapshot, err := storageOf(alloc[policy])
+	if err != nil || snapshot[vrschema.SlotAdd(vrschema.MapSlot(u(1), u(0)), 4)] != digest {
+		return fmt.Errorf("%w: governance snapshot", ErrVRGenesis)
+	}
+	set(28, digest)
 	set(29, packed([3]uint64{0, 1, uint64(profile)}, [3]uint64{1, 1, turns}, [3]uint64{2, 1, turns / 2}, [3]uint64{3, 1, turns / 2}, [3]uint64{4, 1, 2}, [3]uint64{5, 1, 4}, [3]uint64{6, 1, 4}))
 	set(30, packed([3]uint64{0, 8, in.Pos.CadenceRounds}, [3]uint64{8, 8, in.Pos.CadenceSeconds}))
 	set(31, state[vrschema.VRSlot(29)])
@@ -158,4 +167,21 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 		state.set(vrschema.SlotAdd(waiting, 2), k(wb(u(1)), wb(principal), wb(ref), wb(consent), wb(lots)))
 	}
 	return nil
+}
+
+// genesisPolicyDigest mirrors GovernanceParams._snapshotHash for policy 1.
+// The genesis policy commits to the actual chain ID, address and reward rate.
+func genesisPolicyDigest(in vrGenesisInput, policy common.Address) (vrword.Word, error) {
+	floor, _, err := in.Pos.retirementTerms()
+	if err != nil {
+		return vrword.Word{}, err
+	}
+	rate, ok := new(big.Int).SetString(in.Pos.RewardRate, 10)
+	if !ok || rate.Sign() < 0 || rate.BitLen() > 128 {
+		return vrword.Word{}, ErrVRGenesis
+	}
+	u, k := vrword.U64, vrschema.Keccak
+	return k(wb(k([]byte("unicity.p85.governance.snapshot"))), wb(u(in.ChainID)), wb(vrword.AddrWord(policy)),
+		wb(u(vrCustodyPolicyID)), wb(u(0)), wb(u(100)), wb(u(vrCustodyLifetimeCapBps)), wb(u(1000)), wb(u(1_000_000_000_000_000_000)),
+		wb(u(1000)), wb(u(1000)), wb(u(2000)), wb(u(2000)), wb(u(vrCustodyHoldRetirement)), wb(u(floor)), wb(wordOfBig(rate))), nil
 }
