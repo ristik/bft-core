@@ -27,15 +27,19 @@ const (
 )
 
 var (
-	keyChainID             = []byte("replicated-chain-id")
-	keyBoundarySequence    = []byte("boundary-sequence")
-	keyChainSession        = []byte("active-replicated-chain-session")
-	keyCleanReplicaHead    = []byte("clean-replica-head")
-	keyAnchorRecovery      = []byte("anchor-recovery-window")
-	bucketBoundaryChanges  = []byte("boundary-metadata-changes")
-	keyPendingHistoryKeys  = []byte("pending-cut-history-keys")
-	keyPendingHistoryBytes = []byte("pending-cut-history-bytes")
-	errReplicaFormat       = errors.New("unsupported root replica format; fresh genesis required")
+	keyChainID            = []byte("replicated-chain-id")
+	keyBoundarySequence   = []byte("boundary-sequence")
+	keyChainSession       = []byte("active-replicated-chain-session")
+	keyCleanReplicaHead   = []byte("clean-replica-head")
+	keyAnchorRecovery     = []byte("anchor-recovery-window")
+	bucketBoundaryChanges = []byte("boundary-metadata-changes")
+	// The latest immutable projection receipt is durable-only. It is installed
+	// with the boundary, before readback, and checked before any rebuild.
+	bucketProjectionReceipt   = []byte("cut-projection-receipt")
+	keyProjectionReceiptCount = []byte("cut-projection-receipt-count")
+	keyPendingHistoryKeys     = []byte("pending-cut-history-keys")
+	keyPendingHistoryBytes    = []byte("pending-cut-history-bytes")
+	errReplicaFormat          = errors.New("unsupported root replica format; fresh genesis required")
 )
 
 // replicaLifecycle serializes projection, two-store snapshots and the final
@@ -458,6 +462,10 @@ func copyReplicaBucket(src, dst *bbolt.Bucket, metadata bool) error {
 	c := src.Cursor()
 	for key, value := c.First(); key != nil; {
 		if metadata {
+			if bytes.Equal(key, keyProjectionReceiptCount) {
+				key, value = c.Next()
+				continue
+			}
 			if prefix := cutHistoryPrefix(key); prefix != nil {
 				end := bytes.Clone(prefix)
 				end[len(end)-1]++ // all history prefixes end in '/'
@@ -487,6 +495,9 @@ func restoreReplica(base *bbolt.DB, path string) (uint64, error) {
 	// old replica can reuse the previous observer cursor.
 	var generation uint64
 	if err := base.Update(func(tx *bbolt.Tx) error {
+		if err := verifyProjectionReceipt(tx); err != nil {
+			return err
+		}
 		meta := tx.Bucket(bucketMetadata)
 		var err error
 		generation, err = readUint64(meta, keyBoundarySequence)
@@ -526,6 +537,9 @@ func restoreReplica(base *bbolt.DB, path string) (uint64, error) {
 	err = base.View(func(src *bbolt.Tx) error {
 		return replica.Update(func(dst *bbolt.Tx) error {
 			return src.ForEach(func(name []byte, bucket *bbolt.Bucket) error {
+				if bytes.Equal(name, bucketProjectionReceipt) {
+					return nil
+				}
 				out, err := dst.CreateBucket(name)
 				if err != nil {
 					return err
@@ -579,14 +593,44 @@ func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
 			return err
 		}
 		if changes != nil {
+			// Write the expected hashes in the same synced commit as the
+			// intended bytes. A process that dies before readback cannot
+			// lose this expectation or replace its last checked replica.
+			var receipt *bbolt.Bucket
+			var receiptCount uint64
 			if err := changes.ForEach(func(key, _ []byte) error {
-				return copyBoundaryMetadata(current, durable, key)
+				if err := copyBoundaryMetadata(current, durable, key); err != nil {
+					return err
+				}
+				if cutHistoryPrefix(key) == nil {
+					return nil
+				}
+				if receipt == nil {
+					if durable.Bucket(bucketProjectionReceipt) != nil {
+						if err := durable.DeleteBucket(bucketProjectionReceipt); err != nil {
+							return err
+						}
+					}
+					var err error
+					receipt, err = durable.CreateBucket(bucketProjectionReceipt)
+					if err != nil {
+						return err
+					}
+				}
+				receiptCount++
+				expected := sha256.Sum256(current.Bucket(bucketMetadata).Get(key))
+				return receipt.Put(key, expected[:])
 			}); err != nil {
 				return err
 			}
 			// All referenced cuts and control blobs must be present in this
 			// transaction before its index entries become authoritative.
 			meta := durable.Bucket(bucketMetadata)
+			if receipt != nil {
+				if err := writeUint64(meta, keyProjectionReceiptCount, receiptCount); err != nil {
+					return err
+				}
+			}
 			if err := changes.ForEach(func(key, _ []byte) error {
 				return checkProjectedReference(meta, key)
 			}); err != nil {
@@ -645,6 +689,45 @@ func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
 		db.historyReclaimed(current)
 	}
 	return current.DeleteBucket(bucketBoundaryChanges)
+}
+
+// A failed readback aborts the replica transaction but cannot roll back the
+// synced durable transaction. Validate its bounded receipt before rebuilding
+// or rotating the source incarnation. Subsequent ordinary boundary commits
+// leave the last receipt intact; a new projection can replace it only after
+// the previous replica transaction committed (the sequence check enforces
+// this). No extra sync or full history scan joins the commit path.
+func verifyProjectionReceipt(tx *bbolt.Tx) error {
+	receipt := tx.Bucket(bucketProjectionReceipt)
+	meta := tx.Bucket(bucketMetadata)
+	if receipt == nil && meta.Get(keyProjectionReceiptCount) == nil {
+		return nil
+	}
+	wantCount, err := readUint64(meta, keyProjectionReceiptCount)
+	// One imported page may cross the pending cap. Each cut can
+	// contribute a blob, cut, two vote references, event and marker.
+	if err != nil || receipt == nil || wantCount == 0 || wantCount > maxPendingHistoryKeys+6*MaxCutPage {
+		return fmt.Errorf("%w: malformed history projection receipt", ErrCutCorrupt)
+	}
+	var count uint64
+	if err := receipt.ForEach(func(key, expected []byte) error {
+		count++
+		if count > wantCount || cutHistoryPrefix(key) == nil || len(expected) != sha256.Size {
+			return fmt.Errorf("%w: malformed history projection receipt", ErrCutCorrupt)
+		}
+		value := meta.Get(key)
+		actual := sha256.Sum256(value)
+		if value == nil || !bytes.Equal(actual[:], expected) {
+			return fmt.Errorf("%w: durable projection receipt differs at %x; previous replica retained", ErrCutCorrupt, key)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if count != wantCount {
+		return fmt.Errorf("%w: incomplete history projection receipt", ErrCutCorrupt)
+	}
+	return nil
 }
 
 func copyBoundaryMetadata(src, dst *bbolt.Tx, key []byte) error {
