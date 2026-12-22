@@ -60,7 +60,7 @@ func run() error {
 		suppliedCommitment, hasCommitment = conf.PartitionParams[registrygenesis.GenesisParam]
 		delete(conf.PartitionParams, registrygenesis.GenesisParam)
 	}
-	h, err := q3format.NewHistory(&tb)
+	h, err := registrygenesis.HistoryForShard(&tb, &conf)
 	if err != nil {
 		return err
 	}

@@ -35,24 +35,6 @@ func checkGenesisQualityProfile(cfg q3format.ProtocolConfig, confs ...*types.Par
 	return nil
 }
 
-// For offline EVM genesis/profile composition the PDR already selects the
-// new profile. At node startup the independently provided tuple is compared
-// to the actual shard configuration before selecting this history.
-func genesisHistoryForShard(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) (*q3format.History, error) {
-	profile, err := assignment.QualityProfile(conf)
-	if err != nil {
-		return nil, err
-	}
-	if profile == 0 {
-		return q3format.NewHistory(tb)
-	}
-	cfg, err := q3format.ConfigOf(tb, q3format.Q3ConfigGovernedGenesis)
-	if err != nil {
-		return nil, err
-	}
-	return q3format.NewHistoryWithProtocol(tb, cfg)
-}
-
 // parseGenesisPrincipals validates the genesis custody amounts (one uint128 lot per seat).
 func parseGenesisPrincipals(values []string) ([]*big.Int, error) {
 	out := make([]*big.Int, len(values))
