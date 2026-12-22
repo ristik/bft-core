@@ -64,11 +64,8 @@ var q4LookupSites = []q4Site{
 			"The selector uses that epoch's start and committee. Terminal suffixes are excluded from attribution. Unavailable history leaves the leader unknown. No vote or proposal uses the result.",
 		Evidence: []string{"TestValidatorProgressReadsRootCutAfterTimeout", "TestValidatorProgressClassifiesRootHandoffsAndRecovery", "TestEpochReputationARingOfAnotherEpochIsNotHistory"}},
 	{File: "core/rootchain/consensus/leader_policy.go", Func: "QualityLeader", Arg: "round", Source: "snapshot",
-		Prerequisite: "Quality execution uses the authenticated epoch committee and the exact ordinary proposal parent or the verified recovery branch; the second lookup is only for the last missed round inside the 4n+4 gap bound. The weighted table lookup is constant in the round distance.",
-		Evidence:     []string{"TestQualityRootExecutionForkAndRestart", "TestQualityScheduleUsesExistingBranchSelector", "TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked"}},
-	{File: "core/rootchain/consensus/leader_policy.go", Func: "QualityLeader/GetLeaderForRoundOnHead", Arg: "round", Source: "snapshot",
-		Prerequisite: "The same admitted ordinary branch and bounded last missed round select over the verified parent's retained native scheduler ring before eviction. Cutoffs outside its coverage are refused; recovery slots use the existing selector.",
-		Evidence:     []string{"TestQualityRootExecutionForkAndRestart", "TestQualityScheduleUsesExistingBranchSelector", "TestEpochReputationARingOfAnotherEpochIsNotHistory"}},
+		Prerequisite: "Quality execution uses the authenticated epoch policy, committee and exact ordinary proposal parent or verified recovery branch. The second lookup is only for the last missed round inside the 4n+4 gap bound. The shared selector reads the verified parent's ring before eviction; out-of-coverage cutoffs are refused and recovery slots retain their scheduled owner.",
+		Evidence:     []string{"TestQualityRootExecutionForkAndRestart", "TestQualityScheduleUsesExistingBranchSelector", "TestQualitySchedulePolicyBootstrapOracle", "TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked"}},
 }
 
 func q4ParseCalls(t *testing.T, path string) (out []q4Site) {
@@ -87,8 +84,6 @@ func q4ParseCalls(t *testing.T, path string) (out []q4Site) {
 					name := fd.Name.Name
 					switch {
 					case len(c.Args) == 1 && (s.Sel.Name == "GetLeaderForRound" || s.Sel.Name == "leaderAfter"):
-					case len(c.Args) == 2 && s.Sel.Name == "GetLeaderForRoundOnHead":
-						name += "/" + s.Sel.Name
 					default:
 						return true
 					}
@@ -128,7 +123,7 @@ func TestQ4LookupCallSites(t *testing.T) {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
-		if err != nil || (!strings.Contains(string(raw), "GetLeaderForRound(") && !strings.Contains(string(raw), "GetLeaderForRoundOnHead(")) {
+		if err != nil || !strings.Contains(string(raw), "GetLeaderForRound(") {
 			return err
 		}
 		for _, s := range q4ParseCalls(t, path) {

@@ -80,6 +80,14 @@ func TestUTBTupleIsTheOnlyOtherValidProtocolConfig(t *testing.T) {
 	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig)
 	final := q3format.Q3ConfigUTBFinal(5, g)
 	require.NoError(t, final.Validate())
+	require.Equal(t, "root-reputation-v1", utb.LeaderPolicy)
+	for _, fresh := range []q3format.ProtocolConfig{plain, final, q3format.Q3ConfigDerived(5, g), q3format.Q3ConfigCheckpointConsent(5, g)} {
+		require.Equal(t, "root-reputation-v2", fresh.LeaderPolicy)
+		old := utb
+		old.LeaderPolicy, fresh.LeaderPolicy = fresh.LeaderPolicy, old.LeaderPolicy
+		require.ErrorIs(t, old.Validate(), q3format.ErrConfig)
+		require.ErrorIs(t, fresh.Validate(), q3format.ErrConfig)
+	}
 	require.True(t, final.UTB())
 	require.True(t, final.UTBFinal())
 	require.False(t, utb.UTBFinal())

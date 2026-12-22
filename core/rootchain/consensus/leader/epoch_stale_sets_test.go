@@ -101,7 +101,8 @@ type staleCommittee struct {
 	e         *EpochReputation
 	head      *LeaderHead
 	index     map[peer.ID]int
-	tables    map[uint32][]int8 // per voter set, the leader of a round by (round-start) modulo the table's length
+	tables    map[uint32][]int8  // weighted periods by voter set
+	orders    map[uint64][]uint8 // test-only cache across the sampled heads
 }
 
 func newStaleCommittee(t *testing.T, n, quorum uint64, down int) *staleCommittee {
@@ -120,7 +121,7 @@ func newWeightedStaleCommittee(t *testing.T, weights []uint64, quorum uint64, do
 	}
 	lag, err := rctypes.LeaderLag(n)
 	require.NoError(t, err)
-	c := &staleCommittee{n: n, quorum: quorum, down: down, lag: lag, start: 100, ids: sortedIDs(t, nodes), head: &LeaderHead{}, index: map[peer.ID]int{}, tables: map[uint32][]int8{}}
+	c := &staleCommittee{n: n, quorum: quorum, down: down, lag: lag, start: 100, ids: sortedIDs(t, nodes), head: &LeaderHead{}, index: map[peer.ID]int{}, tables: map[uint32][]int8{}, orders: map[uint64][]uint8{}}
 	c.e = erSelector(t, nodes, c.start, quorum, c.head)
 	for i, id := range c.ids {
 		c.index[id] = i
@@ -168,7 +169,17 @@ func (c *staleCommittee) tableLeader(table []int8, r uint64) int {
 	if owner, ok := c.runOwner(r); ok {
 		return owner
 	}
-	return int(table[(r-c.start)%uint64(len(table))])
+	x := r - c.start
+	cycle := x / c.n
+	order := c.orders[cycle]
+	if order == nil {
+		order = rawOrder(c.e.epoch, cycle, int(c.n))
+		if cycle > 0 && order[0] == rawOrder(c.e.epoch, cycle-1, int(c.n))[c.n-1] {
+			order[0], order[1] = order[1], order[0]
+		}
+		c.orders[cycle] = order
+	}
+	return int(table[(cycle*c.n+uint64(order[x%c.n]))%uint64(len(table))])
 }
 
 // modelWalk answers leaders from the tables without a ring: a recovery run's owner, else the table of the newest record at or below the cutoff, unknown above head+lag.
@@ -245,7 +256,7 @@ func TestStaleSetModelAgreesWithTheSelector(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, map[uint64]int{2: 12248, 17: 12416, 254: 32, 255: 9128, 510: 16, 511: 3024}, seen, "the table of the real ring")
+	require.Equal(t, map[uint64]int{2: 13674, 3: 9, 4: 5349, 5: 11380, 6: 2076, 7: 16, 8: 1518, 9: 796, 10: 1286, 13: 2, 14: 758}, seen, "the table of the real ring")
 	for _, tc := range []struct {
 		n      uint64
 		down   int
@@ -311,7 +322,7 @@ func TestTwoStagesOfLargerStaleSets(t *testing.T) {
 					if dead&x != 0 {
 						continue
 					}
-					// the case the design names: the stale table has no three live leaders in a row anywhere in its cycle. Otherwise the walk can commit early on the table alone.
+					// Classify the underlying unpermuted table for comparison. The walk uses the epoch order.
 					staleTable := c.table(t, full&^x)
 					liveTriple := false
 					for i := range staleTable {
@@ -320,18 +331,20 @@ func TestTwoStagesOfLargerStaleSets(t *testing.T) {
 					}
 					for headAt := c.start + c.lag + 2; headAt < c.start+c.lag+2+RecoverySpacing*tc.periods; headAt += tc.headStep {
 						w := c.modelWalk(t, full&^x, full&^dead, headAt, 1, limit)
-						require.False(t, w.noCommit, "dead %b x %b head %d: no commit within %d rounds", dead, x, headAt, limit)
+						if w.noCommit {
+							t.Fatalf("dead %b x %b head %d: no commit within %d rounds", dead, x, headAt, limit)
+						}
 						if w.noLivePair {
 							noPair++
 							continue
 						}
 						shapes++
-						require.LessOrEqual(t, w.stage1, stageAllowance(c.lag, w.dead1), "dead %b x %b head %d: stage one, %d dead runs", dead, x, headAt, w.dead1)
-						require.LessOrEqual(t, w.stage2, stageAllowance(c.lag, w.dead2), "dead %b x %b head %d: stage two, %d dead runs", dead, x, headAt, w.dead2)
-						require.LessOrEqual(t, w.dead1, tc.down)
-						require.LessOrEqual(t, w.dead2, tc.down)
-						require.LessOrEqual(t, w.dead1+w.dead2, tc.down, "dead %b x %b head %d: dead runs in the two stages", dead, x, headAt)
-						require.LessOrEqual(t, w.stage1+w.stage2, jointAllowance(c.lag, tc.down), "dead %b x %b head %d: joint", dead, x, headAt)
+						// Keep the full set of bounds in this multi-million-head sweep.
+						if w.stage1 > stageAllowance(c.lag, w.dead1) || w.stage2 > stageAllowance(c.lag, w.dead2) ||
+							w.dead1 > tc.down || w.dead2 > tc.down || w.dead1+w.dead2 > tc.down ||
+							w.stage1+w.stage2 > jointAllowance(c.lag, tc.down) {
+							t.Fatalf("dead %b x %b head %d exceeds two-stage bounds: %+v", dead, x, headAt, w)
+						}
 						if !liveTriple {
 							noTriple++
 							longestNoTriple = max(longestNoTriple, w.stage1+w.stage2)
@@ -347,7 +360,7 @@ func TestTwoStagesOfLargerStaleSets(t *testing.T) {
 				t.Logf("%8d  %s", outcomes[k], k)
 			}
 			t.Logf("%s: %d head positions stepped by %d over %d periods, %d shapes, %d with no live pair among the covered rounds; longest stage one %d of %d with all %d dead runs, stage two %d, joint %d of %d; most dead runs in a shape %d", tc.name, headPositions, tc.headStep, tc.periods, shapes, noPair, longest1, stageAllowance(c.lag, tc.down), tc.down, longest2, longestJoint, jointAllowance(c.lag, tc.down), maxDead)
-			t.Logf("%s: %d of those shapes have no three live leaders in a row anywhere in the stale table, longest joint %d", tc.name, noTriple, longestNoTriple)
+			t.Logf("%s: %d of those shapes have no three live leaders in a row in the unpermuted stale table, longest joint %d", tc.name, noTriple, longestNoTriple)
 		})
 	}
 }
@@ -369,14 +382,14 @@ func (c *staleCommittee) liveTripleEnd(t *testing.T, stale, dead uint32, headAt 
 	return 0
 }
 
-// The design's weighted responsive-quorum control: (3,2,2,2,2), quorum 8 of 11, weight 3 down and one light member returning. Three voters weigh at most 7, so every sample has at least
-// four, the heavy member and three light ones, and one dead member cannot break every three in a row: from every head a live triple comes up within the covered rounds and no rescue
-// traversal is needed. Heads: every position over ten periods (two cycles of the five run owners). The table has its own period, so this is not every joint phase of table
-// and runs; the argument above, not the range, is why no head can do worse. The four-root stale set of three voters is the control: there the same search leaves the covered rounds. Tables and real-ring samples, with no timing; the live
-// run is TestWeightedRollingRestartCertifies.
+// In this epoch the five-seat weighted rotation can need a recovery run.
+// Check all placements and heads in the sampled ten spacings. Replay every
+// uncovered case with the real ring, where ordinary lookups above the cutoff
+// are unavailable. Counts and longest rescue from the independent epoch 2 model.
 func TestWeightedStaleSets(t *testing.T) {
 	const down, periods = 1, 10
-	var shapes, real int
+	var shapes, real, uncovered int
+	var rescue uint64
 	var longest uint64
 	for heavy := range 5 {
 		weights := []uint64{2, 2, 2, 2, 2}
@@ -392,7 +405,14 @@ func TestWeightedStaleSets(t *testing.T) {
 			x := uint32(1) << returning
 			for headAt := c.start + c.lag + 2; headAt < c.start+c.lag+2+RecoverySpacing*periods; headAt++ {
 				end := c.liveTripleEnd(t, full&^x, dead, headAt)
-				require.LessOrEqual(t, end, headAt+c.lag, "heavy %d returning %d head %d: no live triple within the covered rounds", heavy, returning, headAt)
+				if end > headAt+c.lag {
+					uncovered++
+					got := c.realOne(t, full&^x, dead, headAt, limit)
+					require.Equal(t, c.modelOne(t, full&^x, dead, headAt, limit), got)
+					require.False(t, got.noCommit)
+					require.LessOrEqual(t, got.rounds, stageAllowance(c.lag, down))
+					rescue = max(rescue, got.rounds)
+				}
 				longest = max(longest, end-headAt)
 				shapes++
 				if (headAt-c.start)%509 == 0 {
@@ -404,6 +424,9 @@ func TestWeightedStaleSets(t *testing.T) {
 		}
 	}
 	require.NotZero(t, real)
+	require.Equal(t, 51200, shapes)
+	require.Equal(t, 140, uncovered)
+	require.EqualValues(t, 390, rescue)
 
 	four := newStaleCommittee(t, 4, 3, 1)
 	covered, beyond := 0, 0
@@ -414,6 +437,6 @@ func TestWeightedStaleSets(t *testing.T) {
 			beyond++
 		}
 	}
-	require.NotZero(t, beyond, "the search finds the four-root stale set's stall")
-	t.Logf("%d shapes, %d also on the real ring: from every head a live triple ends within %d rounds, of D = 24; the four-root control leaves the covered rounds at %d of %d heads", shapes, real, longest, beyond, beyond+covered)
+	require.Equal(t, 6, beyond)
+	t.Logf("%d weighted shapes, %d two-stage replays, %d uncovered, longest stale-table triple %d, longest rescue %d. Four-seat control uncovered %d of %d heads", shapes, real, uncovered, longest, rescue, beyond, beyond+covered)
 }

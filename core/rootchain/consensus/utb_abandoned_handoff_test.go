@@ -79,7 +79,9 @@ func (w *utbWorld4) trace() {
 // never signs a conflicting consensus message: it holds its certificate back, and signs the abandoned entry.
 func TestUTBAbandonedOrderingGetsAQuorum(t *testing.T) {
 	eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
-		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.final = final })
+		// The genesis selector draws from the certified head, which binds the
+		// successor tuple. This time keeps the same round-43 premise for both codecs.
+		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.now, o.final = 4102444826, final })
 		w.play(utbAbandonedOrdering()[:1])
 		elected, err := w.roots[utbC].cm.leaderSelector.GetLeaderForRound(43)
 		require.NoError(t, err)
@@ -235,7 +237,8 @@ func (o *utbWorldOptions) useScheme(scheme uint64) {
 	}
 }
 
-// utbRecoveryRun is root-reputation-v1 with every member active: its weighted rotation, and its recovery runs of four rounds of one member.
+// utbRecoveryRun isolates the four unconditional recovery rounds. The surrounding
+// rounds use the fixture's fixed rotation so the same messages reach the run.
 type utbRecoveryRun struct {
 	Leader
 	runs *leader.EpochReputation
@@ -311,7 +314,7 @@ func (w *utbWorld4) heardTimeouts(round uint64) (high *drctypes.QuorumCert, tc *
 	return high, tc
 }
 
-// The recovery run of root-reputation-v1, the policy of every later epoch, gives the faulty root four rounds in a row, and with them the votes of the
+// The recovery run of root-reputation-v2, the policy of every later epoch, gives the faulty root four rounds in a row, and with them the votes of the
 // round before and of its first three. Here it signs two proposals of one round, which its key alone allows.
 func TestUTBAbandonedOrderingInARecoveryRun(t *testing.T) {
 	eachEndorsementRule(t, playUTBRecoveryRun)
