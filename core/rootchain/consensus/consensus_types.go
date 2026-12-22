@@ -20,7 +20,7 @@ import (
 
 const (
 	BlockRate     = 900
-	LocalTimeout  = 10000
+	LocalTimeout  = 3000 // Private slot 3 trial only. Keep block rate and turn scheduling unchanged.
 	HashAlgorithm = crypto.SHA256
 	// MaxClockSkew is the DEV live-voting tolerance for UC seal time.
 	MaxClockSkew = 30 * time.Second
