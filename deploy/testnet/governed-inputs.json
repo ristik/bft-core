@@ -1,8 +1,8 @@
 {
   "commits": {
-    "bft": "25ccc13f581e92ca7af7393be5fed8ae840810bb",
-    "ureth": "3c723d351691b15225f825acd236c09c30754bbc",
-    "vr-contracts": "bdbb0dcd148ea1c1583878434313e7b5a3b2716e"
+    "bft": "4e06fc040786ccecdfe6ec9d7a52ea99818a2136",
+    "ureth": "674d2143835ae182a70ed5e39b9ff78407bf4312",
+    "vr-contracts": "61f8a98ae1633756037badddeae652f74cabad99"
   },
   "sha256": {
     "core/continuity/testdata/continuity-vectors.json": "accebe1de0920e82c765b6913ec6f2995386141e45e113a681ef7c4a8de91ac4",
@@ -14,8 +14,8 @@
     "core/rootrecords/testdata/import-vectors.json": "321918dca0e5b7abd2934c9fb391d24d6d48ebfb5a15ac2d6e2a0a5b4d19791d",
     "core/rootrecords/testdata/records-vectors.json": "f8ff6772461a76ed9089c074a8e1d757531631e9efe4368286328c122a43d7e7",
     "deploy/testnet/bridge/nb2/cert-batch-v2-tip.json": "ee492f50dd961afbfdc668a9cb194594423aa480311b0a1e844d82999dc24e71",
-    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "04eb98350e9476b75a0eed94dfbd4ce13f12e8937d794a3086a890f17df42e71",
-    "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "4bede91a8480ecc343d13a29ead27bb45db5cb1f65497d3659bce4e6710c44ba",
+    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "31bed145c817c4e8e43e282694bd5d05e3299eacedbb39cfa768e9bcf8448d52",
+    "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "e1eb611d9a6ebb8e1a031caed91d1b88aaaa1ab15626ac5c93336266f2a96c7d",
     "deploy/testnet/bridge/nb2/primitive-vectors-tip.json": "6306522791a97bc8e586bdbf65023b86cbc6883b75fe283d51634c790dbcaea5",
     "deploy/testnet/bridge/nb2/registry-layout-tip.json": "7e856b08e99cefcd30c7a9988d83e59526987d692da186c1347f1f8eaf30314b",
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json": "a3721962a6e1f77a850ae2af5e35b67734d6766651d3a6ee10dfdad8122720c5",
@@ -27,9 +27,9 @@
     "deploy/testnet/measurements/vr-hook-pos16.json": "39f083261787e855e8c51d133bcd2d62524298660ba2e5ccd765438a8345ea31",
     "deploy/testnet/vr-hook-measurement.json": "4580d4ba50e7eb806cbcff06fe53fec49225ddc8c5a25c5f70e42f4e57f0cd89",
     "evm/assignment/testdata/custody-digests.json": "a58c3d8cce894d705504f6c58f5825c5a07dd481e8ad8beeb4616e92fe952dd4",
-    "evm/assignment/testdata/publication.json": "d272d9d6096b787b7d00696a1c3ed0b40b02843317f5e5ea68ca877a52ba2349",
+    "evm/assignment/testdata/publication.json": "b73b644f1170676d43720e2ec7629c6147ea519a8c0dba7e4c01f7bed62aebbf",
     "evm/assignment/testdata/quant-vectors.json": "14c75686081b8992cfa1413b6f26138ad7b6091d85f803205a4ae236ada61c47",
-    "evm/pos/state/testdata/publication.json": "d272d9d6096b787b7d00696a1c3ed0b40b02843317f5e5ea68ca877a52ba2349",
+    "evm/pos/state/testdata/publication.json": "b73b644f1170676d43720e2ec7629c6147ea519a8c0dba7e4c01f7bed62aebbf",
     "evm/pos/state/testdata/registry-state-slots.json": "066c88c11d112695225146f1b1cd2f13db0f94425cf59ae8fbcb0d7c48f11185",
     "evm/pos/state/testdata/state-slots.json": "58f7b9e645f4d10e9cd4aeaa2780ce53dae1d8e1386156defa6fa887922a6720",
     "evm/registry/artifact/quality-seal-registry.json": "de5eb4223957ad1ac0a14b126375f5dfdc05ebcf9e78c8eacd995ea9b9eff189",
@@ -41,7 +41,7 @@
     "testvectors/validator-registry/storage-forge.json": "19cb63eac6a225eaf6fa4c372a455354bae2e0ec2c1363606618302e1d9cbd52",
     "ureth/Cargo.lock": "422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b",
     "ureth/crates/unicity/execution/testdata/pair-binding-vectors.json": "5f90bcb13f4d462a6a639ad0f4f7863cd7f0bd3f48b32dfdea3f642f22307c7a",
-    "ureth/crates/unicity/execution/testdata/quality-hook.json": "170140b57a83c56bbf71c1410cef3986d6bbdf664dd93f9acb8d8287934d715f",
+    "ureth/crates/unicity/execution/testdata/quality-hook.json": "375895a649aeaeec205137800d31e2280ff09b7b08d473ead5f80c3cf862c66e",
     "ureth/crates/unicity/execution/testdata/vr-hook-pos-standing.json": "1bb0b08849ff28ba61d9a270d824d28fa7639ee7917858017a6c95cd34794983",
     "ureth/crates/unicity/execution/testdata/vr-hook-pos.json": "61a7717a147a72e242fa247306a19e272c30d722d0ec32deec8497e4d847cd54",
     "ureth/crates/unicity/execution/testdata/vr-hook.json": "9ff22ab98def2cbcc656a62a2322d0f3969db3210aec85440336aee68b76221c",
