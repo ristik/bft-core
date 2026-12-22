@@ -155,12 +155,7 @@ func TestCompactRootCutHistoryCrashAndResume(t *testing.T) {
 			entries := compactionFixture(t, path)
 			before, err := os.ReadFile(signingPath(path))
 			require.NoError(t, err)
-			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCompactRootCutHistoryCrashAndResume$")
-			cmd.Env = append(os.Environ(), "BFT_TEST_COMPACT_CRASH_STAGE="+stage, "BFT_TEST_COMPACT_CRASH_PATH="+path)
-			out, err := cmd.CombinedOutput()
-			var exit *exec.ExitError
-			require.ErrorAs(t, err, &exit, "%s", out)
-			require.Equal(t, boundaryCrashExit, exit.ExitCode(), "%s", out)
+			interruptCompaction(t, path, stage)
 			_, err = NewBoltStorage(path)
 			require.ErrorContains(t, err, "cut compaction is pending")
 			_, err = OpenBoltStorageReadOnly(path)
@@ -171,6 +166,90 @@ func TestCompactRootCutHistoryCrashAndResume(t *testing.T) {
 			require.Equal(t, stage == "durable-installed", result.Durable.ResumedInstalled)
 			checkCompaction(t, path, before, entries)
 		})
+	}
+}
+
+func interruptCompaction(t *testing.T, path, stage string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCompactRootCutHistoryCrashAndResume$")
+	cmd.Env = append(os.Environ(), "BFT_TEST_COMPACT_CRASH_STAGE="+stage, "BFT_TEST_COMPACT_CRASH_PATH="+path)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, "%s", out)
+	require.Equal(t, boundaryCrashExit, exit.ExitCode(), "%s", out)
+}
+
+func TestCompactRootCutHistoryResumeRefusesDamagedInstalledImage(t *testing.T) {
+	for _, stage := range []string{"replica-installed", "durable-installed"} {
+		for _, damage := range []string{"missing-blob", "non-cut-value"} {
+			t.Run(stage+"/"+damage, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "root.db")
+				entries := compactionFixture(t, path)
+				signed, err := os.ReadFile(signingPath(path))
+				require.NoError(t, err)
+				interruptCompaction(t, path, stage)
+
+				// Damage only the already installed image, leaving its original
+				// source link, root binding, committed head and Bolt structure intact.
+				installed := path
+				if stage == "replica-installed" {
+					installed = chainPath(path)
+				}
+				originals := []string{path + ".cut-source", chainPath(path) + ".cut-source"}
+				var before [][]byte
+				var originalInfo []os.FileInfo
+				for _, original := range originals {
+					raw, err := os.ReadFile(original)
+					require.NoError(t, err)
+					before = append(before, raw)
+					info, err := os.Stat(original)
+					require.NoError(t, err)
+					originalInfo = append(originalInfo, info)
+				}
+				db, err := bbolt.Open(installed, 0600, nil)
+				require.NoError(t, err)
+				require.NoError(t, db.Update(func(tx *bbolt.Tx) error {
+					meta := tx.Bucket(bucketMetadata)
+					if damage == "missing-blob" {
+						raw := meta.Get(entries[0].Key.bytes())
+						key, _, err := resolveCutControl(meta, raw)
+						require.NoError(t, err)
+						require.NoError(t, meta.Delete(key))
+						_, err = materializeCut(meta, raw)
+						require.ErrorIs(t, err, ErrCutCorrupt)
+						return nil
+					}
+					value := bytes.Clone(meta.Get(cutSourceID))
+					require.NotEmpty(t, value)
+					value[0] ^= 1
+					return meta.Put(cutSourceID, value)
+				}))
+				require.NoError(t, db.Close())
+
+				_, err = CompactRootCutHistory(t.Context(), path)
+				require.Error(t, err, "damaged installed image must not be accepted")
+				if damage == "missing-blob" {
+					require.ErrorIs(t, err, ErrCutCorrupt)
+				} else {
+					require.ErrorContains(t, err, "compact value differs")
+				}
+				for i, original := range originals {
+					raw, err := os.ReadFile(original)
+					require.NoError(t, err)
+					require.Equal(t, before[i], raw, "original recovery image must remain intact")
+					info, err := os.Stat(original)
+					require.NoError(t, err)
+					require.True(t, os.SameFile(originalInfo[i], info))
+				}
+				got, err := os.ReadFile(signingPath(path))
+				require.NoError(t, err)
+				require.Equal(t, signed, got)
+				_, err = NewBoltStorage(path)
+				require.ErrorContains(t, err, "cut compaction is pending")
+				_, err = OpenBoltStorageReadOnly(path)
+				require.ErrorContains(t, err, "cut compaction is pending")
+			})
+		}
 	}
 }
 

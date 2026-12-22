@@ -259,10 +259,9 @@ func compactRootCutHistory(ctx context.Context, path string, phase func(string) 
 		if i == 1 {
 			name, result = "durable", &report.Durable
 		}
-		// A different inode from the durable original link is proof that the
-		// previous attempt reached the verified atomic install. It was checked
-		// again on opening the pair above. Never rebuild it just because the
-		// other file's conversion was interrupted.
+		// A different inode identifies a previous atomic installation. Recheck
+		// its full logical inventory against the retained original before reusing
+		// it, independently of the other file's conversion progress.
 		*result, err = recognizeInstalledCutFile(ctx, file)
 		if err == nil && !result.ResumedInstalled {
 			*result, err = compactCutFile(ctx, file, func() error {
@@ -344,9 +343,9 @@ func syncCutDirectory(path string) error {
 }
 
 // A source link is created and synced before either file can be replaced.
-// A different inode at the current path can therefore only be the compacted
-// candidate that passed validation and was atomically installed. A resumed
-// report counts its already-interned rows and the original source allocation.
+// On resume, an installed image must pass the same complete comparison as
+// a new candidate before its original source can be retired. A resumed report
+// counts the installed references and the original source allocation.
 func recognizeInstalledCutFile(ctx context.Context, file *bbolt.DB) (report CutCompactionFile, err error) {
 	original, err := regularCutFile(file.Path() + ".cut-source")
 	if err != nil {
@@ -360,21 +359,19 @@ func recognizeInstalledCutFile(ctx context.Context, file *bbolt.DB) (report CutC
 	report.BeforeBytes, report.AfterBytes = original.Size(), current.Size()
 	report.BeforeAllocated = original.Sys().(*syscall.Stat_t).Blocks * 512
 	report.AfterAllocated = current.Sys().(*syscall.Stat_t).Blocks * 512
-	err = file.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(bucketMetadata)
-		c := meta.Cursor()
-		for k, v := c.Seek(keyCut); bytes.HasPrefix(k, keyCut); k, v = c.Next() {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if !isInternedCut(v) {
-				return errors.New("installed compact file contains a legacy cut")
-			}
-			report.ExistingRefs++
-		}
-		return nil
+	source, err := bbolt.Open(file.Path()+".cut-source", 0400, &bbolt.Options{
+		ReadOnly: true, Timeout: 3 * time.Second, OpenFile: openExistingDatabase,
 	})
-	return report, err
+	if err != nil {
+		return report, err
+	}
+	defer func() { err = errors.Join(err, source.Close()) }()
+	var verified CutCompactionFile
+	if err := verifyCompactedCuts(ctx, source, file, &verified); err != nil {
+		return report, fmt.Errorf("revalidate installed compact file: %w", err)
+	}
+	report.ExistingRefs = verified.LegacyCuts + verified.ExistingRefs
+	return report, nil
 }
 
 func compactCutFile(ctx context.Context, src *bbolt.DB, beforeInstall func() error) (report CutCompactionFile, err error) {
