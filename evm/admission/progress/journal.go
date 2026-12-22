@@ -22,7 +22,12 @@ import (
 // The journal shares the configured-progress transaction domain. A resulting certificate and
 // its candidate association are published by CommitObservation's single Bolt transaction, before
 // configured admission can deliver the certificate to a round or advance the live LUC.
-const journalVersion uint64 = 2
+const journalVersion uint64 = 1
+
+// Version 2 changes only records carrying quality-pair presence and the
+// journal meta that selects their generation. Restore anchors and other
+// unchanged records retain their original canonical bytes.
+const journalQualityVersion uint64 = 2
 const (
 	journalCandidateKind   uint64 = 3
 	journalObservationKind uint64 = 4
@@ -174,7 +179,7 @@ func (s *Store) EnableJournal(ctx context.Context, c Context, limits JournalLimi
 		return err
 	}
 	dd := state.i.descriptorDigest
-	meta := journalMetaWire{Version: journalVersion, Descriptor: dd[:], Candidates: uint64(limits.Candidates), Observations: uint64(limits.Observations), Bytes: uint64(limits.Bytes)}
+	meta := journalMetaWire{Version: journalQualityVersion, Descriptor: dd[:], Candidates: uint64(limits.Candidates), Observations: uint64(limits.Observations), Bytes: uint64(limits.Bytes)}
 	p, err := marshal(meta)
 	if err != nil {
 		return err
@@ -229,7 +234,7 @@ func readJournalMeta(b *bolt.Bucket, dd [32]byte, limits JournalLimits) error {
 	if err := decodePayload(p, &m); err != nil {
 		return err
 	}
-	if m.Version != journalVersion {
+	if m.Version != journalQualityVersion {
 		return ErrVersion
 	}
 	if !bytes.Equal(m.Descriptor, dd[:]) || m.Candidates != uint64(limits.Candidates) || m.Observations != uint64(limits.Observations) || m.Bytes != uint64(limits.Bytes) {
@@ -392,7 +397,7 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 	if err != nil {
 		return err
 	}
-	w := journalCandidateWire{Version: journalVersion, Descriptor: state.i.descriptorDigest[:], Round: v.Round, Number: v.Number, ParentNumber: v.ParentNumber, Hash: bytes.Clone(v.Hash), StateRoot: bytes.Clone(v.StateRoot), ParentHash: bytes.Clone(v.ParentHash), ParentState: bytes.Clone(v.ParentState), Raw: bytes.Clone(v.Raw), BlockSize: v.BlockSize, StateSize: v.StateSize, LocallyBuilt: v.LocallyBuilt, AuthorizingUC: u, AuthorizingTR: t, AuthorizingQuality: len(v.AuthorizingTR.QualityPair) != 0}
+	w := journalCandidateWire{Version: journalQualityVersion, Descriptor: state.i.descriptorDigest[:], Round: v.Round, Number: v.Number, ParentNumber: v.ParentNumber, Hash: bytes.Clone(v.Hash), StateRoot: bytes.Clone(v.StateRoot), ParentHash: bytes.Clone(v.ParentHash), ParentState: bytes.Clone(v.ParentState), Raw: bytes.Clone(v.Raw), BlockSize: v.BlockSize, StateSize: v.StateSize, LocallyBuilt: v.LocallyBuilt, AuthorizingUC: u, AuthorizingTR: t, AuthorizingQuality: len(v.AuthorizingTR.QualityPair) != 0}
 	if resultUC != nil || resultTR != nil {
 		if !historical || resultUC == nil || resultTR == nil || resultUC.InputRecord == nil ||
 			resultUC.GetRoundNumber() != v.Round || resultUC.InputRecord.RoundNumber != v.Round ||
@@ -661,7 +666,7 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 	if err = decodePayload(mp, &meta); err != nil {
 		return err
 	}
-	if meta.Version != journalVersion || !bytes.Equal(meta.Descriptor, dd[:]) || meta.Candidates > math.MaxInt || meta.Observations > math.MaxInt || meta.Bytes > math.MaxInt64 {
+	if meta.Version != journalQualityVersion || !bytes.Equal(meta.Descriptor, dd[:]) || meta.Candidates > math.MaxInt || meta.Observations > math.MaxInt || meta.Bytes > math.MaxInt64 {
 		return ErrContext
 	}
 	limits := JournalLimits{Candidates: int(meta.Candidates), Observations: int(meta.Observations), Bytes: int64(meta.Bytes)}
@@ -681,7 +686,7 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 	if len(target) != 0 && len(target) != sha256.Size {
 		return ErrUntrusted
 	}
-	w := journalObservationWire{Version: journalVersion, Descriptor: dd[:], Round: ir.RoundNumber, RootRound: uc.GetRootRoundNumber(), TargetHash: target, UC: u, TR: t, Quality: len(tr.QualityPair) != 0}
+	w := journalObservationWire{Version: journalQualityVersion, Descriptor: dd[:], Round: ir.RoundNumber, RootRound: uc.GetRootRoundNumber(), TargetHash: target, UC: u, TR: t, Quality: len(tr.QualityPair) != 0}
 	key := journalEpochObservationKey(uc.GetRootEpoch(), w.RootRound, w.Round)
 	// A journal written before epoch-qualified keys may already hold this
 	// exact observation under the legacy coordinate.
@@ -1014,7 +1019,7 @@ func (s *Store) loadJournalOnce(ctx context.Context, c Context, limits JournalLi
 			if e != nil {
 				return e
 			}
-			if w.Version != journalVersion || !bytes.Equal(w.Descriptor, state.i.descriptorDigest[:]) {
+			if w.Version != journalQualityVersion || !bytes.Equal(w.Descriptor, state.i.descriptorDigest[:]) {
 				return ErrContext
 			}
 			if len(k) != len(journalCandidatePrefix)+sha256.Size || !bytes.Equal(k[len(journalCandidatePrefix):], w.Hash) || len(w.Hash) != sha256.Size || len(w.StateRoot) != sha256.Size || len(w.ParentHash) != sha256.Size || len(w.ParentState) != sha256.Size || len(w.Raw) == 0 || len(w.Raw) > MaxCandidateBytes || w.Number == 0 || w.Number != w.ParentNumber+1 || w.Round == 0 {
@@ -1054,7 +1059,7 @@ func (s *Store) loadJournalOnce(ctx context.Context, c Context, limits JournalLi
 			if e != nil {
 				return e
 			}
-			if w.Version != journalVersion || !bytes.Equal(w.Descriptor, state.i.descriptorDigest[:]) {
+			if w.Version != journalQualityVersion || !bytes.Equal(w.Descriptor, state.i.descriptorDigest[:]) {
 				return ErrContext
 			}
 			uc, tr, e := verifiedPairBytes(ctx, c, w.UC, w.TR)

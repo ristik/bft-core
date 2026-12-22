@@ -104,7 +104,7 @@ func readArchiveSelection(ctx context.Context, b *bolt.Bucket, c Context, descri
 	if err != nil {
 		return nil, err
 	}
-	if sw.Version != journalVersion || !bytes.Equal(sw.Descriptor, descriptor[:]) || !bytes.Equal(sw.Hash, w.Hash) || len(sw.OldDigest) != sha256.Size || len(sw.NewDigest) != sha256.Size {
+	if sw.Version != journalQualityVersion || !bytes.Equal(sw.Descriptor, descriptor[:]) || !bytes.Equal(sw.Hash, w.Hash) || len(sw.OldDigest) != sha256.Size || len(sw.NewDigest) != sha256.Size {
 		return nil, fmt.Errorf("%w: archive selection", ErrUntrusted)
 	}
 	if w.Status != 1 {
@@ -241,7 +241,7 @@ func (s *Store) SelectArchiveRepresentation(ctx context.Context, c Context, limi
 				return err
 			}
 		}
-		enc, err := encodeArchiveSelection(journalArchiveSelectionWire{Version: journalVersion, Descriptor: state.i.descriptorDigest[:], Hash: req.BlockHash[:],
+		enc, err := encodeArchiveSelection(journalArchiveSelectionWire{Version: journalQualityVersion, Descriptor: state.i.descriptorDigest[:], Hash: req.BlockHash[:],
 			OldDigest: req.OldDigest[:], NewDigest: req.NewDigest[:], UC: bytes.Clone(req.UC), TR: bytes.Clone(req.TR), OriginalQuality: len(req.OriginalQuality) != 0, ResultingQuality: len(req.ResultingQuality) != 0})
 		if err != nil {
 			return err

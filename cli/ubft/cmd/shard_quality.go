@@ -150,6 +150,20 @@ type qualityIssuance struct {
 	resetTR         []byte
 }
 
+func (i qualityIssuance) check(pair *quality.Pair, trHash []byte, genesis bool) error {
+	if !bytes.Equal(i.previous, pair.PreviousBytes()) {
+		return quality.ErrMismatch
+	}
+	if pair.Current().Summary.ObservationRound == 0 {
+		if !bytes.Equal(i.reset, pair.CurrentBytes()) || (len(i.resetTR) != 0 && !bytes.Equal(i.resetTR, trHash)) || (len(i.resetTR) == 0 && !genesis) {
+			return quality.ErrMismatch
+		}
+	} else if genesis || bytes.Equal(i.resetTR, trHash) {
+		return quality.ErrMismatch
+	}
+	return nil
+}
+
 func (h *shardQualityHistory) epochIssuance(ctx context.Context, c quality.RecordContext) (qualityIssuance, error) {
 	h.mu.Lock()
 	cached, ok := h.issuance[c.RootEpoch]
@@ -304,16 +318,9 @@ func (h *shardQualityHistory) verify(ctx context.Context, uc *types.UnicityCerti
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(issuance.previous, p.PreviousBytes()) {
-		return quality.ErrMismatch
-	}
 	genesis := current.RootEpoch == h.genesisRoot && current.ShardEpoch == h.genesis.Epoch && uc.GetRoundNumber() == 0
-	if current.ObservationRound == 0 {
-		if !bytes.Equal(issuance.reset, p.CurrentBytes()) || (len(issuance.resetTR) != 0 && !bytes.Equal(issuance.resetTR, uc.TRHash)) || (len(issuance.resetTR) == 0 && !genesis) {
-			return quality.ErrMismatch
-		}
-	} else if genesis || bytes.Equal(issuance.resetTR, uc.TRHash) {
-		return quality.ErrMismatch
+	if err := issuance.check(p, uc.TRHash, genesis); err != nil {
+		return err
 	}
 	return p.ValidateContext(quality.PairContext{Current: c, Previous: prev, SealRound: uc.GetRootRoundNumber(), Genesis: genesis})
 }
