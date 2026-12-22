@@ -178,8 +178,9 @@ curl --fail http://127.0.0.1:8088/healthz
 For a fresh launch, compare the summary's certified start (manifest
 `genesis_uc_time`, Unix seconds) with the host clock. The start command and
 rehearsal refuse a start more than 30 seconds ahead. Check clock synchronization
-on the generator and validators before retrying. Shard nodes check independently
-until they have a certified head. Recovery uses the existing chain's clock.
+on the generator and validators before retrying. Shard nodes only warn about skew, at most
+once per minute while the first import waits for certified UC time to catch up.
+A local clock check never blocks startup or recovery.
 
 The generator must run as host root on Linux to assign UID 10001 ownership;
 containers run without root privileges. Never run `docker compose down`,
