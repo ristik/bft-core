@@ -31,6 +31,13 @@ func ContinuityPolicy(installed *types.PartitionDescriptionRecord) (continuity.P
 	if installed == nil {
 		return p, ErrLifecycle
 	}
+	profile, err := assignment.QualityProfile(installed)
+	if err != nil {
+		return p, errors.Join(ErrLifecycle, err)
+	}
+	if profile != 0 {
+		return continuity.Policy{}, nil
+	} // governed limits come solely from the certified quality result
 	if v, ok := installed.PartitionParams[ParamContinuityMaxM]; ok {
 		m, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
@@ -72,15 +79,19 @@ func LifecycleFor(orchestration Orchestration, partition types.PartitionID, shar
 	if err != nil {
 		return ctx, errors.Join(ErrLifecycle, err)
 	}
-	return lifecycleOver(history, partition, shard, acknowledged, policy, chain)
+	return lifecycleOver(history, partition, shard, acknowledged, installed, policy, chain)
 }
 
 // lifecycleOver is LifecycleFor over an explicit pending chain. Replay of a committed handoff passes only the steps installed in the
 // authenticated pre-activation checkpoint, so the candidate being replayed (and anything indexed after it) is never part of its own
 // context.
-func lifecycleOver(history identityHistory, partition types.PartitionID, shard types.ShardID, acknowledged uint64, policy continuity.Policy, chain assignment.Chain) (assignment.LifecycleContext, error) {
+func lifecycleOver(history identityHistory, partition types.PartitionID, shard types.ShardID, acknowledged uint64, installed *types.PartitionDescriptionRecord, policy continuity.Policy, chain assignment.Chain) (assignment.LifecycleContext, error) {
 	var ctx assignment.LifecycleContext
 	ids, hash, err := history.AcknowledgedIdentities(partition, shard, acknowledged)
+	if err != nil {
+		return ctx, errors.Join(ErrLifecycle, err)
+	}
+	ids, err = assignment.BindQualityIncumbent(installed, acknowledged, ids)
 	if err != nil {
 		return ctx, errors.Join(ErrLifecycle, err)
 	}

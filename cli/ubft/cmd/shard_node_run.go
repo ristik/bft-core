@@ -1620,7 +1620,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					if err := bindInstalledJoinerKey(signing); err != nil {
 						return err
 					}
-					transition, err := handoff.TransitionFromInstalledAnchor(bundle.Proof, old, bundle.Body, anchor, verified.Shard.IRTR, step)
+					tr, err := verified.TransitionTechnicalRecord(step)
+					if err != nil {
+						return err
+					}
+					transition, err := handoff.TransitionFromInstalledAnchor(bundle.Proof, old, bundle.Body, anchor, tr, step)
 					if err != nil {
 						return err
 					}

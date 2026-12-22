@@ -2,7 +2,10 @@ package handoff
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"math"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -11,6 +14,41 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+// RecertifiedTechnicalRecord derives the first authorization of a root-only
+// successor. The frozen predecessor counters, fees, round and leader are
+// retained; the new epoch starts with an empty measurement summary.
+func RecertifiedTechnicalRecord(tr certification.TechnicalRecord, stat certification.StatisticalRecord, previous []byte, rootEpoch uint64) (certification.TechnicalRecord, error) {
+	if stat.Summary == nil {
+		return tr, nil
+	}
+	old, err := quality.DecodeSummary(stat.Summary)
+	if err != nil {
+		return tr, err
+	}
+	if old.RootEpoch == math.MaxUint64 || rootEpoch != old.RootEpoch+1 || old.ShardEpoch != tr.Epoch {
+		return tr, quality.ErrMismatch
+	}
+	empty := quality.Summary{
+		Profile: old.Profile, RootEpoch: rootEpoch, ShardEpoch: old.ShardEpoch,
+		AssignmentDigest: old.AssignmentDigest, Rows: make([]quality.Row, len(old.Rows)),
+	}
+	for i := range empty.Rows {
+		empty.Rows[i].Lower = quality.Fraction{Num: 0, Den: 1}
+		empty.Rows[i].Upper = quality.Fraction{Num: 1, Den: 1}
+	}
+	stat.Summary, err = empty.Encode()
+	if err != nil {
+		return tr, err
+	}
+	current, err := types.Cbor.Marshal(stat)
+	if err != nil {
+		return tr, err
+	}
+	digest := sha256.Sum256(append(bytes.Clone(previous), current...))
+	tr.StatHash = digest[:]
+	return tr, nil
+}
 
 // EVMTransitionVersion is the only transition encoding. It replaces the
 // root-epoch-only version 2: one body now names both the root epoch and the

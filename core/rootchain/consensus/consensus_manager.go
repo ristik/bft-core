@@ -565,17 +565,42 @@ func NewConsensusManager(
 			})
 	} else if cParams.NetworkProfileVersion == storage.ProfileHandoff {
 		// the genesis epoch: its schedule starts at the genesis round, whatever start the trust base records
-		chosenLeader, err = newEpochLeader(trustBaseStore, trustBase.GetEpoch(), max(trustBase.GetEpochStart(), 1), trustBase.RootNodes,
-			func() (Leader, error) { return ls, nil },
-			func() (Leader, error) {
-				return reputationLeader(cParams.NetworkProfileVersion, nil, trustBase, trustBaseStore, nil)
-			})
+		qualityEnabled, qerr := storage.QualityGenesisEnabled(orchestration)
+		if qerr != nil {
+			return nil, qerr
+		}
+		if qualityEnabled {
+			if err := storage.ValidateQualityGenesis(orchestration, trustLeaderInputs{store: trustBaseStore}); err != nil {
+				return nil, err
+			}
+			genesisBlock, gerr := storage.NewGenesisBlock(orchestration.NetworkID(), crypto.SHA256, genesis, cParams.NetworkProfileVersion)
+			if gerr != nil {
+				return nil, gerr
+			}
+			// The initial epoch's scheduler is seeded by the authenticated
+			// genesis root. Its first ordinary round follows genesis.
+			initial := &drctypes.EpochAnchor{GenesisID: genesisBlock.RootHash, Epoch: trustBase.GetEpoch(), Slot: drctypes.GenesisRootRound}
+			chosenLeader, err = newEpochLeader(trustBaseStore, initial.Epoch, initial.Slot+1, trustBase.RootNodes,
+				func() (Leader, error) { return nil, ErrLeaderPolicy },
+				func() (Leader, error) {
+					return reputationLeader(cParams.NetworkProfileVersion, initial, trustBase, trustBaseStore, func() leaderHeads { return manager.blockStore() })
+				})
+		} else {
+			chosenLeader, err = newEpochLeader(trustBaseStore, trustBase.GetEpoch(), max(trustBase.GetEpochStart(), 1), trustBase.RootNodes,
+				func() (Leader, error) { return ls, nil },
+				func() (Leader, error) {
+					return reputationLeader(cParams.NetworkProfileVersion, nil, trustBase, trustBaseStore, nil)
+				})
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
 
-	bStore.SetLeaderInputs(trustLeaderInputs{store: trustBaseStore})
+	bStore.SetLeaderInputs(trustLeaderInputs{store: trustBaseStore, quality: &qualityScheduleCache{}})
+	if err := bStore.ValidateQualityReplay(); err != nil {
+		return nil, err
+	}
 	consensusManager := &ConsensusManager{
 		certReqCh:        make(chan certRequest),
 		certResultCh:     make(chan *certification.CertificationResponse),
@@ -2682,6 +2707,9 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		blockStore.CopyObserversFrom(x.blockStore())
 	}
 	blockStore.SetLeaderInputs(x.blockStore().LeaderInputs())
+	if err := blockStore.ValidateQualityReplay(); err != nil {
+		return err
+	}
 	blockStore.SetSuccessorRequestHistory(x.blockStore().SuccessorRequestHistory())
 	if x.utbPrevious != nil {
 		blockStore.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), blockStore, x.utbPrevious, x.utbProfile))
@@ -3322,6 +3350,9 @@ func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg, target *dr
 			}
 			bs.SetPosServices(x.blockStore().PosServices())
 			bs.SetLeaderInputs(x.blockStore().LeaderInputs())
+			if err := bs.ValidateQualityReplay(); err != nil {
+				return nil, err
+			}
 			bs.SetSuccessorRequestHistory(x.blockStore().SuccessorRequestHistory())
 			if x.utbPrevious != nil {
 				bs.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), bs, x.utbPrevious, x.utbProfile))

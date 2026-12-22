@@ -56,6 +56,9 @@ type CertificationResponse struct {
 	// kept in memory only and is missing (nil) after a root restart or recovery until the shard
 	// is certified again.
 	PartitionView []byte `cbor:"-" json:"-"`
+	// QualityPair is the exact statistical preimage of this TR. Root storage
+	// persists it with LastCR; the legacy response codec omits the sidecar.
+	QualityPair []byte `cbor:"-" json:"-"`
 }
 
 // IsAccepted reports whether the wrapped UC represents acceptance of the

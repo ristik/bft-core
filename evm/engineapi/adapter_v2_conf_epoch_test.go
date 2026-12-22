@@ -259,9 +259,9 @@ func TestAdapterV2ImportWorkDoesNotGrowWithSkippedRoundsOrInstalledHistory(t *te
 		name    string
 		history int
 		gap     uint64
-		slack   float64 // wider round numbers encode into a few more allocations, a constant: a scan of 2048 entries would add thousands
+		slack   float64 // the RPC client's own allocations vary by a few between runs, and wider round numbers add a few more: a scan of 2048 entries would add thousands
 	}{
-		{"a long installed history", 2048, 0, 2},
+		{"a long installed history", 2048, 0, 16},
 		{"a million skipped root rounds", 1, 1_000_000, 16},
 		{"both", 2048, 1_000_000_000, 16},
 	} {

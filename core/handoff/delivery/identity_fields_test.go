@@ -253,6 +253,9 @@ func TestPerturbingEachBundleLeafChangesTheIdentityExactlyWhenItIsHashed(t *test
 	b := Bundle{Proof: f.Proof, Body: f.Body, Snapshot: f.Snapshot}
 	var n byte
 	populate(reflect.ValueOf(&b).Elem(), &n, map[reflect.Type]int{})
+	// Service is an inline native CBOR item, unlike the byte-string fields
+	// that populate can fill with arbitrary bytes.
+	b.Snapshot.Leader.Service = []byte{0x86, 0, 0, 0, 0, 0x80, 0x80}
 	// an arbitrary populated control is not a valid one (op 53 has no context): keep one real control so that the base encodes, and let
 	// each perturbation of it either change the identity or be refused by the codec, as for every other committed value
 	if b.Snapshot.Block != nil && b.Snapshot.Block.Payload != nil {
