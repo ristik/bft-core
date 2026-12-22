@@ -271,6 +271,10 @@ func TestCustodyDoesNotRelabelAGenesisMark(t *testing.T) {
 	for _, audit := range []bool{false, true} {
 		summary, err := custody.PeekSigningSummary(audit)
 		require.NoError(t, err)
+		if audit {
+			require.Equal(t, state.HighestVotedRound, summary.CheckedRound)
+			summary.CheckedRound = 0
+		}
 		require.Equal(t, state, summary)
 	}
 

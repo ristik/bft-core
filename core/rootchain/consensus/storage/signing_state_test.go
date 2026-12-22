@@ -144,7 +144,7 @@ func TestACorruptSigningStateIsReportedNotSubstituted(t *testing.T) {
 	})
 }
 
-func TestSigningSummaryAndStreamingAudit(t *testing.T) {
+func TestSigningSummaryAndBoundedScrub(t *testing.T) {
 	for _, corrupt := range []bool{false, true} {
 		t.Run(map[bool]string{false: "transfer", true: "unrelated corruption"}[corrupt], func(t *testing.T) {
 			db, err := OpenRootBoltStorage(filepath.Join(t.TempDir(), "root.db"))
@@ -163,6 +163,10 @@ func TestSigningSummaryAndStreamingAudit(t *testing.T) {
 			for _, audit := range []bool{false, true} {
 				summary, err := db.PeekSigningSummary(audit)
 				require.NoError(t, err)
+				if audit {
+					require.Equal(t, full.HighestVotedRound, summary.CheckedRound)
+					summary.CheckedRound = 0
+				}
 				require.Equal(t, full, summary)
 			}
 			if !corrupt {
@@ -184,7 +188,16 @@ func TestSigningSummaryAndStreamingAudit(t *testing.T) {
 			_, _, err = db.SignedDecision(DecisionVote, 1, 3)
 			require.ErrorIs(t, err, ErrCorruptDecision)
 			_, err = db.PeekSigningSummary(true)
+			require.NoError(t, err, "an unrelated old row is checked by the scrub")
+			key, err := db.ScrubSigningDecisions(nil, 1)
 			require.ErrorIs(t, err, ErrCorruptDecision)
+			require.Equal(t, decisionKey(DecisionVote, 1, 3), key)
+			next, err := db.ScrubSigningDecisions(key, 1)
+			require.NoError(t, err)
+			require.Equal(t, decisionKey(DecisionVote, 1, 5), next)
+			next, err = db.ScrubSigningDecisions(next, 1)
+			require.NoError(t, err)
+			require.Nil(t, next)
 			_, err = db.PeekSigningState()
 			require.ErrorIs(t, err, ErrCorruptDecision)
 		})

@@ -139,7 +139,8 @@ func LeaderLag(n uint64) uint64 { return 4*n + 4 }
 // RecoveryAllowance F_r = (b+1)*256 + 4 rounds.
 func RecoveryAllowance(b uint64) uint64 { return (b+1)*RecoverySpacing + RecoveryRun }
 
-// ForceDeadline and the stall deadline are maxElectionInterval + 2*LIFETIME; PARK_PERIOD is 2*LIFETIME.
+// ForceDeadline is the progress component of the force and stall deadlines.
+// ElectionInterval.Overdue also checks the independent certified time floor.
 func ForceDeadline(maxElectionInterval uint64) uint64 { return maxElectionInterval + 2*Lifetime }
 
 // ParkPeriod is 2*LIFETIME.
@@ -193,8 +194,8 @@ func ConstantsTable() []Constant {
 		{"MAX_PENDING_FORCE_REMOVE", d(MaxPendingForce), "rule", "VR"},
 		{"MAX_COMMITTEE", d(backoff.MaxCommittee), "rule", "roots, VR"},
 		{"MIN_EPOCH_GAP", d(MinEpochGap), "rule", "VR, modules"},
-		{"FORCE_DEADLINE", "maxElectionInterval + 2*LIFETIME", "rule", "VR"},
-		{"STALL_DEADLINE", "maxElectionInterval + 2*LIFETIME", "rule", "VR"},
+		{"FORCE_DEADLINE", "progress > start + maxElectionInterval + 2*LIFETIME and ucTime >= startTime + maxElectionSeconds", "rule", "VR"},
+		{"STALL_DEADLINE", "progress > start + maxElectionInterval + 2*LIFETIME and ucTime >= startTime + maxElectionSeconds", "rule", "VR"},
 		{"PARK_PERIOD", d(ParkPeriod), "rule", "PoA"},
 		{"POP_WINDOW", d(possession.PoPWindow), "rule", "roots"},
 		{"COMPOSER_POOL", d(ComposerPool), "rule", "PoA"},
@@ -209,7 +210,7 @@ func ConstantsTable() []Constant {
 		{"RECORDS_PER_ROOT_BLOCK", d(RecordsPerRootBlock), "existing", "roots"},
 		{"MAX_RET", "elect 160, ready 5408, pending/notMine 96, adoption 96, void 0", "rule", "VR"},
 		{"METADATA_STATICCALL_GAS", d(MetadataStaticGas), "rule", "VR"},
-		{"MAX_RET_METADATA", "256 (32 x 8), exact per getter: moduleTag 32, capabilities 32, gasBounds 256, maxElectionInterval 32, liabilityHolder 64", "rule", "VR"},
+		{"MAX_RET_METADATA", "256 (32 x 8), exact per getter: moduleTag 32, capabilities 32, gasBounds 256, maxElectionInterval 64, liabilityHolder 64", "rule", "VR"},
 		{"MAX_CANDIDATE_BYTES", d(MaxCandidateBytes), "existing", "roots"},
 		{"TIMER_CHUNK", d(TimerChunkSeconds) + " s", "rule (local)", "roots, nodes"},
 		{"CUSTODY_HOLDER_INDEX", "0", "rule", "VR, PoS prototype"},

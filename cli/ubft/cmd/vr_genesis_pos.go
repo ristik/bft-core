@@ -140,7 +140,9 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 		vr[slot] = w
 	}
 	set(V(16), vrPosTag)
-	set(V(17), packed([3]uint64{0, 4, 1}, [3]uint64{4, 8, in.Pos.CadenceRounds}))
+	set(V(17), packed([3]uint64{0, 4, 1}, [3]uint64{4, 8, in.Pos.CadenceRounds}, [3]uint64{12, 8, in.Pos.CadenceSeconds}))
+	// Both the VR mirror and the ordinary policy start at progress 0, UC time from B1.
+	set(V(27), packed([3]uint64{8, 8, in.Pos.GenesisUCTime}))
 	gasBounds := vrPosGasBounds
 	if d.ElectionPublication != "" {
 		gasBounds[0] = 7_000_000
@@ -312,6 +314,7 @@ const (
 	vrElectionSelectionSlot   = 6
 	vrElectionParamsSlot      = 8  // nMin, nTarget, nMax as three 4-byte fields
 	vrElectionCadenceSlot     = 9  // cadenceRounds, then cadenceSeconds, above the low 8 bytes
+	vrElectionAnchorsSlot     = 10 // anchorProgress, anchorTime, attemptProgress, attemptTime
 	vrElectionStagedSlot      = 18 // mapping(id => mapping(generation => Staged))
 	vrElectionIndexLenSlot    = 19 // the live index: the length here, the entries (uint64, four to a word) from keccak(19)
 	vrElectionPositionSlot    = 20 // mapping(id => 1-based position in the index)
@@ -352,6 +355,7 @@ func vrPosElectionExpected(in vrGenesisInput, d vrDeploymentFile, network []byte
 	e.set(vrword.U64(vrElectionParamsSlot), packed([3]uint64{0, 4, uint64(in.Limits.NMin)}, [3]uint64{4, 4, uint64(in.Limits.NTarget)}, [3]uint64{8, 4, uint64(in.Limits.NMax)},
 		[3]uint64{12, 8, in.Continuity.MaxM}, [3]uint64{20, 8, in.Continuity.DistNum}))
 	e.set(vrword.U64(vrElectionCadenceSlot), packed([3]uint64{0, 8, in.Continuity.DistDen}, [3]uint64{8, 8, in.Pos.CadenceRounds}, [3]uint64{16, 8, in.Pos.CadenceSeconds}))
+	e.set(vrword.U64(vrElectionAnchorsSlot), packed([3]uint64{8, 8, in.Pos.GenesisUCTime}))
 	e.set(vrword.U64(vrElectionMaxBatchSlot), vrword.U64(uint64(in.Limits.MaxBatch)))
 	e.set(vrword.U64(vrElectionReaderSlot), vrword.AddrWord(reader))
 	e.set(vrword.U64(vrElectionHookCallerSlot), vrword.AddrWord(vrGenesisAddress(7)))
