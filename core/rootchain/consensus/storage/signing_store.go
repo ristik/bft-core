@@ -147,7 +147,7 @@ func OpenRetainedSigningReadOnly(path string, id []byte) (BoltDB, error) {
 	if err := db.requireRetainedSigningID(version, id); err != nil {
 		return BoltDB{}, errors.Join(err, db.Close())
 	}
-	db.signing, err = bbolt.Open(signingPath(path), 0600, &bbolt.Options{ReadOnly: true, Timeout: wait, OpenFile: openExistingDatabase})
+	db.signing, err = bbolt.Open(signingPath(path), 0600, &bbolt.Options{ReadOnly: true, Timeout: wait, OpenFile: openWithSigningExtent})
 	if err != nil {
 		return BoltDB{}, errors.Join(err, db.Close())
 	}
@@ -228,7 +228,13 @@ func copySigningStore(src, dst *bbolt.Tx, id []byte) error {
 
 func (db *BoltDB) finishSigningMigration(marker []byte) (err error) {
 	path := signingPath(db.db.Path())
-	signing, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: 3 * time.Second})
+	options := &bbolt.Options{Timeout: 3 * time.Second}
+	if _, err := os.Stat(path); err == nil {
+		options.OpenFile = openWithSigningExtent
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	signing, err := bbolt.Open(path, 0600, options)
 	if err != nil {
 		return fmt.Errorf("open root signing database: %w", err)
 	}
@@ -312,7 +318,7 @@ func (db *BoltDB) openBoundSigning(id []byte, readOnly bool, wait time.Duration)
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("root signing database: %w", err)
 	}
-	signing, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: readOnly, Timeout: wait, OpenFile: openExistingDatabase})
+	signing, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: readOnly, Timeout: wait, OpenFile: openWithSigningExtent})
 	if err != nil {
 		return err
 	}
