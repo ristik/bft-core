@@ -138,6 +138,12 @@ func TestFrontierProxyForwardsTheRetainedSigningState(t *testing.T) {
 	for _, audit := range []bool{false, true} {
 		summary, err := proxy.(signingSummaryReader).PeekSigningSummary(audit)
 		require.NoError(t, err)
+		if audit {
+			require.EqualValues(t, 7, summary.CheckedRound)
+			require.Len(t, summary.Decisions, 1)
+			require.Equal(t, storage.DecisionTimeout, summary.Decisions[0].Kind)
+			summary.CheckedRound, summary.Decisions = 0, nil
+		}
 		require.Equal(t, state, summary)
 	}
 	probe := &signingSummaryProbe{BoltDB: db, auditErr: storage.ErrCorruptDecision}

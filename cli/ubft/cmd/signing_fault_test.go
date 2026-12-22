@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
+	"go.etcd.io/bbolt"
 
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
@@ -655,4 +657,71 @@ func TestTheHandOverFromAHoldToAConflictIsAtomic(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSigningScrubFencesOnHistoricalCorruption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := storage.NewBoltStorage(path, storage.WithNoSync())
+	require.NoError(t, err)
+	_, err = db.RecordSignedDecision(storage.DecisionVote, 1, 3, []byte{1}, []byte{2})
+	require.NoError(t, err)
+	require.NoError(t, db.SetHighestVotedRound(6))
+	require.NoError(t, db.Close())
+	key := binary.BigEndian.AppendUint64([]byte{byte(storage.DecisionVote)}, 1)
+	key = binary.BigEndian.AppendUint64(key, 3)
+	raw, err := bbolt.Open(path, 0600, nil)
+	require.NoError(t, err)
+	require.NoError(t, raw.Update(func(tx *bbolt.Tx) error { return tx.Bucket([]byte("decisions")).Put(key, []byte{1}) }))
+	require.NoError(t, raw.Close())
+	db, err = storage.NewBoltStorage(path, storage.WithNoSync())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.PeekSigningSummary(true)
+	require.NoError(t, err, "startup reads only the voted mark")
+	faults := newFaultHome(t).open(t)
+	gate := newSigningGate(faults)
+	signer, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	gated := gate.signer(signer)
+	_, err = gated.SignBytes([]byte("before scrub"))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	defer func() { cancel(); require.NoError(t, <-done) }()
+	go func() {
+		done <- scrubSigningHistory(ctx, slog.New(slog.DiscardHandler), &fakeSigningState{key: "02aa"}, gate, db.ScrubSigningDecisions, 5*time.Millisecond)
+	}()
+	require.Eventually(t, func() bool { return errors.Is(gate.Refusal(1), ErrSigningFenced) }, time.Second, time.Millisecond)
+	_, err = gated.SignBytes([]byte("after scrub"))
+	require.ErrorIs(t, err, ErrSigningFenced)
+	require.ErrorIs(t, gated.(gatedSigner).SigningAdmitted(), ErrSigningFenced, "retransmissions use the same gate")
+	require.Eventually(t, func() bool {
+		fault, err := faults.Active()
+		return err == nil && fault != nil && fault.Epoch == 1 && fault.Round == 3 && bytes.Contains([]byte(fault.Evidence), []byte(fmt.Sprintf("%x", key)))
+	}, time.Second, time.Millisecond)
+}
+
+func TestSigningScrubHoldsOnUnavailableRead(t *testing.T) {
+	gate := newSigningGate(newFaultHome(t).open(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	retry := make(chan struct{})
+	defer func() { cancel(); require.NoError(t, <-done) }()
+	calls := 0
+	go func() {
+		done <- scrubSigningHistory(ctx, slog.New(slog.DiscardHandler), &fakeSigningState{key: "02aa"}, gate, func(after []byte, _ int) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return nil, errors.New("unavailable")
+			}
+			select {
+			case <-retry:
+			case <-ctx.Done():
+			}
+			return nil, nil
+		}, 5*time.Millisecond)
+	}()
+	require.Eventually(t, func() bool { return errors.Is(gate.Refusal(1), ErrSigningHeld) }, time.Second, time.Millisecond)
+	close(retry)
+	require.Eventually(t, func() bool { return gate.Refusal(1) == nil }, time.Second, time.Millisecond)
 }
