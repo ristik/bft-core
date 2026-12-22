@@ -9,7 +9,7 @@ NODE_FLAG = '--utb-protocol-config-id'
 AUTHORITY_FLAG = '--lineage-protocol-config-id'
 FINAL_HANDOFF = '--final-handoff-endorsement'
 SUCCESSOR_DERIVATION = '--successor-derivation'
-# Match the pinned ubft release (9384285b) for archive reads and its
+# Match the ubft release in pins.json for archive reads and its
 # non-startable offline ceremony. Move this to v2 with the new binary pin.
 CODEC4_ORDER = 'root-reputation-v1'
 # protocolConfigId binds network, root genesis and the complete tuple.
