@@ -19,11 +19,12 @@ import subprocess
 import sys
 import types
 from fractions import Fraction
+from dataclasses import replace
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
-MODEL = "fa1c9977cebd02b7808c8e6211d339aa11da2205"
-MODEL_HASH = "23256f776ef431f02193c3a007502e179f258380b389f4f7612ca7f47b2196a5"
+MODEL = "1b003bee6e4cebcae285c5eb6b03753ef87c50c9"
+MODEL_HASH = "1904d9a2aeb0960f0f721473ea42af20e54d36bd6056d9e80a403ebad73fd026"
 MODEL_PATH = "core/continuity/testdata/validator_quality_reference.py"
 SCHEMA, PAPER = "validator-quality/1", "59cdba6"
 ZERO32 = "0x" + "00" * 32
@@ -312,6 +313,41 @@ def derive(case):
     return t, previous, materialize(), prior_roster
 
 
+def narrowed_verdicts(case, trace):
+    """Use the independent model for both structural directions and the forward limits."""
+    policy = case["policy"]
+    p = replace(trace.p, minimum=int(policy["minSeats"]), maximum=int(policy["maxSeats"]),
+                bond_unit=int(policy["bondUnit"]), turn_min=int(policy["turnMin"]))
+    def roster(seats):
+        return tuple(model.Seat(int(s["id"]), int(s["principal"]), int(s["weight"])) for s in seats)
+    old, trial, recovery = map(roster, (case["old"], case["trial"], case["return"]))
+    evidence = model.summarize(old, trace.samples, trace.roots, trace.evms,
+                               trace.root_slot, trace.evm_slot, p)
+    classes = model.classify(old, evidence, p)
+    mode = model.mode(old, classes)
+    assert mode == model.Mode.ROUTINE and classes.healthy == {s.identity for s in old}
+    forward_errors = tuple(e for e in model.limits(old, trial, classes, mode, p)
+                           if not e.startswith("return-"))
+    reverse_errors = model.structural(trial, recovery, mode, p)
+    if case["return"] != case["old"]:
+        reverse_errors += ("exactReturn",)
+    def reason(errors):
+        return {"routine-count":"routineCount", "routine-distance":"routineDistance",
+                "repair-distance":"repairDistance", "uncertain-weight":"uncertainty"}.get(errors[0], errors[0]) if errors else ""
+    o, n, u = model.shared(old, trial)
+    prior = model.weight(old, classes.poor | classes.unmeasured)
+    risk = sum(n[k].weight for k in n.keys() - u)
+    budget = max(min(s.weight for s in trial), model.fault(trial) - min(s.weight for s in trial))
+    def verdict(a, b, errors):
+        oi, ni, ui = model.shared(a, b)
+        distance = model.share_distance(a, b)
+        return dict(accept=not errors, error=reason(errors), departures=str(len(oi)-len(ui)),
+                    arrivals=str(len(ni)-len(ui)), distanceNum=str(distance.numerator),
+                    distanceDen=str(distance.denominator), priorUncertain=str(prior),
+                    uncertain=str(risk), budget=str(budget), serviceSwap=False)
+    return verdict(old, trial, forward_errors), verdict(trial, recovery, reverse_errors)
+
+
 def expected(case):
     out = dict.fromkeys(EXPECTED)
     try:
@@ -345,6 +381,12 @@ def expected(case):
         fields="inclusions lowerNum lowerDen upperNum upperDen rootTurns rootSuccesses nextCollectorWeight evmTurns evmSuccesses".split()
         evidence=dict(origin=auth["origin"],trHash=hx(h(tr)),statHash=hx(stat),authorizedRound=auth["authorizedRound"],profile=str(p),rootEpoch=str(e),shardEpoch=str(se),observationRound=str(r),assignmentDigest=hx(digest),n=str(n),samples=str(m),collectorWeight=str(w),rows=[dict(zip(fields,map(str,row))) for row in br[1]])
         out.update(stage="accept",error="",assignmentPreimage=hx(t.preimage),assignmentDigest=hx(h(t.preimage)),service=hx(service),leaderDigest=hx(leaf),previous=hx(a),current=hx(b),previousHash=hx(h(a)),currentHash=hx(h(b)),pair=hx(pair),statHash=hx(stat),tr=hx(tr),trHash=hx(h(tr)),evidence=evidence,restoredLeaderDigest=hx(leaf))
+        if case["group"] == "continuity":
+            out["forward"], out["reverse"] = narrowed_verdicts(case, t)
+            for direction in ("forward", "reverse"):
+                if not out[direction]["accept"]:
+                    out.update(stage=direction, error=out[direction]["error"])
+                    break
     except Failure as err:
         out.update(stage=err.stage,error=err.error)
     return out
@@ -492,6 +534,28 @@ def make_cases():
     _,ra,rb,_=derive(reset);offset=len(ra)-(68+18*5)
     altered=bytearray(ra);altered[offset+25]^=1
     negative("wrong-previous-assignment",prev=bytes(altered),base=reset)
+    for name, old_n, new_n, minimum, maximum in (
+        ("grow-into", 7, 8, 8, 16),
+        ("grow-toward", 7, 8, 9, 16),
+        ("unchanged-below", 7, 7, 8, 16),
+        ("shrink-into", 8, 7, 4, 7),
+        ("shrink-toward", 8, 7, 4, 6),
+        ("grow-away", 7, 8, 4, 6),
+    ):
+        all_seats, bindings = fixtures(max(old_n, new_n), [1] * max(old_n, new_n))
+        old, trial = all_seats[:old_n], all_seats[:new_n]
+        voters = tuple(range(1, old_n + 1))
+        history = [event("genesis", 0)]
+        # Full healthy window with an extra round to supply the first QC.
+        for r in range(1, old_n * 8 + 2):
+            leader = 1 + (r - 1) % old_n
+            history.append(event("ordinary", r, leader=leader, voters=voters,
+                                 resolution="block", evm=leader))
+        case = source_case("continuity-range-" + name, "test", old, bindings, history)
+        case["group"] = "continuity"
+        case["policy"].update(minSeats=str(minimum), maxSeats=str(maximum))
+        case["trial"], case["return"] = trial, old
+        cases.append(case)
     return sorted(cases,key=lambda x:x["id"])
 
 
