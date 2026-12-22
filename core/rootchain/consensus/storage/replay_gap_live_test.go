@@ -159,8 +159,18 @@ func TestReplayGapRestartAndLegacyRepair(t *testing.T) {
 			if legacy {
 				// The prior binary extended the physical gap but kept only
 				// the initial replay record. It had no local-run metadata.
-				raw, err := basetypes.Cbor.Marshal(SuffixReplay{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 60})
+				raw, err := basetypes.Cbor.Marshal(struct {
+					_                 struct{} `cbor:",toarray"`
+					BelowEpoch, Below uint64
+					ToEpoch, To       uint64
+					Pending           *SuffixSegment     `cbor:",omitempty"`
+					Tails             []UnverifiedReplay `cbor:",omitempty"`
+				}{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 60})
 				require.NoError(t, err)
+				current, err := basetypes.Cbor.Marshal(SuffixReplay{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 60,
+					Local: []SuffixSegment{{BelowEpoch: 2, Below: 60, ToEpoch: 2, To: 80}}})
+				require.NoError(t, err)
+				require.Equal(t, raw, current, "the local-run view does not change the durable suffix encoding")
 				require.NoError(t, db.updateRootBoundary(func(_ *bbolt.Tx, meta metadataBucket) error {
 					if err := meta.Delete(keyLocalObservationRuns); err != nil {
 						return err
