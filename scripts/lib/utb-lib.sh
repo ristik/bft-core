@@ -26,7 +26,6 @@ utb_prepare_genesis() {
 
 # The flags a root or a shard node of the lane starts with. The pin is read from the file the generation wrote, never from a value copied into a script.
 utb_pin() { tr -d '[:space:]' <test-nodes/utb-genesis.id; }
-utb_protocol_pin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["derived"]["protocolConfigId"])' "$UTB_DIR/utb-manifest.json"; }
 utb_root_flags() { # node (unused: every root has the same profile)
   [ -s test-nodes/utb-genesis.cbor ] && [ -s test-nodes/utb-genesis.id ] || { echo "utb_root_flags: no UTB genesis (utb_prepare_genesis first)" >&2; return 1; }
   mkdir -p "test-nodes/utb-ucresp/root${1:-0}"
