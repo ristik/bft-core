@@ -14,6 +14,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
@@ -285,4 +286,38 @@ func (s *RecoverySource) decodeEntry(ctx context.Context, q archive.Request, rec
 	}
 	return shardnode.JournalFetchEntry{Block: block, ParentState: bytes.Clone(original.InputRecord.Hash), Round: originalTR.Round,
 		AuthorizingUC: original, AuthorizingTR: originalTR, ResultingUC: resulting, ResultingTR: resultingTR}, nil
+}
+
+// RetainTerminalCandidate restores the archived body for a verified handoff
+// terminal. Use the same quality extensions as suffix recovery. The journal
+// authenticates each certificate under its own issuing committee.
+func RetainTerminalCandidate(ctx context.Context, writer interface {
+	PutHistoricalCertifiedJournalCandidate(context.Context, configuredprogress.Context, configuredprogress.JournalLimits, configuredprogress.JournalCandidate, *types.UnicityCertificate, *certification.TechnicalRecord) error
+}, c configuredprogress.Context, limits configuredprogress.JournalLimits, q archive.Request, record *archive.Record, terminal *types.UnicityCertificate) error {
+	if terminal == nil || terminal.InputRecord == nil {
+		return configuredprogress.ErrUntrusted
+	}
+	originalUC, originalTR, resultingUC, resultingTR, err := decodeRestorePairs(record)
+	if err != nil {
+		return fmt.Errorf("%w: archived handoff terminal body has invalid certificate binding", configuredprogress.ErrUntrusted)
+	}
+	block, blockErr := engineapi.BlockFromArchive(q, record, originalUC.GetRootRoundNumber(), terminal.InputRecord.RoundNumber)
+	if blockErr != nil {
+		return fmt.Errorf("verifying archived handoff terminal body %x: %w", q.BlockHash, blockErr)
+	}
+	if block.Number == 0 || !bytes.Equal(block.Hash, terminal.InputRecord.BlockHash) || !bytes.Equal(block.StateRoot, terminal.InputRecord.Hash) {
+		return fmt.Errorf("%w: archived handoff terminal body differs from its verified certificate",
+			configuredprogress.ErrUntrusted)
+	}
+	candidate := configuredprogress.JournalCandidate{
+		Round: terminal.InputRecord.RoundNumber, Number: block.Number, ParentNumber: block.Number - 1,
+		Hash: bytes.Clone(block.Hash), StateRoot: bytes.Clone(block.StateRoot), ParentHash: bytes.Clone(block.ParentHash),
+		ParentState: bytes.Clone(terminal.InputRecord.PreviousHash),
+		Raw:         bytes.Clone(block.Raw), BlockSize: block.BlockSize, StateSize: block.StateSize,
+		AuthorizingUC: originalUC, AuthorizingTR: originalTR,
+	}
+	if err := writer.PutHistoricalCertifiedJournalCandidate(ctx, c, limits, candidate, resultingUC, resultingTR); err != nil {
+		return fmt.Errorf("retaining verified archived handoff terminal body %x: %w", q.BlockHash, err)
+	}
+	return nil
 }

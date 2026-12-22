@@ -323,7 +323,10 @@ func (c *BFTClient) FollowCertificate(uc *types.UnicityCertificate, tr *certific
 	if uc == nil || tr == nil {
 		return false
 	}
-	cr := &certification.CertificationResponse{Partition: c.partitionID, Shard: c.shardID, UC: *uc, Technical: *tr}
+	// Archive decoding attaches the preimage to the technical record. The
+	// same verifier used for root responses reads it from the envelope.
+	cr := &certification.CertificationResponse{Partition: c.partitionID, Shard: c.shardID, UC: *uc, Technical: *tr, QualityPair: bytes.Clone(tr.QualityPair)}
+	cr.Technical.QualityPair = nil
 	select {
 	case c.followed <- cr:
 		return true

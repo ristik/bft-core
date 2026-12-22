@@ -44,6 +44,22 @@ func TestQualityResponseCoalescingRequiresAuthenticatedExactPreimage(t *testing.
 		return &certification.CertificationResponse{Partition: authPartitionID, Technical: tr, UC: *uc, QualityPair: raw}
 	}
 	first := response(10, 6)
+	t.Run("followed archive certificate", func(t *testing.T) {
+		client.followed = make(chan *certification.CertificationResponse, 1)
+		tr := first.Technical
+		tr.QualityPair = bytes.Clone(first.QualityPair)
+		require.True(t, client.FollowCertificate(&first.UC, &tr))
+		tr.QualityPair[0] ^= 1
+		cr := <-client.followed
+		var admitted []byte
+		client.admission = &admissionTestSession{epoch: first.UC.GetRootEpoch(), profile2Ready: true,
+			callbacks: AdmissionCallbacks{AuthenticatedFeed: func(_ *types.UnicityCertificate, r *certification.TechnicalRecord) {
+				admitted = r.QualityPair
+			}}}
+		defer func() { client.admission = nil }()
+		require.NoError(t, client.handleCertificationResponse(ctx, cr))
+		require.Equal(t, first.QualityPair, admitted)
+	})
 	newest := response(12, 7)
 	legacy := response(13, 8)
 	legacy.QualityPair = nil
