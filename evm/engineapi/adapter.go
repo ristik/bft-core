@@ -838,9 +838,15 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 
 	id := shardnode.BuildID(hex.EncodeToString(*resp.PayloadID))
 	a.mu.Lock()
-	if previous, exists := a.pending[id]; exists && job != nil && !bytes.Equal(previous.qualityJob, job) {
-		a.mu.Unlock()
-		return "", fmt.Errorf("%w: %w: engine reused a payload ID for different authenticated input", shardnode.ErrBuildUnavailable, ErrQualityBinding)
+	if previous, exists := a.pending[id]; exists {
+		if job != nil && !bytes.Equal(previous.qualityJob, job) {
+			a.mu.Unlock()
+			return "", fmt.Errorf("%w: %w: engine reused a payload ID for different authenticated input", shardnode.ErrBuildUnavailable, ErrQualityBinding)
+		}
+		if job == nil && (!bytes.Equal(previous.b1Input, derived.Encoded) || !bytes.Equal(previous.technicalRecord.QualityPair, buildInput.QualityPair)) {
+			a.mu.Unlock()
+			return "", ErrCompanionBinding
+		}
 	}
 	a.pending[id] = buildContext{
 		payloadID: *resp.PayloadID,
