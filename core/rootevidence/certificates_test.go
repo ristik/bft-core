@@ -71,7 +71,7 @@ func TestCertificateConflictEitherOrderAcrossRestart(t *testing.T) {
 			require.NoError(t, err)
 			cut := evidenceCut(t, 11, certificateFor(conflict))
 			open := func() (storage.BoltDB, *Journal, *Observer, func()) {
-				cuts, err := storage.NewBoltStorage(filepath.Join(dir, "root.db"))
+				cuts, err := storage.OpenRootBoltStorageWithDurability(filepath.Join(dir, "root.db"), storage.RootDurability{})
 				require.NoError(t, err)
 				db, err := boltdb.New(filepath.Join(dir, "evidence.db"))
 				require.NoError(t, err)

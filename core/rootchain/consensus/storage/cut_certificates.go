@@ -11,7 +11,6 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
 var (
@@ -98,8 +97,8 @@ func (db BoltDB) BackfillCutCertificates() (more bool, err error) {
 		for i := 0; bytes.HasPrefix(key, keyCut); i++ {
 			// Seek again after Put, which can invalidate a Bolt cursor's position.
 			last := bytes.Clone(key)
-			var cut DurableCut
-			if err := basetypes.Cbor.Unmarshal(raw, &cut); err != nil {
+			cut, err := decodeCut(meta, raw)
+			if err != nil {
 				return err
 			}
 			if err := indexCutCertificates(meta, last, cut); err != nil {
@@ -141,7 +140,7 @@ func retainedIndexedCut(meta *bbolt.Bucket, key []byte) (e CutEntry, err error) 
 		return e, err
 	}
 	if raw := meta.Get(key); raw != nil {
-		if err = basetypes.Cbor.Unmarshal(raw, &e.Cut); err == nil {
+		if e.Cut, err = decodeCut(meta, raw); err == nil {
 			err = VerifyDurableCut(e.Key, e.Cut)
 		}
 		return e, err
