@@ -167,15 +167,20 @@ sudo -E python3 deploy/testnet/generate.py --out /srv/testnet/tn-20261007 \
   --captcha-sitekey YOUR_SITE_KEY \
   --captcha-secret-file /srv/secrets/hcaptcha-secret
 sudo chown -R 10001:10001 /srv/testnet/tn-20261007
+# Check the host clock before starting the remaining services. Leave authorities running.
+sudo python3 deploy/testnet/start_generation.py /srv/testnet/tn-20261007
 cd /srv/testnet/tn-20261007
-docker compose config --quiet
-# Authorities already run; start only the remaining services, preserving lifetimes.
-SERVICES=$(docker compose config --services | sed '/^authority/d')
-docker compose up -d $SERVICES
 docker compose ps
 curl --fail http://127.0.0.1:8545/healthz
 curl --fail http://127.0.0.1:8088/healthz
 ```
+
+For a fresh launch, compare the summary's certified start (manifest
+`genesis_uc_time`, Unix seconds) with the host clock. The start command and
+rehearsal refuse a start more than 30 seconds ahead. Check clock synchronization
+on the generator and validators before retrying. Shard nodes only warn about skew, at most
+once per minute while the first import waits for certified UC time to catch up.
+A local clock check never blocks startup or recovery.
 
 The generator must run as host root on Linux to assign UID 10001 ownership;
 containers run without root privileges. Never run `docker compose down`,
@@ -446,13 +451,14 @@ keeps it off by default with an older pin and rejects an explicit positive
 interval with that pin.
 
 **Election cadence for the next generation.** Use the `--vr-pos` defaults of
-1,333 ordinary root progress rounds and 1,200 certified UC seconds. The nominal
-root round is 900 ms, so 1,333 rounds take 1,199.7 s. Both thresholds must be
-met, and stalls can lengthen the interval. Keep the public generation's
-`--block-interval-ms 1000` and one-second certified minimum. The EVM pacing is
-independent of the election. For the private membership track, explicitly pass
-`--pos-cadence-rounds 400 --pos-cadence-seconds 300` to exercise several transitions
-in one run.
+600 qualified root progress rounds and 1,200 certified UC seconds. Both must
+elapse after the later of the last ordinary acknowledgement and the last
+attempt on each clock. At the design limit of two seconds per round the
+progress threshold must be reachable within the time interval. The generator
+rejects larger round counts. A one-week example is 302,400 rounds and 604,800
+seconds. This pairing changes neither root nor EVM timing. A slow EVM block
+can cross many intervals but triggers at most one attempt. For a shorter
+private run use `--pos-cadence-rounds 150 --pos-cadence-seconds 300`.
 
 Before opening a newly generated network, record `pos.cadence_rounds` and
 `pos.cadence_seconds` from `manifest.json`, and the corresponding
@@ -465,7 +471,12 @@ election=$(jq -er .pos.election "$GEN/manifest.json")
 cast call --rpc-url "$RPC" --block 0 "$election" 'thresholds()(uint256,uint256)'
 ```
 
-With the genesis anchors at zero, the results must be 1,333 and 1,200. At later
+At genesis the results must be 600 and `genesisUcTime + 1200`. The VR PoS
+profile pins Unix seconds once at generation, using the root proposal clock.
+Check that `network/b1-profile.json` and `network/vr-input.json` (under
+`pos`) agree on `genesisUcTime`. The SealRegistry, VR and election all start
+at that certified-time baseline. A delayed launch counts toward this first
+time interval. The progress floor still starts from zero. At later
 blocks, each result is that cadence plus the greater of its acknowledgement and
 last-attempt anchors. Compare against `anchorProgress()` and `attemptProgress()`,
 and `anchorTime()` and `attemptTime()`, at the same block.

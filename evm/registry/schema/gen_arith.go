@@ -68,8 +68,8 @@ func genArithmetic() ([]Vector, error) {
 	for _, n := range []int{4, 5, 7, 16} {
 		b.add(fmt.Sprintf("quorum n=%d", n), "arith.quorum", map[string]any{"n": n}, map[string]any{"quorum": Quorum(n)})
 	}
-	b.add("deadlines from LIFETIME", "arith.deadlines", map[string]any{"lifetime": Lifetime, "maxElectionInterval": 1000},
-		map[string]any{"forceDeadline": ForceDeadline(1000), "stallDeadline": ForceDeadline(1000), "parkPeriod": ParkPeriod, "expiresAt(reserved=500)": 500 + Lifetime})
+	b.add("deadlines from LIFETIME", "arith.deadlines", map[string]any{"lifetime": Lifetime, "maxElectionInterval": 1000, "maxElectionSeconds": 2000},
+		map[string]any{"minimumUCSeconds": 2000, "forceDeadline": ForceDeadline(1000), "stallDeadline": ForceDeadline(1000), "parkPeriod": ParkPeriod, "expiresAt(reserved=500)": 500 + Lifetime})
 
 	// fee profile bounds
 	col := fxOther

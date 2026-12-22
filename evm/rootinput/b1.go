@@ -40,6 +40,8 @@ type B1Config struct {
 	Proofs    func(context.Context, registryproof.Snapshot, []common.Hash) ([][][]byte, error)
 	// Records derives the mandatory root-record import. A fresh profile cannot admit a block without it.
 	Records RecordsSource
+	// Optional local diagnostic. Never changes the authenticated import or its admission.
+	OnImportBeforeGenesis func(ucTime uint64)
 }
 type RecordsResult struct {
 	Import       []byte
@@ -225,6 +227,9 @@ func (c *B1Config) DeriveRecords(ctx context.Context, parent registryproof.Snaps
 	}
 	imp, err := rootrecords.BuildImport(c.Records, cursor, reg)
 	if err != nil {
+		if c.OnImportBeforeGenesis != nil && reg.UCTime == c.Profile.GenesisUCTime && cursor.UCTime < reg.UCTime {
+			c.OnImportBeforeGenesis(cursor.UCTime)
+		}
 		return RecordsResult{}, errors.Join(ErrRecordsAdmission, err)
 	}
 	raw, err := imp.Encode()

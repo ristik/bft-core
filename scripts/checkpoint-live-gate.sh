@@ -300,7 +300,7 @@ genargs=(--validators 4 --chain-id "$chain" --port-offset "$OFF" --first-generat
   --vr-recovery-after 240 --pos-contracts "$CONTRACTS" --vr-fresh-measurement "$TN/measurements/vr-hook-pos16-standing-independent.json"
   --faucet-subnet "172.30.$((120 + SLOT * 2)).0/24" --edge-subnet "172.30.$((121 + SLOT * 2)).0/24"
   --captcha-sitekey rehearsal-sitekey --captcha-secret-file "$secret"
-  --block-interval-ms 1000 --min-certified-block-interval-ms 1000 --pos-cadence-rounds 400 --pos-cadence-seconds 300)
+  --block-interval-ms 1000 --min-certified-block-interval-ms 1000 --pos-cadence-rounds 150 --pos-cadence-seconds 300)
 if [[ ,$STAGES, == *,vr-weighted-roster,* ]]; then
   genargs+=(--vr-weighted-rehearsal)
 fi

@@ -178,7 +178,7 @@ func (b VRBuild) CustodyRepairElect() uint64 {
 // The recognized builds. A VR core outside this set is refused: the caps are compile-time constants of the core and facets, and an
 // agreement among a PDR, an allocation and a measurement identifies the deployed bytes without establishing their callback ceilings.
 //
-// VRBuildPoA, VRBuildPos16 and VRBuildPos16Standing are the runtimes of unicity-pos-contracts #123 (40e84b1, on #122's merge; main 40897069d, the #126 merge, and e0a918fa5, the #124 merge, only add fixture scenarios): the
+// VRBuildPoA, VRBuildPos16 and VRBuildPos16Standing pin the fresh two-clock generation by the
 // keccak-256 of the accounts vr, governanceFacet, repairFacet, recordsFacet (and standingFacet) in test/vr/fixtures/vr-hook.json (PoA),
 // vr-hook-pos.json (PoS) and vr-hook-pos-standing.json (PoS with standing consent) at the commit xrepo/fixtures.json pins
 // (TestTheReviewedVRBuildsAreTheContractsFixtures derives them there). Their custody repair step runs on NATIVE_VR_GAS, 7.5 M. The legacy builds are the runtimes
@@ -187,18 +187,18 @@ func (b VRBuild) CustodyRepairElect() uint64 {
 var (
 	VRBuildPoA = VRBuild{
 		Name: "poa", Caps: VRCaps,
-		RegistryCodeHash: mustHash32("cdfd891a77ddc51ef88efc4f251d9991f6ecae88b919932f9be1f3971a896480"),
-		GovernanceFacet:  mustHash32("da2084a7b8c1e4b784e4df8ec349d7e7f85deb1a81170a90a5228f4761a604db"),
-		RepairFacet:      mustHash32("7bfe1e83b32aece631139c629eb585fdc9e57245c113ea795c2fc60ec270334d"),
-		RecordsFacet:     mustHash32("3ff75479bb7d1a33bfa13155e7d6fb3255124f4d08b6bbcef73dadc09e1042eb"),
+		RegistryCodeHash: mustHash32("1352b5ddb2565b2829bf11f826a28a6ae3b80ef9d2fe72a2025f2b6f57d4b451"),
+		GovernanceFacet:  mustHash32("f3ff26787017cf8d1a6eb7444247ebc4519fd3a19383815d5c0b1eb46f48b63b"),
+		RepairFacet:      mustHash32("a989851a01e81206a1fd14bb597fec687893cc43ef834986bfd56fe3f7c31b7c"),
+		RecordsFacet:     mustHash32("87d0b3d809268f8f857eef3e1bccd8c76fc799722ba0c4db271adafdfe011e09"),
 		NativeVRGas:      7_500_000,
 	}
 	VRBuildPos16 = VRBuild{
 		Name: "pos16", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("3bb095eb3daaf65e3ebe1f733a24b2343d9c7c591d0dd4f6f9053e6bf65fe9dd"),
-		GovernanceFacet:  mustHash32("e5e855be2176842f0ae80e6e9a0a9e1b1af89e760a9035218e5b1401fc2f1cc3"),
-		RepairFacet:      mustHash32("728b97a85b2e81b709d05e74f86c8fbd4d45b3b714848f0838f35e9148edea70"),
-		RecordsFacet:     mustHash32("8e4631ff17636a760a9d4f9b25cd2391b6ab575f2c69b6c23fb2b822391aa263"),
+		RegistryCodeHash: mustHash32("4f744e0e7adca46369ef44929f2b6ef3e4e984fa28f722c699fd7eb055c0c054"),
+		GovernanceFacet:  mustHash32("7a1fa157a7487723a6cd77ff617cd18fff673ce48532743e89659424364b3dcd"),
+		RepairFacet:      mustHash32("0dd17c33030e62e7ab592d6a285044ca763ac4437cf319a27563112d478983ae"),
+		RecordsFacet:     mustHash32("714c49c562c05ce95b96d74c345b9c542a44156e34bf4cee76c286c133e76c79"),
 		NativeVRGas:      7_500_000,
 	}
 	// VRBuildPos16Standing is the sixteen-seat PoS build with standing consent: its own core (the standing facet's address is an immutable
@@ -206,10 +206,10 @@ var (
 	// batch at CAP_RECORD, so its measured hook envelope is far larger than the plain build's.
 	VRBuildPos16Standing = VRBuild{
 		Name: "pos16-standing", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("a1d193f645ca58ac372dbf2461337fa4db97a13cbc66c2bd1826067f88ad10d6"),
-		GovernanceFacet:  mustHash32("e5e855be2176842f0ae80e6e9a0a9e1b1af89e760a9035218e5b1401fc2f1cc3"),
-		RepairFacet:      mustHash32("728b97a85b2e81b709d05e74f86c8fbd4d45b3b714848f0838f35e9148edea70"),
-		RecordsFacet:     mustHash32("8e4631ff17636a760a9d4f9b25cd2391b6ab575f2c69b6c23fb2b822391aa263"),
+		RegistryCodeHash: mustHash32("79c1914f83a7731e62c13c42a842b53daa5d8dad44ef4e6d15feb24aa0328d4e"),
+		GovernanceFacet:  mustHash32("7a1fa157a7487723a6cd77ff617cd18fff673ce48532743e89659424364b3dcd"),
+		RepairFacet:      mustHash32("0dd17c33030e62e7ab592d6a285044ca763ac4437cf319a27563112d478983ae"),
+		RecordsFacet:     mustHash32("714c49c562c05ce95b96d74c345b9c542a44156e34bf4cee76c286c133e76c79"),
 		StandingFacet:    mustHash32("f8db9d73277160109ffd169759e0eec4d9a22fa28452a1770f373ac4f9a3b46d"),
 		NativeVRGas:      7_500_000,
 	}
