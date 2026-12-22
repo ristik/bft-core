@@ -186,6 +186,7 @@ func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, head custodyPr
 		x.dutiesMu.Unlock()
 		return nil
 	}
+	refreshes := x.custodyRefreshes
 	x.dutiesMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), custodyProveTimeout)
 	defer cancel()
@@ -203,9 +204,12 @@ func (x *ConsensusManager) proveCustodyHead(prover CustodyProver, head custodyPr
 	}
 	if err != nil {
 		// The duty stays missing and this head is tried again after the cooldown (a newer head at once); the error is what tells an
-		// operator whether the chain or the deployment is at fault.
+		// operator whether the chain or the deployment is at fault. If the observer advanced meanwhile, the derivation it asked for tries
+		// again at once.
 		x.dutiesMu.Lock()
-		x.custodyFailedAt, x.custodyFailedHead = time.Now(), head
+		if x.custodyRefreshes == refreshes {
+			x.custodyFailedAt, x.custodyFailedHead = time.Now(), head
+		}
 		x.dutiesMu.Unlock()
 		x.log.Warn("the custody facts could not be proven at the head's certified EVM state", "err", err, "stateRoot", stateRoot, "block", blockHash)
 		return nil

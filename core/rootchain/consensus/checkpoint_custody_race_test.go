@@ -129,3 +129,32 @@ func TestCustodyProofIsRetriedOnceTheObserverReadTheHead(t *testing.T) {
 	x.RefreshVRDuties(store)
 	require.NotNil(t, x.proveCustodyHead(prover, head, storage.CustodyObligations{}))
 }
+
+// The observer can advance while the last read of a failing proof is under way: the failure that ends it must not start the cooldown.
+func TestCustodyProofIsRetriedWhenTheObserverAdvancedDuringIt(t *testing.T) {
+	shortCustodyRace(t)
+	custodyHeadRetries = 0
+	x := &ConsensusManager{log: testobservability.Default(t).Logger()}
+	store := &storage.BlockStore{}
+	x.storeRef.Store(store)
+	x.duties = newDutyDeriver(func() (dutyPos, error) { return dutyPos{}, errors.New("not derived here") }, func() (dutyResult, bool) { return dutyResult{}, false })
+	reading, answer := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	prover := proverFunc(func(context.Context, [32]byte, [32]byte, storage.CustodyObligations) (storage.CustodyFacts, error) {
+		if calls.Add(1) == 1 {
+			close(reading)
+			<-answer
+			return storage.CustodyFacts{}, errors.New("block not found")
+		}
+		return storage.CustodyFacts{}, nil
+	})
+	head := custodyProofPosition{root: [32]byte{1}, block: [32]byte{2}}
+	first := make(chan *storage.CustodyFacts, 1)
+	go func() { first <- x.proveCustodyHead(prover, head, storage.CustodyObligations{}) }()
+	<-reading
+	x.RefreshVRDuties(store)
+	close(answer)
+	require.Nil(t, <-first)
+	require.NotNil(t, x.proveCustodyHead(prover, head, storage.CustodyObligations{}), "no cooldown")
+	require.EqualValues(t, 2, calls.Load())
+}

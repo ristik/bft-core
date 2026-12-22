@@ -171,6 +171,46 @@ func (r *silencedRig) enterRound() uint64 {
 	return r.x.pacemaker.GetCurrentRound()
 }
 
+// proposalOf is leader's own proposal of the current round, over the high QC, with nothing in it.
+func (r *silencedRig) proposalOf(leader string) *abdrc.ProposalMsg {
+	r.t.Helper()
+	qc := r.x.blockStore().GetHighQc()
+	parent, err := r.x.blockStore().Block(qc.GetRound())
+	require.NoError(r.t, err)
+	m := &abdrc.ProposalMsg{Block: &drctypes.BlockData{Version: parent.BlockData.Version, Author: leader, Round: r.x.pacemaker.GetCurrentRound(),
+		Epoch: parent.BlockData.Epoch, Timestamp: max(types.NewTimestamp(), parent.BlockData.Timestamp+1),
+		Payload: &drctypes.Payload{Version: parent.BlockData.Payload.Version}, Qc: qc}, LastRoundTc: r.x.pacemaker.LastRoundTC()}
+	require.NoError(r.t, m.Sign(r.forger.signers[leader]))
+	return m
+}
+
+// The first round of an epoch asks every root to propose, before it is known who leads. A root that does not lead it holds both that request
+// and its vote for the leader's proposal when its duties complete, and the vote must go out.
+func TestCheckpointRootVotesInAFirstRoundItDoesNotLead(t *testing.T) {
+	r := newSilencedRig(t)
+	x := r.x
+	round := r.enterRound()
+	other, err := peer.Decode(r.forger.member(0))
+	require.NoError(t, err)
+	x.leaderSelector = alwaysLeader{other}
+	x.processNewRoundEvent(r.ctx) // as beginContext does on every root
+	require.NoError(t, x.onProposalMsg(r.ctx, r.proposalOf(other.String())))
+	require.Equal(t, [3]int{}, r.out.counts(round), "the gate is closed")
+	r.derived(nil)
+	r.loopTurn()
+	require.Equal(t, [3]int{0, 1, 0}, r.out.counts(round))
+
+	// a timeout still goes before both
+	round = r.enterRound()
+	r.withhold()
+	x.processNewRoundEvent(r.ctx)
+	require.NoError(t, x.onProposalMsg(r.ctx, r.proposalOf(other.String())))
+	x.onLocalTimeout(r.ctx)
+	r.derived(nil)
+	r.loopTurn()
+	require.Equal(t, [3]int{0, 0, 1}, r.out.counts(round))
+}
+
 func TestCheckpointRootTakesUpItsRoundWhenDutiesComplete(t *testing.T) {
 	r := newSilencedRig(t)
 	x := r.x
@@ -306,8 +346,13 @@ func TestCheckpointRootKeepsPaceWhenDutiesArriveAfterTheWait(t *testing.T) {
 		return base(from, to, msg) || vote && from == mute
 	})
 	slow.Store(true)
-	time.Sleep(2 * late) // derivations and rounds begun before
+	// the incumbents can be ahead of the root, in rounds certified before its vote was needed
 	start := cm.CurrentRound()
+	for _, r := range c.roots[:3] {
+		start = max(start, r.cm.CurrentRound())
+	}
+	start += 2
+	time.Sleep(2 * late) // derivations begun before
 
 	ctx, cancel := context.WithCancel(t.Context())
 	var wg sync.WaitGroup
@@ -340,6 +385,9 @@ func TestCheckpointRootKeepsPaceWhenDutiesArriveAfterTheWait(t *testing.T) {
 		require.LessOrEqual(t, n[0], 1, "round %d", round)
 		require.LessOrEqual(t, n[1], 1, "round %d", round)
 		require.Zero(t, n[2], "round %d timed out", round)
+		if n[1] == 0 {
+			t.Logf("no vote in round %d", round)
+		}
 		proposed, voted = proposed+n[0], voted+n[1]
 	}
 	require.NotZero(t, proposed, "the root led some of the rounds")

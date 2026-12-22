@@ -143,6 +143,7 @@ type (
 		custodyFailedAt    time.Time
 		custodyProvenHead  custodyProofPosition
 		custodyFailedHead  custodyProofPosition
+		custodyRefreshes   uint64 // counts RefreshVRDuties: a proof that was running during one does not start the cooldown
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader

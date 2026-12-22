@@ -250,11 +250,13 @@ func (x *ConsensusManager) resumeSilenced(ctx context.Context) {
 	case x.pacemaker.GetTimeoutVote() != nil: // this root already gave the round up
 	case s.timeout:
 		x.sendTimeoutVote(ctx, "duties_ready")
+	case s.vote != nil:
+		// before the proposal: the first round of an epoch asks every root to propose, its leader or not, and a root that holds a vote has
+		// executed that leader's proposal
+		x.deferred = s.vote
+		x.voteDeferred(ctx)
 	case s.propose:
 		x.log.InfoContext(ctx, "duties complete, proposing in the round", "round", s.round)
 		x.processNewRoundEvent(ctx)
-	case s.vote != nil:
-		x.deferred = s.vote
-		x.voteDeferred(ctx)
 	}
 }
