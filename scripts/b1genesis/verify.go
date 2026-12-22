@@ -55,7 +55,7 @@ func hexWord(s string) (common.Hash, error) {
 // source: the runtime code byte for byte, and every storage word, none extra, none missing (a zero word is absent). It does not use the node's own
 // validation (registrygenesis.B1Origin), which the caller runs as well: this comparison is the independent one.
 func verifyDeployed(g *registrygenesis.Genesis, profileRuntimeHash [32]byte, deployed []byte) (words int, err error) {
-	code, err := b1registry.Runtime()
+	code, err := b1registry.RuntimeFor(profileRuntimeHash)
 	if err != nil {
 		return 0, err
 	}

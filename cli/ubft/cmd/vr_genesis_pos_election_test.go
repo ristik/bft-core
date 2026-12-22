@@ -57,7 +57,7 @@ var posCustodyRuntimeFiles = []struct {
 	file  string
 	build b1state.VRBuild
 }{
-	{"custody-runtimes-98bd8b8.json.gz", b1state.VRBuildPos16},
+	{"custody-runtimes-governed.json.gz", b1state.VRBuildPos16},
 	{"custody-runtimes.json.gz", b1state.VRBuildPos16Legacy},
 }
 

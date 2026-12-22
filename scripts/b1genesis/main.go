@@ -123,7 +123,7 @@ func verifyFile(g *registrygenesis.Genesis, full *types.PartitionDescriptionReco
 	if _, err := registrygenesis.B1Origin(full, p, h, deployed, nil, registrygenesis.DefaultGenesisJSONLimits()); err != nil {
 		return fmt.Errorf("b1genesis verify: the deployed genesis does not validate against the root genesis and the profile: %w", err)
 	}
-	code, _ := b1registry.Runtime()
+	code, _ := b1registry.RuntimeFor(p.RuntimeHash)
 	fmt.Printf("b1genesis verify: the deployed registry account matches the regeneration (code %d bytes keccak %s, %d storage words, none extra or missing); the whole genesis validates as the B1 origin\n",
 		len(code), crypto.Keccak256Hash(code).Hex(), words)
 	return nil

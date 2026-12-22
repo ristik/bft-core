@@ -29,7 +29,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/weightcap"
-	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
@@ -529,6 +528,24 @@ func vrCheckPos(p *vrInputPos, tb *types.RootTrustBaseV1) error {
 
 // vrDeploymentFile is what script/vr-genesis.sh writes next to the alloc.
 type vrDeploymentFile struct {
+	QualityProfile        uint8  `json:"qualityProfile,omitempty"`
+	Views                 string `json:"views,omitempty"`
+	ViewsCodeHash         string `json:"viewsCodeHash,omitempty"`
+	QualityFacet0         string `json:"qualityFacet0,omitempty"`
+	QualityFacet0CodeHash string `json:"qualityFacet0CodeHash,omitempty"`
+	QualityFacet1         string `json:"qualityFacet1,omitempty"`
+	QualityFacet1CodeHash string `json:"qualityFacet1CodeHash,omitempty"`
+	QualityFacet2         string `json:"qualityFacet2,omitempty"`
+	QualityFacet2CodeHash string `json:"qualityFacet2CodeHash,omitempty"`
+	QualityFacet3         string `json:"qualityFacet3,omitempty"`
+	QualityFacet3CodeHash string `json:"qualityFacet3CodeHash,omitempty"`
+	IdentityImpl          string `json:"identityImpl,omitempty"`
+	IdentityImplCodeHash  string `json:"identityImplCodeHash,omitempty"`
+	FactoryCodeHash       string `json:"factoryCodeHash,omitempty"`
+	EvidenceCodeHash      string `json:"evidenceCodeHash,omitempty"`
+	SelectionCodeHash     string `json:"selectionCodeHash,omitempty"`
+	ReaderCodeHash        string `json:"readerCodeHash,omitempty"`
+
 	Format                  string `json:"format"`
 	ChainID                 uint64 `json:"chainId"`
 	NetworkWord             string `json:"networkWord"`
@@ -1049,8 +1066,12 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		if b, ok := bigWord(cmpOr(acct.Balance, "0x0")); !ok || b != (vrword.Word{}) {
 			return fail("%s holds a balance", a.role)
 		}
-		if n, ok := bigWord(cmpOr(acct.Nonce, "0x0")); !ok || n != (vrword.Word{}) {
-			return fail("%s has nonce %s, not the genesis construction's 0", a.role, acct.Nonce)
+		expectedNonce := vrword.Word{}
+		if a.role == "governanceFacet" && d.Views != "" {
+			expectedNonce = vrword.U64(1) // the facet constructs its immutable views module
+		}
+		if n, ok := bigWord(cmpOr(acct.Nonce, "0x0")); !ok || n != expectedNonce {
+			return fail("%s has nonce %s, expected %x", a.role, acct.Nonce, expectedNonce)
 		}
 		codes[a.role], hashes[a.role] = code, [32]byte(ethcrypto.Keccak256(code))
 		rec := accounts[a.role]
@@ -1155,6 +1176,9 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 
 	// 6. the allocated storage is exactly the plan's: VR, the module, the multisig; the facets and the composer hold none
 	wantVR, wantPoA, wantMultisig, committee, err := vrExpectedState(in, v.identities, hashes["module"])
+	if err != nil {
+		return out, err
+	}
 	if in.Pos != nil {
 		if err = vrPosExpectedState(in, d, v.identities, wantVR, hashes["module"]); err != nil {
 			return out, err
@@ -1175,6 +1199,11 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	}
 	if err := vrStandingGenesis(v, wantVR); err != nil {
 		return out, err
+	}
+	if d.Views != "" || in.QualityProfile != 0 {
+		if err := vrQualityGenesis(in, d, v.identities, wantVR, alloc); err != nil {
+			return out, err
+		}
 	}
 	if bridge != nil {
 		if err := vrBridgeGenesisVR(*bridge, wantVR); err != nil {
@@ -1213,7 +1242,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		return fail("the allocated storage is not the plan's:\n  %s", strings.Join(diffs, "\n  "))
 	}
 
-	sealCode, err := vrHex("SealRegistry code hash", b1registry.CodeHashHex, 32)
+	sealCode, err := vrHex("SealRegistry code hash", lowerHex(v.profile.RuntimeHash[:]), 32)
 	if err != nil {
 		return out, err
 	}

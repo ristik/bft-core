@@ -30,9 +30,25 @@ var artifact []byte
 func CompilerHash() [32]byte {
 	return sha256.Sum256([]byte(`{"solc":"0.8.37","evm_version":"cancun","optimizer":true,"optimizer_runs":200,"via_ir":true,"bytecode_hash":"none","cbor_metadata":false}`))
 }
-func Runtime() ([]byte, error) {
-	sum := sha256.Sum256(artifact)
-	if hex.EncodeToString(sum[:]) != "df52dd8c34fb938a7ff9040f51f0107b2ead35748bef5fe73ad4fb83abedfff4" {
+
+//go:embed quality-seal-registry.json
+var qualityArtifact []byte
+
+// QualityCodeHashHex identifies the governed SealRegistry with a mandatory gate receipt.
+const QualityCodeHashHex = "0x428192412625b96143d970fe0f75ebdd4fd8d46332ad7523d77569c261dea47a"
+
+func Runtime() ([]byte, error) { return RuntimeFor(common.HexToHash(CodeHashHex)) }
+
+// RuntimeFor accepts only the two reviewed compiler artifacts. The shard's
+// authenticated profile selects the layout, never a caller-provided bytecode file.
+func RuntimeFor(hash [32]byte) ([]byte, error) {
+	raw, digest := artifact, "df52dd8c34fb938a7ff9040f51f0107b2ead35748bef5fe73ad4fb83abedfff4"
+	quality := hash == common.HexToHash(QualityCodeHashHex)
+	if quality {
+		raw, digest = qualityArtifact, "de5eb4223957ad1ac0a14b126375f5dfdc05ebcf9e78c8eacd995ea9b9eff189"
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != digest {
 		return nil, ErrArtifact
 	}
 	var a struct {
@@ -45,10 +61,14 @@ func Runtime() ([]byte, error) {
 			Key  common.Hash
 		}
 	}
-	if json.Unmarshal(artifact, &a) != nil || a.Profile != "sealRegistry" || a.CodeHash != common.HexToHash(CodeHashHex) || crypto.Keccak256Hash(a.RuntimeBytecode) != a.CodeHash || a.OpenSelector != "0x724236c0" {
+	if json.Unmarshal(raw, &a) != nil || a.Profile != "sealRegistry" || a.CodeHash != hash || crypto.Keccak256Hash(a.RuntimeBytecode) != a.CodeHash || a.OpenSelector != "0x724236c0" {
 		return nil, ErrArtifact
 	}
-	names := append(append(b1state.OperationalSlots(), b1state.RecordSlots()...), "b1.network", "b1.format", "b1.profileHash", "b1.initialized", "b1.genesisEpoch", "b1.importedTipEpoch", "b1.originReady")
+	names := append(b1state.OperationalSlots(), b1state.RecordSlots()...)
+	if quality {
+		names = append(names, "quality.receipt")
+	}
+	names = append(names, "b1.network", "b1.format", "b1.profileHash", "b1.initialized", "b1.genesisEpoch", "b1.importedTipEpoch", "b1.originReady")
 	if len(names) != len(a.SlotKeys) {
 		return nil, ErrArtifact
 	}
@@ -71,9 +91,12 @@ func ValidateProfile(p b1state.Profile) error {
 		return err
 	}
 	k, _, _, _ := p.Bounds()
-	if k > MaxMeasuredEpochs || p.RuntimeHash != [32]byte(common.HexToHash(CodeHashHex)) || p.CompilerHash != CompilerHash() || p.RestGas < MinRestGas(p.MaxEpochsPerUpdate) {
+	if k > MaxMeasuredEpochs || p.CompilerHash != CompilerHash() || p.RestGas < MinRestGas(p.MaxEpochsPerUpdate) {
 		return ErrArtifact
 	}
-	_, err := Runtime()
+	if p.RuntimeHash == common.HexToHash(QualityCodeHashHex) && (p.SystemGas != b1state.GovernedSystemGas || p.HRecords != 16 || p.HookRecordGas != b1state.GovernedRecordGas || p.ElectGas != b1state.GovernedElectGas) {
+		return ErrArtifact
+	}
+	_, err := RuntimeFor(p.RuntimeHash)
 	return err
 }

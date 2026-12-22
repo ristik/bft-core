@@ -44,14 +44,14 @@ var (
 	vrPosCustodyWriterAddress = common.HexToAddress("0xcD220EA34A9d650f58317411A2be2733e4F0c46f")
 	vrPosCustodyBuilds        = map[string]vrPosCustodyPair{
 		b1state.VRBuildPos16.Name: {
-			runtime: common.HexToHash("0xebf7d9ab087fda008de25e56746b935b2d8322453fefaf8f3e49c1e9b1785384"),
-			writer:  common.HexToHash("0x55acc85cba8f505aeaa32c224eb6b6baa0cbfbb734f796ff8d63951e77ddbdbf"),
+			runtime: common.HexToHash("0xac654d6bb52249a4916f5191423ee3cb3f936fa272b880c690f4d5cf1d289d58"),
+			writer:  common.HexToHash("0x375ba2bd3256b43b714680e3d1e6f480252e28c8b2b7f9992eb209dfd722ebc9"),
 		},
 		// the standing build runs the plain build's custody and writer: contracts #122 and #123 change the VR core and facets only
 		// (git diff 98bd8b8 40e84b1 -- src touches src/vr alone), and the e2e verify of a plain and a standing genesis confirms it
 		b1state.VRBuildPos16Standing.Name: {
-			runtime: common.HexToHash("0xebf7d9ab087fda008de25e56746b935b2d8322453fefaf8f3e49c1e9b1785384"),
-			writer:  common.HexToHash("0x55acc85cba8f505aeaa32c224eb6b6baa0cbfbb734f796ff8d63951e77ddbdbf"),
+			runtime: common.HexToHash("0xac654d6bb52249a4916f5191423ee3cb3f936fa272b880c690f4d5cf1d289d58"),
+			writer:  common.HexToHash("0x375ba2bd3256b43b714680e3d1e6f480252e28c8b2b7f9992eb209dfd722ebc9"),
 		},
 		b1state.VRBuildPos16Legacy.Name: {
 			runtime: common.HexToHash("0x0009cadd857d5a7dd4ba48d0cfd493692541864ef05ee226f6157748883cb5a5"),
@@ -87,6 +87,12 @@ func vrModuleTag(in vrGenesisInput) vrword.Word {
 // vrPosAccounts are the accounts of the P85 stack the PoS deployment report names.
 func vrPosAccounts(in vrGenesisInput, d vrDeploymentFile) (map[common.Address]string, error) {
 	out := map[common.Address]string{}
+	if d.Views != "" {
+		out[common.HexToAddress(d.Views)] = "views"
+		for i := 0; i < 4; i++ {
+			out[vrGenesisAddress(byte(11+i))] = fmt.Sprintf("qualityFacet%d", i)
+		}
+	}
 	if in.Pos == nil {
 		if d.Pos {
 			return nil, fmt.Errorf("%w: the deployment report is a PoS deployment but the input has no pos object", ErrVRGenesis)
@@ -98,6 +104,9 @@ func vrPosAccounts(in vrGenesisInput, d vrDeploymentFile) (map[common.Address]st
 	}
 	roles := map[string]string{"factory": d.Factory, "custody": d.Custody, "genesisImpl": d.GenesisImpl, "election": d.Election,
 		"evidence": d.Evidence, "selection": d.Selection, "reader": d.Reader, "policy": d.Policy, "rewardPool": d.RewardPool}
+	if d.Views != "" {
+		roles["identityImpl"] = d.IdentityImpl
+	}
 	if d.ElectionPublication != "" || in.Limits.VMax > vrPosLegacyPool {
 		roles["electionPublication"] = d.ElectionPublication
 	}
@@ -143,12 +152,18 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 	set(V(17), packed([3]uint64{0, 4, 1}, [3]uint64{4, 8, in.Pos.CadenceRounds}, [3]uint64{12, 8, in.Pos.CadenceSeconds}))
 	// Both the VR mirror and the ordinary policy start at progress 0, UC time from B1.
 	set(V(27), packed([3]uint64{8, 8, in.Pos.GenesisUCTime}))
+	if d.Views != "" {
+		set(V(29), packed([3]uint64{0, 8, in.Pos.CadenceRounds}, [3]uint64{8, 8, in.Pos.CadenceSeconds}))
+	}
 	if in.QualityProfile != 0 {
 		set(V(29), packed([3]uint64{0, 8, in.Pos.EmergencyRounds}, [3]uint64{8, 8, in.Pos.EmergencySeconds}))
 	}
 	gasBounds := vrPosGasBounds
 	if d.ElectionPublication != "" {
 		gasBounds[0] = 7_000_000
+		if d.Views != "" {
+			gasBounds[0] = b1state.VRCapsPos16.Elect
+		}
 	}
 	for half := 0; half < 2; half++ {
 		set(V(18+uint64(half)), packed([3]uint64{0, 8, gasBounds[4*half]}, [3]uint64{8, 8, gasBounds[4*half+1]},
@@ -399,6 +414,9 @@ func vrPosElectionExpected(in vrGenesisInput, d vrDeploymentFile, network []byte
 	e.set(vrword.U64(vrElectionParamsSlot), packed([3]uint64{0, 4, uint64(in.Limits.NMin)}, [3]uint64{4, 4, uint64(in.Limits.NTarget)}, [3]uint64{8, 4, uint64(in.Limits.NMax)},
 		[3]uint64{12, 8, in.Continuity.MaxM}, [3]uint64{20, 8, in.Continuity.DistNum}))
 	e.set(vrword.U64(vrElectionCadenceSlot), packed([3]uint64{0, 8, in.Continuity.DistDen}, [3]uint64{8, 8, in.Pos.CadenceRounds}, [3]uint64{16, 8, in.Pos.CadenceSeconds}))
+	if d.Views != "" {
+		e.set(vrword.U64(26), packed([3]uint64{0, 8, in.Pos.CadenceRounds}, [3]uint64{8, 8, in.Pos.CadenceSeconds}))
+	}
 	e.set(vrword.U64(vrElectionAnchorsSlot), packed([3]uint64{8, 8, in.Pos.GenesisUCTime}))
 	e.set(vrword.U64(vrElectionMaxBatchSlot), vrword.U64(uint64(in.Limits.MaxBatch)))
 	e.set(vrword.U64(vrElectionReaderSlot), vrword.AddrWord(reader))
@@ -669,8 +687,12 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 	a := vrschema.MapSlot(asg, U(32))
 	e.set(a, U(2)) // Active
 	e.set(vrschema.SlotAdd(a, 1), vrGenesisLineage)
-	e.set(vrschema.SlotAdd(a, 2), packed([3]uint64{0, 8, 1}, [3]uint64{8, 8, 1}, [3]uint64{24, 8, 1})) // rootEpoch 1, evmEpoch 1, firstRound 1 (offset 0)
-	e.set(vrschema.SlotAdd(a, 3), packed([3]uint64{0, 1, 1}))                                          // offsetSet
+	shardEpoch := uint64(1)
+	if in.QualityProfile != 0 {
+		shardEpoch = 0
+	}
+	e.set(vrschema.SlotAdd(a, 2), packed([3]uint64{0, 8, 1}, [3]uint64{8, 8, shardEpoch}, [3]uint64{24, 8, 1}))
+	e.set(vrschema.SlotAdd(a, 3), packed([3]uint64{0, 1, 1})) // offsetSet
 	e.set(vrschema.SlotAdd(a, 5), expoDigest)
 	e.set(vrschema.SlotAdd(a, 6), keyDigest)
 	e.set(vrschema.SlotAdd(a, 7), U(vrCustodyPolicyID))
