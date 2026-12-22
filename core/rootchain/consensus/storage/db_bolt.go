@@ -348,8 +348,10 @@ func newBoltStorage(file string, retainedSigningID []byte, opts ...BoltOption) (
 	_, err = os.Stat(file)
 	newDB := errors.Is(err, fs.ErrNotExist)
 	if retainedSigningID != nil {
-		options.OpenFile = openExistingDatabase
 		newDB = false
+	}
+	if !newDB {
+		options.OpenFile = openWithSigningExtent
 	}
 	if newDB {
 		if err := checkUnboundSigningFile(file); err != nil {
@@ -1264,7 +1266,7 @@ func OpenBoltStorageReadOnlyContext(ctx context.Context, file string) (BoltDB, e
 }
 
 func openBoltMainReadOnly(file string, wait time.Duration) (BoltDB, uint64, error) {
-	raw, err := bbolt.Open(file, 0400, &bbolt.Options{ReadOnly: true, Timeout: wait})
+	raw, err := bbolt.Open(file, 0400, &bbolt.Options{ReadOnly: true, Timeout: wait, OpenFile: openWithSigningExtent})
 	if err != nil {
 		return BoltDB{}, 0, err
 	}

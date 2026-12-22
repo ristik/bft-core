@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 )
 
 var (
@@ -434,6 +436,46 @@ func settleRetained(log *slog.Logger, cm signingState, gate *signingGate) (settl
 		}
 		gate.Release(holdRetainedState) // the latch and then the record fence from here, and only an operator ends it
 		return true, nil
+	}
+}
+
+const holdSigningScrub = "signing-scrub"
+
+// scrubSigningHistory checks small read transactions after admission. The
+// existing gate latches a confirmed fault before recording it. A failed read
+// retains its cursor and holds signing until that same batch can be checked.
+func scrubSigningHistory(ctx context.Context, log *slog.Logger, cm signingState, gate *signingGate,
+	read func([]byte, int) ([]byte, error), interval time.Duration) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var after []byte
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+		next, err := read(after, 256)
+		switch {
+		case err == nil:
+			after = next
+			gate.Release(holdSigningScrub)
+		case errors.Is(err, storage.ErrCorruptDecision):
+			fault := rootSigningFault{Key: cm.SigningKey(), Kind: "retained decision scrub", Evidence: err.Error(), Action: signingFaultAction}
+			if len(next) == 17 {
+				fault.Epoch = binary.BigEndian.Uint64(next[1:9])
+				fault.Round = binary.BigEndian.Uint64(next[9:17])
+			}
+			f, decided, werr := gate.confirm(fault)
+			if !decided {
+				log.Error("retained decision scrub found a signing conflict", "id", f.ID, "error", err, "recordError", werr)
+			}
+			after = next
+			gate.Release(holdSigningScrub)
+		default:
+			gate.Hold(holdSigningScrub, err.Error())
+			log.Warn("retained decision scrub cannot read its next batch", "error", err)
+		}
 	}
 }
 

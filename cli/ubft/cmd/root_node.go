@@ -968,6 +968,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	stopFencedStatus()
 	g, ctx := errgroup.WithContext(ctx)
 
+	if cm.SafetyModule() != nil {
+		g.Go(func() error {
+			return scrubSigningHistory(ctx, log, q3installTarget{cm: cm}, gate, rootStore.ScrubSigningDecisions, 250*time.Millisecond)
+		})
+	}
 	g.Go(func() error { return node.Run(ctx) })
 
 	g.Go(func() error {
