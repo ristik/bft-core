@@ -175,7 +175,7 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 		for i := range changes {
 			changes[i].Verdict = 0
 		}
-		out = vrhandoff.Output{State: s, Members: c.Identities, Changes: changes}
+		out = vrhandoff.Output{State: s, Members: c.Identities, Changes: changes, Quality: c.Quality}
 	} else {
 		if !q.LatestEVMOK || p.Outputs == nil {
 			return none, false, nil
