@@ -63,7 +63,7 @@ func TestVRObserverLeavesTheCursorAndCacheUnchangedUntilTheProofVerifies(t *test
 			return available.Load()
 		})
 		// End the read between polls so the test observes the missing-block error after exhausting the wait.
-		const budget = 900 * time.Millisecond
+		const budget = 910 * time.Millisecond
 		observer := &Observer{Reader: RPC{Client: client, Pins: pins, Timeout: budget, RetryMissingProofBlock: true}, Outputs: NewOutputs()}
 		previous, previousRoot := vrword.Word{0x12}, [32]byte{0x34}
 		observer.Resume(true, block.RootEpoch, block.ParentRound, previous)
