@@ -6,16 +6,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"math/big"
 	"unicode/utf8"
 
-	"github.com/ethereum/go-ethereum/accounts/abi"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/weightcap"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
 var ErrQualityResult = errors.New("evmassign: invalid quality result")
@@ -49,7 +47,7 @@ type QualityClasses struct {
 type QualitySeat struct {
 	Id, Generation, Weight, RawWeight                  uint64
 	RootNodeWord, RootKeyHash, EvmNodeWord, EvmKeyHash vrword.Word
-	Payee                                              common.Address
+	Payee                                              [20]byte
 	ExposureDigest                                     vrword.Word
 	Principal                                          *big.Int
 }
@@ -65,142 +63,6 @@ type QualityResult struct {
 	Departures                                                                []uint8
 	Primary, Recovery                                                         []QualitySeat
 	BaseSnapshot, BaseChanges                                                 vrword.Word
-}
-
-func field(name, typ string, sub ...abi.ArgumentMarshaling) abi.ArgumentMarshaling {
-	return abi.ArgumentMarshaling{Name: name, Type: typ, Components: sub}
-}
-
-var rateABI = []abi.ArgumentMarshaling{field("num", "uint16"), field("den", "uint16")}
-var intervalABI = []abi.ArgumentMarshaling{field("rounds", "uint64"), field("ucSeconds", "uint64")}
-var policyABI = []abi.ArgumentMarshaling{
-	field("policyId", "uint32"), field("moduleTag", "bytes32"), field("economicDigest", "bytes32"), field("profile", "uint8"),
-	field("turns", "uint8"), field("collectorMin", "uint8"), field("turnMin", "uint8"), field("horizonFactor", "uint8"), field("gapFactor", "uint8"), field("gapOffset", "uint8"),
-	field("regular", "tuple", intervalABI...), field("emergencyMin", "tuple", intervalABI...),
-	field("minSeats", "uint8"), field("maxSeats", "uint8"), field("maxOffers", "uint8"), field("maxLots", "uint8"), field("bondUnit", "uint128"), field("minBond", "uint128"), field("maxVotes", "uint64"),
-	field("shareCap", "tuple", rateABI...), field("poorRate", "tuple", rateABI...), field("healthyRate", "tuple", rateABI...), field("turnover", "tuple", rateABI...), field("otherPoorMax", "uint8"),
-	field("routineDistance", "tuple", rateABI...), field("repairDistance", "tuple", rateABI...), field("firstExclusion", "uint8"), field("maxExclusion", "uint8"), field("newcomerDeferral", "uint8"),
-}
-var classesABI = []abi.ArgumentMarshaling{
-	field("healthy", "uint16"), field("poor", "uint16"), field("unmeasured", "uint16"), field("silent", "uint16"), field("poorVotes", "uint16"), field("poorRoot", "uint16"), field("poorEvm", "uint16"),
-}
-var seatABI = []abi.ArgumentMarshaling{
-	field("id", "uint64"), field("generation", "uint64"), field("weight", "uint64"), field("rawWeight", "uint64"),
-	field("rootNodeWord", "bytes32"), field("rootKeyHash", "bytes32"), field("evmNodeWord", "bytes32"), field("evmKeyHash", "bytes32"), field("payee", "address"), field("exposureDigest", "bytes32"), field("principal", "uint256"),
-}
-var resultABI = []abi.ArgumentMarshaling{
-	field("version", "uint8"), field("authority", "uint8"), field("mode", "uint8"), field("resultId", "bytes32"), field("predecessor", "bytes32"), field("attempt", "uint64"),
-	field("origin", "bytes32"), field("trHash", "bytes32"), field("statHash", "bytes32"), field("acknowledgedDigest", "bytes32"), field("evidenceDigest", "bytes32"), field("queueDigest", "bytes32"),
-	field("policy", "tuple", policyABI...), field("policyDigest", "bytes32"), field("classes", "tuple", classesABI...), field("departures", "uint8[]"), field("primary", "tuple[]", seatABI...), field("recovery", "tuple[]", seatABI...), field("baseSnapshot", "bytes32"), field("baseChanges", "bytes32"),
-}
-
-func abiType(t string, components []abi.ArgumentMarshaling) abi.Type {
-	a, err := abi.NewType(t, "", components)
-	if err != nil {
-		panic(err)
-	}
-	return a
-}
-
-var qualityTuple = abiType("tuple", resultABI)
-var policyTuple = abiType("tuple", policyABI)
-var qualityArguments = abi.Arguments{{Type: qualityTuple}}
-var wordABI = abiType("bytes32", nil)
-
-// One dynamic tuple argument contributes its own offset. Bound the exact
-// head and every array count before the ABI decoder may allocate a tuple.
-const qualityHeadWords = 62
-const maxQualityBytes = 32 * (1 + qualityHeadWords + 3 + continuity.MaxGovernedSeats*(1+11+11))
-
-func qualityFrame(raw []byte) bool {
-	if len(raw) < 32*(1+qualityHeadWords+3) || len(raw) > maxQualityBytes || len(raw)%32 != 0 || vrword.At(raw, 0) != vrword.U64(32) {
-		return false
-	}
-	body := raw[32:]
-	next := uint64(qualityHeadWords * 32)
-	for i, width := range []uint64{1, 11, 11} {
-		off, err := vrword.WordU64(vrword.At(body, 57+i))
-		if err != nil || off != next || off+32 > uint64(len(body)) {
-			return false
-		}
-		n, err := vrword.WordU64(vrword.At(body[off:], 0))
-		if err != nil || n > continuity.MaxGovernedSeats {
-			return false
-		}
-		next += 32 * (1 + n*width)
-	}
-	return next == uint64(len(body))
-}
-
-func uintFits(x *big.Int, bits int) bool { return x != nil && x.Sign() >= 0 && x.BitLen() <= bits }
-
-func (r QualityResult) Encode() ([]byte, error) {
-	if !uintFits(r.Policy.BondUnit, 128) || !uintFits(r.Policy.MinBond, 128) || len(r.Primary) > continuity.MaxGovernedSeats || len(r.Recovery) > continuity.MaxGovernedSeats || len(r.Departures) > continuity.MaxGovernedSeats {
-		return nil, ErrQualityResult
-	}
-	for _, roster := range [][]QualitySeat{r.Primary, r.Recovery} {
-		for _, s := range roster {
-			if !uintFits(s.Principal, 256) {
-				return nil, ErrQualityResult
-			}
-		}
-	}
-	b, err := qualityArguments.Pack(r)
-	if err != nil || !qualityFrame(b) {
-		return nil, errors.Join(ErrQualityResult, err)
-	}
-	return b, nil
-}
-
-func DecodeQualityResult(raw []byte) (QualityResult, error) {
-	if !qualityFrame(raw) {
-		return QualityResult{}, ErrQualityResult
-	}
-	values, err := qualityArguments.Unpack(raw)
-	if err != nil || len(values) != 1 {
-		return QualityResult{}, errors.Join(ErrQualityResult, err)
-	}
-	r := *abi.ConvertType(values[0], new(QualityResult)).(*QualityResult)
-	b, err := r.Encode()
-	if err != nil || !bytes.Equal(b, raw) {
-		return QualityResult{}, ErrQualityResult
-	}
-	if err = r.validate(); err != nil {
-		return QualityResult{}, err
-	}
-	return r, nil
-}
-
-func domain(label string) vrword.Word { return vrword.Keccak([]byte(label)) }
-
-func (p QualityPolicy) Digest() (vrword.Word, error) {
-	if !uintFits(p.BondUnit, 128) || !uintFits(p.MinBond, 128) {
-		return vrword.Word{}, ErrQualityResult
-	}
-	b, err := (abi.Arguments{{Type: wordABI}, {Type: policyTuple}}).Pack(domain("unicity.vr.policy.v1"), p)
-	return vrword.Keccak(b), err
-}
-
-func (r QualityResult) Digest() (vrword.Word, error) {
-	if _, err := r.Encode(); err != nil {
-		return vrword.Word{}, err
-	}
-	b, err := (abi.Arguments{{Type: wordABI}, {Type: qualityTuple}}).Pack(domain("unicity.vr.quality-result.v1"), r)
-	return vrword.Keccak(b), err
-}
-
-func (r QualityResult) SnapshotDigest() (vrword.Word, error) {
-	d, err := r.Digest()
-	if err != nil {
-		return vrword.Word{}, err
-	}
-	return vrword.Keccak(vrword.Encode(domain("unicity.vr.snapshot.v2"), r.BaseSnapshot, d)), nil
-}
-
-func (r QualityResult) ChangesDigest() (vrword.Word, error) {
-	args := abi.Arguments{{Type: wordABI}, {Type: wordABI}, {Type: abiType("uint8", nil)}, {Type: abiType("uint8", nil)}, {Type: abiType("uint8[]", nil)}}
-	b, err := args.Pack(domain("unicity.vr.changes.v2"), r.BaseChanges, r.Authority, r.Mode, r.Departures)
-	return vrword.Keccak(b), err
 }
 
 func reduced(r QualityRate) bool {
