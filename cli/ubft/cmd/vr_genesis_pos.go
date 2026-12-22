@@ -140,7 +140,7 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 		vr[slot] = w
 	}
 	set(V(16), vrPosTag)
-	set(V(17), packed([3]uint64{0, 4, 1}, [3]uint64{4, 8, in.Pos.CadenceRounds}))
+	set(V(17), packed([3]uint64{0, 4, 1}, [3]uint64{4, 8, in.Pos.CadenceRounds}, [3]uint64{12, 8, in.Pos.CadenceSeconds}))
 	gasBounds := vrPosGasBounds
 	if d.ElectionPublication != "" {
 		gasBounds[0] = 7_000_000

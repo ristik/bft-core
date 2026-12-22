@@ -457,8 +457,14 @@ func vrCheckPos(p *vrInputPos, tb *types.RootTrustBaseV1) error {
 	if p.RootNetwork != uint64(tb.NetworkID) || p.RootNetwork == 0 {
 		return fmt.Errorf("%w: the PoS root network %d is not the trust base's %d", ErrVRGenesis, p.RootNetwork, tb.NetworkID)
 	}
+	// Use division to avoid overflowing on a hostile uint64 input. This is a
+	// generation bound, independent of consensus block rate and shard pacing.
+	const slowRootSeconds = 2
 	if p.CadenceRounds == 0 || p.CadenceSeconds == 0 {
 		return fmt.Errorf("%w: the PoS election cadence must be positive", ErrVRGenesis)
+	}
+	if p.CadenceRounds > p.CadenceSeconds/slowRootSeconds {
+		return fmt.Errorf("%w: election cadence of %d rounds at %d seconds exceeds %d UC seconds", ErrVRGenesis, p.CadenceRounds, slowRootSeconds, p.CadenceSeconds)
 	}
 	_, _, err = p.retirementTerms()
 	return err
@@ -1435,8 +1441,8 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	f.StringVar(&posIn.AssignmentID, "pos-assignment-id", "", "PoS: the genesis assignment id of the FULL shard configuration (vr-genesis assignment)")
 	f.StringVar(&posIn.RewardFunding, "pos-reward-funding", "10000000000000000000000", "PoS: the reward pool's genesis funding in base units")
 	f.StringVar(&posIn.RewardRate, "pos-reward-rate", "1000000000000000000", "PoS: the genesis operator reward rate per 1,000 progress units")
-	f.Uint64Var(&posIn.CadenceRounds, "pos-cadence-rounds", 400, "PoS: ordinary progress rounds between elections")
-	f.Uint64Var(&posIn.CadenceSeconds, "pos-cadence-seconds", 300, "PoS: UC seconds between elections")
+	f.Uint64Var(&posIn.CadenceRounds, "pos-cadence-rounds", 600, "PoS: ordinary progress rounds between elections")
+	f.Uint64Var(&posIn.CadenceSeconds, "pos-cadence-seconds", 1200, "PoS: UC seconds between elections")
 	f.StringVar(&posIn.ReportProfile, "pos-report-profile", "", "PoS: retirement report profile (testnet by default, or production)")
 	f.StringVar(&outInput, "out-input", "", "the contracts genesis input to write")
 	f.StringVar(&outIDs, "out-identities", "", "the roots' genesis identities to write")
