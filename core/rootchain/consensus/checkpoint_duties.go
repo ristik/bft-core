@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,7 @@ type dutyDeriver struct {
 	mu      sync.Mutex
 	last    atomic.Pointer[dutyResult]
 	changed chan struct{} // closed and replaced whenever last changes
+	ready   chan struct{} // signals the consensus loop that last changed, so it can take up what the round is still owed (resumeSilenced)
 	running bool
 	again   bool // a kick arrived while a derivation was running: derive once more when it ends
 	refresh bool // an observer update arrived while a derivation was running: retry even a recent incomplete result
@@ -55,7 +57,8 @@ type dutyDeriver struct {
 }
 
 func newDutyDeriver(head func() (dutyPos, error), derive func() (dutyResult, bool)) *dutyDeriver {
-	return &dutyDeriver{head: head, derive: derive, wait: dutyWait, recheck: dutyRecheck, changed: make(chan struct{})}
+	return &dutyDeriver{head: head, derive: derive, wait: dutyWait, recheck: dutyRecheck,
+		changed: make(chan struct{}), ready: make(chan struct{}, 1)}
 }
 
 // kick starts a derivation at the current head unless the newest result is already of it (and complete, or recent). It never blocks.
@@ -91,6 +94,10 @@ func (d *dutyDeriver) run() {
 		d.last.Store(&res)
 		close(d.changed)
 		d.changed = make(chan struct{})
+		select {
+		case d.ready <- struct{}{}:
+		default: // the loop has not taken the previous signal yet: one is enough, it reads the newest result
+		}
 	}
 	d.running = false
 	if d.again {
@@ -189,4 +196,67 @@ func custodyOf(option *CheckpointCustody, manager func() *ConsensusManager) (Che
 	duties := managerDuties(manager)
 	custody.Duties = duties
 	return custody, duties
+}
+
+// silencedRound is what this root held back in one round because its voting gate was closed: the round's proposal, its vote for the executed
+// proposal, or its timeout vote. The duties of a new committed head are derived off the consensus loop and can complete just after the only
+// event that asks for the proposal or the vote, and no other event of the round asks again.
+type silencedRound struct {
+	store   *storage.BlockStore
+	round   uint64
+	propose bool
+	vote    *deferredVote
+	timeout bool
+}
+
+// holdBack notes what this root did not send in the current round because it found the gate closed. A root without a duty deriver has nothing
+// that would take it up again.
+func (x *ConsensusManager) holdBack(note func(*silencedRound)) {
+	if x.duties == nil {
+		return
+	}
+	store, round := x.blockStore(), x.pacemaker.GetCurrentRound()
+	if x.heldBack == nil || x.heldBack.store != store || x.heldBack.round != round {
+		x.heldBack = &silencedRound{store: store, round: round}
+	}
+	note(x.heldBack)
+}
+
+// dutiesReady signals a newly derived duty report; nil (never ready) for a root without its own deriver.
+func (x *ConsensusManager) dutiesReady() <-chan struct{} {
+	if x.duties == nil {
+		return nil
+	}
+	return x.duties.ready
+}
+
+// resumeSilenced takes up, once, what this root held back in the current round, after a new duty report opened the gate. It only repeats the
+// ordinary attempt: the gate, the leader, the proposal reservation and the vote's safety rules are asked again, and a round that has ended
+// or a store that was replaced owes nothing. A report that leaves the gate closed keeps the record for the next one.
+func (x *ConsensusManager) resumeSilenced(ctx context.Context) {
+	s := x.heldBack
+	if s == nil {
+		return
+	}
+	if s.round != x.pacemaker.GetCurrentRound() || s.store != x.blockStore() {
+		x.heldBack = nil
+		return
+	}
+	if x.checkpointSilent() {
+		return
+	}
+	x.heldBack = nil
+	switch {
+	case x.pacemaker.GetTimeoutVote() != nil: // this root already gave the round up
+	case s.timeout:
+		x.sendTimeoutVote(ctx, "duties_ready")
+	case s.vote != nil:
+		// before the proposal: the first round of an epoch asks every root to propose, its leader or not, and a root that holds a vote has
+		// executed that leader's proposal
+		x.deferred = s.vote
+		x.voteDeferred(ctx)
+	case s.propose:
+		x.log.InfoContext(ctx, "duties complete, proposing in the round", "round", s.round)
+		x.processNewRoundEvent(ctx)
+	}
 }
