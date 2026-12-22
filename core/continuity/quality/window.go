@@ -1,0 +1,451 @@
+package quality
+
+import (
+	"bytes"
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+)
+
+const MaxServiceBytes = 32 << 10
+
+type sample struct {
+	collector uint8
+	voters    []byte
+}
+
+type turn struct {
+	slot          uint64
+	success       bool
+	nextCollector uint8 // used only for root misses
+}
+
+type memberTurns struct{ root, evm []turn }
+
+// State holds live, branch-local observation windows for one root epoch.
+// The unencoded assignment and profile come from authenticated context.
+// A State is owned by a branch; Clone explicitly deep-copies its mutable
+// slices before speculative execution. State is not a concurrent object.
+type State struct {
+	profile                      Profile
+	assignment                   *Assignment
+	rootEpoch, rootSlot, evmSlot uint64
+	samples                      []sample
+	turns                        []memberTurns
+}
+
+func NewState(profile Profile, rootEpoch uint64, a *Assignment) (*State, error) {
+	if _, _, err := profile.limits(); err != nil {
+		return nil, err
+	}
+	if a == nil || a.Size() < MinMembers || a.Size() > MaxMembers {
+		return nil, ErrBounds
+	}
+	return &State{profile: profile, assignment: a, rootEpoch: rootEpoch, turns: make([]memberTurns, a.Size())}, nil
+}
+
+// Reset creates the successor's empty windows. The caller derives the empty
+// recertification summary before applying the first ordinary child. No
+// predecessor history is changed, including on an alternative branch.
+func (s *State) Reset(profile Profile, rootEpoch uint64, a *Assignment) (*State, error) {
+	if rootEpoch <= s.rootEpoch {
+		return nil, ErrBounds
+	}
+	return NewState(profile, rootEpoch, a)
+}
+
+func (s *State) Clone() *State {
+	r := *s
+	r.samples = make([]sample, len(s.samples))
+	for i, m := range s.samples {
+		r.samples[i] = sample{collector: m.collector, voters: bytes.Clone(m.voters)}
+	}
+	r.turns = make([]memberTurns, len(s.turns))
+	for i, m := range s.turns {
+		r.turns[i] = memberTurns{root: slices.Clone(m.root), evm: slices.Clone(m.evm)}
+	}
+	return &r
+}
+
+func (s *State) Slots() (root, evm uint64) { return s.rootSlot, s.evmSlot }
+
+// OrdinaryChild supplies the schedule on the parent branch before advancing
+// its history. ParentRound is epoch start minus one for the initial parent.
+// ParentVoters contains distinct ordinary signers of the carried parent QC;
+// it contributes only for an ordinary parent in this epoch without a gap.
+// No alternate QC, seal signature, or suffix/anchor event is supplied here.
+type OrdinaryChild struct {
+	ParentRound, ChildRound uint64
+	ParentEpoch, ChildEpoch uint64
+	ParentOrdinary          bool
+	Leader, MissedLeader    uint64
+	ParentVoters            []uint64
+}
+
+func (a *Assignment) bitmap(voters []uint64) ([]byte, error) {
+	if len(voters) > a.Size() {
+		return nil, ErrBounds
+	}
+	b := make([]byte, (a.Size()+7)/8)
+	for _, id := range voters {
+		i, err := a.index(id)
+		if err != nil {
+			return nil, err
+		}
+		if hasVoter(b, int(i)) {
+			return nil, fmt.Errorf("%w: duplicate ordinary signer", ErrBounds)
+		}
+		b[i/8] |= 0x80 >> (i % 8)
+	}
+	if err := a.checkBitmap(b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func hasVoter(b []byte, i int) bool { return (b[i/8] & (0x80 >> uint(i%8))) != 0 }
+
+func (a *Assignment) checkBitmap(b []byte) error {
+	n := a.Size()
+	if len(b) != (n+7)/8 {
+		return fmt.Errorf("%w: voter bitmap length", ErrLength)
+	}
+	if spare := len(b)*8 - n; spare > 0 && b[len(b)-1]&byte((1<<spare)-1) != 0 {
+		return fmt.Errorf("%w: voter bitmap padding", ErrBounds)
+	}
+	var w uint64
+	for i, v := range a.weights {
+		if hasVoter(b, i) {
+			w += v
+		}
+	}
+	if w < 2*a.total/3+1 {
+		return fmt.Errorf("%w: ordinary QC quorum", ErrBounds)
+	}
+	return nil
+}
+
+func (s *State) ApplyOrdinary(e OrdinaryChild) error {
+	if e.ChildEpoch != s.rootEpoch || e.ChildRound <= e.ParentRound {
+		return fmt.Errorf("%w: ordinary child epoch or round", ErrBounds)
+	}
+	advance := e.ChildRound - e.ParentRound
+	if advance > math.MaxUint64-s.rootSlot {
+		return fmt.Errorf("%w: root slot overflow", ErrBounds)
+	}
+	leader, err := s.assignment.index(e.Leader)
+	if err != nil {
+		return err
+	}
+	gap := advance - 1
+	scoreMiss := gap > 0 && gap <= uint64(4*s.assignment.Size()+4)
+	var missed uint8
+	if scoreMiss {
+		missed, err = s.assignment.index(e.MissedLeader)
+		if err != nil {
+			return err
+		}
+	}
+	var voters []byte
+	if gap == 0 && e.ParentOrdinary && e.ParentEpoch == s.rootEpoch {
+		voters, err = s.assignment.bitmap(e.ParentVoters)
+		if err != nil {
+			return err
+		}
+	}
+	// All inputs and arithmetic have been checked before any mutation.
+	l, _, _ := s.profile.limits()
+	if voters != nil {
+		s.samples = append(s.samples, sample{leader, voters})
+		capSamples := s.assignment.Size() * l
+		if len(s.samples) > capSamples {
+			// Compact the bounded queue without retaining the evicted bitmap.
+			copy(s.samples, s.samples[1:])
+			s.samples[len(s.samples)-1] = sample{}
+			s.samples = s.samples[:capSamples]
+		}
+	}
+	s.rootSlot += advance
+	if scoreMiss {
+		s.turns[missed].root = append(s.turns[missed].root, turn{slot: s.rootSlot - 1, nextCollector: leader})
+	}
+	s.turns[leader].root = append(s.turns[leader].root, turn{slot: s.rootSlot, success: true})
+	s.expire(true)
+	return nil
+}
+
+// Resolution describes the committed result of the old TR leader's attempt.
+// Only Block, Timeout and Impossible are resolved slots.
+type Resolution string
+
+const (
+	NoResolution Resolution = "none"
+	Block        Resolution = "block"
+	Timeout      Resolution = "timeout"
+	Impossible   Resolution = "impossible"
+	Cancelled    Resolution = "cancelled"
+	Recertified  Resolution = "recertified"
+)
+
+func (s *State) ApplyEVMResolution(kind Resolution, oldTRLeader uint64) error {
+	switch kind {
+	case NoResolution, Cancelled, Recertified:
+		return nil
+	case Block, Timeout, Impossible:
+	default:
+		return fmt.Errorf("%w: EVM resolution %q", ErrBounds, kind)
+	}
+	if s.evmSlot == math.MaxUint64 {
+		return fmt.Errorf("%w: EVM slot overflow", ErrBounds)
+	}
+	i, err := s.assignment.index(oldTRLeader)
+	if err != nil {
+		return err
+	}
+	s.evmSlot++
+	s.turns[i].evm = append(s.turns[i].evm, turn{slot: s.evmSlot, success: kind == Block})
+	s.expire(false)
+	return nil
+}
+
+func lowerSlot(counter, horizon uint64) uint64 {
+	if counter > horizon {
+		return counter - horizon
+	}
+	return 0
+}
+
+func trimTurns(rows []turn, lower uint64, limit int) []turn {
+	start := max(0, len(rows)-limit)
+	for start < len(rows) && rows[start].slot <= lower {
+		start++
+	}
+	if start == 0 {
+		return rows
+	}
+	return append(rows[:0], rows[start:]...)
+}
+
+func (s *State) expire(root bool) {
+	l, _, _ := s.profile.limits()
+	h := uint64(2 * s.assignment.Size() * l)
+	for i := range s.turns {
+		if root {
+			s.turns[i].root = trimTurns(s.turns[i].root, lowerSlot(s.rootSlot, h), l)
+		} else {
+			s.turns[i].evm = trimTurns(s.turns[i].evm, lowerSlot(s.evmSlot, h), l)
+		}
+	}
+}
+
+// Summary derives exact fractions and distinct collector weights; no derived
+// cache is persisted. observationRound is supplied by the issuing child.
+func (s *State) Summary(shardEpoch, observationRound uint64) Summary {
+	a := s.assignment
+	n := a.Size()
+	_, q, _ := s.profile.limits()
+	out := Summary{Profile: s.profile, RootEpoch: s.rootEpoch, ShardEpoch: shardEpoch, ObservationRound: observationRound, AssignmentDigest: a.Digest(), Samples: uint16(len(s.samples)), Rows: make([]Row, n)}
+	var samples [MaxMembers]uint16
+	var inclusions [MaxMembers][MaxMembers]uint16 // collector, voter
+	for _, m := range s.samples {
+		samples[m.collector]++
+		for i := range n {
+			if hasVoter(m.voters, i) {
+				inclusions[m.collector][i]++
+				out.Rows[i].Inclusions++
+			}
+		}
+	}
+	for j := range n {
+		if int(samples[j]) >= q {
+			out.CollectorWeight += a.weights[j]
+		}
+	}
+	for i := range n {
+		row := &out.Rows[i]
+		row.Lower, row.Upper = Fraction{0, 1}, Fraction{1, 1}
+		if 2*out.CollectorWeight > a.total {
+			var rates [MaxMembers]Fraction
+			for j := range n {
+				if int(samples[j]) >= q {
+					rates[j] = ratio(inclusions[j][i], samples[j])
+				}
+			}
+			for _, rate := range rates[:n] {
+				if rate.Den == 0 {
+					continue
+				}
+				var above, below uint64
+				for j, other := range rates[:n] {
+					if other.Den == 0 {
+						continue
+					}
+					if !other.less(rate) {
+						above += a.weights[j]
+					}
+					if !rate.less(other) {
+						below += a.weights[j]
+					}
+				}
+				if 2*above > a.total && row.Lower.less(rate) {
+					row.Lower = rate
+				}
+				if 2*below > a.total && rate.less(row.Upper) {
+					row.Upper = rate
+				}
+			}
+		}
+		row.RootTurns = uint8(len(s.turns[i].root))
+		row.EVMTurns = uint8(len(s.turns[i].evm))
+		var seen [MaxMembers]bool
+		for _, t := range s.turns[i].root {
+			if t.success {
+				row.RootSuccesses++
+			} else if !seen[t.nextCollector] {
+				seen[t.nextCollector] = true
+				row.NextCollectorWeight += uint32(a.weights[t.nextCollector])
+			}
+		}
+		for _, t := range s.turns[i].evm {
+			if t.success {
+				row.EVMSuccesses++
+			}
+		}
+	}
+	return out
+}
+
+func encodeTurns(turns []turn, root bool) canonicalcbor.Array {
+	out := make(canonicalcbor.Array, len(turns))
+	for i, t := range turns {
+		a := canonicalcbor.Array{canonicalcbor.Uint(t.slot), canonicalcbor.Uint(0)}
+		if t.success {
+			a[1] = canonicalcbor.Uint(1)
+		} else if root {
+			a = append(a, canonicalcbor.Uint(t.nextCollector))
+		}
+		out[i] = a
+	}
+	return out
+}
+
+// Encode serializes the inline service state; the parent leader-state codec
+// embeds these exact fields alongside its existing scheduler fields.
+func (s *State) Encode() []byte {
+	samples := make(canonicalcbor.Array, len(s.samples))
+	for i, m := range s.samples {
+		samples[i] = canonicalcbor.Array{canonicalcbor.Uint(m.collector), canonicalcbor.Bytes(m.voters)}
+	}
+	turns := make(canonicalcbor.Array, len(s.turns))
+	for i, m := range s.turns {
+		turns[i] = canonicalcbor.Array{encodeTurns(m.root, true), encodeTurns(m.evm, false)}
+	}
+	return canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Uint(s.rootEpoch), canonicalcbor.Bytes(s.assignment.digest[:]), canonicalcbor.Uint(s.rootSlot), canonicalcbor.Uint(s.evmSlot), samples, turns})
+}
+
+func readTurns(r *reader, root bool, n, l int, counter, horizon uint64, seen map[uint64]bool) []turn {
+	size := r.array(l)
+	if r.err != nil {
+		return nil
+	}
+	out := make([]turn, size)
+	for i := range out {
+		arity := r.array(3)
+		t := turn{slot: r.uint()}
+		success := r.uint()
+		if success > 1 {
+			r.fail(ErrBounds)
+		}
+		t.success = success == 1
+		if root && !t.success {
+			if arity != 3 {
+				r.fail(ErrCanonical)
+			}
+			t.nextCollector = r.u8()
+			if int(t.nextCollector) >= n {
+				r.fail(ErrBounds)
+			}
+		} else if arity != 2 {
+			r.fail(ErrCanonical)
+		}
+		if t.slot <= lowerSlot(counter, horizon) || t.slot > counter || (i > 0 && t.slot <= out[i-1].slot) || seen[t.slot] {
+			r.fail(ErrBounds)
+		}
+		seen[t.slot] = true
+		out[i] = t
+	}
+	return out
+}
+
+// DecodeState validates the committed service preimage with the authenticated
+// epoch, profile and assignment. The enclosing consensus reader separately
+// compares the scheduler head and authenticates the leader-state commitment.
+func DecodeState(raw []byte, profile Profile, epoch uint64, a *Assignment) (*State, error) {
+	if len(raw) > MaxServiceBytes {
+		return nil, ErrLength
+	}
+	s, err := NewState(profile, epoch, a)
+	if err != nil {
+		return nil, err
+	}
+	r := reader{data: raw}
+	r.exactArray(6)
+	rootEpoch := r.uint()
+	digest := r.bstr(32)
+	if r.err != nil {
+		return nil, r.err
+	}
+	if rootEpoch != epoch || !bytes.Equal(digest, a.digest[:]) {
+		return nil, ErrMismatch
+	}
+	s.rootSlot, s.evmSlot = r.uint(), r.uint()
+	l, _, _ := profile.limits()
+	n := a.Size()
+	h := uint64(2 * n * l)
+	m := r.array(n * l)
+	if r.err != nil {
+		return nil, r.err
+	}
+	if m > 0 && uint64(m) >= s.rootSlot {
+		return nil, ErrBounds
+	}
+	s.samples = make([]sample, m)
+	for i := range s.samples {
+		r.exactArray(2)
+		c := r.u8()
+		v := r.bstr((n + 7) / 8)
+		if r.err != nil {
+			return nil, r.err
+		}
+		if int(c) >= n {
+			return nil, ErrBounds
+		}
+		if err := a.checkBitmap(v); err != nil {
+			return nil, err
+		}
+		s.samples[i] = sample{c, bytes.Clone(v)}
+	}
+	r.exactArray(n)
+	rootSeen, evmSeen := make(map[uint64]bool), make(map[uint64]bool)
+	for i := range s.turns {
+		r.exactArray(2)
+		s.turns[i] = memberTurns{readTurns(&r, true, n, l, s.rootSlot, h, rootSeen), readTurns(&r, false, n, l, s.evmSlot, h, evmSeen)}
+	}
+	if err := r.done(); err != nil {
+		return nil, err
+	}
+	if (s.rootSlot != 0 && !rootSeen[s.rootSlot]) || (s.evmSlot != 0 && !evmSeen[s.evmSlot]) {
+		return nil, ErrBounds
+	}
+	for _, m := range s.turns {
+		if len(m.root) > 0 && m.root[len(m.root)-1].slot == s.rootSlot && !m.root[len(m.root)-1].success {
+			return nil, ErrBounds
+		}
+	}
+	if !bytes.Equal(raw, s.Encode()) {
+		return nil, ErrCanonical
+	}
+	return s, nil
+}
