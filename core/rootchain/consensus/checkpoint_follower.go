@@ -368,6 +368,14 @@ func replayExportRange(fromEpoch, fromRound, toEpoch, toRound, committedEpoch, c
 // dutyKinds are the observer duties a complete report names, each exactly once.
 var dutyKinds = []storage.DutyKind{storage.DutyRecords, storage.DutyVR, storage.DutyCustody}
 
+// Only this exact result allows ordinary consensus with outstanding imports.
+// Readiness and VR statements still require a nil result.
+type pendingApplication struct{ records storage.DutyRange }
+
+func (p pendingApplication) Error() string {
+	return fmt.Sprintf("custody: verified records %s await application", p.records)
+}
+
 // dutiesComplete is nil exactly when the report names every observer duty once, each reconstructed. A missing kind is incomplete: a report
 // that does not mention a duty has not accounted for it.
 func dutiesComplete(report storage.Duties) error {
@@ -378,12 +386,16 @@ func dutiesComplete(report storage.Duties) error {
 		}
 		seen[d.Kind] = d
 	}
+	var pending error
 	for _, kind := range dutyKinds {
 		d, ok := seen[kind]
 		switch {
 		case !ok:
 			return fmt.Errorf("%s: not derived", kind)
-		case d.State != storage.DutyReconstructed:
+		case kind == storage.DutyCustody && d.State == storage.DutyPending && d.Missing == nil &&
+			d.Pending != nil && d.Pending.From <= d.Pending.To && d.Pending.FromEpoch == 0 && d.Pending.ToEpoch == 0:
+			pending = pendingApplication{*d.Pending}
+		case d.State != storage.DutyReconstructed || d.Pending != nil || d.Missing != nil:
 			if d.Missing != nil {
 				return fmt.Errorf("%s: %s %s: %s", kind, d.State, d.Missing, d.Detail)
 			}
@@ -393,7 +405,7 @@ func dutiesComplete(report storage.Duties) error {
 	if len(seen) != len(dutyKinds) {
 		return fmt.Errorf("the duty report names %d duties, %d expected", len(seen), len(dutyKinds))
 	}
-	return nil
+	return pending
 }
 
 // replayStatus reports the observer's backlog without failing a status read: a store that keeps no queue has no backlog.
