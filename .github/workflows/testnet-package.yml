@@ -87,6 +87,8 @@ jobs:
           ref: ${{ steps.pins.outputs.vr_contracts }}
           path: pinned-contracts
           submodules: recursive
+      - name: Verify the complete governed input table against the three pinned sources
+        run: python3 deploy/testnet/repin_governed.py --check --bft pinned-bft --contracts pinned-contracts --ureth pinned-ureth
       # Foundry v1.8.1 (the contracts' own CI pin: the registry's runtime bytecode and code hash are protocol surface) is installed above
       - run: >-
           python3 deploy/testnet/validate-generation.py

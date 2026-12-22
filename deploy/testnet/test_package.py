@@ -5068,6 +5068,26 @@ class StagingKnobs(unittest.TestCase):
             vr_release.stage_network_files(net, good, manifest)
             self.assertFalse((good / root_keys.FILE).exists(), 'a generation that pins no retired-key list ships none')
             self.assertFalse((good / 'vr-participant.py').exists())
+            profile = utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]
+            config, governed_doc = utb_manifest(4, 4, pin, profile)
+            governed = {'utb': dict(manifest['utb'], protocol_revision=4, protocol_config_id=config, quorum_profile=profile),
+                        'config_sha256': manifest['config_sha256'].copy()}
+            inputs = {utb_protocol.MANIFEST: json.dumps(governed_doc).encode(),
+                      **{name: name.encode() for name in vr_release.GOVERNED_FILES}}
+            for name, raw in inputs.items():
+                (net/name).write_bytes(raw)
+                governed['config_sha256'][name] = sha(raw)
+            with tempfile.TemporaryDirectory() as out:
+                vr_release.stage_network_files(net, Path(out), governed)
+                self.assertTrue({'vr-input.json', 'vr-hook-measurement-fresh.json', 'funded-accounts.json',
+                                 'governed-genesis.json'} <= {p.name for p in Path(out).iterdir()})
+            for name in vr_release.GOVERNED_FILES:
+                with self.subTest(name=name), tempfile.TemporaryDirectory() as out:
+                    (net/name).write_bytes(b'tampered')
+                    with self.assertRaisesRegex(ValueError, name):
+                        vr_release.stage_network_files(net, Path(out), governed)
+                    (net/name).write_bytes(inputs[name])
+            (net/utb_protocol.MANIFEST).write_bytes(files[utb_protocol.MANIFEST])
             # #1297: the pinned retired-root-keys list ships with the release, checked against its digest
             listed = b'{"format":"unicity-retired-root-keys/1","keyHashes":[]}\n'
             (net / root_keys.FILE).write_bytes(listed)

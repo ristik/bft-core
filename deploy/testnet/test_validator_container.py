@@ -43,6 +43,34 @@ class ValidatorImageBuild(unittest.TestCase):
         'sha256sums': 'b'*64,
     }
 
+    def test_public_peers_preserve_every_verified_seat(self):
+        for count in (4, 5, 16):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:
+                release, public = Path(tmp), Path(tmp)/'public'
+                public.mkdir()
+                entries = {}
+                for name in ('root-peers.txt', 'shard-peers.txt'):
+                    raw = ''.join(f'/ip4/127.0.0.1/tcp/9000/p2p/{name[:4]}{i}\n' for i in range(count)).encode()
+                    (release/name).write_bytes(raw)
+                    entries[name] = hashlib.sha256(raw).hexdigest()
+                    (public/name).write_bytes(raw.replace(b'127.0.0.1', b'192.0.2.1'))
+                self.assertEqual(entries, builder.public_peer_digests(release, release, entries, count))
+                self.assertEqual({name: builder.sha(public/name) for name in entries},
+                                 builder.public_peer_digests(release, public, entries, count))
+                for name in entries:
+                    path = public/name
+                    lines = path.read_bytes().splitlines(keepends=True)
+                    for bad in (lines[1:], lines[::-1], [lines[0], *lines[:-1]],
+                                [lines[0].replace(b'0\n', b'X\n'), *lines[1:]]):
+                        path.write_bytes(b''.join(bad))
+                        with self.assertRaisesRegex(ValueError, name):
+                            builder.public_peer_digests(release, public, entries, count)
+                    path.write_bytes(b''.join(lines))
+                    with self.assertRaisesRegex(ValueError, 'checksum'):
+                        builder.public_peer_digests(release, public, {**entries, name: '0'*64}, count)
+                with self.assertRaisesRegex(ValueError, 'identities'):
+                    builder.public_peer_digests(release, release, entries, count + 1)
+
     def test_rehearsal_image_lock_uses_only_allowed_metadata(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/'rehearsal.json'

@@ -26,6 +26,11 @@ def head(repo):
     return git(repo, 'rev-parse', 'HEAD')
 
 
+def package_inputs():
+    return [HERE / 'vr-hook-measurement.json', *sorted((HERE / 'measurements').glob('*.json')),
+            *sorted((HERE / 'bridge/nb2').glob('*-tip.json')), HERE / 'bridge/pins.json']
+
+
 def release(bft, contracts, ureth):
     commits = {'bft': head(bft), 'vr-contracts': head(contracts), 'ureth': head(ureth)}
     host = ureth / 'crates/unicity/execution/testdata'
@@ -41,8 +46,7 @@ def release(bft, contracts, ureth):
     files = {str(left.relative_to(bft)): sha(left) for left, _ in shared}
     for path in (host / 'quality-hook.json', ureth / 'Cargo.lock', host / 'pair-binding-vectors.json'):
         files['ureth/' + str(path.relative_to(ureth))] = sha(path)
-    for path in [HERE / 'vr-hook-measurement.json', *sorted((HERE / 'measurements').glob('*.json')),
-                 *sorted((HERE / 'bridge/nb2').glob('*-tip.json')), HERE / 'bridge/pins.json']:
+    for path in package_inputs():
         files[str(path.relative_to(REPO))] = sha(path)
     return {'commits': commits, 'sha256': files}
 

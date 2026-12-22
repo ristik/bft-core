@@ -20,6 +20,38 @@ import vr_dev_keys  # noqa: E402
 import vr_genesis  # noqa: E402
 
 
+class GovernedInputs(unittest.TestCase):
+    def test_evidence_rehashes_package_inputs(self):
+        import governed_artifacts as evidence
+        import repin_governed as repin
+
+        inputs = json.loads((HERE/'governed-inputs.json').read_bytes())
+        pins = json.loads((HERE/'pins.json').read_bytes())
+        self.assertEqual(inputs, evidence.checked_inputs(pins))
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp)/'deploy/testnet'
+            for path in [*repin.package_inputs(), HERE/'governed-inputs.json']:
+                copy = package/path.relative_to(HERE)
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(path.read_bytes())
+            with patch.object(repin, 'HERE', package), patch.object(repin, 'REPO', Path(tmp)), \
+                    patch.object(evidence, 'HERE', package):
+                measurement = package/'measurements/vr-hook-pos16-standing-independent.json'
+                original = measurement.read_bytes()
+                measurement.write_bytes(original + b'\n')
+                with self.assertRaisesRegex(ValueError, 'stale'):
+                    evidence.checked_inputs(pins)
+                measurement.write_bytes(original)
+                extra = measurement.with_name('extra.json')
+                extra.write_bytes(original)
+                with self.assertRaisesRegex(ValueError, 'stale'):
+                    evidence.checked_inputs(pins)
+                extra.unlink()
+                measurement.unlink()
+                with self.assertRaisesRegex(ValueError, 'stale'):
+                    evidence.checked_inputs(pins)
+
+
 class ElectionClocks(unittest.TestCase):
     def test_testnet_and_weekly_pair(self):
         import generate

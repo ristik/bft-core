@@ -26,6 +26,8 @@ NETWORK_FILES = (
     'full-shard-conf.json', 'b1-profile.json', 'trust-base.json', 'utb-genesis.cbor',
     'utb-genesis.id', 'ureth-flags.txt', 'fee-collector.txt', 'aggregator-conf.json',
 )
+# Additional public inputs to vr_genesis.verify_compose_pos, plus the release evidence.
+GOVERNED_FILES = ('vr-input.json', 'vr-hook-measurement-fresh.json', 'funded-accounts.json', 'governed-genesis.json')
 VALIDATOR_TOOLS = Path(__file__).resolve().with_name('validator-container')
 
 
@@ -78,7 +80,9 @@ def stage_network_files(source, stage, manifest):
             "whose manifest must pin both files."
         )
     # Older generations have neither a pinned participant helper nor a pinned retired-key list.
-    optional = tuple(name for name in ('vr-participant.py', root_keys.FILE, 'governed-genesis.json') if config_digests.get(name))
+    optional = tuple(name for name in ('vr-participant.py', root_keys.FILE) if config_digests.get(name))
+    if utb_protocol.generation_rule(utb) == utb_protocol.GOVERNED_GENESIS:
+        optional += GOVERNED_FILES
     # Archived deployments also need their checked manifest at restoration.
     optional += (utb_protocol.MANIFEST,)
     for name in NETWORK_FILES + optional:
