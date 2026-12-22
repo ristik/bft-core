@@ -51,10 +51,16 @@ func CompactRootCutHistory(ctx context.Context, path string) (CutCompactionRepor
 }
 
 func compactRootCutHistory(ctx context.Context, path string, phase func(string) error) (report CutCompactionReport, err error) {
-	if path == "" {
+	dir, name := filepath.Split(path)
+	if name == "" || name == "." || name == ".." {
 		return report, errors.New("root database path is required")
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if dir == "" {
+		dir = "."
+	}
+	// Resolve the uncleaned parent in filesystem order before constructing
+	// the single destination used by lock, source links and replacement.
+	parent, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return report, err
 	}
@@ -62,7 +68,7 @@ func compactRootCutHistory(ctx context.Context, path string, phase func(string) 
 	if err != nil {
 		return report, err
 	}
-	path = filepath.Join(parent, filepath.Base(path))
+	path = filepath.Join(parent, name)
 	for _, name := range []string{path, chainPath(path), signingPath(path)} {
 		if _, err := regularCutFile(name); err != nil {
 			return report, err

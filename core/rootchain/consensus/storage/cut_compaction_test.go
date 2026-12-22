@@ -194,3 +194,29 @@ func TestCompactRootCutHistoryRefusesCorruptSource(t *testing.T) {
 	_, err = NewBoltStorage(path)
 	require.ErrorContains(t, err, "cut compaction is pending")
 }
+
+func TestCompactRootCutHistoryResolvesParentInFilesystemOrder(t *testing.T) {
+	dir := t.TempDir()
+	lexical := filepath.Join(dir, "lexical")
+	physical := filepath.Join(dir, "physical")
+	nested := filepath.Join(physical, "nested")
+	require.NoError(t, os.MkdirAll(nested, 0700))
+	require.NoError(t, os.MkdirAll(lexical, 0700))
+	link := filepath.Join(lexical, "link")
+	require.NoError(t, os.Symlink(nested, link))
+	actual := filepath.Join(physical, "root.db")
+	sentinel := filepath.Join(lexical, "root.db")
+	require.NoError(t, os.WriteFile(sentinel, []byte("not a root store"), 0600))
+	entries := compactionFixture(t, actual)
+	before, err := os.ReadFile(signingPath(actual))
+	require.NoError(t, err)
+	// Do not use Join here: the filesystem traverses the symlink before .. .
+	alias := link + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "root.db"
+	_, err = CompactRootCutHistory(t.Context(), alias)
+	require.NoError(t, err)
+	checkCompaction(t, actual, before, entries)
+	got, err := os.ReadFile(sentinel)
+	require.NoError(t, err)
+	require.Equal(t, []byte("not a root store"), got)
+	require.NoFileExists(t, sentinel+".cut-compaction.lock")
+}
