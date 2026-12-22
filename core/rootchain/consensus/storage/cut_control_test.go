@@ -401,25 +401,59 @@ func TestCutHistoryRejectsDifferingDuplicate(t *testing.T) {
 }
 
 func TestProjectionMismatchKeepsPendingReplica(t *testing.T) {
-	db := internedStore(t, filepath.Join(t.TempDir(), "root.db"))
-	require.NoError(t, db.WriteBlock(cacheBlock(1), true))
-	e := certifiedCut(t, 5, 1)
-	require.NoError(t, db.PutCut(e))
-	db.boundaryPrepared = func(tx *bbolt.Tx) {
-		tx.OnCommit(func() {
-			require.NoError(t, db.boundary.Update(func(tx *bbolt.Tx) error {
-				return tx.Bucket(bucketMetadata).Put(e.Key.bytes(), []byte{0xff})
+	for _, clean := range []bool{true, false} {
+		t.Run(map[bool]string{true: "clean close", false: "interrupted shutdown"}[clean], func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "root.db")
+			db, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+			require.NoError(t, err)
+			require.NoError(t, db.WriteBlock(cacheBlock(1), true))
+			e := certifiedCut(t, 5, 1)
+			require.NoError(t, db.PutCut(e))
+			checkPending := func(tx *bbolt.Tx) error {
+				m := tx.Bucket(bucketMetadata)
+				got, err := materializeCut(cutHistoryOf(m), m.Get(e.Key.bytes()))
+				require.NoError(t, err)
+				require.Equal(t, encodedCut(t, e.Cut), got)
+				return nil
+			}
+			db.boundaryPrepared = func(tx *bbolt.Tx) {
+				tx.OnCommit(func() {
+					require.NoError(t, db.boundary.Update(func(tx *bbolt.Tx) error {
+						return tx.Bucket(bucketMetadata).Put(e.Key.bytes(), []byte{0xff})
+					}))
+				})
+			}
+			require.ErrorIs(t, db.CommitBlock(cacheBlock(5), chainOf(1), nil, nil), ErrCutCorrupt)
+			require.NoError(t, db.db.View(checkPending))
+			if clean {
+				require.NoError(t, db.Close())
+			} else {
+				// Close the file handles without publishing finishChainSession,
+				// so reopening takes the interrupted-session recovery path.
+				require.NoError(t, db.db.Close())
+				require.NoError(t, db.signing.Close())
+				require.NoError(t, db.boundary.Close())
+			}
+			reopened, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+			if err == nil {
+				defer reopened.Close()
+			}
+			require.ErrorIs(t, err, ErrCutCorrupt)
+			// A refused recovery must preserve the previous replica and the
+			// damaged durable copy for repair under exclusive custody.
+			replica, err := bbolt.Open(chainPath(path), 0600, &bbolt.Options{ReadOnly: true})
+			require.NoError(t, err)
+			require.NoError(t, replica.View(checkPending))
+			require.NoError(t, replica.Close())
+			durable, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: true})
+			require.NoError(t, err)
+			require.NoError(t, durable.View(func(tx *bbolt.Tx) error {
+				require.Equal(t, []byte{0xff}, tx.Bucket(bucketMetadata).Get(e.Key.bytes()))
+				return nil
 			}))
+			require.NoError(t, durable.Close())
 		})
 	}
-	require.ErrorIs(t, db.CommitBlock(cacheBlock(5), chainOf(1), nil, nil), ErrCutCorrupt)
-	require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
-		m := tx.Bucket(bucketMetadata)
-		got, err := materializeCut(cutHistoryOf(m), m.Get(e.Key.bytes()))
-		require.NoError(t, err)
-		require.Equal(t, encodedCut(t, e.Cut), got)
-		return nil
-	}))
 }
 
 func TestEpochAnchorProjectsPendingHistory(t *testing.T) {
