@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/monitoring"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // TestRoundEndedCountsMissedVotes: a member that ends rounds without a vote counts them by kind, logs root.vote.missed on the third in a row,
@@ -114,4 +115,33 @@ func TestHandoffRefusalMetricsStartAtZeroAndUseFollowerStatus(t *testing.T) {
 	counts, open = gather()
 	require.Equal(t, 1.0, counts[unknown])
 	require.Equal(t, 1.0, open)
+}
+
+func TestInstalledCommitteeMetrics(t *testing.T) {
+	x := &ConsensusManager{id: "second"}
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(&committeeMetrics{x})
+	check := func(epoch, member, seat, votes, threshold float64) {
+		t.Helper()
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		got := make(map[string]float64)
+		for _, f := range families {
+			got[f.GetName()] = f.Metric[0].GetGauge().GetValue()
+		}
+		require.Equal(t, map[string]float64{
+			"unicity_root_epoch": epoch, "unicity_root_committee_size": 2,
+			"unicity_root_member": member, "unicity_root_committee_seat": seat,
+			"unicity_root_vote_weight": votes, "unicity_root_quorum_threshold": threshold,
+		}, got)
+	}
+	first := &types.NodeInfo{NodeID: "first", Stake: 1}
+	x.trustBase.Store(&types.RootTrustBaseV1{Epoch: 1, QuorumThreshold: 4, RootNodes: []*types.NodeInfo{
+		first, {NodeID: x.id.String(), Stake: 4},
+	}})
+	check(1, 1, 2, 4, 4)
+	x.trustBase.Store(&types.RootTrustBaseV1{Epoch: 2, QuorumThreshold: 2, RootNodes: []*types.NodeInfo{
+		first, {NodeID: "third", Stake: 1},
+	}})
+	check(2, 0, 0, 0, 2)
 }
