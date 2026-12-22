@@ -46,7 +46,7 @@ type CommittedBlock struct {
 	CommitQc  *rctypes.QuorumCert        // commit certificate
 	Control   *handoffstate.ControlState // version 2 checkpoint control leaf
 	Anchor    *rctypes.EpochAnchor       // verified, noncommittable successor root
-	Leader    *rctypes.LeaderState       // the leader-state leaf of a root-reputation-v2 epoch: the state root binds it, like Control
+	Leader    *rctypes.LeaderState       // the leader-state leaf of an epoch with committed reputation history: the state root binds it, like Control
 }
 
 func (r CommittedBlock) MarshalCBOR() ([]byte, error) {

@@ -25,7 +25,8 @@ type leaderPolicies interface {
 // newEpochLeader is the one place a root epoch's leader selector is chosen, for the startup of a restored epoch and for the live
 // installation of a successor alike. The policy is a per-epoch property resolved from the authenticated history: legacy epochs
 // keep the selector built by legacy, an epoch that activated root-wrr-v1 gets the weighted selector from its start round and
-// members, an epoch of root-reputation-v2 gets the selector reputation builds. A missing history entry or an unknown policy is an error, never an implicit legacy choice.
+// members, the committing-vote profile retains its original table order and fresh reputation profiles use cycle order.
+// Missing history and unknown policies are errors.
 func newEpochLeader(policies leaderPolicies, epoch, start uint64, nodes []*types.NodeInfo, legacy, reputation func() (Leader, error)) (Leader, error) {
 	policy, err := policies.LeaderPolicy(epoch)
 	if err != nil {
@@ -36,20 +37,30 @@ func newEpochLeader(policies leaderPolicies, epoch, start uint64, nodes []*types
 		return legacy()
 	case trustbase.LeaderPolicyWeightedV1:
 		return leader.NewWeighted(start, nodes)
+	case trustbase.LeaderPolicyReputationV1:
+		r, err := reputation()
+		if err != nil {
+			return nil, err
+		}
+		e, ok := r.(*leader.EpochReputation)
+		if !ok {
+			return nil, ErrLeaderPolicy
+		}
+		return leader.CommittingVoteReputation{EpochReputation: e}, nil
 	case trustbase.LeaderPolicyReputationV2:
 		return reputation()
 	}
 	return nil, fmt.Errorf("%w: %q for epoch %d", ErrLeaderPolicy, policy, epoch)
 }
 
-// ErrReputationProfile is root-reputation-v2 where its inputs do not hold: stake-weighted votes under the handoff profile (other profiles
+// ErrReputationProfile is root reputation where its inputs do not hold: stake-weighted votes under the handoff profile (other profiles
 // count a vote as one, so a stake threshold would misjudge a sample) and a verified successor genesis to bind the ring to.
-var ErrReputationProfile = errors.New("root-reputation-v2 needs an epoch anchor under the handoff profile")
+var ErrReputationProfile = errors.New("root reputation needs an epoch anchor under the handoff profile")
 
-// ErrReputationScheme is root-reputation-v2 in an epoch whose QCs are not strictly verified. A scheme 1 QC can carry a signature key that was
+// ErrReputationScheme is root reputation in an epoch whose QCs are not strictly verified. A scheme 1 QC can carry a signature key that was
 // never verified (an invalid signature of a known member counts for nothing, and its entry stays), so a Byzantine proposer could add a dead
 // member to a certified sample and defeat the exclusion the schedule relies on. Only scheme 2 makes Signatures' keys verified voters.
-var ErrReputationScheme = errors.New("root-reputation-v2 needs a scheme 2 epoch")
+var ErrReputationScheme = errors.New("root reputation needs a scheme 2 epoch")
 
 // leaderHeads is what a lookup reads from a block store.
 type leaderHeads interface {
@@ -61,7 +72,7 @@ type signingConfigs interface {
 	SigningConfig(epoch uint64) (votesig.Config, error)
 }
 
-// reputationLeader is the one constructor of root-reputation-v2, for every install and restart. head reads the block store current at the
+// reputationLeader is the one constructor of the shared reputation state, for every install and restart. head reads the block store current at the
 // time of the lookup: a recovery replaces the store.
 func reputationLeader(profile uint64, anchor *rctypes.EpochAnchor, trust *types.RootTrustBaseV1, signing signingConfigs, store func() leaderHeads) (Leader, error) {
 	if profile != storage.ProfileHandoff || anchor == nil || trust == nil {
@@ -93,7 +104,7 @@ func (t trustLeaderInputs) LeaderCommittee(epoch uint64) ([]string, bool, error)
 	if err != nil {
 		return nil, false, err
 	}
-	if policy != trustbase.LeaderPolicyReputationV2 {
+	if policy != trustbase.LeaderPolicyReputationV2 && policy != trustbase.LeaderPolicyReputationV1 {
 		return nil, false, nil
 	}
 	trust, err := t.store.GetByEpoch(epoch)

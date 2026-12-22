@@ -9,6 +9,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -251,7 +252,13 @@ func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.
 			if round != child.Key.Round {
 				var id string
 				if selector != nil && !(at != nil && at.Cut.Control.Phase == "committed") {
-					if p, err := selector.GetLeaderForRound(round); err == nil {
+					// Only the frozen committing-vote epoch used the original table
+					// order. Read its envelope from the verified local cut.
+					lookup := selector.GetLeaderForRound
+					if child.Cut.Qc.Envelope == votesig.EnvelopeUTB {
+						lookup = leader.CommittingVoteReputation{EpochReputation: selector}.GetLeaderForRound
+					}
+					if p, err := lookup(round); err == nil {
 						id = p.String()
 					}
 				}

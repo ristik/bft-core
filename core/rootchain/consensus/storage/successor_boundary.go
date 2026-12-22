@@ -245,7 +245,7 @@ func (l boundaryLeaders) LeaderCommittee(epoch uint64) ([]string, bool, error) {
 	if epoch != l.epoch {
 		return l.LeaderInputs.LeaderCommittee(epoch)
 	}
-	if l.body.Config.LeaderPolicy != q3format.LeaderPolicyReputationV2 {
+	if l.body.Config.LeaderPolicy != q3format.LeaderPolicyReputationV2 && l.body.Config.LeaderPolicy != q3format.LeaderPolicyReputationV1 {
 		return nil, false, nil
 	}
 	committee := make([]string, 0, len(l.body.Members))

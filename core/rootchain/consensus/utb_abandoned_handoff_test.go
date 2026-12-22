@@ -79,7 +79,9 @@ func (w *utbWorld4) trace() {
 // never signs a conflicting consensus message: it holds its certificate back, and signs the abandoned entry.
 func TestUTBAbandonedOrderingGetsAQuorum(t *testing.T) {
 	eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
-		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.final = final })
+		// The genesis selector draws from the certified head, which binds the
+		// successor tuple. This time keeps the same round-43 premise for both codecs.
+		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.now, o.final = 4102444826, final })
 		w.play(utbAbandonedOrdering()[:1])
 		elected, err := w.roots[utbC].cm.leaderSelector.GetLeaderForRound(43)
 		require.NoError(t, err)

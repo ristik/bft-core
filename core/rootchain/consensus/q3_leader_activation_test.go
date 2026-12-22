@@ -99,6 +99,7 @@ func requireWeightedEpoch(t *testing.T, r *q3Replica, epoch, start uint64) {
 func TestPolicyNamesOfTheTupleAndTheStoreAreOne(t *testing.T) {
 	require.Equal(t, q3format.LeaderPolicyWeightedV1, tbstore.LeaderPolicyWeightedV1)
 	require.Equal(t, q3format.LeaderPolicyLegacy, tbstore.LeaderPolicyLegacy)
+	require.Equal(t, q3format.LeaderPolicyReputationV1, tbstore.LeaderPolicyReputationV1)
 	require.Equal(t, q3format.LeaderPolicyReputationV2, tbstore.LeaderPolicyReputationV2)
 	require.Equal(t, tbstore.LeaderPolicyReputationV2, q3format.Q3Config(5, [32]byte{1}).LeaderPolicy)
 }
@@ -305,4 +306,18 @@ func TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked(t *testing.T) {
 		require.Error(t, lag.manager.onTimeoutMsg(ctx, timeout), "the member is behind: recovery, not an election")
 		require.Less(t, probe.maxAsked(), timeout.Timeout.Round, "the selector was not asked for the timeout's round")
 	})
+}
+
+func TestCommittingVoteActivationKeepsOriginalOrder(t *testing.T) {
+	w := newUTBWorld(t)
+	r := w.replica(t)
+	r.manager.utbStore = w.store(t)
+	_, err := r.manager.InstallVerifiedEpoch(w.entry, w.f.Proof, w.f.Snapshot, nil)
+	require.NoError(t, err)
+	policy, err := r.trust.LeaderPolicy(2)
+	require.NoError(t, err)
+	require.Equal(t, tbstore.LeaderPolicyReputationV1, policy)
+	nodes := r.manager.trustBase.Load().RootNodes
+	rounds := 4*len(nodes) + 4
+	require.Equal(t, referenceSchedule(nodes, rounds), scheduleOf(t, r.manager.leaderSelector, w.entry.Start(), rounds))
 }
