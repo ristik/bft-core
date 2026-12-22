@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math/big"
 	"sort"
 
 	"github.com/unicitynetwork/bft-core/core/continuity"
@@ -65,6 +66,7 @@ type Identity struct {
 	RawWeight      uint64   `json:"rawWeight"` // the raw bonded weight x >= q the collateral must cover; q = quant(x over the set, B)
 	OperatorPayee  []byte   `json:"operatorPayee"`
 	ExposureDigest []byte   `json:"exposureDigest"`
+	Principal      *big.Int `cbor:"-" json:"-"` // recovered from the governed candidate extension
 }
 
 func (i Identity) valid() error {
