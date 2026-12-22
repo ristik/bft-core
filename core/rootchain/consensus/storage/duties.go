@@ -41,13 +41,15 @@ const (
 	// DutyReconstructed means the duty is accounted for from authenticated state: every carried obligation is named, and nothing needs
 	// history the root does not hold.
 	DutyReconstructed DutyState = "reconstructed"
+	// DutyPending identifies an authenticated registry prefix with a fully reconstructed, unapplied suffix.
+	DutyPending DutyState = "pending"
 	// DutyBackfilling means the derivation is under way and bounded: Missing names the range that is not yet accounted for.
 	DutyBackfilling DutyState = "backfilling"
 	// DutyMissing means the duty cannot be accounted for from what the root holds. Missing names the range, or Detail the obligation.
 	DutyMissing DutyState = "missing"
 )
 
-// DutyRange is an inclusive range of positions (record indexes or rounds) a duty is missing. A range of root rounds names the epoch of each
+// DutyRange is an inclusive range of missing or pending positions (record indexes or rounds). A range of root rounds names the epoch of each
 // end too: a range can cross an epoch switch, and two epochs' rounds are not ordered, so a round alone does not name a position.
 type DutyRange struct {
 	FromEpoch uint64 `json:",omitempty"`
@@ -75,12 +77,14 @@ func (r DutyRange) String() string {
 // DutyStatus is one observer's completeness report.
 type DutyStatus struct {
 	Kind DutyKind
-	// State is the completeness: reconstructed, backfilling or missing.
+	// State is the completeness: reconstructed, pending, backfilling or missing.
 	State DutyState
 	// Detail names what the reconstruction proved, or the obligation it is missing.
 	Detail string `json:",omitempty"`
 	// Missing is the exact range the duty still lacks, when it is a range.
 	Missing *DutyRange `json:",omitempty"`
+	// Pending is the inclusive range of records awaiting application at the certified EVM head.
+	Pending *DutyRange `json:",omitempty"`
 	// Work is the outstanding work the reconstruction accounts for, by name. Zero-valued kinds are omitted.
 	Work map[string]uint64 `json:",omitempty"`
 }
@@ -281,7 +285,7 @@ func (x *BlockStore) dutiesAt(root *ExecutedBlock, custody *CustodyFacts, vr *VR
 	if err != nil {
 		return report, fmt.Errorf("reading the record log: %w", err)
 	}
-	head, _, headKnown := x.certifiedEVMHead(root, control.FrozenParent)
+	head, block, headKnown := x.certifiedEVMHead(root, control.FrozenParent)
 	if vr == nil {
 		// Without the observer's own inputs nothing beyond the committed state is established, and the VR duty says so rather than assuming
 		// an open intent's source.
@@ -296,7 +300,11 @@ func (x *BlockStore) dutiesAt(root *ExecutedBlock, custody *CustodyFacts, vr *VR
 	if vr.Backlog.Remaining == 0 && len(vr.Backlog.Unverified) == 0 && len(vr.Backlog.FrozenTails) == 0 && !vr.Backlog.Legacy {
 		vr.Backlog = replayStatusOf(x)
 	}
-	report.Duties = []DutyStatus{records, VRDuty(control.VR, vr), CustodyDutyAt(control.Pos, records, custody, head, headKnown)}
+	var registry *registryDutyHead
+	if len(control.VR) != 0 {
+		registry = &registryDutyHead{block: block, read: x.Records}
+	}
+	report.Duties = []DutyStatus{records, VRDuty(control.VR, vr), custodyDutyAt(control.Pos, records, custody, head, headKnown, registry)}
 	return report, nil
 }
 
@@ -629,6 +637,11 @@ func CustodyDuty(pos []byte, status DutyStatus, custody *CustodyFacts) DutyStatu
 // and completes nothing. headKnown false means the store cannot name the head's EVM state root (a generation whose shards are not coupled
 // to an EVM chain), and then the root check is skipped.
 func CustodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [32]byte, headKnown bool) DutyStatus {
+	return custodyDutyAt(pos, status, custody, head, headKnown, nil)
+}
+
+// Only the committed store can bind a registry proof to both its block and the retained suffix.
+func custodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [32]byte, headKnown bool, registry *registryDutyHead) DutyStatus {
 	duty := DutyStatus{Kind: DutyCustody}
 	if len(pos) == 0 {
 		duty.State, duty.Detail = DutyReconstructed, "the generation projects no custody-bound source state"
@@ -644,7 +657,7 @@ func CustodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [3
 	duty.Work = map[string]uint64{"pendingAcks": uint64(len(src.Pending)), "closures": uint64(len(src.Awaiting)),
 		"retirements": uint64(len(keys.Retired)), "resolvedElections": uint64(len(keys.Results))}
 	if custody == nil {
-		if outstanding == 0 && keys.Keys() == 0 {
+		if outstanding == 0 && keys.Keys() == 0 && (registry == nil || src.Count == 0) {
 			duty.State = DutyReconstructed
 			duty.Detail = "nothing outstanding at the boundary; no custody proof is needed"
 			return duty
@@ -664,12 +677,22 @@ func CustodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [3
 		duty.Detail = fmt.Sprintf("the proof is at state root %x, the head certifies %x", custody.StateRoot, head)
 		return duty
 	}
+	if registry != nil && (src.Count != 0 || outstanding != 0 || keys.Keys() != 0) {
+		if !headKnown || head == ([32]byte{}) || registry.block == ([32]byte{}) || custody.BlockHash != registry.block || custody.Layout != CustodyLayoutRegistry {
+			duty.State, duty.Detail = DutyMissing, "no registry proof at the certified EVM block"
+			return duty
+		}
+		if (custody.RecordCursor == 0) != (custody.RecordTip == ([32]byte{})) {
+			duty.State, duty.Detail = DutyMissing, "the registry cursor and tip disagree about the empty prefix"
+			return duty
+		}
+	}
 	if custody.RecordCursor > src.Count {
 		duty.State = DutyMissing
 		duty.Detail = fmt.Sprintf("custody consumed %d records of a log that commits %d", custody.RecordCursor, src.Count)
 		return duty
 	}
-	if custody.RecordCursor < src.Count {
+	if custody.RecordCursor < src.Count && registry == nil {
 		// Unapplied records: the log commits more than the contract has consumed. The range names exactly which.
 		duty.State = DutyMissing
 		duty.Missing = &DutyRange{From: custody.RecordCursor, To: src.Count - 1}
@@ -680,6 +703,16 @@ func CustodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [3
 		duty.State = DutyMissing
 		duty.Detail += fmt.Sprintf("; the record prefix is %s", status.State)
 		return duty
+	}
+	var pending *DutyRange
+	var waiting map[CustodyKey]bool
+	if custody.RecordCursor < src.Count {
+		waiting, err = registry.pendingRetirements(src, custody)
+		if err != nil {
+			duty.State, duty.Detail = DutyMissing, err.Error()
+			return duty
+		}
+		pending = &DutyRange{From: custody.RecordCursor, To: src.Count - 1}
 	}
 	registryLayout := custody.Layout == CustodyLayoutRegistry
 	proven := map[CustodyKey]CustodyRetirement{}
@@ -693,9 +726,12 @@ func CustodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [3
 			duty.Detail = fmt.Sprintf("no custody proof for retirement (%d,%d)", want.ID, want.Generation)
 			return duty
 		}
-		if !got.Retired {
+		if wantApplied := !waiting[want]; got.Retired != wantApplied {
 			duty.State = DutyMissing
 			duty.Detail = fmt.Sprintf("the contract has not applied the retirement of (%d,%d)", want.ID, want.Generation)
+			if got.Retired {
+				duty.Detail = fmt.Sprintf("the contract already applied outstanding retirement (%d,%d)", want.ID, want.Generation)
+			}
 			return duty
 		}
 		if registryLayout {
@@ -728,7 +764,7 @@ func CustodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [3
 	if registryLayout {
 		// A resolved result in a validator-registry generation is a record of the log, and the proven cursor is what says the log was
 		// applied; the SealRegistry keeps no per-result session to prove.
-		return custodyObligations(duty, src, keys, custody, status)
+		return custodyObligations(duty, src, keys, custody, pending)
 	}
 	sessions := map[[32]byte]CustodyResult{}
 	for _, r := range custody.Results {
@@ -747,14 +783,16 @@ func CustodyDutyAt(pos []byte, status DutyStatus, custody *CustodyFacts, head [3
 			return duty
 		}
 	}
-	return custodyObligations(duty, src, keys, custody, status)
+	return custodyObligations(duty, src, keys, custody, nil)
 }
 
 // custodyObligations is the part of the custody duty that is about the obligations a valid proof can still leave unproven: the identity of
 // the consumed prefix (the cursor is a length, two prefixes of one length are indistinguishable, and the obligations the log carries could
 // have been applied from a log this root never committed), and each committed handoff the state names as awaiting its acknowledgement.
-func custodyObligations(duty DutyStatus, src rootrecords.State, keys CustodyObligations, custody *CustodyFacts, status DutyStatus) DutyStatus {
+func custodyObligations(duty DutyStatus, src rootrecords.State, keys CustodyObligations, custody *CustodyFacts, pending *DutyRange) DutyStatus {
 	switch {
+	case pending != nil:
+		// The retained suffix already linked the proven prefix to src.Tip.
 	case src.Count == 0:
 		// No record to bind: an empty prefix has one identity.
 	case custody.RecordTip == ([32]byte{}):
@@ -806,9 +844,9 @@ func custodyObligations(duty DutyStatus, src rootrecords.State, keys CustodyObli
 			return duty
 		}
 	}
-	if status.State != DutyReconstructed {
-		duty.State = DutyMissing
-		duty.Detail += fmt.Sprintf("; the record prefix is %s", status.State)
+	if pending != nil {
+		duty.State, duty.Pending = DutyPending, pending
+		duty.Detail += fmt.Sprintf(", verified records %s await application", duty.Pending)
 		return duty
 	}
 	duty.State = DutyReconstructed

@@ -98,7 +98,7 @@ func (x *ConsensusManager) retainRequest(ctx context.Context, req *drctypes.IRCh
 		}
 	}
 	msg := &abdrc.IrChangeReqMsg{Author: x.id.String(), IrChangeReq: req}
-	if err := x.safety.Sign(x.trustBase.Load().Epoch, msg); err != nil {
+	if err := x.safety.signRetained(x.trustBase.Load().Epoch, msg, verdict); err != nil {
 		return fmt.Errorf("failed to sign IR change request from partition %s: %w", req.Partition, err)
 	}
 	entry := &retainedRequest{msg: msg}

@@ -181,3 +181,20 @@ func TestDutyDeriverRefreshesIncompleteResultAfterObserverUpdate(t *testing.T) {
 	require.Eventually(t, func() bool { return d.DutiesComplete(2, 10) == nil }, time.Second, 5*time.Millisecond)
 	require.EqualValues(t, 2, h.derived.Load())
 }
+
+func TestPendingApplicationExpiresOnRecoveryOrEpochChange(t *testing.T) {
+	pos := dutyPos{store: &storage.BlockStore{}, epoch: 2, round: 10}
+	pending := pendingApplication{storage.DutyRange{From: 1, To: 2}}
+	h := &scriptedHead{pos: pos, result: pending}
+	g := &votingGate{duties: newScriptedDeriver(h), installed: func() uint64 { return pos.epoch }, committed: func() (uint64, uint64) { return pos.epoch, pos.round }}
+	require.NoError(t, g.suffixAndDuties(2, ordinaryConsensus))
+	pos.store = &storage.BlockStore{}
+	h.set(func(h *scriptedHead) { h.pos, h.result = pos, errors.New("restored prefix unavailable") })
+	require.ErrorContains(t, g.suffixAndDuties(2, ordinaryConsensus), "restored prefix")
+	pos.round++
+	h.set(func(h *scriptedHead) { h.pos, h.result = pos, pending })
+	require.NoError(t, g.suffixAndDuties(2, ordinaryConsensus))
+	pos.epoch++
+	h.set(func(h *scriptedHead) { h.pos, h.result = pos, errors.New("new proof required") })
+	require.ErrorContains(t, g.suffixAndDuties(3, ordinaryConsensus), "new proof required")
+}
