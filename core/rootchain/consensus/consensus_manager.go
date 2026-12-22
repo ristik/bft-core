@@ -1193,6 +1193,10 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 		// timeout built from it would be a different statement that the decision refuses.
 		recorded, err := x.safety.RecordedTimeout(timeout.Epoch, timeout.Round)
 		if err != nil {
+			if errors.Is(err, ErrNotAMember) {
+				x.log.DebugContext(ctx, "follower: no timeout vote, this root is not a member of the epoch's committee", logger.Error(err))
+				return
+			}
 			x.log.WarnContext(ctx, "failed to read the recorded timeout", logger.Error(err))
 			return
 		}

@@ -1060,6 +1060,9 @@ func (s *SafetyModule) recordedVote(signed *abdrc.VoteMsg, message, recorded []b
 // that restarted after signing a timeout sends this message again instead of building a new one from its (possibly advanced)
 // HighQC, which the recorded decision would refuse. It is nil, without touching the store, for an epoch that signs legacy.
 func (s *SafetyModule) RecordedTimeout(epoch, round uint64) (*abdrc.TimeoutMsg, error) {
+	if err := s.fenced(epoch); err != nil {
+		return nil, err
+	}
 	cfg, err := s.config(epoch)
 	if err != nil {
 		return nil, fmt.Errorf("signing configuration of epoch %d: %w", epoch, err)
