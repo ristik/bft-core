@@ -89,11 +89,9 @@ func (s *RecoverySource) extend(ctx context.Context, p *ArchivePlan, until time.
 		}
 		err := s.Local.PutBatch(pendingQ, pendingRec)
 		if errors.Is(err, archive.ErrInvalid) {
-			// The local archive already holds another record of one of these blocks, for example one published from this journal with another
-			// valid certificate. Both are kept.
 			err = nil
 			for i := 0; i < len(pendingQ) && err == nil; i++ {
-				err = putExact(s.Local, pendingQ[i], pendingRec[i])
+				err = s.retainWalked(ctx, pendingQ[i], pendingRec[i])
 			}
 		}
 		if err != nil {
@@ -153,6 +151,28 @@ func (s *RecoverySource) extend(ctx context.Context, p *ArchivePlan, until time.
 				mark = len(p.walked)
 			}
 		}
+	}
+	return nil
+}
+
+// retainWalked stores one walked record, unless the local archive already holds another certified record of the same result, for example one
+// published from this journal with another valid certificate. The walk needs one verified record per block, so it then keeps that one and adds
+// nothing. If the frontier needs the replicas' version, its adoption stores exactly that one.
+func (s *RecoverySource) retainWalked(ctx context.Context, q archive.Request, rec *archive.Record) error {
+	err := s.Local.Put(q, rec)
+	if !errors.Is(err, archive.ErrInvalid) {
+		return err
+	}
+	held, err := s.Local.Get(q)
+	if err == nil {
+		var entry shardnode.JournalFetchEntry
+		// a local check: the walk's time budget may be spent already
+		if entry, err = s.decodeEntry(context.WithoutCancel(ctx), q, held); err == nil {
+			err = equivalentRepresentation(CertifiedBinding{Context: s.Context, Subject: s.Subject}, entry.Block.Number, entry.Block.StateRoot, q, rec, held)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("the local archive holds a record of block %x that is not a certified record of it (%v); %s", q.BlockHash, err, restoreAdvice)
 	}
 	return nil
 }

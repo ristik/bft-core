@@ -312,7 +312,8 @@ func goroutine() string {
 	return string(bytes.Fields(buf[:runtime.Stack(buf, false)])[1])
 }
 
-// recordStates copies the node's files after every write that changed them.
+// recordStates copies the node's files whenever it authenticates a certificate and they have changed since the last copy. That happens between
+// most writes; two writes without a certificate check between them give one copy, with both.
 func (n *replayNode) recordStates(t *testing.T) func() []diskState {
 	t.Helper()
 	var states []diskState
@@ -360,9 +361,8 @@ func (n *replayNode) recordStates(t *testing.T) func() []diskState {
 	return func() []diskState { take(); n.observe = nil; return states }
 }
 
-// A joining node is stopped after every single write of its replay, below, at and above the committee change, and started again from what is on
-// disk. It has to reach the newest block and archive everything by itself each time.
-func TestReplayContinuesAfterARestartAtEveryWrite(t *testing.T) {
+// A joining node is started again from every copy recordStates took of its replay, below, at and above the committee change. It has to reach the newest block and archive everything by itself each time.
+func TestReplayContinuesAfterARestart(t *testing.T) {
 	t.Parallel()
 	f := newReplayFixture(t)
 	same := func(n *replayNode) func(archive.Request, *archive.Record) {
@@ -472,6 +472,146 @@ func TestJournalCopyAcceptsOnlyAnotherCertifiedRecord(t *testing.T) {
 			if tc.change == nil {
 				require.EqualValues(t, tc.covered, h.anchorHeight(t))
 			}
+		})
+	}
+}
+
+// An archive walk meets a block of which the local archive already holds another record. A certified record of the same result is enough for the
+// walk: it is kept and nothing is added, however often the block is walked. Any other record stops the walk, and nothing is stored either.
+func TestTheWalkAddsNoSecondRecordOfABlock(t *testing.T) {
+	t.Parallel()
+	const block, top = 3, 6
+	for name, damaged := range map[string]bool{"another certificate": false, "changed companion": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newPlanFixture(t, top)
+			p.serve(t, 1, top)
+			q, served := p.f.record(t, block-1)
+			held := clone(served)
+			if damaged {
+				held.Companion[len(held.Companion)/2] ^= 1
+			} else {
+				result := p.f.entries[block-1].ResultingUC
+				uc, tr := signWiring(t, p.f.chain, result.InputRecord, result.InputRecord.RoundNumber+1, result.GetRootRoundNumber()+1)
+				var err error
+				held.ResultingUC, err = types.Cbor.Marshal(uc)
+				require.NoError(t, err)
+				held.ResultingTR, err = types.Cbor.Marshal(tr)
+				require.NoError(t, err)
+			}
+			require.NoError(t, p.local.Put(q, held))
+			// The walk reads a run of records from the replica, past the block held here.
+			for range 3 {
+				plan, err := NewArchivePlan(p.genesis, p.hash(top))
+				require.NoError(t, err)
+				err = p.source.Extend(t.Context(), plan, far())
+				require.Equal(t, !damaged, plan.Joined())
+				if damaged {
+					require.ErrorIs(t, err, ErrArchiveRecoveryUnavailable)
+					require.ErrorContains(t, err, fmt.Sprintf("%x", q.BlockHash))
+					require.ErrorContains(t, err, "shard-node restore")
+				} else {
+					require.NoError(t, err)
+				}
+			}
+			_, err := p.local.GetExact(q, mustDigest(t, q, served))
+			require.ErrorIs(t, err, archive.ErrUnavailable, "no second record")
+			_, err = p.local.GetExact(q, mustDigest(t, q, held))
+			require.NoError(t, err, "the first one is untouched")
+		})
+	}
+}
+
+// A source adds score data that is not what the certificate commits to. Its record is not stored, and the next source is asked.
+func TestARecordWithWrongScoreDataIsNotStored(t *testing.T) {
+	t.Parallel()
+	f := newReplayFixture(t)
+	q, good := f.src.record(t, replayEnd-1)
+	_, other := f.src.record(t, replayEnd-2)
+	serve := func(rec *archive.Record) *Server {
+		store, err := archive.Open(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, store.Put(q, rec))
+		server, err := NewServer(store, f.src.subject, func(context.Context, archive.Request, *archive.Record) error { return nil }, []peer.ID{"replica"}, DefaultLimits())
+		require.NoError(t, err)
+		return server
+	}
+	for _, key := range []string{archive.OriginalQualityPairKey, archive.ResultingQualityPairKey} {
+		bad := clone(good)
+		bad.Extensions[key] = other.Extensions[key]
+		servers := map[peer.ID]*Server{"first": serve(bad), "second": serve(good)}
+		host := &sourceHost{route: func(ctx context.Context, id peer.ID, _ int64) (libnetwork.Stream, error, bool) {
+			client, end := net.Pipe()
+			go func() { defer end.Close(); _ = servers[id].Serve(ctx, end) }()
+			return &pipeStream{c: client}, nil, true
+		}}
+		source := &RecoverySource{Context: f.src.context, Subject: f.src.subject, Host: host, Replicas: []peer.ID{"first", "second"}, Limits: DefaultLimits()}
+		_, rec, _, err := source.fetchVerifiedRecord(t.Context(), q)
+		require.NoError(t, err)
+		require.Equal(t, good.Extensions, rec.Extensions)
+		chain, err := source.fetchVerifiedChain(t.Context(), q, [32]byte{}, 4)
+		require.NoError(t, err)
+		require.Equal(t, good.Extensions, chain[0].rec.Extensions)
+		source.Replicas = source.Replicas[:1]
+		_, _, _, err = source.fetchVerifiedRecord(t.Context(), q)
+		require.ErrorContains(t, err, key)
+	}
+}
+
+// The last block before a committee change has one certificate from inside the epoch and one the old committee gave at the round of the change.
+// Only a record with the first is ordinary history. The journal's record is the one offered to the replicas, so that one decides, whichever
+// record the local archive holds first.
+func TestTheServingRuleJudgesTheRecordThatIsSent(t *testing.T) {
+	t.Parallel()
+	d := newDivergenceFixture(t, 3, 2)
+	inside, outside := d.replicas[0], d.sender
+	q, recInside := inside.record(t, inside.indexOf(t, 2))
+	_, recOutside := outside.record(t, outside.indexOf(t, 2))
+	change := outside.entries[outside.indexOf(t, 2)].ResultingUC.GetRootRoundNumber()
+	require.Less(t, inside.entries[inside.indexOf(t, 2)].ResultingUC.GetRootRoundNumber(), change)
+	for name, tc := range map[string]struct {
+		journal     *wiringFixture
+		first, own  *archive.Record
+		wantOffered bool
+	}{
+		"journal inside, archive outside": {journal: inside, first: recOutside, own: recInside, wantOffered: true},
+		"journal outside, archive inside": {journal: outside, first: recInside, own: recOutside},
+	} {
+		t.Run(name, func(t *testing.T) {
+			local, err := archive.Open(t.TempDir())
+			require.NoError(t, err)
+			require.NoError(t, local.Put(q, tc.first))
+			replica, err := archive.Open(t.TempDir())
+			require.NoError(t, err)
+			server, err := NewServer(replica, tc.journal.subject, func(context.Context, archive.Request, *archive.Record) error { return nil }, []peer.ID{"replica"}, DefaultLimits())
+			require.NoError(t, err)
+			host := &sourceHost{route: func(ctx context.Context, _ peer.ID, _ int64) (libnetwork.Stream, error, bool) {
+				client, end := net.Pipe()
+				go func() { defer end.Close(); _ = server.Serve(ctx, end) }()
+				return &pipeStream{c: client}, nil, true
+			}}
+			rule := &BaseServing{Journal: tc.journal.store, Context: tc.journal.context, Ended: func(uint64) bool { return true }, Ordinary: func(_, round uint64) error {
+				if round >= change {
+					return errors.New("outside the epoch")
+				}
+				return nil
+			}}
+			rule.base.Store(&configuredprogress.RestoreAnchor{Hash: q.BlockHash})
+			p := &Publisher{Journal: tc.journal.store, Context: tc.journal.context, JournalLimits: tc.journal.limits, Archive: local, Subject: tc.journal.subject,
+				Host: host, Replicas: []peer.ID{"first"}, Limits: DefaultLimits(), ack: make(map[[32]byte]ackSet), replicaCursor: make([]int, 1), replicaProgress: make([]ReplicaProgress, 1),
+				Serves: func(q archive.Request, rec *archive.Record) bool { return rule.Serves(t.Context(), q, rec) }}
+			require.NoError(t, p.pass(t.Context()))
+			require.NoError(t, p.replicaPass(t.Context(), 0))
+			_, err = replica.GetExact(q, mustDigest(t, q, tc.own))
+			if tc.wantOffered {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, archive.ErrUnavailable)
+			}
+			_, err = replica.GetExact(q, mustDigest(t, q, tc.first))
+			require.ErrorIs(t, err, archive.ErrUnavailable, "the other record is never offered")
+			require.Equal(t, tc.wantOffered, p.acknowledgedHeights(tc.journal)[2])
+			require.True(t, p.acknowledgedHeights(tc.journal)[1] && p.acknowledgedHeights(tc.journal)[3], "the other blocks are not held back")
 		})
 	}
 }

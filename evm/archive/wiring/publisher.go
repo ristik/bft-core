@@ -117,23 +117,28 @@ func (p *Publisher) fromJournal(ctx context.Context, e configuredprogress.Journa
 	if err != nil {
 		return q, nil, err
 	}
+	rec, err = p.withReceipts(ctx, q, rec)
+	return q, rec, err
+}
+
+func (p *Publisher) withReceipts(ctx context.Context, q archive.Request, rec *archive.Record) (*archive.Record, error) {
 	var envelopes [][]byte
+	var err error
 	if p.ReceiptSource != nil {
 		envelopes, err = captureBlockReceipts(ctx, p.ReceiptSource, q.BlockHash)
 	} else {
 		var body gethtypes.Body
 		if rlp.DecodeBytes(rec.Body, &body) != nil || len(body.Transactions) != 0 {
-			return q, nil, archive.ErrUnavailable
+			return nil, archive.ErrUnavailable
 		}
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return q, nil, ctx.Err()
+			return nil, ctx.Err()
 		}
-		return q, nil, fmt.Errorf("%w: capturing certified block receipts: %w", archive.ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: capturing certified block receipts: %w", archive.ErrUnavailable, err)
 	}
-	rec, err = WithReceiptList(rec, envelopes)
-	return q, rec, err
+	return WithReceiptList(rec, envelopes)
 }
 
 // Receipt RPC visibility can lag certification briefly while the execution
@@ -615,6 +620,8 @@ func localRepresentation(store *archive.Store, q archive.Request, e configuredpr
 	return store.GetReceiptComplete(q)
 }
 
+const restoreAdvice = "if this stays, restore this node into fresh paths with `ubft shard-node restore`, keeping the signing authority and its state"
+
 // journalCopy is the local archive's copy of the record this journal gives for the block (expected). Usually it is the only copy. But a catch-up
 // also stores the records it reads from other nodes, and those can carry another valid certificate of the same result, or the score pairs that
 // this journal lacks. Such a record is no contradiction: the journal's own copy is then looked up next to it (ErrUnavailable until the publisher
@@ -625,8 +632,8 @@ func journalCopy(store *archive.Store, binding CertifiedBinding, q archive.Reque
 		return rec, err
 	}
 	fail := func(err error) error {
-		return fmt.Errorf("%w: the archived record of block %d is not a certified record of the block in the execution journal (%v); if this stays, restore this node into fresh paths with `ubft shard-node restore`, keeping the signing authority and its state",
-			ErrBinding, e.Candidate.Number, err)
+		return fmt.Errorf("%w: the archived record of block %d is not a certified record of the block in the execution journal (%v); %s",
+			ErrBinding, e.Candidate.Number, err, restoreAdvice)
 	}
 	if e.Archive != nil {
 		return nil, fail(errors.New("it differs from the selected one"))
@@ -640,7 +647,7 @@ func journalCopy(store *archive.Store, binding CertifiedBinding, q archive.Reque
 			return nil, fail(err)
 		}
 	}
-	if err := equivalentRepresentation(binding, e, q, expected, rec); err != nil {
+	if err := equivalentRepresentation(binding, e.Candidate.Number, e.Candidate.StateRoot, q, expected, rec); err != nil {
 		return nil, fail(err)
 	}
 	digest, err := archive.ManifestDigest(q, expected)
@@ -656,12 +663,16 @@ func (p *Publisher) journalCopy(q archive.Request, e configuredprogress.JournalE
 	if err != nil {
 		return nil, err
 	}
-	got, gotErr := archive.ManifestDigest(q, rec)
-	want, wantErr := archive.ManifestDigest(q, expected)
-	if gotErr != nil || wantErr != nil || got != want {
+	if !sameManifest(q, rec, expected) {
 		return nil, ErrBinding
 	}
 	return rec, nil
+}
+
+func sameManifest(q archive.Request, a, b *archive.Record) bool {
+	x, errX := archive.ManifestDigest(q, a)
+	y, errY := archive.ManifestDigest(q, b)
+	return errX == nil && errY == nil && x == y
 }
 
 // putRepresentation stores the block's representation: a variant object when the journal selected another one (and only that one), the block's own
@@ -785,21 +796,23 @@ func (p *Publisher) replicaPass(ctx context.Context, index int) error {
 		var hash [32]byte
 		copy(hash[:], e.Candidate.Hash)
 		q := archive.Request{Context: p.Subject, BlockHash: hash}
-		rec, err := localRepresentation(p.Archive, q, e)
-		if errors.Is(err, archive.ErrUnavailable) {
-			// Not a replica failure: this node's own record is not built yet and the local publisher will reconstruct it. Recording it
-			// against the replica made every replica look failed at once, which the operator status reads as a frozen frontier.
-			continue
+		var rec *archive.Record
+		_, expected, err := FromJournal(ctx, p.Context, p.Subject, nil, e)
+		if err == nil {
+			rec, err = journalCopy(p.Archive, CertifiedBinding{Context: p.Context, Subject: p.Subject}, q, e, expected)
+			if errors.Is(err, archive.ErrUnavailable) {
+				// Not a replica failure: this node's own record is not built yet and the local publisher will reconstruct it. Recording it
+				// against the replica made every replica look failed at once, which the operator status reads as a frozen frontier.
+				continue
+			}
 		}
+		// the rule depends on the resulting certificate, so it judges the very record that is sent
 		if err == nil && p.Serves != nil && !p.Serves(q, rec) {
 			continue
 		}
 		if err == nil {
-			var expected *archive.Record
-			if _, expected, err = p.fromJournal(ctx, e); err == nil {
-				if rec, err = p.journalCopy(q, e, expected); errors.Is(err, archive.ErrUnavailable) {
-					continue // as above: the local publisher has not stored it yet
-				}
+			if expected, err = p.withReceipts(ctx, q, expected); err == nil && !sameManifest(q, rec, expected) {
+				err = ErrBinding
 			}
 		}
 		if err == nil {

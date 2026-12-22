@@ -167,6 +167,9 @@ func (s *RecoverySource) fetchVerifiedChain(ctx context.Context, q archive.Reque
 		var out []verifiedRecord
 		for _, c := range chain {
 			entry, verifyErr := s.decodeEntry(ctx, c.Request, c.Record)
+			if verifyErr == nil {
+				verifyErr = checkSuppliedScores(c.Record, entry)
+			}
 			if verifyErr != nil {
 				if len(out) == 0 {
 					err = verifyErr
@@ -252,6 +255,9 @@ func (s *RecoverySource) fetchVerifiedRecord(ctx context.Context, q archive.Requ
 			var entry shardnode.JournalFetchEntry
 			entry, err = s.decodeEntry(ctx, q, rec)
 			if err == nil {
+				err = checkSuppliedScores(rec, entry)
+			}
+			if err == nil {
 				return entry, rec, false, nil
 			}
 		}
@@ -265,6 +271,17 @@ func (s *RecoverySource) fetchVerifiedRecord(ctx context.Context, q archive.Requ
 		return shardnode.JournalFetchEntry{}, nil, false, archive.ErrUnavailable
 	}
 	return shardnode.JournalFetchEntry{}, nil, false, fmt.Errorf("all archive copies failed verification or retrieval: %w", errors.Join(failures...))
+}
+
+// checkSuppliedScores refuses a remote record whose score data is not what its certificates commit to (decodeRestorePairs drops such data), so
+// that it is not stored here and the next source is asked. A record without score data is fine.
+func checkSuppliedScores(rec *archive.Record, entry shardnode.JournalFetchEntry) error {
+	for key, kept := range map[string][]byte{archive.OriginalQualityPairKey: entry.AuthorizingTR.QualityPair, archive.ResultingQualityPairKey: entry.ResultingTR.QualityPair} {
+		if len(rec.Extensions[key]) != 0 && len(kept) == 0 {
+			return fmt.Errorf("%w: %s does not match its certificate", ErrBinding, key)
+		}
+	}
+	return nil
 }
 
 func (s *RecoverySource) decodeEntry(ctx context.Context, q archive.Request, rec *archive.Record) (shardnode.JournalFetchEntry, error) {
