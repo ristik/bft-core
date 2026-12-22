@@ -42,6 +42,7 @@ import (
 	poshistory "github.com/unicitynetwork/bft-core/evm/pos/history"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	vradmit "github.com/unicitynetwork/bft-core/evm/registry/admit"
+	b1registry "github.com/unicitynetwork/bft-core/evm/registry/artifact"
 	vrschedule "github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	vrschema "github.com/unicitynetwork/bft-core/evm/registry/schema"
 	vrstate "github.com/unicitynetwork/bft-core/evm/registry/state"
@@ -136,16 +137,81 @@ func (r *checkpointVRRoot) head() (uint64, uint64, *handoffstate.ControlState) {
 }
 
 type checkpointVRProofSource struct {
-	world *evmstatetest.World
-	pins  vrstate.Pins
-	block [32]byte
+	original *evmstatetest.World
+	parent   [32]byte
+	world    *evmstatetest.World
+	pins     vrstate.Pins
+	block    [32]byte
 }
 
 func (p checkpointVRProofSource) ProveCustody(ctx context.Context, stateRoot, blockHash [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+	if p.original != nil && blockHash == p.parent {
+		return vrstate.ProveCustody(ctx, p.original, p.pins, stateRoot, want)
+	}
 	if blockHash != p.block {
 		return storage.CustodyFacts{}, fmt.Errorf("unknown certified EVM block %x", blockHash)
 	}
 	return vrstate.ProveCustody(ctx, p.world, p.pins, stateRoot, want)
+}
+
+// A failed witness must leave the signer silent even while the log is
+// complete. Verify each witness at the real certified root on the signing path.
+type checkpointWitness struct {
+	pins    vrstate.Pins
+	raw     []byte
+	refused atomic.Bool
+}
+
+func (w *checkpointWitness) ProveCustody(_ context.Context, stateRoot, _ [32]byte, want storage.CustodyObligations) (storage.CustodyFacts, error) {
+	facts, err := (vrstate.Authority{Pins: w.pins}).VerifyCustody(w.raw, stateRoot, want)
+	if err != nil {
+		w.refused.Store(true)
+	}
+	return facts, err
+}
+
+func checkCheckpointWitnesses(t *testing.T, voter *checkpointVRRoot, pins vrstate.Pins, old, current *evmstatetest.World, block [32]byte) {
+	t.Helper()
+	cm := voter.cm
+	control, _ := cm.VRStore().CommittedControl()
+	want, err := storage.CustodyObligationsOf(control.Pos)
+	require.NoError(t, err)
+	require.Empty(t, want.Pending)
+	raw, _, err := vrstate.BuildCustodyWitness(t.Context(), current, pins, want)
+	require.NoError(t, err)
+	prior, _, err := vrstate.BuildCustodyWitness(t.Context(), old, pins, want)
+	require.NoError(t, err)
+	authority := vrstate.Authority{Pins: pins}
+	_, err = authority.VerifyCustody(prior, old.Root(), want)
+	require.NoError(t, err)
+	_, err = authority.VerifyCustody(raw, current.Root(), want)
+	require.NoError(t, err)
+	broken := bytes.Clone(raw)
+	broken[len(broken)/2] ^= 1
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{{"missing", nil}, {"damaged", broken}, {"previous block", prior}} {
+		t.Run(tc.name+" registry proof", func(t *testing.T) {
+			w := &checkpointWitness{pins: pins, raw: tc.raw}
+			cm.SetCustodyProver(w)
+			cm.RefreshVRDuties(cm.VRStore())
+			require.EventuallyWithT(t, func(t *assert.CollectT) {
+				require.True(t, w.refused.Load())
+				status := cm.CheckpointVoting()
+				require.False(t, status.Voting)
+				require.False(t, status.Readiness)
+				require.Equal(t, consensus.PrereqDuties, status.Missing)
+				require.Contains(t, status.Detail, "custody: missing")
+			}, 10*time.Second, 20*time.Millisecond)
+			// Start the next case from a working signer. Its refusal must
+			// come from the new witness, never the last read's cooldown.
+			cm.SetCustodyProver(checkpointVRProofSource{pins: pins, world: current, block: block})
+			cm.RefreshVRDuties(cm.VRStore())
+			require.Eventually(t, func() bool { return cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
+			require.False(t, cm.CheckpointVoting().Readiness)
+		})
+	}
 }
 
 func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
@@ -167,9 +233,11 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		PolicyDigest: out.PolicyDigest, MembersDigest: out.MembersDigest, KDigest: out.KDigest, ChangesDigest: out.ChangesDigest})
 	f.Out.State.Status.HolderCount = 1
 	f.Src.OutputCommit, f.Src.CertRootRound = bytes.Clone(f.Out.State.Output.OutputCommit[:]), 5
+	sealCode, err := b1registry.Runtime()
+	require.NoError(t, err)
 	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,
-		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak([]byte("seal code"))}
-	registry, seal := vrhandofffix.OutputContracts(t, pins, f.Out.State, 500)
+		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak(sealCode)}
+	registry, seal := vrhandofffix.OutputContracts(t, pins, f.Out.State, 1)
 	stakeCustody := evmstatetest.Contract{Addr: [20]byte{1}, CodeHash: vrword.Keccak([]byte("StakeCustody"))}
 	registry.Storage[vrschema.VRSlot(vrschema.SlotStandingCustody)] = vrword.AddrWord(stakeCustody.Addr)
 	registry.Storage[vrschema.VRSlot(vrschema.SlotActiveModule)] = vrword.AddrWord(out.SourceModule)
@@ -285,11 +353,10 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		}
 	}
 
-	// Prevent a first successor QC until seat 3 is muted and the old seat 4 host is fenced.
+	// Prevent a first successor QC until seat 3 is stopped and the old seat 4 host is fenced.
 	want := roots[3].id
 	var signed atomic.Uint64
-	var hold, muted atomic.Bool
-	muted.Store(true)
+	var hold atomic.Bool
 	hold.Store(true)
 	var successorTraffic atomic.Bool
 	net.filter = func(from, to peer.ID, msg any) bool {
@@ -304,12 +371,6 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		}
 		if epoch != 2 || hold.Load() {
 			return epoch == 2
-		}
-		// Seat 3 follows the round traffic but contributes no statements
-		// and cannot collect a vote until its link is restored.
-		_, vote := msg.(*abdrc.VoteMsg)
-		if muted.Load() && (from == roots[2].id || vote && to == roots[2].id) {
-			return true
 		}
 		if from == want {
 			signed.Add(1)
@@ -331,6 +392,7 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	}, 90*time.Second, 20*time.Millisecond, "the four incumbents install the real VR switch")
 	old, voter := roots[3], roots[0]
 	old.stop()
+	roots[2].stop() // Absent for the entire successor, including closure and catch-up.
 	bundle, ok, err := voter.rt.StagedBundle(2)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -486,7 +548,7 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		require.True(t, status.Voting, "%+v", status)
 	}, 10*time.Second, 20*time.Millisecond)
 	// The replacement can itself collect the first committing QC. Check the commit
-	// and the third signature there before letting the muted seat participate.
+	// and the third signature there even if the other two have not seen it yet.
 	require.Eventually(t, func() bool {
 		e, h, _ := fresh.head()
 		return e == 2 && h > anchor
@@ -494,19 +556,65 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	require.Contains(t, fresh.cm.VRStore().GetHighQc().Signatures, want.String(), "the replacement supplies the third vote")
 	require.Positive(t, signed.Load())
 
-	// The fixture has one fixed EVM state. The first closure advances the root
-	// log past its custody cursor. The checkpoint voter must then stop signing,
-	// even when the other two seats still need its timeout to learn the QC.
+	// The EVM head still proves the empty prefix. The remaining quorum must
+	// carry the QC forward, including timeouts for the absent leader.
 	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		report := fresh.cm.CheckpointDuties()
+		require.Len(t, report.Duties, 3)
+		require.Equal(t, storage.DutyPending, report.Duties[2].State, "%+v", report)
+		require.Equal(t, &storage.DutyRange{From: 0, To: 0}, report.Duties[2].Pending)
 		status := fresh.cm.CheckpointVoting()
-		require.False(t, status.Voting)
-		require.Equal(t, consensus.PrereqDuties, status.Missing)
-		require.Contains(t, status.Detail, "custody has applied 0 of 1 records")
+		require.True(t, status.Voting, "%+v", status)
+		require.False(t, status.Readiness)
+		require.Equal(t, consensus.PrereqDuties, status.ReadinessMissing)
 	}, 10*time.Second, 20*time.Millisecond)
 	_, first, _ := fresh.head()
-	muted.Store(false)
-	require.Eventually(t, func() bool {
-		e, h, _ := voter.head()
-		return e == 2 && h > first
-	}, 45*time.Second, 20*time.Millisecond, "the full roots resume committing after the muted seat returns")
+	live := []*checkpointVRRoot{roots[0], roots[1], fresh}
+	laterCommit := func(round uint64) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			for _, r := range live {
+				e, h, _ := r.head()
+				if e != 2 || h <= round {
+					return false
+				}
+			}
+			return true
+		}, 45*time.Second, 20*time.Millisecond, "all three commit with the fourth seat absent")
+		require.Contains(t, fresh.cm.VRStore().GetHighQc().Signatures, want.String())
+	}
+	laterCommit(first)
+
+	// Certifying the closure projects the acknowledgement and its boundary.
+	// Import those too, proving the non-empty prefix in between.
+	for pass := 0; pass < 2; pass++ {
+		applied, next, blockHash := certifyImport(t, f, live, seal, registry, stakeCustody, pins, world)
+		require.EventuallyWithT(t, func(t *assert.CollectT) {
+			for _, r := range live {
+				state, block, ok := r.cm.VRStore().CertifiedEVMHead(nil)
+				require.True(t, ok)
+				require.Equal(t, blockHash, block)
+				require.Equal(t, next.Root(), state)
+			}
+			report := fresh.cm.CheckpointDuties()
+			require.Len(t, report.Duties, 3)
+			status := fresh.cm.CheckpointVoting()
+			require.True(t, status.Voting, "%+v", status)
+			if pass == 0 {
+				require.Equal(t, &storage.DutyRange{From: 1, To: 2}, report.Duties[2].Pending, "%+v", report)
+				require.False(t, status.Readiness)
+				return
+			}
+			for _, d := range report.Duties {
+				require.Equal(t, storage.DutyReconstructed, d.State, d.Detail)
+			}
+			require.True(t, status.Readiness, "%+v", status)
+		}, 45*time.Second, 20*time.Millisecond, "quorum certifies registry import %d", pass+1)
+		if pass == 0 {
+			checkCheckpointWitnesses(t, fresh, pins, world, next, blockHash)
+		}
+		seal, world = applied, next
+	}
+	_, certified, _ := fresh.head()
+	laterCommit(certified)
 }
