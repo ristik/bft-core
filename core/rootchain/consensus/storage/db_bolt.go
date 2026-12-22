@@ -380,6 +380,9 @@ func newBoltStorage(file string, retainedSigningID []byte, opts ...BoltOption) (
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
+	if ver&cutCompactionPendingBit != 0 {
+		return db, errors.New("root cut compaction is pending; rerun compact-cuts while stopped")
+	}
 	if !supportedDBVersion(ver &^ rootVersionBits) {
 		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
 	}
@@ -1297,6 +1300,10 @@ func openBoltMainReadOnly(file string, wait time.Duration) (BoltDB, uint64, erro
 	}
 	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
 	version, err := db.getVersion()
+	if err == nil && version&cutCompactionPendingBit != 0 {
+		_ = raw.Close()
+		return BoltDB{}, 0, errors.New("root cut compaction is pending; rerun compact-cuts while stopped")
+	}
 	if err != nil || !supportedDBVersion(version&^rootVersionBits) {
 		_ = raw.Close()
 		return BoltDB{}, 0, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
