@@ -37,6 +37,20 @@ class QualityReferenceTest(unittest.TestCase):
         self.assertEqual(a["return_six"], ())
         self.assertEqual(a["acknowledged_shrink"], ("shrink",))
 
+    def test_narrowed_governed_range_and_exact_return(self):
+        old = tuple(Seat(i) for i in range(7))
+        grown = old + (Seat(7),)
+        for minimum in (8, 9):
+            p = replace(Parameters(), minimum=minimum)
+            self.assertEqual(limits(old, grown, classes_for(old), Mode.ROUTINE, p), ())
+            self.assertEqual(select(old, classes_for(old), (Offer(Seat(7)),), p).seats, grown)
+            self.assertIn("size", limits(old, old[:-1], classes_for(old), Mode.ROUTINE, p))
+        p = replace(Parameters(), maximum=7)
+        self.assertEqual(limits(grown, old, classes_for(grown), Mode.ROUTINE, p), ())
+        self.assertEqual(select(grown, classes_for(grown), (), p, exits=((1, 7),)).seats, old)
+        self.assertIn("size", limits(grown, grown, classes_for(grown), Mode.ROUTINE, p))
+        self.assertIn("size", limits(old, old[:3], classes_for(old), Mode.ROUTINE, p))
+
     def test_gap_and_expiry(self):
         turns = root_observations(1, 4, {3: 2, 4: 3}, n=4)
         self.assertEqual(turns, (Turn(3, 2, False, 3), Turn(4, 3, True)))

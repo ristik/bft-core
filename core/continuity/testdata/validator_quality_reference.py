@@ -283,12 +283,12 @@ def structural(old: tuple[Seat, ...], new: tuple[Seat, ...], m: Mode,
     errors = []
     for c in (old, new):
         w = total(c)
-        if not p.minimum <= len(c) <= p.maximum:
+        if not 4 <= len(c) <= 16:
             errors.append("size")
         if (len({s.identity for s in c}) != len(c) or w > p.weight_limit or
                 any(s.weight <= 0 or s.weight > p.cap * w or s.weight * p.bond_unit > s.principal for s in c)):
             errors.append("weights")
-        if p.minimum <= len(c) <= p.maximum:
+        if 4 <= len(c) <= 16:
             try:
                 if reweight(c, p) != tuple(sorted(c, key=lambda s: s.identity)):
                     errors.append("quantization")
@@ -311,6 +311,13 @@ def structural(old: tuple[Seat, ...], new: tuple[Seat, ...], m: Mode,
     return tuple(errors)
 
 
+def toward_range(old_size: int, new_size: int, p: Parameters) -> bool:
+    """The governed range applies only to the proposed committee."""
+    def distance(size):
+        return max(p.minimum - size, size - p.maximum, 0)
+    return distance(new_size) == 0 or distance(new_size) < distance(old_size)
+
+
 def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
            m: Mode, p: Parameters = Parameters(), *,
            service_departure: int | None = None) -> tuple[str, ...]:
@@ -320,6 +327,8 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
     if min(s.weight for s in old + new) <= 0:
         return ("weights",)
     errors = list(structural(old, new, m, p))
+    if not toward_range(len(old), len(new), p):
+        errors.insert(0, "size")
     errors.extend("return-" + e for e in structural(new, old, m, p))
     o, n, u = shared(old, new)
     d, a = len(o) - len(u), len(n) - len(u)
@@ -380,7 +389,7 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
     exit_ids = {i for _, i in exits}
 
     def admissible(trial, service=None):
-        if not p.minimum <= len(trial) <= p.maximum:
+        if not 4 <= len(trial) <= 16 or not toward_range(len(old), len(trial), p):
             return None
         try:
             candidate = reweight(trial, p)
