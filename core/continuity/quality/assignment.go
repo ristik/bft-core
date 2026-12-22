@@ -70,7 +70,7 @@ func NewAssignment(members []continuity.Member) (*Assignment, error) {
 	a := &Assignment{ids: make([]uint64, len(members)), weights: make([]uint64, len(members))}
 	rows := make(canonicalcbor.Array, len(members))
 	keys := make(map[string]bool, 2*len(members))
-	nodes := [2]map[string]bool{make(map[string]bool, len(members)), make(map[string]bool, len(members))}
+	nodes := make(map[string]bool, 2*len(members))
 	for i, m := range members {
 		id := binary.BigEndian.Uint64(m.ID[24:])
 		if [24]byte(m.ID[:24]) != [24]byte{} || id == 0 || (i > 0 && id <= a.ids[i-1]) {
@@ -79,11 +79,11 @@ func NewAssignment(members []continuity.Member) (*Assignment, error) {
 		if m.Weight == 0 || m.Weight > weightcap.B-a.total {
 			return nil, fmt.Errorf("%w: assignment weight at member %d", ErrBounds, i)
 		}
-		for role, node := range []string{m.RootNodeID, m.EVMNodeID} {
-			if len(node) == 0 || len(node) > 128 || !utf8.ValidString(node) || nodes[role][node] {
+		for _, node := range []string{m.RootNodeID, m.EVMNodeID} {
+			if len(node) == 0 || len(node) > 128 || !utf8.ValidString(node) || nodes[node] {
 				return nil, fmt.Errorf("%w: node binding at member %d", ErrBounds, i)
 			}
-			nodes[role][node] = true
+			nodes[node] = true
 		}
 		for _, key := range [][]byte{m.RootKey, m.EVMKey} {
 			if len(key) != 33 || (key[0] != 2 && key[0] != 3) || keys[string(key)] {

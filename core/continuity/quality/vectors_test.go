@@ -123,7 +123,7 @@ func loadCorpus(t *testing.T) []vector {
 	return outputs.Cases
 }
 
-func fixtureAssignment(t *testing.T, seats []fixtureSeat, bindings []fixtureBinding) *Assignment {
+func fixtureMembers(t *testing.T, seats []fixtureSeat, bindings []fixtureBinding) []continuity.Member {
 	t.Helper()
 	lookup := map[string]fixtureBinding{}
 	for _, b := range bindings {
@@ -139,7 +139,12 @@ func fixtureAssignment(t *testing.T, seats []fixtureSeat, bindings []fixtureBind
 		m.RootNodeID, m.EVMNodeID = b.RootNodeID, b.EVMNodeID
 		m.RootKey, m.EVMKey = unhexFixture(t, b.RootKey), unhexFixture(t, b.EVMKey)
 	}
-	a, err := NewAssignment(members)
+	return members
+}
+
+func fixtureAssignment(t *testing.T, seats []fixtureSeat, bindings []fixtureBinding) *Assignment {
+	t.Helper()
+	a, err := NewAssignment(fixtureMembers(t, seats, bindings))
 	require.NoError(t, err)
 	return a
 }
@@ -259,6 +264,22 @@ func TestSharedQualityVectors(t *testing.T) {
 		require.NoError(t, json.Unmarshal(v.Input, &f))
 		ex := v.Expect
 		t.Run(f.ID, func(t *testing.T) {
+			if f.ID == "codec-cross-role-node" {
+				require.Equal(t, "context", ex.Stage)
+				require.Equal(t, "bounds", ex.Error)
+				members := fixtureMembers(t, f.Old, f.Bindings)
+				_, err := NewAssignment(members)
+				require.ErrorIs(t, err, ErrBounds)
+				rows := make([][]any, len(members))
+				for i, m := range members {
+					rows[i] = []any{m.ID[:], []byte(m.RootNodeID), m.RootKey, []byte(m.EVMNodeID), m.EVMKey, m.Weight}
+				}
+				raw, err := types.Cbor.Marshal(rows)
+				require.NoError(t, err)
+				_, err = DecodeAssignment(raw)
+				require.ErrorIs(t, err, ErrBounds)
+				return
+			}
 			r := replayFixture(t, f)
 			a, b := r.pair.PreviousBytes(), r.pair.CurrentBytes()
 			if f.Authorization.Previous != nil {
