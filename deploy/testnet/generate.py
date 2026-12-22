@@ -1111,7 +1111,7 @@ def main():
                         'keys':'bridge-deployer-secrets','alloc':deployer_alloc}
                 partition_params=','.join([partition_params,*bridge_receipts.partition_params(pins)])
             if governed:
-                partition_params += f',validator_quality_profile={a.quality_profile},validator_quality_bond_unit={vr_genesis.POS_BOND_UNIT}'
+                partition_params += f',validator_coupling=true,validator_quality_profile={a.quality_profile},validator_quality_bond_unit={vr_genesis.POS_BOND_UNIT}'
             cli('shard-conf','generate','--home',home,'--network-id',str(network_id),'--partition-id','8','--partition-type-id','8',
                 '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(shard_t2_ms),'--partition-params',partition_params,
                 *certified_interval_flags, *shard_conf_protocol,
