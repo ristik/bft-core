@@ -452,9 +452,31 @@ func (s *custodySafetyStore) PeekSigningState() (storage.SigningState, error) {
 }
 
 func (s *custodySafetyStore) PeekSigningSummary(audit bool) (storage.SigningState, error) {
-	return s.peekSigningState(func() (storage.SigningState, error) {
-		return s.root.PeekSigningSummary(audit)
-	})
+	if !audit {
+		return s.peekSigningState(func() (storage.SigningState, error) { return s.root.PeekSigningSummary(false) })
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	root, err := s.root.PeekSigningSummary(true)
+	if err != nil {
+		return root, err
+	}
+	epoch, err := s.epoch()
+	if err != nil || epoch != root.Epoch {
+		return storage.SigningState{}, errors.Join(errors.New("root signing epoch changed during admission"), err)
+	}
+	marks, rows, err := s.journal.MarkedDecisions(epoch)
+	if err != nil {
+		if errors.Is(err, signerjournal.ErrCorrupt) {
+			return storage.SigningState{}, fmt.Errorf("%w: %v", storage.ErrCorruptDecision, err)
+		}
+		return storage.SigningState{}, err
+	}
+	root.HighestVotedRound = max(root.HighestVotedRound, marks.Voted)
+	for _, row := range rows {
+		root.Decisions = append(root.Decisions, storage.RecordedDecision{Kind: storage.DecisionKind(row.Kind), Epoch: epoch, Round: marks.Voted, Statement: row.Statement, Message: row.Message})
+	}
+	return root, nil
 }
 
 func (s *custodySafetyStore) peekSigningState(read func() (storage.SigningState, error)) (storage.SigningState, error) {

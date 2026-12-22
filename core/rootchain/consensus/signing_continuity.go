@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"crypto"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -334,7 +335,7 @@ func (x *ConsensusManager) HighestSignedRound() uint64 {
 	return state.HighestVotedRound
 }
 
-// CheckSigningContinuity audits the retained decision framing and reads this root's signing summary at startup, so that a state that cannot be used is never
+// CheckSigningContinuity reads this root's signing summary and both decision keys at the voted mark at startup, so that a state that cannot be used is never
 // resumed on the strength of its own silence. An unreadable store is ErrSigningUnavailable, and a retained state that contradicts itself -- a message
 // that does not decode, a message of another node, a message of another epoch than the one its marks are bound to (the genesis epoch included), a
 // message above its own mark -- is ErrSigningConflict.
@@ -347,10 +348,17 @@ func (x *ConsensusManager) CheckSigningContinuity() error {
 		return err
 	}
 	if state.LastVote == nil {
-		return nil // nothing retained beside the marks: nothing that could contradict itself
+		return x.checkMarkedDecisions(state, 0, 0)
 	}
 	if state.LastVoteKind == storage.TimeoutVoteMsg {
-		return x.checkRetainedTimeout(state)
+		if err := x.checkRetainedTimeout(state); err != nil {
+			return err
+		}
+		var timeout abdrc.TimeoutMsg
+		if err := types.Cbor.Unmarshal(state.LastVote, &timeout); err != nil {
+			return fmt.Errorf("%w: %v", ErrSigningConflict, err)
+		}
+		return x.checkMarkedDecisions(state, storage.DecisionTimeout, timeout.Timeout.Round)
 	}
 	vote := abdrc.VoteMsg{}
 	if err := types.Cbor.Unmarshal(state.LastVote, &vote); err != nil {
@@ -367,6 +375,109 @@ func (x *ConsensusManager) CheckSigningContinuity() error {
 	case vote.VoteInfo.RoundNumber > state.HighestVotedRound:
 		return fmt.Errorf("%w: the retained vote is of epoch %d round %d, above the highest round this root recorded signing there (%d)",
 			ErrSigningConflict, vote.VoteInfo.Epoch, vote.VoteInfo.RoundNumber, state.HighestVotedRound)
+	}
+	return x.checkMarkedDecisions(state, storage.DecisionVote, vote.VoteInfo.RoundNumber)
+}
+
+// checkMarkedDecisions verifies the complete messages and their retained
+// statements. A mark may have advanced without a decision, but the one-write
+// contract requires a row for a kept scheme-2 message (or legacy UTB vote)
+// at the local mark. An older kept message does not imply a missing row.
+func (x *ConsensusManager) checkMarkedDecisions(state storage.SigningState, keptKind storage.DecisionKind, keptRound uint64) error {
+	if len(state.Decisions) == 0 && (keptKind == 0 || keptRound != state.CheckedRound) {
+		return nil
+	}
+	cfg, err := x.signingConfig(state.Epoch)
+	if err != nil {
+		return err
+	}
+	if len(state.Decisions) != 0 && x.safety.verifier == nil {
+		return fmt.Errorf("%w: local signing verifier unavailable", ErrSigningUnavailable)
+	}
+	foundKept := false
+	for i, row := range state.Decisions {
+		for _, prior := range state.Decisions[:i] {
+			if prior.Kind == row.Kind && prior.Epoch == row.Epoch && prior.Round == row.Round &&
+				(!bytes.Equal(prior.Statement, row.Statement) || !bytes.Equal(prior.Message, row.Message)) {
+				return fmt.Errorf("%w: journal and root disagree at decision key %02x%016x%016x", ErrSigningConflict, row.Kind, row.Epoch, row.Round)
+			}
+		}
+		if err := x.checkMarkedDecision(cfg, row); err != nil {
+			return fmt.Errorf("%w: decision key %02x%016x%016x: %v", ErrSigningConflict, row.Kind, row.Epoch, row.Round, err)
+		}
+		if row.Kind == keptKind && row.Round == keptRound {
+			foundKept = true
+			if !bytes.Equal(row.Message, state.LastVote) {
+				return fmt.Errorf("%w: kept message differs from decision key %02x%016x%016x", ErrSigningConflict, row.Kind, row.Epoch, row.Round)
+			}
+		}
+	}
+	if keptKind != 0 && keptRound == state.CheckedRound && !foundKept &&
+		(cfg.Scheme == votesig.SchemeDomainBound || (cfg.UTB && keptKind == storage.DecisionVote)) {
+		return fmt.Errorf("%w: missing decision key %02x%016x%016x for the kept message", ErrSigningConflict, keptKind, state.Epoch, keptRound)
+	}
+	return nil
+}
+
+func (x *ConsensusManager) checkMarkedDecision(cfg votesig.Config, row storage.RecordedDecision) error {
+	switch row.Kind {
+	case storage.DecisionVote:
+		var vote abdrc.VoteMsg
+		if err := types.Cbor.Unmarshal(row.Message, &vote); err != nil {
+			return err
+		}
+		if vote.VoteInfo == nil || vote.VoteInfo.Epoch != row.Epoch || vote.VoteInfo.RoundNumber != row.Round || vote.Envelope != cfg.Envelope() {
+			return errors.New("vote does not match the retained slot or envelope")
+		}
+		message, err := messageStatement(cfg, &vote, x.safety.peerID)
+		if err != nil {
+			return err
+		}
+		statement, err := recordedVoteStatement(cfg, row.Statement)
+		if err != nil {
+			return err
+		}
+		if message.differs(statement) != "" {
+			return errors.New("vote statement differs from retained message")
+		}
+		signed := message.pv
+		if message.legacy {
+			hash, err := vote.VoteInfo.Hash(crypto.SHA256)
+			if err != nil || !bytes.Equal(hash, vote.LedgerCommitInfo.PreviousHash) {
+				return errors.New("legacy vote info does not match the signed seal")
+			}
+			signed = message.seal
+		}
+		if err := x.safety.verifier.VerifyBytes(vote.Signature, signed); err != nil {
+			return err
+		}
+		if !message.legacy && len(message.seal) != 0 {
+			if err := x.safety.verifier.VerifyBytes(vote.SealSignature, message.seal); err != nil {
+				return err
+			}
+		}
+		if vote.UTB != nil {
+			return x.safety.verifier.VerifyBytes(vote.UTB.Signature, vote.UTB.Unsigned)
+		}
+	case storage.DecisionTimeout:
+		var timeout abdrc.TimeoutMsg
+		if err := types.Cbor.Unmarshal(row.Message, &timeout); err != nil {
+			return err
+		}
+		if timeout.Timeout == nil || timeout.Author != x.safety.peerID || timeout.Timeout.Epoch != row.Epoch || timeout.Timeout.Round != row.Round ||
+			cfg.Scheme != votesig.SchemeDomainBound || timeout.Scheme != votesig.SchemeDomainBound {
+			return errors.New("timeout does not match the retained slot, author or signing scheme")
+		}
+		statement, err := timeout.Preimage(cfg)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(statement, row.Statement) {
+			return errors.New("timeout statement differs from retained message")
+		}
+		return x.safety.verifier.VerifyBytes(timeout.Signature, statement)
+	default:
+		return errors.New("unknown decision kind")
 	}
 	return nil
 }

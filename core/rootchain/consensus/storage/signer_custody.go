@@ -58,6 +58,8 @@ type SigningState struct {
 	LastVote     []byte
 	LastVoteKind VoteType
 	Decisions    []RecordedDecision
+	// CheckedRound is the local voted mark whose exact decision rows were read.
+	CheckedRound uint64
 }
 
 // MarkOf is the highest round this root recorded signing in epoch, and whether the retained state can order a certificate of that epoch at all.
@@ -155,15 +157,15 @@ func (db BoltDB) PeekSigningState() (SigningState, error) {
 }
 
 // PeekSigningSummary reads the safety metadata and kept vote without retaining
-// any decision history. When audit is true (at startup), it also checks the
-// framing of every retained decision in the same transaction, without copying.
+// any decision history. When audit is true, it also reads both decision keys
+// at the local voted mark in the same transaction.
 func (db BoltDB) PeekSigningSummary(audit bool) (SigningState, error) {
 	return db.peekSigningState(func(tx *bbolt.Tx, st *SigningState) error {
 		if err := readSigningSummary(tx, st); err != nil {
 			return err
 		}
 		if audit {
-			return scanSigningDecisions(tx, nil)
+			return readMarkedDecisions(tx, st)
 		}
 		return nil
 	})
@@ -252,18 +254,86 @@ func readSigningSummary(tx *bbolt.Tx, st *SigningState) error {
 	return nil
 }
 
-// scanSigningDecisions validates the same key and value framing for startup
-// and transfer. A visitor must copy the transaction-owned slices it retains.
+// readMarkedDecisions reads the vote and timeout at the mark in the same
+// verified transaction as the safety summary. An absent row may be legitimate
+// (a mark advanced without a decision); the caller checks the kept message.
+func readMarkedDecisions(tx *bbolt.Tx, st *SigningState) error {
+	st.CheckedRound = st.HighestVotedRound
+	bucket := tx.Bucket(bucketDecisions)
+	if bucket == nil {
+		return nil
+	}
+	for _, kind := range []DecisionKind{DecisionVote, DecisionTimeout} {
+		key := decisionKey(kind, st.Epoch, st.CheckedRound)
+		if value := bucket.Get(key); value != nil {
+			statement, message, err := checkedDecisionParts(key, value)
+			if err != nil {
+				return err
+			}
+			st.Decisions = append(st.Decisions, RecordedDecision{Kind: kind, Epoch: st.Epoch, Round: st.CheckedRound, Statement: bytes.Clone(statement), Message: bytes.Clone(message)})
+		}
+	}
+	return nil
+}
+
+func checkedDecisionParts(key, value []byte) ([]byte, []byte, error) {
+	if len(key) != 17 || (DecisionKind(key[0]) != DecisionVote && DecisionKind(key[0]) != DecisionTimeout) {
+		return nil, nil, fmt.Errorf("%w: key %x", ErrCorruptDecision, key)
+	}
+	statement, message, err := decisionParts(value)
+	if err != nil || len(statement) == 0 || len(message) == 0 {
+		return nil, nil, fmt.Errorf("%w: key %x", ErrCorruptDecision, key)
+	}
+	return statement, message, nil
+}
+
+// ScrubSigningDecisions checks a bounded batch of immutable retained rows.
+// A nil continuation means the sweep reached the end; the next sweep starts
+// at the beginning, covering inserts behind the previous cursor as well.
+func (db BoltDB) ScrubSigningDecisions(after []byte, limit int) (next []byte, err error) {
+	if limit <= 0 || limit > 1024 {
+		return nil, errors.New("invalid signing scrub batch size")
+	}
+	err = db.signingDB().View(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket(bucketDecisions)
+		if bucket == nil {
+			if db.signing != nil {
+				return fmt.Errorf("%w: missing decisions bucket", ErrCorruptDecision)
+			}
+			return nil
+		}
+		c := bucket.Cursor()
+		key, value := c.First()
+		if after != nil {
+			key, value = c.Seek(after)
+			if bytes.Equal(key, after) {
+				key, value = c.Next()
+			}
+		}
+		for i := 0; key != nil && i < limit; i++ {
+			next = bytes.Clone(key)
+			if _, _, err := checkedDecisionParts(key, value); err != nil {
+				return err
+			}
+			key, value = c.Next()
+		}
+		if key == nil {
+			next = nil
+		}
+		return nil
+	})
+	return next, err
+}
+
+// scanSigningDecisions checks the full retained inventory synchronously for
+// transfer. A visitor must copy the transaction-owned slices it retains.
 func scanSigningDecisions(tx *bbolt.Tx, visit func(k, statement, message []byte)) error {
 	decisions := tx.Bucket(bucketDecisions)
 	if decisions == nil {
 		return nil
 	}
 	return decisions.ForEach(func(k, v []byte) error {
-		if len(k) != 17 {
-			return ErrCorruptDecision
-		}
-		statement, message, err := decisionParts(v)
+		statement, message, err := checkedDecisionParts(k, v)
 		if err != nil {
 			return err
 		}
