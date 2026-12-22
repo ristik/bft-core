@@ -22,7 +22,7 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 	}{
 		{"views", d.Views, d.ViewsCodeHash, "0xd1efb1bda9bb8a295029ed74b2552b5892f7d6fb", "0x7e31fc841f62b3d960ec65e2bbc6e78d7352b745327e6fb7e8a07790b056c1c0", 1},
 		{"qualityFacet0", d.QualityFacet0, d.QualityFacet0CodeHash, "0xff0000000000000000000000000000000000000b", "0xd242ff1fd73f26cd304bd87f8fb2d328e0b766b648ce6af320691f0011ef8b77", 0},
-		{"qualityFacet1", d.QualityFacet1, d.QualityFacet1CodeHash, "0xff0000000000000000000000000000000000000c", "0xf3496b1cf2541add78c0043f3c60d1d95bcfe6e366a82d8fdefea3b6913f86c7", 0},
+		{"qualityFacet1", d.QualityFacet1, d.QualityFacet1CodeHash, "0xff0000000000000000000000000000000000000c", "0xe3eff396913d2e03f3e021ab9293c9c1d10edd8d6912d26af5e7e290d1171b6d", 0},
 		{"qualityFacet2", d.QualityFacet2, d.QualityFacet2CodeHash, "0xff0000000000000000000000000000000000000d", "0xd79d9f13dea6baefd754fda06590d5678fb48828e48988a4e9578e5912787dd9", 0},
 		{"qualityFacet3", d.QualityFacet3, d.QualityFacet3CodeHash, "0xff0000000000000000000000000000000000000e", "0xda2dbe3da3bdf0b19eacb96da2ac5ba98e3a4610ca937ff1e46624c8b7d18740", 0},
 		{"module", d.Module, d.ModuleCodeHash, "0xff00000000000000000000000000000000000007", "0x96a49aba6700eee9fbd8d59d6d3a299caccb6bcca7e80f6f40297c75e41aa4d3", 0},
@@ -30,7 +30,7 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 		{"custody", d.Custody, d.CustodyCodeHash, "0xc399a50da6437b10e26aef8db67eb7f79f8f1d93", "0xac654d6bb52249a4916f5191423ee3cb3f936fa272b880c690f4d5cf1d289d58", 2},
 		{"genesisImpl", d.GenesisImpl, d.GenesisImplCodeHash, "0xcd220ea34a9d650f58317411a2be2733e4f0c46f", "0x375ba2bd3256b43b714680e3d1e6f480252e28c8b2b7f9992eb209dfd722ebc9", 1},
 		{"evidence", d.Evidence, d.EvidenceCodeHash, "0x0436ae1d18f43e988e79066835ada48804614b54", "0xd55f1b1e9f4b381793b31ec9327716c8ce853377d83fa1192cdfe6e500a914e4", 1},
-		{"selection", d.Selection, d.SelectionCodeHash, "0xd4650d6e4ee28e85749877bb7e589973a9c3a14d", "0xc7a1dbb1fb519e7d6d991549caf3657b3a8d6cf2f3a74c71c9569fc215332a8c", 1},
+		{"selection", d.Selection, d.SelectionCodeHash, "0xd4650d6e4ee28e85749877bb7e589973a9c3a14d", "0x782fb8eb6734c93a7266c5bb70fda96b49a1200beb9fa47183a89b3d47eba22f", 1},
 		{"reader", d.Reader, d.ReaderCodeHash, "0x42bf584fd95bf48119f9fd1626efb9ea7ae11dad", "0x2ec56d2e020b3dbac57d054c21301dd4a83951262b121bf1344a716541903bf6", 1},
 		{"election", d.Election, d.ElectionCodeHash, "0x051a08c2e5262403690784a4ff712809d55a53c3", "0xabf9b09975a3c320c729d157281ed94d56e4bb9e226aeca436337fe69e2d3848", 2},
 		{"electionPublication", d.ElectionPublication, d.ElectionPublicationCodeHash, "0x08bdcce3b1c878e9162f118d47e826c782d521a3", "0x32d761b2bc4eba072406ef69815728ab9b022d4e954b39706b56bb45ee63b56f", 1},

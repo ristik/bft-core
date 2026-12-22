@@ -7,7 +7,11 @@ The private feasibility trial keeps the #152 production host at
 host with updated test fixtures and harness bounds in local test revision
 `95d8d8a1aad0e45b5d53a257ad38d58765c15391`. The measured contracts source is
 `6340ae9ba60cd80138f179d1488a7ddd751fbab4`. Its publication and reverse pin
-follow-ups do not change the compiled source.
+follow-ups do not change the compiled source. The subsequent queue-only
+revision `c58596c376250518e2797b60c2e08b3bfe57bb5a`
+counts mandatory removals. Its legacy VR hook runtimes and publication
+fixture still match the three measurements. The private deployment checks
+the queue and selection hashes separately against the real allocation.
 Use the vr_hook_measurement command below on each build twice. Set
 VR_HOOK_MODULE_CODE_HASH to the deployed adapter
 `0x96a49aba6700eee9fbd8d59d6d3a299caccb6bcca7e80f6f40297c75e41aa4d3`
