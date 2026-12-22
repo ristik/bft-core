@@ -14,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
-	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -245,7 +244,7 @@ func applyFixtureEvent(t *testing.T, r *replayed, e fixtureEvent) {
 	r.lastRound, r.ordinary = number(t, e.Round), true
 }
 
-func nativeTR(t *testing.T, f fixtureInput, stat [32]byte) []byte {
+func nativeTR(t *testing.T, f fixtureInput, stat [32]byte, encode func(TechnicalRecord) ([]byte, error)) []byte {
 	t.Helper()
 	var leader string
 	for _, b := range f.Bindings {
@@ -253,13 +252,16 @@ func nativeTR(t *testing.T, f fixtureInput, stat [32]byte) []byte {
 			leader = b.EVMNodeID
 		}
 	}
-	tr := certification.TechnicalRecord{Round: number(t, f.Authorization.AuthorizedRound), Epoch: number(t, f.Authorization.AuthorizedEpoch), Leader: leader, StatHash: stat[:], FeeHash: make([]byte, 32)}
-	raw, err := types.Cbor.Marshal(tr)
+	tr := TechnicalRecord{Round: number(t, f.Authorization.AuthorizedRound), Epoch: number(t, f.Authorization.AuthorizedEpoch), Leader: leader, StatHash: stat}
+	raw, err := encode(tr)
 	require.NoError(t, err)
 	return raw
 }
 
-func TestSharedQualityVectors(t *testing.T) {
+// RunSharedQualityVectors uses the actual certification TR encoder supplied by
+// the external test package, while retaining access to the private replay state.
+func RunSharedQualityVectors(t *testing.T, encodeTR func(TechnicalRecord) ([]byte, error)) {
+	t.Helper()
 	for _, v := range loadCorpus(t) {
 		var f fixtureInput
 		require.NoError(t, json.Unmarshal(v.Input, &f))
@@ -292,7 +294,7 @@ func TestSharedQualityVectors(t *testing.T) {
 			frame := binary.BigEndian.AppendUint16(nil, uint16(len(a)))
 			frame = append(frame, a...)
 			frame = append(frame, b...)
-			tr := nativeTR(t, f, sha256.Sum256(frame[2:]))
+			tr := nativeTR(t, f, sha256.Sum256(frame[2:]), encodeTR)
 			// A witness override must leave the UC and origin commitments intact.
 			trHash := sha256.Sum256(tr)
 			if f.Authorization.TR != nil {

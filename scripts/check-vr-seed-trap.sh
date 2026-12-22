@@ -27,7 +27,7 @@ rm -rf "$d"
 # the harness cleanup (run for EXIT, INT and TERM) sweeps the seed servers by ownership before its unqualified wait
 body=$(awk '/^cleanup\(\) \{/,/^\}/' scripts/reth-paired-devnet.sh)
 sweep=$(printf '%s\n' "$body" | grep -n "owned_pids 'ubft seed serve'" | head -1 | cut -d: -f1)
-wait=$(printf '%s\n' "$body" | grep -n "^  wait " | head -1 | cut -d: -f1)
+wait=$(printf '%s\n' "$body" | grep -n '^[[:space:]]*wait[[:space:]]' | head -1 | cut -d: -f1)
 if [ -n "$sweep" ] && [ -n "$wait" ] && [ "$sweep" -lt "$wait" ]; then echo "ok   the harness cleanup stops the seed servers before it waits"; else echo "FAIL the harness cleanup does not sweep the seed servers before wait ($sweep, $wait)"; fail=1; fi
 traps=$(grep -c "^trap 'exit 1[34][03]' \(INT\|TERM\)" scripts/reth-paired-devnet.sh)
 [ "$traps" = 2 ] && echo "ok   INT and TERM exit through the EXIT trap (cleanup)" || { echo "FAIL INT/TERM traps changed"; fail=1; }
