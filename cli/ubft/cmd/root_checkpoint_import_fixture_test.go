@@ -123,7 +123,7 @@ func newCheckpointImportFixturePrefix(t *testing.T, prefix int) *checkpointImpor
 	out.shardConf = write("evm.json", jsonData(f.ShardConf))
 	out.extraConf = write("extra.json", jsonData(f.ExtraConfs[0]))
 	out.genesisID = fmt.Sprintf("%x", genesisID)
-	out.configID = fmt.Sprintf("%x", f.Protocol().Identity())
+	out.configID = fmt.Sprintf("0x%x", f.Protocol().Identity())
 	// the snapshot is H, a block of a chain: it extends the certificate of the round before it, so its parent round is that round
 	at := f.Snapshot.Block
 	at.Qc = f.CertifyBlock(t, at.Round-1, at.Round-2, at.Timestamp-1, bytes.Repeat([]byte{0x3c}, 32))

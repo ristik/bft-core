@@ -80,6 +80,7 @@ type Output struct {
 	State   vradmit.OutputState
 	Members []assignment.Identity
 	Changes []rootregistry.RegistryChange
+	Quality []byte // exact qualityOutput ABI preimage, bound by the proven output
 }
 
 // RootView and OutputView are the read sides DeriveIntent takes (design section 5.3.6): committed root history, and VR at one certified
@@ -162,7 +163,7 @@ func VerifyServed(o Output) error {
 	}
 	changes := append([]rootregistry.RegistryChange(nil), o.Changes...)
 	sort.Slice(changes, func(a, b int) bool { return changes[a].ID < changes[b].ID })
-	chd, err := vrschema.ChangesDigestOf(changes)
+	chd, err := vradmit.QualityChangesCommit(o.Quality, o.State, changes)
 	if err != nil || chd != out.ChangesDigest {
 		return errors.Join(ErrServed, errors.New("the served changes are not the ones VR bound"), err)
 	}
@@ -191,6 +192,10 @@ func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, erro
 	case s.PendingPair != (vrword.Word{}) || rc.Lifecycle.Pending != 0:
 		return c, fmt.Errorf("%w: an assignment awaits its acknowledgement", ErrIntent)
 	}
+	profile, err := assignment.QualityProfile(rc.Installed)
+	if err != nil || (profile != 0) != (len(o.Quality) != 0) {
+		return c, fmt.Errorf("%w: candidate quality profile", ErrIntent)
+	}
 	j := append([]assignment.Identity(nil), o.Members...)
 	sort.Slice(j, func(a, b int) bool { return bytes.Compare(j[a].StakingID, j[b].StakingID) < 0 })
 	if len(j) == 0 || len(j) > backoff.MaxCommittee {
@@ -206,7 +211,7 @@ func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, erro
 	}
 	changes := append([]rootregistry.RegistryChange(nil), o.Changes...)
 	sort.Slice(changes, func(a, b int) bool { return changes[a].ID < changes[b].ID })
-	chd, err := vrschema.ChangesDigestOf(changes)
+	chd, err := vradmit.QualityChangesCommit(o.Quality, o.State, changes)
 	if err != nil || chd != out.ChangesDigest {
 		return c, errors.Join(ErrIntent, errors.New("the served changes are not the ones VR bound"), err)
 	}
@@ -243,7 +248,7 @@ func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, erro
 		nodeIDs = epochtrust.CheckNodeIDs(root, succ)
 	}
 	if err := errors.Join(assignment.ValidateSuccessorWith(rules, rc.Installed, succ), nodeIDs, epochtrust.ValidateCoupling(root, succ, bindings),
-		assignment.ValidateIdentities(j, root, succ, bindings)); err != nil {
+		assignment.ValidateIdentityProjection(j, root, succ, bindings)); err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
 	assignmentBytes, err := types.Cbor.Marshal(succ)
@@ -272,6 +277,26 @@ func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, erro
 	if d.StandingConsent {
 		c.Version = assignment.StandingCandidateVersion
 		c.Standing = s.Standing
+	}
+	if profile != 0 {
+		c.Quality = bytes.Clone(o.Quality)
+		c.Version = assignment.QualityCandidateVersion
+		if d.StandingConsent {
+			c.Version = assignment.QualityStandingVersion
+		}
+		v := rootregistry.V5Of(c)
+		if err = v.AttachQuality(c.Version, c.Quality); err != nil {
+			return c, errors.Join(ErrIntent, err)
+		}
+		c.Identities, c.Authorization = v.Identities, v.Authorization
+		if !c.MatchesProfile(d.StandingConsent, profile) {
+			return c, fmt.Errorf("%w: candidate quality profile", ErrIntent)
+		}
+		if err := rootregistry.CheckQualityCandidateCommitments(c); err != nil {
+			return c, errors.Join(ErrIntent, err)
+		}
+	} else if err := assignment.CheckQuantized(j); err != nil {
+		return c, errors.Join(ErrIntent, err)
 	}
 	if err := assignment.VerifyLifecycle(rootregistry.V5Of(c), rc.Lifecycle); err != nil {
 		return c, errors.Join(ErrIntent, err)
@@ -398,7 +423,7 @@ func Assemble(i Intent, pops []PoPOffer) (rootregistry.CandidateV6, []byte, [32]
 	if err != nil {
 		return c, nil, none, err
 	}
-	if c.Version == assignment.StandingCandidateVersion {
+	if c.IsStanding() {
 		if len(pops) != 0 {
 			return c, nil, none, ErrAssembly
 		}
@@ -466,11 +491,14 @@ func VerifyAssembly(i Intent, a Assembly) (rootregistry.CandidateV6, error) {
 	if err != nil {
 		return intent, err
 	}
-	c, err := rootregistry.DecodeCandidate(a.Candidate, intent.Version == assignment.StandingCandidateVersion)
+	c, err := rootregistry.DecodeCandidate(a.Candidate, intent.IsStanding())
 	if err != nil {
 		return c, errors.Join(ErrAssembly, err)
 	}
-	if c.Version == assignment.StandingCandidateVersion {
+	if c.Version != intent.Version {
+		return c, ErrAssembly
+	}
+	if c.IsStanding() {
 		if !bytes.Equal(a.Candidate, i.Candidate) {
 			return c, fmt.Errorf("%w: the assembly names a different standing-consent candidate", ErrAssembly)
 		}
