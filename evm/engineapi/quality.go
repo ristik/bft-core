@@ -3,7 +3,9 @@ package engineapi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/epoch/observation"
@@ -17,6 +19,34 @@ type qualityUnavailable struct{ error }
 
 func (e qualityUnavailable) Unwrap() error     { return e.error }
 func (e qualityUnavailable) Unavailable() bool { return true }
+
+// AwaitHeadAdmission keeps an ordinary restart fenced while the certified
+// quality preimage is missing. Each acquisition keeps its own normal bounds;
+// the caller's lifecycle context controls how long startup can wait. A bad
+// head or conflicting quality evidence must still be refused immediately.
+func AwaitHeadAdmission(ctx context.Context, admit func(context.Context) error) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := admit(ctx)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var unavailable qualityUnavailable
+		if !errors.As(err, &unavailable) || !(errors.Is(err, quality.ErrMissing) || errors.Is(err, context.DeadlineExceeded)) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
 
 // qualityTrustBases distinguishes absent historical trust from a certificate
 // that fails under an installed trust base. The normal history follower
@@ -50,6 +80,9 @@ func (a *Adapter) certifiedQuality(ctx context.Context, o rootinput.VerifiedObse
 	raw, err := a.verifier.QualityLookup(ctx, o.Certificate(), tr)
 	if err != nil {
 		return rootinput.VerifiedObservationV2{}, qualityUnavailable{fmt.Errorf("certified quality lookup: %w", err)}
+	}
+	if len(raw) == 0 {
+		return rootinput.VerifiedObservationV2{}, qualityUnavailable{quality.ErrMissing}
 	}
 	// The C verifier checks both record assignments and profiles, including
 	// the previous issuing epoch, and the certified hash.
