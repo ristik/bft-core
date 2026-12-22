@@ -2,9 +2,12 @@
 
 ## Regen13 governed execution
 
-Measured twice on ureth #152 at `57cb3ed5bc7507f2a88f243622c43a59aba92152`.
-All three hook fixtures are byte-identical to contracts #131 at
-`6db70430216ed4611b5c48d0e3c644f9fdeedcf3`.
+The private feasibility trial keeps the #152 production host at
+`57cb3ed5bc7507f2a88f243622c43a59aba92152`. The two measurements use that
+host with updated test fixtures and harness bounds in local test revision
+`95d8d8a1aad0e45b5d53a257ad38d58765c15391`. The measured contracts source is
+`6340ae9ba60cd80138f179d1488a7ddd751fbab4`. Its publication and reverse pin
+follow-ups do not change the compiled source.
 Use the vr_hook_measurement command below on each build twice. Set
 VR_HOOK_MODULE_CODE_HASH to the deployed adapter
 `0x96a49aba6700eee9fbd8d59d6d3a299caccb6bcca7e80f6f40297c75e41aa4d3`
@@ -17,7 +20,7 @@ for both PoS builds. Each pair of outputs matched byte for byte.
 | pos-standing | 101,308,930 | 7,914,761 | 23,630,133 |
 
 For the governed generation, the 10M adapter sits inside the 71M election
-budget. The cold service path requires 56,083,226 before the 25% margin.
+budget. The cold service path requires 56,083,339 before the 25% margin.
 Reserve 16 × 8M plus 150,000 for the cursor, giving 199,150,000 for the hook.
 B1 and record import take the requirement to 225,952,168. Allocate 230M
 system gas with ordinary gas on top.

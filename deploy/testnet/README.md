@@ -354,6 +354,15 @@ bin directory if the system PATH excludes it. The default pairs are 600 rounds a
 UC seconds each. Override both using `--pos-cadence-rounds` and `--pos-cadence-seconds`
 for a compressed private trial.
 
+For the private slot 3 test branch only, add `--private-slot3-bidders` to
+both passes of the first-generation ceremony. It requires the test profile,
+loopback RPC, offset 3000, no public exposure and a fresh
+`/srv/testnet/tn-regen13-dev4-vote-<chain-id>` target. Only the final pass
+creates two ordinary accounts. The larger bid has 400 UCT plus 100 for gas
+and the replacement has 300 plus 100. Their addresses are in the manifest
+under `private_bidders`. Keep the mode-0600 files in `private-bidders/` on
+the generation host. Never include these files in an export or a service.
+
 The release includes `network/governed-genesis.json` with source pins, contract code and
 layout hashes, gas reservations, protocol, clocks and public file digests. The enclosing
 manifest pins its SHA-256. Offline validation repeats deterministic generation with the

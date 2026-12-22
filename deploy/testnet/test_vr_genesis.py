@@ -77,6 +77,54 @@ class ElectionClocks(unittest.TestCase):
                     self.assertFalse(out.exists())
 
 
+class PrivateSlot3Bidders(unittest.TestCase):
+    def test_only_the_private_trial_can_request_bidders(self):
+        import generate
+
+        parser = generate.build_parser(require_all=False)
+        self.assertFalse(parser.parse_args([]).private_slot3_bidders)
+        target = Path('/srv/testnet/tn-regen13-dev4-vote-957618354')
+        args = parser.parse_args(['--vr-pos', '--governed-genesis', '--quality-profile', '1',
+                                  '--first-generation', '--port-offset', '3000', '--chain-id', '957618354',
+                                  '--private-slot3-bidders', '--rpc-bind', '127.0.0.1'])
+        generate.check_slot3_bidders(args, target)
+        for field, value in [('port_offset', 0), ('rpc_bind', '0.0.0.0'), ('public_project_name', True),
+                             ('public_rpc_url', 'https://example.org'), ('quality_profile', 2),
+                             ('first_generation', False), ('utb_rule', None)]:
+            with self.subTest(field=field), patch.object(args, field, value), self.assertRaises(ValueError):
+                generate.check_slot3_bidders(args, target)
+        with self.assertRaises(ValueError):
+            generate.check_slot3_bidders(args, target.with_name('tn-public-regen12'))
+
+    def test_two_ordinary_accounts_no_private_data_in_the_allocation(self):
+        import generate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            alloc = {}
+            keys = iter([dict(address=f'0x{i:040x}', privateKey='dummy-only') for i in (1, 2)])
+            bidders = generate.slot3_bidders(out, alloc, keys.__next__)
+            self.assertNotIn('dummy-only', json.dumps([alloc, bidders]))
+            self.assertEqual(len(alloc), 2)
+            for role, amount in [('larger', 500), ('replacement', 400)]:
+                self.assertEqual(alloc[bidders[role]['address']], {'balance': str(amount * 10**18)})
+                self.assertEqual((out/'private-bidders'/f'{role}.key').stat().st_mode & 0o777, 0o600)
+            self.assertEqual((out/'private-bidders').stat().st_mode & 0o777, 0o700)
+            chain = {'alloc': {k[2:]: {'balance': hex(int(v['balance']))} for k, v in alloc.items()}}
+            generate.check_slot3_alloc(chain, bidders)
+            for field, value in [('balance', '0x1'), ('nonce', '0x1'), ('code', '0x01'), ('storage', {'a': 'b'})]:
+                with patch.dict(next(iter(chain['alloc'].values())), {field: value}), self.assertRaises(ValueError):
+                    generate.check_slot3_alloc(chain, bidders)
+            with self.assertRaises(FileExistsError):
+                generate.slot3_bidders(out, {}, keys.__next__)
+
+    def test_duplicate_bidder_refused(self):
+        import generate
+
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, 'duplicate'):
+            generate.slot3_bidders(Path(tmp), {}, lambda: dict(address='0x' + '99'*20, privateKey='dummy-only'))
+
+
 class CertifiedBlockInterval(unittest.TestCase):
     def test_new_binary_defaults_to_one_second_and_accepts_explicit_values(self):
         flag = '--min-certified-block-interval'

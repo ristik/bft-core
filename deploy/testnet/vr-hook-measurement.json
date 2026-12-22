@@ -35,12 +35,12 @@
       "reservation": 66680782
     }
   ],
-  "elect": 8785359,
+  "elect": 8786109,
   "h": 32,
   "invariant": "vr-v1-single-live-output",
   "moduleCodeHash": "0xec8631d377d52e70914439a8d47b50faa4d000bcd4ac18baea5785e4d16c865c",
   "records": 52295033,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0x3cce752943be0cf31b2f255f0022d9800e902e30f27408d8d7d694c3fbc6c9db",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0xecbc9dadc43c96d08dbec4a73898db7cb84635d5707e3c3555e4d128535ba329 (unicity-pos-contracts 21b4d77495e3cdd911ffa1ebbce44aa58f1ff844 (PR #129, PoA))"
+  "registryCodeHash": "0x3367bac6448ab165bfda45c8d5a2d1cd8197a316978b1f0d02ef2d4798a2862e",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0x374c5444b7ced80cd44f4c1b497c718ad3f4dae73f97fdc0193d9d2648c931b3 (unicity-pos-contracts 6340ae9ba60cd80138f179d1488a7ddd751fbab4 (registry feasibility, PoA))"
 }

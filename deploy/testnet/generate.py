@@ -423,6 +423,44 @@ def participant_alloc(directory, count, new_key=vr_dev_keys.cast_new_key):
         alloc[key['address']] = {'balance': str(PARTICIPANT_GAS_WEI)}
     return alloc
 
+def check_slot3_bidders(a, target):
+    """Test branch only. Never fund these accounts in an ordinary package."""
+    if (a.utb_rule != utb_protocol.GOVERNED_GENESIS or not a.vr_pos or not a.first_generation
+            or a.quality_profile != 1 or a.port_offset != 3000 or a.rpc_bind != '127.0.0.1'
+            or a.public_project_name or a.public_p2p_ip or a.public_rpc_url
+            or target != Path(f'/srv/testnet/tn-regen13-dev4-vote-{a.chain_id}')):
+        raise ValueError('--private-slot3-bidders requires the private slot 3 trial')
+
+
+def slot3_bidders(out, alloc, new_key=vr_dev_keys.cast_new_key):
+    """Two standalone ordinary accounts, without custody or validator roles."""
+    directory = out / 'private-bidders'
+    directory.mkdir(mode=0o700)
+    bidders = {}
+    seen = {address.lower().removeprefix('0x') for address in alloc}
+    for role, units in [('larger', 4), ('replacement', 3)]:
+        key = new_key()
+        address = key['address'].lower()
+        if not re.fullmatch('0x[0-9a-f]{40}', address) or address[2:] in seen:
+            raise ValueError('invalid or duplicate bidder address')
+        seen.add(address[2:])
+        vr_dev_keys.write_exclusive(directory / f'{role}.key', key['privateKey'] + '\n', 0o600)
+        balance = units * vr_genesis.POS_BOND_UNIT + 100 * 10**18
+        alloc[address] = {'balance': str(balance)}
+        bidders[role] = dict(address=address, bond_units=units, balance_wei=str(balance))
+    return bidders
+
+
+def check_slot3_alloc(genesis, bidders):
+    accounts = {k.lower().removeprefix('0x'): v for k, v in genesis['alloc'].items()}
+    for role, item in bidders.items():
+        account = accounts[item['address'][2:]]
+        if (int(str(account['balance']), 0) != int(item['balance_wei'])
+                or int(str(account.get('nonce', 0)), 0) != 0
+                or account.get('code') not in (None, '', '0x') or account.get('storage')):
+            raise ValueError(f'wrong genesis allocation for {role} bidder')
+
+
 def check_authorities_unchanged(boot, final, n):
     """The final compose must define exactly the authority services the generation started (bft-core#1091; astra on #1090: the whole service, image,
     entrypoint, command, environment and mounts alike, not only its arguments): an authority is never recreated, so anything only the final compose
@@ -643,6 +681,7 @@ def build_parser(require_all=True):
     p.add_argument('--prepare-for',type=Path,help='the final generation path whose keys --prepare-only is making. The final --out must resolve to this path')
     p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
+    p.add_argument('--private-slot3-bidders', action='store_true', help='fund two standalone EOAs for the private slot 3 trial only')
     p.add_argument('--quality-profile',type=int,choices=(1,2),help='governed validator quality profile (testnet or production)')
     p.add_argument('--quality-genesis-units',help='governed genesis full stake in whole bond units per validator, comma separated')
     p.add_argument('--vr-pos',action='store_true',help='VR/P85 with the #1215 sixteen-seat profile, four genesis validators and UTB')
@@ -848,6 +887,11 @@ def main():
             p.error(f'--prepare-for: {error}')
         if target == out or target.exists():
             p.error('--prepare-for must be an unused generation path distinct from the pre-pass output')
+    if a.private_slot3_bidders:
+        try:
+            check_slot3_bidders(a, target)
+        except ValueError as error:
+            p.error(str(error))
     if a.checkpoint_voting_generation and not a.keys_dir:
         p.error('--checkpoint-voting-generation needs --keys-dir from the generation\'s pre-pass')
     # the earlier root histories, read before any key exists (an unreadable or keyless prior manifest is refused, never skipped)
@@ -1176,6 +1220,7 @@ def main():
                     raise ValueError('a participant gas payer collides with a funded account')
                 alloc.update(participant_accounts)
                 shutil.copy2(HERE / 'vr_participant.py', out / 'network/vr-participant.py')
+            bidders = slot3_bidders(out, alloc) if a.private_slot3_bidders else {}
             funded=funded_base_genesis(a.chain_id,max_gas,alloc,secrets.token_hex(32))
             write(home/'funded.json',funded)
             if genesis:
@@ -1225,6 +1270,8 @@ def main():
                 '--root-genesis',str(trust),'--shard-conf',str(home/'full-shard-conf.json')],text=True,capture_output=True)
             if verified.returncode!=0 or 'the deployed registry account matches the regeneration' not in verified.stdout:
                 raise RuntimeError('b1genesis --verify: the genesis registry differs from its regeneration\n'+verified.stdout+verified.stderr)
+            if bidders:
+                check_slot3_alloc(json.loads((home/'genesis.json').read_bytes()), bidders)
             print(verified.stdout)
             block=re.search(r'block hash:\s+(?:0x)?([a-fA-F0-9]{64})',identity).group(1)
             shutil.copy2(home/'full-shard-conf.json',out/'network/full-shard-conf.json')
@@ -1352,6 +1399,10 @@ def main():
             manifest['evm_block']['certification'] = {
                 'policy': 'v1', 'minimum_ms': int(certified_interval_flags[1].removesuffix('ms')),
                 'ubft_revision': records['sources']['bft'], 'shard_image': records['images']['node']}
+        if bidders:
+            manifest['private_bidders'] = bidders
+            for role, item in bidders.items():
+                print(f"Verified bidder {role} {item['address']} balance_wei={item['balance_wei']}")
         write(out/'manifest.json',manifest)
         print(json.dumps(manifest,indent=2))
         print(f"Certified genesis start {start_time} ({time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(start_time))})")
