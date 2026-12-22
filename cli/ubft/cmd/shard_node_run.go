@@ -1410,7 +1410,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					}
 					return journalStore.QualityPair(key)
 				}
-				raw, err := fetcher.Fetch(ctx, key, peer.Network().Peers(), verify)
+				raw, err := fetcher.Fetch(ctx, key, peer.QualityPairPeers(activePeers.Peers()), verify)
 				if err != nil {
 					return nil, err
 				}
