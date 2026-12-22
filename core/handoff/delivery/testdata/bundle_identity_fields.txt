@@ -256,6 +256,7 @@ Bundle.Snapshot.Leader.Lag hashed
 Bundle.Snapshot.Leader.Members hashed
 Bundle.Snapshot.Leader.Records[].Round hashed
 Bundle.Snapshot.Leader.Records[].Voters hashed
+Bundle.Snapshot.Leader.Service hashed
 Bundle.Snapshot.Leader.Start hashed
 Bundle.Snapshot.Qc.Envelope hashed
 Bundle.Snapshot.Qc.LedgerCommitInfo.Epoch hashed
@@ -298,6 +299,7 @@ Bundle.Snapshot.ShardInfo[].IRTR.FeeHash hashed
 Bundle.Snapshot.ShardInfo[].IRTR.Leader hashed
 Bundle.Snapshot.ShardInfo[].IRTR.Round hashed
 Bundle.Snapshot.ShardInfo[].IRTR.StatHash hashed
+Bundle.Snapshot.ShardInfo[].LastQualityPair hashed
 Bundle.Snapshot.ShardInfo[].Partition hashed
 Bundle.Snapshot.ShardInfo[].PrevEpochFees hashed
 Bundle.Snapshot.ShardInfo[].PrevEpochStat hashed
@@ -311,6 +313,7 @@ Bundle.Snapshot.ShardInfo[].Stat.MaxBlockSize hashed
 Bundle.Snapshot.ShardInfo[].Stat.MaxFee hashed
 Bundle.Snapshot.ShardInfo[].Stat.MaxStateSize hashed
 Bundle.Snapshot.ShardInfo[].Stat.StateSize hashed
+Bundle.Snapshot.ShardInfo[].Stat.Summary hashed
 Bundle.Snapshot.ShardInfo[].T2Timeout hashed
 Bundle.Snapshot.ShardInfo[].TR.Epoch hashed
 Bundle.Snapshot.ShardInfo[].TR.FeeHash hashed
