@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
 	libnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -132,6 +134,20 @@ func (s *QualityPairServer) Handler(stream libnetwork.Stream) {
 	if _, err = stream.Write(frameMsg(data)); err != nil {
 		_ = stream.Reset()
 	}
+}
+
+// QualityPairPeers includes disconnected configured sources. Creating a
+// stream to one of these sources dials it within the fetcher's per-peer
+// deadline. Refresh configured addresses before every attempt, including
+// startup before the ordinary bootstrap connection pass.
+func (p *Peer) QualityPairPeers(members []peer.ID) []peer.ID {
+	ids := append(slices.Clone(p.Network().Peers()), members...)
+	for _, bp := range bootstrapPeers(p.conf.BootstrapPeers, p.ID()) {
+		p.host.Peerstore().AddAddrs(bp.ID, bp.Addrs, peerstore.PermanentAddrTTL)
+		ids = append(ids, bp.ID)
+	}
+	slices.Sort(ids)
+	return slices.Compact(slices.DeleteFunc(ids, func(id peer.ID) bool { return id == p.ID() }))
 }
 
 type qualityStreamOpener interface {
