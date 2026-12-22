@@ -2,10 +2,12 @@ package vrclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/rpc"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
@@ -49,6 +51,20 @@ type QualityAssessmentStatus struct {
 	AgeProgress      uint64       `json:"ageProgress"`
 	AgeUCSeconds     uint64       `json:"ageUCSeconds"`
 }
+
+// QualityOfferStatus is the governed identity's actual eligibility state.
+// The two thresholds are uint256 and must both be satisfied.
+type QualityOfferStatus struct {
+	ID               uint64 `json:"id"`
+	Generation       uint64 `json:"generation"`
+	Eligible         bool   `json:"eligible"`
+	ExitPending      bool   `json:"exitPending"`
+	Removals         uint64 `json:"removals"`
+	EligibleProgress string `json:"eligibleProgress"`
+	EligibleTime     string `json:"eligibleTime"`
+	DeferNext        bool   `json:"deferNext"`
+}
+
 type QualityOverview struct {
 	Profile          uint64                   `json:"profile"`
 	Operational      bool                     `json:"operational"`
@@ -70,6 +86,60 @@ type QualityOverview struct {
 	DueProgress      string                   `json:"dueProgress"`
 	DueTime          string                   `json:"dueTime"`
 	LastAssessment   *QualityAssessmentStatus `json:"lastAssessment"`
+	IdentityOffer    *QualityOfferStatus      `json:"identityOffer,omitempty"`
+}
+
+// QualityProfile discovers the configured quality policy at the pinned block.
+// The legacy deployment has no qualityPolicy selector and returns an empty
+// execution revert. Transport failures and malformed responses remain errors.
+func (c *Client) QualityProfile(ctx context.Context) (uint8, error) {
+	raw, err := c.qualityWords(ctx, "qualityPolicy()", 37*32)
+	if err != nil {
+		var re rpc.Error
+		var de rpc.DataError
+		if errors.As(err, &re) && re.ErrorCode() == 3 &&
+			(!errors.As(err, &de) || de.ErrorData() == nil || de.ErrorData() == "0x") {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if len(raw) != 37*32 {
+		return 0, fmt.Errorf("qualityPolicy: invalid length")
+	}
+	r := qualityWordReader{raw: raw}
+	profile := r.uint(3, 8)
+	if r.err != nil || profile > 2 {
+		return 0, fmt.Errorf("qualityPolicy: invalid profile")
+	}
+	return uint8(profile), nil
+}
+
+// QualityOffer reads the governed registry's eligibility, which uses both
+// certified progress and time rather than the old election's parkedUntil.
+func (c *Client) QualityOffer(ctx context.Context, id uint64) (*QualityOfferStatus, error) {
+	selector := vrword.Keccak([]byte("qualityOffer(uint64)"))
+	raw, err := c.CallRaw(ctx, c.Registry, append(selector[:4:4], vrword.Encode(vrword.U64(id))...))
+	if err != nil {
+		return nil, fmt.Errorf("qualityOffer: %w", err)
+	}
+	if len(raw) != 17*32 {
+		return nil, fmt.Errorf("qualityOffer: invalid length")
+	}
+	r := qualityWordReader{raw: raw}
+	known := r.boolean(0)
+	if r.err != nil {
+		return nil, r.err
+	}
+	if !known {
+		return nil, nil
+	}
+	o := &QualityOfferStatus{ID: r.uint(1, 64), Generation: r.uint(2, 64), Eligible: r.boolean(9),
+		ExitPending: r.boolean(10), Removals: r.uint(13, 64), EligibleProgress: r.decimal(14),
+		EligibleTime: r.decimal(15), DeferNext: r.boolean(16)}
+	if r.err != nil || o.ID != id {
+		return nil, fmt.Errorf("qualityOffer: invalid identity or fields")
+	}
+	return o, nil
 }
 
 // QualityOverview reads the bounded governed status views at the same

@@ -52,6 +52,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/profile"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/pos/witness"
 	vrschedule "github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/monitoring"
@@ -632,11 +633,18 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	// startup. A trust base outside its fixed profile cannot serve it: say so and run
 	// without, so replacement shard validators stay unready rather than the root failing.
 	frontierServing := false
+	frontierMode := weightvalidation.ModeUnit
+	if q3rt != nil {
+		frontierMode, err = q3rt.Mode(trustBase.GetEpoch())
+		if err != nil {
+			return fmt.Errorf("frontier validation mode of epoch %d: %w", trustBase.GetEpoch(), err)
+		}
+	}
 	if checkpointFollower && flags.SignerCustody {
 		log.Info("checkpoint follower with signer custody: it signs only through the checkpoint-voting gate", "entryId", hex.EncodeToString(checkpointEntry[:]))
 	} else if checkpointFollower {
 		log.Info("signing disabled for checkpoint follower", "entryId", hex.EncodeToString(checkpointEntry[:]))
-	} else if profileErr := consensus.ValidateFrontierProfile(trustBase); profileErr != nil {
+	} else if profileErr := consensus.ValidateFrontierProfileMode(trustBase, frontierMode); profileErr != nil {
 		log.Warn("root frontier service disabled: the trust base is outside the bootstrap-freshness profile", "error", profileErr)
 	} else if signerErr := consensus.ValidateFrontierSigner(trustBase, nodeID.String(), signer); signerErr != nil {
 		// A root that joined at a successor epoch is not in the first trust base the service is pinned to.
@@ -644,6 +652,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	} else {
 		frontierServing = true
 		samplerCfg := consensus.DefaultFrontierSamplerConfig(trustBase)
+		samplerCfg.Mode = frontierMode
 		// the QCs the sampler accepts as covering evidence are of this epoch's wire form (a UTB deployment's first epoch is already scheme 2)
 		if samplerCfg.Signing, err = trustBaseStore.SigningConfig(trustBase.GetEpoch()); err != nil {
 			return fmt.Errorf("frontier sampler signing configuration of epoch %d: %w", trustBase.GetEpoch(), err)

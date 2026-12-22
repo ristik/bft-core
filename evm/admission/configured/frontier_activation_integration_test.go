@@ -1,11 +1,15 @@
 package configuredadmission
 
 import (
+	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"math/big"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,16 +22,29 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	constest "github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils/rootstorage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	rctest "github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
+	trustactivation "github.com/unicitynetwork/bft-core/core/trustbase/activation"
+	trusthistorystore "github.com/unicitynetwork/bft-core/core/trustbase/history"
+	utbstore "github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
@@ -40,18 +57,23 @@ import (
 // activationOpener dials the root hosts by their consensus node IDs (the test's libp2p hosts have their own
 // identities) and can hold every exchange until released, which makes "no receipt yet" deterministic.
 type activationOpener struct {
-	from  host.Host
-	hosts map[peer.ID]peer.ID
-	mu    sync.Mutex
-	hold  chan struct{}
-	calls atomic.Int32
+	from    host.Host
+	hosts   map[peer.ID]peer.ID
+	mu      sync.Mutex
+	hold    chan struct{}
+	blocked map[peer.ID]bool
+	calls   atomic.Int32
 }
 
 func (o *activationOpener) CreateStream(ctx context.Context, to peer.ID, id string) (libnetwork.Stream, error) {
 	o.calls.Add(1)
 	o.mu.Lock()
 	hold := o.hold
+	blocked := o.blocked[to]
 	o.mu.Unlock()
+	if blocked {
+		return nil, errors.New("root temporarily unreachable")
+	}
 	if hold != nil {
 		select {
 		case <-hold:
@@ -77,11 +99,81 @@ func (activationGate) Hold(context.Context, string) (func(), error) { return fun
 // side starts through the production journal admission, and readiness follows the receipt, its absence after a
 // restart, and ordinary supersession.
 func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
-	shardNodes, shardInfos := rctest.CreateTestNodes(t, 1)
-	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 0x00ff0001, PartitionTypeID: 999,
-		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Validators: shardInfos, EpochStart: 1}
+	testFreshnessActivation(t, false)
+}
 
-	pdr.PartitionParams = map[string]string{registrygenesis.ChainIDParam: "1337"}
+func TestGovernedFreshnessActivationEndToEnd(t *testing.T) {
+	testFreshnessActivation(t, true)
+}
+
+func testFreshnessActivation(t *testing.T, governed bool) {
+	t.Helper()
+	count, shardCount := 4, 1
+	if governed {
+		count, shardCount = 5, 5
+	}
+	roots, rootInfos := rctest.CreateTestNodes(t, count)
+	shardNodes, shardInfos := rctest.CreateTestNodes(t, shardCount)
+	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 0x00ff0001, PartitionTypeID: 999,
+		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Validators: shardInfos, EpochStart: 1,
+		PartitionParams: map[string]string{registrygenesis.ChainIDParam: "1337"}}
+	var ids []assignment.Identity
+	if governed {
+		// Exact unequal principals and capped weights from the real
+		// private regen13 generation, with fresh test-only keys.
+		var principals []*big.Int
+		for _, units := range []int64{20000, 20000, 20000, 10001, 9999} {
+			principals = append(principals, big.NewInt(units))
+		}
+		raw, votes, err := assignment.QualityGenesisVotes(principals, big.NewInt(1))
+		require.NoError(t, err)
+		require.Equal(t, []uint64{9999, 9999, 9999, 5000, 4999}, votes)
+		for i, root := range rootInfos {
+			evm := shardInfos[i]
+			root.Stake, evm.Stake = votes[i], votes[i]
+			id := make([]byte, 32)
+			id[31] = byte(i + 1)
+			ids = append(ids, assignment.Identity{StakingID: id, Generation: 1, RootNodeID: root.NodeID,
+				RootKey: root.SigKey, EVMNodeID: evm.NodeID, EVMKey: evm.SigKey, Weight: votes[i], RawWeight: raw[i],
+				Principal: principals[i], OperatorPayee: bytes.Repeat([]byte{byte(i + 1)}, 20), ExposureDigest: bytes.Repeat([]byte{byte(i + 1)}, 32)})
+		}
+		slices.SortFunc(pdr.Validators, func(a, b *types.NodeInfo) int { return strings.Compare(a.NodeID, b.NodeID) })
+		pin, err := assignment.EncodeQualityGenesisPrincipals(0, ids)
+		require.NoError(t, err)
+		pdr.PartitionTypeID = epochtrust.EVMPartitionTypeID
+		pdr.PartitionParams[epochtrust.CouplingParam] = "true"
+		pdr.PartitionParams[assignment.QualityProfileParam] = "1"
+		pdr.PartitionParams[assignment.QualityGenesisBondUnitParam] = "1"
+		pdr.PartitionParams[assignment.QualityGenesisPrincipalsParam] = pin
+		require.NoError(t, assignment.ValidateQualityGenesisWeights(pdr, ids))
+	}
+	trust, err := quorumweight.NewTrustBase(pdr.NetworkID, rootInfos, types.WithEpochStart(1))
+	require.NoError(t, err)
+	for _, root := range roots {
+		require.NoError(t, trust.Sign(root.PeerConf.ID.String(), root.Signer))
+	}
+	var protocolConfig q3format.ProtocolConfig
+	mode := weightvalidation.ModeUnit
+	if governed {
+		protocolConfig, err = q3format.ConfigOf(trust, q3format.Q3ConfigGovernedGenesis)
+		require.NoError(t, err)
+		rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: trust, Protocol: protocolConfig})
+		require.NoError(t, err)
+		mode, err = rt.Mode(1)
+		require.NoError(t, err)
+		require.Equal(t, weightvalidation.ModeWeighted, mode)
+		require.ErrorIs(t, consensus.ValidateFrontierProfile(trust), consensus.ErrFrontierProfile)
+		require.NoError(t, consensus.ValidateFrontierProfileMode(trust, mode))
+		bad := *trust
+		bad.RootNodes = slices.Clone(trust.RootNodes)
+		first := trust.RootNodes[0]
+		bad.RootNodes[0] = &types.NodeInfo{NodeID: first.NodeID, SigKey: first.SigKey, Stake: first.Stake + 1}
+		_, err = q3active.New(q3active.Config{DB: memorydb.New(), Genesis: &bad, Protocol: protocolConfig})
+		require.Error(t, err, "a different weight cannot authenticate under the pinned signed genesis")
+		bad.QuorumThreshold = trust.QuorumThreshold - 1
+		require.ErrorIs(t, consensus.ValidateFrontierProfileMode(&bad, mode), consensus.ErrFrontierProfile)
+	}
+
 	artifact, prepareErr := registrygenesis.PinnedArtifact()
 	require.NoError(t, prepareErr)
 	pins := registrygenesis.Pins{RootEpoch: 1, RegistryCodeHash: artifact.CodeHash, SystemAddress: registrygenesis.SystemAddress, RegistryAddress: registryproof.RegistryAddress}
@@ -104,7 +196,7 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 	require.NoError(t, prepareErr)
 	pdr = full
 	origin := prepared.Origin()
-	cms, trust := activationManagers(t, pdr)
+	cms := activationManagers(t, pdr, roots, trust, protocolConfig, mode, ids)
 	ctx, cancel := context.WithCancel(context.Background())
 	var running atomic.Int32
 	for _, cm := range cms {
@@ -153,7 +245,12 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 		DeliverDurable:    func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) error { return nil },
 	}
 	start := func(runCtx context.Context) (*Freshness, shardnode.CertificateAdmission) {
-		f := &Freshness{Opener: opener, TrustBase: trust}
+		f := &Freshness{Opener: opener, TrustBase: trust, Mode: mode}
+		if governed {
+			history, err := q3format.NewHistoryWithProtocol(trust, protocolConfig)
+			require.NoError(t, err)
+			f.Signing = history.Signing
+		}
 		a, startErr := (JournalFactory{Store: store, Origin: origin, Limits: limits, Freshness: f}).Start(runCtx, id, activationGate{}, callbacks)
 		require.NoError(t, startErr)
 		return f, a
@@ -161,7 +258,33 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 
 	// 1. Starting the admission is all it takes: the receipt is acquired from the roots, with no operator input.
 	runCtx, stopRun := context.WithCancel(context.Background())
+	if governed {
+		bad := *trust
+		bad.QuorumThreshold--
+		badFresh := &Freshness{Opener: opener, TrustBase: &bad, Mode: mode}
+		badCtx, stopBad := context.WithCancel(t.Context())
+		badAdmission, err := (JournalFactory{Store: store, Origin: origin, Limits: limits, Freshness: badFresh}).Start(badCtx, id, activationGate{}, callbacks)
+		require.NoError(t, err)
+		require.ErrorIs(t, badFresh.Require(), ErrFreshnessUnavailable)
+		stopBad()
+		require.NoError(t, badAdmission.Close())
+	}
+	if governed {
+		// One heavy and two light peers are three authors, but their
+		// signed weight (19998) is less than the required 26665.
+		require.EqualValues(t, 26665, trust.QuorumThreshold)
+		opener.mu.Lock()
+		opener.blocked = map[peer.ID]bool{roots[0].PeerConf.ID: true, roots[1].PeerConf.ID: true}
+		opener.mu.Unlock()
+	}
 	freshness, admission := start(runCtx)
+	if governed {
+		require.Eventually(t, func() bool { return opener.calls.Load() >= 5 }, 5*time.Second, 20*time.Millisecond)
+		require.Never(t, func() bool { return freshness.Require() == nil }, 700*time.Millisecond, 20*time.Millisecond)
+		opener.mu.Lock()
+		opener.blocked = nil
+		opener.mu.Unlock()
+	}
 	require.Eventually(t, func() bool { return freshness.Require() == nil }, 20*time.Second, 20*time.Millisecond, "the receipt must be acquired automatically")
 	status, ok := freshness.Status()
 	require.True(t, ok)
@@ -187,9 +310,21 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 	stateRoot, blockHash := [32]byte{1}, [32]byte{2}
 	ir := &types.InputRecord{Version: 1, RoundNumber: 1, Hash: stateRoot[:], BlockHash: blockHash[:],
 		SummaryValue: []byte{2, 3, 4}, Timestamp: si.LastCR.UC.UnicitySeal.Timestamp}
-	request := rctest.CreateBlockCertificationRequest(t, ir, pdr.PartitionID, shardNodes[0])
-	require.NoError(t, cms[0].RequestCertification(context.Background(), consensus.IRChangeRequest{RootEpoch: cms[0].InstalledRootEpoch(),
-		Partition: pdr.PartitionID, Shard: pdr.ShardID, Reason: consensus.Quorum, Requests: []*certification.BlockCertificationRequest{request}}))
+	var requests []*certification.BlockCertificationRequest
+	members := 1
+	if governed {
+		members = 3
+		ir.RoundNumber = si.LastCR.Technical.Round
+		ir.Epoch = si.LastCR.Technical.Epoch
+		ir.PreviousHash = si.LastCR.UC.InputRecord.Hash
+	}
+	for _, node := range shardNodes[:members] {
+		requests = append(requests, rctest.CreateBlockCertificationRequest(t, ir, pdr.PartitionID, node))
+	}
+	for _, cm := range cms {
+		require.NoError(t, cm.RequestCertification(context.Background(), consensus.IRChangeRequest{RootEpoch: cm.InstalledRootEpoch(),
+			Partition: pdr.PartitionID, Shard: pdr.ShardID, Reason: consensus.Quorum, Requests: requests}))
+	}
 	var pair *certification.CertificationResponse
 	require.Eventually(t, func() bool {
 		shard, err := cms[0].ShardInfo(pdr.PartitionID, pdr.ShardID)
@@ -209,32 +344,75 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 	require.NoError(t, restarted.Require(), "ordinary progress needs no bootstrap receipt")
 }
 
-func activationManagers(t *testing.T, pdr *types.PartitionDescriptionRecord) ([]*consensus.ConsensusManager, *types.RootTrustBaseV1) {
+func activationManagers(t *testing.T, pdr *types.PartitionDescriptionRecord, roots []*rctest.TestNode, trust *types.RootTrustBaseV1,
+	protocolConfig q3format.ProtocolConfig, mode weightvalidation.Mode, ids []assignment.Identity) []*consensus.ConsensusManager {
 	t.Helper()
-	roots, nodes := rctest.CreateTestNodes(t, 4)
-	trust, err := types.NewTrustBase(pdr.NetworkID, nodes)
-	require.NoError(t, err)
 	signers := map[string]abcrypto.Signer{}
 	for _, root := range roots {
-		name := root.PeerConf.ID.String()
-		signers[name] = root.Signer
-		require.NoError(t, trust.Sign(name, root.Signer))
+		signers[root.PeerConf.ID.String()] = root.Signer
 	}
 	mesh := constest.NewRootMockNetwork(t)
 	params := consensus.NewConsensusParams()
-	params.BlockRate, params.LocalTimeout = 90*time.Millisecond, time.Second
+	params.BlockRate, params.LocalTimeout = 90*time.Millisecond, 4*time.Second
 	obs := testobs.Default(t)
 	var managers []*consensus.ConsensusManager
 	for _, root := range roots {
 		ts, err := tbstore.NewTrustBaseStore(memorydb.New(), obs.Logger())
 		require.NoError(t, err)
 		require.NoError(t, ts.Store(trust))
-		db, orch := rootstorage.CreateStorage(t, pdr, signers, obs.Logger())
+		sampler := consensus.DefaultFrontierSamplerConfig(trust)
+		sampler.Mode = mode
+		var db storage.BoltDB
+		var orch *partitions.Orchestration
+		var rt *q3active.Runtime
+		var opts []consensus.Option
+		if mode == weightvalidation.ModeWeighted {
+			params.NetworkProfileVersion = storage.ProfileHandoff
+			dir := t.TempDir()
+			db, err = storage.NewBoltStorage(filepath.Join(dir, "root.db"), storage.WithNoSync())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			orch, err = partitions.NewOrchestration(pdr.NetworkID, filepath.Join(dir, "orchestration.db"), obs.Logger(), partitions.WithNoSync())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = orch.Close() })
+			orch.EnableHandoffProfile()
+			orch.EnableGovernedGenesis()
+			require.NoError(t, orch.InitGenesisShardConfigs(pdr))
+			require.NoError(t, orch.SetGenesisIdentities(pdr.PartitionID, pdr.ShardID, ids))
+			rt, err = q3active.New(q3active.Config{DB: memorydb.New(), Genesis: trust, Protocol: protocolConfig})
+			require.NoError(t, err)
+			require.NoError(t, ts.BindSigningAuthority(rt))
+			sampler.Signing, err = rt.Signing(1)
+			require.NoError(t, err)
+			require.EqualValues(t, votesig.SchemeDomainBound, sampler.Signing.Scheme)
+			history, err := trusthistorystore.Open(t.Context(), memorydb.New(), trust, sha256.Sum256([]byte("governed-frontier")), trustactivation.Verifier{})
+			require.NoError(t, err)
+			entry, err := utb.BuildUnsigned(nil, utb.FromProjection(trust))
+			require.NoError(t, err)
+			id, err := entry.EntryID()
+			require.NoError(t, err)
+			store, err := utbstore.Open(memorydb.New(), entry, id)
+			require.NoError(t, err)
+			opts = append(opts, consensus.WithRecoveryProfile2(history), consensus.WithUTBStore(store), consensus.WithQ3(rt))
+		} else {
+			params.LocalTimeout = time.Second
+			db, orch = rootstorage.CreateStorage(t, pdr, signers, obs.Logger())
+		}
+		opts = append(opts, consensus.WithConsensusParams(*params), consensus.WithFrontierSampler(sampler), consensus.WithFrontierSigning())
 		id := root.PeerConf.ID
-		cm, err := consensus.NewConsensusManager(id, ts, orch, mesh.Connect(id), root.Signer, db, obs, storage.GenesisPins{},
-			consensus.WithConsensusParams(*params), consensus.WithFrontierSampler(consensus.DefaultFrontierSamplerConfig(trust)), consensus.WithFrontierSigning())
+		cm, err := consensus.NewConsensusManager(id, ts, orch, mesh.Connect(id), root.Signer, db, obs, storage.GenesisPins{}, opts...)
 		require.NoError(t, err)
+		if rt != nil {
+			require.NoError(t, rt.Attach(q3active.Participants{Root: cm, Safety: cm.SafetyModule(), Shard: rt.Trust(nil), Authority: rt.Trust(nil)}))
+			require.NoError(t, rt.Recover(t.Context()))
+			history, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: cm, Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
+				return orch.ShardConfigByEpoch(p, s, 0)
+			}, GenesisIdentities: orch.AcknowledgedIdentities, HashAlg: crypto.SHA256, Network: uint64(pdr.NetworkID), Version: 1})
+			require.NoError(t, err)
+			cm.SetSuccessorRequestHistory(history)
+			require.NoError(t, cm.SelectRequestHistory(history))
+		}
 		managers = append(managers, cm)
 	}
-	return managers, trust
+	return managers
 }
