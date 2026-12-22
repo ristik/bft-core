@@ -355,7 +355,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		return out, nil, fmt.Errorf("%w: a zero fee collector burns the fees", ErrVRGenesis)
 	}
 	in.fees.FeeCollector = strings.ToLower(collector.Hex())
-	policy, err := storage.ContinuityPolicy(in.conf)
+	policy, err := storage.RegistryContinuityParams(in.conf)
 	if err != nil {
 		return out, nil, errors.Join(ErrVRGenesis, err)
 	}
@@ -1149,7 +1149,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if in.KnownRootEpoch != v.tb.Epoch || v.profile.Network != uint16(v.tb.NetworkID) || uint64(v.full.NetworkID) != uint64(v.tb.NetworkID) {
 		return fail("the root epoch or network differs between the plan, the trust base, the profile and the shard configuration")
 	}
-	policy, err := storage.ContinuityPolicy(v.full)
+	policy, err := storage.RegistryContinuityParams(v.full)
 	if err != nil || policy.MaxM != in.Continuity.MaxM || policy.MaxDistNum != in.Continuity.DistNum || policy.MaxDistDen != in.Continuity.DistDen {
 		return fail("VR's continuity budget is not the EVM PDR's")
 	}
