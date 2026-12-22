@@ -8,6 +8,9 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 	"go.etcd.io/bbolt"
+
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 )
 
 // DecisionKind separates the signing decisions a node makes in one round: a vote and a timeout are different statements,
@@ -24,6 +27,10 @@ var (
 
 	// ErrDecisionConflict is returned when a different statement is already recorded for the same (epoch, round, kind).
 	ErrDecisionConflict = errors.New("conflicting signing decision already recorded")
+	// ErrDecisionEpoch refuses a new row outside the installed signing epoch.
+	ErrDecisionEpoch = errors.New("decision outside the installed signing epoch")
+	// ErrBelowMark refuses a new vote at or below the voted round or a new timeout below it.
+	ErrBelowMark = errors.New("decision round conflicts with the highest voted round")
 	// ErrEmptyDecision is returned for a decision recorded without its statement or without its signed message.
 	ErrEmptyDecision = errors.New("decision needs a statement and a signed message")
 	// ErrCorruptDecision is returned for a stored decision that cannot be split into statement and message.
@@ -140,6 +147,39 @@ func (db BoltDB) RecordSignedDecision(kind DecisionKind, epoch, round uint64, st
 // succeeded. A decision already recorded with the same statement keeps its first message, which is then the last vote; a different
 // statement is ErrDecisionConflict and writes nothing. It returns the recorded message, as RecordSignedDecision does.
 func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64) (recorded []byte, err error) {
+	return db.recordDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound, false)
+}
+
+// MirrorJournalDecision copies only a fenced, recorded journal decision. A missing
+// local row may lag its mark after a crash. The signing epoch must still match.
+func (db BoltDB) MirrorJournalDecision(j *signerjournal.Journal, kind DecisionKind, epoch, round, qcRound, votedRound uint64) error {
+	statement, message, err := j.SignedDecision(signerjournal.DecisionKind(kind), epoch, round)
+	if err != nil {
+		return err
+	}
+	_, err = db.recordDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound, true)
+	return err
+}
+
+func checkDecisionEpoch(safety *bbolt.Bucket, epoch uint64) error {
+	installed := rctypes.GenesisRootEpoch
+	if raw := safety.Get(keyEpochAnchor); raw != nil {
+		var a rctypes.EpochAnchor
+		if err := types.Cbor.Unmarshal(raw, &a); err != nil {
+			return fmt.Errorf("%w: decoding signing anchor: %w", ErrCorruptSigningState, err)
+		}
+		if err := a.IsValid(); err != nil {
+			return fmt.Errorf("%w: invalid signing anchor: %w", ErrCorruptSigningState, err)
+		}
+		installed = a.Epoch
+	}
+	if epoch != installed {
+		return fmt.Errorf("%w: got %d, installed %d", ErrDecisionEpoch, epoch, installed)
+	}
+	return nil
+}
+
+func (db BoltDB) recordDecisionWithRounds(kind DecisionKind, epoch, round uint64, statement, message []byte, qcRound, votedRound uint64, mirror bool) (recorded []byte, err error) {
 	if len(statement) == 0 || len(message) == 0 {
 		return nil, ErrEmptyDecision
 	}
@@ -158,7 +198,8 @@ func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round 
 		}
 		key := decisionKey(kind, epoch, round)
 		recorded = message
-		if v := b.Get(key); v != nil {
+		v := b.Get(key)
+		if v != nil {
 			prior, priorMessage, err := splitDecisionValue(v)
 			if err != nil {
 				return err
@@ -167,8 +208,6 @@ func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round 
 				return fmt.Errorf("%w: kind %d epoch %d round %d", ErrDecisionConflict, kind, epoch, round)
 			}
 			recorded = priorMessage
-		} else if err := b.Put(key, decisionValue(statement, message)); err != nil {
-			return err
 		}
 		safety := tx.Bucket(bucketSafety)
 		if safety == nil {
@@ -181,6 +220,18 @@ func (db BoltDB) RecordSignedDecisionWithRounds(kind DecisionKind, epoch, round 
 		hVR, err := readUint64(safety, keyHighestVoted)
 		if err != nil {
 			return err
+		}
+		if v == nil {
+			if err := checkDecisionEpoch(safety, epoch); err != nil {
+				return err
+			}
+			// A timeout may follow a vote in the same round. A new vote must advance the mark.
+			if !mirror && (round < hVR || (kind == DecisionVote && round == hVR)) {
+				return fmt.Errorf("%w: kind %d epoch %d round %d, voted %d", ErrBelowMark, kind, epoch, round, hVR)
+			}
+			if err := b.Put(key, decisionValue(statement, message)); err != nil {
+				return err
+			}
 		}
 		if err := writeUint64(safety, keyHighestQc, max(qcRound, hQC)); err != nil {
 			return err

@@ -246,7 +246,7 @@ func TestRecoveryRefusesOlderCertifiedHeadWithTargetPresent(t *testing.T) {
 	db := root.blockStore().GetDB()
 	blocks, err := db.LoadBlocks()
 	require.NoError(t, err)
-	voteRound := root.safety.storage.GetHighestVotedRound()
+	voteRound := mustRound(t, root.safety.storage.GetHighestVotedRound)
 	vote, err := db.ReadLastVote()
 	require.NoError(t, err)
 
@@ -258,7 +258,7 @@ func TestRecoveryRefusesOlderCertifiedHeadWithTargetPresent(t *testing.T) {
 	storedVote, err := db.ReadLastVote()
 	require.NoError(t, err)
 	require.Equal(t, vote, storedVote)
-	require.Equal(t, voteRound, root.safety.storage.GetHighestVotedRound())
+	require.Equal(t, voteRound, mustRound(t, root.safety.storage.GetHighestVotedRound))
 }
 
 func TestRecoveryFallbackRetargetPreservesRequestDeadline(t *testing.T) {
@@ -390,12 +390,12 @@ func TestRecoveryRefusesDifferentCertifiedIdentityAtLocalCommit(t *testing.T) {
 	db := root.blockStore().GetDB()
 	stored, err := db.LoadBlocks()
 	require.NoError(t, err)
-	voteRound := root.safety.storage.GetHighestVotedRound()
+	voteRound := mustRound(t, root.safety.storage.GetHighestVotedRound)
 	require.ErrorContains(t, root.onStateResponse(ctx, other), "committed identity differs")
 	after, err := db.LoadBlocks()
 	require.NoError(t, err)
 	require.Equal(t, stored, after)
-	require.Equal(t, voteRound, root.safety.storage.GetHighestVotedRound())
+	require.Equal(t, voteRound, mustRound(t, root.safety.storage.GetHighestVotedRound))
 }
 
 func TestRecoveryFallbackStagesCertifiedTargetOverVerifiedAnchor(t *testing.T) {
@@ -525,7 +525,7 @@ func TestRecoveryRefusesHeadAheadOfTargetWithoutWriting(t *testing.T) {
 	vote, err := db.ReadLastVote()
 	require.NoError(t, err)
 	require.NotNil(t, vote, "the requester already cast an anchor vote")
-	voteRound := root.safety.storage.GetHighestVotedRound()
+	voteRound := mustRound(t, root.safety.storage.GetHighestVotedRound)
 
 	require.ErrorContains(t, root.onStateResponse(ctx, state), "state message not suitable for recovery")
 	require.True(t, root.recovery.InRecovery())
@@ -536,5 +536,5 @@ func TestRecoveryRefusesHeadAheadOfTargetWithoutWriting(t *testing.T) {
 	storedVote, err := db.ReadLastVote()
 	require.NoError(t, err)
 	require.Equal(t, vote, storedVote)
-	require.Equal(t, voteRound, root.safety.storage.GetHighestVotedRound())
+	require.Equal(t, voteRound, mustRound(t, root.safety.storage.GetHighestVotedRound))
 }

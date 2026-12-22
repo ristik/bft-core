@@ -70,14 +70,14 @@ func TestTheActivationGateRefusesBeforeAnythingIsSignedOrRecorded(t *testing.T) 
 	g := &scriptedGate{}
 	g.refuse(1, errNotAdmitted)
 	m, db := gated(t, r, g, r.scheme2())
-	before := db.GetHighestVotedRound()
+	before := mustRound(t, db.GetHighestVotedRound)
 
 	_, err := m.MakeVote(r.committingBlock(5), hash32(1), nil, nil)
 	require.ErrorIs(t, err, errNotAdmitted)
 	d, derr := db.Decision(storage.DecisionVote, 1, 5)
 	require.NoError(t, derr)
 	require.Nil(t, d, "no decision is recorded for an epoch that is not admitted")
-	require.Equal(t, before, db.GetHighestVotedRound())
+	require.Equal(t, before, mustRound(t, db.GetHighestVotedRound))
 
 	// the same module signs once the epoch is admitted: the refusal left no state behind
 	g.refuse(1, nil)
@@ -122,8 +122,7 @@ func TestAGatedModuleWithoutSigningHistoryNeverFallsBackToSchemeOne(t *testing.T
 func TestTheActivationGateCoversTimeoutsAndTheirRebroadcast(t *testing.T) {
 	c := newPairedCommittee(t)
 	g := &scriptedGate{}
-	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "rc.db"), storage.WithNoSync())
-	require.NoError(t, err)
+	db := c.newTimeoutStore(t, filepath.Join(t.TempDir(), "rc.db"))
 	t.Cleanup(func() { _ = db.Close() })
 	m, err := NewSafetyModule(types.NetworkID(c.cfg.Network), "1", c.signers["1"], db, WithDomainBoundSigning(c.store, nil), WithActivationGate(g))
 	require.NoError(t, err)

@@ -513,9 +513,13 @@ func TestEligibilityComesFromTheInstalledRosterOnly(t *testing.T) {
 // unreadableStore is a signing store that can read nothing.
 type unreadableStore struct{}
 
-func (unreadableStore) GetHighestVotedRound() uint64           { return 0 }
-func (unreadableStore) SetHighestVotedRound(uint64) error      { return nil }
-func (unreadableStore) GetHighestQcRound() uint64              { return 0 }
+func (unreadableStore) GetHighestVotedRound() (uint64, error) {
+	return 0, errors.New("the store is not readable")
+}
+func (unreadableStore) SetHighestVotedRound(uint64) error { return nil }
+func (unreadableStore) GetHighestQcRound() (uint64, error) {
+	return 0, errors.New("the store is not readable")
+}
 func (unreadableStore) SetHighestQcRound(uint64, uint64) error { return nil }
 func (unreadableStore) PeekSigningState() (storage.SigningState, error) {
 	return storage.SigningState{}, errors.New("the store is not readable")

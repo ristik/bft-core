@@ -2003,7 +2003,7 @@ func Test_ConsensusManager_recoveryTipMustBeTheProposedBlock(t *testing.T) {
 		stored, err := cm.blockStore().Block(4)
 		require.NoError(t, err)
 		require.Equal(t, []byte(stored.RootHash), []byte(votes[0].Message.(*abdrc.VoteMsg).VoteInfo.CurrentRootHash))
-		require.EqualValues(t, honest.Round, cm.safety.storage.GetHighestVotedRound())
+		require.EqualValues(t, honest.Round, mustRound(t, cm.safety.storage.GetHighestVotedRound))
 	})
 
 	t.Run("absent tip: executes the proposal and votes", func(t *testing.T) {
@@ -2022,21 +2022,21 @@ func Test_ConsensusManager_recoveryTipMustBeTheProposedBlock(t *testing.T) {
 		require.ErrorContains(t, err, "already in store")
 		require.Empty(t, votes, "no vote for the proposal with the state of the forged block")
 		require.Nil(t, cm.pacemaker.GetVoted())
-		require.EqualValues(t, 3, cm.safety.storage.GetHighestVotedRound())
+		require.EqualValues(t, 3, mustRound(t, cm.safety.storage.GetHighestVotedRound))
 	})
 
 	t.Run("forged author only: abstains", func(t *testing.T) {
 		cm, err, votes, _ := recoverWith(t, 3, true, func(_ *abdrc.StateMsg, tip *drctypes.BlockData) { tip.Author = "forged-author" })
 		require.ErrorContains(t, err, "already in store")
 		require.Empty(t, votes)
-		require.EqualValues(t, 3, cm.safety.storage.GetHighestVotedRound())
+		require.EqualValues(t, 3, mustRound(t, cm.safety.storage.GetHighestVotedRound))
 	})
 
 	t.Run("already voted in the round: no second vote", func(t *testing.T) {
 		cm, err, votes, _ := recoverWith(t, 4, true, nothing)
 		require.ErrorContains(t, err, "already voted for round 4")
 		require.Empty(t, votes)
-		require.EqualValues(t, 4, cm.safety.storage.GetHighestVotedRound())
+		require.EqualValues(t, 4, mustRound(t, cm.safety.storage.GetHighestVotedRound))
 	})
 
 	t.Run("safety rule rejects the vote (no TC for the round which does not extend the QC)", func(t *testing.T) {
@@ -2044,7 +2044,7 @@ func Test_ConsensusManager_recoveryTipMustBeTheProposedBlock(t *testing.T) {
 		require.ErrorContains(t, err, "not safe to vote")
 		require.Empty(t, votes)
 		require.Nil(t, cm.pacemaker.GetVoted())
-		require.EqualValues(t, 3, cm.safety.storage.GetHighestVotedRound())
+		require.EqualValues(t, 3, mustRound(t, cm.safety.storage.GetHighestVotedRound))
 	})
 }
 
@@ -2055,7 +2055,7 @@ type votedRoundStorage struct {
 	round uint64
 }
 
-func (s *votedRoundStorage) GetHighestVotedRound() uint64 { return s.round }
+func (s *votedRoundStorage) GetHighestVotedRound() (uint64, error) { return s.round, nil }
 
 func (s *votedRoundStorage) SetHighestVotedRound(round uint64) error {
 	s.round = max(s.round, round)
