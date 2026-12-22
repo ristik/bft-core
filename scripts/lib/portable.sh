@@ -1,6 +1,9 @@
 # Portable helpers of the lane scripts (Mac and a Linux CI runner). Definitions only: sourcing this file starts nothing and reads nothing.
 # The caller sets REPO_ROOT. AGRE_ROOT is the lane's explicit root (builds/, briefs/devnet-runs, .devnet-lock live under it): the caller's value, else the parent of the checkout.
 
+# Both the UTB lane and standalone H3 seed restore read the generated protocol pin.
+utb_protocol_pin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["derived"]["protocolConfigId"])' "${UTB_DIR:-test-nodes/utb}/utb-manifest.json"; }
+
 lane_agre_root() { echo "${AGRE_ROOT:-$(cd "$REPO_ROOT/.." && pwd)}"; }
 
 # The devnet-lock script: the workspace copy where there is one (the Mac's briefs/devnet-lock.sh, whose lock directory is the same convention), else the repository's.
