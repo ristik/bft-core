@@ -82,9 +82,15 @@ func (x *ConsensusManager) VRTrustBase() *types.RootTrustBaseV1     { return x.t
 func (x *ConsensusManager) VRTrustStore() *trustbase.TrustBaseStore { return x.trustBaseStore }
 func (x *ConsensusManager) VRProtocol() Q3Authority                 { return x.q3 }
 
-// RefreshVRDuties rechecks incomplete duties after the observer durably advances or records a verified publication.
+// RefreshVRDuties rechecks incomplete duties after the observer durably advances or records a verified publication. The observer reads the
+// same execution client as the custody proof, so a head whose proof failed because the client did not have its block is proven again now
+// rather than after the cooldown, and so is one whose proof is still running and fails.
 func (x *ConsensusManager) RefreshVRDuties(store *storage.BlockStore) {
 	if x.duties != nil && store == x.blockStore() {
+		x.dutiesMu.Lock()
+		x.custodyFailedHead = custodyProofPosition{}
+		x.custodyRefreshes++
+		x.dutiesMu.Unlock()
 		x.duties.request(true)
 	}
 }
