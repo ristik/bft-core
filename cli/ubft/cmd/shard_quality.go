@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -10,8 +11,12 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -30,6 +35,7 @@ type shardQualityHistory struct {
 	runtime           *q3active.Runtime
 	mu                sync.Mutex
 	assignments       map[uint64]quality.RecordContext
+	issuance          map[uint64]qualityIssuance
 }
 
 func qualityAssignment(ids []assignment.Identity) (*quality.Assignment, error) {
@@ -82,7 +88,7 @@ func newShardQualityHistory(conf *types.PartitionDescriptionRecord, tb *types.Ro
 		!bytes.Equal(pin[64:88], make([]byte, 24)) || binary.BigEndian.Uint64(pin[88:96]) != 96 || !bytes.Equal(pin[96:120], make([]byte, 24)) || binary.BigEndian.Uint64(pin[120:128]) != uint64(a.Size()) {
 		return nil, quality.ErrMismatch
 	}
-	return &shardQualityHistory{profile: profile, genesis: conf, genesisRoot: tb.GetEpoch(), genesisAssignment: a, genesisIDs: ids, runtime: rt, assignments: make(map[uint64]quality.RecordContext)}, nil
+	return &shardQualityHistory{profile: profile, genesis: conf, genesisRoot: tb.GetEpoch(), genesisAssignment: a, genesisIDs: ids, runtime: rt, assignments: make(map[uint64]quality.RecordContext), issuance: make(map[uint64]qualityIssuance)}, nil
 }
 
 func (h *shardQualityHistory) recordContext(summary quality.Summary) (quality.RecordContext, error) {
@@ -137,9 +143,147 @@ func (h *shardQualityHistory) recordContext(summary quality.Summary) (quality.Re
 	return c, nil
 }
 
+// qualityIssuance anchors one epoch's previous record and reset to the
+// authenticated closing checkpoint and the new epoch genesis commitment.
+type qualityIssuance struct {
+	previous, reset []byte
+	resetTR         []byte
+}
+
+func (h *shardQualityHistory) epochIssuance(ctx context.Context, c quality.RecordContext) (qualityIssuance, error) {
+	h.mu.Lock()
+	cached, ok := h.issuance[c.RootEpoch]
+	h.mu.Unlock()
+	if ok {
+		return cached, nil
+	}
+	state, err := quality.NewState(c.Profile, c.RootEpoch, c.Assignment)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	initial := state.Summary(c.ShardEpoch, 0)
+	var issuance qualityIssuance
+	if c.RootEpoch == h.genesisRoot {
+		issuance.previous, err = (quality.Record{Summary: initial}).Encode()
+		if err != nil {
+			return issuance, err
+		}
+		issuance.reset = issuance.previous
+	} else {
+		issuance, err = h.rotationIssuance(ctx, c, initial)
+		if err != nil {
+			return qualityIssuance{}, err
+		}
+	}
+	h.mu.Lock()
+	h.issuance[c.RootEpoch] = issuance
+	h.mu.Unlock()
+	return issuance, nil
+}
+
+func (h *shardQualityHistory) rotationIssuance(ctx context.Context, c quality.RecordContext, initial quality.Summary) (qualityIssuance, error) {
+	history := h.runtime.History()
+	entry, err := history.ForEpoch(c.RootEpoch)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	prior, err := history.ForEpoch(c.RootEpoch - 1)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	_, anchor, ok := entry.Handoff()
+	if !ok || len(anchor.SuccessorTRHash) != 32 {
+		return qualityIssuance{}, quality.ErrMissing
+	}
+	bundle, ok, err := h.runtime.StagedBundleAt(ctx, c.RootEpoch)
+	if err != nil || !ok {
+		return qualityIssuance{}, fmt.Errorf("%w: closing checkpoint for epoch %d: %v", quality.ErrMissing, c.RootEpoch, err)
+	}
+	envelope, err := q3format.DecodeEnvelope(bundle.Envelope)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	if len(envelope.Links) == 0 {
+		return qualityIssuance{}, quality.ErrMissing
+	}
+	var proof handoff.OldCommitProof
+	if err := types.Cbor.Unmarshal(envelope.Links[len(envelope.Links)-1].Proof, &proof); err != nil {
+		return qualityIssuance{}, err
+	}
+	cfg, err := history.Signing(prior.Epoch())
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	verified, _, err := handoff.VerifyActivationProof(proof, prior.Projection(), cfg)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	if verified.RecordID != entry.ActivationCommitID() {
+		return qualityIssuance{}, quality.ErrMismatch
+	}
+	conf := h.genesis
+	if raw := prior.AssignmentPreimage(); len(raw) != 0 {
+		candidate, err := assignment.DecodeCommittedCandidate(raw)
+		if err != nil {
+			return qualityIssuance{}, err
+		}
+		conf = new(types.PartitionDescriptionRecord)
+		if err := types.Cbor.Unmarshal(candidate.Assignment, conf); err != nil {
+			return qualityIssuance{}, err
+		}
+		installed := prior
+		for installed.RootOnly() {
+			installed, err = history.ForEpoch(installed.Epoch() - 1)
+			if err != nil {
+				return qualityIssuance{}, err
+			}
+		}
+		conf, err = epochtrust.Activate(conf, installed.Start())
+		if err != nil {
+			return qualityIssuance{}, err
+		}
+	}
+	confHash, err := conf.Hash(crypto.SHA256)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	closing, err := handoffdelivery.VerifySnapshot(proof, verified, bundle.Snapshot, conf.PartitionID, conf.ShardID, confHash)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	current, err := types.Cbor.Marshal(closing.Stat)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	last, err := quality.DecodeRecord(current)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	previous, err := quality.DecodeRecord(closing.PrevEpochStat)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	if last.Summary.RootEpoch != prior.Epoch() || last.Summary.ShardEpoch != conf.Epoch {
+		return qualityIssuance{}, quality.ErrMismatch
+	}
+	encoded, err := quality.EncodePair(previous, last)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	old, err := quality.DecodePair(encoded)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	reset, err := old.ResetSummary(initial)
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	return qualityIssuance{previous: reset.PreviousBytes(), reset: reset.CurrentBytes(), resetTR: bytes.Clone(anchor.SuccessorTRHash)}, nil
+}
+
 // verify is invoked only after ordinary UC authentication. A historical
 // record uses the assignment of its own issuing epoch, not the live roster.
-func (h *shardQualityHistory) verify(_ context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, raw []byte) error {
+func (h *shardQualityHistory) verify(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, raw []byte) error {
 	if uc == nil || uc.UnicitySeal == nil || uc.UnicityTreeCertificate == nil || uc.UnicitySeal.NetworkID != h.genesis.NetworkID || uc.GetPartitionID() != h.genesis.PartitionID || !uc.GetShardID().Equal(h.genesis.ShardID) {
 		return quality.ErrMismatch
 	}
@@ -156,8 +300,19 @@ func (h *shardQualityHistory) verify(_ context.Context, uc *types.UnicityCertifi
 	if err != nil {
 		return err
 	}
+	issuance, err := h.epochIssuance(ctx, c)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(issuance.previous, p.PreviousBytes()) {
+		return quality.ErrMismatch
+	}
 	genesis := current.RootEpoch == h.genesisRoot && current.ShardEpoch == h.genesis.Epoch && uc.GetRoundNumber() == 0
-	if current.ObservationRound == 0 && current.ShardEpoch > previous.ShardEpoch && p.Current().Counters != [7]uint64{} {
+	if current.ObservationRound == 0 {
+		if !bytes.Equal(issuance.reset, p.CurrentBytes()) || (len(issuance.resetTR) != 0 && !bytes.Equal(issuance.resetTR, uc.TRHash)) || (len(issuance.resetTR) == 0 && !genesis) {
+			return quality.ErrMismatch
+		}
+	} else if genesis || bytes.Equal(issuance.resetTR, uc.TRHash) {
 		return quality.ErrMismatch
 	}
 	return p.ValidateContext(quality.PairContext{Current: c, Previous: prev, SealRound: uc.GetRootRoundNumber(), Genesis: genesis})

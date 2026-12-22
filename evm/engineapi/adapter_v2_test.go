@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
@@ -175,7 +176,7 @@ func TestDeriveV2PropagatesMissingBoundaryTransition(t *testing.T) {
 	require.ErrorIs(t, err, observation.ErrV2Context, "a mismatched verified parent requires its own installed transition")
 }
 
-func bootstrapAdapterFixture(t *testing.T) (*VerifierContext, shardnode.RoundParams, rootinput.ResultV2) {
+func bootstrapAdapterFixture(t *testing.T, pair ...[]byte) (*VerifierContext, shardnode.RoundParams, rootinput.ResultV2) {
 	t.Helper()
 	c := certifiedchain.New(t, 3, 0)
 	var doc map[string]json.RawMessage
@@ -199,6 +200,12 @@ func bootstrapAdapterFixture(t *testing.T) (*VerifierContext, shardnode.RoundPar
 	require.NoError(t, err)
 	tr := certifiedchain.Technical(0)
 	tr.Round = 1
+	if len(pair) != 0 {
+		decoded, err := quality.DecodePair(pair[0])
+		require.NoError(t, err)
+		stat := decoded.StatHash()
+		tr.StatHash, tr.QualityPair = stat[:], bytes.Clone(pair[0])
+	}
 	uc := c.Certify(c.Signer, &types.InputRecord{Version: 1}, tr, 4)
 	uc.UnicitySeal.NetworkID = 3
 	uc.UnicitySeal.Signatures = nil
@@ -319,6 +326,47 @@ func TestAdapterV2BootstrapBuildSendsCanonicalInput(t *testing.T) {
 	status, err = a.Commit(context.Background(), block.Hash)
 	require.NoError(t, err)
 	require.Equal(t, shardnode.StatusValid, status)
+}
+
+func TestQualityProofBuildAndSealedAvailability(t *testing.T) {
+	summary := quality.Summary{Profile: quality.TestProfile, RootEpoch: 1, ShardEpoch: 0, Rows: make([]quality.Row, 4)}
+	for i := range summary.Rows {
+		summary.Rows[i] = quality.Row{Lower: quality.Fraction{Den: 1}, Upper: quality.Fraction{Num: 1, Den: 1}}
+	}
+	record := quality.Record{Summary: summary}
+	pair, err := quality.EncodePair(record, record)
+	require.NoError(t, err)
+	verifier, params, _ := bootstrapAdapterFixture(t, pair)
+	verifier.QualityVerifier = func(_ context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, raw []byte) error {
+		_, err := certification.CheckQualityPair(uc, tr, raw)
+		return err
+	}
+	available := false
+	verifier.QualityLookup = func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) ([]byte, error) {
+		if !available {
+			return nil, quality.ErrMissing
+		}
+		return bytes.Clone(pair), nil
+	}
+	a := NewAdapter(Config{Verifier: verifier}, nil)
+	ctx := context.Background()
+	_, err = a.PrepareBuild(ctx, params)
+	require.ErrorIs(t, err, shardnode.ErrBuildUnavailable)
+	available = true
+	derived, err := a.deriveV2(ctx, params, params.AuthorizingCertificate, params.AuthorizingTechnicalRecord)
+	require.NoError(t, err)
+	derived.Observation, err = a.verifiedQuality(ctx, derived.Observation)
+	require.NoError(t, err)
+	require.Equal(t, pair, []byte(sealBuildInput(derived).QualityPair))
+	require.NoError(t, a.verifySealedQuality(ctx, derived.Observation, pair))
+	wrong := bytes.Clone(pair)
+	wrong[len(wrong)-1] ^= 1
+	require.Error(t, a.verifySealedQuality(ctx, derived.Observation, wrong))
+	available = false
+	require.ErrorIs(t, a.verifySealedQuality(ctx, derived.Observation, pair), quality.ErrMissing)
+	require.NoError(t, a.verifySealedQuality(ctx, derived.Observation, nil))
+	verifier.QualityVerifier = nil
+	require.ErrorIs(t, a.verifySealedQuality(ctx, derived.Observation, pair), quality.ErrMismatch)
 }
 
 func TestAdapterV2BuildSendsTransitionInEngineSealInput(t *testing.T) {

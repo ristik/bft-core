@@ -17,6 +17,7 @@ import (
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/trie"
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
@@ -732,15 +733,7 @@ func (a *Adapter) PrepareBuild(ctx context.Context, p shardnode.RoundParams) (fu
 		return nil, fmt.Errorf("engineapi: deriving root input for round %d: %w", p.Round, err)
 	}
 	if a.verifier.QualityVerifier != nil {
-		uc, tr := derived.Observation.Certificate(), derived.Observation.TechnicalRecord()
-		raw := tr.QualityPair
-		if len(raw) == 0 && a.verifier.QualityLookup != nil {
-			raw, err = a.verifier.QualityLookup(ctx, uc, tr)
-			if err != nil {
-				return nil, fmt.Errorf("%w: quality pair: %w", shardnode.ErrBuildUnavailable, err)
-			}
-		}
-		derived.Observation, err = derived.Observation.WithQualityPair(ctx, a.verifier.QualityVerifier, raw)
+		derived.Observation, err = a.verifiedQuality(ctx, derived.Observation)
 		if err != nil {
 			return nil, fmt.Errorf("%w: quality pair: %w", shardnode.ErrBuildUnavailable, err)
 		}
@@ -767,6 +760,50 @@ func (a *Adapter) collectorFor(ctx context.Context, parent shardnode.BlockRef) (
 		return [20]byte{}, fmt.Errorf("%w: %w", ErrFeeProofUnavailable, err)
 	}
 	return collector, nil
+}
+
+// verifiedQuality uses the already authenticated observation and the retained
+// certified material. The lookup repairs missing material from a timely peer.
+func (a *Adapter) verifiedQuality(ctx context.Context, obs rootinput.VerifiedObservationV2) (rootinput.VerifiedObservationV2, error) {
+	uc, tr := obs.Certificate(), obs.TechnicalRecord()
+	raw := tr.QualityPair
+	if a.verifier.QualityLookup != nil {
+		retained, err := a.verifier.QualityLookup(ctx, uc, tr)
+		if err != nil {
+			return obs, fmt.Errorf("%w: %w", quality.ErrMissing, err)
+		}
+		if len(raw) != 0 && !bytes.Equal(raw, retained) {
+			return obs, quality.ErrMismatch
+		}
+		raw = retained
+	}
+	if len(raw) == 0 {
+		return obs, quality.ErrMissing
+	}
+	return obs.WithQualityPair(ctx, a.verifier.QualityVerifier, raw)
+}
+
+// A supplied proof must match the certified pair before any Engine call.
+// Presence is decided by the execution client's post-import gate. In
+// particular, absence here is never filled from local history.
+func (a *Adapter) verifySealedQuality(ctx context.Context, obs rootinput.VerifiedObservationV2, proof []byte) error {
+	if len(proof) == 0 {
+		return nil
+	}
+	if a.verifier.QualityVerifier == nil {
+		return quality.ErrMismatch
+	}
+	if _, err := certification.CheckQualityPair(obs.Certificate(), obs.TechnicalRecord(), proof); err != nil {
+		return err
+	}
+	verified, err := a.verifiedQuality(ctx, obs)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(verified.TechnicalRecord().QualityPair, proof) {
+		return quality.ErrMismatch
+	}
+	return nil
 }
 
 func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, derived rootinput.ResultV2, collector [20]byte) (shardnode.BuildID, error) {
@@ -812,6 +849,10 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 
 	id := shardnode.BuildID(hex.EncodeToString(*resp.PayloadID))
 	a.mu.Lock()
+	if prior, exists := a.pending[id]; exists && (!bytes.Equal(prior.b1Input, derived.Encoded) || !bytes.Equal(prior.technicalRecord.QualityPair, buildInput.QualityPair)) {
+		a.mu.Unlock()
+		return "", ErrCompanionBinding
+	}
 	a.pending[id] = buildContext{
 		payloadID: *resp.PayloadID,
 		collector: collector,
@@ -862,6 +903,9 @@ func (a *Adapter) Seal(ctx context.Context, id shardnode.BuildID) (shardnode.Blo
 	if len(bc.b1Update) > 0 && (uint64(resp.ExecutionPayload.GasLimit) != a.verifier.B1.Profile.MaxGas || !bytes.Equal(resp.SealCompanion.B1Update, bc.b1Update) || !bytes.Equal(resp.SealCompanion.RootRecords, bc.b1Records) || !bytes.Equal(resp.SealCompanion.RootInput, bc.b1Input) || !bytes.Equal(resp.ExecutionPayload.ExtraData, bc.b1Commitment[:])) {
 		return shardnode.Block{}, ErrCompanionBinding
 	}
+	if len(resp.SealCompanion.QualityProof) != 0 && (bc.technicalRecord == nil || !bytes.Equal(resp.SealCompanion.QualityProof, bc.technicalRecord.QualityPair)) {
+		return shardnode.Block{}, ErrCompanionBinding
+	}
 	// Even an empty user transaction list is a real execution payload: system contracts
 	// (including the beacon-root update) may change state, and M1 must advance EVM
 	// height through idle periods. The payload still needs its normal seal companion.
@@ -893,11 +937,12 @@ func (a *Adapter) Seal(ctx context.Context, id shardnode.BuildID) (shardnode.Blo
 		}
 	}
 	return EncodeBlockWithSealCompanion(resp.ExecutionPayload, &SealCompanion{
-		B1Update:    resp.SealCompanion.B1Update,
-		RootRecords: resp.SealCompanion.RootRecords,
-		RootInput:   resp.SealCompanion.RootInput,
-		Witnesses:   witnesses,
-		Provenance:  resp.SealCompanion.Provenance,
+		B1Update:     resp.SealCompanion.B1Update,
+		RootRecords:  resp.SealCompanion.RootRecords,
+		RootInput:    resp.SealCompanion.RootInput,
+		Witnesses:    witnesses,
+		Provenance:   resp.SealCompanion.Provenance,
+		QualityProof: bytes.Clone(resp.SealCompanion.QualityProof),
 	})
 }
 
@@ -969,6 +1014,12 @@ func (a *Adapter) checkBlockBinding(ctx context.Context, b shardnode.Block, p sh
 			return fmt.Errorf("%w: %w", shardnode.ErrBlockBindingUnavailable, err)
 		}
 		return fmt.Errorf("engineapi: block binding authorizing pair: %w", err)
+	}
+	if err := a.verifySealedQuality(ctx, input.Observation, envelope.SealCompanion.QualityProof); err != nil {
+		if errors.Is(err, quality.ErrMissing) {
+			return fmt.Errorf("%w: %w", shardnode.ErrBlockBindingUnavailable, err)
+		}
+		return fmt.Errorf("%w: %w", ErrCompanionBinding, err)
 	}
 	parentHash, err := toData32(p.Parent.Hash)
 	if err != nil {
@@ -1130,6 +1181,13 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 			}
 			return shardnode.StatusInvalid, fmt.Errorf("engineapi: authenticating the bound certificate for round %d: %w", p.Round, err)
 		}
+	}
+
+	if err := a.verifySealedQuality(ctx, derived.Observation, companion.QualityProof); err != nil {
+		if errors.Is(err, quality.ErrMissing) {
+			return shardnode.StatusSyncing, transientProofError{err}
+		}
+		return shardnode.StatusInvalid, fmt.Errorf("%w: %w", ErrCompanionBinding, err)
 	}
 
 	// The leader published bytes; this node derived bytes. They must be the same bytes. This is
