@@ -389,6 +389,24 @@ func TestB1ProfileCommand_WritesTheProfileAndTheClientFlags(t *testing.T) {
 	require.Contains(t, stdout.String(), "--unicity.root-genesis-id="+hexutil.Encode(got.RootGenesisID[:]))
 }
 
+func TestB1ProfileCommand_PinsFreshPosGenerationTime(t *testing.T) {
+	for _, file := range []string{"vr-hook-pos16.json", "vr-hook-pos16-standing.json"} {
+		t.Run(file, func(t *testing.T) {
+			d := newB1Deployment(t)
+			out := filepath.Join(d.dir, "profile.json")
+			measurement := filepath.Join("..", "..", "..", "deploy", "testnet", "measurements", file)
+			cmd := New(testobserve.NewFactory(t))
+			cmd.baseCmd.SetArgs([]string{"engine-api", "b1-profile", "--shard-conf", d.confPath, "--trust-base", d.tbPath, "--vr-hook-measurement", measurement, "--out", out})
+			start := types.NewTimestamp()
+			require.NoError(t, cmd.Execute(context.Background()))
+			got, err := readB1Profile(out)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, got.GenesisUCTime, start)
+			require.LessOrEqual(t, got.GenesisUCTime, types.NewTimestamp())
+		})
+	}
+}
+
 func TestB1RunFlags_EachRequirementIsEnforced(t *testing.T) {
 	ok := func() *shardNodeRunFlags {
 		f := &shardNodeRunFlags{B1Profile: "p.json", RegistryLayout: 1, Executor: "engine-api", GenesisFile: "g.json", ExecutionJournal: "j.db", TrustHistoryProfile2: true}

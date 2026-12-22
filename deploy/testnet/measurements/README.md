@@ -3,7 +3,7 @@
 ## Regen13 election clocks
 
 These measurements use the three hook fixtures from `unicity-pos-contracts` at
-`6f2f472510c7aee792a1a70961ef4b53fe5dfd64`. The two PoS builds use
+`c875c01b1e2a2bc3dc1524e387c3338cda0b1451`. The two PoS builds use
 the adapter runtime returned by `vr_genesis.pos_module_hash` with the 600-round,
 1,200-second sample. PoA uses the fixture's own election module.
 

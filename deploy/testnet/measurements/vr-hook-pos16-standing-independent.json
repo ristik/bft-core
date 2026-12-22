@@ -66,6 +66,6 @@
   "moduleCodeHash": "0x0f3a9f957a0793c25f4604e1fc6e449fa12c49bdb6b7768c6aee90394923b2ce",
   "records": 43363600,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0xd6e32415609e0aa0ab1f6d018a26016cf9dfa408fd678eadc3b39b062420806c",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0xc04f3bd7f4a1aa2142d30ebc88e40bb9901c704cd380c62785617135b8acf32f (unicity-pos-contracts regen13 election clocks (PoS standing, H = 16)); module code hash 0x0f3a9f957a0793c25f4604e1fc6e449fa12c49bdb6b7768c6aee90394923b2ce supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
+  "registryCodeHash": "0x79c1914f83a7731e62c13c42a842b53daa5d8dad44ef4e6d15feb24aa0328d4e",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0x24f209ff71282152c6bc2851abd8e80a7c2e997504ea25c62e30e7404e14f109 (unicity-pos-contracts regen13 election clocks (PoS standing, H = 16)); module code hash 0x0f3a9f957a0793c25f4604e1fc6e449fa12c49bdb6b7768c6aee90394923b2ce supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
 }

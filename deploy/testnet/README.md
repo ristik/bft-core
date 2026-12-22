@@ -466,7 +466,12 @@ election=$(jq -er .pos.election "$GEN/manifest.json")
 cast call --rpc-url "$RPC" --block 0 "$election" 'thresholds()(uint256,uint256)'
 ```
 
-With the genesis anchors at zero, the results must be 600 and 1,200. At later
+At genesis the results must be 600 and `genesisUcTime + 1200`. The VR PoS
+profile pins Unix seconds once at generation, using the root proposal clock.
+Check that `network/b1-profile.json` and `network/vr-input.json` (under
+`pos`) agree on `genesisUcTime`. The SealRegistry, VR and election all start
+at that certified-time baseline. A delayed launch counts toward this first
+time interval. The progress floor still starts from zero. At later
 blocks, each result is that cadence plus the greater of its acknowledgement and
 last-attempt anchors. Compare against `anchorProgress()` and `attemptProgress()`,
 and `anchorTime()` and `attemptTime()`, at the same block.

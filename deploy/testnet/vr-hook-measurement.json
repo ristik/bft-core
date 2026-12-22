@@ -41,6 +41,6 @@
   "moduleCodeHash": "0xec8631d377d52e70914439a8d47b50faa4d000bcd4ac18baea5785e4d16c865c",
   "records": 52289192,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0x119a39e910fef529f7ff3273c93f8101a6cee98180c3a5b57d8c8632d343dcc1",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0x1e3acc02cde4f8125bfdaead02e48c75cef490fdca1280a2571f14b39a7dcd18 (unicity-pos-contracts regen13 election clocks (PoA))"
+  "registryCodeHash": "0x1352b5ddb2565b2829bf11f826a28a6ae3b80ef9d2fe72a2025f2b6f57d4b451",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0xae6f112ac3fc606ca507e3c809963c64a29b1503dee92586f9de9b1193266e89 (unicity-pos-contracts regen13 election clocks (PoA))"
 }

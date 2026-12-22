@@ -294,7 +294,9 @@ def pos_sample_deployment(contracts, work):
     sample['limits'].update(nMax=5, vMax=8, lMax=1, rMax=4)
     sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
                      'assignmentId': '0x' + '22' * 32, 'rewardFunding': str(POS_REWARD_FUNDING), 'rewardRate': str(POS_REWARD_RATE),
-                     'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1]}
+                     'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1],
+                     # Code-only sample, never the deployed profile.
+                     'genesisUcTime': 1_797_900_000}
     work.mkdir(parents=True)
     (work / 'sample-input.json').write_text(json.dumps(sample))
     run(contracts / 'script/vr-pos-genesis.sh', work / 'sample-input.json', work / 'out', cwd=contracts, env=pos_genesis_env())
