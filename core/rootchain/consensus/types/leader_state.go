@@ -8,11 +8,13 @@ import (
 	"math"
 	"slices"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // LeaderStateDomain separates the digest of the leader-state leaf from every other value of the unicity tree.
 const LeaderStateDomain = "unicity/root-leader-state/v1"
+const QualityLeaderStateDomain = "unicity/root-leader-state/v2"
 
 var (
 	// ErrHistoryUnavailable is the committed state not covering a cutoff yet: nobody has to have the history, so it is neither an empty
@@ -43,6 +45,52 @@ type LeaderState struct {
 	Lag     uint64 // D, the history lag; the transition rule's eviction distance
 	Members uint64 // n, the committee's size; a bitmap has exactly this many meaningful bits
 	Records []LeaderRecord
+	// Service is the inline canonical measurement state. Its assignment and
+	// epoch context are verified by storage before using a restored block.
+	Service types.RawCBOR
+}
+
+func (s LeaderState) MarshalCBOR() ([]byte, error) {
+	fields := []any{s.Genesis, s.Epoch, s.Start, s.Lag, s.Members, s.Records}
+	if s.Service != nil {
+		fields = append(fields, s.Service)
+	}
+	return types.Cbor.Marshal(fields)
+}
+
+func (s *LeaderState) UnmarshalCBOR(raw []byte) error {
+	if len(raw) != 0 && raw[0] == 0x87 && len(raw) > quality.MaxServiceBytes+2048 {
+		return ErrLeaderState
+	}
+	var fields []types.RawCBOR
+	if err := types.Cbor.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if len(fields) != 6 && len(fields) != 7 {
+		return ErrLeaderState
+	}
+	var decoded LeaderState
+	for i, dest := range []any{&decoded.Genesis, &decoded.Epoch, &decoded.Start,
+		&decoded.Lag, &decoded.Members, &decoded.Records} {
+		if err := types.Cbor.Unmarshal(fields[i], dest); err != nil {
+			return err
+		}
+	}
+	if len(fields) == 7 {
+		decoded.Service = bytes.Clone(fields[6])
+		if err := decoded.Valid(); err != nil {
+			return err
+		}
+		canonical, err := decoded.MarshalCBOR()
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(raw, canonical) {
+			return ErrLeaderState
+		}
+	}
+	*s = decoded
+	return nil
 }
 
 // LeaderLag is D = 4n+4, checked. It must exceed the recovery run, which holds for every n >= 1.
@@ -75,6 +123,7 @@ func (s *LeaderState) Clone() *LeaderState {
 	}
 	c := *s
 	c.Genesis = bytes.Clone(s.Genesis)
+	c.Service = bytes.Clone(s.Service)
 	c.Records = make([]LeaderRecord, len(s.Records))
 	for i, r := range s.Records {
 		c.Records[i] = LeaderRecord{Round: r.Round, Voters: bytes.Clone(r.Voters)}
@@ -114,6 +163,9 @@ func (s *LeaderState) Next(round uint64, voters []byte) (*LeaderState, error) {
 // the floor. Quorum needs the committee, so the selector checks it.
 func (s *LeaderState) Valid() error {
 	if s == nil || len(s.Genesis) != sha256.Size || s.Start == 0 || len(s.Records) == 0 {
+		return ErrLeaderState
+	}
+	if s.Service != nil && (len(s.Service) == 0 || len(s.Service) > quality.MaxServiceBytes || s.Service[0] != 0x86) {
 		return ErrLeaderState
 	}
 	lag, err := LeaderLag(s.Members)
@@ -177,7 +229,11 @@ func (s *LeaderState) Digest() ([]byte, error) {
 	if err := s.Valid(); err != nil {
 		return nil, err
 	}
-	data, err := types.Cbor.Marshal([]any{LeaderStateDomain, s})
+	domain := LeaderStateDomain
+	if s.Service != nil {
+		domain = QualityLeaderStateDomain
+	}
+	data, err := types.Cbor.Marshal([]any{domain, s})
 	if err != nil {
 		return nil, fmt.Errorf("encoding the leader state: %w", err)
 	}

@@ -232,7 +232,11 @@ func (i *shardQ3Installer) check(ctx context.Context, entry q3format.Entry, proo
 	if err != nil {
 		return checkedShardEpoch{}, err
 	}
-	transition, err := handoff.BuildTransition(proof.Record, proof.Control.FrozenParent, g.Epoch, g.ID(), verified.Shard.IRTR, step)
+	tr, err := verified.TransitionTechnicalRecord(step)
+	if err != nil {
+		return checkedShardEpoch{}, err
+	}
+	transition, err := handoff.BuildTransition(proof.Record, proof.Control.FrozenParent, g.Epoch, g.ID(), tr, step)
 	if err != nil {
 		return checkedShardEpoch{}, err
 	}
