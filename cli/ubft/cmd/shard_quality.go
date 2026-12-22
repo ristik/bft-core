@@ -318,7 +318,10 @@ func (h *shardQualityHistory) verify(ctx context.Context, uc *types.UnicityCerti
 	if err != nil {
 		return err
 	}
-	genesis := current.RootEpoch == h.genesisRoot && current.ShardEpoch == h.genesis.Epoch && uc.GetRoundNumber() == 0
+	// The initial technical record authorizes shard round one. A timeout
+	// retains input record zero but can authorize a later round with an
+	// ordinary observation, which must follow the usual issuance rules.
+	genesis := current.RootEpoch == h.genesisRoot && current.ShardEpoch == h.genesis.Epoch && uc.GetRoundNumber() == 0 && tr.Round == 1
 	if err := issuance.check(p, uc.TRHash, genesis); err != nil {
 		return err
 	}
