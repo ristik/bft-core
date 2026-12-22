@@ -249,8 +249,34 @@ func VerifyQualityResult(raw []byte, primary, incumbent []Identity) (QualityResu
 	return r, r.checkLimits(Members(incumbent), Members(primary))
 }
 
+// NativeRangeRepair reports the narrow size-range exception for a native
+// governance boundary. Its new exposure references may differ, but the
+// complete installed membership, binding, principal and weights must agree.
+// The independently verified changes preimage must contain scheduled work.
+func (r QualityResult) NativeRangeRepair() bool {
+	if r.Authority != uint8(continuity.Native) || r.Mode != uint8(continuity.Routine) || len(r.Primary) != len(r.Recovery) || len(r.Primary) != len(r.Departures) {
+		return false
+	}
+	empty := vrword.Keccak(vrword.Encode(domain("unicity.vr.changes.v1"), vrword.U64(0)))
+	if r.BaseChanges == (vrword.Word{}) || r.BaseChanges == empty {
+		return false
+	}
+	for i, old := range r.Recovery {
+		next := r.Primary[i]
+		if r.Departures[i] != uint8(continuity.Retained) || old.Principal == nil || next.Principal == nil || old.Principal.Cmp(next.Principal) != 0 {
+			return false
+		}
+		old.Principal, next.Principal = nil, nil
+		old.ExposureDigest, next.ExposureDigest = vrword.Word{}, vrword.Word{}
+		if old != next {
+			return false
+		}
+	}
+	return true
+}
+
 func (r QualityResult) checkLimits(old, next []continuity.Member) error {
-	if !continuity.TowardRange(len(old), len(next), int(r.Policy.MinSeats), int(r.Policy.MaxSeats)) {
+	if !continuity.TowardRange(len(old), len(next), int(r.Policy.MinSeats), int(r.Policy.MaxSeats)) && !r.NativeRangeRepair() {
 		return fmt.Errorf("%w: governed size range", ErrQualityResult)
 	}
 	c := r.Classes

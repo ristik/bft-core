@@ -241,8 +241,17 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	}
 	// (4)
 	n := len(c.Identities)
-	if n < 1 || n > backoff.MaxCommittee || ((profile != 0 || !o.Native) && !LimitsSatisfied(s.Limits, len(auth.K), n)) {
+	if n < 1 || n > backoff.MaxCommittee {
 		return out, fmt.Errorf("%w: %d members under %+v from %d", ErrLimits, n, s.Limits, len(auth.K))
+	}
+	if (profile != 0 || !o.Native) && !LimitsSatisfied(s.Limits, len(auth.K), n) {
+		if !o.Native {
+			return out, fmt.Errorf("%w: %d members under %+v from %d", ErrLimits, n, s.Limits, len(auth.K))
+		}
+		q, err := assignment.DecodeQualityResult(c.Quality)
+		if err != nil || !q.NativeRangeRepair() {
+			return out, fmt.Errorf("%w: %d members under %+v from %d", ErrLimits, n, s.Limits, len(auth.K))
+		}
 	}
 	// (5)
 	if err := rootregistry.VerifyCandidateRules(c, a.Verify, a.Lifecycle); err != nil {

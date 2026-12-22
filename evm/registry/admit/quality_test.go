@@ -87,12 +87,70 @@ func publishQuality(t *testing.T, w *world, q assignment.QualityResult) {
 	w.cand.Authorization.SnapshotDigest = snapshot[:]
 	w.cand.Authorization.Policies = q.PolicyDigest[:]
 	o := &w.state.Output
-	o.ModuleTag = q.Policy.ModuleTag
+	if o.Native {
+		o.ModuleTag = vrschema.RegistryNative
+	} else {
+		o.ModuleTag = q.Policy.ModuleTag
+	}
 	o.SnapshotDigest = snapshot
 	o.PolicyDigest = q.PolicyDigest
 	w.commit()
 	o.ChangesDigest = ch
-	o.OutputCommit = vrschema.OutputCommit(vrschema.OutputCommitInput{Network: w.state.Network, ChainID: w.dep.ChainID, Registry: w.dep.Registry, ResultID: w.r, Predecessor: o.Predecessor, Attempt: o.Attempt, ModuleTag: o.ModuleTag, SnapshotDigest: o.SnapshotDigest, PolicyDigest: o.PolicyDigest, MembersDigest: o.MembersDigest, KDigest: o.KDigest, ChangesDigest: o.ChangesDigest})
+	o.OutputCommit = vrschema.OutputCommit(vrschema.OutputCommitInput{Network: w.state.Network, ChainID: w.dep.ChainID, Registry: w.dep.Registry, ResultID: w.r, Predecessor: o.Predecessor, Attempt: o.Attempt, ModuleTag: o.ModuleTag, Native: o.Native, SnapshotDigest: o.SnapshotDigest, PolicyDigest: o.PolicyDigest, MembersDigest: o.MembersDigest, KDigest: o.KDigest, ChangesDigest: o.ChangesDigest})
+}
+
+func TestGovernedNativeRangeRepair(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		shrinkFixture    bool
+		minimum, maximum uint8
+	}{
+		{"below revised minimum", false, 5, 7},
+		{"above revised maximum", true, 4, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, q := governedWorld(t, tc.shrinkFixture)
+			w.j = append([]assignment.Identity(nil), w.k...)
+			w.jRoot = w.roots(w.j)
+			var err error
+			w.succ, err = epochtrust.NewSuccessor(w.current, w.current.Validators)
+			require.NoError(t, err)
+			w.native = true
+			w.build()
+			w.q3.RootThreshold = uint64(2*len(w.j)/3 + 1)
+			w.state.Limits = vrschema.CommitteeLimits{NMin: uint32(tc.minimum), NTarget: uint32(tc.minimum), NMax: uint32(tc.maximum)}
+			w.cand.RegistryChanges[0].Payload, err = rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(7), uint64(7))
+			require.NoError(t, err)
+			q.BaseChanges, err = vrschema.ChangesDigestOf(w.cand.RegistryChanges)
+			require.NoError(t, err)
+			q.Policy.MinSeats, q.Policy.MaxSeats = tc.minimum, tc.maximum
+			q.PolicyDigest, err = q.Policy.Digest()
+			require.NoError(t, err)
+			q.Authority, q.Mode = uint8(continuity.Native), uint8(continuity.Routine)
+			q.Classes = assignment.QualityClasses{}
+			q.StatHash, q.EvidenceDigest, q.QueueDigest, q.BaseSnapshot = vrword.Word{}, vrword.Word{}, vrword.Word{}, vrword.Word{}
+			q.Primary, q.Recovery = qualitySeats(t, w.j), qualitySeats(t, w.k)
+			q.Departures = make([]uint8, len(w.k))
+			publishQuality(t, w, q)
+			a := w.admission()
+			require.NoError(t, rootregistry.VerifyCandidateRules(a.Candidate, a.Verify, a.Lifecycle))
+			_, err = VerifyRegistryOutput(a)
+			require.NoError(t, err)
+			raw, err := w.cand.Encode()
+			require.NoError(t, err)
+			_, err = assignment.DecodeCommittedCandidate(raw)
+			require.NoError(t, err)
+
+			// A changed full bid can retain exactly the same capped votes. The
+			// range exception still requires the acknowledged principal.
+			q.Primary[0].Principal = big.NewInt(2)
+			publishQuality(t, w, q)
+			a = w.admission()
+			require.Error(t, rootregistry.VerifyCandidateRules(a.Candidate, a.Verify, a.Lifecycle))
+			_, err = VerifyRegistryOutput(a)
+			require.ErrorIs(t, err, ErrLimits)
+		})
+	}
 }
 
 func TestGovernedQualityCandidatePrepareFreezeAndRecovery(t *testing.T) {
