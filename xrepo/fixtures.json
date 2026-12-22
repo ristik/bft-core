@@ -2,7 +2,7 @@
   "format": "UNICITY_XREPO_FIXTURES/v1",
   "contracts": {
     "repo": "https://github.com/ristik/unicity-pos-contracts",
-    "commit": "cf25a1d39fd45a8e4484c21e328dee68c5ecaa4c"
+    "commit": "c4d84b13daadaff04a529f53697bb3536ad14f99"
   },
   "fixtures": [
     {"producer": "contracts", "contracts": "test/p85/fixtures/publication.json", "bftCore": ["evm/assignment/testdata/publication.json", "evm/pos/state/testdata/publication.json"],

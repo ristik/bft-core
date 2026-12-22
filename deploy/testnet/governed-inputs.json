@@ -1,11 +1,12 @@
 {
   "commits": {
-    "bft": "b694e61da54316d19f0b8fea46e4bf63f1ae5adf",
+    "bft": "948f0d09e240a7de9227fbd3f4ede0cdd46d2555",
     "ureth": "57cb3ed5bc7507f2a88f243622c43a59aba92152",
-    "vr-contracts": "6db70430216ed4611b5c48d0e3c644f9fdeedcf3"
+    "vr-contracts": "c4d84b13daadaff04a529f53697bb3536ad14f99"
   },
   "sha256": {
     "core/continuity/testdata/continuity-vectors.json": "accebe1de0920e82c765b6913ec6f2995386141e45e113a681ef7c4a8de91ac4",
+    "core/continuity/testdata/registry-feasibility.json": "3674c7d4563d6311a3c8dde2304d13cb1297e99e5f7c39e0abf1f54f9459ef72",
     "core/continuity/testdata/selection-vectors.json": "8d07475c909e4e8f640db5bca2494796cf7ebe94ba52f5ab8f1bf20a3e3283a1",
     "core/continuity/testdata/validator_quality/cases.json": "fe202320917890db581c6c266e696f14101e6774583fc6db34087b6919d142ed",
     "core/continuity/testdata/validator_quality/manifest.json": "d900241b75d79593e885f2b3427b0e8246d1823282fde791fdaf141c44d9f4bc",
@@ -18,15 +19,15 @@
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json": "a3721962a6e1f77a850ae2af5e35b67734d6766651d3a6ee10dfdad8122720c5",
     "deploy/testnet/bridge/nb2/semantic-profile-tip.json": "63158aeb61ee273e6c319c19f1663ec3910d6b5403b7affc90dec31813514e7e",
     "deploy/testnet/bridge/pins.json": "cd0ce0b33f1ef82850ec8b0706b47031d6940fc1c8471a03650b547e8ab16f25",
-    "deploy/testnet/measurements/vr-hook-pos16-independent.json": "4f9c9aa34142fa72caea9dfc75c39f9a170c9df65e88a56668cd3898a07bd625",
-    "deploy/testnet/measurements/vr-hook-pos16-standing-independent.json": "c1943f67980ac2d72d5f9b5b7e2841e189a9ced7f42150c3e175ac2713014f28",
-    "deploy/testnet/measurements/vr-hook-pos16-standing.json": "c1943f67980ac2d72d5f9b5b7e2841e189a9ced7f42150c3e175ac2713014f28",
-    "deploy/testnet/measurements/vr-hook-pos16.json": "4f9c9aa34142fa72caea9dfc75c39f9a170c9df65e88a56668cd3898a07bd625",
-    "deploy/testnet/vr-hook-measurement.json": "58e6a97dc5e8cf715614c92e83afad0ee649d34568d1fe2c254d8c37301de306",
+    "deploy/testnet/measurements/vr-hook-pos16-independent.json": "dcf8471083b2a18c725d11bcaedacb42235a780ec353fde6c504a74e5fba0bd9",
+    "deploy/testnet/measurements/vr-hook-pos16-standing-independent.json": "ed740744287c30866813d5d3e4c4563238ba1ceff144847463562522d936fd36",
+    "deploy/testnet/measurements/vr-hook-pos16-standing.json": "ed740744287c30866813d5d3e4c4563238ba1ceff144847463562522d936fd36",
+    "deploy/testnet/measurements/vr-hook-pos16.json": "dcf8471083b2a18c725d11bcaedacb42235a780ec353fde6c504a74e5fba0bd9",
+    "deploy/testnet/vr-hook-measurement.json": "a0fdc42341a221e3fbcba423178b628c910ef2e0df32501d2ba0de94331945fd",
     "evm/assignment/testdata/custody-digests.json": "a58c3d8cce894d705504f6c58f5825c5a07dd481e8ad8beeb4616e92fe952dd4",
-    "evm/assignment/testdata/publication.json": "36a7dd66cbcd0b34374c970daa473d0403bbcb6d4552d98101092004d3285970",
+    "evm/assignment/testdata/publication.json": "beab6d2181519509b8dd94d97626069dbc0920418f283d23731c27301277f36b",
     "evm/assignment/testdata/quant-vectors.json": "14c75686081b8992cfa1413b6f26138ad7b6091d85f803205a4ae236ada61c47",
-    "evm/pos/state/testdata/publication.json": "36a7dd66cbcd0b34374c970daa473d0403bbcb6d4552d98101092004d3285970",
+    "evm/pos/state/testdata/publication.json": "beab6d2181519509b8dd94d97626069dbc0920418f283d23731c27301277f36b",
     "evm/pos/state/testdata/registry-state-slots.json": "066c88c11d112695225146f1b1cd2f13db0f94425cf59ae8fbcb0d7c48f11185",
     "evm/pos/state/testdata/state-slots.json": "58f7b9e645f4d10e9cd4aeaa2780ce53dae1d8e1386156defa6fa887922a6720",
     "evm/registry/artifact/quality-seal-registry.json": "de5eb4223957ad1ac0a14b126375f5dfdc05ebcf9e78c8eacd995ea9b9eff189",
