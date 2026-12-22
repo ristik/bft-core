@@ -15,7 +15,7 @@ import (
 
 // The two stages of #886's T2-repeat exception, on the real selector and ring with an abstract chain: a block is certified when its leader and the next one
 // are live, and it commits when the leader after them is too, the three leaders of a commit. This is what a run of the managers cannot give: every id order
-// and phase, with each recovery run's owner (over 12 periods: the owner repeats every 4 and the stale table's phase every 3). It takes no timing: `rounds` here is the design's round allowance, 281 for a stage with no dead run and 541 for
+// and phase in a sample of 12 recovery spacings in epoch 2. The permutation changes even when table and recovery phases repeat. It takes no timing: `rounds` here is the design's round allowance, 281 for a stage with no dead run and 541 for
 // one with it, and with one dead member in a cycle of four no two adjacent stages can both have one.
 func TestTwoStageAllowanceOverEveryOrderAndPhase(t *testing.T) {
 	const (

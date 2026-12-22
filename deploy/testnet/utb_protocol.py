@@ -64,6 +64,7 @@ def config_id(revision, network, root_genesis, signing_scheme, vote_codec, quoru
     genesis = bytes.fromhex(root_genesis.removeprefix('0x'))
     if len(genesis) != 32:
         raise ValueError('UTB manifest root genesis id is not 32 bytes')
+    # Match the ubft release in pins.json. At the fresh binary pin move codec 4 to root-reputation-v2. Codec 3 stays frozen.
     tuple_ = [revision, network, genesis, signing_scheme, vote_codec, quorum_profile or 'D3', 'root-reputation-v1', 'mirrored-root-v1', 'unit-v1']
     return '0x' + hashlib.sha256(_cbor(['UNICITY_Q3_PROTOCOL_CONFIG', tuple_])).hexdigest()
 

@@ -54,9 +54,10 @@ func TestHeavyMemberDownStallsSafely(t *testing.T) {
 	insufficientQuorumStalls(t, []uint64{6, 1, 1, 1}, []string{"H", "a", "b", "c"}, []string{"H"}, "H")
 }
 
-// (3,2,2,2,2) with weight 3 down leaves weight 8, exactly the quorum of 11. The rolling shape: the heavy member is in every sample and a member no sample holds comes back, so
-// the live voters are not the stale ones. TestWeightedStaleSets shows every such stale table still has a live triple within the covered rounds, so this commits without a rescue:
-// the stall the design names for equal committees does not arise for this shape. It reports rounds; no latency is claimed for a weighted committee.
+// With weights (3,2,2,2,2), stopping the heavy root leaves exactly quorum weight 8.
+// The returning light root is absent from the stale sample. TestWeightedStaleSets
+// covers the phases that need a recovery run. Here the live managers must certify
+// the request, whether they need that run or find three live leaders earlier.
 func TestWeightedRollingRestartCertifies(t *testing.T) {
 	t.Parallel()
 	q4Slot(t)

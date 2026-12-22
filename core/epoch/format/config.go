@@ -19,8 +19,7 @@ const (
 	maxConfigText  = 32
 	ConfigRevision = 2
 	// ConfigRevisionUTB is the revision of the tuple whose epochs use the vote/certificate envelope version 3 (vote codec 3): every vote carries
-	// the envelope and a vote that commits the outgoing handoff carries the signed trust-base endorsement. It differs from revision 2 only in
-	// the revision and the vote codec.
+	// the envelope and a vote that commits the outgoing handoff carries the signed trust-base endorsement. The committing-vote tuple retains the original table order.
 	ConfigRevisionUTB = 3
 	// ConfigRevisionDerived is the revision of a chain whose old committee derives everything a successor epoch is installed with before it commits
 	// the handoff, and whose successor is admitted by a quorum of readiness receipts (#1511). It exists only with vote codec 4: the one value selects
@@ -43,8 +42,12 @@ const LeaderPolicyLegacy = "legacy"
 // zero priorities at the epoch's activation round (rootchain/consensus/leader.Weighted).
 const LeaderPolicyWeightedV1 = "root-wrr-v1"
 
-// LeaderPolicyReputationV1 is the selector of an epoch whose schedule follows committed participation (#886): rootchain/consensus/leader.EpochReputation.
+// LeaderPolicyReputationV1 is frozen into the original revision 3, vote codec 3 tuple.
+// Its signed activations and restore pins commit to the unpermuted schedule.
 const LeaderPolicyReputationV1 = "root-reputation-v1"
+
+// LeaderPolicyReputationV2 pins committed participation and cycle-permuted weighted turns for fresh deployments.
+const LeaderPolicyReputationV2 = "root-reputation-v2"
 
 // ProtocolConfig is the one immutable protocol tuple a successor root epoch activates: bounded root weights, Q1 signing
 // scheme 2 with vote codec 2, the D3 quorum profile, the weighted proposer-priority leader selector, the mirrored EVM request
@@ -66,22 +69,21 @@ type ProtocolConfig struct {
 // Q3Config is the single valid tuple for a chain.
 func Q3Config(network uint64, genesis [32]byte) ProtocolConfig {
 	return ProtocolConfig{Revision: ConfigRevision, Network: network, Genesis: genesis, SigningScheme: 2, VoteCodec: 2,
-		QuorumProfile: "D3", LeaderPolicy: LeaderPolicyReputationV1, EVMRequestPolicy: "mirrored-root-v1", AggregatorPolicy: "unit-v1"}
+		QuorumProfile: "D3", LeaderPolicy: LeaderPolicyReputationV2, EVMRequestPolicy: "mirrored-root-v1", AggregatorPolicy: "unit-v1"}
 }
 
 // Q3ConfigUTB is the tuple of a deployment whose root epochs sign the successor trust-base entry in the committing votes (envelope version 3).
 func Q3ConfigUTB(network uint64, genesis [32]byte) ProtocolConfig {
 	c := Q3Config(network, genesis)
-	c.Revision, c.VoteCodec = ConfigRevisionUTB, uint64(votesig.EnvelopeUTB)
+	c.Revision, c.VoteCodec, c.LeaderPolicy = ConfigRevisionUTB, votesig.EnvelopeUTB, LeaderPolicyReputationV1
 	return c
 }
 
-// Q3ConfigUTBFinal is the UTB tuple with vote codec 4 (#1493): the successor entry is signed only once the handoff is final (envelope version 4). It
-// differs from Q3ConfigUTB only in the vote codec, which is the version gate of the endorsement rule: the revision does not change with it, so a later
-// revision combines with either codec.
+// Q3ConfigUTBFinal is the UTB tuple with vote codec 4 (#1493): the successor entry is signed only once the handoff is final (envelope version 4). The
+// fresh profile pins the cycle order. Neither order nor endorsement rule changes during the life of a chain.
 func Q3ConfigUTBFinal(network uint64, genesis [32]byte) ProtocolConfig {
-	c := Q3ConfigUTB(network, genesis)
-	c.VoteCodec = votesig.EnvelopeUTBFinal
+	c := Q3Config(network, genesis)
+	c.Revision, c.VoteCodec = ConfigRevisionUTB, votesig.EnvelopeUTBFinal
 	return c
 }
 

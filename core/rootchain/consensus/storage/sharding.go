@@ -26,7 +26,7 @@ type ShardStates struct {
 	States  map[types.PartitionShardID]*ShardInfo
 	Changed ShardSet                   // shards whose state has changed
 	Control *handoffstate.ControlState // present only in the handoff network profile
-	// Leader is the leader-state leaf of a root-reputation-v1 epoch (#886). The executor derives it; a block of any other policy has none.
+	// Leader is the leader-state leaf of an epoch with committed reputation history (#886). The executor derives it; a block of any other policy has none.
 	Leader *rctypes.LeaderState
 	// Records are the P85 records this block projected (an acknowledgement), in log order; retained when the block commits. Omitted from
 	// the encoding when empty, so a chain that projects none keeps its byte-identical blocks.
