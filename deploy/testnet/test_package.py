@@ -545,6 +545,27 @@ class UtbProfile(unittest.TestCase):
             self.assertEqual(utb_protocol.FINAL_HANDOFF, utb_protocol.fresh_rule(True, None, offline=False))
             self.assertEqual(utb_protocol.SUCCESSOR_DERIVATION, utb_protocol.fresh_rule(True, utb_protocol.SUCCESSOR_DERIVATION, offline=False))
 
+    def test_bridge_generation_only_skips_on_the_exact_old_pin_refusal(self):
+        from bridge import ci_generation
+        message = 'usage: generate.py [-h]\n    [--utb]\n' + ci_generation.REFUSAL + '\n'
+        command = ['python3', 'deploy/testnet/generate.py', '--utb']
+        with patch.object(subprocess, 'run') as run, patch('sys.stderr', io.StringIO()), redirect_stdout(io.StringIO()) as log:
+            run.return_value = subprocess.CompletedProcess(command, 2, '', message)
+            self.assertFalse(ci_generation.generate('root-reputation-v1', command))
+            self.assertIn('::notice::', log.getvalue())
+            for code, error in ((0, ''), (1, message), (2, ''), (2, message.rstrip() + ' extra'), (2, 'other error\n' + message)):
+                run.return_value = subprocess.CompletedProcess(command, code, '', error)
+                with self.assertRaises(SystemExit):
+                    ci_generation.generate('root-reputation-v1', command)
+            with self.assertRaises(SystemExit):
+                ci_generation.generate('unknown', command)
+            run.return_value = subprocess.CompletedProcess(command, 0)
+            self.assertTrue(ci_generation.generate('root-reputation-v2', command))
+            run.assert_called_with(command, check=True)
+            run.side_effect = subprocess.CalledProcessError(2, command, stderr=message)
+            with self.assertRaises(subprocess.CalledProcessError):
+                ci_generation.generate('root-reputation-v2', command)
+
     def test_package_validation_requires_the_default_utb_manifest_and_its_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             network = Path(tmp)
