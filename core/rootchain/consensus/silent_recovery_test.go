@@ -11,11 +11,61 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
+	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	"github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
+
+type offlineTimeoutNet struct{ RootNet }
+
+func (offlineTimeoutNet) Send(context.Context, any, ...peer.ID) error {
+	return context.DeadlineExceeded
+}
+
+func TestSilentRecoveryTimeoutAmplification(t *testing.T) {
+	ctx := t.Context()
+	net := testnetwork.NewRootMockNetwork()
+	cm, _, _ := initConsensusManager(t, net)
+	pm := cm.pacemaker
+	pm.minRoundLen, pm.maxRoundLen = 5*time.Second, 10*time.Second
+	defer pm.Stop()
+	high := cm.blockStore().GetHighQc()
+	pm.Reset(ctx, high.GetRound(), nil, nil)
+	amplify := func() {
+		t.Helper()
+		tc, err := pm.RegisterTimeoutVote(ctx, NewDummyTimeoutVote(high, pm.GetCurrentRound(), "heavy"), skewed())
+		require.NoError(t, err)
+		require.Nil(t, tc)
+		require.EqualValues(t, pmsRoundTimeout, pm.status.Load())
+	}
+	cm.sendTimeoutVote(ctx, "silent_recovery_owner")
+	sent := net.SentMessages(network.ProtocolRootTimeout)
+	require.Len(t, sent, 1)
+	first := sent[0].Message.(*abdrc.TimeoutMsg)
+	amplify()
+	require.Empty(t, pm.StatusEvents(), "no echo after the early broadcast")
+
+	// A clock tick must still resend a lost message, with the same signature.
+	pm.setState(ctx, pmsRoundTimeout)
+	require.Len(t, pm.StatusEvents(), 1)
+	cm.handlePacemakerEvent(ctx, <-pm.StatusEvents())
+	sent = net.SentMessages(network.ProtocolRootTimeout)
+	require.Len(t, sent, 2)
+	require.Equal(t, first.Signature, sent[1].Message.(*abdrc.TimeoutMsg).Signature)
+
+	// A recorded timeout may never have left the node before restart.
+	pm.Reset(ctx, high.GetRound(), nil, first)
+	cm.net = offlineTimeoutNet{net}
+	cm.sendTimeoutVote(ctx, "silent_recovery_owner")
+	cm.net = net
+	amplify()
+	require.Len(t, pm.StatusEvents(), 1)
+	cm.handlePacemakerEvent(ctx, <-pm.StatusEvents())
+	require.Len(t, net.SentMessages(network.ProtocolRootTimeout), 3)
+}
 
 func TestSilentRecoveryTiming(t *testing.T) {
 	ctx := t.Context()

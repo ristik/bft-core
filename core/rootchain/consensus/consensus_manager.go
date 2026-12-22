@@ -1287,6 +1287,8 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 	x.backoff.attempt(x.pacemaker.GetCurrentRound(), rebroadcast)
 	if err := x.net.Send(ctx, timeoutVoteMsg, x.Validators()...); err != nil {
 		x.log.WarnContext(ctx, "error on broadcasting timeout vote", logger.Error(err))
+	} else {
+		x.pacemaker.timeoutBroadcast = true
 	}
 	x.voteCnt.Add(ctx, 1, attrSetVoteForTC)
 }
