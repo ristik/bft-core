@@ -332,7 +332,11 @@ func (w *FrontierWorker) advance(ctx context.Context, mark func(string), max int
 		copy(hash[:], entry.Candidate.Hash)
 		copy(state[:], entry.Candidate.StateRoot)
 		q := archive.Request{Context: w.Subject, BlockHash: hash}
-		rec, err := localRepresentation(w.Archive, q, entry)
+		_, expected, err := FromJournal(ctx, w.Context, w.Subject, nil, entry)
+		if err != nil {
+			return err
+		}
+		rec, err := journalCopy(w.Archive, CertifiedBinding{Context: w.Context, Subject: w.Subject}, q, entry, expected)
 		if err != nil {
 			if errors.Is(err, archive.ErrUnavailable) {
 				if len(covered) == 0 {
@@ -342,13 +346,6 @@ func (w *FrontierWorker) advance(ctx context.Context, mark func(string), max int
 				break
 			}
 			return err
-		}
-		_, expected, err := FromJournal(ctx, w.Context, w.Subject, nil, entry)
-		if err != nil {
-			return err
-		}
-		if !SameArchiveCore(q, rec, expected) {
-			return ErrBinding
 		}
 		digest, err := archive.ManifestDigest(q, rec)
 		if err != nil {

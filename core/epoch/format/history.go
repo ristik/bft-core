@@ -309,6 +309,20 @@ func (h *History) Empty() bool { return h == nil || len(h.entries) == 0 }
 // FirstEpoch is the epoch of the genesis entry of this history: the epoch a registry installed from it must name as its genesis epoch.
 func (h *History) FirstEpoch() uint64 { return h.entries[0].epoch }
 
+// Mode reports the committee validation rules in the authenticated history.
+// It does not publish an activation: callers that serve live work also
+// require the runtime's completed-install gate.
+func (h *History) Mode(epoch uint64) (weightvalidation.Mode, error) {
+	e, err := h.ForEpoch(epoch)
+	if err != nil {
+		return 0, err
+	}
+	if _, activated := e.Config(); activated || (epoch == h.FirstEpoch() && h.Protocol().GovernedGenesis()) {
+		return weightvalidation.ModeWeighted, nil
+	}
+	return weightvalidation.ModeUnit, nil
+}
+
 // Signing is the explicit signing configuration of an epoch's messages: scheme 1 for a verified legacy epoch, the tuple's scheme
 // and the chain's genesis identity for a verified V3 epoch. An epoch the history does not hold is ErrUnknownEpoch, never scheme 1.
 func (h *History) Signing(epoch uint64) (votesig.Config, error) {

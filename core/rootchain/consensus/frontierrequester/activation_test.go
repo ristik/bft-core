@@ -77,6 +77,33 @@ func selectors(f *ast.File) map[string]bool {
 	return out
 }
 
+// selectsRuntimeMode requires the value passed downstream to be populated
+// from the authenticated runtime, rather than a constant default.
+func selectsRuntimeMode(f *ast.File) bool {
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 2 || len(assign.Rhs) != 1 {
+			return true
+		}
+		mode, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok || mode.Name != "frontierMode" {
+			return true
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if ok && selector.Sel.Name == "Mode" {
+			runtime, ok := selector.X.(*ast.Ident)
+			found = found || (ok && runtime.Name == "q3rt")
+		}
+		return true
+	})
+	return found
+}
+
 func TestFreshnessRequesterIsActivatedByProductionStartup(t *testing.T) {
 	root := repoRoot(t)
 
@@ -88,6 +115,7 @@ func TestFreshnessRequesterIsActivatedByProductionStartup(t *testing.T) {
 	// factory (which starts the requester) and to the execution-recovery readiness gate (which consults it).
 	shard := parseFile(t, filepath.Join(root, "cli", "ubft", "cmd", "shard_node_run.go"))
 	fields := map[string]map[string]bool{}
+	freshnessMode := false
 	ast.Inspect(shard, func(n ast.Node) bool {
 		lit, ok := n.(*ast.CompositeLit)
 		if !ok {
@@ -104,19 +132,51 @@ func TestFreshnessRequesterIsActivatedByProductionStartup(t *testing.T) {
 						fields[sel.Sel.Name] = map[string]bool{}
 					}
 					fields[sel.Sel.Name][key.Name] = true
+					if sel.Sel.Name == "Freshness" && key.Name == "Mode" {
+						value, ok := kv.Value.(*ast.Ident)
+						freshnessMode = ok && value.Name == "frontierMode"
+					}
 				}
 			}
 		}
 		return true
 	})
 	require.True(t, fields["Freshness"]["Opener"] && fields["Freshness"]["TrustBase"], "shard-node run builds configuredadmission.Freshness")
+	require.True(t, selectsRuntimeMode(shard) && freshnessMode, "shard startup must pass the runtime's mode to Freshness")
 	require.True(t, fields["JournalFactory"]["Freshness"], "the journal admission factory starts the requester")
 	require.True(t, fields["ExecutionRecovery"]["Freshness"], "execution-recovery readiness consults the receipt")
 
 	// The root's default startup enables the sampler and signing and registers both protocols.
-	rootSel := selectors(parseFile(t, filepath.Join(root, "cli", "ubft", "cmd", "root_node.go")))
+	rootFile := parseFile(t, filepath.Join(root, "cli", "ubft", "cmd", "root_node.go"))
+	rootSel := selectors(rootFile)
+	require.True(t, selectsRuntimeMode(rootFile), "root startup must derive the sampler mode from the runtime")
+	var samplerMode, validationMode bool
+	ast.Inspect(rootFile, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			if len(node.Lhs) != 1 || len(node.Rhs) != 1 {
+				break
+			}
+			selector, ok := node.Lhs[0].(*ast.SelectorExpr)
+			if !ok || selector.Sel.Name != "Mode" {
+				break
+			}
+			cfg, ok := selector.X.(*ast.Ident)
+			mode, modeOK := node.Rhs[0].(*ast.Ident)
+			samplerMode = samplerMode || (ok && cfg.Name == "samplerCfg" && modeOK && mode.Name == "frontierMode")
+		case *ast.CallExpr:
+			selector, ok := node.Fun.(*ast.SelectorExpr)
+			if !ok || selector.Sel.Name != "ValidateFrontierProfileMode" || len(node.Args) != 2 {
+				break
+			}
+			mode, ok := node.Args[1].(*ast.Ident)
+			validationMode = validationMode || (ok && mode.Name == "frontierMode")
+		}
+		return true
+	})
+	require.True(t, samplerMode && validationMode, "root startup must pass the runtime's mode to profile validation and sampling")
 	for _, want := range []string{
-		"consensus.WithFrontierSampler", "consensus.WithFrontierSigning", "consensus.ValidateFrontierProfile", "consensus.ValidateFrontierSigner",
+		"consensus.WithFrontierSampler", "consensus.WithFrontierSigning", "consensus.ValidateFrontierProfileMode", "consensus.ValidateFrontierSigner",
 		"frontiertransport.FrontierProtocolID", "frontiertransport.CutProtocolID", "frontiertransport.NewServerFor",
 	} {
 		require.True(t, rootSel[want], "root-node run must reference %s", want)

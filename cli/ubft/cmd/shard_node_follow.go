@@ -361,10 +361,12 @@ func decodePeerIDs(raw []string) []libp2ppeer.ID {
 // replicas, installed validators). A follower that installed an epoch from its mirrors never executed that epoch's terminal block, so after
 // a restart the body is in neither its journal nor its archive; it is fetched here. A fetched record is evidence only: the repair verifies
 // it against the terminal certificate (block hash and state root) before anything is written.
+// A source whose record accept refuses is passed over and the next one is asked.
 type remoteFallbackArchive struct {
 	local   handoffArchiveReader
 	sources func() []libp2ppeer.ID
 	fetch   func(id libp2ppeer.ID, q archive.Request) (*archive.Record, error)
+	accept  func(*archive.Record) error // verifies and retains a fetched record; nil takes the first one
 }
 
 func (a remoteFallbackArchive) Get(q archive.Request) (*archive.Record, error) {
@@ -372,10 +374,21 @@ func (a remoteFallbackArchive) Get(q archive.Request) (*archive.Record, error) {
 	if err == nil || !errors.Is(err, archive.ErrUnavailable) || a.fetch == nil || a.sources == nil {
 		return rec, err
 	}
+	var refused error
 	for _, id := range a.sources() {
-		if got, ferr := a.fetch(id, q); ferr == nil && got != nil {
-			return got, nil
+		got, ferr := a.fetch(id, q)
+		if ferr != nil || got == nil {
+			continue
 		}
+		if a.accept != nil {
+			if refused = a.accept(got); refused != nil {
+				continue
+			}
+		}
+		return got, nil
+	}
+	if refused != nil {
+		return nil, refused
 	}
 	return nil, err
 }

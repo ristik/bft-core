@@ -59,7 +59,11 @@ func signWiring(t *testing.T, chain *certifiedchain.Chain, ir *types.InputRecord
 
 func signWiringEpoch(t *testing.T, chain *certifiedchain.Chain, signer abcrypto.Signer, ir *types.InputRecord, assigned, rootRound, epoch uint64) (*types.UnicityCertificate, *certification.TechnicalRecord) {
 	t.Helper()
-	tr := certifiedchain.Technical(assigned - 1)
+	return signWiringTR(t, chain, signer, ir, certifiedchain.Technical(assigned-1), rootRound, epoch)
+}
+
+func signWiringTR(t *testing.T, chain *certifiedchain.Chain, signer abcrypto.Signer, ir *types.InputRecord, tr *certification.TechnicalRecord, rootRound, epoch uint64) (*types.UnicityCertificate, *certification.TechnicalRecord) {
+	t.Helper()
 	uc := chain.Certify(signer, ir, tr, rootRound)
 	uc.UnicitySeal.NetworkID = 3
 	uc.UnicitySeal.Epoch = epoch
@@ -139,7 +143,8 @@ type wiringOpts struct {
 	// epochs gives the root epoch that certifies each 1-based block height. It starts at 1 and advances at most one epoch at a time.
 	// Each epoch has its own signing key and trust base. The new committee repeats the last certified input record in its own epoch.
 	// That repeat authorizes the first block of the epoch.
-	epochs func(height int) uint64
+	epochs  func(height int) uint64
+	quality *followQuality
 }
 
 // fixtureEpoch is a settable installed root epoch (the verified history's current epoch).
@@ -204,6 +209,16 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 		c.Observation.TrustBases, c.Record.TrustBases = bases, bases
 		c.Observation.EpochAuthority, c.Record.EpochAuthority = epoch, epoch
 	}
+	if o.quality != nil {
+		c.Observation.QualityVerifier = o.quality.verify
+	}
+	sign := func(ir *types.InputRecord, assigned, rootRound, epoch uint64) (*types.UnicityCertificate, *certification.TechnicalRecord) {
+		tr := certifiedchain.Technical(assigned - 1)
+		if o.quality != nil {
+			o.quality.attach(t, tr, epoch, rootRound)
+		}
+		return signWiringTR(t, chain, signers[epoch], ir, tr, rootRound, epoch)
+	}
 	path := t.TempDir() + "/journal.db"
 	store, err := configuredprogress.OpenConfiguredV2(path, configuredprogress.Settings{Retain: 16})
 	require.NoError(t, err)
@@ -219,7 +234,7 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 		_, _, err = store.CommitObservation(p)
 		require.NoError(t, err)
 	}
-	parentUC, parentTR := signWiring(t, chain, &types.InputRecord{Version: 1}, 1, 4)
+	parentUC, parentTR := sign(&types.InputRecord{Version: 1}, 1, 4, 1)
 	admit(parentUC, parentTR)
 	parentHash := [32]byte(chain.Blocks[0].Hash)
 	parentState := [32]byte(chain.Blocks[0].StateRoot)
@@ -233,7 +248,7 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 				require.True(t, number > 1 && certifying == current+1, "block %d: the fixture's epochs start at 1 and advance one at a time", number)
 				// the root handoff: the new epoch is installed and its committee repeats the last certified input record
 				epoch.epoch.Store(certifying)
-				parentUC, parentTR = signWiringEpoch(t, chain, signers[certifying], parentIR, uint64(number), parentUC.GetRootRoundNumber()+1, certifying)
+				parentUC, parentTR = sign(parentIR, uint64(number), parentUC.GetRootRoundNumber()+1, certifying)
 				admit(parentUC, parentTR)
 				handoffs++
 			}
@@ -254,7 +269,7 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 			rootRound += uint64(number - 1)
 		}
 		signer := signers[certifying]
-		resultUC, resultTR := signWiringEpoch(t, chain, signer, ir, uint64(number+1), rootRound, certifying)
+		resultUC, resultTR := sign(ir, uint64(number+1), rootRound, certifying)
 		if shift, ok := o.associated[number]; ok {
 			other, otherTR := signWiringEpoch(t, chain, signer, ir, uint64(number+1), rootRound+shift, certifying)
 			admit(other, otherTR) // this journal's first association for the block: the other valid certificate

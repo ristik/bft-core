@@ -151,3 +151,35 @@ func TestQualityLatePairDoesNotAdvanceOrChangeArchiveRepresentation(t *testing.T
 	require.False(t, image.Candidates[0].AuthorizingQuality, "late repair cannot change a published archive manifest")
 	require.Equal(t, tr.QualityPair, image.Candidates[0].Candidate.AuthorizingTR.QualityPair)
 }
+
+func TestBootstrapBeforeSavedQualityTerminal(t *testing.T) {
+	ctx := t.Context()
+	f := qualityFixture(t)
+	uc, tr := qualityCertificate(t, f, &types.InputRecord{Version: 1}, 1, 4)
+	original := qualityObservation(t, f, uc, tr)
+	block := candidateB1(f, original)
+	end, endTR := qualityCertificate(t, f, f.first(1, 2, 5).Certificate().InputRecord, 2, 5)
+	// Recover installed the lineage before the fresh journal was opened.
+	f.ctx.Observation.EpochAuthority = &currentEpoch{epoch: 2}
+	s, _ := openJournal(t, f, testJournalLimits)
+	defer s.Close()
+	backfill := func(u *types.UnicityCertificate, r *certification.TechnicalRecord) error {
+		return s.BackfillJournalObservation(ctx, f.ctx, testJournalLimits, u, r)
+	}
+	require.NoError(t, s.PutHistoricalCertifiedJournalCandidate(ctx, f.ctx, testJournalLimits, block, end, endTR))
+	require.ErrorContains(t, backfill(end, endTR), "no current observation")
+	_, _, err := s.PrepareObservation(ctx, f.ctx, original)
+	require.Error(t, err, "retired bootstrap cannot enter live admission")
+	missing := *tr
+	missing.QualityPair = nil
+	require.Error(t, backfill(uc, &missing))
+	missing.QualityPair = endTR.QualityPair
+	require.Error(t, backfill(uc, &missing))
+	require.NoError(t, backfill(uc, tr))
+	require.NoError(t, backfill(end, endTR))
+	image, err := s.LoadJournal(ctx, f.ctx, testJournalLimits)
+	require.NoError(t, err)
+	require.Len(t, image.Observations, 2)
+	require.Equal(t, tr.QualityPair, image.Observations[0].TR.QualityPair)
+	require.Equal(t, end.TRHash, image.Observations[1].UC.TRHash)
+}
