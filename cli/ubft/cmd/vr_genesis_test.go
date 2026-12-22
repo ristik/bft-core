@@ -156,6 +156,55 @@ func TestTheRootsVRDeploymentIsTheGenesisPDRs(t *testing.T) {
 	require.ErrorIs(t, err, ErrVRGenesis, "a deployment the genesis PDR does not pin")
 }
 
+func TestVRRootDeploymentRequiresReviewedProfile(t *testing.T) {
+	defer b1state.AcceptLegacyVRBuildsForTests(false)()
+	conf, err := readShardConf(vrTestdata(t, "full-shard-conf.json"))
+	require.NoError(t, err)
+	var deployment vrRootDeployment
+	require.NoError(t, vrStrictJSON(vrTestdata(t, "vr-deployment.json"), &deployment))
+
+	for _, tc := range []struct {
+		name     string
+		hash     [32]byte
+		cadence  uint64
+		standing bool
+		wantErr  string
+	}{
+		{"unknown core", [32]byte{1}, 1200, true, "not a reviewed build"},
+		{"legacy core", b1state.VRBuildPoALegacy.RegistryCodeHash, 0, false, "not a reviewed build"},
+		{"PoA", b1state.VRBuildPoA.RegistryCodeHash, 0, false, ""},
+		{"PoS", b1state.VRBuildPos16.RegistryCodeHash, 1200, false, ""},
+		{"standing PoS", b1state.VRBuildPos16Standing.RegistryCodeHash, 1200, true, ""},
+		{"PoA with PoS cadence", b1state.VRBuildPoA.RegistryCodeHash, 1200, false, "profile"},
+		{"PoS without cadence", b1state.VRBuildPos16.RegistryCodeHash, 0, false, "profile"},
+		{"plain with standing", b1state.VRBuildPos16.RegistryCodeHash, 1200, true, "profile"},
+		{"standing as plain", b1state.VRBuildPos16Standing.RegistryCodeHash, 1200, false, "profile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Both inputs agree even in the refusal cases.
+			d := deployment
+			d.RegistryCodeHash = lowerHex(tc.hash[:])
+			d.GenesisCadenceSeconds, d.StandingConsent = tc.cadence, tc.standing
+			conf.PartitionParams["validator_registry_code_hash"] = d.RegistryCodeHash
+			path := filepath.Join(t.TempDir(), "vr-deployment.json")
+			raw, err := json.Marshal(d)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, raw, 0600))
+			dep, pins, err := loadVRRootDeployment(path, d.RootNetwork, []*types.PartitionDescriptionRecord{conf})
+			if tc.wantErr != "" {
+				require.ErrorIs(t, err, ErrVRGenesis)
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Zero(t, dep)
+				require.Zero(t, pins)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.hash, pins.RegistryCode)
+			require.Equal(t, tc.hash, dep.RegistryCode)
+		})
+	}
+}
+
 func TestTheComposerInertScanSkipsPushData(t *testing.T) {
 	require.True(t, inertCode([]byte{0x60, 0x55, 0x60, 0xf4}))
 	for _, op := range []byte{0xf0, 0xf1, 0xf2, 0xf4, 0xf5, 0xff, 0x55} {

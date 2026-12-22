@@ -1409,6 +1409,15 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 	if err != nil || !ok || !bytes.Equal(pr[:], reg) || !bytes.Equal(pc[:], code) {
 		return dep, pins, fmt.Errorf("%w: the VR deployment is not the one the genesis EVM PDR pins", ErrVRGenesis)
 	}
+	// Matching genesis inputs must still select a reviewed runtime. Only a
+	// PoS plan exports a cadence, and its cadence is always positive.
+	build, reviewed := b1state.VRBuildFor(pc)
+	if !reviewed {
+		return dep, pins, fmt.Errorf("%w: the VR core is not a reviewed build", ErrVRGenesis)
+	}
+	if build.Pos != (f.GenesisCadenceSeconds != 0) || (build.StandingFacet != [32]byte{}) != f.StandingConsent {
+		return dep, pins, fmt.Errorf("%w: the %s core does not match the VR deployment profile", ErrVRGenesis, build.Name)
+	}
 	if chainID, ok := zkverifier.ParseChainIDFromParams(conf.PartitionParams); !ok || chainID != f.ChainID {
 		return dep, pins, fmt.Errorf("%w: the VR deployment's chain id is not the EVM shard's", ErrVRGenesis)
 	}
