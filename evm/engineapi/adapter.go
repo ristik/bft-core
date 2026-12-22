@@ -1027,8 +1027,10 @@ func (a *Adapter) checkBlockBinding(ctx context.Context, b shardnode.Block, p sh
 		}
 		return fmt.Errorf("engineapi: block binding authorizing pair: %w", err)
 	}
-	if err := checkQualityProof(envelope.SealCompanion.QualityProof, input.Observation.TechnicalRecord().QualityPair); err != nil {
-		return err
+	if envelope.SealCompanion.QualityProof != nil {
+		if err := checkQualityProof(envelope.SealCompanion.QualityProof, input.Observation.TechnicalRecord().QualityPair); err != nil {
+			return err
+		}
 	}
 	parentHash, err := toData32(p.Parent.Hash)
 	if err != nil {
@@ -1206,8 +1208,10 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 		}
 	}
 
-	if err := checkQualityProof(companion.QualityProof, derived.Observation.TechnicalRecord().QualityPair); err != nil {
-		return shardnode.StatusInvalid, err
+	if companion.QualityProof != nil {
+		if err := checkQualityProof(companion.QualityProof, derived.Observation.TechnicalRecord().QualityPair); err != nil {
+			return shardnode.StatusInvalid, err
+		}
 	}
 
 	// The leader published bytes; this node derived bytes. They must be the same bytes. This is
@@ -1268,6 +1272,9 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 	own := *companion
 	if own.Pair, err = a.pairImportBinding(ctx, derived, parentHeader, envelope.ExecutionPayload.BlockHash); err != nil {
 		return shardnode.StatusInvalid, fmt.Errorf("engineapi: pair binding for the import: %w", err)
+	}
+	if a.verifier.QualityVerifier != nil && len(own.Pair) == 0 {
+		return shardnode.StatusInvalid, fmt.Errorf("%w: governed import requires a local binding", ErrPairBinding)
 	}
 	status, err := a.engine.NewPayloadWithSealV1(ctx, envelope.ExecutionPayload, envelope.ExpectedBlobVersionedHashes, attrs.ParentBeaconBlockRoot, own)
 	if err == nil && status.Status == PayloadStatusSyncing && a.readmitRoundParent(ctx, p.Parent) {

@@ -403,7 +403,6 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 				Timestamp: original.UnicitySeal.Timestamp, SealHash: seal, Leader: originalTR.Leader, Parent: parent,
 				AuthorizingCertificate: original, AuthorizingTechnicalRecord: originalTR}
 			var status shardnode.Status
-			var err error
 			if r.Context.Observation.QualityVerifier != nil {
 				// Use the same binding and bounded retry as peer recovery.
 				// No forkchoice advances on locally unavailable evidence.

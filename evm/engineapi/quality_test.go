@@ -31,7 +31,7 @@ func TestQualityWireFieldsAreStrictAndBounded(t *testing.T) {
 		decode := func(raw string) error { return json.Unmarshal([]byte(raw), new(SealCompanion)) }
 		if build {
 			field, wrongField = wrongField, field
-			base = `{"rootInput":"0x01","b1Update":"0x","records":"0x","transitions":[]}`
+			base = `{"rootInput":"0x01","b1Update":"0x","records":"0x","transitions":[],"pairBinding":"0x01"}`
 			decode = func(raw string) error { return json.Unmarshal([]byte(raw), new(SealBuildInput)) }
 		}
 		add := func(name, value string) string {
@@ -39,6 +39,9 @@ func TestQualityWireFieldsAreStrictAndBounded(t *testing.T) {
 		}
 		t.Run(field, func(t *testing.T) {
 			require.NoError(t, decode(base), "legacy route and optional sealed proof")
+			if build {
+				require.ErrorIs(t, decode(strings.Replace(add(field, `"0x`+strings.Repeat("ab", quality.MinPairBytes)+`"`), `,"pairBinding":"0x01"`, "", 1)), ErrPairBinding)
+			}
 			for _, n := range []int{quality.MinPairBytes, quality.MaxPairBytes} {
 				require.NoError(t, decode(add(field, `"0x`+strings.Repeat("ab", n)+`"`)))
 			}
@@ -163,6 +166,7 @@ func TestGovernedQualityBuildSealImportAndArchive(t *testing.T) {
 	var retained SealCompanion
 	var retainedHead pairHeader
 	var builds, imports, admissions atomic.Int32
+	var gate atomic.Int32
 	payloadID := data{1, 2, 3, 4, 5, 6, 7, 8}
 	engine.on("engine_forkchoiceUpdatedWithSealV1", func(raw json.RawMessage) (any, *rpcError) {
 		mu.Lock()
@@ -192,6 +196,9 @@ func TestGovernedQualityBuildSealImportAndArchive(t *testing.T) {
 		require.NoError(t, json.Unmarshal(args[3], &companion))
 		require.Equal(t, emitted, companion.QualityProof, "Go forwards the exact proof presence from the gate")
 		imports.Add(1)
+		if (gate.Load() == 1 && companion.QualityProof == nil) || (gate.Load() == 2 && companion.QualityProof != nil) {
+			return PayloadStatusV1{Status: PayloadStatusInvalid}, nil
+		}
 		return PayloadStatusV1{Status: PayloadStatusValid}, nil
 	})
 	eth.on("unicity_getSealCompanionV1", func(json.RawMessage) (any, *rpcError) {
@@ -263,13 +270,20 @@ func TestGovernedQualityBuildSealImportAndArchive(t *testing.T) {
 		require.ErrorIs(t, err, ErrQualityBinding)
 		require.ErrorIs(t, a.CheckBlockBinding(ctx, forged, p), ErrQualityBinding)
 	}
+	badWitnesses := *envelope.SealCompanion
+	badWitnesses.Witnesses = nil
+	forged, err := EncodeBlockWithSealCompanion(envelope.ExecutionPayload, &badWitnesses)
+	require.NoError(t, err)
+	status, err := a.Verify(ctx, forged, p)
+	require.Equal(t, shardnode.StatusInvalid, status)
+	require.ErrorIs(t, err, ErrCompanionWitnesses)
 	require.Zero(t, imports.Load())
 
 	// Cold peer sync has no supplied TR sidecar. Missing evidence is a
 	// retryable binding failure, including when the proof field is omitted.
 	g.tr.QualityPair = nil
 	available.Store(false)
-	status, err := a.Verify(ctx, block, p)
+	status, err = a.Verify(ctx, block, p)
 	require.Equal(t, shardnode.StatusSyncing, status)
 	require.ErrorIs(t, err, quality.ErrMissing)
 	_, _, err = a.VerifyFetched(a.HistoricalContext(ctx), block, p)
@@ -330,6 +344,25 @@ func TestGovernedQualityBuildSealImportAndArchive(t *testing.T) {
 	}
 	require.EqualValues(t, 3, imports.Load())
 
+	// Only the Engine's post-import gate can decide the required presence.
+	// The Go call must leave presence unchanged in both refusal cases.
+	missing := *envelope.SealCompanion
+	missing.QualityProof = nil
+	missingBlock, err := EncodeBlockWithSealCompanion(envelope.ExecutionPayload, &missing)
+	require.NoError(t, err)
+	setEmitted(nil)
+	gate.Store(1) // Service
+	status, err = a.Verify(ctx, missingBlock, p)
+	require.NoError(t, err)
+	require.Equal(t, shardnode.StatusInvalid, status)
+	setEmitted(pair)
+	gate.Store(2) // NotDue
+	status, err = a.Verify(ctx, block, p)
+	require.NoError(t, err)
+	require.Equal(t, shardnode.StatusInvalid, status)
+	gate.Store(0)
+	require.EqualValues(t, 5, imports.Load())
+
 	// The reissued native certificate can use the same immutable pair once
 	// its own job is requested. An altered proof in a local reply is refused.
 	id, err = a.Build(ctx, g.params(reissued))
@@ -343,7 +376,7 @@ func TestGovernedQualityBuildSealImportAndArchive(t *testing.T) {
 	status, err = a.Verify(ctx, block, p)
 	require.Equal(t, shardnode.StatusInvalid, status)
 	require.ErrorIs(t, err, ErrQualityBinding)
-	require.EqualValues(t, 3, imports.Load())
+	require.EqualValues(t, 5, imports.Load())
 }
 
 func TestGovernedQualityUsesHistoricalCommitteeAndReissuedPair(t *testing.T) {

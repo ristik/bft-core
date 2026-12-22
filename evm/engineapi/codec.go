@@ -285,6 +285,9 @@ func (s SealBuildInput) MarshalJSON() ([]byte, error) {
 	if err := checkQualitySize(s.QualityPair); err != nil {
 		return nil, err
 	}
+	if s.QualityPair != nil && len(s.Pair) == 0 && !s.PairEmpty {
+		return nil, fmt.Errorf("%w: governed build requires a local binding", ErrPairBinding)
+	}
 	transitions := s.Transitions
 	if transitions == nil {
 		transitions = []data{}
@@ -315,6 +318,9 @@ func (s *SealBuildInput) UnmarshalJSON(raw []byte) error {
 		"rootInput": &decoded.RootInput, "transitions": &decoded.Transitions, "b1Update": &decoded.B1Update, "records": &decoded.RootRecords,
 	}, map[string]any{"pairBinding": &decoded.Pair, "qualityPair": (*qualityData)(&decoded.QualityPair)}); err != nil {
 		return err
+	}
+	if decoded.QualityPair != nil && decoded.Pair == nil {
+		return fmt.Errorf("%w: governed build requires a local binding", ErrPairBinding)
 	}
 	decoded.PairEmpty = decoded.Pair != nil && len(decoded.Pair) == 0
 	*s = decoded

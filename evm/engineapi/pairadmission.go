@@ -327,8 +327,10 @@ func (a *Adapter) admitHead(ctx context.Context, head pairHeader, number uint64)
 	if !bytes.Equal(derived.Encoded, stored.RootInput) {
 		return fmt.Errorf("%w: block %d", ErrAdmissionInput, number)
 	}
-	if err := checkQualityProof(stored.QualityProof, derived.Observation.TechnicalRecord().QualityPair); err != nil {
-		return err
+	if stored.QualityProof != nil {
+		if err := checkQualityProof(stored.QualityProof, derived.Observation.TechnicalRecord().QualityPair); err != nil {
+			return err
+		}
 	}
 	if a.verifier.QualityVerifier != nil && (!bytes.Equal(stored.B1Update, derived.B1Update) || !bytes.Equal(stored.Records, derived.RecordsImport)) {
 		return fmt.Errorf("%w: stored companion data for block %d", ErrAdmissionInput, number)
