@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
 // The execution genesis hash is derived from the local finalized genesis, validated as the B1 origin of its configuration; another genesis is
@@ -53,4 +55,33 @@ func TestExecutionGenesisDerivesTheBlockHashFromTheLocalFile(t *testing.T) {
 	}
 	args[1] = write("bad.json", doc)
 	require.Error(t, executionGenesis(args, &out))
+}
+
+func TestGovernedExecutionGenesisDerivation(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}})
+	profile := b1fixture.New(t).Pair.Profile
+	profile.RootGenesisID = f.Genesis
+	f.ShardConf.PartitionParams[registrygenesis.ChainIDParam] = "1337"
+	h, err := registrygenesis.HistoryForShard(f.Old, f.ShardConf)
+	require.NoError(t, err)
+	g, err := registrygenesis.GenerateB1(f.ShardConf, profile, h, registrygenesis.EVMParams{GasLimit: profile.MaxGas, BaseFee: registrygenesis.DefaultEVMParams.BaseFee})
+	require.NoError(t, err)
+	full, err := g.FullConfig()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	write := func(name string, v any) string {
+		path := filepath.Join(dir, name)
+		raw, ok := v.([]byte)
+		if !ok {
+			raw, err = json.Marshal(v)
+			require.NoError(t, err)
+		}
+		require.NoError(t, os.WriteFile(path, raw, 0o600))
+		return path
+	}
+	args := []string{"--genesis", write("genesis.json", g.GenesisJSON()), "--full-shard-conf", write("full.json", full),
+		"--b1-profile", write("profile.json", profile), "--trust-base", write("trust-base.json", f.Old)}
+	var out bytes.Buffer
+	require.NoError(t, executionGenesis(args, &out))
+	require.Equal(t, g.EVMGenesisHash().Hex(), strings.TrimSpace(out.String()))
 }

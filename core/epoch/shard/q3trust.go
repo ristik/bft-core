@@ -8,6 +8,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -50,6 +51,12 @@ func (s *Q3TrustStore) Guarded() *q3active.Guarded { return s.guarded }
 // and an epoch the history does not hold is refused.
 func (s *Q3TrustStore) GetByEpoch(ctx context.Context, epoch uint64) (*types.RootTrustBaseV1, error) {
 	return s.guarded.GetByEpoch(ctx, epoch)
+}
+
+// Mode preserves the same verified and completed epoch gate as GetByEpoch.
+// Certified-record verification uses it to validate the EVM assignment.
+func (s *Q3TrustStore) Mode(epoch uint64) (weightvalidation.Mode, error) {
+	return s.guarded.Mode(epoch)
 }
 
 // CurrentRootEpoch is the latest epoch whose handoff this node has installed: the V3 follower's, or the historical store's.
@@ -127,4 +134,10 @@ func (l verifiedLookup) GetByEpoch(ctx context.Context, epoch uint64) (*types.Ro
 		return e.Projection(), nil
 	}
 	return l.s.guarded.GetByEpoch(ctx, epoch)
+}
+
+// The installer may validate a certified record under an already verified
+// epoch while its durable install is still being recovered.
+func (l verifiedLookup) Mode(epoch uint64) (weightvalidation.Mode, error) {
+	return l.s.rt.History().Mode(epoch)
 }

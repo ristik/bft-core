@@ -276,20 +276,10 @@ func (r *Runtime) Admit(epoch uint64) error {
 // installation is complete (the snapshot is published by then: it is the last install step, before the completion marker).
 // Anything else is an error, never a default.
 func (r *Runtime) Mode(epoch uint64) (weightvalidation.Mode, error) {
-	e, err := r.History().ForEpoch(epoch)
-	if err != nil {
-		return 0, err
-	}
-	if _, active := e.Config(); !active {
-		if epoch == r.History().FirstEpoch() && r.History().Protocol().GovernedGenesis() {
-			return weightvalidation.ModeWeighted, nil
-		}
-		return weightvalidation.ModeUnit, nil
-	}
 	if err := r.Admit(epoch); err != nil {
 		return 0, err
 	}
-	return weightvalidation.ModeWeighted, nil
+	return r.History().Mode(epoch)
 }
 
 // verify is the journal's BundleVerifier: the bundle's envelope must verify against the history, and the history must derive the

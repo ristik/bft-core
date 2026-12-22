@@ -9,6 +9,7 @@ import (
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -39,18 +40,7 @@ func checkGenesisQualityProfile(cfg q3format.ProtocolConfig, confs ...*types.Par
 // new profile. At node startup the independently provided tuple is compared
 // to the actual shard configuration before selecting this history.
 func genesisHistoryForShard(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) (*q3format.History, error) {
-	profile, err := assignment.QualityProfile(conf)
-	if err != nil {
-		return nil, err
-	}
-	if profile == 0 {
-		return q3format.NewHistory(tb)
-	}
-	cfg, err := q3format.ConfigOf(tb, q3format.Q3ConfigGovernedGenesis)
-	if err != nil {
-		return nil, err
-	}
-	return q3format.NewHistoryWithProtocol(tb, cfg)
+	return registrygenesis.HistoryForShard(tb, conf)
 }
 
 // parseGenesisPrincipals validates the genesis custody amounts (one uint128 lot per seat).

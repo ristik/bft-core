@@ -333,18 +333,33 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 	}
 	r.Progress, r.UcTime, r.RecordCursor, r.RecordCount = clock.Progress, clock.UcTime, clock.RecordCursor, clock.RecordCount
 	r.HealthCode, r.EarliestBoundaryProgress = ch.module.Health, ch.cfg.EpochStartProgress+vrclient.MinEpochGap
-	if id != 0 && ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
-		r.readParked(ctx, vr, ch.module, id)
+	// A governed election uses its own dual-clock eligibility state. Even
+	// when status is invoked without the optional profile flag (for example
+	// from a follower), discover the policy at the same pinned block.
+	profile := f.QualityProfile
+	var profileErr error
+	if profile == 0 && ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
+		profile, profileErr = vr.QualityProfile(ctx)
 	}
-	r.readCounters(ctx, f, vr)
-	if f.QualityProfile != 0 {
-		overview, err := vr.QualityOverview(ctx, f.QualityProfile)
+	if profileErr != nil {
+		r.Unknown = append(r.Unknown, "validator quality profile: "+profileErr.Error())
+	} else if profile != 0 {
+		overview, err := vr.QualityOverview(ctx, profile)
 		if err != nil {
 			r.Unknown = append(r.Unknown, "validator quality: "+err.Error())
 		} else {
 			r.Quality = overview
+			if id != 0 && ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
+				overview.IdentityOffer, err = vr.QualityOffer(ctx, id)
+				if err != nil {
+					r.Unknown = append(r.Unknown, "validator quality offer: "+err.Error())
+				}
+			}
 		}
+	} else if id != 0 && ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
+		r.readParked(ctx, vr, ch.module, id)
 	}
+	r.readCounters(ctx, f, vr)
 
 	// governance in flight that names this identity
 	pending, err := vr.PendingChanges(ctx)
@@ -607,6 +622,10 @@ func (r *validatorStatusReport) text(w io.Writer) {
 		}
 		fmt.Fprintf(w, "  regular %d rounds / %d s, emergency %d rounds / %d s; due progress %s, UC time %s\n", q.Regular.Rounds, q.Regular.UCSeconds, q.EmergencyMinimum.Rounds, q.EmergencyMinimum.UCSeconds, q.DueProgress, q.DueTime)
 		fmt.Fprintf(w, "  last ack %d / %d, last attempt %d / %d\n", q.LastAck.Progress, q.LastAck.UCTime, q.LastAttempt.Progress, q.LastAttempt.UCTime)
+		if o := q.IdentityOffer; o != nil {
+			fmt.Fprintf(w, "  offer %d generation %d: eligible %v, removals %d, eligible progress %s, UC time %s, defer next %v, exit pending %v\n",
+				o.ID, o.Generation, o.Eligible, o.Removals, o.EligibleProgress, o.EligibleTime, o.DeferNext, o.ExitPending)
+		}
 		if a := q.LastAssessment; a != nil {
 			label := "current"
 			if a.Historical {

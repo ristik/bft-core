@@ -121,6 +121,8 @@ type Chain struct {
 	// AfterCall, when set, runs under Mu after each eth_call with its target, calldata and pinned block hash (MoveHeadLocked in it lands a block between two
 	// reads of one caller).
 	AfterCall func(c *Chain, to ethcommon.Address, data []byte, blockHash ethcommon.Hash)
+	// QualityViews contains exact calldata and ABI returns for pinned governed status fixtures.
+	QualityViews map[string][]byte
 	// history keeps the identities and the P85 state of the blocks MoveHeadLocked left behind, by block hash: an eth_call that names
 	// one (EIP-1898) reads that block's state, as a node does.
 	history map[ethcommon.Hash]*blockState
@@ -683,6 +685,12 @@ func pack(a abi.ABI, method string, vals ...any) []byte {
 }
 
 func (c *Chain) exec(from, to ethcommon.Address, data []byte, write bool) ([]byte, *rpcError) {
+	if !write && to == c.Registry {
+		if reply, ok := c.QualityViews[hexutil.Encode(data)]; ok {
+			return bytes.Clone(reply), nil
+		}
+	}
+
 	if len(data) < 4 {
 		if to != c.Registry && to != c.Module && to != c.Seal && to != c.Governor {
 			return nil, nil // a call to an account with no code succeeds and does nothing
