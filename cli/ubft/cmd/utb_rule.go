@@ -13,7 +13,7 @@ import (
 )
 
 const utbProtocolPinUsage = "the identity of the protocol tuple of the UTB deployment (protocolConfigId of its utb-manifest, 0x-prefixed SHA-256). It selects the rules of every epoch change: " +
-	"vote codec 3 (also without this flag), vote codec 4, where the old committee endorses the next trust-base entry only once the handoff is final (#1493), or protocol revision 4 (#1511); " +
+	"vote codec 3 (also without this flag on legacy deployments), vote codec 4, where the old committee endorses the next trust-base entry only once the handoff is final (#1493), revision 4 (#1511), or the fresh governed genesis tuple; " +
 	"the last two only with --q3-lane. Every node of the deployment takes the same value"
 
 // pinnedProtocol is the protocol tuple of the deployment: of a UTB deployment the one whose identity is pinned. The tuple binds the network and the root
@@ -34,7 +34,7 @@ func pinnedProtocol(genesis *types.RootTrustBaseV1, utb, v3 bool, pin string) (q
 	if err != nil || len(want) != 32 {
 		return none, fmt.Errorf("the protocol tuple pin %q is not a 0x-prefixed 32-byte hex string", pin)
 	}
-	for _, tuple := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3ConfigUTB, q3format.Q3ConfigUTBFinal, q3format.Q3ConfigCheckpointConsent} {
+	for _, tuple := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3ConfigUTB, q3format.Q3ConfigUTBFinal, q3format.Q3ConfigCheckpointConsent, q3format.Q3ConfigGovernedGenesis} {
 		cfg, err := q3format.ConfigOf(genesis, tuple)
 		if err != nil {
 			return none, err

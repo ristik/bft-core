@@ -11,9 +11,12 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 )
 
 type (
@@ -31,6 +34,8 @@ type (
 		PartitionParams           map[string]string
 		MinCertifiedBlockInterval time.Duration
 		SuccessorDerivation       bool
+		GovernedGenesis           bool
+		ValidatorWeights          []string
 	}
 )
 
@@ -60,6 +65,8 @@ func shardConfGenerateCmd(baseFlags *baseFlags) *cobra.Command {
 
 	cmd.Flags().BoolVar(&flags.SuccessorDerivation, "successor-derivation", false, "validate the EVM cadence for revision-4 handoffs")
 
+	cmd.Flags().BoolVar(&flags.GovernedGenesis, "governed-genesis", false, "generate an explicitly governed weighted EVM genesis")
+	cmd.Flags().StringSliceVar(&flags.ValidatorWeights, "validator-weights", nil, "exact voting weights, in node-info order, for a governed genesis")
 	return cmd
 }
 
@@ -108,7 +115,7 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 		}
 		shardConf.PartitionParams[shardnode.MinCertifiedBlockIntervalParam] = flags.MinCertifiedBlockInterval.String()
 	}
-	if flags.SuccessorDerivation {
+	if flags.SuccessorDerivation || flags.GovernedGenesis {
 		if err := storage.ValidatePrepareFreezeCadence(shardConf); err != nil {
 			return fmt.Errorf("invalid shard configuration: %w", err)
 		}
@@ -120,7 +127,25 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 	if err := shardnode.CheckCertifiedBlockInterval(interval, 0, shardConf.T2Timeout, consensus.BlockRate*time.Millisecond); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
-	if err = shardConf.IsValid(); err != nil {
+	profile, err := assignment.QualityProfile(shardConf)
+	if err != nil {
+		return err
+	}
+	if flags.GovernedGenesis != (profile != 0) || (!flags.GovernedGenesis && len(flags.ValidatorWeights) != 0) {
+		return errors.New("the governed genesis flag, quality profile and weighted input must agree")
+	}
+	if flags.GovernedGenesis {
+		if shardConf.PartitionTypeID != epochtrust.EVMPartitionTypeID || flags.Epoch != 0 || !epochtrust.CouplingRequired(shardConf) {
+			return errors.New("governed genesis requires a coupled EVM genesis configuration")
+		}
+		if err := applyRootWeights(nodes, flags.ValidatorWeights); err != nil {
+			return err
+		}
+		err = weightvalidation.PDR(shardConf, weightvalidation.RoleEVM, weightvalidation.ModeWeighted)
+	} else {
+		err = shardConf.IsValid()
+	}
+	if err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 

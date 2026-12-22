@@ -343,6 +343,12 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     conf = home / f'shard-conf-{PARTITION}_0.json'
     profile = home / 'b1-profile.json'
     limits = WEIGHTED_REHEARSAL_LIMITS if a.vr_weighted_rehearsal else COMPOSE_POS_LIMITS
+    quality_args = []
+    quality_principals = getattr(a, "quality_principals", None)
+    if quality_principals is not None:
+        ordered = [principal for _, principal in sorted(zip(roots, quality_principals, strict=True))]
+        quality_args = ["--pos-genesis-principals", ",".join(map(str, ordered))]
+        limits = (4, a.validators, 16)
     keys = dev_keys(home, a.validators)
     balances = {addr: hex(int(value['balance'])) for addr, value in funded['alloc'].items()}
     balances.update({key['address']: hex(DEV_FUND_WEI) for key in keys['owners'] + keys['signers']})
@@ -355,7 +361,8 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     (network / 'genesis-bindings.json').write_text(json.dumps(bindings) + '\n')
     (network / 'funded-accounts.json').write_text(json.dumps(balances) + '\n')
 
-    def write_plan(assignment, consent=None):
+    def write_plan(assignment, consent=None, author_quality=False):
+        quality_conf = home / "quality-shard-conf.json"
         run(ubft, 'vr-genesis', 'plan', '--trust-base', trust, '--shard-conf', conf, *(['--standing-consent', consent] if consent else []),
             '--bindings', network / 'genesis-bindings.json', '--owners', home / 'dev-keys/owners.json',
             '--b1-profile', profile, '--network-word', dev_network_word(generation),
@@ -365,7 +372,10 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
             '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', POS_BOND_UNIT,
             '--pos-treasury', POS_TREASURY, '--pos-root-genesis', root_genesis, '--pos-assignment-id', assignment,
             '--pos-reward-funding', POS_REWARD_FUNDING, '--pos-reward-rate', POS_REWARD_RATE,
-            '--pos-cadence-rounds', a.pos_cadence_rounds, '--pos-cadence-seconds', a.pos_cadence_seconds)
+            '--pos-cadence-rounds', a.pos_cadence_rounds, '--pos-cadence-seconds', a.pos_cadence_seconds,
+            *quality_args, *(['--out-quality-shard-conf', quality_conf] if author_quality else []))
+        if author_quality:
+            quality_conf.replace(conf)
 
     def finalize(alloc, prefix=''):
         source = home / (prefix + 'funded.json')
@@ -374,7 +384,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
             '--alloc-source', source, '--out', home / (prefix + 'genesis.json'),
             '--full-shard-conf', home / (prefix + 'full-shard-conf.json'), '--identities-out', home / (prefix + 'b1-identities.json'))
 
-    write_plan('0x' + '11' * 32)
+    write_plan('0x' + '11' * 32, author_quality=bool(quality_args))
     finalize(funded, 'reconcile-')
     reconciled = home / 'reconcile-full-shard-conf.json'
     assignment = re.search(r'genesis assignment id (0x[0-9a-f]{64})',

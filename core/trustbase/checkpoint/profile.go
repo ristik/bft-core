@@ -45,6 +45,9 @@ func ValidateConfig(c q3format.ProtocolConfig) error {
 	if c.Revision != q3format.ConfigRevisionDerived {
 		return c.Validate()
 	}
+	if c.GovernedGenesis() {
+		return c.Validate()
+	}
 	if c != Config(c.Network, c.Genesis) {
 		return fmt.Errorf("%w: revision 4 requires the amended profile", q3format.ErrConfig)
 	}
@@ -105,6 +108,7 @@ func tupleOf(genesis *types.RootTrustBaseV1, entry *types.RootTrustBaseV2, pins 
 		{q3format.Q3ConfigUTB(network, rootID), IntentSummary},
 		{q3format.Q3ConfigUTBFinal(network, rootID), IntentSummary},
 		{Config(network, rootID), Checkpoint},
+		{q3format.Q3ConfigGovernedGenesis(network, rootID), Checkpoint},
 	} {
 		if pins.ConfigID == tuple.tuple.Identity() {
 			return tuple.tuple, tuple.profile, nil

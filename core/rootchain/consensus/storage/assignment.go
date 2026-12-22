@@ -497,7 +497,7 @@ func decodeRetainedBody(raw []byte) (retainedBody, error) {
 			}
 			derived := revision == q3format.ConfigRevisionDerived
 			return retainedBody{id: id[:], epoch: epoch, earliest: earliest, changeRecordHash: crh, mode: weightvalidation.ModeWeighted,
-				derived: derived, standing: derived && profile == q3format.QuorumProfileCheckpointConsent}, nil
+				derived: derived, standing: derived && (profile == q3format.QuorumProfileCheckpointConsent || profile == q3format.QuorumProfileGovernedGenesis)}, nil
 		}
 	}
 	body, err := DecodeHandoffBody(raw)

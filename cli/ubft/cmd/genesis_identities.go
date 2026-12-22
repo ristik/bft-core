@@ -72,6 +72,19 @@ func checkGenesisIdentities(ids []assignment.Identity, tb *types.RootTrustBaseV1
 	if err := epochtrust.ValidateCoupling(root, conf, bindings); err != nil {
 		return errors.Join(ErrGenesisIdentities, err)
 	}
+	profile, err := assignment.QualityProfile(conf)
+	if err != nil {
+		return errors.Join(ErrGenesisIdentities, err)
+	}
+	if profile != 0 {
+		if err := assignment.ValidateIdentityProjection(ids, root, conf, bindings); err != nil {
+			return errors.Join(ErrGenesisIdentities, err)
+		}
+		if err := assignment.ValidateQualityGenesisWeights(conf, ids); err != nil {
+			return errors.Join(ErrGenesisIdentities, err)
+		}
+		return nil
+	}
 	if err := assignment.ValidateIdentities(ids, root, conf, bindings); err != nil {
 		return errors.Join(ErrGenesisIdentities, err)
 	}

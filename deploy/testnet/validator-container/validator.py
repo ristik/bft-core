@@ -635,8 +635,8 @@ def authority_process(a, pins):
         doc = {'network':deployment['networkWord'], 'chainId':read(RELEASE/'manifest.json')['chain_id'],
                'registry':read(RELEASE/'deployment.json')['registry'],
                'authorized':[{**entry, 'rootNodeId':root['nodeId'], 'rootKey':root['sigKey']}]}
-        if checkpoint_start().exists() and utb_protocol.generation_rule(
-                read(RELEASE/'manifest.json').get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION:
+        if checkpoint_start().exists() and utb_protocol.derived(utb_protocol.generation_rule(
+                read(RELEASE/'manifest.json').get('utb') or {})):
             utb_manifest = read(RELEASE/utb_protocol.MANIFEST)
             pos = read(RELEASE/'deployment.json')
             doc['authorized'] = []
@@ -787,8 +787,8 @@ def configure_authority(k):
     ident = ['--id', cfg['id']] if cfg.get('id') else []
     manifest = read(RELEASE/'manifest.json')
     transport = []
-    if checkpoint_start().exists() and utb_protocol.generation_rule(
-            manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION:
+    if checkpoint_start().exists() and utb_protocol.derived(utb_protocol.generation_rule(
+            manifest.get('utb') or {})):
         transport = ['--evm-transport-keys', f'{evm_name(k)}/keys.json']
     ubft('validator', 'init', '--force', '--rpc', RPC, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
          '--chain-id', manifest['chain_id'], '--ports', ','.join(map(str, n['ports'])), *ident, *transport,
@@ -884,6 +884,8 @@ def shard_command(n, pins, k, *, checkpoint_voter=False):
               ['--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred']),
             '--target-block-interval', f'{interval}ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id'],
             *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
+    if params.get('validator_quality_profile'):
+        args += ['--quality-genesis-identities', RELEASE/'genesis-identities.json']
     if 'min_certified_block_interval' in params:
         flag = command('handoff-ubft', 'shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
         if flag:

@@ -395,6 +395,20 @@ func TestTheOpenerUsesTheOutgoingEpochsSigningRules(t *testing.T) {
 	require.Equal(t, uint64(2), opened.PreviousEpoch)
 }
 
+func TestGovernedCheckpointSigningStartsInEpochOne(t *testing.T) {
+	genesis := newFixture(t)
+	d := deploymentOf(t, genesis)
+	cfg, err := q3format.ConfigOf(d.Genesis, q3format.Q3ConfigGovernedGenesis)
+	require.NoError(t, err)
+	d.Pins.ConfigID = cfg.Identity()
+	profile, err := checkpoint.ProfileOf(d.Genesis, d.GenesisEntry, d.Pins)
+	require.NoError(t, err)
+	require.Equal(t, checkpoint.Checkpoint, profile)
+	signing, err := checkpoint.SigningAt(d, 1)
+	require.NoError(t, err)
+	require.Equal(t, cfg.Signing(), signing)
+}
+
 // The successor body's predecessor is bound to the record's, and the two forms are not interchangeable: the record's predecessor body id after a V3
 // epoch, its V1-to-V3 transition hash out of the genesis epoch (#1549 round 4). In the genesis epoch the record's id must itself be the deployment's
 // pinned root genesis, so the link is derived from the pin rather than from bytes the handoff chose (#1549 round 5).

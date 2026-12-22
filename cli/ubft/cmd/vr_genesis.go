@@ -100,6 +100,7 @@ type vrInputIdentity struct {
 	EVMKey     string `json:"evmKey"`
 	Payee      string `json:"payee"`
 	RawWeight  uint64 `json:"rawWeight"`
+	Principal  string `json:"principal,omitempty"`
 }
 
 // vrGenesisInput is the contracts genesis input (script/VRGenesis.s.sol reads exactly these fields).
@@ -115,6 +116,7 @@ type vrGenesisInput struct {
 	MaxGas             uint64            `json:"maxGas"`
 	SystemGas          uint64            `json:"systemGas"`
 	Continuity         vrInputContinuity `json:"continuity"`
+	QualityProfile     uint8             `json:"qualityProfile,omitempty"`
 	IdentityCount      int               `json:"identityCount"`
 	Identities         []vrInputIdentity `json:"identities"`
 	// Pos is present on a PoS-prototype generation (VT-04, design 3.8): script/VRPosGenesis.s.sol builds the P85 stack from it.
@@ -270,16 +272,18 @@ func devAddress(domain, nodeID string) string {
 // vrPlanInput is everything `plan` derives from: the root trust base, the coupled base EVM shard configuration, the root-to-EVM bindings,
 // the profile and the governance and fee choices.
 type vrPlanInput struct {
-	tb              *types.RootTrustBaseV1
-	conf            *types.PartitionDescriptionRecord
-	bindings        []epochtrust.Binding
-	owners          []vrOwner
-	profile         b1state.Profile
-	network         [32]byte
-	governorSigners []string
-	limits          vrInputLimits
-	fees            vrInputFees
-	pos             *vrInputPos
+	tb               *types.RootTrustBaseV1
+	conf             *types.PartitionDescriptionRecord
+	bindings         []epochtrust.Binding
+	owners           []vrOwner
+	profile          b1state.Profile
+	network          [32]byte
+	governorSigners  []string
+	limits           vrInputLimits
+	fees             vrInputFees
+	pos              *vrInputPos
+	principals       []string
+	authorQualityPin bool
 }
 
 // vrPlan builds the contracts input and the roots' genesis identity records. Ids are assigned 1..n in ascending root node id (the order
@@ -375,7 +379,28 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		}
 		raw[i] = r.Weight
 	}
-	q, _, err := assignment.Quantize(raw, weightcap.B)
+	profile, err := assignment.QualityProfile(in.conf)
+	if err != nil {
+		return out, nil, err
+	}
+	var q []uint64
+	var principals []*big.Int
+	if profile != 0 {
+		if in.pos == nil || in.conf.PartitionParams[assignment.QualityGenesisBondUnitParam] != in.pos.BondUnit || len(in.principals) != len(bindings) {
+			return out, nil, fmt.Errorf("%w: governed genesis needs the pinned bond unit and one principal per root in ascending node ID order", ErrVRGenesis)
+		}
+		principals, err = parseGenesisPrincipals(in.principals)
+		if err != nil {
+			return out, nil, err
+		}
+		unit, _ := new(big.Int).SetString(in.pos.BondUnit, 10)
+		raw, q, err = assignment.QualityGenesisVotes(principals, unit)
+	} else {
+		if len(in.principals) != 0 || in.authorQualityPin {
+			return out, nil, fmt.Errorf("%w: principal input requires governed genesis", ErrVRGenesis)
+		}
+		q, _, err = assignment.Quantize(raw, weightcap.B)
+	}
 	if err != nil {
 		return out, nil, errors.Join(ErrVRGenesis, err)
 	}
@@ -384,7 +409,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 	ids := make([]assignment.Identity, 0, len(bindings))
 	out = vrGenesisInput{Format: vrInputFormat, ChainID: chainID, Network: lowerHex(in.network[:]), GovernorSigners: in.governorSigners, Limits: l,
 		KnownRootEpoch: in.tb.Epoch, Fees: in.fees, MaxGas: in.profile.MaxGas, SystemGas: in.profile.SystemGas,
-		Continuity: vrInputContinuity{MaxM: policy.MaxM, DistNum: policy.MaxDistNum, DistDen: policy.MaxDistDen}, IdentityCount: len(bindings)}
+		Continuity: vrInputContinuity{MaxM: policy.MaxM, DistNum: policy.MaxDistNum, DistDen: policy.MaxDistDen}, IdentityCount: len(bindings), QualityProfile: profile}
 	if in.pos != nil {
 		pos := *in.pos
 		// Replanning independently derives the start from the profile, never from input.json.
@@ -426,6 +451,20 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		ids = append(ids, assignment.Identity{StakingID: staking[:], Generation: 1, RootNodeID: r.NodeID, RootKey: bytes.Clone(r.Key),
 			EVMNodeID: v.NodeID, EVMKey: bytes.Clone(v.SigKey), Weight: q[i], RawWeight: raw[i], OperatorPayee: common.HexToAddress(payee).Bytes(),
 			ExposureDigest: exposure[:]})
+		if profile != 0 {
+			ids[i].Principal = principals[i]
+			out.Identities[i].Principal = principals[i].String()
+		}
+	}
+	if profile != 0 && in.authorQualityPin {
+		pin, err := assignment.EncodeQualityGenesisPrincipals(in.conf.Epoch, ids)
+		if err != nil {
+			return out, nil, err
+		}
+		if previous := in.conf.PartitionParams[assignment.QualityGenesisPrincipalsParam]; previous != "" && previous != pin {
+			return out, nil, fmt.Errorf("%w: existing genesis principal pin differs", ErrVRGenesis)
+		}
+		in.conf.PartitionParams[assignment.QualityGenesisPrincipalsParam] = pin
 	}
 	if err := checkGenesisIdentities(ids, in.tb, in.conf); err != nil {
 		return out, nil, errors.Join(ErrVRGenesis, err)
@@ -671,15 +710,19 @@ func vrReplan(v vrVerifyInput) error {
 		bindings = append(bindings, epochtrust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
 	}
 	owners := make([]vrOwner, len(v.input.Identities))
+	var principals []string
 	for i, p := range v.input.Identities {
 		owners[i] = vrOwner{Owner: p.Owner, Payee: p.Payee}
+		if v.input.QualityProfile != 0 {
+			principals = append(principals, p.Principal)
+		}
 	}
 	word, err := vrHex("network", v.input.Network, 32)
 	if err != nil {
 		return err
 	}
 	in, ids, err := vrPlan(vrPlanInput{tb: v.tb, conf: v.full, bindings: bindings, owners: owners, profile: v.profile, network: [32]byte(word),
-		governorSigners: append([]string(nil), v.input.GovernorSigners...), limits: v.input.Limits, fees: v.input.Fees, pos: v.input.Pos})
+		governorSigners: append([]string(nil), v.input.GovernorSigners...), limits: v.input.Limits, fees: v.input.Fees, pos: v.input.Pos, principals: principals})
 	if err != nil {
 		return err
 	}
@@ -687,6 +730,9 @@ func vrReplan(v vrVerifyInput) error {
 	if !reflect.DeepEqual(in, v.input) {
 		return fmt.Errorf("%w: input.json is not the plan the generation's files re-derive", ErrVRGenesis)
 	}
+	for i := range ids {
+		ids[i].Principal = nil
+	} // the native identities file keeps its existing encoding
 	if !reflect.DeepEqual(ids, v.identities) {
 		return fmt.Errorf("%w: the roots' genesis identities are not the plan's", ErrVRGenesis)
 	}
@@ -1338,7 +1384,7 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 // newVRGenesisCmd is `ubft vr-genesis`.
 func newVRGenesisCmd() *cobra.Command {
 	root := &cobra.Command{Use: "vr-genesis", Short: "The genesis plan of a validator-registry generation (VT-14)"}
-	root.AddCommand(newVRGenesisPlanCmd(), newVRGenesisVerifyCmd(), newVRGenesisAssignmentCmd(), newVRGenesisStandingRequestCmd(), newVRGenesisStandingSignCmd())
+	root.AddCommand(newVRGenesisPlanCmd(), newVRGenesisVerifyCmd(), newVRGenesisAssignmentCmd(), newVRGenesisStandingRequestCmd(), newVRGenesisStandingSignCmd(), newQualityGenesisVotesCmd())
 	return root
 }
 
@@ -1347,7 +1393,8 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	var baseFeeFloor, changeDenominator uint64
 	var pos bool
 	var posIn vrInputPos
-	var utbEntry, utbID, standingConsentFile string
+	var utbEntry, utbID, standingConsentFile, outQualityConf string
+	var principals []string
 	cmd := &cobra.Command{Use: "plan", Short: "Write the contracts genesis input and the roots' genesis identities of a VR generation",
 		Long: "Identities 1..n are the coupled genesis entities in ascending root node id; each is a member of the genesis committee with its\n" +
 			"trust-base stake as raw weight. StakingID is the VR id as a 32-byte big-endian word. MaxGas and SystemGas come from the B1 profile,\n" +
@@ -1399,9 +1446,14 @@ func newVRGenesisPlanCmd() *cobra.Command {
 			}
 			input, ids, err := vrPlan(vrPlanInput{tb: tb, conf: conf, bindings: bindings, owners: owners, profile: p, network: [32]byte(word),
 				governorSigners: strings.Split(governors, ","), limits: l,
-				fees: vrInputFees{BaseFeeFloor: baseFeeFloor, ChangeDenominator: changeDenominator, FeeCollector: feeCollector}, pos: planPos})
+				fees: vrInputFees{BaseFeeFloor: baseFeeFloor, ChangeDenominator: changeDenominator, FeeCollector: feeCollector}, pos: planPos, principals: principals, authorQualityPin: outQualityConf != ""})
 			if err != nil {
 				return err
+			}
+			if outQualityConf != "" {
+				if err := writeJSONFile(outQualityConf, conf); err != nil {
+					return err
+				}
 			}
 			if standingConsentFile != "" {
 				input.StandingConsent = new(vrInputStandingConsent)
@@ -1452,6 +1504,8 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	f.StringVar(&posIn.ReportProfile, "pos-report-profile", "", "PoS: retirement report profile (testnet by default, or production)")
 	f.StringVar(&outInput, "out-input", "", "the contracts genesis input to write")
 	f.StringVar(&outIDs, "out-identities", "", "the roots' genesis identities to write")
+	f.StringSliceVar(&principals, "pos-genesis-principals", nil, "governed genesis principal base units in ascending root node ID order")
+	f.StringVar(&outQualityConf, "out-quality-shard-conf", "", "write the governed PDR with its immutable genesis principal commitment")
 	vrUTBFlags(f, &utbEntry, &utbID, "write")
 	for _, n := range []string{"trust-base", "shard-conf", "bindings", "b1-profile", "network-word", "governor-signers", "fee-collector", "out-input", "out-identities"} {
 		_ = cmd.MarkFlagRequired(n)

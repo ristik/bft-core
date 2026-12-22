@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 
 	"github.com/fxamacker/cbor/v2"
@@ -196,8 +197,21 @@ func (h *History) WithProtocol(cfg ProtocolConfig) (*History, error) {
 	if len(h.entries) != 1 {
 		return nil, fmt.Errorf("%w: the tuple is pinned at the genesis and the history holds activations", ErrConfig)
 	}
+	if h.protocol.GovernedGenesis() && cfg != h.protocol {
+		return nil, fmt.Errorf("%w: a governed genesis cannot change its pinned protocol", ErrConfig)
+	}
 	c := *h
 	c.protocol = cfg
+	if cfg.GovernedGenesis() {
+		if err := weightvalidation.RootTrustBase(h.entries[0].tb, weightvalidation.ModeWeighted); err != nil {
+			return nil, errors.Join(ErrHistory, err)
+		}
+		// The first entry is still genesis, not a synthetic activation. It
+		// has no successor body, commitment or install journal to validate.
+		c.entries = slices.Clone(h.entries)
+		c.entries[0].scheme = cfg.SigningScheme
+		c.tail = new(atomic.Bool)
+	}
 	return &c, nil
 }
 
@@ -210,7 +224,24 @@ func (h *History) UTBFinal() bool { return h.protocol.UTBFinal() }
 // NewHistory starts a history at the deployment's genesis trust base: epoch 1, self-signed by a unit committee. Its network is the
 // authority's, and the root-genesis identity is its hash including signatures. No later bootstrap anchor exists.
 func NewHistory(genesis *types.RootTrustBaseV1) (*History, error) {
-	if err := weightvalidation.RootTrustBase(genesis, weightvalidation.ModeUnit); err != nil {
+	return newHistory(genesis, ProtocolConfig{})
+}
+
+// NewHistoryWithProtocol admits a fresh weighted genesis only under its exact
+// independently pinned governed tuple; legacy histories retain unit genesis.
+func NewHistoryWithProtocol(genesis *types.RootTrustBaseV1, cfg ProtocolConfig) (*History, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return newHistory(genesis, cfg)
+}
+
+func newHistory(genesis *types.RootTrustBaseV1, cfg ProtocolConfig) (*History, error) {
+	mode := weightvalidation.ModeUnit
+	if cfg.GovernedGenesis() {
+		mode = weightvalidation.ModeWeighted
+	}
+	if err := weightvalidation.RootTrustBase(genesis, mode); err != nil {
 		return nil, errors.Join(ErrHistory, err)
 	}
 	if err := quorumweight.VerifyTrustBase(genesis, nil); err != nil {
@@ -226,6 +257,9 @@ func NewHistory(genesis *types.RootTrustBaseV1) (*History, error) {
 	h.protocol = Q3Config(h.network, h.genesis)
 	e := Entry{epoch: 1, start: genesis.EpochStart, version: 1, scheme: 1, bodyID: h.genesis, tb: owned}
 	h.entries = []Entry{e}
+	if cfg != (ProtocolConfig{}) {
+		return h.WithProtocol(cfg)
+	}
 	return h, nil
 }
 
@@ -284,6 +318,9 @@ func (h *History) Signing(epoch uint64) (votesig.Config, error) {
 	}
 	if e.config == nil {
 		genesis := e.epoch == h.entries[0].epoch
+		if genesis && h.protocol.GovernedGenesis() {
+			return h.protocol.Signing(), nil
+		}
 		return votesig.Config{Scheme: votesig.SchemeLegacy, Network: h.network, UTB: genesis && h.UTB(), UTBFinal: genesis && h.UTBFinal()}, nil
 	}
 	return e.config.Signing(), nil
@@ -297,6 +334,9 @@ func (h *History) LeaderPolicy(epoch uint64) (string, error) {
 		return "", err
 	}
 	if e.config == nil {
+		if e.epoch == h.entries[0].epoch && h.protocol.GovernedGenesis() {
+			return h.protocol.LeaderPolicy, nil
+		}
 		return LeaderPolicyLegacy, nil
 	}
 	return e.config.LeaderPolicy, nil

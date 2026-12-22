@@ -443,7 +443,7 @@ def proposal_transport(generation, committee=None):
 def revision4_generation(generation):
     manifest_path = generation / 'manifest.json'
     manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
-    return utb_protocol.generation_rule(manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION
+    return utb_protocol.derived(utb_protocol.generation_rule(manifest.get('utb') or {}))
 
 
 def incumbent_base(generation, epoch, old_trust_base):

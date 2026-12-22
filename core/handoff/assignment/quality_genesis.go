@@ -1,0 +1,68 @@
+package assignment
+
+import (
+	"fmt"
+	"math/big"
+
+	"github.com/unicitynetwork/bft-core/core/continuity"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+// QualityGenesisBondUnitParam is the decimal base-unit bond denominator in
+// the immutable governed PDR. The genesis principal snapshot and this pin
+// together determine the exact raw and voting weights of both projections.
+const QualityGenesisBondUnitParam = "validator_quality_bond_unit"
+
+func QualityGenesisVotes(principals []*big.Int, bondUnit *big.Int) (raw, votes []uint64, err error) {
+	if !uintFits(bondUnit, 128) || bondUnit.Sign() == 0 {
+		return nil, nil, fmt.Errorf("%w: genesis bond unit", ErrQualityResult)
+	}
+	units := make([]uint64, len(principals))
+	for i, principal := range principals {
+		if !uintFits(principal, 256) {
+			return nil, nil, fmt.Errorf("%w: genesis principal at seat %d", ErrQualityResult, i)
+		}
+		x := new(big.Int).Quo(principal, bondUnit)
+		if !x.IsUint64() || x.Sign() == 0 {
+			return nil, nil, fmt.Errorf("%w: genesis principal units at seat %d", ErrQualityResult, i)
+		}
+		units[i] = x.Uint64()
+	}
+	return continuity.CappedVotes(units)
+}
+
+// ValidateQualityGenesisWeights checks the pinned principal snapshot and both
+// outputs of the governed conversion. The native Identity encoding does not
+// include the principal, so restore it from the PDR before checking weights.
+func ValidateQualityGenesisWeights(conf *types.PartitionDescriptionRecord, ids []Identity) error {
+	if conf == nil {
+		return ErrQualityResult
+	}
+	bound, err := BindQualityIncumbent(conf, conf.Epoch, ids)
+	if err != nil {
+		return err
+	}
+	encoded, err := EncodeQualityGenesisPrincipals(conf.Epoch, bound)
+	if err != nil || encoded != conf.PartitionParams[QualityGenesisPrincipalsParam] {
+		return fmt.Errorf("%w: genesis principal commitment", ErrQualityResult)
+	}
+	text := conf.PartitionParams[QualityGenesisBondUnitParam]
+	unit, ok := new(big.Int).SetString(text, 10)
+	if !ok || unit.String() != text {
+		return fmt.Errorf("%w: genesis bond unit pin", ErrQualityResult)
+	}
+	principals := make([]*big.Int, len(bound))
+	for i, id := range bound {
+		principals[i] = id.Principal
+	}
+	raw, votes, err := QualityGenesisVotes(principals, unit)
+	if err != nil {
+		return err
+	}
+	for i, id := range bound {
+		if id.RawWeight != raw[i] || id.Weight != votes[i] {
+			return fmt.Errorf("%w: governed genesis weights disagree at seat %d", ErrQualityResult, i)
+		}
+	}
+	return nil
+}

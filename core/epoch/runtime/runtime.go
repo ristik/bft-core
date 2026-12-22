@@ -132,14 +132,14 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, err
 	}
 	r.journal = j
-	h, err := q3format.NewHistory(cfg.Genesis)
+	var h *q3format.History
+	if cfg.Protocol == (q3format.ProtocolConfig{}) {
+		h, err = q3format.NewHistory(cfg.Genesis)
+	} else {
+		h, err = q3format.NewHistoryWithProtocol(cfg.Genesis, cfg.Protocol)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if cfg.Protocol != (q3format.ProtocolConfig{}) {
-		if h, err = h.WithProtocol(cfg.Protocol); err != nil {
-			return nil, err
-		}
 	}
 	staged, err := j.Staged()
 	if err != nil {
@@ -281,6 +281,9 @@ func (r *Runtime) Mode(epoch uint64) (weightvalidation.Mode, error) {
 		return 0, err
 	}
 	if _, active := e.Config(); !active {
+		if epoch == r.History().FirstEpoch() && r.History().Protocol().GovernedGenesis() {
+			return weightvalidation.ModeWeighted, nil
+		}
 		return weightvalidation.ModeUnit, nil
 	}
 	if err := r.Admit(epoch); err != nil {

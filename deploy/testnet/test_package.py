@@ -497,6 +497,23 @@ class UtbProfile(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'differs from its UTB manifest'):
                 utb_protocol.generation_pin(network, meta)
 
+    def test_governed_genesis_pin_requires_its_profile_and_reaches_the_shard(self):
+        profile = utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]
+        pin, doc = utb_manifest(4, 4, self.PIN, profile)
+        meta = {'genesis_id': self.PIN, 'protocol_config_id': pin,
+                'protocol_revision': 4, 'quorum_profile': profile}
+        with tempfile.TemporaryDirectory() as tmp:
+            network = Path(tmp)
+            (network / utb_protocol.MANIFEST).write_text(json.dumps(doc))
+            self.assertEqual(utb_protocol.generation_pin(network, meta), pin)
+            with self.assertRaises(ValueError):
+                utb_protocol.generation_pin(network, {k: v for k, v in meta.items() if k != 'quorum_profile'})
+        compose = self.topo(5, self.PIN, utb_protocol_pin=pin, governed_genesis=True)
+        for i in range(1, 6):
+            args = compose['services'][f'shard{i}']['entrypoint']
+            self.assertEqual(args[args.index('--quality-genesis-identities') + 1], '/network/genesis-identities.json')
+            self.assertIn(pin, args)
+
     def test_package_validation_requires_the_default_utb_manifest_and_its_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             network = Path(tmp)

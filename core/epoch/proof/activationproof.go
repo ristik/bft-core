@@ -76,11 +76,8 @@ func NewPinnedLineage(genesis *types.RootTrustBaseV1, cfg q3format.ProtocolConfi
 	if genesis == nil {
 		return nil, fmt.Errorf("%w: no genesis pin", ErrLineage)
 	}
-	h, err := q3format.NewHistory(genesis)
+	h, err := q3format.NewHistoryWithProtocol(genesis, cfg)
 	if err != nil {
-		return nil, errors.Join(ErrLineage, err)
-	}
-	if h, err = h.WithProtocol(cfg); err != nil {
 		return nil, errors.Join(ErrLineage, err)
 	}
 	return &Lineage{hist: h, prevHash: bytes.Clone(genesis.PreviousEntryHash)}, nil

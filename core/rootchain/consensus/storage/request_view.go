@@ -22,6 +22,7 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
@@ -149,6 +150,36 @@ func NewIsolatedWeightedRequestAnchor(pdr *types.PartitionDescriptionRecord, has
 			rootEpoch, rootBody, coupling.RootEpoch, coupling.RootBodyID)
 	}
 	return newRequestActivation(pdr, hashAlg, quorumweight.PolicyEVMWeighted, coupling, rootEpoch, rootBody, 0, nil, version)
+}
+
+// NewGovernedRequestAnchor derives the genesis weighted authority from the
+// pinned root projection, the coupled shard configuration and its verified identities.
+func NewGovernedRequestAnchor(pdr *types.PartitionDescriptionRecord, hashAlg crypto.Hash, root *types.RootTrustBaseV1, rootBody []byte, ids []assignment.Identity, version uint64) (*RequestActivation, error) {
+	if root == nil || root.Epoch != 1 || pdr == nil || pdr.Epoch != 0 || pdr.PartitionTypeID != epochtrust.EVMPartitionTypeID || !epochtrust.CouplingRequired(pdr) {
+		return nil, quorumweight.ErrRequestContext
+	}
+	if err := assignment.ValidateQualityGenesisWeights(pdr, ids); err != nil {
+		return nil, err
+	}
+	members := make([]epochtrust.RootMember, len(root.RootNodes))
+	for i, m := range root.RootNodes {
+		members[i] = epochtrust.RootMember{NodeID: m.NodeID, Key: m.SigKey, Weight: m.Stake}
+	}
+	bindings := make([]epochtrust.Binding, len(ids))
+	for i, id := range ids {
+		bindings[i] = epochtrust.Binding{RootNodeID: id.RootNodeID, EVMNodeID: id.EVMNodeID}
+	}
+	sort.Slice(bindings, func(i, j int) bool { return bindings[i].RootNodeID < bindings[j].RootNodeID })
+	if err := assignment.ValidateIdentityProjection(ids, members, pdr, bindings); err != nil {
+		return nil, err
+	}
+	coupling := &quorumweight.Coupling{RootEpoch: root.Epoch, RootBodyID: rootBody, Root: members, Bindings: bindings}
+	anchor, err := newRequestActivation(pdr, hashAlg, quorumweight.PolicyEVMWeighted, coupling, root.Epoch, rootBody, 0, nil, version)
+	if err != nil {
+		return nil, err
+	}
+	anchor.qualityIdentities, err = assignment.BindQualityIncumbent(pdr, pdr.Epoch, ids)
+	return anchor, err
 }
 
 // NewRequestAnchor is the unit-weight activation of a trusted genesis or checkpoint configuration, in force from the start.
