@@ -2,8 +2,9 @@
 
 ## Regen13 governed execution
 
-Measure with ureth #152 at `f114411b9d52c701f02a6183f0ad0ad2af172b10`
-and the fixtures from contracts #129 at `21b4d77495e3cdd911ffa1ebbce44aa58f1ff844`.
+Measured twice on ureth #152 at `57cb3ed5bc7507f2a88f243622c43a59aba92152`.
+All three hook fixtures are byte-identical to contracts #131 at
+`6db70430216ed4611b5c48d0e3c644f9fdeedcf3`.
 Use the vr_hook_measurement command below on each build twice. Set
 VR_HOOK_MODULE_CODE_HASH to the deployed adapter
 `0x96a49aba6700eee9fbd8d59d6d3a299caccb6bcca7e80f6f40297c75e41aa4d3`

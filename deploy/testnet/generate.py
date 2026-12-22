@@ -636,6 +636,7 @@ def build_parser(require_all=True):
     p.add_argument('--b1genesis',type=Path,default=REPO/'build/b1genesis',help='scripts/b1genesis built from the pinned BFT source: independent regeneration of the genesis registry')
     p.add_argument('--keygen',type=Path,default=REPO/'build/tn-keygen')
     p.add_argument('--images',type=Path,default=HERE/'artifacts/images.json')
+    p.add_argument('--export-execution-fixture',action='store_true',help='write only the verified public governed execution inputs to a new private sibling directory')
     p.add_argument('--offline-ureth',type=Path,help='check governed genesis by initializing the pinned host in a temporary database')
     p.add_argument('--offline-validation',action='store_true',help='native ceremony with fixture images; output CANNOT be deployed')
     p.add_argument('--keys-dir',type=Path,help='keep the root and shard node homes here (mode 0700). A --prepare-only pass starts with fresh keys, and only the named generation may consume them with --checkpoint-voting-generation. Delete this directory once the generation is live')
@@ -708,6 +709,8 @@ def main():
             p.error('FOUNDRY_BIN must be an absolute Foundry bin directory')
         os.environ['PATH'] += os.pathsep + str(directory)
     governed = a.utb_rule == utb_protocol.GOVERNED_GENESIS
+    if a.export_execution_fixture and (not a.offline_ureth or a.public_project_name):
+        p.error('--export-execution-fixture requires private offline host validation')
     if a.offline_ureth and not (governed and a.offline_validation and not a.prepare_only):
         p.error('--offline-ureth requires a full offline governed ceremony')
     if governed:
@@ -1349,6 +1352,8 @@ def main():
             compose=json.loads((out/'compose.yaml').read_text())
             for svc in compose['services'].values(): svc['profiles']=['OFFLINE-VALIDATION-DO-NOT-START']
             write(out/'compose.yaml',compose)
+            if a.export_execution_fixture:
+                print('execution fixture', artifacts.export_execution(out, manifest['config_sha256']))
             print('OFFLINE VALIDATION ONLY: authority keys destroyed; cannot deploy these artifacts.')
         else:
             for path in [out,*out.rglob('*')]:

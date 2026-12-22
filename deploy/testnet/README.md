@@ -335,6 +335,36 @@ the generation and its pre-pass on the same host and generations root. The
 pool reuses IDs once the generation and its pre-pass key home are removed.
 The public testnet keeps network ID 3. The EVM chain ID is independent.
 
+### Governed release inputs
+
+Use three clean reviewed checkouts to refresh provisional pins from the repository root.
+Keep the legacy bridge contracts pin separate from the VR composer.
+
+```sh
+python3 deploy/testnet/repin_governed.py --bft /path/to/binary-source --contracts /path/to/vr-contracts --ureth /path/to/ureth
+```
+
+Add `--check` to verify without writing. Review and remeasure any runtime change before refreshing.
+The script checks the shared corpus and both copies of the SealRegistry artifact.
+Build ubft and b1genesis at the BFT source pin before committing the package pins.
+For the five-seat example add `--utb --vr-pos --governed-genesis --quality-profile 1 --validators 5
+--quality-genesis-units 20000,20000,20000,10001,9999` to the ceremony with the independent
+standing measurement and the pinned VR checkout. Set `FOUNDRY_BIN` to an absolute Foundry
+bin directory if the system PATH excludes it. The default pairs are 600 rounds and 1200
+UC seconds each. Override both using `--pos-cadence-rounds` and `--pos-cadence-seconds`
+for a compressed private trial.
+
+The release includes `network/governed-genesis.json` with source pins, contract code and
+layout hashes, gas reservations, protocol, clocks and public file digests. The enclosing
+manifest pins its SHA-256. Offline validation repeats deterministic generation with the
+same signed inputs. Fresh ceremonies always obtain new keys. Pass `--offline-ureth /path/to/unicity-reth`
+to compare the independently initialized block hash without starting a node.
+The optional `--export-execution-fixture` writes seven checked public execution files into
+a new private sibling directory suffixed `-execution`. It never exports authority, operator
+or node homes.
+
+### Checkpoint voting
+
 For a checkpoint-voting package, run `--prepare-only --prepare-for "$GEN"`
 with a fresh `--keys-dir`. `--out` for the pre-pass is a different scratch
 path. Once the images are built for the reported UTB genesis ID, generate

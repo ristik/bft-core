@@ -174,6 +174,40 @@ class VRLaneGuard(unittest.TestCase):
         self.assertIn('vr:', done.stderr)
 
 
+class PublicExecutionFixture(unittest.TestCase):
+    def test_only_checked_public_files_and_no_partial_export(self):
+        import governed_artifacts as ga
+
+        with tempfile.TemporaryDirectory() as work:
+            out = Path(work) / 'tn-private'
+            net = out / 'network'
+            net.mkdir(parents=True)
+            for name in ga.EXECUTION_FILES:
+                (net / name).write_bytes(b'--unicity.chain-id=23' if name.endswith('.txt') else b'{}')
+            (net / 'jwt.hex').write_bytes(b'ignored')
+            checksums = {name: ga.digest((net / name).read_bytes()) for name in ga.EXECUTION_FILES}
+            dest = out.with_name(out.name + '-execution')
+            check = net / ga.FILE
+            check.write_text('{"privateKey":"unexpected"}')
+            with self.assertRaisesRegex(ValueError, 'changed public'):
+                ga.export_execution(out, checksums)
+            with self.assertRaisesRegex(ValueError, 'sensitive'):
+                ga.export_execution(out, dict(checksums, **{ga.FILE: ga.digest(check.read_bytes())}))
+            check.unlink()
+            check.symlink_to(net / 'genesis.json')
+            with self.assertRaisesRegex(ValueError, 'regular'):
+                ga.export_execution(out, checksums)
+            self.assertFalse(dest.exists())
+            check.unlink()
+            check.write_text('{}')
+            self.assertEqual(ga.export_execution(out, checksums), dest)
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), sorted(ga.EXECUTION_FILES))
+            self.assertEqual(len(list(dest.iterdir())), 7)
+            self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o700)
+            with self.assertRaises(FileExistsError):
+                ga.export_execution(out, checksums)
+
+
 if __name__ == '__main__':
     unittest.main()
 

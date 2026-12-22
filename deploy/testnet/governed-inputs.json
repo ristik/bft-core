@@ -1,6 +1,6 @@
 {
   "commits": {
-    "bft": "a9cc09787bd18073e9d9dbc2f012c718e6d4ff26",
+    "bft": "7d0467372e2e5f06bf99cd8b5505f44dc3772b90",
     "ureth": "57cb3ed5bc7507f2a88f243622c43a59aba92152",
     "vr-contracts": "6db70430216ed4611b5c48d0e3c644f9fdeedcf3"
   },
@@ -14,7 +14,7 @@
     "core/rootrecords/testdata/records-vectors.json": "f8ff6772461a76ed9089c074a8e1d757531631e9efe4368286328c122a43d7e7",
     "deploy/testnet/bridge/nb2/cert-batch-v2-tip.json": "ee492f50dd961afbfdc668a9cb194594423aa480311b0a1e844d82999dc24e71",
     "deploy/testnet/bridge/nb2/primitive-vectors-tip.json": "6306522791a97bc8e586bdbf65023b86cbc6883b75fe283d51634c790dbcaea5",
-    "deploy/testnet/bridge/nb2/registry-layout-tip.json": "031a66e732db5d8ff9da97faa1e530b94c96dcd2828cdbb85addecad9c352bea",
+    "deploy/testnet/bridge/nb2/registry-layout-tip.json": "7e856b08e99cefcd30c7a9988d83e59526987d692da186c1347f1f8eaf30314b",
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json": "a3721962a6e1f77a850ae2af5e35b67734d6766651d3a6ee10dfdad8122720c5",
     "deploy/testnet/bridge/nb2/semantic-profile-tip.json": "63158aeb61ee273e6c319c19f1663ec3910d6b5403b7affc90dec31813514e7e",
     "deploy/testnet/bridge/pins.json": "cd0ce0b33f1ef82850ec8b0706b47031d6940fc1c8471a03650b547e8ab16f25",

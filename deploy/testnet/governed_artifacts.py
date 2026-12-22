@@ -124,3 +124,47 @@ def verify_host(binary, pin, genesis, expected):
         log = run('init', '--chain', chain, '--datadir', path / 'db')
         if not any('Genesis block written' in line and expected in line for line in log.splitlines()):
             raise ValueError('ureth and Go disagree on the genesis hash')
+
+
+# Export public execution inputs only. Never copy a directory, discover paths
+# from metadata or include the operator's generation manifest.
+EXECUTION_FILES = ('genesis.json', 'genesis-identities.json', 'b1-profile.json', 'ureth-flags.txt',
+                   'full-shard-conf.json', 'trust-base.json', FILE)
+
+
+def export_execution(out, checksums):
+    import re
+    import stat
+
+    # Read and validate the entire fixed set before creating any output.
+    files = {}
+    for name in EXECUTION_FILES:
+        path = out / 'network' / name
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError(f'not a regular public input: {name}')
+        raw = path.read_bytes()
+        if digest(raw) != checksums[name]:
+            raise ValueError(f'changed public input: {name}')
+        if re.search(rb'private[ _-]?key|secret|password|credential|jwt|-----BEGIN ', raw, re.I):
+            raise ValueError(f'unexpected sensitive field: {name}')
+        if name == 'ureth-flags.txt':
+            if not raw.split() or any(not re.fullmatch(rb'--[a-z0-9.-]+=[a-zA-Z0-9.-]+', arg) for arg in raw.split()):
+                raise ValueError('unexpected host flags')
+        elif not isinstance(json.loads(raw), (list, dict)):
+            raise ValueError(f'invalid public input: {name}')
+        files[name] = raw
+    destination = out.with_name(out.name + '-execution')
+    destination.mkdir(mode=0o700)
+    # Retain sole directory access until all seven files are complete.
+    uid, gid = os.geteuid(), os.getegid()
+    if uid == 0 and 'SUDO_UID' in os.environ:
+        uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
+    for name, raw in files.items():
+        with (destination / name).open('xb') as stream:
+            stream.write(raw)
+            os.fchmod(stream.fileno(), 0o600)
+            if os.geteuid() == 0:
+                os.fchown(stream.fileno(), uid, gid)
+    if os.geteuid() == 0:
+        os.chown(destination, uid, gid)
+    return destination
