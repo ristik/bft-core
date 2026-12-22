@@ -1137,6 +1137,14 @@ func writeDBVersion(b metadataBucket, version uint64) error {
 	if b.Get(keyChainID) != nil {
 		version |= splitChainVersionBit
 	}
+	// Role/version updates must never clear a history layout already in use.
+	if raw := b.Get(keyDbVersion); raw != nil {
+		old, err := readUint64(b, keyDbVersion)
+		if err != nil {
+			return err
+		}
+		version |= old & internedCutVersionBit
+	}
 	return writeUint64(b, keyDbVersion, version)
 }
 

@@ -67,6 +67,9 @@ func OpenRootBoltStorageWithDurability(path string, durability RootDurability) (
 			return BoltDB{}, errors.Join(err, db.Close())
 		}
 	}
+	if err := db.enableCutInterning(); err != nil {
+		return BoltDB{}, errors.Join(err, db.Close())
+	}
 	if err := db.startChainSession(); err != nil {
 		return BoltDB{}, errors.Join(err, db.Close())
 	}

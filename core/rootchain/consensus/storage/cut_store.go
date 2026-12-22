@@ -143,8 +143,8 @@ func putCutTx(meta metadataBucket, e CutEntry) error {
 		return fmt.Errorf("serializing the cut of round %d: %w", e.Key.Round, err)
 	}
 	if old := meta.Get(e.Key.bytes()); old != nil {
-		var prior DurableCut
-		if err := basetypes.Cbor.Unmarshal(old, &prior); err != nil {
+		prior, err := decodeCut(meta, old)
+		if err != nil {
 			return fmt.Errorf("reading the retained cut of round %d: %w", e.Key.Round, err)
 		}
 		same, err := sameCut(prior, e.Cut)
@@ -155,6 +155,10 @@ func putCutTx(meta metadataBucket, e CutEntry) error {
 			return fmt.Errorf("%w: round %d of epoch %d", ErrCutConflict, e.Key.Round, e.Key.Epoch)
 		}
 		return nil
+	}
+	enc, err = internCut(meta, enc)
+	if err != nil {
+		return err
 	}
 	if err = meta.Put(e.Key.bytes(), enc); err != nil {
 		return err
@@ -183,7 +187,8 @@ func (db BoltDB) GetCut(key CutKey) (cut DurableCut, err error) {
 		if raw == nil {
 			return ErrCutUnavailable
 		}
-		if err := basetypes.Cbor.Unmarshal(raw, &cut); err != nil {
+		cut, err = decodeCut(b, raw)
+		if err != nil {
 			return fmt.Errorf("reading the retained cut of round %d: %w", key.Round, err)
 		}
 		return VerifyDurableCut(key, cut)
@@ -480,8 +485,8 @@ func (db BoltDB) CutPageContext(ctx context.Context, after *CutKey, max int) (ou
 			if err != nil {
 				return err
 			}
-			var cut DurableCut
-			if err := basetypes.Cbor.Unmarshal(v, &cut); err != nil {
+			cut, err := decodeCut(b, v)
+			if err != nil {
 				return fmt.Errorf("reading the retained cut of round %d: %w", key.Round, err)
 			}
 			out = append(out, CutEntry{Key: key, Cut: cut})
