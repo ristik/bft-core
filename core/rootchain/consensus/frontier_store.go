@@ -6,6 +6,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 )
 
@@ -71,6 +72,7 @@ var _ interface {
 	storage.LastTCRounder
 	DecisionStorage
 	RoundsDecisionStorage
+	journalMirror
 	signingStateReader
 	signingSummaryReader
 } = (*frontierPersistentStore)(nil)
@@ -171,13 +173,25 @@ func (s *frontierPersistentStore) RecordSignedDecisionWithRounds(kind storage.De
 		return recorded, nil
 	}
 	recorded, err := store.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, qcRound, votedRound)
-	if errors.Is(err, storage.ErrDecisionConflict) || errors.Is(err, storage.ErrBelowMark) {
+	if errors.Is(err, storage.ErrDecisionConflict) || errors.Is(err, storage.ErrBelowMark) || errors.Is(err, storage.ErrDecisionEpoch) {
 		return nil, err // a refusal, not a storage fault
 	}
 	if err != nil {
 		return nil, s.fault(err)
 	}
 	return recorded, nil
+}
+
+func (s *frontierPersistentStore) MirrorJournalDecision(j *signerjournal.Journal, kind storage.DecisionKind, epoch, round, qcRound, votedRound uint64) error {
+	store, ok := s.PersistentStore.(journalMirror)
+	if !ok {
+		return s.fault(errors.New("journal mirror unavailable"))
+	}
+	err := store.MirrorJournalDecision(j, kind, epoch, round, qcRound, votedRound)
+	if errors.Is(err, storage.ErrDecisionConflict) || errors.Is(err, storage.ErrDecisionEpoch) {
+		return err
+	}
+	return s.fault(err)
 }
 
 // The P85 record log is retained by the block store when a block commits; the proxy forwards it, latching a fault on a failed append,

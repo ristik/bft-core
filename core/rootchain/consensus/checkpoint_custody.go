@@ -585,6 +585,10 @@ func (s *custodySafetyStore) RecordSignedDecisionMarked(kind storage.DecisionKin
 		}
 		raises = append(raises, signerjournal.MarkRaise{QCRound: marks.Lock.GetRound(), QC: raw})
 	}
+	prior, _, err := s.journal.SignedDecision(signerjournal.DecisionKind(kind), epoch, round)
+	if err != nil {
+		return nil, err
+	}
 	recorded, err := s.journal.RecordSignedDecisionRaising(signerjournal.DecisionKind(kind), epoch, round, statement, message, raises...)
 	if err != nil {
 		if errors.Is(err, signerjournal.ErrDecisionConflict) {
@@ -592,24 +596,7 @@ func (s *custodySafetyStore) RecordSignedDecisionMarked(kind storage.DecisionKin
 		}
 		return nil, err
 	}
-	if r, ok := s.root.(RoundsDecisionStorage); ok {
-		if _, err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, recorded, marks.QCRound, marks.Voted); err != nil {
-			return nil, err
-		}
-		return recorded, nil
-	}
-	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-		return nil, err
-	}
-	if kind == storage.DecisionVote {
-		err = s.root.SetHighestQcRound(marks.QCRound, marks.Voted)
-	} else {
-		err = s.root.SetHighestVotedRound(marks.Voted)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return recorded, nil
+	return s.mirrorDecision(kind, epoch, round, statement, recorded, marks.QCRound, marks.Voted, prior != nil)
 }
 
 // recordInTurn writes a decision and its marks one after the other, the decision first, as the safety module does for a store that cannot
@@ -668,6 +655,13 @@ func (s *custodySafetyStore) decide(kind storage.DecisionKind, epoch, round, qcR
 	if err := check(); err != nil {
 		return nil, err
 	}
+	var prior []byte
+	if epoch == current {
+		prior, _, err = s.journal.SignedDecision(signerjournal.DecisionKind(kind), epoch, round)
+		if err != nil {
+			return nil, err
+		}
+	}
 	statement, recorded, err := decide()
 	if err != nil {
 		if errors.Is(err, signerjournal.ErrDecisionConflict) {
@@ -681,8 +675,25 @@ func (s *custodySafetyStore) decide(kind storage.DecisionKind, epoch, round, qcR
 		}
 		return recorded, nil
 	}
+	return s.mirrorDecision(kind, epoch, round, statement, recorded, qcRound, round, prior != nil)
+}
+
+type journalMirror interface {
+	MirrorJournalDecision(j *signerjournal.Journal, kind storage.DecisionKind, epoch, round, qcRound, votedRound uint64) error
+}
+
+// mirrorDecision runs under mu after the journal approved this exact statement.
+// Only a slot already in the journal before this call can repair a lagging root.
+func (s *custodySafetyStore) mirrorDecision(kind storage.DecisionKind, epoch, round uint64, statement, recorded []byte, qcRound, votedRound uint64, prior bool) ([]byte, error) {
+	if m, ok := s.root.(journalMirror); prior && ok {
+		if err := m.MirrorJournalDecision(s.journal, kind, epoch, round, qcRound, votedRound); err != nil {
+			return nil, err
+		}
+		return recorded, nil
+	}
+	var err error
 	if r, ok := s.root.(RoundsDecisionStorage); ok {
-		if _, err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, recorded, qcRound, round); err != nil {
+		if _, err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, recorded, qcRound, votedRound); err != nil {
 			return nil, err
 		}
 		return recorded, nil
@@ -691,9 +702,9 @@ func (s *custodySafetyStore) decide(kind storage.DecisionKind, epoch, round, qcR
 		return nil, err
 	}
 	if kind == storage.DecisionVote {
-		err = s.root.SetHighestQcRound(qcRound, round)
+		err = s.root.SetHighestQcRound(qcRound, votedRound)
 	} else {
-		err = s.root.SetHighestVotedRound(round)
+		err = s.root.SetHighestVotedRound(votedRound)
 	}
 	if err != nil {
 		return nil, err

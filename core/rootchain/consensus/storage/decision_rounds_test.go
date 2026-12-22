@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"path/filepath"
 	"testing"
 
@@ -220,4 +221,59 @@ func TestDecisionWithRoundsChecksVotedMarkInTransaction(t *testing.T) {
 	// A timeout may still follow the vote in its round.
 	timeout := abdrc.NewTimeoutMsg(&rctypes.Timeout{Epoch: 1, Round: 5}, "a", nil)
 	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionTimeout, 1, 5, []byte("t5"), mustCbor(t, timeout), 0, 5)))
+}
+
+func TestDecisionWithRoundsChecksSigningEpoch(t *testing.T) {
+	anchor := &rctypes.EpochAnchor{GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 7, StateRoot: bytes.Repeat([]byte{2}, 32)}
+	for _, layout := range []string{"legacy", "split"} {
+		for _, tc := range []struct {
+			name    string
+			epoch   uint64
+			anchor  *rctypes.EpochAnchor
+			corrupt []byte
+			accept  bool
+		}{
+			{"genesis", 1, nil, nil, true},
+			{"no successor anchor", 2, nil, nil, false},
+			{"installed", 2, anchor, nil, true},
+			{"previous epoch", 1, anchor, nil, false},
+			{"future epoch", 3, anchor, nil, false},
+			{"malformed", 2, anchor, []byte{0xff}, false},
+			{"null", 1, anchor, []byte{0xf6}, false},
+			{"invalid", 2, anchor, mustCbor(t, &rctypes.EpochAnchor{Epoch: 2}), false},
+		} {
+			t.Run(layout+"/"+tc.name, func(t *testing.T) {
+				var db BoltDB
+				if layout == "split" {
+					var err error
+					db, err = OpenRootBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, db.Close()) })
+				} else {
+					db = openRoundsDB(t)
+				}
+				if tc.anchor != nil {
+					require.NoError(t, db.InstallEpochAnchorSafety(tc.anchor))
+				}
+				if tc.corrupt != nil {
+					require.NoError(t, db.updateSigning(func(tx *bbolt.Tx) error { return tx.Bucket(bucketSafety).Put(keyEpochAnchor, tc.corrupt) }))
+				}
+				v, _ := testVote(9, "a")
+				v.VoteInfo.Epoch = tc.epoch
+				before := writeTx(t, db)
+				got, err := db.RecordSignedDecisionWithRounds(DecisionVote, tc.epoch, 9, []byte("vote"), mustCbor(t, v), 8, 9)
+				if tc.accept {
+					require.NoError(t, err)
+					require.Equal(t, before+1, writeTx(t, db))
+					return
+				}
+				require.Error(t, err)
+				require.Nil(t, got)
+				require.Equal(t, before, writeTx(t, db))
+				statement, err := db.Decision(DecisionVote, tc.epoch, 9)
+				require.NoError(t, err)
+				require.Nil(t, statement)
+			})
+		}
+	}
 }
