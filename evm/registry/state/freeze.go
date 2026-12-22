@@ -85,7 +85,7 @@ func (a Authority) VerifyOutput(fv handoffview.FreezeV5, stateRoot [32]byte, evm
 
 	out.Receipts, out.RetentionError = q3format.EncodeReceipts(verified.Readiness.Receipts)
 	if out.RetentionError == nil {
-		if facts.Deployment.StandingConsent {
+		if facts.Deployment.StandingConsent || assignment.CandidateQualityVersion(cand.Version) {
 			out.V5 = fv.Candidate
 		} else {
 			out.V5, out.RetentionError = verified.V5.Encode()
