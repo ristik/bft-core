@@ -64,6 +64,14 @@ func TestFreezeFinalityRetainsTheSelectedSubsetAcrossRestart(t *testing.T) {
 	final, err = db.FinalizedFreeze(a.Ref.Body[:])
 	require.NoError(t, err)
 	require.Equal(t, &b, final)
+	// Staging unrelated successor evidence must not hide a retained freeze
+	// when the recovery's memory store checks the durable preimage.
+	other := sha256.Sum256([]byte("another body"))
+	mem := newMemoryStore()
+	mem.local = (StagedEvidence{BodyID: other[:], Body: []byte("another body")}).Overlay(db)
+	final, err = mem.FinalizedFreeze(a.Ref.Body[:])
+	require.NoError(t, err)
+	require.Equal(t, &b, final)
 	got, err := db.HandoffReceipts(a.Ref.Body[:])
 	require.NoError(t, err)
 	require.Equal(t, b.Receipts, got)
