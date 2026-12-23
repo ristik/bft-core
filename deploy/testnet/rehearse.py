@@ -1791,7 +1791,7 @@ class Rehearsal:
         try:
             restore_file.write_text(json.dumps({'services': {f'shard{i}': {'entrypoint': entry, **({'pids_limit': limit} if limit else {})}}}, indent=1) + '\n')
             if probe and limit is not None:
-                self.lifecycle.next_probe = f'shard{i}'
+                self.lifecycle.allow_next_probe(f'shard{i}', automatic_restarts=True)
             self.compose('up', '-d', '--no-deps', '--force-recreate', f'shard{i}')
             if probe:   # #905 repeats and controls: observe the start-up only; the next call empties the state again
                 record = self.observe_restore(i, tag)

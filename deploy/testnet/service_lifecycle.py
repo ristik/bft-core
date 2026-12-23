@@ -61,9 +61,10 @@ def snapshot(project):
     return result
 
 
-def violations(before, after, action=None, services=(), probe_ids=()):
+def violations(before, after, action=None, services=(), probe_ids=None):
     """Only the named targets may make the requested transition. Unexpected
     automatic restarts are failures even on a deliberately restarted service."""
+    probe_ids = probe_ids or {}
     errors = []
     for name in sorted(before.keys() | after.keys()):
         old, new = before.get(name), after.get(name)
@@ -76,6 +77,8 @@ def violations(before, after, action=None, services=(), probe_ids=()):
         elif new.id in probe_ids:
             if old and old.id != new.id and allowed != 'up':
                 problem = 'control container replaced unexpectedly'
+            elif not probe_ids[new.id] and (new.restarts or new.status not in ('running', 'exited')):
+                problem = 'exit-only control restarted or entered an unexpected state'
         elif new.restarts:
             problem = f'unexpected automatic restart count {new.restarts}'
         elif allowed in ('up', 'start', 'restart'):
@@ -111,7 +114,9 @@ class Watch:
         # project when the first real stage takes its lifecycle snapshot.
         self.project = None
         self.previous = None
-        self.probe_ids = set()
+        # Only the deliberately failing container ID is exempt. The low-pid
+        # control also expects automatic restarts; the root install control does not.
+        self.probe_ids = {}
         self.next_probe = None
         self.failure_reported = False
 
@@ -144,6 +149,11 @@ class Watch:
             raise RuntimeError('unexpected service lifecycle: ' + ', '.join(f'{c.name}: {reason} (exit code {c.exit_code})' for c, reason in errors))
         self.previous = current
 
+    def allow_next_probe(self, service, *, automatic_restarts=False):
+        if self.next_probe is not None:
+            raise RuntimeError('the previous intentional failure control has not started')
+        self.next_probe = (service, automatic_restarts)
+
     def transition(self, action, services, operation):
         """Check everyone before the command and after it. An explicit stop
         changes the expected state until the matching start; permission is
@@ -153,13 +163,19 @@ class Watch:
         self.check(f'before {action}')
         result = operation()
         if getattr(result, 'returncode', 0) == 0:
-            # The low-pid restore control intentionally crashes one specific
-            # recreated container. Its own assertions judge that probe.
+            # The intentional failure controls cover only the exact container
+            # created by their named up. A normal recreation consumes the exception.
             if action == 'up':
-                self.probe_ids -= {c.id for c in self.previous.values() if c.service in services}
-                if self.next_probe in services:
+                for c in self.previous.values():
+                    if c.service in services:
+                        self.probe_ids.pop(c.id, None)
+                if self.next_probe and self.next_probe[0] in services:
+                    service, automatic_restarts = self.next_probe
                     actual = snapshot(self.project)
-                    self.probe_ids |= {c.id for c in actual.values() if c.service == self.next_probe}
+                    matches = [c for c in actual.values() if c.service == service]
+                    if len(matches) != 1:
+                        raise RuntimeError(f'expect one container for deliberate control {service}')
+                    self.probe_ids[matches[0].id] = automatic_restarts
                     self.next_probe = None
             self.check(f'after {action}', action, services)
         return result
@@ -194,5 +210,5 @@ class Watch:
 
     def finish(self):
         self.check('end of rehearsal')
-        if self.probe_ids:
+        if self.probe_ids or self.next_probe:
             raise RuntimeError('rehearsal left an intentional failure control without restoring the service')
