@@ -604,10 +604,10 @@ func Test_shardStates_nextBlock(t *testing.T) {
 	})
 }
 
-func Test_ShardInfo_selectLeader(t *testing.T) {
+func TestAggregatorLeaderRule(t *testing.T) {
 	signer, _ := testsig.CreateSignerAndVerifier(t)
 	pdr := types.PartitionDescriptionRecord{
-		PartitionID: 8,
+		PartitionID: 9, PartitionTypeID: 9,
 	}
 	irEpoch1 := types.InputRecord{
 		RoundNumber: 100,
@@ -636,7 +636,8 @@ func Test_ShardInfo_selectLeader(t *testing.T) {
 			},
 			nodeIDs: []string{"A", "B", "C"},
 		}
-		expectedLeaderID := si.selectLeader(irEpoch1.RoundNumber)
+		expectedLeaderID, err := si.selectLeader(irEpoch1.RoundNumber)
+		require.NoError(t, err)
 		require.Equal(t, "B", expectedLeaderID)
 	})
 }

@@ -552,6 +552,9 @@ func New(t *testing.T, o Options) *Fixture {
 			v.Stake = governedGenesisWeight
 		}
 	}
+	if !o.Assignment && o.After == nil && o.Installed == nil {
+		require.NoError(t, storage.AssignIndependentEVMIDs(shardConf))
+	}
 	f.GenesisEVM = genesisEVM
 	if o.After != nil {
 		shardConf = o.After.ShardConf // the same shard: the node's orchestration holds one configuration of it
@@ -580,7 +583,9 @@ func New(t *testing.T, o Options) *Fixture {
 			typeID = 8
 		}
 		conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: Network, PartitionID: e.Partition, ShardID: e.Shard,
-			PartitionTypeID: typeID, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: t2, Validators: infos, Epoch: 0, EpochStart: 1, PartitionParams: e.Params}
+			PartitionTypeID: typeID, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: t2, Validators: infos, Epoch: 0, EpochStart: 1}
+		conf.PartitionParams = maps.Clone(e.Params)
+		require.NoError(t, storage.AssignIndependentEVMIDs(conf))
 		f.ExtraConfs = append(f.ExtraConfs, conf)
 	}
 	if o.Assignment {
@@ -591,18 +596,34 @@ func New(t *testing.T, o Options) *Fixture {
 	f.Body = body
 	bodyID := body.Identity()
 
-	state, err := storage.NewShardInfo(f.ShardConf, crypto.SHA256)
-	require.NoError(t, err)
+	orderIDs := f.Incumbent
+	if o.Installed != nil && o.After != nil {
+		orderIDs = o.After.Identities
+	}
+	for prior := o.After; len(orderIDs) == 0 && prior != nil; prior = prior.Prev {
+		orderIDs = prior.Incumbent
+	}
+	if len(orderIDs) == 0 {
+		orderIDs, err = storage.IndependentEVMIdentities(f.ShardConf)
+		require.NoError(t, err)
+	}
+	var state *storage.ShardInfo
 	if o.ShardState != nil {
 		copyState := *o.ShardState
 		copyIR := *o.ShardState.IR
 		copyState.IR = &copyIR
 		state = &copyState
+	} else {
+		state, err = storage.NewShardInfo(f.ShardConf, crypto.SHA256, orderIDs)
+		require.NoError(t, err)
 	}
 	state.IR.BlockHash = bytes.Clone(o.Frozen)
 	state.IR.Hash = bytes.Repeat([]byte{0x37}, 32)
 	if f.Checkpoint && state.IR.RoundNumber == 0 { // a certified EVM block of a positive shard round, which a descriptor names
 		state.IR.RoundNumber, state.TR.Round = state.TR.Round, state.TR.Round+1
+		if state.AssignmentStart != 0 {
+			state.TR.Leader = identityfix.OrderLeader(f.ShardConf, orderIDs, state.AssignmentStart, state.TR.Round)
+		}
 		if state.IR.SummaryValue == nil {
 			state.IR.SummaryValue = []byte{}
 		}
@@ -693,6 +714,11 @@ func New(t *testing.T, o Options) *Fixture {
 		if o.ExtraShards[i].Presents {
 			extra.IR.BlockHash, extra.IR.Hash = bytes.Clone(o.Frozen), bytes.Repeat([]byte{0x38}, 32)
 			extra.IR.RoundNumber, extra.TR.Round = extra.TR.Round, extra.TR.Round+1
+			if extra.AssignmentStart != 0 && len(conf.Validators) > 1 {
+				ids, err := storage.IndependentEVMIdentities(conf)
+				require.NoError(t, err)
+				extra.TR.Leader = identityfix.OrderLeader(conf, ids, extra.AssignmentStart, extra.TR.Round)
+			}
 			if extra.IR.SummaryValue == nil {
 				extra.IR.SummaryValue = []byte{}
 			}
@@ -753,14 +779,14 @@ func New(t *testing.T, o Options) *Fixture {
 	require.Len(t, certificates, 1+len(o.ExtraShards))
 	shardInfo := abdrc.ShardInfo{Partition: PartitionID, Shard: types.ShardID{}, T2Timeout: state.T2Timeout, RootHash: state.RootHash,
 		PrevEpochStat: state.PrevEpochStat, Stat: state.Stat, PrevEpochFees: state.PrevEpochFees, Fees: state.Fees, IR: state.IR, IRTR: state.TR,
-		ShardConfHash: state.ShardConfHash, UC: &state.LastCR.UC, TR: &state.LastCR.Technical, LastQualityPair: state.LastCR.QualityPair}
+		ShardConfHash: state.ShardConfHash, UC: &state.LastCR.UC, TR: &state.LastCR.Technical, LastQualityPair: state.LastCR.QualityPair, AssignmentStart: state.AssignmentStart}
 	f.Snapshot = &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: oldEpoch, Round: o.CommitSealRound, Timestamp: stamp, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}},
 		ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, Leader: qualityLeader, CommitQc: qc}
 	for _, conf := range f.ExtraConfs {
 		si := states.States[types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}]
 		f.Snapshot.ShardInfo = append(f.Snapshot.ShardInfo, abdrc.ShardInfo{Partition: conf.PartitionID, Shard: conf.ShardID, T2Timeout: si.T2Timeout, RootHash: si.RootHash,
 			PrevEpochStat: si.PrevEpochStat, Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR,
-			ShardConfHash: si.ShardConfHash, UC: &si.LastCR.UC, TR: &si.LastCR.Technical})
+			ShardConfHash: si.ShardConfHash, UC: &si.LastCR.UC, TR: &si.LastCR.Technical, AssignmentStart: si.AssignmentStart})
 	}
 
 	f.Link = q3format.Link{Body: body, Evidence: f.Evidence, Preimage: bytes.Clone(f.Candidate), Proof: f.ProofBytes, Receipts: f.Receipts}

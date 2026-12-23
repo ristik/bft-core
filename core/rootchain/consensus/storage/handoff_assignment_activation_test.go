@@ -80,7 +80,7 @@ func (f *assignmentFixture) commitAssignment(t *testing.T) committedAssignment {
 	frozen := f.store.tree().Root().ShardState.States[f.shard]
 	activated, err := epochtrust.Activate(f.succ, b.freeze.ActivationRound)
 	require.NoError(t, err)
-	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
+	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256, c.Identities)
 	require.NoError(t, err)
 	trHash, err := tr.Hash()
 	require.NoError(t, err)
@@ -393,7 +393,9 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 	frozen := mustBlock(t, f.store, 6).ShardState.States[f.shard]
 	activated, err := epochtrust.Activate(f.succ, retry.freeze.ActivationRound)
 	require.NoError(t, err)
-	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
+	candidate, err := assignment.DecodeCommittedCandidate(retry.preimage)
+	require.NoError(t, err)
+	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256, candidate.Identities)
 	require.NoError(t, err)
 	commit := retry.freeze
 	commit.Kind, commit.OrderedRound, commit.SuccessorTRHash = "commit", 7, mustTRHash2(t, &tr)
@@ -531,14 +533,14 @@ func TestActivationRefusesACheckpointWhoseCommittedRecordIsNotTheDerivedOne(t *t
 	configs, err := f.orch.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	record := h.commit
-	_, err = activateEVMAssignment(root.ShardState.States, configs, record, h.genesis.Start, crypto.SHA256, nil)
+	_, err = activateEVMAssignment(root.ShardState.States, configs, record, h.genesis.Start, crypto.SHA256, nil, f.orch)
 	require.NoError(t, err)
 	wrong := record
 	wrong.SuccessorTRHash = bytes.Repeat([]byte{0x99}, 32)
-	_, err = activateEVMAssignment(root.ShardState.States, configs, wrong, h.genesis.Start, crypto.SHA256, nil)
+	_, err = activateEVMAssignment(root.ShardState.States, configs, wrong, h.genesis.Start, crypto.SHA256, nil, f.orch)
 	require.ErrorIs(t, err, ErrControlCheckpoint)
 	require.ErrorContains(t, err, "differs from the derived assignment")
-	_, err = activateEVMAssignment(root.ShardState.States, configs, record, h.genesis.Start+1, crypto.SHA256, nil)
+	_, err = activateEVMAssignment(root.ShardState.States, configs, record, h.genesis.Start+1, crypto.SHA256, nil, f.orch)
 	require.ErrorIs(t, err, ErrControlCheckpoint, "the derived configuration activates only at its own boundary")
 }
 

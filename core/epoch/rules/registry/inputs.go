@@ -33,7 +33,7 @@ type FoldInput struct {
 	Network            uint64 // root network id
 	SuccessorRootEpoch uint64
 	Installed          map[ShardKey]*types.PartitionDescriptionRecord
-	ReservedPartitions []uint32 // 0xFFFFFFFF, 0xFFFFFFFE, the EVM partition, the control partition
+	ReservedPartitions []uint32 // 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD, the EVM partition, the control partition
 	PartitionCeiling   uint32   // 64
 	Schedule           []epochrules.Activation
 }
@@ -50,10 +50,10 @@ type FoldContext struct {
 }
 
 // Input is the vrschema FoldInput of the committed state: the installed configurations keyed by (partition, ShardID.Bytes()), the
-// reserved partition ids (0xFFFFFFFF, 0xFFFFFFFE, the EVM and the control partition) and the ceiling of 64.
+// reserved partition ids (0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD, the EVM and the control partition) and the ceiling of 64.
 func (f FoldContext) Input() FoldInput {
 	in := FoldInput{Network: f.Network, SuccessorRootEpoch: f.SuccessorRootEpoch, Installed: map[ShardKey]*types.PartitionDescriptionRecord{},
-		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE, uint32(f.EVMPartition), uint32(f.ControlPartition)},
+		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD, uint32(f.EVMPartition), uint32(f.ControlPartition)},
 		PartitionCeiling:   PartitionCeiling, Schedule: append([]epochrules.Activation(nil), f.Schedule...)}
 	for _, pdr := range f.Installed {
 		if pdr == nil {

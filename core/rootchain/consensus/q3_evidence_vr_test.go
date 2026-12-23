@@ -51,7 +51,7 @@ func TestVRActivationEvidenceCarriesTheCandidateV6(t *testing.T) {
 	require.Equal(t, b, a, "the v6 bytes and their view activate the identical configuration")
 
 	// the acknowledgement: the successor technical record derived from the v6 bytes is the one the committed H names
-	state, err := storage.NewShardInfo(f.ShardConf, crypto.SHA256)
+	state, err := storage.NewShardInfo(f.ShardConf, crypto.SHA256, f.Incumbent)
 	require.NoError(t, err)
 	state.IR.BlockHash = f.FrozenParent
 	state.IR.Hash = make([]byte, 32)

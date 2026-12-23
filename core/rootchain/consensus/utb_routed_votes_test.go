@@ -40,6 +40,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
 )
@@ -392,8 +393,10 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 		WithRecoveryProfile2(history), WithUTBStore(r.entry), WithQ3(authority))
 	require.NoError(t, err)
 	if !r.opened {
-		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second, Validators: w.pinned.RootNodes}))
+		conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second, Validators: w.pinned.RootNodes}
+		require.NoError(t, r.orch.InitGenesisShardConfigs(conf))
+		require.NoError(t, r.orch.SetGenesisIdentities(conf.PartitionID, conf.ShardID, identityfix.Seats(conf)))
 	}
 	r.opened = true
 	r.cm.safety.now = func() uint64 { return w.now } // the proposer takes max(wall clock, parent), so every timestamp is the head's
@@ -511,7 +514,7 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 		Qc: certify(o.base-1, bytes.Repeat([]byte{9}, 32), false), Payload: &drctypes.Payload{Version: 3}}
 	return &abdrc.CommittedBlock{Block: block, Qc: certify(o.base, tree.RootHash(), false), CommitQc: certify(o.base, tree.RootHash(), true), Control: state.Control,
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat, Stat: shard.Stat,
-			PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
+			PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, AssignmentStart: shard.AssignmentStart, ShardConfHash: shard.ShardConfHash}}}
 }
 
 func (w *utbWorld4) envelope() uint64 {
