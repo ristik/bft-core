@@ -692,6 +692,8 @@ class PublicRelayTest(unittest.TestCase):
         for action in ('fund', 'claim', 'finalizeCandidate'):
             self.assertEqual(r.relayer_receipt(f'other log\n{action}: {TX}\n', action), receipt)
             r.call.assert_called_with('eth_getTransactionReceipt', [TX])
+        self.assertEqual(r.relayer_receipt(f'close: {BLOCK}\nadvance: {TX}\nreward pool idle after 2 step(s)\n', 'advance', 'close'), receipt)
+        r.call.assert_called_with('eth_getTransactionReceipt', [TX])
         with self.assertRaises(rehearse.Failure):
             r.relayer_receipt('no transaction hash', 'claim')
 
