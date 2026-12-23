@@ -17,6 +17,7 @@ the root's newest verified UC of the new epoch carries that root's individual si
 are unchanged and mounted by no container.
 """
 import compose_guard
+import service_lifecycle
 import base64
 import datetime
 import hashlib
@@ -277,7 +278,7 @@ class Recovery:
     def dc(self, *args, check=True, timeout=DOCKER_TIMEOUT):
         if args and args[0] in ('up', 'start', 'restart'):
             self.r.check_compose_protocol()
-        return compose_guard.run(self.gen, *args, extra_files=handoff_ops.overrides(self.gen),
+        return service_lifecycle.compose_run(self.gen, *args, extra_files=handoff_ops.overrides(self.gen),
                               stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True, timeout=timeout)
 
     def exec(self, service, *args, check=True):
@@ -379,7 +380,13 @@ class Recovery:
         r.expect(bool(name) and name.startswith(self.project + '-'), f'authority{i} runs as a container of this generation', str(name))
         # the authority container is Compose's: its owner label is the generation's Compose project, so a container of the same name that
         # another project made is refused instead of removed (bft-core#1623)
-        docker_guard.remove('container', name, owner=self.project, label=docker_guard.COMPOSE_OWNER_LABEL)
+        def remove_authority():
+            return docker_guard.remove('container', name, owner=self.project, label=docker_guard.COMPOSE_OWNER_LABEL)
+        watch = service_lifecycle.active.get()
+        if watch:
+            watch.transition('remove', [f'authority{i}'], remove_authority)
+        else:
+            remove_authority()
         r.expect(self.container(f'authority{i}') is None, f'only {name} was removed; its directory and marker stay', str(old_auth))
         lost = time.monotonic()
         times['loss'] = utc()

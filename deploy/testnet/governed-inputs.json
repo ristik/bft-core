@@ -1,8 +1,8 @@
 {
   "commits": {
-    "bft": "cb6bb8b9e0724c2bacec2a4381a3fb8654176f95",
-    "ureth": "33926ff1b7fd0f67c093a94aef5bb88abbb96ab3",
-    "vr-contracts": "6504a1a722052d053cd96e7a2025d47522ed55e6"
+    "bft": "017dec0bbda16aa7ce88727f2dcc78302282e69f",
+    "ureth": "d5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d",
+    "vr-contracts": "aca1eb3ae3a81a239e1a3123de3ef295c6aa4236"
   },
   "sha256": {
     "core/continuity/testdata/continuity-vectors.json": "accebe1de0920e82c765b6913ec6f2995386141e45e113a681ef7c4a8de91ac4",
@@ -14,8 +14,8 @@
     "core/rootrecords/testdata/import-vectors.json": "321918dca0e5b7abd2934c9fb391d24d6d48ebfb5a15ac2d6e2a0a5b4d19791d",
     "core/rootrecords/testdata/records-vectors.json": "f8ff6772461a76ed9089c074a8e1d757531631e9efe4368286328c122a43d7e7",
     "deploy/testnet/bridge/nb2/cert-batch-v2-tip.json": "ee492f50dd961afbfdc668a9cb194594423aa480311b0a1e844d82999dc24e71",
-    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "95e2b638def83768bc0df42e5bfc2501753537d53b9c16a369d956287a82f049",
-    "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "882188720ca45a98fdc65736b4c90e92e9612bc486dffbe76e384c76f5b4e1df",
+    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "0810c52d7b88c3b125c45dabd912852771a5dfe588e31d77d0918862dd252669",
+    "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "5dec0d78fd127d40434db6a331dbaaa88fcd683391dc3e6a7c0f58237703bb4a",
     "deploy/testnet/bridge/nb2/primitive-vectors-tip.json": "6306522791a97bc8e586bdbf65023b86cbc6883b75fe283d51634c790dbcaea5",
     "deploy/testnet/bridge/nb2/registry-layout-tip.json": "7e856b08e99cefcd30c7a9988d83e59526987d692da186c1347f1f8eaf30314b",
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json": "a3721962a6e1f77a850ae2af5e35b67734d6766651d3a6ee10dfdad8122720c5",
@@ -47,7 +47,7 @@
     "ureth/crates/unicity/execution/testdata/vr-hook.json": "9ff22ab98def2cbcc656a62a2322d0f3969db3210aec85440336aee68b76221c",
     "xrepo/testdata/custody-view.json": "b1ecaf3156b0c808f7a3baa2b34d7f54ae7c7986ef441369be0f23cfa6d93e5f",
     "xrepo/testdata/genesis/contracts-genesis.json": "e15da78b444cc9a4648c87e31eea0142406c78b6fd977469b21b69170e249333",
-    "xrepo/testdata/go-native-closure.json": "e8a66b1026c27230be49ca13f114cac288baee0d2f951af1c1c9195acc9bdbb1",
+    "xrepo/testdata/go-native-closure.json": "6f2c5575056ffc6fd55ba8c76386ee47ae59140ebfc07ec9d887a88f48c38af0",
     "xrepo/testdata/go-records.json": "5c6fcd807a6eea51e6c38aad00ffebee635939cd92283e9ceb45a52293b9fdaf",
     "xrepo/testdata/go-retirement.json": "9b2c5b570d32737132be4fcc03f0926aa2f8e172e32790393f78317e47493094",
     "xrepo/testdata/go-rotation-evidence.json": "b9c513b33bb09b7f829210a55d5b411261011e659f634896e1e6cef0d35c2069"

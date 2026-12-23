@@ -41,6 +41,10 @@ shard, a single instance without high availability, its state in a single-node
 MongoDB replica set (`mongo` service, pinned image, no authentication, on its own
 internal network that only validator 1's namespace joins, data in `<generation>/mongo`). It runs in validator 1's network namespace, because it reads
 the trust bases of later root epochs from root 1's loopback-only operator endpoint.
+The package sets `COMMITMENT_COUNT_ENABLED=false` so `get_block_height` returns
+only `blockNumber`. Java SDK versions 1.4.0–1.4.2 and 3.0.1 reject the extra
+`commitments` field.
+
 **The aggregator partition has no `proof_type`:** aggregator-go sends no SMT
 consistency proof, so the root checks only the aggregator's signature (one signer),
 not its SMT root transitions; rugregator's `aggregator_rsmt_v1` check is not in this
@@ -320,9 +324,11 @@ On a shared dev server, the generator checks each public generation under
 It verifies the signed UTB history against the live manifest pin, reads the
 running roots for the latest installed epoch, and checks the pinned retired
 list digest. Run the pre-pass and final ceremony with access to the live
-public generation metadata and the local Docker daemon. An unavailable root,
-incomplete history, or missing pinned list stops the ceremony. The static
-release cannot establish the latest installed epoch.
+public generation metadata and the local Docker daemon. At least one root
+must answer, and only a root confirmed stopped whose signing key has left
+the latest verified committee may be skipped. Incomplete history or a
+missing pinned list stops the ceremony. The static release cannot establish
+the latest installed epoch.
 
 The generator derives each candidate public key from its node home and
 compares it with the verified inventory before signing the genesis trust
