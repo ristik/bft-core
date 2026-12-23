@@ -324,9 +324,11 @@ On a shared dev server, the generator checks each public generation under
 It verifies the signed UTB history against the live manifest pin, reads the
 running roots for the latest installed epoch, and checks the pinned retired
 list digest. Run the pre-pass and final ceremony with access to the live
-public generation metadata and the local Docker daemon. An unavailable root,
-incomplete history, or missing pinned list stops the ceremony. The static
-release cannot establish the latest installed epoch.
+public generation metadata and the local Docker daemon. At least one root
+must answer, and only a root confirmed stopped whose signing key has left
+the latest verified committee may be skipped. Incomplete history or a
+missing pinned list stops the ceremony. The static release cannot establish
+the latest installed epoch.
 
 The generator derives each candidate public key from its node home and
 compares it with the verified inventory before signing the genesis trust
