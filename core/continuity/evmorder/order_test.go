@@ -1,6 +1,7 @@
 package evmorder
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -19,8 +20,8 @@ func seatsOf(t *testing.T, ids []string) []Seat {
 	for i, v := range ids {
 		b, err := hex.DecodeString(v)
 		require.NoError(t, err)
-		require.Len(t, b, 32)
-		seats[i] = Seat{ID: [32]byte(b), NodeID: fmt.Sprintf("peer-%d", i)}
+		require.Len(t, b, 8)
+		seats[i] = Seat{ID: binary.BigEndian.Uint64(b), NodeID: fmt.Sprintf("peer-%d", i)}
 	}
 	return seats
 }
@@ -39,7 +40,7 @@ func TestSharedOrderVectors(t *testing.T) {
 	for _, v := range append(vectors.Cases, vectors.Transitions...) {
 		t.Run(fmt.Sprintf("%s-%d", v.Case, len(v.Seats)), func(t *testing.T) {
 			var shard types.ShardID
-			require.NoError(t, shard.UnmarshalText([]byte("0x" + v.Shard)))
+			require.NoError(t, shard.UnmarshalText([]byte("0x"+v.Shard)))
 			e, err := strconv.ParseUint(v.Epoch, 10, 64)
 			require.NoError(t, err)
 			start, err := strconv.ParseUint(v.Start, 10, 64)
@@ -54,14 +55,14 @@ func TestSharedOrderVectors(t *testing.T) {
 			for i, expected := range v.Leaders {
 				leader, err := order.AtRound(start, start+uint64(i))
 				require.NoError(t, err)
-				require.Equal(t, expected, hex.EncodeToString(leader.ID[:]))
+				require.Equal(t, expected, fmt.Sprintf("%016x", leader.ID))
 			}
 			if v.Leader != "" {
 				round, err := strconv.ParseUint(v.Round, 10, 64)
 				require.NoError(t, err)
 				leader, err := order.AtRound(start, round)
 				require.NoError(t, err)
-				require.Equal(t, v.Leader, hex.EncodeToString(leader.ID[:]))
+				require.Equal(t, v.Leader, fmt.Sprintf("%016x", leader.ID))
 				// Rebasing the peer keys changes only the returned address, never the ID order.
 				for i := range seats {
 					seats[i].NodeID += "-new-key"
@@ -81,7 +82,7 @@ func fixtureOrder(t *testing.T, n int, epoch uint64) *Order {
 	t.Helper()
 	seats := make([]Seat, n)
 	for i := range seats {
-		seats[i].ID[31] = byte(i + 1)
+		seats[i].ID = uint64(i + 1)
 		seats[i].NodeID = fmt.Sprint(i + 1)
 	}
 	o, err := New(8, types.ShardID{}, epoch, seats)
@@ -92,10 +93,10 @@ func fixtureOrder(t *testing.T, n int, epoch uint64) *Order {
 func TestCycleOrderAndSpacing(t *testing.T) {
 	for n := 1; n <= 16; n++ {
 		o := fixtureOrder(t, n, 11)
-		last := map[[32]byte]uint64{}
-		var previous [32]byte
+		last := map[uint64]uint64{}
+		var previous uint64
 		for c := uint64(0); c < 64; c++ {
-			seen := map[[32]byte]bool{}
+			seen := map[uint64]bool{}
 			for i := uint64(0); i < uint64(n); i++ {
 				slot := c*uint64(n) + i
 				id := o.Leader(slot).ID
@@ -110,7 +111,7 @@ func TestCycleOrderAndSpacing(t *testing.T) {
 			}
 		}
 		// A large slot must take bounded work even for the two-seat case.
-		require.NotEqual(t, [32]byte{}, o.Leader(math.MaxUint64).ID)
+		require.NotZero(t, o.Leader(math.MaxUint64).ID)
 	}
 }
 
@@ -120,7 +121,7 @@ func TestAcrossAssignmentSpacing(t *testing.T) {
 		for newN := 1; newN <= 16; newN++ {
 			next := fixtureOrder(t, newN, 12)
 			for cut := uint64(oldN); cut <= uint64(3*oldN); cut++ {
-				previous := map[[32]byte]uint64{}
+				previous := map[uint64]uint64{}
 				for slot := uint64(0); slot < cut; slot++ {
 					previous[old.Leader(slot).ID] = slot
 				}

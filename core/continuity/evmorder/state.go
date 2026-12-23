@@ -36,7 +36,7 @@ func Commitment(starts []Start) ([]byte, error) {
 	})
 	b := binary.BigEndian.AppendUint32([]byte("unicity/evm-order-start/v1"), uint32(len(ordered)))
 	for i, s := range ordered {
-		if s.Partition == 0 || s.Round == 0 || (i > 0 && s.Partition == ordered[i-1].Partition && s.Shard.Equal(ordered[i-1].Shard)) {
+		if s.Partition == 0 || s.Round == 0 || len(s.Shard.Bytes()) > 255 || (i > 0 && s.Partition == ordered[i-1].Partition && s.Shard.Equal(ordered[i-1].Shard)) {
 			return nil, ErrOrder
 		}
 		b = append(b, positionBytes(s.Partition, s.Shard, s.Epoch)...)

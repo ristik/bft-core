@@ -4,6 +4,7 @@ package evmorder
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -21,7 +22,7 @@ const (
 var ErrOrder = errors.New("invalid EVM leader order")
 
 type Seat struct {
-	ID     [32]byte
+	ID     uint64
 	NodeID string
 }
 
@@ -41,13 +42,13 @@ func Singleton(nodeID string) (*Order, error) {
 }
 
 func New(partition types.PartitionID, shard types.ShardID, epoch uint64, seats []Seat) (*Order, error) {
-	if partition == 0 || len(seats) < 1 || len(seats) > MaxSeats {
+	if partition == 0 || len(seats) < 1 || len(seats) > MaxSeats || len(shard.Bytes()) > 255 {
 		return nil, ErrOrder
 	}
-	ids := make(map[[32]byte]bool, len(seats))
+	ids := make(map[uint64]bool, len(seats))
 	nodes := make(map[string]bool, len(seats))
 	for _, seat := range seats {
-		if seat.ID == ([32]byte{}) || seat.NodeID == "" || ids[seat.ID] || nodes[seat.NodeID] {
+		if seat.ID == 0 || seat.NodeID == "" || ids[seat.ID] || nodes[seat.NodeID] {
 			return nil, fmt.Errorf("%w: empty or duplicate seat", ErrOrder)
 		}
 		ids[seat.ID], nodes[seat.NodeID] = true, true
@@ -56,18 +57,17 @@ func New(partition types.PartitionID, shard types.ShardID, epoch uint64, seats [
 	return &Order{prefix: prefix, seats: slices.Clone(seats)}, nil
 }
 
-// positionBytes encodes partition u32, length of the canonical shard bytes u32,
+// positionBytes encodes partition u32, length of the canonical shard bytes u8,
 // the canonical shard bytes (including their bitstring terminator), and epoch u64.
 func positionBytes(partition types.PartitionID, shard types.ShardID, epoch uint64) []byte {
 	b := binary.BigEndian.AppendUint32(nil, uint32(partition))
 	shardBytes := shard.Bytes()
-	b = binary.BigEndian.AppendUint32(b, uint32(len(shardBytes)))
+	b = append(b, byte(len(shardBytes)))
 	b = append(b, shardBytes...)
 	return binary.BigEndian.AppendUint64(b, epoch)
 }
 
-// ranked is the unadjusted cycle order: append cycle u64 and staking ID (32
-// bytes) to the domain and position, then sort by SHA-256 and ID on a tie.
+// ranked is the unadjusted cycle order: append cycle u64 and staking ID (u64) to the domain and position, then sort by SHA-256 and ID on a tie.
 func (o *Order) ranked(cycle uint64) []Seat {
 	type rank struct {
 		seat Seat
@@ -76,13 +76,13 @@ func (o *Order) ranked(cycle uint64) []Seat {
 	ranks := make([]rank, len(o.seats))
 	prefix := binary.BigEndian.AppendUint64(bytes.Clone(o.prefix), cycle)
 	for i, seat := range o.seats {
-		ranks[i] = rank{seat: seat, hash: sha256.Sum256(append(bytes.Clone(prefix), seat.ID[:]...))}
+		ranks[i] = rank{seat: seat, hash: sha256.Sum256(binary.BigEndian.AppendUint64(bytes.Clone(prefix), seat.ID))}
 	}
 	slices.SortFunc(ranks, func(a, b rank) int {
 		if c := bytes.Compare(a.hash[:], b.hash[:]); c != 0 {
 			return c
 		}
-		return bytes.Compare(a.seat.ID[:], b.seat.ID[:])
+		return cmp.Compare(a.seat.ID, b.seat.ID)
 	})
 	result := make([]Seat, len(ranks))
 	for i, r := range ranks {

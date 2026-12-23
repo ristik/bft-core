@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/continuity/evmorder"
@@ -62,10 +63,10 @@ func (si *ShardInfo) bindEVMOrder(conf *types.PartitionDescriptionRecord, ids []
 		seats := make([]evmorder.Seat, len(ids))
 		for i, id := range ids {
 			v := validators[id.EVMNodeID]
-			if len(id.StakingID) != 32 || v == nil || v.Stake != id.Weight || !bytes.Equal(v.SigKey, id.EVMKey) {
+			if len(id.StakingID) != 32 || !bytes.Equal(id.StakingID[:24], make([]byte, 24)) || v == nil || v.Stake != id.Weight || !bytes.Equal(v.SigKey, id.EVMKey) {
 				return ErrAssignmentHistory
 			}
-			seats[i] = evmorder.Seat{ID: [32]byte(id.StakingID), NodeID: id.EVMNodeID}
+			seats[i] = evmorder.Seat{ID: binary.BigEndian.Uint64(id.StakingID[24:]), NodeID: id.EVMNodeID}
 		}
 		si.evmOrder, err = evmorder.New(conf.PartitionID, conf.ShardID, conf.Epoch, seats)
 	}
