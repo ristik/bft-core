@@ -486,10 +486,10 @@ class Rehearsal:
         before = int(self.call('eth_getBalance', [to, 'latest']), 16)
         receipt = json.loads(self.send_via_gateway(to))
         self.expect(receipt['status'] == '0x1', 'the funded first transaction succeeded', json.dumps(receipt)[:600])
-        self.expect(int(self.call('eth_getBalance', [to, 'latest']), 16) == before + 1, 'the recipient balance grew by the transferred wei')
         for i in range(1, self.n + 1):
             r = self.wait(f'validator {i} has the receipt', lambda i=i: self.ureth(i, 'eth_getTransactionReceipt', [receipt['transactionHash']]), 120)
             self.expect(r['blockHash'] == receipt['blockHash'], f'validator {i} has it in the same block', r['blockHash'])
+            self.expect_receipt_balance(to, receipt, before + 1, 'the recipient balance grew by the transferred wei', validator=i)
         self.tx = receipt
 
     def funder_address(self):
@@ -599,14 +599,14 @@ class Rehearsal:
     # --- proof-of-stake profile (a generation made with generate.py --pos; TN-S #430, P8-TEST #437) -------------------------------
     REGISTRY = '0xff00000000000000000000000000000000000002'
 
-    def view(self, to, signature, *args):
+    def view(self, to, signature, *args, block='latest'):
         """A contract view through the public gateway: eth_call with cast-encoded data, decoded by cast. `signature` is cast's 'name(inputs)(outputs)'."""
-        return [int(line.split()[0]) for line in self.view_text(to, signature, *args).splitlines()]
+        return [int(line.split()[0]) for line in self.view_text(to, signature, *args, block=block).splitlines()]
 
-    def view_text(self, to, signature, *args):
+    def view_text(self, to, signature, *args, block='latest'):
         function = signature.split(')(')[0] + ')'
         data = self.cast_run('calldata', function, *args)
-        raw = self.call('eth_call', [{'to': to, 'data': data}, 'latest'])
+        raw = self.call('eth_call', [{'to': to, 'data': data}, block])
         return self.cast_run('abi-decode', signature, raw)
 
     def pos_smoke(self):
@@ -785,9 +785,33 @@ class Rehearsal:
         sent = self.call('eth_sendRawTransaction', [self.raw_tx(to, nonce, int(self.call('eth_gasPrice'), 16), wei)])
         receipt = self.wait(f'the funding of {to} is mined', lambda: self.call('eth_getTransactionReceipt', [sent]), 180)
         self.expect(receipt['status'] == '0x1', f'{wei} wei reach {to}', sent)
+        return receipt
 
-    def balance(self, address):
-        return int(self.call('eth_getBalance', [address, 'latest']), 16)
+    def balance(self, address, *, validator=None):
+        raw = self.call('eth_getBalance', [address, 'latest']) if validator is None else self.ureth(validator, 'eth_getBalance', [address, 'latest'])
+        return int(raw, 16)
+
+    def expect_receipt_balance(self, address, receipt, expected, what, *, validator=1, minimum=False):
+        """Use a named backend's canonical receipt block. Wait for coverage, then check the value once."""
+        number, block_hash = receipt['blockNumber'], receipt['blockHash']
+        detail = f'backend=ureth{validator}:8545 block={number} hash={block_hash} address={address}'
+        block = self.wait(f'{detail} is available (balance not yet read)',
+                          lambda: self.ureth(validator, 'eth_getBlockByNumber', [number, False]), 120)
+        self.expect(block['hash'] == block_hash, 'the balance backend has the receipt block', f'{detail} actualHash={block["hash"]}')
+        raw = self.ureth(validator, 'eth_getBalance', [address, number])
+        self.expect(raw is not None, 'the balance backend serves the receipt block state', f'{detail} balance={raw}')
+        balance = int(raw, 16)
+        self.expect(balance >= expected if minimum else balance == expected, what,
+                    f'{detail} balance={balance} expected{" >= " if minimum else "="}{expected}')
+        return balance
+
+    def relayer_receipt(self, output, action):
+        """The successful pos-relayer command prints the hash of its mined transaction."""
+        match = re.search(rf'^{re.escape(action)}: (0x[0-9a-fA-F]{{64}})$', output, re.MULTILINE)
+        self.expect(match is not None, f'the relayer reported the {action} transaction hash')
+        receipt = self.wait(f'the relayer {action} receipt', lambda: self.call('eth_getTransactionReceipt', [match[1]]), 120)
+        self.expect(receipt['status'] == '0x1', f'the relayer {action} succeeded', match[1])
+        return receipt
 
     def node_run(self, args, mounts=()):
         """`ubft` (the node image) in a one-shot container on the validators network, with the limits of the package's own services: read-only, no capabilities,
@@ -843,15 +867,16 @@ class Rehearsal:
         self.say(f'  reward pool balance {before}')
         status, out = self.relayer(keys / 'owner.key', 'reward', 'fund', '--value-wei', str(funding))
         self.expect(status == 0, 'reward fund with the owner key succeeds', out.strip()[-300:])
-        after = self.wait('the pool balance reflects the funding', lambda: (lambda b: b if b != before else None)(self.balance(pool)), 120)
-        self.expect(after == before + funding, 'the pool balance rose by exactly the funding', f'{before} + {funding} = {after}')
+        receipt = self.relayer_receipt(out, 'fund')
+        after = self.expect_receipt_balance(pool, receipt, before + funding, 'the pool balance rose by exactly the funding')
         status, out = self.relayer(keys / 'owner.key', 'reward', 'settle', '--max-steps', '4')
         self.expect(status == 0 and 'reward pool idle after' in out, 'reward settle runs to the end of what the chain has (nothing to close, with no root record) and says so', out.strip()[-300:])
-        self.expect(self.balance(pool) == after, 'settle moved nothing out of the pool')
+        self.expect(self.balance(pool, validator=1) == after, 'settle moved nothing out of the pool')
         recipient = '0x' + '77' * 20
         status, out = self.relayer(keys / 'payee.key', 'reward', 'claim', '--amount-wei', '1', '--to', recipient)
         self.say(f'  claim without credit: exit {status}')
-        self.expect(self.balance(recipient) == 0 and self.balance(pool) == after, 'a claim by a payee without credit moves nothing out of the pool', f'recipient {self.balance(recipient)}, pool {self.balance(pool)}')
+        recipient_balance, pool_balance = self.balance(recipient, validator=1), self.balance(pool, validator=1)
+        self.expect(recipient_balance == 0 and pool_balance == after, 'a claim by a payee without credit moves nothing out of the pool', f'ureth1 recipient {recipient_balance}, pool {pool_balance}')
 
     def result_state(self, election, result):
         """The stored ResultState of a result."""
@@ -1099,7 +1124,8 @@ class Rehearsal:
             for step, extra in (('submit-pops', ['--evm-pops', '/work/evm-pops-collected.json']), ('finalize', [])):
                 status, out = self.relayer(owner_key, step, '--result-id', result, *extra, mounts=[f'{work}:/work:ro'])
                 self.expect(status == 0, f'pos-relayer tx {step}', out.strip()[-500:])
-            raw = self.call('eth_call', [{'to': election, 'data': self.cast_run('calldata', 'publication(bytes32)', result)}, 'latest'])
+            receipt = self.relayer_receipt(out, 'finalizeCandidate')
+            raw = self.call('eth_call', [{'to': election, 'data': self.cast_run('calldata', 'publication(bytes32)', result)}, receipt['blockNumber']])
             self.expect(int(raw[2 + 64 * 10:2 + 64 * 11], 16) == 1, 'the result is published (the election holds the proofs)')
         # 4 the assignment again, with the stored proofs
         assignment, proposal, _ = self.build_assignment('published', work, result, ids, False, 'evm-pops-collected.json', root=root)
@@ -1315,7 +1341,7 @@ class Rehearsal:
         # ... and it is mined once the Abort has unfrozen the EVM
         receipt = self.wait('the transaction held by the freeze is mined after the Abort', lambda: self.call('eth_getTransactionReceipt', [sent]), 120)
         self.expect(receipt['status'] == '0x1', 'it is mined after the Abort', sent)
-        self.expect(int(self.call('eth_blockNumber'), 16) > before, 'the execution chain advanced after the Abort')
+        self.expect(int(receipt['blockNumber'], 16) > before, 'the execution chain advanced after the Abort', receipt['blockNumber'])
         # the next attempt needs new approvals: the possession proofs bind the attempt (popContext), so the assignment made for the Aborted attempt is refused by the
         # root ("invalid proof of possession", run 39962014299). Steps 0-4 again, now at the attempt the root plans (the chain's context names it), then the candidate.
         root = self.pos_proposal(abort_quorum=(transport, {i: weights[i] for i in confirmed}, threshold))
@@ -1791,7 +1817,7 @@ class Rehearsal:
         try:
             restore_file.write_text(json.dumps({'services': {f'shard{i}': {'entrypoint': entry, **({'pids_limit': limit} if limit else {})}}}, indent=1) + '\n')
             if probe and limit is not None:
-                self.lifecycle.next_probe = f'shard{i}'
+                self.lifecycle.allow_next_probe(f'shard{i}', automatic_restarts=True)
             self.compose('up', '-d', '--no-deps', '--force-recreate', f'shard{i}')
             if probe:   # #905 repeats and controls: observe the start-up only; the next call empties the state again
                 record = self.observe_restore(i, tag)

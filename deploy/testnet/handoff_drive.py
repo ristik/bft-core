@@ -433,8 +433,8 @@ class Drive(rehearse.Rehearsal):
     def result_words(self, result):
         return rehearse.pos_reject.words(self.call('eth_call', [{'to': self.election, 'data': self.cast_run('calldata', 'result(bytes32)', result)}, 'latest']))
 
-    def published(self, result):
-        raw = self.call('eth_call', [{'to': self.election, 'data': self.cast_run('calldata', 'publication(bytes32)', result)}, 'latest'])
+    def published(self, result, block='latest'):
+        raw = self.call('eth_call', [{'to': self.election, 'data': self.cast_run('calldata', 'publication(bytes32)', result)}, block])
         return int(raw[2 + 64 * 10:2 + 64 * 11], 16) == 1
 
     def open_result(self):
@@ -665,7 +665,8 @@ class Drive(rehearse.Rehearsal):
             for step, extra in (('submit-pops', ['--evm-pops', '/work/evm-pops-collected.json']), ('finalize', [])):
                 status, out = self.relayer(owner_key, step, '--result-id', result, *extra, mounts=[f'{self.work}:/work:ro'])
                 self.expect(status == 0, f'pos-relayer tx {step}', out.strip()[-500:])
-            self.expect(self.published(result), 'the result is published (the election holds the proofs)')
+            receipt = self.relayer_receipt(out, 'finalizeCandidate')
+            self.expect(self.published(result, receipt['blockNumber']), 'the result is published (the election holds the proofs)')
             submitted = True
         published, _, _ = self.assignment('published', result, False, 'evm-pops-collected.json')
         self.expect(published.stat().st_size > 0, 'the published assignment is written', str(published))

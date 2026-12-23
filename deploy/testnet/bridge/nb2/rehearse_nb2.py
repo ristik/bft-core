@@ -346,8 +346,10 @@ class NB2Rehearsal(SdkClients, Rehearsal):
         for w in WALLETS:
             a = self.address(w)
             if self.balance(a) < FUNDS[w] // 2:
-                self.funder_send(a, FUNDS[w])
-            self.expect(self.balance(a) >= FUNDS[w] // 2, f'the {w} key {a} is funded from the funder account')
+                receipt = self.funder_send(a, FUNDS[w])
+                self.expect_receipt_balance(a, receipt, FUNDS[w] // 2, f'the {w} key {a} is funded from the funder account', minimum=True)
+            else:
+                self.say(f'  the {w} key {a} is already funded')
 
     # --- circulate -------------------------------------------------------------------------------------------------------------
     def legacy_deposit(self, wallet, label, units):

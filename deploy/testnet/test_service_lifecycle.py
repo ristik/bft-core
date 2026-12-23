@@ -21,6 +21,26 @@ def state(*containers):
     return {c.name: c for c in containers}
 
 
+class FakeRehearsal(rehearse.Rehearsal):
+    def __init__(self, directory):
+        self.gen = Path(directory)/'tn-test'
+        self.evidence = Path(directory)
+        self.log = io.StringIO()
+        self.results = []
+        self.messages = []
+
+    def rescan(self):
+        pass
+
+    def say(self, text):
+        self.messages.append(text)
+
+    def scrub(self, text, patterns=False):
+        if patterns:
+            return '\n'.join(rehearse.redact_log(text, ('test-secret',))[0])
+        return text.replace('test-secret', '[redacted]')
+
+
 class LifecycleTest(unittest.TestCase):
     def setUp(self):
         self.agg, self.root = container('aggregator'), container('root1')
@@ -73,16 +93,7 @@ class LifecycleTest(unittest.TestCase):
         started = dataclasses.replace(self.root, started='new start')
         stopped_again = dataclasses.replace(started, status='exited', exit_code=1)
         with tempfile.TemporaryDirectory() as td:
-            class Fake:
-                gen = Path(td)/'tn-test'
-                evidence = Path(td)
-                def rescan(self):
-                    pass
-                def say(self, text):
-                    pass
-                def scrub(self, text, patterns=False):
-                    return text
-            watch = life.Watch(Fake())
+            watch = life.Watch(FakeRehearsal(td))
             with patch.object(life.compose_guard, 'project_of', return_value='tn-test'), patch.object(life, 'snapshot', side_effect=[
                 self.before, self.before, state(self.agg, old),
                 state(self.agg, old), state(self.agg, started), state(self.agg, stopped_again),
@@ -93,26 +104,97 @@ class LifecycleTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'root1.*exit code 1'):
                     watch.check('after stage')
 
+    def test_disappeared_container(self):
+        errors = life.violations(self.before, state(self.root))
+        self.assertEqual([(c.name, reason) for c, reason in errors],
+                         [(self.agg.name, 'container disappeared')])
+
+    def test_final_check_rejects_a_restart_after_the_last_stage(self):
+        with tempfile.TemporaryDirectory() as td:
+            watch = life.Watch(FakeRehearsal(td))
+            restarted = dataclasses.replace(self.agg, restarts=1, started='after')
+            with patch.object(life.compose_guard, 'project_of', return_value='tn-test'), \
+                    patch.object(life, 'snapshot', side_effect=[self.before, state(restarted, self.root)]), \
+                    patch.object(life.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', None)):
+                watch.check('last stage')
+                with self.assertRaisesRegex(RuntimeError, 'aggregator.*restart count 1'):
+                    watch.finish()
+
+    def test_reset_refuses_leftover_containers(self):
+        with tempfile.TemporaryDirectory() as td:
+            watch = life.Watch(FakeRehearsal(td))
+            with patch.object(life.compose_guard, 'project_of', return_value='tn-test'), \
+                    patch.object(life, 'snapshot', return_value=self.before):
+                watch.check('initial')
+                with self.assertRaisesRegex(RuntimeError, 'reset left service containers'):
+                    watch.reset(lambda: None, Path(td)/'tn-new')
+
+    def test_failure_controls_are_exact_and_consumed_on_recreation(self):
+        probe = dataclasses.replace(self.root, id='probe-id', started='probe start', status='restarting', restarts=1, exit_code=1)
+        other = dataclasses.replace(self.agg, restarts=1)
+        uncontrolled = dataclasses.replace(probe, id='uncontrolled-id')
+        self.assertEqual([c.name for c, _ in life.violations(state(self.agg, probe), state(other, probe),
+                                                             probe_ids={probe.id: True})], [self.agg.name])
+        self.assertTrue(life.violations(state(self.agg, probe), state(self.agg, uncontrolled),
+                                        probe_ids={probe.id: True}))
+        with tempfile.TemporaryDirectory() as td:
+            watch = life.Watch(FakeRehearsal(td))
+            current = self.before
+            def install(c):
+                nonlocal current
+                current = state(self.agg, c)
+            normal = dataclasses.replace(self.root, id='normal-id', started='normal start')
+            with patch.object(life.compose_guard, 'project_of', return_value='tn-test'), \
+                    patch.object(life, 'snapshot', side_effect=lambda _: current), \
+                    patch.object(life.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', None)):
+                watch.check('initial')
+                watch.allow_next_probe('root1', automatic_restarts=True)
+                watch.transition('up', ['root1'], lambda: install(probe))
+                self.assertEqual(watch.probe_ids, {probe.id: True})
+                watch.check('low-pid control')
+                with self.assertRaisesRegex(RuntimeError, 'intentional failure control'):
+                    watch.finish()
+                watch.transition('up', ['root1'], lambda: install(normal))
+                self.assertEqual(watch.probe_ids, {})
+                watch.finish()
+                install(dataclasses.replace(normal, restarts=1))
+                with self.assertRaisesRegex(RuntimeError, 'root1.*restart count 1'):
+                    watch.finish()
+
+    def test_exit_only_control_cannot_restart_automatically(self):
+        probe = dataclasses.replace(self.root, id='probe-id', started='probe start', status='exited', exit_code=1)
+        self.assertEqual(life.violations(self.before, state(self.agg, probe), 'up', ['root1'],
+                                         probe_ids={probe.id: False}), [])
+        restarted = dataclasses.replace(probe, status='running', restarts=1)
+        self.assertTrue(life.violations(state(self.agg, probe), state(self.agg, restarted),
+                                        probe_ids={probe.id: False}))
+
+    def test_late_joiner_only_arms_the_refusal_probe(self):
+        import vr_late_joiner
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as td:
+            override = Path(td)/'override.json'
+            override.write_text(json.dumps({'services': {'root5': {'entrypoint': ['ubft', 'root-node', 'run'],
+                                                                  'restart': 'unless-stopped'}}}))
+            watch, rec = Mock(), Mock()
+            token = life.active.set(watch)
+            try:
+                vr_late_joiner.install_joiner_root(rec, 5, override, 3, probe=True)
+                watch.allow_next_probe.assert_called_once_with('root5')
+                self.assertEqual(json.loads(override.read_text())['services']['root5']['restart'], 'no')
+                vr_late_joiner.install_joiner_root(rec, 5, override, None)
+                watch.allow_next_probe.assert_called_once_with('root5')
+                self.assertEqual(json.loads(override.read_text())['services']['root5']['restart'], 'unless-stopped')
+            finally:
+                life.active.reset(token)
+
     def test_stage_fails_and_preserves_a_scrubbed_log_tail(self):
         exited = dataclasses.replace(self.agg, status='exited', exit_code=17)
         with tempfile.TemporaryDirectory() as td:
-            class Fake(rehearse.Rehearsal):
-                def __init__(self):
-                    self.gen = Path(td)/'tn-test'
-                    self.evidence = Path(td)
-                    self.log = io.StringIO()
-                    self.results = []
-                    self.messages = []
-                def rescan(self):
-                    pass
-                def say(self, text):
-                    self.messages.append(text)
-                def scrub(self, text, patterns=False):
-                    return text.replace('test-secret', '[redacted]')
-            r = Fake()
+            r = FakeRehearsal(td)
             r.lifecycle = life.Watch(r)
             with patch.object(life.compose_guard, 'project_of', return_value='tn-test'), patch.object(life, 'snapshot', side_effect=[self.before, state(exited, self.root)]):
-                with patch.object(life.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'test-secret\nlast line\n', None)) as run:
+                with patch.object(life.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'test-secret\nauthorization: hidden-tail\nlast line\n', None)) as run:
                     with self.assertRaisesRegex(RuntimeError, 'aggregator.*exit code 17'):
                         r.stage('observe', lambda: None)
                 self.assertIn('--tail', run.call_args.args[0])
@@ -120,6 +202,8 @@ class LifecycleTest(unittest.TestCase):
             self.assertEqual(r.results[0][:2], ('observe', 'FAIL'))
             self.assertIn('last line', '\n'.join(r.messages))
             self.assertNotIn('test-secret', '\n'.join(r.messages))
+            self.assertNotIn('hidden-tail', '\n'.join(r.messages))
+            self.assertIn(rehearse.WITHHELD_LINE, '\n'.join(r.messages))
             rows = [json.loads(line) for line in (r.evidence/'service-lifecycle.jsonl').read_text().splitlines()]
             self.assertEqual(rows[-1]['violations'][0]['container']['exit_code'], 17)
 

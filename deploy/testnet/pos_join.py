@@ -263,8 +263,8 @@ def pos_stake_change(r):
     r.expect(len(lots()) == 1, 'the seated identity has its one genesis lot', str(lots()))
     keys = r.gen / pos['owner_keys'] / f'identity-{ident}'
     if r.balance(identity['owner']) < BOND_UNIT + 10 ** 18:   # the second lot's bond value AND its gas
-        r.funder_send(identity['owner'], BOND_UNIT + 10 ** 18)
-    r.wait('the seated owner holds the second bond unit and the gas for it', lambda: r.balance(identity['owner']) >= BOND_UNIT, 180)
+        receipt = r.funder_send(identity['owner'], BOND_UNIT + 10 ** 18)
+        r.expect_receipt_balance(identity['owner'], receipt, BOND_UNIT + 10 ** 18, 'the seated owner holds the second bond unit and the gas for it', minimum=True)
     # the seated owner's own transaction (the relayer's join path is for a joiner identity file; this is custody.bond(id) from the owner)
     receipt = pos_owner.owner_tx(r, keys / 'owner.key', custody, 'bond(uint64)', ident, value=BOND_UNIT)
     r.expect(receipt.get('status') == '0x1', 'the owner bonds a second lot of one bond unit (lMax 2 in this rehearsal profile)', json.dumps(receipt)[:300])

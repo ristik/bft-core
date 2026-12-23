@@ -88,17 +88,20 @@ def pos_owner(r):
     half = credit // 2
     status, out = r.relayer(keys / 'payee.key', 'reward', 'claim', '--amount-wei', str(half), '--to', DEAD)
     r.expect(status == 0, 'the payee claims half of its credit', out.strip()[-300:])
-    r.wait('the recipient received the first claim', lambda: r.balance(DEAD) == half, 120)
-    r.expect(r.balance(DEAD) == half and r.balance(pool) == pool_before - half, 'the recipient gets exactly the amount and the pool pays exactly it', f'{r.balance(DEAD)} / {r.balance(pool)}')
-    r.expect(r.view(pool, 'credits(address)(uint256)', payee)[0] == credit - half, 'the payee credit fell by the amount')
+    receipt = r.relayer_receipt(out, 'claim')
+    r.expect_receipt_balance(DEAD, receipt, half, 'the recipient gets exactly the amount')
+    r.expect_receipt_balance(pool, receipt, pool_before - half, 'the pool pays exactly the amount')
+    r.expect(r.view(pool, 'credits(address)(uint256)', payee, block=receipt['blockNumber'])[0] == credit - half, 'the payee credit fell by the amount')
     rest = credit - half
     status, out = r.relayer(keys / 'payee.key', 'reward', 'claim', '--amount-wei', str(rest), '--to', DEAD)
     r.expect(status == 0, 'the payee claims the rest', out.strip()[-300:])
-    r.wait('the recipient received the rest', lambda: r.balance(DEAD) == credit, 120)
-    r.expect(r.view(pool, 'credits(address)(uint256)', payee)[0] == 0 and r.balance(pool) == pool_before - credit, 'the credit is zero and the pool paid exactly the credit')
+    receipt = r.relayer_receipt(out, 'claim')
+    r.expect_receipt_balance(DEAD, receipt, credit, 'the recipient received the rest')
+    r.expect_receipt_balance(pool, receipt, pool_before - credit, 'the pool paid exactly the credit')
+    r.expect(r.view(pool, 'credits(address)(uint256)', payee, block=receipt['blockNumber'])[0] == 0, 'the credit is zero')
     expect_reverts(r, 'InsufficientCredit()', payee, pool, 'claim(uint256,address)', 1, DEAD, what='a further claim of one wei is refused with InsufficientCredit')
     expect_reverts(r, 'InsufficientCredit()', first['owner'], pool, 'claim(uint256,address)', 1, DEAD, what='a claim by a key without credit (the owner) is refused with InsufficientCredit')
-    r.expect(r.balance(DEAD) == credit, 'the refused claims moved nothing')
+    r.expect(r.balance(DEAD, validator=1) == credit, 'the refused claims moved nothing')
 
     # --- part 2: an exit declaration ----------------------------------------------------------------------------------------------
     second = identities[1]

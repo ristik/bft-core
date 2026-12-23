@@ -5892,8 +5892,9 @@ class PosAbort(unittest.TestCase):
             self.assertTrue(path.endswith(('/intent', '/endorse')), path)
             return 204, b''
 
-        rpc = {'eth_blockNumber': iter(('0x1', '0x1', '0x2')), 'eth_getTransactionCount': iter(('0x0',)), 'eth_gasPrice': iter(('0x1',)),
-               'eth_sendRawTransaction': iter(('tx',)), 'eth_getTransactionReceipt': iter((None, {'status': '0x1'}))}
+        # The receipt proves advancement even if a subsequent latest head read would still return 0x1.
+        rpc = {'eth_blockNumber': iter(('0x1', '0x1')), 'eth_getTransactionCount': iter(('0x0',)), 'eth_gasPrice': iter(('0x1',)),
+               'eth_sendRawTransaction': iter(('tx',)), 'eth_getTransactionReceipt': iter((None, {'status': '0x1', 'blockNumber': '0x2'}))}
         run.call = lambda method, *args: next(rpc[method])
         run.funder_address = lambda: 'sender'
         run.raw_tx = lambda *args: 'raw-tx'
