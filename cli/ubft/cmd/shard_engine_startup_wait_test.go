@@ -94,6 +94,39 @@ func TestWaitEngineCapabilitiesNeverReachable(t *testing.T) {
 	require.NotContains(t, logs.String(), "passed the capability check")
 }
 
+func TestWaitEngineCapabilitiesStopsOnCancellation(t *testing.T) {
+	check := startupCapabilityCheck(t, "http://"+closedEngineAddress(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	firstRefusal := make(chan error, 1)
+	done := make(chan error, 1)
+	go func() {
+		calls := 0
+		done <- waitEngineCapabilities(ctx, func(ctx context.Context) error {
+			calls++
+			err := check(ctx)
+			if calls == 1 {
+				firstRefusal <- err
+			}
+			return err
+		}, slog.New(slog.DiscardHandler), 5*time.Second, 3*time.Second)
+	}()
+	select {
+	case err := <-firstRefusal:
+		require.ErrorIs(t, err, syscall.ECONNREFUSED)
+	case <-time.After(time.Second):
+		t.Fatal("the initial capability attempt did not finish")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("cancellation did not interrupt the startup wait")
+	}
+}
+
 func TestWaitEngineCapabilitiesRefusesIncompatibleResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name, diagnostic string
