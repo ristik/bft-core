@@ -366,9 +366,15 @@ run_paired_t6() {
   export POST_M2A_URETH_BIN="$URETH_BIN" POST_M2A_URETH_COMMIT="$T6_URETH_COMMIT"
   export M2_PROFILE2=1 SIGNING=authority M2A_FINAL_RESTORE=1
   export M2_RUN_LOG_DIR="$EVIDENCE_DIR/paired-node-logs"
+  if [ -n "${LANE_LIFECYCLE_DIR:-}" ] && [ ! -f scripts/ci/lane-check.sh ]; then
+    echo "T6 lifecycle guard unavailable at the frozen BFT pin $T6_BFT_COMMIT" | tee "$EVIDENCE_DIR/lifecycle-unavailable.txt"
+  fi
   # one key-replacing coupled rotation (s=1) after the existing checks; the validators stop and restart on purpose, so the journal bound is raised
   export T6_COUPLED_ROTATION=${T6_COUPLED_ROTATION:-1} EVM_JOURNAL_CANDIDATES=${EVM_JOURNAL_CANDIDATES:-256}
   bash ./scripts/reth-paired-devnet.sh 4 20 2>&1 | tee "$EVIDENCE_DIR/paired-lane.log"
+  if [ -n "${LANE_LIFECYCLE_DIR:-}" ] && [ -f scripts/ci/lane-check.sh ]; then
+    bash scripts/ci/lane-check.sh || return 1
+  fi
   grep -q "T6 coupled rotation s=1: authority-backed" "$EVIDENCE_DIR/paired-lane.log" || [ "${T6_COUPLED_ROTATION:-1}" != 1 ] || { fail "the coupled rotation step did not pass"; return 1; }
   pass "paired network completed placeholder claims, WUCT wrap/unwrap, treasury withdrawal, handoffs, restore, finality checks, and a coupled key-replacing rotation"
 }

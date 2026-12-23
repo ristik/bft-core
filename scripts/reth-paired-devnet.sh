@@ -243,7 +243,7 @@ dump_stalled_roots() {
     owned_pid "$p" 'ubft root-node run' || continue
     echo "STALL: root $home (pid $p), $reason: SIGQUIT, goroutine dump in $log"
     printf '\n=== #1063 stall dump: %s, SIGQUIT at %s ===\n' "$reason" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$log"
-    kill -QUIT "$p" 2>/dev/null && dumped+=("$p")
+    lane_signal_pid "$p" QUIT && dumped+=("$p")
   done
   local i
   for p in ${dumped[@]+"${dumped[@]}"}; do
@@ -282,7 +282,7 @@ cleanup() {
   # These daemons can outlive TERM while their P2P/RPC servers drain. Interrupt only
   # processes whose command and working directory identify this checkout.
   for p in $(owned_pids 'ubft root-node run|ubft shard-node run'); do
-    kill -INT "$p" 2>/dev/null || true
+    lane_signal_pid "$p" INT || true
   done
   stop_pidfile "test-nodes/h4-replaced/pid" 'ubft shard-node restore'
   stop_pidfile "test-nodes/proof-proxy/pid" 'd2c-proof-proxy.py'
@@ -293,7 +293,7 @@ cleanup() {
   # Lanes that start spare validators (the T6 rotation's evm5/auth5/reth5/root5) own processes beyond $validators; a step that aborts
   # the shell never reaches its own teardown, and `wait` below would otherwise block on the orphans. Sweep by ownership.
   for p in $(owned_pids 'ubft signing-authority run|ubft shard-node (run|restore)'); do
-    kill "$p" 2>/dev/null || true
+    lane_signal_pid "$p" TERM || true
   done
   for i in $(seq 1 "$validators"); do
     stop_pidfile "test-nodes/reth$i/pid" 'reth.* node' INT
@@ -302,11 +302,11 @@ cleanup() {
     stop_pidfile "test-nodes/$d/pid" 'reth.* node' INT
   done
   for p in $(owned_pids 'reth.* node'); do
-    kill -INT "$p" 2>/dev/null || true
+    lane_signal_pid "$p" INT || true
   done
   # the seed servers of a VT-11 run (INT and TERM reach here through the EXIT trap): ownership-checked like every sweep above, before the wait
   for p in $(owned_pids 'ubft seed serve'); do
-    kill -INT "$p" 2>/dev/null || true
+    lane_signal_pid "$p" INT || true
   done
   if [ "${NB2_T7_LANE:-0}" = 1 ]; then
     nb2_stop_targets 10 $(jobs -p) || return 1
@@ -550,7 +550,7 @@ for i in $(seq 1 "$validators"); do
   openssl rand -hex 32 >"test-nodes/evm$i/jwt.hex"
   registry_layout_require || exit 1
   lane_preflight_ports "reth$i" $((rethEngineBase + i - 1)) $((rethEthBase + i - 1)) "$((rethP2PBase + i - 1))@0.0.0.0" || exit 1
-  "$URETH_BIN" node --chain "$chainSpec" --datadir "test-nodes/reth$i/dd" \
+  lane_start "test-nodes/reth$i/pid" "test-nodes/reth$i/reth.log" w "$URETH_BIN" node --chain "$chainSpec" --datadir "test-nodes/reth$i/dd" \
     --authrpc.jwtsecret "test-nodes/evm$i/jwt.hex" \
     --authrpc.addr 127.0.0.1 --authrpc.port $((rethEngineBase + i - 1)) \
     --http --http.addr 127.0.0.1 --http.port $((rethEthBase + i - 1)) \
@@ -559,9 +559,7 @@ for i in $(seq 1 "$validators"); do
     --ipcdisable --engine.persistence-threshold "$d2cPersistenceThreshold" \
     --builder.gaslimit "${URETH_BUILDER_GASLIMIT:-30000000}" \
     ${rethStorageArgs[@]+"${rethStorageArgs[@]}"} \
-    $(urethPinUnicityFlags) \
-    >"test-nodes/reth$i/reth.log" 2>&1 &
-  echo $! >"test-nodes/reth$i/pid"
+    $(urethPinUnicityFlags) || exit 1
 done
 
 rpc() { curl -sS --max-time 10 -X POST "$1" -H "Content-Type: application/json" \
@@ -588,11 +586,9 @@ pass "reth instances trust each other (transaction gossip peers)"
 if [ "${D2C_FAULT_SCENARIO:-}" = proof-outage ] || [ "${D2C_FAULT_SCENARIO:-}" = proof-corrupt ]; then
   mkdir -p test-nodes/proof-proxy
   printf '{"mode":"pass","until":0}\n' >test-nodes/proof-proxy/control.json
-  python3 scripts/d2c-proof-proxy.py --listen 127.0.0.1:$((18645+LANE_PORT_OFFSET)) \
+  lane_start test-nodes/proof-proxy/pid test-nodes/proof-proxy/stdout.log w python3 scripts/d2c-proof-proxy.py --listen 127.0.0.1:$((18645+LANE_PORT_OFFSET)) \
     --target "http://127.0.0.1:$rethEthBase" \
-    --control test-nodes/proof-proxy/control.json --log test-nodes/proof-proxy/proxy.log \
-    >test-nodes/proof-proxy/stdout.log 2>&1 &
-  echo $! >test-nodes/proof-proxy/pid
+    --control test-nodes/proof-proxy/control.json --log test-nodes/proof-proxy/proxy.log || exit 1
   ready=false
   for _ in $(seq 1 20); do
     if curl -sS --max-time 2 -X POST http://127.0.0.1:$((18645+LANE_PORT_OFFSET)) \
@@ -610,11 +606,9 @@ if [ "${D2C_FAULT_SCENARIO:-}" = hostile-builder ] || [ "${D2C_FAULT_SCENARIO:-}
   engineMutation=gas-used
   [ "${D2C_FAULT_SCENARIO:-}" != hostile-fee-recipient ] || engineMutation=fee-recipient
   printf '{"armed":false}\n' >test-nodes/engine-proxy/control.json
-  python3 scripts/d2c-engine-proxy.py --listen "127.0.0.1:$engineProxyPort" \
+  lane_start test-nodes/engine-proxy/pid test-nodes/engine-proxy/stdout.log w python3 scripts/d2c-engine-proxy.py --listen "127.0.0.1:$engineProxyPort" \
     --target "http://127.0.0.1:$rethEngineBase" --mutation "$engineMutation" \
-    --control test-nodes/engine-proxy/control.json --log test-nodes/engine-proxy/engine.log \
-    >test-nodes/engine-proxy/stdout.log 2>&1 &
-  echo $! >test-nodes/engine-proxy/pid
+    --control test-nodes/engine-proxy/control.json --log test-nodes/engine-proxy/engine.log || exit 1
   ready=false
   for _ in $(seq 1 20); do
     if python3 - "$engineProxyPort" <<'PYPORT'
@@ -656,13 +650,11 @@ cat >test-nodes/wrong-genesis.json <<'EOF'
 EOF
 registry_layout_require || exit 1
 lane_preflight_ports "negative reth (wrong-genesis)" $((18651+LANE_PORT_OFFSET)) $((18645+LANE_PORT_OFFSET)) "$((30499+LANE_PORT_OFFSET))@0.0.0.0" || exit 1
-"$URETH_BIN" node --chain test-nodes/wrong-genesis.json --datadir test-nodes/reth-wrong/dd \
+lane_start test-nodes/reth-wrong/pid test-nodes/reth-wrong/reth.log w "$URETH_BIN" node --chain test-nodes/wrong-genesis.json --datadir test-nodes/reth-wrong/dd \
   --authrpc.jwtsecret test-nodes/evm1/jwt.hex --authrpc.addr 127.0.0.1 --authrpc.port $((18651+LANE_PORT_OFFSET)) \
   --http --http.addr 127.0.0.1 --http.port $((18645+LANE_PORT_OFFSET)) --http.api eth,net,web3 \
   --port $((30499+LANE_PORT_OFFSET)) --disable-discovery --ipcdisable \
-  $(urethPinUnicityFlags) \
-  >test-nodes/reth-wrong/reth.log 2>&1 &
-echo $! >test-nodes/reth-wrong/pid
+  $(urethPinUnicityFlags) || exit 1
 for _ in $(seq 1 60); do
   rpc http://127.0.0.1:$((18645+LANE_PORT_OFFSET)) eth_chainId '[]' 2>/dev/null | grep -q result && break
   sleep 1
@@ -707,13 +699,11 @@ json.dump(g, open("test-nodes/wrong-chain-genesis.json", "w"))
 PYGEN
 registry_layout_require || exit 1
 lane_preflight_ports "negative reth (wrong-chain-genesis)" $((18751+LANE_PORT_OFFSET)) $((18745+LANE_PORT_OFFSET)) "$((30599+LANE_PORT_OFFSET))@0.0.0.0" || exit 1
-"$URETH_BIN" node --chain test-nodes/wrong-chain-genesis.json --datadir test-nodes/reth-wrongchain/dd \
+lane_start test-nodes/reth-wrongchain/pid test-nodes/reth-wrongchain/reth.log w "$URETH_BIN" node --chain test-nodes/wrong-chain-genesis.json --datadir test-nodes/reth-wrongchain/dd \
   --authrpc.jwtsecret test-nodes/evm1/jwt.hex --authrpc.addr 127.0.0.1 --authrpc.port $((18751+LANE_PORT_OFFSET)) \
   --http --http.addr 127.0.0.1 --http.port $((18745+LANE_PORT_OFFSET)) --http.api eth,net,web3 \
   --port $((30599+LANE_PORT_OFFSET)) --disable-discovery --ipcdisable \
-  $(urethPinUnicityFlags) \
-  >test-nodes/reth-wrongchain/reth.log 2>&1 &
-echo $! >test-nodes/reth-wrongchain/pid
+  $(urethPinUnicityFlags) || exit 1
 for _ in $(seq 1 60); do
   rpc http://127.0.0.1:$((18745+LANE_PORT_OFFSET)) eth_chainId '[]' 2>/dev/null | grep -q result && break
   sleep 1
@@ -747,13 +737,11 @@ json.dump(g, open("test-nodes/other-genesis.json", "w"))
 PYGEN
 registry_layout_require || exit 1
 lane_preflight_ports "negative reth (other-genesis)" $((18851+LANE_PORT_OFFSET)) $((18845+LANE_PORT_OFFSET)) "$((30699+LANE_PORT_OFFSET))@0.0.0.0" || exit 1
-"$URETH_BIN" node --chain test-nodes/other-genesis.json --datadir test-nodes/reth-othergenesis/dd \
+lane_start test-nodes/reth-othergenesis/pid test-nodes/reth-othergenesis/reth.log w "$URETH_BIN" node --chain test-nodes/other-genesis.json --datadir test-nodes/reth-othergenesis/dd \
   --authrpc.jwtsecret test-nodes/evm1/jwt.hex --authrpc.addr 127.0.0.1 --authrpc.port $((18851+LANE_PORT_OFFSET)) \
   --http --http.addr 127.0.0.1 --http.port $((18845+LANE_PORT_OFFSET)) --http.api eth,net,web3 \
   --port $((30699+LANE_PORT_OFFSET)) --disable-discovery --ipcdisable \
-  $(urethPinUnicityFlags) \
-  >test-nodes/reth-othergenesis/reth.log 2>&1 &
-echo $! >test-nodes/reth-othergenesis/pid
+  $(urethPinUnicityFlags) || exit 1
 for _ in $(seq 1 60); do
   rpc http://127.0.0.1:$((18845+LANE_PORT_OFFSET)) eth_chainId '[]' 2>/dev/null | grep -q result && break
   sleep 1
@@ -873,13 +861,11 @@ json.dump(g, open("test-nodes/laterfork-genesis.json", "w"))
 PYFORK
 registry_layout_require || exit 1
 lane_preflight_ports "negative reth (laterfork-genesis)" $((18951+LANE_PORT_OFFSET)) $((18945+LANE_PORT_OFFSET)) "$((30759+LANE_PORT_OFFSET))@0.0.0.0" || exit 1
-"$URETH_BIN" node --chain test-nodes/laterfork-genesis.json --datadir test-nodes/reth-laterfork/dd \
+lane_start test-nodes/reth-laterfork/pid test-nodes/reth-laterfork/reth.log w "$URETH_BIN" node --chain test-nodes/laterfork-genesis.json --datadir test-nodes/reth-laterfork/dd \
   --authrpc.jwtsecret test-nodes/evm1/jwt.hex --authrpc.addr 127.0.0.1 --authrpc.port $((18951+LANE_PORT_OFFSET)) \
   --http --http.addr 127.0.0.1 --http.port $((18945+LANE_PORT_OFFSET)) --http.api eth,net,web3 \
   --port $((30759+LANE_PORT_OFFSET)) --disable-discovery --ipcdisable \
-  $(urethPinUnicityFlags) \
-  >test-nodes/reth-laterfork/reth.log 2>&1 &
-echo $! >test-nodes/reth-laterfork/pid
+  $(urethPinUnicityFlags) || exit 1
 for _ in $(seq 1 60); do
   rpc http://127.0.0.1:$((18945+LANE_PORT_OFFSET)) eth_chainId '[]' 2>/dev/null | grep -q result && break
   sleep 1
@@ -1404,15 +1390,14 @@ if [ "${M1_FEE_ACCOUNTING:-0}" = 1 ]; then
     if [ "$failures" -eq 0 ]; then
       registry_layout_require || exit 1
       lane_preflight_ports "reth1 fee-floor restart" "$rethEngineBase" "$rethEthBase" "$rethP2PBase@0.0.0.0" || exit 1
-      "$URETH_BIN" node --chain "$chainSpec" --datadir test-nodes/reth1/dd \
+      lane_start test-nodes/reth1/pid test-nodes/reth1/reth-restart.log w "$URETH_BIN" node --chain "$chainSpec" --datadir test-nodes/reth1/dd \
         --authrpc.jwtsecret test-nodes/evm1/jwt.hex \
         --authrpc.addr 127.0.0.1 --authrpc.port "$rethEngineBase" \
         --http --http.addr 127.0.0.1 --http.port "$rethEthBase" \
         --http.api eth,net,web3,admin,debug $(urethPinStateProofFlags) \
         --port "$rethP2PBase" --disable-discovery --ipcdisable \
         --engine.persistence-threshold "$d2cPersistenceThreshold" --builder.gaslimit "${URETH_BUILDER_GASLIMIT:-30000000}" \
-        $(urethPinUnicityFlags) >test-nodes/reth1/reth-restart.log 2>&1 &
-      echo $! >test-nodes/reth1/pid
+        $(urethPinUnicityFlags) || exit 1
       python3 scripts/m1-fee-accounting.py after-restart --nodes test-nodes \
         --floor 1000000 --restart-height "$feeRestartHeight" --further-heights 3 --timeout 120 || \
         fail "base-fee floor was not held across the reth restart"

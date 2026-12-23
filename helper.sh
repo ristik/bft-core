@@ -3,6 +3,41 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/lib/lane-slot.sh" || return 2   # LANE_SLOT (bft-core#1218): every port below is shifted into the lane's slot
 rootPortStart=$((26662+LANE_PORT_OFFSET))
 
+# One subshell per service in CI. Keep the actual service PID in the usual
+# file, even when the script that starts it exits before the service does.
+lane_start() { # PIDFILE LOG a|w COMMAND ...
+  local file=$1 log=$2 mode=$3 dir=${LANE_LIFECYCLE_DIR:-} deadline
+  shift 3
+  if [ -z "$dir" ]; then
+    if [ "$mode" = a ]; then "$@" >>"$log" 2>&1 & else "$@" >"$log" 2>&1 & fi
+    echo $! >"$file"
+    return
+  fi
+  [ "$mode" = a ] || : >"$log" || return 1
+  rm -f "$file" || return 1
+  (
+    "$@" >>"$log" 2>&1 & pid=$!
+    echo "$pid $file" >>"$dir/starts"
+    echo "$pid" >"$file"
+    rc=0; wait "$pid" || rc=$?
+    if [ "$rc" != 0 ] || ! grep -q "^$pid " "$dir/stops" 2>/dev/null; then
+      tail -n 30 "$log" >"$dir/tail.$pid" || true
+    fi
+    echo "$pid $rc" >>"$dir/exits"
+  ) </dev/null >/dev/null 2>&1 &
+  deadline=$((SECONDS+10))
+  until [ -s "$file" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || { echo "$file: no PID recorded" >&2; return 1; }
+    sleep .02
+  done
+}
+
+# Callers verify command and checkout ownership before signalling.
+lane_signal_pid() {
+  kill "-$2" "$1" 2>/dev/null || return 1
+  [ -z "${LANE_LIFECYCLE_DIR:-}" ] || echo "$1 $(kill -l "$2")" >>"$LANE_LIFECYCLE_DIR/stops"
+}
+
 # generate logger configuration file
 function generate_log_configuration() {
   # to iterate over all home directories
@@ -157,7 +192,7 @@ function start_root_nodes() {
     local rootLogLevel="${ROOT_LOG_LEVEL:-debug}"
     case " ${ROOT_DEBUG_ROOTS:-} " in *" $i "*) rootLogLevel=debug ;; esac
     lane_port_preflight "$p2pPort" "root$i p2p" && lane_port_preflight "$rpcPort" "root$i rpc" || exit 1
-    UBFT_Q4_SHIM_DIR="${Q4_SHIM_DIR:+$Q4_SHIM_DIR/root$i}" ${Q4_ROOT_BIN:-build/ubft} root-node run \
+    UBFT_Q4_SHIM_DIR="${Q4_SHIM_DIR:+$Q4_SHIM_DIR/root$i}" lane_start "test-nodes/root$i/pid" "test-nodes/root$i/debug.log" a ${Q4_ROOT_BIN:-build/ubft} root-node run \
                     --home test-nodes/root$i \
                     --address "/ip4/127.0.0.1/tcp/$p2pPort" \
                     $bootNodeParam \
@@ -166,10 +201,8 @@ function start_root_nodes() {
                     --log-format text \
                     --log-level "$rootLogLevel" \
                     --metrics prometheus \
-                    ${profileArgs[@]+"${profileArgs[@]}"} \
-                    >> test-nodes/root$i/debug.log 2>&1 &
-    nodePID=$!
-    echo "$nodePID" > "test-nodes/root$i/pid"
+                    ${profileArgs[@]+"${profileArgs[@]}"} || exit 1
+    nodePID=$(cat "test-nodes/root$i/pid")
     # wait until node starts listening on RPC port OR exits because of some error
     # bounded (ROOT_START_WAIT_S, default 120): a port that never opens must fail the start, not hang it
     local waited=0
@@ -278,13 +311,12 @@ function init_evm_authorities() {
     # the PoS lane pins the election after the genesis (vr_pos_pin_authority): the authority verifies the pin against its execution client (#1222)
     # MONITORING=1 (VT-12): the authority serves its read-only status gauges (unicity_authority_*) on loopback, port MON_AUTH_PORT_BASE+i-1
     [ "${MONITORING:-0}" != 1 ] || vrArgs+=(--metrics-address "127.0.0.1:$(( ${MON_AUTH_PORT_BASE:-29301} + i - 1 ))")
-    build/ubft signing-authority run --home "$home" ${vrArgs[@]+"${vrArgs[@]}"} \
+    lane_start "$home/pid" "$home/authority.log" w build/ubft signing-authority run --home "$home" ${vrArgs[@]+"${vrArgs[@]}"} \
       --client-socket "$home/client.sock" --operator-socket "$home/operator.sock" \
       --operator-credential "$home/operator.cred" --authority-id "paired-evm-$i" \
       --node-id "$nodeID" --network-id 3 --partition-id "$partitionID" --shard-id 0x80 \
       --shard-epoch "$shardEpoch" --root-epoch "$rootEpoch" --trust-base "$trustBase" \
-      --log-format text --log-level info >"$home/authority.log" 2>&1 &
-    echo $! >"$home/pid"
+      --log-format text --log-level info || return 1
     for attempt in $(seq 1 100); do
       [ -S "$home/operator.sock" ] && break
       if ! kill -0 "$(cat "$home/pid")" 2>/dev/null; then
@@ -717,7 +749,7 @@ function start_one_evm_validator() {
   if [ -n "$certifiedIntervalFlag" ]; then
     certifiedIntervalArgs=("$certifiedIntervalFlag")
   fi
-  build/ubft shard-node run --home "test-nodes/evm$i" --executor "$executor" \
+  lane_start "test-nodes/evm$i/pid" "test-nodes/evm$i/debug.log" a build/ubft shard-node run --home "test-nodes/evm$i" --executor "$executor" \
     --address "/ip4/127.0.0.1/tcp/$port" --bootnodes "$bootnodes" \
     --trust-base test-nodes/trust-base.json \
     ${shardConfArgs[@]+"${shardConfArgs[@]}"} \
@@ -726,9 +758,7 @@ function start_one_evm_validator() {
     ${executorArgs[@]+"${executorArgs[@]}"} ${rpcArgs[@]+"${rpcArgs[@]}"} \
     ${signingArgs[@]+"${signingArgs[@]}"} \
     ${profileArgs[@]+"${profileArgs[@]}"} ${layoutArgs[@]+"${layoutArgs[@]}"} \
-    ${EVM_EXTRA_ARGS:-} \
-    >> "test-nodes/evm$i/debug.log" 2>&1 &
-  echo $! > "test-nodes/evm$i/pid"
+    ${EVM_EXTRA_ARGS:-}
 }
 
 # Use this checkout's Go parser because build/ubft may predate the query.
@@ -800,7 +830,7 @@ function stop_pidfile() {
   [ -f "$pidfile" ] || return 0
   pid=$(cat "$pidfile" 2>/dev/null)
   if owned_pid "$pid" "$pattern"; then
-    kill "-$sig" "$pid" 2>/dev/null
+    lane_signal_pid "$pid" "$sig" || true
   fi
   rm -f "$pidfile"
   return 0
@@ -825,7 +855,7 @@ function stop_root_nodes() {
     stop_pidfile "$pidfile" 'ubft root-node'
   done
   for p in $(owned_pids 'ubft root-node'); do
-    kill "$p" 2>/dev/null
+    lane_signal_pid "$p" TERM || true
   done
   return 0
 }
