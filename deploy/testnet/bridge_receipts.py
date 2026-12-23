@@ -58,6 +58,8 @@ RULE_URETH_RELEASES = {
     '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
     # Ureth #155 disables unsupported peer downloads. The receipt rule and Cargo.lock are unchanged.
     '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
+    # Ureth #156 uses portable blst with the same receipt rule and Cargo.lock.
+    'd5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
 }
 
 VR = '0xff00000000000000000000000000000000000003'

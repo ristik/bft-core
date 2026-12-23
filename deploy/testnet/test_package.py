@@ -1017,6 +1017,18 @@ class UtbProfile(unittest.TestCase):
 
 
 class Aggregator(unittest.TestCase):
+    def test_height_reply_for_released_java_clients(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('validate_aggregator', generate.HERE/'validate-aggregator.py')
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        probe.check_height({'result': {'blockNumber': '12'}})
+        for result in ({'blockNumber': '12', 'commitments': {'count': '5', 'countedThroughBlock': '11'}},
+                       {'blockNumber': '12', 'commitments': None}, {'blockNumber': '12', 'other': 1},
+                       {}, {'blockNumber': 'unknown'}, None):
+            with self.subTest(result=result), self.assertRaisesRegex(ValueError, 'get_block_height'):
+                probe.check_height({'result': result})
+
     def test_the_workflows_build_the_pinned_aggregator_go(self):
         for name in ('testnet-package.yml','testnet-rehearsal.yml','testnet-bridge.yml'):
             workflow=(generate.REPO/'.github/workflows'/name).read_text()
@@ -2821,6 +2833,7 @@ class Topology(unittest.TestCase):
                 env=agg['environment']
                 self.assertEqual(agg['entrypoint'],['aggregator']);self.assertEqual(agg['network_mode'],'service:pod1')
                 self.assertEqual((env['SHARDING_MODE'],env['BFT_ENABLED'],env['DISABLE_HIGH_AVAILABILITY'],env['SMT_BACKEND']),('standalone','true','true','memory'))
+                self.assertEqual(env['COMMITMENT_COUNT_ENABLED'], 'false')
                 self.assertEqual(env['BFT_RPC_ADDRESS'],'http://127.0.0.1:%d'%operator_rpc.ROOT_PORT)
                 self.assertEqual(env['BFT_BOOTSTRAP_ADDRESSES'].count('/dns4/root'),n)
                 self.assertEqual(env['SIGNING_KEY_FILE'],'/state/keys.json');self.assertIn('./aggregator:/state:ro',agg['volumes'])
