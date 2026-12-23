@@ -588,16 +588,24 @@ func New(t *testing.T, o Options) *Fixture {
 	bodyID := body.Identity()
 
 	orderIDs := f.Incumbent
+	if o.Installed != nil && o.After != nil {
+		orderIDs = o.After.Identities
+	}
+	for prior := o.After; len(orderIDs) == 0 && prior != nil; prior = prior.Prev {
+		orderIDs = prior.Incumbent
+	}
 	if len(orderIDs) == 0 {
 		orderIDs = identityfix.Seats(f.ShardConf)
 	}
-	state, err := storage.NewShardInfo(f.ShardConf, crypto.SHA256, orderIDs)
-	require.NoError(t, err)
+	var state *storage.ShardInfo
 	if o.ShardState != nil {
 		copyState := *o.ShardState
 		copyIR := *o.ShardState.IR
 		copyState.IR = &copyIR
 		state = &copyState
+	} else {
+		state, err = storage.NewShardInfo(f.ShardConf, crypto.SHA256, orderIDs)
+		require.NoError(t, err)
 	}
 	state.IR.BlockHash = bytes.Clone(o.Frozen)
 	state.IR.Hash = bytes.Repeat([]byte{0x37}, 32)

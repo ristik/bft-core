@@ -43,6 +43,7 @@ func (si *ShardInfo) bindEVMOrder(conf *types.PartitionDescriptionRecord, ids []
 		return evmorder.ErrOrder
 	}
 	var err error
+	var upper [24]byte
 	if len(conf.Validators) == 1 && len(ids) == 0 {
 		// With one seat there is exactly one possible ordering.
 		if conf.Validators[0] == nil {
@@ -63,7 +64,7 @@ func (si *ShardInfo) bindEVMOrder(conf *types.PartitionDescriptionRecord, ids []
 		seats := make([]evmorder.Seat, len(ids))
 		for i, id := range ids {
 			v := validators[id.EVMNodeID]
-			if len(id.StakingID) != 32 || !bytes.Equal(id.StakingID[:24], make([]byte, 24)) || v == nil || v.Stake != id.Weight || !bytes.Equal(v.SigKey, id.EVMKey) {
+			if len(id.StakingID) != 32 || !bytes.Equal(id.StakingID[:24], upper[:]) || v == nil || v.Stake != id.Weight || !bytes.Equal(v.SigKey, id.EVMKey) {
 				return ErrAssignmentHistory
 			}
 			seats[i] = evmorder.Seat{ID: binary.BigEndian.Uint64(id.StakingID[24:]), NodeID: id.EVMNodeID}

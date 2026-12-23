@@ -19,7 +19,7 @@ func recoveryFixture(t *testing.T, primary *q3fixture.Fixture, acknowledged bool
 	t.Helper()
 	_, installed, err := activatedOf(primary)
 	require.NoError(t, err)
-	state, err := storage.NewShardInfo(installed, crypto.SHA256)
+	state, err := storage.NewShardInfo(installed, crypto.SHA256, primary.Identities)
 	require.NoError(t, err)
 	if acknowledged {
 		state.IR.Epoch = installed.Epoch

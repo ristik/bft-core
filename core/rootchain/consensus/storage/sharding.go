@@ -142,6 +142,9 @@ func (ss ShardStates) unicityTree(algo crypto.Hash) (*types.UnicityTree, map[typ
 		}
 		utData = append(utData, &types.UnicityTreeData{Partition: rctypes.LeaderPartition, ShardTreeRoot: digest})
 	}
+	if _, exists := schemes[rctypes.EVMOrderPartition]; exists {
+		return nil, nil, nil, ErrNetworkProfile
+	}
 	var starts []evmorder.Start
 	for _, si := range ss.States {
 		if si.AssignmentStart != 0 {
@@ -154,9 +157,6 @@ func (ss ShardStates) unicityTree(algo crypto.Hash) (*types.UnicityTree, map[typ
 	if digest, err := evmorder.Commitment(starts); err != nil {
 		return nil, nil, nil, err
 	} else if digest != nil {
-		if _, exists := schemes[rctypes.EVMOrderPartition]; exists {
-			return nil, nil, nil, ErrNetworkProfile
-		}
 		utData = append(utData, &types.UnicityTreeData{Partition: rctypes.EVMOrderPartition, ShardTreeRoot: digest})
 	}
 	shardTrees := make(map[types.PartitionID]types.ShardTree)
@@ -541,11 +541,14 @@ func newShardTechnicalRecord(shardConf *types.PartitionDescriptionRecord, valida
 	}
 
 	tr := certification.TechnicalRecord{
-		Round:  1,
-		Epoch:  shardConf.Epoch,
-		Leader: validators[0],
+		Round: 1,
+		Epoch: shardConf.Epoch,
 		// precalculated hash of CBOR(certification.StatisticalRecord{})
 		StatHash: []uint8{0x24, 0xee, 0x26, 0xf4, 0xaa, 0x45, 0x48, 0x5f, 0x53, 0xaa, 0xb4, 0x77, 0x57, 0xd0, 0xb9, 0x71, 0x99, 0xa3, 0xd9, 0x5f, 0x50, 0xcb, 0x97, 0x9c, 0x38, 0x3b, 0x7e, 0x50, 0x24, 0xf9, 0x21, 0xff},
+	}
+
+	if !usesEVMOrder(shardConf) {
+		tr.Leader = validators[0]
 	}
 
 	fees := map[string]uint64{}

@@ -559,6 +559,21 @@ func BenchmarkQualityRootCommit(b *testing.B) {
 }
 
 // Exercise actual execution and the recovery/replay paths with the same selector.
+func TestEVMOrderRequiresCanonicalStakingIdentities(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	_, err := NewShardInfo(f.conf, crypto.SHA256)
+	require.ErrorIs(t, err, ErrAssignmentHistory)
+	ids := slices.Clone(f.ids)
+	ids[0].StakingID = bytes.Clone(ids[0].StakingID)
+	ids[0].StakingID[0] = 1
+	_, err = NewShardInfo(f.conf, crypto.SHA256, ids)
+	require.ErrorIs(t, err, ErrAssignmentHistory)
+	info, err := NewShardInfo(f.conf, crypto.SHA256, f.ids)
+	require.NoError(t, err)
+	info.AssignmentStart = 0
+	require.ErrorIs(t, info.restoreEVMOrder(f.conf, f.orch), evmorder.ErrOrder)
+}
+
 func TestEVMOrderLiveReplayAndCheckpoint(t *testing.T) {
 	f := newQualityFixture(t, 5, "1")
 	parent := f.child(t, f.genesis(t), 2, false)
