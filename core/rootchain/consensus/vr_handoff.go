@@ -165,7 +165,14 @@ func (x *ConsensusManager) VRServices() *storage.VRServices {
 // orderHandoffView adds the next HandoffView to a proposal that orders no handoff record (proposer priority: a Prepare is preferred), once
 // the leader's own residence wait for the committed opening has passed and the trial execution over the parent (the replay rule) admits
 // it. The voters apply the same residence rule before voting.
+//
+// A root whose vote is needed may not have the opening yet, or may still be waiting. While every leader ahead of it proposes the view, no
+// block is certified and nothing helps that root to catch up. So the view is ordered only when the certificate of the block's parent commits
+// this root's own committed head, which gives every voter the same opening, and never right after a round that timed out.
 func (x *ConsensusManager) orderHandoffView(ctx context.Context, block *rctypes.BlockData) {
+	if qc := block.Qc; qc == nil || block.Round != qc.GetRound()+1 || qc.GetCommitRound() != x.blockStore().CommittedRound() {
+		return
+	}
 	x.orderHandoffViewWith(ctx, block, func(b *rctypes.BlockData) error { return x.blockStore().TrialExecute(b, x.irReqVerifier) })
 }
 
