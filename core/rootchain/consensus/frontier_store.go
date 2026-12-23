@@ -63,6 +63,7 @@ var _ interface {
 	storage.RecordStore
 	storage.CutStore
 	storage.BlockCommitter
+	storage.RecoveryBranchStore
 	storage.ObservationHistorySource
 	unverifiedReplayStore
 	replayProofStore
@@ -256,6 +257,25 @@ func (s *frontierPersistentStore) CommitBlock(block *storage.ExecutedBlock, recs
 		}
 	}
 	return s.WriteBlock(block, true)
+}
+
+// Keep the sampler on the temporary replay handle without changing the live store.
+func (s *frontierPersistentStore) WithRecoveryBranch(branch []*storage.ExecutedBlock) storage.PersistentStore {
+	keeper, ok := s.PersistentStore.(storage.RecoveryBranchStore)
+	if !ok {
+		return nil
+	}
+	store, ok := keeper.WithRecoveryBranch(branch).(PersistentStore)
+	if !ok {
+		return nil
+	}
+	replay := *s
+	replay.PersistentStore = store
+	return &replay
+}
+
+func (s *frontierPersistentStore) WriteRootReplay(block *storage.ExecutedBlock, below uint64) error {
+	return s.fault(s.PersistentStore.WriteRootReplay(block, below))
 }
 
 // CommitBlockReplay preserves the atomic head and replay obligation through

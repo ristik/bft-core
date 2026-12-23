@@ -58,6 +58,33 @@ func TestCommitAfterACheckpointStartWithoutTheCertifiedBlock(t *testing.T) {
 	require.EqualValues(t, 5, r.CommittedRound())
 }
 
+func TestLowerCertificateReturnsDueShardCertificate(t *testing.T) {
+	p := newLastCRPipeline(t)
+	s, round := p.s, p.tip+10
+	_, err := p.add(s, round, p.tip, p.timeout())
+	require.NoError(t, err)
+	_, err = p.add(s, round+1, round)
+	require.NoError(t, err)
+	_, err = p.add(s, round+2, round)
+	require.NoError(t, err)
+	high := timedCertOf(t, s, round+2)
+	_, err = s.ProcessQc(high)
+	require.NoError(t, err)
+	commit := timedCertOf(t, s, round+1)
+	certs, err := s.ProcessQc(commit)
+	require.NoError(t, err)
+	require.Equal(t, round, s.CommittedRound())
+	require.Same(t, high, s.GetHighQc())
+	require.Len(t, certs, 1)
+	require.Equal(t, p.f.shard.PartitionID, certs[0].Partition)
+	require.Equal(t, p.f.shard.ShardID, certs[0].Shard.Key())
+	require.Equal(t, round, certs[0].UC.GetRootRoundNumber())
+	require.Equal(t, mustBlock(t, s, round).ShardState.States[p.f.shard].LastCR, certs[0])
+	certs, err = s.ProcessQc(commit)
+	require.NoError(t, err)
+	require.Empty(t, certs)
+}
+
 // A lower certificate commits only the very parent of its block, and only what removes no higher certificate's block. Otherwise nothing
 // changes and nothing is asked for; the log has it once.
 func TestLowerCertificateThatDoesNotCommit(t *testing.T) {

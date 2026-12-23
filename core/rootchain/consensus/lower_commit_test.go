@@ -137,10 +137,19 @@ func TestLowerCertificateOfAMissingBlock(t *testing.T) {
 	requireMarks(t, cm, 40, 43)
 }
 
-// faultyStore fails the next commit before anything is written.
+// faultyStore fails a certificate or commit write before anything is written.
 type faultyStore struct {
 	storage.BoltDB
-	fault error
+	fault       error
+	insertFault error
+}
+
+func (s *faultyStore) WriteBlock(b *storage.ExecutedBlock, root bool) error {
+	if err := s.insertFault; err != nil && !root {
+		s.insertFault = nil
+		return err
+	}
+	return s.BoltDB.WriteBlock(b, root)
 }
 
 func (s *faultyStore) CommitBlock(b *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry, obs []storage.ObservationInput) error {
@@ -174,6 +183,87 @@ func (c *aheadCluster) productionStore(r *rulesRoot) *faultyStore {
 	r.cm.storeRef.Store(s)
 	t.Cleanup(func() { r.cm.recovery.Clear() })
 	return db
+}
+
+// The local block of round 42 differs from the certified one. Recovery must replace it while keeping the certified sibling and the vote on it.
+func TestLowerCertificateRecoveryThroughFrontierStore(t *testing.T) {
+	c := newLowerCommitCluster(t)
+	commit, r := c.fork(false), c.roots[0]
+	other := *c.stored(1, 42)
+	other.Timestamp++
+	c.add(&other, 0)
+	c.learn(commit, 1, 2, 3)
+
+	db := c.productionStore(r)
+	cm := r.cm
+	t.Cleanup(cm.pacemaker.Stop)
+	proxy := cm.blockStore().GetDB().(*frontierPersistentStore)
+	safety := *cm.safety
+	safety.storage = proxy
+	cm.safety = &safety
+	cm.blockStore().SetLockRound(proxy.GetHighestQcRound)
+	high := cm.blockStore().GetHighQc()
+	highBytes := revBytes(t, high)
+	c.next(44, high, nil, allRoots...) // vote on round 43 without learning the new certificate
+	checkSafety := func() {
+		t.Helper()
+		require.EqualValues(t, 43, mustRound(t, db.GetHighestQcRound))
+		require.EqualValues(t, 44, mustRound(t, db.GetHighestVotedRound))
+	}
+	checkSafety()
+	require.Error(t, cm.processQC(t.Context(), commit))
+	require.True(t, cm.recovery.InRecovery())
+	require.EqualValues(t, 42, cm.recovery.ToRound())
+	reply := clone(t, revState(t, c.roots[1].cm))
+	// A store without atomic branch retention still refuses before writing.
+	plan, err := cm.blockStore().PrepareRecovery(reply, 42)
+	require.NoError(t, err)
+	proxy.PersistentStore = struct{ PersistentStore }{db}
+	_, err = cm.blockStore().InstallReplay(plan, 40)
+	require.ErrorIs(t, err, storage.ErrNoAtomicReplayCommit)
+	require.False(t, proxy.sampler.faulted.Load())
+	proxy.PersistentStore = db
+
+	require.NoError(t, cm.onStateResponse(t.Context(), reply))
+	require.False(t, cm.recovery.InRecovery())
+	require.Same(t, proxy, cm.blockStore().GetDB())
+	requireMarks(t, cm, 41, 43)
+	require.Equal(t, highBytes, revBytes(t, cm.blockStore().GetHighQc()))
+	for _, qc := range []*rctypes.QuorumCert{commit, high} {
+		b, err := cm.blockStore().Block(qc.GetRound())
+		require.NoError(t, err)
+		require.NoError(t, storage.CheckQcOfBlock(qc, b))
+	}
+	checkSafety()
+}
+
+func TestFrontierRecoveryBranchLatchesWriteFault(t *testing.T) {
+	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+	require.NoError(t, err)
+	proxy := &frontierPersistentStore{PersistentStore: db, sampler: &frontierSampler{}, reader: db}
+	block := &storage.ExecutedBlock{BlockData: &rctypes.BlockData{Round: 43}}
+	replay := proxy.WithRecoveryBranch([]*storage.ExecutedBlock{block})
+	require.NotNil(t, replay)
+	require.NoError(t, db.Close())
+	require.Error(t, replay.WriteRootReplay(block, 40))
+	require.True(t, proxy.sampler.faulted.Load())
+}
+
+// Failure to attach the certificate is an ordinary error, before any uncertain commit write.
+func TestLowerCertificateAfterFailedInsert(t *testing.T) {
+	c := newLowerCommitCluster(t)
+	commit, r := c.fork(true), c.roots[0]
+	db := c.productionStore(r)
+	db.insertFault = errors.New("certificate write")
+	require.NoError(t, r.cm.processQC(t.Context(), commit))
+	require.NoError(t, db.insertFault, "the attempted write consumed the fault")
+	require.False(t, r.cm.recovery.InRecovery())
+	requireMarks(t, r.cm, 40, 43)
+	b, err := r.cm.blockStore().Block(42)
+	require.NoError(t, err)
+	require.Nil(t, b.Qc)
+	require.NoError(t, r.cm.processQC(t.Context(), commit))
+	requireMarks(t, r.cm, 41, 43)
 }
 
 // A write for a lower certificate fails once. The root goes on as if it had skipped the certificate, and the next message with it commits.
