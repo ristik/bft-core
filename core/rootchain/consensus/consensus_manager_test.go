@@ -1829,6 +1829,11 @@ otherwise the high QC of the node stays behind.
 */
 // returns stopped CM with the tree above, its state, QC(4), the id of the node and its network
 func recoveryTreeSetup(t *testing.T) (*ConsensusManager, *abdrc.StateMsg, *drctypes.QuorumCert, string, *testnetwork.MockNet) {
+	return recoveryTree(t, true)
+}
+
+// recoveryTree is the tree of recoveryTreeSetup; without certified it ends with the vote for B4: there is no QC(4) and the node is in round 4.
+func recoveryTree(t *testing.T, certified bool) (*ConsensusManager, *abdrc.StateMsg, *drctypes.QuorumCert, string, *testnetwork.MockNet) {
 	mockNet := testnetwork.NewRootMockNetwork()
 	cm, rootNode, _ := initConsensusManager(t, mockNet)
 	ctx, ctxCancel := context.WithCancel(context.Background())
@@ -1852,6 +1857,14 @@ func recoveryTreeSetup(t *testing.T) (*ConsensusManager, *abdrc.StateMsg, *drcty
 	require.EqualValues(t, 2, prop.Block.Qc.GetRound())
 	mockNet.WaitReceive(t, prop)
 	vote = testutils.MockAwaitMessage[*abdrc.VoteMsg](t, mockNet, network.ProtocolRootVote)
+	if !certified {
+		ctxCancel()
+		<-done
+		require.EqualValues(t, 2, cm.blockStore().GetHighQc().GetRound())
+		state, err := cm.blockStore().GetState()
+		require.NoError(t, err)
+		return cm, state, nil, rootNode.PeerConf.ID.String(), mockNet
+	}
 	mockNet.WaitReceive(t, vote)
 	// QC(4), proposal 5 is not delivered so B4 has no child
 	prop = testutils.MockAwaitMessage[*abdrc.ProposalMsg](t, mockNet, network.ProtocolRootProposal)
@@ -1972,16 +1985,17 @@ state is left as it was.
 func Test_ConsensusManager_recoveryTipMustBeTheProposedBlock(t *testing.T) {
 	// recovers from the state of the setup (tip: block of round 4) triggered by the proposal of the block of round 4
 	recoverWith := func(t *testing.T, votedRound uint64, withTC bool, change func(state *abdrc.StateMsg, tip *drctypes.BlockData)) (*ConsensusManager, error, []testnetwork.PeerMessage, *drctypes.BlockData) {
-		cm, state, _, _, mockNet := recoveryTreeSetup(t)
-		require.NotEmpty(t, state.Pending)
-		tip := state.Pending[len(state.Pending)-1]
-		require.EqualValues(t, 4, tip.Round)
-		// the honest proposal is the block as it is before any change
-		raw, err := types.Cbor.Marshal(tip)
+		// the node has no certificate for round 4: with one it is past that round, and the proposal is stale
+		cm, held, _, _, mockNet := recoveryTree(t, false)
+		require.NotEmpty(t, held.Pending)
+		honest := held.Pending[len(held.Pending)-1]
+		require.EqualValues(t, 4, honest.Round)
+		// the reply comes over the network: a change to it does not reach the node's own blocks, nor the honest proposal
+		raw, err := types.Cbor.Marshal(held)
 		require.NoError(t, err)
-		honest := &drctypes.BlockData{}
-		require.NoError(t, types.Cbor.Unmarshal(raw, honest))
-		change(state, tip)
+		state := &abdrc.StateMsg{}
+		require.NoError(t, types.Cbor.Unmarshal(raw, state))
+		change(state, state.Pending[len(state.Pending)-1])
 		tc, err := cm.blockStore().GetLastTC()
 		require.NoError(t, err)
 

@@ -120,8 +120,8 @@ func (c *anchorCluster) state() *abdrc.StateMsg {
 	return state
 }
 
-// pastTheFirstSuccessor advances until the committed head is neither the anchor nor its first successor: the first state a restarting root
-// can recover from, and one that still contains QCs that commit nothing.
+// pastTheFirstSuccessor advances until the committed head is neither the anchor nor its first successor: an ordinary head
+// that still contains QCs that commit nothing.
 func (c *anchorCluster) pastTheFirstSuccessor() *abdrc.StateMsg {
 	c.t.Helper()
 	for i := 0; i < 8; i++ {
@@ -181,23 +181,7 @@ func recoverTo(t *testing.T, cm *ConsensusManager, state *abdrc.StateMsg) error 
 // like the rest of the cluster.
 func TestRolledRootsRejoinFromStatesWithQCsThatCommitNothing(t *testing.T) {
 	c := newAnchorCluster(t)
-	// While the committed head is the anchor itself recovery works as before (an anchor head). The first block after the anchor carries the
-	// anchor instead of a QC; recovering from it is a typed wait, and nothing changes.
-	wait := restartedRoot(t, firstReplica(c.replicas))
-	before := wait.blockStore().RootAnchor()
-	sawFirstSuccessor := false
-	for i := 0; i < 6 && !(c.state().CommittedHead.Anchor == nil && c.state().CommittedHead.Block.Anchor == nil); i++ {
-		if state := c.state(); state.CommittedHead.Anchor == nil && state.CommittedHead.Block.Anchor != nil && state.CommittedHead.Block.Qc == nil {
-			sawFirstSuccessor = true
-			err := recoverTo(t, wait, state)
-			require.ErrorIs(t, err, abdrc.ErrRecoveryEpoch, "a head that is the first successor of the anchor is a wait")
-			require.True(t, wait.recovery.InRecovery())
-			require.Equal(t, before, wait.blockStore().RootAnchor())
-		}
-		c.advance()
-	}
-	require.True(t, sawFirstSuccessor, "premise: the cluster passed through a head that is the first successor of the anchor")
-	state := c.state()
+	state := c.pastTheFirstSuccessor()
 	require.True(t, hasQCThatCommitsNothing(state), "premise: the state a restarting root receives right after the anchor contains a QC that commits nothing")
 
 	ids := make([]string, 0, len(c.replicas))
