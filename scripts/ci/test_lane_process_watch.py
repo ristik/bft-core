@@ -45,8 +45,8 @@ class NativeLifecycle(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         return int(self.pidfile.read_text())
 
-    def stop(self, want=0):
-        run = subprocess.run(['bash', '-c', 'source "$1"; stop_pidfile "$2" python TERM', 'fixture', HELPER, self.pidfile],
+    def stop(self, want=0, pattern='python'):
+        run = subprocess.run(['bash', '-c', 'source "$1"; stop_pidfile "$2" "$3" TERM', 'fixture', HELPER, self.pidfile, pattern],
                              cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, want, run.stdout + run.stderr)
         self.assertFalse(self.pidfile.exists())
@@ -104,6 +104,22 @@ class NativeLifecycle(unittest.TestCase):
         self.run_guard('check')
         self.stop()
         self.exits(2)
+        self.run_guard('final')
+
+    def test_supervisor_does_not_match_node_ownership_sweep(self):
+        pattern = 'ubft root-node run'
+        run = subprocess.run(['bash', '-c', 'source "$1"; shift; lane_start "$@"', 'fixture', HELPER,
+                              self.pidfile, self.log, 'w', 'bash', '-c', f'exec -a "{pattern}" sleep 60'],
+                             cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        record = json.loads(next(self.inventory.glob('*/start.json')).read_text())
+        # A cleanup's existing command-pattern sweep must not kill the
+        # supervisor in place of its actual root process.
+        for pid, contains in ((record['pid'], True), (record['supervisor'], False)):
+            cmdline = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ').decode()
+            self.assertEqual(pattern in cmdline, contains)
+        self.stop(pattern=pattern)
+        self.exits(1)
         self.run_guard('final')
 
     def test_new_process_crashing_during_restart_is_red(self):
