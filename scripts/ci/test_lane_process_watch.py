@@ -38,9 +38,10 @@ class NativeLifecycle(unittest.TestCase):
         self.assertEqual(run.returncode, want, run.stdout + run.stderr)
         return run
 
-    def start(self, code='import time; time.sleep(60)'):
+    def start(self, code='import time; time.sleep(60)', *, command=None):
+        command = command or [sys.executable, '-c', code]
         run = subprocess.run(['bash', '-c', 'source "$1"; shift; lane_start "$@"', 'fixture', HELPER,
-                              self.pidfile, self.log, 'w', sys.executable, '-c', code], cwd=self.root, env=self.env,
+                              self.pidfile, self.log, 'w', *command], cwd=self.root, env=self.env,
                              capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         return int(self.pidfile.read_text())
@@ -108,10 +109,7 @@ class NativeLifecycle(unittest.TestCase):
 
     def test_supervisor_does_not_match_node_ownership_sweep(self):
         pattern = 'ubft root-node run'
-        run = subprocess.run(['bash', '-c', 'source "$1"; shift; lane_start "$@"', 'fixture', HELPER,
-                              self.pidfile, self.log, 'w', 'bash', '-c', f'exec -a "{pattern}" sleep 60'],
-                             cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.start(command=['bash', '-c', f'exec -a "{pattern}" sleep 60'])
         record = json.loads(next(self.inventory.glob('*/start.json')).read_text())
         # A cleanup's existing command-pattern sweep must not kill the
         # supervisor in place of its actual root process.
@@ -200,7 +198,7 @@ class MongoLifecycle(unittest.TestCase):
             if args[0] == 'logs':
                 self.assertEqual(args, ('logs', '--tail', '30', 'id'))
                 return subprocess.CompletedProcess(args, 0, 'mongo restarted\n', '')
-            self.assertEqual(args[:3], ('container', 'inspect', '--format'))
+            self.assertEqual(args[:3], ('inspect', '--type=container', '--format'))
             self.assertNotIn('.Config', args[3])
             self.assertEqual(args[4], 'id')
             return subprocess.CompletedProcess(args, 0, json.dumps(state), '')

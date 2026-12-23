@@ -145,26 +145,23 @@ class Watch:
         The supervisor receives argv over a pipe, never in its own command
         line: the lane's ownership sweeps must see only the actual node.
         """
-        read_fd, ready_fd = os.pipe()
         runner = subprocess.Popen(
-            [sys.executable, __file__, 'supervise', pidfile, log, mode, str(ready_fd)],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            pass_fds=(ready_fd,),
+            [sys.executable, __file__, 'supervise', pidfile, log, mode],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
-        os.close(ready_fd)
         with runner.stdin:
-            runner.stdin.write(json.dumps(command).encode())
-        with os.fdopen(read_fd, 'rb') as ready:
+            json.dump(command, runner.stdin)
+        with runner.stdout as ready:
             if not select.select([ready], [], [], 15)[0]:
                 self.error(f'{pidfile}: supervisor did not register a process within 15 s')
                 return False
-            answer = ready.read().decode().strip()
+            answer = ready.readline().strip()
         if answer != 'ok':
             self.error(f'{pidfile}: {answer or "supervisor exited before recording PID"}')
             return False
         return True
 
-    def supervise(self, pidfile, log, mode, fd):
+    def supervise(self, pidfile, log, mode):
         command = json.load(sys.stdin)
         path = self.directory / uuid.uuid4().hex
         child = None
@@ -198,7 +195,7 @@ class Watch:
                           'supervisor': os.getpid(), 'supervisor_start': process(os.getpid())[1]}
                 write_json(path / 'start.json', record)
                 Path(pidfile).write_text(f'{child.pid}\n')
-            os.write(fd, b'ok\n')
+            print('ok', flush=True)
         except Exception as error:
             if child is not None:
                 child.terminate()
@@ -211,10 +208,8 @@ class Watch:
                     write_json(path / 'exit.json', {'status': child.returncode, 'tail': tail(output, log_start)})
             if output is not None:
                 output.close()
-            os.write(fd, str(error).encode())
+            print(error, flush=True)
             return
-        finally:
-            os.close(fd)
         status = child.wait()
         with output:
             record = read_json(path / 'start.json')
@@ -272,7 +267,7 @@ class Watch:
             identity = docker_guard.owned('container', name, owner=owner, timeout=15)
             fmt = ('{"id":{{json .Id}},"start":{{json .State.StartedAt}},'
                    '"restarts":{{json .RestartCount}},"state":{{json .State.Status}},"exit":{{json .State.ExitCode}}}')
-            result = docker_guard.call('container', 'inspect', '--format', fmt, identity, timeout=15)
+            result = docker_guard.call('inspect', '--type=container', '--format', fmt, identity, timeout=15)
             actual = json.loads(result.stdout)
             if action == 'mongo-start':
                 if saved.exists() or actual['id'] != created or actual['state'] != 'running' or actual['restarts'] != 0:
@@ -306,8 +301,7 @@ def main(args):
         pidfile, log, mode, *command = rest
         return 0 if watch.start(str(Path(pidfile).absolute()), str(Path(log).absolute()), mode, command) else 1
     if action == 'supervise':
-        pidfile, log, mode, fd = rest
-        watch.supervise(pidfile, log, mode, int(fd))
+        watch.supervise(*rest)
         return 0
     with watch.lock():
         if action in ('check', 'final'):

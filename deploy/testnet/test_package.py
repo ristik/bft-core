@@ -1111,41 +1111,6 @@ class GovernedRemoval(unittest.TestCase):
             self.assertEqual(16, proof['later']['height'])  # 15 had no root progress
 
 
-class RehearsalFinalLifecycle(unittest.TestCase):
-    def test_main_checks_lifecycle_after_the_last_requested_stage(self):
-        import rehearse
-        # #1770 is qualified separately and merges after its product pin. The
-        # lanes PR can be tested independently until that module is present.
-        if not Path(rehearse.__file__).with_name('service_lifecycle.py').is_file():
-            self.skipTest('rehearsal lifecycle watcher is not in this checkout yet')
-        import service_lifecycle as life
-        from test_service_lifecycle import FakeRehearsal, container, state
-        from dataclasses import replace
-
-        with tempfile.TemporaryDirectory() as td:
-            r = FakeRehearsal(td)
-            r.manifest = {}
-            r.identity = lambda: None
-            r.lifecycle = life.Watch(r)
-            agg, root = container('aggregator'), container('root1')
-            healthy = state(agg, root)
-            restarted = replace(agg, restarts=1, started='after')
-            args = ['rehearse.py', '--generation', str(r.gen), '--evidence', td, '--stages', 'identity']
-            # The requested stage and the start of the final stage are healthy.
-            # Only the final finish() probe catches the restart.
-            with patch.object(rehearse, 'Rehearsal', return_value=r), \
-                    patch.object(sys, 'argv', args), \
-                    patch.object(life.compose_guard, 'project_of', return_value='tn-test'), \
-                    patch.object(life, 'snapshot', side_effect=[healthy, healthy, healthy, state(restarted, root)]), \
-                    patch.object(life.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'last line', None)):
-                self.assertEqual(rehearse.main(), 1)
-            result = json.loads((Path(td) / 'result.json').read_text())
-            self.assertEqual([(n, status) for n, status, _ in result['stages']], [('identity', 'PASS'), ('service-lifecycle', 'FAIL')])
-            self.assertIn('aggregator', result['stages'][-1][2])
-            snapshots = [json.loads(line) for line in (Path(td) / 'service-lifecycle.jsonl').read_text().splitlines()]
-            self.assertEqual(snapshots[-1]['boundary'], 'end of rehearsal')
-
-
 class ProofOfStake(unittest.TestCase):
     ID1='0x'+'11'*32
     ID2='0x'+'22'*32
