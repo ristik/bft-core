@@ -738,6 +738,10 @@ func (f *signerCustodyFlags) admitCheckpointHome() (bound func() error, release 
 		_ = db.Close()
 		return nil, nil, err
 	}
+	if err := requireRegistryChain(db); err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
 	bound, unlock, err := beginCustodyAdmission(f.dir(), db)
 	if err != nil {
 		_ = db.Close()

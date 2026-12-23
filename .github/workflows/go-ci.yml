@@ -390,8 +390,8 @@ jobs:
         run: |
           generation=6e7ec2d641d1fafe104c5e9ad49af33571a57834e15ee1a2a7b7ae7e38adca8d
           gate=github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations
-          go test -race -count=1 -timeout 5m -ldflags "-X ${gate}=${generation}" \
-            ./evm/registry/root -run '^TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor$'
+          go test -race -count=1 -timeout 10m -ldflags "-X ${gate}=${generation}" ./evm/registry/root \
+            -run '^(TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor|TestACustodyFollowerOnARegistryChainFaultsOnItsKeysPassedOverVotes)$'
       - name: Upload race failure log
         if: failure()
         uses: actions/upload-artifact@v4

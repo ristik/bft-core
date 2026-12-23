@@ -76,6 +76,8 @@ type rulesCluster struct {
 	importUnfinished bool
 	// beforeEndorse, when set, runs in handoff after the plan's Prepare is committed and before the roots endorse it
 	beforeEndorse func(abdrc.HandoffApprovalMsg)
+	// gated, when set, is a root whose voting gate is closed: handoff requires it to refuse its endorsement, and the others to be the quorum
+	gated *rulesRoot
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -518,18 +520,31 @@ func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
 	if c.beforeEndorse != nil {
 		c.beforeEndorse(plan)
 	}
-	errs := make([]error, len(c.roots))
+	endorse := func(r *rulesRoot) error {
+		for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			err := r.cm.EndorseHandoff(context.Background(), plan)
+			if !errors.Is(err, ErrEndorseBeforePrepare) || time.Now().After(deadline) {
+				return err
+			}
+		}
+	}
+	endorsers := c.roots
+	if c.gated != nil {
+		// asked before the others endorse, so that no Freeze can come before its answer
+		if err := endorse(c.gated); errors.Is(err, ErrPrepareLapsed) {
+			return err
+		} else if !errors.Is(err, ErrCheckpointVotingClosed) {
+			return fmt.Errorf("handoff: the root with the closed voting gate did not refuse attempt %d for it: %v", plan.Attempt, err)
+		}
+		endorsers = slices.DeleteFunc(slices.Clone(c.roots), func(r *rulesRoot) bool { return r == c.gated })
+	}
+	errs := make([]error, len(endorsers))
 	var wg sync.WaitGroup
-	for i, r := range c.roots {
+	for i, r := range endorsers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-				errs[i] = r.cm.EndorseHandoff(context.Background(), plan)
-				if !errors.Is(errs[i], ErrEndorseBeforePrepare) || time.Now().After(deadline) {
-					return
-				}
-			}
+			errs[i] = endorse(r)
 		}()
 	}
 	wg.Wait()

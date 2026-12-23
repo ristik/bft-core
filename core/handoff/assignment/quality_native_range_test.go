@@ -54,3 +54,49 @@ func TestNativeRangeReference(t *testing.T) {
 		})
 	}
 }
+
+func TestQualityPartialAwardAndProvenCarry(t *testing.T) {
+	r := QualityResult{Authority: uint8(continuity.ServicePoS), Mode: uint8(continuity.Routine),
+		Policy:   QualityPolicy{BondUnit: big.NewInt(100), MinBond: big.NewInt(100), MaxVotingStake: big.NewInt(200), MinSeats: 4, MaxSeats: 16},
+		Excluded: 1, DoubleSigned: 1, Departures: make([]uint8, 6)}
+	for i, w := range []uint64{2, 2, 1, 1, 1, 1} {
+		r.Recovery = append(r.Recovery, QualitySeat{Id: uint64(i + 1), Weight: w, RawWeight: w, Principal: big.NewInt(int64(w) * 100)})
+	}
+	r.Primary = append(r.Primary, r.Recovery...)
+	r.Primary[0].Weight, r.Primary[0].RawWeight = 1, 1
+	r.Primary = append(r.Primary, QualitySeat{Id: 7, Weight: 1, RawWeight: 1, Principal: big.NewInt(900)})
+	check := func() error { return r.checkLimits(qualityMembers(r.Recovery), qualityMembers(r.Primary)) }
+	require.NoError(t, check())
+	r.DoubleSigned = 0
+	require.ErrorContains(t, check(), "unsupported reduction")
+	r.DoubleSigned = 1
+	r.Recovery, r.Primary = r.Primary, r.Recovery
+	r.Departures = append(r.Departures, uint8(continuity.VoluntaryExit))
+	require.ErrorContains(t, check(), "excluded weight")
+}
+
+func TestQualityPublicGenesisStakeLimit(t *testing.T) {
+	unit := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
+	principals := []*big.Int{new(big.Int), unit, unit, unit, unit, unit, unit, unit}
+	for _, amount := range []int64{200, 201, 2000000} {
+		principals[0].Mul(big.NewInt(amount), big.NewInt(1e18))
+		raw, votes, err := QualityGenesisVotes(principals, unit)
+		require.NoError(t, err)
+		require.Equal(t, []uint64{2, 1, 1, 1, 1, 1, 1, 1}, raw)
+		require.Equal(t, raw, votes)
+		require.Equal(t, new(big.Int).Mul(big.NewInt(amount), big.NewInt(1e18)), principals[0])
+	}
+}
+
+func TestQualityAbsoluteCeiling(t *testing.T) {
+	// At 50 UCT per unit the same 200 UCT parameter backs four votes.
+	unit := new(big.Int).Mul(big.NewInt(50), big.NewInt(1e18))
+	var principals []*big.Int
+	for range 8 {
+		principals = append(principals, new(big.Int).Mul(unit, big.NewInt(10)))
+	}
+	raw, votes, err := QualityGenesisVotes(principals, unit)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{4, 4, 4, 4, 4, 4, 4, 4}, raw)
+	require.Equal(t, raw, votes)
+}

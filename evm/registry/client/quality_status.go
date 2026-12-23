@@ -63,6 +63,23 @@ type QualityOfferStatus struct {
 	EligibleProgress string `json:"eligibleProgress"`
 	EligibleTime     string `json:"eligibleTime"`
 	DeferNext        bool   `json:"deferNext"`
+	// Applied is a complete application (completeAt is set). A removal for poor service, or a pause, clears it.
+	Applied bool `json:"applied"`
+	// Principal is the open stake in base units, decimal.
+	Principal string `json:"-"`
+}
+
+// Cancelled reports that the network removed the identity for poor service and it has not applied again: the election takes a new
+// application (admitDelegation) once both thresholds have passed, never earlier.
+func (o *QualityOfferStatus) Cancelled() bool {
+	return o != nil && o.Removals > 0 && !o.Applied && !o.Eligible && !o.ExitPending
+}
+
+// EligibleAt reports whether both thresholds have passed at the certified clock.
+func (o *QualityOfferStatus) EligibleAt(progress, ucTime uint64) bool {
+	p, ok1 := new(big.Int).SetString(o.EligibleProgress, 10)
+	t, ok2 := new(big.Int).SetString(o.EligibleTime, 10)
+	return ok1 && ok2 && p.Cmp(new(big.Int).SetUint64(progress)) <= 0 && t.Cmp(new(big.Int).SetUint64(ucTime)) <= 0
 }
 
 type QualityOverview struct {
@@ -89,11 +106,14 @@ type QualityOverview struct {
 	IdentityOffer    *QualityOfferStatus      `json:"identityOffer,omitempty"`
 }
 
+// QualityPolicyWords is the length of qualityPolicy()'s answer, the static tuple PolicySpec, in ABI words.
+const QualityPolicyWords = 38
+
 // QualityProfile discovers the configured quality policy at the pinned block.
 // The legacy deployment has no qualityPolicy selector and returns an empty
 // execution revert. Transport failures and malformed responses remain errors.
 func (c *Client) QualityProfile(ctx context.Context) (uint8, error) {
-	raw, err := c.qualityWords(ctx, "qualityPolicy()", 37*32)
+	raw, err := c.qualityWords(ctx, "qualityPolicy()", QualityPolicyWords*32)
 	if err != nil {
 		var re rpc.Error
 		var de rpc.DataError
@@ -103,7 +123,7 @@ func (c *Client) QualityProfile(ctx context.Context) (uint8, error) {
 		}
 		return 0, err
 	}
-	if len(raw) != 37*32 {
+	if len(raw) != QualityPolicyWords*32 {
 		return 0, fmt.Errorf("qualityPolicy: invalid length")
 	}
 	r := qualityWordReader{raw: raw}
@@ -135,7 +155,7 @@ func (c *Client) QualityOffer(ctx context.Context, id uint64) (*QualityOfferStat
 	}
 	o := &QualityOfferStatus{ID: r.uint(1, 64), Generation: r.uint(2, 64), Eligible: r.boolean(9),
 		ExitPending: r.boolean(10), Removals: r.uint(13, 64), EligibleProgress: r.decimal(14),
-		EligibleTime: r.decimal(15), DeferNext: r.boolean(16)}
+		EligibleTime: r.decimal(15), DeferNext: r.boolean(16), Applied: r.uint(8, 64) != 0, Principal: r.decimal(3)}
 	if r.err != nil || o.ID != id {
 		return nil, fmt.Errorf("qualityOffer: invalid identity or fields")
 	}
@@ -155,11 +175,11 @@ func (c *Client) QualityOverview(ctx context.Context, profile uint8) (*QualityOv
 	if len(status) != 21*32 {
 		return nil, fmt.Errorf("qualityStatus: invalid length")
 	}
-	policy, err := c.qualityWords(ctx, "qualityPolicy()", 37*32)
+	policy, err := c.qualityWords(ctx, "qualityPolicy()", QualityPolicyWords*32)
 	if err != nil {
 		return nil, err
 	}
-	if len(policy) != 37*32 {
+	if len(policy) != QualityPolicyWords*32 {
 		return nil, fmt.Errorf("qualityPolicy: invalid length")
 	}
 	domain := vrword.Keccak([]byte("unicity.vr.policy.v1"))

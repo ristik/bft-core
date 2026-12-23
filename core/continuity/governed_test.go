@@ -113,3 +113,148 @@ func TestNativeGovernedRoutineBounds(t *testing.T) {
 	d.Mode = EmergencyRepair
 	require.Error(t, CheckGoverned(old, old[:4], d))
 }
+
+// These are the same inputs as test/p85/fixtures/registry-feasibility.json
+// in the contracts repository. The registry owns age, consent and scheduling.
+// Go checks the exact proposed roster, independently of those clocks.
+func TestRegistryFeasibility(t *testing.T) {
+	var vectors struct {
+		Removals []struct {
+			Seats    int
+			Feasible bool
+		}
+		Exits []struct {
+			Boundary, Excluded, Reserved bool
+		}
+	}
+	data, err := os.ReadFile("testdata/registry-feasibility.json")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &vectors))
+	require.Len(t, vectors.Removals, 4)
+	require.Len(t, vectors.Exits, 3)
+	roster := func(first, n int) []Member {
+		t.Helper()
+		units := make([]uint64, n)
+		for i := range units {
+			units[i] = 1
+		}
+		_, votes, err := CappedVotes(units)
+		require.NoError(t, err)
+		members := make([]Member, n)
+		for i := range members {
+			m := &members[i]
+			binary.BigEndian.PutUint64(m.ID[24:], uint64(first+i))
+			m.Weight = votes[i]
+			m.RootNodeID = strconv.Itoa(first + i)
+			m.EVMNodeID = m.RootNodeID
+		}
+		return members
+	}
+	for _, row := range vectors.Removals {
+		old, next := roster(1, row.Seats), roster(2, row.Seats-1)
+		d := Decision{Authority: Native, Mode: Routine, Reasons: make([]Departure, len(old))}
+		d.Reasons[0] = GovernanceRemoval
+		err := CheckGoverned(old, next, d)
+		require.Equal(t, row.Feasible, err == nil && TowardRange(len(old), len(next), 4, 16), "%d seats: %v", row.Seats, err)
+		if !row.Feasible {
+			require.ErrorContains(t, err, "surviving group")
+		}
+	}
+	old := roster(1, 4)
+	for _, row := range vectors.Exits {
+		d := Decision{Authority: ServicePoS, Mode: Routine, Classes: Classes{Healthy: 15}, Reasons: make([]Departure, 4)}
+		d.Reasons[0] = VoluntaryExit
+		require.Error(t, CheckGoverned(old, old[1:], d))
+		d.Reasons[0] = Retained
+		// Removing a barred seat would cross the hard floor. Its bar
+		// persists while independent boundary work binds without turnover.
+		if row.Excluded {
+			d.Excluded = 2
+			d.Reasons[1] = EvidenceExclusion
+			require.Error(t, CheckGoverned(old, []Member{old[0], old[2], old[3]}, d))
+			d.Reasons[1] = Retained
+		}
+		err := CheckGoverned(old, old, d)
+		require.Equal(t, row.Reserved, row.Boundary && err == nil, "%+v: %v", row, err)
+	}
+}
+
+func TestPhasedEvidenceDepartureUsesCertifiedPoorSwapOnly(t *testing.T) {
+	old := make([]Member, 7)
+	for i := range old {
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = 1
+	}
+	next := append([]Member(nil), old[1:]...)
+	next = append(next, Member{Weight: 1})
+	next[6].ID[31] = 8
+	d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, 7)}
+	d.Reasons[0] = EvidenceExclusion
+	d.Excluded, d.DoubleSigned = 1, 1
+	d.Classes = Classes{Healthy: 124, Poor: 3, PoorEVM: 3}
+	require.NoError(t, CheckGoverned(old, next, d))
+	d.Reasons[1] = EvidenceExclusion
+	require.Error(t, CheckGoverned(old, next, d), "the second seat is retained")
+	d.Reasons[1] = Retained
+	d.Classes = Classes{Healthy: 120, Poor: 7, PoorEVM: 7}
+	require.Error(t, CheckGoverned(old, next, d), "uncertainty above F")
+	d.Classes = Classes{Healthy: 125, Poor: 2, PoorEVM: 2}
+	require.Error(t, CheckGoverned(old, next, d), "no poor certification for departing seat")
+	d.Classes = Classes{Healthy: 127}
+	require.NoError(t, CheckGoverned(old, next, d))
+	d.Reasons[0] = Retained
+	require.Error(t, CheckGoverned(old, next, d))
+}
+
+func TestPoorDoubleSignerUnequalSwapMargin(t *testing.T) {
+	old := make([]Member, 5)
+	for i, weight := range []uint64{9999, 9999, 9999, 5000, 4999} {
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = weight
+	}
+	d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, 5),
+		Classes: Classes{Healthy: 7, Poor: 24, PoorEVM: 24}}
+	d.Reasons[3] = EvidenceExclusion
+	d.Excluded, d.DoubleSigned = 8, 8
+	for _, tc := range []struct {
+		heavy, entrant uint64
+		allowed        bool
+	}{
+		{8999, 4000, true}, {10000, 5001, true}, {10000, 5005, false}, {10000, 10000, false},
+	} {
+		next := append([]Member(nil), old...)
+		for i := 0; i < 3; i++ {
+			next[i].Weight = tc.heavy
+		}
+		next[3] = old[4]
+		next[4] = Member{Weight: tc.entrant}
+		next[4].ID[31] = 6
+		err := CheckGoverned(old, next, d)
+		require.Equal(t, tc.allowed, err == nil, "%+v: %v", tc, err)
+	}
+}
+
+func TestGovernedSurvivingGroups(t *testing.T) {
+	for n := 4; n <= 16; n++ {
+		old := make([]Member, n)
+		for i := range old {
+			old[i].ID[31] = byte(i + 1)
+			old[i].RootNodeID = strconv.Itoa(i)
+			old[i].EVMNodeID = strconv.Itoa(i)
+			old[i].Weight = 1
+		}
+		next := append([]Member(nil), old...)
+		next[0].Weight = 2
+		d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, n), Classes: Classes{Healthy: uint16((1 << n) - 1)}}
+		if n >= 7 && n%3 == 0 {
+			require.NoError(t, CheckGoverned(old, next, d), "permitted promotion n=%d", n)
+		} else {
+			require.Error(t, CheckGoverned(old, next, d), "n=%d", n)
+		}
+		if n == 7 {
+			next[0].RootNodeID = "other"
+			d.Reasons[0] = AuthorizedRebinding
+			require.ErrorContains(t, CheckGoverned(old, next, d), "surviving group")
+		}
+	}
+}

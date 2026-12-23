@@ -603,7 +603,7 @@ class Rehearsal:
         deployment = json.loads((net / ('deployment.json' if vr_profile else 'pos-deployment.json')).read_text())
         if vr_profile:
             ids = json.loads(self.view_text(deployment['registry'], 'committeeIds()(uint64[])'))
-            self.expect(len(ids) == pos['committee_limits'][0], 'VR has four genesis members', str(ids))
+            self.expect(len(ids) == self.n, f'VR has {self.n} genesis members', str(ids))
         for name, address in (('registry', self.REGISTRY), ('custody', deployment['custody']), ('election', deployment['election'])):
             code = self.call('eth_getCode', [address, 'latest'])
             self.expect(len(code) > 100, f'the {name} contract has code at its genesis address', f'{address} {(len(code) - 2) // 2} bytes')

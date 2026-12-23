@@ -386,6 +386,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 			flags.PathWithDefault(flags.RootDBFile, rootDBFileName)); err != nil {
 			return fmt.Errorf("signer custody: %w", err)
 		}
+		if err := requireRegistryChain(rootStore); err != nil {
+			return err
+		}
 	}
 
 	nodeID, err := keyConf.NodeID()

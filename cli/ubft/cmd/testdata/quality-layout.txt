@@ -1,0 +1,91 @@
+Clock.progress 0:0 uint64 8
+Clock.ucTime 0:8 uint64 8
+Gate.acknowledgedDigest 1:0 bytes32 32
+Gate.authorizedRound 3:16 uint64 8
+Gate.health 0:2 uint8 1
+Gate.n 3:25 uint8 1
+Gate.nowClock 4:0 struct Clock 32
+Gate.path 0:1 uint8 1
+Gate.policyDigest 5:0 bytes32 32
+Gate.profile 3:24 uint8 1
+Gate.required 0:0 bool 1
+Gate.rootEpoch 3:0 uint64 8
+Gate.shardEpoch 3:8 uint64 8
+Gate.trHash 2:0 bytes32 32
+Interval.rounds 0:0 uint64 8
+Interval.ucSeconds 0:8 uint64 8
+PolicySpec.bondUnit 6:4 uint128 16
+PolicySpec.collectorMin 3:2 uint8 1
+PolicySpec.economicDigest 2:0 bytes32 32
+PolicySpec.emergencyMin 5:0 struct Interval 32
+PolicySpec.firstExclusion 16:0 uint8 1
+PolicySpec.gapFactor 3:5 uint8 1
+PolicySpec.gapOffset 3:6 uint8 1
+PolicySpec.healthyRate 11:0 struct Rate 32
+PolicySpec.horizonFactor 3:4 uint8 1
+PolicySpec.maxExclusion 16:1 uint8 1
+PolicySpec.maxLots 6:3 uint8 1
+PolicySpec.maxOffers 6:2 uint8 1
+PolicySpec.maxSeats 6:1 uint8 1
+PolicySpec.maxVotes 8:0 uint64 8
+PolicySpec.maxVotingStake 7:16 uint128 16
+PolicySpec.minBond 7:0 uint128 16
+PolicySpec.minSeats 6:0 uint8 1
+PolicySpec.moduleTag 1:0 bytes32 32
+PolicySpec.newcomerDeferral 16:2 uint8 1
+PolicySpec.otherPoorMax 13:0 uint8 1
+PolicySpec.policyId 0:0 uint32 4
+PolicySpec.poorRate 10:0 struct Rate 32
+PolicySpec.profile 3:0 uint8 1
+PolicySpec.regular 4:0 struct Interval 32
+PolicySpec.repairDistance 15:0 struct Rate 32
+PolicySpec.routineDistance 14:0 struct Rate 32
+PolicySpec.shareCap 9:0 struct Rate 32
+PolicySpec.turnMin 3:3 uint8 1
+PolicySpec.turnover 12:0 struct Rate 32
+PolicySpec.turns 3:1 uint8 1
+Position.blockNumber 0:0 uint64 8
+Position.counter 0:8 uint64 8
+Quality.State.ack 14:0 struct Clock 32
+Quality.State.acknowledged 50:0 mapping(bytes32 => struct Clock) 32
+Quality.State.assignmentId 13:0 bytes32 32
+Quality.State.attempt 15:0 struct Clock 32
+Quality.State.bid 53:0 mapping(uint64 => uint256) 32
+Quality.State.blockNumber 16:0 uint256 32
+Quality.State.counter 12:8 uint64 8
+Quality.State.custody 9:0 address 20
+Quality.State.evaluatedExclusions 55:3 uint16 2
+Quality.State.evaluations 12:16 uint64 8
+Quality.State.evidence 10:0 address 20
+Quality.State.facets 0:0 address[4] 128
+Quality.State.frozen 25:0 bytes32 32
+Quality.State.gate 19:0 struct Gate 192
+Quality.State.hashes 4:0 bytes32[4] 128
+Quality.State.latest 45:0 bytes 32
+Quality.State.moved 55:1 uint16 2
+Quality.State.nativeReasons 11:0 mapping(bytes32 => uint8[]) 32
+Quality.State.origin 17:0 bytes32 32
+Quality.State.origins 47:0 mapping(bytes32 => bytes32) 32
+Quality.State.pending 18:0 bool 1
+Quality.State.place 52:0 mapping(uint64 => uint32) 32
+Quality.State.places 51:0 uint64[] 32
+Quality.State.policy 8:0 address 20
+Quality.State.primaryDigest 49:0 mapping(bytes32 => bytes32) 32
+Quality.State.principal 44:0 mapping(uint64 => uint256) 32
+Quality.State.protectedBy 54:0 mapping(uint64 => bytes32) 32
+Quality.State.results 46:0 mapping(bytes32 => bytes) 32
+Quality.State.retryService 55:0 bool 1
+Quality.State.shardEpoch 12:0 uint64 8
+Quality.State.spec 26:0 struct PolicySpec 544
+Quality.State.trHashes 48:0 mapping(bytes32 => bytes32) 32
+Quality.State.waiting 43:0 mapping(uint64 => struct Quality.Waiting) 32
+Quality.Waiting.cancelled 6:0 bool 1
+Quality.Waiting.complete 0:0 struct Position 32
+Quality.Waiting.deferUntil 6:1 uint64 8
+Quality.Waiting.eligibleProgress 4:0 uint256 32
+Quality.Waiting.eligibleTime 5:0 uint256 32
+Quality.Waiting.exit 1:0 struct Position 32
+Quality.Waiting.fingerprint 2:0 bytes32 32
+Quality.Waiting.removals 3:0 uint64 8
+Rate.den 0:2 uint16 2
+Rate.num 0:0 uint16 2
