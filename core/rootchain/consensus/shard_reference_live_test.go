@@ -1,0 +1,249 @@
+package consensus
+
+import (
+	"context"
+	"encoding/binary"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+// hiddenCertificates makes a proposal now and then reach nobody, with everything else its leader says about the certificate it carries: the
+// leader commits a change of the shard with that certificate, the others time the round out and go on from the one before (round 4853 of a test network).
+type hiddenCertificates struct {
+	mu      sync.Mutex
+	on      bool
+	last    uint64             // the round of the last proposal hidden
+	hidden  map[uint64]peer.ID // round of a certificate only this root has
+	votes   map[uint64]map[string]blockVote
+	seen    map[uint64]map[peer.ID]bool // who was sent the proposal of the round
+	expired map[uint64]bool             // rounds a root timed out
+	loaded  map[uint64]bool             // rounds whose block has a request or timeout of the shard
+}
+
+// blockVote is a vote: the block, named by its parent and time, and the state the voter computed. Two blocks of one round are possible: the
+// root with a hidden certificate can take another root for the leader for a while.
+type blockVote struct {
+	parent, time uint64
+	state        string
+}
+
+func (h *hiddenCertificates) drop(from, to peer.ID, msg any) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	hides := func(qc *rctypes.QuorumCert) bool { return qc != nil && h.hidden[qc.GetRound()] == from && from != to }
+	switch m := msg.(type) {
+	case *abdrc.ProposalMsg:
+		if qc := m.Block.Qc; h.on && qc != nil && qc.GetRound()+1 == m.Block.Round && h.loaded[m.Block.Round-2] && m.Block.Round > h.last+10 {
+			h.hidden[qc.GetRound()], h.last = from, m.Block.Round
+		}
+		if hides(m.Block.Qc) {
+			return true
+		}
+		if h.seen[m.Block.Round] == nil {
+			h.seen[m.Block.Round] = map[peer.ID]bool{}
+		}
+		h.seen[m.Block.Round][to] = true
+		h.loaded[m.Block.Round] = len(m.Block.Payload.Requests) > 0
+	case *abdrc.VoteMsg:
+		if h.votes[m.VoteInfo.RoundNumber] == nil {
+			h.votes[m.VoteInfo.RoundNumber] = map[string]blockVote{}
+		}
+		h.votes[m.VoteInfo.RoundNumber][m.Author] = blockVote{m.VoteInfo.ParentRoundNumber, m.VoteInfo.Timestamp, string(m.VoteInfo.CurrentRootHash)}
+		return hides(m.HighQc)
+	case *abdrc.TimeoutMsg:
+		h.expired[m.Timeout.Round] = true
+		return hides(m.Timeout.HighQc)
+	}
+	return false
+}
+
+// certificateShard is the shard's one validator: it knows nothing but the certificates the roots hand out, and signs for the newest.
+type certificateShard struct {
+	c    *rulesCluster
+	mu   sync.Mutex
+	luc  *certification.CertificationResponse
+	wake chan struct{}
+	// sent lists what each root handed out, record by record
+	sent map[*rulesRoot]map[string][]rctypes.ShardReference
+}
+
+func (s *certificateShard) certificate(r *rulesRoot, cr *certification.CertificationResponse) {
+	raw, err := types.Cbor.Marshal([]any{cr.UC.InputRecord, cr.Technical})
+	if err != nil {
+		panic(err)
+	}
+	seal := cr.UC.UnicitySeal
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sent[r] == nil {
+		s.sent[r] = map[string][]rctypes.ShardReference{}
+	}
+	s.sent[r][string(raw)] = append(s.sent[r][string(raw)], rctypes.ShardReference{Round: seal.RootChainRoundNumber, Time: seal.Timestamp, Epoch: seal.Epoch})
+	if s.luc == nil || cr.UC.GetRootRoundNumber() > s.luc.UC.GetRootRoundNumber() {
+		s.luc = cr
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// run answers every new certificate with a request for the next shard round, but leaves every fifth round to the timeout.
+func (s *certificateShard) run(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.wake:
+		}
+		s.mu.Lock()
+		last := s.luc
+		s.mu.Unlock()
+		if last.Technical.Round%5 == 0 {
+			continue
+		}
+		hash := make([]byte, 32)
+		binary.BigEndian.PutUint64(hash, last.Technical.Round)
+		ir := &types.InputRecord{Version: 1, PreviousHash: last.UC.InputRecord.Hash, Hash: hash, BlockHash: hash, SummaryValue: []byte{1},
+			RoundNumber: last.Technical.Round, Epoch: last.Technical.Epoch, Timestamp: last.UC.UnicitySeal.Timestamp}
+		req := testutils.CreateBlockCertificationRequest(s.c.t, ir, 8, s.c.shard)
+		for _, r := range s.c.roots {
+			_ = r.cm.RequestCertification(ctx, IRChangeRequest{Partition: 8, Reason: Quorum, RootEpoch: r.cm.InstalledRootEpoch(),
+				Requests: []*certification.BlockCertificationRequest{req}})
+		}
+	}
+}
+
+// Four roots with real signatures, one shard that sees only what they hand out, a real epoch change, and now and then a certificate that
+// only one root has, which therefore commits before the others and with an earlier seal. All of them compute the same state for every block
+// and, once they are back in step, accept every request and timeout of the shard; each record ends up certified by every root with the same seal, the one the shard's next request
+// is accepted with, on both sides of the epoch change.
+func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *testing.T) {
+	h := &hiddenCertificates{hidden: map[uint64]peer.ID{}, votes: map[uint64]map[string]blockVote{}, seen: map[uint64]map[peer.ID]bool{},
+		expired: map[uint64]bool{}, loaded: map[uint64]bool{}}
+	c := newRulesClusterWith(t, q3format.Q3ConfigCheckpointConsent, nil, false, func(c *rulesCluster) {
+		c.shardT2, c.localTimeout = 900*time.Millisecond, time.Second
+	})
+	shard := &certificateShard{c: c, wake: make(chan struct{}, 1), sent: map[*rulesRoot]map[string][]rctypes.ShardReference{}}
+	c.certificate = shard.certificate
+	c.net.setFilter(h.drop)
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() { shard.run(ctx) })
+	t.Cleanup(func() { cancel(); wg.Wait() })
+	c.run()
+
+	hide := func(on bool) { h.mu.Lock(); h.on = on; h.mu.Unlock() }
+	round := func() uint64 {
+		shard.mu.Lock()
+		defer shard.mu.Unlock()
+		if shard.luc == nil {
+			return 0
+		}
+		return shard.luc.Technical.Round
+	}
+	progress := func(rounds uint64) {
+		t.Helper()
+		from := round()
+		require.Eventually(t, func() bool { return round() >= from+rounds }, 3*time.Minute, 50*time.Millisecond, "the shard goes on")
+	}
+	// the restored roots certified the shard before they started; the first timeout gives it its first certificate
+	hide(true)
+	progress(12)
+	hide(false)
+	require.True(t, c.commits(1, 5, time.Minute), "every root is back in step before the epoch change")
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
+	c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	progress(3)
+	hide(true)
+	progress(12)
+	hide(false)
+	progress(2)
+	c.stop()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	last := slices.Max(slices.Collect(maps.Keys(h.votes))) // the roots stop in the middle of a round
+	judged := 0
+	blocks := func(r uint64) map[blockVote]bool {
+		out := map[blockVote]bool{}
+		for _, v := range h.votes[r] {
+			out[v] = true
+		}
+		return out
+	}
+	inStep := func(r uint64) bool { return len(h.votes[r]) == len(c.roots) && len(blocks(r)) == 1 }
+	for r := range h.votes {
+		states := map[blockVote]string{}
+		for v := range blocks(r) {
+			block := blockVote{parent: v.parent, time: v.time}
+			if state, ok := states[block]; ok {
+				require.Equal(t, state, v.state, "round %d: every root computes the same state for a block", r)
+			}
+			states[block] = v.state
+		}
+		if h.loaded[r] && inStep(r-1) && len(h.seen[r]) == len(c.roots) && !h.expired[r] && !h.expired[r+1] && r+3 < last {
+			require.Len(t, h.votes[r], len(c.roots), "round %d: every root accepts the shard's request or timeout", r)
+			judged++
+		}
+	}
+	require.Greater(t, judged, 8)
+
+	early, records, successor := 0, 0, 0
+	for record := range shard.sent[c.roots[0]] {
+		// a root that had a hidden certificate hands the record out with that commit's seal, and again when it commits it with the others; if
+		// it takes over their state instead, it holds the common certificate and does not send it by itself
+		var final rctypes.ShardReference
+		var first []rctypes.ShardReference
+		sent := 0
+		for i, r := range c.roots {
+			got := shard.sent[r][record]
+			if len(got) > 0 {
+				sent++
+			}
+			for n, seal := range got {
+				if h.hidden[seal.Round+1] == r.node.PeerConf.ID {
+					require.Zero(t, n, "root %d", i)
+					first = append(first, seal)
+					continue
+				}
+				require.Equal(t, len(got)-1, n, "root %d hands the record out once", i)
+				if final == (rctypes.ShardReference{}) {
+					final = seal
+				}
+				require.Equal(t, final, seal, "root %d: one round and time for a record", i)
+			}
+		}
+		if sent < len(c.roots) || final == (rctypes.ShardReference{}) {
+			continue // replaced, or the run ended before the last root committed it
+		}
+		records++
+		if final.Epoch == 2 {
+			successor++
+		}
+		for _, seal := range first {
+			require.LessOrEqual(t, seal.Round, final.Round)
+			if seal.Round < final.Round {
+				early++
+			}
+		}
+	}
+	t.Logf("%d records, %d in the successor epoch, %d certified early, %d hidden certificates, %d judged rounds", records, successor, early, len(h.hidden), judged)
+	require.Greater(t, records, 20)
+	require.Greater(t, successor, 8)
+	require.Greater(t, early, 1, "premise: some commit happened with a certificate only one root had")
+}

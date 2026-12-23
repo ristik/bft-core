@@ -76,6 +76,10 @@ type rulesCluster struct {
 	importUnfinished bool
 	// beforeEndorse, when set, runs in handoff after the plan's Prepare is committed and before the roots endorse it
 	beforeEndorse func(abdrc.HandoffApprovalMsg)
+	// shardT2 and localTimeout, when set before the roots open, replace the shard's hour and the roots' four seconds
+	shardT2, localTimeout time.Duration
+	// certificate, when set before the roots run, gets every certificate a root hands out for its shards
+	certificate func(*rulesRoot, *certification.CertificationResponse)
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -164,7 +168,7 @@ func newGenesisRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3forma
 }
 
 func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, shardParams map[string]string,
-	fromGenesis bool,
+	fromGenesis bool, set ...func(*rulesCluster),
 ) *rulesCluster {
 	t.Helper()
 	nodes, infos := testutils.CreateTestNodes(t, 4)
@@ -178,7 +182,10 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 		require.NoError(t, old.Sign(id, s))
 	}
 	shardSigners, shardNodes := testutils.CreateTestNodes(t, 1)
-	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis, shard: shardSigners[0]}
+	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis, shard: shardSigners[0], shardT2: time.Hour, localTimeout: 4 * time.Second}
+	for _, f := range set {
+		f(c)
+	}
 	c.tuple, err = q3format.ConfigOf(old, tuple)
 	require.NoError(t, err)
 	for _, n := range nodes {
@@ -193,7 +200,7 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 		c.roots = append(c.roots, r)
 		c.open(r)
 		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: time.Hour, Validators: shardNodes, PartitionParams: shardParams}))
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: c.shardT2, Validators: shardNodes, PartitionParams: shardParams}))
 	}
 	if c.fromGenesis {
 		// the chain's base is the genesis state plus the EVM shard's first certified block, a fixture because the harness runs no shard
@@ -249,7 +256,7 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
 	// longer than most stalls of a loaded machine
-	params.BlockRate, params.LocalTimeout = 60*time.Millisecond, 4*time.Second
+	params.BlockRate, params.LocalTimeout = 60*time.Millisecond, c.localTimeout
 	// this root's own evidence of the committed activation, as the root node wires it
 	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) {
 		link, head, candidate, err := r.cm.Q3ActivationEvidence(epoch)
@@ -305,7 +312,10 @@ func (c *rulesCluster) runRoot(r *rulesRoot) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-cm.certResultCh:
+			case cr := <-cm.certResultCh:
+				if c.certificate != nil {
+					c.certificate(r, cr)
+				}
 			}
 		}
 	}()
