@@ -553,12 +553,16 @@ func (r *validatorStatusReport) readNextStep(ctx context.Context, vr *vrclient.C
 	if err == nil {
 		excluded, err = excludedByEvidence(ctx, vr, custody, id)
 	}
+	enough := false
+	if err == nil && offer != nil {
+		_, enough, err = staked(ctx, vr, custody, offer)
+	}
 	if err != nil {
 		r.Unknown = append(r.Unknown, "custody position: "+err.Error())
 		return
 	}
 	if !pos.RetirementRequested {
-		r.NextStep = returnAdvice(offer, state, r.Member, excluded, r.Progress, r.UcTime)
+		r.NextStep = returnAdvice(offer, state, r.Member, excluded, enough, r.Progress, r.UcTime)
 	}
 }
 

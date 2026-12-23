@@ -522,15 +522,21 @@ func TestReturnAdvice(t *testing.T) {
 	removed := &vrclient.QualityOfferStatus{ID: 5, Removals: 1, EligibleProgress: "1000", EligibleTime: "2000"}
 	ended := &vrclient.StandingState{Version: 1, FirstEligible: 2}
 	live := &vrclient.StandingState{Version: 2, FirstEligible: 2}
-	require.Contains(t, returnAdvice(removed, ended, false, false, 900, 2000), "it can apply again from root progress 1000 and certified time 2000")
-	require.Contains(t, returnAdvice(removed, ended, false, false, 1000, 2000), "it can apply again now")
-	require.Contains(t, returnAdvice(removed, live, false, false, 1000, 2000), "run `ubft validator apply`", "a return stopped after the offer")
-	require.Contains(t, returnAdvice(nil, ended, false, false, 0, 0), "--resume-paused")
-	require.Contains(t, returnAdvice(&vrclient.QualityOfferStatus{}, ended, true, false, 0, 0), "is paused")
-	require.Empty(t, returnAdvice(&vrclient.QualityOfferStatus{Removals: 1, Applied: true, Eligible: true}, live, false, false, 1000, 2000))
-	require.Empty(t, returnAdvice(&vrclient.QualityOfferStatus{Removals: 1, ExitPending: true}, ended, false, false, 1000, 2000))
-	require.Empty(t, returnAdvice(nil, nil, false, false, 0, 0))
-	require.Contains(t, returnAdvice(removed, ended, false, true, 1000, 2000), "excluded for proven double signing")
+	require.Contains(t, returnAdvice(removed, ended, false, false, true, 900, 2000), "it can apply again from root progress 1000 and certified time 2000")
+	require.Contains(t, returnAdvice(removed, ended, false, false, true, 1000, 2000), "it can apply again now")
+	require.Contains(t, returnAdvice(removed, live, false, false, true, 1000, 2000), "run `ubft validator apply`", "a return stopped after the offer")
+	require.Contains(t, returnAdvice(nil, ended, false, false, true, 0, 0), "--resume-paused")
+	require.Contains(t, returnAdvice(&vrclient.QualityOfferStatus{}, ended, true, false, true, 0, 0), "is paused")
+	require.Empty(t, returnAdvice(&vrclient.QualityOfferStatus{Removals: 1, Applied: true, Eligible: true}, live, false, false, true, 1000, 2000))
+	require.Empty(t, returnAdvice(&vrclient.QualityOfferStatus{Removals: 1, ExitPending: true}, ended, false, false, true, 1000, 2000))
+	require.Empty(t, returnAdvice(nil, nil, false, false, true, 0, 0))
+	require.Contains(t, returnAdvice(removed, ended, false, true, true, 1000, 2000), "excluded for proven double signing")
+	displaced := &vrclient.QualityOfferStatus{ID: 5}
+	require.Contains(t, returnAdvice(displaced, live, false, false, true, 900, 2000), "a larger stake took its place")
+	require.Empty(t, returnAdvice(displaced, live, false, false, false, 900, 2000), "no stake yet")
+	require.Empty(t, returnAdvice(displaced, live, true, false, true, 900, 2000), "a member")
+	require.Empty(t, returnAdvice(displaced, &vrclient.StandingState{}, false, false, true, 900, 2000), "never offered")
+	require.Empty(t, returnAdvice(&vrclient.QualityOfferStatus{ID: 5, ExitPending: true}, live, false, false, true, 900, 2000))
 }
 
 // status tells a removed validator from when and how it returns, and an identity that is leaving nothing.
@@ -552,6 +558,29 @@ func TestStatusTellsARemovedValidatorHowToReturn(t *testing.T) {
 	chain.With(func(c *vrfake.Chain) { c.Pos.Positions[id].Excluded = true })
 	require.Contains(t, next(), "it can never be elected again")
 	chain.With(func(c *vrfake.Chain) { c.Pos.Positions[id].RetirementRequested = true })
+	require.Empty(t, next())
+}
+
+// A larger stake takes an applicant's place without a removal: status sends it to apply, which needs nothing more.
+func TestStatusTellsADisplacedApplicantToApplyAgain(t *testing.T) {
+	chain, home := appliedNetwork(t)
+	v, _ := loadHome(t, home)
+	ch, err := v.dial(t.Context())
+	require.NoError(t, err)
+	defer ch.close()
+	next := func() string {
+		offer, err := ch.qualityOffer(t.Context(), 5)
+		require.NoError(t, err)
+		r := &validatorStatusReport{Progress: 900, UcTime: 1900, Quality: &vrclient.QualityOverview{IdentityOffer: offer}}
+		r.readNextStep(t.Context(), ch.vr, ch.module, 5)
+		require.Empty(t, r.Unknown)
+		return r.NextStep
+	}
+	require.Empty(t, next(), "an eligible applicant")
+	chain.Displace(5)
+	require.Contains(t, next(), "a larger stake took its place")
+	out, err := runValidator(t, home, "apply")
+	require.NoError(t, err, out)
 	require.Empty(t, next())
 }
 
