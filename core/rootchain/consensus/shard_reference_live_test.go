@@ -41,6 +41,8 @@ type hiddenCertificates struct {
 // it takes over the one of the second stop.
 type firstCommits struct {
 	spare  func(from peer.ID, round uint64) peer.ID // a root that leads neither the round nor the two after it
+	leads  bool                                     // the root without a part is the epoch's first leader, so the first round times out
+	opened uint64                                   // the round of the epoch's first proposal
 	behind peer.ID
 	stops  []commitStop
 	over   int                // how many of the stops are over
@@ -58,7 +60,10 @@ func (f *firstCommits) drop(from, to peer.ID, msg any) bool {
 			return false
 		}
 		if f.behind == "" {
-			f.behind = f.spare(from, m.Block.Round)
+			f.opened, f.behind = m.Block.Round, from
+			if !f.leads {
+				f.behind = f.spare(from, m.Block.Round)
+			}
 		}
 		isolated := len(f.stops) == 0 && (to == f.behind || from == f.behind)
 		if qc := m.Block.Qc; qc != nil {
@@ -215,12 +220,21 @@ func readHeldState(t *testing.T, store *storage.BlockStore, stop commitStop) hel
 // and, once they are back in step, accept every request and timeout of the shard; each record ends up certified by every root with the same seal, the one the shard's next request
 // is accepted with, on both sides of the epoch change.
 func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *testing.T) {
+	liveRootsAgreeAndCertifyWithOneSeal(t, false)
+}
+
+// The same when nobody hears the first leader of the new epoch: its round times out and another root opens the epoch.
+func TestLiveRootsAgreeAndCertifyWithOneSealWhenTheFirstLeaderOfTheEpochIsSilent(t *testing.T) {
+	liveRootsAgreeAndCertifyWithOneSeal(t, true)
+}
+
+func liveRootsAgreeAndCertifyWithOneSeal(t *testing.T, silentFirstLeader bool) {
 	h := &hiddenCertificates{hidden: map[uint64]peer.ID{}, votes: map[uint64]map[string]blockVote{}, seen: map[uint64]map[peer.ID]bool{},
 		expired: map[uint64]bool{}, loaded: map[uint64]bool{}}
 	c := newRulesClusterWith(t, q3format.Q3ConfigCheckpointConsent, nil, false, func(c *rulesCluster) {
 		c.shardSeats, c.shardT2, c.localTimeout = 4, 900*time.Millisecond, time.Second
 	})
-	h.epoch2 = firstCommits{taken: map[uint64]peer.ID{}, spare: func(from peer.ID, round uint64) peer.ID {
+	h.epoch2 = firstCommits{leads: silentFirstLeader, taken: map[uint64]peer.ID{}, spare: func(from peer.ID, round uint64) peer.ID {
 		sender := c.roots[slices.IndexFunc(c.roots, func(r *rulesRoot) bool { return r.node.PeerConf.ID == from })]
 		others := slices.Clone(c.roots)
 		for next := round; next < round+3; next++ {
@@ -388,6 +402,11 @@ func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *test
 	// Every root that has the first commit has the same one. The shard has its old record, order and reference there, changed by the
 	// epoch's first block alone, and the block that shows the commit judges the shard against its seal.
 	require.Len(t, firstHeld, len(c.roots)-1)
+	if silentFirstLeader {
+		require.True(t, h.expired[h.epoch2.opened], "premise: the epoch's first round timed out")
+		require.Empty(t, h.votes[h.epoch2.opened], "premise: and nobody voted in it")
+		require.Greater(t, first.round, h.epoch2.opened)
+	}
 	var state string
 	for i, r := range c.roots {
 		seals := shard.sent[r][sealedRecord{closing, 2}]
@@ -462,7 +481,7 @@ func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *test
 			}
 		}
 	}
-	t.Logf("first commit of epoch 2: round %d, the epoch's first block: %t; the next: round %d", first.round, slices.Collect(maps.Values(firstHeld))[0].opens, second.round)
+	t.Logf("first proposal of epoch 2: round %d; first commit: round %d, the epoch's first block: %t; the next: round %d", h.epoch2.opened, first.round, slices.Collect(maps.Values(firstHeld))[0].opens, second.round)
 	t.Logf("%d records, %d in the successor epoch, %d certified early, %d hidden certificates, %d judged rounds", records, successor, early, len(h.hidden), judged)
 	require.Greater(t, records, 20)
 	require.Greater(t, successor, 8)
