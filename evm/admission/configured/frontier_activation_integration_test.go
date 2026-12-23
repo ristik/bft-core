@@ -307,6 +307,9 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 	// 3. Ordinary progress observed through the admission supersedes bootstrap for good.
 	si, err := cms[0].ShardInfo(pdr.PartitionID, pdr.ShardID)
 	require.NoError(t, err)
+	if governed {
+		checkRetainedQualityPair(t, cms[0], si.LastCR)
+	}
 	stateRoot, blockHash := [32]byte{1}, [32]byte{2}
 	ir := &types.InputRecord{Version: 1, RoundNumber: 1, Hash: stateRoot[:], BlockHash: blockHash[:],
 		SummaryValue: []byte{2, 3, 4}, Timestamp: si.LastCR.UC.UnicitySeal.Timestamp}
@@ -333,6 +336,9 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 		}
 		return pair != nil
 	}, 5*time.Second, 20*time.Millisecond)
+	if governed {
+		checkRetainedQualityPair(t, cms[0], pair)
+	}
 	before := restarted
 	require.NoError(t, before.Require())
 	err = restartedAdmission.Submit(context.Background(), &pair.UC, &pair.Technical)
@@ -342,6 +348,23 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 	require.True(t, ok)
 	require.True(t, status.Invalidated, "learning ordinary progress ends bootstrap even though its write failed")
 	require.NoError(t, restarted.Require(), "ordinary progress needs no bootstrap receipt")
+}
+
+// The production root quality delivery path reads this exact committed pair
+// through GetDB, both after the initial handshake and after ordinary progress.
+func checkRetainedQualityPair(t *testing.T, cm *consensus.ConsensusManager, cr *certification.CertificationResponse) {
+	t.Helper()
+	history, ok := cm.VRStore().GetDB().(interface {
+		QualityPair(types.NetworkID, types.PartitionID, types.ShardID, [32]byte) ([]byte, error)
+	})
+	require.True(t, ok, "the live root store must expose quality history")
+	hash, err := cr.Technical.Hash()
+	require.NoError(t, err)
+	require.Len(t, hash, 32)
+	raw, err := history.QualityPair(cr.UC.UnicitySeal.NetworkID, cr.Partition, cr.Shard, [32]byte(hash))
+	require.NoError(t, err)
+	require.NotEmpty(t, raw)
+	require.Equal(t, cr.QualityPair, raw)
 }
 
 func activationManagers(t *testing.T, pdr *types.PartitionDescriptionRecord, roots []*rctest.TestNode, trust *types.RootTrustBaseV1,

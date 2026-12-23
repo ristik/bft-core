@@ -632,7 +632,7 @@ func (r *validatorStatusReport) text(w io.Writer) {
 				label = "historical"
 			}
 			fmt.Fprintf(w, "  last assessment %d (%s): %s, outcome %d, reason %d, progress %d / UC time %d\n", a.Attempt, label, a.Mode, a.Outcome, a.Reason, a.EvaluatedAt.Progress, a.EvaluatedAt.UCTime)
-			fmt.Fprintf(w, "    root epoch %d, shard epoch %d, assignment %s, observation round %d, age %d progress / %d s, %d seats, %d samples, collector weight %d\n", a.RootEpoch, a.ShardEpoch, a.AssignmentDigest, a.ObservationRound, a.AgeProgress, a.AgeUCSeconds, a.EvaluatedSeats, a.Samples, a.CollectorWeight)
+			fmt.Fprintf(w, "    root epoch %d, shard epoch %d, assignment %s, origin %s, observation round %d, assessment age %d progress / %d s, %d seats, %d samples, collector weight %d\n", a.RootEpoch, a.ShardEpoch, a.AssignmentDigest, a.Origin, a.ObservationRound, a.AgeProgress, a.AgeUCSeconds, a.EvaluatedSeats, a.Samples, a.CollectorWeight)
 		} else {
 			fmt.Fprintln(w, "  last assessment unavailable")
 		}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -810,7 +811,22 @@ func (s *Store) BackfillJournalObservation(ctx context.Context, c Context, limit
 		return err
 	}
 	if state.i.observed == nil {
-		return fmt.Errorf("%w: no current observation for historical backfill", ErrUnavailable)
+		// A saved handoff can be replayed before the first bootstrap offer
+		// reached disk. Only the authenticated origin may start that journal.
+		// This is historical repair: never deliver retired work to a driver.
+		if state.i.control.Revision != 0 || o.Class() != observation.OriginBootstrapV2 || uc.GetRootEpoch() != c.Observation.RootEpoch ||
+			!bytes.Equal(uc.ShardConfHash, c.Observation.ShardConfHash) {
+			return fmt.Errorf("%w: no current observation for historical backfill", ErrUnavailable)
+		}
+		if c.Observation.QualityVerifier != nil && len(o.TechnicalRecord().QualityPair) == 0 {
+			return fmt.Errorf("%w: bootstrap quality evidence missing", ErrUnavailable)
+		}
+		prepared, _, err := s.prepareObservationMutation(state.i, pair, ObservationAdvanced)
+		if err != nil {
+			return err
+		}
+		_, _, err = s.CommitObservation(prepared)
+		return err
 	}
 	rel, err := compareCumulativeObservations(state.i.observed.observation, o)
 	if err != nil || rel != relationAdvance && rel != relationDuplicate && rel != relationRepeat && rel != relationStale {
