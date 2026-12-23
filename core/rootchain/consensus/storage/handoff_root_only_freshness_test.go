@@ -210,7 +210,8 @@ func TestTheActivationFreshnessRuleIsVoidInTheGenesisRootEpoch(t *testing.T) {
 
 // Two certificates of one record whose seals fall in the same second: a member signs for the block it built on the one it holds, and the two
 // blocks differ (engineapi: TestAValidatorBindsOnlyTheBlockOfTheCertificateItHolds). A mixture is no quorum for either; it certifies a repeat,
-// which starts a new shard round for everybody, and the members of one certificate reach the quorum by themselves.
+// which starts a new shard round for everybody, and the members of one certificate reach the quorum by themselves. Across an epoch change the chain
+// has no such pair (EarliestChildTime); inside an epoch it takes a certificate that only one root saw.
 func TestRequestsOnTwoCertificatesOfOneSecondDoNotAddUp(t *testing.T) {
 	nodes, infos := testutils.CreateTestNodes(t, 4)
 	si, err := NewShardInfo(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
