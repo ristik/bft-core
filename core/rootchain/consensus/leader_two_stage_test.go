@@ -40,41 +40,51 @@ func TestRollingRestartOneCertifiedBlockAfterTheStop(t *testing.T) {
 	twoStageRun(t, c, "c", "b", lag+2, 8, nil)
 }
 
-// The outcome no short warm-up reaches: the first live run commits the repeat, and stage two then waits about 255 rounds for the next recovery run. With X
-// first and D second in id order, the enumeration gives 255 rounds at R = 1 for a head well inside the fourth period (about 230 of its 256 positions, by where the period starts), and the head's
-// exact position does not matter. Takes about 37 minutes, most of it the warm-up: set BFT_GATE7_WARMED=1.
-func TestRollingRestartStageTwoWaitsForTheNextRun(t *testing.T) {
-	if os.Getenv("BFT_GATE7_WARMED") == "" {
-		t.Skip("set BFT_GATE7_WARMED=1: over 900 warm rounds and then the two stages")
-	}
-	t.Parallel()
-	q4Slot(t)
-	c := newPhaseLockLive(t, twoStageT(t))
-	lag := 4*uint64(len(c.nodes)) + 4
+// In epoch 2 the order changes each cycle. With these weights in canonical ID
+// order, either middle member can be absent while the other three have exactly
+// quorum (19). Swapping the middle members leaves the stale table unchanged.
+// After rank 0's recovery run, the stopped member D leads at offsets
+// 4, 6, 8, 9, 12, 13, 16 and 19 from its start. There is no live triple
+// to commit a fresh request before the covered rounds run out.
+func twoStagePlacement(t *testing.T, deadNext bool, hold uint64) twoStageResult {
+	t.Helper()
+	c := newEqualLiveOptions(t, twoStageT(t), q3fixture.Options{
+		Weights: []uint64{9, 9, 9, 1}, WeightsByNodeID: true,
+	}, "H", "a", "b", "c")
 	names := c.all()
-	slices.SortFunc(names, func(a, b string) int { return strings.Compare(c.id(a).String(), c.id(b).String()) }) // the selector's member order
-	got := twoStageRun(t, c, names[0], names[1], 1+lag+3*leader.RecoverySpacing+128, 1, nil)
-	require.GreaterOrEqual(t, got.stageTwo, uint64(254), "the enumeration's outcome for this order and head is 255 rounds")
-	require.LessOrEqual(t, got.stageTwo, uint64(256), "the enumeration's outcome for this order and head is 255 rounds")
+	slices.SortFunc(names, func(a, b string) int { return strings.Compare(c.id(a).String(), c.id(b).String()) })
+	x, d := names[1], names[2]
+	if deadNext {
+		x, d = d, x
+	}
+	// Stop inside the first period with a live pair near the end of
+	// the covered stretch, so the certified block carries a T2 repeat.
+	lag := 4*uint64(len(c.nodes)) + 4
+	return twoStageRun(t, c, x, d, 1+lag+47, hold, nil)
 }
 
-// #886 gate 7, the long second traversal: the same warmed head as above, but D owns the recovery run after the first live one. In the fourth period the
-// stretch ends unknown and the run of the fourth member in id order commits the repeat; stage two's stretch has no live triple either (the stale table
-// still has D in every third slot), so the fresh request waits through the next run, D's (four full timers), for the one after it, X's: about 511 rounds,
-// the phase dev4 saw twice at T = 2 s (#922) and the reason stage two has the dead run's allowance. It requires that run sequence, not only the count.
-// Takes about 45 minutes at T = 2 s: set BFT_GATE7_LONG=1; BFT_TRACE_T=10 is the production timer (the host run).
-func TestRollingRestartStageTwoTraversesADeadRun(t *testing.T) {
-	if os.Getenv("BFT_GATE7_LONG") == "" {
-		t.Skip("set BFT_GATE7_LONG=1: over 900 warm rounds and then about 630 rounds of the two stages")
+// #886 gate 7: rank 0 commits the repeat and X owns the next run.
+func TestRollingRestartStageTwoWaitsForTheNextRun(t *testing.T) {
+	if os.Getenv("BFT_GATE7_WARMED") == "" {
+		t.Skip("set BFT_GATE7_WARMED=1 for the second traversal to the next run")
 	}
 	t.Parallel()
 	q4Slot(t)
-	c := newPhaseLockLive(t, twoStageT(t))
-	lag := 4*uint64(len(c.nodes)) + 4
-	names := c.all()
-	slices.SortFunc(names, func(a, b string) int { return strings.Compare(c.id(a).String(), c.id(b).String()) }) // the selector's member order
-	// D first in id order: it owns the run of the fifth period, right after the fourth member's; X second owns the sixth
-	got := twoStageRun(t, c, names[1], names[0], 1+lag+3*leader.RecoverySpacing+128, max(1, uint64(traceEnvInt(t, "BFT_TRACE_R_ROUNDS", 1))), nil)
+	got := twoStagePlacement(t, false, 1)
+	require.GreaterOrEqual(t, got.stageTwo, uint64(254), "stage two waits for the next recovery run")
+	require.LessOrEqual(t, got.stageTwo, uint64(256), "stage two ends in the next recovery run")
+	require.Equal(t, []string{"live", "X"}, got.ownersAfterHead(2), "runs %v", got.runs)
+}
+
+// #886 gate 7: rank 0 commits the repeat, then stage two waits through
+// D's run for X's. BFT_TRACE_T=10 uses the production timer.
+func TestRollingRestartStageTwoTraversesADeadRun(t *testing.T) {
+	if os.Getenv("BFT_GATE7_LONG") == "" {
+		t.Skip("set BFT_GATE7_LONG=1 for the second traversal through a dead run")
+	}
+	t.Parallel()
+	q4Slot(t)
+	got := twoStagePlacement(t, true, max(1, uint64(traceEnvInt(t, "BFT_TRACE_R_ROUNDS", 1))))
 	require.GreaterOrEqual(t, got.stageTwo, uint64(2*leader.RecoverySpacing-8), "stage two waits through D's run for X's")
 	require.Equal(t, []string{"live", "D", "X"}, got.ownersAfterHead(3), "the runs: the first live one commits the repeat, then D's, then X's, runs %v", got.runs)
 }
