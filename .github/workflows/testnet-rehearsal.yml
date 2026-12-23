@@ -223,7 +223,12 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   rehearse-pos:
-    name: Rehearse PoS
+    name: ${{ matrix.profile == 'governed' && 'Rehearse governed PoS' || 'Rehearse PoS' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep manual dispatch on its original profiles. Only labelled PRs run the full governed clocks.
+        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pos","governed"]' || '["pos"]') }}
     needs: images
     if: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'rehearse') && (github.event.action != 'labeled' || github.event.label.name == 'rehearse'))) && inputs.stages == '' && inputs.join_stages == '' }}
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
@@ -240,7 +245,7 @@ jobs:
           python3 - <<'E' >> "$GITHUB_OUTPUT"
           import json
           p = json.load(open('deploy/testnet/pins.json'))
-          for k in ('bft', 'ureth', 'aggregator-go', 'contracts'):
+          for k in ('bft', 'ureth', 'aggregator-go', 'contracts', 'vr-contracts'):
               print(f"{k.replace('-', '_')}={p[k]}")
           E
       - uses: actions/setup-go@v5
@@ -250,7 +255,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ristik/unicity-pos-contracts
-          ref: ${{ steps.pins.outputs.contracts }}
+          ref: ${{ steps.pins.outputs[matrix.profile == 'governed' && 'vr_contracts' || 'contracts'] }}
           path: pinned-contracts
           submodules: recursive   # the PoS profile's genesis is built from a clean checkout at the pin (generate.py refuses any other)
       - uses: ./.github/actions/foundry   # Foundry v1.8.1 (digest-pinned archive): cast, offline signing of the rehearsal's transactions
@@ -268,8 +273,23 @@ jobs:
         run: |
           umask 077
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
-      - name: PoS profile, generation (the PoA generation is stopped first, the host ports are the same)
-        if: ${{ inputs.stages == '' && inputs.join_stages == '' }}
+      - name: Governed PoS genesis with the test election clocks
+        if: matrix.profile == 'governed'
+        run: |
+          sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/governed-captcha
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators 5 --chain-id 31337 \
+            --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
+            --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
+            --vr-pos --utb --governed-genesis --quality-profile 1 --quality-genesis-units 1,1,1,1,1 \
+            --pos-cadence-rounds 600 --pos-cadence-seconds 1200 --pos-contracts pinned-contracts \
+            --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
+      - name: Governed PoS, remove a silent voter and verify continued certification
+        if: matrix.profile == 'governed'
+        run: |
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+            --ubft pinned-bft/build/ubft --stages up,identity,first-tx,governed-removal
+      - name: PoS profile, generation
+        if: matrix.profile == 'pos'
         run: |
           for d in /srv/tn-rehearsal-2 /srv/tn-rehearsal-1-restored /srv/tn-rehearsal-1; do
             if sudo test -f "$d/compose.yaml"; then sudo docker compose -f "$d/compose.yaml" down; fi
@@ -280,7 +300,7 @@ jobs:
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/captcha-secret --no-utb \
             --pos --pos-contracts pinned-contracts
       - name: PoS profile, rehearse (first start, the 5a smoke, owner keys, the reward pool, the election, the handoff proposal)
-        if: ${{ inputs.stages == '' && inputs.join_stages == '' }}
+        if: matrix.profile == 'pos'
         env:
           POS_STAGES: ${{ inputs.pos_stages }}
         run: |
@@ -302,7 +322,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && inputs.stages == '' && inputs.join_stages == ''
         with:
-          name: testnet-rehearsal-pos-evidence
+          name: testnet-rehearsal-${{ matrix.profile }}-evidence
           path: ${{ runner.temp }}/evidence-pos
           if-no-files-found: ignore
 
@@ -390,7 +410,7 @@ jobs:
           path: ${{ runner.temp }}/evidence-join
           if-no-files-found: ignore
 
-  # The check the merge tooling reads: passes only when the build and every profile this run selected passed (all three on a PR).
+  # The check the merge tooling reads: passes only when the build and every profile this run selected passed (including both PoS matrix entries on a labelled PR).
   rehearse:
     needs: [images, rehearse-poa, rehearse-pos, rehearse-join]
     if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'rehearse') && (github.event.action != 'labeled' || github.event.label.name == 'rehearse'))) }}
