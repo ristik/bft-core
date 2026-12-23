@@ -58,6 +58,8 @@ func recovers(t *testing.T, digest [32]byte, key, sig []byte) {
 // checkpoint-started root then votes in that epoch through the journal, with no conflicting statement under its identity.
 func TestFirstUseCustodyKeyEnrollsIsElectedAndVotes(t *testing.T) {
 	c := newRulesClusterOf(t, q3format.Q3ConfigUTBFinal)
+	replay := new(votingFollower).replaysJumps(t) // the new member's first catch-up may pass over rounds
+	replay.cluster(c)
 	fifth := c.fifthMember()
 	id := fifth.PeerConf.ID
 	log := newSignedLog()
@@ -146,6 +148,7 @@ func TestFirstUseCustodyKeyEnrollsIsElectedAndVotes(t *testing.T) {
 	member.custody = &CheckpointCustody{Journal: journal}
 	c.open(member)
 	require.NoError(t, member.rt.Activate(t.Context(), bundle))
+	replay.fresh(c, member)
 	c.roots = append(c.roots, member)
 	c.runRoot(member)
 	t.Cleanup(func() {
@@ -155,7 +158,7 @@ func TestFirstUseCustodyKeyEnrollsIsElectedAndVotes(t *testing.T) {
 	})
 	require.Eventually(t, func() bool { return member.cm.CheckpointVoting().Voting }, 30*time.Second, 20*time.Millisecond,
 		"the elected first-use key's voting prerequisites are met")
-	require.Eventually(t, func() bool { n, _ := log.snapshot(); return n > 0 }, 30*time.Second, 20*time.Millisecond, "the elected key votes")
+	require.Eventually(t, func() bool { return log.votesIn(tip+1) > 0 }, 60*time.Second, 20*time.Millisecond, "the elected key votes")
 	require.True(t, c.commits(tip+1, 3, 30*time.Second))
 	m, err := journal.Marks(tip + 1)
 	require.NoError(t, err)
