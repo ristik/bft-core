@@ -182,7 +182,7 @@ func TestRetainedRequestWaitsForAKnownLeader(t *testing.T) {
 type unknownLeader struct{ constLeader }
 
 func (unknownLeader) GetLeaderForRound(uint64) (peer.ID, error) {
-	return "", drctypes.ErrHistoryUnavailable
+	return "", errBrokenLeader
 }
 
 func TestRetainedRequestDroppedWhenTheVerifierSaysStale(t *testing.T) {
@@ -296,7 +296,7 @@ type knownFrom struct {
 
 func (l knownFrom) GetLeaderForRound(round uint64) (peer.ID, error) {
 	if round < l.first {
-		return "", drctypes.ErrHistoryUnavailable
+		return "", errBrokenLeader
 	}
 	return l.leader, nil
 }
@@ -320,7 +320,7 @@ func TestRoundBeforeTheFirstKnownLeaderForwardsTheRetainedRequest(t *testing.T) 
 		f.nextRound()
 		require.Equal(t, n-1, f.cm.pacemaker.GetCurrentRound())
 		_, err := f.cm.leaderSelector.GetLeaderForRound(n - 1)
-		require.ErrorIs(t, err, drctypes.ErrHistoryUnavailable, "this round's own leader is unknown")
+		require.ErrorIs(t, err, errBrokenLeader, "this round's own leader is unknown")
 		require.Equal(t, 1, judged)
 		f.requireSends(t, 1)
 	})
@@ -341,30 +341,6 @@ func TestRoundBeforeTheFirstKnownLeaderForwardsTheRetainedRequest(t *testing.T) 
 	})
 }
 
-// An unknown next leader means no judging at all, however many rounds it lasts, and leaves the entry as it was. The first known one judges it,
-// and a transient verdict still sends it.
-func TestUnknownLeaderRoundsDoNotJudgeRetainedRequests(t *testing.T) {
-	f := newRetentionFixture(t)
-	f.cm.leaderSelector = unknownLeader{}
-	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
-	judged := 0
-	f.cm.SetViewResolver(countingResolver{&judged, errors.New("not resolvable now")})
-	for range 5 {
-		f.nextRound()
-	}
-	require.Zero(t, judged, "the unknown rounds judged nothing")
-	require.Contains(t, f.cm.retained, f.shard)
-	require.Zero(t, f.cm.retained[f.shard].sentAt, "the entry is untouched")
-	f.requireSends(t, 0)
-
-	f.cm.leaderSelector = constLeader{leader: f.other, nodes: f.cm.Validators()}
-	f.nextRound()
-	require.Equal(t, 1, judged, "the first known leader judges it")
-	require.Contains(t, f.cm.retained, f.shard, "a transient verdict keeps it")
-	f.requireSends(t, 1)
-}
-
-// Only the history's own answer defers the judging: any other selector failure leaves the round as it was.
 func TestAnotherLeaderErrorStillJudgesRetainedRequests(t *testing.T) {
 	f := newRetentionFixture(t)
 	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
@@ -378,8 +354,7 @@ func TestAnotherLeaderErrorStillJudgesRetainedRequests(t *testing.T) {
 	f.requireSends(t, 1)
 }
 
-// A copy that went stale in the unknown rounds stays until the first known leader, which refuses it before sending, and a valid one is sent then.
-func TestStaleCopyIsDroppedAtTheFirstKnownLeaderUnsent(t *testing.T) {
+func TestStaleCopyIsDroppedEvenWithALookupError(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.cm.leaderSelector = unknownLeader{}
 	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
@@ -387,7 +362,7 @@ func TestStaleCopyIsDroppedAtTheFirstKnownLeaderUnsent(t *testing.T) {
 	require.NoError(t, err)
 	f.cm.retained[f.shard].msg.IrChangeReq.Requests[0].InputRecord.Timestamp = si.LastCR.UC.UnicitySeal.Timestamp + 1
 	f.nextRound()
-	require.Contains(t, f.cm.retained, f.shard, "an unknown leader judges nothing")
+	require.NotContains(t, f.cm.retained, f.shard)
 
 	f.cm.leaderSelector = constLeader{leader: f.other, nodes: f.cm.Validators()}
 	f.nextRound()
@@ -537,13 +512,13 @@ func TestRetainedRequestOfAFrozenShardIsDroppedAndNotBufferedByTheNextLeader(t *
 		require.Equal(t, retainedRefused, verdict)
 		require.ErrorIs(t, err, storage.ErrHandoffFrozen)
 	})
-	t.Run("frozen during unknown rounds: kept unjudged, then dropped unbuffered at the first known leader", func(t *testing.T) {
+	t.Run("frozen during a lookup error: dropped unbuffered", func(t *testing.T) {
 		cm, _, key, _ := frozenRetentionFixture(t)
 		known := cm.leaderSelector
 		cm.leaderSelector = unknownLeader{}
 		freezeShardAtHighQC(t, cm, key)
 		cm.forwardRetained(context.Background())
-		require.Contains(t, cm.retained, key)
+		require.NotContains(t, cm.retained, key)
 		cm.leaderSelector = known
 		cm.forwardRetained(context.Background())
 		_, kept := cm.retained[key]

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -36,55 +35,6 @@ func TestRollingRestartOneCertifiedBlockAfterTheStop(t *testing.T) {
 	twoStageRun(t, c, "c", "b", lag+2, 8, nil)
 }
 
-// In epoch 2 the order changes each cycle. With these weights in canonical ID
-// order, either middle member can be absent while the other three have exactly
-// quorum (19). Swapping the middle members leaves the stale table unchanged.
-// After rank 0's recovery run, the stopped member D leads at offsets
-// 4, 6, 8, 9, 12, 13, 16 and 19 from its start. There is no live triple
-// to commit a fresh request before the covered rounds run out.
-func twoStagePlacement(t *testing.T, deadNext bool, hold uint64) twoStageResult {
-	t.Helper()
-	c := newEqualLiveOptions(t, twoStageT(t), q3fixture.Options{
-		Weights: []uint64{9, 9, 9, 1}, WeightsByNodeID: true,
-	}, "H", "a", "b", "c")
-	names := c.all()
-	slices.SortFunc(names, func(a, b string) int { return strings.Compare(c.id(a).String(), c.id(b).String()) })
-	x, d := names[1], names[2]
-	if deadNext {
-		x, d = d, x
-	}
-	// Stop inside the first period with a live pair near the end of
-	// the covered stretch, so the certified block carries a T2 repeat.
-	lag := 4*uint64(len(c.nodes)) + 4
-	return twoStageRun(t, c, x, d, 1+lag+47, hold, nil)
-}
-
-// #886 gate 7: rank 0 commits the repeat and X owns the next run.
-func TestRollingRestartStageTwoWaitsForTheNextRun(t *testing.T) {
-	if os.Getenv("BFT_GATE7_WARMED") == "" {
-		t.Skip("set BFT_GATE7_WARMED=1 for the second traversal to the next run")
-	}
-	t.Parallel()
-	q4Slot(t)
-	got := twoStagePlacement(t, false, 1)
-	require.GreaterOrEqual(t, got.stageTwo, uint64(254), "stage two waits for the next recovery run")
-	require.LessOrEqual(t, got.stageTwo, uint64(256), "stage two ends in the next recovery run")
-	require.Equal(t, []string{"live", "X"}, got.ownersAfterHead(2), "runs %v", got.runs)
-}
-
-// #886 gate 7: rank 0 commits the repeat, then stage two waits through
-// D's run for X's. BFT_TRACE_T=10 uses the production timer.
-func TestRollingRestartStageTwoTraversesADeadRun(t *testing.T) {
-	if os.Getenv("BFT_GATE7_LONG") == "" {
-		t.Skip("set BFT_GATE7_LONG=1 for the second traversal through a dead run")
-	}
-	t.Parallel()
-	q4Slot(t)
-	got := twoStagePlacement(t, true, max(1, uint64(traceEnvInt(t, "BFT_TRACE_R_ROUNDS", 1))))
-	require.GreaterOrEqual(t, got.stageTwo, uint64(2*leader.RecoverySpacing-8), "stage two waits through D's run for X's")
-	require.Equal(t, []string{"live", "D", "X"}, got.ownersAfterHead(3), "the runs: the first live one commits the repeat, then D's, then X's, runs %v", got.runs)
-}
-
 // twoStageT is T for the two-stage runs: BFT_TRACE_T seconds, 2 by default. Set TMPDIR to the disk being measured.
 func twoStageT(t *testing.T) time.Duration {
 	return time.Duration(traceEnvInt(t, "BFT_TRACE_T", 2)) * time.Second
@@ -96,23 +46,9 @@ func twoStageHold(t *testing.T) time.Duration {
 	return time.Duration(traceEnvInt(t, "BFT_TRACE_R_MS", 0)) * time.Millisecond
 }
 
-// twoStageResult is what twoStageRun saw: the two stages in rounds and every recovery run from the head, as round:owner (D, X or live).
-type twoStageResult struct {
-	stageOne, stageTwo uint64
-	runs               []string
-}
-
-// ownersAfterHead is the owners of the first k recovery runs.
-func (r twoStageResult) ownersAfterHead(k int) (out []string) {
-	for _, run := range r.runs[:min(k, len(r.runs))] {
-		out = append(out, run[strings.Index(run, ":")+1:])
-	}
-	return out
-}
-
 // twoStageRun warms the cluster with X down to warm rounds past the anchor, then runs the shape; hold is R in root rounds after the commit.
 // It logs every wall time against its own origin, by UTC time: X's return, the request held, the repeat's commit, the fresh request, the certificate.
-func twoStageRun(t *testing.T, c *q4bLive, x, d string, warm, hold uint64, transport *liveTransport) twoStageResult {
+func twoStageRun(t *testing.T, c *q4bLive, x, d string, warm, hold uint64, transport *liveTransport) {
 	t.Helper()
 	const noDeadRun, withDeadRun, joint = 281, 541, 822
 	n := uint64(len(c.nodes))
@@ -375,5 +311,4 @@ func twoStageRun(t *testing.T, c *q4bLive, x, d string, warm, hold uint64, trans
 	for _, name := range survivors {
 		require.False(t, m(name).recovery.InRecovery(), "%s entered state recovery with no missing certified state", name)
 	}
-	return twoStageResult{stageOne: stageOne, stageTwo: stageTwo, runs: runs}
 }

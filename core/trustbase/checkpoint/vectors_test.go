@@ -236,10 +236,10 @@ func buildVectors(t *testing.T) vectors {
 
 	// Freeze the current and amended validation matrices without enabling the amended tuple in production.
 	root := rootGenesisOf(t, f.trusted)
-	without, final, derived := q3format.Q3ConfigUTB(network, root), q3format.Q3ConfigUTBFinal(network, root), q3format.Q3ConfigDerived(network, root)
+	final, derived := q3format.Q3ConfigUTBFinal(network, root), q3format.Q3ConfigDerived(network, root)
 	checkpointed := checkpoint.Config(network, root)
 	legacy := q3format.Q3Config(network, root)
-	wrongRevision, wrongCodec := without, checkpointed
+	wrongRevision, wrongCodec := final, checkpointed
 	wrongRevision.QuorumProfile = checkpoint.QuorumProfile
 	wrongCodec.VoteCodec = votesig.EnvelopeUTB
 	consentOnly := checkpointed
@@ -248,7 +248,7 @@ func buildVectors(t *testing.T) vectors {
 		name             string
 		c                q3format.ProtocolConfig
 		current, amended bool
-	}{{"revision 2", legacy, true, true}, {"revision 3, codec 3", without, true, true},
+	}{{"revision 2", legacy, true, true},
 		{"revision 3, codec 4", final, true, true}, {"pre-amendment revision 4", derived, true, false},
 		{"amended revision 4", checkpointed, true, true}, {"amended selector on revision 3", wrongRevision, false, false},
 		{"amended revision 4 with codec 3", wrongCodec, false, false}, {"intermediate revision 4 (consent only)", consentOnly, false, false}} {
@@ -279,7 +279,6 @@ func buildVectors(t *testing.T) vectors {
 	markedEntry := build(t, nil, utb.FromProjection(marked))
 	markedID := entryID(t, markedEntry)
 	deployment("checkpoint", "checkpoint", "", f.trusted, f.genesis, genesisID[:], tuple(checkpointed))
-	deployment("intent-summary: the same genesis files, another tuple", "intent-summary", "", f.trusted, f.genesis, genesisID[:], tuple(without))
 	deployment("intent-summary with final endorsement", "intent-summary", "", f.trusted, f.genesis, genesisID[:], tuple(final))
 	deployment("pre-amendment revision 4", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(derived))
 	deployment("amended revision 4 with codec 3", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(wrongCodec))

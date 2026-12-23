@@ -43,10 +43,10 @@ func (c headerAt) Header(ctx context.Context, hash shardnode.Hash) (shardnode.Bl
 
 // realPin is a genuine epoch-1 pin of the EVM shard of a UTB generation (loadPinGeneration) and the activation after it. The epoch
 // still runs: no source has the activation that ends it.
-// utbTuple is the protocol tuple of a deployment of the committing-vote rule over the genesis tb, the one the pinned generation runs.
+// utbTuple is the protocol tuple of a deployment of the final-handoff rule over the genesis tb, the one the pinned generation runs.
 func utbTuple(t *testing.T, tb *types.RootTrustBaseV1) q3format.ProtocolConfig {
 	t.Helper()
-	cfg, err := q3format.ConfigOf(tb, q3format.Q3ConfigUTB)
+	cfg, err := q3format.ConfigOf(tb, q3format.Q3ConfigUTBFinal)
 	require.NoError(t, err)
 	return cfg
 }

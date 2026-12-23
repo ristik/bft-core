@@ -80,7 +80,7 @@ func TestUTBSuccessorDerivesTheSameEntryFromV2AndQ3Bodies(t *testing.T) {
 	v2 := trust.TrustBaseBodyV2{Version: trust.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: ws, RootThreshold: 3, StateSummary: state, ChangeRecordHash: change, PredecessorHash: pred}
 	var g [32]byte
 	g[0] = 1
-	v3 := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: 50, Members: ws, RootThreshold: 3, StateSummary: state, ChangeRecordHash: change, PredecessorHash: pred, Config: q3format.Q3ConfigUTB(5, g)}
+	v3 := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: 50, Members: ws, RootThreshold: 3, StateSummary: state, ChangeRecordHash: change, PredecessorHash: pred, Config: q3format.Q3ConfigUTBFinal(5, g)}
 
 	genesis, err := utb.BuildUnsigned(nil, utb.FromWeightSet(5, 1, 1, ws, 3, state, change))
 	require.NoError(t, err)

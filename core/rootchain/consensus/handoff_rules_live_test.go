@@ -1004,7 +1004,7 @@ func TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain(t *testing.T) {
 		name  string
 		tuple func(uint64, [32]byte) q3format.ProtocolConfig
 	}{
-		{"revision 2", q3format.Q3Config}, {"revision 3, vote codec 3", q3format.Q3ConfigUTB}, {"revision 3, vote codec 4", q3format.Q3ConfigUTBFinal},
+		{"revision 2", q3format.Q3Config}, {"revision 3, vote codec 4", q3format.Q3ConfigUTBFinal},
 		{"revision 4", q3format.Q3ConfigDerived},
 	}
 	for _, pin := range tuples {

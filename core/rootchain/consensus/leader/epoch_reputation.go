@@ -37,7 +37,7 @@ type LeaderHead struct {
 
 // EpochReputation owns the full epoch table. Live consensus uses LeaderForParent
 // with its exact branch. The head callback supplies a view for round-only
-// callers and the frozen committing-vote selector.
+// callers only.
 type EpochReputation struct {
 	genesis   []byte
 	epoch     uint64
@@ -125,66 +125,7 @@ func (e *EpochReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
 	return e.LeaderForParent(h.State, round)
 }
 
-// CommittingVoteReputation preserves the order of the signed revision 3, codec 3
-// profile. Only this profile still selects a table from one certificate.
-type CommittingVoteReputation struct{ *EpochReputation }
-
-func (e CommittingVoteReputation) GetLeaderForRound(round uint64) (peer.ID, error) {
-	if round < e.start {
-		return "", fmt.Errorf("%w: round %d, start %d", ErrBeforeStart, round, e.start)
-	}
-	if round-e.start < e.lag { // A <= r < A+B; timed-out rounds count toward B
-		return e.bootstrap.GetLeaderForRound(round)
-	}
-	if member, ok := e.recoveryMember(round); ok {
-		return member, nil
-	}
-	head, err := e.head()
-	if err != nil {
-		return "", err
-	}
-	cutoff := round - e.lag
-	// A ring of another epoch is not history (the installed anchor keeps the outgoing root, ring and terminal control state): every cutoff
-	// here is at or above A, above that head, and unavailable until this epoch's first child commits.
-	if head.State == nil || head.State.Epoch != e.epoch || !bytes.Equal(head.State.Genesis, e.genesis) {
-		return "", fmt.Errorf("%w: cutoff %d, committed head %d holds no history of epoch %d", rctypes.ErrHistoryUnavailable, cutoff, head.Round, e.epoch)
-	}
-	if head.State.Members != uint64(len(e.nodes)) || head.State.Start != e.start {
-		return "", fmt.Errorf("%w: ring of %d members from round %d, committee of %d from round %d", ErrInvalidSample, head.State.Members, head.State.Start, len(e.nodes), e.start)
-	}
-	voters, err := head.State.Select(cutoff, head.Round, head.Sealed)
-	if err != nil {
-		return "", err
-	}
-	table, err := e.table(voters)
-	if err != nil {
-		return "", err
-	}
-	return table.GetLeaderForRound(round)
-}
-
-// table is the weighted table of an active set: the voters with their original weights from zero priorities at A, whatever other sets the
-// rounds before used. Nil voters is the full committee.
-func (e CommittingVoteReputation) table(voters []byte) (*Weighted, error) {
-	if voters == nil {
-		return e.bootstrap, nil
-	}
-	var active []*types.NodeInfo
-	var weight uint64
-	for i, n := range e.nodes {
-		if voters[i/8]&(1<<(i%8)) != 0 {
-			active = append(active, n)
-			weight += n.Stake
-		}
-	}
-	if weight < e.quorum {
-		return nil, fmt.Errorf("%w: weight %d of quorum %d", ErrInvalidSample, weight, e.quorum)
-	}
-	return NewWeighted(e.start, active)
-}
-
-// Update does nothing: the schedule has no per-round election, and a missing cutoff belongs to GetLeaderForRound. It must not return
-// ErrHistoryUnavailable, which the recovery path would latch as corruption.
+// Update does nothing. Leader selection reads the supplied parent.
 func (e *EpochReputation) Update(*rctypes.QuorumCert, uint64, BlockLoader) error { return nil }
 
 // UpdateWithTrustBase does nothing: a verified installation builds the next epoch's selector.

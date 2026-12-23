@@ -8,7 +8,7 @@ import "fmt"
 //
 // On a pin of protocol revision 4 the body must carry exactly the pin, and legacy is false.
 //
-// On an older pin it is the domain of the older binaries' decoder: a body of revision 2 or 3, with either vote codec of revision 3, is admitted
+// On an older pin it is the domain of the older binaries' decoder: a body of revision 2 or 3, is admitted
 // as before, whatever its tuple is next to the pin's (the installation alone requires the pinned tuple, as it always did), and legacy is true: its
 // receipts are verified as the older binaries verify them, over the full member set in the context of the body its members signed. A body of
 // revision 4, which the older decoder refuses, is refused. The zero pin (a runtime without a verified history, whose Freeze the older binaries

@@ -16,13 +16,11 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
-	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
-// withoutHistory is a node's own selector, which from a round on answers HistoryUnavailable, as a node does whose committed state does not
-// cover the cutoffs the others' states cover. It stands in for that state: the manager is what these tests judge, not how a node falls behind.
-// Lifted (from = 0), it answers as the real selector again.
+// withoutHistory injects a local lookup failure from a chosen round.
+// Setting from to zero restores the real selector.
 type withoutHistory struct {
 	Leader
 	from atomic.Uint64
@@ -30,7 +28,7 @@ type withoutHistory struct {
 
 func (w *withoutHistory) GetLeaderForRound(round uint64) (peer.ID, error) {
 	if from := w.from.Load(); from != 0 && round >= from {
-		return "", drctypes.ErrHistoryUnavailable
+		return "", errBrokenLeader
 	}
 	return w.Leader.GetLeaderForRound(round)
 }
@@ -205,7 +203,7 @@ func testMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	gap.from.Store(c.state(minority).Round)
 	checked := liveRoundsCertify(t, c, watch, minority, from+window)
 	_, err := c.nodes[c.idx(minority)].r.manager.leaderSelector.GetLeaderForRound(c.state(minority).Round)
-	require.ErrorIs(t, err, drctypes.ErrHistoryUnavailable, "premise: the minority has no leader for its round")
+	require.ErrorIs(t, err, errBrokenLeader, "premise: the minority has no leader for its round")
 	require.Positive(t, tally.count(c.id(minority)), "B1: the minority times its round out")
 	t.Logf("phase 1: %d rounds, %d with a live leader and collector all certified, %d commits at %s; the minority timed out %d rounds", c.state(watch).Round-from, checked,
 		len(c.commitsSince(c.idx(watch), mark)), watch, tally.count(c.id(minority)))

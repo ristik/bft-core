@@ -37,7 +37,7 @@ const (
 
 func loadPinGeneration(t *testing.T) *pinGeneration {
 	t.Helper()
-	f := q3fixture.New(t, q3fixture.Options{UTB: true, Assignment: true, CertifiedBlock: true, SignedBy: 4, ExtraShards: []q3fixture.ExtraShard{{Partition: pinOtherPartition, Validators: 1}}})
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true, Assignment: true, CertifiedBlock: true, SignedBy: 4, ExtraShards: []q3fixture.ExtraShard{{Partition: pinOtherPartition, Validators: 1}}})
 	tb := f.Old
 	raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
 	require.NoError(t, err)
@@ -62,7 +62,7 @@ func loadPinGeneration(t *testing.T) *pinGeneration {
 // history is the one a node of the EVM shard starts from its own pins.
 func (g *pinGeneration) history(t *testing.T) *PinHistory {
 	t.Helper()
-	protocol, err := q3format.ConfigOf(g.genesis, q3format.Q3ConfigUTB)
+	protocol, err := q3format.ConfigOf(g.genesis, q3format.Q3ConfigUTBFinal)
 	require.NoError(t, err)
 	h, err := NewPinHistory(g.genesis, protocol, PinShard{Network: g.shardNetwork, Partition: pinEVMPartition, ConfHash: g.conf}, PinLimits{})
 	require.NoError(t, err)

@@ -19,7 +19,7 @@ import (
 func TestRootOrderConcurrentColdLookups(t *testing.T) {
 	nodes := erNodes(t, 1, 1, 1, 1, 1)
 	e, err := NewEpochReputation(erGenesis, 0, 100, 4, nodes, func() (LeaderHead, error) {
-		return LeaderHead{}, rctypes.ErrHistoryUnavailable
+		panic("bootstrap should not read history")
 	})
 	require.NoError(t, err)
 	ids := sortedIDs(t, nodes)

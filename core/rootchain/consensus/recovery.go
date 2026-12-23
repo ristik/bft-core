@@ -14,10 +14,14 @@ import (
 
 const recoveryRequestInterval = 800 * time.Millisecond
 const recoveryBatchSize = 2
+const lockRecoveryPause = 5 * time.Second
 
 type recoveryTarget struct {
 	qc      *drctypes.QuorumCert
 	trigger any
+	// lock marks a recovery this root starts by itself, towards the certificate of its own lock (lock_recovery.go). Perhaps no other root
+	// can answer it, so it ends once all are asked, and yields to any recovery the network's messages ask for.
+	lock bool
 }
 
 type recoveryState struct {
@@ -26,6 +30,11 @@ type recoveryState struct {
 	timer  *time.Timer
 	peers  []peer.ID
 	next   int
+	asked  int // requests sent
+
+	// A recovery towards this root's own lock that asked everybody in vain is tried again after a pause that doubles up to 16 times the first.
+	lockPasses int
+	lockAgain  time.Time
 }
 
 func (rs *recoveryState) InRecovery() bool {
@@ -47,11 +56,22 @@ func (rs *recoveryState) Clear() any {
 	defer rs.m.Unlock()
 
 	trigger := rs.target.trigger
+	rs.clear()
+	return trigger
+}
+
+func (rs *recoveryState) clear() {
 	if rs.timer != nil {
 		rs.timer.Stop()
 	}
-	rs.target, rs.timer, rs.peers, rs.next = recoveryTarget{}, nil, nil, 0
-	return trigger
+	rs.target, rs.timer, rs.peers, rs.next, rs.asked = recoveryTarget{}, nil, nil, 0, 0
+}
+
+// lockPass is the number of complete vain passes towards the root's own lock, and whether the next one may start.
+func (rs *recoveryState) lockPass() (passes int, due bool) {
+	rs.m.Lock()
+	defer rs.m.Unlock()
+	return rs.lockPasses, rs.target.qc == nil && !time.Now().Before(rs.lockAgain)
 }
 
 // setTarget takes a QC already authenticated by the consensus worker. It reports entry into recovery.
@@ -60,7 +80,7 @@ func (rs *recoveryState) setTarget(target recoveryTarget) bool {
 	defer rs.m.Unlock()
 
 	entering := rs.target.qc == nil
-	if entering || target.qc.GetRound() > rs.target.qc.GetRound() {
+	if entering || rs.target.lock || target.qc.GetRound() > rs.target.qc.GetRound() {
 		rs.target = target
 	}
 	return entering
@@ -106,6 +126,10 @@ func (rs *recoveryState) startRequests(committee []peer.ID, self peer.ID) []peer
 	}
 	slices.Sort(eligible)
 	eligible = slices.Compact(eligible)
+	if n := len(eligible); rs.target.lock && n > 0 { // another pass starts with other roots
+		k := rs.lockPasses * recoveryBatchSize % n
+		eligible = slices.Concat(eligible[k:], eligible[:k])
+	}
 	first := make([]peer.ID, 0, recoveryBatchSize)
 	for _, id := range eligible {
 		if _, ok := rs.target.qc.Signatures[id.String()]; ok {
@@ -115,9 +139,9 @@ func (rs *recoveryState) startRequests(committee []peer.ID, self peer.ID) []peer
 			}
 		}
 	}
-	rs.peers = eligible
-	rs.peers = slices.DeleteFunc(rs.peers, func(id peer.ID) bool { return slices.Contains(first, id) })
+	rs.peers = slices.DeleteFunc(eligible, func(id peer.ID) bool { return slices.Contains(first, id) })
 	rs.peers = append(rs.peers, first...)
+	rs.asked = len(first)
 	rs.timer = time.NewTimer(recoveryRequestInterval)
 	return first
 }
@@ -140,13 +164,23 @@ func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
 	if rs.timer == nil || rs.timer.C != tick {
 		return nil
 	}
+	if rs.target.lock && rs.asked >= len(rs.peers) {
+		rs.clear() // a refused timeout after the pause starts it again
+		rs.lockAgain = time.Now().Add(lockRecoveryPause << min(rs.lockPasses, 4))
+		rs.lockPasses++
+		return nil
+	}
 	rs.timer.Reset(recoveryRequestInterval)
 	size := min(recoveryBatchSize, len(rs.peers))
+	if rs.target.lock {
+		size = min(size, len(rs.peers)-rs.asked)
+	}
 	batch := make([]peer.ID, 0, size)
 	for range size {
 		batch = append(batch, rs.peers[rs.next])
 		rs.next = (rs.next + 1) % len(rs.peers)
 	}
+	rs.asked += size
 	return batch
 }
 
