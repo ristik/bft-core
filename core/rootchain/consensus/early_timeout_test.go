@@ -29,6 +29,12 @@ func TestEarlyTimeoutOnEntry(t *testing.T) {
 	cm := r.manager
 	require.Equal(t, round, cm.pacemaker.GetCurrentRound())
 	require.Equal(t, a.Slot+1, cm.activity.since)
+	// The omitted member still proposed to us. Its verified proposal
+	// vetoes an early timeout even though every QC omitted its votes.
+	require.Greater(t, cm.activity.signed[missing.String()], cm.activity.since)
+	require.False(t, cm.silentLeader(round))
+	// Model an observer that also missed those proposals.
+	delete(cm.activity.signed, missing.String())
 	require.True(t, cm.silentLeader(round))
 	late := c.voteOf(c.byID(missing))
 	require.Equal(t, round-1, late.VoteInfo.RoundNumber)
