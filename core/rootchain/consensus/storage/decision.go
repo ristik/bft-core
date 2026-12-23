@@ -191,6 +191,12 @@ func (db BoltDB) recordDecisionWithRounds(kind DecisionKind, epoch, round uint64
 	default:
 		return nil, fmt.Errorf("unknown decision kind %d", kind)
 	}
+	keepBlocks := func(*bbolt.Tx) error { return nil }
+	if kind == DecisionVote {
+		if keepBlocks, err = db.voteBlocksWriter(round); err != nil {
+			return nil, err
+		}
+	}
 	err = db.updateSigning(func(tx *bbolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists(bucketDecisions)
 		if err != nil {
@@ -232,6 +238,9 @@ func (db BoltDB) recordDecisionWithRounds(kind DecisionKind, epoch, round uint64
 			if err := b.Put(key, decisionValue(statement, message)); err != nil {
 				return err
 			}
+		}
+		if err := keepBlocks(tx); err != nil {
+			return err
 		}
 		if err := writeUint64(safety, keyHighestQc, max(qcRound, hQC)); err != nil {
 			return err

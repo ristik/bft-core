@@ -308,6 +308,8 @@ type BoltDB struct {
 	historyReclaimed func(*bbolt.Tx)
 	// lastTC remembers the round of the stored TC for the bytes it was decoded from (LastTCRound); copies of the store share it
 	lastTC *lastTCMemo
+	// voteBlocks are the blocks the next recorded vote keeps; copies of the store share them
+	voteBlocks *stagedVoteBlocks
 }
 
 // lastTCMemo is the round of the TC whose stored encoding is raw. It is a cache of a pure function of raw, so it can never be stale: a
@@ -361,7 +363,7 @@ func newBoltStorage(file string, retainedSigningID []byte, opts ...BoltOption) (
 		}
 	}
 
-	db.lastTC = &lastTCMemo{}
+	db.lastTC, db.voteBlocks = &lastTCMemo{}, &stagedVoteBlocks{}
 	db.db, err = bbolt.Open(file, 0600, options)
 	if err != nil {
 		return db, fmt.Errorf("open database: %w", err)
@@ -914,7 +916,14 @@ func (db BoltDB) GetHighestQcRound() (uint64, error) {
 }
 
 func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
+	keepBlocks, err := db.voteBlocksWriter(votedRound)
+	if err != nil {
+		return err
+	}
 	return db.updateSigning(func(tx *bbolt.Tx) error {
+		if err := keepBlocks(tx); err != nil {
+			return err
+		}
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -981,6 +990,11 @@ func installEpochAnchorSafetyTx(tx *bbolt.Tx, a *rctypes.EpochAnchor) error {
 	}
 	if err := tx.Bucket(bucketVotes).Delete(keyVote); err != nil {
 		return err
+	}
+	if tx.Bucket(bucketVoteBlocks) != nil {
+		if err := tx.DeleteBucket(bucketVoteBlocks); err != nil {
+			return err
+		}
 	}
 	if certs := tx.Bucket(bucketCertificates); certs != nil {
 		return certs.Delete(keyTimeoutCert)

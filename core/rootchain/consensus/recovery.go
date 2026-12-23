@@ -18,6 +18,9 @@ const recoveryBatchSize = 2
 type recoveryTarget struct {
 	qc      *drctypes.QuorumCert
 	trigger any
+	// lock marks a recovery this root starts by itself, towards the certificate of its own lock (lock_recovery.go). Perhaps no other root
+	// can answer it, so it ends once all are asked, and yields to any recovery the network's messages ask for.
+	lock bool
 }
 
 type recoveryState struct {
@@ -26,6 +29,7 @@ type recoveryState struct {
 	timer  *time.Timer
 	peers  []peer.ID
 	next   int
+	asked  int // requests sent
 }
 
 func (rs *recoveryState) InRecovery() bool {
@@ -47,11 +51,15 @@ func (rs *recoveryState) Clear() any {
 	defer rs.m.Unlock()
 
 	trigger := rs.target.trigger
+	rs.clear()
+	return trigger
+}
+
+func (rs *recoveryState) clear() {
 	if rs.timer != nil {
 		rs.timer.Stop()
 	}
-	rs.target, rs.timer, rs.peers, rs.next = recoveryTarget{}, nil, nil, 0
-	return trigger
+	rs.target, rs.timer, rs.peers, rs.next, rs.asked = recoveryTarget{}, nil, nil, 0, 0
 }
 
 // setTarget takes a QC already authenticated by the consensus worker. It reports entry into recovery.
@@ -60,7 +68,7 @@ func (rs *recoveryState) setTarget(target recoveryTarget) bool {
 	defer rs.m.Unlock()
 
 	entering := rs.target.qc == nil
-	if entering || target.qc.GetRound() > rs.target.qc.GetRound() {
+	if entering || rs.target.lock || target.qc.GetRound() > rs.target.qc.GetRound() {
 		rs.target = target
 	}
 	return entering
@@ -118,6 +126,7 @@ func (rs *recoveryState) startRequests(committee []peer.ID, self peer.ID) []peer
 	rs.peers = eligible
 	rs.peers = slices.DeleteFunc(rs.peers, func(id peer.ID) bool { return slices.Contains(first, id) })
 	rs.peers = append(rs.peers, first...)
+	rs.asked = len(first)
 	rs.timer = time.NewTimer(recoveryRequestInterval)
 	return first
 }
@@ -140,6 +149,10 @@ func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
 	if rs.timer == nil || rs.timer.C != tick {
 		return nil
 	}
+	if rs.target.lock && rs.asked >= len(rs.peers) {
+		rs.clear() // the next refused timeout starts it again
+		return nil
+	}
 	rs.timer.Reset(recoveryRequestInterval)
 	size := min(recoveryBatchSize, len(rs.peers))
 	batch := make([]peer.ID, 0, size)
@@ -147,6 +160,7 @@ func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
 		batch = append(batch, rs.peers[rs.next])
 		rs.next = (rs.next + 1) % len(rs.peers)
 	}
+	rs.asked += size
 	return batch
 }
 
