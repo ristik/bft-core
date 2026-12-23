@@ -64,6 +64,18 @@ func (r *released) voted() int {
 	return len(r.votes)
 }
 
+// ledIn reports whether the root proposed in one of the rounds from start up to, not including, end.
+func (r *released) ledIn(start, end uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for round := range r.proposals {
+		if start <= round && round < end {
+			return true
+		}
+	}
+	return false
+}
+
 // record adds a recorder of id's messages to the cluster's filter.
 func (c *rulesCluster) record(id peer.ID) *released {
 	r := newReleased()
@@ -115,6 +127,8 @@ func newSilencedRig(t *testing.T) *silencedRig {
 	require.NoError(t, x.startContext(r.ctx))
 	t.Cleanup(x.pacemaker.Stop)
 	x.leaderSelector = alwaysLeader{x.id}
+	// The observer derives an incomplete report again whenever it has acknowledged a round, and the certificates handled here commit rounds.
+	v.stopObserver()
 	awaitIdle(t, x.duties)
 	x.duties.wait, x.duties.recheck = time.Millisecond, time.Hour
 	x.duties.derive = func() (dutyResult, bool) {
@@ -153,6 +167,14 @@ func (r *silencedRig) derived(err error) {
 		defer r.x.duties.mu.Unlock()
 		return !r.x.duties.running && len(r.x.duties.ready) == 1
 	}, 5*time.Second, time.Millisecond, "the finished derivation signals the loop")
+}
+
+// signal leaves the loop a duty signal as a derivation does: one that is still pending is enough.
+func (r *silencedRig) signal() {
+	select {
+	case r.x.duties.ready <- struct{}{}:
+	default:
+	}
 }
 
 // loopTurn is the loop's handling of the duty signal, if there is one.
@@ -226,7 +248,7 @@ func TestCheckpointRootTakesUpItsRoundWhenDutiesComplete(t *testing.T) {
 	r.loopTurn()
 	require.Equal(t, [3]int{1, 0, 0}, r.out.counts(round), "the proposal goes out in the same round")
 	for range 3 { // further triggers in the round propose nothing more
-		x.duties.ready <- struct{}{}
+		r.signal()
 		r.loopTurn()
 		x.processNewRoundEvent(r.ctx)
 	}
@@ -241,7 +263,7 @@ func TestCheckpointRootTakesUpItsRoundWhenDutiesComplete(t *testing.T) {
 	r.loopTurn()
 	require.Equal(t, [3]int{1, 1, 0}, r.out.counts(round))
 	for range 3 {
-		x.duties.ready <- struct{}{}
+		r.signal()
 		r.loopTurn()
 	}
 	require.Equal(t, [3]int{1, 1, 0}, r.out.counts(round), "one vote")
@@ -290,7 +312,7 @@ func TestCheckpointRootTakesUpItsRoundWhenDutiesComplete(t *testing.T) {
 	r.derived(nil)
 	r.loopTurn()
 	require.Equal(t, [3]int{0, 0, 1}, r.out.counts(round))
-	x.duties.ready <- struct{}{}
+	r.signal()
 	r.loopTurn()
 	require.Equal(t, [3]int{0, 0, 1}, r.out.counts(round))
 
@@ -321,7 +343,7 @@ func TestCheckpointRootTakesUpItsRoundWhenDutiesComplete(t *testing.T) {
 func TestCheckpointRootKeepsPaceWhenDutiesArriveAfterTheWait(t *testing.T) {
 	const late = dutyWait + 150*time.Millisecond
 	var slow atomic.Bool
-	rc := startReturningCustody(t, custodyHooks{fresh: func(_ *rulesCluster, fresh *rulesRoot) {
+	rc := startReturningCustody(t, new(votingFollower).replaysJumps(t), custodyHooks{fresh: func(_ *rulesCluster, fresh *rulesRoot) {
 		derive := fresh.cm.duties.derive
 		fresh.cm.duties.derive = func() (dutyResult, bool) {
 			if slow.Load() {
@@ -338,7 +360,7 @@ func TestCheckpointRootKeepsPaceWhenDutiesArriveAfterTheWait(t *testing.T) {
 	})
 	require.NoError(t, rc.journal.SetGate(true, rc.generation))
 	out := c.record(rc.id) // of the returning root only: the host it replaced is stopped
-	require.Eventually(t, func() bool { return out.voted() > 3 }, 20*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return out.voted() > 3 }, replayWait, 20*time.Millisecond)
 
 	base, mute := c.net.getFilter(), c.roots[2].node.PeerConf.ID
 	c.net.setFilter(func(from, to peer.ID, msg any) bool {
@@ -374,8 +396,14 @@ func TestCheckpointRootKeepsPaceWhenDutiesArriveAfterTheWait(t *testing.T) {
 			}
 		}()
 	}
-	const rounds = 16
-	require.Eventually(t, func() bool { return cm.CurrentRound() > start+rounds }, 60*time.Second, 20*time.Millisecond)
+	// Past an epoch's first rounds the leader is one of the voters certified some 20 rounds before. The root's vote is in every certificate only
+	// from here on, so its turn may take longer than the rounds this test needs at least.
+	const least = 16
+	require.Eventually(t, func() bool {
+		round := cm.CurrentRound()
+		return round > start+least && out.ledIn(start, round-1)
+	}, replayWait, 20*time.Millisecond)
+	rounds := cm.CurrentRound() - 1 - start
 	cancel()
 	wg.Wait()
 
@@ -391,7 +419,7 @@ func TestCheckpointRootKeepsPaceWhenDutiesArriveAfterTheWait(t *testing.T) {
 		proposed, voted = proposed+n[0], voted+n[1]
 	}
 	require.NotZero(t, proposed, "the root led some of the rounds")
-	require.Equal(t, rounds, voted, "a certificate of every round needs the root's vote")
+	require.EqualValues(t, rounds, voted, "a certificate of every round needs the root's vote")
 	_, conflicts := rc.log.snapshot()
 	require.Empty(t, conflicts)
 }

@@ -217,7 +217,7 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	uc.UnicitySeal.Signatures = commitQC.Signatures
 	checkpoint := &abdrc.CommittedBlock{Block: block, Qc: qc, CommitQc: commitQC, Control: state.Control,
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat,
-			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, UC: uc, TR: &shard.TR, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash, Reference: &shard.Reference}}}
+			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, UC: uc, TR: &shard.TR, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash, Reference: &shard.Reference, AssignmentStart: shard.AssignmentStart}}}
 	return checkpoint, &shard
 }
 

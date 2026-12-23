@@ -89,7 +89,11 @@ func run() error {
 		words[k.Hex()] = v.Hex()
 	}
 	hash, _ := p.Hash()
-	manifest := map[string]any{"active": false, "contractsSource": b1registry.Source, "codeHash": p.RuntimeHash, "compilerHash": p.CompilerHash, "profileHash": hash, "genesisCommitment": g.GenesisCommitment().Hex(), "executionGenesisHash": g.EVMGenesisHash().Hex(), "executionGenesisStateRoot": g.StateRoot().Hex(), "originIdentity": origin.Identity().Hex(), "storageWords": words}
+	source, err := b1registry.SourceFor(p.RuntimeHash)
+	if err != nil {
+		return err
+	}
+	manifest := map[string]any{"active": false, "contractsSource": source, "codeHash": p.RuntimeHash, "compilerHash": p.CompilerHash, "profileHash": hash, "genesisCommitment": g.GenesisCommitment().Hex(), "executionGenesisHash": g.EVMGenesisHash().Hex(), "executionGenesisStateRoot": g.StateRoot().Hex(), "originIdentity": origin.Identity().Hex(), "storageWords": words}
 	fullJSON, err := json.MarshalIndent(full, "", "  ")
 	if err != nil {
 		return err
@@ -123,7 +127,7 @@ func verifyFile(g *registrygenesis.Genesis, full *types.PartitionDescriptionReco
 	if _, err := registrygenesis.B1Origin(full, p, h, deployed, nil, registrygenesis.DefaultGenesisJSONLimits()); err != nil {
 		return fmt.Errorf("b1genesis verify: the deployed genesis does not validate against the root genesis and the profile: %w", err)
 	}
-	code, _ := b1registry.Runtime()
+	code, _ := b1registry.RuntimeFor(p.RuntimeHash)
 	fmt.Printf("b1genesis verify: the deployed registry account matches the regeneration (code %d bytes keccak %s, %d storage words, none extra or missing); the whole genesis validates as the B1 origin\n",
 		len(code), crypto.Keccak256Hash(code).Hex(), words)
 	return nil

@@ -26,11 +26,15 @@ import (
 
 const governedGenesisWeight = 2
 
-func (f *Fixture) governedIdentities(t *testing.T) {
+// governedIdentities gives the committees their staking identities: a member keeps the one it has, a newcomer takes a number no earlier
+// handoff (epoch: the previous body's, 0 for the genesis) used.
+func (f *Fixture) governedIdentities(t *testing.T, epoch uint64) {
 	t.Helper()
 	for i := range f.Incumbent {
 		id := &f.Incumbent[i]
-		id.StakingID = binary.BigEndian.AppendUint64(make([]byte, 24), uint64(i+1))
+		if epoch == 0 {
+			id.StakingID = binary.BigEndian.AppendUint64(make([]byte, 24), uint64(i+1))
+		}
 		id.Principal = new(big.Int).SetUint64(id.RawWeight)
 	}
 	for i := range f.Identities {
@@ -39,11 +43,15 @@ func (f *Fixture) governedIdentities(t *testing.T) {
 		if j >= 0 {
 			id.StakingID = bytes.Clone(f.Incumbent[j].StakingID)
 		} else {
-			id.StakingID = binary.BigEndian.AppendUint64(make([]byte, 24), uint64(len(f.Incumbent)+i+1))
+			id.StakingID = binary.BigEndian.AppendUint64(make([]byte, 24), 100*epoch+uint64(len(f.Incumbent)+i+1))
 		}
 		id.Principal = new(big.Int).SetUint64(id.RawWeight)
 	}
 	slices.SortFunc(f.Identities, func(a, b assignment.Identity) int { return bytes.Compare(a.StakingID, b.StakingID) })
+}
+
+func (f *Fixture) governedGenesis(t *testing.T) {
+	t.Helper()
 	pin, err := assignment.EncodeQualityGenesisPrincipals(f.ShardConf.Epoch, f.Incumbent)
 	require.NoError(t, err)
 	f.ShardConf.PartitionParams[assignment.QualityGenesisPrincipalsParam] = pin
@@ -63,14 +71,14 @@ func governedSeats(ids []assignment.Identity) []assignment.QualitySeat {
 	return seats
 }
 
-func (f *Fixture) governedResult(t *testing.T, c *assignment.Candidate) {
+func (f *Fixture) governedResult(t *testing.T, c *assignment.Candidate, departed continuity.Departure) {
 	t.Helper()
 	interval := assignment.QualityInterval{Rounds: 30, UcSeconds: 60}
 	policy := assignment.QualityPolicy{
 		PolicyId: 1, ModuleTag: vrword.Keccak([]byte("unicity.vr.pos-p85.v1")), EconomicDigest: vrword.Keccak([]byte("economics")),
 		Profile: 1, Turns: 8, CollectorMin: 4, TurnMin: 4, HorizonFactor: 2, GapFactor: 4, GapOffset: 4,
 		Regular: interval, EmergencyMin: interval, MinSeats: 4, MaxSeats: 7, MaxOffers: 20, MaxLots: 1,
-		BondUnit: big.NewInt(1), MinBond: big.NewInt(1), MaxVotes: 65536,
+		BondUnit: big.NewInt(1), MinBond: big.NewInt(1), MaxVotingStake: big.NewInt(2), MaxVotes: 65536,
 		ShareCap: assignment.QualityRate{Num: 1, Den: 4}, PoorRate: assignment.QualityRate{Num: 1, Den: 2},
 		HealthyRate: assignment.QualityRate{Num: 7, Den: 8}, Turnover: assignment.QualityRate{Num: 1, Den: 4},
 		OtherPoorMax: 1, RoutineDistance: assignment.QualityRate{Num: 1, Den: 2}, RepairDistance: assignment.QualityRate{Num: 2, Den: 3},
@@ -95,6 +103,9 @@ func (f *Fixture) governedResult(t *testing.T, c *assignment.Candidate) {
 			result.Classes.Poor |= bit
 			result.Classes.PoorEvm |= bit
 			result.Departures[i] = uint8(continuity.PoorService)
+			if departed != 0 {
+				result.Departures[i] = uint8(departed)
+			}
 		}
 	}
 	if result.Classes.Poor == 0 {
@@ -173,10 +184,11 @@ func (f *Fixture) SuccessorQualityCertificate(t *testing.T) (*certification.Cert
 	entry := f.History.Tip()
 	pdr, err := epochtrust.Activate(f.Successor, entry.Start())
 	require.NoError(t, err)
-	current, err := storage.NewShardInfo(pdr, crypto.SHA256)
+	current, err := storage.NewShardInfo(pdr, crypto.SHA256, f.Identities)
 	require.NoError(t, err)
 	old := f.Snapshot.ShardInfo[0]
 	current.IR, current.RootHash, current.TR.Round = old.IR, old.RootHash, old.IRTR.Round+1
+	current.AssignmentStart = current.TR.Round
 	current.PrevEpochFees, err = types.Cbor.Marshal(old.Fees)
 	require.NoError(t, err)
 	fees, err := types.Cbor.Marshal(current.Fees)

@@ -111,7 +111,7 @@ func (a *Authority) ReloadStandingAuthorizations(expect vrregistration.StandingD
 // SignStanding signs vrregistration.StandingDigest as low-s r||s||v with v 27/28, after it checked: a standing pin is configured; the
 // action is enroll, replace or resume; the registration is well formed with both keys on the curve; its EVM node and key are exactly this
 // authority's enrolled node and key; and a policy entry authorizes exactly this owner, identity, custody generation, version, nonce,
-// action, root binding and payee.
+// action, root binding and payee. A retired authority signs a RESUME only, and only while it may return.
 //
 // A pre-genesis authority (WithFencePending) signs only the genesis offer (enroll, version 1, nonce 0): the execution genesis commits to the
 // genesis seats' standing consent, so its hash, which the fence pins, cannot exist before these signatures do. The statement itself is bound
@@ -132,7 +132,7 @@ func (a *Authority) SignStanding(req StandingRequest) ([]byte, error) {
 	if !validStandingAction(o.Action) {
 		return nil, fmt.Errorf("%w: standing action %d", ErrRegistrationDomain, o.Action)
 	}
-	hs, pub, err := a.ethSigner()
+	hs, pub, err := a.ethSigner(o.Action == vrregistration.StandingResume)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +179,8 @@ func checkStandingBinding(r vrregistration.Registration, node string, pub []byte
 }
 
 // StandingReady answers, without signing, recording or changing anything, whether SignStanding would sign offer o of binding r once the
-// offer is authorized: the standing pin is expect; the action is valid; the key is held, healthy and not retired (ethSigner); r names this
+// offer is authorized: the standing pin is expect; the action is valid; the key is held, healthy and not retired (one that may return
+// signs a RESUME: ethSigner); r names this
 // authority's enrolled EVM node and key; and the fence admits it: a fenced authority signs any offer; one waiting for its fence only the
 // genesis offer, and only while its standing record is open and either empty or holding this very statement. An offer whose identity is
 // not known yet (o.ID 0: before the allocation) passes the record only while it is empty. The policy entry is not checked: the operator
@@ -195,7 +196,7 @@ func (a *Authority) StandingReady(expect vrregistration.StandingDeployment, o vr
 	if a.registration != nil {
 		pin = a.registration.Standing
 	}
-	_, pub, err := a.ethSigner()
+	_, pub, err := a.ethSigner(o.Action == vrregistration.StandingResume)
 	node, path := a.enroll.NodeID, a.standingRecordPath
 	a.mu.Unlock()
 	switch {

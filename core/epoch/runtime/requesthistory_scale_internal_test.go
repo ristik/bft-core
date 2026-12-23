@@ -3,6 +3,7 @@ package q3active
 import (
 	"bytes"
 	"crypto"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"os"
 	"strconv"
 	"strings"
@@ -64,7 +65,7 @@ func requestScaleParent(t *testing.T, conf *types.PartitionDescriptionRecord, pa
 	t.Helper()
 	pdr, err := requestScaleAnchor(conf)(partition, types.ShardID{})
 	require.NoError(t, err)
-	si, err := storage.NewShardInfo(pdr, crypto.SHA256)
+	si, err := storage.NewShardInfo(pdr, crypto.SHA256, identityfix.Seats(pdr))
 	require.NoError(t, err)
 	si.RootHash = make([]byte, 32)
 	ir := &types.InputRecord{Version: 1, RoundNumber: si.TR.Round, Epoch: si.TR.Epoch, PreviousHash: []byte{1}, Hash: si.RootHash, BlockHash: []byte{2},

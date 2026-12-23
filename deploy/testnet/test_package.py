@@ -1045,6 +1045,27 @@ class Aggregator(unittest.TestCase):
 class ProofOfStake(unittest.TestCase):
     ID1='0x'+'11'*32
     ID2='0x'+'22'*32
+    def test_vr_smoke_checks_genesis_size_instead_of_the_minimum(self):
+        import rehearse
+        with tempfile.TemporaryDirectory() as tmp:
+            r = object.__new__(rehearse.Rehearsal)
+            r.gen, r.n = Path(tmp), 8
+            r.manifest = {'pos': {'profile': 'vr-pos16', 'committee_limits': [4, 8, 16], 'genesis_assignment': 'a'}}
+            net = r.gen / 'network'
+            net.mkdir()
+            (net / 'pos-genesis-assignment.txt').write_text('a')
+            (net / 'deployment.json').write_text(json.dumps({'registry': 'r', 'custody': 'c', 'election': 'e'}))
+            r.say = Mock()
+            r.call = Mock(return_value='0x' + 'ab' * 64)
+            progress = iter(([1], [2]))
+            r.view = lambda _, method: next(progress) if method.startswith("progress(") else [1]
+            r.compose = Mock(return_value='')
+            r.view_text = Mock(return_value='[1,2,3,4,5,6,7,8]')
+            r.pos_smoke()
+            r.view_text.return_value = '[1,2,3,4]'
+            with self.assertRaisesRegex(rehearse.Failure, '8 genesis members'):
+                r.pos_smoke()
+
     def test_the_assignment_id_is_read_from_the_single_line_the_tool_prints(self):
         self.assertEqual(pos.assignment_id('x\ngenesis assignment id '+self.ID1+'\n'),self.ID1)
         for bad in ('','genesis assignment id 0x12\n','genesis assignment id %s\ngenesis assignment id %s\n'%(self.ID1,self.ID2)):
@@ -4999,6 +5020,37 @@ class StagingKnobs(unittest.TestCase):
             validator_rpc.operator_request(logs, forward)
         forward.assert_called_once()
 
+    def test_vr_release_public_opt_in_covers_pod_lookup_and_exec(self):
+        import compose_guard
+        import vr_release
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = Path(tmp).resolve() / 'tn-public-fixture'
+            gen.mkdir()
+            binary = gen / 'binary'
+            binary.write_bytes(b'fixture')
+            hashes = dict.fromkeys(('ubft', 'unicity-reth'), vr_release.digest(binary))
+            (gen / 'manifest.json').write_text(json.dumps({'pos': {'profile': 'vr-pos16'}, 'validators': 8,
+                'artifacts': {'binary_sha256': hashes}, 'utb': {'genesis_id': 'pin'}}))
+            node = {'entrypoint': ['--rpc-server-address', '127.0.0.1:8002']}
+            (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name, 'services': {
+                'rpc': {'image': 'fixture'}, 'pod1': {}, 'root1': node, 'shard1': node}}))
+            args = gen, gen.parent / 'release', binary, binary
+            with patch('compose_guard.root', return_value=gen.parent), patch('vr_release.stage_network_files'), \
+                    patch('utb_protocol.generation_pin', return_value=None), patch('utb_protocol.check_compose'), \
+                    patch('compose_guard.subprocess.run') as run, patch('vr_release.checked') as inspect, \
+                    patch('vr_release.subprocess.check_output', side_effect=RuntimeError('node ID probe')) as probe:
+                with self.assertRaises(compose_guard.Refused):
+                    vr_release.export_release(*args)
+                run.assert_not_called()
+                run.return_value.stdout, run.return_value.returncode = 'container', 0
+                inspect.return_value = json.dumps({gen.name + '_validators': {'IPAddress': '10.0.0.1'}})
+                with self.assertRaisesRegex(RuntimeError, 'node ID probe'):
+                    vr_release.export_release(*args, public=True)
+                for call, action in ((run, 'ps'), (probe, 'exec')):
+                    argv = call.call_args.args[0]
+                    self.assertEqual(argv[2:4], ['-p', gen.name])
+                    self.assertIn(action, argv)
+
     def test_vr_release_does_not_forward_caller_stdin(self):
         child = 'import sys; print(repr(sys.stdin.read()))'
         exporter = f'import sys, vr_release; print(vr_release.checked(sys.executable, "-c", {child!r}))'
@@ -5068,6 +5120,26 @@ class StagingKnobs(unittest.TestCase):
             vr_release.stage_network_files(net, good, manifest)
             self.assertFalse((good / root_keys.FILE).exists(), 'a generation that pins no retired-key list ships none')
             self.assertFalse((good / 'vr-participant.py').exists())
+            profile = utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]
+            config, governed_doc = utb_manifest(4, 4, pin, profile)
+            governed = {'utb': dict(manifest['utb'], protocol_revision=4, protocol_config_id=config, quorum_profile=profile),
+                        'config_sha256': manifest['config_sha256'].copy()}
+            inputs = {utb_protocol.MANIFEST: json.dumps(governed_doc).encode(),
+                      **{name: name.encode() for name in vr_release.GOVERNED_FILES}}
+            for name, raw in inputs.items():
+                (net/name).write_bytes(raw)
+                governed['config_sha256'][name] = sha(raw)
+            with tempfile.TemporaryDirectory() as out:
+                vr_release.stage_network_files(net, Path(out), governed)
+                self.assertTrue({'vr-input.json', 'vr-hook-measurement-fresh.json', 'funded-accounts.json',
+                                 'governed-genesis.json'} <= {p.name for p in Path(out).iterdir()})
+            for name in vr_release.GOVERNED_FILES:
+                with self.subTest(name=name), tempfile.TemporaryDirectory() as out:
+                    (net/name).write_bytes(b'tampered')
+                    with self.assertRaisesRegex(ValueError, name):
+                        vr_release.stage_network_files(net, Path(out), governed)
+                    (net/name).write_bytes(inputs[name])
+            (net/utb_protocol.MANIFEST).write_bytes(files[utb_protocol.MANIFEST])
             # #1297: the pinned retired-root-keys list ships with the release, checked against its digest
             listed = b'{"format":"unicity-retired-root-keys/1","keyHashes":[]}\n'
             (net / root_keys.FILE).write_bytes(listed)

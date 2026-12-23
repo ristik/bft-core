@@ -34,7 +34,7 @@ Terms: **H** is the ordered commit record of the handoff. **N** is the EVM block
 | 7 | H.activationRound | uint | at least orderedRound + 3 | H |
 | 8 | H.recordID | 32 bytes | | SHA-256 of H's bytes |
 | 9 | handoffRoot | 32 bytes | | Unicity tree root of the executed state at H |
-| 10 | evmPartitionID | uint | 1 to 0xfffffffd | the frozen shard in that state |
+| 10 | evmPartitionID | uint | 1 to 0xfffffffc | the frozen shard in that state |
 | 11 | shardIDBytes | 1 to 33 bytes, so at most 263 bits | last byte not zero | `ShardID.Bytes()`: the bits, then a one bit, then zeros to the byte |
 | 12 | shardConfHash | 32 bytes | | the hash stored in the frozen shard's state, see section 2 |
 | 13 | IR.roundNumber | uint | at least 1 | IR; a shard round, not the number of N |

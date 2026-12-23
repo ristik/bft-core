@@ -3,6 +3,7 @@ package checkpoint_test
 import (
 	"bytes"
 	"crypto"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"testing"
 	"time"
 
@@ -261,7 +262,7 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	f.states = storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{}, Changed: storage.ShardSet{}}
 	var evm *storage.ShardInfo
 	for i, c := range confs {
-		si, err := storage.NewShardInfo(c, crypto.SHA256)
+		si, err := storage.NewShardInfo(c, crypto.SHA256, identityfix.Seats(c))
 		require.NoError(t, err)
 		si.IR = &types.InputRecord{Version: 1, RoundNumber: 81234 + uint64(i), PreviousHash: rep(0x36), Hash: rep(0x37 + byte(i)), SummaryValue: []byte{}, Timestamp: certifiedAt, BlockHash: rep(0x50 + byte(i))}
 		if i == 0 {

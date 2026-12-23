@@ -18,11 +18,17 @@ func QualityGenesisVotes(principals []*big.Int, bondUnit *big.Int) (raw, votes [
 		return nil, nil, fmt.Errorf("%w: genesis bond unit", ErrQualityResult)
 	}
 	units := make([]uint64, len(principals))
+	cap := QualityMaxVotingStake()
 	for i, principal := range principals {
 		if !uintFits(principal, 128) { // the initial release admits one genesis custody lot per seat
 			return nil, nil, fmt.Errorf("%w: genesis principal at seat %d", ErrQualityResult, i)
 		}
-		x := new(big.Int).Quo(principal, bondUnit)
+		// Preserve the full principal in the PDR and custody commitment.
+		backing := principal
+		if backing.Cmp(cap) > 0 {
+			backing = cap
+		}
+		x := new(big.Int).Quo(backing, bondUnit)
 		if !x.IsUint64() || x.Sign() == 0 {
 			return nil, nil, fmt.Errorf("%w: genesis principal units at seat %d", ErrQualityResult, i)
 		}

@@ -228,8 +228,10 @@ func TestTheActivationFreshnessRuleIsVoidInTheGenesisRootEpoch(t *testing.T) {
 // has no such pair (EarliestChildTime); inside an epoch it takes a certificate that only one root saw.
 func TestRequestsOnTwoCertificatesOfOneSecondDoNotAddUp(t *testing.T) {
 	nodes, infos := testutils.CreateTestNodes(t, 4)
-	si, err := NewShardInfo(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
-		T2Timeout: 2500 * time.Millisecond, Validators: infos, EpochStart: 1}, crypto.SHA256)
+	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
+		T2Timeout: 2500 * time.Millisecond, Validators: infos, EpochStart: 1}
+	require.NoError(t, AssignIndependentEVMIDs(conf))
+	si, err := NewShardInfo(conf, crypto.SHA256)
 	require.NoError(t, err)
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: 1, Hash: []byte{1}, SummaryValue: []byte{1}}
 	si.RootHash, si.TR.Round, si.Reference = si.IR.Hash, 2, rctypes.ShardReference{Round: 41, Time: 77, Epoch: 2}

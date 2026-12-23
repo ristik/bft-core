@@ -40,6 +40,7 @@ const (
 	PrereqMembership = "membership" // the installed roster of the epoch names this identity with this key and a weight
 	PrereqAdmission  = "admission"  // a first-use key signs only in an epoch after the one it was admitted at
 	PrereqSuffix     = "suffix"     // the root has installed and executed into the epoch it signs in
+	PrereqInstall    = "install"    // no recovered state is being installed: until it is in place, the gate would judge the head it replaces
 	PrereqLock       = "lock"       // the verified chain holds the key's lock certificate, or one above it
 	PrereqDuties     = "duties"     // every observer duty is reconstructed at the committed head
 )
@@ -132,6 +133,9 @@ type votingGate struct {
 	// block locks on
 	anchor func() (*drctypes.EpochAnchor, error)
 	duties DutyCompleteness
+	// installing is set from before a recovered head is written until its store replaces the one the gate reads (nil in some tests); shared by
+	// the gate's copies like readFault
+	installing *atomic.Bool
 	// refuse is the manager's signing fence (#1611): a durable signing conflict or a temporary hold refuses every statement the gate admits
 	refuse func(epoch uint64) error
 }
@@ -174,6 +178,9 @@ func (g *votingGate) suffixAndDuties(epoch uint64, scope signingScope) error {
 	if committedEpoch != epoch {
 		return closed(PrereqSuffix, "the committed head is in epoch %d, signing epoch %d", committedEpoch, epoch)
 	}
+	if g.installing != nil && g.installing.Load() {
+		return closed(PrereqInstall, "installing a recovered state")
+	}
 	if g.duties == nil {
 		return closed(PrereqDuties, "no duty reconstruction is available")
 	}
@@ -185,6 +192,16 @@ func (g *votingGate) suffixAndDuties(epoch uint64, scope signingScope) error {
 		return closed(PrereqDuties, "%v", err)
 	}
 	return nil
+}
+
+// setInstalling closes the gate while a recovered state is installed, and opens it again. The recovered head and the replay gap it leaves are
+// written before the store in memory is replaced. In between the gate would judge the old head, whose duties are complete, and a signer outside
+// the consensus loop (an operator request, the handoff service) could sign over a gap that is already recorded. A root without a gate has
+// nothing to close.
+func (g *votingGate) setInstalling(on bool) {
+	if g != nil && g.installing != nil {
+		g.installing.Store(on)
+	}
 }
 
 // anchorHolds reports whether the epoch anchor this root installed is the block at round of the epoch.
@@ -819,7 +836,7 @@ func checkpointCustodyOf(c CheckpointCustody, nodeID string, network types.Netwo
 		return nil, nil, nil, errors.New("signer custody needs the root store's safety records")
 	}
 	gate := &votingGate{journal: c.Journal, binding: binding, trust: trust, installed: installed, committed: committed, highQC: highQC,
-		anchor: root.ReadEpochAnchorSafety, duties: c.Duties, readFault: &atomic.Pointer[func(string) error]{}}
+		anchor: root.ReadEpochAnchorSafety, duties: c.Duties, readFault: &atomic.Pointer[func(string) error]{}, installing: &atomic.Bool{}}
 	return gate, gate.signer(requireApplied), &custodySafetyStore{root: root, journal: c.Journal}, nil
 }
 

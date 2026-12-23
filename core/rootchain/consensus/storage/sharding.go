@@ -9,8 +9,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/evmorder"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
@@ -90,7 +92,11 @@ func (ss ShardStates) nextBlockSwitching(shardConfs map[types.PartitionShardID]*
 			}
 		} else {
 			// must be new shard activated in this round
-			if nextBlock.States[k], err = NewShardInfo(pdr, hashAlg); err != nil {
+			ids, err := evmOrderIdentities(pdr, history)
+			if err != nil {
+				return nextBlock, nil, err
+			}
+			if nextBlock.States[k], err = NewShardInfo(pdr, hashAlg, ids); err != nil {
 				return nextBlock, nil, fmt.Errorf("creating ShardInfo for %s: %w", k, err)
 			}
 			nextBlock.Changed[k] = struct{}{}
@@ -134,6 +140,23 @@ func (ss ShardStates) unicityTree(algo crypto.Hash) (*types.UnicityTree, map[typ
 	}
 	if reserved != nil {
 		utData = append(utData, reserved)
+	}
+	if _, exists := schemes[rctypes.EVMOrderPartition]; exists {
+		return nil, nil, nil, ErrNetworkProfile
+	}
+	var starts []evmorder.Start
+	for _, si := range ss.States {
+		if si.AssignmentStart != 0 {
+			if si.AssignmentStart > si.TR.Round {
+				return nil, nil, nil, evmorder.ErrOrder
+			}
+			starts = append(starts, evmorder.Start{Partition: si.PartitionID, Shard: si.ShardID, Epoch: si.TR.Epoch, Round: si.AssignmentStart})
+		}
+	}
+	if digest, err := evmorder.Commitment(starts); err != nil {
+		return nil, nil, nil, err
+	} else if digest != nil {
+		utData = append(utData, &types.UnicityTreeData{Partition: rctypes.EVMOrderPartition, ShardTreeRoot: digest})
 	}
 	shardTrees := make(map[types.PartitionID]types.ShardTree)
 	inputs := make(map[types.PartitionID][]types.ShardTreeInput, len(schemes))
@@ -482,7 +505,7 @@ func (ss *ShardStates) UnmarshalCBOR(data []byte) error {
 	return nil
 }
 
-func NewShardInfo(shardConf *types.PartitionDescriptionRecord, hashAlg crypto.Hash) (*ShardInfo, error) {
+func NewShardInfo(shardConf *types.PartitionDescriptionRecord, hashAlg crypto.Hash, identities ...[]assignment.Identity) (*ShardInfo, error) {
 	shardConfHash, err := shardConf.Hash(hashAlg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to calculate shard conf hash: %w", err)
@@ -513,6 +536,18 @@ func NewShardInfo(shardConf *types.PartitionDescriptionRecord, hashAlg crypto.Ha
 		return nil, fmt.Errorf("failed to create technical record for shard %d-%s: %w", si.PartitionID, si.ShardID, err)
 	}
 
+	var ids []assignment.Identity
+	if len(identities) == 1 {
+		ids = identities[0]
+	} else if _, embedded := shardConf.PartitionParams[EVMStakingIDsParam]; embedded {
+		ids, err = evmOrderIdentities(shardConf, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err = si.bindEVMOrder(shardConf, ids, true); err != nil {
+		return nil, err
+	}
 	return si, nil
 }
 
@@ -522,11 +557,14 @@ func newShardTechnicalRecord(shardConf *types.PartitionDescriptionRecord, valida
 	}
 
 	tr := certification.TechnicalRecord{
-		Round:  1,
-		Epoch:  shardConf.Epoch,
-		Leader: validators[0],
+		Round: 1,
+		Epoch: shardConf.Epoch,
 		// precalculated hash of CBOR(certification.StatisticalRecord{})
 		StatHash: []uint8{0x24, 0xee, 0x26, 0xf4, 0xaa, 0x45, 0x48, 0x5f, 0x53, 0xaa, 0xb4, 0x77, 0x57, 0xd0, 0xb9, 0x71, 0x99, 0xa3, 0xd9, 0x5f, 0x50, 0xcb, 0x97, 0x9c, 0x38, 0x3b, 0x7e, 0x50, 0x24, 0xf9, 0x21, 0xff},
+	}
+
+	if !usesEVMOrder(shardConf) {
+		tr.Leader = validators[0]
 	}
 
 	fees := map[string]uint64{}
@@ -584,6 +622,10 @@ type ShardInfo struct {
 	// Used for per-partition ZK proof verification settings.
 	PartitionParams map[string]string
 
+	// AssignmentStart is the first authorized shard round in the EVM assignment. Zero for other partitions.
+	AssignmentStart uint64
+	evmOrder        *evmorder.Order
+
 	nodeIDs   []string // sorted list of partition node IDs
 	trustBase map[string]abcrypto.Verifier
 	// requestCtx is the immutable request quorum context derived from the installed configuration (Q2): unit-weighted in
@@ -628,6 +670,16 @@ func (si ShardInfo) MarshalCBOR() ([]byte, error) {
 		PartitionParams: si.PartitionParams,
 		Reference:       si.Reference,
 	}
+	if si.AssignmentStart != 0 {
+		var pair []byte
+		if si.LastCR != nil {
+			pair = si.LastCR.QualityPair
+		}
+		if si.AssignmentStart > si.TR.Round || (si.Stat.Summary == nil && pair != nil) {
+			return nil, ErrNetworkProfile
+		}
+		return types.Cbor.Marshal([]any{uint64(4), rec, pair, si.AssignmentStart})
+	}
 	if si.Stat.Summary != nil {
 		var pair []byte
 		if si.LastCR != nil {
@@ -643,7 +695,23 @@ func (si *ShardInfo) UnmarshalCBOR(data []byte) error {
 	var rec shardInfoRecord
 	var governed bool
 	var pair []byte
-	if len(data) != 0 && data[0] == 0x83 {
+	var start uint64
+	if len(data) != 0 && data[0] == 0x84 {
+		var envelope struct {
+			_       struct{} `cbor:",toarray"`
+			Version uint64
+			State   shardInfoRecord
+			Pair    []byte
+			Start   uint64
+		}
+		if err := types.Cbor.Unmarshal(data, &envelope); err != nil {
+			return err
+		}
+		if envelope.Version != 4 || envelope.Start == 0 || (envelope.State.Stat.Summary == nil && envelope.Pair != nil) {
+			return ErrNetworkProfile
+		}
+		rec, pair, governed, start = envelope.State, envelope.Pair, envelope.State.Stat.Summary != nil, envelope.Start
+	} else if len(data) != 0 && data[0] == 0x83 {
 		var envelope struct {
 			_       struct{} `cbor:",toarray"`
 			Version uint64
@@ -682,6 +750,7 @@ func (si *ShardInfo) UnmarshalCBOR(data []byte) error {
 	si.TR = rec.TR
 	si.PartitionParams = rec.PartitionParams
 	si.Reference = rec.Reference
+	si.AssignmentStart, si.evmOrder = start, nil
 	return nil
 }
 
@@ -823,8 +892,8 @@ func advanceShardConfiguration(parent *ShardInfo, target *types.PartitionDescrip
 }
 
 func advanceShardConfigurationWith(parent *ShardInfo, target *types.PartitionDescriptionRecord, hashAlg crypto.Hash,
-	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error) (*ShardInfo, bool, error) {
-	return advanceShardConfigurationHistory(parent, target, hashAlg, reset, nil)
+	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error, identities ...[]assignment.Identity) (*ShardInfo, bool, error) {
+	return advanceShardConfigurationHistory(parent, target, hashAlg, reset, nil, identities...)
 }
 
 // advanceShardConfigurationHistory is advanceShardConfiguration with the derivation of the successor's trust base supplied (production:
@@ -832,9 +901,13 @@ func advanceShardConfigurationWith(parent *ShardInfo, target *types.PartitionDes
 // given, the validation of the applied configuration a real switch leaves: the hash must name a stored configuration of this shard whose
 // epoch is the ShardInfo's TR epoch.
 func advanceShardConfigurationHistory(parent *ShardInfo, target *types.PartitionDescriptionRecord, hashAlg crypto.Hash,
-	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error, history ConfigHistory) (*ShardInfo, bool, error) {
+	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error, history ConfigHistory, identities ...[]assignment.Identity) (*ShardInfo, bool, error) {
 	if parent == nil || target == nil {
 		return nil, false, errors.New("shard configuration advance needs a shard state and a target configuration")
+	}
+	on := usesEVMOrder(target)
+	if on != (parent.AssignmentStart != 0) {
+		return nil, false, ErrNetworkProfile
 	}
 	targetHash, err := target.Hash(hashAlg)
 	if err != nil {
@@ -843,6 +916,11 @@ func advanceShardConfigurationHistory(parent *ShardInfo, target *types.Partition
 	if bytes.Equal(parent.ShardConfHash, targetHash) {
 		same := *parent
 		same.Fees = maps.Clone(parent.Fees)
+		if on && same.evmOrder == nil {
+			if err := same.restoreEVMOrder(target, history); err != nil {
+				return nil, false, err
+			}
+		}
 		return &same, false, nil
 	}
 	if target.Epoch <= parent.TR.Epoch {
@@ -890,7 +968,22 @@ func advanceShardConfigurationHistory(parent *ShardInfo, target *types.Partition
 	if next.TR.StatHash, err = next.statHash(crypto.SHA256); err != nil {
 		return nil, false, fmt.Errorf("hashing statistics: %w", err)
 	}
-	next.TR.Leader = next.selectLeader(next.TR.Round)
+	if on {
+		var ids []assignment.Identity
+		if len(identities) == 1 {
+			ids = identities[0]
+		} else {
+			ids, err = evmOrderIdentities(target, history)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if err = next.bindEVMOrder(target, ids, true); err != nil {
+			return nil, false, err
+		}
+	} else if next.TR.Leader, err = next.selectLeader(next.TR.Round); err != nil {
+		return nil, false, err
+	}
 	return next, true, nil
 }
 
@@ -914,8 +1007,8 @@ func (si *ShardInfo) nextRound(req *certification.BlockCertificationRequest) (er
 		return fmt.Errorf("hashing statistics: %w", err)
 	}
 	si.TR.Round++
-	si.TR.Leader = si.selectLeader(si.TR.Round)
-	return nil
+	si.TR.Leader, err = si.selectLeader(si.TR.Round)
+	return err
 }
 
 /*
@@ -1131,7 +1224,14 @@ func (si *ShardInfo) Verify(nodeID string, f func(v abcrypto.Verifier) error) er
 	return fmt.Errorf("node %q is %w", nodeID, ErrNodeNotInTrustBase)
 }
 
-func (si *ShardInfo) selectLeader(seed uint64) string {
+func (si *ShardInfo) selectLeader(seed uint64) (string, error) {
+	if si.AssignmentStart != 0 {
+		seat, err := si.evmOrder.AtRound(si.AssignmentStart, seed)
+		return seat.NodeID, err
+	}
+	if len(si.nodeIDs) == 0 {
+		return "", evmorder.ErrOrder
+	}
 	// TODO: if rootHash is nil for new shard, leader is predictable
 	extra := si.RootHash
 	if len(extra) >= 4 {
@@ -1139,7 +1239,7 @@ func (si *ShardInfo) selectLeader(seed uint64) string {
 	}
 	peerCount := uint64(len(si.nodeIDs))
 
-	return si.nodeIDs[seed%peerCount]
+	return si.nodeIDs[seed%peerCount], nil
 }
 
 type (

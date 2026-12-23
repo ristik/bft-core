@@ -1,0 +1,13 @@
+{
+  "removals": [
+    {"denominator": 4, "feasible": false, "seats": 10},
+    {"denominator": 4, "feasible": true,  "seats": 9},
+    {"denominator": 2, "feasible": false, "seats": 7},
+    {"denominator": 2, "feasible": true,  "seats": 6}
+  ],
+  "exits": [
+    {"boundary": true,  "excluded": false, "reserved": true},
+    {"boundary": false, "excluded": false, "reserved": false},
+    {"boundary": true,  "excluded": true,  "reserved": true}
+  ]
+}

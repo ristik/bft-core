@@ -36,15 +36,17 @@ type DelegationPossessionRequest struct {
 	Request        possign.DelegationRequest
 }
 
-func (a *Authority) ethSigner() (hashSigner, []byte, error) {
+// ethSigner is the key for one Ethereum-style signature. returning is set for the statements a validator asks to be elected again with: an
+// authority retired by exclusion alone (returnID) signs those and nothing else.
+func (a *Authority) ethSigner(returning bool) (hashSigner, []byte, error) {
 	if a.signer == nil {
 		return nil, nil, ErrKeyLost
 	}
 	if a.state != healthActive {
 		return nil, nil, ErrStateUntrusted
 	}
-	if a.retired {
-		// the shared signer of the election and delegation possessions: a retired key attests nothing it could not sign for
+	if a.retired && !(returning && a.returnID != nil) {
+		// a retired key attests nothing it could not sign for
 		return nil, nil, ErrRetired
 	}
 	hs, ok := a.signer.(hashSigner)
@@ -81,7 +83,7 @@ func (a *Authority) SignElectionPoP(req ElectionPoPRequest) (assignment.EVMPoP, 
 	a.posPrepare()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	hs, pub, err := a.ethSigner()
+	hs, pub, err := a.ethSigner(false)
 	if err != nil {
 		return assignment.EVMPoP{}, err
 	}
@@ -114,7 +116,8 @@ func (a *Authority) SignElectionPoP(req ElectionPoPRequest) (assignment.EVMPoP, 
 }
 
 // SignDelegationPossession signs ElectionPolicy.delegationDigest for this authority's own key: the payload must nominate this key as the
-// identity's EVM key and this node as its EVM validator, and nothing else is signed.
+// identity's EVM key and this node as its EVM validator, and nothing else is signed. An authority that may return signs it only under its verified
+// P85 pin.
 func (a *Authority) SignDelegationPossession(req DelegationPossessionRequest) ([]byte, error) {
 	if _, err := a.fenceGate(); err != nil {
 		return nil, err
@@ -122,7 +125,7 @@ func (a *Authority) SignDelegationPossession(req DelegationPossessionRequest) ([
 	a.posPrepare()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	hs, pub, err := a.ethSigner()
+	hs, pub, err := a.ethSigner(a.pos != nil)
 	if err != nil {
 		return nil, err
 	}

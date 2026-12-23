@@ -21,19 +21,22 @@ def check_start(gen):
                          "(Unix seconds): check the genesis generator clock and this host's clock")
 
 
-def start_generation(gen):
+def start_generation(gen, *, public=False):
     check_start(gen)
-    services = compose_guard.output(gen, 'config', '--services').split()
-    start = [s for s in services if not s.startswith('authority')]
+    services = compose_guard.output(gen, 'config', '--services', public=public, require_root=public).split()
+    # The public faucet signer is enabled separately after checking the new chain.
+    start = [s for s in services if not s.startswith('authority') and not (public and s == 'signer')]
     if not start:
         raise ValueError('no services to start')
-    compose_guard.run(gen, 'up', '-d', '--no-deps', *start, capture_output=False)
+    compose_guard.run(gen, 'up', '-d', '--no-deps', *start, capture_output=False, public=public, require_root=public)
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('generation', type=Path)
+    parser.add_argument('--public', action='store_true', help='start a public project under the generations root')
     try:
-        start_generation(parser.parse_args().generation.resolve())
-    except (ValueError, KeyError, OSError) as exc:
+        args = parser.parse_args()
+        start_generation(args.generation.resolve(), public=args.public)
+    except (ValueError, KeyError, OSError, compose_guard.Refused) as exc:
         parser.error(str(exc))

@@ -238,7 +238,7 @@ func startReturningCustody(t *testing.T, hooks ...custodyHooks) *returningCustod
 // is off, votes once the gate opens (the chain then needs its vote: a second incumbent is stopped), stops signing when the gate is turned off,
 // and no two different statements are ever released under the identity by the two instances together.
 func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
-	rc := startReturningCustody(t)
+	rc := startReturningCustody(t, new(votingFollower).replaysJumps(t))
 	c, old, fresh, id, log, journal, generation := rc.c, rc.old, rc.fresh, rc.id, rc.log, rc.journal, rc.generation
 	entryID, bundle, genesis, state, binding, pub, dir := rc.entryID, rc.bundle, rc.genesis, rc.state, rc.binding, rc.pub, rc.dir
 	var err error
@@ -255,14 +255,14 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 
 	// gate on: the new instance votes, and the chain needs it once a second incumbent is gone
 	require.NoError(t, journal.SetGate(true, generation))
-	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, replayWait, 20*time.Millisecond)
 	report := fresh.cm.CheckpointDuties()
 	require.NoError(t, dutiesComplete(report), "the gate opened on a reconstructed duty report: %s", report.Summary())
 	require.NotNil(t, fresh.cm.duties, "the manager derives its own duties")
 	headEpoch, headRound := fresh.cm.blockStore().CommittedPosition()
 	require.Error(t, fresh.cm.duties.DutiesComplete(headEpoch, headRound+1000), "a report is an answer only for the committed position it is asked about")
 	require.Error(t, fresh.cm.duties.DutiesComplete(headEpoch+1, headRound), "a report is an answer only for the committed position it is asked about")
-	require.Eventually(t, func() bool { n, _ := log.snapshot(); return n > after }, 20*time.Second, 20*time.Millisecond, "the returning key votes")
+	require.Eventually(t, func() bool { n, _ := log.snapshot(); return n > after }, replayWait, 20*time.Millisecond, "the returning key votes")
 
 	// a held signature is not a lost vote (#1611): while a resume check is pending the custody voter is still the voter of the installed epoch --
 	// the installer's eligibility question (MayResumeInInstalledEpoch) -- and only its permission to sign now is refused
@@ -647,13 +647,13 @@ func (c *rulesCluster) planNext(signers map[string]abcrypto.Signer) abdrc.Handof
 // switch must not lock its gate: the successor's anchor carries the predecessor head's control and EVM state, so the duties derive there, the
 // gate opens in the new epoch, and the chain then needs the custody root's vote to commit (one incumbent stopped).
 func TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties(t *testing.T) {
-	rc := startReturningCustody(t)
+	rc := startReturningCustody(t, new(votingFollower).replaysJumps(t))
 	c, fresh, log := rc.c, rc.fresh, rc.log
 	require.Nil(t, fresh.custody.Duties, "the root's own reconstruction, not a stand-in")
 	require.NotNil(t, fresh.cm.duties)
 	require.NoError(t, rc.journal.SetGate(true, rc.generation))
-	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
-	require.Eventually(t, func() bool { return log.votesIn(2) > 0 }, 20*time.Second, 20*time.Millisecond, "the returning key votes in epoch 2")
+	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, replayWait, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return log.votesIn(2) > 0 }, replayWait, 20*time.Millisecond, "the returning key votes in epoch 2")
 
 	signers := map[string]abcrypto.Signer{}
 	for _, r := range c.roots {
@@ -666,8 +666,8 @@ func TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties(t *testing.T) {
 	require.Eventually(t, func() bool {
 		s := fresh.cm.CheckpointVoting()
 		return s != nil && s.Voting
-	}, 30*time.Second, 20*time.Millisecond, "the gate opens in the successor epoch")
-	require.Eventually(t, func() bool { return log.votesIn(3) > 0 }, 30*time.Second, 20*time.Millisecond, "the returning key votes in epoch 3")
+	}, replayWait, 20*time.Millisecond, "the gate opens in the successor epoch")
+	require.Eventually(t, func() bool { return log.votesIn(3) > 0 }, replayWait, 20*time.Millisecond, "the returning key votes in epoch 3")
 	report := fresh.cm.CheckpointDuties()
 	require.NoError(t, dutiesComplete(report), "epoch 3: %s", report.Summary())
 
@@ -688,11 +688,11 @@ func TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties(t *testing.T) {
 // two incumbents could not form a timeout certificate without it. One crashed root out of four deadlocked the chain. Dropping every vote of
 // the new epoch makes the window deterministic.
 func TestCheckpointCustodyKeepsSigningAfterVotingOnAnEpochsFirstBlock(t *testing.T) {
-	rc := startReturningCustody(t)
+	rc := startReturningCustody(t, new(votingFollower).replaysJumps(t))
 	c, fresh, log := rc.c, rc.fresh, rc.log
 	require.NoError(t, rc.journal.SetGate(true, rc.generation))
-	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
-	require.Eventually(t, func() bool { return log.votesIn(2) > 0 }, 20*time.Second, 20*time.Millisecond, "the returning key votes in epoch 2")
+	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, replayWait, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return log.votesIn(2) > 0 }, replayWait, 20*time.Millisecond, "the returning key votes in epoch 2")
 
 	signers := map[string]abcrypto.Signer{}
 	for _, r := range c.roots {
@@ -712,7 +712,7 @@ func TestCheckpointCustodyKeepsSigningAfterVotingOnAnEpochsFirstBlock(t *testing
 	c.certifyShard()
 	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
 	c.all(60*time.Second, "every root, the custody root included, installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
-	require.Eventually(t, func() bool { return log.votesIn(3) > 0 }, 30*time.Second, 20*time.Millisecond,
+	require.Eventually(t, func() bool { return log.votesIn(3) > 0 }, replayWait, 20*time.Millisecond,
 		"the returning key votes on the epoch's first block")
 	require.Eventually(t, func() bool { return log.timeoutsIn(3) > 0 }, 30*time.Second, 20*time.Millisecond,
 		"the key locked on the epoch's anchor still times out: %+v", fresh.cm.CheckpointVoting())

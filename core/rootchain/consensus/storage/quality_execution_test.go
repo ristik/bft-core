@@ -17,11 +17,13 @@ import (
 	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/continuity/evmorder"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -107,6 +109,13 @@ func (f qualityFixture) resolvable(parent *ExecutedBlock) bool {
 }
 
 func (f qualityFixture) child(t testing.TB, parent *ExecutedBlock, round uint64, resolve bool) *ExecutedBlock {
+	if resolve {
+		return f.childResolution(t, parent, round, rctypes.T2Timeout, true)
+	}
+	return f.childResolution(t, parent, round, 0, false)
+}
+
+func (f qualityFixture) childResolution(t testing.TB, parent *ExecutedBlock, round uint64, kind rctypes.IRChangeReason, resolve bool) *ExecutedBlock {
 	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: parent.GetRound(), Epoch: parent.BlockData.Epoch, CurrentRootHash: parent.RootHash}, Signatures: map[string]hex.Bytes{}}
 	qc.LedgerCommitInfo = certOfBlock(parent).LedgerCommitInfo
 	for _, m := range f.root.Members {
@@ -120,10 +129,38 @@ func (f qualityFixture) child(t testing.TB, parent *ExecutedBlock, round uint64,
 	block.Author = f.root.Members[(round-start)%uint64(len(f.root.Members))].NodeID
 	var verifier IRChangeReqVerifier
 	if resolve {
-		block.Payload.Requests = []*rctypes.IRChangeReq{{Partition: f.key.PartitionID, Shard: f.conf.ShardID, CertReason: rctypes.T2Timeout}}
-		verifier = mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) {
-			return parent.ShardState.States[f.key].IR, nil
-		}}
+		old := parent.ShardState.States[f.key]
+		ir := old.IR
+		request := &rctypes.IRChangeReq{Partition: f.key.PartitionID, Shard: f.conf.ShardID, CertReason: kind}
+		if kind == rctypes.Quorum || kind == rctypes.QuorumNotPossible {
+			// Use a real signed fixture request from the scheduled producer; the independent
+			// verifier fixture supplies the quorum/impossibility result for this execution test.
+			for i, id := range f.ids {
+				if id.EVMNodeID == old.TR.Leader {
+					secret := sha256.Sum256([]byte(fmt.Sprintf("quality-public-test-key-%d", 2*(i+1)+1)))
+					signer, err := abcrypto.NewInMemorySecp256K1SignerFromKey(secret[:])
+					require.NoError(t, err)
+					next := *old.IR
+					next.RoundNumber = old.TR.Round
+					next.Epoch = old.TR.Epoch
+					next.Timestamp = block.Timestamp
+					next.PreviousHash = bytes.Clone(old.IR.Hash)
+					if kind == rctypes.Quorum {
+						next.Hash = bytes.Repeat([]byte{byte(old.TR.Round)}, 32)
+					}
+					bcr := &certification.BlockCertificationRequest{PartitionID: f.key.PartitionID, ShardID: f.conf.ShardID, NodeID: id.EVMNodeID, InputRecord: &next}
+					require.NoError(t, bcr.Sign(signer))
+					request.Requests = []*certification.BlockCertificationRequest{bcr}
+					if kind == rctypes.Quorum {
+						ir = &next
+					}
+					break
+				}
+			}
+			require.NotEmpty(t, request.Requests)
+		}
+		block.Payload.Requests = []*rctypes.IRChangeReq{request}
+		verifier = mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ir, nil }}
 	}
 	b, err := parent.Extend(block, verifier, f.orch, crypto.SHA256, slog.New(slog.DiscardHandler), f)
 	require.NoError(t, err)
@@ -249,7 +286,7 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 			if rotate {
 				nextFixture = newQualityFixture(t, 4, "1")
 				nextFixture.conf.Epoch = 2
-				rotated, _, err := advanceShardConfiguration(old, nextFixture.conf, crypto.SHA256)
+				rotated, _, err := advanceShardConfigurationWith(old, nextFixture.conf, crypto.SHA256, (*ShardInfo).resetTrustBase, nextFixture.ids)
 				require.NoError(t, err)
 				target = *rotated
 				tr, err := successorTechnicalRecord(old, nextFixture.conf, crypto.SHA256, nextFixture.ids)
@@ -286,9 +323,15 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 			if rotate {
 				require.Equal(t, oldStat, []byte(current.PrevEpochStat))
 				require.EqualValues(t, old.TR.Round+1, current.TR.Round)
+				require.Equal(t, current.TR.Round, current.AssignmentStart, "successor starts in slot zero")
+				seat, err := current.evmOrder.AtRound(current.AssignmentStart, current.TR.Round)
+				require.NoError(t, err)
+				require.Equal(t, seat.NodeID, current.TR.Leader)
 			} else {
 				require.Equal(t, old.PrevEpochStat, current.PrevEpochStat)
 				require.Equal(t, old.TR.Round, current.TR.Round)
+				require.Equal(t, old.AssignmentStart, current.AssignmentStart)
+				require.Equal(t, old.TR.Leader, current.TR.Leader)
 				require.Equal(t, old.TR.FeeHash, current.TR.FeeHash)
 			}
 			require.NotEqual(t, old.TR.StatHash, current.TR.StatHash)
@@ -527,4 +570,137 @@ func BenchmarkQualityRootCommit(b *testing.B) {
 			})
 		}
 	}
+}
+
+// Exercise actual execution and the recovery/replay paths with the same selector.
+func TestEVMOrderRequiresCanonicalStakingIdentities(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	_, err := NewShardInfo(f.conf, crypto.SHA256)
+	require.ErrorIs(t, err, ErrAssignmentHistory)
+	ids := slices.Clone(f.ids)
+	ids[0].StakingID = bytes.Clone(ids[0].StakingID)
+	ids[0].StakingID[0] = 1
+	_, err = NewShardInfo(f.conf, crypto.SHA256, ids)
+	require.ErrorIs(t, err, ErrAssignmentHistory)
+	info, err := NewShardInfo(f.conf, crypto.SHA256, f.ids)
+	require.NoError(t, err)
+	info.AssignmentStart = 0
+	require.ErrorIs(t, info.restoreEVMOrder(f.conf, f.orch), evmorder.ErrOrder)
+}
+
+func TestEVMOrderLiveReplayAndCheckpoint(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	parent := f.child(t, f.genesis(t), 2, false)
+	f.commit(t, parent)
+	var seats []evmorder.Seat
+	for _, id := range f.ids {
+		seats = append(seats, evmorder.Seat{ID: binary.BigEndian.Uint64(id.StakingID[24:]), NodeID: id.EVMNodeID})
+	}
+	order, err := evmorder.New(f.conf.PartitionID, f.conf.ShardID, f.conf.Epoch, seats)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, parent.ShardState.States[f.key].AssignmentStart)
+	turns, good := map[string]int{}, map[string]int{}
+	tampered := false
+	kinds := []rctypes.IRChangeReason{rctypes.Quorum, rctypes.T2Timeout, rctypes.QuorumNotPossible}
+	for slot := uint64(0); slot < 15; slot++ {
+		old := parent.ShardState.States[f.key]
+		want := order.Leader(slot)
+		require.Equal(t, want.NodeID, old.TR.Leader)
+		// The round is judged once its start is certified on the branch. Until then, and in one more block at slot 4, ordinary root
+		// commits without a resolution only repeat the pending authority.
+		for extra := slot == 4; extra || !f.resolvable(parent); extra = false {
+			waiting := f.child(t, parent, parent.GetRound()+1, false)
+			require.Equal(t, old.TR, waiting.ShardState.States[f.key].TR)
+			parent = waiting
+		}
+		kind := kinds[slot%3]
+		next := f.childResolution(t, parent, parent.GetRound()+1, kind, true)
+		require.NoError(t, replayQualityChild(parent, next, f.orch, f))
+		turns[want.NodeID]++
+		if kind == rctypes.Quorum {
+			good[want.NodeID]++
+		}
+		info := next.ShardState.States[f.key]
+		require.EqualValues(t, 1, info.AssignmentStart)
+		require.Equal(t, order.Leader(slot+1).NodeID, info.TR.Leader)
+		summary, err := quality.DecodeSummary(info.Stat.Summary)
+		require.NoError(t, err)
+		for i, id := range f.ids {
+			require.Equal(t, turns[id.EVMNodeID], int(summary.Rows[i].EVMTurns))
+			require.Equal(t, good[id.EVMNodeID], int(summary.Rows[i].EVMSuccesses))
+		}
+		f.commit(t, next)
+		// Both a disk reopen and an authenticated checkpoint install recover the start.
+		raw, err := types.Cbor.Marshal(next)
+		require.NoError(t, err)
+		var restored ExecutedBlock
+		require.NoError(t, types.Cbor.Unmarshal(raw, &restored))
+		require.NoError(t, initBlock(&restored, f.orch))
+		require.Equal(t, info.AssignmentStart, restored.ShardState.States[f.key].AssignmentStart)
+		entries, err := toRecoveryShardInfo(next)
+		require.NoError(t, err)
+		head := abdrc.CommittedBlock{Block: next.BlockData, ShardInfo: entries, Qc: next.Qc, CommitQc: next.CommitQc, Control: next.ShardState.Control, Leader: next.ShardState.Leader}
+		raw, err = types.Cbor.Marshal(head)
+		require.NoError(t, err)
+		var checkpoint abdrc.CommittedBlock
+		require.NoError(t, types.Cbor.Unmarshal(raw, &checkpoint))
+		imported, err := NewRootBlock(&checkpoint, crypto.SHA256, f.orch, ProfileHandoff)
+		require.NoError(t, err)
+		require.Equal(t, next.RootHash, imported.RootHash)
+		require.Equal(t, info.TR.Leader, imported.ShardState.States[f.key].TR.Leader)
+		// Even a substituted start with the same currently selected leader changes the root commitment.
+		if slot > 6 {
+			for alternative := uint64(2); alternative <= info.TR.Round; alternative++ {
+				seat, err := order.AtRound(alternative, info.TR.Round)
+				require.NoError(t, err)
+				if seat.NodeID == info.TR.Leader {
+					checkpoint.ShardInfo[0].AssignmentStart = alternative
+					tampered = true
+					_, err = NewRootBlock(&checkpoint, crypto.SHA256, f.orch, ProfileHandoff)
+					require.ErrorIs(t, err, ErrControlCheckpoint)
+					break
+				}
+			}
+		}
+		parent = imported
+	}
+	require.True(t, tampered, "the fixture exercises a different start with the same current leader")
+}
+
+func TestReplayRejectsChangedEVMOrderStart(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	parent := f.child(t, f.genesis(t), 2, false)
+	child := f.child(t, parent, 3, false)
+	require.NoError(t, replayQualityChild(parent, child, f.orch, f))
+	next := *child.ShardState.States[f.key]
+	next.AssignmentStart++
+	child.ShardState.States[f.key] = &next
+	require.ErrorIs(t, replayQualityChild(parent, child, f.orch, f), evmorder.ErrOrder)
+}
+
+func TestRestoreRejectsWrongEVMSlotLeader(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	shard := f.child(t, f.genesis(t), 2, false).ShardState.States[f.key]
+	require.NoError(t, shard.restoreEVMOrder(f.conf, f.orch))
+	leader, err := shard.selectLeader(shard.TR.Round + 1)
+	require.NoError(t, err)
+	require.NotEqual(t, shard.TR.Leader, leader)
+	shard.TR.Leader = leader
+	require.ErrorIs(t, shard.restoreEVMOrder(f.conf, f.orch), evmorder.ErrOrder)
+}
+
+func TestScoringRejectsWrongEVMSlotLeader(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	parent := f.child(t, f.genesis(t), 2, false)
+	child := f.child(t, parent, 3, false)
+	configs, err := f.orch.ShardConfigs(3)
+	require.NoError(t, err)
+	step, err := startQuality(parent, child.BlockData, &child.ShardState, configs, f.orch, false, false, f)
+	require.NoError(t, err)
+	shard := *parent.ShardState.States[f.key]
+	leader, err := shard.selectLeader(shard.TR.Round + 1)
+	require.NoError(t, err)
+	require.NotEqual(t, shard.TR.Leader, leader)
+	shard.TR.Leader = leader
+	require.ErrorIs(t, step.resolve(&shard, rctypes.T2Timeout, 3), quality.ErrMismatch)
 }

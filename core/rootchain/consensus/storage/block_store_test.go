@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"path/filepath"
 	"testing"
 	"time"
@@ -779,7 +780,7 @@ func genesisBlockWithShard(t *testing.T, shardConf *types.PartitionDescriptionRe
 		Timestamp: types.GenesisTime,
 	}
 
-	si, err := NewShardInfo(shardConf, hashAlgo)
+	si, err := NewShardInfo(shardConf, hashAlgo, identityfix.Seats(shardConf))
 	require.NoError(t, err)
 	si.Reference = rctypes.ShardReference{Round: genesisBlock.Round, Time: genesisBlock.Timestamp, Epoch: genesisBlock.Epoch}
 	psID := types.PartitionShardID{PartitionID: si.PartitionID, ShardID: si.ShardID.Key()}

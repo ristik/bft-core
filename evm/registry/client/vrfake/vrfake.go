@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -126,8 +127,15 @@ type Chain struct {
 	// history keeps the identities and the P85 state of the blocks MoveHeadLocked left behind, by block hash: an eth_call that names
 	// one (EIP-1898) reads that block's state, as a node does.
 	history map[ethcommon.Hash]*blockState
-	txValue *big.Int
-	mined   []minedAttempt
+	// PrunedGenesis makes a call at block 0 fail, as a node that no longer has that state.
+	PrunedGenesis   bool
+	genesisStanding []uint64
+	txValue         *big.Int
+	mined           []minedAttempt
+	// HoldPolls keeps the next transactions pending until the chain was asked this many times for a latest nonce.
+	HoldPolls int
+	held      []json.RawMessage
+	MinBond   *big.Int // custody's minimum bond
 }
 
 type minedAttempt struct {
@@ -224,7 +232,7 @@ func New() *Chain {
 		Tag: vrclient.ModuleTagPoA, Identities: map[uint64]*Identity{}, RegNonce: map[ethcommon.Address]uint64{}, KeyOwner: map[[32]byte]uint64{},
 		NodeOwner: map[[32]byte]uint64{}, Poa: map[uint64][2]uint64{}, Changes: map[uint64]vrclient.ChangeView{}, Outputs: map[[32]byte]vrclient.OutputView{},
 		Head: 100, HeadTime: 1_700_000_000, BaseFee: big.NewInt(1_000_000), Nonces: map[ethcommon.Address]uint64{},
-		Balances: map[ethcommon.Address]*big.Int{}, Receipts: map[ethcommon.Hash]map[string]any{}, Progress: 5000, UcTime: 1_700_000_000}
+		Balances: map[ethcommon.Address]*big.Int{}, Receipts: map[ethcommon.Hash]map[string]any{}, Progress: 5000, UcTime: 1_700_000_000, MinBond: big.NewInt(1e18)}
 	c.Governor = ethcommon.HexToAddress("0xff00000000000000000000000000000000000009")
 	c.NextChangeID = 1
 	c.Config = vrclient.ConfigView{Governor: c.Governor, Network: c.Network, NMin: 4, NTarget: 4, NMax: 16, VMax: 16, LMax: 1, RMax: 4, MaxBatch: 32,
@@ -430,6 +438,21 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 			}
 			return nil, &rpcError{Code: -32000, Message: "unknown block hash"}
 		}
+		var tag string
+		if len(req.Params) > 1 {
+			_ = json.Unmarshal(req.Params[1], &tag)
+		}
+		if tag == "pending" {
+			return hexutil.Uint64(c.Nonces[a] + uint64(len(c.held))), nil // tests hold one sender's transactions at a time
+		}
+		if held := c.held; len(held) > 0 {
+			if c.HoldPolls--; c.HoldPolls <= 0 {
+				c.held = nil
+				for _, raw := range held {
+					_, _ = c.dispatch(request{Method: "eth_sendRawTransaction", Params: []json.RawMessage{raw}})
+				}
+			}
+		}
 		return hexutil.Uint64(c.Nonces[a]), nil
 	case "eth_call", "eth_estimateGas":
 		var a callArgs
@@ -452,6 +475,9 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 				!(c.FinalizedDelegations != nil && blockHash == finalizedHash) {
 				return nil, &rpcError{Code: -32000, Message: "unknown canonical block"}
 			}
+		}
+		if len(req.Params) > 1 && string(bytes.TrimSpace(req.Params[1])) == `"0x0"` {
+			return c.genesisCall(a)
 		}
 		c.atFinalized = c.FinalizedDelegations != nil && blockHash == finalizedHash
 		var ret []byte
@@ -492,6 +518,10 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		}
 		if tx.ChainId().Cmp(c.ChainID) != 0 {
 			return nil, &rpcError{Code: -32000, Message: "wrong chain id"}
+		}
+		if c.HoldPolls > 0 {
+			c.held = append(c.held, req.Params[0])
+			return tx.Hash(), nil
 		}
 		if tx.Nonce() != c.Nonces[from] {
 			return nil, &rpcError{Code: -32000, Message: "nonce too low"}
@@ -535,15 +565,26 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 			return nil, &rpcError{Code: -32005, Message: "query returned more than 10000 results"}
 		}
 		var q struct {
-			Topics []*ethcommon.Hash `json:"topics"`
+			Topics             []any `json:"topics"`
+			FromBlock, ToBlock *hexutil.Uint64
 		}
 		_ = json.Unmarshal(req.Params[0], &q)
-		var out []map[string]any
+		out := []map[string]any{}
 		for _, l := range c.Logs {
 			ts := l["topics"].([]ethcommon.Hash)
 			match := true
+			if at, ok := l["blockNumber"].(hexutil.Uint64); ok && q.FromBlock != nil && q.ToBlock != nil { // a log without a number is in every range
+				match = at >= *q.FromBlock && at <= *q.ToBlock
+			}
 			for i, t := range q.Topics {
-				if t != nil && (i >= len(ts) || ts[i] != *t) {
+				alternatives, several := t.([]any)
+				if !several {
+					alternatives = []any{t}
+				}
+				if t != nil && (i >= len(ts) || !slices.ContainsFunc(alternatives, func(a any) bool {
+					s, _ := a.(string)
+					return ethcommon.HexToHash(s) == ts[i]
+				})) {
 					match = false
 				}
 			}
@@ -686,6 +727,9 @@ func pack(a abi.ABI, method string, vals ...any) []byte {
 
 func (c *Chain) exec(from, to ethcommon.Address, data []byte, write bool) ([]byte, *rpcError) {
 	if !write && to == c.Registry {
+		if reply, ok := c.quality(data); ok && c.QualityViews == nil {
+			return reply, nil
+		}
 		if reply, ok := c.QualityViews[hexutil.Encode(data)]; ok {
 			return bytes.Clone(reply), nil
 		}
@@ -789,6 +833,8 @@ func (c *Chain) custody(from ethcommon.Address, data []byte, write bool) ([]byte
 		return pack(a, "network", c.Network), nil
 	case "bondUnit":
 		return pack(a, "bondUnit", big.NewInt(1e18)), nil
+	case "minBond":
+		return pack(a, "minBond", c.MinBond), nil
 	case "registerNonce":
 		return pack(a, "registerNonce", uint64(0)), nil
 	case "positions":

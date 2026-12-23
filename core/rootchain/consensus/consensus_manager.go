@@ -190,6 +190,8 @@ type (
 		recoveryHistory  *trusthistorystore.Store
 		// stageRecovery, when set (tests), replaces the staged validation of a recovery state
 		stageRecovery func(*abdrc.StateMsg, *drctypes.QuorumCert) error
+		// recoveryBeforeSwap, when set (tests), runs after a recovered head is written and before its store replaces the one in memory
+		recoveryBeforeSwap atomic.Pointer[func() error]
 		// stageEvidence and retainEvidence, when set (tests), replace the fetch of a recovery head's handoff evidence and its promotion
 		stageEvidence  func(context.Context, *drctypes.BlockData, *handoffstate.ControlState) storage.StagedEvidence
 		retainEvidence func(storage.StagedEvidence) error
@@ -2687,6 +2689,9 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	// replayed. A failed write writes neither, and the recovery fails closed.
 	_, below := x.blockStore().CommittedPosition()
 	checkpointBefore := x.checkpointJumpPosition()
+	// The voting gate opens again once the new store is in place, or if the state is refused before any write. After a failed write it stays
+	// closed: the store in memory is no longer the one on disk, and the process ends.
+	x.voting.setInstalling(true)
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
 		blockStore, err = x.blockStore().NewFromAnchorStateAt(rsp.CommittedHead, below)
 	} else {
@@ -2696,6 +2701,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if errors.Is(err, storage.ErrRefusedBeforeWrite) {
 			// The state was refused before the first write: the store is untouched, so there is no uncertainty to latch.
 			recoveryWriteStarted = false
+			x.voting.setInstalling(false)
 		}
 		return fmt.Errorf("recovery, new block store init failed: %w", err)
 	}
@@ -2754,8 +2760,14 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err != nil {
 		return fmt.Errorf("recovery T2 timeout generator init failed: %w", err)
 	}
+	if hook := x.recoveryBeforeSwap.Load(); hook != nil {
+		if err := (*hook)(); err != nil {
+			return err
+		}
+	}
 	// all ok
 	x.storeRef.Store(blockStore)
+	x.voting.setInstalling(false)
 	x.irReqVerifier = reqVerifier
 	x.t2Timeouts = t2TimeoutGen
 	x.logCheckpointJump(ctx, checkpointBefore)

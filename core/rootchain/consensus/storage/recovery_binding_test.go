@@ -245,7 +245,7 @@ func Test_RecoveryBinding_LastResponseIsRequired(t *testing.T) {
 	require.NoError(t, err)
 	d := abdrc.ShardInfo{
 		Partition: si.PartitionID, Shard: si.ShardID, T2Timeout: si.T2Timeout, RootHash: si.RootHash, PrevEpochStat: si.PrevEpochStat,
-		Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR, ShardConfHash: si.ShardConfHash,
+		Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR, AssignmentStart: si.AssignmentStart, ShardConfHash: si.ShardConfHash,
 	}
 	require.ErrorContains(t, validateLastResponse(&d, conf, orchestrationOf(conf), crypto.SHA256), "last response")
 }

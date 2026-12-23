@@ -149,6 +149,10 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 
+	if err := storage.AssignIndependentEVMIDs(shardConf); err != nil {
+		return err
+	}
+
 	fileName := fmt.Sprintf("shard-conf-%d_%d.json", flags.PartitionID, flags.Epoch)
 	outputFile := filepath.Join(flags.HomeDir, fileName)
 	if err = util.WriteJsonFile(outputFile, shardConf); err != nil {

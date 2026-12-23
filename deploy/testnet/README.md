@@ -335,6 +335,61 @@ the generation and its pre-pass on the same host and generations root. The
 pool reuses IDs once the generation and its pre-pass key home are removed.
 The public testnet keeps network ID 3. The EVM chain ID is independent.
 
+### Governed release inputs
+
+Use three clean reviewed checkouts to refresh provisional pins from the repository root.
+Keep the legacy bridge contracts pin separate from the VR composer.
+
+```sh
+python3 deploy/testnet/repin_governed.py --bft /path/to/binary-source --contracts /path/to/vr-contracts --ureth /path/to/ureth
+```
+
+Add `--check` to verify without writing. Review and remeasure any runtime change before refreshing.
+The script checks the shared corpus, SealRegistry artifacts and all three VR hook fixtures.
+It tracks both issuer calibrations in the governed manifest. When an unchanged host
+gets a new merge commit, it updates their release scopes and recomputes their hashes.
+Use the new SHA-256 values for issuer admission. A host source change requires separate review.
+Build ubft and b1genesis at the BFT source pin before committing the package pins.
+For the five-seat example add `--utb --vr-pos --governed-genesis --quality-profile 1 --validators 5
+--quality-genesis-units 20000,20000,20000,10001,9999` to the ceremony with the independent
+standing measurement and the pinned VR checkout. Set `FOUNDRY_BIN` to an absolute Foundry
+bin directory if the system PATH excludes it. The default pairs are 600 rounds and 1200
+UC seconds each. Override both using `--pos-cadence-rounds` and `--pos-cadence-seconds`
+for a compressed private trial. The genesis planner reports whether each validator can be
+removed on its own if silent, assuming healthy peers and no applicants. Warnings are advisory.
+
+The release includes `network/governed-genesis.json` with source pins, contract code and
+layout hashes, gas reservations, protocol, clocks and public file digests. The enclosing
+manifest pins its SHA-256. Offline validation repeats deterministic generation with the
+same signed inputs. Fresh ceremonies always obtain new keys. Pass `--offline-ureth /path/to/unicity-reth`
+to compare the independently initialized block hash without starting a node.
+The optional `--export-execution-fixture` writes seven checked public execution files into
+a new private sibling directory suffixed `-execution`. It never exports authority, operator
+or node homes.
+
+The governed public release carries `vr-input.json`, `funded-accounts.json` and
+`vr-hook-measurement-fresh.json` with the deployment. After verifying the release
+checksums, run the full registry check from `deploy/testnet` with the pinned
+`ubft` and unpacked release directory. No operator home is required.
+
+```sh
+python3 -B - /path/to/ubft /path/to/release <<'PYTHON'
+import json, sys, tempfile
+from pathlib import Path
+import vr_genesis
+ubft, release = map(Path, sys.argv[1:])
+generation = json.loads((release/'manifest.json').read_bytes())['generation']
+with tempfile.TemporaryDirectory() as tmp:
+    result = Path(tmp)/'vr-deployment.json'
+    vr_genesis.verify_compose_pos(ubft.resolve(), release.resolve(), generation, output=result)
+    if result.read_bytes() != (release/'vr-deployment.json').read_bytes():
+        raise SystemExit('verified deployment differs from release')
+print('Registry deployment verified')
+PYTHON
+```
+
+### Checkpoint voting
+
 For a checkpoint-voting package, run `--prepare-only --prepare-for "$GEN"`
 with a fresh `--keys-dir`. `--out` for the pre-pass is a different scratch
 path. Once the images are built for the reported UTB genesis ID, generate
@@ -407,7 +462,19 @@ For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 [sixteen-seat measurement](measurements/README.md). The profile fixes four
 genesis seats, a target of five and a ceiling of sixteen. The public testnet uses
 `--block-interval-ms 1000`, a 1-second certified minimum and a 5-second shard T2.
-The default 10-second build target uses a 20-second shard T2. Revision 4 commits
+Governed genesis uses these defaults for the build target and certified minimum.
+
+| Quality profile | Target and minimum | Shard T2 | Prepare window and cooldown | Expected block time |
+|---|---:|---:|---:|---:|
+| Test (1) | 1 s | 5 s | 24 rounds | 2.1 s |
+| Main (2, provisional) | 8 s | 18 s | 24 rounds | 9.1 s |
+
+The estimates include 1.1 s for certification in the private run. Revision 4
+derives the window from three certified intervals rounded up to nominal root
+rounds, with a floor of 24. Root block rate and registry clocks are independent
+of EVM pacing.
+
+Outside governed genesis the default 10-second build target uses a 20-second shard T2. Revision 4 commits
 a 10-second certified minimum at that target, giving a 30-round Prepare window
 with nominal one-second root rounds. Earlier revisions default to a 1-second
 certified minimum even at the 10-second build target. The fast rehearsal jobs use
@@ -651,9 +718,11 @@ when it matches the committed coordinate. Other shards use time observed at
 the same `(epoch, round)` as a lower bound on UC age. The initial observation
 starts that timer when there is no timestamp or saved history.
 
-The root quorum check counts members in the latest observed epoch against
-`floor(2 * committee_size / 3) + 1`. It measures reachable and progressing
-members in the monitored Compose project and assumes unit voting weights. A
+The root quorum check sums installed votes in the latest observed epoch against
+the installed quorum threshold. It reports reachable votes and votes from roots
+whose rounds and commits both progress. Duplicate seats or conflicting thresholds
+degrade the check. Governed generations require vote metrics. Archived unit-vote
+nodes without these metrics use `floor(2 * committee_size / 3) + 1`. A
 latched execution stop is read from shard health or its recovery-stop counter.
 The health endpoint can identify an untrusted journal such as #1395. A root
 frontier-fault counter also reports a latched refusal when the binary exports it.

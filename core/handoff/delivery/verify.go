@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/evmorder"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -206,7 +207,7 @@ func snapshotRoot(s *abdrc.CommittedBlock, partition types.PartitionID, shard ty
 	for i := range s.ShardInfo {
 		entry := &s.ShardInfo[i]
 		key := types.PartitionShardID{PartitionID: entry.Partition, ShardID: entry.Shard.Key()}
-		if entry.Partition == handoffstate.D4ControlPartition || entry.IR == nil || entry.Reference == nil || len(entry.ShardConfHash) != 32 {
+		if rctypes.ReservedPartition(entry.Partition) || entry.IR == nil || entry.Reference == nil || len(entry.ShardConfHash) != 32 {
 			return nil, nil, ErrBundle
 		}
 		if _, duplicate := seen[key]; duplicate {
@@ -249,6 +250,20 @@ func snapshotRoot(s *abdrc.CommittedBlock, partition types.PartitionID, shard ty
 		return nil, nil, errors.Join(ErrBundle, err)
 	}
 	leaves = append(leaves, reserved)
+	var starts []evmorder.Start
+	for _, entry := range s.ShardInfo {
+		if entry.AssignmentStart != 0 {
+			if entry.AssignmentStart > entry.IRTR.Round {
+				return nil, nil, ErrBundle
+			}
+			starts = append(starts, evmorder.Start{Partition: entry.Partition, Shard: entry.Shard, Epoch: entry.IRTR.Epoch, Round: entry.AssignmentStart})
+		}
+	}
+	if digest, err := evmorder.Commitment(starts); err != nil {
+		return nil, nil, errors.Join(ErrBundle, err)
+	} else if digest != nil {
+		leaves = append(leaves, &types.UnicityTreeData{Partition: rctypes.EVMOrderPartition, ShardTreeRoot: digest})
+	}
 	for partitionID, entries := range groups {
 		scheme := make(types.ShardingScheme, 0, len(entries))
 		inputs := make([]types.ShardTreeInput, 0, len(entries))

@@ -747,7 +747,7 @@ func q3fixtureEntry(t *testing.T, f *q3fixture.Fixture) q3format.Entry {
 func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 	kept := []string{"timeoutVerify", "shadow", "backoff", "msgSeq", "profile", "certCacheStart", "certReqCh", "certResultCh", "ucSink", "params", "genesis", "id", "net",
 		"trustBaseStore", "safety", "storeRef", "orchestration", "viewResolver", "frontier", "recoveryProfile2", "utbPrevious", "utbStore", "evidence",
-		"utbConfig", "recoveryHistory", "stageRecovery", "stageEvidence", "retainEvidence", "evidencePeers", "evidenceMu", "evidenceCache", "evidenceTurns", "proposalRequestCheck", "posPrefetching", "witnesses", "q3", "primaryWitness",
+		"utbConfig", "recoveryHistory", "stageRecovery", "recoveryBeforeSwap", "stageEvidence", "retainEvidence", "evidencePeers", "evidenceMu", "evidenceCache", "evidenceTurns", "proposalRequestCheck", "posPrefetching", "witnesses", "q3", "primaryWitness",
 		// the boundary a checkpoint follower started at is the durable store's marker: the switch keeps that store, so the marker it read at
 		// construction is the one the successor runs under (a follower stays one across epochs)
 		"checkpointEntry",

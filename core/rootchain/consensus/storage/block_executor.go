@@ -143,18 +143,19 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		}
 
 		si := &ShardInfo{
-			PartitionID:   d.Partition,
-			ShardID:       d.Shard,
-			T2Timeout:     d.T2Timeout,
-			ShardConfHash: d.ShardConfHash,
-			RootHash:      d.RootHash,
-			PrevEpochStat: d.PrevEpochStat,
-			Stat:          d.Stat,
-			PrevEpochFees: d.PrevEpochFees,
-			Fees:          d.Fees,
-			IR:            d.IR,
-			TR:            d.IRTR,
-			Reference:     *d.Reference,
+			PartitionID:     d.Partition,
+			ShardID:         d.Shard,
+			T2Timeout:       d.T2Timeout,
+			ShardConfHash:   d.ShardConfHash,
+			RootHash:        d.RootHash,
+			PrevEpochStat:   d.PrevEpochStat,
+			Stat:            d.Stat,
+			PrevEpochFees:   d.PrevEpochFees,
+			Fees:            d.Fees,
+			IR:              d.IR,
+			TR:              d.IRTR,
+			AssignmentStart: d.AssignmentStart,
+			Reference:       *d.Reference,
 			// The head carries no partition parameters: they are the local configuration's, whose hash was checked against the head's above.
 			// Without them a verifier with no request history takes the shard for one without a proof and accepts any proof (#941).
 			PartitionParams: maps.Clone(shardConf.PartitionParams),
@@ -179,6 +180,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		}
 		if err := si.resetTrustBase(shardConf, crypto.SHA256, shardConfHash); err != nil {
 			return nil, fmt.Errorf("initializing shard trustbase: %w", err)
+		}
+		if err := si.restoreEVMOrder(shardConf, orchestration); err != nil {
+			return nil, fmt.Errorf("restoring EVM leader order: %w", err)
 		}
 		shardState.States[shardKey] = si
 	}
@@ -296,7 +300,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if x.GetRound()+1 != record.ActivationRound || newBlock.Round < record.ActivationRound {
 			return nil, errors.Join(ErrControlCheckpoint, ErrActivationBoundary)
 		}
-		states, err := activateEVMAssignment(parentState.States, shardConfs, record, record.ActivationRound, hash, derivedShards)
+		states, err := activateEVMAssignment(parentState.States, shardConfs, record, record.ActivationRound, hash, derivedShards, orchestration)
 		if err != nil {
 			return nil, err
 		}

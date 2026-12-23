@@ -123,7 +123,7 @@ func successorTechnicalRecordWith(si *ShardInfo, pdr *types.PartitionDescription
 		return certification.TechnicalRecord{}, ErrAssignmentHistory
 	}
 	// the one transition operation: what H commits is exactly what the first successor block installs
-	next, _, err := advanceShardConfigurationWith(si, pdr, hashAlg, reset)
+	next, _, err := advanceShardConfigurationWith(si, pdr, hashAlg, reset, identities...)
 	if err != nil {
 		return certification.TechnicalRecord{}, fmt.Errorf("deriving successor technical record: %w", err)
 	}
@@ -288,7 +288,7 @@ func ActivationFromHandoff(committed CommittedHandoffs, record handoffstate.Orde
 	if err != nil {
 		return nil, err
 	}
-	activation.qualityIdentities = c.Identities
+	activation.assignmentIdentities = c.Identities
 	return activation, nil
 }
 
@@ -344,7 +344,7 @@ func ActivationFromVerifiedV3(entry VerifiedActivation, record handoffstate.Orde
 	if err != nil {
 		return nil, err
 	}
-	activation.qualityIdentities = c.Identities
+	activation.assignmentIdentities = c.Identities
 	return activation, nil
 }
 
@@ -577,8 +577,12 @@ func deriveActivatedConfigs(record handoffstate.OrderedHandoffRecord, body retai
 // key's first post-boundary request is refused. Such a shard has no committed successor technical record: every root derives it
 // from the same configuration and shard state, exactly as an ordinary round would.
 func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardConfs map[types.PartitionShardID]*types.PartitionDescriptionRecord,
-	record handoffstate.OrderedHandoffRecord, epochStart uint64, hashAlg crypto.Hash, derivedShards map[types.PartitionShardID]struct{}) (map[types.PartitionShardID]*ShardInfo, error) {
+	record handoffstate.OrderedHandoffRecord, epochStart uint64, hashAlg crypto.Hash, derivedShards map[types.PartitionShardID]struct{}, histories ...ConfigHistory) (map[types.PartitionShardID]*ShardInfo, error) {
 	out := maps.Clone(states)
+	var history ConfigHistory
+	if len(histories) != 0 {
+		history = histories[0]
+	}
 	for key, conf := range shardConfs {
 		si := states[key]
 		if si == nil || conf == nil {
@@ -617,7 +621,11 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 			return nil, fmt.Errorf("%w: %w: configuration epoch %d starting at %d does not follow the installed epoch %d at the committed activation %d",
 				ErrControlCheckpoint, ErrActivationBoundary, conf.Epoch, conf.EpochStart, si.TR.Epoch, epochStart)
 		}
-		next, _, err := advanceShardConfiguration(si, conf, hashAlg)
+		ids, err := evmOrderIdentities(conf, history)
+		if err != nil {
+			return nil, err
+		}
+		next, _, err := advanceShardConfigurationWith(si, conf, hashAlg, (*ShardInfo).resetTrustBase, ids)
 		if err != nil {
 			return nil, err
 		}

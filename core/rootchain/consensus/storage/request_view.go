@@ -69,15 +69,15 @@ func (p RequestPurpose) valid() bool { return p >= PurposeCollect && p <= Purpos
 // activation that leaves this shard unchanged, so the exact root identity equality the resolver demands holds across it. It owns private
 // copies of everything it holds. NewRequestAnchor, ActivationFromHandoff and the V3 constructors are the only exported ways to make one.
 type RequestActivation struct {
-	pdr               *types.PartitionDescriptionRecord
-	confHash          []byte
-	ctx               *quorumweight.RequestContext
-	rootEpoch         uint64
-	rootBody          []byte
-	start             uint64 // A*: first root round the interval is in force; zero for the anchor
-	trHash            []byte // committed successor technical record digest of the ASSIGNMENT; nil for the anchor; a continuation carries its original
-	version           uint64 // certified protocol version
-	qualityIdentities []assignment.Identity
+	pdr                  *types.PartitionDescriptionRecord
+	confHash             []byte
+	ctx                  *quorumweight.RequestContext
+	rootEpoch            uint64
+	rootBody             []byte
+	start                uint64 // A*: first root round the interval is in force; zero for the anchor
+	trHash               []byte // committed successor technical record digest of the ASSIGNMENT; nil for the anchor; a continuation carries its original
+	version              uint64 // certified protocol version
+	assignmentIdentities []assignment.Identity
 
 	// continuation marks a root-only continuation of the preceding record's assignment; predecessorRootBody is the root body it follows.
 	continuation        bool
@@ -178,7 +178,7 @@ func NewGovernedRequestAnchor(pdr *types.PartitionDescriptionRecord, hashAlg cry
 	if err != nil {
 		return nil, err
 	}
-	anchor.qualityIdentities, err = assignment.BindQualityIncumbent(pdr, pdr.Epoch, ids)
+	anchor.assignmentIdentities, err = assignment.BindQualityIncumbent(pdr, pdr.Epoch, ids)
 	return anchor, err
 }
 
@@ -556,7 +556,7 @@ func expectedTR(snap *RequestSnapshot, idx int) (certification.TechnicalRecord, 
 		}
 		return cloneTR(p.tr), nil
 	case idx > 0 && act.pdr.Epoch > 0 && p.tr.Epoch == act.pdr.Epoch-1: // predecessor
-		derived, err := successorTechnicalRecordWith(snap.frozen, act.pdr, snap.hashAlg, resetMembers, act.qualityIdentities)
+		derived, err := successorTechnicalRecordWith(snap.frozen, act.pdr, snap.hashAlg, resetMembers, act.assignmentIdentities)
 		if err != nil {
 			return derived, errors.Join(ErrAssignmentHistory, err)
 		}

@@ -27,7 +27,7 @@ func (r qualityStatusRPC) CallContext(_ context.Context, result any, method stri
 
 func TestGovernedQualityStatusReadsPinnedOverview(t *testing.T) {
 	u := vrword.U64
-	policy := make([]vrword.Word, 37)
+	policy := make([]vrword.Word, 38)
 	policy[0], policy[3] = u(7), u(1)
 	policy[10], policy[11], policy[12], policy[13] = u(600), u(1200), u(600), u(1200)
 	rawPolicy := vrword.Encode(policy...)

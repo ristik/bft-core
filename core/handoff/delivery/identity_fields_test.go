@@ -258,6 +258,11 @@ func TestPerturbingEachBundleLeafChangesTheIdentityExactlyWhenItIsHashed(t *test
 	b := Bundle{Proof: f.Proof, Body: f.Body, Snapshot: f.Snapshot}
 	var n byte
 	populate(reflect.ValueOf(&b).Elem(), &n, map[reflect.Type]int{})
+	// Exercise the ordered envelope with a valid start and room to perturb it.
+	for i := range b.Snapshot.ShardInfo {
+		b.Snapshot.ShardInfo[i].AssignmentStart = 1
+		b.Snapshot.ShardInfo[i].IRTR.Round = 3
+	}
 	// Service is an inline native CBOR item, unlike the byte-string fields
 	// that populate can fill with arbitrary bytes.
 	b.Snapshot.Leader.Service = []byte{0x86, 0, 0, 0, 0, 0x80, 0x80}

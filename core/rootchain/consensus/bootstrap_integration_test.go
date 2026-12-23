@@ -246,6 +246,7 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 	shardConf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: partitionID,
 		ShardID: shardID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 2500 * time.Millisecond, Validators: shardValidators, Epoch: 0, EpochStart: 1}
+	require.NoError(t, storage.AssignIndependentEVMIDs(shardConf))
 	shardState, err := storage.NewShardInfo(shardConf, crypto.SHA256)
 	require.NoError(t, err)
 	shardState.IR.BlockHash = bytes.Clone(parent)
@@ -299,7 +300,7 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		T2Timeout: shardState.T2Timeout, RootHash: shardState.RootHash,
 		PrevEpochStat: shardState.PrevEpochStat, Stat: shardState.Stat,
 		PrevEpochFees: shardState.PrevEpochFees, Fees: shardState.Fees,
-		IR: shardState.IR, IRTR: shardState.TR, ShardConfHash: shardState.ShardConfHash, Reference: &shardState.Reference,
+		IR: shardState.IR, IRTR: shardState.TR, ShardConfHash: shardState.ShardConfHash, Reference: &shardState.Reference, AssignmentStart: shardState.AssignmentStart,
 		UC: &shardState.LastCR.UC, TR: &shardState.LastCR.Technical}
 	head := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: 3, Epoch: 1, Round: commitSealRound, Timestamp: timestamp,
 		Payload: &rctypes.Payload{Version: 3}}, ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, CommitQc: qc}

@@ -344,7 +344,7 @@ func TestGovernedValidatorStatusUsesDualClockOffer(t *testing.T) {
 		h := vrword.Keccak([]byte(sig))
 		return hexutil.Encode(append(append([]byte(nil), h[:4]...), vrword.Encode(args...)...))
 	}
-	policy := make([]vrword.Word, 37)
+	policy := make([]vrword.Word, 38)
 	policy[0], policy[3] = u(1), u(1)
 	policy[10], policy[11], policy[12], policy[13] = u(30), u(60), u(30), u(60)
 	rawPolicy := vrword.Encode(policy...)

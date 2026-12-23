@@ -25,9 +25,12 @@ const ControlPartition types.PartitionID = 0xFFFFFFFF
 // LeaderPartition is the reserved unicity-tree key of the leader-state leaf (#886). Like the control partition it is never a shard.
 const LeaderPartition types.PartitionID = 0xFFFFFFFE
 
+// EVMOrderPartition commits EVM assignments' starting shard rounds.
+const EVMOrderPartition types.PartitionID = 0xFFFFFFFD
+
 // ReservedPartition reports a partition identifier the root's own leaves use: no shard may have it.
 func ReservedPartition(p types.PartitionID) bool {
-	return p == ControlPartition || p == LeaderPartition
+	return p == ControlPartition || p == LeaderPartition || p == EVMOrderPartition
 }
 
 type BlockData struct {

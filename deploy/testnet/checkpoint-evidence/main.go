@@ -36,6 +36,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rlp"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/evmorder"
 	proof "github.com/unicitynetwork/bft-core/core/epoch/proof"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -305,6 +306,17 @@ func build(epoch uint64, raw, entriesDir, out, gateway string) {
 	reserved, err := rctypes.ReservedLeaf(snap.Leader, references)
 	must(err, "reserved leaf")
 	leaves = append(leaves, reserved)
+	var starts []evmorder.Start
+	for _, e := range snap.ShardInfo {
+		if e.AssignmentStart != 0 {
+			starts = append(starts, evmorder.Start{Partition: e.Partition, Shard: e.Shard, Epoch: e.IRTR.Epoch, Round: e.AssignmentStart})
+		}
+	}
+	digest, err := evmorder.Commitment(starts)
+	must(err, "EVM assignment starts")
+	if digest != nil {
+		leaves = append(leaves, &types.UnicityTreeData{Partition: rctypes.EVMOrderPartition, ShardTreeRoot: digest})
+	}
 	partitions := make([]types.PartitionID, 0, len(groups))
 	for p := range groups {
 		partitions = append(partitions, p)

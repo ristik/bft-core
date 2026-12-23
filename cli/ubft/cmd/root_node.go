@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/registry/rootgenesis"
 	"io"
 	"log/slog"
@@ -385,6 +386,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 			flags.PathWithDefault(flags.RootDBFile, rootDBFileName)); err != nil {
 			return fmt.Errorf("signer custody: %w", err)
 		}
+		if err := requireRegistryChain(rootStore); err != nil {
+			return err
+		}
 	}
 
 	nodeID, err := keyConf.NodeID()
@@ -516,10 +520,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if flags.PosGenesisIdentitiesFile != "" && (flags.PosDeploymentFile == "" || flags.GenesisIdentitiesFile != "") {
 		return fmt.Errorf("%w: --pos-genesis-identities needs --pos-deployment and excludes --genesis-identities", ErrPosDeployment)
 	}
-	if file := cmpOr(flags.GenesisIdentitiesFile, flags.PosGenesisIdentitiesFile); file != "" {
-		if err := seedGenesisIdentities(orchestration, trustBase, shardConfs, file); err != nil {
-			return fmt.Errorf("recording the genesis committee identities: %w", err)
-		}
+	file := cmpOr(flags.GenesisIdentitiesFile, flags.PosGenesisIdentitiesFile)
+	if err := seedGenesisIdentities(orchestration, trustBase, shardConfs, file); err != nil {
+		return fmt.Errorf("recording the genesis committee identities: %w", err)
 	}
 
 	var signer abcrypto.Signer
@@ -1258,6 +1261,10 @@ func putShardConfigHandler(addShardConfFn func(shardConf *types.PartitionDescrip
 			return
 		}
 
+		if err := storage.ValidateEVMStakingIDs(shardConf, nil); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if err := addShardConfFn(shardConf); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprintf(w, "registering shard conf: %v", err)
@@ -1340,6 +1347,13 @@ func getRoundInfoHandler(getState func() (*abdrc.StateMsg, error), obs Observabi
 // must already be on: they are the only thing refusing a local EVM entry that differs from the stored genesis one (a
 // wrong-key file would otherwise silently replace the history every derived assignment extends).
 func loadShardConfs(orchestration *partitions.Orchestration, handoffProfile bool, shardConfs []*types.PartitionDescriptionRecord) error {
+	for _, conf := range shardConfs {
+		if !epochtrust.CouplingRequired(conf) {
+			if err := storage.ValidateEVMStakingIDs(conf, nil); err != nil {
+				return err
+			}
+		}
+	}
 	if handoffProfile {
 		orchestration.EnableHandoffProfile()
 		// Atomically: into an empty orchestration the genesis set; afterwards only an identical reload.

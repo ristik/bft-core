@@ -185,6 +185,9 @@ func initBlock(block *ExecutedBlock, orchestration Orchestration) error {
 		if err = si.resetTrustBase(pdr, crypto.SHA256, committed); err != nil {
 			return fmt.Errorf("init shard trustbase (%s): %w", k, err)
 		}
+		if err = si.restoreEVMOrder(pdr, orchestration); err != nil {
+			return fmt.Errorf("init EVM leader order (%s): %w", k, err)
+		}
 	}
 	return validateQualityState(block.ShardState, block.BlockData, shardConfs, orchestration)
 }
@@ -1042,6 +1045,7 @@ func toRecoveryShardInfo(block *ExecutedBlock) ([]rcnet.ShardInfo, error) {
 		si[idx].Fees = maps.Clone(v.Fees)
 		si[idx].IR = v.IR
 		si[idx].IRTR = v.TR
+		si[idx].AssignmentStart = v.AssignmentStart
 		si[idx].ShardConfHash = v.ShardConfHash
 		reference := v.Reference
 		si[idx].Reference = &reference

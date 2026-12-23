@@ -55,6 +55,7 @@ RULE_URETH_RELEASES = {
     '0ec4f30eca74258ac50e0ede7b6c902f997097c0': 'fb2ccd8941cd6c91d45508ae394f564c80a853094dd758b99df11c88f5a26af6',
     # Ureth #133 adds a log RPC history check. B1 execution and receipt rules stay the same.
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
+    '674d2143835ae182a70ed5e39b9ff78407bf4312': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
 }
 
 VR = '0xff00000000000000000000000000000000000003'

@@ -1,6 +1,33 @@
 # Sixteen-seat PoS hook measurement
 
-## Regen13 election clocks
+## Regen13 governed execution
+
+The pinned #152 host is
+`0676e654ad978fa19b9b4bc425964ad80bc03669`. Both runs of the three VR
+measurements used its harness at `95d8d8a1aad0e45b5d53a257ad38d58765c15391`
+and contracts `6340ae9ba60cd80138f179d1488a7ddd751fbab4`. The host update
+changes only the governed replay fixture and its tests. Contracts
+`c58596c376250518e2797b60c2e08b3bfe57bb5a` account for overdue mandatory
+departures. All three VR fixture hashes still match the measured inputs.
+The governed allocation verifies the queue and selection separately.
+Use the vr_hook_measurement command below on each build twice. Set
+VR_HOOK_MODULE_CODE_HASH to the deployed adapter
+`0x96a49aba6700eee9fbd8d59d6d3a299caccb6bcca7e80f6f40297c75e41aa4d3`
+for both PoS builds. Each pair of outputs matched byte for byte.
+
+| Build | Batch minimum | Amortized per record | Repair-inclusive elect |
+|---|---:|---:|---:|
+| poa | 70,609,330 | 2,758,177 | 15,890,148 |
+| pos | 63,904,440 | 4,992,535 | 23,630,133 |
+| pos-standing | 101,308,930 | 7,914,761 | 23,630,133 |
+
+For the governed generation, the 10M adapter sits inside the 71M election
+budget. The cold service path requires 56,083,339 before the 25% margin.
+Reserve 16 × 8M plus 150,000 for the cursor, giving 199,150,000 for the hook.
+B1 and record import take the requirement to 225,952,168. Allocate 230M
+system gas with ordinary gas on top.
+
+## Historical election clocks
 
 These measurements use the three hook fixtures from `unicity-pos-contracts` at
 `c875c01b1e2a2bc3dc1524e387c3338cda0b1451`. The two PoS builds use

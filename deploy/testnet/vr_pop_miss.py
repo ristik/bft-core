@@ -58,6 +58,7 @@ def stated(log):
 
 
 def vr_pop_miss(r):
+    vr_reject.require_parking_policy(r.manifest)
     if (r.manifest.get('pos') or {}).get('profile') != 'vr-pos16':
         raise ValueError('vr-pop-miss needs a VR/P85 Compose generation')
     r.expect(r.ubft is not None, 'vr-pop-miss has the pinned ubft (--ubft): it makes the joiner\'s keys and credentials')

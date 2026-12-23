@@ -4,7 +4,10 @@ bytecode of a `script/vr-pos-genesis.sh` run. The two JSON fields are `custody` 
 VR build. The regression uses the authentic custody runtime because it contains both
 the writer hash and unrelated protocol digests.
 
-- `custody-runtimes-98bd8b8.json.gz` (build `pos16`). It was taken from the alloc of a
+- `custody-runtimes-governed.json.gz` (current plain and standing builds).
+  The compact sample from contracts #131 pins StakeCustody
+  `0x033f5bbb…` and CustodyGenesis `0xd93b84b8…`.
+- `custody-runtimes-98bd8b8.json.gz` (historical build `pos16`). It was taken from the alloc of a
   `vr-pos-genesis.sh` run at unicity-pos-contracts
   `98bd8b8cf37f12c976aff756708a0baa8f029863`, whose `src/` is the standing-consent merge
   of #120 (`cc8766734`). That run used the testnet package's sample input
