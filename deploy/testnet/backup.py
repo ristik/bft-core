@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Quiesced backup/restore with LIVE signing authorities; never a host-loss recovery."""
 import compose_guard
+import docker_guard
 import argparse
 import fcntl
 import hashlib
@@ -16,6 +17,29 @@ import tarfile
 def compose(generation,*args):
     # the generation's verified project through compose_guard: an inherited COMPOSE_PROJECT_NAME cannot select another project's services
     return compose_guard.output(generation, *args, check=True)
+
+SERVICE_RECORD = 'backup-services.json'
+RESET_REASON = 'a root may have voted and an older store could let it vote again in the same rounds. Use a fresh reset.'
+
+
+def stopped_services(generation, rows, services):
+    """A stopped container can have run and exited again without any shard signature."""
+    stopped = {}
+    for row in rows:
+        service = row['Service']
+        if service.startswith('authority'):
+            continue
+        ident = docker_guard.owned('container', row['ID'], owner=generation.name, label=docker_guard.COMPOSE_OWNER_LABEL)
+        detail = docker_guard.call('inspect', '--format', '{{.State.Status}} {{.State.StartedAt}}', ident).stdout.split()
+        if len(detail) != 2 or detail[0] not in ('exited', 'created', 'dead'):
+            raise ValueError(f'cannot confirm {service} is stopped. ' + RESET_REASON)
+        stopped[ident] = {'service': service, 'startedAt': detail[1]}
+    # The rehearsal never creates the faucet signer. All root stores must be accounted for.
+    roots = {name for name in services if re.fullmatch(r'root\d+', name)}
+    if not roots or not roots.issubset({entry['service'] for entry in stopped.values()}):
+        raise ValueError('missing stopped root container. ' + RESET_REASON)
+    return stopped
+
 
 def status(generation):
     config=json.loads((generation/'compose.yaml').read_text())
@@ -33,7 +57,8 @@ def status(generation):
             '--operator-socket','/authority/operator.sock','--operator-credential','/authority/operator.cred'))
         if not result[name]['enrollmentComplete'] or result[name]['faulted'] or result[name]['keyLost']:
             raise ValueError('authority is not enrolled and healthy: '+name)
-    return result
+    return result, stopped_services(generation, rows, config['services'])
+
 
 def extract(archive,generation, *, owner=None):
     if generation.exists(): raise ValueError('restore target must not exist')
@@ -126,8 +151,15 @@ def restore(live, archive):
             raise ValueError('backup Compose configuration differs from the live project')
         verify_network(live)
         previous = json.loads((staged / 'backup-authorities.json').read_text())
-        if current != previous or status(live) != previous:
-            raise ValueError('authority lifetime/state advanced since backup: use H6 archive replay, or fresh reset')
+        record = staged / SERVICE_RECORD
+        if not record.is_file():
+            raise ValueError('backup has no stopped-service record. ' + RESET_REASON)
+        stopped = json.loads(record.read_text())
+        for authorities, services in (current, status(live)):
+            if services != stopped:
+                raise ValueError('services ran or containers changed after the backup. ' + RESET_REASON)
+            if authorities != previous:
+                raise ValueError('authority lifetime/state advanced since backup: use H6 archive replay, or fresh reset')
         install(live, staged, tmp / 'previous')
     finally:
         # A failed rollback must leave the saved files for manual recovery.
@@ -146,9 +178,19 @@ def main():
     generation=a.generation.resolve(); archive=a.archive.resolve()
     if a.action == 'restore' and (not a.live_generation or a.live_generation.resolve() != generation):
         p.error('restore in place only: set --live-generation to the target directory')
-    with (generation / 'compose.yaml').open('rb') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(a, generation, archive, p)
+    try:
+        lock = (generation / 'compose.yaml').open('rb')
+    except FileNotFoundError:
+        p.error('missing compose.yaml. If restore was interrupted, keep services stopped and check .restore-*/previous beside the generation')
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            p.error('another backup or restore holds the generation lock')
+        try:
+            run(a, generation, archive, p)
+        except (ValueError, compose_guard.Refused, docker_guard.Refused, docker_guard.DockerError) as exc:
+            p.error(str(exc))
 
 
 def run(a, generation, archive, p):
@@ -160,7 +202,8 @@ def run(a, generation, archive, p):
         config=json.loads((generation/'compose.yaml').read_text())
         stopped=[name for name in config['services'] if not name.startswith('authority')]
         compose(generation,'stop',*stopped)
-        authority_status=status(generation)
+        authority_status, services = status(generation)
+        (generation / SERVICE_RECORD).write_text(json.dumps(services, indent=2) + '\n')
         (generation/'backup-authorities.json').write_text(json.dumps(authority_status,indent=2)+'\n')
         def keep(info):
             # Credentials are not authority keys/state. Do not archive open sockets/locks.
@@ -172,10 +215,7 @@ def run(a, generation, archive, p):
         archive.with_suffix(archive.suffix+'.sha256').write_text(digest+'\n')
         print('Non-authority services stopped; authorities MUST stay live. SHA256:',digest)
     else:
-        try:
-            restore(generation, archive)
-        except (ValueError, compose_guard.Refused) as exc:
-            p.error(str(exc))
+        restore(generation, archive)
         print('Restored in place. Authorities remain live. Start non-authority services ONLY.')
 
 if __name__=='__main__': main()

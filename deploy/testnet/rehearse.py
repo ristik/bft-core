@@ -2218,8 +2218,8 @@ class Rehearsal:
                              capture_output=True).stdout
         self.say('  ' + out.strip())
         self.expect((self.gen / 'claims').stat().st_ino != old_claims, 'the claims directory was restored in place')
-        start = [s for s in self.services() if not s.startswith('authority') and s != 'signer']
-        self.compose('up', '-d', '--no-deps', *start)
+        self.check_compose_protocol()
+        start_generation.start_generation(self.gen, skip_signer=True)
         self.wait('the public gateway is healthy from the restored generation', lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 600)
         self.identity()
         for i in range(1, self.n + 1):

@@ -33,6 +33,12 @@ class StartClock(unittest.TestCase):
         compose.run.assert_called_once_with(self.gen, 'up', '-d', '--no-deps', 'root1', 'shard1', capture_output=False,
                                             public=False, require_root=False)
 
+    @patch('start_generation.compose_guard')
+    def test_rehearsal_preserves_authorities_and_leaves_signer_stopped(self, compose):
+        compose.output.return_value = 'authority1 root1 shard1 signer'
+        start_generation.start_generation(self.gen, skip_signer=True)
+        self.assertEqual(compose.run.call_args.args, (self.gen, 'up', '-d', '--no-deps', 'root1', 'shard1'))
+
     def test_stale_manifest(self):
         (self.gen / 'network/b1-profile.json').write_text(json.dumps({'genesisUcTime': 10001}))
         with self.assertRaisesRegex(ValueError, 'manifest'):

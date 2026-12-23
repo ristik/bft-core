@@ -795,12 +795,18 @@ Use the **original directory** under the generations root (default
 still own their networks. A second project could claim the same subnets or
 start a second signer. Leave automation and all other operators idle throughout.
 
+If the stopped containers’ IDs or start times have changed or the backup
+lacks this record, restore requires a fresh reset because a root may have
+voted since backup and could vote again in the same rounds after a rollback.
+
 Allow space for a private staging copy beside the generation. The tool checks
 the archive, manifest, Compose configuration and live authority state before
 replacing data. It preserves the network and authority directories, including
 the live sockets. If installation fails, it rolls back the moves. If interrupted
-with `compose.yaml` missing, keep services stopped and recover the original
-files from the private `.restore-*/previous` directory before proceeding.
+with `compose.yaml` missing, keep services stopped. Move already installed
+entries aside first, then move the saved entries from the private
+`.restore-*/previous` directory back to their original paths, restoring
+`compose.yaml` last. Leave the live authority directories in place.
 
 Verify every node's genesis/certified head, original
 successful receipt, authority fingerprint/session/high-water status and preserved
