@@ -796,6 +796,25 @@ If status reports that the audit sidecar is ahead of the restored execution jour
 
 ### Native bridge
 
+**Selecting the bridge.** Use the [package’s pinned wallet](../../deploy/testnet/bridge/pins.json)
+and obtain the UTB genesis EntryID and `nb2-release.json` SHA-256 from the
+operator’s authenticated announcement. Keep both pins. The release digest
+covers gas and return limits. The wallet verifies the bridge addresses through
+a certified execution header for EVM partition 8, shard `0x80`. It reconstructs
+the four storage slots at `0xff000000000000000000000000000000000000e1` from
+the count and the three roles (native vault, recovery and ERC20 factory).
+The account proof must match that storage root. The certified vault code must
+also contain the configuration’s SHA-256.
+
+**Operating a generation.** Leave the receipt rule enabled at genesis for
+a [bridge release](../../deploy/testnet/bridge/README.md). If the table is
+absent or the addresses differ, stop publication. Keep the existing generation’s
+wallet files and journals for returns. Keep `nb2-release.json` beside each
+issuer profile. Preserve the wallet’s `bridge-evidence-*.json` files for offline
+reopen. The wallet can rebuild damaged evidence online. Older wallets missing
+a release pin or the issuer’s native file can still finish existing returns.
+Broadcast and confirmation need connectivity.
+
 **Bridge receipt limit.** Regen12 enforces `bridge-receipt-limit-v2` from genesis. A receipt with a protected event must fit within 4,083 bytes, including extra logs. The rule covers native emitters and ERC20 vault and recovery emitters registered by the factory on activation. [Genesis configuration](https://github.com/ristik/bft-core/pull/1459) · [Execution enforcement](https://github.com/ristik/ureth/pull/129)
 
 **Known limitation on unrestricted host chains.** A deposit with a receipt above the verifier's proof limits cannot be recovered offline. For an oversized shared segment seal, the continuation wallet can reconstruct the history from archived segment IDs and authenticate it against a certified vault head. A separate remedy for unrestricted host chains remains open. [#1355](https://github.com/ristik/bft-core/issues/1355)

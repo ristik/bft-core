@@ -47,6 +47,7 @@ PoS sequence's first invocation (deploy,fund,pos-deposit) keeps them, and its la
                 (sdk_clients.py; needs --ubft, the offline verifier of that history)
 """
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -709,8 +710,10 @@ class NB2Rehearsal(SdkClients, Rehearsal):
         self.transcript = []
         w = self.wallet
         try:
-            t = w('init', '--release', '/work/nb2/public/nb2-release.json', '--rpc', self.lane_json()['rpc'], '--key-env', 'NB2_KEY_WALK')
-            self.expect('installation check passed' in t, 'init: the installation check passes (chain ID, config() = the pinned Γ, the runtime code hash)')
+            pin = hashlib.sha256((self.nb2 / 'public/nb2-release.json').read_bytes()).hexdigest()
+            t = w('init', '--release', '/work/nb2/public/nb2-release.json', '--release-sha256', pin,
+                  '--rpc', self.lane_json()['rpc'], '--key-env', 'NB2_KEY_WALK')
+            self.expect('verified the genesis bridge table' in t, 'init verified the genesis table, vault runtime and configuration')
             w('address')
             t = w('deposit', 'coin', '0.1')
             self.expect('deposit ' in t and ' in block ' in t, 'deposit: the planned deposit is sent and included')

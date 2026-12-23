@@ -582,9 +582,10 @@ This profile mounts it directly. Use a different path with a fixture secret for
 the private rehearsal.
 
 VR proof of stake latches the bridge receipt limit at genesis by default.
-The emitter table pins the native NB2 vault and recovery to the dedicated
-deployer's CREATE addresses. Use `--no-bridge-receipt-rule` to generate a VR
-test network without that rule.
+The emitter table pins the native NB2 vault, recovery and ERC20 factory to
+the dedicated deployer's CREATE addresses. A test network generated with
+`--no-bridge-receipt-rule` can still export validator files. It cannot deploy
+or publish an [NB2 wallet release](bridge/README.md).
 
 The authority starts pending while genesis is finalized. The ceremony checks
 the allocated VR and P85 graph against the two-pass assignment, installs the

@@ -2,7 +2,7 @@ name: testnet-bridge
 # Rehearse NB2 v1.1 on the container package with the pinned wallet.
 on:
   pull_request:
-    paths: ['deploy/testnet/pins.json', 'deploy/testnet/utb_protocol.py', 'deploy/testnet/bridge/**', 'scripts/dnb-tool/**', 'scripts/nb2-evidence/**', 'reference/nativebridge/**', '.github/workflows/testnet-bridge.yml']
+    paths: ['deploy/testnet/pins.json', 'deploy/testnet/utb_protocol.py', 'deploy/testnet/bridge_receipts.py', 'deploy/testnet/bridge/**', 'scripts/dnb-tool/**', 'scripts/nb2-evidence/**', 'reference/nativebridge/**', '.github/workflows/testnet-bridge.yml']
   push:
     branches: ['tnb-rehearsal/**']
   workflow_dispatch:
@@ -27,7 +27,7 @@ jobs:
           python3 - <<'E' >> "$GITHUB_OUTPUT"
           import json
           p = json.load(open('deploy/testnet/pins.json'))
-          for k in ('bft', 'ureth', 'aggregator-go'):
+          for k in ('bft', 'ureth', 'aggregator-go', 'vr-contracts'):
               print(f"{k.replace('-', '_')}={p[k]}")
           b = json.load(open('deploy/testnet/bridge/pins.json'))
           print(f"contracts={b['contracts']}")
@@ -62,6 +62,12 @@ jobs:
           submodules: recursive
       - uses: actions/checkout@v4
         with:
+          repository: ristik/unicity-pos-contracts
+          ref: ${{ steps.pins.outputs.vr_contracts }}
+          path: pinned-vr-contracts
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
           repository: ristik/native-bridge-plugins
           ref: ${{ steps.pins.outputs.nbp }}
           path: pinned-nbp
@@ -76,10 +82,13 @@ jobs:
         run: python3 deploy/testnet/build-images.py --bft-source pinned-bft --ureth-source pinned-ureth --aggregator-go-source pinned-aggregator-go
       - name: Build the bridge tools image (dnb-tool from the pinned bft, the node images' pin, contracts and plug-ins at bridge/pins.json)
         run: python3 deploy/testnet/bridge/build-bridge-image.py --bft-source pinned-bft --contracts-source pinned-contracts --nbp-source pinned-nbp
+      - name: Refuse a bridge release without the genesis table
+        working-directory: deploy/testnet
+        run: python3 -m unittest test_package.NB2Release.test_no_provisional_release_without_the_exact_genesis_table
       - name: Pinned reference wallet unit tests
         run: |
           img=$(python3 -c "import sys; sys.path[:0] = ['deploy/testnet/bridge', 'deploy/testnet']; import deploy_bridge; print(deploy_bridge.image())")
-          docker run --rm --read-only --network none --tmpfs /tmp -e HOME=/tmp/home "$img" npx --no-install tsx --test wallet/core.test.ts wallet/trust.test.ts
+          docker run --rm --read-only --network none --tmpfs /tmp -e HOME=/tmp/home "$img" npx --no-install tsx --test wallet/core.test.ts wallet/trust.test.ts wallet/deployment.test.ts
           docker run --rm --read-only --network none --tmpfs /tmp -e HOME=/tmp/home "$img" npx --no-install tsx --test --test-name-pattern "qualified ordinary envelope|ordinary release gas bound" wallet/recovery.test.ts
       - run: go build -o /tmp/tn-keygen ./deploy/testnet/keygen
       - run: go build -C pinned-bft -o /tmp/tn-b1genesis ./scripts/b1genesis
@@ -90,9 +99,12 @@ jobs:
         run: |
           umask 077
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
+          sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/bridge-captcha
           python3 deploy/testnet/bridge/ci_generation.py sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-bridge-1 --validators 4 --chain-id 31337 \
-            --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --block-interval-ms 0 \
-            --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/captcha-secret --utb
+            --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --block-interval-ms 1000 \
+            --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/bridge-captcha --utb \
+            --vr-pos --bridge-receipt-rule --pos-contracts pinned-vr-contracts \
+            --successor-derivation --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Bring the package up (rehearse.py up, identity)
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-1 --evidence "$RUNNER_TEMP/evidence" --stages up,identity

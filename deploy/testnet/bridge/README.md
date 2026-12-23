@@ -1,6 +1,6 @@
 # NB2 v1.1 on the testnet package
 
-Use a fresh, running UTB generation and the exact contract and plug-in commits in
+Use a fresh, running `--vr-pos --utb --bridge-receipt-rule` generation and the exact contract and plug-in commits in
 [bridge/pins.json](pins.json). The release uses a single K=64, B=16 vault with
 continuation. [NB2 v1.1 specification](../../../docs/design/nb2-continuation-v1.1.md)
 
@@ -11,10 +11,13 @@ go build -o /tmp/nb2-evidence ./scripts/nb2-evidence
 sudo python3 deploy/testnet/bridge/nb2/deploy_nb2.py "$GENERATION" --nb2-evidence /tmp/nb2-evidence
 ```
 
-The deployer is the generation's funder account (`funder-secrets/`), never the
-faucet key, whose nonces belong to the faucet signer (bft-core#1287). It uses that
-keystore, validates the tool and node pins, and predicts the vault address before
-creating the recovery verifier. It deploys `FlatReceipts`, `FlatLineage`,
+The dedicated bridge deployer starts at nonce zero. Before signing, the
+package compares the genesis table at `0xff000000000000000000000000000000000000e1`
+with the EVM shard configuration and the deployment plan, and verifies the
+running chain's block-zero hash. It refuses to release a bridge on a generation
+without this table, even for disposable test value. The native recovery, vault
+and ERC20 factory use CREATE nonces 3, 4 and 7 respectively.
+It deploys `FlatReceipts`, `FlatLineage`,
 `NativeBridgeVerifier11`, `NativeBridgeRecovery11` and `NativeBridgeVault11`.
 It verifies each creation block and reads the registry, all five runtime code
 hashes and their immutable bindings at a recorded canonical finalized block
@@ -24,10 +27,11 @@ through, keep the logs and use a fresh generation for the next deployment.
 Distribute the wallet files from `GENERATION/bridge/nb2/public/` over the
 operator's authenticated HTTPS release channel. Pin the SHA-256 of
 `nb2-release.json` in the demo wallet build and the handbook, and compare it
-before opening the wallet. The channel and pinned digest select the intended
-testnet deployment. The UTB pin authenticates the trust history. Binding the
-release selection to an authority verifiable from that UTB pin remains a
-real-value gate. [#1282](https://github.com/ristik/bft-core/issues/1282)
+before opening the wallet. The digest covers limits such as gas and the return
+reserve. The UTB genesis pin lets the wallet verify which bridge the chain names.
+When exporting with `vr_release.py --wallet-dir`, keep the issuer profile and
+the native release from the same generation together. The exporter checks
+both against the staged genesis. A validator-only export needs no wallet files.
 
 The public directory contains `nb2-release.json`, the exact descriptors, and
 `trust-base.bundle.cbor` with `trust-base.genesis.entryid`.
@@ -138,10 +142,16 @@ remaining custody liability. For the PoS handoff workflow, use `--phase mint`
 before handoff and `--phase return` after handoff against the same wallet.
 Keep the wallet's private journal under the disposable generation.
 
+The hosted rehearsal first runs `wallet/deployment.test.ts` offline in the
+pinned image. It exercises two genuine vaults under one trust pin, a false
+configuration, mismatched proofs, offline reopen and recovery from damaged
+evidence. The PoS job waits for all roots to certify epoch 2 between mint and
+return, then checks the second handoff and restarts.
+
 For manual setup or restore of a native v2 test-only wallet, pass
 `--release-sha256 HEX` to `init` or `resume`. Use the 64 lowercase hex
 characters published by the operator for the exact `nb2-release.json`.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/4b2e8064569a93ea9b6f9681c9ea02d8225c4435/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/3d643e3f885b8f057df2d052c69bdb7167caefa7/docs/nb2-wallet-guide.md)
 
 ## Shared files
 

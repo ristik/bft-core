@@ -148,6 +148,20 @@ class BlockInterval(unittest.TestCase):
         self.assertEqual(shard[shard.index('--target-block-interval')+1],'10000ms')
         self.assertIn(flag,shard)
 class ElectionParticipants(unittest.TestCase):
+    def test_bridge_rehearsal_waits_for_every_root_and_refuses_a_missed_epoch(self):
+        import rehearse
+        r = object.__new__(rehearse.Rehearsal)
+        r.manifest = {'pos': {'profile': 'vr-pos16', 'cadence_seconds': 600}}
+        r.n, r.target, r.gen = 4, 2, Path('fixture')
+        r.say = Mock()
+        with patch.object(handoff_ops, 'DockerTransport'), patch.object(rehearse.time, 'sleep') as sleep:
+            r.root_epoch = Mock(side_effect=[1, 2, None, 2, 2, 2, 2, 2])
+            r.vr_wait_epoch()
+            sleep.assert_called_once()
+            r.root_epoch = Mock(side_effect=[2, 2, 3, 2])
+            with self.assertRaisesRegex(rehearse.Failure, 'epoch 2'):
+                r.vr_wait_epoch()
+
     def test_vr_pos_starts_one_isolated_participant_per_validator(self):
         images = {name: 'sha256:' + 'a' * 64 for name in ('node', 'rpc', 'guard', 'signer')}
         ids = {'root': [f'r{i}' for i in range(4)], 'evm': [f'e{i}' for i in range(4)]}
@@ -3146,6 +3160,19 @@ class TesterCheck(unittest.TestCase):
         self.assertEqual(self.run_check(self.serve(),'--chain-id','31337','--genesis-hash','0x12')[0],2)
         self.assertEqual(self.run_check('http://127.0.0.1:1/','--chain-id','31337','--genesis-hash',self.GEN)[0],2)
 
+def install_bridge_table(network):
+    import bridge_receipts as br
+    native = br.native_plan('0x' + '99' * 20)
+    factory = br.factory_plan(json.loads(br.ERC20_BUILD.read_bytes()), native['deployer'])
+    entries = br.emitters(native, factory)
+    pins = {'release': br.release_digest(next(iter(br.RULE_URETH_RELEASES))), 'digest': br.digest(entries), 'notBeforeUcTime': 0}
+    params = dict(item.split('=', 1) for item in br.partition_params(pins))
+    (network / 'full-shard-conf.json').write_text(json.dumps({'partitionParams': params}))
+    (network / 'genesis.json').write_text(json.dumps({'alloc': {br.TABLE: br.table_account(entries)}}))
+    return {'table': br.TABLE, 'ruleId': br.rule_id(), 'pins': pins, 'native': native, 'erc20': factory,
+            'emitters': [{'address': a, 'role': r} for a, r in entries]}
+
+
 class NB2Release(unittest.TestCase):
     """bridge/nb2/release_nb2.py on a fake generation: the wallets' pins, the limits read where they are in force, and the refusals."""
     IMAGE='sha256:'+'11'*32
@@ -3158,14 +3185,16 @@ class NB2Release(unittest.TestCase):
         return release_nb2
     def generation(self,tmp,*,vr_pos=False):
         gen=Path(tmp)/'gen';(gen/'bridge/nb2').mkdir(parents=True);(gen/'network').mkdir();art=Path(tmp)/'artifacts';art.mkdir()
-        (gen/'manifest.json').write_text(json.dumps({'generation':'tn-x','chain_id':31337,'genesis_hash':'0x'+'ab'*32,'validators':4,
+        section = install_bridge_table(gen / 'network')
+        plan = section['native']
+        (gen/'manifest.json').write_text(json.dumps({'bridge_receipts':section,'generation':'tn-x','chain_id':31337,'genesis_hash':'0x'+'ab'*32,'validators':4,
             'pos':{'profile':'vr-pos16'} if vr_pos else None,'artifacts':{'sources':{'ureth':'u'},'images':{'node':'n'}}}))
         (art/'bridge-images.json').write_text(json.dumps({'sources':{'contracts':'c'*40,'native-bridge-plugins':'p'*40},'images':{'bridge':self.IMAGE}}))
         (gen/'network/b1-profile.json').write_text(json.dumps({
             'maxGas': 329547540, 'systemGas': 269547540, 'forcedGas': 0, 'ordinaryCapacity': 60000000}))
-        record={'build':'production','gamma':'0x9301','domain':'0x'+'dd'*32,'firstBlock':11,
-                'contracts':{'vault':{'address':'0x'+'aa'*20,'block':12,'runtimeCodeHash':'0x'+'a1'*32},
-                             'recovery':{'address':'0x'+'bb'*20,'runtimeCodeHash':'0x'+'b1'*32}},
+        record={'deployer':plan['deployer'],'build':'production','gamma':'0x9301','domain':'0x'+'dd'*32,'firstBlock':11,
+                'contracts':{'vault':{'address':plan['addresses']['NativeBridgeVault11'],'block':12,'runtimeCodeHash':'0x'+'a1'*32},
+                             'recovery':{'address':plan['addresses']['NativeBridgeRecovery11'],'runtimeCodeHash':'0x'+'b1'*32}},
                 'descriptors':{'semantic-profile':'0x'+'a9'*32},
                 'salt':'0x'+'a8'*32,'pins':'0x'+'a7'*32,'trustPin':'0x'+'99'*32}
         return gen,art,record
@@ -3189,17 +3218,19 @@ class NB2Release(unittest.TestCase):
             return m.build(gen,record,self.IMAGE,services or self.services(),**kwargs)
     def test_the_pins_are_the_wallets_deployment_pins(self):
         with tempfile.TemporaryDirectory() as tmp:
-            r=self.build(*self.generation(tmp))
+            gen, art, graph = self.generation(tmp)
+            plan = json.loads((gen / 'manifest.json').read_text())['bridge_receipts']['native']
+            r=self.build(gen, art, graph)
         self.assertEqual(r['limits']['poolMaxTxInputBytes']['value'],4194304);self.assertEqual(r['limits']['poolMaxTxGas']['value'],60000000)
         self.assertIn('ureth1, ureth2, ureth3, ureth4',r['limits']['poolMaxTxInputBytes']['source'])
         self.assertEqual(r['pins'],{'gamma':'0x9301','build':'production','vaultRuntimeCodeHash':'0x'+'a1'*32,
-                                    'executionGenesis':'0x'+'ab'*32,'vaultAddress':'0x'+'aa'*20,
+                                    'executionGenesis':'0x'+'ab'*32,'vaultAddress':plan['addresses']['NativeBridgeVault11'],
                                     'maxEncodedTxBytes':524288,'userGasLimit':'24000000','gasReserve':'500000',
                                     'returnReserveSegments':64,'deploymentBlock':12,'stateReadOnly':False,'sealSpacingBlocks':0})
         self.assertEqual(r['deployment']['firstBlock'],11)
         self.assertEqual(r['trust']['freshnessMs'], 900000)
         self.assertNotIn('origin', r['trust'])
-        self.assertEqual(r['recovery']['address'],'0x'+'bb'*20)
+        self.assertEqual(r['recovery']['address'],plan['addresses']['NativeBridgeRecovery11'])
         self.assertEqual(r['recovery']['pins'],'0x'+'a7'*32)
         self.assertIn('backlog', r['recovery'])
         self.assertEqual(r['status'],'testnet-provisional')
@@ -3217,6 +3248,25 @@ class NB2Release(unittest.TestCase):
         self.assertEqual(r['limits']['gatewayLogBlockRange']['value'],gateway.LOG_BLOCK_RANGE)
         self.assertEqual(r['limits']['gatewayMaxResultBytes']['value'],gateway.MAX_RESULT_BYTES)
 
+    def test_no_provisional_release_without_the_exact_genesis_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gen, art, graph = self.generation(tmp)
+            for role in ('vault', 'recovery'):
+                node = graph['contracts'][role]
+                with patch.dict(node, address='0x' + '01' * 20), self.assertRaisesRegex(SystemExit, 'genesis emitter table'):
+                    self.build(gen, art, graph)
+            with patch.dict(graph, deployer='0x' + '22' * 20), self.assertRaisesRegex(SystemExit, 'factory plan'):
+                self.build(gen, art, graph)
+            (gen / 'network/genesis.json').write_text('{"alloc": {}}')
+            with self.assertRaisesRegex(SystemExit, 'execution genesis emitter table'):
+                self.build(gen, art, graph)
+            manifest = gen / 'manifest.json'
+            package = json.loads(manifest.read_text())
+            del package['bridge_receipts']
+            manifest.write_text(json.dumps(package))
+            with self.assertRaisesRegex(SystemExit, 'requires the genesis bridge table'):
+                self.build(gen, art, graph)
+
     def test_release_names_the_generation_wallet_rpc(self):
         with tempfile.TemporaryDirectory() as tmp:
             gen, artifacts, deployment = self.generation(tmp)
@@ -3228,7 +3278,7 @@ class NB2Release(unittest.TestCase):
         self.assertEqual(release['package']['rpcUrl'], rpc_url)
 
     def test_issuer_profile_uses_only_the_finalized_network_and_reusable_calibration(self):
-        from bridge_receipts import ERC20_BUILD, RULE_URETH_RELEASES, digest as emitter_digest, emitters, factory_plan, native_plan, release_digest, rule_id
+        from bridge_receipts import ERC20_BUILD, RULE_URETH_RELEASES, factory_plan, native_plan, rule_id
         m = self.module()
         import publish_admission
 
@@ -3246,8 +3296,6 @@ class NB2Release(unittest.TestCase):
             plan = native_plan(graph['deployer'])
             build = json.loads(ERC20_BUILD.read_bytes())
             factory = factory_plan(build, graph['deployer'])
-            roles = emitters(plan, factory)
-            release_pin = release_digest(ureth)
             block = '0x' + '25' * 32
             graph['executionGenesis'] = package['genesis_hash']
             graph['sealSpacing'] = 11
@@ -3255,8 +3303,6 @@ class NB2Release(unittest.TestCase):
                 constructorArgs='0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, 11, 0)))
             graph['contracts']['recovery']['address'] = plan['addresses']['NativeBridgeRecovery11']
             graph['readbackCheckpoints'] = [{'validator': i, 'blockHash': block, 'blockNumber': 14} for i in range(1, 5)]
-            package['bridge_receipts'] = {'ruleId': rule_id(), 'pins': {'digest': emitter_digest(roles), 'release': release_pin, 'notBeforeUcTime': 0},
-                                          'emitters': [{'address': a, 'role': r} for a, r in roles], 'native': plan, 'erc20': factory}
             manifest.write_text(json.dumps(package))
             (gen / 'compose.yaml').write_text(json.dumps({'services': self.services()}))
             premerge = '5bf66e3b34089542fb50321abdf1f75c15bc4d78'
@@ -3295,6 +3341,12 @@ class NB2Release(unittest.TestCase):
                 raw = json.dumps(document).encode()
                 return publish_admission.issuer_network(gen, native, raw, hashlib.sha256(raw).hexdigest())
 
+            genesis = gen / 'network/genesis.json'
+            original = genesis.read_bytes()
+            genesis.write_text('{"alloc": {}}')
+            with self.assertRaisesRegex(SystemExit, 'execution genesis emitter table'):
+                publish()
+            genesis.write_bytes(original)
             profile = publish()
             self.assertEqual(profile['factoryBlock'], '13')
             self.assertEqual(profile['factoryRuntimeHash'], factory_hash)
@@ -3365,7 +3417,6 @@ class NB2Release(unittest.TestCase):
             self.assertTrue(any(r['max']['operations'] == 16 and r['minReceiptBytes'] == 1 for r in ranges))
 
     def test_v2_native_release_binds_exact_review_and_block_profile(self):
-        from bridge_receipts import digest as emitter_digest, rule_id
         import importlib.util
         m = self.module()
         import publish_admission
@@ -3376,11 +3427,7 @@ class NB2Release(unittest.TestCase):
             package = json.loads(manifest.read_bytes())
             profile = gen / 'network/b1-profile.json'
             profile_bytes = profile.read_bytes()
-            entries = [(graph['contracts'][role]['address'], f'native-{role}') for role in ('vault', 'recovery')]
-            entries.append(('0x' + 'cc' * 20, 'erc20-factory'))
-            package.update(nb2={'seal_spacing_blocks': 11}, config_sha256={'b1-profile.json': hashlib.sha256(profile_bytes).hexdigest()},
-                           bridge_receipts={'ruleId': rule_id(), 'pins': {'release': '0x'+'44'*32, 'digest': emitter_digest(entries), 'notBeforeUcTime': 0},
-                                            'emitters': [{'address': a, 'role': r} for a, r in entries]})
+            package.update(nb2={'seal_spacing_blocks': 11}, config_sha256={'b1-profile.json': hashlib.sha256(profile_bytes).hexdigest()})
             manifest.write_text(json.dumps(package))
             image = json.loads((art / 'bridge-images.json').read_bytes())
             wallet = 'b' * 40
@@ -3459,7 +3506,7 @@ class NB2Release(unittest.TestCase):
             deployment.write_text(json.dumps(graph))
             package['bridge_receipts']['emitters'].pop()
             manifest.write_text(json.dumps(package))
-            with self.assertRaisesRegex(SystemExit, 'receipt protection'):
+            with self.assertRaisesRegex(SystemExit, 'exactly three static emitters'):
                 publish_admission.publish(gen, provisional, review)
 
             checker_path = Path(__file__).resolve().parents[2] / 'scripts/nb2-t7/check-qualification.py'
@@ -4050,6 +4097,10 @@ class NB2DriverKeys(unittest.TestCase):
                              'c46cd260b0e9031244efa0406f4167457f8f4cb15ab4a3bdd955003c105005af')
             for name, sha in sources.items():
                 self.assertEqual(hashlib.sha256((m.REPO / name).read_bytes()).hexdigest(), sha)
+            with self.assertRaisesRegex(SystemExit, 'requires the genesis bridge table'):
+                m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
+            manifest['bridge_receipts'] = install_bridge_table(gen / 'network')
+            (gen / 'manifest.json').write_text(json.dumps(manifest))
             for revision in ({}, {'executionRevision': 1}):
                 (gen / 'network/b1-profile.json').write_text(json.dumps(revision))
                 with self.assertRaisesRegex(SystemExit, 'require B1 execution revision 2'):
@@ -5347,7 +5398,7 @@ class StagingKnobs(unittest.TestCase):
             base = Path(tmp)
             source = base / 'wallet'
             source.mkdir()
-            for name in ('nb2-release.json', 'trust-base.bundle.cbor', 'trust-base.genesis.entryid'):
+            for name in ('trust-base.bundle.cbor', 'trust-base.genesis.entryid'):
                 (source / name).write_bytes(b'wallet fixture')
             manifest = {'chain_id': 9, 'genesis_hash': '0x' + '99' * 32}
 
@@ -5355,18 +5406,43 @@ class StagingKnobs(unittest.TestCase):
                 path = base / name
                 path.mkdir()
                 (path / 'b1-profile.json').write_text('{}\n')
+                manifest['bridge_receipts'] = install_bridge_table(path)
                 return path
 
             native = stage('native')
+            section = manifest['bridge_receipts']
+            plan = section['native']
+            vault_address = plan['addresses']['NativeBridgeVault11']
+            recovery_address = plan['addresses']['NativeBridgeRecovery11']
+            release = {'pins': {'executionGenesis': manifest['genesis_hash'], 'vaultAddress': vault_address},
+                       'recovery': {'address': recovery_address},
+                       'deployment': {'deployer': plan['deployer'], 'contracts': {'vault': {'address': vault_address},
+                                                                              'recovery': {'address': recovery_address}}},
+                       'admissionEnvelope': {'binding': {'emitterDigest': section['pins']['digest']}}}
+            (source / 'nb2-release.json').write_text(json.dumps(release))
+            missing = stage('missing')
+            (missing / 'genesis.json').write_text('{"alloc": {}}')
+            with self.assertRaisesRegex(SystemExit, 'execution genesis emitter table'):
+                vr_release.stage_wallet_files(source, missing, manifest)
+            with patch.dict(release['pins'], vaultAddress='0x' + '55' * 20):
+                (source / 'nb2-release.json').write_text(json.dumps(release))
+                with self.assertRaisesRegex(SystemExit, 'wallet release differs'):
+                    vr_release.stage_wallet_files(source, stage('wrong-vault'), manifest)
+            (source / 'nb2-release.json').write_text(json.dumps(release))
             vr_release.stage_wallet_files(source, native, manifest)
             self.assertFalse((native / 'issuer-network.json').exists())
             issuer = stage('issuer')
             vault, recovery = b'\x60\x01', b'\x60\x02'
             profile = {'schema': 'unicity-nb2-issuer-network-v1', 'realValueAuthorized': False,
+                       'factory': section['erc20']['factory'], 'emitterDigest': section['pins']['digest'],
                        'chainId': '9', 'executionGenesis': manifest['genesis_hash'],
                        'blockProfileSha256': vr_release.digest(issuer / 'b1-profile.json'),
                        'vaultInitcodeHash': '0x' + keccak256(vault).hex(),
                        'recoveryInitcodeHash': '0x' + keccak256(recovery).hex()}
+            with patch.dict(profile, factory=vault_address):
+                (source / 'issuer-network.json').write_text(json.dumps(profile))
+                with self.assertRaisesRegex(ValueError, 'issuer-network.json differs'):
+                    vr_release.stage_wallet_files(source, stage('wrong-factory'), manifest)
             (source / 'issuer-network.json').write_text(json.dumps(profile))
             (source / 'erc20-vault.initcode').write_text('0x' + vault.hex() + '\n')
             (source / 'erc20-recovery.initcode').write_text('0x' + recovery.hex() + '\n')
