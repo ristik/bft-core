@@ -278,7 +278,8 @@ func returnAdvice(q *vrclient.QualityOfferStatus, st *vrclient.StandingState, me
 		return "its consent to be elected ended; `ubft validator apply --resume-paused` offers it again"
 	case !member && staked && st != nil && st.Version != 0 && q != nil && !q.Applied && !q.Eligible:
 		return "not an applicant, although its consent and stake are in order: a larger stake took its place, or an earlier apply stopped halfway. " +
-			"Run `ubft validator apply`; when all places are taken, that needs a larger stake than the smallest one waiting"
+			"Run `ubft validator apply` again when a place is free, or when its stake is larger than that of the smallest applicant that can be " +
+			"displaced; otherwise the registry refuses it (IndexFull). No command raises an existing bond, and `apply --bond` does not change it"
 	}
 	return ""
 }

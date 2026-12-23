@@ -30,6 +30,9 @@ type Pos struct {
 	Admitted int
 	// Quality is the governed registry's waiting state per identity; nil: the registry has no quality policy.
 	Quality map[uint64]*Quality
+	// SmallestBid, set, says that every applicant place is taken: it is the smallest stake that can be displaced, and only a larger one gets a
+	// place (QualityHistoryFacet.placeOffer).
+	SmallestBid *big.Int
 	// Order is the custody bonds and election admissions in the order they were mined ("bond", "admit") (#1323).
 	Order []string
 }
@@ -41,6 +44,11 @@ type Quality struct {
 	Cancelled, Applied             bool
 	// Unlisted: the registry never lists the identity as an applicant, whatever was accepted.
 	Unlisted bool
+}
+
+// principal is the open stake: one bond unit per lot.
+func (p *Position) principal() *big.Int {
+	return new(big.Int).Mul(big.NewInt(int64(p.OpenLots)), big.NewInt(1e18))
 }
 
 // refreshQuality is refreshOffer's result for id: a complete application needs a live consent and no cancellation.
@@ -71,7 +79,7 @@ func (c *Chain) quality(data []byte) ([]byte, bool) {
 		words[0], words[1] = vrword.U64(1), vrword.U64(id)
 		if p != nil {
 			words[2] = vrword.U64(p.Generation)
-			new(big.Int).Mul(big.NewInt(int64(p.OpenLots)), big.NewInt(1e18)).FillBytes(words[3][:])
+			p.principal().FillBytes(words[3][:])
 			if p.RetirementRequested {
 				words[10] = vrword.U64(1)
 			}
@@ -229,6 +237,9 @@ func (c *Chain) election(from ethcommon.Address, data []byte, write bool) ([]byt
 		}
 		if q := c.Pos.Quality[r.Id]; q != nil && q.Cancelled && (c.Progress < q.EligibleProgress || c.UcTime < q.EligibleTime) {
 			return nil, &rpcError{Code: 3, Message: "execution reverted"} // refreshOffer's require has no reason
+		}
+		if q := c.Pos.Quality[r.Id]; q != nil && !q.Applied && c.Pos.SmallestBid != nil && p.principal().Cmp(c.Pos.SmallestBid) <= 0 {
+			return nil, &rpcError{Code: 3, Message: "execution reverted: IndexFull"}
 		}
 		if write {
 			if q := c.Pos.Quality[r.Id]; q != nil {

@@ -579,9 +579,24 @@ func TestStatusTellsADisplacedApplicantToApplyAgain(t *testing.T) {
 	require.Empty(t, next(), "an eligible applicant")
 	chain.Displace(5)
 	require.Contains(t, next(), "a larger stake took its place")
-	out, err := runValidator(t, home, "apply")
-	require.NoError(t, err, out)
-	require.Empty(t, next())
+
+	// all places are taken: the same stake again is refused, also when it equals the smallest one, and --bond does not raise it
+	chain.With(func(c *vrfake.Chain) { c.Pos.SmallestBid = big.NewInt(1e18) })
+	for _, args := range [][]string{{"apply"}, {"apply", "--bond", "2000000000000000000"}} {
+		sent := chain.Sends()
+		out, err := runValidator(t, home, args...)
+		require.ErrorContains(t, err, "IndexFull", out)
+		require.Equal(t, sent, chain.Sends())
+	}
+	require.Contains(t, next(), "No command raises an existing bond")
+
+	for name, smallest := range map[string]*big.Int{"a smaller applicant": big.NewInt(1e18 - 1), "a free place": nil} {
+		chain.Displace(5)
+		chain.With(func(c *vrfake.Chain) { c.Pos.SmallestBid = smallest })
+		out, err := runValidator(t, home, "apply")
+		require.NoError(t, err, name+": "+out)
+		require.Empty(t, next(), name)
+	}
 }
 
 // On a checkpoint volume a removed validator's shard node only follows. --follower-until-elected lets it apply again, also after an
