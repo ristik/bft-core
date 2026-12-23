@@ -282,13 +282,9 @@ func (r countingResolver) ResolveView(_ types.PartitionID, _ types.ShardID, _ ui
 	return nil, r.err
 }
 
-type brokenLeader struct{ constLeader }
-
 var errBrokenLeader = errors.New("the selector failed")
 
-func (brokenLeader) GetLeaderForRound(uint64) (peer.ID, error) { return "", errBrokenLeader }
-
-// knownFrom has the leaders of the rounds from a first one on, as the round before a recovery run sees them: its own leader unknown, the next known.
+// knownFrom models a lookup failure that clears at the given round.
 type knownFrom struct {
 	constLeader
 	first uint64
@@ -301,10 +297,9 @@ func (l knownFrom) GetLeaderForRound(round uint64) (peer.ID, error) {
 	return l.leader, nil
 }
 
-// The deferral follows the next round's leader, not this round's: the round before the first known one judges and forwards, or a request misses the first slot of a
-// recovery run, which has only four.
+// Recheck every round and forward as soon as the next leader is known.
 func TestRoundBeforeTheFirstKnownLeaderForwardsTheRetainedRequest(t *testing.T) {
-	t.Run("another root leads it: judged and sent once", func(t *testing.T) {
+	t.Run("another root leads it: checked twice and sent once", func(t *testing.T) {
 		f := newRetentionFixture(t)
 		n := f.cm.pacemaker.GetCurrentRound() + 3
 		f.cm.leaderSelector = knownFrom{constLeader{leader: f.other, nodes: f.cm.Validators()}, n}
@@ -314,14 +309,14 @@ func TestRoundBeforeTheFirstKnownLeaderForwardsTheRetainedRequest(t *testing.T) 
 
 		f.nextRound()
 		require.Equal(t, n-2, f.cm.pacemaker.GetCurrentRound())
-		require.Zero(t, judged)
+		require.Equal(t, 1, judged)
 		f.requireSends(t, 0)
 
 		f.nextRound()
 		require.Equal(t, n-1, f.cm.pacemaker.GetCurrentRound())
 		_, err := f.cm.leaderSelector.GetLeaderForRound(n - 1)
 		require.ErrorIs(t, err, errBrokenLeader, "this round's own leader is unknown")
-		require.Equal(t, 1, judged)
+		require.Equal(t, 2, judged)
 		f.requireSends(t, 1)
 	})
 	t.Run("this root leads it: buffered", func(t *testing.T) {
@@ -347,7 +342,7 @@ func TestAnotherLeaderErrorStillJudgesRetainedRequests(t *testing.T) {
 	f.requireSends(t, 1)
 	judged := 0
 	f.cm.SetViewResolver(countingResolver{&judged, errors.New("not resolvable now")})
-	f.cm.leaderSelector = brokenLeader{}
+	f.cm.leaderSelector = unknownLeader{}
 	f.nextRound()
 	require.Equal(t, 1, judged)
 	require.Contains(t, f.cm.retained, f.shard)
@@ -396,7 +391,7 @@ func TestFirstKnownLeaderBeingThisRootBuffersOnlyAValidCopy(t *testing.T) {
 	}
 }
 
-// A stale copy held through the unknown rounds cannot obstruct a fresh request: replacement judges the old one itself.
+// A stale copy must not obstruct a fresh request while the selector is unavailable.
 func TestFreshRequestReplacesAStaleCopyDuringUnknownRounds(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.cm.leaderSelector = unknownLeader{}
@@ -408,7 +403,7 @@ func TestFreshRequestReplacesAStaleCopyDuringUnknownRounds(t *testing.T) {
 	require.NoError(t, err)
 	held.Requests[0].InputRecord.Timestamp = si.LastCR.UC.UnicitySeal.Timestamp + 1
 	f.nextRound()
-	require.Same(t, held, f.cm.retained[f.shard].msg.IrChangeReq)
+	require.NotContains(t, f.cm.retained, f.shard)
 	require.NoError(t, f.cm.retainRequest(f.ctx, fresh))
 	require.Same(t, fresh, f.cm.retained[f.shard].msg.IrChangeReq)
 
