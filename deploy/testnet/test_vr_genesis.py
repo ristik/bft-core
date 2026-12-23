@@ -84,6 +84,98 @@ class GovernedInputs(unittest.TestCase):
                     evidence.checked_inputs(pins)
 
 
+class PinnedFixtureTable(unittest.TestCase):
+    def setUp(self):
+        import repin_governed as repin
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        package = root/'deploy/testnet'
+        self.bft, contracts, host = (root/name for name in ('bft', 'contracts', 'ureth'))
+        self.current = root/'xrepo/fixtures.json'
+        self.table = self.bft/'xrepo/fixtures.json'
+        self.manifest = package/'governed-inputs.json'
+
+        def write(path, text='fixture'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+        execution = host/'crates/unicity/execution/testdata'
+        for name in repin.CORPUS:
+            write(self.bft/'core/continuity/testdata/validator_quality'/name)
+            write(execution/'validator_quality'/name)
+        for name in repin.VR_FIXTURES:
+            write(execution/name)
+            write(contracts/'test/vr/fixtures'/name)
+        for path in (contracts/'artifacts/seal-registry.json', self.bft/'evm/registry/artifact/quality-seal-registry.json',
+                     execution/'quality-seal-registry.json', execution/'quality-hook.json', execution/'pair-binding-vectors.json',
+                     host/'Cargo.lock', contracts/'shared', self.bft/'copy', package/'bridge/pins.json', package/'vr-hook-measurement.json'):
+            write(path)
+        contract = self.commit(contracts)
+        ureth = self.commit(host)
+        table = {'contracts': {'commit': contract}, 'fixtures': [{'contracts': 'shared', 'bftCore': ['copy']}]}
+        write(self.table, json.dumps(table))
+        write(self.current, json.dumps(table))
+        write(package/'pins.json', json.dumps({'ureth': ureth}))
+        for name in repin.CALIBRATIONS:
+            write(package/name, json.dumps({'scope': {'ureth': ureth}}))
+        self.commit(self.bft)
+        script = package/'repin_governed.py'
+        write(script, Path(repin.__file__).read_text())
+        self.argv = [sys.executable, str(script), '--bft', str(self.bft), '--contracts', str(contracts), '--ureth', str(host)]
+        subprocess.run(self.argv, check=True)
+
+    @staticmethod
+    def commit(repo):
+        import repin_governed as repin
+
+        repin.git(repo, 'init', '-q')
+        repin.git(repo, 'add', '.')
+        repin.git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'fixture')
+        return repin.head(repo)
+
+    def test_development_can_move_independently(self):
+        current = json.dumps({'contracts': {'commit': 'a'*40}, 'fixtures': []})
+        self.current.write_text(current)
+        subprocess.run(self.argv + ['--check'], check=True)
+        subprocess.run(self.argv, check=True)
+        self.assertEqual(self.current.read_text(), current)
+        self.assertIn('copy', json.loads(self.manifest.read_text())['sha256'])
+
+    def test_wrong_contract_in_pinned_table(self):
+        table = json.loads(self.table.read_text())
+        table['contracts']['commit'] = 'b'*40
+        self.table.write_text(json.dumps(table))
+        self.commit(self.bft)
+        for args in ([], ['--check']):
+            result = subprocess.run(self.argv + args, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('vr-contracts', result.stderr)
+
+    def test_changed_shared_file(self):
+        (self.bft/'copy').write_text('different')
+        self.commit(self.bft)
+        result = subprocess.run(self.argv + ['--check'], text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('fixture mismatch', result.stderr)
+
+    def test_stale_fixture_hash(self):
+        data = json.loads(self.manifest.read_text())
+        data['sha256']['copy'] = '0'*64
+        self.manifest.write_text(json.dumps(data, sort_keys=True, indent=2) + '\n')
+        result = subprocess.run(self.argv + ['--check'], text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('stale package input', result.stderr)
+
+    def test_missing_pinned_checkout(self):
+        self.bft.rename(self.bft.with_name('offline'))
+        result = subprocess.run(self.argv + ['--check'], text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('cannot read', result.stderr)
+        self.assertIn(str(self.bft), result.stderr)
+
+
 class ElectionClocks(unittest.TestCase):
     def test_testnet_and_weekly_pair(self):
         import generate

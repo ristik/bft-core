@@ -222,14 +222,22 @@ func (ch *validatorChain) qualified(ctx context.Context, custody common.Address,
 			return notListed(q.ID, "its consent to be elected ended; see `ubft validator status`")
 		}
 	}
-	var minBond *big.Int
-	if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "minBond", &minBond); err != nil {
+	if minBond, ok, err := staked(ctx, ch.vr, custody, q); err != nil {
 		return err
-	}
-	if stake, ok := new(big.Int).SetString(q.Principal, 10); !ok || stake.Cmp(minBond) < 0 {
+	} else if !ok {
 		return notListed(q.ID, fmt.Sprintf("its stake of %s base units is below the minimum bond of %s", q.Principal, minBond))
 	}
 	return nil
+}
+
+// staked reports whether the open stake of q reaches custody's minimum bond, which it returns.
+func staked(ctx context.Context, c *vrclient.Client, custody common.Address, q *vrclient.QualityOfferStatus) (*big.Int, bool, error) {
+	var minBond *big.Int
+	if err := c.CallPos(ctx, custody, vrclient.CustodyABI, "minBond", &minBond); err != nil {
+		return nil, false, err
+	}
+	stake, ok := new(big.Int).SetString(q.Principal, 10)
+	return minBond, ok && stake.Cmp(minBond) >= 0, nil
 }
 
 // reportListed is apply's last check: unless the registry lists the identity, apply did not succeed.
@@ -251,8 +259,9 @@ func (ch *validatorChain) reportListed(ctx context.Context, w io.Writer, custody
 }
 
 // returnAdvice is what `validator status` tells the operator of an identity that is not in the committee because its application or its
-// consent ended, or that evidence excluded it; empty when there is nothing to do.
-func returnAdvice(q *vrclient.QualityOfferStatus, st *vrclient.StandingState, member, excluded bool, progress, ucTime uint64) string {
+// consent ended, or that evidence excluded it; empty when there is nothing to do. A larger stake that takes an applicant's place ends only the
+// application: consent, delegation and stake (staked: at least the minimum bond) stay.
+func returnAdvice(q *vrclient.QualityOfferStatus, st *vrclient.StandingState, member, excluded, staked bool, progress, ucTime uint64) string {
 	ended := st != nil && st.Version != 0 && st.FirstEligible > st.Version
 	switch {
 	case excluded:
@@ -267,6 +276,10 @@ func returnAdvice(q *vrclient.QualityOfferStatus, st *vrclient.StandingState, me
 		return "removed for poor service (or paused since); it can apply again now: fix the cause, then run `ubft validator apply`"
 	case ended:
 		return "its consent to be elected ended; `ubft validator apply --resume-paused` offers it again"
+	case !member && staked && st != nil && st.Version != 0 && q != nil && !q.Applied && !q.Eligible:
+		return "not an applicant, although its consent and stake are in order: a larger stake took its place, or an earlier apply stopped halfway. " +
+			"Run `ubft validator apply` again when a place is free, or when its stake is larger than that of the smallest applicant that can be " +
+			"displaced; otherwise the registry refuses it (IndexFull). No command raises an existing bond, and `apply --bond` does not change it"
 	}
 	return ""
 }

@@ -8,7 +8,6 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 PIN_FILE = HERE / 'pins.json'
-FIXTURES = REPO / 'xrepo/fixtures.json'
 CORPUS = ('cases.json', 'manifest.json', 'vectors.json')
 VR_FIXTURES = ('vr-hook.json', 'vr-hook-pos.json', 'vr-hook-pos-standing.json')
 CALIBRATIONS = ('bridge/nb2/issuer-calibration-v1.json', 'bridge/nb2/issuer-calibration-batches-v1.json')
@@ -23,9 +22,12 @@ def git(repo, *args):
 
 
 def head(repo):
-    if git(repo, 'status', '--porcelain'):
-        raise ValueError(f'{repo} must be a clean checkout')
-    return git(repo, 'rev-parse', 'HEAD')
+    try:
+        if git(repo, 'status', '--porcelain'):
+            raise ValueError(f'{repo} must be a clean checkout')
+        return git(repo, 'rev-parse', 'HEAD')
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f'cannot read pinned checkout {repo}') from error
 
 
 def package_inputs():
@@ -41,7 +43,17 @@ def release(bft, contracts, ureth):
     shared = [(seal, contracts / 'artifacts/seal-registry.json'), (seal, host / seal.name)]
     shared.extend((bft / 'core/continuity/testdata/validator_quality' / name,
                    host / 'validator_quality' / name) for name in CORPUS)
-    for row in json.loads(FIXTURES.read_text())['fixtures']:
+    # The development checkout can already target a later contracts revision.
+    table = bft / 'xrepo/fixtures.json'
+    try:
+        fixtures = json.loads(table.read_text())
+        commit = fixtures['contracts']['commit']
+        rows = fixtures['fixtures']
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f'cannot read pinned fixture table {table}') from error
+    if commit != commits['vr-contracts']:
+        raise ValueError(f'{table} names contracts {commit}, expected vr-contracts {commits["vr-contracts"]}')
+    for row in rows:
         shared.extend((bft / name, contracts / row['contracts']) for name in row['bftCore'])
     for left, right in shared:
         if left.read_bytes() != right.read_bytes():
@@ -91,8 +103,6 @@ def main():
                 raise ValueError(f'check host admission in {path}')
             changes[path] = text.replace(pins['ureth'], new['ureth'])
     check_calibrations(data, changes)
-    old = json.loads(FIXTURES.read_text())['contracts']['commit']
-    changes[FIXTURES] = FIXTURES.read_text().replace(old, new['vr-contracts'])
     changes[PIN_FILE] = json.dumps({**pins, **new}, indent=2) + '\n'
     changes[HERE / 'governed-inputs.json'] = json.dumps(data, sort_keys=True, indent=2) + '\n'
     for path, text in changes.items():

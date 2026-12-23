@@ -811,12 +811,13 @@ func TestACustodyRootStartsOnlyOnItsOwnStore(t *testing.T) {
 	// the store's conflict record is unusable: a start that gets past the binding reads it and holds, here until its (canceled) context ends
 	own := filepath.Join(home, rootDBFileName)
 	require.NoError(t, os.WriteFile(storage.SigningFaultsPath(own), []byte("unusable"), 0o600))
+	sources := []string{"http://127.0.0.1:1"} // asked only after a jump
 	start := func(rootDB string, batched bool) error {
 		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		return rootNodeRun(ctx, &rootNodeRunFlags{baseFlags: &baseFlags{HomeDir: home, observe: testobserve.Default(t)}, RootDBFile: rootDB,
-			HandoffProfile: true, Q3Lane: true, InProcessSwitch: true, UTBGenesisFile: g.file, UTBGenesisID: g.id, SignerCustody: true,
+			HandoffProfile: true, Q3Lane: true, InProcessSwitch: true, UTBGenesisFile: g.file, UTBGenesisID: g.id, SignerCustody: true, CheckpointSuffixSources: sources,
 			NoSigningSync: batched})
 	}
 	for _, batched := range []bool{false, true} {
@@ -833,6 +834,12 @@ func TestACustodyRootStartsOnlyOnItsOwnStore(t *testing.T) {
 	for _, batched := range []bool{false, true} {
 		require.ErrorIs(t, start(twinDB, batched), ErrCustodyStoreBinding, "another home's store of the same checkpoint")
 	}
+
+	// a voting root without a source for the rounds of a jump is refused before its custody is opened
+	configured := sources
+	sources = nil
+	require.ErrorContains(t, start("", false), "--signer-custody needs --checkpoint-suffix-source")
+	sources = configured
 
 	binding := filepath.Join(home, custodyStoreFile)
 	kept, err := os.ReadFile(binding)
@@ -893,7 +900,8 @@ func TestSignerCustodyNeedsAValidatorRegistry(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		return rootNodeRun(ctx, &rootNodeRunFlags{baseFlags: &baseFlags{HomeDir: home, observe: testobserve.Default(t)}, HandoffProfile: true,
-			Q3Lane: true, InProcessSwitch: true, UTBGenesisFile: g.file, UTBGenesisID: g.id, SignerCustody: custody})
+			Q3Lane: true, InProcessSwitch: true, UTBGenesisFile: g.file, UTBGenesisID: g.id, SignerCustody: custody,
+			CheckpointSuffixSources: []string{"http://127.0.0.1:1"}})
 	}
 	require.ErrorIs(t, start(true), ErrCustodyNeedsRegistry)
 	require.NotErrorIs(t, start(false), ErrCustodyNeedsRegistry, "a root that only follows is not refused for it")

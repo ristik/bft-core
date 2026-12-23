@@ -547,6 +547,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
           PLAN_RESULT: ${{ needs.plan.result }}
           PLAN_LANES: ${{ needs.plan.outputs.lanes }}
           PLAN_T6: ${{ needs.plan.outputs.t6 }}
@@ -564,6 +565,10 @@ jobs:
           R_SELFTESTS: ${{ needs.selftests.result }}
         run: |
           set -o pipefail
+          if [ "$EVENT" = pull_request ] && [ "$PR_DRAFT" = true ] && [ "$PLAN_RESULT" = success ]; then
+            echo '### Live lanes skipped for this draft PR' >>"$GITHUB_STEP_SUMMARY"
+            echo '::notice title=Live lanes skipped::Mark the PR ready for review to run the lanes selected for its changes.'
+          fi
           # the gate logic is the BASE branch's copy on a pull request (a PR cannot weaken the check that judges it); where the base has none (the PR that introduces it) the PR's own is used
           gate=scripts/ci/gate.sh
           if [ "$EVENT" = pull_request ] && git show "$PR_BASE:scripts/ci/gate.sh" >"$RUNNER_TEMP/gate.sh" 2>/dev/null; then chmod +x "$RUNNER_TEMP/gate.sh"; gate="$RUNNER_TEMP/gate.sh"; echo "gate logic: the base branch's"; else echo "gate logic: this tree's (no base copy)"; fi

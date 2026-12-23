@@ -118,7 +118,7 @@ func TestSuffixSourcesComeFromOperatorRPCURLs(t *testing.T) {
 	require.ErrorContains(t, err, "an operator RPC URL is http(s)://host:port")
 	_, err = suffixSourcesOf([]string{"http://"})
 	require.Error(t, err)
-	_, err = checkSuffixSources([]string{""})
+	_, err = checkSuffixSources([]string{""}, false)
 	require.Error(t, err, "a list that names no source is refused rather than silently empty")
 }
 
