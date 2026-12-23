@@ -143,14 +143,20 @@ func suffixSourcesOf(urls []string) ([]consensus.SuffixSource, error) {
 }
 
 // checkSuffixSources is the startup check: a list that names nothing usable is refused, and an empty list is the default (a follower that
-// installs the heads it is carried to and reports the gap).
-func checkSuffixSources(urls []string) ([]consensus.SuffixSource, error) {
+// installs the heads it is carried to and reports the gap). A root that votes (voting) needs a source: it votes only while its duties are
+// reconstructed, and it cannot reconstruct the rounds of a jump on its own.
+func checkSuffixSources(urls []string, voting bool) ([]consensus.SuffixSource, error) {
 	sources, err := suffixSourcesOf(urls)
 	if err != nil {
 		return nil, err
 	}
 	if len(urls) > 0 && len(sources) == 0 {
 		return nil, errors.New("--checkpoint-suffix-source names no source")
+	}
+	if voting && len(sources) == 0 {
+		return nil, errors.New("--signer-custody needs --checkpoint-suffix-source with the operator RPC URL of another root of this chain: when this " +
+			"root falls behind and jumps to a newer block, it needs the skipped rounds from there. Without a source it would stop voting at its " +
+			"first jump, until a restart with one")
 	}
 	return sources, nil
 }
