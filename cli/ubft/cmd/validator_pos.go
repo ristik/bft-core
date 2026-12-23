@@ -91,12 +91,6 @@ func checkPosPolicyTemplate(p signingauthority.PosPolicy, network [32]byte, chai
 func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedValidator, keys *validatorKeys, ch *validatorChain, s vrclient.Sender) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
-	if !f.DryRun {
-		// an interrupted run may have sent more than it reported: what is missing is decided only once that is mined (#1741)
-		if err := s.WaitSent(ctx, w); err != nil {
-			return fmt.Errorf("%w: %w", ErrValidator, err)
-		}
-	}
 	custody, election, err := ch.posAddrs(ctx)
 	if err != nil {
 		return err

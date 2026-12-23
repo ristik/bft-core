@@ -2,10 +2,17 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -164,6 +171,44 @@ func TestAResumedReturnWaitsForItsPendingTransaction(t *testing.T) {
 			require.Equal(t, [][]byte{offerSelector(), admitSelector()}, sentAfter(chain, start), "nothing is sent twice")
 		})
 	}
+}
+
+// --wait also bounds the first receipt read of a journaled transaction when the node does not answer it; nothing is sent then.
+func TestAResumedApplyEndsWhenTheReceiptReadStalls(t *testing.T) {
+	chain, home, _ := standingNetwork(t)
+	chain.With(func(c *vrfake.Chain) {
+		c.Pos.Quality = map[uint64]*vrfake.Quality{}
+		c.AfterSend = func(c *vrfake.Chain, data []byte) { c.HideReceipts = bytes.Equal(selector(data), admitSelector()) }
+	})
+	_, err := runValidator(t, home, "apply", "--wait", "1s")
+	require.ErrorContains(t, err, "was not mined within 1s")
+	chain.With(func(c *vrfake.Chain) { c.AfterSend, c.HideReceipts = nil, false })
+
+	node, err := url.Parse(readConfig(t, home).RPC)
+	require.NoError(t, err)
+	forward := httputil.NewSingleHostReverseProxy(node)
+	var stalled atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte("eth_getTransactionReceipt")) {
+			stalled.Add(1)
+			<-r.Context().Done()
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		forward.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+	sent, start := chain.Sends(), time.Now()
+	out, err := runValidator(t, home, "apply", "--wait", "200ms", "--rpc", proxy.URL)
+	require.ErrorContains(t, err, "not mined within 200ms, or the node did not answer", out)
+	require.Less(t, time.Since(start), 15*time.Second, "far below the test's own limit")
+	require.EqualValues(t, 1, stalled.Load())
+	require.Equal(t, sent, chain.Sends())
+
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.Equal(t, sent+1, chain.Sends(), "only the bond was missing")
 }
 
 // When the registry does not list the identity, apply fails and says what is missing. It admits the delegation at most once per run, and only

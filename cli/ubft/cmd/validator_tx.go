@@ -108,6 +108,8 @@ type txFlags struct {
 	Wait   time.Duration
 	// Explicit resolution scans active and archived attempts itself, including reverts.
 	explicitResolve bool
+	// waitsSent (apply on PoS): an interrupted run may have sent more than it reported, so openTx waits, at most Wait, until that is mined (#1741)
+	waitsSent bool
 	// RetiredRootKeys is the release's published list of earlier root histories' root key hashes (#1297): a configured root key on it is refused.
 	// enrollsRootKey (apply, rotate) reads the release's shipped list by default (release/retired-root-keys.json under the validator home) when
 	// RetiredRootKeys is empty; NoRetiredRootKeys opts out of that default.
@@ -292,7 +294,9 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 		s, err = s.WithJournal(dataDir, "vr-transactions", fmt.Sprintf("%x", ch.cfg.Network))
 		if err == nil {
 			ch.closeTx = s.CloseJournal
-			if !f.explicitResolve {
+			if f.waitsSent && ch.isPoS() {
+				err = s.WaitSent(cmd.Context(), cmd.OutOrStdout())
+			} else if !f.explicitResolve {
 				err = s.Reconcile(cmd.Context())
 			}
 		}
@@ -410,7 +414,7 @@ func rememberRegistration(ctx context.Context, v *loadedValidator, s vrclient.Se
 // ---- apply ---------------------------------------------------------------------------------------------------------------------------
 
 func validatorApplyCmd(base *baseFlags) *cobra.Command {
-	f := &txFlags{validatorFlags: validatorFlags{baseFlags: base}, enrollsRootKey: true, takesShardDuty: true}
+	f := &txFlags{validatorFlags: validatorFlags{baseFlags: base}, enrollsRootKey: true, takesShardDuty: true, waitsSent: true}
 	pf := &posFlags{}
 	cmd := &cobra.Command{
 		Use:   "apply",
