@@ -37,9 +37,10 @@ type Pacemaker struct {
 	// Last round timeout certificate
 	lastRoundTC *types.TimeoutCert
 	// Store for votes sent in the ongoing round.
-	voteSent    *abdrc.VoteMsg
-	timeoutVote *abdrc.TimeoutMsg
-	currentQC   *types.QuorumCert
+	voteSent         *abdrc.VoteMsg
+	timeoutVote      *abdrc.TimeoutMsg
+	timeoutBroadcast bool // the manager handed this round's timeout to the network since the last reset
+	currentQC        *types.QuorumCert
 
 	statusUpd      sync.Mutex // lock to sync status (status and statusChan) update
 	status         atomic.Uint32
@@ -148,6 +149,7 @@ func (x *Pacemaker) Quiesce() {
 	x.currentQC = nil
 	x.voteSent = nil
 	x.timeoutVote = nil
+	x.timeoutBroadcast = false
 	x.pendingVotes.Reset()
 	x.currentRound.Store(0)
 }
@@ -228,7 +230,10 @@ func (x *Pacemaker) RegisterTimeoutVote(ctx context.Context, vote *abdrc.Timeout
 	}
 	if tc == nil && voteCnt > maxFaultyWeight(quorum) && x.status.Load() != uint32(pmsRoundTimeout) {
 		// there is f+1 votes for TO - jump to TO state as quorum shouldn't be possible now
-		x.setState(ctx, pmsRoundTimeout)
+		// Still enter timeout so the round clock retries on schedule. A root
+		// that already broadcast has nothing to amplify. A restored or held
+		// vote by itself does not establish that the message went out.
+		x.updateState(ctx, pmsRoundTimeout, !x.timeoutBroadcast)
 	}
 	return tc, nil
 }
@@ -290,6 +295,7 @@ func (x *Pacemaker) startNewRound(ctx context.Context, round uint64) {
 	x.currentQC = nil
 	x.voteSent = nil
 	x.timeoutVote = nil
+	x.timeoutBroadcast = false
 	x.pendingVotes.Reset()
 	x.currentRound.Store(round)
 
@@ -357,26 +363,35 @@ func (x *Pacemaker) startRoundClock(ctx context.Context, minRoundLen, maxRoundLe
 }
 
 func (x *Pacemaker) setState(ctx context.Context, state paceMakerStatus) {
+	x.updateState(ctx, state, true)
+}
+
+func (x *Pacemaker) updateState(ctx context.Context, state paceMakerStatus, notify bool) {
 	_, span := x.tracer.Start(ctx, "Pacemaker.setState", trace.WithAttributes(attribute.Stringer("status", state)))
 	defer span.End()
 
 	x.statusUpd.Lock()
 	defer x.statusUpd.Unlock()
 
+	if !notify && x.status.Load() == uint32(state) {
+		return // the clock got here first, keep its pending retry
+	}
 	select {
 	case <-x.statusChan:
 	default:
 	}
 
 	x.status.Store(uint32(state))
-	x.statusChan <- state
+	if notify {
+		x.statusChan <- state
+	}
 }
 
 /*
 StatusEvents returns channel into which events are posted when round state changes.
 
-Events are produced once per state change, except pmsRoundTimeout which will be repeated
-every time maxRoundLen elapses and new round hasn't been started yet.
+The clock repeats pmsRoundTimeout while the round is open. Timeout amplification
+also signals it immediately unless this root already broadcast in the round.
 
 pmsRoundInProgress (ie new round started) event is never produced!
 */
