@@ -1,6 +1,6 @@
 # NB2 v1.1 on the testnet package
 
-Use a fresh, running `--vr-pos --utb --bridge-receipt-rule` generation and the exact contract and plug-in commits in
+Use a fresh, running `--vr-pos --utb --governed-genesis --quality-profile 1 --bridge-receipt-rule` testnet and the exact contract and plug-in commits in
 [bridge/pins.json](pins.json). The release uses a single K=64, B=16 vault with
 continuation. [NB2 v1.1 specification](../../../docs/design/nb2-continuation-v1.1.md)
 

@@ -28,6 +28,7 @@ from handoff_ops import compose_files, overrides   # noqa: E402
 import release_nb2   # noqa: E402
 from release_nb2 import seal_spacing   # noqa: E402
 import bridge_receipts   # noqa: E402  (deploy/testnet: the bridge-receipt rule's genesis pieces, bft-core#1355)
+import utb_protocol   # noqa: E402
 from gateway import VAULT_PROOF_CONFIG   # noqa: E402
 
 
@@ -277,12 +278,23 @@ def require_nonce(gen, target, deployer, nonce, label):
             raise SystemExit(f'{label}: the bridge deployer\'s {tag} nonce is {have}, the plan\'s {nonce}: aborting on nonce drift')
 
 
+def check_registry(utb, runtime_hash):
+    # Both profiles use revision 4. Only the governed tuple installs the quality registry.
+    governed = utb_protocol.generation_rule(utb) == utb_protocol.GOVERNED_GENESIS
+    name = 'quality-seal-registry.json' if governed else 'seal-registry.json'
+    path = 'evm/registry/artifact/' + name
+    layout = json.loads((HERE / 'registry-layout-tip.json').read_bytes())
+    data = (REPO / path).read_bytes()
+    same('registry artifact digest', hashlib.sha256(data).hexdigest(), layout['sources'][path])
+    same('native seal registry runtime', runtime_hash, json.loads(data)['codeHash'])
+
+
 def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target, *, network_id, wuct_instances=0):
     reviewed = json.loads((REPO / 'scripts/nb2-t7/pins.json').read_text())
     templates = reviewed['artifactKeccak']
     code = {name: artifact(gen, name, templates[name]) for name in CONTRACT_NAMES}
     registry_hash = code_hash(gen, target, REGISTRY)
-    same('native seal registry runtime', registry_hash, reviewed['registryRuntimeKeccak'])
+    check_registry(manifest['utb'], registry_hash)
     if int(rpc(gen, target, 'eth_chainId'), 16) != manifest['chain_id']:
         raise SystemExit('execution chain ID differs from generation manifest')
     same('execution genesis', rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)['hash'], manifest['genesis_hash'])

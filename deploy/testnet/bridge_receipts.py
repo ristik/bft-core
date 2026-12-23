@@ -312,6 +312,11 @@ def require_wallet_release(network, manifest, release):
     section = require_genesis_table(network, manifest, release.get('deployment') or {})
     planned = section['native']['addresses']
     pins = release.get('pins', {})
+    deployment = release['deployment']
+    if (not pins.get('gamma') or pins['gamma'] != deployment.get('gamma') or
+            not pins.get('vaultRuntimeCodeHash') or
+            pins['vaultRuntimeCodeHash'] != deployment['contracts']['vault'].get('runtimeCodeHash')):
+        raise SystemExit('wallet configuration or vault code hash differs from the deployment record')
     if (pins.get('executionGenesis') != manifest['genesis_hash'] or
             pins.get('vaultAddress') != planned['NativeBridgeVault11'] or
             release.get('recovery', {}).get('address') != planned['NativeBridgeRecovery11'] or

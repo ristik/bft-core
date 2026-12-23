@@ -4050,6 +4050,17 @@ class NB2DriverKeys(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
+    def test_nb2_checks_the_registry_for_the_exact_revision_four_profile(self):
+        m = self.deploy_module()
+        ordinary = {'protocol_revision': 4, 'protocol_config_id': '0x' + '11' * 32}
+        governed = dict(ordinary, quorum_profile=m.utb_protocol.PROFILES[m.utb_protocol.GOVERNED_GENESIS])
+        legacy = json.loads((m.REPO / 'scripts/nb2-t7/pins.json').read_bytes())['registryRuntimeKeccak']
+        quality = json.loads((m.REPO / 'evm/registry/artifact/quality-seal-registry.json').read_bytes())['codeHash']
+        for utb, expected, wrong in ((ordinary, legacy, quality), (governed, quality, legacy)):
+            m.check_registry(utb, expected)
+            with self.assertRaisesRegex(SystemExit, 'native seal registry runtime'):
+                m.check_registry(utb, wrong)
+
     def test_nb2_deployment_pins_the_verified_vault_for_the_gateway_and_guards(self):
         m = self.deploy_module()
         with tempfile.TemporaryDirectory() as tmp:
@@ -5414,10 +5425,13 @@ class StagingKnobs(unittest.TestCase):
             plan = section['native']
             vault_address = plan['addresses']['NativeBridgeVault11']
             recovery_address = plan['addresses']['NativeBridgeRecovery11']
-            release = {'pins': {'executionGenesis': manifest['genesis_hash'], 'vaultAddress': vault_address},
+            code_hash = '0x' + 'a1' * 32
+            release = {'pins': {'executionGenesis': manifest['genesis_hash'], 'vaultAddress': vault_address,
+                                'gamma': '0x9301', 'vaultRuntimeCodeHash': code_hash},
                        'recovery': {'address': recovery_address},
-                       'deployment': {'deployer': plan['deployer'], 'contracts': {'vault': {'address': vault_address},
-                                                                              'recovery': {'address': recovery_address}}},
+                       'deployment': {'deployer': plan['deployer'], 'gamma': '0x9301',
+                                      'contracts': {'vault': {'address': vault_address, 'runtimeCodeHash': code_hash},
+                                                    'recovery': {'address': recovery_address}}},
                        'admissionEnvelope': {'binding': {'emitterDigest': section['pins']['digest']}}}
             (source / 'nb2-release.json').write_text(json.dumps(release))
             missing = stage('missing')
@@ -5428,6 +5442,11 @@ class StagingKnobs(unittest.TestCase):
                 (source / 'nb2-release.json').write_text(json.dumps(release))
                 with self.assertRaisesRegex(SystemExit, 'wallet release differs'):
                     vr_release.stage_wallet_files(source, stage('wrong-vault'), manifest)
+            for name in ('gamma', 'vaultRuntimeCodeHash'):
+                with patch.dict(release['pins'], {name: '0x' + '55' * 32}):
+                    (source / 'nb2-release.json').write_text(json.dumps(release))
+                    with self.assertRaisesRegex(SystemExit, 'differs from the deployment record'):
+                        vr_release.stage_wallet_files(source, stage('wrong-' + name), manifest)
             (source / 'nb2-release.json').write_text(json.dumps(release))
             vr_release.stage_wallet_files(source, native, manifest)
             self.assertFalse((native / 'issuer-network.json').exists())

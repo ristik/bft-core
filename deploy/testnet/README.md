@@ -442,8 +442,10 @@ sudo ss -ltnp
 
 ### VR proof-of-stake package
 
-For a fresh revision 4 deployment, add `--successor-derivation` with a supporting
-pinned `ubft`. It selects revision 4, vote codec 4 and signing scheme 2, including
+For a fresh VR testnet with these pins use `--governed-genesis --quality-profile 1`.
+The pinned registry requires the quality gate before the first election. With
+`--successor-derivation` alone the execution host skips that gate and block one
+cannot be built. Governed genesis selects revision 4, vote codec 4 and signing scheme 2, including
 endorsements after handoff finality. Generation checks `network/utb-manifest.json`
 and uses its protocol config ID for every root, shard node and signing authority.
 The release and validator image lock carry the same pin. Pass it to seed restore
@@ -462,7 +464,7 @@ Keep the original root database and tuple pin on restart. The first start marks
 the root database with the selected protocol. Run `validator exit --check-stop`
 before stopping a departing node.
 
-For the public profile pass `--vr-pos --validators 4 --utb`, a clean
+For the testnet profile pass `--vr-pos --validators 4 --utb --governed-genesis --quality-profile 1`, a clean
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and
 `--vr-fresh-measurement` from the independent
 [sixteen-seat measurement](measurements/README.md). The profile fixes four
