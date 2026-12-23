@@ -41,6 +41,10 @@ shard, a single instance without high availability, its state in a single-node
 MongoDB replica set (`mongo` service, pinned image, no authentication, on its own
 internal network that only validator 1's namespace joins, data in `<generation>/mongo`). It runs in validator 1's network namespace, because it reads
 the trust bases of later root epochs from root 1's loopback-only operator endpoint.
+The package sets `COMMITMENT_COUNT_ENABLED=false` so `get_block_height` returns
+only `blockNumber`. Java SDK versions 1.4.0–1.4.2 and 3.0.1 reject the extra
+`commitments` field.
+
 **The aggregator partition has no `proof_type`:** aggregator-go sends no SMT
 consistency proof, so the root checks only the aggregator's signature (one signer),
 not its SMT root transitions; rugregator's `aggregator_rsmt_v1` check is not in this
