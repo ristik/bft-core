@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/ainvaltin/httpsrv"
@@ -2783,6 +2784,50 @@ func loadRunShardConf(flags *shardNodeRunFlags, changed func(string) bool) (*typ
 	return shardConfs[0], nil
 }
 
+// waitEngineCapabilities tolerates the paired execution client opening its
+// listener after the shard process starts. Once a connection succeeds, any
+// authentication, RPC or compatibility failure is returned immediately.
+func waitEngineCapabilities(ctx context.Context, check func(context.Context) error, log *slog.Logger, timeout, interval time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	lastRefusal := check(waitCtx)
+	if !errors.Is(lastRefusal, syscall.ECONNREFUSED) {
+		return lastRefusal
+	}
+	log.Info("Waiting for Engine API to accept connections", "timeout", timeout)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for waitCtx.Err() == nil {
+		select {
+		case <-waitCtx.Done():
+			continue
+		case <-ticker.C:
+		}
+		if waitCtx.Err() != nil {
+			break
+		}
+		err := check(waitCtx)
+		if err == nil {
+			log.Info("Engine API is reachable and passed the capability check")
+			return nil
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			lastRefusal = err
+			continue
+		}
+		if waitCtx.Err() != nil && errors.Is(err, waitCtx.Err()) {
+			break
+		}
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("Engine API still refuses connections after waiting %s: %w", timeout, lastRefusal)
+}
+
 func buildExecutor(ctx context.Context, flags *shardNodeRunFlags, shardConf *types.PartitionDescriptionRecord, verifier *engineapi.VerifierContext) (shardnode.Executor, error) {
 	switch flags.Executor {
 	case "fake":
@@ -2830,8 +2875,9 @@ func buildExecutor(ctx context.Context, flags *shardNodeRunFlags, shardConf *typ
 		// exchange alone doesn't guarantee the chain spec's fork schedule
 		// matches what this adapter speaks, but it does catch the more
 		// basic "wrong URL, wrong JWT, wrong reth build" failures before
-		// they show up as a mysteriously stalled first round.
-		if err := adapter.CheckCapabilities(ctx); err != nil {
+		// they show up as a mysteriously stalled first round. A paired
+		// client may still be opening its listener on a simultaneous restart.
+		if err := waitEngineCapabilities(ctx, adapter.CheckCapabilities, flags.observe.Logger(), time.Minute, 250*time.Millisecond); err != nil {
 			return nil, fmt.Errorf("engine-api executor failed its startup capability check: %w", err)
 		}
 
