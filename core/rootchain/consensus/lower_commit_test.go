@@ -227,6 +227,7 @@ func TestLowerCertificateRecoveryThroughFrontierStore(t *testing.T) {
 	require.NoError(t, cm.onStateResponse(t.Context(), reply))
 	require.False(t, cm.recovery.InRecovery())
 	require.Same(t, proxy, cm.blockStore().GetDB())
+	require.Same(t, db, proxy.PersistentStore)
 	requireMarks(t, cm, 41, 43)
 	require.Equal(t, highBytes, revBytes(t, cm.blockStore().GetHighQc()))
 	for _, qc := range []*rctypes.QuorumCert{commit, high} {
