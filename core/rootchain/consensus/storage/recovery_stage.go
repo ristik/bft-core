@@ -23,6 +23,9 @@ import (
 type RecoveryReplay struct {
 	State *abdrc.StateMsg
 	First *abdrc.CommittedBlock
+	// Own is the local high QC if the request was for an older branch.
+	Own      *rctypes.QuorumCert
+	retained []*ExecutedBlock
 }
 
 // PrepareRecovery keeps the local commit unless the reply supplies a
@@ -48,7 +51,7 @@ func (x *BlockStore) PrepareRecovery(state *abdrc.StateMsg, target uint64) (*Rec
 	}
 	// Preserve legacy replay (including its tentative leaf) for replies
 	// it already accepted. A lower reply can only supply a certified path.
-	if x.profile == ProfileLegacy && h.GetRound() >= floor {
+	if x.profile == ProfileLegacy && h.GetRound() >= floor && x.GetHighQc().GetRound() <= target {
 		return &RecoveryReplay{State: &abdrc.StateMsg{CommittedHead: h, Pending: sortedPending(state.Pending)}}, nil
 	}
 	replay := &RecoveryReplay{State: &abdrc.StateMsg{CommittedHead: h}}
@@ -68,7 +71,81 @@ func (x *BlockStore) PrepareRecovery(state *abdrc.StateMsg, target uint64) (*Rec
 	if err := replay.selectPath(state.Pending, target); err != nil {
 		return nil, err
 	}
+	if own := x.GetHighQc(); own.GetRound() > target {
+		// A checkpoint may already supply this QC without its child.
+		// If we also have the body, do not lose it to a head-only reply.
+		if own.GetRound() == replay.State.CommittedHead.CommitQc.GetRound() {
+			if _, err := x.Block(own.GetRound()); err != nil {
+				return replay, nil
+			}
+		}
+		if err := x.keepCertifiedBranch(replay, own); err != nil {
+			return nil, err
+		}
+	}
 	return replay, nil
+}
+
+// An earlier certificate can be on a sibling branch. Its holder may be
+// the only root able to answer us, while we alone hold the certificate
+// needed to time out at our lock. Replay both paths, retaining our copy
+// of their common ancestors. Never discard a higher QC on a missing link.
+func (x *BlockStore) keepCertifiedBranch(p *RecoveryReplay, own *rctypes.QuorumCert) error {
+	base := p.State.CommittedHead.GetRound()
+	positions := make(map[uint64]int, len(p.State.Pending))
+	for i, b := range p.State.Pending {
+		positions[b.Round] = i
+	}
+	for r, qc := own.GetRound(), own; r != base; {
+		b, err := x.Block(r)
+		if err != nil || b == nil || b.GetParentRound() < base || b.GetParentRound() >= r {
+			return fmt.Errorf("%w: local high certificate cannot reach round %d", abdrc.ErrRecoveryState, base)
+		}
+		if err := CheckQcOfBlock(qc, b); err != nil {
+			return fmt.Errorf("local recovery branch: %w", err)
+		}
+		copyBlock := *b
+		copyBlock.Qc = qc
+		p.retained = append(p.retained, &copyBlock)
+		if i, found := positions[r]; found {
+			p.State.Pending[i] = b.BlockData
+		} else {
+			p.State.Pending = append(p.State.Pending, b.BlockData)
+		}
+		r, qc = b.GetParentRound(), b.BlockData.Qc
+	}
+	p.State.Pending = sortedPending(p.State.Pending)
+	p.Own = own
+	return nil
+}
+
+// InstallReplay writes the replay base and any local certified branch in
+// the same transaction. The temporary store handle is used for this write
+// only. Subsequent commits use the ordinary retention policy.
+func (x *BlockStore) InstallReplay(p *RecoveryReplay, below uint64) (*BlockStore, error) {
+	db := x.storage
+	if len(p.retained) > 0 {
+		keeper, ok := db.(interface {
+			withRecoveryBranch([]*ExecutedBlock) PersistentStore
+		})
+		if !ok {
+			return nil, refusedBeforeWrite{ErrNoAtomicReplayCommit}
+		}
+		db = keeper.withRecoveryBranch(p.retained)
+	}
+	var store *BlockStore
+	var err error
+	if p.State.CommittedHead.Anchor != nil {
+		store, err = x.newFromAnchorState(p.State.CommittedHead, db, below)
+	} else {
+		store, err = newFromHead(x.hash, p.State.CommittedHead, db, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, x.profile)
+	}
+	if err != nil {
+		return nil, err
+	}
+	store.storage, store.tree().blocksDB = x.storage, x.storage
+	store.prefixSource = x.recordFetcher()
+	return store, nil
 }
 
 // Each retained body is certified by the trigger, a child's parent QC,
@@ -134,17 +211,10 @@ func sortedPending(blocks []*rctypes.BlockData) []*rctypes.BlockData {
 	return pending
 }
 
-// StageRecoveryResponse checks every block of a supplied state, including
-// tentative leaves. The manager stages only the replay selected by PrepareRecovery.
-func (x *BlockStore) StageRecoveryResponse(state *abdrc.StateMsg, target *rctypes.QuorumCert, evidence StagedEvidence,
-	newVerifier func(*BlockStore) (IRChangeReqVerifier, error)) error {
-	return x.StageReplay(&RecoveryReplay{State: state}, target, evidence, newVerifier)
-}
-
 // StageReplay checks exactly the selected replay before the manager writes it.
 func (x *BlockStore) StageReplay(replay *RecoveryReplay, target *rctypes.QuorumCert, evidence StagedEvidence,
 	newVerifier func(*BlockStore) (IRChangeReqVerifier, error)) error {
-	return validateRecoveryState(x.hash, replay.State, target.GetRound(), x.orchestration, evidence.Overlay(x.storage), newVerifier, x.log, x.genesis, x.profile, x, target, replay.First)
+	return validateRecoveryState(x.hash, replay.State, target.GetRound(), x.orchestration, evidence.Overlay(x.storage), newVerifier, x.log, x.genesis, x.profile, x, target, replay)
 }
 
 /*
@@ -192,7 +262,11 @@ func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 }
 
 func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound uint64, orchestration Orchestration, local PersistentStore,
-	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, genesis GenesisPins, profile uint64, anchorStore *BlockStore, target *rctypes.QuorumCert, first *abdrc.CommittedBlock) error {
+	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, genesis GenesisPins, profile uint64, anchorStore *BlockStore, target *rctypes.QuorumCert, replay *RecoveryReplay) error {
+	var first *abdrc.CommittedBlock
+	if replay != nil {
+		first = replay.First
+	}
 	if state == nil || state.CommittedHead == nil {
 		return errors.New("recovery state without a committed head")
 	}
@@ -304,6 +378,11 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 					return err
 				}
 			}
+		}
+	}
+	if replay != nil && replay.Own != nil {
+		if _, err := staged.ProcessQc(replay.Own); err != nil {
+			return fmt.Errorf("staging local high QC: %w", err)
 		}
 	}
 	if toRound > head.GetRound() {

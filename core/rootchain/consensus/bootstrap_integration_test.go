@@ -180,6 +180,7 @@ func newWeightedAnchorReplicas(t *testing.T, weights []uint64, commitSealRound u
 type anchorOptions struct {
 	weights []uint64
 	syncDB  bool
+	splitDB bool // production signing, boundary and disposable replica stores
 	// pos is the P85 source state the anchor's control carries: the old epoch's freeze after an assignment handoff.
 	pos *rootrecords.State
 	// store, when set, wraps each replica's database as the manager's persistent store (a test that makes a write fail)
@@ -323,7 +324,12 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		if !opts.syncDB {
 			dbOpts = append(dbOpts, storage.WithNoSync())
 		}
-		db, err := storage.NewBoltStorage(dbPath, dbOpts...)
+		var db storage.BoltDB
+		if opts.splitDB {
+			db, err = storage.OpenRootBoltStorageWithDurability(dbPath, storage.RootDurability{})
+		} else {
+			db, err = storage.NewBoltStorage(dbPath, dbOpts...)
+		}
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		orchestration, err := partitions.NewOrchestration(5, filepath.Join(dir, "orchestration.db"), obs.Logger(), partitions.WithNoSync())

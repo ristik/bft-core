@@ -707,6 +707,22 @@ func (x *BlockStore) logHandoffOutcome(root *ExecutedBlock) {
 
 // Add adds new round state to pipeline and returns the new state root hash a.k.a. execStateID
 func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier) ([]byte, error) {
+	return x.add(block, verifier, nil)
+}
+
+// AddReplay attaches a certificate already known when installing the
+// block. The recovered head's commit QC is the new tree's high QC, so
+// ProcessQc would treat it as stale when the child is later committed.
+// The local high QC must likewise survive every intervening write.
+func (x *BlockStore) AddReplay(block *rctypes.BlockData, verifier IRChangeReqVerifier, own *rctypes.QuorumCert) ([]byte, error) {
+	cert := x.GetHighQc()
+	if own != nil && own.GetRound() == block.GetRound() {
+		cert = own
+	}
+	return x.add(block, verifier, cert)
+}
+
+func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier, cert *rctypes.QuorumCert) ([]byte, error) {
 	if block == nil || block.Payload == nil {
 		return nil, errors.New("missing block or payload")
 	}
@@ -850,6 +866,12 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 				return nil, fmt.Errorf("retaining verified assignment candidate: %w", err)
 			}
 		}
+	}
+	if cert != nil && cert.GetRound() == block.Round {
+		if err := CheckQcOfBlock(cert, exeBlock); err != nil {
+			return nil, fmt.Errorf("known certificate of replayed block: %w", err)
+		}
+		exeBlock.Qc = cert
 	}
 	// append new block
 	if err = x.tree().Add(exeBlock); err != nil {

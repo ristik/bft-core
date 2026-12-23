@@ -2708,11 +2708,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	// The voting gate opens again once the new store is in place, or if the state is refused before any write. After a failed write it stays
 	// closed: the store in memory is no longer the one on disk, and the process ends.
 	x.voting.setInstalling(true)
-	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
-		blockStore, err = x.blockStore().NewFromAnchorStateAt(rsp.CommittedHead, below)
-	} else {
-		blockStore, err = x.blockStore().RecoverFromStateAt(rsp.CommittedHead, below)
-	}
+	blockStore, err = x.blockStore().InstallReplay(replay, below)
 	if err != nil {
 		if errors.Is(err, storage.ErrRefusedBeforeWrite) {
 			// The state was refused before the first write: the store is untouched, so there is no uncertainty to latch.
@@ -2768,7 +2764,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if err = x.fetchWitnesses(ctx, blockStore, block); err != nil {
 			return fmt.Errorf("recovery block %d controls: %w", i, err)
 		}
-		if _, err = blockStore.Add(block, reqVerifier); err != nil {
+		if _, err = blockStore.AddReplay(block, reqVerifier, replay.Own); err != nil {
 			return fmt.Errorf("failed to add recovery block %d: %w", i, err)
 		}
 		if first := replay.First; first != nil && block.GetRound() == first.CommitQc.GetRound() {
@@ -2778,6 +2774,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 			x.pacemaker.AdvanceRoundQC(ctx, first.CommitQc)
 			x.updateTrustBase()
 		}
+	}
+	if replay.Own != nil {
+		if _, err := blockStore.ProcessQc(replay.Own); err != nil {
+			return fmt.Errorf("recovery, own highest certificate: %w", err)
+		}
+		x.pacemaker.AdvanceRoundQC(ctx, replay.Own)
 	}
 	t2TimeoutGen, err := NewLucBasedT2TimeoutGenerator(x.params, blockStore)
 	if err != nil {

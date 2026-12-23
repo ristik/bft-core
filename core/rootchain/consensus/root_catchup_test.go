@@ -22,7 +22,7 @@ func TestRootCatchupPositions(t *testing.T) {
 	names := []string{"anchor", "first", "later", "later+1"}
 	var replies []*abdrc.StateMsg
 	var child []*rctypes.QuorumCert
-	for i := 0; i <= len(names); i++ {
+	for i := 0; i <= len(names)+1; i++ {
 		next := c.advance()
 		s := clone(t, c.state())
 		require.Equal(t, c.anchor.Slot+uint64(i), s.CommittedHead.GetRound())
@@ -76,7 +76,16 @@ func TestRootCatchupPositions(t *testing.T) {
 				require.Error(t, err)
 				require.Equal(t, floor+1, mustRound(t, m.safety.storage.GetHighestQcRound))
 				require.Equal(t, floor+5, mustRound(t, m.safety.storage.GetHighestVotedRound))
-				t.Logf("position | %s | %s | %s | committed %d", a, b, result, m.blockStore().CommittedRound())
+				// Other voters certified the real proposal. Even a root
+				// which cannot vote again yet must make the next commit.
+				_, err = m.blockStore().Add(c.proposals[holder+1].Block, m.irReqVerifier)
+				require.NoError(t, err)
+				require.NoError(t, m.processQC(ctx, child[holder+1]))
+				require.Equal(t, target.GetRound(), m.blockStore().CommittedRound())
+				head := revState(t, m).CommittedHead
+				require.NotNil(t, head.Qc)
+				require.NotNil(t, head.CommitQc)
+				t.Logf("position | %s | %s | %s | next commit %d", a, b, result, m.blockStore().CommittedRound())
 			})
 		}
 	}
@@ -88,6 +97,7 @@ func TestRootCatchupPositions(t *testing.T) {
 func TestRootCatchupOlderReply(t *testing.T) {
 	for i, name := range []string{"first/anchor", "later/first", "later+1/later"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			revAhead(t, i, func(t *testing.T, live map[peer.ID]*anchorReplica, lag *anchorReplica, q *abdrc.ProposalMsg, _ int) (int, map[string]int) {
 				m := lag.manager
 				ctx := t.Context()
@@ -149,7 +159,8 @@ func TestRootCatchupOlderReply(t *testing.T) {
 				require.Equal(t, target, m.blockStore().GetHighQc().GetRound())
 				require.GreaterOrEqual(t, mustRound(t, m.safety.storage.GetHighestQcRound), lock)
 				require.GreaterOrEqual(t, mustRound(t, m.safety.storage.GetHighestVotedRound), voted)
-				t.Logf("position | %d | %d | recover certified descendant %d | committed %d", floor, floor-1, target, m.blockStore().CommittedRound())
+				revLive(false)(t, live, lag, q, 0)
+				t.Logf("position | %d | %d | recover certified descendant %d | next commit reached %d", floor, floor-1, target, m.blockStore().CommittedRound())
 				return 4, nil
 			})
 		})

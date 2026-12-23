@@ -151,7 +151,7 @@ func TestRecoveryStagingReadsAssignmentAcrossAnchor(t *testing.T) {
 
 	before, err := f.store.storage.LoadBlocks()
 	require.NoError(t, err)
-	require.NoError(t, f.store.StageRecoveryResponse(state, target, StagedEvidence{},
+	require.NoError(t, f.store.StageReplay(&RecoveryReplay{State: state}, target, StagedEvidence{},
 		func(staged *BlockStore) (IRChangeReqVerifier, error) {
 			candidate, err := staged.HandoffCandidate(h.commit.NextBodyID)
 			require.NoError(t, err)
