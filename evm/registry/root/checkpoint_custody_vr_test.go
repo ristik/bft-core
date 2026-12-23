@@ -214,8 +214,32 @@ func checkCheckpointWitnesses(t *testing.T, voter *checkpointVRRoot, pins vrstat
 	}
 }
 
-func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
+// checkpointVRFixture is a live chain with a validator registry whose four incumbents installed epoch 2 through a registry handoff. Its network
+// holds all traffic of epoch 2 until a test lets it through.
+type checkpointVRFixture struct {
+	*vrhandofffix.Fixture
+	net        *liveNet
+	pins       vrstate.Pins
+	world      *evmstatetest.World
+	registry   evmstatetest.Contract // the contracts of world
+	seal       evmstatetest.Contract
+	stake      evmstatetest.Contract
+	genesis    *types.RootTrustBaseV1
+	generation [32]byte
+	shard      types.PartitionShardID
+	plan       vrschedule.PreparePlan
+	pub        vrschedule.SourceEntry
+	roots      []*checkpointVRRoot
+	hold       atomic.Bool
+	// restore starts the validator of a stopped root again: from the sealed checkpoint of epoch 2, with its transferred signing history in custody
+	restore func(i int) (*checkpointVRRoot, *signerjournal.Journal, *vrschedule.Sources, *vrschedule.Intents)
+}
+
+// newCheckpointVRFixture skips the test unless the binary permits checkpoint voting in the fixture's generation (see the CI step that sets it).
+func newCheckpointVRFixture(t *testing.T) *checkpointVRFixture {
+	t.Helper()
 	f := vrhandofffix.New(t)
+	fx := &checkpointVRFixture{Fixture: f}
 	f.Dep.StandingConsent = true
 	f.RC.Installed.T2Timeout = time.Hour
 	// Seat 4 gets a fresh EVM binding in this result and moves its root key into checkpoint custody.
@@ -353,36 +377,8 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		}
 	}
 
-	// Prevent a first successor QC until seat 3 is stopped and the old collectors are fenced.
-	want := roots[3].id
-	var signed atomic.Uint64
-	var hold atomic.Bool
-	hold.Store(true)
-	var successorTraffic, forwarded atomic.Bool
-	net.filter = func(from, to peer.ID, msg any) bool {
-		var epoch uint64
-		switch m := msg.(type) {
-		case *abdrc.IrChangeReqMsg:
-			if from == roots[1].id || from == want {
-				forwarded.Store(true)
-			}
-		case *abdrc.ProposalMsg:
-			epoch = m.Block.Epoch
-		case *abdrc.VoteMsg:
-			epoch = m.VoteInfo.Epoch
-		case *abdrc.TimeoutMsg:
-			epoch = m.Timeout.Epoch
-		}
-		if epoch != 2 || hold.Load() {
-			return epoch == 2
-		}
-		if from == want {
-			signed.Add(1)
-		} else {
-			successorTraffic.Store(true)
-		}
-		return false
-	}
+	fx.hold.Store(true)
+	net.filter = func(_, _ peer.ID, msg any) bool { return fx.hold.Load() && consensusEpoch(msg) == 2 }
 	for _, r := range roots {
 		r.run(t)
 	}
@@ -395,9 +391,6 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		return true
 	}, 90*time.Second, 20*time.Millisecond, "the four incumbents install the real VR switch")
 	voter := roots[0]
-	roots[1].stop()
-	roots[3].stop()
-	roots[2].stop() // Absent for the entire successor, including closure and catch-up.
 	bundle, ok, err := voter.rt.StagedBundle(2)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -408,9 +401,7 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	generation, err := consensus.GenerationOf(voter.utb)
 	require.NoError(t, err)
 
-	// Only seats 2 and 4 collect shard requests. Both restart at the sealed
-	// checkpoint with their own transferred signing history.
-	restore := func(i int) (*checkpointVRRoot, *signerjournal.Journal, *vrschedule.Sources, *vrschedule.Intents) {
+	fx.restore = func(i int) (*checkpointVRRoot, *signerjournal.Journal, *vrschedule.Sources, *vrschedule.Intents) {
 		t.Helper()
 		old := roots[i]
 		dir := t.TempDir()
@@ -458,8 +449,58 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 		require.NoError(t, fresh.rt.Activate(t.Context(), bundle))
 		return fresh, journal, sources, intents
 	}
+	fx.net, fx.pins, fx.world, fx.genesis, fx.generation, fx.shard, fx.plan, fx.pub, fx.roots = net, pins, world, genesis, generation, shard, plan, pub, roots
+	fx.registry, fx.seal, fx.stake = registry, seal, stakeCustody
+	return fx
+}
+
+// consensusEpoch is the epoch of a proposal, vote or timeout, 0 for any other message.
+func consensusEpoch(msg any) uint64 {
+	switch m := msg.(type) {
+	case *abdrc.ProposalMsg:
+		return m.Block.Epoch
+	case *abdrc.VoteMsg:
+		return m.VoteInfo.Epoch
+	case *abdrc.TimeoutMsg:
+		return m.Timeout.Epoch
+	}
+	return 0
+}
+
+func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
+	fx := newCheckpointVRFixture(t)
+	f, net, pins, world, generation, plan, pub, roots, restore := fx.Fixture, fx.net, fx.pins, fx.world, fx.generation, fx.plan, fx.pub, fx.roots, fx.restore
+	registry, seal, stakeCustody := fx.registry, fx.seal, fx.stake
+
+	// Prevent a first successor QC until seat 3 is stopped and the old collectors are fenced.
+	want := roots[3].id
+	var signed atomic.Uint64
+	var successorTraffic, forwarded atomic.Bool
+	net.mu.Lock()
+	net.filter = func(from, to peer.ID, msg any) bool {
+		if _, ok := msg.(*abdrc.IrChangeReqMsg); ok && (from == roots[1].id || from == want) {
+			forwarded.Store(true)
+		}
+		epoch := consensusEpoch(msg)
+		if epoch != 2 || fx.hold.Load() {
+			return epoch == 2
+		}
+		if from == want {
+			signed.Add(1)
+		} else {
+			successorTraffic.Store(true)
+		}
+		return false
+	}
+	net.mu.Unlock()
+	voter := roots[0]
+	roots[1].stop()
+	roots[3].stop()
+	roots[2].stop() // Absent for the entire successor, including closure and catch-up.
+	// Only seats 2 and 4 collect shard requests. Both restart at the sealed
+	// checkpoint with their own transferred signing history.
 	other, otherJournal, otherSources, _ := restore(1)
-	_, err = otherSources.Record(pub)
+	_, err := otherSources.Record(pub)
 	require.NoError(t, err)
 	require.NoError(t, otherJournal.SetGate(true, generation))
 	fresh, journal, sources, intents := restore(3)
@@ -534,7 +575,7 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 
 	other.run(t)
 	fresh.run(t)
-	hold.Store(false)
+	fx.hold.Store(false)
 	require.Eventually(t, successorTraffic.Load, 30*time.Second, 20*time.Millisecond)
 	require.EventuallyWithT(t, func(t *assert.CollectT) {
 		status := fresh.cm.CheckpointVoting()
@@ -556,7 +597,7 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 
 	_, err = sources.Record(pub)
 	require.NoError(t, err)
-	_, ok, err = intents.Derive(query)
+	_, ok, err := intents.Derive(query)
 	require.NoError(t, err)
 	require.False(t, ok, "the historical publication is available even though the old backoff cannot derive a successor intent")
 	fresh.cm.RefreshVRDuties(fresh.cm.VRStore())
@@ -678,4 +719,208 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	_, certified, _ := fresh.head()
 	laterCommit(certified)
 	checkOperator(nil)
+}
+
+// checkpointVRHistory answers a reconstruction from the roots' observation exports, once it is released.
+type checkpointVRHistory struct {
+	roots   []*checkpointVRRoot
+	release chan struct{}
+	asked   atomic.Bool
+}
+
+func (s *checkpointVRHistory) Name() string { return "incumbents" }
+
+func (s *checkpointVRHistory) SuffixObservations(ctx context.Context, fromEpoch, from, toEpoch, to uint64) (storage.ReplayInputs, error) {
+	s.asked.Store(true)
+	select {
+	case <-ctx.Done():
+		return storage.ReplayInputs{}, ctx.Err()
+	case <-s.release:
+	}
+	var last error
+	for _, r := range s.roots {
+		set, err := r.cm.CheckpointObservations(fromEpoch, from, toEpoch, to)
+		if err == nil {
+			return set, nil
+		}
+		last = err
+	}
+	return storage.ReplayInputs{}, last
+}
+
+// observe consumes the observations of the registry's shard as the registry coordinator does: in order, each acknowledged, and the duties are
+// derived again.
+func (r *checkpointVRRoot) observe(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for ctx.Err() == nil {
+			store := r.cm.VRStore()
+			pending, _, err := store.PendingObservations(64)
+			if err != nil || len(pending) == 0 {
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+			for _, o := range pending {
+				if store.AckObservation(o.ID(), [32]byte{1}) != nil {
+					break
+				}
+			}
+			r.cm.RefreshVRDuties(store)
+		}
+	})
+	t.Cleanup(func() { cancel(); wg.Wait() })
+}
+
+// A custody follower on a chain with a validator registry, the only kind of chain signer custody runs on, is cut off while another holder of its
+// key votes in its place, and is released after the incumbents committed further rounds without that key. A recovery jump takes it over the other
+// holder's rounds, so their certificates reach it only in the reconstruction. While that is outstanding the voting gate is closed; when it
+// arrives, the follower's journal faults, and the follower has signed nothing since the jump.
+func TestACustodyFollowerOnARegistryChainFaultsOnItsKeysPassedOverVotes(t *testing.T) {
+	fx := newCheckpointVRFixture(t)
+	net, roots := fx.net, fx.roots
+	roots[3].stop()
+	fresh, journal, sources, _ := fx.restore(3)
+	_, err := sources.Record(fx.pub)
+	require.NoError(t, err)
+	require.NoError(t, journal.SetGate(true, fx.generation))
+	incumbents := roots[:3]
+	for _, r := range []*checkpointVRRoot{roots[0], roots[1], roots[2], fresh} {
+		r.cm.VRStore().SetObservedShard(fx.shard)
+	}
+	open := make(chan struct{})
+	close(open)
+	fresh.cm.SetSuffixSources(&checkpointVRHistory{roots: incumbents, release: open})
+	cfg, err := fresh.tb.SigningConfig(2)
+	require.NoError(t, err)
+
+	// the other holder votes for what root 0 votes for, in place of root 2, whose votes are dropped meanwhile
+	id, key := fresh.id, fx.ByStaking(fx.K[3].StakingID).RK.Signer
+	var cut, forging atomic.Bool
+	var signed atomic.Uint64 // the highest round the follower released a statement of
+	net.mu.Lock()
+	net.filter = func(from, to peer.ID, msg any) bool {
+		if consensusEpoch(msg) == 2 && fx.hold.Load() {
+			return true
+		}
+		if from == id {
+			switch m := msg.(type) {
+			case *abdrc.ProposalMsg:
+				signed.Store(max(signed.Load(), m.Block.Round))
+			case *abdrc.VoteMsg:
+				signed.Store(max(signed.Load(), m.VoteInfo.RoundNumber))
+			case *abdrc.TimeoutMsg:
+				signed.Store(max(signed.Load(), m.Timeout.Round))
+			}
+		}
+		if vote, ok := msg.(*abdrc.VoteMsg); ok && forging.Load() {
+			if from == roots[2].id {
+				return true
+			}
+			if from == roots[0].id && to != id {
+				other := *vote
+				other.Author = id.String()
+				if assert.NoError(t, other.SignDomainBound(key, cfg)) &&
+					(vote.UTB == nil || assert.NoError(t, other.SignUTB(key, vote.UTB.Unsigned, vote.Envelope))) {
+					net.boxes[to] <- &other
+				}
+			}
+		}
+		return cut.Load() && to == id
+	}
+	net.mu.Unlock()
+	fresh.observe(t)
+	fresh.run(t)
+	fx.hold.Store(false)
+
+	control := func() string {
+		return fmt.Sprintf("%+v; %s", fresh.cm.CheckpointVoting(), fresh.cm.CheckpointDuties().Summary())
+	}
+	if !assert.Eventually(t, func() bool {
+		m, err := journal.Marks(2)
+		if err != nil || m.Voted == 0 {
+			return false
+		}
+		vote, _, err := journal.SignedDecision(signerjournal.DecisionVote, 2, m.Voted)
+		return err == nil && vote != nil && fresh.cm.CheckpointVoting().Voting
+	}, 60*time.Second, 20*time.Millisecond, "the follower votes") {
+		t.Fatal(control())
+	}
+	_, _, committed := fresh.head()
+	require.NotEmpty(t, committed.VR, "the chain has a registry")
+
+	// certified reports the committed observations of the rounds from..to that carry a vote of the key, and those that do not
+	certified := func(from, to uint64) (with, without int) {
+		set, err := roots[0].cm.CheckpointObservations(2, from, 2, to)
+		if err != nil {
+			return 0, 0
+		}
+		for _, o := range set.Inputs {
+			if o.QC == nil {
+				continue
+			}
+			if _, ok := o.QC.Signatures[id.String()]; ok {
+				with++
+			} else {
+				without++
+			}
+		}
+		return with, without
+	}
+	cut.Store(true)
+	start := roots[0].cm.CurrentRound() + 1
+	forging.Store(true)
+	require.Eventually(t, func() bool {
+		_, head, _ := roots[0].head()
+		from := max(start, fresh.cm.CurrentRound()+1)
+		if head < from {
+			return false
+		}
+		with, _ := certified(from, head)
+		return with >= 5
+	}, 2*time.Minute, 50*time.Millisecond, "committed certificates carry the other holder's votes")
+	forging.Store(false)
+	end := roots[0].cm.CurrentRound()
+	require.Eventually(t, func() bool {
+		_, head, _ := roots[0].head()
+		if head < end+8 {
+			return false
+		}
+		with, without := certified(end+1, head)
+		m, err := journal.Marks(2)
+		return err == nil && with == 0 && without >= 3 && m.Voted == fresh.cm.CurrentRound()
+	}, 2*time.Minute, 50*time.Millisecond, "the incumbents commit past the other holder's rounds, and the follower has nothing left to sign")
+	require.NoError(t, journal.Usable(), "nothing the cut-off follower saw carried the other holder's votes")
+	before, err := journal.Marks(2)
+	require.NoError(t, err)
+
+	jumps := fresh.cm.CheckpointStatus().RecoveryJumps
+	history := &checkpointVRHistory{roots: incumbents, release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(history.release) })
+	defer release()
+	fresh.cm.SetSuffixSources(history)
+	cut.Store(false)
+	require.Eventually(t, func() bool {
+		st := fresh.cm.CheckpointStatus()
+		return st.RecoveryJumps > jumps && st.Round > end && history.asked.Load() && !st.Backfill.Complete()
+	}, 60*time.Second, 20*time.Millisecond, "the follower is handed a head past the other holder's rounds")
+	require.Eventually(t, func() bool {
+		status := fresh.cm.CheckpointVoting()
+		return !status.Voting && status.Missing == consensus.PrereqDuties
+	}, 10*time.Second, 20*time.Millisecond, "the outstanding reconstruction holds the gate")
+	_, at, _ := fresh.head()
+	require.Eventually(t, func() bool { _, head, _ := fresh.head(); return head >= at+3 }, 60*time.Second, 20*time.Millisecond, "the chain goes on")
+	require.False(t, fresh.cm.CheckpointVoting().Voting, control())
+	require.NoError(t, journal.Usable(), "the live rounds carry no evidence")
+	release()
+	require.Eventually(t, func() bool { return journal.Usable() != nil }, 60*time.Second, 20*time.Millisecond,
+		"the follower faults on the other holder's votes in the passed-over rounds")
+	header, err := journal.Header()
+	require.NoError(t, err)
+	require.Equal(t, signerjournal.StateFaulted, header.State)
+	require.Contains(t, header.Fault, "was not released from this journal")
+	after, err := journal.Marks(2)
+	require.NoError(t, err)
+	require.Equal(t, before.Voted, after.Voted, "the follower signed nothing after the jump")
+	require.LessOrEqual(t, signed.Load(), before.Voted, "no statement of the key left the follower after the jump")
 }

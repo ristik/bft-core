@@ -321,7 +321,7 @@ func TestCheckpointRootTakesUpItsRoundWhenDutiesComplete(t *testing.T) {
 func TestCheckpointRootKeepsPaceWhenDutiesArriveAfterTheWait(t *testing.T) {
 	const late = dutyWait + 150*time.Millisecond
 	var slow atomic.Bool
-	rc := startReturningCustody(t, custodyHooks{fresh: func(_ *rulesCluster, fresh *rulesRoot) {
+	rc := startReturningCustody(t, new(votingFollower).replaysJumps(t), custodyHooks{fresh: func(_ *rulesCluster, fresh *rulesRoot) {
 		derive := fresh.cm.duties.derive
 		fresh.cm.duties.derive = func() (dutyResult, bool) {
 			if slow.Load() {

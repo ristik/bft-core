@@ -123,7 +123,8 @@ func drainObservationsRecording(t *testing.T, cm *ConsensusManager) (stop func()
 				return
 			default:
 			}
-			pending, _, err := cm.blockStore().PendingObservations(64)
+			store := cm.blockStore()
+			pending, _, err := store.PendingObservations(64)
 			if err != nil || len(pending) == 0 {
 				time.Sleep(10 * time.Millisecond)
 				continue
@@ -136,6 +137,7 @@ func drainObservationsRecording(t *testing.T, cm *ConsensusManager) (stop func()
 				seen = append(seen, o.ID())
 				mu.Unlock()
 			}
+			cm.RefreshVRDuties(store) // like the registry coordinator after acknowledging observations
 		}
 	}()
 	var once sync.Once
@@ -1375,9 +1377,18 @@ type votingFollower struct {
 
 func startVotingFollower(t *testing.T) *votingFollower {
 	t.Helper()
-	var key basetypes.PartitionShardID
 	v := &votingFollower{}
-	v.rc = startReturningCustody(t, custodyHooks{
+	v.rc = startReturningCustody(t, v.replaysJumps(t))
+	require.NoError(t, v.rc.journal.SetGate(true, v.rc.generation))
+	require.Eventually(t, func() bool { return v.rc.fresh.cm.CheckpointVoting().Voting }, 30*time.Second, 20*time.Millisecond)
+	return v
+}
+
+// replaysJumps wires the returning root as the registry coordinator and a list of sources do: the rounds a jump passes over, the one of its first
+// catch-up included, are reconstructed and consumed. Without it the voting gate stays closed from the first jump on.
+func (v *votingFollower) replaysJumps(t *testing.T) custodyHooks {
+	var key basetypes.PartitionShardID
+	return custodyHooks{
 		cluster: func(c *rulesCluster) { key = observeEVMShard(t, c, c.roots...) },
 		fresh: func(c *rulesCluster, fresh *rulesRoot) {
 			fresh.cm.blockStore().SetObservedShard(key)
@@ -1387,10 +1398,7 @@ func startVotingFollower(t *testing.T) *votingFollower {
 			stop, v.acks = drainObservationsRecording(t, fresh.cm)
 			t.Cleanup(stop)
 		},
-	})
-	require.NoError(t, v.rc.journal.SetGate(true, v.rc.generation))
-	require.Eventually(t, func() bool { return v.rc.fresh.cm.CheckpointVoting().Voting }, 30*time.Second, 20*time.Millisecond)
-	return v
+	}
 }
 
 // jump cuts the root off while the chain commits past it and releases it: it is handed a peer's head, and the gap that install records is
