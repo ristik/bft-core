@@ -1382,6 +1382,8 @@ type votingFollower struct {
 	rc     *returningCustody
 	source *flakySource
 	acks   func() []storage.ObservationID
+	// stopObserver ends the stand-in for the registry's observer, for a test that decides itself when duties are derived
+	stopObserver func()
 }
 
 // replayWait bounds a wait for a checkpoint-started root's gate to open, or for what it signs then: its catch-up may pass over rounds, and the
@@ -1407,9 +1409,8 @@ func (v *votingFollower) replaysJumps(t *testing.T) custodyHooks {
 			fresh.cm.blockStore().SetObservedShard(key)
 			v.source = &flakySource{suffixClusterSource: suffixClusterSource{roots: slices.Clone(c.roots)}}
 			fresh.cm.SetSuffixSources(v.source)
-			var stop func()
-			stop, v.acks = drainObservationsRecording(t, fresh.cm)
-			t.Cleanup(stop)
+			v.stopObserver, v.acks = drainObservationsRecording(t, fresh.cm)
+			t.Cleanup(v.stopObserver)
 		},
 	}
 }
