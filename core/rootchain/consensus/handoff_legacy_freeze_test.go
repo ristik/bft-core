@@ -107,7 +107,10 @@ func checkLegacyFreezeBlock(t *testing.T, x *ConsensusManager, parent *storage.E
 		Kind: "prepare", OrderedRound: round, ActivationRound: max(activation, plan.ActivationRound), PredecessorBodyID: predecessor,
 		NextBodyID: id[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
 	child := func(parent *storage.ExecutedBlock, records ...[]byte) *rctypes.BlockData {
-		return &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: parent.GetRound() + 1, Epoch: parent.BlockData.Epoch,
+		round := parent.GetRound() + 1
+		author, err := x.leaderSelector.GetLeaderForRound(round)
+		require.NoError(t, err)
+		return &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: round, Epoch: parent.BlockData.Epoch, Author: author.String(),
 			Timestamp: parent.BlockData.Timestamp + 1, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff, HandoffRecords: records},
 			Qc: legacyFreezeParentQC(t, x, parent, signers)}
 	}

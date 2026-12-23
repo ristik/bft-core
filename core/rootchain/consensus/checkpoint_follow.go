@@ -128,5 +128,5 @@ func (x *ConsensusManager) beginCheckpointRecovery(rsp *abdrc.StateMsg, origin m
 	return x.recovery.setTarget(recoveryTarget{qc: qc, trigger: qc}), nil
 }
 
-// A follower that fails after a recovery write must reopen its durable store.
-var errCheckpointRecoveryWrite = errors.New("checkpoint follower recovery failed after a write")
+// A checkpoint follower, and any root that restores its lock at the start, must reopen its durable store after such a failure.
+var errRecoveryWrite = errors.New("recovery failed after a write")

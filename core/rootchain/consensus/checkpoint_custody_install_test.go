@@ -106,18 +106,22 @@ func TestNothingIsSignedWhileARecoveredStateIsInstalled(t *testing.T) {
 func TestAFailedInstallLeavesTheGateClosed(t *testing.T) {
 	v := startSubmittingFollower(t)
 	cm := v.rc.fresh.cm
-	var failed atomic.Bool
-	hook := func() error { failed.Store(true); return errors.New("the install fails after its write") }
+	// The write may repair a missing pending block at the same head.
+	// In that case the hook still fires but the gap count never changes.
+	var failed atomic.Pointer[storage.BlockStore]
+	hook := func() error {
+		failed.Store(cm.blockStore())
+		return errors.New("the install fails after its write")
+	}
 	cm.recoveryBeforeSwap.Store(&hook)
-	before := cm.blockStore()
-	v.jump(t)
-	require.Eventually(t, failed.Load, 30*time.Second, 20*time.Millisecond)
+	v.cutAndRelease(t)
+	require.Eventually(t, func() bool { return failed.Load() != nil }, 60*time.Second, 20*time.Millisecond)
 	for range 20 {
 		submission, readiness, commitment := offLoopStatements(v, 1)
 		requireInstalling(t, submission, readiness, commitment)
 		time.Sleep(20 * time.Millisecond)
 	}
-	require.Same(t, before, cm.blockStore(), "the old store stays in memory")
+	require.Same(t, failed.Load(), cm.blockStore(), "the old store stays in memory")
 }
 
 // The gate is closed only by an install: a state refused before any write opens it again, and so does a completed one; a failed write does not.

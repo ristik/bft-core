@@ -33,6 +33,9 @@ type LeaderRecord struct {
 	_      struct{} `cbor:",toarray"`
 	Round  uint64
 	Voters []byte
+	// Collector is the carrier author's one-based position in the same order.
+	// Zero means the carrier has no sample or follows a gap.
+	Collector uint64
 }
 
 // LeaderState is the bounded ring of the authenticated leader-state leaf (#886 S1). Execution derives it, the state root binds it, and
@@ -42,7 +45,7 @@ type LeaderState struct {
 	Genesis []byte
 	Epoch   uint64
 	Start   uint64 // A, the epoch's first ordinary round
-	Lag     uint64 // D, the history lag; the transition rule's eviction distance
+	Lag     uint64 // D, the current selector's history lag
 	Members uint64 // n, the committee's size; a bitmap has exactly this many meaningful bits
 	Records []LeaderRecord
 	// Service is the inline canonical measurement state. Its assignment and
@@ -95,7 +98,7 @@ func (s *LeaderState) UnmarshalCBOR(raw []byte) error {
 
 // LeaderLag is D = 4n+4, checked. It must exceed the recovery run, which holds for every n >= 1.
 func LeaderLag(members uint64) (uint64, error) {
-	if members == 0 || members > (math.MaxUint64-4)/4 {
+	if members == 0 || members > (math.MaxUint64-7)/4 {
 		return 0, fmt.Errorf("%w: %d members", ErrLeaderState, members)
 	}
 	return 4*members + 4, nil
@@ -126,41 +129,72 @@ func (s *LeaderState) Clone() *LeaderState {
 	c.Service = bytes.Clone(s.Service)
 	c.Records = make([]LeaderRecord, len(s.Records))
 	for i, r := range s.Records {
-		c.Records[i] = LeaderRecord{Round: r.Round, Voters: bytes.Clone(r.Voters)}
+		c.Records[i] = r
+		c.Records[i].Voters = bytes.Clone(r.Voters)
 	}
 	return &c
 }
 
-// Next is the ring of a child block executed at round: the parent's, the child's record appended, then everything older than the newest
-// record at or below round-Lag evicted. It leaves the parent untouched. The frozen suffix of a closed epoch does not call it (see
-// extendWithAuthority): those blocks must keep the closing block's root.
-func (s *LeaderState) Next(round uint64, voters []byte) (*LeaderState, error) {
+// LeaderHistory is the read-only history of one executed branch, oldest first.
+type LeaderHistory []LeaderRecord
+
+// History returns no records across an epoch boundary. An installed anchor
+// still authenticates the outgoing committee's state until its first child.
+func (s *LeaderState) History(epoch uint64) LeaderHistory {
+	if s == nil || s.Epoch != epoch {
+		return nil
+	}
+	return s.Records
+}
+
+// LastCommit finds the latest commit shown by this parent when certified.
+// A gap leaves the previous commit in effect. Older commits outside the
+// retained list cannot be within eight rounds of the next proposal.
+func (h LeaderHistory) LastCommit() (uint64, bool) {
+	for i := len(h) - 1; i > 0; i-- {
+		if h[i].Round-h[i-1].Round == 1 {
+			return h[i-1].Round, true
+		}
+	}
+	return 0, false
+}
+
+// At most seven carriers can follow the next proposal's round-8 cutoff.
+// The two empty bootstrap records count toward the same limit.
+func (s *LeaderState) recordLimit() uint64 {
+	return 4*max(8, s.Members) + 7
+}
+
+// Next appends a carried QC. Only the author of a consecutive carrier
+// identifies the collector. The frozen suffix keeps its closing block's ring.
+func (s *LeaderState) Next(round uint64, voters []byte, author uint64) (*LeaderState, error) {
 	if err := s.Valid(); err != nil {
 		return nil, err
 	}
-	if round <= s.Records[len(s.Records)-1].Round {
-		return nil, fmt.Errorf("%w: round %d does not follow %d", ErrLeaderState, round, s.Records[len(s.Records)-1].Round)
+	last := s.Records[len(s.Records)-1].Round
+	if round <= last || voters == nil {
+		return nil, fmt.Errorf("%w: invalid sample at round %d after %d", ErrLeaderState, round, last)
 	}
 	if err := checkLeaderBitmap(voters, s.Members); err != nil {
 		return nil, err
 	}
-	next := s.Clone()
-	next.Records = append(next.Records, LeaderRecord{Round: round, Voters: bytes.Clone(voters)})
-	if round >= s.Lag {
-		keep := 0
-		for i, r := range next.Records {
-			if r.Round <= round-s.Lag {
-				keep = i
-			}
+	record := LeaderRecord{Round: round, Voters: bytes.Clone(voters)}
+	if round-last == 1 {
+		if author == 0 || author > s.Members {
+			return nil, fmt.Errorf("%w: collector %d outside committee", ErrLeaderState, author)
 		}
-		next.Records = slices.Delete(next.Records, 0, keep)
+		record.Collector = author
 	}
+	next := s.Clone()
+	if uint64(len(next.Records)) == s.recordLimit() {
+		next.Records = slices.Delete(next.Records, 0, 1)
+	}
+	next.Records = append(next.Records, record)
 	return next, nil
 }
 
-// Valid checks what no transition can produce: rounds strictly increasing from a floor, no more than D+2 records (one per numeric round
-// above the newest record at or below head-D), and canonical bitmaps. A sample in the floor record is allowed: eviction makes any record
-// the floor. Quorum needs the committee, so the selector checks it.
+// Valid checks the bounded history and canonical committee positions. The
+// earliest retained record can have a collector even after its parent ages out.
 func (s *LeaderState) Valid() error {
 	if s == nil || len(s.Genesis) != sha256.Size || s.Start == 0 || len(s.Records) == 0 {
 		return ErrLeaderState
@@ -172,12 +206,18 @@ func (s *LeaderState) Valid() error {
 	if err != nil || lag != s.Lag {
 		return fmt.Errorf("%w: lag %d of %d members", ErrLeaderState, s.Lag, s.Members)
 	}
-	if uint64(len(s.Records)) > s.Lag+2 {
-		return fmt.Errorf("%w: %d records, limit %d", ErrLeaderState, len(s.Records), s.Lag+2)
+	if uint64(len(s.Records)) > s.recordLimit() {
+		return fmt.Errorf("%w: %d records, limit %d", ErrLeaderState, len(s.Records), s.recordLimit())
 	}
 	for i, r := range s.Records {
 		if i > 0 && r.Round <= s.Records[i-1].Round {
 			return fmt.Errorf("%w: rounds not increasing at %d", ErrLeaderState, r.Round)
+		}
+		if r.Collector > s.Members || (r.Voters == nil && r.Collector != 0) {
+			return fmt.Errorf("%w: invalid collector at %d", ErrLeaderState, r.Round)
+		}
+		if i > 0 && r.Voters != nil && (r.Collector != 0) != (r.Round-s.Records[i-1].Round == 1) {
+			return fmt.Errorf("%w: collector inconsistent with gap at %d", ErrLeaderState, r.Round)
 		}
 		if err := checkLeaderBitmap(r.Voters, s.Members); err != nil {
 			return err
@@ -199,6 +239,18 @@ func checkLeaderBitmap(voters []byte, members uint64) error {
 	return nil
 }
 
+// SelectionRecords keeps today's selector and recovery timer on their
+// existing window: the newest record at or below head-D and all newer ones.
+// The history bound always covers these at most D+1 records.
+func (s *LeaderState) SelectionRecords() []LeaderRecord {
+	for i := len(s.Records) - 1; i > 0; i-- {
+		if s.Records[len(s.Records)-1].Round-s.Records[i].Round >= s.Lag {
+			return s.Records[i:]
+		}
+	}
+	return s.Records
+}
+
 // Select returns the voters of the newest sample at or before cutoff in this ring, read as the committed head at head: nil voters with no
 // error is a covered prefix with no sample (the full committee). A ring of a sealed epoch (sealed: the closing block's control state is
 // terminal, so no further sample can exist) answers every cutoff at or above its last record from that record; an unsealed one answers
@@ -213,12 +265,13 @@ func (s *LeaderState) Select(cutoff, head uint64, sealed bool) ([]byte, error) {
 	if !sealed && cutoff > head {
 		return nil, fmt.Errorf("%w: cutoff %d, committed head %d", ErrHistoryUnavailable, cutoff, head)
 	}
-	if cutoff < s.Records[0].Round {
-		return nil, fmt.Errorf("%w: cutoff %d, floor %d", ErrHistoryRefused, cutoff, s.Records[0].Round)
+	records := s.SelectionRecords()
+	if cutoff < records[0].Round {
+		return nil, fmt.Errorf("%w: cutoff %d, floor %d", ErrHistoryRefused, cutoff, records[0].Round)
 	}
-	for i := len(s.Records) - 1; i >= 0; i-- {
-		if s.Records[i].Round <= cutoff && len(s.Records[i].Voters) != 0 {
-			return s.Records[i].Voters, nil
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].Round <= cutoff && len(records[i].Voters) != 0 {
+			return records[i].Voters, nil
 		}
 	}
 	return nil, nil

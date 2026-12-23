@@ -151,7 +151,8 @@ func (db BoltDB) updateReplica(update func(*bbolt.Tx, metadataBucket) error) err
 	return db.updateReplicaAndProject(update, false, false)
 }
 
-func (db BoltDB) withRecoveryBranch(branch []*ExecutedBlock) PersistentStore {
+// WithRecoveryBranch returns a copy scoped to the atomic replay write.
+func (db BoltDB) WithRecoveryBranch(branch []*ExecutedBlock) PersistentStore {
 	db.recoveryBranch = branch
 	return db
 }
@@ -192,10 +193,14 @@ func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) 
 		}
 		// Close the durable read transaction before opening a durable writer.
 		// The replica lifecycle exclusion keeps these views consistent.
+		var synced uint64
 		if err := db.boundary.View(func(durable *bbolt.Tx) error {
 			b := durable.Bucket(bucketMetadata)
 			if b == nil {
 				return errors.New("durable metadata bucket not found")
+			}
+			if synced, err = firstBlockRound(durable); err != nil {
+				return err
 			}
 			return update(current, trackedMetadata{Bucket: meta, changes: changes, durable: b})
 		}); err != nil {
@@ -210,6 +215,11 @@ func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) 
 		if err != nil {
 			return err
 		}
+		head, err := firstBlockRound(current)
+		if err != nil {
+			return err
+		}
+		due = due || committed && head > synced && (head-synced >= maxUnsyncedRounds || db.voteBlocks.isFull(synced))
 		if boundary || due || (committed && meta.Get(keyAnchorRecovery) != nil) {
 			return db.projectChangedRoot(current)
 		}
@@ -333,7 +343,13 @@ func (db *BoltDB) startChainSession() error {
 				return err
 			}
 			if block.CommitQc != nil || isEpochAnchorRoot(&block) {
-				if block.BlockData.Anchor != nil {
+				// A clean stop can leave the head past the synced one. The
+				// votes of this session build on the head it starts from.
+				synced, err := db.SyncedRound()
+				if err != nil {
+					return err
+				}
+				if block.BlockData.Anchor != nil || block.GetRound() != synced {
 					return db.projectChangedRoot(tx)
 				}
 				break

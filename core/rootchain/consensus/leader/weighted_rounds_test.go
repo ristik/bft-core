@@ -144,7 +144,7 @@ func (c *staleCommittee) realOne(t *testing.T, stale, dead uint32, headAt, limit
 	state := erRing(t, c.n, c.start)
 	var err error
 	for r := c.start + 1; r <= headAt; r++ {
-		state, err = state.Next(r, c.bitmap(stale))
+		state, err = state.Next(r, c.bitmap(stale), 1)
 		require.NoError(t, err)
 		*c.head = LeaderHead{Round: r, State: state}
 	}

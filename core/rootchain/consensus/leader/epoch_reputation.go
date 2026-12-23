@@ -106,7 +106,7 @@ func (e *EpochReputation) RecoveryRunStart(round uint64) bool {
 }
 
 // SilentRecoveryOwner is a local timing hint only. The run owner collects
-// the preceding round and leads the next four. Use all retained parent QCs,
+// the preceding round and leads the next four. Use the current selection window,
 // including newer votes than the cutoff used to schedule an ordinary turn.
 func (e *EpochReputation) SilentRecoveryOwner(round uint64) bool {
 	if round < e.start+e.lag {
@@ -134,7 +134,7 @@ func (e *EpochReputation) SilentRecoveryOwner(round uint64) bool {
 	}
 	owner := (t / RecoverySpacing) % s.Members
 	samples := 0
-	for _, rec := range s.Records {
+	for _, rec := range s.SelectionRecords() {
 		if len(rec.Voters) == 0 {
 			continue
 		}
