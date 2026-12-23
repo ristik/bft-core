@@ -239,13 +239,38 @@ func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *test
 	require.Len(t, leaders[2], 4, "premise: and in epoch 2")
 
 	early, records, successor := 0, 0, 0
+	// The first block of epoch 2 certifies the shard's last record of epoch 1 again, unchanged, and no other. A root that fell behind and
+	// took over the others' state never hands out the records it skipped, so the certificates of all roots are taken together: some root
+	// committed each of them itself.
+	var closing, opening string // the newest record of epoch 1, the first one of epoch 2
+	var closed, opened uint64   // and their seals
+	epochs := map[string]map[uint64]bool{}
+	for _, r := range c.roots {
+		for record, seals := range shard.sent[r] {
+			if epochs[record.bytes] == nil {
+				epochs[record.bytes] = map[uint64]bool{}
+			}
+			epochs[record.bytes][record.epoch] = true
+			for _, seal := range seals {
+				switch {
+				case record.epoch == 1 && seal.Round > closed:
+					closing, closed = record.bytes, seal.Round
+				case record.epoch == 2 && (opened == 0 || seal.Round < opened):
+					opening, opened = record.bytes, seal.Round
+				}
+			}
+		}
+	}
+	require.NotZero(t, closed)
+	require.Greater(t, opened, closed)
+	require.Equal(t, closing, opening, "round %d certifies the record of round %d again", opened, closed)
 	again := 0
-	for record := range shard.sent[c.roots[0]] {
-		if record.epoch == 2 && shard.sent[c.roots[0]][sealedRecord{record.bytes, 1}] != nil {
+	for _, in := range epochs {
+		if in[1] && in[2] {
 			again++
 		}
 	}
-	require.Equal(t, 1, again, "the first block of epoch 2 certifies the shard's last record of epoch 1 again, unchanged")
+	require.Equal(t, 1, again, "only the last record of epoch 1 is certified again in epoch 2")
 	for record := range shard.sent[c.roots[0]] {
 		// a root that had a hidden certificate hands the record out with that commit's seal, and again when it commits it with the others; if
 		// it takes over their state instead, it holds the common certificate and does not send it by itself

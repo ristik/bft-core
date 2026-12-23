@@ -72,7 +72,7 @@ func loadPinGeneration(t *testing.T) *pinGeneration {
 		return types.InputRecord{Version: 1, RoundNumber: round, Epoch: f.Successor.Epoch, PreviousHash: previous, Hash: state, BlockHash: block, SummaryValue: []byte{}, Timestamp: stamp}
 	}
 	parentHash, parentState := bytes.Repeat([]byte{0x61}, 32), bytes.Repeat([]byte{0x62}, 32)
-	authorizing := f.SuccessorCertificate(t, entry.Start()+2, record(frozen.RoundNumber+1, f.Snapshot.Block.Timestamp, frozen.Hash, parentState, parentHash))
+	authorizing := f.SuccessorCertificate(t, entry.Start()+2, record(f.Snapshot.ShardInfo[0].IRTR.Round+1, f.Snapshot.Block.Timestamp, frozen.Hash, parentState, parentHash))
 
 	// the root input that a validator derives from that pair, with the history it followed from the genesis
 	conf, err := epochtrust.Activate(f.Successor, entry.Start())
