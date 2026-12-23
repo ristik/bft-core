@@ -21,11 +21,11 @@ def check_start(gen):
                          "(Unix seconds): check the genesis generator clock and this host's clock")
 
 
-def start_generation(gen, *, public=False):
+def start_generation(gen, *, public=False, skip_signer=False):
     check_start(gen)
     services = compose_guard.output(gen, 'config', '--services', public=public, require_root=public).split()
     # The public faucet signer is enabled separately after checking the new chain.
-    start = [s for s in services if not s.startswith('authority') and not (public and s == 'signer')]
+    start = [s for s in services if not s.startswith('authority') and not ((public or skip_signer) and s == 'signer')]
     if not start:
         raise ValueError('no services to start')
     compose_guard.run(gen, 'up', '-d', '--no-deps', *start, capture_output=False, public=public, require_root=public)
