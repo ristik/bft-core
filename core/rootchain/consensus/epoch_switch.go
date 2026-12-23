@@ -482,6 +482,7 @@ func (x *ConsensusManager) resetVolatile() {
 	x.irReqBuffer = NewIrReqBuffer(x.log, x.params.NetworkProfileVersion)
 	x.retained = nil
 	x.leaderCheckedRound = 0
+	x.activity = nil
 	x.switchCheckedRound = 0
 	x.missedRun, x.lastTimeoutRound = 0, 0 // the successor counts its own streaks, as after a restart
 	x.posQueue.reset()

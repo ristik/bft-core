@@ -36,7 +36,7 @@ func TestSilentRecoveryTimeoutAmplification(t *testing.T) {
 		require.Nil(t, tc)
 		require.EqualValues(t, pmsRoundTimeout, pm.status.Load())
 	}
-	cm.sendTimeoutVote(ctx, "silent_recovery_owner")
+	cm.sendTimeoutVote(ctx, "silent_leader")
 	sent := net.SentMessages(network.ProtocolRootTimeout)
 	require.Len(t, sent, 1)
 	first := sent[0].Message.(*abdrc.TimeoutMsg)
@@ -54,7 +54,7 @@ func TestSilentRecoveryTimeoutAmplification(t *testing.T) {
 	// A recorded timeout may never have left the node before restart.
 	pm.Reset(ctx, high.GetRound(), nil, first)
 	cm.net = offlineTimeoutNet{net}
-	cm.sendTimeoutVote(ctx, "silent_recovery_owner")
+	cm.sendTimeoutVote(ctx, "silent_leader")
 	cm.net = net
 	amplify()
 	require.Len(t, pm.StatusEvents(), 1)
