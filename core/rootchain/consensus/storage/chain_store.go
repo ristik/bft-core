@@ -151,6 +151,26 @@ func (db BoltDB) updateReplica(update func(*bbolt.Tx, metadataBucket) error) err
 	return db.updateReplicaAndProject(update, false, false)
 }
 
+func (db BoltDB) withRecoveryBranch(branch []*ExecutedBlock) PersistentStore {
+	db.recoveryBranch = branch
+	return db
+}
+
+// Keep the branch in both the active replica and the durable image. A
+// crash can reopen either one before the first replayed Add.
+func (db BoltDB) writeRecoveryBranch(tx *bbolt.Tx) error {
+	for _, b := range db.recoveryBranch {
+		data, err := types.Cbor.Marshal(b)
+		if err != nil {
+			return err
+		}
+		if err = writeBlockTx(tx, b, data, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) error, boundary, committed bool) error {
 	return db.updateChain(func(current *bbolt.Tx) error {
 		meta := current.Bucket(bucketMetadata)
@@ -158,7 +178,13 @@ func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) 
 			return errors.New("metadata bucket not found")
 		}
 		if db.boundary == nil {
-			return update(current, meta)
+			if err := update(current, meta); err != nil {
+				return err
+			}
+			if boundary {
+				return db.writeRecoveryBranch(current)
+			}
+			return nil
 		}
 		changes, err := current.CreateBucketIfNotExists(bucketBoundaryChanges)
 		if err != nil {
@@ -174,6 +200,11 @@ func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) 
 			return update(current, trackedMetadata{Bucket: meta, changes: changes, durable: b})
 		}); err != nil {
 			return err
+		}
+		if boundary {
+			if err := db.writeRecoveryBranch(current); err != nil {
+				return err
+			}
 		}
 		due, err := historyBoundaryDue(meta)
 		if err != nil {
@@ -566,9 +597,8 @@ func (db BoltDB) updateCommittedReplica(update func(*bbolt.Tx, metadataBucket) e
 	return db.updateReplicaAndProject(update, boundary, true)
 }
 
-// An exact-quorum peer can only serve a head that recovery has to refuse
-// while the validator's committed root is the anchor's first successor.
-// Retain the local blocks and QCs needed to restart through that window.
+// Retain the local blocks and QCs needed to restart through the first
+// successor. A peer can replay that head only from the installed anchor.
 func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) error {
 	if db.boundary == nil {
 		return db.updateChain(write)
@@ -590,6 +620,9 @@ func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
 	changes := current.Bucket(bucketBoundaryChanges)
 	if err := db.recordBoundary(current, func(durable *bbolt.Tx) error {
 		if err := copyCommittedRoot(current, durable); err != nil {
+			return err
+		}
+		if err := db.writeRecoveryBranch(durable); err != nil {
 			return err
 		}
 		if changes != nil {

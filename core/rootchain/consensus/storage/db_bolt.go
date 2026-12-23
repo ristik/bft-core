@@ -294,12 +294,14 @@ func (db BoltDB) HandoffBundle(epoch uint64) ([]byte, error) {
 Implementation of persistent storage for the BlockTree and SafetyModule using bbolt database.
 */
 type BoltDB struct {
-	db           *bbolt.DB
-	signing      *bbolt.DB
-	boundary     *bbolt.DB
-	chainSession bool
-	batchSigning bool
-	replica      *replicaLifecycle
+	// Set on a private value copy for one recovery root transaction.
+	recoveryBranch []*ExecutedBlock
+	db             *bbolt.DB
+	signing        *bbolt.DB
+	boundary       *bbolt.DB
+	chainSession   bool
+	batchSigning   bool
+	replica        *replicaLifecycle
 	// boundaryPrepared lets crash tests stop at the durable transaction's commit.
 	boundaryPrepared func(*bbolt.Tx)
 	// historyReclaimed lets crash tests interrupt before the replica commit.
