@@ -36,17 +36,13 @@ func hex0x(b []byte) string { return "0x" + hex.EncodeToString(b) }
 
 func newImportedClient(t *testing.T) *importedClient {
 	t.Helper()
-	const dir = "testdata/certified-base-pin/"
-	raw, err := os.ReadFile(dir + "base-evidence.cbor")
+	g := loadPinGeneration(t)
+	evidence, err := archive.DecodeBaseEvidence(g.evidence)
 	require.NoError(t, err)
-	evidence, err := archive.DecodeBaseEvidence(raw)
-	require.NoError(t, err)
-	exported, err := os.ReadFile(dir + "exported-binding.cbor")
-	require.NoError(t, err)
+	exported := g.exported
 	binding, err := engineapi.DecodePairBinding(exported)
 	require.NoError(t, err)
-	uc, _, err := loadRestorePin(dir+"pin.uc.cbor", dir+"pin.tr.cbor")
-	require.NoError(t, err)
+	uc, _ := g.pin(t)
 	b, err := archivewiring.EvidenceBlock(evidence, [32]byte(uc.InputRecord.BlockHash))
 	require.NoError(t, err)
 
@@ -113,10 +109,7 @@ func TestAnImportWithAnotherCompanionLeavesNothingBehind(t *testing.T) {
 		return err
 	}
 	// a genuine pair of the same network, shard and epoch that did not authorize the block: the pin's own
-	ownUC, err := os.ReadFile("testdata/certified-base-pin/pin.uc.cbor")
-	require.NoError(t, err)
-	ownTR, err := os.ReadFile("testdata/certified-base-pin/pin.tr.cbor")
-	require.NoError(t, err)
+	ownUC, ownTR := loadPinGeneration(t).uc, loadPinGeneration(t).tr
 	witnesses := func(c *importedClient, w ...string) { c.companion["witnesses"] = append([]string{}, w...) }
 	genuine := func(c *importedClient) (uc, tr string) {
 		w := c.companion["witnesses"].([]string)
@@ -192,9 +185,7 @@ func TestTheImportsAdmissionIsTheExportersOwn(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, history.Activate(ctx, activation))
 
-	raw, err := os.ReadFile("testdata/certified-base-pin/base-evidence.cbor")
-	require.NoError(t, err)
-	evidence, err := archive.DecodeBaseEvidence(raw)
+	evidence, err := archive.DecodeBaseEvidence(loadPinGeneration(t).evidence)
 	require.NoError(t, err)
 	hash := [32]byte(c.UC.InputRecord.BlockHash)
 	b, err := archivewiring.EvidenceBlock(evidence, hash)
@@ -203,8 +194,7 @@ func TestTheImportsAdmissionIsTheExportersOwn(t *testing.T) {
 	file, err := baseAdmissionFile(ctx, history, evidence, &seed.RestorePin{RootEpoch: 2}, c.UC, c.Origin)
 	require.NoError(t, err)
 
-	exported, err := os.ReadFile("testdata/certified-base-pin/exported-binding.cbor")
-	require.NoError(t, err)
+	exported := loadPinGeneration(t).exported
 	require.JSONEq(t, `{"pairBinding":"`+hex0x(exported)+`","witnesses":["`+hex0x(evidence.UC)+`","`+hex0x(evidence.TR)+`"]}`, string(file))
 	binding, err := engineapi.DecodePairBinding(exported)
 	require.NoError(t, err)

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto"
 	"errors"
-	"os"
 	"sort"
 	"testing"
 
@@ -15,11 +14,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/util"
 )
 
-// pinGeneration is the genesis trust base and the first activation of a real UTB generation (core/epoch/proof/testdata), with the genuine
+// pinGeneration is the genesis trust base and the first activation of a UTB generation (q3fixture), with the genuine
 // certificates of its two shards that the activation's checkpoint carries: the EVM shard's certifies a block, the other is another shard's.
 type pinGeneration struct {
 	genesis      *types.RootTrustBaseV1
@@ -32,16 +31,15 @@ type pinGeneration struct {
 }
 
 const (
-	pinEVMPartition   types.PartitionID = 8
+	pinEVMPartition   types.PartitionID = q3fixture.PartitionID
 	pinOtherPartition types.PartitionID = 7
 )
 
 func loadPinGeneration(t *testing.T) *pinGeneration {
 	t.Helper()
-	const dir = "../../../core/epoch/proof/testdata/"
-	tb, err := util.ReadJsonFile(dir+"utb-generation-trust-base.json", &types.RootTrustBaseV1{})
-	require.NoError(t, err)
-	raw, err := os.ReadFile(dir + "utb-generation-bundle-2.cbor")
+	f := q3fixture.New(t, q3fixture.Options{UTB: true, Assignment: true, CertifiedBlock: true, SignedBy: 4, ExtraShards: []q3fixture.ExtraShard{{Partition: pinOtherPartition, Validators: 1}}})
+	tb := f.Old
+	raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
 	require.NoError(t, err)
 	g := &pinGeneration{genesis: tb, shardNetwork: tb.NetworkID}
 	body, err := tb.Hash(crypto.SHA256)

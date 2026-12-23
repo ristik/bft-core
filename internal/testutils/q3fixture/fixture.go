@@ -81,6 +81,9 @@ type Options struct {
 	After *Fixture
 	// Frozen is the frozen EVM parent the checkpoint and the evidence name; default 32 bytes of 5.
 	Frozen []byte
+	// CertifiedBlock gives the frozen parent's record a positive shard round and a time, as every certified EVM block's has, so that its certificate
+	// authenticates as an observation. A Checkpoint chain always has it.
+	CertifiedBlock bool
 	// Chain makes this another activation of the same chain as the given fixture: the same genesis and old committee, so that the
 	// proofs of both authenticate under the same old keys and differ only in what the options change (the weights, say).
 	Chain *Fixture
@@ -597,7 +600,7 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	state.IR.BlockHash = bytes.Clone(o.Frozen)
 	state.IR.Hash = bytes.Repeat([]byte{0x37}, 32)
-	if f.Checkpoint && state.IR.RoundNumber == 0 { // a certified EVM block of a positive shard round, which a descriptor names
+	if (f.Checkpoint || o.CertifiedBlock) && state.IR.RoundNumber == 0 { // a certified EVM block of a positive shard round, which a descriptor names
 		state.IR.RoundNumber, state.TR.Round = state.TR.Round, state.TR.Round+1
 		if state.IR.SummaryValue == nil {
 			state.IR.SummaryValue = []byte{}
@@ -700,8 +703,16 @@ func New(t *testing.T, o Options) *Fixture {
 		states.Changed[extraKey] = struct{}{}
 	}
 	stamp := types.NewTimestamp() - o.Age
-	for _, si := range states.States { // changed in the checkpoint's own block, after an earlier certificate of the old epoch
-		si.Reference = rctypes.ShardReference{Round: o.CommitSealRound - 1, Time: stamp, Epoch: oldEpoch, Own: true}
+	referenceTime := state.IR.Timestamp // of the earlier certificate the frozen record was built on
+	switch {
+	case referenceTime != 0:
+	case o.DeterministicSeed != 0:
+		referenceTime = 1 // the state root binds it, so it may not come from the clock
+	default:
+		referenceTime = stamp
+	}
+	for _, si := range states.States { // changed in the checkpoint's own block
+		si.Reference = rctypes.ShardReference{Round: o.CommitSealRound - 1, Time: referenceTime, Epoch: oldEpoch, Own: true}
 	}
 	tree, _, err := states.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
