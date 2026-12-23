@@ -14,6 +14,16 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 )
 
+const originalStake = "1000000000000000000"
+
+func TestValidatorApplyDefaultsToMinimumBond(t *testing.T) {
+	chain, home, _ := standingNetwork(t)
+	chain.With(func(c *vrfake.Chain) { c.MinBond = big.NewInt(2e18) })
+	out, err := runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "bond 2000000000000000000 base units")
+}
+
 func topUpNetwork(t *testing.T) (*vrfake.Chain, string, uint64) {
 	t.Helper()
 	chain, home, _ := standingNetwork(t)
@@ -27,14 +37,16 @@ func topUpNetwork(t *testing.T) (*vrfake.Chain, string, uint64) {
 func TestValidatorTopUpResumesOriginalPayment(t *testing.T) {
 	chain, home, id := topUpNetwork(t)
 	before := chain.Sends()
-	args := []string{"top-up", "--amount", "17", "--wait", "20ms"}
+	args := []string{"top-up", "--expected-principal", originalStake, "--amount", "17", "--wait", "20ms"}
 	chain.With(func(c *vrfake.Chain) { c.HideReceipts = true })
 	out, err := runValidator(t, home, args...)
 	require.ErrorContains(t, err, "was not mined", out)
 	require.Contains(t, out, "lock immediately")
 	require.Contains(t, out, "next epoch at the earliest")
 	require.Equal(t, before+1, chain.Sends())
-	out, err = runValidator(t, home, "top-up", "--amount", "18")
+	out, err = runValidator(t, home, "top-up", "--expected-principal", originalStake, "--amount", "18")
+	require.ErrorContains(t, err, "saved top-up", out)
+	out, err = runValidator(t, home, "top-up", "--amount", "17", "--expected-principal", "1000000000000000017")
 	require.ErrorContains(t, err, "saved top-up", out)
 	out, err = runValidator(t, home, args...)
 	require.Error(t, err, out)
@@ -48,16 +60,39 @@ func TestValidatorTopUpResumesOriginalPayment(t *testing.T) {
 	require.Contains(t, out, "already mined")
 	require.Equal(t, before+1, chain.Sends())
 	out, err = runValidator(t, home, args...)
+	require.ErrorContains(t, err, "--expected-principal", out)
+	require.Equal(t, before+1, chain.Sends())
+	args[2] = "1000000000000000017"
+	out, err = runValidator(t, home, args...)
 	require.NoError(t, err, out)
 	require.Equal(t, before+2, chain.Sends())
 	chain.With(func(c *vrfake.Chain) { require.Equal(t, "1000000000000000034", c.Pos.Positions[id].Remaining.String()) })
 }
 
+func TestValidatorTopUpRepeatAfterResolve(t *testing.T) {
+	chain, home, _ := topUpNetwork(t)
+	before := chain.Sends()
+	args := []string{"top-up", "--amount", "17", "--expected-principal", originalStake, "--wait", "20ms"}
+	chain.With(func(c *vrfake.Chain) { c.HideReceipts = true })
+	out, err := runValidator(t, home, args...)
+	require.ErrorContains(t, err, "was not mined", out)
+	chain.With(func(c *vrfake.Chain) { c.HideReceipts = false })
+	out, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "confirmed top-up")
+	require.Contains(t, out, "Payment complete")
+	out, err = runValidator(t, home, args...)
+	require.ErrorContains(t, err, "--expected-principal", out)
+	require.Equal(t, before+1, chain.Sends())
+}
+
 func TestValidatorTopUpChecks(t *testing.T) {
 	chain, home, id := topUpNetwork(t)
 	before := chain.Sends()
+	out, err := runValidator(t, home, "top-up", "--amount", "10")
+	require.ErrorContains(t, err, "--expected-principal", out)
 	for _, amount := range []string{"", "0", "-1", "1.1", "340282366920938463463374607431768211456", "9"} {
-		out, err := runValidator(t, home, "top-up", "--amount", amount)
+		out, err := runValidator(t, home, "top-up", "--expected-principal", originalStake, "--amount", amount)
 		require.Error(t, err, out)
 	}
 	var hashes []common.Hash
@@ -70,10 +105,14 @@ func TestValidatorTopUpChecks(t *testing.T) {
 			}
 		}
 	})
-	out, err := runValidator(t, home, "top-up", "--amount", "10", "--dry-run")
+	out, err = runValidator(t, home, "top-up", "--expected-principal", originalStake, "--amount", "10", "--dry-run")
 	require.NoError(t, err, out)
 	require.Contains(t, out, "unlisted")
 	require.Contains(t, out, "expectedRemainingPrincipal")
+	require.Contains(t, out, "Stake before 1000000000000000000 base units (1 UCT)")
+	require.Contains(t, out, "Top-up 10 base units (0.00000000000000001 UCT)")
+	require.Contains(t, out, "Stake after 1000000000000000010 base units (1.00000000000000001 UCT)")
+	require.Contains(t, out, "validator tx status")
 	require.Len(t, hashes, 2)
 	require.NotZero(t, hashes[0])
 	require.Equal(t, hashes[0], hashes[1])
@@ -85,19 +124,19 @@ func TestValidatorTopUpChecks(t *testing.T) {
 			}
 		}
 	})
-	out, err = runValidator(t, home, "top-up", "--amount", "10")
+	out, err = runValidator(t, home, "top-up", "--expected-principal", originalStake, "--amount", "10")
 	require.ErrorContains(t, err, "StalePrincipal", out)
 	chain.With(func(c *vrfake.Chain) {
 		c.AfterCall = nil
 		c.Pos.Positions[id].Owner = common.Address{1}
 	})
-	out, err = runValidator(t, home, "top-up", "--amount", "10")
+	out, err = runValidator(t, home, "top-up", "--expected-principal", originalStake, "--amount", "10")
 	require.ErrorContains(t, err, "owned by this operator", out)
 	chain.With(func(c *vrfake.Chain) {
 		c.Pos.Positions[id].Owner = common.Address{}
 		c.Standing.Election[0]++
 	})
-	out, err = runValidator(t, home, "top-up", "--amount", "10")
+	out, err = runValidator(t, home, "top-up", "--expected-principal", originalStake, "--amount", "10")
 	require.ErrorContains(t, err, "standing deployment", out)
 	require.Equal(t, before, chain.Sends())
 }
@@ -126,7 +165,7 @@ func TestValidatorTopUpRequiresExactReceipt(t *testing.T) {
 					corrupt()
 				}
 			})
-			out, err := runValidator(t, home, "top-up", "--amount", "10")
+			out, err := runValidator(t, home, "top-up", "--expected-principal", originalStake, "--amount", "10")
 			require.ErrorContains(t, err, "ToppedUp", out)
 			chain.With(func(*vrfake.Chain) { corrupt() })
 			out, err = runValidator(t, home, "tx", "resolve")
@@ -159,6 +198,17 @@ func TestStakeWaitingReasons(t *testing.T) {
 	require.Contains(t, s.reason(q, false), "unknown")
 	s.Reserved.Weight, s.Reserved.RawWeight = 2, 2
 	require.Contains(t, s.reason(q, false), "awaits handoff")
+	for _, state := range []string{"Invalidated", "Rejected"} {
+		s.OutputState = state
+		require.Contains(t, s.reason(q, false), state)
+		require.NotContains(t, s.reason(q, false), "awaits handoff")
+	}
+	s.OutputState = "Published"
+	q.BondUnit = "10"
+	s.Reserved.Weight, s.Reserved.RawWeight = 15, 15
+	require.Contains(t, s.reason(q, false), "partial")
+	q.BondUnit = "100"
+	s.Reserved.Weight, s.Reserved.RawWeight = 2, 2
 	s.Live = "300"
 	require.Contains(t, s.reason(q, false), "snapshot")
 	s.ResultID = nil

@@ -51,7 +51,7 @@ func (s Sender) receiptEffect(ctx context.Context, view *Client, tx Tx, call Cal
 		topics := s.topUpTopics(call)
 		for _, log := range r.Logs {
 			if log.Address == tx.To && slices.Equal(log.Topics, topics) && len(log.Data) == 32 && new(big.Int).SetBytes(log.Data).Cmp(tx.Value) == 0 {
-				return journalEffect{present: true, detail: fmt.Sprintf("confirmed top-up of %s wei for identity %d generation %d", tx.Value, id, generation),
+				return journalEffect{present: true, detail: fmt.Sprintf("confirmed top-up of %s base units for identity %d generation %d. Payment complete. Changing --expected-principal authorizes another payment.", tx.Value, id, generation),
 					recordFloor: func() error { return s.RecordPositionFloor(scope, uint64(r.BlockNumber), true) }}, nil
 			}
 		}

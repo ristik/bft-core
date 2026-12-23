@@ -12,6 +12,7 @@ import (
 // from that and from a seat whose principal is zero.
 type validatorStake struct {
 	ResultID      *common.Hash                `json:"resultId,omitempty"`
+	OutputState   string                      `json:"outputState,omitempty"`
 	Live          string                      `json:"live"`
 	Reserved      *vrclient.QualityStatusSeat `json:"reserved"`
 	ReservedKnown bool                        `json:"reservedKnown"`
@@ -47,6 +48,9 @@ func stakeText(seat *vrclient.QualityStatusSeat, known bool) string {
 func (s *validatorStake) reason(q *vrclient.QualityOverview, pending bool) string {
 	open := s.ResultID != nil
 	o := q.IdentityOffer
+	if s.OutputState == "Rejected" || s.OutputState == "Invalidated" {
+		return "output " + s.OutputState + ", installation of the reserved stake is uncertain"
+	}
 	if o == nil || !s.ReservedKnown {
 		return "unknown"
 	}
@@ -81,9 +85,6 @@ func (s *validatorStake) reason(q *vrclient.QualityOverview, pending bool) strin
 	if seat != nil && seat.Generation != o.Generation {
 		return "unknown"
 	}
-	if open && (s.Installed == nil || s.Installed.Generation != seat.Generation || s.Installed.Weight != seat.Weight) {
-		return "reserved weight awaits handoff"
-	}
 	live, ok := new(big.Int).SetString(s.Live, 10)
 	unit, uok := new(big.Int).SetString(q.BondUnit, 10)
 	ceiling, cok := new(big.Int).SetString(q.MaxVotingStake, 10)
@@ -92,6 +93,12 @@ func (s *validatorStake) reason(q *vrclient.QualityOverview, pending bool) strin
 	}
 	if seat != nil {
 		raw := new(big.Int).SetUint64(seat.RawWeight)
+		if open && (s.Installed == nil || s.Installed.Generation != seat.Generation || s.Installed.Weight != seat.Weight) {
+			if s.Installed != nil && seat.RawWeight > s.Installed.RawWeight && new(big.Int).Div(live, unit).Cmp(raw) > 0 && new(big.Int).Div(ceiling, unit).Cmp(raw) > 0 {
+				return "partial weight increase reserved, awaits handoff"
+			}
+			return "reserved weight awaits handoff"
+		}
 		if live.Cmp(ceiling) > 0 && raw.Cmp(new(big.Int).Div(ceiling, unit)) >= 0 {
 			return "voting ceiling reached"
 		}
