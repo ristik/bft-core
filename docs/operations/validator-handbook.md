@@ -14,6 +14,8 @@ Use disposable test keys and test UCT only. Confirm the pins below against the o
 
 Use a Linux amd64 Docker host with Bash, Python 3.11 or later, curl, jq and GNU coreutils. Forward the root and shard P2P ports (TCP 27652 and 29252) if the host is behind a router. Keep the operator, execution and Engine API listeners on loopback. The image uses the host network. Check that the ports are free before starting.
 
+The minimum supported CPU for a portable release is **x86-64-v2** (for example, Intel Nehalem or Ivy Bridge). ADX, BMI2 and AVX2 are optional. The launcher warns and continues if `/proc/cpuinfo` omits the flags or lacks x86-64-v2 features. It refuses to start if any CPU exposes ADX without BMI2. The older Regen12 image pinned below still needs ADX and BMI2 for its bundled `unicity-reth` and predates the operator build options.
+
 ### Verify the release and image
 
 Start in an empty directory. The [release inventory](https://pos.staging.unicity.network/release/SHA256SUMS) and [validator inventory](https://pos.staging.unicity.network/release/validator-container/SHA256SUMS) have different digests. The [validator manifest](https://pos.staging.unicity.network/release/validator-container/manifest.json) binds the image and handoff binary to the release. Confirm the pinned digest against the operator's [image announcement](https://pos.staging.unicity.network/release/validator-container/announcement.json) and verify the inventory before running the loader.
@@ -50,6 +52,28 @@ IMAGE=$(python3 load.py "$PWD" "$BUNDLE_DIGEST")
 ```
 
 The loader checks the archive and OCI platform before importing the image. Use the local ID it prints for both roles. Docker can resolve the verified manifest ID or the configuration ID, depending on its image store.
+
+### Optional operator builds
+
+Use an image with operator build support. Verify the base image as above. From the authenticated **release** `manifest.json`, check out the exact `artifacts.sources.ureth` or `artifacts.sources.bft` commit. Build for Linux amd64 on Debian 12 or with a compatible glibc. Use `cargo build --locked --release -p unicity-reth` for ureth. For `ubft`, reproduce the release's `make build` flags, including its checkpoint voting generations, and compare `ubft build-info --json` with the original.
+
+For example, put only your tested `unicity-reth` in an empty build directory. Run these commands there with `IMAGE` set by the loader.
+
+```bash
+docker image tag "$IMAGE" validator-base:verified
+SHA=$(sha256sum unicity-reth | cut -d' ' -f1)
+docker build --build-arg SHA="$SHA" -t validator-local:tested -f - . <<'EOF'
+FROM validator-base:verified
+COPY --chmod=755 unicity-reth /usr/local/bin/unicity-reth
+ARG SHA
+ENV VALIDATOR_UNICITY_RETH_SHA256=$SHA
+EOF
+IMAGE=$(docker image inspect -f '{{.Id}}' validator-local:tested)
+```
+
+For `ubft`, copy it to `/usr/local/bin/ubft` and set `VALIDATOR_UBFT_SHA256` to its own digest. Each variable takes exactly 64 hex digits. Omit it to keep the release checksum for that binary. Use the derived image for every new container. Startup logs and `ubft-validator status` (`operatorBuildsSha256`) identify the overrides. The release checks for genesis, trust base and seed stay in force. You are responsible for the build's provenance, CPU compatibility and consensus behavior. Repeat verification, build and pinning for each new image.
+
+Your `ubft` covers only part of a checkpoint node because the released `handoff-ubft` still runs the signing authority, shard node and voting root. To replace it too, rebuild the validator manifest’s `handoffUbftRevision` using [`build_handoff`](../../deploy/testnet/validator-container/build.py), verify its digest separately and add `COPY --chmod=755 handoff-ubft /usr/local/bin/handoff-ubft` to the derived image. Your own `handoff-ubft` has a different SHA-256 digest from the one in the manifest, so compare the binary in the derived image with the digest you recorded for your own build.
 
 ### Start a candidate from a checkpoint
 
