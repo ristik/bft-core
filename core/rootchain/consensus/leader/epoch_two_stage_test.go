@@ -43,7 +43,7 @@ func TestTwoStageAllowanceOverEveryOrderAndPhase(t *testing.T) {
 		stale := full &^ (1 << x)
 		prefix := erRing(t, n, start)
 		for headAt := start + 1; headAt < start+lag+2+RecoverySpacing*12; headAt++ {
-			prefix, err = prefix.Next(headAt, []byte{stale})
+			prefix, err = prefix.Next(headAt, []byte{stale}, 1)
 			require.NoError(t, err)
 			if headAt < start+lag+2 {
 				continue
@@ -57,7 +57,7 @@ func TestTwoStageAllowanceOverEveryOrderAndPhase(t *testing.T) {
 					state := prefix
 					head = LeaderHead{Round: headAt, State: prefix}
 					commit := func(round uint64, voters byte) {
-						state, err = state.Next(round, []byte{voters})
+						state, err = state.Next(round, []byte{voters}, 1)
 						require.NoError(t, err)
 						head = LeaderHead{Round: round, State: state}
 					}

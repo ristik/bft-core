@@ -105,6 +105,13 @@ func openGenesisUTBStore(t *testing.T, db *memorydb.MemoryDB, genesis *types.Roo
 
 func (r *q3Replica) id() peer.ID { return r.node.PeerConf.ID }
 
+func (r *q3Replica) author(t *testing.T, round uint64) string {
+	t.Helper()
+	id, err := r.manager.leaderSelector.GetLeaderForRound(round)
+	require.NoError(t, err)
+	return id.String()
+}
+
 // open starts the process. withQ3 false is a binary that does not know the Q3 history: it gets the manager options of before.
 func (r *q3Replica) open(withQ3 bool) error {
 	t := r.t

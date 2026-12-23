@@ -38,7 +38,7 @@ func TestProposerPriorityRefreshesWhenHistoryAppearsInSameRound(t *testing.T) {
 
 	ring, err := rctypes.NewLeaderState(genesis, 2, 100, 5, 100)
 	require.NoError(t, err)
-	ring, err = ring.Next(122, []byte{0x1f})
+	ring, err = ring.Next(122, []byte{0x1f}, 1)
 	require.NoError(t, err)
 	head = leader.LeaderHead{Round: 122, State: ring}
 	// A recovered chain with high QC 123 resets the pacemaker to the same round.

@@ -212,7 +212,7 @@ func (c *staleCommittee) realWalk(t *testing.T, stale, live uint32, headAt, resu
 	state := erRing(t, c.n, c.start)
 	var err error
 	commit := func(round uint64, voters []byte) {
-		state, err = state.Next(round, voters)
+		state, err = state.Next(round, voters, 1)
 		require.NoError(t, err)
 		*c.head = LeaderHead{Round: round, State: state}
 	}
