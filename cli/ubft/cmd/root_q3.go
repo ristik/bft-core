@@ -115,6 +115,22 @@ func installQ3Epochs(ctx context.Context, log *slog.Logger, host handoffdelivery
 	return installQ3EpochsInto(ctx, log, host, peers, q3installTarget{cm: cm, rt: rt}, provider.Q3Bundle, target, retry, inProcessSwitch, gate)
 }
 
+// checkInstallFulfilled handles an --install-handoff-epoch that has nothing left to do, such as a flag left in a service definition: the epoch
+// asked for, or a later one, is installed. The start is then the ordinary start without the flag, with the same checks: the journal's recovery has
+// already compared every finished installation with the stores. What is left to compare is that the root stands at the last epoch of its verified
+// history; if it does not, its store is not the one that history describes, and the start is refused.
+func checkInstallFulfilled(log *slog.Logger, want, installed, verified uint64) error {
+	if installed < want {
+		return nil
+	}
+	if installed != verified {
+		return fmt.Errorf("the root store is at epoch %d, but its verified history is at epoch %d: they do not belong together. Keep the data directory "+
+			"and do not start this root with an older copy of either", installed, verified)
+	}
+	log.Info("--install-handoff-epoch has nothing to do and can be removed: the epoch is already installed", "requested", want, "installed", installed)
+	return nil
+}
+
 // q3Installer is everything the installation loop drives, so that its ordering -- the fence, the resume check, then the evidence, then the install --
 // is testable without a runtime.
 type q3Installer interface {
