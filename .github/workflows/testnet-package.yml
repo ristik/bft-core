@@ -112,6 +112,16 @@ jobs:
           # Only the isolated fixture package follows the candidate tools.
           # Both tools must be built before repinning changes its clean checkout.
           if [[ "$package" != deploy/testnet ]]; then
+            # The candidate's native closure records have different IDs. Only
+            # the fixture and its reverse pin may differ from the release.
+            fixture_pin=$(python3 -c 'import json; print(json.load(open("xrepo/fixtures.json"))["contracts"]["commit"])')
+            [[ "$fixture_pin" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$fixture_pin" != "$(git -C pinned-contracts rev-parse HEAD)" ]]; then
+              git -C pinned-contracts fetch --depth 1 --no-recurse-submodules origin "$fixture_pin"
+              git -C pinned-contracts diff --exit-code HEAD "$fixture_pin" -- . \
+                ':!test/p85/fixtures/xrepo-go-native-closure.json' ':!xrepo/bft-core-pin.json'
+              git -C pinned-contracts checkout --detach "$fixture_pin"
+            fi
             python3 "$package/repin_governed.py" --bft "$source_dir" --contracts pinned-contracts --ureth pinned-ureth
           fi
       - run: >-
