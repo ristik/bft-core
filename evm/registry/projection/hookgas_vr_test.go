@@ -179,7 +179,7 @@ var (
 
 func reviewedPos() VRHookMeasurement {
 	m := VRHookMeasurement{Invariant: VRSingleLiveOutput, H: 16, Registry: testVR, RegistryCodeHash: posRegistryCode, ModuleCodeHash: posModuleCode, Caps: VRCapsPos16, Ceilings: VRLimits,
-		Records: 43_607_048, Boundary: 19_926_739, Elect: 15_808_112, Source: "test"}
+		Records: 43_607_048, Boundary: 19_926_739, Elect: 18_904_106, Source: "test"}
 	// the three combined fixtures at their measured reservations (all within R_16 + B)
 	m.Combined = []VRCombined{{"mixed-first", 16, 59_903_778}, {"mixed-middle", 16, 59_334_934}, {"mixed-last", 16, 58_816_704}}
 	return m
@@ -196,12 +196,12 @@ func TestThePoSBuildGivesTheDerivedPins(t *testing.T) {
 	require.EqualValues(t, 4_963_578, per)
 	elect, err := PinElectGas(m.Elect)
 	require.NoError(t, err)
-	require.EqualValues(t, 19_760_140, elect)
+	require.EqualValues(t, 23_630_133, elect)
 	p := vrProfile(16, per, elect)
 	require.NoError(t, CheckVRHookGas(p, posRegistryCode, posModuleCode, m))
 	env, err := p.HookEnvelopeGas()
 	require.NoError(t, err)
-	require.EqualValues(t, 99_327_388, env, "below the PoA envelope")
+	require.EqualValues(t, 103_197_381, env, "below the PoA envelope")
 
 	require.ErrorIs(t, CheckVRHookGas(vrProfile(16, per-1, elect), posRegistryCode, posModuleCode, m), ErrVRHookGas, "one unit below the required per-record allowance")
 	require.ErrorIs(t, CheckVRHookGas(vrProfile(16, per, elect-1), posRegistryCode, posModuleCode, m), ErrVRHookGas)
@@ -225,7 +225,7 @@ func TestThePoSEnvelopeIsWhatTheSystemGasAdds(t *testing.T) {
 	p.RecordsCustody, p.HRecords, p.HookRecordGas, p.ElectionContract, p.ElectGas = [20]byte{}, 0, 0, [20]byte{}, 0
 	without, err := p.RequiredSystemGas()
 	require.NoError(t, err)
-	require.EqualValues(t, 99_327_388, with-without, "SystemGas = non-hook requirement + the hook envelope")
+	require.EqualValues(t, 103_197_381, with-without, "SystemGas = non-hook requirement + the hook envelope")
 }
 
 // The cap tuple is bound to the build whose code enforces it: the PoS-capable runtime carries the PoS caps and only them, any other runtime
@@ -240,7 +240,7 @@ func TestTheCapTupleIsBoundToTheVRBuild(t *testing.T) {
 	poa, ok := VRBuildFor(testVRCode)
 	require.True(t, ok)
 	require.Equal(t, VRCaps, poa.Caps)
-	require.Equal(t, VRCallbackCaps{Elect: 7_000_000, Output: 1_500_000, Record: 2_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}, VRCapsPos16)
+	require.Equal(t, VRCallbackCaps{Elect: 10_000_000, Output: 1_500_000, Record: 2_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}, VRCapsPos16)
 	require.Equal(t, VRCallbackCaps{Elect: 4_000_000, Output: 1_000_000, Record: 1_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}, VRCaps)
 	require.Equal(t, VRBuildPoALegacy.RepairFacet, VRBuildPos16Legacy.RepairFacet, "the legacy repair facet is byte-identical across builds")
 	require.NotEqual(t, poa.GovernanceFacet, pos.GovernanceFacet)
@@ -391,7 +391,7 @@ func TestTheLegacyVRBuildsAreForTheirTestsOnly(t *testing.T) {
 // every block while the module is Faulted. The figures are the step, inner(CAP_ELECT) + NATIVE_VR_GAS (7.5 M).
 func TestEveryBuildsCustodyRepairStepFitsItsElectGas(t *testing.T) {
 	require.EqualValues(t, 12_712_118, VRBuildPoA.CustodyRepairElect())
-	require.EqualValues(t, 15_808_112, VRBuildPos16.CustodyRepairElect())
+	require.EqualValues(t, 18_904_106, VRBuildPos16.CustodyRepairElect())
 	for _, b := range VRBuilds {
 		require.NotZero(t, b.NativeVRGas, b.Name)
 	}
@@ -434,7 +434,7 @@ func TestTheStandingBuildIsItsOwnSet(t *testing.T) {
 	require.Equal(t, plain.RepairFacet, st.RepairFacet)
 	require.Equal(t, plain.RecordsFacet, st.RecordsFacet)
 	require.NotZero(t, st.StandingFacet)
-	require.EqualValues(t, 15_808_112, st.CustodyRepairElect())
+	require.EqualValues(t, 18_904_106, st.CustodyRepairElect())
 	for _, b := range []VRBuild{VRBuildPoA, plain} {
 		require.Zero(t, b.StandingFacet, b.Name)
 	}
@@ -498,7 +498,7 @@ func TestTheElectGasIsRaisedToTheCustodyRepairStep(t *testing.T) {
 		code [32]byte
 		mod  [32]byte
 		want uint64
-	}{{reviewed(), testVRCode, testPoACode, 15_890_148}, {reviewedPos(), posRegistryCode, posModuleCode, 19_760_140}} {
+	}{{reviewed(), testVRCode, testPoACode, 15_890_148}, {reviewedPos(), posRegistryCode, posModuleCode, 23_630_133}} {
 		m := c.m
 		m.Elect = 8_769_113
 		got, err := VRElectGas(m)

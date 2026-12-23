@@ -85,7 +85,13 @@ def frozen_ids(text):
     return [int(m) for m in re.findall(r'\((\d+),', text)]
 
 
+def require_parking_policy(manifest):
+    if (manifest.get('utb') or {}).get('quorum_profile'):
+        raise ValueError('this rehearsal requires parkedUntil, unavailable under governed elections')
+
+
 def vr_reject(r):
+    require_parking_policy(r.manifest)
     if (r.manifest.get('pos') or {}).get('profile') != 'vr-pos16':
         raise ValueError('vr-reject needs a VR/P85 Compose generation')
     r.expect(r.ubft is not None, 'vr-reject has the pinned ubft (--ubft): it makes the joiner\'s keys and credentials')

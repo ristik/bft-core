@@ -42,7 +42,6 @@ func (x *ConsensusManager) initUnicityMetrics() {
 	})
 	x.roundTimeout = m.Counter("unicity_root_round_timeouts_total", "Rounds in which this root's round timer fired (counted once per round; no QC or TC ended the round in time). A follower root also times out every round.")
 	m.GaugeFunc("unicity_root_round", "The root round this node is in.", func() float64 { return float64(x.pacemaker.GetCurrentRound()) })
-	m.GaugeFunc("unicity_root_epoch", "The root epoch (trust base epoch) this node is in.", func() float64 { return float64(x.trustBase.Load().Epoch) })
 	m.GaugeFunc("unicity_root_committed_round", "The round of the latest committed root block.", func() float64 {
 		if s := x.blockStore(); s != nil {
 			return float64(s.CommittedRound())
@@ -63,13 +62,45 @@ func (x *ConsensusManager) initUnicityMetrics() {
 		}
 		return 0, false
 	}})
-	m.GaugeFunc("unicity_root_member", "1 while this root is a member of its epoch's root committee (signs), 0 for a follower.", func() float64 {
-		if x.isCommitteeMember() {
-			return 1
+	m.Collector(&committeeMetrics{x})
+}
+
+// Report all membership values from one installed trust base, including during
+// an epoch switch. The one-based seat lets a watcher detect duplicate scrapes.
+type committeeMetrics struct{ manager *ConsensusManager }
+
+var committeeMetricsDesc = [...]*prometheus.Desc{
+	prometheus.NewDesc("unicity_root_epoch", "The root epoch (trust base epoch) this node is in.", nil, nil),
+	prometheus.NewDesc("unicity_root_committee_size", "Root nodes in the epoch's committee.", nil, nil),
+	prometheus.NewDesc("unicity_root_member", "1 while this root is a member of its epoch's root committee (signs), 0 for a follower.", nil, nil),
+	prometheus.NewDesc("unicity_root_committee_seat", "One-based position in the installed root committee, 0 for a follower.", nil, nil),
+	prometheus.NewDesc("unicity_root_vote_weight", "Installed root votes of this node, 0 for a follower.", nil, nil),
+	prometheus.NewDesc("unicity_root_quorum_threshold", "Votes required for quorum in the installed root committee.", nil, nil),
+}
+
+func (c *committeeMetrics) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range committeeMetricsDesc {
+		ch <- d
+	}
+}
+
+func (c *committeeMetrics) Collect(ch chan<- prometheus.Metric) {
+	tb := c.manager.trustBase.Load()
+	if tb == nil {
+		return
+	}
+	var member, seat, votes uint64
+	id := c.manager.id.String()
+	for i, n := range tb.RootNodes {
+		if n.NodeID == id {
+			member, seat, votes = 1, uint64(i+1), n.Stake
+			break
 		}
-		return 0
-	})
-	m.GaugeFunc("unicity_root_committee_size", "Root nodes in the epoch's committee.", func() float64 { return float64(len(x.trustBase.Load().RootNodes)) })
+	}
+	values := [...]uint64{tb.Epoch, uint64(len(tb.RootNodes)), member, seat, votes, tb.QuorumThreshold}
+	for i, d := range committeeMetricsDesc {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, float64(values[i]))
+	}
 }
 
 func (x *ConsensusManager) isCommitteeMember() bool {

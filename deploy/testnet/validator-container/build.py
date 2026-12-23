@@ -103,6 +103,32 @@ def build_handoff(source, out):
                                                 'CGO_ENABLED': '1', 'GOTOOLCHAIN': 'go' + toolchain})
 
 
+def public_peer_digests(release, peers, entries, count):
+    if type(count) is not int or count < 1:
+        raise ValueError('invalid validator count in the release manifest')
+
+    def identities(raw):
+        result = []
+        for line in raw.decode('ascii').splitlines():
+            prefix, sep, node = line.rpartition('/p2p/')
+            if not prefix or not sep or not node.isalnum():
+                raise ValueError('invalid public peer address')
+            result.append(node)
+        return result
+
+    digests = {}
+    for name in ('root-peers.txt', 'shard-peers.txt'):
+        original = (release/name).read_bytes()
+        if hashlib.sha256(original).hexdigest() != entries.get(name):
+            raise ValueError(f'{name}: release peers differ from their checksum')
+        public = (peers/name).read_bytes()
+        expected = identities(original)
+        if len(expected) != count or len(set(expected)) != count or identities(public) != expected:
+            raise ValueError(f'{name}: public addresses must preserve the verified release peer identities')
+        digests[name] = hashlib.sha256(public).hexdigest()
+    return digests
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__,
                                   epilog='Build on Linux amd64 with Go and a C toolchain supporting static linking.')
@@ -150,15 +176,10 @@ def main():
         cli.error(str(err))
     peers = a.public_peers or (release if a.release_url else None)
     if peers:
-        peer_digests = {}
-        for name in ('root-peers.txt', 'shard-peers.txt'):
-            original = (release/name).read_text().splitlines()
-            public = (peers/name).read_text().splitlines()
-            peer_ids = lambda lines: [line.rsplit('/p2p/',1)[1] for line in lines]
-            if len(public) != 4 or peer_ids(public) != peer_ids(original):
-                cli.error(f'{name}: public addresses must preserve the verified release peer identities')
-            peer_digests[name] = sha(peers/name)
-        lock['public_peers'] = peer_digests
+        try:
+            lock['public_peers'] = public_peer_digests(release, peers, entries, manifest['validators'])
+        except (KeyError, OSError, ValueError) as err:
+            cli.error(str(err))
     elif not a.rehearsal_lock:
         cli.error('the public image requires both verified public peer lists')
     foundry = json.loads((HERE.parents[2]/'scripts/ci/lane-pins.json').read_text())['toolchains']['foundry']

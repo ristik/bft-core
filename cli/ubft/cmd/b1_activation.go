@@ -27,6 +27,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
@@ -190,6 +191,12 @@ func checkRecordedVRHookGas(f b1ProfileFile, p b1state.Profile) error {
 	if err != nil {
 		return err
 	}
+	if p.RuntimeHash == common.HexToHash(b1registry.QualityCodeHashHex) {
+		if m.Caps != b1state.VRCapsPos16 || m.H != 16 || per > b1state.GovernedRecordGas || elect > b1state.GovernedElectGas {
+			return b1state.ErrHookGas
+		}
+		per, elect = b1state.GovernedRecordGas, b1state.GovernedElectGas
+	}
 	if p.HookRecordGas != per || p.ElectGas != elect {
 		return fmt.Errorf("hookRecordGas %d and electGas %d are not the measurement's pins %d and %d", p.HookRecordGas, p.ElectGas, per, elect)
 	}
@@ -288,6 +295,10 @@ func bindB1Profile(p b1state.Profile, tb *types.RootTrustBaseV1, conf *types.Par
 	if !ok || chainID != p.ExecutionChainID {
 		return nil, fmt.Errorf("%w: execution chain %d against the shard configuration's chain_id (%d, present=%v)", ErrB1Profile, p.ExecutionChainID, chainID, ok)
 	}
+	quality, err := assignment.QualityProfile(conf)
+	if err != nil || (quality != 0) != (p.RuntimeHash == common.HexToHash(b1registry.QualityCodeHashHex)) {
+		return nil, fmt.Errorf("%w: quality profile and SealRegistry disagree", ErrB1Profile)
+	}
 	return h, nil
 }
 
@@ -307,12 +318,25 @@ func deriveB1Profile(tb *types.RootTrustBaseV1, conf *types.PartitionDescription
 		MaxEpochsPerUpdate: maxEpochs, DeltaEV: deltaEV, DeltaHold: deltaHold,
 		RestGas: b1registry.MinRestGas(maxEpochs), CompanionBytes: 1 << 20, OtherCompanionBytes: 65536, OrdinaryCapacity: ordinaryCapacity, GenesisUCTime: genesisUCTime,
 	}
+	quality, err := assignment.QualityProfile(conf)
+	if err != nil {
+		return b1state.Profile{}, err
+	}
+	if quality != 0 {
+		if len(hooks) != 1 || hooks[0].VR == nil || hooks[0].VR.Caps != b1state.VRCapsPos16 || hooks[0].VR.H != 16 {
+			return b1state.Profile{}, b1state.ErrHookGas
+		}
+		p.RuntimeHash = common.HexToHash(b1registry.QualityCodeHashHex)
+	}
 	for _, h := range hooks {
 		p.RecordsCustody, p.HRecords, p.HookRecordGas = h.RecordsCustody, h.HRecords, h.HookRecordGas
 		if h.VR != nil {
 			p.ElectionContract = h.ElectionContract
 			if p.ElectGas, err = b1state.VRElectGas(*h.VR); err != nil {
 				return b1state.Profile{}, err
+			}
+			if quality != 0 {
+				p.HookRecordGas, p.ElectGas = b1state.GovernedRecordGas, b1state.GovernedElectGas
 			}
 			if err := b1state.CheckVRHookGas(p, h.VR.RegistryCodeHash, h.VR.ModuleCodeHash, *h.VR); err != nil {
 				return b1state.Profile{}, err
@@ -341,6 +365,12 @@ func deriveB1Profile(tb *types.RootTrustBaseV1, conf *types.PartitionDescription
 	}
 	if p.SystemGas, err = p.RequiredSystemGas(); err != nil {
 		return b1state.Profile{}, err
+	}
+	if quality != 0 {
+		if p.SystemGas > b1state.GovernedSystemGas {
+			return b1state.Profile{}, b1state.ErrHookGas
+		}
+		p.SystemGas = b1state.GovernedSystemGas
 	}
 	if p.MaxGas, err = b1state.MaxGasFor(p.SystemGas, p.ForcedGas, p.OrdinaryCapacity); err != nil {
 		return b1state.Profile{}, err

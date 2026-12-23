@@ -30,7 +30,7 @@ type QualityPolicy struct {
 	Profile, Turns, CollectorMin, TurnMin, HorizonFactor, GapFactor, GapOffset uint8
 	Regular, EmergencyMin                                                      QualityInterval
 	MinSeats, MaxSeats, MaxOffers, MaxLots                                     uint8
-	BondUnit, MinBond                                                          *big.Int
+	BondUnit, MinBond, MaxVotingStake                                          *big.Int
 	MaxVotes                                                                   uint64
 	ShareCap, PoorRate, HealthyRate, Turnover                                  QualityRate
 	OtherPoorMax                                                               uint8
@@ -59,6 +59,7 @@ type QualityResult struct {
 	Origin, TrHash, StatHash, AcknowledgedDigest, EvidenceDigest, QueueDigest vrword.Word
 	Policy                                                                    QualityPolicy
 	PolicyDigest                                                              vrword.Word
+	Excluded, DoubleSigned                                                    uint16
 	Classes                                                                   QualityClasses
 	Departures                                                                []uint8
 	Primary, Recovery                                                         []QualitySeat
@@ -89,11 +90,14 @@ func (p QualityPolicy) validate(pos bool) error {
 	if !pos {
 		return nil
 	}
+	if uintFits(p.MaxVotingStake, 128) && uintFits(p.BondUnit, 128) && p.MaxVotingStake.Cmp(new(big.Int).Lsh(p.BondUnit, 2)) > 0 {
+		return fmt.Errorf("%w: voting stake exceeds four bond units", ErrQualityResult)
+	}
 	l := uint8(8)
 	if p.Profile == 2 {
 		l = 64
 	}
-	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin == 0 || p.TurnMin > l || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 ||
+	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin == 0 || p.TurnMin > l || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 || !uintFits(p.MaxVotingStake, 128) || p.MaxVotingStake.Cmp(p.MinBond) < 0 || p.MaxVotingStake.Cmp(p.BondUnit) < 0 ||
 		!reduced(p.PoorRate) || !reduced(p.HealthyRate) || uint32(p.PoorRate.Num)*uint32(p.HealthyRate.Den) >= uint32(p.HealthyRate.Num)*uint32(p.PoorRate.Den) || p.OtherPoorMax != 1 || p.FirstExclusion != 2 || p.MaxExclusion != 8 || p.NewcomerDeferral != 1 || p.Regular.Rounds == 0 || p.Regular.Rounds > p.Regular.UcSeconds/2 || p.Regular != p.EmergencyMin {
 		return fmt.Errorf("%w: PoS policy", ErrQualityResult)
 	}
@@ -170,6 +174,13 @@ func (r QualityResult) verifyRoster(seats []QualitySeat, ids []Identity) error {
 
 // The result's hashed bindings and full principal survive into a recovery,
 // even though that candidate has native key preimages only for K.
+func minStake(principal, cap *big.Int) *big.Int {
+	if principal.Cmp(cap) > 0 {
+		return cap
+	}
+	return principal
+}
+
 func (r QualityResult) verifySeatWeights(seats []QualitySeat) error {
 	if len(seats) < continuity.MinGovernedSeats || len(seats) > continuity.MaxGovernedSeats {
 		return fmt.Errorf("%w: seat count", ErrQualityResult)
@@ -187,11 +198,14 @@ func (r QualityResult) verifySeatWeights(seats []QualitySeat) error {
 			if s.Principal.Cmp(r.Policy.MinBond) < 0 {
 				return fmt.Errorf("%w: min bond", ErrQualityResult)
 			}
-			x := new(big.Int).Quo(s.Principal, r.Policy.BondUnit)
-			if !x.IsUint64() || x.Sign() == 0 {
+			backing := minStake(s.Principal, r.Policy.MaxVotingStake)
+			x := new(big.Int).Quo(backing, r.Policy.BondUnit)
+			if !x.IsUint64() || s.RawWeight == 0 || s.RawWeight > x.Uint64() {
 				return fmt.Errorf("%w: principal units", ErrQualityResult)
 			}
-			units[j] = x.Uint64()
+			// The candidate may award fewer backed units. Recompute the
+			// quarter ceiling and quantization from that allocation.
+			units[j] = s.RawWeight
 		} else {
 			if s.Principal.Sign() != 0 || ((r.Authority == uint8(continuity.PoA) || r.Policy.ModuleTag == domain("unicity.vr.poa.v1")) && (s.Weight != 1 || s.RawWeight != 1)) {
 				return fmt.Errorf("%w: non-PoS weight or principal", ErrQualityResult)
@@ -283,6 +297,38 @@ func (r QualityResult) checkLimits(old, next []continuity.Member) error {
 	d := continuity.Decision{Authority: continuity.Authority(r.Authority), Mode: continuity.Mode(r.Mode), Classes: continuity.Classes{Healthy: c.Healthy, Poor: c.Poor, Unmeasured: c.Unmeasured, Silent: c.Silent, PoorVotes: c.PoorVotes, PoorRoot: c.PoorRoot, PoorEVM: c.PoorEvm}, Reasons: make([]continuity.Departure, len(r.Departures))}
 	for i, reason := range r.Departures {
 		d.Reasons[i] = continuity.Departure(reason)
+	}
+	d.Excluded, d.DoubleSigned = r.Excluded, r.DoubleSigned
+	if r.posAuthority() && r.Policy.MaxVotingStake != nil {
+		// Reconstruct the uncut input for each retained seat. A lower
+		// principal or the common quarter cap may clip it naturally.
+		// Only proven double signing authorizes an additional reduction.
+		units := make([]uint64, len(r.Primary))
+		for i, s := range r.Primary {
+			units[i] = s.RawWeight
+			backed := new(big.Int).Quo(s.Principal, r.Policy.BondUnit)
+			if s.Principal.Cmp(r.Policy.MaxVotingStake) > 0 || backed.Cmp(new(big.Int).SetUint64(s.RawWeight)) > 0 {
+				d.Capped |= 1 << i
+			}
+			for j, o := range r.Recovery {
+				if s.Id != o.Id || d.Reasons[j] != continuity.Retained || d.DoubleSigned&(1<<j) != 0 || s.RawWeight >= o.RawWeight {
+					continue
+				}
+				backed.Quo(minStake(s.Principal, r.Policy.MaxVotingStake), r.Policy.BondUnit)
+				units[i] = min(o.RawWeight, backed.Uint64())
+			}
+		}
+		raw, _, err := continuity.CappedVotes(units)
+		if err != nil {
+			return errors.Join(ErrQualityResult, err)
+		}
+		for i, s := range r.Primary {
+			if raw[i] != s.RawWeight {
+				return fmt.Errorf("%w: unsupported reduction at seat %d", ErrQualityResult, i)
+			}
+		}
+	} else if d.Excluded != 0 || d.DoubleSigned != 0 {
+		return ErrQualityResult
 	}
 	return continuity.CheckGoverned(old, next, d)
 }

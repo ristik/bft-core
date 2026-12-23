@@ -43,6 +43,34 @@ class ValidatorImageBuild(unittest.TestCase):
         'sha256sums': 'b'*64,
     }
 
+    def test_public_peers_preserve_every_verified_seat(self):
+        for count in (4, 5, 16):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:
+                release, public = Path(tmp), Path(tmp)/'public'
+                public.mkdir()
+                entries = {}
+                for name in ('root-peers.txt', 'shard-peers.txt'):
+                    raw = ''.join(f'/ip4/127.0.0.1/tcp/9000/p2p/{name[:4]}{i}\n' for i in range(count)).encode()
+                    (release/name).write_bytes(raw)
+                    entries[name] = hashlib.sha256(raw).hexdigest()
+                    (public/name).write_bytes(raw.replace(b'127.0.0.1', b'192.0.2.1'))
+                self.assertEqual(entries, builder.public_peer_digests(release, release, entries, count))
+                self.assertEqual({name: builder.sha(public/name) for name in entries},
+                                 builder.public_peer_digests(release, public, entries, count))
+                for name in entries:
+                    path = public/name
+                    lines = path.read_bytes().splitlines(keepends=True)
+                    for bad in (lines[1:], lines[::-1], [lines[0], *lines[:-1]],
+                                [lines[0].replace(b'0\n', b'X\n'), *lines[1:]]):
+                        path.write_bytes(b''.join(bad))
+                        with self.assertRaisesRegex(ValueError, name):
+                            builder.public_peer_digests(release, public, entries, count)
+                    path.write_bytes(b''.join(lines))
+                    with self.assertRaisesRegex(ValueError, 'checksum'):
+                        builder.public_peer_digests(release, public, {**entries, name: '0'*64}, count)
+                with self.assertRaisesRegex(ValueError, 'identities'):
+                    builder.public_peer_digests(release, release, entries, count + 1)
+
     def test_rehearsal_image_lock_uses_only_allowed_metadata(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/'rehearsal.json'
@@ -484,8 +512,10 @@ class CheckpointContainer(unittest.TestCase):
                 self.fail(description)
 
             scope = {'rootEpoch': 2, 'shardEpoch': 1}
-            with patch.multiple(validator, HOME=home, CONFIG=config), \
-                 patch.object(validator, 'bootstrap'), patch.object(validator, 'rpc', return_value='0x3'), \
+            with patch.multiple(validator, HOME=home, CONFIG=config, bootstrap=Mock(),
+                                link_authority=Mock(), wait_for=Mock(side_effect=wait),
+                                HTTPServer=Mock(side_effect=Served)), \
+                 patch.object(validator, 'rpc', return_value='0x3'), \
                  patch.object(validator, 'ureth_command', return_value=['ureth']), \
                  patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
                  patch.object(validator, 'root_status', return_value={'follower': True, 'signingStoreId': '3'*64}), \
@@ -498,9 +528,7 @@ class CheckpointContainer(unittest.TestCase):
                  patch.object(validator, 'live_checkpoint_duty', return_value=scope), \
                  patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': False}), \
                  patch.object(validator, 'require_checkpoint_signer_history', side_effect=[None, '3'*64]), \
-                 patch.object(validator, 'checkpoint_initial_scope', return_value={'rootEpoch': 2, 'shardEpoch': 2}) as provision, \
-                 patch.object(validator, 'link_authority'), patch.object(validator, 'wait_for', side_effect=wait), \
-                 patch.object(validator, 'HTTPServer', side_effect=Served):
+                 patch.object(validator, 'checkpoint_initial_scope', return_value={'rootEpoch': 2, 'shardEpoch': 2}) as provision:
                 with self.assertRaises(Served):
                     validator.node(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
             self.assertEqual(stages, ['python3', 'ureth', 'follower-shard', 'root', 'voting-shard', 'root'])

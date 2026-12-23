@@ -1,5 +1,5 @@
 {
-  "boundary": 18302525,
+  "boundary": 18314297,
   "caps": {
     "adopt": 1000000,
     "attach": 3000000,
@@ -22,25 +22,25 @@
     {
       "name": "mixed-first",
       "records": 32,
-      "reservation": 68078020
+      "reservation": 68090849
     },
     {
       "name": "mixed-middle",
       "records": 32,
-      "reservation": 67346631
+      "reservation": 67359459
     },
     {
       "name": "mixed-last",
       "records": 32,
-      "reservation": 66668326
+      "reservation": 66680782
     }
   ],
-  "elect": 8782235,
+  "elect": 8786109,
   "h": 32,
   "invariant": "vr-v1-single-live-output",
   "moduleCodeHash": "0xec8631d377d52e70914439a8d47b50faa4d000bcd4ac18baea5785e4d16c865c",
-  "records": 52289192,
+  "records": 52295033,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0x1352b5ddb2565b2829bf11f826a28a6ae3b80ef9d2fe72a2025f2b6f57d4b451",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0xae6f112ac3fc606ca507e3c809963c64a29b1503dee92586f9de9b1193266e89 (unicity-pos-contracts regen13 election clocks (PoA))"
+  "registryCodeHash": "0x2ed2252bda19ee76728e2b93dc219a81a9e9627dfe4b9c350f8fb22d0581352c",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0x9ff22ab98def2cbcc656a62a2322d0f3969db3210aec85440336aee68b76221c (unicity-pos-contracts c3962a906e79e7d3933e0c2acf5cd412f8e92f93 (committee progress, PoA))"
 }
