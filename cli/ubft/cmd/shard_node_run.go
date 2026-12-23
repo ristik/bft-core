@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -2784,18 +2785,30 @@ func loadRunShardConf(flags *shardNodeRunFlags, changed func(string) bool) (*typ
 	return shardConfs[0], nil
 }
 
-// waitEngineCapabilities tolerates the paired execution client opening its
-// listener after the shard process starts. Once a connection succeeds, any
-// authentication, RPC or compatibility failure is returned immediately.
+// engineStartupUnavailable recognizes an unopened listener or a temporary
+// resolver failure while the execution client's network endpoint is starting.
+// Go marks DNS SERVFAIL temporary. Permanent lookup failures and timeouts
+// remain immediate errors.
+func engineStartupUnavailable(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	return errors.As(err, &dnsErr) && dnsErr.IsTemporary && !dnsErr.IsNotFound && !dnsErr.IsTimeout
+}
+
+// waitEngineCapabilities tolerates a late listener or a transient DNS lookup
+// failure. Once a connection succeeds, any authentication, RPC or
+// compatibility failure is returned immediately.
 func waitEngineCapabilities(ctx context.Context, check func(context.Context) error, log *slog.Logger, timeout, interval time.Duration) error {
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	lastRefusal := check(waitCtx)
-	if !errors.Is(lastRefusal, syscall.ECONNREFUSED) {
-		return lastRefusal
+	lastUnavailable := check(waitCtx)
+	if !engineStartupUnavailable(lastUnavailable) {
+		return lastUnavailable
 	}
-	log.Info("Waiting for Engine API to accept connections", "timeout", timeout)
+	log.Info("Waiting for Engine API to become reachable", "timeout", timeout)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -2813,8 +2826,8 @@ func waitEngineCapabilities(ctx context.Context, check func(context.Context) err
 			log.Info("Engine API is reachable and passed the capability check")
 			return nil
 		}
-		if errors.Is(err, syscall.ECONNREFUSED) {
-			lastRefusal = err
+		if engineStartupUnavailable(err) {
+			lastUnavailable = err
 			continue
 		}
 		if waitCtx.Err() != nil && errors.Is(err, waitCtx.Err()) {
@@ -2825,7 +2838,7 @@ func waitEngineCapabilities(ctx context.Context, check func(context.Context) err
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return fmt.Errorf("Engine API still refuses connections after waiting %s: %w", timeout, lastRefusal)
+	return fmt.Errorf("Engine API still unreachable after waiting %s: %w", timeout, lastUnavailable)
 }
 
 func buildExecutor(ctx context.Context, flags *shardNodeRunFlags, shardConf *types.PartitionDescriptionRecord, verifier *engineapi.VerifierContext) (shardnode.Executor, error) {
