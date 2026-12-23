@@ -215,7 +215,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().StringVar(&flags.OrchestrationDBFile, "orchestration-db", "",
 		fmt.Sprintf("path to the orchestration database (default: %s)", filepath.Join("$UBFT_HOME", orchestrationDBFileName)))
 	cmd.Flags().BoolVar(&flags.HandoffProfile, "profile-3", false, "run the version-3 root handoff network profile (the execution rule with root-applied shard-configuration transitions; a store or peer of profile 2 is refused)")
-	cmd.Flags().Uint64Var(&flags.InstallHandoffEpoch, "install-handoff-epoch", 0, "fetch and verify this successor epoch before starting profile-2 consensus")
+	cmd.Flags().Uint64Var(&flags.InstallHandoffEpoch, "install-handoff-epoch", 0, "fetch and verify this successor epoch before starting profile-2 consensus. "+
+		"One-time: once the epoch is installed the flag has no effect and can be removed")
 	cmd.Flags().DurationVar(&flags.InstallHandoffWait, "install-handoff-wait", installWaitDefault, "with --install-handoff-epoch: how long to keep asking the root peers "+
 		"for an epoch this root has not committed itself (a peer serves it once it has committed it); 0 asks once. "+
 		"With trust-base entries signed after the final handoff, a voter of the installed epoch asks once and goes on in that epoch")
@@ -877,8 +878,13 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		if !flags.HandoffProfile || flags.InstallHandoffEpoch < 2 {
 			return fmt.Errorf("install-handoff-epoch requires profile 2 and epoch >= 2")
 		}
-		if flags.InstallHandoffEpoch < cm.InstalledRootEpoch() {
-			return fmt.Errorf("requested handoff epoch %d is older than installed epoch %d", flags.InstallHandoffEpoch, cm.InstalledRootEpoch())
+		installed := cm.InstalledRootEpoch()
+		verified := installed // without a Q3 history the store's own epoch is the only record
+		if q3rt != nil {
+			verified = q3rt.ActiveEpoch()
+		}
+		if err := checkInstallFulfilled(log, flags.InstallHandoffEpoch, installed, verified); err != nil {
+			return err
 		}
 		peers, err := getBootStrapNodes(flags.BootstrapAddresses)
 		if err != nil {

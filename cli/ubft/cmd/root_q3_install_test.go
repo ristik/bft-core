@@ -154,6 +154,32 @@ func TestAStartWithNothingToInstallNeedsNoPeer(t *testing.T) {
 	require.NoError(t, gate.Refusal(3))
 }
 
+// A one-time --install-handoff-epoch left in a service definition must not keep a root down after later epochs:
+// a fulfilled request is an ordinary start that asks no peer and holds no signature. A store that is not at its verified history's epoch is still
+// refused.
+func TestAFulfilledInstallRequestIsAnOrdinaryStart(t *testing.T) {
+	for _, want := range []uint64{3, 5, 6} {
+		var logged bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&logged, nil))
+		require.NoError(t, checkInstallFulfilled(log, want, 6, 6))
+		require.Contains(t, logged.String(), "can be removed")
+
+		gate := newSigningGate(newFaultHome(t).open(t))
+		armInstallHold(gate, want)
+		target := &installTarget{installed: 6}
+		require.NoError(t, installQ3EpochsInto(context.Background(), log, nil, nil, target, nil, want, installRetry{}, true, gate))
+		require.Empty(t, target.installedEpochs())
+		require.Nil(t, target.resumeReport())
+		require.NoError(t, gate.Refusal(6), "it signs as after a start without the flag")
+
+		require.ErrorContains(t, checkInstallFulfilled(discard(), want, 6, 5), "do not belong together")
+		require.ErrorContains(t, checkInstallFulfilled(discard(), want, 6, 7), "do not belong together")
+	}
+	var logged bytes.Buffer
+	require.NoError(t, checkInstallFulfilled(slog.New(slog.NewTextHandler(&logged, nil)), 7, 6, 6), "an epoch that is not installed yet")
+	require.Empty(t, logged.String())
+}
+
 // A refusal that says this root holds something wrong stops the start with its cause, and no peer is asked for the epoch.
 func TestATerminalRefusalStopsTheInstallation(t *testing.T) {
 	target := &installTarget{installed: 1}
