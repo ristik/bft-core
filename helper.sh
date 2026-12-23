@@ -3,6 +3,30 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/lib/lane-slot.sh" || return 2   # LANE_SLOT (bft-core#1218): every port below is shifted into the lane's slot
 rootPortStart=$((26662+LANE_PORT_OFFSET))
 
+# CI owns a run-scoped process inventory. Outside CI the launchers retain
+# their normal child/PID/redirect behavior (including on macOS).
+lane_watch() { python3 "${LANE_LIFECYCLE_GUARD:?}" "$@"; }
+lane_start() {
+  local pidfile=$1 log=$2 mode=$3; shift 3
+  if [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
+    lane_watch start "$pidfile" "$log" "$mode" "$@"
+  else
+    if [ "$mode" = a ]; then "$@" >>"$log" 2>&1 & else "$@" >"$log" 2>&1 & fi
+    echo $! >"$pidfile"
+  fi
+}
+
+# Used by the ownership-checked cleanup sweeps, including a second signal
+# to a service that is still draining after its first planned stop.
+lane_signal_pid() {
+  local pid=$1 sig=$2 rc=0
+  if [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
+    lane_watch signal-pid "$pid" "$sig" || rc=$?
+    [ "$rc" -eq 3 ] || return "$rc"
+  fi
+  kill "-$sig" "$pid" 2>/dev/null
+}
+
 # generate logger configuration file
 function generate_log_configuration() {
   # to iterate over all home directories
@@ -157,7 +181,7 @@ function start_root_nodes() {
     local rootLogLevel="${ROOT_LOG_LEVEL:-debug}"
     case " ${ROOT_DEBUG_ROOTS:-} " in *" $i "*) rootLogLevel=debug ;; esac
     lane_port_preflight "$p2pPort" "root$i p2p" && lane_port_preflight "$rpcPort" "root$i rpc" || exit 1
-    UBFT_Q4_SHIM_DIR="${Q4_SHIM_DIR:+$Q4_SHIM_DIR/root$i}" ${Q4_ROOT_BIN:-build/ubft} root-node run \
+    UBFT_Q4_SHIM_DIR="${Q4_SHIM_DIR:+$Q4_SHIM_DIR/root$i}" lane_start "test-nodes/root$i/pid" "test-nodes/root$i/debug.log" a ${Q4_ROOT_BIN:-build/ubft} root-node run \
                     --home test-nodes/root$i \
                     --address "/ip4/127.0.0.1/tcp/$p2pPort" \
                     $bootNodeParam \
@@ -166,10 +190,8 @@ function start_root_nodes() {
                     --log-format text \
                     --log-level "$rootLogLevel" \
                     --metrics prometheus \
-                    ${profileArgs[@]+"${profileArgs[@]}"} \
-                    >> test-nodes/root$i/debug.log 2>&1 &
-    nodePID=$!
-    echo "$nodePID" > "test-nodes/root$i/pid"
+                    ${profileArgs[@]+"${profileArgs[@]}"} || exit 1
+    nodePID=$(cat "test-nodes/root$i/pid")
     # wait until node starts listening on RPC port OR exits because of some error
     # bounded (ROOT_START_WAIT_S, default 120): a port that never opens must fail the start, not hang it
     local waited=0
@@ -278,13 +300,12 @@ function init_evm_authorities() {
     # the PoS lane pins the election after the genesis (vr_pos_pin_authority): the authority verifies the pin against its execution client (#1222)
     # MONITORING=1 (VT-12): the authority serves its read-only status gauges (unicity_authority_*) on loopback, port MON_AUTH_PORT_BASE+i-1
     [ "${MONITORING:-0}" != 1 ] || vrArgs+=(--metrics-address "127.0.0.1:$(( ${MON_AUTH_PORT_BASE:-29301} + i - 1 ))")
-    build/ubft signing-authority run --home "$home" ${vrArgs[@]+"${vrArgs[@]}"} \
+    lane_start "$home/pid" "$home/authority.log" w build/ubft signing-authority run --home "$home" ${vrArgs[@]+"${vrArgs[@]}"} \
       --client-socket "$home/client.sock" --operator-socket "$home/operator.sock" \
       --operator-credential "$home/operator.cred" --authority-id "paired-evm-$i" \
       --node-id "$nodeID" --network-id 3 --partition-id "$partitionID" --shard-id 0x80 \
       --shard-epoch "$shardEpoch" --root-epoch "$rootEpoch" --trust-base "$trustBase" \
-      --log-format text --log-level info >"$home/authority.log" 2>&1 &
-    echo $! >"$home/pid"
+      --log-format text --log-level info || return 1
     for attempt in $(seq 1 100); do
       [ -S "$home/operator.sock" ] && break
       if ! kill -0 "$(cat "$home/pid")" 2>/dev/null; then
@@ -717,7 +738,7 @@ function start_one_evm_validator() {
   if [ -n "$certifiedIntervalFlag" ]; then
     certifiedIntervalArgs=("$certifiedIntervalFlag")
   fi
-  build/ubft shard-node run --home "test-nodes/evm$i" --executor "$executor" \
+  lane_start "test-nodes/evm$i/pid" "test-nodes/evm$i/debug.log" a build/ubft shard-node run --home "test-nodes/evm$i" --executor "$executor" \
     --address "/ip4/127.0.0.1/tcp/$port" --bootnodes "$bootnodes" \
     --trust-base test-nodes/trust-base.json \
     ${shardConfArgs[@]+"${shardConfArgs[@]}"} \
@@ -726,9 +747,7 @@ function start_one_evm_validator() {
     ${executorArgs[@]+"${executorArgs[@]}"} ${rpcArgs[@]+"${rpcArgs[@]}"} \
     ${signingArgs[@]+"${signingArgs[@]}"} \
     ${profileArgs[@]+"${profileArgs[@]}"} ${layoutArgs[@]+"${layoutArgs[@]}"} \
-    ${EVM_EXTRA_ARGS:-} \
-    >> "test-nodes/evm$i/debug.log" 2>&1 &
-  echo $! > "test-nodes/evm$i/pid"
+    ${EVM_EXTRA_ARGS:-}
 }
 
 # Use this checkout's Go parser because build/ubft may predate the query.
@@ -796,38 +815,47 @@ function reth_node_pattern() {
 # is this checkout's (see owned_pid), and removes the pid file either way: a stale one is never
 # acted on, and never left for the next caller to act on.
 function stop_pidfile() {
-  local pidfile=$1 pattern=$2 sig=${3:-TERM} pid
-  [ -f "$pidfile" ] || return 0
+  local pidfile=$1 pattern=$2 sig=${3:-TERM} pid rc=0
+  if [ ! -f "$pidfile" ]; then
+    [ -z "${LANE_LIFECYCLE_DIR:-}" ] || lane_watch check || return 1
+    return 0
+  fi
   pid=$(cat "$pidfile" 2>/dev/null)
   if owned_pid "$pid" "$pattern"; then
-    kill "-$sig" "$pid" 2>/dev/null
+    if [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
+      lane_watch stop "$pidfile" "$sig" || rc=$?
+    else
+      kill "-$sig" "$pid" 2>/dev/null
+    fi
+  elif [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
+    lane_watch check || rc=$?
   fi
   rm -f "$pidfile"
-  return 0
+  return "$rc"
 }
 
 # stop_evm_validators - stop every started validator by its recorded pid, if it is still this
 # checkout's
 function stop_evm_validators() {
-  local pidfile
+  local pidfile rc=0
   for pidfile in test-nodes/evm*/pid; do
-    stop_pidfile "$pidfile" 'ubft shard-node run'
+    stop_pidfile "$pidfile" 'ubft shard-node (run|restore)' || rc=1
   done
-  return 0
+  return "$rc"
 }
 
 # stop_root_nodes - stop this checkout's root nodes: those with a recorded pid, and any other
 # `ubft root-node` whose working directory is this checkout (nodes started before pids were
 # recorded). Never a root node by name alone.
 function stop_root_nodes() {
-  local pidfile p
+  local pidfile p rc=0
   for pidfile in test-nodes/root*/pid; do
-    stop_pidfile "$pidfile" 'ubft root-node'
+    stop_pidfile "$pidfile" 'ubft root-node' || rc=1
   done
   for p in $(owned_pids 'ubft root-node'); do
-    kill "$p" 2>/dev/null
+    lane_signal_pid "$p" TERM || true
   done
-  return 0
+  return "$rc"
 }
 
 # stop_one_evm_validator - kill validator $1 by its recorded pid, e.g. for

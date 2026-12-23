@@ -523,6 +523,7 @@ jobs:
           for c in jq rsync zstd; do command -v "$c" >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq "$c"; }; done
           python3 scripts/ci/classify.py selftest
           python3 -m unittest discover -s scripts -p test_root_stall_watch.py
+          python3 -m unittest discover -s scripts/ci -p test_lane_process_watch.py
           scripts/ci/gate.sh selftest
           bash scripts/test-ingress-loss-window.sh
           scripts/ci/check-pins.sh selftest

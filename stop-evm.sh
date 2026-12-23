@@ -15,10 +15,12 @@ while getopts "ha" o; do
     # "ownership" in helper.sh). Scripts that tear down a devnet call this from inside their own
     # cleanup, so a machine-wide sweep here stopped other checkouts' root chains on a shared host.
     echo "stopping EVM shard validators..."
-    stop_evm_validators
-    for p in $(owned_pids 'ubft shard-node run'); do kill "$p" 2>/dev/null || true; done
+    status=0
+    stop_evm_validators || status=1
+    for p in $(owned_pids 'ubft shard-node run'); do lane_signal_pid "$p" TERM || true; done
     echo "stopping root nodes..."
-    stop_root_nodes
+    stop_root_nodes || status=1
+    exit "$status"
     ;;
   h | *) usage ;;
   esac

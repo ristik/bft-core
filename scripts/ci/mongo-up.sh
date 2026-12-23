@@ -37,7 +37,10 @@ case "${1:-}" in
     # Host networking, loopback only: mongod listens on 127.0.0.1:27117 and the replica set member is advertised as 127.0.0.1:27117, the address the aggregator (and
     # mongod itself, to recognise its own member) uses. A port mapping would leave the member unreachable from inside the container.
     mapfile -t owner_label < <(python3 "$guard" --owner "$owner" label-args)
-    docker run --pull=never -d --name "$name" "${owner_label[@]}" --network host -v "$vol:/data/db" "$ref" --replSet rs0 --bind_ip 127.0.0.1 --port "$port" >/dev/null
+    created=$(docker run --pull=never -d --name "$name" "${owner_label[@]}" --network host -v "$vol:/data/db" "$ref" --replSet rs0 --bind_ip 127.0.0.1 --port "$port")
+    if [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
+      python3 "${LANE_LIFECYCLE_GUARD:?}" mongo-start "$name" "$owner" "$created"
+    fi
     for _ in $(seq 1 60); do docker exec "$name" mongosh --quiet --port $port --eval 'db.adminCommand({ping:1}).ok' 2>/dev/null | grep -q 1 && break; sleep 1; done
     docker exec "$name" mongosh --quiet --port "$port" --eval "rs.initiate({_id:'rs0',members:[{_id:0,host:'127.0.0.1:$port'}]})" >"$log/rs-initiate.txt" 2>&1 || { cat "$log/rs-initiate.txt" >&2; exit 1; }
     for _ in $(seq 1 60); do
@@ -58,12 +61,23 @@ case "${1:-}" in
       exit 0
     fi
     owner=$CLAIM_TOKEN
-    docker logs "$name" >"$log/mongo.log" 2>&1 || true
+    life_rc=0
+    if [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
+      python3 "${LANE_LIFECYCLE_GUARD:?}" mongo-check "$name" "$owner" || life_rc=$?
+      # On success the recorded identity is still our exact container. On
+      # failure the guard has saved a scoped log tail when available.
+      if [ "$life_rc" -eq 0 ]; then
+        docker logs "$(jq -er .id "$LANE_LIFECYCLE_DIR/mongo.json")" >"$log/mongo.log" 2>&1 || true
+      fi
+    else
+      docker logs "$name" >"$log/mongo.log" 2>&1 || true
+    fi
     # a container or volume of this name that is not this claim's is refused here (exit 2) instead of removed
     python3 "$guard" --owner "$owner" rm container "$name" >/dev/null
     python3 "$guard" --owner "$owner" rm volume "$vol" >/dev/null
     claim_retire "$log"; claim_close
-    echo "mongo-up: removed $name and $vol; the claim in $log is retired" ;;
+    echo "mongo-up: removed $name and $vol; the claim in $log is retired"
+    exit "$life_rc" ;;
   forget)   # the recovery command for a claim left by an earlier version, or for one whose objects are already gone
     claim_hold "$log"   # holding the lock, so a start cannot slip in between the check and the removal
     for kind in container volume; do
