@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -10,8 +11,9 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
-// The real worker and judge: the sources are away while the voter jumps in epoch 2, commits over the switch into epoch 3 and jumps again.
-// Then they answer everything. An export carries fewer rounds than epoch 3's part of the range.
+// The real worker and judge: the sources are away while the root jumps in epoch 2, follows over the switch into epoch 3 and jumps again. Its
+// voting gate is closed all that time: it refuses to endorse the handoff, which the three incumbents complete without it, and signs nothing in
+// epoch 3. Then the sources answer everything and the gate opens. An export carries fewer rounds than epoch 3's part of the range.
 func TestReplayGapLiveAcrossEpochAndChunkBoundary(t *testing.T) {
 	full := backfillChunk
 	backfillChunk = 12
@@ -21,13 +23,21 @@ func TestReplayGapLiveAcrossEpochAndChunkBoundary(t *testing.T) {
 	v.source.fail.Store(true)
 	gap := v.jump(t)
 	require.EqualValues(t, 2, gap.BelowEpoch)
+	heldOnTheGap := func() bool {
+		status := fresh.cm.CheckpointVoting()
+		return !status.Voting && status.Missing == PrereqDuties && strings.Contains(status.Detail, "unexecuted blocks")
+	}
+	require.Eventually(t, heldOnTheGap, 10*time.Second, 20*time.Millisecond, "the gap holds the gate")
+	// the silent root leads its share of the rounds, and each of its turns can cost the others two timeouts
+	rounds := func(n int) time.Duration { return time.Duration(2*n) * c.roots[0].cm.params.LocalTimeout }
 	signers := map[string]abcrypto.Signer{}
 	for _, r := range c.roots {
 		signers[r.node.PeerConf.ID.String()] = r.node.Signer
 	}
 	c.certifyShard()
+	c.gated = fresh
 	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
-	c.all(60*time.Second, "every root installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
+	c.all(rounds(25), "every root installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
 	store := fresh.cm.blockStore()
 	crossing, err := fresh.cm.suffixCrossings(suffixRange{fromEpoch: 2, from: 1, toEpoch: 3, to: 1})
 	require.NoError(t, err)
@@ -35,12 +45,14 @@ func TestReplayGapLiveAcrossEpochAndChunkBoundary(t *testing.T) {
 	require.Eventually(t, func() bool {
 		e, r := fresh.cm.blockStore().CommittedPosition()
 		return e == 3 && r > anchor+25
-	}, 60*time.Second, 10*time.Millisecond, "the voter commits live in epoch 3")
+	}, rounds(25), 10*time.Millisecond, "the root commits live in epoch 3")
+	require.Eventually(t, heldOnTheGap, 10*time.Second, 20*time.Millisecond, "the gap still holds the gate in epoch 3")
 	second := v.jump(t)
 	require.EqualValues(t, 3, second.RoundEpoch)
 	store = fresh.cm.blockStore()
 	t.Logf("gap %+v anchor %d", second, anchor)
 	require.Greater(t, second.Round-anchor, backfillChunk, "the entered epoch must exceed one export")
+	require.Zero(t, v.rc.log.votesIn(3)+v.rc.log.timeoutsIn(3), "nothing was signed in epoch 3 over the open gap")
 	before := len(v.source.asks())
 	v.source.fail.Store(false)
 	ok := func() bool {
