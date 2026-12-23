@@ -148,7 +148,7 @@ jobs:
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --block-interval-ms 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/bridge-captcha \
             --vr-pos --bridge-receipt-rule --pos-contracts pinned-contracts --utb \
-            --successor-derivation --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json \
+            --governed-genesis --quality-profile 1 --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json \
             --pos-cadence-seconds "$CADENCE_SECONDS" --pos-cadence-rounds "$CADENCE_ROUNDS"
       - name: 1. Package up, the 5a smoke (epoch 1)
         if: steps.generation.outputs.generated == 'true'

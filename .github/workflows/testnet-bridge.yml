@@ -104,7 +104,7 @@ jobs:
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --block-interval-ms 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/bridge-captcha --utb \
             --vr-pos --bridge-receipt-rule --pos-contracts pinned-vr-contracts \
-            --successor-derivation --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
+            --governed-genesis --quality-profile 1 --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Bring the package up (rehearse.py up, identity)
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-1 --evidence "$RUNNER_TEMP/evidence" --stages up,identity
