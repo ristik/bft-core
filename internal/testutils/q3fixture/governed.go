@@ -173,10 +173,11 @@ func (f *Fixture) SuccessorQualityCertificate(t *testing.T) (*certification.Cert
 	entry := f.History.Tip()
 	pdr, err := epochtrust.Activate(f.Successor, entry.Start())
 	require.NoError(t, err)
-	current, err := storage.NewShardInfo(pdr, crypto.SHA256)
+	current, err := storage.NewShardInfo(pdr, crypto.SHA256, f.Identities)
 	require.NoError(t, err)
 	old := f.Snapshot.ShardInfo[0]
 	current.IR, current.RootHash, current.TR.Round = old.IR, old.RootHash, old.IRTR.Round+1
+	current.AssignmentStart = current.TR.Round
 	current.PrevEpochFees, err = types.Cbor.Marshal(old.Fees)
 	require.NoError(t, err)
 	fees, err := types.Cbor.Marshal(current.Fees)

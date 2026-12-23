@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"path/filepath"
 
 	"github.com/stretchr/testify/require"
@@ -74,11 +75,14 @@ func (f *Fixture) root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	parent, err := storage.NewGenesisBlock(orch.NetworkID(), crypto.SHA256, genesisPins, storage.ProfileHandoff)
 	require.NoError(t, err)
 	parent.BlockData.Round, parent.BlockData.Timestamp = 10, timestamp
-	si, err := storage.NewShardInfo(&pdr, crypto.SHA256)
+	ids, _, err := orch.AcknowledgedIdentities(pdr.PartitionID, pdr.ShardID, pdr.Epoch)
+	require.NoError(t, err)
+	si, err := storage.NewShardInfo(&pdr, crypto.SHA256, ids)
 	require.NoError(t, err)
 	root := stateRoot
 	// a certified EVM block of shard round 1: a checkpoint descriptor (amended revision 4) names a positive round
 	si.TR.Round++
+	si.TR.Leader = identityfix.OrderLeader(&pdr, ids, si.AssignmentStart, si.TR.Round)
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:], SummaryValue: []byte{},
 		BlockHash: bytes.Clone(f.Src.EVMBlockHash), Timestamp: timestamp}
 	si.RootHash = root[:]

@@ -130,7 +130,11 @@ func newAssignmentFixture(t *testing.T) *assignmentFixture {
 
 func (f *assignmentFixture) installShard(t *testing.T, conf *types.PartitionDescriptionRecord, tweak func(*ShardInfo)) {
 	t.Helper()
-	si, err := NewShardInfo(conf, crypto.SHA256)
+	var ids []assignment.Identity
+	if usesEVMOrder(conf) {
+		ids, _ = f.incumbent()
+	}
+	si, err := NewShardInfo(conf, crypto.SHA256, ids)
 	require.NoError(t, err)
 	tweak(si)
 	f.shard = types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}

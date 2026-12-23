@@ -511,7 +511,7 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 		Qc: certify(o.base-1, bytes.Repeat([]byte{9}, 32), false), Payload: &drctypes.Payload{Version: 3}}
 	return &abdrc.CommittedBlock{Block: block, Qc: certify(o.base, tree.RootHash(), false), CommitQc: certify(o.base, tree.RootHash(), true), Control: state.Control,
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat, Stat: shard.Stat,
-			PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
+			PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, AssignmentStart: shard.AssignmentStart, ShardConfHash: shard.ShardConfHash}}}
 }
 
 func (w *utbWorld4) envelope() uint64 {

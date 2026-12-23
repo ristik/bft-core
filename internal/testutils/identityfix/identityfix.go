@@ -5,14 +5,48 @@ package identityfix
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"sort"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/evmorder"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func sum(tag, id string) [32]byte { return sha256.Sum256([]byte(tag + "/" + id)) }
+
+// Seats supplies deterministic staking identities for independent EVM test
+// assignments whose tests do not model a coupled root committee.
+func Seats(conf *types.PartitionDescriptionRecord) []assignment.Identity {
+	if conf.PartitionTypeID != epochtrust.EVMPartitionTypeID {
+		return nil
+	}
+	var root []epochtrust.RootMember
+	var bindings []epochtrust.Binding
+	for _, v := range conf.Validators {
+		root = append(root, epochtrust.RootMember{NodeID: v.NodeID, Key: v.SigKey, Weight: v.Stake})
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: v.NodeID, EVMNodeID: v.NodeID})
+	}
+	return Identities(root, conf, bindings)
+}
+
+// OrderLeader derives the TR leader when a fixture manufactures a later shard round.
+func OrderLeader(conf *types.PartitionDescriptionRecord, ids []assignment.Identity, start, round uint64) string {
+	seats := make([]evmorder.Seat, len(ids))
+	for i, id := range ids {
+		seats[i] = evmorder.Seat{ID: binary.BigEndian.Uint64(id.StakingID[24:]), NodeID: id.EVMNodeID}
+	}
+	order, err := evmorder.New(conf.PartitionID, conf.ShardID, conf.Epoch, seats)
+	if err != nil {
+		panic(err)
+	}
+	seat, err := order.AtRound(start, round)
+	if err != nil {
+		panic(err)
+	}
+	return seat.NodeID
+}
 
 // Identities returns the identity records of the coupled set, sorted by staking id. Records are found by node id, not by position.
 func Identities(root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) []assignment.Identity {
@@ -33,6 +67,8 @@ func IdentitiesWithPayee(root []epochtrust.RootMember, succ *types.PartitionDesc
 	for _, b := range bindings {
 		m, v := byRoot[b.RootNodeID], byEVM[b.EVMNodeID]
 		sid, payee, exp := sum("staking", b.RootNodeID), sum("payee"+payeeTag, b.RootNodeID), sum("exposure", b.RootNodeID)
+		// The protocol uses a uint64 staking identity represented in a 32-byte word.
+		clear(sid[:24])
 		out = append(out, assignment.Identity{StakingID: sid[:], Generation: 1, RootNodeID: m.NodeID, RootKey: bytes.Clone(m.Key),
 			EVMNodeID: v.NodeID, EVMKey: bytes.Clone(v.SigKey), Weight: m.Weight, RawWeight: m.Weight, OperatorPayee: payee[:20], ExposureDigest: exp[:]})
 	}

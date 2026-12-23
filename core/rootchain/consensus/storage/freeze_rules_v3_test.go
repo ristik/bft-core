@@ -30,7 +30,7 @@ func TestFreezeExecutionJudgesAV3CompanionsAssignmentUnderTheBoundedWeights(t *t
 	}
 	require.EqualValues(t, 6, heavy, "premise: the successor is weighted")
 
-	state, err := storage.NewShardInfo(f.ShardConf, crypto.SHA256)
+	state, err := storage.NewShardInfo(f.ShardConf, crypto.SHA256, f.Incumbent)
 	require.NoError(t, err)
 	var current []trust.RootMember
 	for _, n := range f.Old.RootNodes {

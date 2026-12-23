@@ -157,7 +157,7 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 	frozen := mustBlock(t, p.store, sup.built.freeze.OrderedRound).ShardState.States[p.f.shard]
 	activated, err := trust.Activate(p.f.succ, sup.built.freeze.ActivationRound)
 	require.NoError(t, err)
-	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
+	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256, p.f.recovery.lc.Identities)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, tr.Epoch, "each replacement advances the installed shard epoch exactly once")
 	commit := sup.built.freeze

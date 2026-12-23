@@ -282,6 +282,7 @@ Bundle.Snapshot.Qc.VoteInfo.ParentRoundNumber hashed
 Bundle.Snapshot.Qc.VoteInfo.RoundNumber hashed
 Bundle.Snapshot.Qc.VoteInfo.Timestamp hashed
 Bundle.Snapshot.Qc.VoteInfo.Version hashed
+Bundle.Snapshot.ShardInfo[].AssignmentStart hashed
 Bundle.Snapshot.ShardInfo[].Fees{} hashed
 Bundle.Snapshot.ShardInfo[].Fees{}#keys hashed
 Bundle.Snapshot.ShardInfo[].IR.BlockHash hashed

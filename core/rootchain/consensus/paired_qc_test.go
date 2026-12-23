@@ -4,6 +4,7 @@ import (
 	"bytes"
 	gocrypto "crypto"
 	"crypto/sha256"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"testing"
 	"time"
 
@@ -96,7 +97,7 @@ func committedBlock(t *testing.T) (*storage.ExecutedBlock, []byte) {
 	_, validators := testutils.CreateTestNodes(t, 3)
 	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: partitionID, ShardID: shardID, PartitionTypeID: 8, TypeIDLen: 8,
 		UnitIDLen: 256, T2Timeout: 2500 * time.Millisecond, Validators: validators, Epoch: 0, EpochStart: 1}
-	shardState, err := storage.NewShardInfo(conf, gocrypto.SHA256)
+	shardState, err := storage.NewShardInfo(conf, gocrypto.SHA256, identityfix.Seats(conf))
 	require.NoError(t, err)
 	shardState.IR.BlockHash = bytes.Repeat([]byte{5}, 32)
 	shardState.IR.Hash = bytes.Repeat([]byte{0x37}, 32)
