@@ -630,6 +630,10 @@ class Rehearsal:
         import vr_recover
         vr_recover.vr_pos_publish(self)
 
+    def governed_removal(self):
+        import governed_rehearsal
+        governed_rehearsal.run(self)
+
     def vr_silent_successor(self):
         import vr_standing_rehearsal
         vr_standing_rehearsal.run(self)
@@ -2362,10 +2366,17 @@ def main():
     r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES})
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
         ('vr-weighted-roster', 'vr_weighted_roster'),
+        ('governed-removal', 'governed_removal'),
     )
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
+    if 'governed-removal' in wanted:
+        import governed_rehearsal
+        try:
+            governed_rehearsal.require_profile(r)
+        except (RuntimeError, ValueError) as error:
+            p.error(str(error))
     if 'vr-weighted-roster' in wanted:
         import vr_weighted_roster
         try:
