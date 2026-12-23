@@ -22,19 +22,31 @@ type RequestParents struct {
 // RequestParents is the snapshot for a block that extends the block of round and carries qc, the certificate for it (nil for the first
 // block of an epoch).
 func (x *BlockStore) RequestParents(round uint64, qc *rctypes.QuorumCert) (*RequestParents, error) {
-	parent, err := x.tree().FindBlock(round)
+	block, shards, err := x.tree().requestShards(round, qc)
 	if err != nil {
 		return nil, err
 	}
-	id, err := parent.BlockData.Hash(crypto.SHA256)
+	id, err := block.Hash(crypto.SHA256)
 	if err != nil {
 		return nil, fmt.Errorf("hashing the parent block: %w", err)
 	}
-	shards := make([]*ShardInfo, 0, len(parent.ShardState.States))
-	for _, si := range parent.ShardState.States {
+	return NewRequestParents(id, shards...), nil
+}
+
+// requestShards copies the shards of the round's block under the tree lock: a commit of an earlier block writes the certification responses of
+// its descendants (propagateLastCR), and a copy reads them.
+func (bt *BlockTree) requestShards(round uint64, qc *rctypes.QuorumCert) (*rctypes.BlockData, []*ShardInfo, error) {
+	bt.m.RLock()
+	defer bt.m.RUnlock()
+	parent, found := bt.roundToNode[round]
+	if !found {
+		return nil, nil, fmt.Errorf("block for round %v not found", round)
+	}
+	shards := make([]*ShardInfo, 0, len(parent.data.ShardState.States))
+	for _, si := range parent.data.ShardState.States {
 		shards = append(shards, si.withReference(si.Reference.Next(qc)))
 	}
-	return NewRequestParents(id, shards...), nil
+	return parent.data.BlockData, shards, nil
 }
 
 // NewRequestParents is the snapshot of the block id with these shard states; each already has the reference of the block to be proposed.
