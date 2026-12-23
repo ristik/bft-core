@@ -554,17 +554,17 @@ func (db BoltDB) WriteRootReplay(block *ExecutedBlock, below uint64) error {
 		if err := retainQualityPairs(meta, block); err != nil {
 			return err
 		}
-		return writeRootReplayTx(tx, block, data, below)
+		return writeRootReplayTx(tx, meta, block, data, below)
 	})
 }
 
-func writeRootReplayTx(tx *bbolt.Tx, block *ExecutedBlock, data []byte, below uint64) error {
+func writeRootReplayTx(tx *bbolt.Tx, meta metadataBucket, block *ExecutedBlock, data []byte, below uint64) error {
 	// Read the previous epoch before writeBlockTx prunes the head at below.
 	belowEpoch := rootBlockEpochTx(tx, below)
 	if err := writeBlockTx(tx, block, data, true); err != nil {
 		return err
 	}
-	return mergeReplayGapTx(tx, belowEpoch, below, block.GetRound())
+	return mergeReplayGapTx(tx, meta, belowEpoch, below, block.GetRound())
 }
 
 // writeBlockTx is WriteBlock inside an open transaction, with the block already serialized.
@@ -1096,7 +1096,7 @@ func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctype
 				return err
 			}
 		}
-		return oweAnchorTx(tx, owed, installed == nil, a.Epoch)
+		return oweAnchorTx(tx, meta, owed, installed == nil, a.Epoch)
 	})
 }
 

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -28,8 +29,8 @@ last is the head the jump installed - every round in between carries its own sha
 reconstruction of the observer's history rather than a peer's assertion about it.
 
 What this record is, and is not: it states that the observations of (Below, To] were reconstructed from a certified replay and staged in the
-observer's queue, not that those blocks were executed. The store keeps that distinction durably - CheckpointReplayGap still says the rounds
-were reached over unexecuted blocks, and ContiguousRound still stops at them - and only the observer's duty reads this record, to know that
+observer's queue, or acknowledged by the checkpoint follower's held-back observer. CheckpointReplayGap still records the
+rounds reached over unexecuted blocks, and ContiguousRound still stops at them. Only the observer's duty reads this record, to know that
 the history it needs for those rounds was reconstructed.
 */
 type SuffixReplay struct {
@@ -228,7 +229,7 @@ func joinSegments(a, b SuffixSegment) (SuffixSegment, bool) {
 // in, which the caller resolves (a gap recorded before it named the epoch has it only in the observer's cursor); zero means the start of the
 // range cannot be named and nothing is owed, rather than guessed.
 //
-// The range is decided from the reconstruction, never from the last installed round: a failed attempt leaves the record where it was, so the
+// The range is decided from the reconstruction and the authenticated observation prefix, never from the last installed round: a failed attempt leaves the record where it was, so the
 // next install retries the whole range still owed instead of skipping the rounds the failure left behind. A gap nothing has reconstructed is
 // owed in full on every install, whether a jump or a head one round above the last installed one is what hands it over, because the rounds
 // between the gap and the head are the observer's history either way. A round installed one at a time above what a reconstruction covers is
@@ -265,11 +266,77 @@ func readSuffixReplay(meta metadataBucket) (*SuffixReplay, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	var out SuffixReplay
-	if err := basetypes.Cbor.Unmarshal(raw, &out); err != nil {
+	var replay SuffixReplay
+	if err := basetypes.Cbor.Unmarshal(raw, &replay); err != nil {
 		return nil, fmt.Errorf("reading the suffix replay: %w", err)
 	}
-	return &out, nil
+	if err := extendReplayThroughCursor(meta, &replay); err != nil {
+		return nil, err
+	}
+	return &replay, nil
+}
+
+// extendReplayThroughCursor accounts for the live history consumed after a gap was reconstructed.
+// Only a checkpoint follower with a named gap has a queue that was held back at every unproved
+// round. Its cursor can pass the replay's end only once the gap was covered, and then only by
+// acknowledging the observations of subsequent commits in order. An ordinary root's cursor can
+// pass an unresolved gap, so it is never evidence of this coverage. Likewise do not infer coverage
+// for an unfinished import or an archive with an unproved range.
+//
+// The calculation also repairs a home written before this accounting was introduced: a subsequent
+// jump can have extended the physical gap without extending the replay record, but it cannot have
+// moved the held-back observer's already acknowledged cursor over the new hole.
+func extendReplayThroughCursor(meta metadataBucket, replay *SuffixReplay) error {
+	held, err := observerHeldBackTx(meta)
+	if err != nil || !held {
+		return err
+	}
+	if !replayFormatMarked(meta) || meta.Get(checkpointImportKey) != nil ||
+		meta.Get(replayProofGapKey) != nil || meta.Get(keyUnverifiedReplay) != nil {
+		return nil
+	}
+	gap, err := decodeReplayGap(meta.Tx().Bucket(bucketSafety).Get(replayPositionKey))
+	if err != nil {
+		return err
+	}
+	if gap.LastEpoch == 0 || !sameGapStart(replay, gap) {
+		return nil
+	}
+	cursor, err := readObservationCursor(meta)
+	if err != nil {
+		return err
+	}
+	if !cursor.Set || cursor.ID.Epoch == 0 || !posBefore(replay.ToEpoch, replay.To, cursor.ID.Epoch, cursor.ID.Round) {
+		return nil
+	}
+	replay.ToEpoch, replay.To = cursor.ID.Epoch, cursor.ID.Round
+	if replay.Pending != nil {
+		main := SuffixSegment{BelowEpoch: replay.BelowEpoch, Below: replay.Below, ToEpoch: replay.ToEpoch, To: replay.To}
+		if joined, ok := joinSegments(main, *replay.Pending); ok {
+			replay.ToEpoch, replay.To, replay.Pending = joined.ToEpoch, joined.To, nil
+		}
+	}
+	return nil
+}
+
+// persistObservedReplayTx preserves the observer's proven progress in the same transaction
+// as a new gap. Physical replay position and jump count remain independent of it.
+func persistObservedReplayTx(meta metadataBucket) error {
+	if meta == nil || meta.Get(checkpointEntryKey) == nil {
+		return nil
+	}
+	replay, err := readSuffixReplay(meta)
+	if err != nil || replay == nil {
+		return err
+	}
+	raw, err := basetypes.Cbor.Marshal(replay)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(raw, meta.Get(keySuffixReplay)) {
+		return nil
+	}
+	return meta.Put(keySuffixReplay, raw)
 }
 
 // DiscardSuffixRun drops one run of the record: the pending run, or the main one (the pending run, when there is one, takes its place). The

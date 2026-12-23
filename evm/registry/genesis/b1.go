@@ -61,7 +61,7 @@ func GenerateB1(config *types.PartitionDescriptionRecord, p b1state.Profile, h *
 	if len(entries) != 1 {
 		return nil, ErrContextMismatch
 	}
-	code, err := b1registry.Runtime()
+	code, err := b1registry.RuntimeFor(p.RuntimeHash)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,7 @@ func B1Origin(full *types.PartitionDescriptionRecord, p b1state.Profile, h *q3fo
 	if err != nil {
 		return GenesisOrigin{}, err
 	}
-	code, err := b1registry.Runtime()
+	code, err := b1registry.RuntimeFor(p.RuntimeHash)
 	if err != nil {
 		return GenesisOrigin{}, err
 	}
@@ -161,7 +161,7 @@ func B1Artifact(p b1state.Profile, h *q3format.History) (Artifact, Pins, error) 
 	if len(entries) != 1 {
 		return Artifact{}, Pins{}, ErrContextMismatch
 	}
-	code, err := b1registry.Runtime()
+	code, err := b1registry.RuntimeFor(p.RuntimeHash)
 	if err != nil {
 		return Artifact{}, Pins{}, err
 	}

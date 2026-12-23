@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -38,6 +39,31 @@ type liveNet struct {
 	mu     sync.Mutex
 	boxes  map[peer.ID]chan any
 	filter func(from, to peer.ID, msg any) bool
+	served map[peer.ID]*consensus.ConsensusManager
+}
+
+// serve lets the other roots fetch from a running root; nil ends it.
+func (n *liveNet) serve(id peer.ID, cm *consensus.ConsensusManager) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.served == nil {
+		n.served = map[peer.ID]*consensus.ConsensusManager{}
+	}
+	if delete(n.served, id); cm != nil {
+		n.served[id] = cm
+	}
+}
+
+// running returns the serving roots among ids, or all of them, without self.
+func (n *liveNet) running(self peer.ID, ids ...peer.ID) (cms []*consensus.ConsensusManager) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for id, cm := range n.served {
+		if id != self && (len(ids) == 0 || slices.Contains(ids, id)) {
+			cms = append(cms, cm)
+		}
+	}
+	return cms
 }
 
 type liveConn struct {

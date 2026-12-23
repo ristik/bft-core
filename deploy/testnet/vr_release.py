@@ -26,6 +26,8 @@ NETWORK_FILES = (
     'full-shard-conf.json', 'b1-profile.json', 'trust-base.json', 'utb-genesis.cbor',
     'utb-genesis.id', 'ureth-flags.txt', 'fee-collector.txt', 'aggregator-conf.json',
 )
+# Additional public inputs to vr_genesis.verify_compose_pos, plus the release evidence.
+GOVERNED_FILES = ('vr-input.json', 'vr-hook-measurement-fresh.json', 'funded-accounts.json', 'governed-genesis.json')
 VALIDATOR_TOOLS = Path(__file__).resolve().with_name('validator-container')
 
 
@@ -79,6 +81,8 @@ def stage_network_files(source, stage, manifest):
         )
     # Older generations have neither a pinned participant helper nor a pinned retired-key list.
     optional = tuple(name for name in ('vr-participant.py', root_keys.FILE) if config_digests.get(name))
+    if utb_protocol.generation_rule(utb) == utb_protocol.GOVERNED_GENESIS:
+        optional += GOVERNED_FILES
     # Archived deployments also need their checked manifest at restoration.
     optional += (utb_protocol.MANIFEST,)
     for name in NETWORK_FILES + optional:
@@ -130,7 +134,7 @@ def build_validator_bundle(stage, manifest, release_url, foundry):
 
 
 def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed=None,
-                   validator_bundle_url=None, validator_foundry_archive=None):
+                   validator_bundle_url=None, validator_foundry_archive=None, *, public=False):
     with release_file(generation, 'manifest.json') as file:
         manifest_bytes = file.read()
     manifest = json.loads(manifest_bytes)
@@ -143,7 +147,8 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
     transport = handoff_ops.DockerTransport(generation)
     def cmd(*args):
         """This generation's Compose as a ready-to-run call: `(argv, env)` from compose_guard (the project pinned, the environment cleared)."""
-        return compose_guard.command(generation, *args, extra_files=handoff_ops.overrides(generation))
+        return compose_guard.command(generation, *args, extra_files=handoff_ops.overrides(generation),
+                                     public=public, require_root=public)
 
     def checked_dc(*args):
         argv_, child_env = cmd(*args)
@@ -163,7 +168,7 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
             utb_protocol.check_manifest(ubft, stage)
         root_peers, shard_peers = [], []
         for i in range(1, manifest['validators'] + 1):
-            holder = transport.holder(i)
+            holder = transport.holder(i, public=public)
             services = compose['services']
             if services[f'pod{i}'].get('ports'):
                 ports = json.loads(checked('docker', 'inspect', '--format={{json .NetworkSettings.Ports}}', holder))
@@ -226,8 +231,9 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument('generation', type=Path)
+    p.add_argument('--public', action='store_true', help='export a public project under the generations root')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--ubft', type=Path, required=True)
     p.add_argument('--ureth', type=Path, required=True)
@@ -239,7 +245,7 @@ def main():
     if bool(a.validator_bundle_url) != bool(a.validator_foundry_archive):
         p.error('supply both --validator-bundle-url and --validator-foundry-archive')
     export_release(a.generation.resolve(), a.out.absolute(), a.ubft.resolve(), a.ureth.resolve(), a.wallet_dir, a.bootstrap_seed,
-                   a.validator_bundle_url, a.validator_foundry_archive)
+                   a.validator_bundle_url, a.validator_foundry_archive, public=a.public)
 
 
 if __name__ == '__main__':

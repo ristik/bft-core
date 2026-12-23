@@ -163,18 +163,25 @@ def validate_vr(generation, ubft, manifest):
         assert output.read_bytes() == (net / 'vr-deployment.json').read_bytes(), 'the root deployment differs from verified genesis'
     plan = json.loads((net / 'vr-input.json').read_text())
     limits = tuple(manifest['pos']['committee_limits'])
-    assert limits == vr_genesis.COMPOSE_POS_LIMITS or (
-        limits == vr_genesis.WEIGHTED_REHEARSAL_LIMITS and not generation.name.startswith('tn-public')
-    )
+    if plan.get('qualityProfile'):
+        assert 4 <= manifest['validators'] <= 16
+        assert limits == (4, manifest['validators'], 16)
+        assert tuple(plan['pos']['emergency' + k] for k in ('Rounds', 'Seconds')) == tuple(
+            plan['pos']['cadence' + k] for k in ('Rounds', 'Seconds'))
+    else:
+        assert manifest['validators'] == 4
+        assert limits == vr_genesis.COMPOSE_POS_LIMITS or (
+            limits == vr_genesis.WEIGHTED_REHEARSAL_LIMITS and not generation.name.startswith('tn-public')
+        )
     assert tuple(plan['limits'][k] for k in ('nMin', 'nTarget', 'nMax')) == limits
-    assert len(plan['identities']) == manifest['validators'] == 4
+    assert len(plan['identities']) == manifest['validators']
     assert plan['pos']['assignmentId'] == manifest['pos']['genesis_assignment']
     conf = json.loads((net / 'full-shard-conf.json').read_text())
     evm = manifest['evm_block']
     assert conf['t2timeout'] == evm['t2_ms'] * 1_000_000
     assert (generation / 'vr-owner-keys/keys.json').stat().st_mode & 0o077 == 0
     compose = json.loads((generation / 'compose.yaml').read_text())
-    for i in range(1, 5):
+    for i in range(1, manifest['validators'] + 1):
         services = compose['services']
         root, shard, authority = (services[f'{role}{i}'] for role in ('root', 'shard', 'authority'))
         assert root['network_mode'] == shard['network_mode'] == f'service:pod{i}'

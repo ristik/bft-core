@@ -291,7 +291,12 @@ func (x *BlockStore) dutiesAt(root *ExecutedBlock, custody *CustodyFacts, vr *VR
 		// an open intent's source.
 		vr = &VRObservation{}
 	}
-	if gap := x.CheckpointReplayGap(); gap != nil && vr.Gap == nil {
+	// a gap record that cannot be read is not the absence of one
+	gap, err := x.ReadCheckpointReplayGap()
+	if err != nil {
+		return report, fmt.Errorf("reading the checkpoint replay position: %w", err)
+	}
+	if gap != nil && vr.Gap == nil {
 		vr.Gap = gap
 	}
 	if vr.Gap != nil && vr.Backfill == nil {
@@ -497,8 +502,14 @@ func (x *BlockStore) recordsDuty(pos []byte) (DutyStatus, error) {
 // staged backlog), the duty is missing or backfilling, never reconstructed.
 func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	status := DutyStatus{Kind: DutyVR}
+	if obs == nil {
+		obs = &VRObservation{}
+	}
 	if len(raw) == 0 {
 		status.State, status.Detail = DutyReconstructed, "the generation projects no validator-registry source"
+		// The gap is a fact of the store, not of the registry, and this duty is the only one that reports it: the rounds this root passed over
+		// can carry votes of another holder of its key, and nothing has judged them while the gap is open.
+		replayGapOpen(&status, obs)
 		return status
 	}
 	vr, err := rootregistry.DecodeRootState(raw)
@@ -506,9 +517,6 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 		status.State = DutyMissing
 		status.Detail = fmt.Sprintf("the committed VR state does not decode: %v", err)
 		return status
-	}
-	if obs == nil {
-		obs = &VRObservation{}
 	}
 	work := map[string]uint64{
 		"schedule":       uint64(len(vr.Schedule)),
@@ -562,22 +570,7 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 	}
 	// Incomplete history: the observer cannot be said to have seen every certified observation the parity needs. A gap is reported by range
 	// (it is work a replay can still fill), a staged backlog by the rounds it holds.
-	if obs.Gap != nil && (obs.Backfill == nil || !obs.Backfill.Complete()) {
-		status.State = DutyBackfilling
-		toEpoch, to := obs.Gap.top()
-		fromEpoch, from := obs.Gap.BelowEpoch, obs.Gap.Below+1
-		if fromEpoch == 0 {
-			fromEpoch = toEpoch
-		}
-		if b := obs.Backfill; b != nil && b.Consumed > 0 && !posBefore(b.ConsumedEpoch, b.Consumed, fromEpoch, from) {
-			fromEpoch, from = b.ConsumedEpoch, b.Consumed+1
-		}
-		status.Missing = &DutyRange{FromEpoch: fromEpoch, From: from, ToEpoch: toEpoch, To: to}
-		status.Detail += fmt.Sprintf("; the rounds after %s through %s were reached over unexecuted blocks", positionText(obs.Gap.BelowEpoch, obs.Gap.Below),
-			positionText(toEpoch, to))
-		if b := obs.Backfill; b != nil && b.Replayed > 0 {
-			status.Detail += fmt.Sprintf(", and the certified replay covers them through %s", positionText(b.ReplayedEpoch, b.Replayed))
-		}
+	if replayGapOpen(&status, obs) {
 		return status
 	}
 	if obs.ProofGap != nil {
@@ -612,6 +605,29 @@ func VRDuty(raw []byte, obs *VRObservation) DutyStatus {
 		status.Detail += fmt.Sprintf("; epoch %d's frozen tail [%d,%d] after its sealed snapshot is not replayed", f.FromEpoch, f.FromRound, f.ToRound)
 	}
 	return status
+}
+
+// replayGapOpen reports whether a replay gap is not reconstructed and consumed yet, and names it as the duty's outstanding work, by range.
+func replayGapOpen(status *DutyStatus, obs *VRObservation) bool {
+	if obs.Gap == nil || obs.Backfill.Complete() {
+		return false
+	}
+	status.State = DutyBackfilling
+	toEpoch, to := obs.Gap.top()
+	fromEpoch, from := obs.Gap.BelowEpoch, obs.Gap.Below+1
+	if fromEpoch == 0 {
+		fromEpoch = toEpoch
+	}
+	if b := obs.Backfill; b != nil && b.Consumed > 0 && !posBefore(b.ConsumedEpoch, b.Consumed, fromEpoch, from) {
+		fromEpoch, from = b.ConsumedEpoch, b.Consumed+1
+	}
+	status.Missing = &DutyRange{FromEpoch: fromEpoch, From: from, ToEpoch: toEpoch, To: to}
+	status.Detail += fmt.Sprintf("; the rounds after %s through %s were reached over unexecuted blocks", positionText(obs.Gap.BelowEpoch, obs.Gap.Below),
+		positionText(toEpoch, to))
+	if b := obs.Backfill; b != nil && b.Replayed > 0 {
+		status.Detail += fmt.Sprintf(", and the certified replay covers them through %s", positionText(b.ReplayedEpoch, b.Replayed))
+	}
+	return true
 }
 
 // replayStatusOf reports the store's observer backlog, empty when the store keeps no queue.

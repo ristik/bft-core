@@ -38,6 +38,16 @@ func ContinuityPolicy(installed *types.PartitionDescriptionRecord) (continuity.P
 	if profile != 0 {
 		return continuity.Policy{}, nil
 	} // governed limits come solely from the certified quality result
+	return RegistryContinuityParams(installed)
+}
+
+// RegistryContinuityParams reads the immutable constructor fields, including
+// a nonzero distance denominator. Only ContinuityPolicy selects admission.
+func RegistryContinuityParams(installed *types.PartitionDescriptionRecord) (continuity.Policy, error) {
+	p := DevPolicy
+	if installed == nil {
+		return p, ErrLifecycle
+	}
 	if v, ok := installed.PartitionParams[ParamContinuityMaxM]; ok {
 		m, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {

@@ -3,9 +3,13 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/spf13/cobra"
+	"io"
 	"math/big"
+	"slices"
 
+	"github.com/spf13/cobra"
+
+	"github.com/unicitynetwork/bft-core/core/continuity"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -64,6 +68,7 @@ func newQualityGenesisVotesCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		reportGenesisRemovals(cmd.ErrOrStderr(), amounts, unit, votes)
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 			Raw   []uint64 `json:"raw"`
 			Votes []uint64 `json:"votes"`
@@ -72,4 +77,57 @@ func newQualityGenesisVotesCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&principals, "principals", nil, "one positive decimal principal per seat")
 	cmd.Flags().StringVar(&bondUnit, "bond-unit", "", "decimal base units per bond unit")
 	return cmd
+}
+
+// reportGenesisRemovals checks the package's 4..16 range. Assume one silent
+// validator, fully healthy survivors, no applicant and unchanged bindings.
+// Input order is validator directory order, before root IDs are sorted.
+// A negative trial is diagnostic only and never invalidates genesis.
+func reportGenesisRemovals(out io.Writer, amounts []*big.Int, unit *big.Int, votes []uint64) {
+	old := make([]continuity.Member, len(votes))
+	var total uint64
+	for i, weight := range votes {
+		// Only equality of retained bindings matters for this trial.
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = weight
+		total += weight
+	}
+	fault, smallest := (total-1)/3, slices.Min(votes)
+	for i, weight := range votes {
+		mode, label := continuity.Routine, "Routine"
+		if fault-weight < smallest {
+			mode, label = continuity.EmergencyRepair, "EmergencyRepair"
+		}
+		err := singleRemovalTrial(old, amounts, unit, i, mode)
+		if err != nil {
+			fmt.Fprintf(out, "warning: validator%d (weight %d, %s) cannot be removed alone without an applicant: %v\n", i+1, weight, label, err)
+		} else {
+			fmt.Fprintf(out, "validator%d (weight %d, %s) can be removed alone without an applicant\n", i+1, weight, label)
+		}
+	}
+}
+
+func singleRemovalTrial(old []continuity.Member, amounts []*big.Int, unit *big.Int, i int, mode continuity.Mode) error {
+	if len(old) == continuity.MinGovernedSeats {
+		return fmt.Errorf("minimum of %d validators", continuity.MinGovernedSeats)
+	}
+	// Reconvert full principal, since removing a member can change both caps.
+	_, votes, err := assignment.QualityGenesisVotes(slices.Delete(slices.Clone(amounts), i, i+1), unit)
+	if err != nil {
+		return err
+	}
+	next := slices.Delete(slices.Clone(old), i, i+1)
+	for j, weight := range votes {
+		next[j].Weight = weight
+	}
+	bit := uint16(1) << i
+	reasons := make([]continuity.Departure, len(old))
+	reasons[i] = continuity.PoorService
+	return continuity.CheckGoverned(old, next, continuity.Decision{
+		Authority: continuity.ServicePoS, Mode: mode, Reasons: reasons,
+		Classes: continuity.Classes{
+			Healthy: uint16(1<<len(old)-1) &^ bit,
+			Poor:    bit, PoorVotes: bit, Silent: bit,
+		},
+	})
 }

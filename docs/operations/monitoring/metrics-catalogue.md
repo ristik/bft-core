@@ -24,6 +24,9 @@ Labels `instance`, `job` and `validator` come from Prometheus' scrape configurat
 | `unicity_root_committed_round` | gauge | | round of the latest committed root block |
 | `unicity_root_round_lag` | gauge | | round in progress minus committed round; about 3 when healthy, grows while rounds time out or the node is behind |
 | `unicity_root_member` | gauge | | 1 while this root is in the epoch's committee, 0 for a follower |
+| `unicity_root_committee_seat` | gauge | | one-based position in the installed root committee, 0 for a follower |
+| `unicity_root_vote_weight` | gauge | | this root's installed votes, 0 for a follower |
+| `unicity_root_quorum_threshold` | gauge | | votes required for quorum in the installed epoch |
 | `unicity_root_committee_size` | gauge | | root nodes in the epoch's committee |
 | `unicity_root_proposals_total` | counter | | proposals this root signed and sent as leader |
 | `unicity_root_votes_missed_total` | counter | `reason` = `no_vote`, `timeout_only` | rounds a committee member ended without voting: `no_vote` signed nothing, `timeout_only` signed only a timeout vote |

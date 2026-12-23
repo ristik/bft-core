@@ -20,6 +20,70 @@ import vr_dev_keys  # noqa: E402
 import vr_genesis  # noqa: E402
 
 
+class GovernedInputs(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("QUALITY_LAYOUT_CONTRACTS"), "needs the pinned Foundry checkout")
+    def test_quality_storage_matches_compiler(self):
+        import quality_layout
+
+        contracts = Path(os.environ["QUALITY_LAYOUT_CONTRACTS"])
+        quality_layout.check(contracts)
+        # Even a new zero field that leaves all populated slots unchanged
+        # must force review of the complete compiler layout.
+        entries = list(quality_layout.generate(contracts))
+        name, fields = entries[-1]
+        entries[-1] = (name, fields + "Quality.State.future 56:0 uint64 8\n")
+        with patch.object(quality_layout, "generate", return_value=entries):
+            with self.assertRaisesRegex(ValueError, "quality-layout.txt"):
+                quality_layout.check(contracts)
+
+    def test_repin_checks_and_hashes_both_pending_issuer_scopes(self):
+        import hashlib
+        import repin_governed as repin
+
+        old = json.loads((HERE/'pins.json').read_bytes())['ureth']
+        new = 'a' * 40
+        data = {'commits': {'ureth': new}, 'sha256': {}}
+        changes = {}
+        for name in repin.CALIBRATIONS:
+            with self.assertRaisesRegex(ValueError, 'stale issuer'):
+                repin.check_calibrations(data, changes)
+            path = HERE/name
+            changes[path] = path.read_text().replace(old, new)
+        repin.check_calibrations(data, changes)
+        self.assertEqual(data['sha256'], {str(path.relative_to(REPO)): hashlib.sha256(text.encode()).hexdigest()
+                                          for path, text in changes.items()})
+
+    def test_evidence_rehashes_package_inputs(self):
+        import governed_artifacts as evidence
+        import repin_governed as repin
+
+        inputs = json.loads((HERE/'governed-inputs.json').read_bytes())
+        pins = json.loads((HERE/'pins.json').read_bytes())
+        self.assertEqual(inputs, evidence.checked_inputs(pins))
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp)/'deploy/testnet'
+            for path in [*repin.package_inputs(), HERE/'governed-inputs.json']:
+                copy = package/path.relative_to(HERE)
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(path.read_bytes())
+            with patch.object(repin, 'HERE', package), patch.object(repin, 'REPO', Path(tmp)), \
+                    patch.object(evidence, 'HERE', package):
+                measurement = package/'measurements/vr-hook-pos16-standing-independent.json'
+                original = measurement.read_bytes()
+                measurement.write_bytes(original + b'\n')
+                with self.assertRaisesRegex(ValueError, 'stale'):
+                    evidence.checked_inputs(pins)
+                measurement.write_bytes(original)
+                extra = measurement.with_name('extra.json')
+                extra.write_bytes(original)
+                with self.assertRaisesRegex(ValueError, 'stale'):
+                    evidence.checked_inputs(pins)
+                extra.unlink()
+                measurement.unlink()
+                with self.assertRaisesRegex(ValueError, 'stale'):
+                    evidence.checked_inputs(pins)
+
+
 class ElectionClocks(unittest.TestCase):
     def test_testnet_and_weekly_pair(self):
         import generate
@@ -53,6 +117,34 @@ class CertifiedBlockInterval(unittest.TestCase):
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', None), [flag, '1000ms'])
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 1500), [flag, '1500ms'])
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 0), [])
+
+    def test_governed_profile_pacing_and_independent_registry_clocks(self):
+        import generate
+
+        parser = generate.build_parser(require_all=False)
+        flag = '--min-certified-block-interval'
+        help_text = f'{flag} certified-block-interval-flag {vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL}'
+        certification_ms = 1100  # measured in the five-validator private run
+        with patch.object(vr_genesis, 'run', return_value=help_text):
+            for profile, target, t2, clocks in [(1, 1000, 5000, (600, 1200)), (2, 8000, 18000, (302400, 604800))]:
+                with self.subTest(profile=profile):
+                    args = ['--vr-pos', '--governed-genesis', '--quality-profile', str(profile)]
+                    a = parser.parse_args(args)
+                    generate.apply_timing_defaults(a)
+                    self.assertEqual(a.block_interval_ms, target)
+                    flags, timeout = generate.certified_pacing(
+                        'ubft', a.block_interval_ms, a.min_certified_block_interval_ms, utb_rule=a.utb_rule)
+                    self.assertEqual((flags, timeout), ([flag, f'{target}ms'], t2))
+                    minimum = int(flags[1].removesuffix('ms'))
+                    self.assertLess(minimum + certification_ms, 10000)
+                    self.assertEqual((a.pos_cadence_rounds, a.pos_cadence_seconds), clocks)
+                    fast = parser.parse_args(args + ['--block-interval-ms', '0'])
+                    generate.apply_timing_defaults(fast)
+                    self.assertEqual(fast.block_interval_ms, 0)
+                    self.assertEqual((fast.pos_cadence_rounds, fast.pos_cadence_seconds), clocks)
+        legacy = parser.parse_args([])
+        generate.apply_timing_defaults(legacy)
+        self.assertEqual(legacy.block_interval_ms, 10000)
 
     def test_package_defaults_the_certified_minimum_by_protocol(self):
         import generate
@@ -172,6 +264,40 @@ class VRLaneGuard(unittest.TestCase):
         done = self.lane()
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn('vr:', done.stderr)
+
+
+class PublicExecutionFixture(unittest.TestCase):
+    def test_only_checked_public_files_and_no_partial_export(self):
+        import governed_artifacts as ga
+
+        with tempfile.TemporaryDirectory() as work:
+            out = Path(work) / 'tn-private'
+            net = out / 'network'
+            net.mkdir(parents=True)
+            for name in ga.EXECUTION_FILES:
+                (net / name).write_bytes(b'--unicity.chain-id=23' if name.endswith('.txt') else b'{}')
+            (net / 'jwt.hex').write_bytes(b'ignored')
+            checksums = {name: ga.digest((net / name).read_bytes()) for name in ga.EXECUTION_FILES}
+            dest = out.with_name(out.name + '-execution')
+            check = net / ga.FILE
+            check.write_text('{"privateKey":"unexpected"}')
+            with self.assertRaisesRegex(ValueError, 'changed public'):
+                ga.export_execution(out, checksums)
+            with self.assertRaisesRegex(ValueError, 'sensitive'):
+                ga.export_execution(out, dict(checksums, **{ga.FILE: ga.digest(check.read_bytes())}))
+            check.unlink()
+            check.symlink_to(net / 'genesis.json')
+            with self.assertRaisesRegex(ValueError, 'regular'):
+                ga.export_execution(out, checksums)
+            self.assertFalse(dest.exists())
+            check.unlink()
+            check.write_text('{}')
+            self.assertEqual(ga.export_execution(out, checksums), dest)
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), sorted(ga.EXECUTION_FILES))
+            self.assertEqual(len(list(dest.iterdir())), 7)
+            self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o700)
+            with self.assertRaises(FileExistsError):
+                ga.export_execution(out, checksums)
 
 
 if __name__ == '__main__':

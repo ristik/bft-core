@@ -64,8 +64,8 @@ func shardReplayedPaths(authoritySocket string) (main string, popOnly []string) 
 	return filepath.Join(dir, shardReplayedFile), popOnly
 }
 
-// noteShardReplayed makes the note durable, beside the possession-proof endpoint.
-func noteShardReplayed(authoritySocket string, note shardReplayed) error {
+// noteShardReplayed makes the note durable, beside the possession-proof endpoint, unless ctx has ended.
+func noteShardReplayed(ctx context.Context, authoritySocket string, note shardReplayed) error {
 	path, pops := shardReplayedPaths(authoritySocket)
 	for _, popOnly := range pops {
 		if fi, err := os.Stat(filepath.Dir(popOnly)); err == nil && fi.IsDir() {
@@ -86,6 +86,9 @@ func noteShardReplayed(authoritySocket string, note shardReplayed) error {
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err // the last moment before the note counts
+	}
 	if err := os.Rename(f.Name(), path); err != nil {
 		return err
 	}
@@ -93,7 +96,8 @@ func noteShardReplayed(authoritySocket string, note shardReplayed) error {
 }
 
 // publishShardReplayed writes a full node's note once its start has succeeded: ready says that the journal and the execution client agree and
-// nothing certified is waiting, and complete that the journal holds no unfinished restore. It returns then, or when ctx ends. A node that cannot
+// nothing certified is waiting, and complete that the journal holds no unfinished restore. It returns then, or when ctx ends: once
+// the node was told to stop it writes no note, also when that coincides with the start succeeding. A node that cannot
 // write the note goes on: only its own answer speaks for it, and the log says so.
 func publishShardReplayed(ctx context.Context, authoritySocket string, note shardReplayed, ready func() bool, complete func() error, every time.Duration, log *slog.Logger) {
 	if authoritySocket == "" {
@@ -108,11 +112,14 @@ func publishShardReplayed(ctx context.Context, authoritySocket string, note shar
 		case <-ticker.C:
 		}
 	}
+	if ctx.Err() != nil {
+		return // both were due, and select may have taken the tick
+	}
 	if err := complete(); err != nil {
 		log.Error("the execution journal is not complete, so the root node is not told that this shard node can vote", "error", err)
 		return
 	}
-	if err := noteShardReplayed(authoritySocket, note); err != nil {
+	if err := noteShardReplayed(ctx, authoritySocket, note); err != nil && ctx.Err() == nil {
 		log.Warn("the root node cannot be told that this shard node can vote: while this process does not answer, the root gives no handoff proof and no readiness", "error", err)
 	}
 }
