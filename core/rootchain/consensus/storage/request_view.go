@@ -187,15 +187,15 @@ func NewRequestAnchor(pdr *types.PartitionDescriptionRecord, hashAlg crypto.Hash
 	return newRequestActivation(pdr, hashAlg, quorumweight.PolicyUnit, nil, rootEpoch, rootBody, 0, nil, version)
 }
 
-// shardParent is the owned copy of the verified parent shard state a view is resolved against.
+// shardParent is the owned copy of the verified parent shard state a view is resolved against. Its reference is the one the target block
+// derives (rctypes.ShardReference.Next), never a certificate this root holds.
 type shardParent struct {
-	tr       certification.TechnicalRecord // the executing state's technical record
-	lastTR   certification.TechnicalRecord // the last certified technical record
-	uc       *types.UnicityCertificate     // the last certified UC
-	ucDigest []byte
-	rootHash []byte // last certified state hash
-	confHash []byte
-	pending  *types.InputRecord // change already in the pipeline for the shard
+	tr        certification.TechnicalRecord // the technical record the next request builds on
+	ir        *types.InputRecord            // the record it extends
+	ref       rctypes.ShardReference
+	refDigest []byte // the record and its reference
+	rootHash  []byte // last certified state hash
+	confHash  []byte
 }
 
 // RequestSnapshot is the opaque handle the resolver reads: the verified anchor and committed activation chain of one shard
@@ -216,30 +216,29 @@ type RequestSnapshot struct {
 // activation rounds, rising root epochs), that the parent state belongs to that chain and that its installed configuration
 // hash is the chain's for its epoch. Missing or unlinked history is ErrAssignmentHistory; a hash that differs is a request
 // context mismatch. Everything is copied on entry.
-func NewRequestSnapshot(network uint64, hashAlg crypto.Hash, parent *ShardInfo, parentID []byte, pending *types.InputRecord, chain ...*RequestActivation) (*RequestSnapshot, error) {
-	if parent == nil || parent.LastCR == nil || len(chain) == 0 || len(parentID) == 0 {
+func NewRequestSnapshot(network uint64, hashAlg crypto.Hash, parent *ShardInfo, parentID []byte, chain ...*RequestActivation) (*RequestSnapshot, error) {
+	if parent == nil || parent.IR == nil || len(chain) == 0 || len(parentID) == 0 {
 		return nil, fmt.Errorf("%w: no verified parent state or activation history", ErrAssignmentHistory)
 	}
 	c, err := NewRequestChain(network, chain...)
 	if err != nil {
 		return nil, err
 	}
-	return NewRequestSnapshotOf(c, hashAlg, parent, parentID, pending)
+	return NewRequestSnapshotOf(c, hashAlg, parent, parentID)
 }
 
 // NewRequestSnapshotOf is NewRequestSnapshot over an already validated chain: only the parent's binding to the chain is checked, so its
-// cost does not depend on the length of the history.
-func NewRequestSnapshotOf(c *RequestChain, hashAlg crypto.Hash, parent *ShardInfo, parentID []byte, pending *types.InputRecord) (*RequestSnapshot, error) {
-	if parent == nil || parent.LastCR == nil || c == nil || c.Len() == 0 || len(parentID) == 0 {
+// cost does not depend on the length of the history. parent carries the reference as the target block derives it. A shard that is not
+// pending and has never been certified has nothing a request could build on.
+func NewRequestSnapshotOf(c *RequestChain, hashAlg crypto.Hash, parent *ShardInfo, parentID []byte) (*RequestSnapshot, error) {
+	if parent == nil || parent.IR == nil || c == nil || c.Len() == 0 || len(parentID) == 0 {
 		return nil, fmt.Errorf("%w: no verified parent state or activation history", ErrAssignmentHistory)
 	}
 	if c.partition != parent.PartitionID || !c.shard.Equal(parent.ShardID) {
 		return nil, fmt.Errorf("%w: activation 0 is not of shard %s-%s", ErrAssignmentHistory, parent.PartitionID, parent.ShardID)
 	}
-	network := c.network
-	// the network is authenticated by the history and the previous UC, never asserted beside them
-	if seal := parent.LastCR.UC.UnicitySeal; seal == nil || uint64(seal.NetworkID) != network {
-		return nil, fmt.Errorf("%w: snapshot network %d, previous UC is of another network or unsealed", quorumweight.ErrRequestContext, network)
+	if !parent.Reference.Inherited && !parent.Reference.Known() {
+		return nil, fmt.Errorf("%w: shard %s-%s has no certified record", ErrAssignmentHistory, parent.PartitionID, parent.ShardID)
 	}
 	idx := c.ofShardEpoch(parent.TR.Epoch)
 	if idx < 0 {
@@ -248,19 +247,13 @@ func NewRequestSnapshotOf(c *RequestChain, hashAlg crypto.Hash, parent *ShardInf
 	if !bytes.Equal(c.acts[idx].confHash, parent.ShardConfHash) {
 		return nil, fmt.Errorf("%w: parent state is under configuration %x, history has %x", quorumweight.ErrRequestContext, parent.ShardConfHash, c.acts[idx].confHash)
 	}
-	ucDigest, err := parent.LastCR.UC.Hash(hashAlg)
+	refDigest, err := referenceDigest(parent)
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	uc, err := cloneCBOR(&parent.LastCR.UC)
+	ir, err := cloneCBOR(parent.IR)
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
-	}
-	var pend *types.InputRecord
-	if pending != nil {
-		if pend, err = cloneCBOR(pending); err != nil {
-			return nil, errors.Join(ErrAssignmentHistory, err)
-		}
 	}
 	frozen := *parent
 	frozen.Fees, frozen.Stat = maps.Clone(parent.Fees), parent.Stat
@@ -268,10 +261,20 @@ func NewRequestSnapshotOf(c *RequestChain, hashAlg crypto.Hash, parent *ShardInf
 	frozen.RootHash, frozen.IR, frozen.LastCR = bytes.Clone(parent.RootHash), nil, nil
 	frozen.TR, frozen.ShardConfHash = cloneTR(parent.TR), bytes.Clone(parent.ShardConfHash)
 	frozen.PartitionParams = maps.Clone(parent.PartitionParams)
-	s := &RequestSnapshot{frozen: &frozen, network: network, partition: parent.PartitionID, shard: parent.ShardID, parentID: bytes.Clone(parentID), hashAlg: hashAlg,
-		chain: c.acts, base: c.base, parent: shardParent{tr: cloneTR(parent.TR), lastTR: cloneTR(parent.LastCR.Technical), uc: uc, ucDigest: ucDigest,
-			rootHash: bytes.Clone(parent.RootHash), confHash: bytes.Clone(parent.ShardConfHash), pending: pend}}
+	s := &RequestSnapshot{frozen: &frozen, network: c.network, partition: parent.PartitionID, shard: parent.ShardID, parentID: bytes.Clone(parentID), hashAlg: hashAlg,
+		chain: c.acts, base: c.base, parent: shardParent{tr: cloneTR(parent.TR), ir: ir, ref: parent.Reference, refDigest: refDigest,
+			rootHash: bytes.Clone(parent.RootHash), confHash: bytes.Clone(parent.ShardConfHash)}}
 	return s, nil
+}
+
+// referenceDigest identifies the record a request builds on together with the reference it is judged against.
+func referenceDigest(parent *ShardInfo) ([]byte, error) {
+	raw, err := types.Cbor.Marshal([]any{"UNICITY_Q2_REQUEST_REFERENCE", parent.IR, parent.TR, parent.Reference})
+	if err != nil {
+		return nil, fmt.Errorf("encoding the shard's record and reference: %w", err)
+	}
+	digest := sha256.Sum256(raw)
+	return digest[:], nil
 }
 
 // samePDR reports whether two configurations have the same canonical encoding.
@@ -299,16 +302,16 @@ func cloneCBOR[T any](v *T) (*T, error) {
 // RequestQuery is what a caller asks for. Every field is compared with what the snapshot resolves; none of them selects the
 // authority, policy, version or anchor.
 type RequestQuery struct {
-	Network      uint64
-	Partition    types.PartitionID
-	Shard        types.ShardID
-	RootEpoch    uint64 // the root epoch whose assignment authorises the shard round
-	RootRound    uint64 // the target root round
-	RootBodyID   []byte
-	Version      uint64
-	ParentID     []byte // the verified parent block the view is resolved against
-	PrevUCDigest []byte // digest of the shard's previous certified UC
-	Purpose      RequestPurpose
+	Network    uint64
+	Partition  types.PartitionID
+	Shard      types.ShardID
+	RootEpoch  uint64 // the root epoch whose assignment authorises the shard round
+	RootRound  uint64 // the target root round
+	RootBodyID []byte
+	Version    uint64
+	ParentID   []byte // the verified parent block the view is resolved against
+	RefDigest  []byte // digest of the shard's record and its reference in the target block
+	Purpose    RequestPurpose
 }
 
 // RequestRoundView is the immutable result of the resolver. Its getters return copies.
@@ -317,9 +320,9 @@ type RequestRoundView struct {
 	pdr        *types.PartitionDescriptionRecord
 	expectedTR certification.TechnicalRecord
 	prevHash   []byte
-	prevUC     *types.UnicityCertificate
-	ucDigest   []byte
-	pending    *types.InputRecord
+	prevIR     *types.InputRecord
+	ref        rctypes.ShardReference
+	refDigest  []byte
 	target     RequestQuery
 	version    uint64
 	start      uint64
@@ -360,8 +363,8 @@ func assignmentKey(a *RequestActivation, hashAlg crypto.Hash) []byte {
 }
 
 // AssignmentKey and ViewKey are the cache identities of the assignment and of the whole view. The ViewKey additionally binds
-// the target root epoch/round/body, the parent identity, the expected technical record, the previous UC and state hash, the
-// activation, the purpose and the pending-change snapshot.
+// the target root epoch/round/body, the parent identity, the expected technical record, the previous record with its reference (pending or not) and state
+// hash, the activation and the purpose.
 func (v *RequestRoundView) AssignmentKey() []byte { return bytes.Clone(v.assignKey) }
 func (v *RequestRoundView) ViewKey() []byte       { return bytes.Clone(v.viewKey) }
 
@@ -376,7 +379,7 @@ func (v *RequestRoundView) Identity() string { return hex.EncodeToString(v.assig
 
 // RoundTag is the shard round and anchor the requests of the view build on.
 func (v *RequestRoundView) RoundTag() string {
-	return roundTag(v.expectedTR.Round, v.expectedTR.Epoch, v.prevHash, v.prevUC.UnicitySeal.Timestamp)
+	return roundTag(v.expectedTR.Round, v.expectedTR.Epoch, v.prevHash, v.ref.Time)
 }
 
 // roundTag is the canonical tag of the shard round and anchor (expected round, epoch, previous state hash and timestamp).
@@ -407,16 +410,10 @@ func (v *RequestRoundView) bindViewKey(hashAlg crypto.Hash) {
 	lp(h, []byte(v.expectedTR.Leader))
 	lp(h, v.expectedTR.StatHash)
 	lp(h, v.expectedTR.FeeHash)
-	lp(h, v.ucDigest)
+	lp(h, v.refDigest) // the pending state is part of it
 	lp(h, v.prevHash)
 	lpu(h, v.start)
 	lp(h, v.trDigest)
-	if v.pending != nil {
-		raw, _ := v.pending.Bytes()
-		lp(h, raw)
-	} else {
-		lp(h, nil)
-	}
 	v.viewKey = h.Sum(nil)
 }
 
@@ -431,16 +428,14 @@ func (v *RequestRoundView) ExpectedTR() certification.TechnicalRecord {
 	return cloneTR(v.expectedTR)
 }
 
-// PreviousUC returns a copy of the shard's previous certified UC.
-func (v *RequestRoundView) PreviousUC() (*types.UnicityCertificate, error) {
-	return cloneCBOR(v.prevUC)
-}
+// Reference is the seal the shard's requests and timeouts are judged against in the target block.
+func (v *RequestRoundView) Reference() rctypes.ShardReference { return v.ref }
 
 // PreviousStateHash is the last certified state hash requests must build on.
 func (v *RequestRoundView) PreviousStateHash() []byte { return bytes.Clone(v.prevHash) }
 
-// HasPendingChange reports whether the snapshot froze a change of the shard in the uncommitted pipeline.
-func (v *RequestRoundView) HasPendingChange() bool { return v.pending != nil }
+// HasPendingChange reports whether a change of the shard is not covered yet by a commit the target block's chain shows.
+func (v *RequestRoundView) HasPendingChange() bool { return v.ref.Inherited }
 
 // T2Timeout is the configured timeout of the authorised configuration; only elapsed root rounds ever use it.
 func (v *RequestRoundView) T2Timeout() time.Duration { return v.t2 }
@@ -456,7 +451,7 @@ func ResolveRequestContext(q RequestQuery, snap *RequestSnapshot) (*RequestRound
 	if snap == nil {
 		return nil, fmt.Errorf("%w: no authenticated snapshot", ErrAssignmentHistory)
 	}
-	if q.Version == 0 || q.RootRound == 0 || len(q.RootBodyID) == 0 || len(q.ParentID) == 0 || len(q.PrevUCDigest) == 0 || !q.Purpose.valid() {
+	if q.Version == 0 || q.RootRound == 0 || len(q.RootBodyID) == 0 || len(q.ParentID) == 0 || len(q.RefDigest) == 0 || !q.Purpose.valid() {
 		return nil, fmt.Errorf("%w: incomplete query", quorumweight.ErrRequestContext)
 	}
 	if q.Network != snap.network || q.Partition != snap.partition || !q.Shard.Equal(snap.shard) {
@@ -491,20 +486,14 @@ func ResolveRequestContext(q RequestQuery, snap *RequestSnapshot) (*RequestRound
 	if act.rootEpoch != q.RootEpoch || !bytes.Equal(act.rootBody, q.RootBodyID) {
 		return nil, fmt.Errorf("%w: root assignment %d/%x, query %d/%x", quorumweight.ErrRequestContext, act.rootEpoch, act.rootBody, q.RootEpoch, q.RootBodyID)
 	}
-	if !bytes.Equal(snap.parent.ucDigest, q.PrevUCDigest) {
-		return nil, fmt.Errorf("%w: previous UC %x, query %x", quorumweight.ErrRequestContext, snap.parent.ucDigest, q.PrevUCDigest)
+	if !bytes.Equal(snap.parent.refDigest, q.RefDigest) {
+		return nil, fmt.Errorf("%w: record and reference %x, query %x", quorumweight.ErrRequestContext, snap.parent.refDigest, q.RefDigest)
 	}
 	tr, err := expectedTR(snap, idx)
 	if err != nil {
 		return nil, err
 	}
-	var pending *types.InputRecord
-	if snap.parent.pending != nil {
-		if pending, err = cloneCBOR(snap.parent.pending); err != nil {
-			return nil, errors.Join(ErrAssignmentHistory, err)
-		}
-	}
-	prevUC, err := cloneCBOR(snap.parent.uc)
+	prevIR, err := cloneCBOR(snap.parent.ir)
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
@@ -512,59 +501,41 @@ func ResolveRequestContext(q RequestQuery, snap *RequestSnapshot) (*RequestRound
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	v := &RequestRoundView{ctx: act.ctx, pdr: pdr, expectedTR: tr, prevHash: bytes.Clone(snap.parent.rootHash), prevUC: prevUC,
-		ucDigest: bytes.Clone(snap.parent.ucDigest), pending: pending, target: q, version: act.version, start: act.start,
+	v := &RequestRoundView{ctx: act.ctx, pdr: pdr, expectedTR: tr, prevHash: bytes.Clone(snap.parent.rootHash), prevIR: prevIR,
+		ref: snap.parent.ref, refDigest: bytes.Clone(snap.parent.refDigest), target: q, version: act.version, start: act.start,
 		trDigest: bytes.Clone(act.trHash), t2: act.pdr.T2Timeout, collection: collection, assignKey: assignmentKey(act, snap.hashAlg)}
 	if snap.base[idx] != idx {
 		v.continuedAt = act.rootEpoch
 	}
-	v.target.RootBodyID, v.target.ParentID, v.target.PrevUCDigest = bytes.Clone(q.RootBodyID), bytes.Clone(q.ParentID), bytes.Clone(q.PrevUCDigest)
+	v.target.RootBodyID, v.target.ParentID, v.target.RefDigest = bytes.Clone(q.RootBodyID), bytes.Clone(q.ParentID), bytes.Clone(q.RefDigest)
 	v.bindViewKey(snap.hashAlg)
 	return v, nil
 }
 
-// expectedTR is the technical record the round's requests build on, for the assignment idx of the snapshot's chain.
+// expectedTR is the technical record the round's requests build on, for the assignment idx of the snapshot's chain: the parent's own record,
+// which is the certified one whenever the shard is not pending.
 //
-// While the shard's last certified record is of an epoch before the assignment's (the transition to it is not certified yet; the shard
-// may have been idle across several scheduled epochs, so not necessarily its direct predecessor), two states of the parent exist:
+// Around a transition to a later assignment two states of the parent exist:
 //
-//   - predecessor: the parent has not installed the assignment yet (the committed state lags the activation, or the round is only
-//     collected). The successor record is derived from the frozen parent and its COMPLETE digest must be the committed one: this is
+//   - predecessor: the parent has not installed the assignment yet (the round is only collected, or the shard was idle across several
+//     scheduled epochs). The successor record is derived from the frozen parent and its COMPLETE digest must be the committed one: this is
 //     the authentication of the initial round, epoch, leader and rolled fee/stat commitments, exactly as at installation.
-//   - installed: the parent has installed the assignment (its record is of the assignment's epoch and its configuration is the
-//     selected one) but the successor epoch has not been certified yet. The record then moves with every root timeout (round and
-//     leader), so the immutable Freeze digest is no longer comparable to it as a whole. The parent is the exact verified execution
-//     parent and its record has authenticated ancestry from the committed initial one; what is checked is the part that is not a
-//     function of the root's timeouts: the epoch and configuration, and the fee and statistics commitments against the accumulators
-//     the parent itself owns (installation rolls them once, a timeout changes neither, an executed request changes them only after the
-//     existing proof checks). Round and leader are the parent's: never a request's, a clock's or a latest-tip lookup's.
-//
-// Otherwise it is the last certified record, whose epoch must be the assignment's.
+//   - installed: the parent has installed the assignment but its input record is still of the epoch before. The record then moves with
+//     every root timeout (round and leader), so the immutable Freeze digest is no longer comparable to it as a whole. What is checked is
+//     the part that is not a function of the root's timeouts: the fee and statistics commitments against the accumulators the parent
+//     itself owns (installation rolls them once, a timeout changes neither). Round and leader are the parent's: never a request's, a
+//     clock's or a latest-tip lookup's.
 func expectedTR(snap *RequestSnapshot, idx int) (certification.TechnicalRecord, error) {
 	// a continuation is a later root interval of the same assignment, not a shard transition: the logic below runs against the original
 	// assignment, with its original commitment, however many continuations followed it
 	idx = snap.base[idx]
 	act, p := snap.chain[idx], snap.parent
 	switch {
-	case idx > 0 && act.pdr.Epoch > 0 && p.lastTR.Epoch < act.pdr.Epoch:
-		switch {
-		case p.tr.Epoch == act.pdr.Epoch-1: // predecessor
-			derived, err := successorTechnicalRecordWith(snap.frozen, act.pdr, snap.hashAlg, resetMembers, act.qualityIdentities)
-			if err != nil {
-				return derived, errors.Join(ErrAssignmentHistory, err)
-			}
-			if act.derivedTR {
-				return derived, nil // a function of the verified parent and the committed configuration alone: no commitment to compare
-			}
-			digest, err := derived.Hash()
-			if err != nil || !bytes.Equal(digest, act.trHash) {
-				return derived, fmt.Errorf("%w: successor technical record %x, committed %x", quorumweight.ErrRequestContext, digest, act.trHash)
-			}
-			return derived, nil
-		case p.tr.Epoch == act.pdr.Epoch: // installed
-			if !bytes.Equal(p.confHash, act.confHash) {
-				return p.tr, fmt.Errorf("%w: parent is under configuration %x, the selected assignment is %x", quorumweight.ErrRequestContext, p.confHash, act.confHash)
-			}
+	case p.tr.Epoch == act.pdr.Epoch:
+		if !bytes.Equal(p.confHash, act.confHash) {
+			return p.tr, fmt.Errorf("%w: parent is under configuration %x, the selected assignment is %x", quorumweight.ErrRequestContext, p.confHash, act.confHash)
+		}
+		if p.ir.Epoch < act.pdr.Epoch { // installed, not acknowledged yet
 			stat, err := snap.frozen.statHash(crypto.SHA256)
 			if err != nil {
 				return p.tr, errors.Join(quorumweight.ErrRequestContext, fmt.Errorf("hashing the parent's statistics: %w", err))
@@ -579,17 +550,26 @@ func expectedTR(snap *RequestSnapshot, idx int) (certification.TechnicalRecord, 
 			if !bytes.Equal(fees, p.tr.FeeHash) {
 				return p.tr, fmt.Errorf("%w: installed technical record carries fees %x, the parent's are %x", quorumweight.ErrRequestContext, p.tr.FeeHash, fees)
 			}
-			if p.tr.Round <= p.lastTR.Round {
-				return p.tr, fmt.Errorf("%w: installed technical record round %d does not follow the last certified round %d", quorumweight.ErrRequestContext, p.tr.Round, p.lastTR.Round)
+			if p.tr.Round <= p.ir.RoundNumber {
+				return p.tr, fmt.Errorf("%w: installed technical record round %d does not follow the last record's round %d", quorumweight.ErrRequestContext, p.tr.Round, p.ir.RoundNumber)
 			}
-			return cloneTR(p.tr), nil
-		default:
-			return p.tr, fmt.Errorf("%w: technical record epoch %d is neither the predecessor nor the assignment's (%d)", ErrStaleRequestContext, p.tr.Epoch, act.pdr.Epoch)
 		}
-	case p.lastTR.Epoch == act.pdr.Epoch:
-		return cloneTR(p.lastTR), nil
+		return cloneTR(p.tr), nil
+	case idx > 0 && act.pdr.Epoch > 0 && p.tr.Epoch == act.pdr.Epoch-1: // predecessor
+		derived, err := successorTechnicalRecordWith(snap.frozen, act.pdr, snap.hashAlg, resetMembers, act.qualityIdentities)
+		if err != nil {
+			return derived, errors.Join(ErrAssignmentHistory, err)
+		}
+		if act.derivedTR {
+			return derived, nil // a function of the verified parent and the committed configuration alone: no commitment to compare
+		}
+		digest, err := derived.Hash()
+		if err != nil || !bytes.Equal(digest, act.trHash) {
+			return derived, fmt.Errorf("%w: successor technical record %x, committed %x", quorumweight.ErrRequestContext, digest, act.trHash)
+		}
+		return derived, nil
 	}
-	return certification.TechnicalRecord{}, fmt.Errorf("%w: shard epoch %d is not that of the assignment in force (%d)", ErrStaleRequestContext, p.lastTR.Epoch, act.pdr.Epoch)
+	return certification.TechnicalRecord{}, fmt.Errorf("%w: shard epoch %d is not that of the assignment in force (%d)", ErrStaleRequestContext, p.tr.Epoch, act.pdr.Epoch)
 }
 
 // ValidRequest is the admission check of one block certification request under the view: membership and signature under the
@@ -630,22 +610,22 @@ func (v *RequestRoundView) validRequest(req *certification.BlockCertificationReq
 	if !bytes.Equal(req.IRPreviousHash(), v.prevHash) {
 		return fmt.Errorf("%w: request has different root hash for last certified state", ErrStaleRequestContext)
 	}
-	if req.InputRecord.Timestamp != v.prevUC.UnicitySeal.Timestamp {
-		return fmt.Errorf("%w: IR timestamp %d doesn't match UnicitySeal timestamp %d", ErrStaleRequestContext, req.InputRecord.Timestamp, v.prevUC.UnicitySeal.Timestamp)
+	if req.InputRecord.Timestamp != v.ref.Time {
+		return fmt.Errorf("%w: IR timestamp %d doesn't match the reference seal's timestamp %d", ErrStaleRequestContext, req.InputRecord.Timestamp, v.ref.Time)
 	}
 	// A root-only activation leaves the shard epoch, round and parent state unchanged, so a request built before it matches all of the
 	// above. The shard's first block of the new root epoch must carry the transition, and it is built on the activation's certificate
 	// (every shard is recertified by the first block of the new root epoch). Until that certificate is the committed parent, a request
 	// of this interval is one of the closed epoch and is refused (#1036).
-	if v.continuedAt != 0 && v.prevUC.GetRootEpoch() < v.continuedAt {
+	if v.continuedAt != 0 && v.ref.Epoch < v.continuedAt {
 		return fmt.Errorf("%w: %w: the request builds on a certificate of root epoch %d, the interval of root epoch %d needs its activation certificate",
-			ErrStaleRequestContext, ErrRequestBeforeActivation, v.prevUC.GetRootEpoch(), v.continuedAt)
+			ErrStaleRequestContext, ErrRequestBeforeActivation, v.ref.Epoch, v.continuedAt)
 	}
 	return nil
 }
 
-// PrevRootEpoch is the root epoch of the certificate the view's requests build on: the committed parent's (#1036).
-func (v *RequestRoundView) PrevRootEpoch() uint64 { return v.prevUC.GetRootEpoch() }
+// PrevRootEpoch is the root epoch of the seal the view's requests build on (#1036).
+func (v *RequestRoundView) PrevRootEpoch() uint64 { return v.ref.Epoch }
 
 // ErrRequestBeforeActivation refuses a request built on a certificate of a root epoch before the root-only activation of its view's
 // interval (#1036): it may lack the transition the first block of the new epoch carries.
@@ -667,7 +647,7 @@ type VerifiedRequest struct {
 var _ rctypes.RequestVerifier = (*RequestRoundView)(nil)
 
 // VerifyIRChangeReq verifies a whole proof under the view: every member request independently, the weighted quorum or
-// impossibility, T2 by elapsed root rounds, then the pending-change and LUC-age checks against the same snapshot. A collection
+// impossibility and T2 by elapsed root rounds, against the same snapshot. A pending shard is refused before its record is read. A collection
 // view never certifies. Errors return no result.
 func (v *RequestRoundView) VerifyIRChangeReq(req *rctypes.IRChangeReq, t2Rounds uint64) (*VerifiedRequest, error) {
 	if req == nil {
@@ -679,22 +659,16 @@ func (v *RequestRoundView) VerifyIRChangeReq(req *rctypes.IRChangeReq, t2Rounds 
 	if req.Partition != v.target.Partition || !req.Shard.Equal(v.target.Shard) {
 		return nil, fmt.Errorf("change request of shard %s-%s but view of %s-%s: %w", req.Partition, req.Shard, v.target.Partition, v.target.Shard, rctypes.ErrInvalidRequest)
 	}
-	round := v.target.RootRound
-	ir, err := req.Verify(v, v.prevUC, round, t2Rounds)
-	if err != nil {
-		return nil, fmt.Errorf("certification request verification failed: %w", err)
-	}
-	if v.pending != nil {
-		if b, err := types.EqualIR(ir, v.pending); b || err != nil {
-			if err != nil {
-				return nil, fmt.Errorf("comparing input records: %w", err)
-			}
-			return nil, ErrDuplicateChangeReq
-		}
+	if v.ref.Inherited {
 		return nil, fmt.Errorf("%w: shard %s-%s", ErrPendingChange, v.target.Partition, v.target.Shard)
 	}
-	if round < v.prevUC.UnicitySeal.RootChainRoundNumber {
-		return nil, fmt.Errorf("current round %v is in the past, LUC round %v: %w", round, v.prevUC.UnicitySeal.RootChainRoundNumber, ErrStaleRequestContext)
+	round := v.target.RootRound
+	if round < v.ref.Round {
+		return nil, fmt.Errorf("current round %v is in the past, the reference round is %v: %w", round, v.ref.Round, ErrStaleRequestContext)
+	}
+	ir, err := req.VerifyAgainst(v, v.prevIR, v.ref.Round, round, t2Rounds)
+	if err != nil {
+		return nil, fmt.Errorf("certification request verification failed: %w", err)
 	}
 	raw, err := types.Cbor.Marshal(req)
 	if err != nil {
@@ -706,10 +680,6 @@ func (v *RequestRoundView) VerifyIRChangeReq(req *rctypes.IRChangeReq, t2Rounds 
 
 // ErrPendingChange is the refusal of a request while another change of the shard is in the pipeline: nothing about the request itself.
 var ErrPendingChange = errors.New("the shard has pending changes in pipeline")
-
-// ErrDuplicateChangeReq is the refusal of a request whose result is the one already in the pipeline. The consensus package
-// re-exports it, so both verifiers refuse with one identity.
-var ErrDuplicateChangeReq = errors.New("duplicate ir change request")
 
 // RequestHistory is the committed, verified source of the activation chain a block's executor resolves views from. It is
 // provided by the verifier; without one, execution keeps its legacy dispatch.
@@ -728,9 +698,6 @@ type RequestHistory interface {
 type RequestViewVerifier interface {
 	IRChangeReqVerifier
 	RequestHistory() RequestHistory
-	// PendingChange is the change of the shard in the uncommitted pipeline of the branch ending with the block of the round "branch" (the
-	// parent of the block under judgement), frozen into the view's snapshot. Changes in the other branches are not in its way.
-	PendingChange(branch uint64, partition types.PartitionID, shard types.ShardID) *types.InputRecord
 	VerifyIRChangeReqView(view *RequestRoundView, irChReq *rctypes.IRChangeReq) (*VerifiedRequest, error)
 }
 
@@ -743,18 +710,16 @@ func viewDispatch(v IRChangeReqVerifier) RequestViewVerifier {
 }
 
 // resolveExecutionView resolves the view a block executes the shard's requests under, from the verified state the block is
-// being executed on (parent) and the committed history, never from the last committed ShardInfo. The parent carries the committed
-// LastCR pair of its ancestry (see ShardInfo.LastCR), so the previous UC of the view is the latest committed response, repeat UCs
-// included, whichever block of the pipeline the parent is.
-func resolveExecutionView(vv RequestViewVerifier, parent *ShardInfo, parentID []byte, parentRound, round uint64, hashAlg crypto.Hash) (*RequestRoundView, error) {
-	return ResolveParentView(vv.RequestHistory(), vv.PendingChange(parentRound, parent.PartitionID, parent.ShardID), parent, parentID, round, hashAlg, PurposeExecute, nil)
+// being executed on (parent, with the reference the block derives) and the committed history, never from the last committed ShardInfo.
+func resolveExecutionView(vv RequestViewVerifier, parent *ShardInfo, parentID []byte, round uint64, hashAlg crypto.Hash) (*RequestRoundView, error) {
+	return ResolveParentView(vv.RequestHistory(), parent, parentID, round, hashAlg, PurposeExecute, nil)
 }
 
 // ResolveParentView resolves the view of the shard's requests for the target root round and purpose from the committed
-// history and the verified parent state (with the change still in its pipeline). It is the one resolution shared by execution,
+// history and the verified parent state, whose reference is the one the target block derives. It is the one resolution shared by execution,
 // the leader's admission and proposal, and timeout generation; a failure returns no view and is never answered from the last
 // committed state.
-func ResolveParentView(h RequestHistory, pending *types.InputRecord, parent *ShardInfo, parentID []byte, round uint64, hashAlg crypto.Hash, purpose RequestPurpose, cache *RequestViewCache) (*RequestRoundView, error) {
+func ResolveParentView(h RequestHistory, parent *ShardInfo, parentID []byte, round uint64, hashAlg crypto.Hash, purpose RequestPurpose, cache *RequestViewCache) (*RequestRoundView, error) {
 	if h == nil {
 		return nil, fmt.Errorf("%w: no committed request history", ErrAssignmentHistory)
 	}
@@ -777,14 +742,14 @@ func ResolveParentView(h RequestHistory, pending *types.InputRecord, parent *Sha
 		if err != nil {
 			return nil, errors.Join(ErrAssignmentHistory, err)
 		}
-		if parent.LastCR == nil || len(acts) == 0 || len(parentID) == 0 {
+		if len(acts) == 0 || len(parentID) == 0 {
 			return nil, fmt.Errorf("%w: no verified parent state or activation history", ErrAssignmentHistory)
 		}
 		if chain, err = NewRequestChain(h.Network(), acts...); err != nil {
 			return nil, err
 		}
 	}
-	snap, err := NewRequestSnapshotOf(chain, hashAlg, parent, parentID, pending)
+	snap, err := NewRequestSnapshotOf(chain, hashAlg, parent, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -793,7 +758,7 @@ func ResolveParentView(h RequestHistory, pending *types.InputRecord, parent *Sha
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
 	q := RequestQuery{Network: h.Network(), Partition: parent.PartitionID, Shard: parent.ShardID, RootEpoch: rootEpoch,
-		RootRound: round, RootBodyID: rootBody, Version: h.Version(), ParentID: parentID, PrevUCDigest: snap.parent.ucDigest, Purpose: purpose}
+		RootRound: round, RootBodyID: rootBody, Version: h.Version(), ParentID: parentID, RefDigest: snap.parent.refDigest, Purpose: purpose}
 	if cache != nil {
 		return cache.Resolve(q, snap)
 	}

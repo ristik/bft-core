@@ -1,10 +1,8 @@
 package storage
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/sha256"
-	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -37,6 +35,11 @@ type testChain struct {
 	log          *slog.Logger
 	counter      uint64
 	certifiedEVM bool
+	t2           uint64                                 // the shards' timeout in rounds
+	skip         uint64                                 // rounds without a block before the next one
+	blocks       []*rctypes.BlockData                   // every block proposed
+	qcs          []*rctypes.QuorumCert                  // and its certificate
+	issued       []*certification.CertificationResponse // the certificates the last processed QC made due
 }
 
 // chainNode is the single validator of a test shard.
@@ -76,7 +79,7 @@ func newTestChainOn(t testing.TB, dir string, db PersistentStore, shards ...chai
 	orch, err := partitions.NewOrchestration(5, filepath.Join(dir, "orchestration.db"), log)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = orch.Close() })
-	c := &testChain{t: t, orch: orch, nodes: map[types.PartitionID]*chainNode{}, log: log, round: 1}
+	c := &testChain{t: t, orch: orch, nodes: map[types.PartitionID]*chainNode{}, log: log, round: 1, t2: 10}
 	for _, s := range shards {
 		var node *chainNode
 		if s.key != "" {
@@ -109,17 +112,22 @@ func newTestChainOn(t testing.TB, dir string, db PersistentStore, shards ...chai
 	return c
 }
 
-// chainVerifier verifies IR change requests the way the consensus manager does: against the last response of the
-// shard in the committed state.
+// chainVerifier verifies IR change requests the way the consensus manager does: against the shard's state in the
+// parent block with its reference.
 type chainVerifier struct{ store *BlockStore }
 
-func (v chainVerifier) VerifyIRChangeReq(round, _ uint64, req *rctypes.IRChangeReq) (*types.InputRecord, error) {
-	si := v.store.ShardInfo(req.Partition, req.Shard)
-	if si == nil || si.LastCR == nil {
-		return nil, fmt.Errorf("shard %d has no certification response yet", req.Partition)
-	}
-	luc := si.LastCR.UC
-	return req.Verify(si, &luc, round, 10)
+// chainVerifierT2 is chainVerifier with another T2 in rounds than its 10.
+type chainVerifierT2 struct {
+	store *BlockStore
+	t2    uint64
+}
+
+func (v chainVerifierT2) VerifyIRChangeReq(round uint64, parent *ShardInfo, req *rctypes.IRChangeReq) (*types.InputRecord, error) {
+	return req.VerifyAgainst(parent, parent.IR, parent.Reference.Round, round, v.t2)
+}
+
+func (v chainVerifier) VerifyIRChangeReq(round uint64, parent *ShardInfo, req *rctypes.IRChangeReq) (*types.InputRecord, error) {
+	return req.VerifyAgainst(parent, parent.IR, parent.Reference.Round, round, 10)
 }
 
 // next adds the next round block with a quorum change request for each of the partitions (the shards which are
@@ -132,7 +140,8 @@ func (c *testChain) next(changed ...types.PartitionID) {
 // process is the arrival of the QC: the store processes it (which commits the parent round) and the next block carries it.
 func (c *testChain) process(qc *rctypes.QuorumCert) {
 	c.t.Helper()
-	_, err := c.store.ProcessQc(qc)
+	var err error
+	c.issued, err = c.store.ProcessQc(qc)
 	require.NoError(c.t, err)
 	c.highQc = qc
 }
@@ -143,32 +152,30 @@ func (c *testChain) process(qc *rctypes.QuorumCert) {
 func (c *testChain) propose(changed, timedOut []types.PartitionID) *rctypes.QuorumCert {
 	c.t.Helper()
 	parent := c.round
-	c.round++
+	c.round += 1 + c.skip
+	c.skip = 0
 	c.counter++
 	payload := &rctypes.Payload{}
 	// a shard whose configuration switches in this very block gets no request in it (the executor refuses one, ErrShardSwitching): its change
 	// waits for the next block, as a proposer's would
 	switching, err := c.store.SwitchingShardsForBlock(parent, c.round)
 	require.NoError(c.t, err)
+	parents, err := c.store.RequestParents(parent, c.highQc)
+	require.NoError(c.t, err)
 	for _, p := range changed {
 		if _, ok := switching[types.PartitionShardID{PartitionID: p, ShardID: types.ShardID{}.Key()}]; ok {
 			continue
 		}
-		si := c.store.ShardInfo(p, types.ShardID{})
-		require.NotNil(c.t, si, "a shard can change after its first certification only")
-		require.NotNil(c.t, si.LastCR, "a shard can change after its first certification only")
-		// the verifier of this chain judges against the committed state: a shard whose configuration switched in a block that is not committed yet
-		// waits until it is (the request would name the round of the state before the switch)
-		parentBlock, err := c.store.Block(parent)
-		require.NoError(c.t, err)
-		if inParent := parentBlock.ShardState.States[types.PartitionShardID{PartitionID: p, ShardID: types.ShardID{}.Key()}]; inParent != nil &&
-			!bytes.Equal(inParent.ShardConfHash, si.ShardConfHash) {
-			continue
+		si, _ := parents.Shard(p, types.ShardID{})
+		require.NotNil(c.t, si, "the parent holds the shard")
+		if si.Reference.Inherited {
+			continue // its last change is not certified on this branch yet: the change waits, as a proposer's would
 		}
+		require.True(c.t, si.Reference.Known(), "a shard can change after its first certification only")
 		ir := &types.InputRecord{
-			Version: 1, RoundNumber: si.LastCR.Technical.Round, Epoch: si.LastCR.Technical.Epoch, PreviousHash: si.RootHash,
+			Version: 1, RoundNumber: si.TR.Round, Epoch: si.TR.Epoch, PreviousHash: si.RootHash,
 			Hash: []byte{byte(c.counter), byte(p), 1}, BlockHash: []byte{byte(c.counter), 2}, SummaryValue: []byte{},
-			Timestamp: si.LastCR.UC.UnicitySeal.Timestamp, SumOfEarnedFees: 3,
+			Timestamp: si.Reference.Time, SumOfEarnedFees: 3,
 		}
 		if c.certifiedEVM {
 			ir.Hash = append(ir.Hash, make([]byte, 32-len(ir.Hash))...)
@@ -182,7 +189,7 @@ func (c *testChain) propose(changed, timedOut []types.PartitionID) *rctypes.Quor
 		payload.Requests = append(payload.Requests, &rctypes.IRChangeReq{Partition: p, CertReason: rctypes.T2Timeout})
 	}
 	bd := &rctypes.BlockData{Author: "chain", Round: c.round, Epoch: rctypes.GenesisRootEpoch, Timestamp: types.GenesisTime + c.round, Payload: payload, Qc: c.highQc}
-	root, err := c.store.Add(bd, chainVerifier{c.store})
+	root, err := c.store.Add(bd, chainVerifierT2{c.store, c.t2})
 	require.NoError(c.t, err)
 	vi := &rctypes.RoundInfo{Version: 1, RoundNumber: c.round, ParentRoundNumber: parent, Epoch: bd.Epoch, Timestamp: bd.Timestamp, CurrentRootHash: root}
 	vh, err := vi.Hash(crypto.SHA256)
@@ -196,6 +203,10 @@ func (c *testChain) propose(changed, timedOut []types.PartitionID) *rctypes.Quor
 			Hash: parentBlock.RootHash, PreviousHash: vh},
 		Signatures: map[string]hex.Bytes{"x": {1}},
 	}
+	if c.round != parent+1 { // the certificate of a block after a gap commits nothing
+		qc.LedgerCommitInfo = &types.UnicitySeal{Version: 1, NetworkID: 5, PreviousHash: vh}
+	}
+	c.blocks, c.qcs = append(c.blocks, bd), append(c.qcs, qc)
 	return qc
 }
 

@@ -43,17 +43,12 @@ func newViewTargetWith(t *testing.T, round uint64, purpose storage.RequestPurpos
 		si.RootHash = rootHash
 	}
 	ir := &types.InputRecord{Version: 1, RoundNumber: si.TR.Round, PreviousHash: []byte{1}, Hash: si.RootHash, BlockHash: []byte{2}, SummaryValue: []byte{3}, Timestamp: 1000}
-	si.LastCR = &certification.CertificationResponse{Partition: 1, Technical: si.TR, UC: types.UnicityCertificate{Version: 1, InputRecord: ir,
-		UnicitySeal: &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: 10, Timestamp: 1000, Hash: []byte{4}}}}
+	si.TR.Round++ // the record is certified
+	si.IR, si.Reference = ir, abtypes.ShardReference{Round: 10, Time: 1000, Epoch: 3}
 	body, parent := bytes.Repeat([]byte{0xA0}, 32), bytes.Repeat([]byte{0x9D}, 32)
 	anchor, err := storage.NewRequestAnchor(pdr, crypto.SHA256, 3, body, 7)
 	require.NoError(t, err)
-	snap, err := storage.NewRequestSnapshot(5, crypto.SHA256, si, parent, nil, anchor)
-	require.NoError(t, err)
-	digest, err := si.LastCR.UC.Hash(crypto.SHA256)
-	require.NoError(t, err)
-	view, err := storage.ResolveRequestContext(storage.RequestQuery{Network: 5, Partition: 1, Shard: types.ShardID{}, RootEpoch: 3, RootRound: round,
-		RootBodyID: body, Version: 7, ParentID: parent, PrevUCDigest: digest, Purpose: purpose}, snap)
+	view, err := storage.ResolveParentView(anchorHistory{anchor: anchor, body: body}, si, parent, round, crypto.SHA256, purpose, nil)
 	require.NoError(t, err)
 	return &viewTarget{nodes: nodes, infos: infos, view: view}
 }
@@ -103,6 +98,19 @@ func TestVerifyIRChangeReqViewNeverReadsCommittedState(t *testing.T) {
 
 type fakeHistory struct{ storage.RequestHistory }
 
+// anchorHistory is the history of a shard whose first configuration is in force: network 5, version 7, root epoch 3.
+type anchorHistory struct {
+	anchor *storage.RequestActivation
+	body   []byte
+}
+
+func (h anchorHistory) Network() uint64 { return 5 }
+func (h anchorHistory) Version() uint64 { return 7 }
+func (h anchorHistory) Chain(types.PartitionID, types.ShardID) ([]*storage.RequestActivation, error) {
+	return []*storage.RequestActivation{h.anchor}, nil
+}
+func (h anchorHistory) RootIdentity(uint64) (uint64, []byte, error) { return 3, h.body, nil }
+
 // T2 is elapsed root rounds from the view's previous UC alone; the proof stays empty.
 func TestVerifyIRChangeReqViewTimeoutIsElapsedRounds(t *testing.T) {
 	ver, err := NewIRChangeReqVerifier(&Parameters{BlockRate: 900 * time.Millisecond}, &MockState{})
@@ -137,11 +145,6 @@ func TestVerifyIRChangeReqViewRefusesTheControlPartitionInProfile2(t *testing.T)
 	v := newViewTarget(t, 12, storage.PurposeCertify)
 	_, err = ver.VerifyIRChangeReqView(v.view, &abtypes.IRChangeReq{Partition: abtypes.ControlPartition, CertReason: abtypes.Quorum})
 	require.ErrorIs(t, err, abtypes.ErrControlPartition)
-}
-
-// One identity for the duplicate refusal in both verifiers.
-func TestDuplicateChangeReqIsOneSentinel(t *testing.T) {
-	require.Same(t, storage.ErrDuplicateChangeReq, ErrDuplicateChangeReq)
 }
 
 func TestVerifyIRChangeReqViewNilRequestInProfile2(t *testing.T) {

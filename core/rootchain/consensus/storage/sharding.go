@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
 	"time"
@@ -189,22 +188,26 @@ func (ss ShardStates) referenceEntries() []rctypes.ShardReferenceEntry {
 
 /*
 certificationResponsesWithViews builds the unicity tree and certification responses based on the shard states.
-CertificationResponse will be generated only for shards marked as "changed".
+CertificationResponse will be generated only for the given shards.
 The UnicityCertificates in the response are not complete, they miss the UnicitySeal.
 
 The responses also carry the encoded partition view (see partitionViews). Failure to produce a view
 is not an error of the certification, the failures are returned (by partition) for reporting and the
 responses of that partition are left without the view.
 */
-func (ss ShardStates) certificationResponsesWithViews(algo crypto.Hash) ([]*certification.CertificationResponse, []byte, map[types.PartitionID]error, error) {
+func (ss ShardStates) certificationResponsesWithViews(algo crypto.Hash, shards ShardSet) ([]*certification.CertificationResponse, []byte, map[types.PartitionID]error, error) {
 	ut, shardTrees, inputs, err := ss.unicityTree(algo)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("creating unicity tree: %w", err)
 	}
-	views, viewErrs := ss.partitionViews(inputs)
+	views, viewErrs := ss.partitionViews(inputs, shards)
 
-	crs := make([]*certification.CertificationResponse, 0, len(ss.Changed))
-	for psID, si := range ss.changedShards() {
+	crs := make([]*certification.CertificationResponse, 0, len(shards))
+	for psID := range shards {
+		si, ok := ss.States[psID]
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("no state of shard %s to certify", psID)
+		}
 		stCert, err := shardTrees[psID.PartitionID].Certificate(si.ShardID)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("creating shard tree certificate: %w", err)
@@ -252,17 +255,17 @@ func (ss ShardStates) certificationResponsesWithViews(algo crypto.Hash) ([]*cert
 
 /*
 partitionViews encodes the partition view (the complete vector of the shard tree leaves) of
-each partition which has changed shards, ie which produces certification responses. The views
+each partition of the given shards, ie which produces certification responses. The views
 are built from the very inputs the shard trees were created from. The result is deep copied,
 encoded once per partition and immutable, so it is safe to share between the responses and
 retain in memory. Partitions for which the view can't be produced (ie topology or record
 shape outside of the consolidation limits) are reported in the error map and are missing
 from the result.
 */
-func (ss ShardStates) partitionViews(inputs map[types.PartitionID][]types.ShardTreeInput) (map[types.PartitionID][]byte, map[types.PartitionID]error) {
+func (ss ShardStates) partitionViews(inputs map[types.PartitionID][]types.ShardTreeInput, shards ShardSet) (map[types.PartitionID][]byte, map[types.PartitionID]error) {
 	var views map[types.PartitionID][]byte
 	var errs map[types.PartitionID]error
-	for psID := range ss.Changed {
+	for psID := range shards {
 		if _, done := views[psID.PartitionID]; done {
 			continue
 		}
@@ -358,17 +361,16 @@ func (ss *ShardStates) shardingSchemes() (map[types.PartitionID]types.ShardingSc
 	return schemes, nil
 }
 
-/*
-changedShards is iterator over shards which had ChangeRequest on the round.
-*/
-func (ss ShardStates) changedShards() iter.Seq2[types.PartitionShardID, *ShardInfo] {
-	return func(yield func(types.PartitionShardID, *ShardInfo) bool) {
-		for k := range ss.Changed {
-			if !yield(k, ss.States[k]) {
-				return
-			}
+// pendingIn is the set of shards that are pending in a child of the block carrying qc, the certificate for the block. It is also the set the
+// block's commit by that child's certificate certifies: exactly these get its seal as their reference in the next block.
+func (ss ShardStates) pendingIn(qc *rctypes.QuorumCert) ShardSet {
+	pending := ShardSet{}
+	for key, si := range ss.States {
+		if si.Reference.Next(qc).Inherited {
+			pending[key] = struct{}{}
 		}
 	}
+	return pending
 }
 
 /*
@@ -565,9 +567,9 @@ type ShardInfo struct {
 
 	Fees map[string]uint64 // per validator summary fees of the current epoch
 
-	// LastCR is the last response sent to the shard. Invariant: an execution parent carries the current committed certificate metadata of its
-	// ancestry (BlockTree.Commit and NewBlockTree propagate the committed root's pair into every surviving descendant), independently of its
-	// executing TR.
+	// LastCR is the last response sent to the shard, kept to send it again (a handshake, a refused request) and as evidence. BlockTree.Commit and
+	// NewBlockTree propagate the committed root's response into every surviving descendant. It depends on when this root committed, so no decision
+	// about a block reads it: those use Reference.
 	LastCR *certification.CertificationResponse
 
 	// latest change request data for creating next certificate
@@ -961,13 +963,13 @@ func (e malformedRequest) Unwrap() []error { return []error{e.err, rctypes.ErrIn
 // until it is the committed one, a request that matches the shard's context is one of the closed epoch, built without the transition the
 // new epoch's first block carries. A root-only activation changes nothing else a request is checked against, so nothing else refuses it.
 //
-// It depends on the committed certificate and the root epoch only, never on a request view: the view and the legacy paths, at collection
+// It depends on the shard's reference and the root epoch only, never on a request view: the view and the legacy paths, at collection
 // and at execution, apply the same rule. The genesis root epoch has nothing before it, and a shard without a certificate is refused elsewhere.
 func (si *ShardInfo) FreshInRootEpoch(rootEpoch uint64) error {
-	if si == nil || si.LastCR == nil {
+	if si == nil || !si.Reference.Known() {
 		return nil
 	}
-	return FreshCertificate(si.LastCR.UC.GetRootEpoch(), rootEpoch)
+	return FreshCertificate(si.Reference.Epoch, rootEpoch)
 }
 
 // FreshCertificate is the rule of FreshInRootEpoch for a shard whose committed certificate is of root epoch built: a request view applies it
@@ -1006,29 +1008,30 @@ func (si *ShardInfo) validRequest(req *certification.BlockCertificationRequest) 
 		return fmt.Errorf("request of shard %s-%s but ShardInfo of %s-%s", req.PartitionID, req.ShardID, si.PartitionID, si.ShardID)
 	}
 
-	// a shard whose last certification response is unknown (never certified, or recovered from a state message
-	// which carried no UC/TR for it) can not be extended: the request is refused, the node must not crash
-	if si.LastCR == nil {
-		return errors.New("shard has no certification response yet")
+	if !si.Reference.Known() { // never certified: there is nothing to extend
+		return errNoCertifiedRecord
 	}
-	if req.IRRound() != si.LastCR.Technical.Round {
-		return fmt.Errorf("expected round %d, got %d", si.LastCR.Technical.Round, req.IRRound())
+	if req.IRRound() != si.TR.Round {
+		return fmt.Errorf("expected round %d, got %d", si.TR.Round, req.IRRound())
 	}
-	if req.InputRecord.Epoch != si.LastCR.Technical.Epoch {
-		return fmt.Errorf("expected epoch %d, got %d", si.LastCR.Technical.Epoch, req.InputRecord.Epoch)
+	if req.InputRecord.Epoch != si.TR.Epoch {
+		return fmt.Errorf("expected epoch %d, got %d", si.TR.Epoch, req.InputRecord.Epoch)
 	}
 
 	if !bytes.Equal(req.IRPreviousHash(), si.RootHash) {
 		return errors.New("request has different root hash for last certified state")
 	}
 
-	// CR.IR.t = SI[β,σ].UC_.Cr.t – time reference is equal to the time field of the previous unicity seal
-	if req.InputRecord.Timestamp != si.LastCR.UC.UnicitySeal.Timestamp {
-		return fmt.Errorf("IR timestamp %d doesn't match UnicitySeal timestamp %d", req.InputRecord.Timestamp, si.LastCR.UC.UnicitySeal.Timestamp)
+	// CR.IR.t = SI[β,σ].UC_.Cr.t – time reference is equal to the time field of the previous unicity seal, the one the chain shows
+	if req.InputRecord.Timestamp != si.Reference.Time {
+		return fmt.Errorf("IR timestamp %d doesn't match the reference seal's timestamp %d", req.InputRecord.Timestamp, si.Reference.Time)
 	}
 
 	return nil
 }
+
+// errNoCertifiedRecord refuses a request or timeout of a shard whose first record is not certified yet.
+var errNoCertifiedRecord = errors.New("shard has no certified record yet")
 
 // errNoRequestContext is the refusal to count requests of a shard that has no request context installed: never a fallback
 // to counting members.
@@ -1079,10 +1082,10 @@ func (si *ShardInfo) Identity() string {
 
 // RoundTag is the shard round and anchor the shard's next requests build on, the same tag a view of the shard carries.
 func (si *ShardInfo) RoundTag() string {
-	if si.LastCR == nil {
+	if !si.Reference.Known() {
 		return ""
 	}
-	return roundTag(si.LastCR.Technical.Round, si.LastCR.Technical.Epoch, si.RootHash, si.LastCR.UC.UnicitySeal.Timestamp)
+	return roundTag(si.TR.Round, si.TR.Epoch, si.RootHash, si.Reference.Time)
 }
 
 func (si *ShardInfo) GetQuorum() uint64 {

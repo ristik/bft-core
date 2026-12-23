@@ -304,6 +304,11 @@ Bundle.Snapshot.ShardInfo[].LastQualityPair hashed
 Bundle.Snapshot.ShardInfo[].Partition hashed
 Bundle.Snapshot.ShardInfo[].PrevEpochFees hashed
 Bundle.Snapshot.ShardInfo[].PrevEpochStat hashed
+Bundle.Snapshot.ShardInfo[].Reference.Epoch hashed
+Bundle.Snapshot.ShardInfo[].Reference.Inherited hashed
+Bundle.Snapshot.ShardInfo[].Reference.Own hashed
+Bundle.Snapshot.ShardInfo[].Reference.Round hashed
+Bundle.Snapshot.ShardInfo[].Reference.Time hashed
 Bundle.Snapshot.ShardInfo[].RootHash hashed
 Bundle.Snapshot.ShardInfo[].Shard hashed
 Bundle.Snapshot.ShardInfo[].ShardConfHash hashed

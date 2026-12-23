@@ -52,13 +52,11 @@ func phaseLockProof(t *testing.T, c *q4bLive, r *q3Replica, hash []byte) *IRChan
 		return nil
 	}
 	tr := view.ExpectedTR()
-	prev, err := view.PreviousUC()
-	require.NoError(t, err)
 	out := &IRChangeRequest{RootEpoch: r.manager.InstalledRootEpoch(), Partition: q3fixture.PartitionID, Shard: types.ShardID{}, Reason: Quorum}
 	for _, id := range view.Context().NodeIDs() {
 		bcr := &certification.BlockCertificationRequest{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}, NodeID: id, InputRecord: &types.InputRecord{
 			Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, PreviousHash: view.PreviousStateHash(), Hash: hash, BlockHash: bytes.Repeat([]byte{0x82}, 32),
-			SummaryValue: []byte{1}, Timestamp: prev.UnicitySeal.Timestamp}}
+			SummaryValue: []byte{1}, Timestamp: view.Reference().Time}}
 		require.NoError(t, bcr.Sign(c.nodes[0].r.f.EVMSigners[id]))
 		out.Requests = append(out.Requests, bcr)
 	}

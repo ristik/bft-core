@@ -96,7 +96,7 @@ func TestLeaderExpiryTrialNeverSignsAnOrdinaryFallback(t *testing.T) {
 	head := &abdrc.CommittedBlock{CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{}},
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash,
 			PrevEpochStat: shard.PrevEpochStat, Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees,
-			IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
+			IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash, Reference: &shard.Reference}}}
 	pred, err := cm.handoffPredecessor()
 	require.NoError(t, err)
 	freeze := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: 3,

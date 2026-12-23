@@ -197,6 +197,8 @@ func (f *fixture) setParent(shardRound uint64, pdr *types.PartitionDescriptionRe
 	si.TR.Round += shardRound
 	ir := &types.InputRecord{Version: 1, RoundNumber: si.TR.Round, PreviousHash: []byte{1}, Hash: si.RootHash, BlockHash: []byte{2}, SummaryValue: []byte{3},
 		Timestamp: 1000, Epoch: si.TR.Epoch}
+	si.TR.Round++ // the record is certified
+	si.IR, si.Reference = ir, rctypes.ShardReference{Round: 10, Time: 1000, Epoch: fxRootEp}
 	si.LastCR = &certification.CertificationResponse{Partition: 1, Technical: si.TR, UC: types.UnicityCertificate{Version: 1, InputRecord: ir,
 		UnicityTreeCertificate: &types.UnicityTreeCertificate{Version: 1, Partition: 1},
 		UnicitySeal:            &types.UnicitySeal{Version: 1, NetworkID: fxNetwork, RootChainRoundNumber: 10, Epoch: fxRootEp, Timestamp: 1000, Hash: []byte{4}}}}
@@ -210,11 +212,11 @@ func (f *fixture) setParent(shardRound uint64, pdr *types.PartitionDescriptionRe
 		anchor, err = storage.NewRequestAnchor(pdr, crypto.SHA256, fxRootEp, fxBody, fxVersion)
 	}
 	require.NoError(f.t, err)
-	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, *types.InputRecord, error) {
+	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, error) {
 		if f.histErr != nil {
-			return nil, nil, nil, f.histErr
+			return nil, nil, f.histErr
 		}
-		return f.si, f.parentID, nil, nil
+		return f.si, f.parentID, nil
 	}
 	resolver, err := consensus.NewRequestViewResolver(fxHistory{anchor}, crypto.SHA256, parent, nil)
 	require.NoError(f.t, err)

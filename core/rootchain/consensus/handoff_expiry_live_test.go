@@ -173,13 +173,15 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 		}
 	}
 	shard.IR, shard.RootHash = &ir, bytes.Clone(ir.Hash)
+	// certified by the seal of the block before the head and not changed since
+	ts := types.NewTimestamp()
+	shard.Reference = rctypes.ShardReference{Round: head - 1, Time: ts, Epoch: 1}
 	state.States = map[types.PartitionShardID]*storage.ShardInfo{key: &shard}
 	if control != nil {
 		state.Control = control(&shard, state.Control)
 	}
 	tree, shardTrees, err := state.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	ts := types.NewTimestamp()
 	cfg, err := cm.trustBaseStore.SigningConfig(1)
 	require.NoError(t, err)
 	sign := func(vote *rctypes.RoundInfo, commit []byte, committedRound uint64) *rctypes.QuorumCert {
@@ -215,7 +217,7 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	uc.UnicitySeal.Signatures = commitQC.Signatures
 	checkpoint := &abdrc.CommittedBlock{Block: block, Qc: qc, CommitQc: commitQC, Control: state.Control,
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat,
-			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, UC: uc, TR: &shard.TR, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
+			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, UC: uc, TR: &shard.TR, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash, Reference: &shard.Reference}}}
 	return checkpoint, &shard
 }
 

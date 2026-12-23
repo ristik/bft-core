@@ -121,7 +121,7 @@ func (f *Fixture) root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	parent.CommitQc.Envelope = envelope
 	f.sign(parent.CommitQc)
 	// the commit gives the shard its first certificate, as every activation block's commit does: a committed head never has a shard without one
-	_, err = parent.GenerateCertificates(parent.CommitQc)
+	_, err = parent.GenerateCertificates(parent.CommitQc, parent.ShardState.Changed)
 	require.NoError(t, err)
 	parent.BlockData.Qc = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{Version: 1, RoundNumber: parent.GetRound() - 1, ParentRoundNumber: parent.GetRound() - 2,
 		Epoch: vote.Epoch, Timestamp: timestamp, CurrentRootHash: parent.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: pdr.NetworkID}}

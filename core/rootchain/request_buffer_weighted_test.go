@@ -49,8 +49,9 @@ type trustProof struct{ *partitions.TrustBase }
 
 func (trustProof) ValidRequest(*certification.BlockCertificationRequest) error { return nil }
 
-func luc() *types.UnicityCertificate {
-	return &types.UnicityCertificate{Version: 1, InputRecord: &types.InputRecord{Version: 1, Hash: []byte{9}, RoundNumber: 1}, UnicitySeal: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 1}}
+// lastIR is the shard's last record, certified in root round 1.
+func lastIR() *types.InputRecord {
+	return &types.InputRecord{Version: 1, Hash: []byte{9}, RoundNumber: 1}
 }
 
 // The shared vectors through buffer formation, in every arrival order: after each request the status is the oracle's, the
@@ -77,13 +78,13 @@ func TestRequestBufferAgreesWithOracleForEveryOrder(t *testing.T) {
 						}
 						require.GreaterOrEqual(t, got, tb.Threshold())
 						x := &rctypes.IRChangeReq{Partition: sysID1, CertReason: rctypes.Quorum, Requests: proof}
-						_, err := x.Verify(trustProof{tb}, luc(), 5, 1)
+						_, err := x.VerifyAgainst(trustProof{tb}, lastIR(), 1, 5, 1)
 						require.NoError(t, err, "independent verification accepts the buffer's quorum proof")
 					case requestvectors.Impossible:
 						require.Equal(t, QuorumNotPossible, qs, "%v", order[:n+1])
 						require.Len(t, proof, n+1)
 						x := &rctypes.IRChangeReq{Partition: sysID1, CertReason: rctypes.QuorumNotPossible, Requests: proof}
-						_, err := x.Verify(trustProof{tb}, luc(), 5, 1)
+						_, err := x.VerifyAgainst(trustProof{tb}, lastIR(), 1, 5, 1)
 						require.NoError(t, err, "independent verification accepts the buffer's no-quorum proof")
 					default:
 						require.Equal(t, QuorumInProgress, qs, "%v", order[:n+1])

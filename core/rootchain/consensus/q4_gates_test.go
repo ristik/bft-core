@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"crypto"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -19,7 +18,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
 // Q4 #51 (C) gates that are cheap and deterministic: the leader-lookup call-site audit and the T2 boundary at the frozen test values.
@@ -187,40 +186,28 @@ func TestQ4LookupCallSites(t *testing.T) {
 }
 
 // TestQ4T2Gate pins the T2 boundary at the frozen Q4 values. T2 is shard inactivity, not block cadence: a shard is eligible exactly at
-// elapsed >= uint64(T2/(BlockRate/2)) + 1 root rounds since its last UC, one round below is not, shards with different T2 become
+// elapsed >= uint64(T2/(BlockRate/2)) + 1 root rounds since its reference round, one round below is not, shards with different T2 become
 // eligible independently (F8 uses 2.5, 5 and 7.5 s), and the EVM test lane T2 is at least 5 s. The weights of the epoch never enter
-// (TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsPreviousUC).
+// (TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsReference).
 func TestQ4T2Gate(t *testing.T) {
 	rounds := func(t2, blockRate time.Duration) uint64 { return uint64(t2/(blockRate/2)) + 1 }
-	conf := func(id types.PartitionID, t2 time.Duration) *types.PartitionDescriptionRecord {
-		return &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: id, T2Timeout: t2,
-			Validators: []*types.NodeInfo{testutils.NewTestNode(t).NodeInfo(t)}}
-	}
 	t2s := []time.Duration{2500 * time.Millisecond, 5 * time.Second, 7500 * time.Millisecond}
 	for _, blockRate := range []time.Duration{900 * time.Millisecond, time.Second} {
-		configs := map[types.PartitionID]*types.PartitionDescriptionRecord{}
-		var ucs []*types.UnicityCertificate
+		var shards []*storage.ShardInfo
 		for i, t2 := range t2s {
-			id := types.PartitionID(41 + i)
-			configs[id] = conf(id, t2)
-			ucs = append(ucs, &types.UnicityCertificate{InputRecord: &types.InputRecord{}, UnicityTreeCertificate: &types.UnicityTreeCertificate{Partition: id},
-				UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 100}})
+			shards = append(shards, &storage.ShardInfo{PartitionID: types.PartitionID(41 + i), T2Timeout: t2, Reference: rctypes.ShardReference{Round: 100, Time: 1}})
 		}
-		state := &MockState{certificates: ucs, shardInfo: func(p types.PartitionID, _ types.ShardID) *storage.ShardInfo {
-			si, err := storage.NewShardInfo(configs[p], crypto.SHA256)
-			require.NoError(t, err)
-			return si
-		}}
-		gen := &PartitionTimeoutGenerator{blockRate: blockRate, state: state}
+		parents := storage.NewRequestParents([]byte{1}, shards...)
+		gen := &PartitionTimeoutGenerator{blockRate: blockRate}
 		for i, t2 := range t2s {
 			id := types.PartitionID(41 + i)
 			n := rounds(t2, blockRate)
 			for _, target := range []uint64{100 + n - 1, 100 + n} {
-				got, err := gen.GetT2Timeouts(target, 0)
+				got, err := gen.GetT2Timeouts(target, parents)
 				require.NoError(t, err)
 				var due []types.PartitionID
 				for _, g := range got {
-					due = append(due, g.GetPartitionID())
+					due = append(due, g.PartitionID)
 				}
 				eligible := target-100 >= n
 				require.Equal(t, eligible, slices.Contains(due, id), "blockRate %s T2 %s target %d (threshold %d rounds): eligible=%v due=%v", blockRate, t2, target, n, eligible, due)

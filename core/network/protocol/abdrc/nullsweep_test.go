@@ -214,7 +214,7 @@ func (e *sweepEnv) processMessage(kind uint8, data []byte) {
 		}
 		for _, r := range p.Requests { // the consensus path (the nil entries are rejected by IsValid; callers may differ)
 			if r != nil {
-				_, _ = r.Verify(stubVerifier{}, luc, 5, 1)
+				_, _ = r.VerifyAgainst(stubVerifier{}, luc.InputRecord, luc.GetRootRoundNumber(), 5, 1)
 			}
 		}
 	}
@@ -253,7 +253,7 @@ func (e *sweepEnv) processMessage(kind uint8, data []byte) {
 		_ = m.IsValid()
 		_ = m.Verify(e.alive)
 		if m.IrChangeReq != nil {
-			_, _ = m.IrChangeReq.Verify(stubVerifier{}, luc, 5, 1)
+			_, _ = m.IrChangeReq.VerifyAgainst(stubVerifier{}, luc.InputRecord, luc.GetRootRoundNumber(), 5, 1)
 		}
 	case 4:
 		var m StateMsg

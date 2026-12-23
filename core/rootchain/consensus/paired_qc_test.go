@@ -143,7 +143,7 @@ func TestPairedQCFormationAndUCExport(t *testing.T) {
 	require.NoError(t, back.VerifyWith(c.store))
 
 	// UC export: the certificate takes the seal signatures and verifies like any native one
-	crs, err := block.GenerateCertificates(qc)
+	crs, err := block.GenerateCertificates(qc, block.ShardState.Changed)
 	require.NoError(t, err)
 	require.Len(t, crs, 1)
 	uc := crs[0].UC
@@ -161,7 +161,7 @@ func TestPairedQCFormationAndUCExport(t *testing.T) {
 	// a scheme 2 commit QC without seal signatures exports nothing
 	bare := *qc
 	bare.SealSignatures = nil
-	_, err = block.GenerateCertificates(&bare)
+	_, err = block.GenerateCertificates(&bare, block.ShardState.Changed)
 	require.ErrorIs(t, err, votesig.ErrSignerSets)
 }
 

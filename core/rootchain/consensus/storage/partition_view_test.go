@@ -31,7 +31,7 @@ func Test_PartitionView_Producer(t *testing.T) {
 			wantTree, _, err := b.ShardState.UnicityTree(crypto.SHA256)
 			require.NoError(t, err)
 
-			crs, err := b.GenerateCertificates(fxCommitQc(b), logger.New(t))
+			crs, err := b.GenerateCertificates(fxCommitQc(b), b.ShardState.Changed, logger.New(t))
 			require.NoError(t, err)
 			require.Len(t, crs, len(c.changed))
 
@@ -85,12 +85,12 @@ func (acceptSeal) VerifySeal(*types.UnicitySeal) error { return nil }
 func Test_PartitionView_OnlyChangedPartitions(t *testing.T) {
 	b := fxBlock(t, fxScheme(1), 0)
 	// the other partition has no changes: no response, no view work
-	_, _, viewErrs, err := b.ShardState.certificationResponsesWithViews(crypto.SHA256)
+	_, _, viewErrs, err := b.ShardState.certificationResponsesWithViews(crypto.SHA256, b.ShardState.Changed)
 	require.NoError(t, err)
 	require.Empty(t, viewErrs)
 	_, _, in, err := b.ShardState.unicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	views, errs := b.ShardState.partitionViews(in)
+	views, errs := b.ShardState.partitionViews(in, b.ShardState.Changed)
 	require.Empty(t, errs)
 	require.Len(t, views, 1)
 	require.Contains(t, views, fxPartition)
@@ -98,7 +98,7 @@ func Test_PartitionView_OnlyChangedPartitions(t *testing.T) {
 
 func Test_PartitionView_Immutable(t *testing.T) {
 	b := fxBlock(t, fxScheme(2), 1)
-	crs, err := b.GenerateCertificates(fxCommitQc(b), logger.New(t))
+	crs, err := b.GenerateCertificates(fxCommitQc(b), b.ShardState.Changed, logger.New(t))
 	require.NoError(t, err)
 	before := bytes.Clone(crs[0].PartitionView)
 
@@ -126,14 +126,14 @@ func Test_PartitionView_ErrorsAreNotFatal(t *testing.T) {
 	require.NoError(t, err)
 	b.RootHash = ut.RootHash()
 
-	crs, err := b.GenerateCertificates(fxCommitQc(b), logger.New(t))
+	crs, err := b.GenerateCertificates(fxCommitQc(b), b.ShardState.Changed, logger.New(t))
 	require.NoError(t, err, "sidecar failure must not fail certification")
 	require.Len(t, crs, 2)
 	for _, cr := range crs {
 		require.Nil(t, cr.PartitionView)
 		require.NoError(t, cr.IsValid())
 	}
-	_, _, viewErrs, err := b.ShardState.certificationResponsesWithViews(crypto.SHA256)
+	_, _, viewErrs, err := b.ShardState.certificationResponsesWithViews(crypto.SHA256, b.ShardState.Changed)
 	require.NoError(t, err)
 	require.ErrorContains(t, viewErrs[fxPartition], "ShardConfHash")
 }
@@ -141,7 +141,7 @@ func Test_PartitionView_ErrorsAreNotFatal(t *testing.T) {
 func Test_PartitionView_OverLimitTopologyOmitted(t *testing.T) {
 	// 16 shards is a valid partition but outside of the view limits
 	b := fxBlock(t, fxScheme(4), 0)
-	crs, err := b.GenerateCertificates(fxCommitQc(b), logger.New(t))
+	crs, err := b.GenerateCertificates(fxCommitQc(b), b.ShardState.Changed, logger.New(t))
 	require.NoError(t, err)
 	require.Len(t, crs, 1)
 	require.Nil(t, crs[0].PartitionView)
@@ -149,7 +149,7 @@ func Test_PartitionView_OverLimitTopologyOmitted(t *testing.T) {
 
 func Test_PartitionView_NotInLegacyFormat(t *testing.T) {
 	b := fxBlock(t, fxScheme(1), 0)
-	crs, err := b.GenerateCertificates(fxCommitQc(b), logger.New(t))
+	crs, err := b.GenerateCertificates(fxCommitQc(b), b.ShardState.Changed, logger.New(t))
 	require.NoError(t, err)
 	cr := crs[0]
 	require.NotEmpty(t, cr.PartitionView)

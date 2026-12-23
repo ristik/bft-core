@@ -100,12 +100,12 @@ func TestCommitDuringResolutionIsResolvedAgain(t *testing.T) {
 	anchor, err := storage.NewRequestAnchor(f.pdr, crypto.SHA256, fxRootEp, fxBody, fxVersion)
 	require.NoError(t, err)
 	calls := 0
-	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, *types.InputRecord, error) {
+	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, error) {
 		calls++
 		if calls == 1 {
-			return oldSI, oldID, nil, nil // read before the commit applied
+			return oldSI, oldID, nil // read before the commit applied
 		}
-		return newSI, newID, nil, nil
+		return newSI, newID, nil
 	}
 	resolver, err := consensus.NewRequestViewResolver(fxHistory{anchor}, crypto.SHA256, parent, nil)
 	require.NoError(t, err)
@@ -436,13 +436,13 @@ func TestMembershipRefusalIsJudgedAgainUnderTheCurrentView(t *testing.T) {
 	anchorNew, err := storage.NewRequestAnchor(f.pdr, crypto.SHA256, fxRootEp, fxBody, fxVersion)
 	require.NoError(t, err)
 	hist := &switchingHistory{old: anchorOld, new: anchorNew}
-	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, *types.InputRecord, error) {
+	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, error) {
 		calls++
 		if calls == 1 {
-			return oldSI, oldID, nil, nil
+			return oldSI, oldID, nil
 		}
 		hist.switched = true
-		return newSI, newID, nil, nil
+		return newSI, newID, nil
 	}
 	resolver, err := consensus.NewRequestViewResolver(hist, crypto.SHA256, parent, nil)
 	require.NoError(t, err)
@@ -513,12 +513,12 @@ func newFencedFixture(t *testing.T) *fencedFixture {
 
 // rewire resolves through the authority history over the fixture's current parent, calling the hook on every resolution.
 func (ff *fencedFixture) rewire(t *testing.T) {
-	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, *types.InputRecord, error) {
+	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, error) {
 		ff.calls++
 		if ff.onParse != nil {
 			ff.onParse(ff.calls)
 		}
-		return ff.si, ff.parentID, nil, nil
+		return ff.si, ff.parentID, nil
 	}
 	resolver, err := consensus.NewRequestViewResolver(ff.hist, crypto.SHA256, parent, nil)
 	require.NoError(t, err)
@@ -666,7 +666,7 @@ func TestTalliesAreKeyedByRootEpoch(t *testing.T) {
 	require.NoError(t, f.submit(f.request(1, v, 9, nil)))
 	require.Equal(t, 2, f.counted())
 	cm.epoch = 4
-	f.si.LastCR.UC.UnicitySeal.Epoch = 4 // the new epoch's first block recertified the shard: its requests build on that certificate (#1036)
+	f.si.Reference.Epoch = 4 // the new epoch's first block recertified the shard: its requests build on that certificate (#1036)
 	require.NoError(t, f.submit(f.request(2, v, 9, nil)))
 	require.Equal(t, 1, f.counted(), "the epoch-3 tally was retired, not completed")
 	require.Empty(t, f.certs())
@@ -735,7 +735,7 @@ func TestTheLegacyCollectorRefusesARequestOfTheClosedEpoch(t *testing.T) {
 	f.cm.enabled = false
 
 	// the first ordinary block of the new epoch recertifies the shard: requests built on that certificate are certified
-	f.si.LastCR.UC.UnicitySeal.Epoch = fxRootEp + 1
+	f.si.Reference.Epoch = fxRootEp + 1
 	for i := 0; i < 3; i++ {
 		require.NoError(t, f.submit(f.request(i, v, 9, nil)))
 	}
@@ -746,7 +746,7 @@ func TestTheLegacyCollectorRefusesARequestOfTheClosedEpoch(t *testing.T) {
 	g := newFixture(t, fxOpts{})
 	g.node.consensusManager = &epochCM{viewCM: g.cm, epoch: 1}
 	g.cm.enabled = false
-	g.si.LastCR.UC.UnicitySeal.Epoch = 0
+	g.si.Reference.Epoch = 0
 	gv := g.viewEnabled()
 	for i := 0; i < 3; i++ {
 		require.NoError(t, g.submit(g.request(i, gv, 9, nil)))

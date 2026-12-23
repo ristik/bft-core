@@ -547,7 +547,7 @@ func TestVRTheNewPartitionsFirstCertificate(t *testing.T) {
 	tb, err := types.NewTrustBase(vxNetwork, nodes, types.WithEpoch(2), types.WithEpochStart(record.ActivationRound))
 	require.NoError(t, err)
 	require.NoError(t, seal.Verify(tb))
-	certs, err := first.GenerateCertificates(&rctypes.QuorumCert{LedgerCommitInfo: seal, Signatures: seal.Signatures})
+	certs, err := first.GenerateCertificates(&rctypes.QuorumCert{LedgerCommitInfo: seal, Signatures: seal.Signatures}, first.ShardState.Changed)
 	require.NoError(t, err)
 	installed, err := f.orch.ShardConfigs(record.ActivationRound)
 	require.NoError(t, err)

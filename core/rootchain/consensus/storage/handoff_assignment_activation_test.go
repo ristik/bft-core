@@ -120,9 +120,7 @@ func (f *assignmentFixture) addSuccessorBlock(t *testing.T, s *BlockStore, round
 	if anchor != nil {
 		block.Anchor = anchor
 	} else {
-		prior, err := s.Block(round - 1)
-		require.NoError(t, err)
-		block.Qc = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 2, CurrentRootHash: prior.RootHash}}
+		block.Qc = certOf(t, s, round-1)
 	}
 	_, err := s.Add(block, nil)
 	require.NoError(t, err)
@@ -449,7 +447,7 @@ func (f *assignmentFixture) tryAt(t *testing.T, round uint64, records ...[]byte)
 		payload.HandoffRecords = records
 	}
 	_, err := f.store.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 1, Timestamp: 1_000 + round, Payload: payload,
-		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}, nil)
+		Qc: certOfBlock(parent)}, nil)
 	return err
 }
 
@@ -492,27 +490,27 @@ func TestAcknowledgementEndsThePendingStateAndRetiredKeysStayRefused(t *testing.
 
 	// The successor set certifies its acknowledgement: IR now carries the new
 	// shard epoch and the same configuration stays installed.
-	prior := mustBlock(t, s, h.genesis.Start)
+	f.addSuccessorBlock(t, s, h.genesis.Start+1, nil) // its child is the first that sees the activation certified
 	ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 		BlockHash: bytes.Repeat([]byte{0x77}, 32), PreviousHash: pending.IR.Hash, Hash: bytes.Repeat([]byte{0x78}, 32)}
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 1, Epoch: 2, Timestamp: 1_000,
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 2, Epoch: 2, Timestamp: 1_000,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start, Epoch: 2, CurrentRootHash: prior.RootHash}}},
+		Qc:      certOf(t, s, h.genesis.Start+1)},
 		mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 	require.NoError(t, err)
-	acked := mustBlock(t, s, h.genesis.Start+1).ShardState.States[f.shard]
+	acked := mustBlock(t, s, h.genesis.Start+2).ShardState.States[f.shard]
 	require.Equal(t, acked.TR.Epoch, acked.IR.Epoch, "no assignment acknowledgement is pending any more")
 	require.Equal(t, pending.ShardConfHash, acked.ShardConfHash)
 	var prev map[string]uint64
 	require.NoError(t, types.Cbor.Unmarshal(acked.PrevEpochFees, &prev))
 	require.EqualValues(t, 7, prev[nodeid.Named("ev-a")], "certifying the ack does not run the epoch switch again")
-	f.addSuccessorBlock(t, s, h.genesis.Start+2, nil)
+	f.addSuccessorBlock(t, s, h.genesis.Start+3, nil)
 
 	// After a restart the retired keys are still outside the trust base, so a
 	// request signed by them with the new epoch field cannot be admitted.
 	s, err = New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	si := mustBlock(t, s, h.genesis.Start+2).ShardState.States[f.shard]
+	si := mustBlock(t, s, h.genesis.Start+3).ShardState.States[f.shard]
 	for _, retired := range []string{nodeid.Named("ev-d")} {
 		err = si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: retired,
 			InputRecord: &types.InputRecord{Version: 1, Epoch: si.TR.Epoch}})

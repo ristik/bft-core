@@ -75,7 +75,7 @@ func viewVerdict(err error) retainedVerdict {
 	switch {
 	case err == nil:
 		return retainedValid
-	case errors.Is(err, storage.ErrDuplicateChangeReq), errors.Is(err, storage.ErrPendingChange), errors.Is(err, storage.ErrRequestNotActive):
+	case errors.Is(err, storage.ErrPendingChange), errors.Is(err, storage.ErrRequestNotActive):
 		return retainedUnknown
 	}
 	return retainedRefused
@@ -162,7 +162,7 @@ func (x *ConsensusManager) sendRetained(ctx context.Context, key types.Partition
 	entry.sentAt = round
 	req := entry.msg.IrChangeReq
 	if next == x.id {
-		if err := x.bufferIRChange(req); err != nil && !errors.Is(err, ErrDuplicateChangeReq) {
+		if err := x.bufferIRChange(req); err != nil {
 			x.log.DebugContext(ctx, "retained IR change request not buffered", logger.Shard(req.Partition, req.Shard), logger.Error(err))
 		}
 		return

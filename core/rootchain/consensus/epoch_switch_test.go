@@ -690,6 +690,8 @@ type blockingResolver struct {
 	inside, release chan struct{}
 }
 
+func (b blockingResolver) ForParent(ParentSource) ViewResolver { return b }
+
 func (b blockingResolver) ResolveView(types.PartitionID, types.ShardID, uint64, storage.RequestPurpose) (*storage.RequestRoundView, error) {
 	close(b.inside)
 	<-b.release
