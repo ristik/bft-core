@@ -122,10 +122,11 @@ func (s *frontierPersistentStore) LastTCRound() (uint64, bool, error) {
 }
 
 // The blocks kept with the votes. A store without them keeps none.
-func (s *frontierPersistentStore) StageVoteBlocks(branch []*drctypes.BlockData, synced uint64, log *slog.Logger) {
+func (s *frontierPersistentStore) StageVoteBlocks(branch storage.VoteBranch, lock uint64, log *slog.Logger) error {
 	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
-		store.StageVoteBlocks(branch, synced, log)
+		return store.StageVoteBlocks(branch, lock, log)
 	}
+	return nil
 }
 
 func (s *frontierPersistentStore) VoteBlocks(epoch uint64) (map[uint64]*drctypes.BlockData, error) {

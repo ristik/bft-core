@@ -1947,7 +1947,7 @@ func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockDa
 		x.holdBack(func(s *silencedRound) { s.vote = &deferredVote{block: block, stateID: execStateId} })
 		return nil
 	}
-	if err := x.blockStore().StageVote(block); err != nil {
+	if err := x.stageVote(block); err != nil {
 		return fmt.Errorf("vote withheld: %w", err)
 	}
 	voteMsg, err := x.safety.MakeVote(block, execStateId, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
@@ -2995,7 +2995,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 		return nil
 	}
 	// send a vote message to next leader
-	if err := x.blockStore().StageVote(prop.Block); err != nil {
+	if err := x.stageVote(prop.Block); err != nil {
 		return fmt.Errorf("vote after recovery withheld: %w", err)
 	}
 	voteMsg, err := x.safety.MakeVote(prop.Block, stateHash, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())

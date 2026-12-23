@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -274,6 +276,72 @@ func TestLockRestorationFails(t *testing.T) {
 		require.Equal(t, voted, mustRound(t, db.GetHighestVotedRound))
 		return 0, nil
 	})
+}
+
+// The signer journal is written first, so after a crash it can hold a lock the root's own database does not know. At the limit the path to
+// that lock stays too.
+func TestVoteRowLimitKeepsThePathOfTheJournalsLock(t *testing.T) {
+	replicas, anchor, _ := newAnchorReplicasWith(t, anchorOptions{splitDB: true}, 4)
+	c := startAnchorCluster(t, replicas, anchor)
+	for range 6 {
+		c.advance()
+	}
+	last := c.proposals[len(c.proposals)-1].Block
+	qc := c.advance().Block.Qc // for last
+	var root *anchorReplica
+	for id, r := range replicas {
+		if id != c.leader(last.Round+1) {
+			root = r
+		}
+	}
+	db := root.db
+	binding := signerjournal.Binding{Network: 5, Generation: [32]byte{1}, NodeID: root.manager.id.String()}
+	home := t.TempDir()
+	_, err := signerjournal.InitHome(home)
+	require.NoError(t, err)
+	journal, err := signerjournal.CreateFirstUse(home, binding, signerjournal.FirstUse{Statement: []byte("fresh key"), Epoch: 2})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, journal.Close()) })
+	require.NoError(t, journal.SetGate(true, binding.Generation))
+	custody := &custodySafetyStore{root: db, journal: journal}
+	root.manager.safety.storage = custody
+
+	// the next vote, which takes last as the lock, reached the journal alone
+	next := last.Round + 1
+	_, err = journal.RecordSignedDecisionRaising(signerjournal.DecisionVote, 2, next, []byte("statement"), revBytes(t, "message"),
+		signerjournal.MarkRaise{Voted: next, QCRound: last.Round, QC: revBytes(t, qc)})
+	require.NoError(t, err)
+	require.Less(t, mustRound(t, db.GetHighestQcRound), last.Round)
+	require.Equal(t, last.Round, mustRound(t, custody.GetHighestQcRound))
+
+	kept := func() map[uint64]*drctypes.BlockData {
+		blocks, err := db.VoteBlocks(2)
+		require.NoError(t, err)
+		return blocks
+	}
+	fork := c.proposals[len(c.proposals)-3].Block.Qc // two more votes for blocks beside last
+	vote := func(round uint64) {
+		require.NoError(t, root.manager.stageVote(&drctypes.BlockData{Version: last.Version, Round: round, Epoch: 2, Payload: &drctypes.Payload{Version: last.Payload.Version}, Qc: fork}))
+		_, err := custody.RecordSignedDecisionMarked(storage.DecisionVote, 2, round, []byte("statement"), revBytes(t, "message"), DecisionMarks{Voted: round, QCRound: fork.GetRound(), Lock: fork})
+		require.NoError(t, err)
+	}
+	vote(next + 1)
+	before := kept()
+	require.Contains(t, before, next+1)
+	// the store's limit is a constant: lower it to what is there
+	limit := reflect.ValueOf(db).FieldByName("voteBlocks").Elem().FieldByName("maxRows")
+	*(*int)(limit.Addr().UnsafePointer()) = len(before)
+	vote(next + 2)
+	after := kept()
+	require.Contains(t, after, next+2)
+	require.NotContains(t, after, next+1)
+	for r := range before {
+		if r <= last.Round {
+			require.Contains(t, after, r)
+		}
+	}
+	_, err = root.manager.blockStore().VotedState(after, last.Round)
+	require.NoError(t, err, "the blocks lead to the journal's lock")
 }
 
 // dropVoteBlocks deletes the kept blocks from the files of a stopped root.

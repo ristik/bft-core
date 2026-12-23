@@ -38,11 +38,15 @@ const (
 	maxVoteBlock = abdrc.MaxProposalFrame // no accepted block is larger
 )
 
+// VoteBranch lists a block and its ancestors. A store that keeps nothing for a vote does not call it.
+type VoteBranch func(synced uint64, limit int) ([]*rctypes.BlockData, error)
+
 // VoteBlockStore keeps the blocks of a root's votes with its signing records.
 type VoteBlockStore interface {
-	// StageVoteBlocks names the block about to be voted for and its ancestors above the synced head, newest first. The write that records the
-	// vote for that round writes those it lacks. Nothing is written until then.
-	StageVoteBlocks(branch []*rctypes.BlockData, synced uint64, log *slog.Logger)
+	// StageVoteBlocks takes from branch the block about to be voted for and its ancestors above the synced head, newest first and at most limit
+	// of them. The write that records the vote for that round writes those it lacks. Nothing is written until then. lock is the root's lock
+	// before the vote, that of its signer journal included.
+	StageVoteBlocks(branch VoteBranch, lock uint64, log *slog.Logger) error
 	// VoteBlocks returns the kept blocks of the epoch that can be read, by round.
 	VoteBlocks(epoch uint64) (map[uint64]*rctypes.BlockData, error)
 	// SyncedRound is the round of the committed head an unclean stop leaves. Of a store that syncs every write it is above every round.
@@ -98,7 +102,7 @@ type stagedVoteBlocks struct {
 	mu                sync.Mutex
 	maxRows, maxBytes int
 	branch            []*rctypes.BlockData
-	synced            uint64
+	synced, lock      uint64
 	log               *slog.Logger
 	full              bool   // the limit is reached
 	fullAt            uint64 // with this synced head
@@ -114,10 +118,47 @@ func (v *stagedVoteBlocks) isFull(synced uint64) bool {
 	return v.full && v.fullAt == synced
 }
 
-func (db BoltDB) StageVoteBlocks(branch []*rctypes.BlockData, synced uint64, log *slog.Logger) {
-	db.voteBlocks.mu.Lock()
-	defer db.voteBlocks.mu.Unlock()
-	db.voteBlocks.branch, db.voteBlocks.synced, db.voteBlocks.log = branch, synced, log
+func (v *stagedVoteBlocks) setFull(round uint64, rows, size int) {
+	v.full, v.fullAt = true, v.synced
+	v.log.Warn("the blocks since the last synced head exceed what is kept with the votes: until the next commit a lock depends on the other roots after an unclean stop",
+		"round", round, "synced", v.synced, "blocks", rows, "bytes", size)
+}
+
+// release drops the staged branch after the write that kept it.
+func (v *stagedVoteBlocks) release() {
+	if v != nil {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		v.branch = nil
+	}
+}
+
+func (db BoltDB) StageVoteBlocks(branch VoteBranch, lock uint64, log *slog.Logger) error {
+	v := db.voteBlocks
+	v.release()
+	if db.boundary == nil {
+		return nil // every write is synced
+	}
+	synced, err := db.SyncedRound()
+	if err != nil {
+		return fmt.Errorf("reading the synced head: %w", err)
+	}
+	if v.isFull(synced) {
+		return nil
+	}
+	blocks, err := branch(synced, v.maxRows+1)
+	if err != nil {
+		return err
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.full, v.synced, v.lock, v.log = false, synced, lock, log
+	if len(blocks) > v.maxRows {
+		v.setFull(blocks[0].GetRound(), len(blocks), 0)
+		return nil
+	}
+	v.branch = blocks
+	return nil
 }
 
 func (db BoltDB) SyncedRound() (round uint64, err error) {
@@ -147,8 +188,8 @@ func firstBlockRound(tx *bbolt.Tx) (uint64, error) {
 	return binary.BigEndian.Uint64(key), nil
 }
 
-// keepVoteBlocks is the part of the transaction of the vote for round that keeps its blocks. lock is the root's lock before this vote.
-func (db BoltDB) keepVoteBlocks(tx *bbolt.Tx, round, lock uint64) error {
+// keepVoteBlocks is the part of the transaction of the vote for round that keeps its blocks.
+func (db BoltDB) keepVoteBlocks(tx *bbolt.Tx, round uint64) error {
 	v := db.voteBlocks
 	if v == nil {
 		return nil
@@ -165,10 +206,6 @@ func (db BoltDB) keepVoteBlocks(tx *bbolt.Tx, round, lock uint64) error {
 	if err := deleteVoteRows(b, func(key []byte) bool { return bytes.Compare(key, voteBlockKey(v.synced)) <= 0 }); err != nil {
 		return err
 	}
-	if v.full && v.fullAt == v.synced {
-		return nil
-	}
-	v.full = false
 	add := map[uint64][]byte{}
 	rows, size := voteRowsSize(b)
 	added := 0
@@ -186,22 +223,20 @@ func (db BoltDB) keepVoteBlocks(tx *bbolt.Tx, round, lock uint64) error {
 		}
 		size += voteBlockSize(row) - voteBlockSize(old)
 		add[block.GetRound()] = row
-		if added += voteBlockSize(row); len(add) > v.maxRows || added > v.maxBytes {
+		if added += voteBlockSize(row); added > v.maxBytes {
 			break // too much, whatever else goes
 		}
 	}
 	if rows > v.maxRows || size > v.maxBytes {
-		needed := neededVoteRows(b, v.branch, max(lock, v.branch[0].GetParentRound()), v.synced)
+		needed := neededVoteRows(b, v.branch, max(v.lock, v.branch[0].GetParentRound()), v.synced)
 		before, bytesBefore := voteRowsSize(b)
 		if err := deleteVoteRows(b, func(key []byte) bool { return len(key) != 8 || !needed[binary.BigEndian.Uint64(key)] }); err != nil {
 			return err
 		}
 		after, bytesAfter := voteRowsSize(b)
 		rows, size = rows-before+after, size-bytesBefore+bytesAfter
-		if v.full = rows > v.maxRows || size > v.maxBytes; v.full {
-			v.fullAt = v.synced
-			v.log.Warn("the blocks since the last synced head exceed what is kept with the votes: until the next commit a lock depends on the other roots after an unclean stop",
-				"round", round, "synced", v.synced, "blocks", rows, "bytes", size)
+		if rows > v.maxRows || size > v.maxBytes {
+			v.setFull(round, rows, size)
 			return nil
 		}
 	}
@@ -275,33 +310,23 @@ func (db BoltDB) VoteBlocks(epoch uint64) (map[uint64]*rctypes.BlockData, error)
 	return blocks, err
 }
 
-// StageVote hands the store the block about to be voted for with its ancestors down to the synced head.
-func (x *BlockStore) StageVote(block *rctypes.BlockData) error {
+// StageVote hands the store the block about to be voted for with its ancestors down to the synced head. lock is the root's lock.
+func (x *BlockStore) StageVote(block *rctypes.BlockData, lock uint64) error {
 	store, ok := x.storage.(VoteBlockStore)
 	if !ok {
 		return nil
 	}
-	synced, err := store.SyncedRound()
-	if err != nil {
-		return fmt.Errorf("reading the synced head: %w", err)
-	}
-	if block.GetRound() <= synced {
-		return nil // every write is synced
-	}
-	branch, err := x.tree().voteBranch(block, synced)
-	if err != nil {
-		return err
-	}
-	store.StageVoteBlocks(branch, synced, x.log)
-	return nil
+	return store.StageVoteBlocks(func(synced uint64, limit int) ([]*rctypes.BlockData, error) {
+		return x.tree().voteBranch(block, synced, limit)
+	}, lock, x.log)
 }
 
-// voteBranch is block and its ancestors above the synced head, newest first: the uncommitted ones and those committed since that head.
-func (bt *BlockTree) voteBranch(block *rctypes.BlockData, synced uint64) ([]*rctypes.BlockData, error) {
+// voteBranch is block and its ancestors above the synced head, newest first and at most limit of them: the uncommitted ones and those committed since that head.
+func (bt *BlockTree) voteBranch(block *rctypes.BlockData, synced uint64, limit int) ([]*rctypes.BlockData, error) {
 	bt.m.RLock()
 	defer bt.m.RUnlock()
 	branch := []*rctypes.BlockData{block}
-	for r := block.GetParentRound(); r != bt.root.data.GetRound(); {
+	for r := block.GetParentRound(); r != bt.root.data.GetRound() && len(branch) < limit; {
 		n, ok := bt.roundToNode[r]
 		if !ok {
 			return nil, fmt.Errorf("voted block %d: ancestor of round %d not found", block.GetRound(), r)
@@ -309,7 +334,7 @@ func (bt *BlockTree) voteBranch(block *rctypes.BlockData, synced uint64) ([]*rct
 		branch = append(branch, n.data.BlockData)
 		r = n.data.GetParentRound()
 	}
-	for i := len(bt.unsynced) - 1; i >= 0 && bt.unsynced[i].GetRound() > synced; i-- {
+	for i := len(bt.unsynced) - 1; i >= 0 && bt.unsynced[i].GetRound() > synced && len(branch) < limit; i-- {
 		branch = append(branch, bt.unsynced[i])
 	}
 	return branch, nil

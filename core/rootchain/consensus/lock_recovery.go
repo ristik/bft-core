@@ -32,6 +32,15 @@ func (x *ConsensusManager) missingLock() (lock uint64, missing bool, _ error) {
 	return lock, lock > x.blockStore().GetHighQc().GetRound(), nil
 }
 
+// stageVote has the store keep the block about to be voted for. The lock is read here, because the signer journal can be ahead of the store's own.
+func (x *ConsensusManager) stageVote(block *drctypes.BlockData) error {
+	lock, err := x.safety.storage.GetHighestQcRound()
+	if err != nil {
+		return fmt.Errorf("reading the lock: %w", err)
+	}
+	return x.blockStore().StageVote(block, lock)
+}
+
 // lockCertificates lists the certificates in this root's signing records that are high enough for its lock, highest first. The last vote or
 // timeout carries the highest certificate known when it was signed, and a voted block that of its parent. They are verified, one for a round.
 func (x *ConsensusManager) lockCertificates(ctx context.Context, lock uint64, blocks map[uint64]*drctypes.BlockData) []*drctypes.QuorumCert {
@@ -136,9 +145,10 @@ func (x *ConsensusManager) requestLock(ctx context.Context) {
 		return
 	}
 	// The lock's own certificate, the last one, comes first: more roots can hold its block than that of a later one. A vain pass moves on.
-	n := len(x.lockCerts)
+	certs := slices.DeleteFunc(slices.Clone(x.lockCerts), func(qc *drctypes.QuorumCert) bool { return qc.GetRound() < lock })
+	n := len(certs)
 	for i := range n {
-		qc := x.lockCerts[n-1-(passes+i)%n]
+		qc := certs[n-1-(passes+i)%n]
 		err := x.requestRecovery(ctx, qc, true)
 		if x.recovery.InRecovery() {
 			x.log.InfoContext(ctx, "asked for the block of the lock", "lock", lock, "certificate", qc.GetRound())

@@ -29,13 +29,19 @@ func voteBlock(epoch, round, parent uint64) *rctypes.BlockData {
 		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{Version: 1, Epoch: epoch, RoundNumber: parent}}}
 }
 
+func branchOf(blocks ...*rctypes.BlockData) VoteBranch {
+	return func(uint64, int) ([]*rctypes.BlockData, error) { return blocks, nil }
+}
+
 // voteFor records the vote for the first block of branch.
 func voteFor(db BoltDB, statement string, branch ...*rctypes.BlockData) error {
-	synced, err := db.SyncedRound()
+	lock, err := db.GetHighestQcRound()
 	if err != nil {
 		return err
 	}
-	db.StageVoteBlocks(branch, synced, slog.Default())
+	if err := db.StageVoteBlocks(branchOf(branch...), lock, slog.Default()); err != nil {
+		return err
+	}
 	b := branch[0]
 	_, message := testVote(b.Round, "root")
 	return errOf(db.RecordSignedDecisionWithRounds(DecisionVote, b.Epoch, b.Round, []byte(statement), message, b.GetParentRound(), b.Round))
@@ -84,7 +90,7 @@ func TestVoteKeepsItsBlocksInItsOwnWrite(t *testing.T) {
 	// a refused vote keeps nothing, and a block staged for another round is not written
 	require.ErrorIs(t, voteFor(db, "below the mark", voteBlock(1, 7, 6), b6, b5), ErrBelowMark)
 	require.Equal(t, []uint64{5, 6, 8}, keptRounds(t, db))
-	db.StageVoteBlocks([]*rctypes.BlockData{voteBlock(1, 10, 8), b8, b6, b5}, 4, slog.Default())
+	require.NoError(t, db.StageVoteBlocks(branchOf(voteBlock(1, 10, 8), b8, b6, b5), 6, slog.Default()))
 	_, message := testVote(9, "root")
 	require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, 9, []byte("vote 9"), message, 8, 9)))
 	require.Equal(t, []uint64{5, 6, 8}, keptRounds(t, db))
@@ -99,7 +105,7 @@ func TestVoteKeepsItsBlocksInItsOwnWrite(t *testing.T) {
 func TestLegacyVoteKeepsItsBlocks(t *testing.T) {
 	db := openSplitDB(t, filepath.Join(t.TempDir(), "root.db"))
 	require.NoError(t, db.WriteBlock(cacheBlock(4), true))
-	db.StageVoteBlocks([]*rctypes.BlockData{voteBlock(1, 5, 4)}, 4, slog.Default())
+	require.NoError(t, db.StageVoteBlocks(branchOf(voteBlock(1, 5, 4)), 4, slog.Default()))
 	before := writeTx(t, db)
 	require.NoError(t, db.SetHighestQcRound(4, 5))
 	require.Equal(t, before+1, writeTx(t, db))
@@ -161,14 +167,6 @@ func TestEpochChangeDropsTheKeptBlocks(t *testing.T) {
 	}
 }
 
-// chainTo is the block of the last round and its ancestors above synced, newest first, without gaps.
-func chainTo(last, synced uint64) (branch []*rctypes.BlockData) {
-	for r := last; r > synced; r-- {
-		branch = append(branch, voteBlock(1, r, r-1))
-	}
-	return branch
-}
-
 // At the limit, rows go that neither the vote nor the lock needs. The lock can be on another branch than the block voted for.
 func TestVoteRowLimitDropsOtherBranchesFirst(t *testing.T) {
 	db := openSplitDB(t, filepath.Join(t.TempDir(), "root.db"))
@@ -192,8 +190,8 @@ func TestVoteRowLimitDropsOtherBranchesFirst(t *testing.T) {
 	require.Equal(t, []uint64{5, 6, 11, 15}, keptRounds(t, db), "11 is the lock")
 }
 
-// A path that is itself over the limit stays as it is. Votes go on, one line says so, the next commit syncs its head, and then the votes keep
-// their blocks again.
+// A path that is itself over the limit stays as it is. Votes go on, one line says so, and the chain is not walked further than the limit, or
+// at all once it is reached. The next commit syncs its head, and then the votes keep their blocks again.
 func TestVoteRowLimitNeverStopsAVote(t *testing.T) {
 	for _, limit := range []string{"rows", "bytes"} {
 		t.Run(limit, func(t *testing.T) {
@@ -206,22 +204,37 @@ func TestVoteRowLimitNeverStopsAVote(t *testing.T) {
 				db.voteBlocks.maxBytes = 6*voteBlockSize(row) + 1
 			}
 			var log bytes.Buffer
+			require.NoError(t, db.WriteBlock(cacheBlock(4), true))
+			tree := newBlockTree(cacheBlock(4), db)
+			store := withTree(&BlockStore{storage: db, log: slog.New(slog.NewTextHandler(&log, nil))}, tree)
+			for r := uint64(5); r <= 14; r++ {
+				tree.roundToNode[r] = newNode(&ExecutedBlock{BlockData: voteBlock(1, r, r-1)})
+			}
 			vote := func(round uint64) {
 				t.Helper()
-				synced, err := db.SyncedRound()
-				require.NoError(t, err)
-				branch := chainTo(round, synced)
-				db.StageVoteBlocks(branch, synced, slog.New(slog.NewTextHandler(&log, nil)))
+				require.NoError(t, store.StageVote(tree.roundToNode[round].data.BlockData, round-2))
 				_, message := testVote(round, "root")
 				require.NoError(t, errOf(db.RecordSignedDecisionWithRounds(DecisionVote, 1, round, []byte("vote"), message, round-1, round)))
 				voted, err := db.GetHighestVotedRound()
 				require.NoError(t, err)
 				require.Equal(t, round, voted)
+				require.Nil(t, db.voteBlocks.branch, "released")
 			}
-			require.NoError(t, db.WriteBlock(cacheBlock(4), true))
-			for r := uint64(5); r <= 12; r++ {
+			for r := uint64(5); r <= 10; r++ {
 				vote(r)
 			}
+			without := func(ancestor, round uint64) { // a walk that gets to the ancestor fails
+				n := tree.roundToNode[ancestor]
+				delete(tree.roundToNode, ancestor)
+				vote(round)
+				tree.roundToNode[ancestor] = n
+			}
+			if limit == "rows" {
+				without(5, 12) // 12 to 6 are too many already, and 5 is still needed
+			} else {
+				vote(12)
+			}
+			without(12, 13)
 			require.Equal(t, []uint64{5, 6, 7, 8, 9, 10}, keptRounds(t, db))
 			require.Equal(t, 1, strings.Count(log.String(), "level=WARN"), log.String())
 
@@ -233,8 +246,10 @@ func TestVoteRowLimitNeverStopsAVote(t *testing.T) {
 			synced, err = db.SyncedRound()
 			require.NoError(t, err)
 			require.EqualValues(t, 8, synced, "only once")
-			vote(13)
-			require.Equal(t, []uint64{9, 10, 11, 12, 13}, keptRounds(t, db))
+			tree.root = tree.roundToNode[9]
+			tree.unsynced = []*rctypes.BlockData{tree.root.data.BlockData}
+			vote(14)
+			require.Equal(t, []uint64{9, 10, 11, 12, 13, 14}, keptRounds(t, db))
 		})
 	}
 }

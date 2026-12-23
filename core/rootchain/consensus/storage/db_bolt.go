@@ -916,7 +916,7 @@ func (db BoltDB) GetHighestQcRound() (uint64, error) {
 }
 
 func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
-	return db.updateSigning(func(tx *bbolt.Tx) error {
+	err := db.updateSigning(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -929,7 +929,7 @@ func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
 		if err != nil {
 			return err
 		}
-		if err := db.keepVoteBlocks(tx, votedRound, hQC); err != nil {
+		if err := db.keepVoteBlocks(tx, votedRound); err != nil {
 			return err
 		}
 		/* should we return error when attempting to set earlier round? ie
@@ -942,6 +942,10 @@ func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
 		}
 		return writeUint64(b, keyHighestVoted, max(votedRound, hVR))
 	})
+	if err == nil {
+		db.voteBlocks.release()
+	}
+	return err
 }
 
 // InstallEpochAnchorSafety crosses one epoch at a time. An old or skipped
