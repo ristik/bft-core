@@ -479,7 +479,7 @@ class UtbProfile(unittest.TestCase):
             manifest.write_text(json.dumps(doc))
             with self.assertRaisesRegex(ValueError, 'this genesis'):
                 utb_protocol.generation_pin(network, {**meta, 'genesis_id': pin})
-            with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
+            with self.assertRaisesRegex(ValueError, 'requires a protocol config pin'):
                 utb_protocol.generation_pin(network, {'genesis_id': self.PIN})
             manifest.unlink()
             with self.assertRaisesRegex(ValueError, 'differs from its UTB manifest'):
@@ -502,36 +502,32 @@ class UtbProfile(unittest.TestCase):
             self.assertEqual(args[args.index('--quality-genesis-identities') + 1], '/network/genesis-identities.json')
             self.assertIn(pin, args)
 
-    def test_only_archived_utb_manifests_allow_an_unpinned_generation(self):
+    def test_refuse_unpinned_utb_and_retired_codec(self):
         with tempfile.TemporaryDirectory() as tmp:
             network = Path(tmp)
             path = network / utb_protocol.MANIFEST
             with self.assertRaises(ValueError):
                 utb_protocol.generation_pin(network, {'genesis_id': self.PIN})
-            path.write_text(json.dumps(utb_manifest(3, 3, self.PIN)[1]))
-            with self.assertRaisesRegex(ValueError, 'archived'):
-                utb_protocol.generation_pin(network, {'genesis_id': self.PIN})
-            for root, entry in (
-                ('0xdd8047c09553db1e74c9f5ee400e48425dca4348a938aa945d6f602f725227da', '0x41af5cb5ff74d81617d72cb6e6dfa58575a56efa8cdf976cb015f55fd8b09256'),
-                ('0x2f2516ba87c45e1859dddad9e842ccc1754da4d2ec8303a114e5b5b4f3fadf88', '0x9b202af37821fc52134083dcb6f93f84ff0c90e94a36bee12a675fd4b601ddec'),
-            ):
-                path.write_text(json.dumps(utb_manifest(3, 3, entry, root=root)[1]))
-                self.assertIsNone(utb_protocol.generation_pin(network, {'genesis_id': entry}))
-                pin, doc = utb_manifest(3, 4, entry, root=root)
-                path.write_text(json.dumps(doc))
-                with self.assertRaisesRegex(ValueError, 'relabel'):
-                    utb_protocol.generation_pin(network, {'genesis_id': entry, 'protocol_config_id': pin})
+            pin, doc = utb_manifest(3, 3, self.PIN)
+            path.write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError, 'tuple'):
+                utb_protocol.generation_pin(network, {'genesis_id': self.PIN, 'protocol_config_id': pin})
 
     def test_fresh_generation_requires_the_new_order_and_pins_finality(self):
         from unittest.mock import patch
         self.assertIsNone(utb_protocol.fresh_rule(False, None, offline=False))
-        with patch.object(utb_protocol, 'CODEC4_ORDER', 'root-reputation-v1'):
-            with self.assertRaisesRegex(ValueError, 'root-reputation-v2'):
+        with patch.object(utb_protocol, 'CODEC4_ORDER', 'obsolete-policy'):
+            with self.assertRaisesRegex(ValueError, 'root-reputation-v3'):
                 utb_protocol.fresh_rule(True, None, offline=False)
             self.assertEqual(utb_protocol.FINAL_HANDOFF, utb_protocol.fresh_rule(True, None, offline=True))
-        with patch.object(utb_protocol, 'CODEC4_ORDER', 'root-reputation-v2'):
+        with patch.object(utb_protocol, 'CODEC4_ORDER', 'root-reputation-v3'):
             self.assertEqual(utb_protocol.FINAL_HANDOFF, utb_protocol.fresh_rule(True, None, offline=False))
             self.assertEqual(utb_protocol.SUCCESSOR_DERIVATION, utb_protocol.fresh_rule(True, utb_protocol.SUCCESSOR_DERIVATION, offline=False))
+
+    def test_binary_with_matching_flags_but_stale_policy_is_refused(self):
+        with patch.object(subprocess, 'check_output', return_value='  --final-handoff-endorsement\n'):
+            with self.assertRaisesRegex(ValueError, 'root-reputation-v3 package pin'):
+                utb_protocol.require_binary('ubft', utb_protocol.FINAL_HANDOFF)
 
     def test_bridge_generation_only_skips_on_the_exact_old_pin_refusal(self):
         from bridge import ci_generation
@@ -539,20 +535,20 @@ class UtbProfile(unittest.TestCase):
         command = ['python3', 'deploy/testnet/generate.py', '--utb']
         with patch.object(subprocess, 'run') as run, patch('sys.stderr', io.StringIO()), redirect_stdout(io.StringIO()) as log:
             run.return_value = subprocess.CompletedProcess(command, 2, '', message)
-            self.assertFalse(ci_generation.generate('root-reputation-v1', command))
+            self.assertFalse(ci_generation.generate(None, command))
             self.assertIn('::notice::', log.getvalue())
             for code, error in ((0, ''), (1, message), (2, ''), (2, message.rstrip() + ' extra'), (2, 'other error\n' + message)):
                 run.return_value = subprocess.CompletedProcess(command, code, '', error)
                 with self.assertRaises(SystemExit):
-                    ci_generation.generate('root-reputation-v1', command)
+                    ci_generation.generate(None, command)
             with self.assertRaises(SystemExit):
                 ci_generation.generate('unknown', command)
             run.return_value = subprocess.CompletedProcess(command, 0)
-            self.assertTrue(ci_generation.generate('root-reputation-v2', command))
+            self.assertTrue(ci_generation.generate('root-reputation-v3', command))
             run.assert_called_with(command, check=True)
             run.side_effect = subprocess.CalledProcessError(2, command, stderr=message)
             with self.assertRaises(subprocess.CalledProcessError):
-                ci_generation.generate('root-reputation-v2', command)
+                ci_generation.generate('root-reputation-v3', command)
 
     def test_package_validation_requires_the_default_utb_manifest_and_its_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -704,7 +700,7 @@ class UtbProfile(unittest.TestCase):
             old_binary = reset()
             self.assertEqual(old_binary.returncode, 2, old_binary.stderr)
             self.assertIn('lacks trust-base utb-manifest --successor-derivation', old_binary.stderr)
-            ubft.write_text('#!/bin/sh\ncat <<EOF\n  --successor-derivation\n  --utb-protocol-config-id\n'
+            ubft.write_text('#!/bin/sh\ncat <<EOF\n  --governed-genesis  root-reputation-v3\n  --successor-derivation\n  --utb-protocol-config-id\n'
                             '  --lineage-protocol-config-id\n  --check-stop\nEOF\n')
             go = base/'go'
             go.write_text('#!/bin/sh\nprintf "\\tvcs.revision=unpublished\\n\\tvcs.modified=false\\n"\n')
@@ -733,8 +729,8 @@ class UtbProfile(unittest.TestCase):
     def test_the_rehearsal_reset_keeps_the_selected_utb_profile_and_variant(self):
         import rehearse
         class R: pass
-        for manifest,want in (({},['--no-utb']),({'utb':{'aggregator':'integration'}},['--utb','--utb-aggregator','integration']),
-                              ({'utb':{'aggregator':'upstream'}},['--utb','--utb-aggregator','upstream']),
+        for manifest,want in (({},['--no-utb']),
+                              ({'utb':{'aggregator':'upstream','protocol_config_id':self.PIN}},['--utb','--utb-aggregator','upstream','--final-handoff-endorsement']),
                               ({'utb':{'protocol_config_id':self.PIN,'protocol_revision':4}},
                                ['--utb','--utb-aggregator','integration','--successor-derivation']),
                               ({'utb':{'protocol_config_id':self.PIN}},['--utb','--utb-aggregator','integration','--final-handoff-endorsement'])):
@@ -5095,7 +5091,6 @@ class CheckpointPublication(unittest.TestCase):
         utb = {'genesis_id': self.genesis}
         files = {'utb-genesis.id': self.genesis + '\n', 'trust-base.json': '{}',
                  'full-shard-conf.json': '{}', 'genesis.json': '{}'}
-        protocol = None
         if revision4:
             profile = utb_protocol.PROFILES[utb_protocol.SUCCESSOR_DERIVATION]
             protocol, manifest = utb_manifest(4, 4, self.genesis, profile)
@@ -5103,9 +5098,8 @@ class CheckpointPublication(unittest.TestCase):
             if bad_protocol:
                 manifest['derived']['utbGenesisEntryId'] = '0x' + 'ef' * 32
         else:
-            utb['genesis_id'] = '0x41af5cb5ff74d81617d72cb6e6dfa58575a56efa8cdf976cb015f55fd8b09256'
-            files['utb-genesis.id'] = utb['genesis_id'] + '\n'
-            _, manifest = utb_manifest(3, 3, utb['genesis_id'], root='0xdd8047c09553db1e74c9f5ee400e48425dca4348a938aa945d6f602f725227da')
+            protocol, manifest = utb_manifest(3, 4, self.genesis)
+            utb.update(protocol_revision=3, protocol_config_id=protocol)
         files[utb_protocol.MANIFEST] = json.dumps(manifest)
         files['manifest.json'] = json.dumps({'utb': utb})
         sums = ''.join(f'{hashlib.sha256(data.encode()).hexdigest()}  {name}\n' for name, data in files.items())
@@ -5134,16 +5128,16 @@ class CheckpointPublication(unittest.TestCase):
                 '--max-checkpoint-bytes', '4096', '--watch',
             ])
 
-    def test_legacy_defaults_to_one_attempt_with_a_read_only_history_url(self):
+    def test_revision3_defaults_to_one_attempt_with_a_read_only_history_url(self):
         import publish_checkpoints
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp)
-            digest, _ = self.stage(release, revision4=False)
+            digest, protocol = self.stage(release, revision4=False)
             with patch.object(publish_checkpoints.os, 'execvp') as launch:
                 publish_checkpoints.main(self.args(release, digest) + ['--bundle-url', 'http://localhost:8011'])
             command = launch.call_args.args[1]
             self.assertNotIn('--watch', command)
-            self.assertNotIn('--utb-protocol-config-id', command)
+            self.assertEqual(command[command.index('--utb-protocol-config-id') + 1], protocol)
             self.assertEqual(command[command.index('--bundle-url') + 1], 'http://localhost:8011')
 
     def test_bad_release_digest_config_or_tuple_never_launches(self):

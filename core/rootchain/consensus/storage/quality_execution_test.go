@@ -60,7 +60,7 @@ func newQualityFixture(t testing.TB, n int, profile string) qualityFixture {
 	if profile != "" {
 		f.conf.PartitionParams[ParamQualityProfile] = profile
 	}
-	f.root.Policy = "root-reputation-v1"
+	f.root.Policy = "obsolete-policy"
 	f.root.Quorum = uint64(2*n/3 + 1)
 	for i := 1; i <= n; i++ {
 		r, rk := qualityFixtureKey(t, 2*i)

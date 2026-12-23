@@ -121,7 +121,29 @@ func TestGroupTurns(t *testing.T) {
 // Both the proposer and the following collector must be online to
 // certify X. Only certified blocks advance the simulated parent.
 func TestFiveOfSixteenOffline(t *testing.T) {
-	e := erSelector(t, erNodes(t, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1), 1, 11, nil)
+	t.Run("equal", func(t *testing.T) { fiveOffline(t, []uint64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}) })
+	t.Run("unequal", func(t *testing.T) { fiveOffline(t, []uint64{1, 4, 2, 3, 1, 3, 2, 1, 3, 1, 2, 1, 3, 1, 2, 3}) })
+}
+
+func outageSelector(t *testing.T, weights []uint64) *EpochReputation {
+	nodes := erNodes(t, weights...)
+	slices.SortFunc(nodes, func(a, b *types.NodeInfo) int { return strings.Compare(a.NodeID, b.NodeID) })
+	var live, total uint64
+	for i, w := range weights {
+		nodes[i].Stake = w
+		total += w
+		if i < 11 {
+			live += w
+		}
+	}
+	quorum := 2*total/3 + 1
+	require.GreaterOrEqual(t, live, quorum)
+	return erSelector(t, nodes, 1, quorum, nil)
+}
+
+func fiveOffline(t *testing.T, weights []uint64) {
+	e := outageSelector(t, weights)
+	var lastCommit, longest uint64
 	var parent *rctypes.LeaderState
 	var lostProposal, lostCollector, certified, passed int
 	var firstPass uint64
@@ -165,12 +187,91 @@ func TestFiveOfSixteenOffline(t *testing.T) {
 			}
 			continue
 		}
+		if parent != nil && parent.Records[len(parent.Records)-1].Round == r-1 {
+			longest = max(longest, r-lastCommit)
+			lastCommit = r
+		}
 		parent = x
 		certified++
 	}
 	t.Logf("first pass %d, passed %d, missed proposal %d, missed collection %d, certified %d", firstPass, passed, lostProposal, lostCollector, certified)
+	longest = max(longest, 8192-lastCommit)
+	t.Logf("longest commit interval %d rounds", longest)
+	require.Less(t, longest, uint64(64))
 	require.Positive(t, lostCollector)
 	require.Positive(t, lostProposal)
 	require.Positive(t, passed)
 	require.Greater(t, certified, 7600)
+}
+
+// Compare certified parents on the same chain. A stale lookup is a
+// counterfactual, never an extra miss charged to the current branch.
+func TestDifferentParentChoices(t *testing.T) {
+	e := outageSelector(t, []uint64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1})
+	rng := rand.New(rand.NewPCG(1797, 1743))
+	var parent *rctypes.LeaderState
+	var recent [9]*rctypes.LeaderState
+	var pairs, different [9]int
+	var turns [11][]bool
+	var worst [2]int
+	var tip uint64
+	var missedLive, certified int
+	const rounds = 10000
+	for r := uint64(1); r <= rounds; r++ {
+		id, err := e.LeaderForParent(parent, r)
+		require.NoError(t, err)
+		for age := uint64(2); age <= 8 && age < r; age++ {
+			older := recent[(r-age)%9]
+			if older == nil || older == parent {
+				continue
+			}
+			other, err := e.LeaderForParent(older, r)
+			require.NoError(t, err)
+			pairs[age]++
+			if id != other {
+				different[age]++
+			}
+		}
+		recent[r%9] = nil
+		rank := slices.Index(e.members, id)
+		if rank >= 11 || rng.IntN(100) < 5 {
+			continue
+		}
+		var x *rctypes.LeaderState
+		if parent == nil {
+			x, err = rctypes.NewLeaderState(erGenesis, e.epoch, 1, 16, r)
+		} else {
+			x, err = parent.Next(r, []byte{0xff, 7}, uint64(rank+1))
+		}
+		require.NoError(t, err)
+		collector, err := e.LeaderForParent(x, r+1)
+		require.NoError(t, err)
+		if slices.Index(e.members, collector) >= 11 {
+			continue
+		}
+		// Record only the last miss of a scored gap, using this same parent.
+		if tip != 0 && r > tip+1 && r-tip-1 <= 4*16+4 {
+			missed, err := e.LeaderForParent(parent, r-1)
+			require.NoError(t, err)
+			if i := slices.Index(e.members, missed); i < 11 {
+				missedLive++
+				turns[i] = append(turns[i], false)
+				for k, size := range []int{8, 64} {
+					misses := 0
+					for _, ok := range turns[i][max(0, len(turns[i])-size):] {
+						if !ok {
+							misses++
+						}
+					}
+					worst[k] = max(worst[k], misses)
+				}
+			}
+		}
+		turns[rank] = append(turns[rank], true)
+		certified++
+		parent, tip, recent[r%9] = x, r, x
+	}
+	t.Logf("ages 2..8: differences %v / %v pairs, %d certified, %d charged live misses, max in 8/64 turns %v", different[2:], pairs[2:], certified, missedLive, worst)
+	require.Positive(t, different[7])
+	require.Greater(t, different[8], different[7])
 }

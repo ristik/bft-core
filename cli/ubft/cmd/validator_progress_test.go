@@ -237,7 +237,7 @@ func TestValidatorProgressRootReadsHonorCancellation(t *testing.T) {
 }
 
 func TestValidatorProgressVerifiesHistoryBeforeFollowingTheCursor(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{UTB: true})
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
 	h, err := f.NewHistory(t).WithV3(f.Link)
 	require.NoError(t, err)
 	es, err := h.UTBUnsigned()

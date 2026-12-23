@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
@@ -156,7 +155,7 @@ func TestEpochLeaderReputationConditions(t *testing.T) {
 	anchor := &rctypes.EpochAnchor{GenesisID: make([]byte, 32), Epoch: 2, Slot: 39, StateRoot: make([]byte, 32)}
 	store := func() leaderHeads { return nil }
 	scheme2 := fakeSigning{cfg: votesig.Config{Scheme: votesig.SchemeDomainBound}}
-	policies := &fakePolicies{policy: trustbase.LeaderPolicyReputationV2}
+	policies := &fakePolicies{policy: trustbase.LeaderPolicyReputationV3}
 	build := func(profile uint64, a *rctypes.EpochAnchor, signing signingConfigs) func() (Leader, error) {
 		return func() (Leader, error) { return reputationLeader(profile, a, trust, signing, store) }
 	}
@@ -175,58 +174,12 @@ func TestEpochLeaderReputationConditions(t *testing.T) {
 	require.ErrorIs(t, err, sentinel, "an unknown scheme is not assumed")
 }
 
-type fixedHead struct {
-	round uint64
-	ring  *rctypes.LeaderState
-}
-
-func (f fixedHead) LeaderHead() (uint64, *rctypes.LeaderState, bool) { return f.round, f.ring, false }
-
-// The stake threshold reaches the selector as its sample quorum: on 3,2,2,2,2 with threshold 8, a sample of weight 7 is invalid and one of
-// weight 8 schedules.
-func TestReputationLeaderJudgesASampleByTheStakeThreshold(t *testing.T) {
-	nodes := policyCommittee(t, 3, 2, 2, 2, 2)
-	trust := &types.RootTrustBaseV1{RootNodes: nodes, QuorumThreshold: 8}
-	anchor := &rctypes.EpochAnchor{GenesisID: make([]byte, 32), Epoch: 2, Slot: 39, StateRoot: make([]byte, 32)}
-	ordered := slices.Clone(nodes)
-	slices.SortFunc(ordered, func(a, b *types.NodeInfo) int { return strings.Compare(a.NodeID, b.NodeID) })
-	bitmap := func(wantHeavy bool, lights int) []byte {
-		var b byte
-		for i, n := range ordered {
-			if n.Stake == 3 && wantHeavy {
-				b |= 1 << i
-			}
-			if n.Stake == 2 && lights > 0 {
-				b |= 1 << i
-				lights--
-			}
-		}
-		return []byte{b}
-	}
-	const round = uint64(1000)
-	lookup := func(voters []byte) (peer.ID, error) {
-		ring, err := rctypes.NewLeaderState(anchor.GenesisID, anchor.Epoch, anchor.Slot+1, 5, anchor.Slot+1)
-		require.NoError(t, err)
-		ring, err = ring.Next(round, voters, 1)
-		require.NoError(t, err)
-		l, err := reputationLeader(storage.ProfileHandoff, anchor, trust, fakeSigning{cfg: votesig.Config{Scheme: votesig.SchemeDomainBound}},
-			func() leaderHeads { return fixedHead{round: round, ring: ring} })
-		require.NoError(t, err)
-		return (leader.CommittingVoteReputation{EpochReputation: l.(*leader.EpochReputation)}).GetLeaderForRound(round + 24)
-	}
-	_, err := lookup(bitmap(true, 2)) // 3+2+2
-	require.ErrorIs(t, err, leader.ErrInvalidSample, "weight 7 of threshold 8")
-	got, err := lookup(bitmap(false, 4)) // 2+2+2+2
-	require.NoError(t, err, "weight 8")
-	require.NotEmpty(t, got)
-}
-
 func TestTrustLeaderInputs(t *testing.T) {
 	nodes := policyCommittee(t, 1, 1, 1, 1)
 	for name, tc := range map[string]struct {
 		policy string
 		want   bool
-	}{"committing vote": {trustbase.LeaderPolicyReputationV1, true}, "reputation": {trustbase.LeaderPolicyReputationV2, true}, "weighted": {trustbase.LeaderPolicyWeightedV1, false}, "legacy": {trustbase.LeaderPolicyLegacy, false}} {
+	}{"reputation": {trustbase.LeaderPolicyReputationV3, true}, "weighted": {trustbase.LeaderPolicyWeightedV1, false}, "legacy": {trustbase.LeaderPolicyLegacy, false}} {
 		committee, reputation, err := trustLeaderInputs{store: &fakeInputStore{fakePolicies: fakePolicies{policy: tc.policy}, nodes: nodes}}.LeaderCommittee(2)
 		require.NoError(t, err, name)
 		require.Equal(t, tc.want, reputation, name)
@@ -259,31 +212,25 @@ func TestQualitySchedulePolicyBootstrapOracle(t *testing.T) {
 	require.NoError(t, err)
 	inputs := trustLeaderInputs{quality: &qualityScheduleCache{}}
 	// Independent oracle from the reviewed combined schedule. In particular,
-	// the last missed round on the 14 -> 16 edge belongs to rank 3 under v2,
+	// the last missed round on the 14 -> 16 edge belongs to rank 3,
 	// and the successful collector to rank 1.
-	for _, tc := range []struct {
-		policy string
-		ranks  [3]int
-	}{{trustbase.LeaderPolicyReputationV1, [3]int{0, 1, 2}}, {trustbase.LeaderPolicyReputationV2, [3]int{0, 3, 1}}} {
-		t.Run(tc.policy, func(t *testing.T) {
-			root := storage.QualityRoot{Policy: tc.policy, Members: nodes, Quorum: 3}
-			live, err := newEpochLeader(&fakePolicies{policy: tc.policy}, ring.Epoch, ring.Start, nodes, nil, func() (Leader, error) {
-				return leader.NewEpochReputation(ring.Genesis, ring.Epoch, ring.Start, root.Quorum, nodes, func() (leader.LeaderHead, error) {
-					return leader.LeaderHead{Round: 14, State: ring}, nil
-				})
-			})
-			require.NoError(t, err)
-			for i, rank := range tc.ranks {
-				round := uint64(14 + i)
-				want := nodes[rank].NodeID
-				got, err := live.GetLeaderForRound(round)
-				require.NoError(t, err)
-				require.Equal(t, want, got.String())
-				branch, err := inputs.QualityLeader(root, ring, round)
-				require.NoError(t, err)
-				require.Equal(t, want, branch)
-			}
+	const policy = trustbase.LeaderPolicyReputationV3
+	root := storage.QualityRoot{Policy: policy, Members: nodes, Quorum: 3}
+	live, err := newEpochLeader(&fakePolicies{policy: policy}, ring.Epoch, ring.Start, nodes, nil, func() (Leader, error) {
+		return leader.NewEpochReputation(ring.Genesis, ring.Epoch, ring.Start, root.Quorum, nodes, func() (leader.LeaderHead, error) {
+			return leader.LeaderHead{Round: 14, State: ring}, nil
 		})
+	})
+	require.NoError(t, err)
+	for i, rank := range [3]int{0, 3, 1} {
+		round := uint64(14 + i)
+		want := nodes[rank].NodeID
+		got, err := live.GetLeaderForRound(round)
+		require.NoError(t, err)
+		require.Equal(t, want, got.String())
+		branch, err := inputs.QualityLeader(root, ring, round)
+		require.NoError(t, err)
+		require.Equal(t, want, branch)
 	}
 }
 
@@ -304,68 +251,62 @@ func TestQualityScheduleUsesExistingBranchSelector(t *testing.T) {
 		require.NoError(t, err)
 	}
 	inputs := trustLeaderInputs{quality: &qualityScheduleCache{}}
-	for _, policy := range []string{trustbase.LeaderPolicyReputationV1, trustbase.LeaderPolicyReputationV2} {
-		t.Run(policy, func(t *testing.T) {
-			root := storage.QualityRoot{Policy: policy, Members: nodes, Quorum: 6}
-			const headRound = 59
-			liveFor := func(branch *rctypes.LeaderState) Leader {
-				t.Helper()
-				live, err := newEpochLeader(&fakePolicies{policy: policy}, branch.Epoch, branch.Start, nodes, nil, func() (Leader, error) {
-					return leader.NewEpochReputation(branch.Genesis, branch.Epoch, branch.Start, root.Quorum, nodes, func() (leader.LeaderHead, error) {
-						return leader.LeaderHead{Round: headRound, State: branch}, nil
-					})
-				})
-				require.NoError(t, err)
-				return live
-			}
-			// Make the sibling distinguishable at the exact selection cutoff:
-			// exclude the full-committee leader while retaining quorum weight.
-			full, err := liveFor(ring).GetLeaderForRound(headRound + 1)
-			require.NoError(t, err)
-			sibling := ring.Clone()
-			voters := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == full.String() })
-			cutoff := headRound + 1 - ring.Lag
-			for i, record := range sibling.Records {
-				if policy == trustbase.LeaderPolicyReputationV2 || record.Round == cutoff {
-					sibling.Records[i].Voters, err = rctypes.LeaderBitmap(names, voters)
-					require.NoError(t, err)
-				}
-			}
-			other, err := liveFor(sibling).GetLeaderForRound(headRound + 1)
-			require.NoError(t, err)
-			require.NotEqual(t, full, other)
-			for _, branch := range []*rctypes.LeaderState{ring, sibling, ring} {
-				live := liveFor(branch)
-				for _, round := range []uint64{headRound, headRound + 1, branch.Start + branch.Lag + 252} {
-					want, err := live.GetLeaderForRound(round)
-					require.NoError(t, err)
-					got, err := inputs.QualityLeader(root, branch, round)
-					require.NoError(t, err)
-					require.Equal(t, want.String(), got)
-				}
-			}
-			// The same branch after serializing the retained ring and rebuilding
-			// the cache selects the same collector, including the recovery run.
-			raw, err := types.Cbor.Marshal(sibling)
-			require.NoError(t, err)
-			var restored rctypes.LeaderState
-			require.NoError(t, types.Cbor.Unmarshal(raw, &restored))
-			cold := trustLeaderInputs{quality: &qualityScheduleCache{}}
-			for _, round := range []uint64{headRound + 1, ring.Start + ring.Lag + 252} {
-				want, err := liveFor(sibling).GetLeaderForRound(round)
-				require.NoError(t, err)
-				got, err := cold.QualityLeader(root, &restored, round)
-				require.NoError(t, err)
-				require.Equal(t, want.String(), got)
-			}
-			bad := ring.Clone()
-			bad.Genesis[0] = 2
-			invalid := root
-			invalid.Members = nil
-			_, err = inputs.QualityLeader(invalid, bad, headRound+1)
-			require.Error(t, err)
-			_, err = inputs.QualityLeader(root, ring, headRound+1)
-			require.NoError(t, err)
+	const policy = trustbase.LeaderPolicyReputationV3
+	root := storage.QualityRoot{Policy: policy, Members: nodes, Quorum: 6}
+	const headRound = 59
+	liveFor := func(branch *rctypes.LeaderState) Leader {
+		t.Helper()
+		live, err := newEpochLeader(&fakePolicies{policy: policy}, branch.Epoch, branch.Start, nodes, nil, func() (Leader, error) {
+			return leader.NewEpochReputation(branch.Genesis, branch.Epoch, branch.Start, root.Quorum, nodes, func() (leader.LeaderHead, error) {
+				return leader.LeaderHead{Round: headRound, State: branch}, nil
+			})
 		})
+		require.NoError(t, err)
+		return live
 	}
+	// Make the sibling distinguishable at the exact selection cutoff:
+	// exclude the full-committee leader while retaining quorum weight.
+	full, err := liveFor(ring).GetLeaderForRound(headRound + 1)
+	require.NoError(t, err)
+	sibling := ring.Clone()
+	voters := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == full.String() })
+	for i := range sibling.Records {
+		sibling.Records[i].Voters, err = rctypes.LeaderBitmap(names, voters)
+		require.NoError(t, err)
+	}
+	other, err := liveFor(sibling).GetLeaderForRound(headRound + 1)
+	require.NoError(t, err)
+	require.NotEqual(t, full, other)
+	for _, branch := range []*rctypes.LeaderState{ring, sibling, ring} {
+		live := liveFor(branch)
+		for _, round := range []uint64{headRound, headRound + 1, branch.Start + branch.Lag + 252} {
+			want, err := live.GetLeaderForRound(round)
+			require.NoError(t, err)
+			got, err := inputs.QualityLeader(root, branch, round)
+			require.NoError(t, err)
+			require.Equal(t, want.String(), got)
+		}
+	}
+	// The same branch after serializing the retained ring and rebuilding
+	// the cache selects the same collector, including the recovery run.
+	raw, err := types.Cbor.Marshal(sibling)
+	require.NoError(t, err)
+	var restored rctypes.LeaderState
+	require.NoError(t, types.Cbor.Unmarshal(raw, &restored))
+	cold := trustLeaderInputs{quality: &qualityScheduleCache{}}
+	for _, round := range []uint64{headRound + 1, ring.Start + ring.Lag + 252} {
+		want, err := liveFor(sibling).GetLeaderForRound(round)
+		require.NoError(t, err)
+		got, err := cold.QualityLeader(root, &restored, round)
+		require.NoError(t, err)
+		require.Equal(t, want.String(), got)
+	}
+	bad := ring.Clone()
+	bad.Genesis[0] = 2
+	invalid := root
+	invalid.Members = nil
+	_, err = inputs.QualityLeader(invalid, bad, headRound+1)
+	require.Error(t, err)
+	_, err = inputs.QualityLeader(root, ring, headRound+1)
+	require.NoError(t, err)
 }

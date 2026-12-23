@@ -6,11 +6,10 @@ import (
 	"crypto"
 	"fmt"
 
-	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -253,13 +252,7 @@ func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.
 			if round != child.Key.Round {
 				var id string
 				if selector != nil && !(at != nil && at.Cut.Control != nil && at.Cut.Control.Phase == "committed") {
-					var p peer.ID
-					var err error
-					if child.Cut.Qc.Envelope == votesig.EnvelopeUTB {
-						p, err = (leader.CommittingVoteReputation{EpochReputation: selector}).GetLeaderForRound(round)
-					} else {
-						p, err = selector.LeaderAtCut(first-1, round)
-					}
+					p, err := selector.LeaderAtCut(first-1, round)
 					if err == nil {
 						id = p.String()
 					}

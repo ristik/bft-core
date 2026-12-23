@@ -74,7 +74,7 @@ func scoringNode(t *testing.T, i int) *types.NodeInfo {
 // execution and a cold durable checkpoint. The missed member and collector are
 // taken independently from the live selector's authenticated parent history.
 func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
-	for _, policy := range []string{trustbase.LeaderPolicyReputationV1, trustbase.LeaderPolicyReputationV2} {
+	for _, policy := range []string{trustbase.LeaderPolicyReputationV3} {
 		t.Run(policy, func(t *testing.T) {
 			orch := scoringOrchestration{conf: &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 1,
 				PartitionTypeID: epochtrust.EVMPartitionTypeID, Epoch: 1, PartitionParams: map[string]string{storage.ParamQualityProfile: "1"}}}
@@ -172,7 +172,7 @@ func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
 			replayed := child(tree.Root(), 4, cold)
 			require.Equal(t, got.RootHash, replayed.RootHash)
 			require.Equal(t, got.ShardState.Leader.Service, replayed.ShardState.Leader.Service)
-			if policy == trustbase.LeaderPolicyReputationV2 {
+			if policy == trustbase.LeaderPolicyReputationV3 {
 				// Reach sustained omission on both branches. A gap charges
 				// only the final missed slot from P, even as the child evicts
 				// an old voter record. The next longer gap charges nobody.

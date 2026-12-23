@@ -77,7 +77,7 @@ func TestSuccessorOfALegacyProfileIsUnchanged(t *testing.T) {
 func TestProfileOfConfigIsTheAmendedTupleOnly(t *testing.T) {
 	g := rep32(0x11)
 	require.Equal(t, checkpoint.Checkpoint, checkpoint.ProfileOfConfig(q3format.Q3ConfigCheckpointConsent(network, g)))
-	for _, c := range []q3format.ProtocolConfig{q3format.Q3Config(network, g), q3format.Q3ConfigUTB(network, g), q3format.Q3ConfigUTBFinal(network, g),
+	for _, c := range []q3format.ProtocolConfig{q3format.Q3Config(network, g), q3format.Q3ConfigUTBFinal(network, g),
 		q3format.Q3ConfigDerived(network, g)} {
 		require.Equal(t, checkpoint.IntentSummary, checkpoint.ProfileOfConfig(c), "revision %d, profile %s", c.Revision, c.QuorumProfile)
 	}

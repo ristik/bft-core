@@ -1465,9 +1465,6 @@ func (x *ConsensusManager) onIRChangeMsg(ctx context.Context, irChangeMsg *abdrc
 	}
 	nextLeader, err := x.leaderAfter(x.pacemaker.GetCurrentRound())
 	if err != nil {
-		if errors.Is(err, drctypes.ErrHistoryUnavailable) {
-			return nil // the ingress keeps the request and sends it again when a leader is known
-		}
 		return fmt.Errorf("failed to get next leader of an IR change request: %w", err)
 	}
 	// A recipient that is not the next leader drops it: its ingress holds the request and sends it again next round, so a forward here
