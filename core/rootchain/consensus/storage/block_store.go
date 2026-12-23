@@ -1103,11 +1103,12 @@ func (x *BlockStore) FrozenShardForBlock(parentRound, blockRound uint64) (types.
 	return frozenShardOf(parent.ShardState, configs, control, blockRound)
 }
 
-// SwitchingShardsForBlock names the shards whose configuration switches in a block of blockRound built on parentRound's block: the
-// applied configuration of the parent's state is not the one in effect at blockRound (the shared plan of the executor, computed from the
-// exact proposal parent, never from a mutable latest view). A proposer excludes them, requests and timeouts alike, before it resolves any
-// view or selects any payload; the executor refuses a block that carries one (ErrShardSwitching). A parent that is a committed handoff's
-// terminal suffix executes nothing, so nothing switches.
+// SwitchingShardsForBlock names the shards that a block of blockRound built on parentRound's block certifies again by itself: those whose
+// configuration switches in it (the applied configuration of the parent's state is not the one in effect at blockRound; the shared plan of the
+// executor, computed from the exact proposal parent, never from a mutable latest view), and in the first block of a root epoch every imported
+// shard. A proposer excludes them, requests and timeouts alike, before it resolves any view or selects any payload; the executor refuses a
+// block that carries one (ErrShardSwitching, ErrRequestBeforeActivation). A parent that is a committed handoff's terminal suffix executes
+// nothing, so nothing switches.
 func (x *BlockStore) SwitchingShardsForBlock(parentRound, blockRound uint64) (ShardSet, error) {
 	parent, err := x.tree().FindBlock(parentRound)
 	if err != nil {
@@ -1123,6 +1124,11 @@ func (x *BlockStore) SwitchingShardsForBlock(parentRound, blockRound uint64) (Sh
 	switching, err := switchingShards(parent.ShardState, configs, x.hash)
 	if err != nil {
 		return nil, err
+	}
+	if isEpochAnchorRoot(parent) {
+		for key := range parent.ShardState.States {
+			switching[key] = struct{}{}
+		}
 	}
 	if isEpochAnchorRoot(parent) || parent.GetRound() == rctypes.GenesisRootRound {
 		key, profile, err := qualityConfig(configs)

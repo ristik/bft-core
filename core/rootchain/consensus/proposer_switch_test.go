@@ -75,7 +75,7 @@ func requestedPartitions(p *rctypes.Payload) map[types.PartitionID]rctypes.IRCha
 	return out
 }
 
-// From an epoch-anchor parent: the first successor block switches the EVM shard (the assignment installs there).
+// From an epoch-anchor parent: the first successor block switches the EVM shard (the assignment installs there) and certifies every shard again.
 func TestLeaderFromTheEpochAnchorExcludesTheSwitchingShard(t *testing.T) {
 	evm := q3fixture.PartitionID
 	prepare := func(t *testing.T) (*q3Replica, *rctypes.EpochAnchor) {
@@ -98,24 +98,21 @@ func TestLeaderFromTheEpochAnchorExcludesTheSwitchingShard(t *testing.T) {
 		require.NotContains(t, got, evm, "the switching shard's request is not proposed")
 		require.Contains(t, got, otherPartition, "another shard's progress is")
 	})
+	// the first block of an epoch certifies every imported shard again, so none of them times out in it: not the one that switches, and not
+	// one whose configuration stays the same
 	t.Run("T2 timeouts", func(t *testing.T) {
 		leader, anchor := prepare(t)
 		dueTimeouts(t, leader.manager, anchor.Slot, evm, otherPartition)
 		leader.manager.processNewRoundEvent(context.Background())
-		got := requestedPartitions(leader.net.WaitRootProposal(t).Block.Payload)
-		require.NotContains(t, got, evm, "the switching shard's timeout is not proposed")
-		require.Equal(t, rctypes.T2Timeout, got[otherPartition], "another shard's is")
+		require.Empty(t, leader.net.WaitRootProposal(t).Block.Payload.Requests, "no imported shard's timeout is proposed")
 	})
 	t.Run("T2 timeouts under a view resolver", func(t *testing.T) {
 		leader, anchor := prepare(t)
 		dueTimeouts(t, leader.manager, anchor.Slot, evm, otherPartition)
 		res := withViewResolver(t, leader.manager, otherPartition, anchor.Slot+1)
 		leader.manager.processNewRoundEvent(context.Background())
-		got := requestedPartitions(leader.net.WaitRootProposal(t).Block.Payload)
-		require.NotContains(t, got, evm, "the switching shard's timeout is not proposed")
-		require.Equal(t, rctypes.T2Timeout, got[otherPartition], "another shard's is")
-		require.NotContains(t, res.asked, evm, "no view of the switching shard is ever resolved")
-		require.Contains(t, res.asked, otherPartition)
+		require.Empty(t, leader.net.WaitRootProposal(t).Block.Payload.Requests, "no imported shard's timeout is proposed")
+		require.Empty(t, res.asked, "no view of an imported shard is ever resolved")
 	})
 }
 

@@ -76,7 +76,13 @@ type certificateShard struct {
 	luc  *certification.CertificationResponse
 	wake chan struct{}
 	// sent lists what each root handed out, record by record
-	sent map[*rulesRoot]map[string][]rctypes.ShardReference
+	sent map[*rulesRoot]map[sealedRecord][]rctypes.ShardReference
+}
+
+// sealedRecord is a record in the root epoch it is certified in: the first block of an epoch certifies the last record of the one before again.
+type sealedRecord struct {
+	bytes string
+	epoch uint64
 }
 
 func (s *certificateShard) certificate(r *rulesRoot, cr *certification.CertificationResponse) {
@@ -88,9 +94,10 @@ func (s *certificateShard) certificate(r *rulesRoot, cr *certification.Certifica
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sent[r] == nil {
-		s.sent[r] = map[string][]rctypes.ShardReference{}
+		s.sent[r] = map[sealedRecord][]rctypes.ShardReference{}
 	}
-	s.sent[r][string(raw)] = append(s.sent[r][string(raw)], rctypes.ShardReference{Round: seal.RootChainRoundNumber, Time: seal.Timestamp, Epoch: seal.Epoch})
+	record := sealedRecord{string(raw), seal.Epoch}
+	s.sent[r][record] = append(s.sent[r][record], rctypes.ShardReference{Round: seal.RootChainRoundNumber, Time: seal.Timestamp, Epoch: seal.Epoch})
 	if s.luc == nil || cr.UC.GetRootRoundNumber() > s.luc.UC.GetRootRoundNumber() {
 		s.luc = cr
 		select {
@@ -136,7 +143,7 @@ func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *test
 	c := newRulesClusterWith(t, q3format.Q3ConfigCheckpointConsent, nil, false, func(c *rulesCluster) {
 		c.shardT2, c.localTimeout = 900*time.Millisecond, time.Second
 	})
-	shard := &certificateShard{c: c, wake: make(chan struct{}, 1), sent: map[*rulesRoot]map[string][]rctypes.ShardReference{}}
+	shard := &certificateShard{c: c, wake: make(chan struct{}, 1), sent: map[*rulesRoot]map[sealedRecord][]rctypes.ShardReference{}}
 	c.certificate = shard.certificate
 	c.net.setFilter(h.drop)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -204,6 +211,13 @@ func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *test
 	require.Greater(t, judged, 8)
 
 	early, records, successor := 0, 0, 0
+	again := 0
+	for record := range shard.sent[c.roots[0]] {
+		if record.epoch == 2 && shard.sent[c.roots[0]][sealedRecord{record.bytes, 1}] != nil {
+			again++
+		}
+	}
+	require.Equal(t, 1, again, "the first block of epoch 2 certifies the shard's last record of epoch 1 again, unchanged")
 	for record := range shard.sent[c.roots[0]] {
 		// a root that had a hidden certificate hands the record out with that commit's seal, and again when it commits it with the others; if
 		// it takes over their state instead, it holds the common certificate and does not send it by itself

@@ -957,7 +957,7 @@ type malformedRequest struct{ err error }
 func (e malformedRequest) Error() string   { return e.err.Error() }
 func (e malformedRequest) Unwrap() []error { return []error{e.err, rctypes.ErrInvalidRequest} }
 
-// FreshInRootEpoch is the activation freshness rule of a shard request (#1036): in root epoch rootEpoch a request is admitted (collected or
+// FreshInRootEpoch is the activation freshness rule of a shard request or timeout (#1036): in root epoch rootEpoch one is admitted (collected or
 // executed) only once the shard's committed certificate is of that root epoch. Every root epoch after the genesis one recertifies every shard
 // in its first ordinary block (the epoch anchor's child marks them all changed), so the requests of the new epoch build on that certificate;
 // until it is the committed one, a request that matches the shard's context is one of the closed epoch, built without the transition the

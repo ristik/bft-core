@@ -126,6 +126,14 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	require.ErrorIs(t, err, ErrStaleRequestContext)
 	require.Zero(t, verified, "refused before any verifier judges it")
 
+	// nor may it time the shard out: the wait would count the rounds of the closed epoch. The leader selects nothing for an imported shard.
+	timeout := &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8, CertReason: rctypes.T2Timeout}}}
+	_, err = mustBlock(t, s, anchor.Slot).Extend(block(2, genesis.Start, timeout, anchor), chainVerifierT2{s, 1}, s.orchestration, crypto.SHA256, s.log)
+	require.ErrorIs(t, err, ErrRequestBeforeActivation, "a timeout on a certificate of the closed epoch")
+	excluded, err := s.SwitchingShardsForBlock(anchor.Slot, genesis.Start)
+	require.NoError(t, err)
+	require.Equal(t, ShardSet{evm: {}}, excluded, "the first block certifies the unchanged shard again")
+
 	// the first ordinary block without it recertifies the shard, which is pending in its child: that takes no request at all
 	_, err = s.Add(block(2, genesis.Start, &rctypes.Payload{Version: 3}, anchor), countingVerifier(&verified))
 	require.NoError(t, err)
@@ -174,6 +182,12 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	require.NoError(t, err)
 	recertified, _ := parents.Shard(evm.PartitionID, types.ShardID{})
 	require.EqualValues(t, 2, recertified.Reference.Epoch, "the first ordinary block recertified the shard in epoch 2")
+	excluded, err = s.SwitchingShardsForBlock(genesis.Start+1, genesis.Start+2)
+	require.NoError(t, err)
+	require.Empty(t, excluded)
+	timedOut, err := mustBlock(t, s, genesis.Start+1).Extend(block(2, genesis.Start+2, timeout, nil), chainVerifierT2{s, 1}, s.orchestration, crypto.SHA256, s.log)
+	require.NoError(t, err, "from the third block on a timeout counts from the certificate of this epoch")
+	require.Equal(t, recertified.TR.Round+1, timedOut.ShardState.States[evm].TR.Round)
 
 	// The closed epoch's request is refused only by its time: a root-only activation certifies the shard again without a new shard round.
 	// When both seals fall in the same second nothing the root sees tells the two certificates apart, and the older one's request passes.
