@@ -2,13 +2,17 @@
 
 ## Regen13 governed execution
 
-The pinned #152 host is
-`0676e654ad978fa19b9b4bc425964ad80bc03669`. Both runs of the three VR
-measurements used its harness at `95d8d8a1aad0e45b5d53a257ad38d58765c15391`
-and contracts `6340ae9ba60cd80138f179d1488a7ddd751fbab4`. The host update
-changes only the governed replay fixture and its tests. Contracts
-`c58596c376250518e2797b60c2e08b3bfe57bb5a` account for overdue mandatory
-departures. All three VR fixture hashes still match the measured inputs.
+The regen13 package pins ureth
+`4deacd8dc3fac2c89dc415ac67b32b2d83af75dc` and governed contracts
+`6504a1a722052d053cd96e7a2025d47522ed55e6`. The three VR measurements
+below identify the contracts revision that produced their fixtures,
+`c3962a906e79e7d3933e0c2acf5cd412f8e92f93`. Each recorded SHA-256
+matches the fixture in both release checkouts.
+
+The separate 16-seat governed replay used contracts
+`bb454dce47cf2a0c0e023834eece72e1161e902c` and ureth
+`674d2143835ae182a70ed5e39b9ff78407bf4312`. The release preserves the
+same production contract sources and the same ureth tree.
 The governed allocation verifies the queue and selection separately.
 Use the vr_hook_measurement command below on each build twice. Set
 VR_HOOK_MODULE_CODE_HASH to the deployed adapter
@@ -22,7 +26,8 @@ for both PoS builds. Each pair of outputs matched byte for byte.
 | pos-standing | 101,308,930 | 7,914,761 | 23,630,133 |
 
 For the governed generation, the 10M adapter sits inside the 71M election
-budget. The cold service path requires 56,083,339 before the 25% margin.
+budget. The mixed 16-seat replay required 56,484,776 election gas.
+Adding 25% gives 70,605,970 and leaves 394,030 gas in that budget.
 Reserve 16 × 8M plus 150,000 for the cursor, giving 199,150,000 for the hook.
 B1 and record import take the requirement to 225,952,168. Allocate 230M
 system gas with ordinary gas on top.

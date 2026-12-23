@@ -196,6 +196,7 @@ jobs:
       - name: Rehearse
         if: ${{ inputs.pos_stages == '' && inputs.join_stages == '' }}
         env:
+          CHECKPOINT_GENERATIONS_ROOT: /srv
           STAGES: ${{ inputs.stages }}
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-1 --evidence "$RUNNER_TEMP/evidence" \
