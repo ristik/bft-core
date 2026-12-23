@@ -219,6 +219,7 @@
  "TestLegacyTrustBaseSwitchDropsRetainedRequests": 0.0,
  "TestLiveHandlersRefuseTheLegacyFormOfADomainBoundEpoch": 0.0,
  "TestLiveQCAuthenticatesExecutedParentTimestamp": 0.1,
+ "TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal": 45.0,
  "TestLiveWeightedEpochHeavyValidatorRestartRebroadcastsItsRecordedTimeout": 38.7,
  "TestLoopProfileReportsPerTypeTimeOnceThePeriodHasPassed": 0,
  "TestManagerBuffersUnderTheViewOfTheNextProposal": 0,
