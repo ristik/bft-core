@@ -14,6 +14,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/encoding/word"
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
@@ -54,7 +55,7 @@ func newCheckpointImportFixture(t *testing.T) *checkpointImportFixture {
 // cross the archive's one-page bound.
 func newCheckpointImportFixturePrefix(t *testing.T, prefix int) *checkpointImportFixture {
 	t.Helper()
-	return newCheckpointImportFixtureWith(t, prefix, q3fixture.Options{})
+	return newCheckpointImportFixtureWith(t, prefix, q3fixture.Options{Assignment: true, Params: map[string]string{epochtrust.CouplingParam: "true"}})
 }
 
 func newCheckpointImportFixtureWith(t *testing.T, prefix int, opts q3fixture.Options) *checkpointImportFixture {
@@ -129,9 +130,7 @@ func newCheckpointImportFixtureWith(t *testing.T, prefix int, opts q3fixture.Opt
 	out.genesisTrust = write("genesis.json", jsonData(f.Old))
 	out.shardConf = write("evm.json", jsonData(f.ShardConf))
 	out.extraConf = write("extra.json", jsonData(f.ExtraConfs[0]))
-	if f.Governed {
-		out.identities = write("identities.json", jsonData(f.Incumbent))
-	}
+	out.identities = write("identities.json", jsonData(f.Incumbent))
 	out.genesisID = fmt.Sprintf("%x", genesisID)
 	out.configID = fmt.Sprintf("0x%x", f.Protocol().Identity())
 	// the snapshot is H, a block of a chain: it extends the certificate of the round before it, so its parent round is that round

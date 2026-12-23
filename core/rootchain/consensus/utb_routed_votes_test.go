@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -392,8 +393,10 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 		WithRecoveryProfile2(history), WithUTBStore(r.entry), WithQ3(authority))
 	require.NoError(t, err)
 	if !r.opened {
-		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second, Validators: w.pinned.RootNodes}))
+		conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second, Validators: w.pinned.RootNodes}
+		require.NoError(t, r.orch.InitGenesisShardConfigs(conf))
+		require.NoError(t, r.orch.SetGenesisIdentities(conf.PartitionID, conf.ShardID, identityfix.Seats(conf)))
 	}
 	r.opened = true
 	r.cm.safety.now = func() uint64 { return w.now } // the proposer takes max(wall clock, parent), so every timestamp is the head's

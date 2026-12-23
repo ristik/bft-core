@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"path/filepath"
 	"testing"
 
@@ -204,7 +205,7 @@ func newSecondHandoff(t *testing.T, source *anchorReplica, signers map[string]ab
 
 	shardConf, err := source.manager.orchestration.ShardConfig(partitionID, shardID, 1)
 	require.NoError(t, err)
-	shardState, err := storage.NewShardInfo(shardConf, crypto.SHA256)
+	shardState, err := storage.NewShardInfo(shardConf, crypto.SHA256, identityfix.Seats(shardConf))
 	require.NoError(t, err)
 	parent := bytes.Repeat([]byte{5}, 32)
 	shardState.IR.BlockHash = bytes.Clone(parent)
