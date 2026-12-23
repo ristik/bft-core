@@ -1,5 +1,7 @@
 # Native bridge v2: indexed burns and bucketed redemption segments
 
+> [Draft native successor for #1702](nb2-recent-v1.md) awaits the owner’s decision. This version remains unchanged.
+
 Status: **frozen specification, development profile, not activated** (NB2-01, #1097; tracking #1096). It replaces the
 protocol 6/7 bridge (lock records, per-lock accounting, `0x0104`/`0x0105` kernels) for all new work. There is no
 migration from, compatibility with or dual decoding of protocol 6/7; NB2-10 (#1106) removes it.

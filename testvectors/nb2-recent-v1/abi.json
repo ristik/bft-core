@@ -1,0 +1,217 @@
+{
+  "errors": [
+    {
+      "selector": "7c946ed7",
+      "signature": "ZeroValue()"
+    },
+    {
+      "selector": "ceb54b37",
+      "signature": "BadFirstOwner()"
+    },
+    {
+      "selector": "5586a2e8",
+      "signature": "LiabilityCap(uint256,uint256,uint256)"
+    },
+    {
+      "selector": "b6ef324c",
+      "signature": "DepositCounterExhausted()"
+    },
+    {
+      "selector": "ab143c06",
+      "signature": "Reentrancy()"
+    },
+    {
+      "selector": "37c8cb02",
+      "signature": "BadHistoryLength(uint256)"
+    },
+    {
+      "selector": "39a15193",
+      "signature": "FutureIndex(uint64,uint64)"
+    },
+    {
+      "selector": "683c7c78",
+      "signature": "StaleEndpoint(uint64,uint64)"
+    },
+    {
+      "selector": "e7169745",
+      "signature": "BadGapProof(uint256)"
+    },
+    {
+      "selector": "a6226dc5",
+      "signature": "ChainMismatch()"
+    },
+    {
+      "selector": "f4b76a0e",
+      "signature": "AlreadyPaid(bytes32)"
+    },
+    {
+      "selector": "3aa84d02",
+      "signature": "VerifierRefused(bytes)"
+    },
+    {
+      "selector": "f659e897",
+      "signature": "VerifierBadReturn()"
+    },
+    {
+      "selector": "ce548c1e",
+      "signature": "DomainMismatch()"
+    },
+    {
+      "selector": "83c1010a",
+      "signature": "AssetMismatch()"
+    },
+    {
+      "selector": "827768e8",
+      "signature": "ClaimMismatch()"
+    },
+    {
+      "selector": "67a2cc26",
+      "signature": "BadRecipient()"
+    },
+    {
+      "selector": "1f2a2005",
+      "signature": "ZeroAmount()"
+    },
+    {
+      "selector": "f9c1fdc7",
+      "signature": "LiabilityUnderflow(uint256,uint256)"
+    },
+    {
+      "selector": "011469c0",
+      "signature": "SegmentCounterExhausted()"
+    },
+    {
+      "selector": "97e06640",
+      "signature": "SealTooSoon(uint256)"
+    },
+    {
+      "selector": "3b1ab104",
+      "signature": "PayoutFailed()"
+    },
+    {
+      "selector": "07cc321c",
+      "signature": "BadConfig()"
+    },
+    {
+      "selector": "51bda03d",
+      "signature": "ZeroCommitment()"
+    },
+    {
+      "selector": "e45a15b0",
+      "signature": "DepositMismatch()"
+    },
+    {
+      "selector": "f00a9ae3",
+      "signature": "BadPacket()"
+    },
+    {
+      "selector": "e29fd4a0",
+      "signature": "BadPredecessor()"
+    },
+    {
+      "selector": "b3d246f3",
+      "signature": "BadStep()"
+    },
+    {
+      "selector": "383c03c7",
+      "signature": "BadPage()"
+    },
+    {
+      "selector": "fbafac0f",
+      "signature": "BadOpening()"
+    },
+    {
+      "selector": "ae968105",
+      "signature": "EpochWindow()"
+    }
+  ],
+  "events": [
+    {
+      "indexedCount": 1,
+      "signature": "Deposited(uint64,bytes32,uint256,bytes32,bytes)",
+      "topic0": "853a9d825910065273b44cf4f0ad33d2525f875d3da0a53f967ae40b7508d2b8"
+    },
+    {
+      "indexedCount": 2,
+      "signature": "Paid(bytes32,address,uint256)",
+      "topic0": "606160394df2742a67735645b7e783304d61d2dbc5b550e8c6acfaf27b6291d7"
+    },
+    {
+      "indexedCount": 1,
+      "signature": "SegmentSealed(uint64,bytes32,bytes32,bytes)",
+      "topic0": "06e724201a1c72937156cbdb3b9522d26b3818ee33ace10cd7cda65bb9cae916"
+    },
+    {
+      "indexedCount": 2,
+      "signature": "Checkpoint13(bytes32,address,uint8,uint64,bytes32)",
+      "topic0": "dc415d55aa5d9e6b240489b221ab79ced31af2805f99b1df284b3fae6042fd39"
+    }
+  ],
+  "nativeBridgeProtocolVersion": 11,
+  "ordinary": [
+    {
+      "returns": "bytes32,bytes32,uint64,bytes32,address,uint256,uint64,bytes32,bool",
+      "selector": "df447dca",
+      "signature": "verifyReturn(bytes,bytes)",
+      "stateMutability": "view"
+    }
+  ],
+  "recovery": [
+    {
+      "returns": "",
+      "selector": "3a276523",
+      "signature": "run(bytes)",
+      "stateMutability": "nonpayable"
+    },
+    {
+      "returns": "",
+      "selector": "86797dab",
+      "signature": "advanceGaps(bytes)",
+      "stateMutability": "nonpayable"
+    },
+    {
+      "returns": "bytes32",
+      "selector": "a972985e",
+      "signature": "checkpoint(address)",
+      "stateMutability": "view"
+    }
+  ],
+  "vault": [
+    {
+      "returns": "",
+      "selector": "3489c151",
+      "signature": "deposit(bytes,bytes32)",
+      "stateMutability": "payable"
+    },
+    {
+      "returns": "",
+      "selector": "91de2955",
+      "signature": "redeem(bytes,bytes32,uint64,bytes)",
+      "stateMutability": "nonpayable"
+    },
+    {
+      "returns": "",
+      "selector": "e5b89472",
+      "signature": "redeemRecovered(bytes)",
+      "stateMutability": "nonpayable"
+    },
+    {
+      "returns": "bytes32",
+      "selector": "c2fb26a6",
+      "signature": "domain()",
+      "stateMutability": "view"
+    },
+    {
+      "returns": "bytes",
+      "selector": "79502c55",
+      "signature": "config()",
+      "stateMutability": "view"
+    },
+    {
+      "returns": "uint64,uint64,uint16,uint256,bytes32,bytes32",
+      "selector": "c19d93fb",
+      "signature": "state()",
+      "stateMutability": "view"
+    }
+  ]
+}

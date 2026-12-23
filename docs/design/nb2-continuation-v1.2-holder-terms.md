@@ -1,5 +1,7 @@
 # NB2 continuation v1.2 holder terms
 
+> [Draft native successor for #1702](nb2-recent-v1.md) awaits the owner’s decision. This version remains unchanged.
+
 These terms govern returns admitted under `unicity-nb2-admission-v2` and take precedence over conflicting holder or wallet requirements in the [v1.1 protocol](nb2-continuation-v1.1.md) and its [holder amendment](nb2-continuation-v1.1-holder-commitment.md). For these returns the approved asset route and the release’s counts of extra seals and retries replace the old route preference, fixed reserve, arrival-rate formula, payout windows and pre-funded rebids. All compatible protocol, backup and release-qualification requirements continue to apply.
 
 ## Payment and time

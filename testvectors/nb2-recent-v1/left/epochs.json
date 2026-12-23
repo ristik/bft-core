@@ -1,0 +1,170 @@
+[
+  {
+    "E": 3,
+    "at": "root",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-1.uc",
+    "unchangedLeaf": "31a8c50af6c6cf53c97062dca38323df017762dd7646dc0074fa81697bea6c3d"
+  },
+  {
+    "E": 3,
+    "at": "split",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-1.uc",
+    "unchangedLeaf": "3ced362456fd8203c531e88799e42ef2989fec91d91575dfe6ba3363ff4d8cbf"
+  },
+  {
+    "E": 3,
+    "at": "split-mint0",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-1.uc",
+    "unchangedLeaf": "b6810cd6afcce35a3b9613bcf1f45eb38396033685dee1f34759a712ccbbfbfc"
+  },
+  {
+    "E": 3,
+    "at": "nested",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-1.uc",
+    "unchangedLeaf": "8bc5b0a2fe2337a93e8cef98dc40234b5531c511fc45b12a60695f62421283b0"
+  },
+  {
+    "E": 3,
+    "at": "nested-mint0",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-1.uc",
+    "unchangedLeaf": "0ccf47de6161cb3d38eedb417752bfc8d9400e80a8fc3ff6749097f63fa65760"
+  },
+  {
+    "E": 3,
+    "at": "left-burn",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-1.uc",
+    "unchangedLeaf": "ac73657b4433d7cc1bda883ef52f2914df5499652caa06a7dd35916e3e034894"
+  },
+  {
+    "E": 3,
+    "at": "root",
+    "expect": "accept",
+    "replaceUC": "left/epoch-2.uc",
+    "unchangedLeaf": "31a8c50af6c6cf53c97062dca38323df017762dd7646dc0074fa81697bea6c3d"
+  },
+  {
+    "E": 3,
+    "at": "split",
+    "expect": "accept",
+    "replaceUC": "left/epoch-2.uc",
+    "unchangedLeaf": "3ced362456fd8203c531e88799e42ef2989fec91d91575dfe6ba3363ff4d8cbf"
+  },
+  {
+    "E": 3,
+    "at": "split-mint0",
+    "expect": "accept",
+    "replaceUC": "left/epoch-2.uc",
+    "unchangedLeaf": "b6810cd6afcce35a3b9613bcf1f45eb38396033685dee1f34759a712ccbbfbfc"
+  },
+  {
+    "E": 3,
+    "at": "nested",
+    "expect": "accept",
+    "replaceUC": "left/epoch-2.uc",
+    "unchangedLeaf": "8bc5b0a2fe2337a93e8cef98dc40234b5531c511fc45b12a60695f62421283b0"
+  },
+  {
+    "E": 3,
+    "at": "nested-mint0",
+    "expect": "accept",
+    "replaceUC": "left/epoch-2.uc",
+    "unchangedLeaf": "0ccf47de6161cb3d38eedb417752bfc8d9400e80a8fc3ff6749097f63fa65760"
+  },
+  {
+    "E": 3,
+    "at": "left-burn",
+    "expect": "accept",
+    "replaceUC": "left/epoch-2.uc",
+    "unchangedLeaf": "ac73657b4433d7cc1bda883ef52f2914df5499652caa06a7dd35916e3e034894"
+  },
+  {
+    "E": 3,
+    "at": "root",
+    "expect": "accept",
+    "replaceUC": "left/epoch-3.uc",
+    "unchangedLeaf": "31a8c50af6c6cf53c97062dca38323df017762dd7646dc0074fa81697bea6c3d"
+  },
+  {
+    "E": 3,
+    "at": "split",
+    "expect": "accept",
+    "replaceUC": "left/epoch-3.uc",
+    "unchangedLeaf": "3ced362456fd8203c531e88799e42ef2989fec91d91575dfe6ba3363ff4d8cbf"
+  },
+  {
+    "E": 3,
+    "at": "split-mint0",
+    "expect": "accept",
+    "replaceUC": "left/epoch-3.uc",
+    "unchangedLeaf": "b6810cd6afcce35a3b9613bcf1f45eb38396033685dee1f34759a712ccbbfbfc"
+  },
+  {
+    "E": 3,
+    "at": "nested",
+    "expect": "accept",
+    "replaceUC": "left/epoch-3.uc",
+    "unchangedLeaf": "8bc5b0a2fe2337a93e8cef98dc40234b5531c511fc45b12a60695f62421283b0"
+  },
+  {
+    "E": 3,
+    "at": "nested-mint0",
+    "expect": "accept",
+    "replaceUC": "left/epoch-3.uc",
+    "unchangedLeaf": "0ccf47de6161cb3d38eedb417752bfc8d9400e80a8fc3ff6749097f63fa65760"
+  },
+  {
+    "E": 3,
+    "at": "left-burn",
+    "expect": "accept",
+    "replaceUC": "left/epoch-3.uc",
+    "unchangedLeaf": "ac73657b4433d7cc1bda883ef52f2914df5499652caa06a7dd35916e3e034894"
+  },
+  {
+    "E": 3,
+    "at": "root",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-4.uc",
+    "unchangedLeaf": "31a8c50af6c6cf53c97062dca38323df017762dd7646dc0074fa81697bea6c3d"
+  },
+  {
+    "E": 3,
+    "at": "split",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-4.uc",
+    "unchangedLeaf": "3ced362456fd8203c531e88799e42ef2989fec91d91575dfe6ba3363ff4d8cbf"
+  },
+  {
+    "E": 3,
+    "at": "split-mint0",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-4.uc",
+    "unchangedLeaf": "b6810cd6afcce35a3b9613bcf1f45eb38396033685dee1f34759a712ccbbfbfc"
+  },
+  {
+    "E": 3,
+    "at": "nested",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-4.uc",
+    "unchangedLeaf": "8bc5b0a2fe2337a93e8cef98dc40234b5531c511fc45b12a60695f62421283b0"
+  },
+  {
+    "E": 3,
+    "at": "nested-mint0",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-4.uc",
+    "unchangedLeaf": "0ccf47de6161cb3d38eedb417752bfc8d9400e80a8fc3ff6749097f63fa65760"
+  },
+  {
+    "E": 3,
+    "at": "left-burn",
+    "expect": "EpochWindow",
+    "replaceUC": "left/epoch-4.uc",
+    "unchangedLeaf": "ac73657b4433d7cc1bda883ef52f2914df5499652caa06a7dd35916e3e034894"
+  }
+]

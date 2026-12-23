@@ -1,5 +1,7 @@
 # NB2 continuation v1.1
 
+> [Draft native successor for #1702](nb2-recent-v1.md) awaits the owner’s decision. This version remains unchanged.
+
 **Final implementation specification · 21 November 2026.** A holder can return a native-asset token whose full provenance exceeds one transaction. The common path verifies and pays in one call. The recovery path verifies the same claim in bounded calls, then pays through the same vault. Axis B (long lineage) is the implementation priority. Axis A (old signed burn) must work before funding the vault. The claimant or a voluntary relayer funds execution.
 
 ## Changes from v1

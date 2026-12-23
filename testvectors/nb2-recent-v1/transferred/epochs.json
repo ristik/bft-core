@@ -1,0 +1,86 @@
+[
+  {
+    "E": 3,
+    "at": "root",
+    "expect": "EpochWindow",
+    "replaceUC": "transferred/epoch-1.uc",
+    "unchangedLeaf": "31a8c50af6c6cf53c97062dca38323df017762dd7646dc0074fa81697bea6c3d"
+  },
+  {
+    "E": 3,
+    "at": "transfer",
+    "expect": "EpochWindow",
+    "replaceUC": "transferred/epoch-1.uc",
+    "unchangedLeaf": "b3337b5443c4df523283146e0d0b791f8d077bb846127424ee1b93c72772e86d"
+  },
+  {
+    "E": 3,
+    "at": "after-transfer",
+    "expect": "EpochWindow",
+    "replaceUC": "transferred/epoch-1.uc",
+    "unchangedLeaf": "c07d7e8e0fdf9e50d4f49b4f5f206bd7e5dfafb4a6ab13693039f32af44a86c5"
+  },
+  {
+    "E": 3,
+    "at": "root",
+    "expect": "accept",
+    "replaceUC": "transferred/epoch-2.uc",
+    "unchangedLeaf": "31a8c50af6c6cf53c97062dca38323df017762dd7646dc0074fa81697bea6c3d"
+  },
+  {
+    "E": 3,
+    "at": "transfer",
+    "expect": "accept",
+    "replaceUC": "transferred/epoch-2.uc",
+    "unchangedLeaf": "b3337b5443c4df523283146e0d0b791f8d077bb846127424ee1b93c72772e86d"
+  },
+  {
+    "E": 3,
+    "at": "after-transfer",
+    "expect": "accept",
+    "replaceUC": "transferred/epoch-2.uc",
+    "unchangedLeaf": "c07d7e8e0fdf9e50d4f49b4f5f206bd7e5dfafb4a6ab13693039f32af44a86c5"
+  },
+  {
+    "E": 3,
+    "at": "root",
+    "expect": "accept",
+    "replaceUC": "transferred/epoch-3.uc",
+    "unchangedLeaf": "31a8c50af6c6cf53c97062dca38323df017762dd7646dc0074fa81697bea6c3d"
+  },
+  {
+    "E": 3,
+    "at": "transfer",
+    "expect": "accept",
+    "replaceUC": "transferred/epoch-3.uc",
+    "unchangedLeaf": "b3337b5443c4df523283146e0d0b791f8d077bb846127424ee1b93c72772e86d"
+  },
+  {
+    "E": 3,
+    "at": "after-transfer",
+    "expect": "accept",
+    "replaceUC": "transferred/epoch-3.uc",
+    "unchangedLeaf": "c07d7e8e0fdf9e50d4f49b4f5f206bd7e5dfafb4a6ab13693039f32af44a86c5"
+  },
+  {
+    "E": 3,
+    "at": "root",
+    "expect": "EpochWindow",
+    "replaceUC": "transferred/epoch-4.uc",
+    "unchangedLeaf": "31a8c50af6c6cf53c97062dca38323df017762dd7646dc0074fa81697bea6c3d"
+  },
+  {
+    "E": 3,
+    "at": "transfer",
+    "expect": "EpochWindow",
+    "replaceUC": "transferred/epoch-4.uc",
+    "unchangedLeaf": "b3337b5443c4df523283146e0d0b791f8d077bb846127424ee1b93c72772e86d"
+  },
+  {
+    "E": 3,
+    "at": "after-transfer",
+    "expect": "EpochWindow",
+    "replaceUC": "transferred/epoch-4.uc",
+    "unchangedLeaf": "c07d7e8e0fdf9e50d4f49b4f5f206bd7e5dfafb4a6ab13693039f32af44a86c5"
+  }
+]

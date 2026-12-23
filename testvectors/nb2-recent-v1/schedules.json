@@ -1,0 +1,108 @@
+[
+  {
+    "calls": [
+      "immediate/run-01",
+      "immediate/run-02",
+      "immediate/direct",
+      "immediate/settle"
+    ],
+    "case": "complete then direct",
+    "outcomes": [
+      "Progress",
+      "Complete",
+      "Paid",
+      "AlreadyPaid"
+    ],
+    "payment": 100
+  },
+  {
+    "calls": [
+      "immediate/run-01",
+      "immediate/run-02",
+      "immediate/settle",
+      "immediate/direct"
+    ],
+    "case": "complete then recovered",
+    "outcomes": [
+      "Progress",
+      "Complete",
+      "Paid",
+      "AlreadyPaid"
+    ],
+    "payment": 100
+  },
+  {
+    "calls": [
+      "immediate/run-01",
+      "competitor/run-01",
+      "competitor/run-02",
+      "immediate/run-02",
+      "competitor/settle",
+      "immediate/settle"
+    ],
+    "case": "competing callers",
+    "outcomes": [
+      "Progress",
+      "Progress",
+      "Complete",
+      "Complete",
+      "Paid",
+      "AlreadyPaid"
+    ],
+    "payment": 100
+  },
+  {
+    "calls": [
+      "immediate/run-01",
+      "restore E=5",
+      "immediate/run-02",
+      "immediate/settle"
+    ],
+    "case": "restore after two handoffs",
+    "outcomes": [
+      "Progress",
+      "unchanged",
+      "Complete",
+      "Paid"
+    ],
+    "payment": 100
+  },
+  {
+    "calls": [
+      "immediate/run-01",
+      "restore E=5",
+      "renewed/run-01",
+      "immediate/run-02",
+      "renewed/run-02",
+      "renewed/settle"
+    ],
+    "case": "replace and retry",
+    "outcomes": [
+      "Progress",
+      "unchanged",
+      "Progress",
+      "BadPredecessor",
+      "Complete",
+      "Paid"
+    ],
+    "payment": 100
+  },
+  {
+    "calls": [
+      "immediate/direct",
+      "restore E=5",
+      "renewed/run-01",
+      "renewed/run-02",
+      "renewed/settle"
+    ],
+    "case": "refresh before second payment",
+    "outcomes": [
+      "Paid",
+      "unchanged",
+      "Progress",
+      "Complete",
+      "AlreadyPaid"
+    ],
+    "payment": 100
+  }
+]
