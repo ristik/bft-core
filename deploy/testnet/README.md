@@ -136,6 +136,11 @@ python3 deploy/testnet/build-images.py \
 go build -o build/tn-keygen ./deploy/testnet/keygen
 ```
 
+The Linux amd64 package targets x86-64-v2. Each fresh image build in
+`testnet-rehearsal` runs the node binaries, the static handoff CLI and the
+pinned Foundry `cast` under QEMU Nehalem before caching the bundle. This includes
+a genesis hash check and a KZG point evaluation through the node's RPC.
+
 The builder reuses `make build`, `cargo build --locked` (ureth), `go build` with cgo (aggregator-go) and the existing faucet
 Dockerfiles. It checks clean source revisions, builds Linux ELF binaries and
 checks their `--help` inside the runtime image. Exact base-image digests are pinned;

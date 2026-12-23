@@ -4,7 +4,6 @@ import argparse
 import hashlib
 from ipaddress import IPv4Address
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +16,7 @@ from urllib.parse import urlsplit
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import utb_protocol  # noqa: E402
+from release_cpu import build_env  # noqa: E402
 
 REPO = HERE.parents[2]
 PUBLIC = {
@@ -98,9 +98,7 @@ def build_handoff(source, out):
     subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
                     '-tags', 'netgo,osusergo', '-ldflags', '-linkmode external -extldflags -static',
                     '-o', str(out), './cli/ubft'],
-                   cwd=source, check=True, env={**os.environ, 'GOENV': 'off', 'GOFLAGS': '', 'GOWORK': 'off',
-                                                'GOOS': 'linux', 'GOARCH': 'amd64', 'GOAMD64': 'v1',
-                                                'CGO_ENABLED': '1', 'GOTOOLCHAIN': 'go' + toolchain})
+                   cwd=source, check=True, env=build_env(toolchain))
 
 
 def public_peer_digests(release, peers, entries, count):

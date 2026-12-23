@@ -120,7 +120,8 @@ def build_inputs():
     Dockerfile.rpc's COPY sources are read from the Dockerfile (fail closed on a form this does not parse)."""
     files = ['deploy/testnet/pins.json', 'deploy/testnet/build-images.py', 'deploy/testnet/ci_images.py', 'deploy/testnet/imagetag.py', 'deploy/testnet/Dockerfile.node',
              'deploy/testnet/Dockerfile.rpc', 'deploy/testnet/evm_keys.py', 'scripts/ci/rehearsal-bundle.py',
-             'go.mod', 'scripts/ci/lane-pins.json']
+             'go.mod', 'scripts/ci/lane-pins.json', 'deploy/testnet/release_cpu.py',
+             'deploy/testnet/check_release_cpu.py', 'deploy/testnet/validator-container/build.py']
     files += out('git', '-C', str(REPO), 'ls-files', 'deploy/testnet/faucet').splitlines()
     for line in (TESTNET / 'Dockerfile.rpc').read_text().splitlines():
         words = line.split()
