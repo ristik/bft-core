@@ -96,6 +96,7 @@ func committedBlock(t *testing.T) (*storage.ExecutedBlock, []byte) {
 	_, validators := testutils.CreateTestNodes(t, 3)
 	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: partitionID, ShardID: shardID, PartitionTypeID: 8, TypeIDLen: 8,
 		UnitIDLen: 256, T2Timeout: 2500 * time.Millisecond, Validators: validators, Epoch: 0, EpochStart: 1}
+	require.NoError(t, storage.AssignIndependentEVMIDs(conf))
 	shardState, err := storage.NewShardInfo(conf, gocrypto.SHA256)
 	require.NoError(t, err)
 	shardState.IR.BlockHash = bytes.Repeat([]byte{5}, 32)

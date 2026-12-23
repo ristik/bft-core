@@ -148,7 +148,7 @@ def decode_descriptor(raw):  # section 1
         if (not 1 <= len(d[name]) <= 33) if name == "shardId" else len(d[name]) != 32:
             raise Refused("length")
     ok = (1 <= d["networkId"] <= 0xffff and d["previousEntryId"] != ZERO and d["oldEpoch"] >= 1 and d["nextEpoch"] == d["oldEpoch"] + 1
-          and d["orderedRound"] >= 1 and d["activationRound"] >= d["orderedRound"] + 3 and 1 <= d["partitionId"] <= 0xfffffffd
+          and d["orderedRound"] >= 1 and d["activationRound"] >= d["orderedRound"] + 3 and 1 <= d["partitionId"] <= 0xfffffffc
           and d["shardId"][-1] != 0 and d["shardRound"] >= 1 and d["timestamp"] >= 1)
     if not ok:
         raise Refused("value")

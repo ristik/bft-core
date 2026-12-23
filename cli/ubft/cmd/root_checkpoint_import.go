@@ -306,10 +306,8 @@ func (i rootArchiveImporter) install(ctx context.Context, dir string, root *os.R
 	if err := loadShardConfs(orch, true, i.shards); err != nil {
 		return [32]byte{}, err
 	}
-	if i.identities != "" {
-		if err := seedGenesisIdentities(orch, genesis, i.shards, i.identities); err != nil {
-			return [32]byte{}, err
-		}
+	if err := seedGenesisIdentities(orch, genesis, i.shards, i.identities); err != nil {
+		return [32]byte{}, err
 	}
 	trustDB, err := boltdb.New(filepath.Join(dir, trustBaseDBFileName))
 	if err != nil {

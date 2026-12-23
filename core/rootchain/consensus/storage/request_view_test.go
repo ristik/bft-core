@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"crypto"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"maps"
 	"sort"
 	"testing"
@@ -83,6 +84,7 @@ func (f *viewFixture) weighted(pdr *types.PartitionDescriptionRecord, c *quorumw
 	f.t.Helper()
 	a, err := newRequestActivation(pdr, crypto.SHA256, quorumweight.PolicyEVMWeighted, c, rootEpoch, body, start, trHash, fxVersion)
 	require.NoError(f.t, err)
+	a.assignmentIdentities = identityfix.Seats(pdr)
 	return a
 }
 
@@ -95,7 +97,7 @@ func (f *viewFixture) shardAt(conf *types.PartitionDescriptionRecord, lastTR cer
 	for _, v := range conf.Validators {
 		unit.Validators = append(unit.Validators, &types.NodeInfo{NodeID: v.NodeID, SigKey: v.SigKey, Stake: 1})
 	}
-	si, err := NewShardInfo(&unit, crypto.SHA256)
+	si, err := NewShardInfo(&unit, crypto.SHA256, identityfix.Seats(&unit))
 	require.NoError(f.t, err)
 	h, err := conf.Hash(crypto.SHA256)
 	require.NoError(f.t, err)
@@ -106,6 +108,10 @@ func (f *viewFixture) shardAt(conf *types.PartitionDescriptionRecord, lastTR cer
 	require.NoError(f.t, herr)
 	lastTR.FeeHash, herr = si.feeHash(crypto.SHA256)
 	require.NoError(f.t, herr)
+	if si.AssignmentStart != 0 {
+		lastTR.Leader, err = si.selectLeader(lastTR.Round)
+		require.NoError(f.t, err)
+	}
 	si.TR = lastTR
 	ir := &types.InputRecord{Version: 1, RoundNumber: lastTR.Round, Epoch: lastTR.Epoch, PreviousHash: []byte{1}, Hash: si.RootHash, BlockHash: []byte{2},
 		SummaryValue: []byte{3}, Timestamp: fxTimestamp}
@@ -117,7 +123,9 @@ func (f *viewFixture) shardAt(conf *types.PartitionDescriptionRecord, lastTR cer
 }
 
 func (f *viewFixture) tr(epoch, round uint64, si *ShardInfo) certification.TechnicalRecord {
-	return certification.TechnicalRecord{Round: round, Epoch: epoch, Leader: f.id(0), StatHash: bytes.Clone(si.TR.StatHash), FeeHash: bytes.Clone(si.TR.FeeHash)}
+	leader, err := si.selectLeader(round)
+	require.NoError(f.t, err)
+	return certification.TechnicalRecord{Round: round, Epoch: epoch, Leader: leader, StatHash: bytes.Clone(si.TR.StatHash), FeeHash: bytes.Clone(si.TR.FeeHash)}
 }
 
 // scenario is the lagging-boundary fixture: weights (6,1,1,1) at epoch 0 and (1,6,1,1) at epoch 1 for the same four keys.
@@ -155,7 +163,7 @@ func newScenario(t *testing.T, w0, w1 []uint64, mk1 func(f *viewFixture, w []uin
 	base.TR = f.tr(0, 5, base)
 	s.parent = f.shardAt(pdr0, base.TR)
 	var err error
-	s.succTR, err = successorTechnicalRecordWith(s.parent, pdr1, crypto.SHA256, resetMembers)
+	s.succTR, err = successorTechnicalRecordWith(s.parent, pdr1, crypto.SHA256, resetMembers, identityfix.Seats(pdr1))
 	require.NoError(t, err)
 	s.trHash, err = s.succTR.Hash()
 	require.NoError(t, err)
@@ -177,7 +185,7 @@ func (s *scenario) snapshot(parent *ShardInfo, pending *types.InputRecord) *Requ
 // acknowledgement is pending: epoch and configuration fixed, round and leader advancing, accumulators rolled once.
 func (s *scenario) installed(repeats int) *ShardInfo {
 	s.f.t.Helper()
-	next, switched, err := advanceShardConfigurationWith(s.parent, s.pdr1, crypto.SHA256, resetMembers)
+	next, switched, err := advanceShardConfigurationWith(s.parent, s.pdr1, crypto.SHA256, resetMembers, identityfix.Seats(s.pdr1))
 	require.NoError(s.f.t, err)
 	require.True(s.f.t, switched)
 	require.Equal(s.f.t, s.succTR, next.TR, "the installed record is the successor record H committed")

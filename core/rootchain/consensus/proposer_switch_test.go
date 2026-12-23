@@ -155,7 +155,7 @@ func TestLeaderFromAQCParentExcludesTheSwitchingShard(t *testing.T) {
 			require.NoError(t, err)
 			states.States[types.PartitionShardID{PartitionID: c.PartitionID, ShardID: c.ShardID.Key()}] = si
 			infos = append(infos, abdrc.ShardInfo{Partition: si.PartitionID, Shard: si.ShardID, T2Timeout: si.T2Timeout, PrevEpochStat: si.PrevEpochStat,
-				Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR, ShardConfHash: si.ShardConfHash})
+				Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR, AssignmentStart: si.AssignmentStart, ShardConfHash: si.ShardConfHash})
 		}
 		tree, _, err := states.UnicityTree(crypto.SHA256)
 		require.NoError(t, err)

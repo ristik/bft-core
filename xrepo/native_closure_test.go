@@ -108,12 +108,38 @@ func xrepoNativeIdentitiesJSON(t *testing.T, ids []handoffassign.Identity) []xre
 	return out
 }
 
-// xrepoNativeWitness is the terminal handoff of the epoch it opens, as the canonical V3 witness the ClosureProposer verifies.
-func xrepoNativeWitness(t *testing.T, f *q3fixture.Fixture) []byte {
+// The contracts pin the existing native-closure vector. Its signed historical
+// witness inputs were exported from integration 59f75f546f6406dfed1cb63c36746b236abd222c,
+// which also reproduced the committed vector. Keep these inputs fixed so this
+// cross-repository closure test is independent of future EVM leader algorithms.
+type nativeClosureWitnessInputs struct {
+	_         struct{} `cbor:",toarray"`
+	Genesis   *types.RootTrustBaseV1
+	Config    *types.PartitionDescriptionRecord
+	Envelope  []byte
+	Witnesses [][]byte
+}
+
+func readNativeClosureWitnessInputs(t *testing.T) (nativeClosureWitnessInputs, *q3format.History, []handoffdelivery.WitnessV3) {
 	t.Helper()
-	raw, err := handoffdelivery.EncodeWitnessV3(handoffdelivery.WitnessV3{Proof: f.Proof, Body: f.Body.Encode(), Snapshot: f.Snapshot, Candidate: f.Candidate})
+	raw, err := os.ReadFile("testdata/go-native-closure-witness-inputs.cbor")
 	require.NoError(t, err)
-	return raw
+	var input nativeClosureWitnessInputs
+	require.NoError(t, types.Cbor.Unmarshal(raw, &input))
+	history, err := q3format.NewHistory(input.Genesis)
+	require.NoError(t, err)
+	envelope, err := q3format.DecodeEnvelope(input.Envelope)
+	require.NoError(t, err)
+	history, err = history.VerifyEnvelope(envelope)
+	require.NoError(t, err)
+	require.Len(t, input.Witnesses, 3)
+	witnesses := make([]handoffdelivery.WitnessV3, len(input.Witnesses))
+	for i, raw := range input.Witnesses {
+		witness, ok := handoffdelivery.DecodeWitnessV3(raw)
+		require.True(t, ok)
+		witnesses[i] = witness
+	}
+	return input, history, witnesses
 }
 
 // xrepoWitnessSource serves the witnesses by the epoch they open (the proposer asks for closedEpoch+1).
@@ -269,14 +295,14 @@ func xrepoNativeBuild(t *testing.T) xreponative.Vector {
 
 	// The witness chain: three valid coupled V3 handoffs. Their candidates are the test's own (any valid assignment serves as the
 	// terminal handoff); the assignments the root installs for each epoch are the registry's projections below.
-	a := q3fixture.New(t, q3fixture.Options{Assignment: true, DeterministicSeed: 4_200})
+	inputs, witnessHistory, witnesses := readNativeClosureWitnessInputs(t)
 
 	// The root's committed history: the genesis baseline, then the primary and the native output as installed assignments, each retained
 	// under the body id its handoff names so the acknowledgement and the closure read the registry's own candidate.
 	store, err := partitions.NewOrchestration(xrepoNativeRootNetwork, filepath.Join(t.TempDir(), "orchestration.db"), logger.New(t), partitions.WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	require.NoError(t, store.AddShardConfig(a.ShardConf))
+	require.NoError(t, store.AddShardConfig(inputs.Config))
 	require.NoError(t, store.SetGenesisIdentities(q3fixture.PartitionID, types.ShardID{}, g))
 	shard := types.PartitionShardID{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}.Key()}
 	fold := func(installed *types.PartitionDescriptionRecord, successorRootEpoch uint64) rootregistry.FoldInput {
@@ -290,17 +316,16 @@ func xrepoNativeBuild(t *testing.T) xreponative.Vector {
 		Registry: xrepoNativeRegistryAddress, RegistryCode: vrschema.Keccak([]byte("xrepo/native-closure/registry-code"))}
 	// A native release is a RegistryChange of the output the registry publishes; the vector's native output carries none (the removal is
 	// the admission's own identity change), so both outputs publish the same empty change set.
-	lifecycleP, err := storage.LifecycleFor(store, q3fixture.PartitionID, types.ShardID{}, 0, a.ShardConf)
+	lifecycleP, err := storage.LifecycleFor(store, q3fixture.PartitionID, types.ShardID{}, 0, inputs.Config)
 	require.NoError(t, err)
 	primary := xrepoProject(t, vrhandoff.RootContext{Deployment: dep, Genesis: xrepoGenesis, RootEpoch: 2, Predecessor: xrepoBody(0x51),
-		Attempt: 1, AttemptOpenRound: 2, Installed: a.ShardConf, Lifecycle: lifecycleP, Fold: fold(a.ShardConf, 2)},
+		Attempt: 1, AttemptOpenRound: 2, Installed: inputs.Config, Lifecycle: lifecycleP, Fold: fold(inputs.Config, 2)},
 		xrepoOutput(t, dep, xrepoNativeResult, p, lifecycleP.Incumbent, vrschema.OutputRecord{State: vrschema.OutPublished, Attempt: 1,
 			ReservedProgress: 100, ExpiresAtProgress: 100 + vrschema.Lifetime, Predecessor: rootregistry.GenesisResult, SourceModule: [20]byte{0xa0, 19: 1},
 			ModuleTag: vrschema.PoaModuleTag, SnapshotDigest: vrschema.Keccak([]byte("xrepo/native-closure/snapshot")),
 			PolicyDigest: vrschema.Keccak([]byte("xrepo/native-closure/policy"))}, vrschema.CommitteeLimits{NMin: 4, NTarget: 4, NMax: 7}),
-		a.Proof.Record.ActivationRound)
+		witnesses[0].Proof.Record.ActivationRound)
 	require.NoError(t, store.InstallDerivedShardConfig(primary.conf, xrepoProvenance(t, primary, 0x51, 2)))
-	b := q3fixture.New(t, q3fixture.Options{Assignment: true, DeterministicSeed: 4_300, After: a, Installed: primary.conf})
 
 	lifecycleJ, err := storage.LifecycleFor(store, q3fixture.PartitionID, types.ShardID{}, 1, primary.conf)
 	require.NoError(t, err)
@@ -311,9 +336,8 @@ func xrepoNativeBuild(t *testing.T) xreponative.Vector {
 		ModuleTag: vrschema.RegistryNative, Native: true}, vrschema.CommitteeLimits{NMin: 4, NTarget: 4, NMax: 7})
 	nativeAssignment := xrepoProject(t, vrhandoff.RootContext{Deployment: dep, Genesis: xrepoGenesis, RootEpoch: 3, Predecessor: xrepoBody(0x4a),
 		Attempt: xrepoNativeAttempt, AttemptOpenRound: 10, Installed: primary.conf, Lifecycle: lifecycleJ, Fold: fold(primary.conf, 3)},
-		nativeOut, b.Proof.Record.ActivationRound)
+		nativeOut, witnesses[1].Proof.Record.ActivationRound)
 	require.NoError(t, store.InstallDerivedShardConfig(nativeAssignment.conf, xrepoProvenance(t, nativeAssignment, 0x4a, 3)))
-	c := q3fixture.New(t, q3fixture.Options{Assignment: true, DeterministicSeed: 4_400, After: b, Installed: nativeAssignment.conf})
 
 	genesisIDs, genesisHash, err := store.AcknowledgedIdentities(q3fixture.PartitionID, types.ShardID{}, 0)
 	require.NoError(t, err)
@@ -332,15 +356,14 @@ func xrepoNativeBuild(t *testing.T) xreponative.Vector {
 
 	// The ClosureProposer over the verified witnesses. Per epoch, `Assignment(H)` reads the configuration installed when H was ordered
 	// and the identity records of the epoch it opens: the genesis baseline, the primary, the native output.
-	proposer, posDep := xrepoClosureProposer(t, store, xrepoWitnessSource{2: xrepoNativeWitness(t, a), 3: xrepoNativeWitness(t, b),
-		4: xrepoNativeWitness(t, c)}, c.History)
+	proposer, posDep := xrepoClosureProposer(t, store, xrepoWitnessSource{2: inputs.Witnesses[0], 3: inputs.Witnesses[1], 4: inputs.Witnesses[2]}, witnessHistory)
 	closures := make([]storage.ClosureData, 0, 3)
 	for _, closed := range []struct {
 		epoch, orderingEpoch, round uint64
 		id                          [32]byte
 		ids                         []handoffassign.Identity
-	}{{1, 2, a.CommitSealRound, genesisHash, g}, {2, 3, b.CommitSealRound, primaryID, primary.identities},
-		{3, 4, c.CommitSealRound, nativeAssignmentID, nativeAssignment.identities}} {
+	}{{1, 2, witnesses[0].Proof.CommitQC.LedgerCommitInfo.RootChainRoundNumber, genesisHash, g}, {2, 3, witnesses[1].Proof.CommitQC.LedgerCommitInfo.RootChainRoundNumber, primaryID, primary.identities},
+		{3, 4, witnesses[2].Proof.CommitQC.LedgerCommitInfo.RootChainRoundNumber, nativeAssignmentID, nativeAssignment.identities}} {
 		control, rawWitness, err := proposer.Closure(closed.epoch, closed.orderingEpoch, closed.round)
 		require.NoError(t, err, "closure of epoch %d", closed.epoch)
 		require.True(t, control.Registry, "a registry chain's closure is a registry control")
@@ -413,7 +436,7 @@ func xrepoNativeBuild(t *testing.T) xreponative.Vector {
 	block(3, 15)
 	closeEpoch(2, closures[1], 15, t0+2) // P
 	acknowledge(nativeAssignment.bodyID, nativeResultID, 16, t0+3, nativeAssignment.conf.Epoch)
-	commit(hNext, 4, 23, c.Body.Identity())
+	commit(hNext, 4, 23, witnessHistory.Tip().BodyID())
 	block(4, 23)
 	closeEpoch(3, closures[2], 23, t0+4) // J, the native assignment
 	require.Len(t, recs, 7)

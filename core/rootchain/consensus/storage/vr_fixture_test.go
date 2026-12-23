@@ -461,7 +461,7 @@ func (f *vxFixture) freezeV5WithSupport(slot uint64, rule *vrword.Word, requireI
 // control state idle with the projection state and the VR root state at genesis.
 func (f *vxFixture) genesis() *storage.ExecutedBlock {
 	t := f.t
-	si, err := storage.NewShardInfo(f.current, crypto.SHA256)
+	si, err := storage.NewShardInfo(f.current, crypto.SHA256, f.k)
 	require.NoError(t, err)
 	root := f.stateRoot
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:], BlockHash: bytes.Clone(f.parentEV),
