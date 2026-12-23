@@ -119,19 +119,27 @@ func (x *BlockStore) keepCertifiedBranch(p *RecoveryReplay, own *rctypes.QuorumC
 	return nil
 }
 
+// RecoveryBranchStore supplies a temporary handle that writes the retained
+// branch atomically with the replay root. A wrapper returns nil if its
+// underlying store cannot provide this guarantee.
+type RecoveryBranchStore interface {
+	WithRecoveryBranch([]*ExecutedBlock) PersistentStore
+}
+
 // InstallReplay writes the replay base and any local certified branch in
 // the same transaction. The temporary store handle is used for this write
 // only. Subsequent commits use the ordinary retention policy.
 func (x *BlockStore) InstallReplay(p *RecoveryReplay, below uint64) (*BlockStore, error) {
 	db := x.storage
 	if len(p.retained) > 0 {
-		keeper, ok := db.(interface {
-			withRecoveryBranch([]*ExecutedBlock) PersistentStore
-		})
+		keeper, ok := db.(RecoveryBranchStore)
 		if !ok {
 			return nil, refusedBeforeWrite{ErrNoAtomicReplayCommit}
 		}
-		db = keeper.withRecoveryBranch(p.retained)
+		db = keeper.WithRecoveryBranch(p.retained)
+		if db == nil {
+			return nil, refusedBeforeWrite{ErrNoAtomicReplayCommit}
+		}
 	}
 	var store *BlockStore
 	var err error
