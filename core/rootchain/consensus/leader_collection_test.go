@@ -6,9 +6,12 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -53,6 +56,72 @@ func TestCollectorCheckedOnCertifiedBlock(t *testing.T) {
 		_, err = r.manager.voteCollector(&wrong)
 		require.ErrorContains(t, err, "state root")
 	}
+}
+
+func TestQCRecoveryDoesNotProposeOnLocalFallback(t *testing.T) {
+	c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+	peer := c.roots[0].cm
+	qc := peer.blockStore().GetHighQc()
+	round := qc.GetRound() + 1
+	fallback, err := peer.proposalLeader(round, qc)
+	require.NoError(t, err)
+	var recovering *ConsensusManager
+	for _, r := range c.roots {
+		if r.cm.id == fallback {
+			recovering = r.cm
+		} else {
+			peer = r.cm
+		}
+	}
+	require.NotNil(t, recovering)
+	// A live peer elected the leader of 41 from QC(39). The three online
+	// signers exclude the recovering root, so it cannot have been elected.
+	head, err := peer.blockStore().Block(qc.GetRound())
+	require.NoError(t, err)
+	prev := clone(t, head.BlockData.Qc)
+	delete(prev.Signatures, fallback.String())
+	require.Len(t, prev.Signatures, 3)
+	// Supply the authors before the checkpoint for both elections.
+	history := func(round uint64) (*storage.ExecutedBlock, error) {
+		return &storage.ExecutedBlock{BlockData: &drctypes.BlockData{Round: round, Author: peer.id.String()}}, nil
+	}
+	require.NoError(t, peer.leaderSelector.Update(prev, qc.GetRound(), history))
+	elected, err := peer.proposalLeader(round, qc)
+	require.NoError(t, err)
+	require.NotEqual(t, fallback, elected)
+
+	// Recovery at QC(40) only fills the election for 42.
+	ctx := t.Context()
+	recovering.pacemaker.Reset(ctx, qc.GetRound(), nil, nil)
+	defer recovering.pacemaker.Stop()
+	require.NoError(t, recovering.leaderSelector.Update(qc, round, history))
+	local, err := recovering.proposalLeader(round, qc)
+	require.NoError(t, err)
+	require.Equal(t, recovering.id, local)
+	_, err = recovering.completeRecovery(ctx, qc)
+	require.NoError(t, err)
+	record, err := recovering.safety.proposalRecord()
+	require.NoError(t, err)
+	require.False(t, record.Covers(qc.VoteInfo.Epoch, round), "must not reserve a proposal on the local fallback")
+}
+
+func TestQCRecoveryResumesTableCollector(t *testing.T) {
+	c := newQ3Cluster(t, q3fixture.Options{Assignment: true, Weights: []uint64{1, 1, 1, 1}})
+	a := c.activateAll()
+	collector := c.firstProposal(a.Slot)
+	collector.net.ResetSentMessages(network.ProtocolRootProposal)
+	cm := collector.manager
+	for _, voter := range c.replicas[:3] {
+		_, _, err := cm.pacemaker.RegisterVote(c.voteOf(voter), cm.voteQuorumInfo())
+		require.NoError(t, err)
+	}
+	qc := cm.pacemaker.RoundQC()
+	require.NotNil(t, qc)
+	_, err := cm.completeRecovery(t.Context(), qc)
+	require.NoError(t, err)
+	next := collector.net.WaitRootProposal(t)
+	require.Equal(t, qc.GetRound()+1, next.Block.Round)
+	require.Equal(t, qc.VoteInfo, next.Block.Qc.VoteInfo)
 }
 
 func TestVotesBeforeBlockUseExistingRecovery(t *testing.T) {
