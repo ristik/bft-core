@@ -20,7 +20,9 @@ var (
 	ErrHandoffSuffix       = errors.New("nonempty old-epoch handoff suffix")
 	// ErrHandoffSuffixTime is a block after the final handoff record that does not keep its parent's time (protocol revision 4).
 	ErrHandoffSuffixTime = errors.New("old-epoch handoff suffix changes the block time")
-	ErrHandoffFrozen     = errors.New("EVM certification frozen by root handoff")
+	// ErrEpochStartTime is a first block of a root epoch that is not later than the end of the epoch before it (protocol revision 4).
+	ErrEpochStartTime = errors.New("the first block of the root epoch is not later than the previous epoch")
+	ErrHandoffFrozen  = errors.New("EVM certification frozen by root handoff")
 	// ErrFreezeBeforePrepare refuses a Freeze when no Prepare of this attempt is ordered: the root binds the frozen EVM parent at
 	// the Prepare record, so the endorsements a Freeze carries can only follow it.
 	ErrFreezeBeforePrepare = errors.New("root handoff Freeze without an ordered Prepare")

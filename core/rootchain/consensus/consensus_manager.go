@@ -896,6 +896,8 @@ func (x *ConsensusManager) startAndLoop(ctx context.Context, started bool) error
 		}
 	}
 	x.beginContext(ctx)
+	// A restart can enter a recovery run before any network or timer event.
+	x.timeoutUnknownLeader(ctx)
 	return x.loop(ctx)
 }
 
@@ -1078,12 +1080,12 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	}
 }
 
-// timeoutUnknownLeader is the one entry action of a certified round whose leader the committed state cannot name yet (#886 B1), whichever
-// path entered it: the node cannot vote in the round, so it sends its ordinary timeout at once, once for the round, through the same
-// durable signing path as a local timeout. A stretch of such rounds then advances at certificate speed, one real TC at a time, and never
-// jumps; a TC still needs a quorum and a lone lagging node forces nothing. The ordinary timer goes on retransmitting. This is not state
-// recovery (B2): nobody may have the missing history, so it asks no peer and leaves the node's APIs available. Every new round, known leader
-// or not, ends with the retained requests forwarded to its next leader.
+// timeoutUnknownLeader checks once on entry to each round, including on restart.
+// If committed history cannot name the leader (#886 B1), or the recovery owner
+// is silent in the collection round or its four turns, send the ordinary timeout
+// immediately through the durable signing path. The timer still retransmits and
+// a TC still needs a quorum. Missing history alone starts no state recovery.
+// Forward retained requests to the next leader in every case.
 func (x *ConsensusManager) timeoutUnknownLeader(ctx context.Context) {
 	round := x.pacemaker.GetCurrentRound()
 	if round == x.leaderCheckedRound {
@@ -1093,6 +1095,8 @@ func (x *ConsensusManager) timeoutUnknownLeader(ctx context.Context) {
 	if _, err := x.leaderSelector.GetLeaderForRound(round); errors.Is(err, drctypes.ErrHistoryUnavailable) {
 		x.log.DebugContext(ctx, "the round's leader is not known yet: timing the round out", "round", round)
 		x.sendTimeoutVote(ctx, "leader_history_unavailable")
+	} else if selector, ok := x.leaderSelector.(*leader.EpochReputation); err == nil && ok && selector.SilentRecoveryOwner(round) {
+		x.sendTimeoutVote(ctx, "silent_recovery_owner")
 	}
 	x.forwardRetained(ctx)
 }
@@ -1283,6 +1287,8 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 	x.backoff.attempt(x.pacemaker.GetCurrentRound(), rebroadcast)
 	if err := x.net.Send(ctx, timeoutVoteMsg, x.Validators()...); err != nil {
 		x.log.WarnContext(ctx, "error on broadcasting timeout vote", logger.Error(err))
+	} else {
+		x.pacemaker.timeoutBroadcast = true
 	}
 	x.voteCnt.Add(ctx, 1, attrSetVoteForTC)
 }
@@ -2409,7 +2415,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		x.log.WarnContext(ctx, "cannot read proposal parent timestamp", logger.Error(err))
 		return
 	}
-	timestamp := proposalTimestamp(types.NewTimestamp(), parent.BlockData.Timestamp)
+	timestamp := proposalTimestamp(types.NewTimestamp(), parent.EarliestChildTime())
 	if oldSuffix && x.blockStore().DerivedRules() { // the time stands still from the final handoff record on (storage.ErrHandoffSuffixTime)
 		timestamp = parent.BlockData.Timestamp
 	}

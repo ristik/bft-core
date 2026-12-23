@@ -258,3 +258,36 @@ func TestManagerTimestampRecoveryUsesReplacementStore(t *testing.T) {
 		})
 	}
 }
+
+// The delay the later first block of an epoch can cost. The proposer never waits: it takes the old epoch's last time plus one second when its
+// clock is behind it. Of the voters, one that accepted that last time at its skew bound accepts the first block one second later, and one
+// whose clock is further behind waits that one second longer than for a block with the old time.
+func TestTheFirstBlockOfAnEpochCostsAVoterAtMostOneSecond(t *testing.T) {
+	const end = 1_000_000 // the old epoch's last time
+	bound := uint64(MaxClockSkew.Seconds())
+	r := newDecisionRig(t)
+	m, _ := r.open(r.signer, r.scheme2())
+	WithParentTimestamp(func(uint64) (uint64, error) { return end, nil })(m)
+	votes := func(clock, time uint64) error {
+		m.now = func() uint64 { return clock }
+		return m.validateVoteTimestamp(&drctypes.BlockData{Round: 9, Timestamp: time, Qc: &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 8}}})
+	}
+	for _, clock := range []uint64{end - bound, end - 1, end, end + 1, end + 60} {
+		first := proposalTimestamp(clock, end+1)
+		require.Equal(t, max(clock, end+1), first)
+		require.NoError(t, votes(clock+1, first), "one second after it accepted the old time")
+		if clock > end-bound {
+			require.NoError(t, votes(clock, first), "at once")
+		}
+	}
+	for behind := range uint64(5) {
+		accepts := func(time uint64) uint64 { // the voter's clock when it first accepts the time
+			clock := end - bound - behind
+			for votes(clock, time) != nil {
+				clock++
+			}
+			return clock
+		}
+		require.Equal(t, accepts(end)+1, accepts(end+1))
+	}
+}
