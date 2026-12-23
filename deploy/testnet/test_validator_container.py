@@ -4,7 +4,7 @@ import io
 import json
 import re
 import subprocess
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import tarfile
 import tempfile
@@ -1040,6 +1040,75 @@ class CheckpointContainer(unittest.TestCase):
 
 
 class ValidatorContainer(unittest.TestCase):
+    def test_cpu_checks_every_processor_and_allows_ivy_bridge(self):
+        baseline = 'flags\t: cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2'
+        with patch.object(validator.os, 'uname', return_value=SimpleNamespace(machine='x86_64')), \
+                patch.object(Path, 'read_text') as info:
+            for extra in ('', ' avx', ' adx bmi2 avx2'):
+                info.return_value = baseline + extra
+                validator.check_cpu()
+            for text, warning in (('', 'x86-64-v2'), (baseline + '\n' + baseline.replace('pni', ''), 'pni')):
+                info.return_value = text
+                with redirect_stderr(io.StringIO()) as err:
+                    validator.check_cpu()
+                self.assertRegex(err.getvalue(), 'warning: .*' + warning)
+            info.return_value = baseline + '\nflags: adx'
+            with self.assertRaisesRegex(ValueError, 'ADX without BMI2'):
+                validator.check_cpu()
+
+    def test_pinned_reth_still_checks_the_next_binary_against_the_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = {name: Path(d)/name for name in ('unicity-reth', 'ubft')}
+            paths['unicity-reth'].write_bytes(b'local reth')
+            paths['ubft'].write_bytes(b'changed ubft')
+            entries = {name: validator.digest(name.encode()) for name in paths}
+            env = {'VALIDATOR_UNICITY_RETH_SHA256': validator.digest(b'local reth')}
+            with patch.dict(validator.os.environ, env, clear=True), patch.object(validator, 'BINARIES', paths), \
+                    self.assertRaisesRegex(ValueError, 'ubft differs from the authenticated release'):
+                validator.check_binaries(entries)
+
+    def test_operator_pin_length_is_checked_before_hashing(self):
+        with patch.dict(validator.os.environ, {'VALIDATOR_UBFT_SHA256': 'a'*63}, clear=True), \
+                patch.object(validator, 'file_digest') as digest:
+            with self.assertRaisesRegex(ValueError, 'VALIDATOR_UBFT_SHA256 must contain exactly 64 hexadecimal digits'):
+                validator.check_binaries()
+            digest.assert_not_called()
+
+    def test_operator_builds_are_checked_and_reported_even_outside_bootstrap(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            paths = {name: home/name for name in validator.BINARIES}
+            for name, path in paths.items():
+                path.write_bytes(name.encode())
+            hashes = {name: validator.file_digest(path) for name, path in paths.items()}
+            env = {validator.BUILD_PINS[name]: sha.upper() for name, sha in hashes.items()}
+            pins = {'utb_genesis_id': 'pin', 'release_url': 'release', 'rpc_url': 'rpc'}
+            with patch.dict(validator.os.environ, env, clear=True), patch.object(validator, 'HOME', home), \
+                    patch.object(validator, 'BINARIES', paths), patch.object(validator, 'read', return_value=pins), \
+                    patch.object(validator.os, 'umask'), patch.object(validator, 'check_cpu') as cpu, \
+                    patch.object(validator, 'run', return_value=0) as run, patch('sys.argv', ['validator', 'run']):
+                err = io.StringIO()
+                with redirect_stderr(err), self.assertRaises(SystemExit) as result:
+                    validator.main()
+                self.assertEqual(result.exception.code, 0)
+                cpu.assert_called_once()
+                run.assert_called_once()
+                for name, sha in hashes.items():
+                    self.assertIn(f'operator build of {name}', err.getvalue())
+                    self.assertIn(sha, err.getvalue())
+                validator.checkpoint_start().touch()
+                out = io.StringIO()
+                with patch('sys.argv', ['validator', 'status']), patch.object(validator, 'governed_generation_status', return_value=None), \
+                        patch.object(validator, 'checkpoint_status', return_value={}), redirect_stdout(out), redirect_stderr(err), \
+                        self.assertRaises(SystemExit):
+                    validator.main()
+                self.assertEqual(json.loads(out.getvalue())['operatorBuildsSha256'], hashes)
+                for key in env:
+                    for bad in ('', 'a'*63, 'b'*65, 'f'*64 + '\n', 'x'*64, '0'*64):
+                        with self.subTest(key=key, bad=bad), patch.dict(validator.os.environ, {key:bad}), \
+                                self.assertRaisesRegex(ValueError, key):
+                            validator.check_binaries()
+
     def test_active_status_omits_the_follower_flag(self):
         self.assertEqual(validator.active_member_epoch({'activeEpoch':2}, 1), 2)
         self.assertIsNone(validator.active_member_epoch({'activeEpoch':2, 'follower':True}, 1))
@@ -1083,8 +1152,18 @@ class ValidatorContainer(unittest.TestCase):
         class RootStarted(Exception):
             pass
 
-        for generation, binary, restart in (('v1', 'v2', False), ('v2', 'v1', False), ('v2', 'v2', True)):
-            with self.subTest(generation=generation, binary=binary, restart=restart), tempfile.TemporaryDirectory() as d:
+        own = {'VALIDATOR_UNICITY_RETH_SHA256': validator.digest(b'local')}
+        for generation, binary, restart, reth, env, error in (
+                ('v1', 'v2', False, b'reth', {}, 'ubft differs from the authenticated release'),
+                ('v2', 'v1', False, b'reth', {}, 'ubft differs from the authenticated release'),
+                ('v2', 'v2', True, b'reth', {}, None),
+                ('v2', 'v2', True, b'local', {}, 'unicity-reth differs from the authenticated release'),
+                ('v2', 'v2', True, b'local', own, None),
+                ('v2', 'v2', True, b'reth', own, 'VALIDATOR_UNICITY_RETH_SHA256'),
+                ('v2', 'v1', True, b'local', own, 'ubft differs from the authenticated release'),
+                ('v2', 'v1', True, b'reth', {'VALIDATOR_UBFT_SHA256': validator.digest(b'v1')}, None)):
+            with self.subTest(binary=binary, reth=reth, env=env), tempfile.TemporaryDirectory() as d, \
+                    patch.dict(validator.os.environ, env, clear=True):
                 home = Path(d)
                 release = home/'release'
                 root = home/'root'
@@ -1095,7 +1174,7 @@ class ValidatorContainer(unittest.TestCase):
                 ubft_path = home/'pinned-ubft'
                 ubft_path.write_bytes(binary.encode())
                 reth_path = home/'reth'
-                reth_path.write_bytes(b'reth')
+                reth_path.write_bytes(reth)
                 files = {name: b'fixture' for name in validator.FILES}
                 files.update({'manifest.json': b'{}', 'seed/manifest.json': b'{}', 'utb-genesis.id': b'0xpin\n'})
                 sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, data in
@@ -1117,16 +1196,22 @@ class ValidatorContainer(unittest.TestCase):
                         patch.object(validator, 'shard_command', side_effect=RootStarted), \
                         patch.object(validator.subprocess, 'Popen') as launch:
                     settings = SimpleNamespace(release_url='https://example.invalid/release')
-                    if not restart:
-                        with self.assertRaisesRegex(ValueError, 'ubft differs from the authenticated release'):
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
                             validator.run(settings, pins)
                         launch.assert_not_called()
-                        self.assertFalse(db.exists())
+                        self.assertEqual(db.exists(), restart)
                     else:
                         with self.assertRaises(RootStarted):
                             validator.run(settings, pins)
                         self.assertEqual(launch.call_args.args[0][:5], [str(ubft_path), 'root-node', 'run', '--home', str(root)])
                         self.assertEqual(db.read_bytes(), b'committed root store')
+                        if env:
+                            for name in ('genesis.json', 'trust-base.json', 'seed/manifest.json'):
+                                (release/name).write_bytes(b'changed')
+                                with self.assertRaisesRegex(ValueError, 'cached release file differs: ' + name):
+                                    validator.bootstrap(settings, pins)
+                                (release/name).write_bytes(files[name])
 
     def test_pack_refuses_a_release_that_differs_from_the_image_lock(self):
         image = {'Os': 'linux', 'Architecture': 'amd64', 'Id': 'sha256:' + 'a'*64,
@@ -1450,7 +1535,7 @@ class ValidatorContainer(unittest.TestCase):
                             node = {'ports':[1, 2, 3], 'announce':None}
                             shard = validator.shard_command(node, pins, 2)
                             root = validator.root_command(node, pins, 2)
-                            self.assertEqual(shard[:3], ['ubft', 'shard-node', mode])
+                            self.assertEqual(shard[:3], [validator.BINARIES['ubft'], 'shard-node', mode])
                             for entry in (shard, root):
                                 start = entry.index(utb_protocol.NODE_FLAG)
                                 self.assertEqual(entry[start + 1], pins['utb_protocol_config_id'])
@@ -2150,6 +2235,7 @@ class JoinerUrethFlags(unittest.TestCase):
             (release/'ureth-flags.txt').write_text(shipped(vr_genesis) + '\n')
             with patch.object(validator, 'RELEASE', release), patch.object(validator, 'HOME', Path('/data')):
                 joiner = validator.ureth_command({'ports':[27652, 29252, 31452]}, 1)
+                self.assertEqual(joiner[0], validator.BINARIES['unicity-reth'])
         return ureth_flags(joiner), {i: ureth_flags(compose['services'][f'ureth{i}']['entrypoint']) for i in range(1, 5)}
 
     def test_the_joiner_runs_the_genesis_ureth_vector(self):
@@ -2299,7 +2385,7 @@ class LeavingValidator(unittest.TestCase):
                         self.assertIn('timed out', str(raised.exception))
                 else:
                     validator.leave(a, {})
-                self.assertEqual(streamed.call_args.args[0], ['ubft', 'validator', 'claim'])
+                self.assertEqual(streamed.call_args.args[0], [validator.BINARIES['ubft'], 'validator', 'claim'])
                 logs = list((Path(d)/'exit-logs').iterdir())
                 self.assertEqual(len(logs), 1)
                 stop = any(validator.STOP_CONTAINERS in str(c.args[0]) for c in printed.call_args_list if c.args)
@@ -2322,7 +2408,7 @@ class LeavingValidator(unittest.TestCase):
                             validator.leave(a, {})
                     else:
                         validator.leave(a, {})
-                    self.assertEqual(run.call_args.args[0], ['ubft', 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT,
+                    self.assertEqual(run.call_args.args[0], [validator.BINARIES['ubft'], 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT,
                                                              '--execution', validator.EXECUTION, '--trust-base',
                                                              str(validator.RELEASE/'trust-base.json')])
                     self.assertEqual(streamed.called, claim, 'the check alone sends no transaction')
