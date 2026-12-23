@@ -1419,6 +1419,25 @@ func (v *votingFollower) replaysJumps(t *testing.T) custodyHooks {
 // returned. It keeps following consensus from there, committing by the certificates it receives.
 func (v *votingFollower) jump(t *testing.T) *storage.CheckpointReplayGap {
 	t.Helper()
+	fresh, reference := v.rc.fresh, v.rc.c.roots[0]
+	jumps, at := v.cutAndRelease(t)
+	if !assert.Eventually(t, func() bool { return fresh.cm.CheckpointStatus().RecoveryJumps > jumps }, 60*time.Second, 20*time.Millisecond,
+		"the released root is handed a peer's head") {
+		epoch, round := fresh.cm.blockStore().CommittedPosition()
+		refEpoch, refRound := reference.cm.blockStore().CommittedPosition()
+		st := fresh.cm.CheckpointStatus()
+		t.Fatalf("no jump: the root stands at (%d,%d) from %d, the reference at (%d,%d); status epoch %d round %d contiguous %d jumps %d",
+			epoch, round, at, refEpoch, refRound, st.Epoch, st.Round, st.ContiguousRound, st.RecoveryJumps)
+	}
+	gap := fresh.cm.blockStore().CheckpointReplayGap()
+	require.NotNil(t, gap)
+	return gap
+}
+
+// cutAndRelease returns the pre-release jump count and committed round.
+// A test that interrupts installation can wait for its own hook instead.
+func (v *votingFollower) cutAndRelease(t *testing.T) (uint64, uint64) {
+	t.Helper()
 	const missedRounds = 10
 	fresh, reference := v.rc.fresh, v.rc.c.roots[0]
 	v.rc.cut.Store(true)
@@ -1439,17 +1458,7 @@ func (v *votingFollower) jump(t *testing.T) *storage.CheckpointReplayGap {
 	jumps := fresh.cm.CheckpointStatus().RecoveryJumps
 	_, at := fresh.cm.blockStore().CommittedPosition()
 	v.rc.cut.Store(false)
-	if !assert.Eventually(t, func() bool { return fresh.cm.CheckpointStatus().RecoveryJumps > jumps }, 60*time.Second, 20*time.Millisecond,
-		"the released root is handed a peer's head") {
-		epoch, round := fresh.cm.blockStore().CommittedPosition()
-		refEpoch, refRound := reference.cm.blockStore().CommittedPosition()
-		st := fresh.cm.CheckpointStatus()
-		t.Fatalf("no jump: the root stands at (%d,%d) from %d, the reference at (%d,%d); status epoch %d round %d contiguous %d jumps %d",
-			epoch, round, at, refEpoch, refRound, st.Epoch, st.Round, st.ContiguousRound, st.RecoveryJumps)
-	}
-	gap := fresh.cm.blockStore().CheckpointReplayGap()
-	require.NotNil(t, gap)
-	return gap
+	return jumps, at
 }
 
 // atTheHead reports whether the root's VR duty is reconstructed and its observer has consumed its committed head.
