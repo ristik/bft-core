@@ -791,26 +791,33 @@ class Rehearsal:
         raw = self.call('eth_getBalance', [address, 'latest']) if validator is None else self.ureth(validator, 'eth_getBalance', [address, 'latest'])
         return int(raw, 16)
 
-    def expect_receipt_balance(self, address, receipt, expected, what, *, validator=1, minimum=False):
-        """Use a named backend's canonical receipt block. Wait for coverage, then check the value once."""
+    def wait_receipt_block(self, receipt, validator=1):
+        """Wait for a named backend's canonical receipt block before reading its state."""
         number, block_hash = receipt['blockNumber'], receipt['blockHash']
-        detail = f'backend=ureth{validator}:8545 block={number} hash={block_hash} address={address}'
-        block = self.wait(f'{detail} is available (balance not yet read)',
+        detail = f'backend=ureth{validator}:8545 block={number} hash={block_hash}'
+        block = self.wait(f'{detail} is available',
                           lambda: self.ureth(validator, 'eth_getBlockByNumber', [number, False]), 120)
-        self.expect(block['hash'] == block_hash, 'the balance backend has the receipt block', f'{detail} actualHash={block["hash"]}')
-        raw = self.ureth(validator, 'eth_getBalance', [address, number])
+        self.expect(block['hash'] == block_hash, 'the backend has the receipt block', f'{detail} actualHash={block["hash"]}')
+        return detail
+
+    def expect_receipt_balance(self, address, receipt, expected, what, *, validator=1, minimum=False):
+        """Wait for coverage, then check the value once at the receipt block."""
+        detail = f'{self.wait_receipt_block(receipt, validator)} address={address}'
+        raw = self.ureth(validator, 'eth_getBalance', [address, receipt['blockNumber']])
         self.expect(raw is not None, 'the balance backend serves the receipt block state', f'{detail} balance={raw}')
         balance = int(raw, 16)
         self.expect(balance >= expected if minimum else balance == expected, what,
                     f'{detail} balance={balance} expected{" >= " if minimum else "="}{expected}')
         return balance
 
-    def relayer_receipt(self, output, action):
-        """The successful pos-relayer command prints the hash of its mined transaction."""
-        match = re.search(rf'^{re.escape(action)}: (0x[0-9a-fA-F]{{64}})$', output, re.MULTILINE)
-        self.expect(match is not None, f'the relayer reported the {action} transaction hash')
-        receipt = self.wait(f'the relayer {action} receipt', lambda: self.call('eth_getTransactionReceipt', [match[1]]), 120)
-        self.expect(receipt['status'] == '0x1', f'the relayer {action} succeeded', match[1])
+    def relayer_receipt(self, output, *actions):
+        """The successful pos-relayer command prints the hash of every mined transaction."""
+        labels = '|'.join(map(re.escape, actions))
+        hashes = re.findall(rf'^(?:{labels}): (0x[0-9a-fA-F]{{64}})$', output, re.MULTILINE)
+        self.expect(bool(hashes), f'the relayer reported the {labels} transaction hash')
+        tx = hashes[-1]
+        receipt = self.wait(f'the relayer {labels} receipt', lambda: self.call('eth_getTransactionReceipt', [tx]), 120)
+        self.expect(receipt['status'] == '0x1', f'the relayer {labels} succeeded', tx)
         return receipt
 
     def node_run(self, args, mounts=()):

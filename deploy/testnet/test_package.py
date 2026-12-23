@@ -1710,6 +1710,14 @@ class ProofOfStake(unittest.TestCase):
         pos_owner.expect_reverts(Fake('0xaaaaaaaa00'),'NotOwner()','0x1','0x2','f(uint256,address)',1,'0x3')   # a number argument (the first run failed on it)
         with self.assertRaises(rehearse.Failure): pos_owner.expect_reverts(Fake('0xbbbbbbbb'),'NotOwner()','0x1','0x2','f()')   # another error
         with self.assertRaises(rehearse.Failure): pos_owner.expect_reverts(Fake(''),'NotOwner()','0x1','0x2','f()')   # no revert at all
+        receipt={'blockNumber':'0x8','blockHash':'0x'+'aa'*32}
+        covered=Fake('0xaaaaaaaa00')
+        covered.wait_receipt_block=Mock()
+        covered.inner_reply=Mock(return_value={'error':{'data':covered.data}})
+        covered.rpc=Mock(side_effect=AssertionError('the gateway latest read can be behind'))
+        pos_owner.expect_reverts(covered,'NotOwner()','0x1','0x2','f()',receipt=receipt)
+        covered.wait_receipt_block.assert_called_once_with(receipt)
+        covered.inner_reply.assert_called_once_with('http://ureth1:8545','eth_call',[{'from':'0x1','to':'0x2','value':'0x0','data':'0xcalldata'},'0x8'])
     def test_the_paired_client_gets_the_registry_genesis_commitment(self):
         # ureth requires --unicity.genesis-commitment (a required argument since 6e59b68c, still at the pinned ureth), and b1-profile does not print it
         slot='0x'+'ab'*32
