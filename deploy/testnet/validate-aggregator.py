@@ -34,6 +34,14 @@ def get(url, body=None):
         return json.load(response)
 
 
+def check_height(reply):
+    """Java SDKs 1.4.0–1.4.2 and 3.0.1 accept only the blockNumber field."""
+    result = reply.get('result')
+    height = result.get('blockNumber') if isinstance(result, dict) else None
+    if not isinstance(height, str) or not re.fullmatch(r'[0-9]+', height) or len(result) != 1:
+        raise ValueError(f'incompatible get_block_height reply: {reply}')
+
+
 MONGO_PORT = 23300
 
 
@@ -136,6 +144,8 @@ def validate(generation, ubft, aggregator):
             after = certified()
             return after if after and int(after['roundNumber'])>int(before['roundNumber']) and after['stateRoot']!=before['stateRoot'] else False
         after = wait_for(advanced)
+        # Exercise the generated settings after the aggregator has certified a nonempty block.
+        check_height(get(rpc_url, {'jsonrpc':'2.0','id':3,'method':'get_block_height','params':{}}))
         print(json.dumps({'native_aggregator_nonempty_certification':'PASS','before':before,'after':after}))
     except BaseException:
         for path in logs:
@@ -164,7 +174,7 @@ def validate_live(generation, ubft, rpc_url, evidence):
     body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'get_block_height', 'params': {}}).encode()
     with urllib.request.urlopen(urllib.request.Request(rpc_url.rstrip('/') + '/aggregator', body, headers), timeout=20) as response:
         result = json.load(response)
-    assert result.get('result') is not None, result
+    check_height(result)
     request = urllib.request.Request(rpc_url.rstrip('/') + '/api/v1/trustbases?from=1&maxEntries=64', headers=headers)
     with urllib.request.urlopen(request, timeout=20) as response:
         trust = response.read(16 << 20)
