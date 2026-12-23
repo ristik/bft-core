@@ -2886,9 +2886,9 @@ func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any)
 		if err := x.processQC(ctx, qc); err != nil {
 			return false, fmt.Errorf("QC after recovery: %w: %w", errTriggerQCNotAccepted, err)
 		}
-		// A collector may have received a quorum before executing X.
-		// Resume only its successor, never a later round reached by replay.
-		if qc.GetRound() != math.MaxUint64 && qc.GetRound()+1 == x.pacemaker.GetCurrentRound() {
+		// Non-governed genesis still uses a local election for QC+1 that recovery can miss.
+		// Only the table can resume the collector's turn from the certified block alone.
+		if _, ok := x.leaderSelector.(*leader.EpochReputation); ok && qc.GetRound() != math.MaxUint64 && qc.GetRound()+1 == x.pacemaker.GetCurrentRound() {
 			x.processNewRoundEvent(ctx)
 		}
 	}
