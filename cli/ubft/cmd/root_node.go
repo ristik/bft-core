@@ -230,12 +230,12 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following")
 	cmd.Flags().StringSliceVar(&flags.CheckpointSuffixSources, "checkpoint-suffix-source", nil,
 		"operator RPC URL of a root of the same chain (repeatable): a checkpoint follower reconstructs the duty observations of the rounds a peer's "+
-			"commit QC carried it over from the first source that can prove them, instead of reporting them as a gap")
+			"commit QC carried it over from the first source that can prove them, instead of reporting them as a gap. Required with --signer-custody")
 	cmd.Flags().BoolVar(&flags.CheckpointPair, "checkpoint-pair", false, "the paired shard starts from a checkpoint and must report live eligibility for readiness")
 	cmd.Flags().BoolVar(&flags.CheckpointStopReader, "checkpoint-stop-reader", false, "serve safe-stop evidence on a retained checkpoint pair with all signing held")
 	cmd.Flags().StringVar(&flags.RetainedSigningStore, "retained-signing-store", "", "existing root signing-store identity; opens only its original, bound store")
 	cmd.Flags().BoolVar(&flags.SignerCustody, "signer-custody", false, "checkpoint-started home: sign with the key in the home's key fence through "+
-		"its signer journal (`root-node signer-custody`), only while every voting prerequisite holds; without it a checkpoint-started root follows and signs nothing")
+		"its signer journal (`root-node signer-custody`), only while every voting prerequisite holds (needs --checkpoint-suffix-source); without it a checkpoint-started root follows and signs nothing")
 	cmd.Flags().BoolVar(&flags.Q3Lane, "q3-lane", false, "run the Q3 acceptance lane: verified Q3 history, install journal and V3 handoffs (requires --profile-3)")
 	cmd.Flags().StringVar(&flags.Q3JournalDBFile, "q3-journal-db", "",
 		fmt.Sprintf("Q3 install journal database (default: %s)", filepath.Join("$UBFT_HOME", q3JournalDBFileName)))
@@ -358,12 +358,16 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	}
 	checkpointFollower := checkpointEntry != ([32]byte{})
 	var keyConf *KeyConf
+	var suffixSources []consensus.SuffixSource
 	if checkpointFollower {
 		if !flags.HandoffProfile || !flags.Q3Lane || !flags.InProcessSwitch || flags.UTBGenesisFile == "" {
 			return errors.New("checkpoint follower requires profile 3, Q3, in-process epoch switching and UTB genesis")
 		}
 		if !flags.SignerCustody && (flags.VRMemberEVMKeys != "" || flags.VRShardRPC != "" || !flags.VRMemberAuthority.empty()) {
 			return consensus.ErrCheckpointSigningDisabled
+		}
+		if suffixSources, err = checkSuffixSources(flags.CheckpointSuffixSources, flags.SignerCustody); err != nil {
+			return err
 		}
 		// with signer custody the consensus key is in the home's key fence, never in keys.json: either way only the transport key is read here
 		keyConf, err = readTransportKeyConf(flags.PathWithDefault(flags.KeyConfFile, keyConfFileName))
@@ -750,10 +754,6 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if checkpointFollower {
 		// A jump's rounds are reconstructed from the first source that can prove them; without a source the follower installs the head it was
 		// carried to and the duty stays backfilling on the gap, as before.
-		suffixSources, err := checkSuffixSources(flags.CheckpointSuffixSources)
-		if err != nil {
-			return err
-		}
 		if len(suffixSources) > 0 {
 			cm.SetSuffixSources(suffixSources...)
 			log.Info("checkpoint follower reconstructs the rounds a jump passes over", "sources", flags.CheckpointSuffixSources)
