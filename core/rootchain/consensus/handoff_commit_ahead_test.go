@@ -51,7 +51,7 @@ func (c *aheadCluster) add(b *rctypes.BlockData, roots ...int) {
 func (c *aheadCluster) block(round uint64, qc *rctypes.QuorumCert, payload rctypes.Payload) *rctypes.BlockData {
 	c.t.Helper()
 	payload.Version = 3
-	return &rctypes.BlockData{Version: 3, Author: c.roots[c.leaderOf(round)].cm.id.String(), Round: round, Epoch: 1, Timestamp: max(types.NewTimestamp(), qc.VoteInfo.Timestamp), Qc: qc, Payload: &payload}
+	return &rctypes.BlockData{Version: 3, Author: c.roots[c.leaderOf(round)].cm.id.String(), Round: round, Epoch: c.roots[0].cm.InstalledRootEpoch(), Timestamp: max(types.NewTimestamp(), qc.VoteInfo.Timestamp), Qc: qc, Payload: &payload}
 }
 
 // certify collects the votes of the roots for a block they executed. No root learns the certificate from it.
@@ -90,7 +90,7 @@ func (c *aheadCluster) timeout(round uint64, previous *rctypes.TimeoutCert, root
 	var tc *rctypes.TimeoutCert
 	for _, i := range roots {
 		cm := c.roots[i].cm
-		msg := abdrc.NewTimeoutMsg(rctypes.NewTimeout(round, 1, cm.blockStore().GetHighQc()), cm.id.String(), previous)
+		msg := abdrc.NewTimeoutMsg(rctypes.NewTimeout(round, cm.InstalledRootEpoch(), cm.blockStore().GetHighQc()), cm.id.String(), previous)
 		require.NoError(c.t, cm.safety.SignTimeout(msg, previous), "root %d, round %d", i, round)
 		formed, _, err := votes.InsertTimeoutVote(msg, cm.trustBase.Load())
 		require.NoError(c.t, err)

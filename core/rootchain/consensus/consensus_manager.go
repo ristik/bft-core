@@ -647,6 +647,7 @@ func NewConsensusManager(
 		consensusManager.mon = monitoring.New(p.PrometheusRegisterer())
 	}
 
+	bStore.SetLockRound(safetyModule.storage.GetHighestQcRound)
 	consensusManager.storeRef.Store(bStore)
 	if voting != nil {
 		// a key in signer custody signs its handoff statements and readiness through the gate, not the safety module: the same signing fence
@@ -2741,6 +2742,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		blockStore.CopyObserversFrom(x.blockStore())
 	}
 	blockStore.SetLeaderInputs(x.blockStore().LeaderInputs())
+	blockStore.SetLockRound(x.safety.storage.GetHighestQcRound)
 	if err := blockStore.ValidateQualityReplay(); err != nil {
 		return err
 	}
