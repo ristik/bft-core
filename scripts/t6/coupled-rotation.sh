@@ -26,7 +26,7 @@ t6_rotation_teardown() {
   stop_pidfile test-nodes/reth5/pid 'reth.* node' INT
   stop_pidfile test-nodes/root5/pid 'ubft root-node run' INT
   for p in $(owned_pids 'ubft root-node run|ubft shard-node (run|restore)|ubft signing-authority run|reth.* node'); do
-    kill -INT "$p" 2>/dev/null
+    lane_signal_pid "$p" INT || true
   done
   return 0
 }

@@ -16,7 +16,7 @@ while getopts "ha" o; do
     # cleanup, so a machine-wide sweep here stopped other checkouts' root chains on a shared host.
     echo "stopping EVM shard validators..."
     stop_evm_validators
-    for p in $(owned_pids 'ubft shard-node run'); do kill "$p" 2>/dev/null || true; done
+    for p in $(owned_pids 'ubft shard-node run'); do lane_signal_pid "$p" TERM || true; done
     echo "stopping root nodes..."
     stop_root_nodes
     ;;
