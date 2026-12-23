@@ -1707,9 +1707,10 @@ would be rejected by all the validators and the round would time out.
 func Test_ConsensusManager_staleRequestAfterCommit(t *testing.T) {
 	mockNet := testnetwork.NewRootMockNetwork()
 	cm, rootNode, shardNodes := initConsensusManager(t, mockNet)
-	ctx, ctxCancel := context.WithCancel(context.Background())
-	defer ctxCancel()
-	go func() { require.ErrorIs(t, cm.Run(ctx), context.Canceled) }()
+	ctx := t.Context()
+	done := make(chan error, 1)
+	go func() { done <- cm.Run(ctx) }()
+	t.Cleanup(func() { require.ErrorIs(t, <-done, context.Canceled) })
 
 	si, err := cm.ShardInfo(partitionID, shardID)
 	require.NoError(t, err)
