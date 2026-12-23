@@ -3,6 +3,8 @@ package consensus
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -72,6 +74,7 @@ var _ interface {
 	storage.HandoffReplayCommitter
 	storage.FreezeEvidenceStore
 	storage.LastTCRounder
+	storage.VoteBlockStore
 	DecisionStorage
 	RoundsDecisionStorage
 	journalMirror
@@ -116,6 +119,28 @@ func (s *frontierPersistentStore) LastTCRound() (uint64, bool, error) {
 		return 0, false, err
 	}
 	return tc.GetRound(), true, nil
+}
+
+// The blocks kept with the votes. A store without them keeps none.
+func (s *frontierPersistentStore) StageVoteBlocks(branch storage.VoteBranch, lock uint64, log *slog.Logger) error {
+	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
+		return store.StageVoteBlocks(branch, lock, log)
+	}
+	return nil
+}
+
+func (s *frontierPersistentStore) VoteBlocks(epoch uint64) (map[uint64]*drctypes.BlockData, error) {
+	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
+		return store.VoteBlocks(epoch)
+	}
+	return nil, nil
+}
+
+func (s *frontierPersistentStore) SyncedRound() (uint64, error) {
+	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
+		return store.SyncedRound()
+	}
+	return math.MaxUint64, nil // nothing to keep
 }
 
 func (s *frontierPersistentStore) fault(err error) error {
