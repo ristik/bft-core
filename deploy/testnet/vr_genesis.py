@@ -160,6 +160,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     '0ec4f30eca74258ac50e0ede7b6c902f997097c0',  # ureth #143 changes tx-gossip test teardown only
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda',  # ureth #133 checks RPC log history without changing the execution rules
     '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc',
+    '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3',
 })
 
 
