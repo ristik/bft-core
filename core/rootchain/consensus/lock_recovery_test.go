@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,9 +14,11 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/bbolt"
 
@@ -140,15 +143,15 @@ func TestLockCertificateUnusableCopy(t *testing.T) {
 		return bytes.Clone(k)
 	}
 	change := func(t *testing.T, b *bbolt.Bucket, k []byte, f func(*drctypes.BlockData)) {
-		data, err := io.ReadAll(flate.NewReader(bytes.NewReader(b.Get(k))))
+		data, err := io.ReadAll(flate.NewReader(bytes.NewReader(b.Get(k)[4:])))
 		require.NoError(t, err)
 		var block drctypes.BlockData
 		require.NoError(t, types.Cbor.Unmarshal(data, &block))
 		f(&block)
 		data, err = types.Cbor.Marshal(&block)
 		require.NoError(t, err)
-		var row bytes.Buffer
-		w, err := flate.NewWriter(&row, flate.BestSpeed)
+		row := bytes.NewBuffer(binary.BigEndian.AppendUint32(nil, uint32(len(data))))
+		w, err := flate.NewWriter(row, flate.BestSpeed)
 		require.NoError(t, err)
 		_, err = w.Write(data)
 		require.NoError(t, err)
@@ -169,6 +172,9 @@ func TestLockCertificateUnusableCopy(t *testing.T) {
 		"another round's block": {damage: func(t *testing.T, _ *bbolt.Tx, b *bbolt.Bucket) {
 			first, _ := b.Cursor().First()
 			require.NoError(t, b.Put(key(b, false), b.Get(first)))
+		}},
+		"another epoch's block": {damage: func(t *testing.T, _ *bbolt.Tx, b *bbolt.Bucket) {
+			change(t, b, key(b, false), func(x *drctypes.BlockData) { x.Epoch++ })
 		}},
 		"outdated": {damage: func(t *testing.T, _ *bbolt.Tx, b *bbolt.Bucket) {
 			require.NoError(t, b.Delete(key(b, true)))
@@ -234,6 +240,172 @@ func TestLockCertificateUnusableCopy(t *testing.T) {
 			lag.manager, _ = startFrom(t, lag, path, nil)
 			return revLive(true)(t, roots, lag, nil, n)
 		})
+	})
+}
+
+// A restoration that fails once it has begun to write ends the start, and the next start, on what it wrote, restores the lock. A failure
+// before that changes nothing and does not stop the start. For a checkpoint follower see TestLockCertificateOfACheckpointStartedValidator.
+func TestLockRestorationFails(t *testing.T) {
+	rev2LowerCertificate(t, 3, func(t *testing.T, _ map[peer.ID]*anchorReplica, lag *anchorReplica, _ *abdrc.ProposalMsg, _ int) (int, map[string]int) {
+		lag.manager.pacemaker.Stop()
+		path := lockImage(t, lag.dbPath)
+		m, db := startFrom(t, lag, path, nil)
+		lock, voted, head := mustRound(t, db.GetHighestQcRound), mustRound(t, db.GetHighestVotedRound), m.blockStore().CommittedRound()
+		failure := errors.New("injected")
+		m.stageRecovery = func(*abdrc.StateMsg, *drctypes.QuorumCert) error { return failure }
+		require.NoError(t, restoreOnly(t, m))
+		require.Equal(t, head, m.blockStore().CommittedRound())
+		synced, err := db.SyncedRound()
+		require.NoError(t, err)
+		require.Equal(t, head, synced, "nothing was written")
+
+		m.stageRecovery = nil
+		hook := func() error { return failure }
+		m.recoveryBeforeSwap.Store(&hook)
+		err = m.Run(t.Context())
+		require.ErrorIs(t, err, failure)
+		require.ErrorContains(t, err, fmt.Sprintf("restoring the certificate of the lock %d", lock))
+		require.Empty(t, m.net.(*testnetwork.MockNet).SentMessages(network.ProtocolRootTimeout))
+
+		m, db = startFrom(t, lag, lockImage(t, path), nil)
+		require.NoError(t, restoreOnly(t, m))
+		require.Equal(t, lock, m.blockStore().GetHighQc().GetRound())
+		require.Equal(t, lock, mustRound(t, db.GetHighestQcRound))
+		require.Equal(t, voted, mustRound(t, db.GetHighestVotedRound))
+		return 0, nil
+	})
+}
+
+// dropVoteBlocks deletes the kept blocks from the files of a stopped root.
+func dropVoteBlocks(t *testing.T, path string) {
+	raw, err := bbolt.Open(path+".signing", 0600, nil)
+	require.NoError(t, err)
+	require.NoError(t, raw.Update(func(tx *bbolt.Tx) error { return tx.DeleteBucket([]byte("vote-blocks")) }))
+	require.NoError(t, raw.Close())
+}
+
+// All roots stop at once, and only one of them can restore its lock by itself. The others get theirs from it, or from each other.
+func TestLockCertificateSeveralRootsLackIt(t *testing.T) {
+	replicas, anchor, _ := newAnchorReplicasWith(t, anchorOptions{splitDB: true}, 4)
+	c := startAnchorCluster(t, replicas, anchor)
+	for range 6 {
+		c.advance()
+	}
+	last := c.proposals[len(c.proposals)-1]
+	lacking := 0
+	for _, r := range replicas {
+		require.NoError(t, r.manager.onProposalMsg(t.Context(), last))
+		r.manager.pacemaker.Stop()
+		path := lockImage(t, r.dbPath)
+		if lacking < 3 {
+			lacking++
+			dropVoteBlocks(t, path)
+		}
+		r.manager, _ = startFrom(t, r, path, nil)
+		_, missing, err := r.manager.missingLock()
+		require.NoError(t, err)
+		require.True(t, missing)
+	}
+	revLive(true)(t, replicas, firstReplica(replicas), nil, 0)
+}
+
+// vainLockPass lets a recovery towards the lock ask everybody and get no answer. It returns whom it asked, in order.
+func vainLockPass(t *testing.T, m *ConsensusManager, net *testnetwork.MockNet) (asked []peer.ID) {
+	net.ResetSentMessages(network.ProtocolRootStateReq)
+	m.requestLock(t.Context())
+	for i := 0; m.recovery.InRecovery(); i++ {
+		require.Less(t, i, 4)
+		require.NoError(t, m.sendRecoveryBatch(t.Context(), m.recovery.retry(m.recovery.timer.C)))
+	}
+	for _, msg := range net.SentMessages(network.ProtocolRootStateReq) {
+		asked = append(asked, msg.ID)
+	}
+	return asked
+}
+
+// After a vain pass the root waits, and then asks for the block of the next certificate it knows.
+func TestLockRequestPausesAndMovesOn(t *testing.T) {
+	replicas, anchor, _ := newAnchorReplicasWith(t, anchorOptions{splitDB: true}, 4)
+	c := startAnchorCluster(t, replicas, anchor)
+	for range 6 {
+		c.advance()
+	}
+	last := c.proposals[len(c.proposals)-1]
+	higher := c.advance().Block.Qc
+	var root *anchorReplica
+	for id, r := range replicas {
+		if id != c.leader(last.Block.Round+1) { // the leader alone has the higher certificate
+			root = r
+		}
+	}
+	path := lockImage(t, root.dbPath)
+	dropVoteBlocks(t, path)
+	m, _ := startFrom(t, root, path, nil)
+	require.NoError(t, restoreOnly(t, m))
+	require.Len(t, m.lockCerts, 1, "the last vote and its block carry the same certificate")
+	require.Equal(t, last.Block.Qc.GetRound(), m.lockCerts[0].GetRound())
+	m.lockCerts = []*drctypes.QuorumCert{higher, m.lockCerts[0]}
+	net := m.net.(*testnetwork.MockNet)
+
+	first := vainLockPass(t, m, net)
+	require.Len(t, first, 3, "every other root once")
+	require.Empty(t, vainLockPass(t, m, net), "a pause")
+	m.recovery.lockAgain = time.Now()
+	m.requestLock(t.Context())
+	require.Equal(t, higher.GetRound(), m.recovery.ToRound())
+	for id, r := range replicas {
+		if id != m.id && m.recovery.InRecovery() {
+			_ = m.onStateResponse(t.Context(), clone(t, revState(t, r.manager)))
+		}
+	}
+	_, missing, err := m.missingLock()
+	require.NoError(t, err)
+	require.False(t, missing)
+}
+
+// Sixteen roots without the certificate of their lock ask in vain for an hour. Each pass asks every other root once, and the passes get rarer.
+func TestLockRequestsOfManyRootsStayFew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var committee []peer.ID
+		for i := range 16 {
+			committee = append(committee, peer.ID(fmt.Sprintf("root %02d", i)))
+		}
+		qc := &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 5}}
+		end := time.Now().Add(time.Hour)
+		var roots sync.WaitGroup
+		for _, self := range committee {
+			roots.Go(func() {
+				var rs recoveryState
+				var passes [][]peer.ID
+				timeout := time.NewTicker(10 * time.Second)
+				defer timeout.Stop()
+				for time.Now().Before(end) {
+					tick := rs.tick()
+					select {
+					case <-timeout.C:
+						if n, due := rs.lockPass(); due {
+							assert.Equal(t, len(passes), n)
+							rs.setTarget(recoveryTarget{qc: qc, lock: true})
+							passes = append(passes, rs.startRequests(committee, self))
+						}
+					case <-tick:
+						last := len(passes) - 1
+						passes[last] = append(passes[last], rs.retry(tick)...)
+					}
+				}
+				rs.Clear()
+				assert.LessOrEqual(t, len(passes), 3600/80+4)
+				assert.Greater(t, len(passes), 3600/100)
+				assert.NotEqual(t, passes[0][0], passes[1][0], "another pass starts with another root")
+				for _, asked := range passes[:len(passes)-1] {
+					assert.Len(t, asked, 15)
+					assert.NotContains(t, asked, self)
+					slices.Sort(asked)
+					assert.Len(t, slices.Compact(asked), 15)
+				}
+			})
+		}
+		roots.Wait()
 	})
 }
 
@@ -465,6 +637,12 @@ func TestLockRecoveryGivesWay(t *testing.T) {
 // A validator started from a checkpoint keeps its lock with the signer journal, and its gate stays closed while the chain does not hold the
 // lock's certificate. After an unclean stop it opens the gate again by itself, and the chain, which needs its vote, goes on.
 func TestLockCertificateOfACheckpointStartedValidator(t *testing.T) {
+	t.Run("own copy", func(t *testing.T) { testCheckpointStartedLock(t, true) })
+	// The vote stood on a block the root had just recovered and never voted for: only the vote's own write would have kept it.
+	t.Run("never voted for the lock's block", func(t *testing.T) { testCheckpointStartedLock(t, false) })
+}
+
+func testCheckpointStartedLock(t *testing.T, kept bool) {
 	v := startVotingFollower(t)
 	rc := v.rc
 	c, fresh := rc.c, rc.fresh
@@ -500,11 +678,15 @@ func TestLockCertificateOfACheckpointStartedValidator(t *testing.T) {
 	require.NotZero(t, marks.QCRound)
 
 	// The journal is written first. Stop before the root store has the last vote with its block: only the journal has the lock's certificate.
+	last := marks.QCRound
+	if !kept {
+		last--
+	}
 	raw, err := bbolt.Open(image+".signing", 0600, nil)
 	require.NoError(t, err)
 	require.NoError(t, raw.Update(func(tx *bbolt.Tx) error {
 		cursor := tx.Bucket([]byte("vote-blocks")).Cursor()
-		for k, _ := cursor.Last(); binary.BigEndian.Uint64(k) > marks.QCRound; k, _ = cursor.Last() {
+		for k, _ := cursor.Last(); k != nil && binary.BigEndian.Uint64(k) > last; k, _ = cursor.Last() {
 			require.NoError(t, cursor.Delete())
 		}
 		return tx.Bucket([]byte("votes")).Delete([]byte("vote"))
@@ -516,8 +698,20 @@ func TestLockCertificateOfACheckpointStartedValidator(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, missing, "the unclean stop lost the certificate")
 	require.Equal(t, PrereqLock, fresh.cm.CheckpointVoting().Missing)
+	if kept {
+		// it also survives a failure in the middle of the restoration, which ends the process
+		failure := errors.New("injected")
+		hook := func() error { return failure }
+		fresh.cm.recoveryBeforeSwap.Store(&hook)
+		err := restoreOnly(t, fresh.cm)
+		require.ErrorIs(t, err, failure)
+		require.ErrorIs(t, err, errRecoveryWrite)
+		reopen(lockImage(t, image))
+	}
 	require.NoError(t, restoreOnly(t, fresh.cm))
-	require.Equal(t, marks.QCRound, fresh.cm.blockStore().GetHighQc().GetRound())
+	_, missing, err = fresh.cm.missingLock()
+	require.NoError(t, err)
+	require.Equal(t, !kept, missing, "without the block, the other roots have to help")
 	after, err := rc.journal.Marks(2)
 	require.NoError(t, err)
 	require.Equal(t, marks, after)

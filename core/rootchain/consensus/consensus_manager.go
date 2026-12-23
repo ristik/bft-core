@@ -189,6 +189,7 @@ type (
 		recoveryHistory  *trusthistorystore.Store
 		// stageRecovery, when set (tests), replaces the staged validation of a recovery state
 		stageRecovery func(*abdrc.StateMsg, *drctypes.QuorumCert) error
+		lockCerts     []*drctypes.QuorumCert // the certificates for a lock whose block the start did not find, highest first (restoreLock)
 		// recoveryBeforeSwap, when set (tests), runs after a recovered head is written and before its store replaces the one in memory
 		recoveryBeforeSwap atomic.Pointer[func() error]
 		// stageEvidence and retainEvidence, when set (tests), replace the fetch of a recovery head's handoff evidence and its promotion
@@ -1029,7 +1030,7 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			if polledRecovery && err != nil {
 				x.recovery.Clear()
 			}
-			if errors.Is(err, errCheckpointRecoveryWrite) {
+			if errors.Is(err, errRecoveryWrite) && x.IsCheckpointFollower() {
 				return err
 			}
 			if err != nil {
@@ -2683,9 +2684,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if x.frontier != nil {
 			x.frontier.latchFault(fmt.Errorf("recovery failed after its first write: %w", rErr))
 		}
-		if x.IsCheckpointFollower() {
-			rErr = errors.Join(errCheckpointRecoveryWrite, rErr)
-		}
+		rErr = errors.Join(errRecoveryWrite, rErr)
 	}()
 	var blockStore *storage.BlockStore
 	// The head commits a source log this root may not retain in full (the records committed while it was away): complete it from the

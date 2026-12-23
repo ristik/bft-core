@@ -3,6 +3,7 @@ package consensus
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
@@ -121,15 +122,15 @@ func (s *frontierPersistentStore) LastTCRound() (uint64, bool, error) {
 }
 
 // The blocks kept with the votes. A store without them keeps none.
-func (s *frontierPersistentStore) StageVoteBlocks(branch []*drctypes.BlockData) {
+func (s *frontierPersistentStore) StageVoteBlocks(branch []*drctypes.BlockData, synced uint64, log *slog.Logger) {
 	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
-		store.StageVoteBlocks(branch)
+		store.StageVoteBlocks(branch, synced, log)
 	}
 }
 
-func (s *frontierPersistentStore) VoteBlocks() (map[uint64]*drctypes.BlockData, error) {
+func (s *frontierPersistentStore) VoteBlocks(epoch uint64) (map[uint64]*drctypes.BlockData, error) {
 	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
-		return store.VoteBlocks()
+		return store.VoteBlocks(epoch)
 	}
 	return nil, nil
 }

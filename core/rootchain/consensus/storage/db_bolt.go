@@ -363,7 +363,7 @@ func newBoltStorage(file string, retainedSigningID []byte, opts ...BoltOption) (
 		}
 	}
 
-	db.lastTC, db.voteBlocks = &lastTCMemo{}, &stagedVoteBlocks{}
+	db.lastTC, db.voteBlocks = &lastTCMemo{}, newStagedVoteBlocks()
 	db.db, err = bbolt.Open(file, 0600, options)
 	if err != nil {
 		return db, fmt.Errorf("open database: %w", err)
@@ -916,14 +916,7 @@ func (db BoltDB) GetHighestQcRound() (uint64, error) {
 }
 
 func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
-	keepBlocks, err := db.voteBlocksWriter(votedRound)
-	if err != nil {
-		return err
-	}
 	return db.updateSigning(func(tx *bbolt.Tx) error {
-		if err := keepBlocks(tx); err != nil {
-			return err
-		}
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -934,6 +927,9 @@ func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
 		}
 		hVR, err := readUint64(b, keyHighestVoted)
 		if err != nil {
+			return err
+		}
+		if err := db.keepVoteBlocks(tx, votedRound, hQC); err != nil {
 			return err
 		}
 		/* should we return error when attempting to set earlier round? ie

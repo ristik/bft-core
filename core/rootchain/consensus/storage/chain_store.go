@@ -218,7 +218,7 @@ func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) 
 		if err != nil {
 			return err
 		}
-		due = due || committed && head > synced && head-synced >= maxUnsyncedRounds
+		due = due || committed && head > synced && (head-synced >= maxUnsyncedRounds || db.voteBlocks.isFull(synced))
 		if boundary || due || (committed && meta.Get(keyAnchorRecovery) != nil) {
 			return db.projectChangedRoot(current)
 		}

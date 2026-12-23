@@ -33,7 +33,7 @@ func (x *ConsensusManager) missingLock() (lock uint64, missing bool, _ error) {
 }
 
 // lockCertificates lists the certificates in this root's signing records that are high enough for its lock, highest first. The last vote or
-// timeout carries the highest certificate known when it was signed, and a voted block that of its parent. Each is verified before it is used.
+// timeout carries the highest certificate known when it was signed, and a voted block that of its parent. They are verified, one for a round.
 func (x *ConsensusManager) lockCertificates(ctx context.Context, lock uint64, blocks map[uint64]*drctypes.BlockData) []*drctypes.QuorumCert {
 	var found []*drctypes.QuorumCert
 	add := func(qc *drctypes.QuorumCert) {
@@ -64,43 +64,50 @@ func (x *ConsensusManager) lockCertificates(ctx context.Context, lock uint64, bl
 		add(qc)
 	}
 	slices.SortStableFunc(found, func(a, b *drctypes.QuorumCert) int { return cmp.Compare(b.GetRound(), a.GetRound()) })
-	return found
+	var valid []*drctypes.QuorumCert
+	for _, qc := range found {
+		if len(valid) > 0 && valid[len(valid)-1].GetRound() == qc.GetRound() {
+			continue
+		}
+		if err := qc.VerifyWith(x.trustBaseStore); err != nil {
+			x.log.WarnContext(ctx, "a certificate in the signing records is not valid", "certificate", qc.GetRound(), logger.Error(err))
+			continue
+		}
+		valid = append(valid, qc)
+	}
+	return valid
 }
 
 // restoreLock brings back, before the first round starts, the certificate this root is locked on with its block, from the blocks it kept with
-// its votes. They pass everything a reply of another root passes. If they do not lead to the lock the root starts as it would without them; only
-// a failure after the first write is returned, and only where a live recovery would end the root too.
+// its votes. They pass everything a reply of another root passes. If they do not lead to the lock the root starts as it would without them.
+// Only a failure after the first write is returned: the store in memory may no longer be the one on disk, and the next start opens that one.
 func (x *ConsensusManager) restoreLock(ctx context.Context) error {
 	lock, missing, err := x.missingLock()
-	if err != nil {
+	if err != nil || !missing {
 		return err
 	}
-	kept, ok := x.blockStore().GetDB().(storage.VoteBlockStore)
-	if !missing || !ok {
-		return nil
+	var blocks map[uint64]*drctypes.BlockData
+	if kept, ok := x.blockStore().GetDB().(storage.VoteBlockStore); ok {
+		if blocks, err = kept.VoteBlocks(x.trustBase.Load().Epoch); err != nil {
+			x.log.WarnContext(ctx, "reading the blocks kept with the votes", logger.Error(err))
+		}
 	}
-	blocks, err := kept.VoteBlocks()
-	if err != nil {
-		x.log.WarnContext(ctx, "reading the blocks kept with the votes", logger.Error(err))
-	}
-	for _, qc := range x.lockCertificates(ctx, lock, blocks) {
+	x.lockCerts = x.lockCertificates(ctx, lock, blocks)
+	for _, qc := range x.lockCerts {
 		err := x.replayVotedBlocks(ctx, blocks, qc)
 		if err == nil {
 			x.log.InfoContext(ctx, "restored the certificate of the lock", "lock", lock, "certificate", qc.GetRound(), "committed", x.blockStore().CommittedRound())
 			return nil
 		}
-		x.log.WarnContext(ctx, "the kept blocks do not restore the certificate of the lock", "lock", lock, "certificate", qc.GetRound(), logger.Error(err))
-		if errors.Is(err, errCheckpointRecoveryWrite) {
-			return err
+		if errors.Is(err, errRecoveryWrite) {
+			return fmt.Errorf("restoring the certificate of the lock %d: %w", lock, err)
 		}
+		x.log.WarnContext(ctx, "the kept blocks do not restore the certificate of the lock", "lock", lock, "certificate", qc.GetRound(), logger.Error(err))
 	}
 	return nil
 }
 
 func (x *ConsensusManager) replayVotedBlocks(ctx context.Context, blocks map[uint64]*drctypes.BlockData, qc *drctypes.QuorumCert) error {
-	if err := qc.VerifyWith(x.trustBaseStore); err != nil {
-		return fmt.Errorf("verifying the certificate: %w", err)
-	}
 	state, err := x.blockStore().VotedState(blocks, qc.GetRound())
 	if err != nil {
 		return err
@@ -118,24 +125,20 @@ func (x *ConsensusManager) replayVotedBlocks(ctx context.Context, blocks map[uin
 
 // requestLock asks the other roots for the block of the certificate this root is locked on. Without it the root cannot sign a timeout. The
 // certificate was made of votes for that block, so roots that are still running can hold it, whether they have seen the certificate or not.
+// Only a start can find the certificate missing, so what it found in the signing records (lockCerts) is all there is.
 func (x *ConsensusManager) requestLock(ctx context.Context) {
-	if x.recovery.InRecovery() {
+	passes, due := x.recovery.lockPass()
+	if !due {
 		return
 	}
 	lock, missing, err := x.missingLock()
 	if err != nil || !missing {
 		return
 	}
-	var blocks map[uint64]*drctypes.BlockData
-	if kept, ok := x.blockStore().GetDB().(storage.VoteBlockStore); ok {
-		if blocks, err = kept.VoteBlocks(); err != nil {
-			x.log.WarnContext(ctx, "reading the blocks kept with the votes", logger.Error(err))
-		}
-	}
-	// Prefer the lock's own certificate: more roots can hold its block than that of a later one.
-	certs := x.lockCertificates(ctx, lock, blocks)
-	slices.Reverse(certs)
-	for _, qc := range certs {
+	// The lock's own certificate, the last one, comes first: more roots can hold its block than that of a later one. A vain pass moves on.
+	n := len(x.lockCerts)
+	for i := range n {
+		qc := x.lockCerts[n-1-(passes+i)%n]
 		err := x.requestRecovery(ctx, qc, true)
 		if x.recovery.InRecovery() {
 			x.log.InfoContext(ctx, "asked for the block of the lock", "lock", lock, "certificate", qc.GetRound())
