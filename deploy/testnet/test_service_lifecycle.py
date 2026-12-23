@@ -82,9 +82,8 @@ class LifecycleTest(unittest.TestCase):
                     pass
                 def scrub(self, text, patterns=False):
                     return text
-            with patch.object(life.compose_guard, 'project_of', return_value='tn-test'):
-                watch = life.Watch(Fake())
-            with patch.object(life, 'snapshot', side_effect=[
+            watch = life.Watch(Fake())
+            with patch.object(life.compose_guard, 'project_of', return_value='tn-test'), patch.object(life, 'snapshot', side_effect=[
                 self.before, self.before, state(self.agg, old),
                 state(self.agg, old), state(self.agg, started), state(self.agg, stopped_again),
             ]), patch.object(life.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'last line', None)):
@@ -111,9 +110,8 @@ class LifecycleTest(unittest.TestCase):
                 def scrub(self, text, patterns=False):
                     return text.replace('test-secret', '[redacted]')
             r = Fake()
-            with patch.object(life.compose_guard, 'project_of', return_value='tn-test'):
-                r.lifecycle = life.Watch(r)
-            with patch.object(life, 'snapshot', side_effect=[self.before, state(exited, self.root)]):
+            r.lifecycle = life.Watch(r)
+            with patch.object(life.compose_guard, 'project_of', return_value='tn-test'), patch.object(life, 'snapshot', side_effect=[self.before, state(exited, self.root)]):
                 with patch.object(life.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'test-secret\nlast line\n', None)) as run:
                     with self.assertRaisesRegex(RuntimeError, 'aggregator.*exit code 17'):
                         r.stage('observe', lambda: None)

@@ -107,13 +107,17 @@ def violations(before, after, action=None, services=(), probe_ids=()):
 class Watch:
     def __init__(self, rehearsal):
         self.r = rehearsal
-        self.project = compose_guard.project_of(rehearsal.gen)
+        # Construction is also used by offline fixture tests. Verify the
+        # project when the first real stage takes its lifecycle snapshot.
+        self.project = None
         self.previous = None
         self.probe_ids = set()
         self.next_probe = None
         self.failure_reported = False
 
     def check(self, label, action=None, services=()):
+        if self.project is None:
+            self.project = compose_guard.project_of(self.r.gen)
         current = snapshot(self.project)
         if self.previous is None:
             action = 'initial'
