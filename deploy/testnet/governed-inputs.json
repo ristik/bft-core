@@ -1,8 +1,8 @@
 {
   "commits": {
-    "bft": "85cc0a2f00386a4696d95e0f7de59eb8df38201d",
-    "ureth": "674d2143835ae182a70ed5e39b9ff78407bf4312",
-    "vr-contracts": "61f8a98ae1633756037badddeae652f74cabad99"
+    "bft": "176c4eb1c3e5dd488dc79a4d463d0e016457fe88",
+    "ureth": "4deacd8dc3fac2c89dc415ac67b32b2d83af75dc",
+    "vr-contracts": "6504a1a722052d053cd96e7a2025d47522ed55e6"
   },
   "sha256": {
     "core/continuity/testdata/continuity-vectors.json": "accebe1de0920e82c765b6913ec6f2995386141e45e113a681ef7c4a8de91ac4",
@@ -14,8 +14,8 @@
     "core/rootrecords/testdata/import-vectors.json": "321918dca0e5b7abd2934c9fb391d24d6d48ebfb5a15ac2d6e2a0a5b4d19791d",
     "core/rootrecords/testdata/records-vectors.json": "f8ff6772461a76ed9089c074a8e1d757531631e9efe4368286328c122a43d7e7",
     "deploy/testnet/bridge/nb2/cert-batch-v2-tip.json": "ee492f50dd961afbfdc668a9cb194594423aa480311b0a1e844d82999dc24e71",
-    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "31bed145c817c4e8e43e282694bd5d05e3299eacedbb39cfa768e9bcf8448d52",
-    "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "e1eb611d9a6ebb8e1a031caed91d1b88aaaa1ab15626ac5c93336266f2a96c7d",
+    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "b14887baaba8cc2bd19f425c73a3ce31c3ee0f9f9fcc75dbd637365478c8f06e",
+    "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "51f0f43705f3d6a88bbc6591346114ce6086a2120569105bea4875471632ea6b",
     "deploy/testnet/bridge/nb2/primitive-vectors-tip.json": "6306522791a97bc8e586bdbf65023b86cbc6883b75fe283d51634c790dbcaea5",
     "deploy/testnet/bridge/nb2/registry-layout-tip.json": "7e856b08e99cefcd30c7a9988d83e59526987d692da186c1347f1f8eaf30314b",
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json": "a3721962a6e1f77a850ae2af5e35b67734d6766651d3a6ee10dfdad8122720c5",
