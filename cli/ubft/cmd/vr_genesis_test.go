@@ -640,6 +640,12 @@ func TestTheVerifyCommandTakesADevPremine(t *testing.T) {
 }
 
 func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { checkGovernedGenesisPlan(t, 100, []uint64{2, 2, 2, 1, 1}) })
+	t.Run("fine", func(t *testing.T) { checkGovernedGenesisPlan(t, 10, []uint64{20, 20, 20, 10, 10}) })
+}
+
+func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
+	t.Helper()
 	v := vrFixtureInput(t)
 	nodes, _ := testutils.CreateTestNodes(t, 5)
 	shards, _ := testutils.CreateTestNodes(t, 5)
@@ -647,13 +653,13 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 		return strings.Compare(a.PeerConf.ID.String(), b.PeerConf.ID.String())
 	})
 	units := []string{"20000", "20000", "20000", "1", "1"}
-	unit := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
+	minimum := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
+	unit := new(big.Int).Mul(big.NewInt(voteUCT), big.NewInt(1e18))
 	var principalText []string
 	for _, text := range units {
 		u, _ := new(big.Int).SetString(text, 10)
-		principalText = append(principalText, u.Mul(u, unit).String())
+		principalText = append(principalText, u.Mul(u, minimum).String())
 	}
-	votes := []uint64{2, 2, 2, 1, 1}
 	var bindings []epochtrust.Binding
 	var rootInfo, shardInfo []*types.NodeInfo
 	for i, n := range nodes {
@@ -680,6 +686,8 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	input, ids, err := vrPlan(plan)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, input.QualityProfile)
+	require.Equal(t, minimum.String(), input.Pos.MinBond)
+	require.Equal(t, "1000000000000000000", input.Pos.MinTopUp)
 	require.EqualValues(t, 600, input.Pos.EmergencyRounds)
 	require.EqualValues(t, 1200, input.Pos.EmergencySeconds)
 	bonds, derivedVotes, err := vrGenesisBonds(input)
@@ -699,6 +707,7 @@ func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	}
 	require.NoError(t, checkGenesisIdentities(ids, tb, v.full))
 	plan.authorQualityPin = false
+	plan.pos.MinBond, plan.pos.MinTopUp = "1", "1" // rederive both from the profile
 	again, _, err := vrPlan(plan)
 	require.NoError(t, err)
 	require.Equal(t, input, again)

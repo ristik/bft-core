@@ -54,6 +54,7 @@ VR = '0xff00000000000000000000000000000000000003'
 # The PoS prototype's choices (VT-04; deploy/testnet/pos.py's lane values). The committee ceiling and the identity pool are the contracts'
 # measured deployment limit (script/VRPosGenesis.s.sol): nMax 5, an index of 8 identities of one lot each.
 POS_BOND_UNIT = 100 * 10**18
+QUALITY_VOTE_UNIT = 10 * 10**18
 POS_TREASURY = '0x00000000000000000000000000000000000000ee'
 POS_REWARD_FUNDING = 10_000 * 10**18
 POS_REWARD_RATE = 10**18
@@ -374,7 +375,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
             '--governor-signers', (home / 'dev-keys/signers.txt').read_text().strip(), '--limits', ','.join(map(str, limits)),
             '--fee-collector', FEE_COLLECTOR, '--out-input', network / 'vr-input.json',
             '--out-identities', home / 'genesis-identities.json', '--utb-genesis', home / 'vr-utb.cbor',
-            '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', POS_BOND_UNIT,
+            '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', QUALITY_VOTE_UNIT if quality_args else POS_BOND_UNIT,
             '--pos-treasury', POS_TREASURY, '--pos-root-genesis', root_genesis, '--pos-assignment-id', assignment,
             '--pos-reward-funding', POS_REWARD_FUNDING, '--pos-reward-rate', POS_REWARD_RATE,
             '--pos-cadence-rounds', a.pos_cadence_rounds, '--pos-cadence-seconds', a.pos_cadence_seconds,

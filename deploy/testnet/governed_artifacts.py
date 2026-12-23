@@ -104,7 +104,8 @@ def manifest(network, contracts, pins, genesis_hash, files):
         'protocol': protocol, 'leaderPolicy': utb_protocol.CODEC4_ORDER, 'contracts': stack,
         'namespaceSourceSha256': namespaces, 'clocks': clocks, 'gas': dict(gas, adapter=10_000_000),
         'assignment': pos['assignmentId'], 'committeeDigest': deployment['committeeDigest'],
-        'bondUnit': pos['bondUnit'], 'principals': [row['principal'] for row in plan['identities']],
+        'bondUnit': pos['bondUnit'], 'minBond': pos['minBond'], 'minTopUp': pos['minTopUp'],
+        'principals': [row['principal'] for row in plan['identities']],
         'nb2': {'sources': read(HERE / 'bridge/pins.json'), 'hostRelease': bridge_receipts.release_digest(pins['ureth'])},
     })
 

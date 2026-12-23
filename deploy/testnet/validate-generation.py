@@ -253,11 +253,14 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
             assert len(evidence['contracts']) == 24
             accounts = json.loads((release/'genesis-identities.json').read_bytes())
             assert sorted((int(row['rawWeight']),int(row['weight'])) for row in accounts) == [
-                (1,1),(1,1),*[(2,2)]*3]
+                (10,10),(10,10),*[(20,20)]*3]
             plan = json.loads((release/'vr-input.json').read_bytes())
-            unit = int(plan['pos']['bondUnit'])
+            assert int(plan['pos']['bondUnit']) == 10 * 10**18
+            minimum = int(plan['pos']['minBond'])
+            assert minimum == 100 * 10**18
+            assert int(plan['pos']['minTopUp']) == 10**18
             assert sorted(int(row['principal']) for row in plan['identities']) == [
-                unit, unit, *[20000*unit]*3]
+                minimum, minimum, *[20000*minimum]*3]
             assert [profile[k] for k in ('electGas','hookRecordGas','systemGas','hRecords')] == [71000000,8000000,230000000,16]
         if document.get("utb"):
             expected.add(utb_protocol.MANIFEST)
