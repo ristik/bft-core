@@ -765,6 +765,10 @@ func testCheckpointStartedLock(t *testing.T, kept bool) {
 	_, missing, err := fresh.cm.missingLock()
 	require.NoError(t, err)
 	require.True(t, missing, "the unclean stop lost the certificate")
+	// The gate checks duties before the lock. Derive them at the reopened
+	// head while the manager is still stopped, then check the exact refusal.
+	fresh.cm.duties.kick()
+	awaitIdle(t, fresh.cm.duties)
 	require.Equal(t, PrereqLock, fresh.cm.CheckpointVoting().Missing)
 	if kept {
 		// it also survives a failure in the middle of the restoration, which ends the process
