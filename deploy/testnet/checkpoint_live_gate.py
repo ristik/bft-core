@@ -1,6 +1,6 @@
 """Live private qualification of checkpoint-started voting (design section 4, live gate): the signer custody parts.
 
-The rehearsal stages here run on a fresh, private revision-4 VR generation (`generate.py --vr-pos --successor-derivation --utb`) of a package
+The rehearsal stages here run on a fresh, private revision-4 VR generation (`generate.py --vr-pos --utb --governed-genesis --quality-profile 1`) of a package
 built for that one generation: the generation's UTB genesis entry ID is the checkpoint-voting allowlist of the `ubft` the package ships
 (`build-images.py --checkpoint-voting-generation`, checked back through `ubft build-info` and `generate.py --checkpoint-voting-generation`).
 So the qualification build is the package build itself: every entity of the generation runs the same allowlisted `ubft`, and no stage mounts a

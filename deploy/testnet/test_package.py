@@ -277,10 +277,10 @@ class B1Layout(unittest.TestCase):
             self.assertRegex(workflow,r'ref: \$\{\{ steps\.pins\.outputs\.%s \}\}\s+path: %s'%(out,path))
         self.assertIn('./scripts/b1genesis',workflow)
         self.assertIn('--pos-contracts pinned-contracts',workflow)
-        self.assertIn('--vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-independent.json', workflow)
-        # the standing ceremony runs beside it on the standing build's own measurement
+        self.assertIn('--governed-genesis --quality-profile 1', workflow)
+        self.assertNotIn('--successor-derivation', workflow)
+        self.assertNotIn('vr-hook-pos16-independent.json', workflow)
         self.assertIn('--vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json', workflow)
-        self.assertRegex(workflow, r'--successor-derivation\s+--vr-fresh-measurement')
     def test_every_pins_workflow_builds_dnb_tool_from_the_node_pin(self):
         # #1075: the bridge image's dnb-tool comes from the same bft checkout as the nodes (an older one cannot read their archive layout)
         for name in ('testnet-bridge.yml','testnet-bridge-pos.yml'):
@@ -607,6 +607,13 @@ class UtbProfile(unittest.TestCase):
             r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
             r.gen, r.manifest, r.n = path, {'utb': utb}, 2
             with patch.object(r, 'compose') as launch:
+                # The ordinary tuple is internally consistent, but would skip the installed quality gate.
+                report = network / 'deployment.json'
+                report.write_text('{"qualityProfile": 1}')
+                with self.assertRaisesRegex(ValueError, 'require governed genesis'):
+                    r.up()
+                launch.assert_not_called()
+                report.unlink()
                 for key, wrong in [('protocolRevision', 3), ('voteCodec', 3), ('signingScheme', 1), ('quorumProfile', 'D3'), ('quorumProfile', None)]:
                     with self.subTest(field=key, value=wrong):
                         manifest.write_text(json.dumps({**doc, 'derived': {**derived, key: wrong}}))
@@ -709,12 +716,16 @@ class UtbProfile(unittest.TestCase):
             docker = base/'docker'
             docker.write_text('#!/bin/sh\ntouch "$(dirname "$0")/docker-called"\nexit 1\n')
             docker.chmod(0o755)
-            def reset():
+            def reset(*flags):
                 return subprocess.run([sys.executable, '-B', str(Path(generate.__file__).with_name('reset.py')),
-                    '--old', str(old), '--lose-all-assets', '--', '--out', str(base/'tn-new'), '--ubft', str(ubft)],
+                    '--old', str(old), '--lose-all-assets', '--', '--out', str(base/'tn-new'), '--ubft', str(ubft), *flags],
                     env={**os.environ, 'PATH': str(base) + os.pathsep + os.environ['PATH']},
                     text=True, capture_output=True, timeout=15)
 
+            invalid = reset('--vr-pos')
+            self.assertEqual(invalid.returncode, 2, invalid.stderr)
+            self.assertIn(utb_protocol.QUALITY_REQUIRED, invalid.stderr)
+            self.assertFalse((base/'docker-called').exists())
             old_binary = reset()
             self.assertEqual(old_binary.returncode, 2, old_binary.stderr)
             self.assertIn('lacks trust-base utb-manifest --successor-derivation', old_binary.stderr)

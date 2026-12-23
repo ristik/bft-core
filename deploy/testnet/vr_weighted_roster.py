@@ -19,7 +19,7 @@ def require_private(r):
     pos = r.manifest.get('pos') or {}
     if (not vr_genesis.weighted_rehearsal_name(r.gen.name) or handoff_ops.compose_project(r.gen) != r.gen.name
             or pos.get('profile') != 'vr-pos16' or tuple(pos.get('committee_limits', ())) != vr_genesis.WEIGHTED_REHEARSAL_LIMITS
-            or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.SUCCESSOR_DERIVATION):
+            or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.GOVERNED_GENESIS):
         raise RuntimeError('weighted rehearsal needs a dedicated private standing-consent package with target seven')
     gateway = checkpoint_live_gate.require_private_gateway(r.gen, r)
     if int(gateway.rsplit(':', 1)[1]) - checkpoint_live_gate.PUBLIC_GATEWAY_PORT not in vr_genesis.WEIGHTED_REHEARSAL_OFFSETS:

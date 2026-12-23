@@ -176,6 +176,59 @@ class PinnedFixtureTable(unittest.TestCase):
         self.assertIn(str(self.bft), result.stderr)
 
 
+class QualityRequired(unittest.TestCase):
+    def test_refuse_before_output_or_tool_invocation(self):
+        import utb_protocol
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'tn-test'
+            flags = ['--out', str(out), '--captcha-sitekey', 'x', '--captcha-secret-file', '/absent', '--vr-pos']
+            tools = ['--ubft', '/absent', '--keygen', '/absent', '--b1genesis', '/absent']
+            contracts = Path(tmp) / 'contracts'
+            (contracts / 'src/vr').mkdir(parents=True)
+            (contracts / 'src/vr/QualityGateFacet.sol').touch()
+            for name, args in (
+                ('generate.py', flags),
+                ('generate.py', flags + ['--successor-derivation']),
+                ('generate.py', flags + ['--governed-genesis']),
+                ('validate-generation.py', tools + ['--pos-contracts', str(contracts), '--vr-fresh-measurement', '/absent']),
+                ('vr_genesis.py', ['--contracts', str(contracts), '--out', str(out), '--pos', '--ureth', '/absent']),
+            ):
+                with self.subTest(name=name, args=args):
+                    result = subprocess.run([sys.executable, str(HERE/name), *args], text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(utb_protocol.QUALITY_REQUIRED, result.stderr)
+                    self.assertFalse(out.exists())
+
+    def test_check_existing_package_before_using_its_binary(self):
+        import utb_protocol
+
+        with tempfile.TemporaryDirectory() as tmp:
+            generation = Path(tmp)
+            net = generation / 'network'
+            net.mkdir()
+            utb = {'protocol_revision': 4, 'protocol_config_id': '0x' + '11' * 32}
+            (generation / 'manifest.json').write_text(json.dumps({'utb': utb}))
+            (net / 'deployment.json').write_text(json.dumps({'qualityProfile': 1, 'qualityFacet0': '0x01'}))
+            plan = net / 'vr-input.json'
+            plan.write_text('{}')
+            result = subprocess.run([sys.executable, str(HERE/'validate-generation.py'), '--generation', tmp,
+                                     '--ubft', '/absent', '--keygen', '/absent', '--b1genesis', '/absent'],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(utb_protocol.QUALITY_REQUIRED, result.stderr)
+            utb['quorum_profile'] = utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]
+            with self.assertRaisesRegex(ValueError, 'require governed genesis'):
+                utb_protocol.check_vr_quality(net, utb)
+            plan.write_text('{"qualityProfile": 1}')
+            utb_protocol.check_vr_quality(net, utb)
+            plan.write_text('{"qualityProfile": 2}')
+            with self.assertRaisesRegex(ValueError, 'require governed genesis'):
+                utb_protocol.check_vr_quality(net, utb)
+            (net / 'deployment.json').write_text('{"qualityProfile": 2}')
+            utb_protocol.check_vr_quality(net, utb)
+
+
 class ElectionClocks(unittest.TestCase):
     def test_testnet_and_weekly_pair(self):
         import generate
@@ -192,6 +245,7 @@ class ElectionClocks(unittest.TestCase):
             for rounds, seconds in [(601, 1200), (302401, 604800), (0, 1200), (600, 0), (2**63, 2**64 - 1), (600, 2**64)]:
                 with self.subTest(rounds=rounds, seconds=seconds):
                     argv = ['generate.py', '--vr-pos', '--out', str(out), '--captcha-sitekey', 'x',
+                            '--governed-genesis', '--quality-profile', '1',
                             '--captcha-secret-file', str(Path(d) / 'absent'), '--block-interval-ms', '10000',
                             '--pos-cadence-rounds', str(rounds), '--pos-cadence-seconds', str(seconds)]
                     stderr = io.StringIO()
@@ -433,6 +487,7 @@ class FreezeCommitExpiryGate(unittest.TestCase):
             out = Path(d) / 'package'
             argv = [str(HERE / 'generate.py'), '--out', str(out), '--captcha-sitekey', 'x',
                     '--captcha-secret-file', str(Path(d) / 'absent'), '--vr-pos',
+                    '--governed-genesis', '--quality-profile', '1',
                     '--vr-freeze-commit-release-digest', self.DIGEST]
             stderr = io.StringIO()
             with patch.dict(generate.PINS, {'ureth': 'b' * 40}), patch.object(sys, 'argv', argv):

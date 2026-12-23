@@ -94,27 +94,12 @@ jobs:
       - name: Verify the complete governed input table against the three pinned sources
         run: python3 deploy/testnet/repin_governed.py --check --bft pinned-bft --contracts pinned-contracts --ureth pinned-ureth
       # Foundry v1.8.1 (the contracts' own CI pin: the registry's runtime bytecode and code hash are protocol surface) is installed above
-      - run: >-
-          python3 deploy/testnet/validate-generation.py
-          --ubft pinned-bft/build/ubft --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
-          --check-prometheus --aggregator /tmp/tn-aggregator --pos-contracts pinned-contracts
-          --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-independent.json
-        env:
-          FOUNDRY_THREADS: '4'
-      # the standing-consent (revision 4) ceremony: the same generations with --successor-derivation, whose VR core is the pos16-standing build
-      # measured on its own (measurements/vr-hook-pos16-standing*.json); the aggregator and Prometheus probes ran above
-      - run: >-
-          python3 deploy/testnet/validate-generation.py
-          --ubft pinned-bft/build/ubft --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
-          --pos-contracts pinned-contracts --successor-derivation
-          --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
-        env:
-          FOUNDRY_THREADS: '4'
       - name: Verify four- and eight-seat genesis and reproduce the five-seat release
         run: >-
           python3 deploy/testnet/validate-generation.py
           --ubft pinned-bft/build/ubft --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
-          --pos-contracts pinned-contracts --governed-genesis
+          --check-prometheus --aggregator /tmp/tn-aggregator
+          --pos-contracts pinned-contracts --governed-genesis --quality-profile 1
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
         env:
           FOUNDRY_THREADS: '4'

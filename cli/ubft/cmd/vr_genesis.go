@@ -933,6 +933,11 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if in.Format != vrInputFormat || d.Format != vrDeploymentFormat {
 		return fail("unknown input or deployment format")
 	}
+	// A host with an ordinary plan goes straight to elect, without the
+	// quality gate that this registry requires even for the first block.
+	if in.QualityProfile == 0 && (d.QualityProfile != 0 || d.QualityFacet0 != "" || d.Views != "") {
+		return fail("VR contracts with quality rules require governed genesis (for testnet use --governed-genesis --quality-profile 1)")
+	}
 	if !v.partial && (v.urethFlags == "" || v.feeCollector == "") {
 		return fail("a complete check needs the ureth arguments and the shard nodes' fee collector")
 	}

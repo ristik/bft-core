@@ -144,6 +144,7 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
         raise ValueError('a running VR/P85 generation is required')
     compose = handoff_ops.load_compose(generation)
     net = generation / 'network'
+    utb_protocol.check_vr_quality(net, manifest['utb'])
     protocol_pin = utb_protocol.generation_pin(net, manifest['utb'])
     utb_protocol.check_compose(compose, protocol_pin, manifest['validators'])
     transport = handoff_ops.DockerTransport(generation)

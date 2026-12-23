@@ -399,11 +399,11 @@ def fresh_primary(rec, freeze, abort):
         # change on a fixture identity while keeping the signing keys live.
         payee = "0x" + secrets.token_hex(20)
         ident, owner, root_node, _ = genesis_identity(rec.gen, 1)
-        vr = json.loads((rec.gen / "network/vr-deployment.json").read_text())
+        # Preserve the standing deployment pinned by the governed ceremony.
+        policy = json.loads((rec.gen / "validator1/auth/registration-policy.json").read_text())
         root = json.loads((rec.gen / "validator1/root/node-info.json").read_text())
-        policy = {"network": vr["networkWord"], "chainId": vr["chainId"], "registry": registry,
-                  "authorized": [{"action": "binding", "owner": owner, "id": ident, "payee": payee,
-                                  "rootNodeId": root_node, "rootKey": root["sigKey"]}]}
+        policy["authorized"] = [{"action": "binding", "owner": owner, "id": ident, "payee": payee,
+                                 "rootNodeId": root_node, "rootKey": root["sigKey"]}]
         policy_file = rec.gen / "validator1/auth/h6-payee-policy.json"
         policy_file.write_text(json.dumps(policy) + "\n")
         policy_file.chmod(0o644)

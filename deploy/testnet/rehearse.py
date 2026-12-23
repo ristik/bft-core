@@ -363,6 +363,7 @@ class Rehearsal:
     def check_compose_protocol(self, compose=None):
         utb = self.manifest.get('utb') or {}
         network = self.gen / 'network'
+        utb_protocol.check_vr_quality(network, utb)
         pin = utb_protocol.generation_pin(network, utb)
         if compose is None:
             compose = handoff_ops.load_compose(self.gen)

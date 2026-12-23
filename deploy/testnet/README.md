@@ -443,9 +443,11 @@ sudo ss -ltnp
 ### VR proof-of-stake package
 
 For a fresh VR testnet with these pins use `--governed-genesis --quality-profile 1`.
-The pinned registry requires the quality gate before the first election. With
-`--successor-derivation` alone the execution host skips that gate and block one
-cannot be built. Governed genesis selects revision 4, vote codec 4 and signing scheme 2, including
+The pinned registry requires the quality gate before the first election. The
+generator refuses an ordinary VR plan before creating any files. Reset checks
+the replacement before teardown. Package validation and rehearsal startup
+also check the installed registry against the plan and the UTB profile.
+Governed genesis selects revision 4, vote codec 4 and signing scheme 2, including
 endorsements after handoff finality. Generation checks `network/utb-manifest.json`
 and uses its protocol config ID for every root, shard node and signing authority.
 The release and validator image lock carry the same pin. Pass it to seed restore
@@ -466,9 +468,9 @@ before stopping a departing node.
 
 For the testnet profile pass `--vr-pos --validators 4 --utb --governed-genesis --quality-profile 1`, a clean
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and
-`--vr-fresh-measurement` from the independent
-[sixteen-seat measurement](measurements/README.md). The profile fixes four
-genesis seats, a target of five and a ceiling of sixteen. The public testnet uses
+`--vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json`.
+The initial target equals the genesis validator count, with a ceiling of sixteen.
+The public testnet uses
 `--block-interval-ms 1000`, a 1-second certified minimum and a 5-second shard T2.
 Governed genesis uses these defaults for the build target and certified minimum.
 
