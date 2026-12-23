@@ -11,6 +11,7 @@ The module only uses what `Rehearsal` already provides; nothing here changes tho
 written under validator<i>/ (mode 0600, directory 0700) and never to network/.
 """
 import compose_guard
+import service_lifecycle
 import json
 import os
 import re
@@ -33,7 +34,7 @@ def joiner_file(owner_key, root_key, withdrawal, payee, root_node_id, evm_node_i
 
 def compose(r, *args, check=True):
     """The generation's Compose with the joiner override, through compose_guard (the project pinned, the environment cleared)."""
-    return compose_guard.run(r.gen, *args, extra_files=[r.gen / 'compose.joiner.json'], check=check).stdout
+    return service_lifecycle.compose_run(r.gen, *args, extra_files=[r.gen / 'compose.joiner.json'], check=check).stdout
 
 
 def new_wallet(r):
