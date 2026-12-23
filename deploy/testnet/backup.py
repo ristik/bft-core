@@ -2,11 +2,14 @@
 """Quiesced backup/restore with LIVE signing authorities; never a host-loss recovery."""
 import compose_guard
 import argparse
+import fcntl
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
-import subprocess
+import shutil
+import tempfile
 import tarfile
 
 
@@ -17,8 +20,12 @@ def compose(generation,*args):
 def status(generation):
     config=json.loads((generation/'compose.yaml').read_text())
     authorities=[name for name in config['services'] if name.startswith('authority')]
-    running=set(compose(generation,'ps','--services','--status','running').split())
-    if running != set(authorities):
+    # Include restarting and paused containers. A second authority or a signer
+    # that could resume is not a quiesced project.
+    text = compose(generation, 'ps', '-a', '--format', 'json').strip()
+    rows = json.loads(text) if text.startswith('[') else [json.loads(line) for line in text.splitlines()]
+    active = [(row['Service'], row['State']) for row in rows if row['State'] not in ('exited', 'created', 'dead')]
+    if not authorities or sorted(active) != sorted((name, 'running') for name in authorities):
         raise ValueError('keep ALL authorities live and ALL other services stopped before backup/restore')
     result={}
     for name in authorities:
@@ -28,7 +35,7 @@ def status(generation):
             raise ValueError('authority is not enrolled and healthy: '+name)
     return result
 
-def extract(archive,generation):
+def extract(archive,generation, *, owner=None):
     if generation.exists(): raise ValueError('restore target must not exist')
     expected=archive.with_suffix(archive.suffix+'.sha256').read_text().strip()
     if hashlib.sha256(archive.read_bytes()).hexdigest()!=expected: raise ValueError('backup digest mismatch')
@@ -46,19 +53,87 @@ def extract(archive,generation):
                 target.parent.mkdir(exist_ok=True,parents=True)
                 target.write_bytes(tar.extractfile(member).read())
             target.chmod(member.mode & 0o777)
+            if owner is not None:
+                os.chown(target, owner.st_uid, owner.st_gid)
+    verify_network(generation)
+
+
+def verify_network(generation):
     manifest=json.loads((generation/'manifest.json').read_text())
     for name,digest in manifest['config_sha256'].items():
         if hashlib.sha256((generation/'network'/name).read_bytes()).hexdigest()!=digest:
             raise ValueError('restored network manifest mismatch: '+name)
 
 
-def surviving_mount(live, mount):
-    """A mount of an entity's authority directory, or of any part of it (the shard's client endpoint, the root's PoP endpoint, the election
-    participant's view), points at the surviving live tree: the restored archive holds no sockets."""
-    source, _, rest = mount.partition(':')
-    if re.fullmatch(r'\./validator\d+/auth(/.+)?', source):
-        return str(live / source[2:]) + ':' + rest
-    return mount
+def install(live, staged, previous):
+    """Keep live authority and network bind mounts, including socket inodes.
+    Withdraw compose.yaml during installation so a partial tree cannot start.
+    """
+    moves = []
+
+    def move(src, dst):
+        src.rename(dst)
+        moves.append((src, dst))
+
+    # Prepare the complete list before moving anything. Never descend through
+    # an operator-supplied link into a different generation.
+    entries = []
+    for path in staged.iterdir():
+        if path.name in ('compose.yaml', 'network'):
+            continue
+        if re.fullmatch(r'validator\d+', path.name):
+            home = live / path.name
+            if home.is_symlink() or not (home / 'auth').is_dir() or (home / 'auth').is_symlink():
+                raise ValueError(f'missing or unsafe live authority directory in {home}')
+            entries.extend(child for child in path.iterdir() if child.name != 'auth')
+        else:
+            entries.append(path)
+
+    previous.mkdir(mode=0o700)
+    try:
+        move(live / 'compose.yaml', previous / 'compose.yaml')
+        for path in entries:
+            relative = path.relative_to(staged)
+            target = live / relative
+            if target.exists() or target.is_symlink():
+                saved = previous / relative
+                saved.parent.mkdir(exist_ok=True)
+                move(target, saved)
+            move(path, target)
+        move(previous / 'compose.yaml', live / 'compose.yaml')
+    except BaseException:
+        for src, dst in reversed(moves):
+            dst.rename(src)
+        raise
+
+
+def restore(live, archive):
+    if live in archive.parents:
+        raise ValueError('backup must be outside the live generation')
+    compose_guard.project_of(live, require_root=True)
+    current = status(live)
+    tmp = Path(tempfile.mkdtemp(prefix='.restore-', dir=live.parent))
+    try:
+        staged = tmp / 'staged'
+        # The generator assigns the service UID to the generation. Apply it
+        # only to staged files, never recursively to live authority sockets.
+        extract(archive, staged, owner=live.stat())
+        manifest = json.loads((staged / 'manifest.json').read_text())
+        if (manifest.get('offline_validation_only') or manifest.get('generation') != live.name
+                or not manifest.get('genesis_hash') or manifest != json.loads((live / 'manifest.json').read_text())):
+            raise ValueError('backup does not describe the live generation')
+        if compose_guard.load(staged / 'compose.yaml') != compose_guard.load(live / 'compose.yaml'):
+            raise ValueError('backup Compose configuration differs from the live project')
+        verify_network(live)
+        previous = json.loads((staged / 'backup-authorities.json').read_text())
+        if current != previous or status(live) != previous:
+            raise ValueError('authority lifetime/state advanced since backup: use H6 archive replay, or fresh reset')
+        install(live, staged, tmp / 'previous')
+    finally:
+        # A failed rollback must leave the saved files for manual recovery.
+        if (tmp / 'previous/compose.yaml').exists():
+            raise RuntimeError(f'restore interrupted: leave services stopped and recover the original files from {tmp}')
+        shutil.rmtree(tmp)
 
 
 def main():
@@ -66,9 +141,17 @@ def main():
     p.add_argument('action',choices=['backup','restore'])
     p.add_argument('generation',type=Path)
     p.add_argument('archive',type=Path)
-    p.add_argument('--live-generation',type=Path,help='required on restore: original path with surviving authorities')
+    p.add_argument('--live-generation',type=Path,help='restore in place only: repeat the original directory with surviving authorities')
     a=p.parse_args()
     generation=a.generation.resolve(); archive=a.archive.resolve()
+    if a.action == 'restore' and (not a.live_generation or a.live_generation.resolve() != generation):
+        p.error('restore in place only: set --live-generation to the target directory')
+    with (generation / 'compose.yaml').open('rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(a, generation, archive, p)
+
+
+def run(a, generation, archive, p):
     if a.action=='backup':
         if archive.exists() or generation in archive.parents:
             p.error('new backup must be outside generation directory')
@@ -89,19 +172,10 @@ def main():
         archive.with_suffix(archive.suffix+'.sha256').write_text(digest+'\n')
         print('Non-authority services stopped; authorities MUST stay live. SHA256:',digest)
     else:
-        if a.live_generation is None: p.error('--live-generation required; host-loss restore is impossible with memory-only signing keys')
-        live=a.live_generation.resolve()
-        current=status(live)
-        extract(archive,generation)
-        previous=json.loads((generation/'backup-authorities.json').read_text())
-        if current!=previous: p.error('authority lifetime/state advanced since backup: use H6 archive replay, or fresh reset')
-        live_manifest=json.loads((live/'manifest.json').read_text())
-        manifest=json.loads((generation/'manifest.json').read_text())
-        if live_manifest['genesis_hash']!=manifest['genesis_hash']: p.error('surviving authority network differs')
-        config=json.loads((generation/'compose.yaml').read_text())
-        for svc in config['services'].values():
-            svc['volumes']=[surviving_mount(live, mount) for mount in svc['volumes']]
-        (generation/'compose.yaml').write_text(json.dumps(config,indent=2)+'\n')
-        print('Restored offline. Authority mounts point to surviving original lifetimes. Chown restored files, then start non-authority services ONLY.')
+        try:
+            restore(generation, archive)
+        except (ValueError, compose_guard.Refused) as exc:
+            p.error(str(exc))
+        print('Restored in place. Authorities remain live. Start non-authority services ONLY.')
 
 if __name__=='__main__': main()

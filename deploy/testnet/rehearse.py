@@ -233,7 +233,7 @@ class Rehearsal:
         return self.gen / 'network' / ('trust-base.json' if self.target == 2 else f'handoff/trust-base-epoch{self.target - 1}.json')
 
     def adopt(self, generation):
-        """Work on this generation from now on (after a restore or a reset it is another directory with, after a reset, another network identity)."""
+        """Work on this generation from now on (a reset gives it another directory and network identity)."""
         self.gen = Path(generation).resolve()
         self.manifest = json.loads((self.gen / 'manifest.json').read_text())
         self.n = self.manifest['validators']
@@ -2199,12 +2199,11 @@ class Rehearsal:
 
     def backup_restore(self):
         """Quiesced backup and same-generation restore (backup.py, README "Quiesced backup"): every non-authority service is stopped, the live authorities are
-        recorded, the generation is archived, restored beside it with its authority mounts pointing at the surviving original directories, and started from there.
+        recorded, the generation is archived and restored in place, keeping the live authority mounts and project networks.
         Checks the history survived (a receipt from before the backup, on every validator), the network identity, the faucet pin, and that the network goes on."""
         backup = Path(__file__).with_name('backup.py')
         archive = self.gen.parent / 'backups' / (self.gen.name + '.tar.gz')
         archive.parent.mkdir(mode=0o700, exist_ok=True)
-        restored = self.gen.parent / (self.gen.name + '-restored')
         marker = json.loads(self.send_via_gateway('0x' + '44' * 20))
         self.expect(marker['status'] == '0x1', 'a transaction before the backup', marker['transactionHash'])
         sender = self.funder_address()
@@ -2214,11 +2213,11 @@ class Rehearsal:
         self.expect(archive.is_file() and archive.with_suffix('.gz.sha256').is_file(), 'the archive and its sha256 sidecar exist outside the generation')
         running = set(self.compose('ps', '--services', '--status', 'running').split())
         self.expect(running == {s for s in self.services() if s.startswith('authority')}, 'only the signing authorities run after the backup')
-        out = subprocess.run([sys.executable, str(backup), 'restore', str(restored), str(archive), '--live-generation', str(self.gen)], check=True, text=True,
+        old_claims = (self.gen / 'claims').stat().st_ino
+        out = subprocess.run([sys.executable, str(backup), 'restore', str(self.gen), str(archive), '--live-generation', str(self.gen)], check=True, text=True,
                              capture_output=True).stdout
         self.say('  ' + out.strip())
-        subprocess.run(['chown', '-R', '10001:10001', str(restored)], check=True)
-        self.gen = restored
+        self.expect((self.gen / 'claims').stat().st_ino != old_claims, 'the claims directory was restored in place')
         start = [s for s in self.services() if not s.startswith('authority') and s != 'signer']
         self.compose('up', '-d', '--no-deps', *start)
         self.wait('the public gateway is healthy from the restored generation', lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 600)
