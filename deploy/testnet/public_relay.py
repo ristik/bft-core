@@ -24,11 +24,23 @@ SEND_WIDTH = 4
 LARGE_SEND_GROUPS = 2
 RETRY_AFTER = 5
 FINALIZED_LAG_BLOCKS = 2
+HEAD_WAIT = .25
 CONTROL_BYTES = 16 << 10
 HASH = re.compile(r'0x[0-9a-fA-F]{64}')
 QUANTITY = re.compile(r'0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})')
 BRIDGE_PREFLIGHT = {'eth_call', 'eth_estimateGas'}
 LOOKUP_HASH_FIELD = {'eth_getTransactionReceipt': 'transactionHash', 'eth_getTransactionByHash': 'hash'}
+STATE_READS = {'eth_getBalance', 'eth_getCode', 'eth_getTransactionCount', 'eth_call', 'eth_estimateGas'}
+
+
+def reads_latest(method, params):
+    if method == 'eth_blockNumber':
+        return True
+    if method == 'eth_getBlockByNumber':
+        return bool(params) and params[0] == 'latest'
+    if method in STATE_READS:
+        return len(params) < 2 or params[1] in (None, 'latest')
+    return False
 
 
 class Unavailable(ValueError):
@@ -137,6 +149,8 @@ class Relay:
         self.send_slots = threading.BoundedSemaphore(SEND_GROUPS)
         self.large_send_slots = threading.BoundedSemaphore(LARGE_SEND_GROUPS)
         self.read_pool = ThreadPoolExecutor(max_workers=READ_SLOTS)
+        # Even if every reader is probing the same stalled peer, leave room for the rest.
+        self.head_pool = ThreadPoolExecutor(max_workers=READ_SLOTS + len(self.urls) - 1)
         self.send_pool = ThreadPoolExecutor(max_workers=SEND_GROUPS)
         self.peer_pool = ThreadPoolExecutor(max_workers=SEND_GROUPS * SEND_WIDTH)
         self.resolver_pool = ThreadPoolExecutor(max_workers=max(1, len(self.urls)))
@@ -144,6 +158,7 @@ class Relay:
 
     def close(self):
         self.read_pool.shutdown()
+        self.head_pool.shutdown()
         self.send_pool.shutdown()
         self.peer_pool.shutdown()
         self.resolver_pool.shutdown()
@@ -290,6 +305,41 @@ class Relay:
             raise Unavailable('validator head unavailable')
         return head
 
+    def live_heads(self, urls, deadline):
+        """Sample live heads for this read, even when another gateway served the receipt."""
+        if len(urls) < 2:
+            return {}
+        now = time.monotonic()
+        with self.lock:
+            healthy = [url for url in urls if self.retry_at.get(url, 0) <= now]
+        if len(healthy) < 2:
+            return {}
+        until = now + min(HEAD_WAIT, remaining(deadline) / 4)
+        jobs = {self.head_pool.submit(self.head, url, until): url for url in healthy}
+        done, pending = wait(jobs, timeout=max(0, until - time.monotonic()))
+        for job in pending:
+            job.cancel()
+        heads = {}
+        for job in done:
+            try:
+                heads[jobs[job]] = job.result()
+            except (Unavailable, ResponseTooLarge):
+                continue
+
+        # If every live probe timed out, use the most recent finalized sample
+        # for ordering only. Never mix finalized and live heights in one vote.
+        if not heads:
+            expires, finalized = self.finality
+            if time.monotonic() < expires:
+                heads = {url: finalized[url] for url in healthy if url in finalized}
+
+        # A majority of responders must be more than the normal spread below
+        # an isolated tip to demote it. With only two samples there is no majority.
+        ordered = sorted(heads.values(), reverse=True)
+        if len(ordered) >= 3 and ordered[0] > ordered[1] + FINALIZED_LAG_BLOCKS:
+            heads = {url: height for url, height in heads.items() if height != ordered[0]}
+        return heads
+
     def covers(self, url, method, params, deadline):
         """Check coverage for reads where a lagging node could give a misleading answer."""
         block = params[0] if params else None
@@ -332,7 +382,14 @@ class Relay:
         miss = None
         error = None
         urls = self.freshest_read_order(deadline)
+        heads = self.live_heads(urls, deadline) if reads_latest(method, params) else {}
+        if heads:
+            urls.sort(key=lambda url: -heads.get(url, -1))
+        error_height = -1
         for index, url in enumerate(urls):
+            # A revert at the current tip must not turn into success on older state.
+            if heads.get(url, -1) < error_height:
+                break
             if time.monotonic() >= deadline:
                 break
             # Start bridge preflight on the healthiest peer with the full
@@ -355,6 +412,7 @@ class Relay:
                 if 'error' in reply:
                     if covered and error is None:
                         error = reply
+                        error_height = heads.get(url, -1)
                     continue
                 result = reply['result']
                 if finalized_block is not None and not is_hash(result):

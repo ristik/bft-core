@@ -83,8 +83,14 @@ trace/debug and signing methods are excluded. `eth_call`/estimate run under thes
 limits and a shared nine-second upstream budget. The public gateway checks chain
 ID and genesis on each backend it uses. Bridge preflight calls start on the
 healthiest backend with the remaining budget, up to eight seconds for the
-method itself. Reads can use any healthy backend. The gateway
-checks block coverage for logs, receipts by number or hash, and seal companions.
+method itself. For `latest` reads, including omitted state tags and
+`eth_blockNumber`, the gateway samples healthy validators' heads in parallel
+and tries the highest first. Probes share at most 250 ms of the request budget.
+With at least three replies, a lone tip more than two blocks ahead of every
+other reply goes last. Each gateway takes a fresh sample without client state.
+If the leading node is unavailable, the next healthy node may be behind.
+For reads that require an exact state, specify the receipt block.
+The gateway checks block coverage for logs, receipts by number or hash, and seal companions.
 `/healthz` is ready when a pinned backend serves a valid head. The gateway
 broadcasts transactions to reachable, pinned validators within the budget. One
 acceptance returns the transaction hash immediately while bounded delivery to

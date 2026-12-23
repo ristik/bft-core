@@ -617,7 +617,7 @@ class PublicRelayTest(unittest.TestCase):
         self.assert_result('eth_getLogs', [{'address': '0x' + 'ab' * 20, 'fromBlock': '0x6', 'toBlock': '0x7'}], [{'blockHash': BLOCK}])
         self.assertNotIn('eth_getLogs', [method for method, _ in lagging.calls])
 
-    def test_receipt_then_latest_balance_can_read_two_blocks_behind(self):
+    def test_receipt_then_latest_balance_skips_a_peer_two_blocks_behind(self):
         address = '0x' + '11' * 20
         receipt = {'transactionHash': TX, 'blockNumber': '0x8', 'blockHash': BLOCK, 'status': '0x1'}
 
@@ -642,11 +642,113 @@ class PublicRelayTest(unittest.TestCase):
         self.gateway(lagging, current)
         self.assert_result('eth_getTransactionReceipt', [TX], receipt)
         self.assertIn(('eth_getTransactionReceipt', [TX]), current.calls)
-        self.assert_result('eth_getBalance', [address, 'latest'], '0x0')
-        self.assertIn(('eth_getBalance', [address, 'latest']), lagging.calls)
-        self.assertNotIn(('eth_getBalance', [address, 'latest']), current.calls)
+        self.assert_result('eth_getBalance', [address, 'latest'], '0x1')
+        self.assertNotIn(('eth_getBalance', [address, 'latest']), lagging.calls)
+        self.assertIn(('eth_getBalance', [address, 'latest']), current.calls)
         self.assert_result('eth_getBalance', [address, receipt['blockNumber']], '0x1')
         self.assertIn(('eth_getBalance', [address, '0x8']), current.calls)
+
+    def test_latest_across_gateways_and_a_warm_finalized_cache(self):
+        address = '0x' + '11' * 20
+        receipt = {'transactionHash': TX, 'blockNumber': '0x8', 'blockHash': BLOCK}
+        methods = ['eth_getBalance', 'eth_getCode', 'eth_getTransactionCount', 'eth_call', 'eth_estimateGas']
+        behind = Node(head='0x6', answers={method: {'result': '0x0'} for method in methods})
+        current = Node(head='0x6', answers={method: {'result': '0x1'} for method in methods})
+        self.gateway(behind, current)
+        first = self.relay
+        self.gateway(*first.urls)
+        self.assert_result('eth_blockNumber', [], '0x6')
+        current.answers['eth_blockNumber'] = {'result': '0x8'}
+        current.answers['eth_getTransactionReceipt'] = {'result': receipt}
+        self.assertEqual(first.call('eth_getTransactionReceipt', [TX])['result'], receipt)
+        self.assert_result('eth_blockNumber', [], '0x8')
+        for method in methods:
+            arg = {} if method in ('eth_call', 'eth_estimateGas') else address
+            for params in ([arg], [arg, 'latest']):
+                self.assert_result(method, params, '0x1')
+        for tag in ('pending', 'earliest', '0x6'):
+            self.assert_result('eth_getBalance', [address, tag], '0x0')
+
+    def test_one_extreme_height_does_not_override_a_majority_or_poison_later_reads(self):
+        address = '0x' + '11' * 20
+        liar = Node(head='0xffffffffffffffff', answers={'eth_getBalance': {'result': '0xbad'}})
+        behind = Node(head='0x7', answers={'eth_getBalance': {'result': '0x0'}})
+        current = Node(head='0x8', answers={'eth_getBalance': {'result': '0x1'}})
+        self.gateway(liar, behind, current)
+        self.assert_result('eth_blockNumber', [], '0x8')
+        self.assert_result('eth_getBalance', [address, 'latest'], '0x1')
+        self.assertNotIn(('eth_getBalance', [address, 'latest']), liar.calls)
+        behind.answers['eth_blockNumber'] = {'result': '0x9'}
+        self.assert_result('eth_blockNumber', [], '0x9')
+
+    def test_latest_header_and_call_use_the_head_that_served_the_height(self):
+        error = {'code': 3, 'message': 'execution reverted'}
+        header = {'hash': BLOCK, 'number': '0x8'}
+        behind = Node(head='0x7', answers={'eth_call': {'result': '0x01'}})
+        current = Node(head='0x8', answers={
+            'eth_getBlockByNumber': lambda p: {'result': header if p[0] == 'latest' else {'hash': GENESIS}},
+            'eth_call': {'error': error},
+        })
+        self.gateway(behind, current)
+        self.assert_result('eth_blockNumber', [], '0x8')
+        self.assert_result('eth_getBlockByNumber', ['latest', False], header)
+        self.assertEqual(self.rpc('eth_call', [{}, 'latest']), (200, dict(jsonrpc='2.0', id='caller', error=error)))
+        self.assertNotIn(('eth_call', [{}, 'latest']), behind.calls)
+
+    def test_latest_falls_back_to_the_most_advanced_available_peer(self):
+        address = '0x' + '11' * 20
+        behind = Node(head='0x6', answers={'eth_getBalance': {'result': '0x0'}})
+        current = Node(head='0x8', answers={'eth_getBalance': None})
+        next_best = Node(head='0x7', answers={'eth_getBalance': {'result': '0x1'}})
+        self.gateway(behind, current, next_best)
+        self.assert_result('eth_blockNumber', [], '0x8')
+        self.assert_result('eth_getBalance', [address, 'latest'], '0x1')
+        self.assertNotIn(('eth_getBalance', [address, 'latest']), behind.calls)
+
+    def test_slow_head_probes_share_one_short_budget(self):
+        release = threading.Event()
+
+        def stall(_):
+            release.wait(3)
+            return {'result': '0x8'}
+
+        def backend(height):
+            return Node(answers={
+                'eth_blockNumber': stall,
+                'eth_getBlockByNumber': lambda p: {'result': {'number': hex(height), 'hash': BLOCK}
+                                                    if p[0] == 'finalized' else {'hash': GENESIS}},
+                'eth_getBalance': {'result': hex(height)},
+            })
+
+        nodes = [backend(height) for height in (6, 6, 7, 8)]
+        self.gateway(*nodes)
+        try:
+            with patch('public_relay.HEAD_WAIT', .12):
+                start = time.monotonic()
+                self.assert_result('eth_getBalance', ['0x' + '11' * 20, 'latest'], '0x8')
+                self.assertLess(time.monotonic() - start, .75)
+            self.assertTrue(all(('eth_blockNumber', []) in node.calls for node in nodes))
+        finally:
+            release.set()
+
+    def test_parallel_latest_reads_choose_the_leader_even_with_a_slow_peer(self):
+        release = threading.Event()
+
+        def stall(_):
+            release.wait(3)
+            return {'result': '0x9'}
+
+        behind = Node(head='0x6', answers={'eth_getBalance': {'result': '0x0'}})
+        current = Node(head='0x8', answers={'eth_getBalance': {'result': '0x1'}})
+        self.gateway(Node(answers={'eth_blockNumber': stall}), behind, current)
+        params = ['0x' + '11' * 20, 'latest']
+        try:
+            with ThreadPoolExecutor(max_workers=8) as clients:
+                reads = [clients.submit(self.rpc, 'eth_getBalance', params) for _ in range(8)]
+                for read in reads:
+                    self.assertEqual(read.result(timeout=2)[1]['result'], '0x1')
+        finally:
+            release.set()
 
     def test_first_tx_waits_for_each_named_backend_then_reads_receipt_block(self):
         address = '0x' + '11' * 20
