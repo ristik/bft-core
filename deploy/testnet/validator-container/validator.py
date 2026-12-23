@@ -48,6 +48,7 @@ EXECUTION = 'http://127.0.0.1:18552'
 ENGINE = 'http://127.0.0.1:18553'
 RPC = 'http://127.0.0.1:18485'
 CHECKPOINT_DUTY = 'http://127.0.0.1:29453'
+CHECKPOINT_ROOT = 'handoff-ubft'
 CHECKPOINT_HEAD_LAG = 2
 BOND_UNIT = 100  # UCT (vr_genesis.POS_BOND_UNIT)
 UTB = ['--utb-genesis', RELEASE/'utb-genesis.cbor']
@@ -1232,6 +1233,16 @@ def serve_checkpoint_duty(network, server):
     return duty, worker
 
 
+def checkpoint_voting_warning(genesis):
+    try:
+        info = json.loads(command(CHECKPOINT_ROOT, 'build-info', '--json', output=True, timeout=10).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return f'cannot verify {CHECKPOINT_ROOT} checkpoint voting for UTB genesis {genesis} (build-info failed)'
+    allowed = info.get('checkpointVotingGenerations') if isinstance(info, dict) else None
+    if not isinstance(allowed, list) or genesis not in allowed:
+        return f'this validator will follow but not vote ({CHECKPOINT_ROOT} does not list UTB genesis {genesis})'
+
+
 def node(a, pins):
     certified = checkpoint_start().exists()
     checkpoint_voter = certified and CONFIG.exists() and getattr(a, 'action', '') != 'follow'
@@ -1246,6 +1257,9 @@ def node(a, pins):
     bootstrap(a, pins)
     if checkpoint_voter:
         signing_id = require_checkpoint_signer_history(check_live=False)
+        warning = checkpoint_voting_warning(pins['utb_genesis_id'])
+        if warning:
+            print(f'warning: {warning}', file=sys.stderr, flush=True)
     k = slot()
     procs = {}
     retirement = threading.Event() if checkpoint_voter else None
@@ -1285,7 +1299,7 @@ def node(a, pins):
                              lambda: checkpoint_scope(n), limit=3600)
         root_args = root_command(n, pins, k)
         if checkpoint_voter:
-            root_args[0] = 'handoff-ubft'
+            root_args[0] = CHECKPOINT_ROOT
             root_args += ['--checkpoint-pair']
             if signing_id:
                 root_args += ['--retained-signing-store', signing_id]
@@ -1565,7 +1579,7 @@ def append_governed_observations(report, generation):
         report['qualityPair'] = None
 
 
-def show_status(a, _pins):
+def show_status(a, pins):
     generation = governed_generation_status()
     quality_args = ['--quality-profile', generation['profile']] if generation else []
     if checkpoint_start().exists() and (not CONFIG.exists() or checkpoint_status().get('followOnly')):
@@ -1578,7 +1592,7 @@ def show_status(a, _pins):
                 report['quality'], report['nextStep'] = chain.get('quality'), chain.get('nextStep')
             except (OSError, ValueError, subprocess.SubprocessError):
                 report['quality'] = None
-        container_step(report, a.operator_builds)
+        container_step(report, a.operator_builds, pins)
         append_governed_observations(report, generation)
         print(json.dumps(report, indent=2))
         return 0
@@ -1606,13 +1620,17 @@ def show_status(a, _pins):
                            '--root-rpc', ROOT, '--signer', report['rootNodeId'], output=True, check=False)
         if observed.returncode == 0:
             report['lastSignedUC'] = json.loads(observed.stdout)
-    container_step(report, a.operator_builds)
+    container_step(report, a.operator_builds, pins)
     append_governed_observations(report, generation)
     print(json.dumps(report, indent=2))
     return result.returncode
 
 
-def container_step(report, operator_builds):
+def container_step(report, operator_builds, pins):
+    if checkpoint_start().exists() and CONFIG.exists():
+        warning = checkpoint_voting_warning(pins['utb_genesis_id'])
+        if warning:
+            report['checkpointVotingWarning'] = warning
     if operator_builds:
         report['operatorBuildsSha256'] = operator_builds
     if report.get('nextStep'):

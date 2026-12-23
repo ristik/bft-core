@@ -73,7 +73,30 @@ IMAGE=$(docker image inspect -f '{{.Id}}' validator-local:tested)
 
 For `ubft`, copy it to `/usr/local/bin/ubft` and set `VALIDATOR_UBFT_SHA256` to its own digest. Each variable takes exactly 64 hex digits. Omit it to keep the release checksum for that binary. Use the derived image for every new container. Startup logs and `ubft-validator status` (`operatorBuildsSha256`) identify the overrides. The release checks for genesis, trust base and seed stay in force. You are responsible for the build's provenance, CPU compatibility and consensus behavior. Repeat verification, build and pinning for each new image.
 
-Your `ubft` covers only part of a checkpoint node because the released `handoff-ubft` still runs the signing authority, shard node and voting root. To replace it too, rebuild the validator manifest’s `handoffUbftRevision` using [`build_handoff`](../../deploy/testnet/validator-container/build.py), verify its digest separately and add `COPY --chmod=755 handoff-ubft /usr/local/bin/handoff-ubft` to the derived image.
+The container uses `handoff-ubft` for the signing authority, checkpoint shard and checkpoint-started root. Replacing `ubft` alone leaves that root unchanged. If you run a checkpoint-started root directly with your own `ubft`, apply the same voting linker flag and exact single-ID check below to that binary. Use the network's UTB **genesis** ID, even when restoring a later checkpoint. Without that ID the validator will follow but not vote. The launcher warns at startup and reports `checkpointVotingWarning` in `ubft-validator status`.
+
+To replace `handoff-ubft`, set `VALIDATOR_MANIFEST` to the absolute path of the verified **validator** manifest and `OUT` to a separate empty directory outside the source tree. Keep `PIN` and `HANDOFF_REVISION` from image verification. In a clean bft-core checkout at that revision, use Linux amd64 with Go, GCC and static libc development files. This example strips debug symbols (`-s -w`) and checks that the resulting digest differs from the bundle's.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse HEAD)" = "$HANDOFF_REVISION"
+test -z "$(git status --porcelain)"
+[[ "$PIN" =~ ^0x[0-9a-f]{64}$ ]]
+GO_PIN=$(jq -er .toolchains.go scripts/ci/lane-pins.json)
+env GOENV=off GOFLAGS= GOWORK=off GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 \
+  GOTOOLCHAIN="go$GO_PIN" go build -mod=readonly -trimpath -buildvcs=false \
+  -tags netgo,osusergo \
+  -ldflags "-s -w -linkmode external -extldflags -static -X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=${PIN#0x}" \
+  -o "$OUT/handoff-ubft" ./cli/ubft
+"$OUT/handoff-ubft" build-info --json | tee "$OUT/build-info.json" |
+  jq -e --arg pin "$PIN" '.checkpointVotingGenerations == [$pin]'
+LOCAL_SHA=$(sha256sum "$OUT/handoff-ubft" | cut -d' ' -f1)
+BUNDLE_SHA=$(jq -er .handoffUbftSha256 "$VALIDATOR_MANIFEST")
+printf 'Local %s\nBundle %s\n' "$LOCAL_SHA" "$BUNDLE_SHA"
+test "$LOCAL_SHA" != "$BUNDLE_SHA"
+```
+
+Record and verify the local digest separately. Copy the checked binary into the derived image's build directory and add `COPY --chmod=755 handoff-ubft /usr/local/bin/handoff-ubft` to its Dockerfile. The manifest authenticates the original binary only. Repeat these checks for each new image.
 
 ### Start a candidate from a checkpoint
 
