@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2785,30 +2787,50 @@ func loadRunShardConf(flags *shardNodeRunFlags, changed func(string) bool) (*typ
 	return shardConfs[0], nil
 }
 
-// engineStartupUnavailable recognizes an unopened listener or a temporary
-// resolver failure while the execution client's network endpoint is starting.
-// Go marks DNS SERVFAIL temporary. Permanent lookup failures and timeouts
-// remain immediate errors.
-func engineStartupUnavailable(err error) bool {
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return true
+// tryEngineCapabilities determines whether the failure occurred before a
+// connection could be made. HTTP's client timeout can hide a dial or DNS
+// error, so track whether the transport reached the server (including a
+// reused connection). Never retry a timeout or other error after connection.
+func tryEngineCapabilities(ctx context.Context, check func(context.Context) error) (error, bool) {
+	var reached atomic.Bool
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { reached.Store(true) },
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				reached.Store(true)
+			}
+		},
+	}
+	err := check(httptrace.WithClientTrace(ctx, trace))
+	if err == nil || reached.Load() {
+		return err, false
 	}
 	var dnsErr *net.DNSError
-	return errors.As(err, &dnsErr) && dnsErr.IsTemporary && !dnsErr.IsNotFound && !dnsErr.IsTimeout
+	var dialErr *net.OpError
+	var requestErr *url.Error
+	unreachable := errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.As(err, &dnsErr) ||
+		errors.As(err, &dialErr) && dialErr.Op == "dial" ||
+		errors.As(err, &requestErr) && requestErr.Timeout()
+	return err, unreachable
 }
 
-// waitEngineCapabilities tolerates a late listener or a transient DNS lookup
+// waitEngineCapabilities tolerates a late listener or DNS lookup
 // failure. Once a connection succeeds, any authentication, RPC or
 // compatibility failure is returned immediately.
-func waitEngineCapabilities(ctx context.Context, check func(context.Context) error, log *slog.Logger, timeout, interval time.Duration) error {
+func waitEngineCapabilities(ctx context.Context, engineURL string, check func(context.Context) error, log *slog.Logger, timeout, interval time.Duration) error {
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	lastUnavailable := check(waitCtx)
-	if !engineStartupUnavailable(lastUnavailable) {
+	lastUnavailable, unreachable := tryEngineCapabilities(waitCtx, check)
+	if !unreachable {
 		return lastUnavailable
 	}
-	log.Info("Waiting for Engine API to become reachable", "timeout", timeout)
+	address := ""
+	if endpoint, err := url.Parse(engineURL); err == nil {
+		address = endpoint.Host
+	}
+	log.Info("Waiting for Engine API to become reachable", "address", address, "timeout", timeout)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -2821,17 +2843,19 @@ func waitEngineCapabilities(ctx context.Context, check func(context.Context) err
 		if waitCtx.Err() != nil {
 			break
 		}
-		err := check(waitCtx)
+		err, unreachable := tryEngineCapabilities(waitCtx, check)
 		if err == nil {
 			log.Info("Engine API is reachable and passed the capability check")
 			return nil
 		}
-		if engineStartupUnavailable(err) {
+		if unreachable {
+			// The overall deadline may cancel a final dial. Keep the
+			// last actual reachability error for the startup diagnostic.
+			if waitCtx.Err() != nil && errors.Is(err, waitCtx.Err()) {
+				break
+			}
 			lastUnavailable = err
 			continue
-		}
-		if waitCtx.Err() != nil && errors.Is(err, waitCtx.Err()) {
-			break
 		}
 		return err
 	}
@@ -2890,7 +2914,7 @@ func buildExecutor(ctx context.Context, flags *shardNodeRunFlags, shardConf *typ
 		// basic "wrong URL, wrong JWT, wrong reth build" failures before
 		// they show up as a mysteriously stalled first round. A paired
 		// client may still be opening its listener on a simultaneous restart.
-		if err := waitEngineCapabilities(ctx, adapter.CheckCapabilities, flags.observe.Logger(), time.Minute, 250*time.Millisecond); err != nil {
+		if err := waitEngineCapabilities(ctx, flags.EngineURL, adapter.CheckCapabilities, flags.observe.Logger(), time.Minute, 250*time.Millisecond); err != nil {
 			return nil, fmt.Errorf("engine-api executor failed its startup capability check: %w", err)
 		}
 
