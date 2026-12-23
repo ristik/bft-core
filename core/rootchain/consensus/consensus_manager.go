@@ -2626,6 +2626,21 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	slices.SortFunc(rsp.Pending, func(a, b *drctypes.BlockData) int {
 		return cmp.Compare(a.GetRound(), b.GetRound())
 	})
+	// Keep the signed head for staging. The install uses the same local
+	// anchor replay as staging, including the commit QC of the second block.
+	signed := rsp
+	var firstCommit *drctypes.QuorumCert
+	if h := rsp.CommittedHead; h.Anchor == nil && h.Block.Anchor != nil {
+		if !x.matchesInstalledAnchor(h.Block.Anchor) {
+			return abdrc.ErrRecoveryEpoch
+		}
+		firstCommit = h.CommitQc
+		var err error
+		rsp, err = x.blockStore().SuccessorReplay(signed)
+		if err != nil {
+			return err
+		}
+	}
 	// the complete recovery is staged and validated in memory first: nothing is written, installed or advanced unless the head and every
 	// pending block are consistent with the QCs and with what executing them gives, including a suffix over a verified epoch anchor.
 	// The staging executes the pending blocks as the replay will, so the witnesses of their controls must be held when it does, exactly as the replay
@@ -2649,7 +2664,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if x.stageRecovery != nil {
 		stage = x.stageRecovery
 	}
-	if err := stage(rsp, target.qc); err != nil {
+	if err := stage(signed, target.qc); err != nil {
 		return fmt.Errorf("recovery state validation failed: %w", err)
 	}
 	companion, err := x.fetchCheckpointFreeze(ctx, rsp.CommittedHead)
@@ -2759,6 +2774,13 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		}
 		if _, err = blockStore.Add(block, reqVerifier); err != nil {
 			return fmt.Errorf("failed to add recovery block %d: %w", i, err)
+		}
+		if firstCommit != nil && i == 1 {
+			if _, err := blockStore.ProcessQc(firstCommit); err != nil {
+				return fmt.Errorf("recovery, first successor commit: %w", err)
+			}
+			x.pacemaker.AdvanceRoundQC(ctx, firstCommit)
+			x.updateTrustBase()
 		}
 	}
 	t2TimeoutGen, err := NewLucBasedT2TimeoutGenerator(x.params, blockStore)

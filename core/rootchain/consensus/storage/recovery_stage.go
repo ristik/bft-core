@@ -32,6 +32,28 @@ func (x *BlockStore) CheckRecoveryHead(head *abdrc.CommittedBlock) error {
 	return nil
 }
 
+// SuccessorReplay turns a verified first-successor reply into an anchor
+// replay. Never install the peer's snapshot for this head. Execute its block
+// from the local checkpoint, including the inherited shard responses and time.
+// The consecutive child must carry the first block's QC. Apply the commit QC
+// even if no grandchild exists to carry it.
+func (x *BlockStore) SuccessorReplay(state *abdrc.StateMsg) (*abdrc.StateMsg, error) {
+	h := state.CommittedHead
+	local, err := x.GetState()
+	if err != nil {
+		return nil, err
+	}
+	if !local.CommittedHead.Anchor.Matches(h.Block.Anchor) {
+		return nil, abdrc.ErrRecoveryEpoch
+	}
+	if len(state.Pending) == 0 || state.Pending[0] == nil || state.Pending[0].GetRound() != h.GetRound()+1 ||
+		state.Pending[0].GetParentRound() != h.GetRound() || h.CommitQc.GetRound() != state.Pending[0].GetRound() {
+		return nil, fmt.Errorf("%w: missing consecutive child of first successor", abdrc.ErrRecoveryState)
+	}
+	local.Pending = append([]*rctypes.BlockData{h.Block}, state.Pending...)
+	return local, nil
+}
+
 // StageRecoveryResponse validates a reply and binds the executed target to the
 // independently verified trigger QC before the recovery replaces durable state.
 func (x *BlockStore) StageRecoveryResponse(state *abdrc.StateMsg, target *rctypes.QuorumCert, evidence StagedEvidence,
@@ -96,6 +118,16 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 	var sm abdrc.StateMsg
 	if err := types.Cbor.Unmarshal(raw, &sm); err != nil {
 		return fmt.Errorf("copying the state: %w", err)
+	}
+
+	var first *abdrc.CommittedBlock
+	if anchorStore != nil && sm.CommittedHead.Anchor == nil && sm.CommittedHead.Block != nil && sm.CommittedHead.Block.Anchor != nil {
+		first = sm.CommittedHead
+		replay, err := anchorStore.SuccessorReplay(&sm)
+		if err != nil {
+			return err
+		}
+		sm = *replay
 	}
 
 	mem := newMemoryStore()
@@ -163,6 +195,22 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 		}
 		if _, err := staged.Add(b, verifier); err != nil {
 			return fmt.Errorf("pending block %d of round %d: %w", i, b.GetRound(), err)
+		}
+		if first != nil {
+			switch i {
+			case 0:
+				added, err := staged.Block(b.GetRound())
+				if err != nil {
+					return err
+				}
+				if err := validateRecoveredHead(first, added.RootHash, hashAlg, nil); err != nil {
+					return fmt.Errorf("first successor: %w", err)
+				}
+			case 1:
+				if _, err := staged.ProcessQc(first.CommitQc); err != nil {
+					return fmt.Errorf("first successor commit: %w", err)
+				}
+			}
 		}
 		isTarget := target != nil && b.GetRound() == toRound
 		isCommitChild := head.CommitQc != nil && b.GetRound() == head.CommitQc.GetRound()

@@ -566,9 +566,8 @@ func (db BoltDB) updateCommittedReplica(update func(*bbolt.Tx, metadataBucket) e
 	return db.updateReplicaAndProject(update, boundary, true)
 }
 
-// An exact-quorum peer can only serve a head that recovery has to refuse
-// while the validator's committed root is the anchor's first successor.
-// Retain the local blocks and QCs needed to restart through that window.
+// Retain the local blocks and QCs needed to restart through the first
+// successor. A peer can replay that head only from the installed anchor.
 func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) error {
 	if db.boundary == nil {
 		return db.updateChain(write)
