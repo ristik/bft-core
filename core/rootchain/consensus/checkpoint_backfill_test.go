@@ -1680,42 +1680,6 @@ func TestAnItemHandedOverWhileTheWorkerRunsStartsNoSecondWorker(t *testing.T) {
 	require.EqualValues(t, 62, x.backfillWork.rng.to, "the newest item waits for the running worker")
 }
 
-// Two jumps separated by observations retained in the ordinary commit queue:
-// an initially open gap cannot release the intervening live run. The planner
-// asks for each hole, using the local run's authenticated parent as its bound.
-func TestSuffixChunksSkipRetainedLiveObservationsBetweenOpenGaps(t *testing.T) {
-	rng := suffixRange{fromEpoch: 2, from: 42, toEpoch: 2, to: 67}
-	local := storage.SuffixSegment{BelowEpoch: 2, Below: 60, ToEpoch: 2, To: 65}
-	chunk, more, err := planSuffixChunk(rng, nil, nil, 100, local)
-	require.NoError(t, err)
-	require.True(t, more)
-	require.EqualValues(t, 66, chunk.from)
-	require.EqualValues(t, 67, chunk.end)
-	require.EqualValues(t, 65, *chunk.below)
-	require.True(t, chunk.atHead)
-
-	// The second replay and live run join, but the first gap is still owed.
-	pending := storage.SuffixSegment{BelowEpoch: 2, Below: 60, ToEpoch: 2, To: 67}
-	chunk, more, err = planSuffixChunk(rng, nil, []storage.SuffixSegment{pending}, 100)
-	require.NoError(t, err)
-	require.True(t, more)
-	require.EqualValues(t, 42, chunk.from)
-	require.EqualValues(t, 60, chunk.end)
-	require.False(t, chunk.atHead)
-
-	// A deeper sequence also skips a lower known run when filling the
-	// interval immediately below a pending run.
-	rng.to = 80
-	runs := []storage.SuffixSegment{{BelowEpoch: 2, Below: 75, ToEpoch: 2, To: 80}}
-	secondLocal := storage.SuffixSegment{BelowEpoch: 2, Below: 67, ToEpoch: 2, To: 70}
-	chunk, more, err = planSuffixChunk(rng, nil, runs, 100, local, secondLocal)
-	require.NoError(t, err)
-	require.True(t, more)
-	require.EqualValues(t, 71, chunk.from)
-	require.EqualValues(t, 75, chunk.end)
-	require.EqualValues(t, 70, *chunk.below)
-}
-
 // A checkpoint follower whose store records no gap - nothing was ever passed over, as when a custody root's recovery installs the round right
 // above its own - asks for no reconstruction, and handing its install to the backfill must not fault the consensus loop that does it (CI on
 // #1597: a nil gap was dereferenced on the recovery path of TestFirstUseCustodyKeyEnrollsIsElectedAndVotes). The other entry point, the

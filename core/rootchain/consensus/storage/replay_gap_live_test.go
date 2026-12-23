@@ -95,9 +95,8 @@ func requireOwedReplay(t *testing.T, db BoltDB, fromEpoch, below, toEpoch, to ui
 }
 
 // Two jumps separated by real commits, but the first replay has not yet been
-// delivered. The live observations are retained behind the gate. They can join
-// the second reconstruction without asking a source to retransmit them, but
-// the observer must still wait for the first gap.
+// delivered. The live observations are retained behind the gate, and replay
+// can stage them again idempotently. The observer waits for the first gap.
 func TestReplayGapWhileFirstGapStillOpen(t *testing.T) {
 	db, commit, queued := gatedStore(t)
 	store := &BlockStore{storage: db}
@@ -110,18 +109,12 @@ func TestReplayGapWhileFirstGapStillOpen(t *testing.T) {
 	require.ErrorIs(t, db.AckObservation(observation(2, 60).ID(), [32]byte{}), ErrSuffixReplay,
 		"an acknowledgement cannot move the held-back cursor over the missing first jump")
 
-	replay, err := db.SuffixReplay()
-	require.NoError(t, err)
-	require.Equal(t, []SuffixSegment{{BelowEpoch: 2, Below: 60, ToEpoch: 2, To: 65}}, replay.Local)
-	// Recover only the second jump first. The intervening run joins the
-	// pending replay but may not release it before the first gap is filled.
-	_, err = db.StageSuffixReplay(2, 65, 2, 67, replaySet(2, 66, 67))
+	// A source reconstructs the second jump first. It may also return the
+	// intervening live observations, which are staged idempotently.
+	_, err := db.StageSuffixReplay(2, 60, 2, 67, replaySet(2, 61, 67))
 	require.NoError(t, err)
 	require.Empty(t, queued())
 	require.False(t, store.SuffixBackfill().Complete())
-	replay, err = db.SuffixReplay()
-	require.NoError(t, err)
-	require.Equal(t, &SuffixSegment{BelowEpoch: 2, Below: 60, ToEpoch: 2, To: 67}, replay.Pending)
 	_, err = db.StageSuffixReplay(2, 41, 2, 60, replaySet(2, 42, 60))
 	require.NoError(t, err)
 	requireWholeRun(t, queued(), 41, 67)
@@ -158,7 +151,7 @@ func TestReplayGapRestartAndLegacyRepair(t *testing.T) {
 			commitReplayTestBlock(t, db, 2, 82, 80)
 			if legacy {
 				// The prior binary extended the physical gap but kept only
-				// the initial replay record. It had no local-run metadata.
+				// the initial replay record.
 				raw, err := basetypes.Cbor.Marshal(struct {
 					_                 struct{} `cbor:",toarray"`
 					BelowEpoch, Below uint64
@@ -167,14 +160,10 @@ func TestReplayGapRestartAndLegacyRepair(t *testing.T) {
 					Tails             []UnverifiedReplay `cbor:",omitempty"`
 				}{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 60})
 				require.NoError(t, err)
-				current, err := basetypes.Cbor.Marshal(SuffixReplay{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 60,
-					Local: []SuffixSegment{{BelowEpoch: 2, Below: 60, ToEpoch: 2, To: 80}}})
+				current, err := basetypes.Cbor.Marshal(SuffixReplay{BelowEpoch: 2, Below: 41, ToEpoch: 2, To: 60})
 				require.NoError(t, err)
-				require.Equal(t, raw, current, "the local-run view does not change the durable suffix encoding")
+				require.Equal(t, raw, current, "the durable suffix encoding is unchanged")
 				require.NoError(t, db.updateRootBoundary(func(_ *bbolt.Tx, meta metadataBucket) error {
-					if err := meta.Delete(keyLocalObservationRuns); err != nil {
-						return err
-					}
 					return meta.Put(keySuffixReplay, raw)
 				}))
 			}
@@ -226,6 +215,5 @@ func TestReplayGapDoesNotTrustOrdinaryRootCursor(t *testing.T) {
 	replay, err := db.SuffixReplay()
 	require.NoError(t, err)
 	require.EqualValues(t, 60, replay.To)
-	require.Empty(t, replay.Local)
 	require.False(t, store.SuffixBackfill().Complete())
 }

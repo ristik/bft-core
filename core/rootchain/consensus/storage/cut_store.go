@@ -328,11 +328,6 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		if err := oweSkippedObservationsTx(tx, reach, obs); err != nil {
 			return err
 		}
-		if !replay && below == 0 {
-			if err := recordLocalRunsTx(meta, reach, obs); err != nil {
-				return err
-			}
-		}
 		return recordReplayGapHeadTx(tx, obs)
 	}
 	boundary := checkpoint != nil || len(recs) != 0 || replay || len(freezes) != 0 || ordersHandoffBoundary(block) || block.BlockData.Anchor != nil
