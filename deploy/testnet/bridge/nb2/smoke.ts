@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { toHex } from '../../../packages/native-bridge-plugin/src/bytes.js';
+import { decodeStateReturn, SELECTOR } from '../../../packages/native-bridge-plugin/src/nb2/abi.js';
 import { ascii } from '../../../packages/native-bridge-plugin/src/nb2/cbor.js';
 import { HE } from '../../../packages/native-bridge-plugin/src/nb2/crypto.js';
 import { LocalKeySigner } from '../../../packages/native-bridge-plugin/src/nb2/evm.js';
-import { EvmReader, HttpJsonRpc } from '../../../packages/native-bridge-plugin/src/nb2/rpc.js';
+import { bytesOf, EvmReader, HttpJsonRpc } from '../../../packages/native-bridge-plugin/src/nb2/rpc.js';
 import {
   burn, GatewayAggregator, mint, planDeposit, planReturn, redeem, resumePayout, sendDeposit, split, transfer, readRetrying, Wallet,
 } from '../../../wallet/core.js';
@@ -112,11 +113,15 @@ async function walk(stage: string) {
     assert.equal(tx.input.slice(0, 10), hex(HE(ascii(signature)).subarray(0, 4)), label);
     payouts.push({ label, route, amount, eta: hex(signed.eta), tx: hex(paid.txHash), gasUsed: BigInt(receipt!.gasUsed!),
       checkpoints: [...checkpoints] });
-    assert.equal(await reader.balance(recipient), balance + payouts.reduce((n, p) => n + p.amount, 0n));
+    // The wallet has certified this payout. A gateway peer answering latest can still be behind it.
+    assert.equal(await reader.balance(recipient, paid.blockNumber), balance + payouts.reduce((n, p) => n + p.amount, 0n));
+    if (label === 'back') {
+      assert.equal(await reader.balance(vault, paid.blockNumber), 0n);
+      const state = await reader.rpc.call('eth_call', [{ to: hex(vault), data: hex(SELECTOR.state) }, `0x${paid.blockNumber.toString(16)}`]);
+      assert.equal(decodeStateReturn(bytesOf(state, 'eth_call')).outstanding, 0n);
+    }
   }
   assert.notEqual(payouts[0].eta, payouts[1].eta);
-  assert.equal(await reader.balance(vault), 0n);
-  assert.equal((await reader.vaultState(vault)).outstanding, 0n);
   return { stage, recipient: hex(recipient), split: [first, second], transfer: 'keep -> moved', payouts,
     liability: '0', vaultBalance: '0' };
 }
