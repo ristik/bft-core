@@ -43,25 +43,6 @@ class ValidatorImageBuild(unittest.TestCase):
         'sha256sums': 'b'*64,
     }
 
-    def test_handoff_build_sets_and_verifies_only_the_pinned_voting_generation(self):
-        genesis = self.metadata['utb_genesis_id']
-        other = '0x' + 'b'*64
-        out = Path('/tmp/handoff-ubft')
-        with patch.object(builder.subprocess, 'run') as build, patch.object(builder.subprocess, 'check_output') as info:
-            builder.build_handoff(builder.REPO, out)
-            self.assertNotIn('checkpointVotingGenerations', ' '.join(build.call_args.args[0]))
-            info.assert_not_called()
-            info.return_value = json.dumps({'checkpointVotingGenerations': [genesis]})
-            builder.build_handoff(builder.REPO, out, genesis)
-            args = build.call_args.args[0]
-            self.assertIn('-X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations='
-                          + genesis[2:], args[args.index('-ldflags') + 1])
-            info.assert_called_once_with([out, 'build-info', '--json'], timeout=30)
-            for wrong in ([], [other], [genesis, other]):
-                info.return_value = json.dumps({'checkpointVotingGenerations': wrong})
-                with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, 'exactly ' + genesis):
-                    builder.build_handoff(builder.REPO, out, genesis)
-
     def test_public_peers_preserve_every_verified_seat(self):
         for count in (4, 5, 16):
             with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:
@@ -500,34 +481,6 @@ class CheckpointContainer(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'inconsistent signing history'):
                     validator.require_checkpoint_signer_history()
 
-    def test_checkpoint_status_warns_only_for_a_validator_without_its_generation(self):
-        genesis = '0x' + 'a'*64
-        other = '0x' + 'b'*64
-        with tempfile.TemporaryDirectory() as work, patch.multiple(validator, HOME=Path(work), CONFIG=Path(work)/'validator.json'), \
-                patch.object(validator, 'governed_generation_status', return_value=None), \
-                patch.object(validator, 'checkpoint_status', side_effect=lambda: {'followOnly': True}), \
-                patch.object(validator, 'command') as command:
-            validator.checkpoint_start().touch()
-
-            def status():
-                with redirect_stdout(io.StringIO()) as out:
-                    validator.show_status(SimpleNamespace(operator_builds={}), {'utb_genesis_id': genesis})
-                return json.loads(out.getvalue()).get('checkpointVotingWarning')
-
-            self.assertIsNone(status())
-            command.assert_not_called()
-            validator.CONFIG.touch()
-            for allowed in ([], [other], [genesis], [other, genesis]):
-                command.return_value.stdout = json.dumps({'checkpointVotingGenerations': allowed})
-                warning = status()
-                if genesis in allowed:
-                    self.assertIsNone(warning)
-                else:
-                    self.assertIn(genesis, warning)
-                    self.assertIn('this validator will follow but not vote', warning)
-            command.side_effect = subprocess.TimeoutExpired('build-info', 10)
-            self.assertIn('cannot verify', status())
-
     def test_checkpoint_run_starts_with_a_follower_and_admits_after_catch_up(self):
         class Served(Exception):
             pass
@@ -576,18 +529,14 @@ class CheckpointContainer(unittest.TestCase):
                  patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': False}), \
                  patch.object(validator, 'require_checkpoint_signer_history', side_effect=[None, '3'*64]), \
                  patch.object(validator, 'checkpoint_initial_scope', return_value={'rootEpoch': 2, 'shardEpoch': 2}) as provision:
-                with patch.object(validator, 'command') as info, redirect_stderr(io.StringIO()) as log, self.assertRaises(Served):
-                    info.return_value.stdout = '{"checkpointVotingGenerations":[]}'
+                with self.assertRaises(Served):
                     validator.node(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
-                info.assert_called_once_with('handoff-ubft', 'build-info', '--json', output=True, timeout=10)
-                self.assertEqual(log.getvalue().count('this validator will follow but not vote'), 1)
             self.assertEqual(stages, ['python3', 'ureth', 'follower-shard', 'root', 'voting-shard', 'root'])
             self.assertEqual(validator.read(home/'authority-scope.json'), {'rootEpoch': 2, 'shardEpoch': 2})
             provision.assert_called_once_with(network)
             children[2].terminate.assert_called_once()
 
 
-    @patch.object(validator, 'checkpoint_voting_warning', new=Mock(return_value=None))
     def test_returning_checkpoint_run_waits_read_only_and_rechecks_admission_on_relaunch(self):
         class Served(Exception):
             pass
@@ -860,7 +809,6 @@ class CheckpointContainer(unittest.TestCase):
             self.assertEqual(validator.read(out), {'epoch': 3})
             rpc.assert_called_with(validator.SHARD+'/api/v1/checkpoint-installed-trust', '', {'epoch': 3}, evm=False, timeout=5)
 
-    @patch.object(validator, 'checkpoint_voting_warning', new=Mock(return_value=None))
     def test_retired_checkpoint_restart_serves_safe_stop_with_a_fenced_root(self):
         with tempfile.TemporaryDirectory() as work:
             home = Path(work)
@@ -971,7 +919,6 @@ class CheckpointContainer(unittest.TestCase):
         self.assertIs(procs['root'], replacement)
         self.assertEqual(root.poll.call_count, 2)
 
-    @patch.object(validator, 'checkpoint_voting_warning', new=Mock(return_value=None))
     def test_running_checkpoint_validator_restarts_after_confirmed_retirement(self):
         class Restarted(Exception):
             pass
@@ -1040,7 +987,6 @@ class CheckpointContainer(unittest.TestCase):
                 self.assertEqual(claim_log.read_text(), 'claim in flight\n')
                 self.assertEqual(claim_journal.read_text(), 'pending transaction\n')
 
-    @patch.object(validator, 'checkpoint_voting_warning', new=Mock(return_value=None))
     def test_retirement_verified_during_root_admission_does_not_need_the_stopped_root(self):
         class Restarted(Exception):
             pass

@@ -91,25 +91,16 @@ def checkout_revision(revision, source):
             raise RuntimeError('git archive failed')
 
 
-def build_handoff(source, out, voting_genesis=None):
+def build_handoff(source, out):
     toolchain = json.loads((source/'scripts/ci/lane-pins.json').read_text())['toolchains']['go']
     # bft-go-base needs libsecp256k1 through CGO. Link the Linux build statically
     # so the executable runs both on the host and on the image's Debian runtime.
-    ldflags = '-linkmode external -extldflags -static'
-    if voting_genesis is not None:
-        if not re.fullmatch(r'0x[0-9a-f]{64}', voting_genesis):
-            raise ValueError('invalid checkpoint voting UTB genesis ID')
-        ldflags += ' -X github.com/unicitynetwork/bft-core/core/rootchain/consensus.checkpointVotingGenerations=' + voting_genesis[2:]
     subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
-                    '-tags', 'netgo,osusergo', '-ldflags', ldflags,
+                    '-tags', 'netgo,osusergo', '-ldflags', '-linkmode external -extldflags -static',
                     '-o', str(out), './cli/ubft'],
                    cwd=source, check=True, env={**os.environ, 'GOENV': 'off', 'GOFLAGS': '', 'GOWORK': 'off',
                                                 'GOOS': 'linux', 'GOARCH': 'amd64', 'GOAMD64': 'v1',
                                                 'CGO_ENABLED': '1', 'GOTOOLCHAIN': 'go' + toolchain})
-    if voting_genesis is not None:
-        info = json.loads(subprocess.check_output([out, 'build-info', '--json'], timeout=30))
-        if info.get('checkpointVotingGenerations') != [voting_genesis]:
-            raise ValueError(f'handoff-ubft must permit checkpoint voting for exactly {voting_genesis}')
 
 
 def public_peer_digests(release, peers, entries, count):
@@ -145,7 +136,7 @@ def main():
     cli.add_argument('--foundry-archive', required=True, type=Path)
     cli.add_argument('--handoff-revision', required=True, help='full reviewed commit SHA from which to build the signing and join CLI')
     cli.add_argument('--checkpoint-voting-tooling', action='store_true',
-                     help='enable checkpoint voting for the pinned UTB genesis and verify the build and UTB manifest')
+                     help='build the reviewed validator tooling for an unchanged network release, verifying its pinned UTB manifest with the new binary')
     cli.add_argument('--tag', required=True)
     locks = cli.add_mutually_exclusive_group()
     locks.add_argument('--rehearsal-lock', type=Path, help='independent pins for a private loopback release')
@@ -202,10 +193,7 @@ def main():
         context.mkdir()
         checkout_revision(a.handoff_revision, source)
         handoff = context/'handoff-ubft'
-        try:
-            build_handoff(source, handoff, lock['utb_genesis_id'] if a.checkpoint_voting_tooling else None)
-        except ValueError as err:
-            cli.error(str(err))
+        build_handoff(source, handoff)
         if a.checkpoint_voting_tooling:
             subprocess.run([handoff, 'trust-base', 'utb-manifest', '--check', release.resolve()/utb_protocol.MANIFEST],
                            cwd=release, check=True, timeout=30)
