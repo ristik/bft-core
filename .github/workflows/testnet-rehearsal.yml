@@ -133,6 +133,9 @@ jobs:
         run: |
           python3 scripts/ci/rehearsal-bundle.py pack "$RUNNER_TEMP/rehearsal-bundle.tar.zst" \
             ubft=pinned-bft/build/ubft keygen=/tmp/tn-keygen b1genesis=/tmp/tn-b1genesis h4pin=/tmp/tn-h4pin
+      - name: Record the tested BFT revision
+        run: |
+          echo "Rehearsal BFT commit $(jq -er .sources.bft deploy/testnet/artifacts/images.json)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the bundle for the cache
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: mkdir -p "$RUNNER_TEMP/rehearsal-build-cache" && cp "$RUNNER_TEMP/rehearsal-bundle.tar.zst" "$RUNNER_TEMP/rehearsal-build-cache/bundle.tar.zst"
@@ -227,8 +230,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep manual dispatch on its original profiles. Only labelled PRs run the full governed clocks.
-        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pos","governed"]' || '["pos"]') }}
+        profile: [pos, governed]
     needs: images
     if: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'rehearse') && (github.event.action != 'labeled' || github.event.label.name == 'rehearse'))) && inputs.stages == '' && inputs.join_stages == '' }}
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
