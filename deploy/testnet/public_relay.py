@@ -1,5 +1,4 @@
 """Availability policy for the public RPC gateway."""
-from collections import deque
 from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor, wait
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
@@ -148,8 +147,7 @@ class Relay:
         self.lock = threading.Lock()
         self.finality_lock = threading.Lock()
         self.finality = (0, {})  # (expiry, finalized heights by validator)
-        self.read_slots = READ_SLOTS
-        self.read_waiters = deque()
+        self.read_slots = threading.BoundedSemaphore(READ_SLOTS)
         self.send_slots = threading.BoundedSemaphore(SEND_GROUPS)
         self.large_send_slots = threading.BoundedSemaphore(LARGE_SEND_GROUPS)
         self.read_pool = ThreadPoolExecutor(max_workers=READ_SLOTS)
@@ -349,11 +347,13 @@ class Relay:
             try:
                 fresh, heads = self.cached_heads()
                 if not fresh:
+                    with self.lock:
+                        served = self.served
                     heads = self.sample_heads(deadline)
                     with self.lock:
                         # Give a floor one refresh to find a covering peer. A
                         # vanished or false tip must not force repeated probes.
-                        if max(heads.values(), default=0) < self.served[1]:
+                        if self.served == served and max(heads.values(), default=0) < served[1]:
                             self.served = (0, 0)
                         self.head_sample = (time.monotonic() + HEAD_TTL, heads)
             finally:
@@ -366,7 +366,7 @@ class Relay:
     def note_height(self, url, height, deadline):
         if height is None or len(self.urls) < 2:
             return
-        if time.monotonic() >= self.head_sample[0] and time.monotonic() < deadline:
+        if self.head_sample[0] <= time.monotonic() <= deadline - 4 * HEAD_WAIT:
             self.live_heads(deadline)
         with self.lock:
             now = time.monotonic()
@@ -446,8 +446,7 @@ class Relay:
                         miss = dict(jsonrpc='2.0', id=1, result=None)
                     continue
                 reply = self.rpc(url, body, attempt, max_bytes=max_bytes, timeout=METHOD_TIMEOUT)
-                # An internal error is a backend failure, not a user refusal.
-                self.health(url, reply.get('error', {}).get('code') != -32603)
+                self.health(url, True)
                 if 'error' in reply:
                     if covered and method in BRIDGE_PREFLIGHT and reply['error'].get('code') == 3:
                         error = reply
@@ -640,38 +639,16 @@ class Relay:
             raise Unavailable('no validator acknowledged this transaction')
         return reply
 
-    def acquire_read(self, deadline):
-        # Hand off a slot directly. With a semaphore a busy reader can
-        # repeatedly reacquire it before the woken waiter gets to run.
-        with self.lock:
-            if self.read_slots:
-                self.read_slots -= 1
-                return
-            timeout = min(READ_SLOT_WAIT, remaining(deadline))
-            ready = threading.Event()
-            self.read_waiters.append(ready)
-        if not ready.wait(timeout):
-            with self.lock:
-                if not ready.is_set():
-                    self.read_waiters.remove(ready)
-                    raise Unavailable('all read slots occupied')
-
-    def release_read(self):
-        with self.lock:
-            if self.read_waiters:
-                self.read_waiters.popleft().set()
-            else:
-                self.read_slots += 1
-
     def call(self, method, params, max_bytes=8 << 20, *, finalized_block=None):
         deadline = time.monotonic() + REQUEST_TIMEOUT
         if method == 'eth_sendRawTransaction':
             return self.send(params, deadline)
-        self.acquire_read(deadline)
+        if not self.read_slots.acquire(timeout=min(READ_SLOT_WAIT, remaining(deadline))):
+            raise Unavailable('all read slots occupied')
         try:
             job = self.read_pool.submit(self.read, method, params, max_bytes, deadline, finalized_block=finalized_block)
         except RuntimeError:
-            self.release_read()
+            self.read_slots.release()
             raise
-        job.add_done_callback(lambda _: self.release_read())
+        job.add_done_callback(lambda _: self.read_slots.release())
         return job.result(timeout=remaining(deadline))

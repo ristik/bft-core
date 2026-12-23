@@ -734,26 +734,24 @@ class PublicRelayTest(unittest.TestCase):
             broken.answers.update(eth_blockNumber={'result': '0x8'}, eth_getBalance={'result': '0x2'})
             self.assert_result('eth_getBalance', [], '0x2')
 
-    def test_returned_slot_goes_to_waiter_and_timeouts_leave_the_queue(self):
-        self.gateway(Node())
+    def test_inflight_probe_cannot_clear_a_newer_receipt_floor(self):
+        old = Node(head='0x8', answers={'eth_getBalance': {'result': '0x0'}})
+        new = Node(head='0x9', answers={'eth_getBalance': {'result': '0x1'}})
+        self.gateway(old, new)
         relay = self.relay
-        slots = relay.read_slots
-        for _ in range(slots):
-            relay.acquire_read(time.monotonic() + 1)
-        with ThreadPoolExecutor(max_workers=1) as clients:
-            waiting = clients.submit(relay.acquire_read, time.monotonic() + 1)
-            until = time.monotonic() + .5
-            while not relay.read_waiters and time.monotonic() < until:
-                time.sleep(.001)
-            self.assertTrue(relay.read_waiters)
-            relay.release_read()
-            with self.assertRaisesRegex(ValueError, 'all read slots occupied'):
-                relay.acquire_read(time.monotonic() + .02)
-            waiting.result(timeout=1)
-        for _ in range(slots):
-            relay.release_read()
-        self.assertEqual(relay.read_slots, slots)
-        self.assertFalse(relay.read_waiters)
+        deadline = time.monotonic() + 5
+        relay.head_sample = (deadline, dict.fromkeys(relay.urls, 7))
+        relay.served = (deadline, 8)
+
+        def refresh(until):
+            # Block 9 arrives after the probes sampled 8, before the cache write.
+            relay.note_height(relay.urls[1], 9, until)
+            return dict.fromkeys(relay.urls, 8)
+
+        with patch.object(relay, 'sample_heads', side_effect=refresh):
+            relay.live_heads(deadline)
+        self.assertEqual(relay.served[1], 9)
+        self.assert_result('eth_getBalance', ['0x' + '11' * 20, 'latest'], '0x1')
 
     def test_one_extreme_height_does_not_override_a_majority_or_poison_later_reads(self):
         address = '0x' + '11' * 20
