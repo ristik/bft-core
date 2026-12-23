@@ -421,9 +421,13 @@ func (db BoltDB) applySigningEpoch(anchor *rctypes.EpochAnchor) error {
 	if db.signing == nil {
 		return nil
 	}
-	return db.signing.Update(func(tx *bbolt.Tx) error {
+	if err := db.signing.Update(func(tx *bbolt.Tx) error {
 		return installEpochAnchorSafetyTx(tx, anchor)
-	})
+	}); err != nil {
+		return err
+	}
+	db.voteBlocks.newEpoch()
+	return nil
 }
 
 // keySigningFaults binds the signing database to the record of the confirmed signing conflicts of its key (#1611): the record is a file beside the
