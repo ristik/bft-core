@@ -16,6 +16,7 @@ import urllib.request
 
 from faucet import gateway as faucet_gateway, relay as faucet_relay
 from gateway import ExecutionHandler, Handler, Limiter, MAX_BODY, Relay, Server, VAULT_PROOF_CONFIG, child_role_slot, guard_limits
+import rehearse
 
 GENESIS = '0x' + 'aa' * 32
 TX = '0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347'
@@ -615,6 +616,86 @@ class PublicRelayTest(unittest.TestCase):
         self.assert_result('eth_getTransactionReceipt', [TX], receipt)
         self.assert_result('eth_getLogs', [{'address': '0x' + 'ab' * 20, 'fromBlock': '0x6', 'toBlock': '0x7'}], [{'blockHash': BLOCK}])
         self.assertNotIn('eth_getLogs', [method for method, _ in lagging.calls])
+
+    def test_receipt_then_latest_balance_can_read_two_blocks_behind(self):
+        address = '0x' + '11' * 20
+        receipt = {'transactionHash': TX, 'blockNumber': '0x8', 'blockHash': BLOCK, 'status': '0x1'}
+
+        def backend(height, balance, tx):
+            def blocks(params):
+                if params[0] == '0x0':
+                    return {'result': {'hash': GENESIS}}
+                return {'result': {'number': hex(height), 'hash': BLOCK if height == 8 else '0x' + f'{height:02x}' * 32}}
+
+            def balances(params):
+                if params[1] != 'latest' and int(params[1], 16) > height:
+                    return {'error': {'code': -32000, 'message': 'header not found'}}
+                return {'result': balance}
+
+            return Node(head=hex(height), answers={
+                'eth_getBlockByNumber': blocks,
+                'eth_getTransactionReceipt': {'result': tx},
+                'eth_getBalance': balances,
+            })
+
+        lagging, current = backend(6, '0x0', None), backend(8, '0x1', receipt)
+        self.gateway(lagging, current)
+        self.assert_result('eth_getTransactionReceipt', [TX], receipt)
+        self.assertIn(('eth_getTransactionReceipt', [TX]), current.calls)
+        self.assert_result('eth_getBalance', [address, 'latest'], '0x0')
+        self.assertIn(('eth_getBalance', [address, 'latest']), lagging.calls)
+        self.assertNotIn(('eth_getBalance', [address, 'latest']), current.calls)
+        self.assert_result('eth_getBalance', [address, receipt['blockNumber']], '0x1')
+        self.assertIn(('eth_getBalance', [address, '0x8']), current.calls)
+
+    def test_first_tx_waits_for_each_named_backend_then_reads_receipt_block(self):
+        address = '0x' + '11' * 20
+        receipt = {'transactionHash': TX, 'blockNumber': '0x8', 'blockHash': BLOCK, 'status': '0x1'}
+        r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+        r.n = 2
+        r.say = Mock()
+        self.gateway(Node(head='0x6', answers={'eth_getBalance': {'result': '0x0'}}))
+        r.call = Mock(side_effect=lambda method, params: self.rpc(method, params)[1]['result'])
+        r.send_via_gateway = Mock(return_value=json.dumps(receipt))
+        probes = {1: 0, 2: 0}
+
+        def direct(validator, method, params):
+            if method == 'eth_getTransactionReceipt':
+                return receipt
+            if method == 'eth_getBlockByNumber':
+                self.assertEqual(params, ['0x8', False])
+                probes[validator] += 1
+                return None if probes[validator] == 1 else {'number': '0x8', 'hash': BLOCK}
+            self.assertEqual(method, 'eth_getBalance')
+            self.assertEqual(params, [address, '0x8'])
+            self.assertEqual(probes[validator], 2)
+            return '0x1'
+
+        r.ureth = Mock(side_effect=direct)
+        with patch.object(rehearse.time, 'sleep'):
+            r.first_tx()
+        self.assertEqual(r.tx, receipt)
+        self.assertEqual(probes, {1: 2, 2: 2})
+        r.call.assert_called_once_with('eth_getBalance', [address, 'latest'])
+
+        # A wrong value at a covered block is a failure, even if a later read might succeed.
+        r.ureth = Mock(side_effect=[{'number': '0x8', 'hash': BLOCK}, '0x2'])
+        with self.assertRaisesRegex(rehearse.Failure, 'backend=ureth2:8545 block=0x8.*balance=2 expected=1'):
+            r.expect_receipt_balance(address, receipt, 1, 'recipient balance', validator=2)
+        self.assertEqual(r.ureth.call_count, 2)
+
+    def test_relayer_balance_uses_the_mined_transaction_hash(self):
+        receipt = {'transactionHash': TX, 'blockNumber': '0x8', 'blockHash': BLOCK, 'status': '0x1'}
+        r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+        r.say = Mock()
+        r.call = Mock(return_value=receipt)
+        for action in ('fund', 'claim', 'finalizeCandidate'):
+            self.assertEqual(r.relayer_receipt(f'other log\n{action}: {TX}\n', action), receipt)
+            r.call.assert_called_with('eth_getTransactionReceipt', [TX])
+        self.assertEqual(r.relayer_receipt(f'close: {BLOCK}\nadvance: {TX}\nreward pool idle after 2 step(s)\n', 'advance', 'close'), receipt)
+        r.call.assert_called_with('eth_getTransactionReceipt', [TX])
+        with self.assertRaises(rehearse.Failure):
+            r.relayer_receipt('no transaction hash', 'claim')
 
     def test_seal_companion_fails_over_unknown_and_pruned_results(self):
         block = {'hash': BLOCK, 'number': '0x7'}

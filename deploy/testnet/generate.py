@@ -336,6 +336,8 @@ def aggregator_environment(root_boot, rpc_bind, utb=None, utb_aggregator='integr
     return {'PORT':str(AGGREGATOR_PORT),'HOST':'0.0.0.0','ENABLE_DOCS':'false','ENABLE_CORS':'false',
         'MONGODB_URI':'mongodb://mongo:27017/?replicaSet=rs0','MONGODB_DATABASE':'aggregator','MONGODB_MAX_POOL_SIZE':'20',
         'DISABLE_HIGH_AVAILABILITY':'true','USE_REDIS_FOR_COMMITMENTS':'false','SMT_BACKEND':'memory','SHARDING_MODE':'standalone',
+        # Released Java SDKs reject the optional commitments field in get_block_height.
+        'COMMITMENT_COUNT_ENABLED':'false',
         'LOG_LEVEL':'info','LOG_FORMAT':'json','SIGNING_KEY_FILE':'/state/keys.json',
         'BFT_ENABLED':'true','BFT_ADDRESS':'/ip4/0.0.0.0/tcp/%d'%AGGREGATOR_BFT_PORT,'BFT_ANNOUNCE_ADDRESSES':'/dns4/aggregator/tcp/%d'%AGGREGATOR_BFT_PORT,
         'BFT_BOOTSTRAP_ADDRESSES':root_boot,'BFT_RPC_ADDRESS':'http://'+operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),

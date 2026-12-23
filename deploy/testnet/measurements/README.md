@@ -14,6 +14,14 @@ After that tag, the package moved to ureth
 The download change leaves the execution rules and measured fixtures
 unchanged. The forwarding test feature stays off in release builds.
 
+The package now pairs ureth `d5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d`
+with governed contracts `aca1eb3ae3a81a239e1a3123de3ef295c6aa4236`.
+Ureth #156 enables portable blst through Cargo features. The lockfile,
+execution rules and measured hook fixtures are unchanged. The two issuer
+calibrations retain their measured bounds and name the new ureth commit.
+The shard time reference changes the shared closure fixture and requires
+a fresh genesis.
+
 The separate 16-seat governed replay used contracts
 `bb454dce47cf2a0c0e023834eece72e1161e902c` and ureth
 `674d2143835ae182a70ed5e39b9ff78407bf4312`. The tag preserves the

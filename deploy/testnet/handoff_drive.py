@@ -42,6 +42,7 @@ second drive started meanwhile exits 5 (BUSY) and changes nothing. --funder DIR 
 account instead of the generation's funder account (funder-secrets/). Never from the faucet account: its nonces belong to the public faucet's signer (bft-core#1287).
 """
 import compose_guard
+import service_lifecycle
 import argparse
 import concurrent.futures
 import datetime
@@ -432,8 +433,8 @@ class Drive(rehearse.Rehearsal):
     def result_words(self, result):
         return rehearse.pos_reject.words(self.call('eth_call', [{'to': self.election, 'data': self.cast_run('calldata', 'result(bytes32)', result)}, 'latest']))
 
-    def published(self, result):
-        raw = self.call('eth_call', [{'to': self.election, 'data': self.cast_run('calldata', 'publication(bytes32)', result)}, 'latest'])
+    def published(self, result, block='latest'):
+        raw = self.call('eth_call', [{'to': self.election, 'data': self.cast_run('calldata', 'publication(bytes32)', result)}, block])
         return int(raw[2 + 64 * 10:2 + 64 * 11], 16) == 1
 
     def open_result(self):
@@ -664,7 +665,8 @@ class Drive(rehearse.Rehearsal):
             for step, extra in (('submit-pops', ['--evm-pops', '/work/evm-pops-collected.json']), ('finalize', [])):
                 status, out = self.relayer(owner_key, step, '--result-id', result, *extra, mounts=[f'{self.work}:/work:ro'])
                 self.expect(status == 0, f'pos-relayer tx {step}', out.strip()[-500:])
-            self.expect(self.published(result), 'the result is published (the election holds the proofs)')
+            receipt = self.relayer_receipt(out, 'finalizeCandidate')
+            self.expect(self.published(result, receipt['blockNumber']), 'the result is published (the election holds the proofs)')
             submitted = True
         published, _, _ = self.assignment('published', result, False, 'evm-pops-collected.json')
         self.expect(published.stat().st_size > 0, 'the published assignment is written', str(published))
@@ -856,7 +858,7 @@ class Drive(rehearse.Rehearsal):
             switch = handoff.switched_in_process(lambda: self.q3_status(i), self.target, wait=wait) if wait is not None else None
         if switch is not None:
             return {'already': True, 'inProcess': True, 'switchMs': switch.get('tookMs')}
-        compose_guard.run(self.gen, 'stop', f'root{i}', extra_files=base, check=True)
+        service_lifecycle.compose_run(self.gen, 'stop', f'root{i}', extra_files=base, check=True)
         state, backup = self.gen / f'validator{i}' / 'root', self.gen / f'validator{i}' / f'root.pre-epoch-{self.target}'
         if not backup.exists():
             # copied under a temporary name and renamed when complete: an interrupted copy is never taken for the rollback copy
@@ -865,7 +867,7 @@ class Drive(rehearse.Rehearsal):
                 shutil.rmtree(partial)
             subprocess.run(['cp', '-a', str(state), str(partial)], check=True)
             os.rename(partial, backup)
-        run = compose_guard.run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
+        run = service_lifecycle.compose_run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
         self.expect(run.returncode == 0, f'root {i} recreated with the install flag', run.stderr.strip()[-400:])
         self.wait(f'root {i} listens again', lambda: self.root_listens(i, self.transport), 120, every=0.2)
         return {'backup': str(backup)}

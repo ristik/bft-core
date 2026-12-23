@@ -35,6 +35,7 @@ import operator_rpc
 import recovery_election
 import compose_guard
 import start_generation
+import service_lifecycle
 import pos_crash
 import pos_join
 import pos_owner
@@ -196,6 +197,7 @@ class Rehearsal:
         self.evidence.mkdir(parents=True, exist_ok=True)
         self.log = (self.evidence / 'rehearsal.log').open('a')
         self.results = []
+        self.lifecycle = service_lifecycle.Watch(self)
         self.pods = ()
         self.manual_vr_publication = False
         self.reset_args = {}
@@ -328,15 +330,30 @@ class Rehearsal:
         self.say(f'== {name}')
         if name in POS_STAGE_NAMES and (state := self.election_state()):
             self.say(f'  election at the start of {name}: {state}')
+        watch = getattr(self, 'lifecycle', None)
+        token = service_lifecycle.active.set(watch)
         try:
+            if watch:
+                watch.check(f'before stage {name}')
             fn()
+            if watch:
+                watch.check(f'after stage {name}')
         except Exception as error:   # a failed stage is recorded as failed, then the run stops: later stages depend on it
+            if watch and not watch.failure_reported:
+                # A stage can fail on RPC before reaching its normal end.
+                # Preserve the lifecycle diagnosis as well as the original error.
+                try:
+                    watch.check(f'failure of stage {name}')
+                except Exception as lifecycle_error:
+                    self.say(f'  lifecycle at failure: {lifecycle_error}')
             if name in POS_STAGE_NAMES and (state := self.election_state()):
                 self.say(f'  election at the failure of {name}: {state}')
             self.rescan()   # a failure's text is printed after whatever the stage wrote
             self.say(f'FAIL {name}: {error}')
             self.results.append((name, 'FAIL', self.scrub(str(error))))   # result.json is uploaded with the evidence
             raise
+        finally:
+            service_lifecycle.active.reset(token)
         if name in POS_STAGE_NAMES and (state := self.election_state()):
             self.say(f'  election at the end of {name}: {state}')
         self.say(f'PASS {name}')
@@ -359,7 +376,7 @@ class Rehearsal:
         """This generation's Compose, through compose_guard (the project pinned, the environment cleared)."""
         if args and args[0] in ('up', 'start', 'restart'):
             self.check_compose_protocol()
-        return compose_guard.run(self.gen, *args, extra_files=handoff_ops.overrides(self.gen), check=check,
+        return service_lifecycle.compose_run(self.gen, *args, extra_files=handoff_ops.overrides(self.gen), check=check,
                                  timeout=timeout).stdout
 
     def services(self):
@@ -469,10 +486,10 @@ class Rehearsal:
         before = int(self.call('eth_getBalance', [to, 'latest']), 16)
         receipt = json.loads(self.send_via_gateway(to))
         self.expect(receipt['status'] == '0x1', 'the funded first transaction succeeded', json.dumps(receipt)[:600])
-        self.expect(int(self.call('eth_getBalance', [to, 'latest']), 16) == before + 1, 'the recipient balance grew by the transferred wei')
         for i in range(1, self.n + 1):
             r = self.wait(f'validator {i} has the receipt', lambda i=i: self.ureth(i, 'eth_getTransactionReceipt', [receipt['transactionHash']]), 120)
             self.expect(r['blockHash'] == receipt['blockHash'], f'validator {i} has it in the same block', r['blockHash'])
+            self.expect_receipt_balance(to, receipt, before + 1, 'the recipient balance grew by the transferred wei', validator=i)
         self.tx = receipt
 
     def funder_address(self):
@@ -582,14 +599,14 @@ class Rehearsal:
     # --- proof-of-stake profile (a generation made with generate.py --pos; TN-S #430, P8-TEST #437) -------------------------------
     REGISTRY = '0xff00000000000000000000000000000000000002'
 
-    def view(self, to, signature, *args):
+    def view(self, to, signature, *args, block='latest'):
         """A contract view through the public gateway: eth_call with cast-encoded data, decoded by cast. `signature` is cast's 'name(inputs)(outputs)'."""
-        return [int(line.split()[0]) for line in self.view_text(to, signature, *args).splitlines()]
+        return [int(line.split()[0]) for line in self.view_text(to, signature, *args, block=block).splitlines()]
 
-    def view_text(self, to, signature, *args):
+    def view_text(self, to, signature, *args, block='latest'):
         function = signature.split(')(')[0] + ')'
         data = self.cast_run('calldata', function, *args)
-        raw = self.call('eth_call', [{'to': to, 'data': data}, 'latest'])
+        raw = self.call('eth_call', [{'to': to, 'data': data}, block])
         return self.cast_run('abi-decode', signature, raw)
 
     def pos_smoke(self):
@@ -768,9 +785,40 @@ class Rehearsal:
         sent = self.call('eth_sendRawTransaction', [self.raw_tx(to, nonce, int(self.call('eth_gasPrice'), 16), wei)])
         receipt = self.wait(f'the funding of {to} is mined', lambda: self.call('eth_getTransactionReceipt', [sent]), 180)
         self.expect(receipt['status'] == '0x1', f'{wei} wei reach {to}', sent)
+        return receipt
 
-    def balance(self, address):
-        return int(self.call('eth_getBalance', [address, 'latest']), 16)
+    def balance(self, address, *, validator=None):
+        raw = self.call('eth_getBalance', [address, 'latest']) if validator is None else self.ureth(validator, 'eth_getBalance', [address, 'latest'])
+        return int(raw, 16)
+
+    def wait_receipt_block(self, receipt, validator=1):
+        """Wait for a named backend's canonical receipt block before reading its state."""
+        number, block_hash = receipt['blockNumber'], receipt['blockHash']
+        detail = f'backend=ureth{validator}:8545 block={number} hash={block_hash}'
+        block = self.wait(f'{detail} is available',
+                          lambda: self.ureth(validator, 'eth_getBlockByNumber', [number, False]), 120)
+        self.expect(block['hash'] == block_hash, 'the backend has the receipt block', f'{detail} actualHash={block["hash"]}')
+        return detail
+
+    def expect_receipt_balance(self, address, receipt, expected, what, *, validator=1, minimum=False):
+        """Wait for coverage, then check the value once at the receipt block."""
+        detail = f'{self.wait_receipt_block(receipt, validator)} address={address}'
+        raw = self.ureth(validator, 'eth_getBalance', [address, receipt['blockNumber']])
+        self.expect(raw is not None, 'the balance backend serves the receipt block state', f'{detail} balance={raw}')
+        balance = int(raw, 16)
+        self.expect(balance >= expected if minimum else balance == expected, what,
+                    f'{detail} balance={balance} expected{" >= " if minimum else "="}{expected}')
+        return balance
+
+    def relayer_receipt(self, output, *actions):
+        """The successful pos-relayer command prints the hash of every mined transaction."""
+        labels = '|'.join(map(re.escape, actions))
+        hashes = re.findall(rf'^(?:{labels}): (0x[0-9a-fA-F]{{64}})$', output, re.MULTILINE)
+        self.expect(bool(hashes), f'the relayer reported the {labels} transaction hash')
+        tx = hashes[-1]
+        receipt = self.wait(f'the relayer {labels} receipt', lambda: self.call('eth_getTransactionReceipt', [tx]), 120)
+        self.expect(receipt['status'] == '0x1', f'the relayer {labels} succeeded', tx)
+        return receipt
 
     def node_run(self, args, mounts=()):
         """`ubft` (the node image) in a one-shot container on the validators network, with the limits of the package's own services: read-only, no capabilities,
@@ -826,15 +874,16 @@ class Rehearsal:
         self.say(f'  reward pool balance {before}')
         status, out = self.relayer(keys / 'owner.key', 'reward', 'fund', '--value-wei', str(funding))
         self.expect(status == 0, 'reward fund with the owner key succeeds', out.strip()[-300:])
-        after = self.wait('the pool balance reflects the funding', lambda: (lambda b: b if b != before else None)(self.balance(pool)), 120)
-        self.expect(after == before + funding, 'the pool balance rose by exactly the funding', f'{before} + {funding} = {after}')
+        receipt = self.relayer_receipt(out, 'fund')
+        after = self.expect_receipt_balance(pool, receipt, before + funding, 'the pool balance rose by exactly the funding')
         status, out = self.relayer(keys / 'owner.key', 'reward', 'settle', '--max-steps', '4')
         self.expect(status == 0 and 'reward pool idle after' in out, 'reward settle runs to the end of what the chain has (nothing to close, with no root record) and says so', out.strip()[-300:])
-        self.expect(self.balance(pool) == after, 'settle moved nothing out of the pool')
+        self.expect(self.balance(pool, validator=1) == after, 'settle moved nothing out of the pool')
         recipient = '0x' + '77' * 20
         status, out = self.relayer(keys / 'payee.key', 'reward', 'claim', '--amount-wei', '1', '--to', recipient)
         self.say(f'  claim without credit: exit {status}')
-        self.expect(self.balance(recipient) == 0 and self.balance(pool) == after, 'a claim by a payee without credit moves nothing out of the pool', f'recipient {self.balance(recipient)}, pool {self.balance(pool)}')
+        recipient_balance, pool_balance = self.balance(recipient, validator=1), self.balance(pool, validator=1)
+        self.expect(recipient_balance == 0 and pool_balance == after, 'a claim by a payee without credit moves nothing out of the pool', f'ureth1 recipient {recipient_balance}, pool {pool_balance}')
 
     def result_state(self, election, result):
         """The stored ResultState of a result."""
@@ -1082,7 +1131,8 @@ class Rehearsal:
             for step, extra in (('submit-pops', ['--evm-pops', '/work/evm-pops-collected.json']), ('finalize', [])):
                 status, out = self.relayer(owner_key, step, '--result-id', result, *extra, mounts=[f'{work}:/work:ro'])
                 self.expect(status == 0, f'pos-relayer tx {step}', out.strip()[-500:])
-            raw = self.call('eth_call', [{'to': election, 'data': self.cast_run('calldata', 'publication(bytes32)', result)}, 'latest'])
+            receipt = self.relayer_receipt(out, 'finalizeCandidate')
+            raw = self.call('eth_call', [{'to': election, 'data': self.cast_run('calldata', 'publication(bytes32)', result)}, receipt['blockNumber']])
             self.expect(int(raw[2 + 64 * 10:2 + 64 * 11], 16) == 1, 'the result is published (the election holds the proofs)')
         # 4 the assignment again, with the stored proofs
         assignment, proposal, _ = self.build_assignment('published', work, result, ids, False, 'evm-pops-collected.json', root=root)
@@ -1298,7 +1348,7 @@ class Rehearsal:
         # ... and it is mined once the Abort has unfrozen the EVM
         receipt = self.wait('the transaction held by the freeze is mined after the Abort', lambda: self.call('eth_getTransactionReceipt', [sent]), 120)
         self.expect(receipt['status'] == '0x1', 'it is mined after the Abort', sent)
-        self.expect(int(self.call('eth_blockNumber'), 16) > before, 'the execution chain advanced after the Abort')
+        self.expect(int(receipt['blockNumber'], 16) > before, 'the execution chain advanced after the Abort', receipt['blockNumber'])
         # the next attempt needs new approvals: the possession proofs bind the attempt (popContext), so the assignment made for the Aborted attempt is refused by the
         # root ("invalid proof of possession", run 39962014299). Steps 0-4 again, now at the attempt the root plans (the chain's context names it), then the candidate.
         root = self.pos_proposal(abort_quorum=(transport, {i: weights[i] for i in confirmed}, threshold))
@@ -1509,12 +1559,12 @@ class Rehearsal:
                     raise ValueError(f'root{i}: expected an install entrypoint for epoch {self.target}')
         for i in restart:
             self.say(f'  installing epoch {self.target} in root {i}')
-            compose_guard.run(self.gen, 'stop', f'root{i}', extra_files=handoff_ops.overrides(self.gen), check=True)
+            service_lifecycle.compose_run(self.gen, 'stop', f'root{i}', extra_files=handoff_ops.overrides(self.gen), check=True)
             state = self.gen / f'validator{i}' / 'root'
             backup = self.gen / f'validator{i}' / f'root.pre-epoch-{self.target}'
             if not backup.exists():
                 subprocess.run(['cp', '-a', str(state), str(backup)], check=True)
-            run = compose_guard.run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
+            run = service_lifecycle.compose_run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
             self.expect(run.returncode == 0, f'root {i} recreated with the install flag', run.stderr.strip()[-400:])
             # only the listener: a root that has installed epoch 2 certifies nothing until the others are in it too (as in the lane's restart loop)
             self.wait(f'root {i} listens again', lambda i=i: self.root_listens(i, transport), 120)
@@ -1773,6 +1823,8 @@ class Rehearsal:
         restore_file = self.gen / handoff_ops.RESTORE_OVERRIDE
         try:
             restore_file.write_text(json.dumps({'services': {f'shard{i}': {'entrypoint': entry, **({'pids_limit': limit} if limit else {})}}}, indent=1) + '\n')
+            if probe and limit is not None:
+                self.lifecycle.allow_next_probe(f'shard{i}', automatic_restarts=True)
             self.compose('up', '-d', '--no-deps', '--force-recreate', f'shard{i}')
             if probe:   # #905 repeats and controls: observe the start-up only; the next call empties the state again
                 record = self.observe_restore(i, tag)
@@ -2212,7 +2264,10 @@ class Rehearsal:
         self.expect(marker['status'] == '0x1', 'a transaction before the backup', marker['transactionHash'])
         sender = self.funder_address()
         nonce_before = int(self.call('eth_getTransactionCount', [sender, 'latest']), 16)
-        out = subprocess.run([sys.executable, str(backup), 'backup', str(self.gen), str(archive)], check=True, text=True, capture_output=True).stdout
+        stopped = [name for name in self.services() if not name.startswith('authority')]
+        out = self.lifecycle.transition('stop', stopped, lambda: subprocess.run(
+            [sys.executable, str(backup), 'backup', str(self.gen), str(archive)],
+            check=True, text=True, capture_output=True)).stdout
         self.say('  ' + out.strip())
         self.expect(archive.is_file() and archive.with_suffix('.gz.sha256').is_file(), 'the archive and its sha256 sidecar exist outside the generation')
         running = set(self.compose('ps', '--services', '--status', 'running').split())
@@ -2223,7 +2278,8 @@ class Rehearsal:
         self.say('  ' + out.strip())
         self.expect((self.gen / 'claims').stat().st_ino != old_claims, 'the claims directory was restored in place')
         self.check_compose_protocol()
-        start_generation.start_generation(self.gen, skip_signer=True)
+        self.lifecycle.transition('up', [s for s in stopped if s != 'signer'],
+                                  lambda: start_generation.start_generation(self.gen, skip_signer=True))
         self.wait('the public gateway is healthy from the restored generation', lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 600)
         self.identity()
         for i in range(1, self.n + 1):
@@ -2253,7 +2309,7 @@ class Rehearsal:
         a = self.reset_args
         reset_flags, inventory = self.reset_inventory_args(a)
         root = os.environ.get('CHECKPOINT_GENERATIONS_ROOT')
-        out = subprocess.run([sys.executable, str(Path(__file__).with_name('reset.py')), '--old', str(old), '--lose-all-assets', *reset_flags,
+        out = self.lifecycle.reset(lambda: subprocess.run([sys.executable, str(Path(__file__).with_name('reset.py')), '--old', str(old), '--lose-all-assets', *reset_flags,
                               *(['--generations-root', root] if root else []),
                               '--', '--out', str(new), *inventory,
                               '--validators', str(self.n), '--chain-id', str(self.chain_id), '--ubft', a['ubft'], '--b1genesis', a['b1genesis'], '--keygen', a['keygen'],
@@ -2261,12 +2317,13 @@ class Rehearsal:
                               # the replacement keeps the selected signed-history profile (generate.py's default is on)
                               *self.reset_utb_args(),
                               # the new network keeps the old one's block interval (bft-core#1167): a generation from before it has none, the cadence it ran at
-                              '--block-interval-ms', str(round(self.block_interval_s() * 1000))], check=True, text=True, capture_output=True).stdout
+                              '--block-interval-ms', str(round(self.block_interval_s() * 1000))], check=True, text=True, capture_output=True), new).stdout
         self.say('  ' + out.strip().splitlines()[-1])
         self.expect(not old.exists(), 'the old generation directory is gone')
         retired = old.with_suffix('.retired-manifest.json')
         self.expect(retired.is_file() and json.loads(retired.read_text())['genesis_hash'].lower() == old_genesis, 'the old public manifest was kept beside it')
         self.adopt(new)
+        self.lifecycle.check('new generation after reset')
         self.expect(self.genesis != old_genesis, 'the block-zero hash changed', f'{old_genesis[:12]}.. -> {self.genesis[:12]}..')
         self.expect(self.manifest['faucet_address'] != old_faucet and self.funder_address() != old_funder, 'the faucet and funder accounts are new ones')
         self.up()
@@ -2411,6 +2468,7 @@ def main():
         for name, method in ordered:
             if name in wanted:
                 r.stage(name, getattr(r, method))
+        r.stage('service-lifecycle', r.lifecycle.finish)
     except Exception:
         code = 1
     finally:
