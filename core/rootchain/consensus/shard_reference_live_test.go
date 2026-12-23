@@ -14,8 +14,10 @@ import (
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -69,7 +71,7 @@ func (h *hiddenCertificates) drop(from, to peer.ID, msg any) bool {
 	return false
 }
 
-// certificateShard is the shard's one validator: it knows nothing but the certificates the roots hand out, and signs for the newest.
+// certificateShard is the shard's validators: they know nothing but the certificates the roots hand out, and sign for the newest.
 type certificateShard struct {
 	c    *rulesCluster
 	mu   sync.Mutex
@@ -125,10 +127,13 @@ func (s *certificateShard) run(ctx context.Context) {
 		binary.BigEndian.PutUint64(hash, last.Technical.Round)
 		ir := &types.InputRecord{Version: 1, PreviousHash: last.UC.InputRecord.Hash, Hash: hash, BlockHash: hash, SummaryValue: []byte{1},
 			RoundNumber: last.Technical.Round, Epoch: last.Technical.Epoch, Timestamp: last.UC.UnicitySeal.Timestamp}
-		req := testutils.CreateBlockCertificationRequest(s.c.t, ir, 8, s.c.shard)
+		var reqs []*certification.BlockCertificationRequest
+		for _, node := range s.c.shardNodes {
+			reqs = append(reqs, testutils.CreateBlockCertificationRequest(s.c.t, ir, 8, node))
+		}
 		for _, r := range s.c.roots {
 			_ = r.cm.RequestCertification(ctx, IRChangeRequest{Partition: 8, Reason: Quorum, RootEpoch: r.cm.InstalledRootEpoch(),
-				Requests: []*certification.BlockCertificationRequest{req}})
+				Requests: reqs})
 		}
 	}
 }
@@ -141,7 +146,7 @@ func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *test
 	h := &hiddenCertificates{hidden: map[uint64]peer.ID{}, votes: map[uint64]map[string]blockVote{}, seen: map[uint64]map[peer.ID]bool{},
 		expired: map[uint64]bool{}, loaded: map[uint64]bool{}}
 	c := newRulesClusterWith(t, q3format.Q3ConfigCheckpointConsent, nil, false, func(c *rulesCluster) {
-		c.shardT2, c.localTimeout = 900*time.Millisecond, time.Second
+		c.shardSeats, c.shardT2, c.localTimeout = 4, 900*time.Millisecond, time.Second
 	})
 	shard := &certificateShard{c: c, wake: make(chan struct{}, 1), sent: map[*rulesRoot]map[sealedRecord][]rctypes.ShardReference{}}
 	c.certificate = shard.certificate
@@ -209,6 +214,29 @@ func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *test
 		}
 	}
 	require.Greater(t, judged, 8)
+
+	// every record names the leader of its round by the fixed order, counted from the one start the shard has: the root epoch changes neither
+	confs, err := c.roots[0].orch.ShardConfigs(1)
+	require.NoError(t, err)
+	conf := confs[types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}]
+	ids, err := storage.IndependentEVMIdentities(conf)
+	require.NoError(t, err)
+	require.Len(t, ids, 4)
+	leaders := map[uint64]map[string]bool{1: {}, 2: {}}
+	for i, r := range c.roots {
+		for record := range shard.sent[r] {
+			var body struct {
+				_  struct{} `cbor:",toarray"`
+				IR *types.InputRecord
+				TR certification.TechnicalRecord
+			}
+			require.NoError(t, types.Cbor.Unmarshal([]byte(record.bytes), &body))
+			require.Equal(t, identityfix.OrderLeader(conf, ids, 1, body.TR.Round), body.TR.Leader, "root %d, shard round %d", i, body.TR.Round)
+			leaders[record.epoch][body.TR.Leader] = true
+		}
+	}
+	require.Len(t, leaders[1], 4, "premise: the leaders rotate in epoch 1")
+	require.Len(t, leaders[2], 4, "premise: and in epoch 2")
 
 	early, records, successor := 0, 0, 0
 	again := 0

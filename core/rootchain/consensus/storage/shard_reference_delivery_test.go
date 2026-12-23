@@ -246,7 +246,17 @@ func (c *testChain) replayOn(t testing.TB, db PersistentStore, processes func(i 
 	t.Helper()
 	store, err := New(crypto.SHA256, db, c.orch, c.log, GenesisPins{})
 	require.NoError(t, err)
+	c.feed(t, store, processes, issued, judged)
+}
+
+// feed gives a root the chain's blocks after the one it has committed.
+func (c *testChain) feed(t testing.TB, store *BlockStore, processes func(i int) bool, issued func([]*certification.CertificationResponse), judged func(i int, p *RequestParents)) {
+	t.Helper()
+	from := store.CommittedRound()
 	for i, b := range c.blocks {
+		if b.Round <= from {
+			continue
+		}
 		root, err := store.Add(b, chainVerifierT2{store, c.t2})
 		require.NoError(t, err)
 		require.EqualValues(t, c.qcs[i].VoteInfo.CurrentRootHash, root)

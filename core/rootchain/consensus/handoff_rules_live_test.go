@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -76,6 +77,9 @@ type rulesCluster struct {
 	importUnfinished bool
 	// beforeEndorse, when set, runs in handoff after the plan's Prepare is committed and before the roots endorse it
 	beforeEndorse func(abdrc.HandoffApprovalMsg)
+	// shardSeats is the number of the shard's validators (one unless set before the roots open), shardNodes are all of them
+	shardSeats int
+	shardNodes []*testutils.TestNode
 	// shardT2 and localTimeout, when set before the roots open, replace the shard's hour and the roots' four seconds
 	shardT2, localTimeout time.Duration
 	// certificate, when set before the roots run, gets every certificate a root hands out for its shards
@@ -183,11 +187,12 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	for id, s := range signers {
 		require.NoError(t, old.Sign(id, s))
 	}
-	shardSigners, shardNodes := testutils.CreateTestNodes(t, 1)
-	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis, shard: shardSigners[0], shardT2: time.Hour, localTimeout: 4 * time.Second}
+	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis, shardSeats: 1, shardT2: time.Hour, localTimeout: 4 * time.Second}
 	for _, f := range set {
 		f(c)
 	}
+	shardSigners, shardNodes := testutils.CreateTestNodes(t, c.shardSeats)
+	c.shard, c.shardNodes = shardSigners[0], shardSigners
 	c.tuple, err = q3format.ConfigOf(old, tuple)
 	require.NoError(t, err)
 	for _, n := range nodes {
@@ -201,8 +206,10 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 		t.Cleanup(func() { _ = r.orch.Close() })
 		c.roots = append(c.roots, r)
 		c.open(r)
-		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: c.shardT2, Validators: shardNodes, PartitionParams: shardParams}))
+		conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: c.shardT2, Validators: shardNodes, PartitionParams: maps.Clone(shardParams)}
+		require.NoError(t, storage.AssignIndependentEVMIDs(conf))
+		require.NoError(t, r.orch.InitGenesisShardConfigs(conf))
 	}
 	if c.fromGenesis {
 		// the chain's base is the genesis state plus the EVM shard's first certified block, a fixture because the harness runs no shard

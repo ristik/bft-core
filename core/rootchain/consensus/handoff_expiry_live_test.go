@@ -25,6 +25,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -165,6 +166,11 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	// a certified EVM block of a positive shard round, as a checkpoint descriptor (amended revision 4) requires
 	if ir.RoundNumber == 0 {
 		ir.RoundNumber, shard.TR.Round = shard.TR.Round, shard.TR.Round+1
+		confs, err := cm.orchestration.ShardConfigs(2)
+		require.NoError(t, err)
+		if ids, err := storage.IndependentEVMIdentities(confs[key]); err == nil && len(ids) > 1 {
+			shard.TR.Leader = identityfix.OrderLeader(confs[key], ids, shard.AssignmentStart, shard.TR.Round)
+		}
 		if ir.SummaryValue == nil {
 			ir.SummaryValue = []byte{}
 		}

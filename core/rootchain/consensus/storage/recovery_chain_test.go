@@ -42,10 +42,11 @@ type testChain struct {
 	issued       []*certification.CertificationResponse // the certificates the last processed QC made due
 }
 
-// chainNode is the single validator of a test shard.
+// chainNode is a validator of a test shard; more are the others of an EVM shard with several.
 type chainNode struct {
 	info   *types.NodeInfo
 	signer abcrypto.Signer
+	more   []*chainNode
 }
 
 type chainShard struct {
@@ -56,6 +57,8 @@ type chainShard struct {
 	epochStarts []uint64
 	// params are the partition parameters of every epoch's configuration (the proof configuration among them)
 	params map[string]string
+	// evm, if set, makes it an EVM shard with so many validators, whose leaders follow the fixed order
+	evm int
 }
 
 func newTestChain(t testing.TB, shards ...chainShard) *testChain {
@@ -98,12 +101,23 @@ func newTestChainOn(t testing.TB, dir string, db PersistentStore, shards ...chai
 			node = &chainNode{info: tn.NodeInfo(tt), signer: tn.Signer}
 		}
 		c.nodes[s.partition] = node
+		validators, typeID := []*types.NodeInfo{node.info}, types.PartitionTypeID(1)
+		if s.evm > 0 {
+			typeID = EVMPartitionTypeID
+			for len(validators) < s.evm {
+				tn := testutils.NewTestNode(t.(*testing.T))
+				node.more = append(node.more, &chainNode{info: tn.NodeInfo(t.(*testing.T)), signer: tn.Signer})
+				validators = append(validators, node.more[len(node.more)-1].info)
+			}
+		}
 		for epoch, start := range s.epochStarts {
-			require.NoError(t, orch.AddShardConfig(&types.PartitionDescriptionRecord{
-				Version: 1, NetworkID: 5, PartitionID: s.partition, PartitionTypeID: 1, ShardID: types.ShardID{},
+			conf := &types.PartitionDescriptionRecord{
+				Version: 1, NetworkID: 5, PartitionID: s.partition, PartitionTypeID: typeID, ShardID: types.ShardID{},
 				UnitIDLen: 256, TypeIDLen: 32, T2Timeout: 2500 * time.Millisecond,
-				Validators: []*types.NodeInfo{node.info}, Epoch: uint64(epoch), EpochStart: start, PartitionParams: maps.Clone(s.params),
-			}))
+				Validators: validators, Epoch: uint64(epoch), EpochStart: start, PartitionParams: maps.Clone(s.params),
+			}
+			require.NoError(t, AssignIndependentEVMIDs(conf))
+			require.NoError(t, orch.AddShardConfig(conf))
 		}
 	}
 	c.store, err = New(crypto.SHA256, db, orch, log, GenesisPins{})
@@ -181,9 +195,13 @@ func (c *testChain) propose(changed, timedOut []types.PartitionID) *rctypes.Quor
 			ir.Hash = append(ir.Hash, make([]byte, 32-len(ir.Hash))...)
 			ir.BlockHash = append(ir.BlockHash, make([]byte, 32-len(ir.BlockHash))...)
 		}
-		bcr := &certification.BlockCertificationRequest{PartitionID: p, ShardID: types.ShardID{}, NodeID: c.nodes[p].info.NodeID, InputRecord: ir, BlockSize: 5, StateSize: 7}
-		require.NoError(c.t, bcr.Sign(c.nodes[p].signer))
-		payload.Requests = append(payload.Requests, &rctypes.IRChangeReq{Partition: p, CertReason: rctypes.Quorum, Requests: []*certification.BlockCertificationRequest{bcr}})
+		var signed []*certification.BlockCertificationRequest
+		for _, node := range append([]*chainNode{c.nodes[p]}, c.nodes[p].more...) {
+			bcr := &certification.BlockCertificationRequest{PartitionID: p, ShardID: types.ShardID{}, NodeID: node.info.NodeID, InputRecord: ir, BlockSize: 5, StateSize: 7}
+			require.NoError(c.t, bcr.Sign(node.signer))
+			signed = append(signed, bcr)
+		}
+		payload.Requests = append(payload.Requests, &rctypes.IRChangeReq{Partition: p, CertReason: rctypes.Quorum, Requests: signed})
 	}
 	for _, p := range timedOut {
 		payload.Requests = append(payload.Requests, &rctypes.IRChangeReq{Partition: p, CertReason: rctypes.T2Timeout})

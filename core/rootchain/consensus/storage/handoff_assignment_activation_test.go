@@ -213,6 +213,8 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 		trHash, err := si.TR.Hash()
 		require.NoError(t, err)
 		require.Equal(t, h.successorT, trHash, rounds+": the installed TR is exactly the one H committed")
+		require.Equal(t, si.TR.Round, si.AssignmentStart, rounds+": the order starts with the assignment's first round")
+		require.Equal(t, identityfix.OrderLeader(h.activated, h.candidate.Identities, si.TR.Round, si.TR.Round), si.TR.Leader, rounds)
 		require.Contains(t, si.nodeIDs, nodeid.Named("ev-e"), rounds)
 		require.NotContains(t, si.nodeIDs, nodeid.Named("ev-d"), rounds+": a retired key is not in the shard's trust base")
 		require.ErrorIs(t, si.Verify(nodeid.Named("ev-d"), func(abcrypto.Verifier) error { return nil }), ErrNodeNotInTrustBase, rounds)
@@ -230,6 +232,22 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 	check(mustBlock(t, s, h.genesis.Start+3), "after restart")
 	for _, retired := range []string{nodeid.Named("ev-d")} {
 		require.NotContains(t, mustBlock(t, s, h.genesis.Start+3).ShardState.States[f.shard].nodeIDs, retired)
+	}
+	// The first round of the assignment ends with a timeout once its record is certified, no earlier, and the next seat of the order follows.
+	timeout := &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: f.shard.PartitionID, CertReason: rctypes.T2Timeout}}}
+	extend := func(round uint64) (*ExecutedBlock, error) {
+		block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: round, Payload: timeout, Qc: certOf(t, s, round-1)}
+		return mustBlock(t, s, round-1).Extend(block, chainVerifierT2{s, 1}, f.orch, crypto.SHA256, logger.New(t))
+	}
+	_, err = extend(h.genesis.Start + 1)
+	require.ErrorIs(t, err, ErrPendingChange)
+	for round := h.genesis.Start + 2; round <= h.genesis.Start+4; round++ {
+		block, err := extend(round)
+		require.NoError(t, err)
+		si := block.ShardState.States[f.shard]
+		require.Equal(t, si.AssignmentStart+1, si.TR.Round)
+		require.Equal(t, identityfix.OrderLeader(h.activated, h.candidate.Identities, si.AssignmentStart, si.TR.Round), si.TR.Leader)
+		require.NotEqual(t, first.ShardState.States[f.shard].TR.Leader, si.TR.Leader)
 	}
 }
 
