@@ -20,7 +20,9 @@ func TestAFinalLineageHasNoUncheckedAdvance(t *testing.T) {
 	_, err = New(enroll, trustStub{tb: f.tb}, WithUncheckedAdvance(), WithPinnedLineage(genesis, protocol))
 	require.ErrorIs(t, err, ErrLineageUnverified, "in either order")
 
-	a, err := New(enroll, trustStub{tb: f.tb}, WithLineage(genesis, true), WithUncheckedAdvance())
+	_, err = New(enroll, trustStub{tb: f.tb}, WithLineage(genesis, true), WithUncheckedAdvance())
+	require.ErrorIs(t, err, ErrLineageUnverified, "the default UTB lineage also requires both proofs")
+	a, err := New(enroll, trustStub{tb: f.tb}, WithLineage(genesis, false), WithUncheckedAdvance())
 	require.NoError(t, err, "another chain keeps the recovery policy")
 	a.Close()
 }
@@ -36,7 +38,7 @@ func TestAFinalLineageSignsOnlyInAnEpochItHasVerified(t *testing.T) {
 		signs   bool
 	}{
 		"final rule":             {WithPinnedLineage(genesis, protocol), false},
-		"committing-vote rule":   {WithLineage(genesis, true), true},
+		"default UTB lineage":    {WithLineage(genesis, true), false},
 		"without signed entries": {WithLineage(genesis, false), true},
 	} {
 		t.Run(name, func(t *testing.T) {
