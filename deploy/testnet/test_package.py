@@ -175,18 +175,6 @@ class ElectionParticipants(unittest.TestCase):
                 else:
                     self.assertNotIn('--registration-policy', entry)
 
-    def test_a_restore_points_every_authority_mount_at_the_surviving_tree(self):
-        import backup
-        live = Path('/srv/live')
-        for mount, want in (('./validator2/auth:/authority', '/srv/live/validator2/auth:/authority'),
-                            ('./validator2/auth/client:/authority/client', '/srv/live/validator2/auth/client:/authority/client'),
-                            ('./validator2/auth/pop:/authority/pop', '/srv/live/validator2/auth/pop:/authority/pop'),
-                            ('./validator2/auth/pop:/pop:ro', '/srv/live/validator2/auth/pop:/pop:ro'),
-                            ('./validator2/auth:/participant/authority:ro', '/srv/live/validator2/auth:/participant/authority:ro'),
-                            ('./validator2/evm:/state', './validator2/evm:/state'),
-                            ('./validator2/authx:/x', './validator2/authx:/x')):
-            self.assertEqual(backup.surviving_mount(live, mount), want)
-
     def test_the_shard_container_sees_only_the_authority_client_endpoint(self):
         # #1554 review: the operator socket and credential authorize registrations and standing consent; the shard node must not reach them
         images = {name: 'sha256:' + 'a' * 64 for name in ('node', 'rpc', 'guard', 'signer')}
@@ -2781,6 +2769,163 @@ class Topology(unittest.TestCase):
                     self.assertNotIn('--archive-replica',shard,'the node derives its archive replicas')
                     self.assertIn('--signing-authority-socket',shard)
                     self.assertIn('./validator%d/evm:/state'%i,cfg['services']['shard%d'%i]['volumes'])
+
+
+class InPlaceRestore(unittest.TestCase):
+    def setUp(self):
+        import backup
+        self.backup = backup
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.enterContext(patch.dict(os.environ, CHECKPOINT_GENERATIONS_ROOT=str(self.base)))
+        self.live = self.base / 'tn-original'
+        self.archive = self.base / 'backup.tar.gz'
+        self.auth = self.live / 'validator1/auth'
+        self.auth.mkdir(parents=True)
+        (self.auth / 'client').mkdir()
+        (self.auth / 'client/client.sock').touch()
+        self.db = self.live / 'validator1/root/state'
+        self.db.parent.mkdir()
+        self.db.write_text('snapshot')
+        (self.live / 'network').mkdir()
+        (self.live / 'compose.yaml').write_text(json.dumps({
+            'name': self.live.name, 'services': {'authority1': {}, 'root1': {}, 'shard1': {}, 'signer': {}},
+            'networks': {'edge': {'ipam': {'config': [{'subnet': '192.168.15.0/24'}]}}}}))
+        (self.live / 'manifest.json').write_text(json.dumps({
+            'generation': self.live.name, 'genesis_hash': '0x1', 'config_sha256': {}}))
+        self.rows = [{'Service': 'authority1', 'State': 'running'},
+                     {'Service': 'root1', 'State': 'exited', 'ID': 'a' * 64},
+                     {'Service': 'shard1', 'State': 'exited', 'ID': 'b' * 64}]
+        self.started = dict.fromkeys(('a' * 64, 'b' * 64, 'c' * 64), '2026-12-01T10:00:00.000000001Z')
+
+        def inspect(*args, **kwargs):
+            if args[2] == '{{.State.Status}} {{.State.StartedAt}}':
+                return Mock(stdout='exited ' + self.started[args[-1]])
+            return Mock(returncode=0, stdout=args[-1] + '\t' + json.dumps({docker_guard.COMPOSE_OWNER_LABEL: self.live.name}))
+
+        self.enterContext(patch.object(docker_guard, 'call', side_effect=inspect))
+        self.health = dict(enrollmentComplete=True, faulted=False, keyLost=False, lifetime='first')
+
+        def compose(gen, action, *args, **kwargs):
+            self.assertEqual(self.live, gen)
+            if action == 'stop':
+                self.assertEqual(set(args), {'root1', 'shard1', 'signer'})
+                return ''
+            if action == 'ps':
+                return json.dumps(self.rows)
+            self.assertEqual((action, *args[:2]), ('exec', '-T', 'authority1'))
+            return json.dumps(self.health)
+
+        self.docker = self.enterContext(patch.object(backup.compose_guard, 'output', side_effect=compose))
+        self.call('backup', self.live)
+        self.docker.reset_mock()
+        self.db.write_text('before restore')
+
+    def call(self, action, path):
+        args = ['backup.py', action, str(path), str(self.archive)]
+        if action == 'restore':
+            args.extend(['--live-generation', str(self.live)])
+        with patch.object(sys, 'argv', args), redirect_stdout(io.StringIO()):
+            self.backup.main()
+
+    def test_restore_keeps_the_project_network_and_live_socket(self):
+        socket = self.auth / 'client/client.sock'
+        paths = (self.auth, socket, self.live / 'network', self.live / 'compose.yaml')
+        inodes = [p.stat().st_ino for p in paths]
+        self.call('restore', self.live)
+        self.assertEqual('tn-original', self.backup.compose_guard.project_of(self.live, require_root=True))
+        self.assertEqual('snapshot', self.db.read_text())
+        self.assertEqual(inodes, [p.stat().st_ino for p in paths])
+        self.assertEqual({call.args[1] for call in self.docker.call_args_list}, {'ps', 'exec'})
+        self.assertEqual(list(self.base.glob('.restore-*')), [])
+
+    def test_refuse_a_copy_even_with_the_same_basename_before_docker_or_extraction(self):
+        for other in (self.base / 'tn-renamed', self.base / 'copy' / self.live.name):
+            with self.assertRaises(SystemExit), patch('sys.stderr', new=io.StringIO()):
+                self.call('restore', other)
+            self.assertFalse(other.exists())
+        self.docker.assert_not_called()
+
+    def test_refuse_active_signers_or_a_changed_authority(self):
+        for service, state in [('signer', 'running'), ('root1', 'paused'), ('root1', 'restarting'), ('authority1', 'running')]:
+            self.rows.append({'Service': service, 'State': state})
+            with self.assertRaisesRegex(ValueError, 'ALL other services stopped'):
+                self.backup.restore(self.live, self.archive)
+            self.rows.pop()
+        self.health['lifetime'] = 'another'
+        with self.assertRaisesRegex(ValueError, 'authority lifetime'):
+            self.backup.restore(self.live, self.archive)
+        self.assertEqual('before restore', self.db.read_text())
+
+    def test_authority_advance_during_extraction_prevents_install(self):
+        before, services = self.backup.status(self.live)
+        after = {'authority1': dict(self.health, session=2)}
+        with patch.object(self.backup, 'status', side_effect=[(before, services), (after, services)]), self.assertRaisesRegex(ValueError, 'advanced'):
+            self.backup.restore(self.live, self.archive)
+        self.assertEqual('before restore', self.db.read_text())
+        self.assertEqual(list(self.base.glob('.restore-*')), [])
+
+    def test_root_restarted_and_stopped_without_a_shard_signature(self):
+        # The same container is stopped again and the authority did not advance.
+        self.started['a' * 64] = '2026-12-01T10:00:00.000000002Z'
+        self.db.write_text('voted after backup')
+        with self.assertRaisesRegex(ValueError, 'root may have voted.*fresh reset'):
+            self.backup.restore(self.live, self.archive)
+        self.assertEqual('voted after backup', self.db.read_text())
+
+    def test_replaced_or_missing_stopped_service(self):
+        self.rows[-1]['ID'] = 'c' * 64
+        with self.assertRaisesRegex(ValueError, 'containers changed'):
+            self.backup.restore(self.live, self.archive)
+        self.rows.pop()
+        with self.assertRaisesRegex(ValueError, 'containers changed'):
+            self.backup.restore(self.live, self.archive)
+        self.assertEqual('before restore', self.db.read_text())
+
+    def test_archive_without_stopped_services_is_not_restorable(self):
+        import tarfile
+        with tarfile.open(self.archive, 'w:gz') as tar:
+            tar.add(self.live, arcname='generation', filter=lambda i: None if i.name.endswith('backup-services.json') else i)
+        self.archive.with_suffix('.gz.sha256').write_text(hashlib.sha256(self.archive.read_bytes()).hexdigest())
+        self.db.write_text('voted after old backup')
+        with self.assertRaisesRegex(ValueError, 'no stopped-service record.*fresh reset'):
+            self.backup.restore(self.live, self.archive)
+        self.assertEqual('voted after old backup', self.db.read_text())
+
+    def test_busy_or_interrupted_restore_has_a_recovery_message(self):
+        import fcntl
+        config = self.live / 'compose.yaml'
+        with config.open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaises(SystemExit), patch('sys.stderr', new=io.StringIO()) as err:
+                self.call('restore', self.live)
+            self.assertIn('generation lock', err.getvalue())
+        config.unlink()
+        with self.assertRaises(SystemExit), patch('sys.stderr', new=io.StringIO()) as err:
+            self.call('restore', self.live)
+        self.assertIn('.restore-*/previous', err.getvalue())
+        self.docker.assert_not_called()
+
+    def test_refuse_mismatched_network_or_project(self):
+        (self.live / 'manifest.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'live generation'):
+            self.backup.restore(self.live, self.archive)
+        (self.live / 'compose.yaml').write_text('{"name":"tn-other"}')
+        with self.assertRaises(self.backup.compose_guard.Refused):
+            self.backup.restore(self.live, self.archive)
+        self.assertEqual('before restore', self.db.read_text())
+
+    def test_failed_install_restores_original_files(self):
+        rename = Path.rename
+        def fail_once(src, dst):
+            if dst == self.db.parent and 'staged' in src.parts:
+                raise OSError('simulated installation failure')
+            return rename(src, dst)
+        with patch.object(Path, 'rename', fail_once), self.assertRaisesRegex(OSError, 'simulated'):
+            self.backup.restore(self.live, self.archive)
+        self.assertEqual('before restore', self.db.read_text())
+        self.assertEqual('tn-original', self.backup.compose_guard.project_of(self.live))
 
 
 class Restore(unittest.TestCase):

@@ -159,7 +159,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     'c810e615ba0ca62d3ba42b4656ac69c93471af6b',  # ureth#141 on #139: test-only measured pins and the contracts #126 fixtures, the execution sources are c05f8082f's
     '0ec4f30eca74258ac50e0ede7b6c902f997097c0',  # ureth #143 changes tx-gossip test teardown only
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda',  # ureth #133 checks RPC log history without changing the execution rules
-    '674d2143835ae182a70ed5e39b9ff78407bf4312',
+    '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc',
 })
 
 

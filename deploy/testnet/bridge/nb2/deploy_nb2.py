@@ -673,7 +673,7 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
     elif source not in (RELEASE_URETH, '06434a3e0cd20d912c768dd52e55710717892f81', 'c05f8082f2b0d31c9a1fe9226e3d5a647bad6b53',
                         '8758f1cb2a41424fdbb5b5e9f2d47148b04d9f89', 'c810e615ba0ca62d3ba42b4656ac69c93471af6b',
                         '0ec4f30eca74258ac50e0ede7b6c902f997097c0', '28fdd458dbaa4e65294fb161afacaa1f0a5edcda',
-                        '674d2143835ae182a70ed5e39b9ff78407bf4312'):
+                        '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc'):
         raise SystemExit('generation ureth is outside the reviewed NB2 native descriptors')
     profile = json.loads((gen / 'network/b1-profile.json').read_bytes())
     if type(profile.get('executionRevision')) is not int or profile['executionRevision'] != 2:
