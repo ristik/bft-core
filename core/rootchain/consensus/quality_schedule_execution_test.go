@@ -100,6 +100,7 @@ func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
 			require.NoError(t, err)
 			root, err := inputs.QualityRoot(genesis.BlockData.Epoch)
 			require.NoError(t, err)
+			omit := false
 			child := func(parent *storage.ExecutedBlock, round uint64, in trustLeaderInputs) *storage.ExecutedBlock {
 				t.Helper()
 				ring := parent.ShardState.Leader
@@ -118,7 +119,10 @@ func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
 				author, err := live.GetLeaderForRound(round)
 				require.NoError(t, err)
 				qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: parent.GetRound(), Epoch: parent.BlockData.Epoch, CurrentRootHash: parent.RootHash}, Signatures: map[string]hex.Bytes{}}
-				for _, member := range nodes {
+				for i, member := range nodes {
+					if i == 0 && omit {
+						continue
+					}
 					qc.Signatures[member.NodeID] = []byte{1}
 				}
 				data := &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: round, Epoch: parent.BlockData.Epoch, Timestamp: parent.BlockData.Timestamp + 1, Author: author.String(), Qc: qc, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}}
@@ -168,6 +172,36 @@ func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
 			replayed := child(tree.Root(), 4, cold)
 			require.Equal(t, got.RootHash, replayed.RootHash)
 			require.Equal(t, got.ShardState.Leader.Service, replayed.ShardState.Leader.Service)
+			if policy == trustbase.LeaderPolicyReputationV2 {
+				// Reach sustained omission on both branches. A gap charges
+				// only the final missed slot from P, even as the child evicts
+				// an old voter record. The next longer gap charges nobody.
+				omit = true
+				p, q := parent, tree.Root()
+				for r := uint64(3); r <= 48; r++ {
+					p, q = child(p, r, inputs), child(q, r, cold)
+					require.Equal(t, p.RootHash, q.RootHash)
+				}
+				for gap := uint64(1); gap <= 21; gap++ {
+					r := p.GetRound() + gap + 1
+					x := child(p, r, inputs)
+					require.Equal(t, x.RootHash, child(q, r, cold).RootHash, gap)
+					want := ""
+					if gap <= 20 {
+						want, err = inputs.QualityLeader(root, p.ShardState.Leader, r-1)
+						require.NoError(t, err)
+					}
+					scored, err := quality.DecodeState(x.ShardState.Leader.Service, quality.TestProfile, p.BlockData.Epoch, a)
+					require.NoError(t, err)
+					for i, row := range scored.Summary(orch.conf.Epoch, r).Rows {
+						misses := uint8(0)
+						if members[i].RootNodeID == want {
+							misses = 1
+						}
+						require.Equal(t, misses, row.RootTurns-row.RootSuccesses, gap)
+					}
+				}
+			}
 			// A far recovery slot is history-independent; the gap is too large
 			// to charge a missed turn, but its actual collector succeeds.
 			recovery := got.ShardState.Leader.Start + got.ShardState.Leader.Lag + 252

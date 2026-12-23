@@ -143,10 +143,9 @@ func TestLeaderRingStartsAtTheAnchorChild(t *testing.T) {
 	require.Equal(t, []rctypes.LeaderRecord{{Round: anchor.Slot}, {Round: anchor.Slot + 40}}, late.ShardState.Leader.Records)
 }
 
-// #886 B1 and B2 on real managers with durable stores: a quorum with no new commit, no proposal and no vote getting through. Once every
-// cutoff is above the committed head the leader is unknown, and each round ends at certificate speed rather than one local timeout later,
-// every advance on a real TC, with no state recovery and with the node's serving APIs usable throughout.
-func TestUnknownLeaderRoundsAdvanceAtCertificateSpeed(t *testing.T) {
+// A stalled commit cannot cancel the normal deadline. Keep serving and
+// forwarding requests while the committee advances on TCs alone.
+func TestStaleHistoryUsesNormalDeadline(t *testing.T) {
 	t.Parallel()
 	q4Slot(t)
 	const timeout = 2 * time.Second
@@ -182,14 +181,18 @@ func TestUnknownLeaderRoundsAdvanceAtCertificateSpeed(t *testing.T) {
 	lag := uint64(4*len(c.nodes) + 4)
 	require.Eventually(t, func() bool { return c.state("H").Round > head()+lag+1 }, 3*time.Minute, 20*time.Millisecond, "the covered rounds time out")
 	frozenHead := head()
-	const stretch = 60
+	const stretch = 3
 	from, began := c.state("H").Round, time.Now()
 	require.Eventually(t, func() bool { return c.state("H").Round >= from+stretch }, 2*stretch*timeout, 5*time.Millisecond, "the rounds advance")
 	elapsed := time.Since(began)
-	t.Logf("tau: %d unknown rounds in %s, %s a round (durable stores, %d roots on one machine)", stretch, elapsed, elapsed/stretch, len(c.nodes))
-	// without the immediate timeout each of these rounds costs T plus this same work: faster than T alone is what tells them apart, on any machine
-	require.Less(t, elapsed, stretch*timeout, "certificate speed, not a local timeout per round")
-
+	t.Logf("%d stalled rounds in %s, %s a round (durable stores, %d roots on one machine)", stretch, elapsed, elapsed/stretch, len(c.nodes))
+	// The first timer was already running when we sampled the round.
+	require.GreaterOrEqual(t, elapsed, (stretch-1)*timeout-timeout/4)
+	for _, n := range c.nodes {
+		id, err := n.r.manager.leaderSelector.GetLeaderForRound(from)
+		require.NoError(t, err)
+		require.NotEmpty(t, id)
+	}
 	require.EqualValues(t, frozenHead, head(), "no commit: every advance was a TC")
 	// the action fires once per round: a retransmission is the ordinary timer's, not one per loop event
 	sendsMu.Lock()
@@ -306,9 +309,8 @@ func TestRecoveryRunFirstProposalCarriesNoTimeouts(t *testing.T) {
 	}
 }
 
-// Design gate 4: a node that signed and recorded its timeout for a round whose leader is unknown, and died before sending it, says the same
-// thing byte for byte after the restart: the B1 path goes through the same durable signing as a local timeout, and the stalled round then advances.
-func TestRestartInAnUnknownLeaderRoundResendsTheRecordedTimeout(t *testing.T) {
+// Restart between durable recording and broadcast, beyond the last commit.
+func TestRestartWithStaleHistoryResendsTheRecordedTimeout(t *testing.T) {
 	t.Parallel()
 	q4Slot(t)
 	c := newPhaseLockLive(t, 2*time.Second)
@@ -350,9 +352,10 @@ func TestRestartInAnUnknownLeaderRoundResendsTheRecordedTimeout(t *testing.T) {
 	epoch, round, wantStatement, wantMessage := h.crash.epoch, h.crash.round, h.crash.statement, h.crash.msg
 	h.crash.mu.Unlock()
 	require.NotNil(t, wantMessage)
-	require.Greater(t, round, head()+lag, "the cut round's leader is unknown")
-	_, err := h.r.manager.leaderSelector.GetLeaderForRound(round)
-	require.ErrorIs(t, err, rctypes.ErrHistoryUnavailable)
+	require.Greater(t, round, head()+lag, "the commit is stale")
+	id, err := h.r.manager.leaderSelector.GetLeaderForRound(round)
+	require.NoError(t, err)
+	require.NotEmpty(t, id)
 
 	c.restart("H")
 	require.Eventually(t, func() bool { return c.state("a").Round > round }, 2*time.Minute, 20*time.Millisecond, "the round advances with the recorded timeout")

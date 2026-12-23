@@ -63,7 +63,7 @@ func (f *retentionFixture) request(t *testing.T) *drctypes.IRChangeReq {
 
 func (f *retentionFixture) nextRound() {
 	f.cm.pacemaker.startNewRound(f.ctx, f.cm.pacemaker.GetCurrentRound()+1)
-	f.cm.timeoutUnknownLeader(f.ctx)
+	f.cm.forwardOnRoundEntry(f.ctx)
 }
 
 // requireSends waits for exactly n sends: the mock network delivers from a goroutine, so a count read at once can lag, and it waits a little
@@ -496,18 +496,7 @@ func frozenRetentionFixture(t *testing.T) (*ConsensusManager, *drctypes.IRChange
 	_, err = cm.blockStore().ProcessQc(&drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 8, ParentRoundNumber: 7, Epoch: 2, CurrentRootHash: b8.RootHash},
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, Epoch: 2, Timestamp: 99, RootChainRoundNumber: 7, Hash: b7.RootHash}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}})
 	require.NoError(t, err)
-	view, enabled, err := cm.RequestView(q3fixture.PartitionID, types.ShardID{})
-	require.NoError(t, err)
-	require.True(t, enabled)
-	tr := view.ExpectedTR()
-	req := &drctypes.IRChangeReq{Partition: q3fixture.PartitionID, Shard: types.ShardID{}, CertReason: drctypes.Quorum}
-	for _, id := range view.Context().NodeIDs() {
-		bcr := &certification.BlockCertificationRequest{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}, NodeID: id, InputRecord: &types.InputRecord{
-			Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, PreviousHash: view.PreviousStateHash(), Hash: bytes.Repeat([]byte{0x81}, 32), BlockHash: bytes.Repeat([]byte{0x82}, 32),
-			SummaryValue: []byte{3}, Timestamp: view.Reference().Time}}
-		require.NoError(t, bcr.Sign(c.f.EVMSigners[id]))
-		req.Requests = append(req.Requests, bcr)
-	}
+	req := retentionProof(t, r)
 	cm.leaderSelector = constLeader{leader: cm.id, nodes: cm.Validators()}
 	key := types.PartitionShardID{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}.Key()}
 	entry := &retainedRequest{msg: &abdrc.IrChangeReqMsg{Author: cm.id.String(), IrChangeReq: req}}
@@ -576,4 +565,22 @@ func TestLegacyTrustBaseSwitchDropsRetainedRequests(t *testing.T) {
 	f.cm.updateTrustBase()
 	require.Equal(t, stored, f.cm.trustBase.Load().Epoch, "the switch happened")
 	require.Empty(t, f.cm.retained)
+}
+
+func retentionProof(t *testing.T, r *q3Replica) *drctypes.IRChangeReq {
+	t.Helper()
+	cm := r.manager
+	view, enabled, err := cm.RequestView(q3fixture.PartitionID, types.ShardID{})
+	require.NoError(t, err)
+	require.True(t, enabled)
+	tr := view.ExpectedTR()
+	req := &drctypes.IRChangeReq{Partition: q3fixture.PartitionID, Shard: types.ShardID{}, CertReason: drctypes.Quorum}
+	for _, id := range view.Context().NodeIDs() {
+		bcr := &certification.BlockCertificationRequest{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}, NodeID: id, InputRecord: &types.InputRecord{
+			Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, PreviousHash: view.PreviousStateHash(), Hash: bytes.Repeat([]byte{0x81}, 32), BlockHash: bytes.Repeat([]byte{0x82}, 32),
+			SummaryValue: []byte{3}, Timestamp: view.Reference().Time}}
+		require.NoError(t, bcr.Sign(r.f.EVMSigners[id]))
+		req.Requests = append(req.Requests, bcr)
+	}
+	return req
 }

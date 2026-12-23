@@ -31,8 +31,10 @@ func TestProposerPriorityRefreshesWhenHistoryAppearsInSameRound(t *testing.T) {
 	defer cancel()
 	defer pm.Stop()
 	pm.Reset(ctx, 123, nil, nil) // round 124 is beyond the bootstrap run; its cutoff is 100
-	cm := &ConsensusManager{pacemaker: pm, leaderSelector: selector}
-	_, err = selector.GetLeaderForRound(124)
+	// The frozen committing-vote policy still requires a committed cutoff.
+	frozen := leader.CommittingVoteReputation{EpochReputation: selector}
+	cm := &ConsensusManager{pacemaker: pm, leaderSelector: frozen}
+	_, err = frozen.GetLeaderForRound(124)
 	require.ErrorIs(t, err, rctypes.ErrHistoryUnavailable)
 	cm.refreshProposers()
 
@@ -44,9 +46,9 @@ func TestProposerPriorityRefreshesWhenHistoryAppearsInSameRound(t *testing.T) {
 	// A recovered chain with high QC 123 resets the pacemaker to the same round.
 	// The real selector now sees the newly available committed history.
 	pm.Reset(ctx, 123, nil, nil)
-	current, err := selector.GetLeaderForRound(124)
+	current, err := frozen.GetLeaderForRound(124)
 	require.NoError(t, err)
-	next, err := selector.GetLeaderForRound(125)
+	next, err := frozen.GetLeaderForRound(125)
 	require.NoError(t, err)
 	require.EqualValues(t, 124, pm.GetCurrentRound())
 	cm.refreshProposers() // the loop's refresh after recovery

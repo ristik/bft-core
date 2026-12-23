@@ -71,12 +71,11 @@ func TestRootOrderAgainstModel(t *testing.T) {
 	require.Equal(t, "bba0d9bef2ead2f600776836090ddc4fc0cbbaf585f67d534fcf38d13adb5f62", fmt.Sprintf("%x", h.Sum(nil)))
 }
 
-// Reputation.leader with one-based identities in canonical ID order. Each non-skipped
+// Check the full order with one-based identities in canonical ID order. Each non-skipped
 // carrier is committed after its lookup. Include two recovery runs, then jump to the
 // last two cycles' worth of rounds with a sample exactly at each cutoff.
 func TestRootOrderLeadersAndRestoreAgainstModel(t *testing.T) {
 	const start = uint64(103)
-	h := sha256.New()
 	for n := 4; n <= 16; n++ {
 		for _, epoch := range []uint64{1, math.MaxUint64 - 7} {
 			for _, weighted := range []bool{false, true} {
@@ -103,7 +102,13 @@ func TestRootOrderLeadersAndRestoreAgainstModel(t *testing.T) {
 					require.NoError(t, err, "n=%d r=%d", n, r)
 					i := slices.Index(e.members, got)
 					require.GreaterOrEqual(t, i, 0)
-					h.Write([]byte{byte(i + 1)})
+					want := e.orderedLeader(r)
+					if r >= start+e.lag {
+						if m, ok := e.recoveryMember(r); ok {
+							want = m
+						}
+					}
+					require.Equal(t, want, got, "no member is absent for the whole window")
 					if restore {
 						wire, err := types.Cbor.Marshal(head.State)
 						require.NoError(t, err)
@@ -151,5 +156,4 @@ func TestRootOrderLeadersAndRestoreAgainstModel(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, "6baa613244f0bfe281ae4eff8537d4a26697e47d2b70e09a6d52e8a5fa68d562", fmt.Sprintf("%x", h.Sum(nil)))
 }

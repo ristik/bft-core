@@ -212,7 +212,7 @@ func TestReputationLeaderJudgesASampleByTheStakeThreshold(t *testing.T) {
 		l, err := reputationLeader(storage.ProfileHandoff, anchor, trust, fakeSigning{cfg: votesig.Config{Scheme: votesig.SchemeDomainBound}},
 			func() leaderHeads { return fixedHead{round: round, ring: ring} })
 		require.NoError(t, err)
-		return l.GetLeaderForRound(round + 24)
+		return (leader.CommittingVoteReputation{EpochReputation: l.(*leader.EpochReputation)}).GetLeaderForRound(round + 24)
 	}
 	_, err := lookup(bitmap(true, 2)) // 3+2+2
 	require.ErrorIs(t, err, leader.ErrInvalidSample, "weight 7 of threshold 8")
@@ -297,17 +297,17 @@ func TestQualityScheduleUsesExistingBranchSelector(t *testing.T) {
 	for i, n := range nodes {
 		names[i] = n.NodeID
 	}
-	for r := uint64(11); r < 40; r++ {
+	for r := uint64(11); r < 60; r++ {
 		bitmap, err := rctypes.LeaderBitmap(names, names)
 		require.NoError(t, err)
-		ring, err = ring.Next(r, bitmap, 1)
+		ring, err = ring.Next(r, bitmap, r%5+1)
 		require.NoError(t, err)
 	}
 	inputs := trustLeaderInputs{quality: &qualityScheduleCache{}}
 	for _, policy := range []string{trustbase.LeaderPolicyReputationV1, trustbase.LeaderPolicyReputationV2} {
 		t.Run(policy, func(t *testing.T) {
 			root := storage.QualityRoot{Policy: policy, Members: nodes, Quorum: 6}
-			const headRound = 39
+			const headRound = 59
 			liveFor := func(branch *rctypes.LeaderState) Leader {
 				t.Helper()
 				live, err := newEpochLeader(&fakePolicies{policy: policy}, branch.Epoch, branch.Start, nodes, nil, func() (Leader, error) {
@@ -326,7 +326,7 @@ func TestQualityScheduleUsesExistingBranchSelector(t *testing.T) {
 			voters := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == full.String() })
 			cutoff := headRound + 1 - ring.Lag
 			for i, record := range sibling.Records {
-				if record.Round == cutoff {
+				if policy == trustbase.LeaderPolicyReputationV2 || record.Round == cutoff {
 					sibling.Records[i].Voters, err = rctypes.LeaderBitmap(names, voters)
 					require.NoError(t, err)
 				}
