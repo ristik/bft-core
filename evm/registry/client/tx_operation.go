@@ -24,7 +24,7 @@ type TxGeneration struct {
 
 func generationOperation(method string) bool {
 	switch method {
-	case "bond", "requestRetirement", "mature", "admitDelegation", "proposeBinding",
+	case "bond", "topUp", "requestRetirement", "mature", "admitDelegation", "proposeBinding",
 		MethodSubmitApplication, MethodWithdrawApplication, MethodRequestExit, MethodRejoin:
 		return true
 	default:

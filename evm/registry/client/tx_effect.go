@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
@@ -33,8 +34,28 @@ type journalEffect struct {
 	recordFloor func() error
 }
 
+func (s Sender) topUpTopics(call Call) []common.Hash {
+	return []common.Hash{CustodyABI.Events["ToppedUp"].ID,
+		common.BigToHash(new(big.Int).SetUint64(call.Args[0].Value.(uint64))),
+		common.BigToHash(new(big.Int).SetUint64(call.Args[1].Value.(uint64))), common.BytesToHash(s.From().Bytes())}
+}
+
 func (s Sender) receiptEffect(ctx context.Context, view *Client, tx Tx, call Call, r *Receipt) (journalEffect, error) {
 	switch call.Contract + "." + call.Method {
+	case "StakeCustody.topUp":
+		id, generation := call.Args[0].Value.(uint64), call.Args[1].Value.(uint64)
+		scope := TxGeneration{Contract: tx.To, ID: id, Number: generation}
+		if tx.Generation == nil || *tx.Generation != scope || tx.Value == nil || tx.Value.Sign() <= 0 {
+			return journalEffect{}, nil
+		}
+		topics := s.topUpTopics(call)
+		for _, log := range r.Logs {
+			if log.Address == tx.To && slices.Equal(log.Topics, topics) && len(log.Data) == 32 && new(big.Int).SetBytes(log.Data).Cmp(tx.Value) == 0 {
+				return journalEffect{present: true, detail: fmt.Sprintf("confirmed top-up of %s wei for identity %d generation %d", tx.Value, id, generation),
+					recordFloor: func() error { return s.RecordPositionFloor(scope, uint64(r.BlockNumber), true) }}, nil
+			}
+		}
+		return journalEffect{}, nil
 	case "StakeCustody.bond":
 		scope, err := s.bondEffect(ctx, view, tx, call, r)
 		if err != nil || scope == nil {
@@ -109,7 +130,7 @@ func custodyPositionAt(ctx context.Context, view *Client, custody common.Address
 
 func (s Sender) acknowledgeEffect(ctx context.Context, tx Tx, mined *minedTx) (func() error, error) {
 	call, err := DecodeCall(tx.Data)
-	if err != nil || call.Contract != "StakeCustody" || call.Method != "bond" {
+	if err != nil || call.Contract != "StakeCustody" || (call.Method != "bond" && call.Method != "topUp") {
 		return nil, nil
 	}
 	view := New(s.RPC, tx.To)
@@ -119,6 +140,9 @@ func (s Sender) acknowledgeEffect(ctx context.Context, tx Tx, mined *minedTx) (f
 		return nil, err
 	}
 	if !effect.present {
+		if call.Method == "topUp" {
+			return nil, fmt.Errorf("the custody receipt does not prove the intended ToppedUp event for this identity, generation, payer and amount")
+		}
 		return nil, fmt.Errorf("the canonical bond receipt and custody state do not prove the intended lot and generation")
 	}
 	return effect.recordFloor, nil
@@ -222,6 +246,9 @@ func (s Sender) effectAbsent(ctx context.Context, view *Client, block *canonical
 			return true, nil
 		}
 		return pos.LotCount == 0 && (tx.Generation == nil || pos.Generation == tx.Generation.Number), nil
+	case "StakeCustody.topUp":
+		logs, err := s.logsAt(ctx, block, tx.To, s.topUpTopics(call)...)
+		return len(logs) == 0, err
 	case "StakeCustody.claim":
 		logs, err := s.logsAt(ctx, block, tx.To, CustodyABI.Events["CreditClaimed"].ID,
 			common.BytesToHash(s.From().Bytes()), common.BytesToHash(call.Args[1].Value.(common.Address).Bytes()))

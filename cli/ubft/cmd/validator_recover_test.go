@@ -387,6 +387,14 @@ func TestGovernedValidatorStatusUsesDualClockOffer(t *testing.T) {
 		require.Equal(t, "90", report.Quality.IdentityOffer.EligibleProgress)
 		require.Equal(t, "180", report.Quality.IdentityOffer.EligibleTime)
 		require.True(t, report.Quality.IdentityOffer.DeferNext)
+		require.NotNil(t, report.Stake)
+		require.Equal(t, "0", report.Stake.Live)
+		require.True(t, report.Stake.ReservedKnown)
+		require.Nil(t, report.Stake.Reserved)
+		require.Contains(t, report.Stake.Reason, "service wait")
+		var text bytes.Buffer
+		report.text(&text)
+		require.Contains(t, text.String(), "live 0, reserved none")
 		require.EqualValues(t, 2, report.Quality.IdentityOffer.Removals)
 		require.Zero(t, report.ParkedUntil)
 	}

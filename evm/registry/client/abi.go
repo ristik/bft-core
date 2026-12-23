@@ -202,6 +202,10 @@ func revertReason(poa bool, name string, vals []any) string {
 		return "the approved call reverted (the multisig hides its reason; the preview simulates the call as the governor)"
 	case name == "NotOwner":
 		return "the sender is not the identity's owner"
+	case name == "StalePrincipal":
+		return "the remaining principal changed. Check validator status before deciding on a new payment"
+	case name == "TopUpTooSmall":
+		return "the amount is below the current minimum top-up"
 	case poa && name == "BadState":
 		return fmt.Sprintf("the action is not allowed in PoA state %s", PoaState(code))
 	case name == "Locked":

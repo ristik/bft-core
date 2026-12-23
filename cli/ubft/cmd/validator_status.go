@@ -68,6 +68,7 @@ type validatorStatusReport struct {
 	Committee    []uint64                  `json:"committee"`
 	Limits       string                    `json:"limits"`
 	Quality      *vrclient.QualityOverview `json:"quality,omitempty"`
+	Stake        *validatorStake           `json:"stake,omitempty"`
 	Fees         validatorFeeState         `json:"fees"`
 	Progress     uint64                    `json:"progress"`
 	UcTime       uint64                    `json:"ucTime"`
@@ -407,6 +408,9 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 	if err != nil {
 		return nil, err
 	}
+	if id != 0 && ch.isPoS() && r.Quality != nil {
+		r.Stake = identityStake(r.Quality, id)
+	}
 	switch {
 	case pair != ([32]byte{}):
 		r.PendingBoundary = true
@@ -415,6 +419,15 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		o, err := vr.Output(ctx, open)
 		if err != nil {
 			return nil, err
+		}
+		if r.Stake != nil {
+			rid := common.Hash(open)
+			r.Stake.ResultID = &rid
+			r.Stake.Reserved, err = vr.ReservedStake(ctx, ch.module, open, o, id)
+			if err != nil {
+				r.Stake.ReservedKnown = false
+				r.Unknown = append(r.Unknown, "reserved stake: "+err.Error())
+			}
 		}
 		in := ""
 		for _, m := range o.Members {
@@ -441,6 +454,9 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		r.NextBoundary = s
 	}
 
+	if r.Stake != nil {
+		r.Stake.Reason = r.Stake.reason(r.Quality, r.PendingBoundary)
+	}
 	r.readActivations(ctx, vr)
 
 	if f.StopCheck {
@@ -664,7 +680,10 @@ func (r *validatorStatusReport) text(w io.Writer) {
 		r.RecordCursor, r.RecordCount)
 	if q := r.Quality; q != nil {
 		fmt.Fprintf(w, "quality profile %d, policy %d (%s), caught up %v, acknowledged %v\n", q.Profile, q.PolicyID, q.PolicyDigest, q.CaughtUp, q.Acknowledged)
-		fmt.Fprintf(w, "  acknowledged committee %s, root epoch %d, shard epoch %d\n", q.AssignmentDigest, q.RootEpoch, q.ShardEpoch)
+		fmt.Fprintf(w, "  acknowledged committee %s, root epoch %d, shard epoch %d, assignment %s\n", q.AssignmentDigest, q.RootEpoch, q.ShardEpoch, q.AssignmentID)
+		if s := r.Stake; s != nil {
+			fmt.Fprintf(w, "  stake (base units)  live %s, reserved %s, installed %s\n  stake status  %s\n", s.Live, stakeText(s.Reserved, s.ReservedKnown), stakeText(s.Installed, true), s.Reason)
+		}
 		for _, seat := range q.Seats {
 			fmt.Fprintf(w, "  seat %d generation %d: votes %d, raw %d, principal %s\n", seat.ID, seat.Generation, seat.Weight, seat.RawWeight, seat.Principal)
 		}
