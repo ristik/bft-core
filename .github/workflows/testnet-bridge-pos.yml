@@ -147,7 +147,7 @@ jobs:
           python3 deploy/testnet/bridge/ci_generation.py sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-bridge-pos --validators 4 --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --block-interval-ms 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/bridge-captcha \
-            --vr-pos --bridge-receipt-rule --pos-contracts pinned-contracts --utb \
+            --vr-pos --utb --bridge-receipt-rule --pos-contracts pinned-contracts \
             --governed-genesis --quality-profile 1 --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json \
             --pos-cadence-seconds "$CADENCE_SECONDS" --pos-cadence-rounds "$CADENCE_ROUNDS"
       - name: 1. Package up, the 5a smoke (epoch 1)

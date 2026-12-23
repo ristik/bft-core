@@ -862,9 +862,13 @@ class UtbProfile(unittest.TestCase):
     def test_the_signed_history_is_on_by_default_and_no_utb_is_the_escape_hatch(self):
         source=(Path(generate.__file__)).read_text()
         self.assertRegex(source,r"add_argument\('--utb',action=argparse\.BooleanOptionalAction,default=True",'--utb defaults on; argparse adds --no-utb')
-        for wf, flag in (('testnet-rehearsal.yml','--no-utb'),('testnet-bridge.yml','--utb')):
+        for wf, flag in (('testnet-rehearsal.yml','--no-utb'),('testnet-bridge.yml','--utb'),('testnet-bridge-pos.yml','--utb')):
             text=(Path(generate.__file__).resolve().parents[2]/'.github/workflows'/wf).read_text()
-            for call in re.findall(r"deploy/testnet/generate\.py.*?(?=\n\s*- name:|\n\s*\n|\Z)",text,re.S):
+            calls = re.findall(r"deploy/testnet/generate\.py[ \t]+.*?(?=\n\s*- name:|\n\s*\n|\Z)",text,re.S)
+            self.assertTrue(calls, wf)
+            for call in calls:
+                if wf.startswith('testnet-bridge'):
+                    self.assertIn('--governed-genesis --quality-profile 1', call)
                 if '--governed-genesis' in call:
                     self.assertIn('--vr-pos --utb', call)
                     self.assertNotIn('--no-utb', call)
