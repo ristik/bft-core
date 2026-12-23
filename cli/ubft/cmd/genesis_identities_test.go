@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"crypto"
 	"encoding/binary"
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,6 +20,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
@@ -407,12 +412,32 @@ func TestIndependentEVMGenesisFromShardCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, epochtrust.CouplingRequired(conf))
 	require.NotEmpty(t, conf.PartitionParams[storage.EVMStakingIDsParam])
-	d.conf = conf
-	o := d.orchestration(t)
+	// The quickstart registers the independent shard over HTTP. Exercise
+	// both admission and the real first extension with no handoff profile.
+	o, err := partitions.NewOrchestration(genesisNetwork, filepath.Join(dir, "orchestration.db"), logger.New(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = o.Close() })
+	put := func() int {
+		data, err := json.Marshal(conf)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		configurationsHandler(false, o.AddShardConfig)(rec, httptest.NewRequest(http.MethodPut, "/api/v1/configurations", bytes.NewReader(data)))
+		return rec.Code
+	}
+	encoded := conf.PartitionParams[storage.EVMStakingIDsParam]
+	delete(conf.PartitionParams, storage.EVMStakingIDsParam)
+	require.Equal(t, http.StatusBadRequest, put())
+	conf.PartitionParams[storage.EVMStakingIDsParam] = encoded
+	require.Equal(t, http.StatusOK, put())
 	require.NoError(t, seedGenesisIdentities(o, d.tb, nil, ""))
 	_, _, err = o.AcknowledgedIdentities(conf.PartitionID, conf.ShardID, 0)
 	require.ErrorIs(t, err, partitions.ErrNoBaseline, "independent seats must not create a handoff baseline")
-	state, err := storage.NewShardInfo(conf, crypto.SHA256)
+	genesis, err := storage.NewGenesisBlock(genesisNetwork, crypto.SHA256, storage.GenesisPins{})
 	require.NoError(t, err)
+	child, err := genesis.Extend(&rctypes.BlockData{Version: rctypes.VersionLegacy, Round: 2, Epoch: 1, Timestamp: genesis.BlockData.Timestamp + 1, Payload: &rctypes.Payload{}}, nil, o, crypto.SHA256, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	state := child.ShardState.States[types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}]
+	require.NotNil(t, state)
+	require.EqualValues(t, 1, state.AssignmentStart)
 	require.NotEmpty(t, state.TR.Leader)
 }
