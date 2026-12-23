@@ -528,6 +528,11 @@ func NewShardInfo(shardConf *types.PartitionDescriptionRecord, hashAlg crypto.Ha
 	var ids []assignment.Identity
 	if len(identities) == 1 {
 		ids = identities[0]
+	} else if _, embedded := shardConf.PartitionParams[EVMStakingIDsParam]; embedded {
+		ids, err = evmOrderIdentities(shardConf, nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err = si.bindEVMOrder(shardConf, ids, true); err != nil {
 		return nil, err

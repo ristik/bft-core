@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"bytes"
+	"crypto"
+	"encoding/binary"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -309,7 +311,23 @@ func TestTheGenesisIdentitiesAndAuthorizationCommandsWriteTheFilesTheRootConsume
 	want, err := poaGenesisIdentities(d.tb, d.conf, d.bindings)
 	require.NoError(t, err)
 	require.Equal(t, want, ids)
-	require.NoError(t, seedGenesisIdentities(d.orchestration(t), d.tb, []*types.PartitionDescriptionRecord{d.conf}, idsFile), "the generated file is the one the root accepts")
+	o := d.orchestration(t)
+	require.NoError(t, seedGenesisIdentities(o, d.tb, []*types.PartitionDescriptionRecord{d.conf}, idsFile))
+	require.NoError(t, seedGenesisIdentities(o, d.tb, nil, ""), "restart with persisted identities")
+	records, _, err := o.AcknowledgedIdentities(d.conf.PartitionID, d.conf.ShardID, 0)
+	require.NoError(t, err)
+	var last uint64
+	for _, id := range records {
+		require.Len(t, id.StakingID, 32)
+		require.Equal(t, make([]byte, 24), id.StakingID[:24])
+		n := binary.BigEndian.Uint64(id.StakingID[24:])
+		require.Greater(t, n, last)
+		last = n
+	}
+	state, err := storage.NewShardInfo(d.conf, crypto.SHA256, records)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, state.TR.Round)
+	require.NotEmpty(t, state.TR.Leader)
 
 	ctxFile, authFile := filepath.Join(dir, "context.json"), filepath.Join(dir, "authorization.json")
 	require.NoError(t, writeJSONFile(ctxFile, consensus.EVMAssignmentContext{Network: uint64(genesisNetwork), Predecessor: bytes.Repeat([]byte{0xb0}, 32), Installed: d.conf, Acknowledged: d.conf}))
@@ -352,4 +370,49 @@ func TestRootNodeRunRecordsTheGenesisIdentitiesAfterTheShardConfigurations(t *te
 		require.Contains(t, first, name)
 	}
 	require.Less(t, first["loadShardConfs"], first["seedGenesisIdentities"])
+}
+
+func TestEVMGenesisRejectsMissingOrMalformedIDsAtStartup(t *testing.T) {
+	d := newGenesisDeployment(t)
+	o := d.orchestration(t)
+	require.ErrorContains(t, seedGenesisIdentities(o, d.tb, nil, ""), "--genesis-identities")
+	ids, err := poaGenesisIdentities(d.tb, d.conf, d.bindings)
+	require.NoError(t, err)
+	ids[0].StakingID[0] = 1
+	err = seedGenesisIdentities(o, d.tb, []*types.PartitionDescriptionRecord{d.conf}, d.file(t, ids))
+	require.ErrorContains(t, err, "staking ID")
+	_, _, err = o.AcknowledgedIdentities(d.conf.PartitionID, d.conf.ShardID, 0)
+	require.ErrorIs(t, err, partitions.ErrNoBaseline)
+	delete(d.conf.PartitionParams, epochtrust.CouplingParam)
+	for _, encoded := range []string{"", "1:2:3", "1:2:3:3", "1:2:3:0", "1:2:3:-1", "1:2:3:04", "1:2:3:18446744073709551616"} {
+		d.conf.PartitionParams[storage.EVMStakingIDsParam] = encoded
+		err := loadShardConfs(o, false, []*types.PartitionDescriptionRecord{d.conf})
+		require.ErrorContains(t, err, storage.EVMStakingIDsParam, encoded)
+		require.NotContains(t, err.Error(), "\n")
+	}
+}
+
+func TestIndependentEVMGenesisFromShardCommand(t *testing.T) {
+	d := newGenesisDeployment(t)
+	dir := t.TempDir()
+	args := []string{"shard-conf", "generate", "--home", dir, "--network-id", "5", "--partition-id", "9", "--partition-type-id", "8", "--epoch-start", "1", "--t2-timeout", "5000"}
+	for _, v := range d.conf.Validators {
+		file := filepath.Join(dir, v.NodeID+".json")
+		require.NoError(t, writeJSONFile(file, v))
+		args = append(args, "--node-info", file)
+	}
+	_, err := runCLI(t, args...)
+	require.NoError(t, err)
+	conf, err := readShardConf(filepath.Join(dir, "shard-conf-9_0.json"))
+	require.NoError(t, err)
+	require.False(t, epochtrust.CouplingRequired(conf))
+	require.NotEmpty(t, conf.PartitionParams[storage.EVMStakingIDsParam])
+	d.conf = conf
+	o := d.orchestration(t)
+	require.NoError(t, seedGenesisIdentities(o, d.tb, nil, ""))
+	_, _, err = o.AcknowledgedIdentities(conf.PartitionID, conf.ShardID, 0)
+	require.ErrorIs(t, err, partitions.ErrNoBaseline, "independent seats must not create a handoff baseline")
+	state, err := storage.NewShardInfo(conf, crypto.SHA256)
+	require.NoError(t, err)
+	require.NotEmpty(t, state.TR.Leader)
 }

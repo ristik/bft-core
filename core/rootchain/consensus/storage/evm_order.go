@@ -20,12 +20,45 @@ func evmOrderIdentities(conf *types.PartitionDescriptionRecord, history any) ([]
 	if !usesEVMOrder(conf) || len(conf.Validators) == 1 {
 		return nil, nil
 	}
+	if _, embedded := conf.PartitionParams[EVMStakingIDsParam]; embedded && !epochtrust.CouplingRequired(conf) {
+		return IndependentEVMIdentities(conf)
+	}
 	source, ok := history.(identityHistory)
 	if !ok {
 		return nil, ErrAssignmentHistory
 	}
 	ids, _, err := source.AcknowledgedIdentities(conf.PartitionID, conf.ShardID, conf.Epoch)
 	return ids, err
+}
+
+func newEVMOrder(conf *types.PartitionDescriptionRecord, ids []assignment.Identity) (*evmorder.Order, error) {
+	var upper [24]byte
+	if len(conf.Validators) == 1 && len(ids) == 0 {
+		// With one seat there is exactly one possible ordering.
+		if conf.Validators[0] == nil {
+			return nil, ErrAssignmentHistory
+		}
+		return evmorder.Singleton(conf.Validators[0].NodeID)
+	}
+	if len(ids) != len(conf.Validators) {
+		return nil, ErrAssignmentHistory
+	}
+	validators := make(map[string]*types.NodeInfo, len(conf.Validators))
+	for _, v := range conf.Validators {
+		if v == nil {
+			return nil, ErrAssignmentHistory
+		}
+		validators[v.NodeID] = v
+	}
+	seats := make([]evmorder.Seat, len(ids))
+	for i, id := range ids {
+		v := validators[id.EVMNodeID]
+		if len(id.StakingID) != 32 || !bytes.Equal(id.StakingID[:24], upper[:]) || v == nil || v.Stake != id.Weight || !bytes.Equal(v.SigKey, id.EVMKey) {
+			return nil, ErrAssignmentHistory
+		}
+		seats[i] = evmorder.Seat{ID: binary.BigEndian.Uint64(id.StakingID[24:]), NodeID: id.EVMNodeID}
+	}
+	return evmorder.New(conf.PartitionID, conf.ShardID, conf.Epoch, seats)
 }
 
 // bindEVMOrder derives the immutable order from authenticated identity history.
@@ -42,38 +75,11 @@ func (si *ShardInfo) bindEVMOrder(conf *types.PartitionDescriptionRecord, ids []
 	} else if si.AssignmentStart == 0 {
 		return evmorder.ErrOrder
 	}
-	var err error
-	var upper [24]byte
-	if len(conf.Validators) == 1 && len(ids) == 0 {
-		// With one seat there is exactly one possible ordering.
-		if conf.Validators[0] == nil {
-			return ErrAssignmentHistory
-		}
-		si.evmOrder, err = evmorder.Singleton(conf.Validators[0].NodeID)
-	} else {
-		if len(ids) != len(conf.Validators) {
-			return ErrAssignmentHistory
-		}
-		validators := make(map[string]*types.NodeInfo, len(conf.Validators))
-		for _, v := range conf.Validators {
-			if v == nil {
-				return ErrAssignmentHistory
-			}
-			validators[v.NodeID] = v
-		}
-		seats := make([]evmorder.Seat, len(ids))
-		for i, id := range ids {
-			v := validators[id.EVMNodeID]
-			if len(id.StakingID) != 32 || !bytes.Equal(id.StakingID[:24], upper[:]) || v == nil || v.Stake != id.Weight || !bytes.Equal(v.SigKey, id.EVMKey) {
-				return ErrAssignmentHistory
-			}
-			seats[i] = evmorder.Seat{ID: binary.BigEndian.Uint64(id.StakingID[24:]), NodeID: id.EVMNodeID}
-		}
-		si.evmOrder, err = evmorder.New(conf.PartitionID, conf.ShardID, conf.Epoch, seats)
-	}
+	order, err := newEVMOrder(conf, ids)
 	if err != nil {
 		return err
 	}
+	si.evmOrder = order
 	leader, err := si.selectLeader(si.TR.Round)
 	if err != nil {
 		return err

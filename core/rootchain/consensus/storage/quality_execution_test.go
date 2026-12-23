@@ -651,3 +651,41 @@ func TestEVMOrderLiveReplayAndCheckpoint(t *testing.T) {
 	}
 	require.True(t, tampered, "the fixture exercises a different start with the same current leader")
 }
+
+func TestReplayRejectsChangedEVMOrderStart(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	parent := f.child(t, f.genesis(t), 2, false)
+	child := f.child(t, parent, 3, false)
+	require.NoError(t, replayQualityChild(parent, child, f.orch, f))
+	next := *child.ShardState.States[f.key]
+	next.AssignmentStart++
+	child.ShardState.States[f.key] = &next
+	require.ErrorIs(t, replayQualityChild(parent, child, f.orch, f), evmorder.ErrOrder)
+}
+
+func TestRestoreRejectsWrongEVMSlotLeader(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	shard := f.child(t, f.genesis(t), 2, false).ShardState.States[f.key]
+	require.NoError(t, shard.restoreEVMOrder(f.conf, f.orch))
+	leader, err := shard.selectLeader(shard.TR.Round + 1)
+	require.NoError(t, err)
+	require.NotEqual(t, shard.TR.Leader, leader)
+	shard.TR.Leader = leader
+	require.ErrorIs(t, shard.restoreEVMOrder(f.conf, f.orch), evmorder.ErrOrder)
+}
+
+func TestScoringRejectsWrongEVMSlotLeader(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	parent := f.child(t, f.genesis(t), 2, false)
+	child := f.child(t, parent, 3, false)
+	configs, err := f.orch.ShardConfigs(3)
+	require.NoError(t, err)
+	step, err := startQuality(parent, child.BlockData, &child.ShardState, configs, f.orch, false, false, f)
+	require.NoError(t, err)
+	shard := *parent.ShardState.States[f.key]
+	leader, err := shard.selectLeader(shard.TR.Round + 1)
+	require.NoError(t, err)
+	require.NotEqual(t, shard.TR.Leader, leader)
+	shard.TR.Leader = leader
+	require.ErrorIs(t, step.resolve(&shard, rctypes.T2Timeout, 3), quality.ErrMismatch)
+}

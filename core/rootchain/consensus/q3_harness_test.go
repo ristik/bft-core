@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
-	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -138,19 +137,13 @@ func (r *q3Replica) open(withQ3 bool) error {
 	require.NoError(t, orchestration.AddShardConfig(r.f.ShardConf))
 	for _, conf := range r.f.ExtraConfs {
 		require.NoError(t, orchestration.AddShardConfig(conf))
-		if ids := identityfix.Seats(conf); len(ids) != 0 {
-			require.NoError(t, orchestration.SetGenesisIdentities(conf.PartitionID, conf.ShardID, ids))
-		}
 	}
 	// the shard's authenticated genesis baseline: the committee the first handoff's recovery authorization names
 	baseline := r.f.Incumbent
 	if r.incumbent != nil {
 		baseline = r.incumbent
 	}
-	if len(baseline) == 0 {
-		baseline = identityfix.Seats(r.f.ShardConf)
-	}
-	if len(baseline) > 0 {
+	if len(baseline) > 0 { // only a coupled fixture has a baseline; a root-only handoff keeps none
 		require.NoError(t, orchestration.SetGenesisIdentities(r.f.ShardConf.PartitionID, r.f.ShardConf.ShardID, baseline))
 	}
 	trust, err := tbstore.NewTrustBaseStore(r.trustDB, obs.Logger())

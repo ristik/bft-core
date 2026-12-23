@@ -548,6 +548,9 @@ func New(t *testing.T, o Options) *Fixture {
 			v.Stake = governedGenesisWeight
 		}
 	}
+	if !o.Assignment && o.After == nil && o.Installed == nil {
+		require.NoError(t, storage.AssignIndependentEVMIDs(shardConf))
+	}
 	f.GenesisEVM = genesisEVM
 	if o.After != nil {
 		shardConf = o.After.ShardConf // the same shard: the node's orchestration holds one configuration of it
@@ -576,7 +579,9 @@ func New(t *testing.T, o Options) *Fixture {
 			typeID = 8
 		}
 		conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: Network, PartitionID: e.Partition, ShardID: e.Shard,
-			PartitionTypeID: typeID, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: t2, Validators: infos, Epoch: 0, EpochStart: 1, PartitionParams: e.Params}
+			PartitionTypeID: typeID, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: t2, Validators: infos, Epoch: 0, EpochStart: 1}
+		conf.PartitionParams = maps.Clone(e.Params)
+		require.NoError(t, storage.AssignIndependentEVMIDs(conf))
 		f.ExtraConfs = append(f.ExtraConfs, conf)
 	}
 	if o.Assignment {
@@ -595,7 +600,8 @@ func New(t *testing.T, o Options) *Fixture {
 		orderIDs = prior.Incumbent
 	}
 	if len(orderIDs) == 0 {
-		orderIDs = identityfix.Seats(f.ShardConf)
+		orderIDs, err = storage.IndependentEVMIdentities(f.ShardConf)
+		require.NoError(t, err)
 	}
 	var state *storage.ShardInfo
 	if o.ShardState != nil {
@@ -699,13 +705,15 @@ func New(t *testing.T, o Options) *Fixture {
 	key := types.PartitionShardID{PartitionID: PartitionID, ShardID: types.ShardID{}.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control, Leader: qualityLeader}
 	for i, conf := range f.ExtraConfs {
-		extra, err := storage.NewShardInfo(conf, crypto.SHA256, identityfix.Seats(conf))
+		extra, err := storage.NewShardInfo(conf, crypto.SHA256)
 		require.NoError(t, err)
 		if o.ExtraShards[i].Presents {
 			extra.IR.BlockHash, extra.IR.Hash = bytes.Clone(o.Frozen), bytes.Repeat([]byte{0x38}, 32)
 			extra.IR.RoundNumber, extra.TR.Round = extra.TR.Round, extra.TR.Round+1
-			if extra.AssignmentStart != 0 {
-				extra.TR.Leader = identityfix.OrderLeader(conf, identityfix.Seats(conf), extra.AssignmentStart, extra.TR.Round)
+			if extra.AssignmentStart != 0 && len(conf.Validators) > 1 {
+				ids, err := storage.IndependentEVMIdentities(conf)
+				require.NoError(t, err)
+				extra.TR.Leader = identityfix.OrderLeader(conf, ids, extra.AssignmentStart, extra.TR.Round)
 			}
 			if extra.IR.SummaryValue == nil {
 				extra.IR.SummaryValue = []byte{}
