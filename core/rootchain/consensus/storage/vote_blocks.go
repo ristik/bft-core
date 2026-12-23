@@ -133,6 +133,15 @@ func (v *stagedVoteBlocks) release() {
 	}
 }
 
+// newEpoch forgets the old epoch's limit: the new anchor can have the round of the old synced head.
+func (v *stagedVoteBlocks) newEpoch() {
+	if v != nil {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		v.branch, v.full = nil, false
+	}
+}
+
 func (db BoltDB) StageVoteBlocks(branch VoteBranch, lock uint64, log *slog.Logger) error {
 	v := db.voteBlocks
 	v.release()
@@ -152,12 +161,7 @@ func (db BoltDB) StageVoteBlocks(branch VoteBranch, lock uint64, log *slog.Logge
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.full, v.synced, v.lock, v.log = false, synced, lock, log
-	if len(blocks) > v.maxRows {
-		v.setFull(blocks[0].GetRound(), len(blocks), 0)
-		return nil
-	}
-	v.branch = blocks
+	v.branch, v.full, v.synced, v.lock, v.log = blocks, false, synced, lock, log
 	return nil
 }
 
@@ -197,6 +201,10 @@ func (db BoltDB) keepVoteBlocks(tx *bbolt.Tx, round uint64) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if len(v.branch) == 0 || v.branch[0].GetRound() != round {
+		return nil
+	}
+	if len(v.branch) > v.maxRows {
+		v.setFull(round, len(v.branch), 0)
 		return nil
 	}
 	b, err := tx.CreateBucketIfNotExists(bucketVoteBlocks)

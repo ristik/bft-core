@@ -230,6 +230,8 @@ func TestVoteRowLimitNeverStopsAVote(t *testing.T) {
 				tree.roundToNode[ancestor] = n
 			}
 			if limit == "rows" {
+				require.NoError(t, store.StageVote(tree.roundToNode[12].data.BlockData, 10))
+				require.False(t, db.voteBlocks.isFull(4), "a vote that is not cast changes nothing")
 				without(5, 12) // 12 to 6 are too many already, and 5 is still needed
 			} else {
 				vote(12)
@@ -252,6 +254,27 @@ func TestVoteRowLimitNeverStopsAVote(t *testing.T) {
 			require.Equal(t, []uint64{9, 10, 11, 12, 13, 14}, keptRounds(t, db))
 		})
 	}
+}
+
+// The new epoch's anchor can have the round of the old epoch's synced head. The limit reached above that head ends with its epoch.
+func TestVoteRowLimitEndsWithTheEpoch(t *testing.T) {
+	db := openSplitDB(t, filepath.Join(t.TempDir(), "root.db"))
+	db.voteBlocks.maxRows = 1
+	require.NoError(t, db.WriteBlock(cacheBlock(14), true))
+	b15 := voteBlock(1, 15, 14)
+	require.NoError(t, voteFor(db, "vote 15", b15))
+	require.NoError(t, voteFor(db, "vote 16", voteBlock(1, 16, 15), b15))
+	require.True(t, db.voteBlocks.isFull(14))
+
+	anchor := &rctypes.EpochAnchor{GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 14, StateRoot: bytes.Repeat([]byte{2}, 32)}
+	root := cacheBlock(anchor.Slot)
+	root.BlockData.Epoch, root.BlockData.Anchor, root.CommitQc = anchor.Epoch, anchor, nil
+	require.NoError(t, db.InstallEpochAnchorRoot(root, anchor, nil))
+	synced, err := db.SyncedRound()
+	require.NoError(t, err)
+	require.EqualValues(t, 14, synced)
+	require.NoError(t, voteFor(db, "vote 15 of epoch 2", voteBlock(2, 15, 14)))
+	require.Equal(t, []uint64{15}, keptRounds(t, db))
 }
 
 // A large block is kept as any other, and what a damaged table can hold does not get past the limits a root writes within.
