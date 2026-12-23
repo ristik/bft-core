@@ -6,23 +6,12 @@ rootPortStart=$((26662+LANE_PORT_OFFSET))
 # One subshell per service in CI. Keep the actual service PID in the usual
 # file, even when the script that starts it exits before the service does.
 lane_start() { # PIDFILE LOG a|w COMMAND ...
-  local file=$1 log=$2 mode=$3 dir=${LANE_LIFECYCLE_DIR:-} old deadline
+  local file=$1 log=$2 mode=$3 dir=${LANE_LIFECYCLE_DIR:-} deadline
   shift 3
   if [ -z "$dir" ]; then
     if [ "$mode" = a ]; then "$@" >>"$log" 2>&1 & else "$@" >"$log" 2>&1 & fi
     echo $! >"$file"
     return
-  fi
-  # The RPC port can close before the old process has finished draining.
-  if [ -s "$dir/starts" ]; then
-    old=$(awk -v file="$file" 'substr($0,index($0," ")+1)==file {pid=$1} END {print pid}' "$dir/starts")
-    if [ -n "$old" ] && grep -q "^$old " "$dir/stops" 2>/dev/null; then
-      deadline=$((SECONDS+30))
-      until grep -q "^$old " "$dir/exits" 2>/dev/null; do
-        [ "$SECONDS" -lt "$deadline" ] || { echo "$file: pid $old did not stop" >&2; return 1; }
-        sleep .1
-      done
-    fi
   fi
   [ "$mode" = a ] || : >"$log" || return 1
   rm -f "$file" || return 1

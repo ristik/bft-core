@@ -22,6 +22,10 @@ start 'echo died; exit 7'
 fails 'exited by itself, exit code 7'
 grep -q died "$LANE_LIFECYCLE_DIR"/tail.*
 
+new unexpected_zero
+start 'exit 0'
+fails 'exited by itself, exit code 0'
+
 new restart
 start 'trap "sleep 1; exit 0" TERM; echo ready; while :; do sleep .1; done'
 ready

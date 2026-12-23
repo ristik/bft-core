@@ -21,7 +21,8 @@ awk '
   {
     pid=$1
     if (!(pid in code)) { print $2 ": pid " pid " has no exit record"; bad=1; next }
-    if (retry[pid] || (asked[pid] && (code[pid]==0 || allowed[pid,code[pid]]))) next
+    if (retry[pid]) { print $2 ": pid " pid " accepted startup retry, exit code " code[pid]; next }
+    if (asked[pid] && (code[pid]==0 || allowed[pid,code[pid]])) next
     print $2 ": pid " pid (asked[pid] ? " crashed during planned stop" : " exited by itself") ", exit code " code[pid] " (see tail." pid ")"
     bad=1
   }
