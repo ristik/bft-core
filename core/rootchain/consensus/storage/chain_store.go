@@ -151,7 +151,8 @@ func (db BoltDB) updateReplica(update func(*bbolt.Tx, metadataBucket) error) err
 	return db.updateReplicaAndProject(update, false, false)
 }
 
-func (db BoltDB) withRecoveryBranch(branch []*ExecutedBlock) PersistentStore {
+// WithRecoveryBranch returns a copy scoped to the atomic replay write.
+func (db BoltDB) WithRecoveryBranch(branch []*ExecutedBlock) PersistentStore {
 	db.recoveryBranch = branch
 	return db
 }
