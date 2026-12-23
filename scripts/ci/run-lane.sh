@@ -46,7 +46,7 @@ finalize() {
   if [ "$kind" = combined ]; then
     if ! scripts/ci/mongo-up.sh down "$out/mongo" >"$out/mongo-teardown.log" 2>&1; then
       log "mongo teardown reported a problem: $(tr '\n' ' ' <"$out/mongo-teardown.log" | tail -c 400)"
-      [ ! -f "$LANE_LIFECYCLE_DIR/mongo-failure.log" ] || rc=1
+      if [ -f "$LANE_LIFECYCLE_DIR/mongo-failure.log" ] || [ -f "$LANE_LIFECYCLE_DIR/mongo.json" ]; then rc=1; fi
     fi
   fi
   host_evidence after "$out/host-after.log.gz"

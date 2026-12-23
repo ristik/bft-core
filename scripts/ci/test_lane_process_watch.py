@@ -157,6 +157,24 @@ class NativeLifecycle(unittest.TestCase):
 
 
 class MongoLifecycle(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'linux', 'the lane claim helper uses Linux flock')
+    def test_teardown_refuses_a_lost_claim_without_docker_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inventory, log, bin_dir = [root / name for name in ('watch', 'mongo', 'bin')]
+            for path in (inventory, log, bin_dir):
+                path.mkdir()
+            (inventory / 'mongo.json').write_text('{}\n')
+            docker = bin_dir / 'docker'
+            docker.write_text('#!/bin/sh\ntouch "$DOCKER_CALLED"\nexit 99\n')
+            docker.chmod(0o755)
+            env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', LANE_LIFECYCLE_DIR=str(inventory),
+                       CI_MONGO_NAME='lane-mongo-fixture', CLAIM_ID='fixture', DOCKER_CALLED=str(root / 'docker-called'))
+            run = subprocess.run(['bash', HERE / 'mongo-up.sh', 'down', log], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertFalse((root / 'docker-called').exists())
+            self.assertIn('original claim', (inventory / 'mongo-failure.log').read_text())
+
     def test_scoped_inspect_detects_restart(self):
         sys.path.insert(0, str(HERE.parents[1] / 'deploy/testnet'))
         import docker_guard

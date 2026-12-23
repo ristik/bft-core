@@ -51,6 +51,10 @@ case "${1:-}" in
   down)
     rc=0; claim_open "$log" mongo-up act || rc=$?
     if [ "$rc" -ne 0 ]; then
+      if [ -n "${LANE_LIFECYCLE_DIR:-}" ] && [ -f "$LANE_LIFECYCLE_DIR/mongo.json" ]; then
+        printf '%s: MongoDB lifecycle cannot be verified without its original claim; exit code unavailable\n' "$name" | tee -a "$LANE_LIFECYCLE_DIR/mongo-failure.log" >&2
+        exit 1
+      fi
       [ "$rc" -eq 1 ] || exit "$rc"   # 1: no claim here at all; anything else already said why
       # nothing this invocation can prove its own. An object of the name is reported, never touched: the run that made it may be another one.
       if object_present container "$name" || object_present volume "$vol"; then
