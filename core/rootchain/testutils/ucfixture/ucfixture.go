@@ -15,8 +15,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"io"
 	"log/slog"
 	"math"
@@ -160,7 +158,7 @@ func New(cfg Config) (*Producer, error) {
 	// genesis block
 	ss := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{}, Changed: storage.ShardSet{}}
 	for k, pdr := range p.orc.configs {
-		si, err := storage.NewShardInfo(pdr, crypto.SHA256, identityfix.Seats(pdr))
+		si, err := storage.NewShardInfo(pdr, crypto.SHA256)
 		if err != nil {
 			return nil, fmt.Errorf("shard info: %w", err)
 		}
@@ -480,20 +478,6 @@ func (o orchestration) ShardConfig(p types.PartitionID, s types.ShardID, _ uint6
 	}
 	return nil, fmt.Errorf("no configuration for %d-%s", p, s)
 }
-func (o orchestration) AcknowledgedIdentities(p types.PartitionID, s types.ShardID, epoch uint64) ([]assignment.Identity, [32]byte, error) {
-	c, err := o.ShardConfig(p, s, 0)
-	if err != nil || c.Epoch != epoch {
-		return nil, [32]byte{}, fmt.Errorf("no fixture assignment for %d-%s epoch %d", p, s, epoch)
-	}
-	ids := identityfix.Seats(c)
-	digest, err := assignment.IdentitiesDigest(ids)
-	if err != nil {
-		return nil, [32]byte{}, err
-	}
-	h, err := assignment.AssignmentHash(c, digest)
-	return ids, h, err
-}
-
 func (o orchestration) ShardConfigByHash(p types.PartitionID, s types.ShardID, hash []byte, hashAlg crypto.Hash) (*types.PartitionDescriptionRecord, error) {
 	if c, ok := o.configs[key(p, s)]; ok {
 		if h, err := c.Hash(hashAlg); err == nil && bytes.Equal(h, hash) {

@@ -6,7 +6,6 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"path/filepath"
 	"testing"
 	"time"
@@ -247,7 +246,8 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 	shardConf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: partitionID,
 		ShardID: shardID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 2500 * time.Millisecond, Validators: shardValidators, Epoch: 0, EpochStart: 1}
-	shardState, err := storage.NewShardInfo(shardConf, crypto.SHA256, identityfix.Seats(shardConf))
+	require.NoError(t, storage.AssignIndependentEVMIDs(shardConf))
+	shardState, err := storage.NewShardInfo(shardConf, crypto.SHA256)
 	require.NoError(t, err)
 	shardState.IR.BlockHash = bytes.Clone(parent)
 	shardState.IR.Hash = bytes.Repeat([]byte{0x37}, 32)
@@ -331,7 +331,6 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, orchestration.Close()) })
 		require.NoError(t, orchestration.AddShardConfig(shardConf))
-		require.NoError(t, orchestration.SetGenesisIdentities(shardConf.PartitionID, shardConf.ShardID, identityfix.Seats(shardConf)))
 		trust, err := tbstore.NewTrustBaseStore(memorydb.New(), obs.Logger())
 		require.NoError(t, err)
 		require.NoError(t, trust.Store(oldTrust))

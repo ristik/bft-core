@@ -17,7 +17,6 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 
-	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -205,7 +204,7 @@ func newSecondHandoff(t *testing.T, source *anchorReplica, signers map[string]ab
 
 	shardConf, err := source.manager.orchestration.ShardConfig(partitionID, shardID, 1)
 	require.NoError(t, err)
-	shardState, err := storage.NewShardInfo(shardConf, crypto.SHA256, identityfix.Seats(shardConf))
+	shardState, err := storage.NewShardInfo(shardConf, crypto.SHA256)
 	require.NoError(t, err)
 	parent := bytes.Repeat([]byte{5}, 32)
 	shardState.IR.BlockHash = bytes.Clone(parent)
