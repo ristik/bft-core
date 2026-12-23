@@ -58,7 +58,9 @@ func (c *Chain) quality(data []byte) ([]byte, bool) {
 	policy, offer := vrword.Keccak([]byte("qualityPolicy()")), vrword.Keccak([]byte("qualityOffer(uint64)"))
 	switch {
 	case bytes.Equal(data, policy[:4]):
-		return append(append(make([]byte, 3*32), vrword.Encode(vrword.U64(1))...), make([]byte, 33*32)...), true
+		words := make([]vrword.Word, vrclient.QualityPolicyWords)
+		words[3] = vrword.U64(1)
+		return vrword.Encode(words...), true
 	case len(data) == 36 && bytes.Equal(data[:4], offer[:4]):
 		id := new(big.Int).SetBytes(data[4:]).Uint64()
 		q, p := c.Pos.Quality[id], c.Pos.Positions[id]

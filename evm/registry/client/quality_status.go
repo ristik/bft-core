@@ -106,11 +106,14 @@ type QualityOverview struct {
 	IdentityOffer    *QualityOfferStatus      `json:"identityOffer,omitempty"`
 }
 
+// QualityPolicyWords is the length of qualityPolicy()'s answer, the static tuple PolicySpec, in ABI words.
+const QualityPolicyWords = 38
+
 // QualityProfile discovers the configured quality policy at the pinned block.
 // The legacy deployment has no qualityPolicy selector and returns an empty
 // execution revert. Transport failures and malformed responses remain errors.
 func (c *Client) QualityProfile(ctx context.Context) (uint8, error) {
-	raw, err := c.qualityWords(ctx, "qualityPolicy()", 38*32)
+	raw, err := c.qualityWords(ctx, "qualityPolicy()", QualityPolicyWords*32)
 	if err != nil {
 		var re rpc.Error
 		var de rpc.DataError
@@ -120,7 +123,7 @@ func (c *Client) QualityProfile(ctx context.Context) (uint8, error) {
 		}
 		return 0, err
 	}
-	if len(raw) != 38*32 {
+	if len(raw) != QualityPolicyWords*32 {
 		return 0, fmt.Errorf("qualityPolicy: invalid length")
 	}
 	r := qualityWordReader{raw: raw}
@@ -172,11 +175,11 @@ func (c *Client) QualityOverview(ctx context.Context, profile uint8) (*QualityOv
 	if len(status) != 21*32 {
 		return nil, fmt.Errorf("qualityStatus: invalid length")
 	}
-	policy, err := c.qualityWords(ctx, "qualityPolicy()", 38*32)
+	policy, err := c.qualityWords(ctx, "qualityPolicy()", QualityPolicyWords*32)
 	if err != nil {
 		return nil, err
 	}
-	if len(policy) != 38*32 {
+	if len(policy) != QualityPolicyWords*32 {
 		return nil, fmt.Errorf("qualityPolicy: invalid length")
 	}
 	domain := vrword.Keccak([]byte("unicity.vr.policy.v1"))
