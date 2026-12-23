@@ -1,8 +1,8 @@
 {
   "commits": {
-    "bft": "cb6bb8b9e0724c2bacec2a4381a3fb8654176f95",
+    "bft": "7807fbbf50b3fdaed1ca4e28d96a883bdf2214a5",
     "ureth": "33926ff1b7fd0f67c093a94aef5bb88abbb96ab3",
-    "vr-contracts": "6504a1a722052d053cd96e7a2025d47522ed55e6"
+    "vr-contracts": "6ef19192e3d591c391f60b5aec7239b5c8c21a5b"
   },
   "sha256": {
     "core/continuity/testdata/continuity-vectors.json": "accebe1de0920e82c765b6913ec6f2995386141e45e113a681ef7c4a8de91ac4",
@@ -47,7 +47,7 @@
     "ureth/crates/unicity/execution/testdata/vr-hook.json": "9ff22ab98def2cbcc656a62a2322d0f3969db3210aec85440336aee68b76221c",
     "xrepo/testdata/custody-view.json": "b1ecaf3156b0c808f7a3baa2b34d7f54ae7c7986ef441369be0f23cfa6d93e5f",
     "xrepo/testdata/genesis/contracts-genesis.json": "e15da78b444cc9a4648c87e31eea0142406c78b6fd977469b21b69170e249333",
-    "xrepo/testdata/go-native-closure.json": "e8a66b1026c27230be49ca13f114cac288baee0d2f951af1c1c9195acc9bdbb1",
+    "xrepo/testdata/go-native-closure.json": "6f2c5575056ffc6fd55ba8c76386ee47ae59140ebfc07ec9d887a88f48c38af0",
     "xrepo/testdata/go-records.json": "5c6fcd807a6eea51e6c38aad00ffebee635939cd92283e9ceb45a52293b9fdaf",
     "xrepo/testdata/go-retirement.json": "9b2c5b570d32737132be4fcc03f0926aa2f8e172e32790393f78317e47493094",
     "xrepo/testdata/go-rotation-evidence.json": "b9c513b33bb09b7f829210a55d5b411261011e659f634896e1e6cef0d35c2069"

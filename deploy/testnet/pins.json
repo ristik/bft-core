@@ -1,5 +1,5 @@
 {
-  "bft": "cb6bb8b9e0724c2bacec2a4381a3fb8654176f95",
+  "bft": "7807fbbf50b3fdaed1ca4e28d96a883bdf2214a5",
   "ureth": "33926ff1b7fd0f67c093a94aef5bb88abbb96ab3",
   "aggregator-go": "d98bc0d74bdd56ff8d603485947b0d7c7094b23a",
   "aggregator-go-upstream": "12ab9074b02dedf39b90b0bb49829ac77fb2da68",
@@ -7,5 +7,5 @@
   "runtime": "debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587",
   "python": "python:3.13.12-alpine3.22@sha256:41351b07080ccfaa27bf38dde20de79ee6a0ac74a58c00c6d7a7d96ac4e69716",
   "contracts": "e54a0225a3ecc70941bc190e94c7e37fcdf3d985",
-  "vr-contracts": "6504a1a722052d053cd96e7a2025d47522ed55e6"
+  "vr-contracts": "6ef19192e3d591c391f60b5aec7239b5c8c21a5b"
 }
