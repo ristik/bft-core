@@ -381,11 +381,12 @@ func WithParentTimestamp(lookup func(uint64) (uint64, error)) SafetyOption {
 	return func(s *SafetyModule) { s.parentTime = lookup }
 }
 
-// proposalTimestamp is the seal time a proposer proposes: its wall clock, never below the parent's. UC seal times are whole seconds and
+// proposalTimestamp is the seal time a proposer proposes: its wall clock, never below the earliest time the parent allows
+// (storage.ExecutedBlock.EarliestChildTime), which is the parent's own except at the start of an epoch. UC seal times are whole seconds and
 // non-decreasing, so several rounds may share a second; a strictly increasing rule would force rounds shorter than a second to run the
 // seal time ahead of the wall clock until every voter's skew bound refused the proposal.
-func proposalTimestamp(now, parent uint64) uint64 {
-	return max(now, parent)
+func proposalTimestamp(now, earliest uint64) uint64 {
+	return max(now, earliest)
 }
 
 // validateVoteTimestamp is only for live voting, never certified history verification.

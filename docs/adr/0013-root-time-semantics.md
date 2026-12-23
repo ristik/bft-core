@@ -17,6 +17,13 @@ An honest proposer uses `max(local_seconds, authenticated_parent_time)`. A live 
 `timestamp >= parent_time` and `timestamp <= local_seconds + 30`, in addition to the existing
 consensus rules. Equal seconds are valid. Timestamps are not block identities.
 
+One boundary is strict. From protocol revision 4 on, the first block of a root epoch is at least one
+second later than the last block of the epoch before it: its proposer uses
+`max(local_seconds, last_time + 1)`, and executing an earlier block fails. The activation certifies the
+shards again, and after a root-only handoff the old and the new shard certificate differ only in the
+seal, of which a shard's request names only the time. With different seconds, a request built on a
+certificate of the old epoch is never valid in the new one.
+
 The [root specification](../pos/specification/bft.tex), section `sec:root-time-semantics`, gives
 notation, premises and short arguments for strict history ordering, time non-decrease, the
 conditional future bound `T(B) <= t_cert + eps + Delta`, no rate-induced inflation, and

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"sort"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
@@ -210,6 +211,18 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 	}, nil
 }
 
+// EarliestChildTime is the earliest time of a block on x: x's own time, and one second more for the first block of a root epoch.
+//
+// The activation certifies the shards again. After a root-only handoff the new certificate differs from the old one only in the seal, and a
+// shard's request names only the seal's time. If the two shared a second, a request signed on the old certificate would still be certified: an
+// EVM block without the handoff's acknowledgement, after which the EVM cannot produce another block.
+func (x *ExecutedBlock) EarliestChildTime() uint64 {
+	if isEpochAnchorRoot(x) && x.BlockData.Timestamp != math.MaxUint64 {
+		return x.BlockData.Timestamp + 1
+	}
+	return x.BlockData.Timestamp
+}
+
 func (x *ExecutedBlock) Extend(newBlock *rctypes.BlockData, verifier IRChangeReqVerifier, orchestration Orchestration, hash crypto.Hash, log *slog.Logger, leaders ...LeaderInputs) (*ExecutedBlock, error) {
 	var inputs LeaderInputs
 	if len(leaders) > 0 {
@@ -226,6 +239,10 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	}
 	if x.ShardState.Control != nil && newBlock.Epoch != x.BlockData.Epoch {
 		return nil, ErrNetworkProfile
+	}
+	// Every root installs the epoch with the time of the final handoff record (ErrHandoffSuffixTime), so all of them judge this alike.
+	if bootstrapChild && derivedRules(authority) && newBlock.Timestamp < x.EarliestChildTime() {
+		return nil, fmt.Errorf("%w: block %d has the time %d, the previous epoch ended at %d", ErrEpochStartTime, newBlock.Round, newBlock.Timestamp, x.BlockData.Timestamp)
 	}
 	if !bootstrapChild && x.ShardState.Control != nil && x.ShardState.Control.Phase == "committed" {
 		if newBlock.Payload == nil || !newBlock.Payload.IsEmpty() || newBlock.Payload.Version != rctypes.VersionHandoff {
