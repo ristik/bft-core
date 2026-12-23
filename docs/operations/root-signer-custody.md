@@ -69,7 +69,10 @@ All commands take `--home`; run them while the root is stopped. A root started w
 | `root-node signer-custody gate --enable \| --disable --utb-genesis-id <id>` | Turn the generation's voting gate on or off. |
 | `root-node signer-custody status [--decisions]` | Print the fence and journal; `--decisions` lists every recorded decision with the SHA-256 of its statement. |
 
-Run the root with `root-node run --signer-custody`.
+Run the root with `root-node run --signer-custody --checkpoint-suffix-source <url>`. Both flags are required. The URL is the operator RPC of
+another root of the same chain; repeat the flag for more than one, so that voting does not depend on a single root. When the root falls behind
+and jumps to a newer block, it fetches the rounds it skipped from these roots and votes again only after it has verified them. Without a source
+it would stop voting at its first jump, so the start is refused.
 
 ### Enrolling a first-use key
 
