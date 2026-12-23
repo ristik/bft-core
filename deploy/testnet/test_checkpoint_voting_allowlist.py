@@ -299,6 +299,31 @@ class GenerationKeyIsolation(unittest.TestCase):
         self.assertEqual(network, 3)
         self.assertEqual(keys, {generate.root_keys.key_hash(self.public_key(i)) for i in (98, 99, 101, 102)})
 
+    def test_key_used_only_between_genesis_and_latest_epoch_stays_blocked(self):
+        gen = self.public_generation(99, rotated=98)
+        self.verified_epochs.append({'epoch': 3, 'keys': self.verified_epochs[0]['keys']})
+        self.installed_epochs['root1'] = 3
+        with (mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
+              mock.patch.object(generate.compose_guard, 'output', side_effect=self.compose_output),
+              mock.patch.object(generate.compose_guard, 'exec_output', side_effect=self.root_status)):
+            keys, _ = generate.root_keys.current_generation_hashes(gen, 'ubft')
+        self.assertIn(generate.root_keys.key_hash(self.public_key(98)), keys)
+
+    def test_timed_out_query_cannot_skip_even_an_exited_retired_root(self):
+        gen = self.public_generation(99, rotated=98)
+        self.stopped.add('root3')
+
+        def probe(gen, service, command, **kwargs):
+            if service == 'root3':
+                raise subprocess.TimeoutExpired(command, 25)
+            return self.root_status(gen, service, command, **kwargs)
+
+        with (mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
+              mock.patch.object(generate.compose_guard, 'output', side_effect=self.compose_output),
+              mock.patch.object(generate.compose_guard, 'exec_output', side_effect=probe)):
+            with self.assertRaisesRegex(generate.root_keys.RetiredKeyError, 'root3 did not provide.*TimeoutExpired'):
+                generate.root_keys.current_generation_hashes(gen, 'ubft')
+
     def test_stopped_committee_member_blocks_generation(self):
         self.public_generation(99, rotated=98)
         self.stopped.add('root1')
