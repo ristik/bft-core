@@ -125,7 +125,7 @@ q3_teardown() {
   if [ -f test-nodes/q3/extra-pids ]; then
     while read -r p pattern_extra; do
       [ -n "${p:-}" ] || continue
-      owned_pid "$p" "${pattern_extra:-$pattern}" && kill -INT "$p" 2>/dev/null
+      owned_pid "$p" "${pattern_extra:-$pattern}" && lane_signal_pid "$p" INT
     done <test-nodes/q3/extra-pids
     rm -f test-nodes/q3/extra-pids
   fi
@@ -138,7 +138,7 @@ q3_teardown() {
       */root*) stop_pidfile "$f" 'ubft root-node run' INT ;;
     esac
   done
-  for p in $(owned_pids "$pattern"); do kill -INT "$p" 2>/dev/null; done
+  for p in $(owned_pids "$pattern"); do lane_signal_pid "$p" INT || true; done
   return 0
 }
 
