@@ -3670,7 +3670,11 @@ class NB2DriverKeys(unittest.TestCase):
     def run_main(self,m,gen,evidence,*extra):
         out=__import__('io').StringIO()
         argv=['rehearse_nb2.py','--generation',str(gen),'--evidence',str(evidence),'--nb2-evidence','/bin/true','--cast','/bin/false',*extra]
-        with patch.object(sys,'argv',argv),patch('sys.stdout',out):
+        # These driver-key fixtures execute mocked stages without a Compose
+        # project. Keep the stage's lifecycle instrumentation on a fake inventory.
+        with patch.object(sys,'argv',argv),patch('sys.stdout',out), \
+                patch('service_lifecycle.compose_guard.project_of',return_value='tn-fixture'), \
+                patch('service_lifecycle.snapshot',return_value={}):
             code=m.main()
         return code,out.getvalue()
     def write_keys(self,r):
