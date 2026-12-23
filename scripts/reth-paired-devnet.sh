@@ -216,7 +216,7 @@ fi
 # from leaving them holding their ports and datadirs.
 negativeReths="reth-wrong reth-wrongchain reth-othergenesis reth-laterfork"
 
-# Allow more than the lane's normal 10-second consensus round timeout. Zero disables dumps.
+# Allow several root round timeouts before taking diagnostics. Zero disables dumps.
 laneStallDumpSecs=${LANE_STALL_DUMP_SECS:-15}
 
 # Everything here is ownership-scoped (helper.sh, "ownership"): stop-evm.sh -a stops this checkout's

@@ -256,7 +256,7 @@ q3_restart_lights_at_root_boundary() {
   for i in 2 3 4; do stop_pidfile "test-nodes/root$i/pid" 'ubft root-node run' KILL || return; done
   sleep 12     # what was in flight commits or dies out; the chain is then stuck
   settled=$(q3_signers_of 1 | jq -r .round)
-  sleep 40     # four local timeouts (10 s each) of the heavy root alone
+  sleep 40     # observe repeated local timeouts of the heavy root alone
   end=$(q3_signers_of 1 | jq -r .round)
   signed=$(tail -n +"$((mark + 1))" "$root1" | grep -ac 'msg="signed timeout vote"')
   timeouts=$(tail -n +"$((mark + 1))" "$root1" | grep -ac 'msg="local timeout"')

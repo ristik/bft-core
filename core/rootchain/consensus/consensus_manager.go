@@ -3319,11 +3319,7 @@ func (x *ConsensusManager) fetchWitnesses(ctx context.Context, store witnessHold
 	if x.witnesses == nil || block == nil || block.Payload == nil || len(block.Payload.PosControls) == 0 {
 		return nil
 	}
-	budget := 5 * time.Second
-	if x.params != nil && x.params.LocalTimeout > 0 {
-		budget = x.params.LocalTimeout / 2
-	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := context.WithTimeout(ctx, x.witnessFetchBudget())
 	defer cancel()
 	var peers []peer.ID
 	for _, c := range block.Payload.PosControls {
