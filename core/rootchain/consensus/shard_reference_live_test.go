@@ -37,16 +37,18 @@ type hiddenCertificates struct {
 
 // firstCommits stops the successor epoch at its first commit and at the next one: the first proposal with a certificate that commits the
 // block reaches the roots, the votes for it and for everything after it do not until the stop is over. One root has no part in the epoch
-// before the first stop: no proposal reaches it or comes from it. A root does not take over a state that ends at an epoch's first block, so
-// it takes over the one of the second stop.
+// before the first stop: no proposal before the one that shows the commit reaches it or comes from it. It catches up in one of two ways: at
+// the first stop, by executing the epoch's first blocks on its own state, or at the second one, where it takes over the others' committed
+// state because every reply about an earlier one is lost.
 type firstCommits struct {
-	spare  func(from peer.ID, round uint64) peer.ID // a root that leads neither the round nor the two after it
-	leads  bool                                     // the root without a part is the epoch's first leader, so the first round times out
-	opened uint64                                   // the round of the epoch's first proposal
-	behind peer.ID
-	stops  []commitStop
-	over   int                // how many of the stops are over
-	taken  map[uint64]peer.ID // who was sent the committed block of the round as its new state
+	spare     func(from peer.ID, round uint64) peer.ID // a root that leads neither the round nor the two after it
+	leads     bool                                     // the root without a part is the epoch's first leader, so the first round times out
+	takesOver bool                                     // it catches up at the second stop, with the others' state
+	opened    uint64                                   // the round of the epoch's first proposal
+	behind    peer.ID
+	stops     []commitStop
+	over      int             // how many of the stops are over
+	sent      map[uint64]bool // the committed rounds of epoch 2 whose state reached the root without a part
 }
 
 // commitStop is a committed block and the first proposal that shows its commit.
@@ -65,21 +67,26 @@ func (f *firstCommits) drop(from, to peer.ID, msg any) bool {
 				f.behind = f.spare(from, m.Block.Round)
 			}
 		}
-		isolated := len(f.stops) == 0 && (to == f.behind || from == f.behind)
 		if qc := m.Block.Qc; qc != nil {
 			if round := qc.LedgerCommitInfo.RootChainRoundNumber; round != 0 && (len(f.stops) == 0 || round > f.stops[0].round) {
 				f.stops = append(f.stops, commitStop{round, m.Block.Round})
 			}
 		}
-		return isolated
+		return len(f.stops) == 0 && (to == f.behind || from == f.behind)
 	case *abdrc.VoteMsg:
 		return stopped && m.VoteInfo.Epoch == 2 && m.VoteInfo.RoundNumber >= f.stops[len(f.stops)-1].carrier
 	case *abdrc.StateMsg:
-		if head := m.CommittedHead; head != nil && head.Block.Epoch == 2 && to == f.behind {
-			if len(f.stops) == 0 {
-				return true
-			}
-			f.taken[head.Block.Round] = to
+		if f.behind == "" || to != f.behind || m.CommittedHead == nil {
+			return false
+		}
+		head := m.CommittedHead
+		// the state at the epoch's start has the anchor in place of the block
+		successor := head.Anchor == nil && head.Block.Epoch == 2
+		if len(f.stops) == 0 || f.takesOver && (!successor || len(f.stops) < 2 || head.Block.Round < f.stops[1].round) {
+			return true
+		}
+		if successor {
+			f.sent[head.Block.Round] = true
 		}
 	}
 	return false
@@ -218,12 +225,13 @@ func readHeldState(t *testing.T, store *storage.BlockStore, stop commitStop) hel
 // Four roots with real signatures, one shard that sees only what they hand out, a real epoch change, and now and then a certificate that
 // only one root has, which therefore commits before the others and with an earlier seal. All of them compute the same state for every block
 // and, once they are back in step, accept every request and timeout of the shard; each record ends up certified by every root with the same seal, the one the shard's next request
-// is accepted with, on both sides of the epoch change.
+// is accepted with, on both sides of the epoch change. One root hears nothing of the new epoch's start and takes over the others' state.
 func TestLiveRootsThatCommitAtDifferentMomentsAgreeAndCertifyWithOneSeal(t *testing.T) {
 	liveRootsAgreeAndCertifyWithOneSeal(t, false)
 }
 
-// The same when nobody hears the first leader of the new epoch: its round times out and another root opens the epoch.
+// The same when nobody hears the first leader of the new epoch: its round times out and another root opens the epoch. The first leader
+// catches up by executing the epoch's first blocks on its own state.
 func TestLiveRootsAgreeAndCertifyWithOneSealWhenTheFirstLeaderOfTheEpochIsSilent(t *testing.T) {
 	liveRootsAgreeAndCertifyWithOneSeal(t, true)
 }
@@ -234,7 +242,7 @@ func liveRootsAgreeAndCertifyWithOneSeal(t *testing.T, silentFirstLeader bool) {
 	c := newRulesClusterWith(t, q3format.Q3ConfigCheckpointConsent, nil, false, func(c *rulesCluster) {
 		c.shardSeats, c.shardT2, c.localTimeout = 4, 900*time.Millisecond, time.Second
 	})
-	h.epoch2 = firstCommits{leads: silentFirstLeader, taken: map[uint64]peer.ID{}, spare: func(from peer.ID, round uint64) peer.ID {
+	h.epoch2 = firstCommits{leads: silentFirstLeader, takesOver: !silentFirstLeader, sent: map[uint64]bool{}, spare: func(from peer.ID, round uint64) peer.ID {
 		sender := c.roots[slices.IndexFunc(c.roots, func(r *rulesRoot) bool { return r.node.PeerConf.ID == from })]
 		others := slices.Clone(c.roots)
 		for next := round; next < round+3; next++ {
@@ -312,7 +320,7 @@ func liveRootsAgreeAndCertifyWithOneSeal(t *testing.T, silentFirstLeader bool) {
 		h.mu.Unlock()
 		return s, held
 	}
-	first, firstHeld := stop(0, "the roots stand at the first commit of epoch 2", isBehind)
+	first, firstHeld := stop(0, "the roots stand at the first commit of epoch 2", func(r *rulesRoot) bool { return h.epoch2.takesOver && isBehind(r) })
 	second, secondHeld := stop(1, "every root stands at the second commit of epoch 2", func(*rulesRoot) bool { return false })
 	progress(3)
 	hide(true)
@@ -401,7 +409,11 @@ func liveRootsAgreeAndCertifyWithOneSeal(t *testing.T, silentFirstLeader bool) {
 	require.Equal(t, closing, opening, "round %d certifies the record of round %d again", opened.Round, closed.Round)
 	// Every root that has the first commit has the same one. The shard has its old record, order and reference there, changed by the
 	// epoch's first block alone, and the block that shows the commit judges the shard against its seal.
-	require.Len(t, firstHeld, len(c.roots)-1)
+	if h.epoch2.takesOver {
+		require.Len(t, firstHeld, len(c.roots)-1)
+	} else {
+		require.Len(t, firstHeld, len(c.roots), "the root that was behind is there too")
+	}
 	if silentFirstLeader {
 		require.True(t, h.expired[h.epoch2.opened], "premise: the epoch's first round timed out")
 		require.Empty(t, h.votes[h.epoch2.opened], "premise: and nobody voted in it")
@@ -423,11 +435,21 @@ func liveRootsAgreeAndCertifyWithOneSeal(t *testing.T, silentFirstLeader bool) {
 		old.Own, old.Inherited = held.opens, !held.opens
 		require.Equal(t, heldState{time: opened.Time, opens: held.opens, state: state, assignmentStart: 1, record: closing, reference: old, next: opened},
 			held, "root %d", i)
+		if len(seals) == 0 && r.node.PeerConf.ID == h.epoch2.behind {
+			continue // the commit was part of what it caught up with, and it does not hand that out by itself
+		}
 		require.Equal(t, []rctypes.ShardReference{opened}, seals, "root %d certifies the record once in epoch 2", i)
 	}
-	// The root that was behind took the next committed state over from them: the same block with the same order, and the seal of the first
-	// commit as the reference.
-	require.Equal(t, h.epoch2.behind, h.epoch2.taken[second.round], "premise: a root took over the state of the second commit")
+	// At the next commit all of them hold the same block with the same order, and the seal of the first commit as the reference, whichever
+	// way the root that was behind has caught up.
+	if h.epoch2.takesOver {
+		require.True(t, h.epoch2.sent[second.round], "premise: a root took over the state of the second commit")
+		require.Equal(t, second.round, slices.Min(slices.Collect(maps.Keys(h.epoch2.sent))), "premise: and got no earlier one")
+	} else {
+		// it can only execute a state that ends at the epoch's first block; if a round after that block timed out, the first commit is a later
+		// one and is taken over
+		t.Logf("the root that was behind executed the first commit itself: %t", slices.Collect(maps.Values(firstHeld))[0].opens)
+	}
 	require.Len(t, secondHeld, len(c.roots))
 	for i, r := range c.roots {
 		held := secondHeld[r]
