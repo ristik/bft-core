@@ -1,0 +1,128 @@
+package storage
+
+import (
+	"bytes"
+	"fmt"
+
+	"github.com/unicitynetwork/bft-core/core/continuity/evmorder"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+// EVM assignments use stable staking identities. Aggregator shards retain their own selector.
+func usesEVMOrder(conf *types.PartitionDescriptionRecord) bool {
+	return conf != nil && conf.PartitionTypeID == epochtrust.EVMPartitionTypeID
+}
+
+func evmOrderIdentities(conf *types.PartitionDescriptionRecord, history any) ([]assignment.Identity, error) {
+	if !usesEVMOrder(conf) || len(conf.Validators) == 1 {
+		return nil, nil
+	}
+	source, ok := history.(identityHistory)
+	if !ok {
+		return nil, ErrAssignmentHistory
+	}
+	ids, _, err := source.AcknowledgedIdentities(conf.PartitionID, conf.ShardID, conf.Epoch)
+	return ids, err
+}
+
+// bindEVMOrder derives the immutable order from authenticated identity history.
+// Restoration must already carry its committed start and selected leader.
+func (si *ShardInfo) bindEVMOrder(conf *types.PartitionDescriptionRecord, ids []assignment.Identity, initial bool) error {
+	if !usesEVMOrder(conf) {
+		if si.AssignmentStart != 0 {
+			return evmorder.ErrOrder
+		}
+		return nil
+	}
+	if initial {
+		si.AssignmentStart = si.TR.Round
+	} else if si.AssignmentStart == 0 {
+		return evmorder.ErrOrder
+	}
+	var err error
+	if len(conf.Validators) == 1 && len(ids) == 0 {
+		// With one seat there is exactly one possible ordering.
+		if conf.Validators[0] == nil {
+			return ErrAssignmentHistory
+		}
+		si.evmOrder, err = evmorder.Singleton(conf.Validators[0].NodeID)
+	} else {
+		if len(ids) != len(conf.Validators) {
+			return ErrAssignmentHistory
+		}
+		validators := make(map[string]*types.NodeInfo, len(conf.Validators))
+		for _, v := range conf.Validators {
+			if v == nil {
+				return ErrAssignmentHistory
+			}
+			validators[v.NodeID] = v
+		}
+		seats := make([]evmorder.Seat, len(ids))
+		for i, id := range ids {
+			v := validators[id.EVMNodeID]
+			if len(id.StakingID) != 32 || v == nil || v.Stake != id.Weight || !bytes.Equal(v.SigKey, id.EVMKey) {
+				return ErrAssignmentHistory
+			}
+			seats[i] = evmorder.Seat{ID: [32]byte(id.StakingID), NodeID: id.EVMNodeID}
+		}
+		si.evmOrder, err = evmorder.New(conf.PartitionID, conf.ShardID, conf.Epoch, seats)
+	}
+	if err != nil {
+		return err
+	}
+	leader, err := si.selectLeader(si.TR.Round)
+	if err != nil {
+		return err
+	}
+	if initial {
+		si.TR.Leader = leader
+	} else if si.TR.Leader != leader {
+		return fmt.Errorf("%w: restored leader differs from assignment slot", evmorder.ErrOrder)
+	}
+	return nil
+}
+
+func (si *ShardInfo) restoreEVMOrder(conf *types.PartitionDescriptionRecord, history any) error {
+	ids, err := evmOrderIdentities(conf, history)
+	if err != nil {
+		return err
+	}
+	return si.bindEVMOrder(conf, ids, false)
+}
+
+// The live executor and the service-window replay both pass through this check.
+// A root-only recertification preserves the start even though the score resets.
+func checkEVMOrderStep(prior, next *ShardInfo, conf *types.PartitionDescriptionRecord, history any) error {
+	if !usesEVMOrder(conf) {
+		if next.AssignmentStart != 0 {
+			return evmorder.ErrOrder
+		}
+		return nil
+	}
+	want := uint64(1)
+	if prior != nil {
+		want = prior.AssignmentStart
+		if prior.TR.Epoch != next.TR.Epoch {
+			if prior.TR.Round == ^uint64(0) {
+				return ErrShardRoundOverflow
+			}
+			want = prior.TR.Round + 1
+		}
+	}
+	if want == 0 || next.AssignmentStart != want {
+		return fmt.Errorf("%w: assignment start %d, want %d", evmorder.ErrOrder, next.AssignmentStart, want)
+	}
+	if next.evmOrder == nil {
+		return next.restoreEVMOrder(conf, history)
+	}
+	leader, err := next.selectLeader(next.TR.Round)
+	if err != nil {
+		return err
+	}
+	if leader != next.TR.Leader {
+		return evmorder.ErrOrder
+	}
+	return nil
+}

@@ -217,7 +217,7 @@ func judgeChange(c vrChangeCommon, kind uint8, payload []byte, installed *types.
 		return fmt.Errorf("%w: VR would refuse the payload at queue: %w", ErrVRChange, err)
 	}
 	in := rootregistry.FoldInput{Network: c.network, Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{},
-		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE}, PartitionCeiling: rootregistry.PartitionCeiling}
+		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD}, PartitionCeiling: rootregistry.PartitionCeiling}
 	if installed != nil {
 		in.Installed[rootregistry.ShardKey{Partition: uint32(installed.PartitionID), Shard: string(installed.ShardID.Bytes())}] = installed
 	}

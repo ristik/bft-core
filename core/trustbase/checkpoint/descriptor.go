@@ -134,7 +134,7 @@ func (d Descriptor) validateShard() error {
 }
 
 func reserved(p types.PartitionID) bool {
-	return p == handoffstate.D4ControlPartition || p == rctypes.LeaderPartition
+	return rctypes.ReservedPartition(p)
 }
 
 // Encode is the one byte form of a valid descriptor.

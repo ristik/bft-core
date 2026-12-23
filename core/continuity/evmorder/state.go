@@ -17,7 +17,7 @@ type Start struct {
 	Epoch, Round uint64
 }
 
-// Commitment returns nil for generations without the rule. The leaf commits
+// Commitment returns nil when there are no EVM assignments. The leaf commits
 // the sorted positions and their initial rounds. The domain and count separate
 // it from a proposer-order hash. A duplicate position is malformed.
 func Commitment(starts []Start) ([]byte, error) {
