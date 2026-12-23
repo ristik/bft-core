@@ -107,7 +107,7 @@ func TestCommittingABlockRetainsItsCutDurablyBeforeItBecomesTheRoot(t *testing.T
 	bt, rootBlock, child := commitFixture(t, db)
 	rootBlock.CommitQc = &rctypes.QuorumCert{}
 	require.NoError(t, db.WriteBlock(rootBlock, true))
-	_, err := bt.Commit(commitQC(t, child))
+	_, err := commitChildless(bt, commitQC(t, child))
 	require.NoError(t, err)
 
 	entry, err := cutEntryOf(child)
@@ -137,7 +137,7 @@ type recordsOnly struct{ PersistentStore }
 
 func TestACommitWithoutADurableCutIsRefusedAndLeavesTheRootAlone(t *testing.T) {
 	bt, _, child := commitFixture(t, mockPersistentStore{writeBlock: func(*ExecutedBlock, bool) error { t.Fatal("the block must not be written"); return nil }})
-	_, err := bt.Commit(commitQC(t, child))
+	_, err := commitChildless(bt, commitQC(t, child))
 	require.ErrorIs(t, err, ErrNoCutStore)
 	require.True(t, errors.Is(err, ErrCommitFailed) || err != nil)
 	require.EqualValues(t, 1, bt.root.data.GetRound(), "the block did not become the root")
@@ -168,7 +168,7 @@ func TestAConflictingCutFailsTheWholeCommit(t *testing.T) {
 
 	before, err := db.RecordCount()
 	require.NoError(t, err)
-	_, err = bt.Commit(commitQC(t, child))
+	_, err = commitChildless(bt, commitQC(t, child))
 	require.ErrorIs(t, err, ErrCutConflict)
 	require.EqualValues(t, 1, bt.root.data.GetRound())
 	blocks, err := db.LoadBlocks()

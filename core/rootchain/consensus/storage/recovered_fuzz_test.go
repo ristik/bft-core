@@ -180,37 +180,22 @@ func newRecFuzzEnv(tb testing.TB) *recFuzzEnv {
 	return env
 }
 
-// fuzzIRVerifier verifies IR change requests the way the consensus manager does (against the last response of
-// the shard of the parent block).
+// fuzzIRVerifier verifies IR change requests the way the consensus manager does (against the shard of the parent
+// block with its reference).
 type fuzzIRVerifier struct{ store *BlockStore }
 
-func (v fuzzIRVerifier) VerifyIRChangeReq(round, parentRound uint64, req *rctypes.IRChangeReq) (*types.InputRecord, error) {
+func (v fuzzIRVerifier) VerifyIRChangeReq(round uint64, parent *ShardInfo, req *rctypes.IRChangeReq) (*types.InputRecord, error) {
 	if req == nil {
 		return nil, fmt.Errorf("IR change request is nil")
 	}
-	parent, err := v.store.Block(parentRound)
-	if err != nil || parent == nil {
-		return nil, fmt.Errorf("parent block: %v", err)
-	}
-	si := parent.ShardState.States[types.PartitionShardID{PartitionID: req.Partition, ShardID: req.Shard.Key()}]
-	if si == nil {
-		return nil, fmt.Errorf("missing shard info")
-	}
-	if si.LastCR == nil {
-		return nil, fmt.Errorf("shard has no certification response yet")
-	}
-	luc := si.LastCR.UC
-	return req.Verify(si, &luc, round, 4)
+	return req.VerifyAgainst(parent, parent.IR, parent.Reference.Round, round, 4)
 }
 
 func (e *recFuzzEnv) signedRequests(si *ShardInfo) []*certification.BlockCertificationRequest {
 	round, epoch, ts := uint64(1), uint64(0), uint64(1731504540)
 	round, epoch = si.TR.Round, si.TR.Epoch
-	if si.LastCR != nil {
-		round, epoch = si.LastCR.Technical.Round, si.LastCR.Technical.Epoch
-		if si.LastCR.UC.UnicitySeal != nil {
-			ts = si.LastCR.UC.UnicitySeal.Timestamp
-		}
+	if si.Reference.Known() {
+		ts = si.Reference.Time
 	}
 	var out []*certification.BlockCertificationRequest
 	for _, dr := range []uint64{0, 1} {
@@ -255,7 +240,6 @@ func (e *recFuzzEnv) exercise(sm *abdrc.StateMsg) (r reached) {
 	}
 	root := store.tree().root.data
 	_, _ = store.GetState()
-	_ = store.GetCertificates()
 	_ = store.GetHighQc()
 
 	// certification requests of the shard validators

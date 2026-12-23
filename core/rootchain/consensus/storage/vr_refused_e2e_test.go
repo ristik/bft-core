@@ -20,7 +20,7 @@ import (
 
 type evmVerifier struct{ round uint64 }
 
-func (v *evmVerifier) VerifyIRChangeReq(round, _ uint64, r *rctypes.IRChangeReq) (*types.InputRecord, error) {
+func (v *evmVerifier) VerifyIRChangeReq(round uint64, _ *storage.ShardInfo, r *rctypes.IRChangeReq) (*types.InputRecord, error) {
 	v.round = round
 	return &types.InputRecord{Version: 1, RoundNumber: round, Epoch: 0, Hash: bytes.Repeat([]byte{byte(round)}, 32), BlockHash: bytes.Repeat([]byte{0xb0 + byte(round)}, 32),
 		PreviousHash: bytes.Repeat([]byte{0x33}, 32), SummaryValue: []byte{}, Timestamp: 961}, nil
@@ -63,11 +63,12 @@ func TestVRRefusedCandidateIsNotPreparedAndTheEVMKeepsCertifying(t *testing.T) {
 	require.Equal(t, "idle", next.ShardState.Control.Phase)
 	require.Contains(t, next.ShardState.Changed, vxShard, "the EVM shard is certified")
 	require.Equal(t, bytes.Repeat([]byte{0xb0 + 12}, 32), []byte(next.ShardState.States[vxShard].IR.BlockHash))
-	again, err := storage.ExtendVerifiedForTest(next, evmBlock(f, next, 13), f.orch, f.auth, f.candidates, f.svc, v)
+	idle := f.must(next, f.block(next, 13, 962, nil)) // the certification at 12 is visible from the block after
+	again, err := storage.ExtendVerifiedForTest(idle, evmBlock(f, idle, 14), f.orch, f.auth, f.candidates, f.svc, v)
 	require.NoError(t, err)
-	require.Equal(t, bytes.Repeat([]byte{0xb0 + 13}, 32), []byte(again.ShardState.States[vxShard].IR.BlockHash), "and keeps certifying")
+	require.Equal(t, bytes.Repeat([]byte{0xb0 + 14}, 32), []byte(again.ShardState.States[vxShard].IR.BlockHash), "and keeps certifying")
 	// and the check, over the later parent, still refuses: the leader still orders no Prepare for R
-	require.ErrorIs(t, again.VRCandidateCheck(f.orch, f.auth, 14, f.candRaw, f.q3, 0, f.body[:]), rootregistry.ErrH3)
+	require.ErrorIs(t, again.VRCandidateCheck(f.orch, f.auth, 15, f.candRaw, f.q3, 0, f.body[:]), rootregistry.ErrH3)
 }
 
 // evmBlock is the ordinary child of parent at round that certifies the EVM shard.

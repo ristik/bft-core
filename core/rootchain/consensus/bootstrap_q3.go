@@ -201,7 +201,7 @@ func (x *ConsensusManager) InstallVerifiedEpoch(entry q3format.Entry, proof hand
 	if err != nil {
 		return nil, fmt.Errorf("successor request verifier: %w", err)
 	}
-	t2Timeouts, err := NewLucBasedT2TimeoutGenerator(x.params, x.blockStore())
+	t2Timeouts, err := NewT2TimeoutGenerator(x.params)
 	if err != nil {
 		return nil, fmt.Errorf("successor T2 timeout generator: %w", err)
 	}

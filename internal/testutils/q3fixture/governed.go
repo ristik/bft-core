@@ -235,7 +235,7 @@ func (f *Fixture) SuccessorQualityCertificate(t *testing.T) (*certification.Cert
 	require.NoError(t, err)
 	qc := next.certify(t, cfg, entry.Epoch(), entry.Start()+1, len(f.NewNodes), f.Snapshot.Block.Timestamp+1, tree.RootHash())
 	block := &storage.ExecutedBlock{HashAlgo: crypto.SHA256, RootHash: tree.RootHash(), ShardState: states}
-	crs, err := block.GenerateCertificates(qc, slog.New(slog.DiscardHandler))
+	crs, err := block.GenerateCertificates(qc, states.Changed, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	require.Len(t, crs, 1)
 	hash, err := pdr.Hash(crypto.SHA256)

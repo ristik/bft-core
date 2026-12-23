@@ -43,7 +43,7 @@ func (h boundaryHistory) RootIdentity(round uint64) (uint64, []byte, error) {
 
 func TestCacheReturnsOneViewPerKeyAndRebuildsIdenticalKeysAfterRestart(t *testing.T) {
 	s := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	c := NewRequestViewCache()
 	q := s.query(snap, fxActivate, 4, fxBody1, PurposeExecute)
 	v1, err := c.Resolve(q, snap)
@@ -60,7 +60,7 @@ func TestCacheReturnsOneViewPerKeyAndRebuildsIdenticalKeysAfterRestart(t *testin
 
 	// restart: an empty cache and a snapshot rebuilt from the same committed history reproduce the keys
 	fresh := NewRequestViewCache()
-	rebuilt, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, nil, s.anchor, s.succ)
+	rebuilt, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, s.anchor, s.succ)
 	require.NoError(t, err)
 	r, err := fresh.Resolve(q, rebuilt)
 	require.NoError(t, err)
@@ -71,7 +71,7 @@ func TestCacheReturnsOneViewPerKeyAndRebuildsIdenticalKeysAfterRestart(t *testin
 
 func TestCacheRefusesEqualKeysWithOtherContentsAndNeverReplaces(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	v := s.mustResolve(snap, fxActivate-1, 3, fxBody0, PurposeCertify)
 	c := NewRequestViewCache()
 	require.NoError(t, c.Put(v))
@@ -95,9 +95,9 @@ func TestCacheRefusesEqualKeysWithOtherContentsAndNeverReplaces(t *testing.T) {
 	trMoved := *v
 	trMoved.trDigest = []byte("another committed record")
 	require.ErrorIs(t, c.Put(&trMoved), quorumweight.ErrRequestContext, "activation record digest")
-	ucMoved := *v
-	ucMoved.ucDigest = []byte("another previous UC")
-	require.ErrorIs(t, c.Put(&ucMoved), quorumweight.ErrRequestContext, "previous UC digest")
+	refMoved := *v
+	refMoved.refDigest = []byte("another reference")
+	require.ErrorIs(t, c.Put(&refMoved), quorumweight.ErrRequestContext, "reference digest")
 	collMoved := *v
 	collMoved.collection = !v.collection
 	require.ErrorIs(t, c.Put(&collMoved), quorumweight.ErrRequestContext, "collection-only flag")
@@ -111,7 +111,7 @@ func TestCacheRefusesEqualKeysWithOtherContentsAndNeverReplaces(t *testing.T) {
 // A failed resolution is never cached, and a later resolution against a new verified snapshot starts clean.
 func TestCacheNeverRemembersAFailure(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	c := NewRequestViewCache()
 	_, err := c.Resolve(RequestQuery{}, nil)
 	require.ErrorIs(t, err, ErrAssignmentHistory)
@@ -130,7 +130,7 @@ func TestCacheNeverRemembersAFailure(t *testing.T) {
 func TestCacheSupersedesViewsOfOtherParents(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
 	c := NewRequestViewCache()
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	old, err := c.Resolve(s.query(snap, fxActivate-1, 3, fxBody0, PurposeCertify), snap)
 	require.NoError(t, err)
 	require.Zero(t, c.Supersede(1, types.ShardID{}, s.parentID), "views of the current parent stay")
@@ -154,10 +154,10 @@ func TestResolveParentViewAtTheBoundaryUsesCommittedHistoryNotTheLaggingState(t 
 	h := boundaryHistory{s: s}
 	c := NewRequestViewCache()
 
-	before, err := ResolveParentView(h, nil, s.parent, s.parentID, fxActivate-1, crypto.SHA256, PurposeCertify, c)
+	before, err := ResolveParentView(h, s.parent, s.parentID, fxActivate-1, crypto.SHA256, PurposeCertify, c)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, before.ExpectedTR().Epoch)
-	at, err := ResolveParentView(h, nil, s.parent, s.parentID, fxActivate, crypto.SHA256, PurposeCertify, c)
+	at, err := ResolveParentView(h, s.parent, s.parentID, fxActivate, crypto.SHA256, PurposeCertify, c)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, at.ExpectedTR().Epoch)
 	require.NotEqual(t, before.AssignmentKey(), at.AssignmentKey())
@@ -190,22 +190,20 @@ func TestResolveParentViewRefusesMissingHistoryAndParent(t *testing.T) {
 		"root identity":     {boundaryHistory{s: s, rootErr: boom}, s.parent},
 	} {
 		t.Run(name, func(t *testing.T) {
-			v, err := ResolveParentView(tc.h, nil, tc.parent, s.parentID, fxActivate-1, crypto.SHA256, PurposeCertify, nil)
+			v, err := ResolveParentView(tc.h, tc.parent, s.parentID, fxActivate-1, crypto.SHA256, PurposeCertify, nil)
 			require.ErrorIs(t, err, ErrAssignmentHistory)
 			require.Nil(t, v)
 		})
 	}
 }
 
-// ShardInfo's round tag is the view's: the shard round, epoch, previous state hash and the previous UC timestamp.
+// ShardInfo's round tag is the view's: the shard round, epoch, previous state hash and the reference time.
 func TestRoundTagOfShardInfoIsTheViewsAndMovesWithTheRound(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	v := s.mustResolve(s.snapshot(s.parent, nil), fxActivate-1, 3, fxBody0, PurposeCertify)
+	v := s.mustResolve(s.snapshot(s.parent), fxActivate-1, 3, fxBody0, PurposeCertify)
 	require.Equal(t, s.parent.RoundTag(), v.RoundTag())
 	moved := *s.parent
-	lastCR := *s.parent.LastCR
-	lastCR.Technical.Round++
-	moved.LastCR = &lastCR
+	moved.TR.Round++
 	require.NotEqual(t, s.parent.RoundTag(), moved.RoundTag())
 	moved = *s.parent
 	moved.RootHash = []byte("another state")
@@ -226,7 +224,7 @@ func TestRoundTagBindsEachComponentAndIdentityIsTheAssignmentKey(t *testing.T) {
 		require.NotEqual(t, base, other, name)
 	}
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	v := s.mustResolve(snap, fxActivate-1, 3, fxBody0, PurposeCertify)
 	require.NotEmpty(t, v.Identity())
 	require.Equal(t, hex.EncodeToString(v.AssignmentKey()), v.Identity())
@@ -234,23 +232,19 @@ func TestRoundTagBindsEachComponentAndIdentityIsTheAssignmentKey(t *testing.T) {
 	require.NotEqual(t, v.Identity(), other.Identity(), "another assignment is another identity")
 }
 
-// The frozen pipeline change is part of the view: the flag reports it, and the cache compares its content.
+// The frozen pipeline change is part of the view: the flag reports it, and the cache compares it.
 func TestPendingChangeIsFlaggedAndComparedByTheCache(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	free := s.mustResolve(s.snapshot(s.parent, nil), fxActivate-1, 3, fxBody0, PurposeCertify)
+	free := s.mustResolve(s.snapshot(s.parent), fxActivate-1, 3, fxBody0, PurposeCertify)
 	require.False(t, free.HasPendingChange())
-	ir := &types.InputRecord{Version: 1, RoundNumber: 6, Hash: []byte{0xEE}, BlockHash: []byte{0xEF}, PreviousHash: []byte{1}, SummaryValue: []byte{3}}
-	busy := s.mustResolve(s.snapshot(s.parent, ir), fxActivate-1, 3, fxBody0, PurposeCertify)
+	changed := *s.parent
+	changed.Reference.Inherited = true
+	busy := s.mustResolve(s.snapshot(&changed), fxActivate-1, 3, fxBody0, PurposeCertify)
 	require.True(t, busy.HasPendingChange())
 
 	c := NewRequestViewCache()
 	require.NoError(t, c.Put(busy))
-	moved := *busy
-	other := *ir
-	other.Hash = []byte{0xAA}
-	moved.pending = &other
-	require.ErrorIs(t, c.Put(&moved), quorumweight.ErrRequestContext, "same key, another pending change")
-	dropped := *busy
-	dropped.pending = nil
-	require.ErrorIs(t, c.Put(&dropped), quorumweight.ErrRequestContext, "same key, no pending change")
+	other := *free
+	other.viewKey = busy.viewKey
+	require.ErrorIs(t, c.Put(&other), quorumweight.ErrRequestContext, "same key, no pending change")
 }

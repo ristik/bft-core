@@ -180,6 +180,7 @@ func newWeightedAnchorReplicas(t *testing.T, weights []uint64, commitSealRound u
 type anchorOptions struct {
 	weights []uint64
 	syncDB  bool
+	splitDB bool // production signing, boundary and disposable replica stores
 	// pos is the P85 source state the anchor's control carries: the old epoch's freeze after an assignment handoff.
 	pos *rootrecords.State
 	// store, when set, wraps each replica's database as the manager's persistent store (a test that makes a write fail)
@@ -262,6 +263,8 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 	if opts.pos != nil {
 		control.Pos = opts.pos.Bytes()
 	}
+	timestamp := types.NewTimestamp()
+	shardState.Reference = rctypes.ShardReference{Round: commitSealRound - 1, Time: timestamp, Epoch: 1, Own: true}
 	shardKey := types.PartitionShardID{PartitionID: partitionID, ShardID: shardID.Key()}
 	state := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{shardKey: shardState},
 		Changed: storage.ShardSet{shardKey: {}}, Control: &control}
@@ -269,7 +272,6 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 	require.NoError(t, err)
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	timestamp := types.NewTimestamp()
 	voteInfo := &rctypes.RoundInfo{Version: 1, RoundNumber: commitSealRound + 1, ParentRoundNumber: commitSealRound, Epoch: 1,
 		Timestamp: timestamp, CurrentRootHash: tree.RootHash()}
 	voteHash, err := voteInfo.Hash(crypto.SHA256)
@@ -291,7 +293,7 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 	_, err = handoff.VerifyOldCommitProof(proof, oldTrust)
 	require.NoError(t, err)
 	oldBlock := &storage.ExecutedBlock{HashAlgo: crypto.SHA256, RootHash: tree.RootHash(), ShardState: state}
-	oldCertificates, err := oldBlock.GenerateCertificates(qc)
+	oldCertificates, err := oldBlock.GenerateCertificates(qc, oldBlock.ShardState.Changed)
 	require.NoError(t, err)
 	require.Len(t, oldCertificates, 1)
 	oldUCAt := time.Now()
@@ -299,7 +301,7 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		T2Timeout: shardState.T2Timeout, RootHash: shardState.RootHash,
 		PrevEpochStat: shardState.PrevEpochStat, Stat: shardState.Stat,
 		PrevEpochFees: shardState.PrevEpochFees, Fees: shardState.Fees,
-		IR: shardState.IR, IRTR: shardState.TR, AssignmentStart: shardState.AssignmentStart, ShardConfHash: shardState.ShardConfHash,
+		IR: shardState.IR, IRTR: shardState.TR, ShardConfHash: shardState.ShardConfHash, Reference: &shardState.Reference, AssignmentStart: shardState.AssignmentStart,
 		UC: &shardState.LastCR.UC, TR: &shardState.LastCR.Technical}
 	head := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: 3, Epoch: 1, Round: commitSealRound, Timestamp: timestamp,
 		Payload: &rctypes.Payload{Version: 3}}, ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, CommitQc: qc}
@@ -324,7 +326,12 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		if !opts.syncDB {
 			dbOpts = append(dbOpts, storage.WithNoSync())
 		}
-		db, err := storage.NewBoltStorage(dbPath, dbOpts...)
+		var db storage.BoltDB
+		if opts.splitDB {
+			db, err = storage.OpenRootBoltStorageWithDurability(dbPath, storage.RootDurability{})
+		} else {
+			db, err = storage.NewBoltStorage(dbPath, dbOpts...)
+		}
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		orchestration, err := partitions.NewOrchestration(5, filepath.Join(dir, "orchestration.db"), obs.Logger(), partitions.WithNoSync())

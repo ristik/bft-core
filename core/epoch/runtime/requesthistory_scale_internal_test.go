@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -70,10 +70,7 @@ func requestScaleParent(t *testing.T, conf *types.PartitionDescriptionRecord, pa
 	si.RootHash = make([]byte, 32)
 	ir := &types.InputRecord{Version: 1, RoundNumber: si.TR.Round, Epoch: si.TR.Epoch, PreviousHash: []byte{1}, Hash: si.RootHash, BlockHash: []byte{2},
 		SummaryValue: []byte{3}, Timestamp: 1000}
-	si.LastCR = &certification.CertificationResponse{Partition: partition, Technical: si.TR, UC: types.UnicityCertificate{Version: 1, InputRecord: ir,
-		UnicityTreeCertificate: &types.UnicityTreeCertificate{Version: 1, Partition: partition},
-		UnicitySeal:            &types.UnicitySeal{Version: 1, NetworkID: q3fixture.Network, RootChainRoundNumber: 10, Timestamp: 1000, Hash: []byte{4}}}}
-	require.NoError(t, si.LastCR.SetTechnicalRecord(si.TR))
+	si.IR, si.Reference = ir, rctypes.ShardReference{Round: 10, Time: 1000}
 	return si
 }
 
@@ -103,7 +100,7 @@ func TestRequestResolutionCostIsFlatInEpochs(t *testing.T) {
 		parentID := make([]byte, 32)
 		round := rt.History().Tip().Start() + 1
 		resolve := func() {
-			view, err := storage.ResolveParentView(hist, nil, parent, parentID, round, crypto.SHA256, storage.PurposeCollect, nil)
+			view, err := storage.ResolveParentView(hist, parent, parentID, round, crypto.SHA256, storage.PurposeCollect, nil)
 			require.NoError(t, err)
 			require.NotNil(t, view)
 		}
@@ -177,7 +174,7 @@ func TestCachedChainResolvesTheViewsOfAColdRebuild(t *testing.T) {
 	parent := requestScaleParent(t, first.ShardConf, partition)
 	other := requestScaleParent(t, first.ShardConf, partition)
 	other.RootHash = bytes.Repeat([]byte{7}, 32)
-	other.LastCR.UC.InputRecord.Hash = other.RootHash
+	other.IR.Hash = other.RootHash
 	resolved := 0
 	for epoch := uint64(1); epoch <= rt.History().Tip().Epoch(); epoch++ {
 		e, err := rt.History().ForEpoch(epoch)
@@ -188,8 +185,8 @@ func TestCachedChainResolvesTheViewsOfAColdRebuild(t *testing.T) {
 					parentID := bytes.Repeat([]byte{byte(i + 1)}, 32)
 					fresh, err := rt.RequestHistory(cfg())
 					require.NoError(t, err)
-					want, werr := storage.ResolveParentView(sliceHistory{fresh}, nil, p, parentID, round, crypto.SHA256, purpose, nil)
-					got, gerr := storage.ResolveParentView(cached, nil, p, parentID, round, crypto.SHA256, purpose, nil)
+					want, werr := storage.ResolveParentView(sliceHistory{fresh}, p, parentID, round, crypto.SHA256, purpose, nil)
+					got, gerr := storage.ResolveParentView(cached, p, parentID, round, crypto.SHA256, purpose, nil)
 					require.Equal(t, werr == nil, gerr == nil, "epoch %d round %d: %v / %v", epoch, round, werr, gerr)
 					if werr != nil {
 						continue

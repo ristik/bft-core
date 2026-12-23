@@ -114,7 +114,7 @@ func (x *ConsensusManager) InstallEpochBundle(incoming handoffdelivery.Bundle) (
 	if err != nil {
 		return nil, fmt.Errorf("successor request verifier: %w", err)
 	}
-	t2Timeouts, err := NewLucBasedT2TimeoutGenerator(x.params, x.blockStore())
+	t2Timeouts, err := NewT2TimeoutGenerator(x.params)
 	if err != nil {
 		return nil, fmt.Errorf("successor T2 timeout generator: %w", err)
 	}
@@ -467,8 +467,7 @@ func (x *ConsensusManager) q3ClosureEvidence(ctx context.Context, epoch uint64) 
 }
 
 func (x *ConsensusManager) matchesInstalledAnchor(a *rctypes.EpochAnchor) bool {
-	return a != nil && x.epochAnchor != nil && a.Epoch == x.epochAnchor.Epoch && a.Slot == x.epochAnchor.Slot &&
-		bytes.Equal(a.GenesisID, x.epochAnchor.GenesisID) && bytes.Equal(a.StateRoot, x.epochAnchor.StateRoot)
+	return x.epochAnchor.Matches(a)
 }
 
 func (x *ConsensusManager) validateProposalParent(b *rctypes.BlockData) error {

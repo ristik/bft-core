@@ -766,7 +766,7 @@ func (w *shardWorld) stallAfterLoss(marker []byte) (u certSample, armed time.Tim
 			return false
 		}
 		for _, name := range w.c.all() {
-			if w.c.nodes[w.c.idx(name)].r.manager.blockStore().IsChangeInProgress(w.c.state(name).Round, q3fixture.PartitionID, types.ShardID{}) != nil {
+			if changeOnBranch(w.c.nodes[w.c.idx(name)].r.manager.blockStore(), w.c.state(name).Round, q3fixture.PartitionID, types.ShardID{}) != nil {
 				return false
 			}
 		}
@@ -821,7 +821,7 @@ func testRealShardsT2Repeat(t *testing.T, fixture q3fixture.Options) {
 	}
 	require.NotEmpty(t, lost, "premise: the shard's attempt was sent and dropped")
 	for _, name := range w.c.all() {
-		if ch := w.c.nodes[w.c.idx(name)].r.manager.blockStore().IsChangeInProgress(w.c.state(name).Round, q3fixture.PartitionID, types.ShardID{}); ch != nil {
+		if ch := changeOnBranch(w.c.nodes[w.c.idx(name)].r.manager.blockStore(), w.c.state(name).Round, q3fixture.PartitionID, types.ShardID{}); ch != nil {
 			// the only change that may be in flight is the roots' own T2 repeat of u (it needs no request); anything else is a request that got into a proposal
 			same, err := types.EqualIR(u.ir, ch)
 			require.NoError(t, err)

@@ -25,8 +25,8 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/util"
 )
 
 // headerAt is an imported client whose own header of the block has another height than its head and finality.
@@ -41,9 +41,9 @@ func (c headerAt) Header(ctx context.Context, hash shardnode.Hash) (shardnode.Bl
 	return ref, parent, err
 }
 
-// realPin is a genuine epoch-1 pin of the EVM shard of a recorded UTB generation and the activation after it. The epoch
+// realPin is a genuine epoch-1 pin of the EVM shard of a UTB generation (loadPinGeneration) and the activation after it. The epoch
 // still runs: no source has the activation that ends it.
-// utbTuple is the protocol tuple of a deployment of the committing-vote rule over the genesis tb, the one the recorded generations run.
+// utbTuple is the protocol tuple of a deployment of the committing-vote rule over the genesis tb, the one the pinned generation runs.
 func utbTuple(t *testing.T, tb *types.RootTrustBaseV1) q3format.ProtocolConfig {
 	t.Helper()
 	cfg, err := q3format.ConfigOf(tb, q3format.Q3ConfigUTB)
@@ -53,13 +53,8 @@ func utbTuple(t *testing.T, tb *types.RootTrustBaseV1) q3format.ProtocolConfig {
 
 func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 	t.Helper()
-	const dir = "../../../core/epoch/proof/testdata/"
-	tb, err := util.ReadJsonFile(dir+"utb-generation-trust-base.json", &types.RootTrustBaseV1{})
-	require.NoError(t, err)
-	raw, err := os.ReadFile(dir + "utb-generation-bundle-2.cbor")
-	require.NoError(t, err)
-	activation, _, err := q3active.DecodeBundle(raw)
-	require.NoError(t, err)
+	g := loadPinGeneration(t)
+	tb, activation := g.genesis(t), g.bundle(t)
 	body, err := tb.Hash(crypto.SHA256)
 	require.NoError(t, err)
 	c := basePinCheck{Genesis: tb, Protocol: utbTuple(t, tb), BodyID: fmt.Sprintf("0x%x", body), Self: rootTestID(t), Sources: []libp2ppeer.ID{rootTestID(t)},
@@ -70,9 +65,9 @@ func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 			return q3active.Bundle{}, errors.New("not served")
 		}}
 	for _, si := range activation.Snapshot.ShardInfo {
-		if si.Partition == 8 {
+		if si.Partition == q3fixture.PartitionID {
 			c.UC, c.TR = si.UC, si.TR
-			c.Shard = archivewiring.PinShard{Network: tb.NetworkID, Partition: 8, ConfHash: si.ShardConfHash}
+			c.Shard = archivewiring.PinShard{Network: tb.NetworkID, Partition: si.Partition, ConfHash: si.ShardConfHash}
 		}
 	}
 	require.NotNil(t, c.UC)
@@ -131,7 +126,7 @@ func TestARefusedBasePinLeavesNothingBehind(t *testing.T) {
 		"a malformed trust body":   func(c *basePinCheck) { c.BodyID = "0x12" },
 		"another shard": func(c *basePinCheck) {
 			for _, si := range activation.Snapshot.ShardInfo {
-				if si.Partition == 7 {
+				if si.Partition == pinOtherPartition {
 					c.UC, c.TR = si.UC, si.TR
 				}
 			}
@@ -199,44 +194,28 @@ func TestABasePinsHistoryComesFromFollowSources(t *testing.T) {
 	require.NotContains(t, asked, root)
 }
 
-// realEpochTwoPin is a whole pin as an operator has it, from a private testnet generation (testdata/certified-base-pin): the release's trust base and shard
-// configuration, the activation of root epoch 2, and the certificate, technical record and BodyID that `seed restore-pin` verified.
+// realEpochTwoPin is a whole pin as an operator has it (loadPinGeneration): the release's trust base and shard configuration, the activation of root
+// epoch 2, and the certificate, technical record and BodyID that `seed restore-pin` verified.
 // The client holds its block
 // (newImportedClient). The pin's epoch still runs: the sources have its activation and no later one. served counts the activations that were taken from a source.
 func realEpochTwoPin(t *testing.T) (check func() basePinCheck, served *int) {
 	t.Helper()
-	const dir = "testdata/certified-base-pin/"
-	tb, err := util.ReadJsonFile(dir+"trust-base.json", &types.RootTrustBaseV1{})
-	require.NoError(t, err)
-	conf, err := util.ReadJsonFile(dir+"full-shard-conf.json", &types.PartitionDescriptionRecord{})
-	require.NoError(t, err)
-	raw, err := os.ReadFile(dir + "activation-2.cbor")
-	require.NoError(t, err)
-	activation, _, err := q3active.DecodeBundle(raw)
-	require.NoError(t, err)
-	info, err := util.ReadJsonFile(dir+"info.json", &struct {
-		Body             string `json:"body"`
-		Hash             string `json:"hash"`
-		Number           uint64 `json:"number"`
-		ExecutionGenesis string `json:"executionGenesis"`
-	}{})
-	require.NoError(t, err)
-	uc, tr, err := loadRestorePin(dir+"pin.uc.cbor", dir+"pin.tr.cbor")
+	g := loadPinGeneration(t)
+	tb, activation := g.genesis(t), g.bundle(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pin.uc.cbor"), g.uc, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pin.tr.cbor"), g.tr, 0o600))
+	uc, tr, err := loadRestorePin(filepath.Join(dir, "pin.uc.cbor"), filepath.Join(dir, "pin.tr.cbor"))
 	require.NoError(t, err)
 	require.EqualValues(t, 2, uc.GetRootEpoch())
-	hash, err := hexToHash(info.Hash)
-	require.NoError(t, err)
-	require.Equal(t, []byte(uc.InputRecord.BlockHash), []byte(hash))
-	origin, err := hexToHash(info.ExecutionGenesis)
-	require.NoError(t, err)
 	client := newImportedClient(t)
-	shard, err := archivewiring.PinShardOf(conf)
+	shard, err := archivewiring.PinShardOf(g.shardConf(t))
 	require.NoError(t, err)
 
 	served = new(int)
 	return func() basePinCheck {
-		return basePinCheck{Genesis: tb, Protocol: utbTuple(t, tb), Shard: shard, UC: uc, TR: tr, BodyID: info.Body, Self: rootTestID(t), Boot: []libp2ppeer.AddrInfo{{ID: rootTestID(t)}},
-			Client: client, Origin: [32]byte(origin),
+		return basePinCheck{Genesis: tb, Protocol: utbTuple(t, tb), Shard: shard, UC: uc, TR: tr, BodyID: hex0x(g.body[:]), Self: rootTestID(t), Boot: []libp2ppeer.AddrInfo{{ID: rootTestID(t)}},
+			Client: client, Origin: g.executionGenesis,
 			Fetch: func(_ context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 				if epoch != 2 {
 					require.EqualValues(t, 3, epoch)
@@ -271,9 +250,7 @@ func TestARealEpochTwoPinIsAccepted(t *testing.T) {
 	plain, err := q3format.ConfigOf(c.Genesis, q3format.Q3Config)
 	require.NoError(t, err)
 	c.Protocol = plain
-	rawActivation, err := os.ReadFile("testdata/certified-base-pin/activation-2.cbor")
-	require.NoError(t, err)
-	c.Seed = &baseActivations{bundles: [][]byte{rawActivation}}
+	c.Seed = &baseActivations{bundles: [][]byte{loadPinGeneration(t).activation}}
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
 }
 
@@ -284,9 +261,7 @@ func TestCertifiedBaseUsesItsSeedForRequiredActivations(t *testing.T) {
 		require.EqualValues(t, 3, epoch, "only the optional epoch-end proof can use the network")
 		return q3active.Bundle{}, errors.New("the epoch still runs")
 	}
-	raw, err := os.ReadFile("testdata/certified-base-pin/activation-2.cbor")
-	require.NoError(t, err)
-	c.Seed = &baseActivations{bundles: [][]byte{raw}}
+	c.Seed = &baseActivations{bundles: [][]byte{loadPinGeneration(t).activation}}
 	require.NoError(t, checkCertifiedBasePin(t.Context(), c))
 	history, err := archivewiring.NewPinHistory(c.Genesis, c.Protocol, c.Shard, c.Limits)
 	require.NoError(t, err)
@@ -366,9 +341,7 @@ func TestAPinTheRuntimeWouldRefuseLeavesNothingBehind(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := check()
-			raw, err := os.ReadFile("testdata/certified-base-pin/activation-2.cbor")
-			require.NoError(t, err)
-			c.Seed = &baseActivations{bundles: [][]byte{raw}}
+			c.Seed = &baseActivations{bundles: [][]byte{loadPinGeneration(t).activation}}
 			c.Limits = tt.limits
 			require.ErrorContains(t, request(c), tt.want.Error())
 			left, err := os.ReadDir(dir)

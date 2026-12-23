@@ -136,6 +136,7 @@ func (f *assignmentFixture) installShard(t *testing.T, conf *types.PartitionDesc
 	}
 	si, err := NewShardInfo(conf, crypto.SHA256, ids)
 	require.NoError(t, err)
+	si.Reference = rctypes.ShardReference{Round: 1, Epoch: 1}
 	tweak(si)
 	f.shard = types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}
 	if f.orch == nil {
