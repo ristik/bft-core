@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -39,11 +38,7 @@ func (x *ConsensusManager) fetchHandoffEvidence(ctx context.Context, need storag
 	if x.witnesses == nil {
 		return storage.StagedEvidence{}, fmt.Errorf("%w: no fetcher", storage.ErrAssignmentEvidence)
 	}
-	budget := 5 * time.Second
-	if x.params != nil && x.params.LocalTimeout > 0 {
-		budget = x.params.LocalTimeout / 2
-	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := context.WithTimeout(ctx, x.witnessFetchBudget())
 	defer cancel()
 	ps := peers()
 	var body, candidate []byte

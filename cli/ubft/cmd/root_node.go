@@ -291,7 +291,7 @@ func getBootStrapNodes(bootNodesStr []string) ([]peer.AddrInfo, error) {
 
 func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	// the command checks the flag at entry (an explicit 0 is refused there); a zero value here only comes from a unit test that drives
-	// this function directly without the command, and keeps the genesis-derived BlockRate/2
+	// this function directly without the command, and keeps the configured BlockRate/2
 	if flags.TargetBlockInterval != 0 {
 		if err := consensus.ValidateTargetBlockInterval(flags.TargetBlockInterval, consensus.NewConsensusParams().LocalTimeout); err != nil {
 			return err

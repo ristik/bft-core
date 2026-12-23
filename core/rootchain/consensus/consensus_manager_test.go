@@ -328,7 +328,7 @@ func TestIRChangeRequestFromRootValidator_RootTimeout(t *testing.T) {
 	// advance round with timeout
 	mockNet.WaitReceive(t, lastProposalMsg)
 	lastVoteMsg = testutils.MockAwaitMessage[*abdrc.VoteMsg](t, mockNet, network.ProtocolRootVote)
-	// Avoid waiting for the default LocalTimeout (10s), and
+	// Avoid waiting for the default LocalTimeout, and
 	// simulate local timeout by calling the method -> race/hack accessing from different go routines not safe
 	cm.onLocalTimeout(ctx)
 	lastTimeoutMsg := testutils.MockAwaitMessage[*abdrc.TimeoutMsg](t, mockNet, network.ProtocolRootTimeout)
