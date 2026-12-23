@@ -20,7 +20,7 @@ func (e *EpochReputation) LeaderForParent(parent *rctypes.LeaderState, round uin
 	return e.selectLeader(parent, round, false)
 }
 
-// PredictCollector is for request forwarding and ingress priority only.
+// PredictCollector is for forwarding, ingress priority and the local timeout check.
 // The new sample in round next-1 cannot enter the cutoff, but it can
 // complete a consecutive pair. Actual votes always use the executed child.
 func (e *EpochReputation) PredictCollector(parent *rctypes.LeaderState, next uint64) (peer.ID, error) {

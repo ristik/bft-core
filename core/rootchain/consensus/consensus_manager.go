@@ -147,8 +147,9 @@ type (
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
 		retained           map[types.PartitionShardID]*retainedRequest // the ingress copies of shard requests; owned by the manager loop
-		leaderCheckedRound uint64                                      // the last round of request forwarding; owned by the manager loop
-		trustBase          atomic.Pointer[types.RootTrustBaseV1]       // valid in current round
+		leaderCheckedRound uint64                                      // last round checked by the manager loop
+		activity           *leaderActivity
+		trustBase          atomic.Pointer[types.RootTrustBaseV1] // valid in current round
 		trustBaseStore     *trustbase.TrustBaseStore
 		irReqBuffer        *IrReqBuffer
 		safety             *SafetyModule
@@ -932,6 +933,7 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 	}
 	logRecoveredVote(ctx, x.log, vote)
 	x.pacemaker.Reset(ctx, highRound, lastTC, vote)
+	x.resetLeaderActivity()
 
 	// Now that we have a better idea of current round, let's see if we need to update our trust base.
 	x.updateTrustBase()
@@ -1086,13 +1088,16 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	}
 }
 
-// forwardOnRoundEntry retries held shard requests once per round, also after restart.
+// forwardOnRoundEntry checks for silence and retries held requests once per round.
 func (x *ConsensusManager) forwardOnRoundEntry(ctx context.Context) {
 	round := x.pacemaker.GetCurrentRound()
 	if round == x.leaderCheckedRound {
 		return
 	}
 	x.leaderCheckedRound = round
+	if x.silentLeader(round) {
+		x.sendTimeoutVote(ctx, "silent_leader")
+	}
 	x.forwardRetained(ctx)
 }
 
@@ -1514,6 +1519,10 @@ func (x *ConsensusManager) refuseFrozenIR(req *drctypes.IRChangeReq) error {
 
 // onVoteMsg handle votes messages from other root validators
 func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) error {
+	return x.handleVote(ctx, vote, false)
+}
+
+func (x *ConsensusManager) handleVote(ctx context.Context, vote *abdrc.VoteMsg, replay bool) error {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onVoteMsg", trace.WithAttributes(observability.Round(vote.VoteInfo.RoundNumber)))
 	defer span.End()
 
@@ -1521,6 +1530,9 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 	// voter signed
 	x.evidence.Offer(vote)
 	if vote.VoteInfo.RoundNumber < x.pacemaker.GetCurrentRound() {
+		if !replay {
+			x.observeSignature(vote.Author, vote.VoteInfo.Epoch, vote.VoteInfo.RoundNumber, func() error { return vote.Verify(x.trustBaseStore) })
+		}
 		x.susVotes.Add(ctx, 1, attrSetQCVoteStale)
 		return fmt.Errorf("stale vote for round %d from %s", vote.VoteInfo.RoundNumber, vote.Author)
 	}
@@ -1548,6 +1560,9 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 		}
 	} else if vote.Anchor != nil {
 		return drctypes.ErrEpochAnchor
+	}
+	if !replay {
+		x.observeSignature(vote.Author, vote.VoteInfo.Epoch, vote.VoteInfo.RoundNumber, nil)
 	}
 	// if a vote is received for future round it is intended for the node which is going to be the
 	// leader. Cache the vote and wait for more one vote is not enough to trigger recovery.
@@ -1673,6 +1688,7 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onTimeoutMsg")
 	defer span.End()
 	if vote.Timeout.Round < x.pacemaker.GetCurrentRound() {
+		x.observeSignature(vote.Author, vote.Timeout.Epoch, vote.Timeout.Round, func() error { return x.verifyTimeoutVote(vote) })
 		return fmt.Errorf("%w for round %d from %s", errStaleTimeoutVote, vote.Timeout.Round, vote.Author)
 	}
 	// A message that is byte for byte one already verified and counted in this round (a retransmission) is not verified again: only vote.Verify
@@ -1705,6 +1721,7 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 	if err := x.validateTimeoutCert(vote.LastTC); err != nil {
 		return err
 	}
+	x.observeSignature(vote.Author, vote.Timeout.Epoch, vote.Timeout.Round, nil)
 	// SyncState, compare last handled QC
 	if vote.Timeout.HighQc != nil {
 		if err := x.checkRecoveryNeeded(vote.Timeout.HighQc); err != nil {
@@ -2166,7 +2183,7 @@ func (x *ConsensusManager) replayVoteBuffer(ctx context.Context) {
 	x.log.DebugContext(ctx, fmt.Sprintf("replaying %d buffered votes", voteCnt))
 	var errs []error
 	for _, v := range snapshot {
-		if err := x.onVoteMsg(ctx, v); err != nil {
+		if err := x.handleVote(ctx, v, true); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -2832,6 +2849,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	}
 	// the recovered state and the updated selector can name other leaders for the same round: they are published afresh (#1113)
 	x.proposers.Store(nil)
+	defer x.resetLeaderActivity() // include any advance by the trigger and buffered votes
 	// Replay is complete. Ordinary live admission errors of the trigger below are not uncertain writes: the latch is armed again once the
 	// trigger is admitted (a proposal executed and signed after a recovery can fail after it has written).
 	recoveryWriteStarted = false

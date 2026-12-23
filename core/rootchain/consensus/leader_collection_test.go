@@ -3,6 +3,8 @@ package consensus
 import (
 	"testing"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -80,16 +82,9 @@ func TestVotesBeforeBlockUseExistingRecovery(t *testing.T) {
 	require.Equal(t, x.Block.Round, cm.pacemaker.GetCurrentRound())
 }
 
-// Give every proposal to all roots, but assemble each QC from the same
-// three votes. At the first possible reassignment the held request, every
-// vote and the next proposal must all name the same substitute.
-func TestRetainedRequestFollowsFirstReassignment(t *testing.T) {
-	c := newQ3Cluster(t, q3fixture.Options{Assignment: true, Weights: []uint64{1, 1, 1, 1}})
-	for _, r := range c.replicas {
-		selectRuntimeRequestHistory(t, r)
-	}
-	a := c.activateAll()
-	target := a.Slot + 1 + 32 + 8
+// Leave the target owner out of each certificate through target-2.
+func (c *q3Cluster) omitUntil(slot, target uint64) (peer.ID, *abdrc.ProposalMsg) {
+	t := c.t
 	selector := c.heavy().manager.leaderSelector.(*leader.EpochReputation)
 	owner, err := selector.LeaderForParent(nil, target)
 	require.NoError(t, err)
@@ -100,7 +95,7 @@ func TestRetainedRequestFollowsFirstReassignment(t *testing.T) {
 			break
 		}
 	}
-	c.firstProposal(a.Slot)
+	c.firstProposal(slot)
 	proposals := []*abdrc.ProposalMsg{c.proposal}
 	for proposals[len(proposals)-1].Block.Round < target-1 {
 		c.advance(&proposals)
@@ -112,7 +107,20 @@ func TestRetainedRequestFollowsFirstReassignment(t *testing.T) {
 			}
 		}
 	}
-	x := proposals[len(proposals)-1]
+	return owner, proposals[len(proposals)-1]
+}
+
+// Give every proposal to all roots, but assemble each QC from the same
+// three votes. At the first possible reassignment the held request, every
+// vote and the next proposal must all name the same substitute.
+func TestRetainedRequestFollowsFirstReassignment(t *testing.T) {
+	c := newQ3Cluster(t, q3fixture.Options{Assignment: true, Weights: []uint64{1, 1, 1, 1}})
+	for _, r := range c.replicas {
+		selectRuntimeRequestHistory(t, r)
+	}
+	a := c.activateAll()
+	target := a.Slot + 1 + 32 + 8
+	owner, x := c.omitUntil(a.Slot, target)
 	var recipient *q3Replica
 	for _, r := range c.replicas {
 		r.net.ResetSentMessages(network.ProtocolRootVote)
