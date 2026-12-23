@@ -1123,6 +1123,37 @@ class GovernedRemoval(unittest.TestCase):
             self.assertEqual(16, proof['later']['height'])  # 15 had no root progress
 
 
+class RehearsalFinalLifecycle(unittest.TestCase):
+    def test_main_checks_lifecycle_after_the_last_requested_stage(self):
+        import rehearse
+        import service_lifecycle as life
+        from test_service_lifecycle import FakeRehearsal, container, state
+        from dataclasses import replace
+
+        with tempfile.TemporaryDirectory() as td:
+            r = FakeRehearsal(td)
+            r.manifest = {}
+            r.identity = lambda: None
+            r.lifecycle = life.Watch(r)
+            agg, root = container('aggregator'), container('root1')
+            healthy = state(agg, root)
+            restarted = replace(agg, restarts=1, started='after')
+            args = ['rehearse.py', '--generation', str(r.gen), '--evidence', td, '--stages', 'identity']
+            # The requested stage and the start of the final stage are healthy.
+            # Only the final finish() probe catches the restart.
+            with patch.object(rehearse, 'Rehearsal', return_value=r), \
+                    patch.object(sys, 'argv', args), \
+                    patch.object(life.compose_guard, 'project_of', return_value='tn-test'), \
+                    patch.object(life, 'snapshot', side_effect=[healthy, healthy, healthy, state(restarted, root)]), \
+                    patch.object(life.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'last line', None)):
+                self.assertEqual(rehearse.main(), 1)
+            result = json.loads((Path(td) / 'result.json').read_text())
+            self.assertEqual([(n, status) for n, status, _ in result['stages']], [('identity', 'PASS'), ('service-lifecycle', 'FAIL')])
+            self.assertIn('aggregator', result['stages'][-1][2])
+            snapshots = [json.loads(line) for line in (Path(td) / 'service-lifecycle.jsonl').read_text().splitlines()]
+            self.assertEqual(snapshots[-1]['boundary'], 'end of rehearsal')
+
+
 class ProofOfStake(unittest.TestCase):
     ID1='0x'+'11'*32
     ID2='0x'+'22'*32
@@ -1722,6 +1753,14 @@ class ProofOfStake(unittest.TestCase):
         pos_owner.expect_reverts(Fake('0xaaaaaaaa00'),'NotOwner()','0x1','0x2','f(uint256,address)',1,'0x3')   # a number argument (the first run failed on it)
         with self.assertRaises(rehearse.Failure): pos_owner.expect_reverts(Fake('0xbbbbbbbb'),'NotOwner()','0x1','0x2','f()')   # another error
         with self.assertRaises(rehearse.Failure): pos_owner.expect_reverts(Fake(''),'NotOwner()','0x1','0x2','f()')   # no revert at all
+        receipt={'blockNumber':'0x8','blockHash':'0x'+'aa'*32}
+        covered=Fake('0xaaaaaaaa00')
+        covered.wait_receipt_block=Mock()
+        covered.inner_reply=Mock(return_value={'error':{'data':covered.data}})
+        covered.rpc=Mock(side_effect=AssertionError('the gateway latest read can be behind'))
+        pos_owner.expect_reverts(covered,'NotOwner()','0x1','0x2','f()',receipt=receipt)
+        covered.wait_receipt_block.assert_called_once_with(receipt)
+        covered.inner_reply.assert_called_once_with('http://ureth1:8545','eth_call',[{'from':'0x1','to':'0x2','value':'0x0','data':'0xcalldata'},'0x8'])
     def test_the_paired_client_gets_the_registry_genesis_commitment(self):
         # ureth requires --unicity.genesis-commitment (a required argument since 6e59b68c, still at the pinned ureth), and b1-profile does not print it
         slot='0x'+'ab'*32
@@ -3683,7 +3722,11 @@ class NB2DriverKeys(unittest.TestCase):
     def run_main(self,m,gen,evidence,*extra):
         out=__import__('io').StringIO()
         argv=['rehearse_nb2.py','--generation',str(gen),'--evidence',str(evidence),'--nb2-evidence','/bin/true','--cast','/bin/false',*extra]
-        with patch.object(sys,'argv',argv),patch('sys.stdout',out):
+        # These driver-key fixtures execute mocked stages without a Compose
+        # project. Keep the stage's lifecycle instrumentation on a fake inventory.
+        with patch.object(sys,'argv',argv),patch('sys.stdout',out), \
+                patch('service_lifecycle.compose_guard.project_of',return_value='tn-fixture'), \
+                patch('service_lifecycle.snapshot',return_value={}):
             code=m.main()
         return code,out.getvalue()
     def write_keys(self,r):
@@ -5901,8 +5944,9 @@ class PosAbort(unittest.TestCase):
             self.assertTrue(path.endswith(('/intent', '/endorse')), path)
             return 204, b''
 
-        rpc = {'eth_blockNumber': iter(('0x1', '0x1', '0x2')), 'eth_getTransactionCount': iter(('0x0',)), 'eth_gasPrice': iter(('0x1',)),
-               'eth_sendRawTransaction': iter(('tx',)), 'eth_getTransactionReceipt': iter((None, {'status': '0x1'}))}
+        # The receipt proves advancement even if a subsequent latest head read would still return 0x1.
+        rpc = {'eth_blockNumber': iter(('0x1', '0x1')), 'eth_getTransactionCount': iter(('0x0',)), 'eth_gasPrice': iter(('0x1',)),
+               'eth_sendRawTransaction': iter(('tx',)), 'eth_getTransactionReceipt': iter((None, {'status': '0x1', 'blockNumber': '0x2'}))}
         run.call = lambda method, *args: next(rpc[method])
         run.funder_address = lambda: 'sender'
         run.raw_tx = lambda *args: 'raw-tx'
