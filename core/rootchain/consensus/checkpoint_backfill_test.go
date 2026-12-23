@@ -76,6 +76,9 @@ func (s suffixClusterSource) SuffixObservations(_ context.Context, fromEpoch, fr
 type flakySource struct {
 	suffixClusterSource
 	fail atomic.Bool
+	// Once set, the source has evicted every earlier epoch and round.
+	floorEpoch atomic.Uint64
+	floorRound atomic.Uint64
 
 	mu    sync.Mutex
 	asked []suffixRange
@@ -87,6 +90,10 @@ func (s *flakySource) SuffixObservations(ctx context.Context, fromEpoch, fromRou
 	s.mu.Unlock()
 	if s.fail.Load() {
 		return storage.ReplayInputs{}, fmt.Errorf("%w: the source is not answering", storage.ErrObservationHistory)
+	}
+	if epoch := s.floorEpoch.Load(); epoch != 0 &&
+		(fromEpoch < epoch || fromEpoch == epoch && fromRound <= s.floorRound.Load()) {
+		return storage.ReplayInputs{}, fmt.Errorf("%w: the older observations were evicted", storage.ErrObservationHistory)
 	}
 	return s.suffixClusterSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
 }
@@ -794,7 +801,9 @@ func TestCheckpointFollowerReportsTheGapWhenNoSourceCanProveIt(t *testing.T) {
 			require.Greater(t, st.Backfill.To, run.h+1, "the gap names the head the jump installed")
 			require.LessOrEqual(t, st.Backfill.To, st.Round)
 			require.Zero(t, st.Backfill.Replayed)
-			require.NotEmpty(t, st.BackfillAttempt, "the report says why the range could not be reconstructed")
+			require.Eventually(t, func() bool {
+				return strings.Contains(run.follower.cm.CheckpointStatus().BackfillAttempt, "configure a source retaining that history")
+			}, 10*time.Second, 20*time.Millisecond, "the failed reconstruction names the operator recovery options")
 			require.Less(t, st.ContiguousRound, st.Round)
 			require.False(t, run.signed.Load())
 		})
@@ -1497,12 +1506,10 @@ func TestACheckpointVoterReconstructsAJumpWhileItKeepsVoting(t *testing.T) {
 	require.Empty(t, conflicts)
 }
 
-// The live run's sequence (#1589 run 5, a returning signer): the first jump is reconstructed, so the observer is no longer held back and
-// consumes what the root then commits by consensus - across the switch, S_2 and epoch 2's tail included, into epoch 3. A second jump in epoch 3
-// reopens the range above what the record covers. Epoch 2's part up to S_2 is all at or below the cursor, and the run that crosses from S_2
-// continues from a position the observer consumed on its way into epoch 3: it is accounted for, the range is reconstructed and consumed, and
-// the VR duty is reconstructed again. The observer's history is the committed chain from the first gap's start to its cursor, every round
-// linked to its parent across the switch: what it consumed while it was not held back is what the root committed, with no position skipped.
+// The live run's sequence: the first jump is reconstructed, the observer consumes
+// live across the switch, and a second jump in epoch 3 has to be reconstructed
+// even if the sources have evicted every observation through the live cursor.
+// The cursor is backed by the held-back queue, not merely the root's head.
 func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch(t *testing.T) {
 	v := startVotingFollower(t)
 	c, fresh := v.rc.c, v.rc.fresh
@@ -1529,11 +1536,6 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	crossing, err := fresh.cm.suffixCrossings(suffixRange{fromEpoch: 2, from: 1, toEpoch: 3, to: 1})
 	require.NoError(t, err)
 	require.Len(t, crossing, 1)
-	replay, err := store.SuffixReplay()
-	require.NoError(t, err)
-	require.EqualValues(t, 2, replay.ToEpoch, "nothing of epoch 3 was staged: the observer crossed on the rounds the root committed")
-	require.Less(t, replay.To, crossing[0].sealed, "and the record ends below S_2, as the live run's did")
-
 	// Before the second jump, from the acknowledgements themselves (staging can write positions at or below the cursor straight into the
 	// retained history, so the history read after the replay cannot show what the observer acknowledged): the observer acknowledged S_2
 	// before anything of epoch 3, and what it acknowledged from the first gap's start through a fixed cursor is exactly the history there,
@@ -1541,6 +1543,10 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	fixed, err := store.ObservationCursor()
 	require.NoError(t, err)
 	require.EqualValues(t, 3, fixed.ID.Epoch)
+	replay, err := store.SuffixReplay()
+	require.NoError(t, err)
+	require.EqualValues(t, 3, replay.ToEpoch, "the live consumed coverage crosses the switch")
+	require.GreaterOrEqual(t, replay.To, fixed.ID.Round)
 	var acked []storage.ObservationID
 	require.Eventually(t, func() bool {
 		acked = v.acks()
@@ -1574,19 +1580,28 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	require.Equal(t, beforeIDs, inGap, "what the observer acknowledged from the first gap's start through the cursor is the retained history")
 	requireLinkedAcrossTheSwitch(t, before, gap, crossing[0])
 
-	// the second jump, in epoch 3; the sources answer again
+	// The sources have evicted the already consumed history. Every request
+	// for it is refused, including any from the old epoch.
+	v.source.floorRound.Store(fixed.ID.Round)
+	v.source.floorEpoch.Store(fixed.ID.Epoch)
+	priorAsks := len(v.source.asks())
 	second := v.jump(t)
-	require.Equal(t, gap.Below, second.Below, "the range reopens from the first gap's start")
+	require.Equal(t, gap.Below, second.Below, "the physical execution gap remains recorded")
 	require.EqualValues(t, 3, second.RoundEpoch)
 	v.source.fail.Store(false)
 	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+90*time.Second, 50*time.Millisecond,
-		"the second jump is reconstructed across the switch: %+v %q", fresh.cm.CheckpointStatus().Backfill, fresh.cm.CheckpointStatus().BackfillAttempt)
+		"the second jump is reconstructed without the evicted history: %+v %q", fresh.cm.CheckpointStatus().Backfill, fresh.cm.CheckpointStatus().BackfillAttempt)
+	requests := v.source.asks()[priorAsks:]
+	require.NotEmpty(t, requests)
+	for _, asked := range requests {
+		require.EqualValues(t, 3, asked.fromEpoch)
+		require.Greater(t, asked.from, fixed.ID.Round, "no request for the consumed live bridge")
+	}
 
 	replay, err = store.SuffixReplay()
 	require.NoError(t, err)
 	require.EqualValues(t, 3, replay.ToEpoch, "the record crosses into epoch 3")
-	require.Equal(t, []storage.UnverifiedReplay{{FromEpoch: 2, FromRound: crossing[0].sealed + 1, ToEpoch: 2, ToRound: crossing[0].anchor}},
-		replay.Tails)
+	require.Empty(t, replay.Tails, "the live epoch crossing needed no replayed tail")
 	// What the observer consumed, the window it was not held back in included, is the committed chain: from the first gap's start to its
 	// cursor every round is linked to its certified parent, except at the switch, where epoch 2's history reaches S_2 (and may go on into
 	// the tail) and epoch 3's starts at the child of its anchor. No position is skipped, so the cursor that passed S_2 did see it.

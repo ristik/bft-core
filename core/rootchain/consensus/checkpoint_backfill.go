@@ -396,7 +396,8 @@ func (x *ConsensusManager) runBackfill(ctx context.Context) {
 			x.continueOwed(item)
 			continue
 		}
-		x.failBackfill(fmt.Sprintf("the positions %s were reached over unexecuted blocks and no suffix source could reconstruct them: %v",
+		x.failBackfill(fmt.Sprintf("the positions %s were reached over unexecuted blocks and no suffix source could reconstruct them: %v. "+
+			"If the observations are no longer retained, restore from a verified checkpoint with the required duty inputs, or configure a source retaining that history",
 			item.rng, err), err)
 		// The range is still owed: keep it for the retry, unless a newer install already named the work to do.
 		x.backfillMu.Lock()
@@ -615,7 +616,11 @@ func suffixSpans(rng suffixRange, crossings []suffixCrossing) ([]suffixSpan, err
 // certified block the chain never committed, and nothing below could tell.
 func (item backfillItem) chunk(store *storage.BlockStore) (suffixChunk, bool, error) {
 	var runs []storage.SuffixSegment
-	if rec, err := store.SuffixReplay(); err == nil && rec != nil {
+	rec, err := store.SuffixReplay()
+	if err != nil {
+		return suffixChunk{}, false, err
+	}
+	if rec != nil {
 		runs = append(runs, storage.SuffixSegment{BelowEpoch: rec.BelowEpoch, Below: rec.Below, ToEpoch: rec.ToEpoch, To: rec.To})
 		if rec.Pending != nil {
 			runs = append(runs, *rec.Pending)
@@ -728,7 +733,7 @@ func idBefore(a, b storage.ObservationID) bool {
 func (x *ConsensusManager) failBackfill(detail string, err error) {
 	x.setBackfillAttempt(detail)
 	x.backfillFailed(time.Now())
-	x.log.WarnContext(context.Background(), "the rounds a peer's commit QC carried this root over are not reconstructed", "error", err)
+	x.log.WarnContext(context.Background(), "the rounds a peer's commit QC carried this root over are not reconstructed", "error", err, "detail", detail)
 }
 
 // judgeSuffixReplay holds a source's set to the chunk it was asked for and returns the position the set continues from, which is what the run
