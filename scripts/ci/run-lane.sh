@@ -21,9 +21,8 @@ head=$(git rev-parse HEAD)
 export AGRE_ROOT=$work/agre DEVNET_LOCK_DIR=$work/agre/.devnet-lock
 mkdir -p "$AGRE_ROOT/builds" "$AGRE_ROOT/briefs/devnet-runs"
 rc=0; lane_rc=; finalized=0
-export LANE_LIFECYCLE_DIR=$(mktemp -d "$out/lifecycle.XXXXXX")
-export LANE_LIFECYCLE_GUARD=$here/lane-process-watch.py
-[ -n "$LANE_LIFECYCLE_DIR" ] || exit 1
+LANE_LIFECYCLE_DIR=$(mktemp -d "$out/lifecycle.XXXXXX") || exit 1
+export LANE_LIFECYCLE_DIR
 # The Mongo container's claim belongs to this run, not to its log directory: one id is minted here and passed to both halves, so the teardown in the
 # exit path proves it is tearing down what this run started (bft-core#1623 review). A directory left behind by an earlier run keeps that run's claim.
 export CLAIM_ID=$(scripts/lane-slot.sh claim-id)
@@ -34,19 +33,13 @@ finalize() {
   log "finalize: lane status ${lane_rc:-none}, harness status $rc"
   # PID-scoped teardown of this run's own processes (never a name sweep); the lane's own teardown runs on its exit paths
   [ -x scripts/p85-stop.sh ] && ( cd "$repo" && scripts/p85-stop.sh >"$out/p85-stop.log" 2>&1 ) || true
-  local -a lifecycle_args=(final)
-  [ "${lane_rc:-1}" -ne 0 ] || lifecycle_args+=(require-starts)
-  if ! python3 "$LANE_LIFECYCLE_GUARD" "${lifecycle_args[@]}" >"$out/lifecycle-check.log" 2>&1; then
-    log "unexpected native process lifecycle (see lifecycle-check.log and lifecycle evidence)"
-    tail -n 8 "$out/lifecycle-check.log"
-    rc=1
-  fi
+  bash "$here/lane-check.sh" || rc=1
   # The teardown's own diagnostic is kept and surfaced: a refusal (a container or volume of the name that is not provably this run's) is the
   # operator's only sign that an object was left behind (bft-core#1623 review).
   if [ "$kind" = combined ]; then
     if ! scripts/ci/mongo-up.sh down "$out/mongo" >"$out/mongo-teardown.log" 2>&1; then
       log "mongo teardown reported a problem: $(tr '\n' ' ' <"$out/mongo-teardown.log" | tail -c 400)"
-      if [ -f "$LANE_LIFECYCLE_DIR/mongo-failure.log" ] || [ -f "$LANE_LIFECYCLE_DIR/mongo.json" ]; then rc=1; fi
+      rc=1
     fi
   fi
   host_evidence after "$out/host-after.log.gz"
@@ -61,7 +54,7 @@ finalize() {
   fi
   st=${lane_rc:-1}; [ "$rc" -eq 0 ] || st=$rc
   scripts/ci/publish-evidence.sh --evidence "$evdir" --out "$out/upload" --kind "$kind" --s4 "${S4_LANE:-0}" --x4o "${X4_OFFENCE_LANE:-0}" --x4a "${X4_ACCT_LANE:-0}" --x4r "${X4_REWARDS_POS:-0}" --x4g "${X4_GOV_LANE:-0}" --x4f "${X4_FAULTS_LANE:-0}" --x4h "${X4_H2_LANE:-0}" --status "$st" --nodes "$repo/test-nodes" --min-node-logs 1 \
-    --extra "$out/run-lane.log" --extra "$out/lane-stdout.log" --extra "$out/lane-prep.log" --extra "$out/mongo" --extra "$out/mongo-teardown.log" --extra "$out/p85-stop.log" --extra "$out/host-before.log.gz" --extra "$out/host-after.log.gz" --extra "$out/oom-lines.txt" --extra "$LANE_LIFECYCLE_DIR" --extra "$out/lifecycle-check.log" >"$out/publish.log" 2>&1
+    --extra "$out/run-lane.log" --extra "$out/lane-stdout.log" --extra "$out/lane-prep.log" --extra "$out/mongo" --extra "$out/mongo-teardown.log" --extra "$out/p85-stop.log" --extra "$out/host-before.log.gz" --extra "$out/host-after.log.gz" --extra "$out/oom-lines.txt" --extra "$LANE_LIFECYCLE_DIR" >"$out/publish.log" 2>&1
   pub_rc=$?; log "publish-evidence exit $pub_rc"; cat "$out/publish.log" | tail -n 8
   return 0
 }

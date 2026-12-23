@@ -92,6 +92,9 @@ m2_start_root() { # node installEpoch bootnode  (an empty install epoch starts a
       state=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')
       if [ -n "$state" ] && [[ "$state" != Z* ]]; then return 1; fi
     fi
+    # Only this failed startup attempt is retried. A root that reached
+    # readiness already returned above and must never get this exemption.
+    if [ -n "${LANE_LIFECYCLE_DIR:-}" ] && [ "$i" -lt 90 ]; then echo "$pid retry" >>"$LANE_LIFECYCLE_DIR/stops"; fi
     wait "$pid" 2>/dev/null || true
     sleep 1
   done

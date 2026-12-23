@@ -3,28 +3,50 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/lib/lane-slot.sh" || return 2   # LANE_SLOT (bft-core#1218): every port below is shifted into the lane's slot
 rootPortStart=$((26662+LANE_PORT_OFFSET))
 
-# CI owns a run-scoped process inventory. Outside CI the launchers retain
-# their normal child/PID/redirect behavior (including on macOS).
-lane_watch() { python3 "${LANE_LIFECYCLE_GUARD:?}" "$@"; }
-lane_start() {
-  local pidfile=$1 log=$2 mode=$3; shift 3
-  if [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
-    lane_watch start "$pidfile" "$log" "$mode" "$@"
-  else
+# One subshell per service in CI. Keep the actual service PID in the usual
+# file, even when the script that starts it exits before the service does.
+lane_start() { # PIDFILE LOG a|w COMMAND ...
+  local file=$1 log=$2 mode=$3 dir=${LANE_LIFECYCLE_DIR:-} old deadline
+  shift 3
+  if [ -z "$dir" ]; then
     if [ "$mode" = a ]; then "$@" >>"$log" 2>&1 & else "$@" >"$log" 2>&1 & fi
-    echo $! >"$pidfile"
+    echo $! >"$file"
+    return
   fi
+  # The RPC port can close before the old process has finished draining.
+  if [ -s "$dir/starts" ]; then
+    old=$(awk -v file="$file" 'substr($0,index($0," ")+1)==file {pid=$1} END {print pid}' "$dir/starts")
+    if [ -n "$old" ] && grep -q "^$old " "$dir/stops" 2>/dev/null; then
+      deadline=$((SECONDS+30))
+      until grep -q "^$old " "$dir/exits" 2>/dev/null; do
+        [ "$SECONDS" -lt "$deadline" ] || { echo "$file: pid $old did not stop" >&2; return 1; }
+        sleep .1
+      done
+    fi
+  fi
+  [ "$mode" = a ] || : >"$log" || return 1
+  rm -f "$file" || return 1
+  (
+    "$@" >>"$log" 2>&1 & pid=$!
+    echo "$pid $file" >>"$dir/starts"
+    echo "$pid" >"$file"
+    rc=0; wait "$pid" || rc=$?
+    if [ "$rc" != 0 ] || ! grep -q "^$pid " "$dir/stops" 2>/dev/null; then
+      tail -n 30 "$log" >"$dir/tail.$pid" || true
+    fi
+    echo "$pid $rc" >>"$dir/exits"
+  ) </dev/null >/dev/null 2>&1 &
+  deadline=$((SECONDS+10))
+  until [ -s "$file" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || { echo "$file: no PID recorded" >&2; return 1; }
+    sleep .02
+  done
 }
 
-# Used by the ownership-checked cleanup sweeps, including a second signal
-# to a service that is still draining after its first planned stop.
+# Callers verify command and checkout ownership before signalling.
 lane_signal_pid() {
-  local pid=$1 sig=$2 rc=0
-  if [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
-    lane_watch signal-pid "$pid" "$sig" || rc=$?
-    [ "$rc" -eq 3 ] || return "$rc"
-  fi
-  kill "-$sig" "$pid" 2>/dev/null
+  kill "-$2" "$1" 2>/dev/null || return 1
+  [ -z "${LANE_LIFECYCLE_DIR:-}" ] || echo "$1 $(kill -l "$2")" >>"$LANE_LIFECYCLE_DIR/stops"
 }
 
 # generate logger configuration file
@@ -815,47 +837,38 @@ function reth_node_pattern() {
 # is this checkout's (see owned_pid), and removes the pid file either way: a stale one is never
 # acted on, and never left for the next caller to act on.
 function stop_pidfile() {
-  local pidfile=$1 pattern=$2 sig=${3:-TERM} pid rc=0
-  if [ ! -f "$pidfile" ]; then
-    [ -z "${LANE_LIFECYCLE_DIR:-}" ] || lane_watch check || return 1
-    return 0
-  fi
+  local pidfile=$1 pattern=$2 sig=${3:-TERM} pid
+  [ -f "$pidfile" ] || return 0
   pid=$(cat "$pidfile" 2>/dev/null)
   if owned_pid "$pid" "$pattern"; then
-    if [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
-      lane_watch stop "$pidfile" "$sig" || rc=$?
-    else
-      kill "-$sig" "$pid" 2>/dev/null
-    fi
-  elif [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then
-    lane_watch check || rc=$?
+    lane_signal_pid "$pid" "$sig" || true
   fi
   rm -f "$pidfile"
-  return "$rc"
+  return 0
 }
 
 # stop_evm_validators - stop every started validator by its recorded pid, if it is still this
 # checkout's
 function stop_evm_validators() {
-  local pidfile rc=0
+  local pidfile
   for pidfile in test-nodes/evm*/pid; do
-    stop_pidfile "$pidfile" 'ubft shard-node (run|restore)' || rc=1
+    stop_pidfile "$pidfile" 'ubft shard-node run'
   done
-  return "$rc"
+  return 0
 }
 
 # stop_root_nodes - stop this checkout's root nodes: those with a recorded pid, and any other
 # `ubft root-node` whose working directory is this checkout (nodes started before pids were
 # recorded). Never a root node by name alone.
 function stop_root_nodes() {
-  local pidfile p rc=0
+  local pidfile p
   for pidfile in test-nodes/root*/pid; do
-    stop_pidfile "$pidfile" 'ubft root-node' || rc=1
+    stop_pidfile "$pidfile" 'ubft root-node'
   done
   for p in $(owned_pids 'ubft root-node'); do
     lane_signal_pid "$p" TERM || true
   done
-  return "$rc"
+  return 0
 }
 
 # stop_one_evm_validator - kill validator $1 by its recorded pid, e.g. for

@@ -243,7 +243,7 @@ dump_stalled_roots() {
     owned_pid "$p" 'ubft root-node run' || continue
     echo "STALL: root $home (pid $p), $reason: SIGQUIT, goroutine dump in $log"
     printf '\n=== #1063 stall dump: %s, SIGQUIT at %s ===\n' "$reason" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$log"
-    kill -QUIT "$p" 2>/dev/null && dumped+=("$p")
+    lane_signal_pid "$p" QUIT && dumped+=("$p")
   done
   local i
   for p in ${dumped[@]+"${dumped[@]}"}; do
@@ -313,9 +313,6 @@ cleanup() {
   else
     wait 2>/dev/null || true
   fi
-  # In CI the supervisors own wait(), including children of start-evm.sh.
-  # Let their exit records settle before copying the final service logs.
-  if [ -n "${LANE_LIFECYCLE_DIR:-}" ]; then lane_watch final || true; fi
   if [ "${M2_PROFILE2:-0}" = 1 ]; then
     mkdir -p "$M2_RUN_LOG_DIR"
     cp test-nodes/start-evm.log test-nodes/m2-pauses.log "$M2_RUN_LOG_DIR/" 2>/dev/null || true
