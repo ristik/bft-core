@@ -1,4 +1,5 @@
 """Availability policy for the public RPC gateway."""
+from collections import deque
 from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor, wait
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
@@ -25,6 +26,7 @@ LARGE_SEND_GROUPS = 2
 RETRY_AFTER = 5
 FINALIZED_LAG_BLOCKS = 2
 HEAD_WAIT = .25
+HEAD_TTL = .12
 CONTROL_BYTES = 16 << 10
 HASH = re.compile(r'0x[0-9a-fA-F]{64}')
 QUANTITY = re.compile(r'0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})')
@@ -39,7 +41,8 @@ def reads_latest(method, params):
     if method == 'eth_getBlockByNumber':
         return bool(params) and params[0] == 'latest'
     if method in STATE_READS:
-        return len(params) < 2 or params[1] in (None, 'latest')
+        return (len(params) < 2 or params[1] in (None, 'latest') or
+                method == 'eth_getTransactionCount' and params[1] == 'pending')
     return False
 
 
@@ -145,12 +148,15 @@ class Relay:
         self.lock = threading.Lock()
         self.finality_lock = threading.Lock()
         self.finality = (0, {})  # (expiry, finalized heights by validator)
-        self.read_slots = threading.BoundedSemaphore(READ_SLOTS)
+        self.read_slots = READ_SLOTS
+        self.read_waiters = deque()
         self.send_slots = threading.BoundedSemaphore(SEND_GROUPS)
         self.large_send_slots = threading.BoundedSemaphore(LARGE_SEND_GROUPS)
         self.read_pool = ThreadPoolExecutor(max_workers=READ_SLOTS)
-        # Even if every reader is probing the same stalled peer, leave room for the rest.
-        self.head_pool = ThreadPoolExecutor(max_workers=READ_SLOTS + len(self.urls) - 1)
+        self.head_pool = ThreadPoolExecutor(max_workers=max(1, len(self.urls)))
+        self.head_lock = threading.Lock()
+        self.head_sample = (0, {})
+        self.served = (0, 0)  # expiry, highest corroborated answer in this process
         self.send_pool = ThreadPoolExecutor(max_workers=SEND_GROUPS)
         self.peer_pool = ThreadPoolExecutor(max_workers=SEND_GROUPS * SEND_WIDTH)
         self.resolver_pool = ThreadPoolExecutor(max_workers=max(1, len(self.urls)))
@@ -305,40 +311,72 @@ class Relay:
             raise Unavailable('validator head unavailable')
         return head
 
-    def live_heads(self, urls, deadline):
-        """Sample live heads for this read, even when another gateway served the receipt."""
-        if len(urls) < 2:
-            return {}
+    def sample_heads(self, deadline):
         now = time.monotonic()
         with self.lock:
-            healthy = [url for url in urls if self.retry_at.get(url, 0) <= now]
-        if len(healthy) < 2:
-            return {}
+            healthy = [url for url in self.urls if self.retry_at.get(url, 0) <= now]
         until = now + min(HEAD_WAIT, remaining(deadline) / 4)
         jobs = {self.head_pool.submit(self.head, url, until): url for url in healthy}
         done, pending = wait(jobs, timeout=max(0, until - time.monotonic()))
         for job in pending:
-            job.cancel()
+            if not job.cancel():  # never penalize a probe still in the queue
+                self.health(jobs[job], False)
         heads = {}
         for job in done:
             try:
                 heads[jobs[job]] = job.result()
             except (Unavailable, ResponseTooLarge):
-                continue
-
-        # If every live probe timed out, use the most recent finalized sample
-        # for ordering only. Never mix finalized and live heights in one vote.
-        if not heads:
-            expires, finalized = self.finality
-            if time.monotonic() < expires:
-                heads = {url: finalized[url] for url in healthy if url in finalized}
-
-        # A majority of responders must be more than the normal spread below
-        # an isolated tip to demote it. With only two samples there is no majority.
+                self.health(jobs[job], False)
         ordered = sorted(heads.values(), reverse=True)
         if len(ordered) >= 3 and ordered[0] > ordered[1] + FINALIZED_LAG_BLOCKS:
             heads = {url: height for url, height in heads.items() if height != ordered[0]}
         return heads
+
+    def cached_heads(self):
+        with self.lock:
+            now = time.monotonic()
+            expires, sample = self.head_sample
+            until, floor = self.served
+            heads = {url: h for url, h in sample.items() if self.retry_at.get(url, 0) <= now}
+            return now < expires and (now >= until or max(heads.values(), default=0) >= floor), heads
+
+    def live_heads(self, deadline):
+        """One refresh at a time. A newer answer can invalidate even a warm sample."""
+        if len(self.urls) < 2:
+            return {}
+        fresh, heads = self.cached_heads()
+        if not fresh and self.head_lock.acquire(timeout=min(HEAD_WAIT + .02, remaining(deadline) / 4)):
+            try:
+                fresh, heads = self.cached_heads()
+                if not fresh:
+                    heads = self.sample_heads(deadline)
+                    with self.lock:
+                        # Give a floor one refresh to find a covering peer. A
+                        # vanished or false tip must not force repeated probes.
+                        if max(heads.values(), default=0) < self.served[1]:
+                            self.served = (0, 0)
+                        self.head_sample = (time.monotonic() + HEAD_TTL, heads)
+            finally:
+                self.head_lock.release()
+        if heads:
+            return heads
+        expires, finalized = self.finality
+        return finalized if time.monotonic() < expires else {}
+
+    def note_height(self, url, height, deadline):
+        if height is None or len(self.urls) < 2:
+            return
+        if time.monotonic() >= self.head_sample[0] and time.monotonic() < deadline:
+            self.live_heads(deadline)
+        with self.lock:
+            now = time.monotonic()
+            expires, heads = self.head_sample
+            others = [h for peer, h in heads.items() if peer != url]
+            if expires <= now or not others or height > max(others) + FINALIZED_LAG_BLOCKS:
+                return
+            until, floor = self.served
+            if now >= until or height >= floor:
+                self.served = (now + RETRY_AFTER, height)
 
     def covers(self, url, method, params, deadline):
         """Check coverage for reads where a lagging node could give a misleading answer."""
@@ -382,13 +420,13 @@ class Relay:
         miss = None
         error = None
         urls = self.freshest_read_order(deadline)
-        heads = self.live_heads(urls, deadline) if reads_latest(method, params) else {}
+        heads = self.live_heads(deadline) if reads_latest(method, params) else {}
         if heads:
             urls.sort(key=lambda url: -heads.get(url, -1))
-        error_height = -1
+        revert_height = -1
         for index, url in enumerate(urls):
             # A revert at the current tip must not turn into success on older state.
-            if heads.get(url, -1) < error_height:
+            if heads.get(url, -1) < revert_height:
                 break
             if time.monotonic() >= deadline:
                 break
@@ -408,11 +446,14 @@ class Relay:
                         miss = dict(jsonrpc='2.0', id=1, result=None)
                     continue
                 reply = self.rpc(url, body, attempt, max_bytes=max_bytes, timeout=METHOD_TIMEOUT)
-                self.health(url, True)
+                # An internal error is a backend failure, not a user refusal.
+                self.health(url, reply.get('error', {}).get('code') != -32603)
                 if 'error' in reply:
-                    if covered and error is None:
+                    if covered and method in BRIDGE_PREFLIGHT and reply['error'].get('code') == 3:
                         error = reply
-                        error_height = heads.get(url, -1)
+                        revert_height = heads.get(url, -1)
+                    elif covered and error is None:
+                        error = reply
                     continue
                 result = reply['result']
                 if finalized_block is not None and not is_hash(result):
@@ -446,6 +487,11 @@ class Relay:
                     number = quantity(block)
                     if number is None or self.head(url, attempt) < number:
                         continue
+                    self.note_height(url, number, deadline)
+                elif method == 'eth_blockNumber':
+                    self.note_height(url, quantity(result), deadline)
+                elif method in {'eth_getBlockByNumber', 'eth_getBlockByHash'} and isinstance(result, dict):
+                    self.note_height(url, quantity(result.get('number')), deadline)
                 return reply
             except Unavailable:
                 self.health(url, False)
@@ -594,16 +640,38 @@ class Relay:
             raise Unavailable('no validator acknowledged this transaction')
         return reply
 
+    def acquire_read(self, deadline):
+        # Hand off a slot directly. With a semaphore a busy reader can
+        # repeatedly reacquire it before the woken waiter gets to run.
+        with self.lock:
+            if self.read_slots:
+                self.read_slots -= 1
+                return
+            timeout = min(READ_SLOT_WAIT, remaining(deadline))
+            ready = threading.Event()
+            self.read_waiters.append(ready)
+        if not ready.wait(timeout):
+            with self.lock:
+                if not ready.is_set():
+                    self.read_waiters.remove(ready)
+                    raise Unavailable('all read slots occupied')
+
+    def release_read(self):
+        with self.lock:
+            if self.read_waiters:
+                self.read_waiters.popleft().set()
+            else:
+                self.read_slots += 1
+
     def call(self, method, params, max_bytes=8 << 20, *, finalized_block=None):
         deadline = time.monotonic() + REQUEST_TIMEOUT
         if method == 'eth_sendRawTransaction':
             return self.send(params, deadline)
-        if not self.read_slots.acquire(timeout=min(READ_SLOT_WAIT, remaining(deadline))):
-            raise Unavailable('all read slots occupied')
+        self.acquire_read(deadline)
         try:
             job = self.read_pool.submit(self.read, method, params, max_bytes, deadline, finalized_block=finalized_block)
         except RuntimeError:
-            self.read_slots.release()
+            self.release_read()
             raise
-        job.add_done_callback(lambda _: self.read_slots.release())
+        job.add_done_callback(lambda _: self.release_read())
         return job.result(timeout=remaining(deadline))

@@ -661,6 +661,8 @@ class PublicRelayTest(unittest.TestCase):
         current.answers['eth_blockNumber'] = {'result': '0x8'}
         current.answers['eth_getTransactionReceipt'] = {'result': receipt}
         self.assertEqual(first.call('eth_getTransactionReceipt', [TX])['result'], receipt)
+        # A separate process sees the change on its next refresh.
+        time.sleep(.13)
         self.assert_result('eth_blockNumber', [], '0x8')
         for method in methods:
             arg = {} if method in ('eth_call', 'eth_estimateGas') else address
@@ -668,6 +670,90 @@ class PublicRelayTest(unittest.TestCase):
                 self.assert_result(method, params, '0x1')
         for tag in ('pending', 'earliest', '0x6'):
             self.assert_result('eth_getBalance', [address, tag], '0x0')
+        self.assert_result('eth_getTransactionCount', [address, 'pending'], '0x1')
+
+    def test_new_answer_supersedes_a_warm_sample(self):
+        address = '0x' + '11' * 20
+        receipt = {'transactionHash': TX, 'blockNumber': '0x8', 'blockHash': BLOCK}
+        header = {'hash': BLOCK, 'number': '0x8'}
+        for method, params, answer in [('eth_getTransactionReceipt', [TX], receipt),
+                                       ('eth_getBlockByNumber', ['latest', False], header),
+                                       ('eth_blockNumber', [], '0x8')]:
+            with self.subTest(method=method), patch('public_relay.HEAD_TTL', 5):
+                behind = Node(answers={'eth_getBalance': {'result': '0x0'}})
+                current = Node(answers={'eth_getBalance': {'result': '0x1'}})
+                self.gateway(behind, current)
+                self.assert_result('eth_getBalance', [address, 'latest'], '0x0')
+                current.answers['eth_blockNumber'] = {'result': '0x8'}
+                if method == 'eth_getBlockByNumber':
+                    for peer, result in [(behind, None), (current, header)]:
+                        peer.answers[method] = lambda p, r=result: {'result': r if p[0] == 'latest' else {'hash': GENESIS}}
+                elif method == 'eth_blockNumber':
+                    behind.answers[method] = {'error': {'code': -32603, 'message': 'unavailable'}}
+                else:
+                    current.answers[method] = {'result': receipt}
+                self.assert_result(method, params, answer)
+                self.assert_result('eth_getBalance', [address, 'latest'], '0x1')
+
+    def test_leading_internal_error_allows_fallback(self):
+        for method, arg in [('eth_getBalance', '0x' + '11' * 20), ('eth_call', {}), ('eth_estimateGas', {})]:
+            with self.subTest(method=method):
+                broken = Node(head='0x8', answers={method: {'error': {'code': -32603, 'message': 'internal error'}}})
+                other = Node(answers={method: {'result': '0x1'}})
+                self.gateway(broken, other, Node())
+                self.assert_result(method, [arg, 'latest'], '0x1')
+                self.assertIn((method, [arg, 'latest']), broken.calls)
+
+    def test_false_receipt_height_cannot_force_repeated_refreshes(self):
+        address = '0x' + '11' * 20
+        for height in ('0x8', '0xffffffffffffffff'):
+            with self.subTest(height=height), patch('public_relay.HEAD_TTL', 5):
+                receipt = {'transactionHash': TX, 'blockNumber': height, 'blockHash': BLOCK}
+                first = Node(answers={'eth_getTransactionReceipt': {'result': receipt},
+                                      'eth_getBalance': {'result': '0x1'}})
+                other = Node()
+                self.gateway(first, other, Node())
+                self.assert_result('eth_blockNumber', [], '0x7')
+                first.answers['eth_blockNumber'] = {'result': height}
+                self.assert_result('eth_getTransactionReceipt', [TX], receipt)
+                first.answers['eth_blockNumber'] = {'result': '0x7'}
+                for _ in range(3):
+                    self.assert_result('eth_getBalance', [address, 'latest'], '0x1')
+                # The plausible height gets one refresh. An isolated extreme gets none.
+                self.assertEqual(other.calls.count(('eth_blockNumber', [])), 2 if height == '0x8' else 1)
+
+    def test_failed_probe_cools_down_and_rejoins(self):
+        broken = Node(answers={'eth_blockNumber': {'error': {'code': -32603, 'message': 'internal'}}})
+        current = Node(answers={'eth_getBalance': {'result': '0x1'}})
+        self.gateway(broken, current)
+        with patch('public_relay.HEAD_TTL', 0):
+            self.assert_result('eth_getBalance', [], '0x1')
+            self.assert_result('eth_getBalance', [], '0x1')
+            self.assertEqual(broken.calls.count(('eth_blockNumber', [])), 1)
+            self.relay.retry_at.clear()
+            broken.answers.update(eth_blockNumber={'result': '0x8'}, eth_getBalance={'result': '0x2'})
+            self.assert_result('eth_getBalance', [], '0x2')
+
+    def test_returned_slot_goes_to_waiter_and_timeouts_leave_the_queue(self):
+        self.gateway(Node())
+        relay = self.relay
+        slots = relay.read_slots
+        for _ in range(slots):
+            relay.acquire_read(time.monotonic() + 1)
+        with ThreadPoolExecutor(max_workers=1) as clients:
+            waiting = clients.submit(relay.acquire_read, time.monotonic() + 1)
+            until = time.monotonic() + .5
+            while not relay.read_waiters and time.monotonic() < until:
+                time.sleep(.001)
+            self.assertTrue(relay.read_waiters)
+            relay.release_read()
+            with self.assertRaisesRegex(ValueError, 'all read slots occupied'):
+                relay.acquire_read(time.monotonic() + .02)
+            waiting.result(timeout=1)
+        for _ in range(slots):
+            relay.release_read()
+        self.assertEqual(relay.read_slots, slots)
+        self.assertFalse(relay.read_waiters)
 
     def test_one_extreme_height_does_not_override_a_majority_or_poison_later_reads(self):
         address = '0x' + '11' * 20
@@ -679,6 +765,7 @@ class PublicRelayTest(unittest.TestCase):
         self.assert_result('eth_getBalance', [address, 'latest'], '0x1')
         self.assertNotIn(('eth_getBalance', [address, 'latest']), liar.calls)
         behind.answers['eth_blockNumber'] = {'result': '0x9'}
+        time.sleep(.13)
         self.assert_result('eth_blockNumber', [], '0x9')
 
     def test_latest_header_and_call_use_the_head_that_served_the_height(self):
@@ -740,13 +827,18 @@ class PublicRelayTest(unittest.TestCase):
 
         behind = Node(head='0x6', answers={'eth_getBalance': {'result': '0x0'}})
         current = Node(head='0x8', answers={'eth_getBalance': {'result': '0x1'}})
-        self.gateway(Node(answers={'eth_blockNumber': stall}), behind, current)
+        slow = Node(answers={'eth_blockNumber': stall})
+        self.gateway(slow, behind, current)
         params = ['0x' + '11' * 20, 'latest']
         try:
-            with ThreadPoolExecutor(max_workers=8) as clients:
+            with patch('public_relay.HEAD_TTL', 5), ThreadPoolExecutor(max_workers=8) as clients:
                 reads = [clients.submit(self.rpc, 'eth_getBalance', params) for _ in range(8)]
                 for read in reads:
                     self.assertEqual(read.result(timeout=2)[1]['result'], '0x1')
+            self.assertEqual(current.calls.count(('eth_blockNumber', [])), 1)
+            self.relay.head_sample = (0, {})
+            self.assert_result('eth_getBalance', params, '0x1')
+            self.assertEqual(slow.calls.count(('eth_blockNumber', [])), 1)
         finally:
             release.set()
 

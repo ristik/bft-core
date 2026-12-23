@@ -84,11 +84,17 @@ limits and a shared nine-second upstream budget. The public gateway checks chain
 ID and genesis on each backend it uses. Bridge preflight calls start on the
 healthiest backend with the remaining budget, up to eight seconds for the
 method itself. For `latest` reads, including omitted state tags and
-`eth_blockNumber`, the gateway samples healthy validators' heads in parallel
-and tries the highest first. Probes share at most 250 ms of the request budget.
-With at least three replies, a lone tip more than two blocks ahead of every
-other reply goes last. Each gateway takes a fresh sample without client state.
-If the leading node is unavailable, the next healthy node may be behind.
+`eth_blockNumber`, and for pending nonces, the gateway tries the highest
+sampled head first. One reader probes healthy validators in parallel for up to
+250 ms. Readers share the sample for 120 ms. Failed probes start the usual
+five-second cooldown. With three or more replies, a lone tip more than two
+blocks ahead goes last. A receipt, block or height served within two blocks
+of another validator's tip sets a local floor for up to five seconds. If no
+healthy sampled peer covers it, the gateway refreshes once before falling back.
+Other gateway processes can lag by a sample. Pending pools can differ even at
+the same height. A code 3 execution revert on a call or estimate allows only
+same-height retries, so a false revert from a lone leader can still surface.
+Other errors allow fallback to a healthy node that may be behind.
 For reads that require an exact state, specify the receipt block.
 The gateway checks block coverage for logs, receipts by number or hash, and seal companions.
 `/healthz` is ready when a pinned backend serves a valid head. The gateway
