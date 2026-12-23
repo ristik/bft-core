@@ -11,6 +11,7 @@ The module only uses what `Rehearsal` already provides; nothing here changes tho
 written under validator<i>/ (mode 0600, directory 0700) and never to network/.
 """
 import compose_guard
+import service_lifecycle
 import json
 import os
 import re
@@ -33,7 +34,7 @@ def joiner_file(owner_key, root_key, withdrawal, payee, root_node_id, evm_node_i
 
 def compose(r, *args, check=True):
     """The generation's Compose with the joiner override, through compose_guard (the project pinned, the environment cleared)."""
-    return compose_guard.run(r.gen, *args, extra_files=[r.gen / 'compose.joiner.json'], check=check).stdout
+    return service_lifecycle.compose_run(r.gen, *args, extra_files=[r.gen / 'compose.joiner.json'], check=check).stdout
 
 
 def new_wallet(r):
@@ -262,8 +263,8 @@ def pos_stake_change(r):
     r.expect(len(lots()) == 1, 'the seated identity has its one genesis lot', str(lots()))
     keys = r.gen / pos['owner_keys'] / f'identity-{ident}'
     if r.balance(identity['owner']) < BOND_UNIT + 10 ** 18:   # the second lot's bond value AND its gas
-        r.funder_send(identity['owner'], BOND_UNIT + 10 ** 18)
-    r.wait('the seated owner holds the second bond unit and the gas for it', lambda: r.balance(identity['owner']) >= BOND_UNIT, 180)
+        receipt = r.funder_send(identity['owner'], BOND_UNIT + 10 ** 18)
+        r.expect_receipt_balance(identity['owner'], receipt, BOND_UNIT + 10 ** 18, 'the seated owner holds the second bond unit and the gas for it', minimum=True)
     # the seated owner's own transaction (the relayer's join path is for a joiner identity file; this is custody.bond(id) from the owner)
     receipt = pos_owner.owner_tx(r, keys / 'owner.key', custody, 'bond(uint64)', ident, value=BOND_UNIT)
     r.expect(receipt.get('status') == '0x1', 'the owner bonds a second lot of one bond unit (lMax 2 in this rehearsal profile)', json.dumps(receipt)[:300])

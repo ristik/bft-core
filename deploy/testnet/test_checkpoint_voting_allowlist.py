@@ -134,6 +134,7 @@ class GenerationKeyIsolation(unittest.TestCase):
         self.calls = []
         self.allow_signing = False
         self.installed_epochs = {'root1': 1, 'root2': 1, 'root3': 1}
+        self.stopped = set()
         self.verified_epochs = []
         self.history_error = None
 
@@ -159,16 +160,22 @@ class GenerationKeyIsolation(unittest.TestCase):
             generate.root_keys.write(net, {generate.root_keys.key_hash(self.public_key(retired))})
             path = net / generate.root_keys.FILE
             pins[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        ids = ['node2', 'node3', 'node1']
+        keys = [self.public_key(i) for i in (101, 102, n)]
+        for i, (node, key) in enumerate(zip(ids, keys), 1):
+            home = gen / f'validator{i}/root'
+            home.mkdir(parents=True)
+            generate.write(home / 'node-info.json', {'nodeId': node, 'sigKey': key})
         generate.write(gen / 'manifest.json', {'generation': gen.name, 'validators': 3, 'utb': {'genesis_id': ONE},
-                                              'config_sha256': pins, 'root_signing_keys': [{'key': self.public_key(n)}]})
+                                              'config_sha256': pins, 'root_signing_keys': generate.root_keys.manifest_entries(ids, keys)})
         services = {'rpc': {'ports': ['127.0.0.1:9545:8545']}}
         services.update({root: {'entrypoint': ['ubft', '--rpc-server-address', '127.0.0.1:8001']}
                          for root in self.installed_epochs})
         generate.write(gen / 'compose.yaml', {'name': gen.name, 'services': services})
-        self.verified_epochs = [{'epoch': 1, 'keys': [self.public_key(n)]}]
+        self.verified_epochs = [{'epoch': 1, 'keys': keys}]
         self.installed_epochs['root3'] = 1
         if rotated is not None:
-            self.verified_epochs.append({'epoch': 2, 'keys': [self.public_key(rotated)]})
+            self.verified_epochs.append({'epoch': 2, 'keys': [self.public_key(rotated), *keys[:2]]})
             self.installed_epochs['root3'] = 2
         return gen
 
@@ -181,9 +188,16 @@ class GenerationKeyIsolation(unittest.TestCase):
         generate.write(output, {'format': generate.root_keys.HISTORY_FORMAT, 'genesisId': ONE,
                                 'networkId': 3, 'epochs': self.verified_epochs})
 
+    def compose_output(self, gen, command, *args, **_):
+        if command == 'config':
+            return (gen / 'compose.yaml').read_text()
+        self.assertEqual((command, *args[:-1]), ('ps', '--all', '--format', 'json'))
+        service = args[-1]
+        return json.dumps({'Service': service, 'State': 'exited' if service in self.stopped else 'running'})
+
     def root_status(self, gen, service, command, **_):
         epoch = self.installed_epochs[service]
-        if epoch is None:
+        if service in self.stopped or epoch is None:
             raise subprocess.CalledProcessError(1, command)
         return json.dumps({'network': 3, 'genesis': self.root_genesis[2:], 'activeEpoch': epoch})
 
@@ -203,8 +217,7 @@ class GenerationKeyIsolation(unittest.TestCase):
               mock.patch.object(generate, 'certified_pacing', return_value=([], 2500)),
               mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
               mock.patch.object(generate.subprocess, 'check_output', side_effect=self.ubft),
-              mock.patch.object(generate.compose_guard, 'output',
-                                side_effect=lambda gen, *_args, **_kw: (gen / 'compose.yaml').read_text()),
+              mock.patch.object(generate.compose_guard, 'output', side_effect=self.compose_output),
               mock.patch.object(generate.compose_guard, 'exec_output', side_effect=self.root_status),
               contextlib.redirect_stderr(stderr)):
             with self.assertRaises(SystemExit) as failure:
@@ -274,6 +287,72 @@ class GenerationKeyIsolation(unittest.TestCase):
         self.public_generation(99, rotated=98)
         self.installed_epochs['root3'] = None
         self.assert_incomplete_inventory_refused('root3 did not provide its installed epoch')
+
+    def test_stopped_retired_root_keeps_all_epochs_in_the_inventory(self):
+        gen = self.public_generation(99, rotated=98)
+        self.stopped.add('root3')
+        self.installed_epochs['root1'] = 2
+        with (mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
+              mock.patch.object(generate.compose_guard, 'output', side_effect=self.compose_output),
+              mock.patch.object(generate.compose_guard, 'exec_output', side_effect=self.root_status)):
+            keys, network = generate.root_keys.current_generation_hashes(gen, 'ubft')
+        self.assertEqual(network, 3)
+        self.assertEqual(keys, {generate.root_keys.key_hash(self.public_key(i)) for i in (98, 99, 101, 102)})
+
+    def test_key_used_only_between_genesis_and_latest_epoch_stays_blocked(self):
+        gen = self.public_generation(99, rotated=98)
+        self.verified_epochs.append({'epoch': 3, 'keys': self.verified_epochs[0]['keys']})
+        self.installed_epochs['root1'] = 3
+        with (mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
+              mock.patch.object(generate.compose_guard, 'output', side_effect=self.compose_output),
+              mock.patch.object(generate.compose_guard, 'exec_output', side_effect=self.root_status)):
+            keys, _ = generate.root_keys.current_generation_hashes(gen, 'ubft')
+        self.assertIn(generate.root_keys.key_hash(self.public_key(98)), keys)
+
+    def test_timed_out_query_cannot_skip_even_an_exited_retired_root(self):
+        gen = self.public_generation(99, rotated=98)
+        self.stopped.add('root3')
+
+        def probe(gen, service, command, **kwargs):
+            if service == 'root3':
+                raise subprocess.TimeoutExpired(command, 25)
+            return self.root_status(gen, service, command, **kwargs)
+
+        with (mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
+              mock.patch.object(generate.compose_guard, 'output', side_effect=self.compose_output),
+              mock.patch.object(generate.compose_guard, 'exec_output', side_effect=probe)):
+            with self.assertRaisesRegex(generate.root_keys.RetiredKeyError, 'root3 did not provide.*TimeoutExpired'):
+                generate.root_keys.current_generation_hashes(gen, 'ubft')
+
+    def test_stopped_committee_member_blocks_generation(self):
+        self.public_generation(99, rotated=98)
+        self.stopped.add('root1')
+        self.assert_incomplete_inventory_refused('root1 is stopped but still a member')
+
+    def test_all_stopped_even_if_retired_cannot_establish_latest_epoch(self):
+        self.public_generation(99, rotated=98)
+        self.verified_epochs[-1]['keys'] = [self.public_key(98)]
+        self.stopped.update(self.installed_epochs)
+        self.assert_incomplete_inventory_refused('no public root provided its installed epoch')
+
+    def test_stopped_retired_key_cannot_sign_a_new_network(self):
+        self.public_generation(2, rotated=98)
+        self.stopped.add('root3')
+        message = self.ceremony(['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)])
+        self.assertIn('locally published root history', message)
+        self.assertNotIn(('trust-base', 'sign'), self.calls)
+
+    def test_stopped_retired_root_does_not_hide_a_newer_installed_epoch(self):
+        self.public_generation(99, rotated=98)
+        self.stopped.add('root3')
+        self.installed_epochs['root2'] = 3
+        self.assert_incomplete_inventory_refused('ends at epoch 2, latest installed epoch is 3')
+
+    def test_stopped_root_cannot_claim_another_retired_identity(self):
+        gen = self.public_generation(99, rotated=98)
+        self.stopped.add('root1')
+        shutil.copyfile(gen / 'validator3/root/node-info.json', gen / 'validator1/root/node-info.json')
+        self.assert_incomplete_inventory_refused('root1 is stopped and its public identity does not match')
 
     def test_required_retired_history_must_exist_and_match_its_pin(self):
         gen = self.public_generation(99, retired=98)

@@ -46,6 +46,7 @@ import time
 import handoff_ops
 import joiner as joiner_lib
 import pos_join
+import service_lifecycle
 import vr_recover
 
 
@@ -358,6 +359,10 @@ def install_joiner_root(rec, j, override_path, epoch, *, probe=False):
     elif root.get('restart') == 'no':
         root['restart'] = 'unless-stopped'
     override_path.write_text(json.dumps(override, indent=1, sort_keys=True) + '\n')
+    if probe and (watch := service_lifecycle.active.get()):
+        # This invocation disables the restart policy and must exit. Exempt
+        # only its new container ID, until the ordinary follower is recreated.
+        watch.allow_next_probe(service)
     rec.dc('up', '-d', '--no-deps', service)
 
 

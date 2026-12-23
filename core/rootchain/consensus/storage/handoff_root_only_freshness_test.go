@@ -155,10 +155,10 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 
 		// A reply containing the valid first successor can stage. A child with
 		// the old request must fail staging for the same reason as on s.
-		require.NoError(t, s.StageRecoveryResponse(state, target, StagedEvidence{}, configure))
+		require.NoError(t, s.StageReplay(&RecoveryReplay{State: state}, target, StagedEvidence{}, configure))
 		withChild := *state
 		withChild.Pending = append(slices.Clone(state.Pending), withOldRequest)
-		require.ErrorIs(t, s.StageRecoveryResponse(&withChild, target, StagedEvidence{}, configure), ErrPendingChange)
+		require.ErrorIs(t, s.StageReplay(&RecoveryReplay{State: &withChild}, target, StagedEvidence{}, configure), ErrPendingChange)
 
 		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "recovered.db"), WithNoSync())
 		require.NoError(t, err)

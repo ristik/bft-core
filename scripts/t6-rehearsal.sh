@@ -14,7 +14,7 @@ T6_BFT_REMOTE=${T6_BFT_REMOTE:-$(git -C "$SOURCE_ROOT" remote get-url origin)}
 [[ "$T6_BFT_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "FAIL: T6 requires a full BFT merge commit SHA" >&2; exit 2; }
 # Match the checkout product's execution client in scripts/ci/lane-pins.json.
 # T6_URETH_ATTESTED may supply a build at the same pin.
-T6_URETH_COMMIT=${T6_URETH_COMMIT:-33926ff1b7fd0f67c093a94aef5bb88abbb96ab3}
+T6_URETH_COMMIT=${T6_URETH_COMMIT:-d5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d}
 T6_URETH_REMOTE=${T6_URETH_REMOTE:-https://github.com/ristik/ureth.git}
 T6_CONTRACTS_COMMIT=${T6_CONTRACTS_COMMIT:-79d8d1e5bb8913774b72d908178099717d9f76c1}
 [[ "$T6_CONTRACTS_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "FAIL: T6 requires a full contracts merge commit SHA" >&2; exit 2; }
@@ -366,9 +366,15 @@ run_paired_t6() {
   export POST_M2A_URETH_BIN="$URETH_BIN" POST_M2A_URETH_COMMIT="$T6_URETH_COMMIT"
   export M2_PROFILE2=1 SIGNING=authority M2A_FINAL_RESTORE=1
   export M2_RUN_LOG_DIR="$EVIDENCE_DIR/paired-node-logs"
+  if [ -n "${LANE_LIFECYCLE_DIR:-}" ] && [ ! -f scripts/ci/lane-check.sh ]; then
+    echo "T6 lifecycle guard unavailable at the frozen BFT pin $T6_BFT_COMMIT" | tee "$EVIDENCE_DIR/lifecycle-unavailable.txt"
+  fi
   # one key-replacing coupled rotation (s=1) after the existing checks; the validators stop and restart on purpose, so the journal bound is raised
   export T6_COUPLED_ROTATION=${T6_COUPLED_ROTATION:-1} EVM_JOURNAL_CANDIDATES=${EVM_JOURNAL_CANDIDATES:-256}
   bash ./scripts/reth-paired-devnet.sh 4 20 2>&1 | tee "$EVIDENCE_DIR/paired-lane.log"
+  if [ -n "${LANE_LIFECYCLE_DIR:-}" ] && [ -f scripts/ci/lane-check.sh ]; then
+    bash scripts/ci/lane-check.sh || return 1
+  fi
   grep -q "T6 coupled rotation s=1: authority-backed" "$EVIDENCE_DIR/paired-lane.log" || [ "${T6_COUPLED_ROTATION:-1}" != 1 ] || { fail "the coupled rotation step did not pass"; return 1; }
   pass "paired network completed placeholder claims, WUCT wrap/unwrap, treasury withdrawal, handoffs, restore, finality checks, and a coupled key-replacing rotation"
 }

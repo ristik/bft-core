@@ -62,8 +62,9 @@ FILES = frozenset({
 # checks nothing.
 OPTIONAL_FILES = frozenset({'retired-root-keys.json', utb_protocol.MANIFEST, 'governed-genesis.json',
                             'vr-input.json', 'vr-hook-measurement-fresh.json', 'funded-accounts.json'})
-# Root startup and bootstrap invoke the same ubft path that bootstrap hashes.
+# Invoke the same paths we hash.
 BINARIES = {'ubft': '/usr/local/bin/ubft', 'unicity-reth': '/usr/local/bin/unicity-reth'}
+BUILD_PINS = {'ubft': 'VALIDATOR_UBFT_SHA256', 'unicity-reth': 'VALIDATOR_UNICITY_RETH_SHA256'}
 
 
 AUTHORITY_LOST = (
@@ -196,6 +197,43 @@ def check_release_pins(release, pins):
         raise ValueError('UTB protocol config differs from the image pin')
 
 
+def check_cpu():
+    if os.uname().machine != 'x86_64':
+        raise ValueError('validator requires Linux amd64')
+    # Linux names for the x86-64-v2 extensions above the amd64 baseline.
+    required = {'cx16', 'lahf_lm', 'popcnt', 'pni', 'ssse3', 'sse4_1', 'sse4_2'}
+    flags = re.findall(r'^flags[ \t]*:(.*)$', Path('/proc/cpuinfo').read_text(), re.MULTILINE)
+    if not flags:
+        print('warning: no flags in /proc/cpuinfo, cannot verify x86-64-v2 support', file=sys.stderr)
+        return
+    missing = set()
+    for line in flags:
+        features = set(line.split())
+        missing.update(required - features)
+        # Portable blst selects the MULX path when CPUID advertises ADX.
+        if 'adx' in features and 'bmi2' not in features:
+            raise ValueError('CPU exposes ADX without BMI2. Enable BMI2 or mask ADX in the VM.')
+    if missing:
+        print(f'warning: below the supported x86-64-v2 minimum, missing CPU flags: {", ".join(sorted(missing))}', file=sys.stderr)
+
+
+def check_binaries(entries=None):
+    """Check explicit pins on every invocation and the remaining binaries during bootstrap."""
+    own = {}
+    for name, path in BINARIES.items():
+        key = BUILD_PINS[name]
+        if key in os.environ:
+            sha = os.environ[key]
+            if not re.fullmatch('[0-9a-fA-F]{64}', sha):
+                raise ValueError(f'{key} must contain exactly 64 hexadecimal digits')
+            if file_digest(path) != sha.lower():
+                raise ValueError(f'{name} differs from the operator build pinned by {key}')
+            own[name] = sha.lower()
+        elif entries is not None and file_digest(path) != entries[name]:
+            raise ValueError(f'{name} differs from the authenticated release')
+    return own
+
+
 def bootstrap(a, pins):
     sums = download(a.release_url + '/SHA256SUMS', 1 << 16)
     if digest(sums) != pins['sha256sums']:
@@ -212,9 +250,7 @@ def bootstrap(a, pins):
     release_files = FILES | (OPTIONAL_FILES & entries.keys()) | {name for name in entries if name.startswith('seed/')}
     if not (release_files | BINARIES.keys()) <= entries.keys() or 'seed/manifest.json' not in release_files:
         raise ValueError('release is missing a required file')
-    for name, path in BINARIES.items():
-        if file_digest(path) != entries[name]:
-            raise ValueError(f'{name} differs from the authenticated release')
+    check_binaries(entries)
     if RELEASE.exists():
         for name in release_files:
             if name in OPTIONAL_FILES and not (RELEASE/name).exists():
@@ -831,7 +867,7 @@ def ureth_command(n, k):
     """The execution client of slot k: its own data directory, key, listeners and JWT, then the release's chain-bound vector
     (ureth-flags.txt: the certified --unicity.* flags, the builder's gas limit and the persistence threshold the genesis ureths run with,
     #1321) unchanged, and the proof window the generation's ureths run (PROOF_WINDOW)."""
-    return ['unicity-reth', 'node', '--chain', RELEASE/'genesis.json', '--datadir', ureth_dir(k),
+    return [BINARIES['unicity-reth'], 'node', '--chain', RELEASE/'genesis.json', '--datadir', ureth_dir(k),
             '--p2p-secret-key', HOME/'ureth-key/p2p-secret', '--disable-discovery', '--addr', '127.0.0.1', '--port', n['ports'][2],
             '--ipcdisable', '--http', '--http.addr', '127.0.0.1', '--http.port', 18552, '--http.api', 'eth,net,debug',
             # the generation's bounded retention (#1321): the same proof window and the same pruning distances as the genesis ureths, never the
@@ -905,8 +941,8 @@ def shard_command(n, pins, k, *, checkpoint_voter=False):
                 '--checkpoint-seed', HOME/'checkpoint-seed',
                 '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor', '--trust-body-id', pin['bodyId']]
     if active_file(k).exists():
-        return ['ubft', 'shard-node', 'run', *args]
-    return ['ubft', 'shard-node', 'restore', *args, '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor',
+        return [BINARIES['ubft'], 'shard-node', 'run', *args]
+    return [BINARIES['ubft'], 'shard-node', 'restore', *args, '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor',
             '--trust-body-id', read(HOME/'bootstrap.json')['body']]
 
 
@@ -1529,7 +1565,7 @@ def append_governed_observations(report, generation):
         report['qualityPair'] = None
 
 
-def show_status(_a, _pins):
+def show_status(a, _pins):
     generation = governed_generation_status()
     quality_args = ['--quality-profile', generation['profile']] if generation else []
     if checkpoint_start().exists() and (not CONFIG.exists() or checkpoint_status().get('followOnly')):
@@ -1542,7 +1578,7 @@ def show_status(_a, _pins):
                 report['quality'], report['nextStep'] = chain.get('quality'), chain.get('nextStep')
             except (OSError, ValueError, subprocess.SubprocessError):
                 report['quality'] = None
-        container_step(report)
+        container_step(report, a.operator_builds)
         append_governed_observations(report, generation)
         print(json.dumps(report, indent=2))
         return 0
@@ -1570,13 +1606,15 @@ def show_status(_a, _pins):
                            '--root-rpc', ROOT, '--signer', report['rootNodeId'], output=True, check=False)
         if observed.returncode == 0:
             report['lastSignedUC'] = json.loads(observed.stdout)
-    container_step(report)
+    container_step(report, a.operator_builds)
     append_governed_observations(report, generation)
     print(json.dumps(report, indent=2))
     return result.returncode
 
 
-def container_step(report):
+def container_step(report, operator_builds):
+    if operator_builds:
+        report['operatorBuildsSha256'] = operator_builds
     if report.get('nextStep'):
         report['nextStep'] = report['nextStep'].replace('ubft validator apply', 'ubft-validator join --yes')
 
@@ -2073,7 +2111,7 @@ def check_stop():
 
     The answer is derived: `--trust-base` is the trust base this validator was installed with, and the tool verifies every later epoch's trust
     base from it, rung by rung (#1505). Without it the tool refuses rather than reading the certificate's trust from our own root endpoint."""
-    binary = 'handoff-ubft' if checkpoint_start().exists() else 'ubft'
+    binary = 'handoff-ubft' if checkpoint_start().exists() else BINARIES['ubft']
     if subprocess.run([binary, 'validator', 'exit', '--check-stop', '--root-rpc', ROOT, '--execution', EXECUTION,
                        '--trust-base', str(RELEASE/'trust-base.json')], cwd=HOME, stdin=subprocess.DEVNULL,
                       timeout=120, check=False).returncode != 0:
@@ -2098,7 +2136,7 @@ def leave(a, _pins):
     # after maturity on the public testnet met the exited node's own election transactions); each attempt keeps its own log
     with lock('.join.lock'), lock('.tx.lock', wait=True,
                                   waiting=f'validator: waiting for the node\'s election transaction to finish before the {action}'):
-        rc = stream(['ubft', 'validator', action], path, timeout=LEAVE_TIMEOUT)
+        rc = stream([BINARIES['ubft'], 'validator', action], path, timeout=LEAVE_TIMEOUT)
     if rc != 0:
         raise RuntimeError(f'ubft validator {action} ' + ('timed out' if rc == 'timeout' else f'exited with status {rc}') +
                            f'; its output is in {path}')
@@ -2207,6 +2245,11 @@ def main():
     if HOME.stat().st_mode & 0o077:
         p.error('/data must be private (0700)')
     try:
+        if a.action in ('init', 'follow', 'run', 'authority'):
+            check_cpu()
+        a.operator_builds = check_binaries()
+        for name, sha in a.operator_builds.items():
+            print(f'validator: using operator build of {name} (release checksum overridden), SHA-256 {sha}', file=sys.stderr)
         fn = {'follow':follow, 'init':init, 'authority':authority_process, 'run':run, 'join':join, 'status':show_status, 'exit':leave,
               'incumbent':incumbent, 'recover':recover}
         raise SystemExit(fn[a.action](a, pins) or 0)

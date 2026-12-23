@@ -336,12 +336,16 @@ func (sm *StateMsg) verify(hashAlgorithm crypto.Hash, tb types.RootTrustBase, hi
 		}
 	}
 	anchorHead := sm.CommittedHead.Anchor != nil
-	// CommittedBlock.IsValid has already refused a non-anchor head without its block, QC and commit QC, except for one shape it accepts: the
-	// first block after an epoch anchor, which carries the anchor instead of a QC and which the QC verification below would dereference.
-	if head := sm.CommittedHead; !anchorHead && head.Block.Qc == nil && head.Block.Anchor != nil && head.GetRound() > rctypes.GenesisRootRound {
-		// Recovering from it would mean verifying it against the installed anchor, which this path does not do: refuse, and the root
-		// recovers from the next state message once the committed head has moved on (a wait of about a round).
-		return fmt.Errorf("%w: the committed head is the first successor of an epoch anchor", ErrRecoveryEpoch)
+	// The first committed successor may be the only state a returning voter
+	// can obtain. Its parent is the receiver's verified anchor, never a QC
+	// supplied by the peer. Keep both QCs of the head and all suffix checks.
+	first := !anchorHead && sm.CommittedHead.Block.Anchor != nil
+	if first {
+		local, ok := anchor.(interface{ RootAnchor() *rctypes.EpochAnchor })
+		if !ok || history == nil || !local.RootAnchor().Matches(sm.CommittedHead.Block.Anchor) ||
+			!isEmptyCommitInfo(sm.CommittedHead.Qc.LedgerCommitInfo) {
+			return ErrRecoveryEpoch
+		}
 	}
 	if anchorHead {
 		if history == nil || anchor == nil {
@@ -376,7 +380,7 @@ func (sm *StateMsg) verify(hashAlgorithm crypto.Hash, tb types.RootTrustBase, hi
 		}
 	}
 	// Block from genesis round does not have a Qc
-	if !anchorHead && sm.CommittedHead.GetRound() > rctypes.GenesisRootRound {
+	if !anchorHead && !first && sm.CommittedHead.GetRound() > rctypes.GenesisRootRound {
 		if err := verifyStateQC(sm.CommittedHead.Block.Qc, tb, signing, pin); err != nil {
 			return fmt.Errorf("block qc verification error: %w", err)
 		}

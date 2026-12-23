@@ -72,15 +72,13 @@ m2_start_root() { # node installEpoch bootnode  (an empty install epoch starts a
   lane_port_preflight "$(m2_p2p_port "$node")" "root$node p2p" && lane_port_preflight "$port" "root$node rpc" || return 1
   mkdir -p "test-nodes/root$node"
   for i in $(seq 1 90); do
-    UBFT_Q4_SHIM_DIR="${Q4_SHIM_DIR:+$Q4_SHIM_DIR/root$node}" ${Q4_ROOT_BIN:-build/ubft} root-node run --home "test-nodes/root$node" \
+    UBFT_Q4_SHIM_DIR="${Q4_SHIM_DIR:+$Q4_SHIM_DIR/root$node}" lane_start "test-nodes/root$node/pid" "test-nodes/root$node/debug.log" a ${Q4_ROOT_BIN:-build/ubft} root-node run --home "test-nodes/root$node" \
       --address "/ip4/127.0.0.1/tcp/$(m2_p2p_port "$node")" \
       ${bootArgs[@]+"${bootArgs[@]}"} --trust-base test-nodes/trust-base.json \
       "${shardConfArgs[@]}" --profile-3 ${installArgs[@]+"${installArgs[@]}"} \
       ${M2_IN_PROCESS_SWITCH:+--in-process-epoch-switch="$M2_IN_PROCESS_SWITCH"} \
-      --rpc-server-address "127.0.0.1:$port" --log-format text --log-level debug \
-      >>"test-nodes/root$node/debug.log" 2>&1 &
-    pid=$!
-    echo "$pid" >"test-nodes/root$node/pid"
+      --rpc-server-address "127.0.0.1:$port" --log-format text --log-level debug || return 1
+    pid=$(cat "test-nodes/root$node/pid")
     sleep 2
     if kill -0 "$pid" 2>/dev/null; then
       local ready
@@ -94,6 +92,9 @@ m2_start_root() { # node installEpoch bootnode  (an empty install epoch starts a
       state=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')
       if [ -n "$state" ] && [[ "$state" != Z* ]]; then return 1; fi
     fi
+    # Only this failed startup attempt is retried. A root that reached
+    # readiness already returned above and must never get this exemption.
+    if [ -n "${LANE_LIFECYCLE_DIR:-}" ] && [ "$i" -lt 90 ]; then echo "$pid retry" >>"$LANE_LIFECYCLE_DIR/stops"; fi
     wait "$pid" 2>/dev/null || true
     sleep 1
   done
