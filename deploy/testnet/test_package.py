@@ -529,6 +529,20 @@ class UtbProfile(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'root-reputation-v3 package pin'):
                 utb_protocol.require_binary('ubft', utb_protocol.FINAL_HANDOFF)
 
+    def test_offline_ceremony_requires_the_exact_pre_table_pin_and_diagnostic(self):
+        from bridge import ci_generation as ci
+        with patch.object(utb_protocol, 'require_binary') as check:
+            self.assertEqual('pinned-bft', ci.ceremony_source('next'))
+            with self.assertRaises(SystemExit):
+                ci.ceremony_source(ci.PRE_TABLE_PIN)
+            check.side_effect = ValueError(ci.REFUSAL.removeprefix('generate.py: error: '))
+            self.assertEqual('.', ci.ceremony_source(ci.PRE_TABLE_PIN))
+            with self.assertRaises(ValueError):
+                ci.ceremony_source('next')
+            check.side_effect = ValueError('other failure')
+            with self.assertRaises(ValueError):
+                ci.ceremony_source(ci.PRE_TABLE_PIN)
+
     def test_bridge_generation_only_skips_on_the_exact_old_pin_refusal(self):
         from bridge import ci_generation
         message = 'usage: generate.py [-h]\n    [--utb]\n' + ci_generation.REFUSAL + '\n'
