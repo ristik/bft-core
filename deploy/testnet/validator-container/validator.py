@@ -198,18 +198,23 @@ def check_release_pins(release, pins):
 
 
 def check_cpu():
+    if os.uname().machine != 'x86_64':
+        raise ValueError('validator requires Linux amd64')
     # Linux names for the x86-64-v2 extensions above the amd64 baseline.
     required = {'cx16', 'lahf_lm', 'popcnt', 'pni', 'ssse3', 'sse4_1', 'sse4_2'}
     flags = re.findall(r'^flags[ \t]*:(.*)$', Path('/proc/cpuinfo').read_text(), re.MULTILINE)
-    if os.uname().machine != 'x86_64' or not flags:
-        raise ValueError('validator requires Linux amd64 with x86-64-v2 CPU flags visible in /proc/cpuinfo')
+    if not flags:
+        print('warning: no flags in /proc/cpuinfo, cannot verify x86-64-v2 support', file=sys.stderr)
+        return
+    missing = set()
     for line in flags:
         features = set(line.split())
-        if missing := required - features:
-            raise ValueError(f'validator requires x86-64-v2, missing CPU flags: {", ".join(sorted(missing))}')
+        missing.update(required - features)
         # Portable blst selects the MULX path when CPUID advertises ADX.
         if 'adx' in features and 'bmi2' not in features:
             raise ValueError('CPU exposes ADX without BMI2. Enable BMI2 or mask ADX in the VM.')
+    if missing:
+        print(f'warning: below the supported x86-64-v2 minimum, missing CPU flags: {", ".join(sorted(missing))}', file=sys.stderr)
 
 
 def check_binaries(entries=None):

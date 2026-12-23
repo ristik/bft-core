@@ -1047,11 +1047,32 @@ class ValidatorContainer(unittest.TestCase):
             for extra in ('', ' avx', ' adx bmi2 avx2'):
                 info.return_value = baseline + extra
                 validator.check_cpu()
-            for text, error in (('', 'x86-64-v2'), (baseline + '\n' + baseline.replace('pni', ''), 'pni'),
-                                (baseline + ' adx', 'BMI2')):
+            for text, warning in (('', 'x86-64-v2'), (baseline + '\n' + baseline.replace('pni', ''), 'pni')):
                 info.return_value = text
-                with self.assertRaisesRegex(ValueError, error):
+                with redirect_stderr(io.StringIO()) as err:
                     validator.check_cpu()
+                self.assertRegex(err.getvalue(), 'warning: .*' + warning)
+            info.return_value = baseline + '\nflags: adx'
+            with self.assertRaisesRegex(ValueError, 'ADX without BMI2'):
+                validator.check_cpu()
+
+    def test_pinned_reth_still_checks_the_next_binary_against_the_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = {name: Path(d)/name for name in ('unicity-reth', 'ubft')}
+            paths['unicity-reth'].write_bytes(b'local reth')
+            paths['ubft'].write_bytes(b'changed ubft')
+            entries = {name: validator.digest(name.encode()) for name in paths}
+            env = {'VALIDATOR_UNICITY_RETH_SHA256': validator.digest(b'local reth')}
+            with patch.dict(validator.os.environ, env, clear=True), patch.object(validator, 'BINARIES', paths), \
+                    self.assertRaisesRegex(ValueError, 'ubft differs from the authenticated release'):
+                validator.check_binaries(entries)
+
+    def test_operator_pin_length_is_checked_before_hashing(self):
+        with patch.dict(validator.os.environ, {'VALIDATOR_UBFT_SHA256': 'a'*63}, clear=True), \
+                patch.object(validator, 'file_digest') as digest:
+            with self.assertRaisesRegex(ValueError, 'VALIDATOR_UBFT_SHA256 must contain exactly 64 hexadecimal digits'):
+                validator.check_binaries()
+            digest.assert_not_called()
 
     def test_operator_builds_are_checked_and_reported_even_outside_bootstrap(self):
         with tempfile.TemporaryDirectory() as d:
