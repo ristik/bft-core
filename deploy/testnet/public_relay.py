@@ -49,6 +49,10 @@ class Unavailable(ValueError):
     """A backend failed transport, protocol or network identity checks."""
 
 
+class ProbeTimeout(Unavailable):
+    """The peer missed an individual RPC deadline."""
+
+
 class BroadcastBusy(Unavailable):
     """The gateway rejected the send before contacting any validator."""
 
@@ -229,9 +233,15 @@ class Relay:
             if max_bytes is not None and len(raw) > max_bytes:
                 raise ResponseTooLarge(f'upstream answer above {max_bytes} bytes')
             reply = json.loads(raw)
-        except (Unavailable, ResponseTooLarge):
+        except ResponseTooLarge:
             raise
         except (OSError, HTTPException, ValueError) as exc:
+            # A connect can also finish just after the deadline, or the
+            # watchdog can close the socket before its timeout fires.
+            if time.monotonic() >= deadline or isinstance(exc, TimeoutError) or isinstance(exc.__cause__, TimeoutError):
+                raise ProbeTimeout('validator RPC timed out') from exc
+            if isinstance(exc, Unavailable):
+                raise
             raise Unavailable('validator transport or JSON failure') from exc
         if isinstance(reply, dict) and reply.get('jsonrpc') == '2.0' and reply.get('id') == 1:
             error = reply.get('error')
@@ -435,7 +445,15 @@ class Relay:
             # peer at a short timeout can exhaust an otherwise sufficient budget.
             attempt = deadline if method in BRIDGE_PREFLIGHT else fair_slice(deadline, len(urls) - index)
             try:
-                self.identity(url, attempt)
+                try:
+                    self.identity(url, attempt)
+                except ProbeTimeout:
+                    # A shared refresh sends a burst of connections to the leader.
+                    # Retry a timed-out identity probe once within its original
+                    # slice before falling back to a known older head.
+                    if index or url not in heads or time.monotonic() >= attempt:
+                        raise
+                    self.identity(url, attempt)
                 if finalized_block is not None and not self.finalized_covers(url, finalized_block, attempt):
                     self.health(url, True)
                     continue

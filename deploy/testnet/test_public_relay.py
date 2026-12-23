@@ -26,6 +26,12 @@ KNOWN = {'code': -32000, 'message': 'already known'}
 NONCE = {'code': -32000, 'message': 'nonce too low: next nonce 2, tx nonce 1'}
 
 
+class ValidatorServer(ThreadingHTTPServer):
+    # Eight readers dial the same validator after a shared refresh. Match the
+    # execution guard's backlog so the fixture can accept the entire burst.
+    request_queue_size = Server.request_queue_size
+
+
 class Node:
     def __init__(self, *, chain='0x46', head='0x7', answers=None, trickle_method=None):
         self.answers = {
@@ -174,7 +180,7 @@ class PublicRelayTest(unittest.TestCase):
                 self.stack.callback(server.server_close)
                 urls.append('http://127.0.0.1:' + str(server.server_address[1]))
             else:
-                urls.append(self.serve(ThreadingHTTPServer(('127.0.0.1', 0), node.handler())))
+                urls.append(self.serve(ValidatorServer(('127.0.0.1', 0), node.handler())))
         if hostname is not None:
             urls[0] = urls[0].replace('127.0.0.1', hostname)
         cfg = dict(validator_rpc_urls=urls, chain_id=70, genesis_hash=GENESIS)
@@ -815,6 +821,30 @@ class PublicRelayTest(unittest.TestCase):
             self.assertTrue(all(('eth_blockNumber', []) in node.calls for node in nodes))
         finally:
             release.set()
+
+    def test_latest_retries_one_leader_identity_timeout_within_the_same_slice(self):
+        behind = Node(head='0x6', answers={'eth_getBalance': {'result': '0x0'}})
+        current = Node(head='0x8', answers={'eth_getBalance': {'result': '0x1'}})
+        self.gateway(behind, current)
+        relay = self.relay
+        params = ['0x' + '11' * 20, 'latest']
+        identity = relay.identity
+        for failures, expected in ((1, '0x1'), (2, '0x0')):
+            attempts = []
+
+            def identify(url, deadline):
+                if url == relay.urls[1]:
+                    attempts.append(deadline)
+                    if len(attempts) <= failures:
+                        with patch.object(relay, 'connect_peer', side_effect=TimeoutError):
+                            return identity(url, deadline)
+                return identity(url, deadline)
+
+            with self.subTest(failures=failures), patch.object(relay, 'identity', side_effect=identify):
+                self.assert_result('eth_getBalance', params, expected)
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual(attempts[0], attempts[1])
+                self.assertEqual(relay.urls[1] in relay.retry_at, failures == 2)
 
     def test_parallel_latest_reads_choose_the_leader_even_with_a_slow_peer(self):
         release = threading.Event()
