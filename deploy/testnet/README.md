@@ -782,21 +782,33 @@ are not signing keys; no tar file contains those memory-only keys.
 # Stop public routing/claims first. Destination must be outside generation.
 sudo -E python3 /path/to/repo/deploy/testnet/backup.py backup \
   /srv/testnet/tn-20261007 /srv/backups/tn-20261007.tar.gz
-# Keep authorities LIVE. For an immediate recovery drill, leave other services stopped.
+# Keep authorities live and all other services stopped. Restore in place.
 sudo -E python3 /path/to/repo/deploy/testnet/backup.py restore \
-  /srv/testnet/tn-restored /srv/backups/tn-20261007.tar.gz \
+  /srv/testnet/tn-20261007 /srv/backups/tn-20261007.tar.gz \
   --live-generation /srv/testnet/tn-20261007
-sudo chown -R 10001:10001 /srv/testnet/tn-restored
-cd /srv/testnet/tn-restored
-docker compose config --quiet
-SERVICES=$(docker compose config --services | sed '/^authority/d')
-docker compose up -d $SERVICES
+sudo -E python3 /path/to/repo/deploy/testnet/start_generation.py /srv/testnet/tn-20261007
 ```
 
-The restore refuses missing, stopped, changed or advanced authority state. It
-rewrites authority mounts to the **surviving original directories**, retains the
-original Compose project identity and leaves authority containers untouched.
-Run only one producer copy. Verify every node's genesis/certified head, original
+Use the **original directory** under the generations root (default
+`/srv/testnet`, configurable with `CHECKPOINT_GENERATIONS_ROOT`). The target and
+`--live-generation` must resolve to that same directory. The stopped services
+still own their networks. A second project could claim the same subnets or
+start a second signer. Leave automation and all other operators idle throughout.
+
+If the stopped containers’ IDs or start times have changed or the backup
+lacks this record, restore requires a fresh reset because a root may have
+voted since backup and could vote again in the same rounds after a rollback.
+
+Allow space for a private staging copy beside the generation. The tool checks
+the archive, manifest, Compose configuration and live authority state before
+replacing data. It preserves the network and authority directories, including
+the live sockets. If installation fails, it rolls back the moves. If interrupted
+with `compose.yaml` missing, keep services stopped. Move already installed
+entries aside first, then move the saved entries from the private
+`.restore-*/previous` directory back to their original paths, restoring
+`compose.yaml` last. Leave the live authority directories in place.
+
+Verify every node's genesis/certified head, original
 successful receipt, authority fingerprint/session/high-water status and preserved
 faucet duplicate cap, then a fresh funded transaction. Keep ingress closed until
 all checks pass. For periodic backup, resume only non-authority services using
