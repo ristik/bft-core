@@ -47,7 +47,7 @@ def alive(record):
 
 def expected_exit(record, status):
     signals = record['signals']
-    return bool(signals) and status in {0, *(-s for s in signals), *(128 + s for s in signals)}
+    return bool(signals) and (status == 0 or -status in signals or status - 128 in signals)
 
 
 def pid_at(path):
@@ -225,13 +225,15 @@ class Watch:
     def stop(self, target, sig, by_pid=False):
         """Check before signing off a stop; send only to the same PID instance."""
         good = self.check()
-        matches = [(p, r) for p, r in self.records() if (r['pid'] == int(target) if by_pid else r['pidfile'] == target and not r['signals'])]
         if by_pid:
+            matches = [(p, r) for p, r in self.records() if r['pid'] == int(target)]
             # A PID may have been reused by a later registered generation.
             # Never signal a different start time with an old record.
             matching_live = [(p, r) for p, r in matches if alive(r)]
             if matching_live:
                 matches = matching_live
+        else:
+            matches = [(p, r) for p, r in self.records() if r['pidfile'] == target and not r['signals']]
         for path, record in matches:
             if not alive(record) or (not by_pid and pid_at(target) != record['pid']):
                 if not record['signals']:
