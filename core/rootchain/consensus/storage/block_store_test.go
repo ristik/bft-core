@@ -329,21 +329,25 @@ func Test_BlockStore_lateQcAfterTc(t *testing.T) {
 Only the changes in the branch the new block extends are in the way of a new change of the
 shard, at most one of the branches is committed.
 */
-func Test_BlockStore_IsChangeInProgress(t *testing.T) {
+func Test_BlockStore_PendingChangeIsPerBranch(t *testing.T) {
 	shardConf := newShardConf(t)
 	partition, shard := shardConf.PartitionID, shardConf.ShardID
 	bs := initBlockStoreFromGenesis(t, shardConf)
 	ir := func(round uint64) *types.InputRecord {
 		return &types.InputRecord{Version: 1, RoundNumber: round, Hash: []byte{byte(round)}, BlockHash: []byte{1}, SummaryValue: []byte{2}}
 	}
-	// what IRChangeReqVerifier does: no new change while one is in progress in the branch the block extends
-	irVer := mockIRVerifier2(func(round, parentRound uint64, req *rctypes.IRChangeReq) (*types.InputRecord, error) {
-		if bs.IsChangeInProgress(parentRound, req.Partition, req.Shard) != nil {
-			return nil, errors.New("shard has pending changes in pipeline")
-		}
+	irVer := mockIRVerifier2(func(round uint64, _ *ShardInfo, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
 		return ir(round), nil
 	})
 	change := &rctypes.Payload{Requests: []*rctypes.IRChangeReq{{Partition: partition, Shard: shard, CertReason: rctypes.T2Timeout}}}
+	// the shard as a child of the block of the round judges it, the block being certified by qc
+	inChild := func(round uint64, qc *rctypes.QuorumCert) rctypes.ShardReference {
+		t.Helper()
+		parents, err := bs.RequestParents(round, qc)
+		require.NoError(t, err)
+		si, _ := parents.Shard(partition, shard)
+		return si.Reference
+	}
 
 	// B1 (root)--> B2--> B3 (changes the shard, gets TC)
 	//               ╰--> B4 (changes the shard)--> B5
@@ -352,55 +356,57 @@ func Test_BlockStore_IsChangeInProgress(t *testing.T) {
 	qc2 := qcFor(2, 1, rh2, 0)
 	_, err = bs.ProcessQc(qc2)
 	require.NoError(t, err)
-	require.Nil(t, bs.IsChangeInProgress(2, partition, shard))
+	require.False(t, inChild(2, qc2).Inherited)
 
 	rh3, err := bs.Add(&rctypes.BlockData{Round: 3, Payload: change, Qc: qc2}, irVer)
 	require.NoError(t, err)
-	require.Equal(t, ir(3), bs.IsChangeInProgress(3, partition, shard))
-	require.Nil(t, bs.IsChangeInProgress(2, partition, shard))
+	qc3 := qcFor(3, 2, rh3, 0)
+	require.True(t, inChild(3, qc3).Inherited)
+	require.False(t, inChild(2, qc2).Inherited)
 	require.NoError(t, bs.ProcessTc(&rctypes.TimeoutCert{Timeout: &rctypes.Timeout{Round: 3}}))
-	require.Equal(t, ir(3), bs.IsChangeInProgress(3, partition, shard))
+	require.True(t, inChild(3, qc3).Inherited)
 
 	// block extending the round 2 can change the shard again...
 	rh4, err := bs.Add(&rctypes.BlockData{Round: 4, Payload: change, Qc: qc2}, irVer)
 	require.NoError(t, err)
-	require.Equal(t, ir(4), bs.IsChangeInProgress(4, partition, shard))
-	require.Equal(t, ir(3), bs.IsChangeInProgress(3, partition, shard))
-	require.Nil(t, bs.IsChangeInProgress(2, partition, shard))
-	// ...but block extending the round 3 or 4 can't
-	_, err = bs.Add(&rctypes.BlockData{Round: 5, Payload: change, Qc: qcFor(3, 2, rh3, 0)}, irVer)
-	require.ErrorContains(t, err, "shard has pending changes in pipeline")
 	qc4 := qcFor(4, 2, rh4, 0)
+	require.True(t, inChild(4, qc4).Inherited)
+	require.False(t, inChild(2, qc2).Inherited)
+	// ...but block extending the round 3 or 4 can't
+	_, err = bs.Add(&rctypes.BlockData{Round: 5, Payload: change, Qc: qc3}, irVer)
+	require.ErrorIs(t, err, ErrPendingChange)
 	_, err = bs.Add(&rctypes.BlockData{Round: 5, Payload: change, Qc: qc4}, irVer)
-	require.ErrorContains(t, err, "shard has pending changes in pipeline")
+	require.ErrorIs(t, err, ErrPendingChange)
 
 	_, err = bs.ProcessQc(qc4)
 	require.NoError(t, err)
 	rh5, err := bs.Add(&rctypes.BlockData{Round: 5, Payload: &rctypes.Payload{}, Qc: qc4}, irVer)
 	require.NoError(t, err)
-	// change is in progress in all the blocks of the branch until it is committed
-	require.Equal(t, ir(4), bs.IsChangeInProgress(5, partition, shard))
+	// the change stays in progress in the branch until a certificate commits it
+	require.True(t, inChild(5, qcFor(5, 4, rh5, 0)).Inherited)
 
 	// QC for round 5 commits round 4 - the change of round 4 is certified, the one of round 3 is dropped
 	qc5 := qcFor(5, 4, rh5, 4)
 	qc5.LedgerCommitInfo.Hash = rh4
+	qc5.LedgerCommitInfo.Timestamp = 77
+	ref := inChild(5, qc5)
+	require.Equal(t, rctypes.ShardReference{Round: 4, Time: 77}, ref)
 	crs, err := bs.ProcessQc(qc5)
 	require.NoError(t, err)
 	require.Len(t, crs, 1)
 	require.Equal(t, ir(4), crs[0].UC.InputRecord)
-	for round := uint64(2); round <= 6; round++ {
-		require.Nil(t, bs.IsChangeInProgress(round, partition, shard), "round %d", round)
-	}
+	require.Equal(t, ref.Time, crs[0].UC.UnicitySeal.Timestamp)
+	require.Equal(t, ref, inChild(5, qc5), "the commit does not move what the child judges")
+	require.Equal(t, ref, bs.ShardInfo(partition, shard).Reference, "the requests are collected against the same seal")
 }
 
-// IsChangeInProgress may be asked while a QC commits: Commit merges the change sets of the committed path into the committing block's
-// set in place, and the walk reads those sets under the tree lock (#1191, run under -race).
-func Test_BlockStore_IsChangeInProgressDuringCommit(t *testing.T) {
+// Requests are collected against the committed root while a QC commits a new one (run under -race).
+func Test_BlockStore_ShardInfoDuringCommit(t *testing.T) {
 	shardConf := newShardConf(t)
 	partition, shard := shardConf.PartitionID, shardConf.ShardID
 	bs := initBlockStoreFromGenesis(t, shardConf)
 	ir := &types.InputRecord{Version: 1, RoundNumber: 3, Hash: []byte{3}, BlockHash: []byte{1}, SummaryValue: []byte{2}}
-	irVer := mockIRVerifier2(func(_, _ uint64, _ *rctypes.IRChangeReq) (*types.InputRecord, error) { return ir, nil })
+	irVer := mockIRVerifier2(func(_ uint64, _ *ShardInfo, _ *rctypes.IRChangeReq) (*types.InputRecord, error) { return ir, nil })
 	change := &rctypes.Payload{Requests: []*rctypes.IRChangeReq{{Partition: partition, Shard: shard, CertReason: rctypes.T2Timeout}}}
 
 	// B1 (root)--> B2--> B3 (changes the shard)--> B4; the QC of B4 commits B3
@@ -416,23 +422,26 @@ func Test_BlockStore_IsChangeInProgressDuringCommit(t *testing.T) {
 	require.NoError(t, err)
 	rh4, err := bs.Add(&rctypes.BlockData{Round: 4, Payload: &rctypes.Payload{}, Qc: qc3}, irVer)
 	require.NoError(t, err)
-	require.Equal(t, ir, bs.IsChangeInProgress(4, partition, shard))
 
+	read := func() {
+		_ = bs.ShardInfo(partition, shard).Reference
+		_, _ = bs.RequestParents(4, qc3)
+	}
 	started, stop, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		bs.IsChangeInProgress(4, partition, shard)
+		read()
 		close(started)
 		for {
 			select {
 			case <-stop:
 				return
 			default:
-				bs.IsChangeInProgress(4, partition, shard)
+				read()
 			}
 		}
 	}()
-	<-started // the reader walks the branch while the QC commits
+	<-started // the reader reads the shards while the QC commits
 	qc4 := qcFor(4, 3, rh4, 3)
 	qc4.LedgerCommitInfo.Hash = rh3
 	crs, err := bs.ProcessQc(qc4)
@@ -440,7 +449,7 @@ func Test_BlockStore_IsChangeInProgressDuringCommit(t *testing.T) {
 	<-done
 	require.NoError(t, err)
 	require.Len(t, crs, 1)
-	require.Nil(t, bs.IsChangeInProgress(4, partition, shard), "committed")
+	require.Equal(t, rctypes.ShardReference{Round: 3}, bs.ShardInfo(partition, shard).Reference)
 }
 
 func TestHandleQcError(t *testing.T) {
@@ -773,6 +782,7 @@ func genesisBlockWithShard(t *testing.T, shardConf *types.PartitionDescriptionRe
 
 	si, err := NewShardInfo(shardConf, hashAlgo, identityfix.Seats(shardConf))
 	require.NoError(t, err)
+	si.Reference = rctypes.ShardReference{Round: genesisBlock.Round, Time: genesisBlock.Timestamp, Epoch: genesisBlock.Epoch}
 	psID := types.PartitionShardID{PartitionID: si.PartitionID, ShardID: si.ShardID.Key()}
 	commitQc := &rctypes.QuorumCert{
 		VoteInfo: &rctypes.RoundInfo{

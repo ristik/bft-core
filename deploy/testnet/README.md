@@ -41,6 +41,10 @@ shard, a single instance without high availability, its state in a single-node
 MongoDB replica set (`mongo` service, pinned image, no authentication, on its own
 internal network that only validator 1's namespace joins, data in `<generation>/mongo`). It runs in validator 1's network namespace, because it reads
 the trust bases of later root epochs from root 1's loopback-only operator endpoint.
+The package sets `COMMITMENT_COUNT_ENABLED=false` so `get_block_height` returns
+only `blockNumber`. Java SDK versions 1.4.0–1.4.2 and 3.0.1 reject the extra
+`commitments` field.
+
 **The aggregator partition has no `proof_type`:** aggregator-go sends no SMT
 consistency proof, so the root checks only the aggregator's signature (one signer),
 not its SMT root transitions; rugregator's `aggregator_rsmt_v1` check is not in this
@@ -1027,7 +1031,14 @@ reward pool, the election, the first handoff, Abort before and after H, restarts
 owner-key operations); and a PoS **join** package (a fifth entity registers, bonds and is delegated, the election has five members, the handoff takes it in, its signature is needed for
 the quorum, it restarts, and a weight-2 candidate yields no committee change: unequal weights are not reachable at D <= 1/2, nMax 6, owner decision §42). The opt-in crash stages (#843) and `pos_stages` dispatches run on the PoS package only.
 
-The `rehearse` PR label also runs **governed PoS** in parallel. The profile uses
+Use `rehearse` to test the packaged BFT revision or `rehearse-head` to test
+the PR’s exact BFT head. The latter takes precedence if both labels are present.
+It builds fresh, pairing the head with the VR contracts in its `xrepo/fixtures.json`.
+The release tool derives temporary pins and governed inputs for all runners.
+No pins are committed. The image job reports the mode and the full revision
+from the built ubft binary, including on package cache hits.
+
+Both PR labels also run **governed PoS** in parallel. The profile uses
 `vr-contracts`, UTB and five equal voters on a dedicated runner. After verifying
 a signed certificate, `governed-removal` stops validator 5's participant, root,
 shard and execution client while keeping its signing authority alive. The test

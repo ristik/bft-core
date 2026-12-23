@@ -99,9 +99,7 @@ func shardRequest(t *testing.T, r *q3Replica, s liveShard, first, tamper bool) *
 	if err != nil || !enabled {
 		return nil
 	}
-	prev, err := view.PreviousUC()
-	require.NoError(t, err)
-	reference := prev.UnicitySeal.Timestamp
+	reference := view.Reference().Time
 	hash := bytes.Repeat([]byte{0x83}, 32)
 	if first {
 		hash = bytes.Repeat([]byte{0x81}, 32)

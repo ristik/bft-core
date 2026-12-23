@@ -207,7 +207,7 @@ func snapshotRoot(s *abdrc.CommittedBlock, partition types.PartitionID, shard ty
 	for i := range s.ShardInfo {
 		entry := &s.ShardInfo[i]
 		key := types.PartitionShardID{PartitionID: entry.Partition, ShardID: entry.Shard.Key()}
-		if rctypes.ReservedPartition(entry.Partition) || entry.IR == nil || len(entry.ShardConfHash) != 32 {
+		if rctypes.ReservedPartition(entry.Partition) || entry.IR == nil || entry.Reference == nil || len(entry.ShardConfHash) != 32 {
 			return nil, nil, ErrBundle
 		}
 		if _, duplicate := seen[key]; duplicate {
@@ -240,13 +240,16 @@ func snapshotRoot(s *abdrc.CommittedBlock, partition types.PartitionID, shard ty
 		return nil, nil, ErrBundle
 	}
 	leaves := []*types.UnicityTreeData{{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: s.Control.Digest()}}
-	if s.Leader != nil {
-		digest, err := s.Leader.Digest()
-		if err != nil {
-			return nil, nil, errors.Join(ErrBundle, err)
-		}
-		leaves = append(leaves, &types.UnicityTreeData{Partition: rctypes.LeaderPartition, ShardTreeRoot: digest})
+	references := make([]rctypes.ShardReferenceEntry, 0, len(s.ShardInfo))
+	for i := range s.ShardInfo {
+		entry := &s.ShardInfo[i]
+		references = append(references, rctypes.ShardReferenceEntry{Partition: entry.Partition, Shard: entry.Shard, Reference: *entry.Reference})
 	}
+	reserved, err := rctypes.ReservedLeaf(s.Leader, references)
+	if err != nil {
+		return nil, nil, errors.Join(ErrBundle, err)
+	}
+	leaves = append(leaves, reserved)
 	var starts []evmorder.Start
 	for _, entry := range s.ShardInfo {
 		if entry.AssignmentStart != 0 {

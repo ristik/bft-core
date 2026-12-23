@@ -228,6 +228,7 @@ func (w *recoveryWorld) idleVRParent(t *testing.T, parentHash []byte) (*rctypes.
 	w.block.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0), PredecessorBodyID: w.block.ShardState.Control.PredecessorBodyID}
 	si := w.block.ShardState.States[w.key]
 	si.IR.BlockHash = bytes.Clone(parentHash)
+	si.Reference.Inherited, si.Reference.Own = false, false // P is committed below, so no change of the shard is open
 	// the committed root block is the one CommittedFrozenParent reads
 	root, err := x.blockStore().Block(6)
 	require.NoError(t, err)

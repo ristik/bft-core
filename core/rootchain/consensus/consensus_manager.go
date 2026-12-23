@@ -2,7 +2,6 @@ package consensus
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -209,7 +208,7 @@ type (
 		// handoffSource, when set (tests), replaces handoffRecordsForRound as the source of the proposal's handoff records
 		handoffSource func(round uint64, parentQC *drctypes.QuorumCert) ([][]byte, error)
 		// proposalRequestCheck, when set (tests), replaces the verification requestStillValid applies
-		proposalRequestCheck func(round, parentRound uint64, r *drctypes.IRChangeReq) error
+		proposalRequestCheck func(round uint64, r *drctypes.IRChangeReq) error
 		posPrefetching       atomic.Int32
 		posQueue             posSubmissions   // submitted Retirement and RejectResult controls waiting for a leader
 		witnesses            WitnessFetcher   // nil: control witnesses are only what the store already holds
@@ -439,7 +438,7 @@ func NewConsensusManager(
 	if err != nil {
 		return nil, fmt.Errorf("block verifier construct error: %w", err)
 	}
-	t2TimeoutGen, err := NewLucBasedT2TimeoutGenerator(cParams, bStore)
+	t2TimeoutGen, err := NewT2TimeoutGenerator(cParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create T2 timeout generator: %w", err)
 	}
@@ -1359,9 +1358,8 @@ func (x *ConsensusManager) SelectRequestHistory(h storage.RequestHistory) error 
 	}
 	// the committed parent: the shard's state and the identity of its block from one read of the committed root (#1032), never two
 	// reads a commit can fall between
-	parent := func(p types.PartitionID, s types.ShardID) (*storage.ShardInfo, []byte, *types.InputRecord, error) {
-		si, id, err := x.blockStore().CommittedShardParent(p, s)
-		return si, id, nil, err
+	parent := func(p types.PartitionID, s types.ShardID) (*storage.ShardInfo, []byte, error) {
+		return x.blockStore().CommittedShardParent(p, s)
 	}
 	resolver, err := NewRequestViewResolver(h, crypto.SHA256, parent, nil)
 	if err != nil {
@@ -1515,10 +1513,6 @@ func (x *ConsensusManager) onIRChangeMsg(ctx context.Context, irChangeMsg *abdrc
 		return nil
 	}
 	if err := x.bufferIRChange(irChangeMsg.IrChangeReq); err != nil {
-		// if duplicate - the same is already in progress, then it is ok; this is just most likely a delayed request
-		if errors.Is(err, ErrDuplicateChangeReq) {
-			return nil
-		}
 		return fmt.Errorf("failed to add IR change request from %s into buffer: %w", irChangeMsg.Author, err)
 	}
 	x.log.DebugContext(ctx, fmt.Sprintf("IR change request from node %s buffered", irChangeMsg.Author), logger.Shard(irChangeMsg.IrChangeReq.Partition, irChangeMsg.IrChangeReq.Shard))
@@ -2304,8 +2298,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	x.leaderCnt.Add(ctx, 1)
 	// x.log.InfoContext(ctx, "new round start, node is leader")
 
-	// the proposal extends the block of the high QC (the epoch's anchor for its first block), only changes in that branch are in the way
-	// of new ones
+	// the proposal extends the block of the high QC (the epoch's anchor for its first block)
 	highQc := x.blockStore().GetHighQc()
 	var branch uint64
 	switch {
@@ -2314,17 +2307,14 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	case x.epochAnchor != nil:
 		branch = x.epochAnchor.Slot
 	}
-	inProgress := func(partition types.PartitionID, shard types.ShardID) *types.InputRecord {
-		return x.blockStore().IsChangeInProgress(branch, partition, shard)
-	}
 	// find shards with T2 timeouts
 	profile := x.params.NetworkProfileVersion
 	if profile == 0 {
 		profile = storage.ProfileLegacy
 	}
 	oldSuffix := false
-	if highQC := x.blockStore().GetHighQc(); profile == storage.ProfileHandoff && highQC != nil {
-		oldSuffix, err = x.blockStore().SuffixParent(highQC.GetRound(), x.trustBase.Load().Epoch)
+	if profile == storage.ProfileHandoff && highQc != nil {
+		oldSuffix, err = x.blockStore().SuffixParent(highQc.GetRound(), x.trustBase.Load().Epoch)
 		if err != nil {
 			x.log.WarnContext(ctx, "cannot establish parent control state", logger.Error(err))
 			return
@@ -2343,15 +2333,26 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 			x.irReqBuffer.Drop(switching)
 		}
 	}
-	var timedOutShards []*types.UnicityCertificate
+	// Requests and timeouts are selected on one snapshot: the exact parent and the certificate the proposal carries for it. Whatever this
+	// root has committed besides that does not enter.
+	parents, err := x.blockStore().RequestParents(branch, highQc)
+	if err != nil {
+		x.log.WarnContext(ctx, "cannot read the shard states of the proposal parent", logger.Error(err))
+		return
+	}
+	resolver := x.resolver()
+	if resolver != nil {
+		resolver = resolver.ForParent(ProposalParents(parents))
+	}
+	var timedOutShards []*storage.ShardInfo
 	// A recovery run's first proposal carries no T2 timeout requests (rev's binding note on #886): any stall has burned past T2, so it would
 	// time out every shard, and a retained request reaching this leader for the next slot would lose to that pending change and wait for
 	// the next live run. A leader-local choice of payload: validity does not change.
 	if !oldSuffix && !x.recoveryRunStart(round) {
-		if resolver := x.resolver(); resolver != nil {
-			timedOutShards, err = x.t2Timeouts.GetT2TimeoutsView(round, branch, resolver, switching)
+		if resolver != nil {
+			timedOutShards, err = x.t2Timeouts.GetT2TimeoutsView(round, parents, resolver, switching)
 		} else {
-			timedOutShards, err = x.t2Timeouts.GetT2Timeouts(round, branch, switching)
+			timedOutShards, err = x.t2Timeouts.GetT2Timeouts(round, parents, switching)
 		}
 	}
 	if err != nil {
@@ -2363,7 +2364,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	if profile == storage.ProfileHandoff {
 		payload.Version = profile
 	}
-	parentQC := x.blockStore().GetHighQc()
+	parentQC := highQc
 	var handoffRecords [][]byte
 	if profile == storage.ProfileHandoff && !oldSuffix {
 		source := func(round uint64, parentQC *drctypes.QuorumCert) ([][]byte, error) {
@@ -2453,7 +2454,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	}
 	if len(handoffRecords) == 0 && !oldSuffix {
 		var ok bool
-		if payload, ok = x.ordinaryPayload(ctx, round, branch, timedOutShards, inProgress, profile, parentQC); !ok {
+		if payload, ok = x.ordinaryPayload(ctx, round, parents, timedOutShards, resolver, profile, parentQC); !ok {
 			return
 		}
 		payload.PosControls = append(slices.Clone(closures), payload.PosControls...)
@@ -2525,26 +2526,19 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 
 // ordinaryPayload is the payload of a proposal that orders no handoff record: the buffered change requests and the T2 timeouts, without
 // the stale ones and, while the EVM is frozen, without the EVM shard's. False when it cannot be built (logged).
-func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round, branch uint64, timedOutShards []*types.UnicityCertificate,
-	inProgress func(types.PartitionID, types.ShardID) *types.InputRecord, profile uint64, parentQC *drctypes.QuorumCert) (*drctypes.Payload, bool) {
+func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round uint64, parents *storage.RequestParents, timedOutShards []*storage.ShardInfo,
+	resolver ViewResolver, profile uint64, parentQC *drctypes.QuorumCert) (*drctypes.Payload, bool) {
 	var payload *drctypes.Payload
-	if resolver := x.resolver(); resolver != nil {
+	if resolver != nil {
 		var perr error
-		if payload, perr = x.irReqBuffer.GeneratePayloadView(round, timedOutShards, inProgress, resolver, x.irReqVerifier); perr != nil {
+		if payload, perr = x.irReqBuffer.GeneratePayloadView(round, timedOutShards, resolver, x.irReqVerifier); perr != nil {
 			x.log.WarnContext(ctx, "cannot resolve the request views of the proposal", logger.Error(perr))
 			return nil, false
 		}
 	} else {
-		payload = x.irReqBuffer.GeneratePayload(round, timedOutShards, inProgress)
 		// buffered requests were verified against the state at the time they arrived, a commit since then can have made them
 		// stale - leave out the requests the validators (this node included) would reject
-		payload.Requests = slices.DeleteFunc(payload.Requests, func(r *drctypes.IRChangeReq) bool {
-			if err := x.requestStillValid(round, branch, r); err != nil {
-				x.log.WarnContext(ctx, "change request left out of the proposal", logger.Shard(r.Partition, r.Shard), logger.Error(err))
-				return true
-			}
-			return false
-		})
+		payload = x.irReqBuffer.GeneratePayload(timedOutShards, func(r *drctypes.IRChangeReq) error { return x.requestStillValid(round, parents, r) })
 	}
 	if profile == storage.ProfileHandoff {
 		payload.Version = profile
@@ -2587,6 +2581,22 @@ func (x *ConsensusManager) onStateReq(ctx context.Context, req *abdrc.StateReque
 	return nil
 }
 
+// A reply can name an anchor we have already left. In that case the
+// checkpoint in the reply is discarded. Only the installed epoch identity
+// matters. A checkpoint that can become the replay base still has to pass
+// the full snapshot verification.
+type recoverySource struct{ manager *ConsensusManager }
+
+func (s recoverySource) RootAnchor() *drctypes.EpochAnchor { return s.manager.epochAnchor }
+
+func (s recoverySource) VerifyRecoveryAnchor(h *abdrc.CommittedBlock) error {
+	store := s.manager.blockStore()
+	if h.GetRound() < store.CommittedRound() && s.manager.matchesInstalledAnchor(h.Anchor) {
+		return nil
+	}
+	return store.VerifyRecoveryAnchor(h)
+}
+
 func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.StateMsg) (rErr error) {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onStateResponse")
 	defer span.End()
@@ -2604,7 +2614,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if x.recoveryHistory == nil {
 			return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrHistoricalTrustBase)
 		}
-		verifyErr = rsp.VerifyWithAnchorSigning(x.params.HashAlgorithm, x.trustBase.Load(), x.stateHistory(), x.blockStore(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
+		verifyErr = rsp.VerifyWithAnchorSigning(x.params.HashAlgorithm, x.trustBase.Load(), x.stateHistory(), recoverySource{x}, x.trustBaseStore, x.trustBaseStore.GenesisPin())
 	} else {
 		verifyErr = rsp.VerifySigning(x.params.HashAlgorithm, x.trustBase.Load(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
 	}
@@ -2616,16 +2626,13 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err := x.noteOwnState(rsp); err != nil {
 		return fmt.Errorf("recovery state held: %w", err)
 	}
-	if err := x.blockStore().CheckRecoveryHead(rsp.CommittedHead); err != nil {
+	// Verify and account for the complete reply above, but install only
+	// the replay selected against our own committed position.
+	replay, err := x.blockStore().PrepareRecovery(rsp, target.qc.GetRound())
+	if err != nil {
 		return fmt.Errorf("recovery head: %w", err)
 	}
-	if err := rsp.CanRecoverToRound(target.qc.GetRound()); err != nil {
-		return fmt.Errorf("state message not suitable for recovery: %w", err)
-	}
-	// sort blocks by round
-	slices.SortFunc(rsp.Pending, func(a, b *drctypes.BlockData) int {
-		return cmp.Compare(a.GetRound(), b.GetRound())
-	})
+	rsp = replay.State
 	// the complete recovery is staged and validated in memory first: nothing is written, installed or advanced unless the head and every
 	// pending block are consistent with the QCs and with what executing them gives, including a suffix over a verified epoch anchor.
 	// The staging executes the pending blocks as the replay will, so the witnesses of their controls must be held when it does, exactly as the replay
@@ -2643,13 +2650,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if rsp.CommittedHead.Anchor == nil {
 		evidence = x.recoveryEvidenceFor(ctx, rsp)
 	}
-	stage := func(m *abdrc.StateMsg, qc *drctypes.QuorumCert) error {
-		return x.validateRecoveryState(m, qc, evidence)
-	}
 	if x.stageRecovery != nil {
-		stage = x.stageRecovery
+		err = x.stageRecovery(rsp, target.qc)
+	} else {
+		err = x.validateRecoveryState(replay, target.qc, evidence)
 	}
-	if err := stage(rsp, target.qc); err != nil {
+	if err != nil {
 		return fmt.Errorf("recovery state validation failed: %w", err)
 	}
 	companion, err := x.fetchCheckpointFreeze(ctx, rsp.CommittedHead)
@@ -2697,11 +2703,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	// The voting gate opens again once the new store is in place, or if the state is refused before any write. After a failed write it stays
 	// closed: the store in memory is no longer the one on disk, and the process ends.
 	x.voting.setInstalling(true)
-	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
-		blockStore, err = x.blockStore().NewFromAnchorStateAt(rsp.CommittedHead, below)
-	} else {
-		blockStore, err = x.blockStore().RecoverFromStateAt(rsp.CommittedHead, below)
-	}
+	blockStore, err = x.blockStore().InstallReplay(replay, below)
 	if err != nil {
 		if errors.Is(err, storage.ErrRefusedBeforeWrite) {
 			// The state was refused before the first write: the store is untouched, so there is no uncertainty to latch.
@@ -2757,11 +2759,24 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if err = x.fetchWitnesses(ctx, blockStore, block); err != nil {
 			return fmt.Errorf("recovery block %d controls: %w", i, err)
 		}
-		if _, err = blockStore.Add(block, reqVerifier); err != nil {
+		if _, err = blockStore.AddReplay(block, reqVerifier, replay.Own); err != nil {
 			return fmt.Errorf("failed to add recovery block %d: %w", i, err)
 		}
+		if first := replay.First; first != nil && block.GetRound() == first.CommitQc.GetRound() {
+			if _, err := blockStore.ProcessQc(first.CommitQc); err != nil {
+				return fmt.Errorf("recovery, first successor commit: %w", err)
+			}
+			x.pacemaker.AdvanceRoundQC(ctx, first.CommitQc)
+			x.updateTrustBase()
+		}
 	}
-	t2TimeoutGen, err := NewLucBasedT2TimeoutGenerator(x.params, blockStore)
+	if replay.Own != nil {
+		if _, err := blockStore.ProcessQc(replay.Own); err != nil {
+			return fmt.Errorf("recovery, own highest certificate: %w", err)
+		}
+		x.pacemaker.AdvanceRoundQC(ctx, replay.Own)
+	}
+	t2TimeoutGen, err := NewT2TimeoutGenerator(x.params)
 	if err != nil {
 		return fmt.Errorf("recovery T2 timeout generator init failed: %w", err)
 	}
@@ -2875,16 +2890,14 @@ func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any)
 // errTriggerQCNotAccepted marks a recovery whose state was installed but whose trigger QC was not accepted on top of it.
 var errTriggerQCNotAccepted = errors.New("the QC which triggered the recovery is not accepted")
 
-// requestStillValid is the verification a buffered request must still pass when a proposal on the branch ending with the block of round "branch" is
-// made: the one the validators will apply to the block. A timeout request is generated from that very state a moment before and is not re-judged.
-func (x *ConsensusManager) requestStillValid(round, branch uint64, r *drctypes.IRChangeReq) error {
-	if r.CertReason == drctypes.T2Timeout {
-		return nil
-	}
+// requestStillValid is the verification a buffered request must still pass when a proposal on the given parent is made: the one the validators
+// will apply to the block.
+func (x *ConsensusManager) requestStillValid(round uint64, parents *storage.RequestParents, r *drctypes.IRChangeReq) error {
 	if x.proposalRequestCheck != nil {
-		return x.proposalRequestCheck(round, branch, r)
+		return x.proposalRequestCheck(round, r)
 	}
-	_, err := x.irReqVerifier.VerifyIRChangeReq(round, branch, r)
+	si, _ := parents.Shard(r.Partition, r.Shard)
+	_, err := x.irReqVerifier.VerifyIRChangeReq(round, si, r)
 	return err
 }
 
@@ -3367,8 +3380,8 @@ func (x *ConsensusManager) utbSigningConfig() func(uint64) (votesig.Config, erro
 // validateRecoveryState stages the recovery in memory with the collaborators the real one installs (the handoff authority of the committee the
 // root runs in, the control services, the UTB binding without its durable retention): the head and every pending block must execute and be
 // certified as the state message says before anything is written.
-func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg, target *drctypes.QuorumCert, evidence storage.StagedEvidence) error {
-	return x.blockStore().StageRecoveryResponse(rsp, target, evidence,
+func (x *ConsensusManager) validateRecoveryState(replay *storage.RecoveryReplay, target *drctypes.QuorumCert, evidence storage.StagedEvidence) error {
+	return x.blockStore().StageReplay(replay, target, evidence,
 		func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
 			if x.params.NetworkProfileVersion == storage.ProfileHandoff {
 				if err := configureHandoffAuthorities(bs, x.trustBase.Load(), x.epochAnchor, x.q3, x.recoveryHistory); err != nil {

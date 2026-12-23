@@ -184,13 +184,13 @@ func selectRuntimeRequestHistory(t *testing.T, r *q3Replica) *q3active.RequestHi
 	t.Helper()
 	h := runtimeRequestHistory(t, r)
 	r.manager.irReqVerifier.SetRequestHistory(h)
-	resolver, err := NewRequestViewResolver(h, crypto.SHA256, func(p types.PartitionID, s types.ShardID) (*storage.ShardInfo, []byte, *types.InputRecord, error) {
+	resolver, err := NewRequestViewResolver(h, crypto.SHA256, func(p types.PartitionID, s types.ShardID) (*storage.ShardInfo, []byte, error) {
 		state, err := r.manager.blockStore().GetState()
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		id, err := state.CommittedHead.Block.Hash(crypto.SHA256)
-		return r.manager.blockStore().ShardInfo(p, s), id, nil, err
+		return r.manager.blockStore().ShardInfo(p, s), id, err
 	}, nil)
 	require.NoError(t, err)
 	r.manager.SetViewResolver(resolver)
@@ -215,8 +215,8 @@ func TestQ3InstallPreservesSelectedRequestHistory(t *testing.T) {
 			require.True(t, enabled)
 			require.EqualValues(t, 9, view.TotalWeight())
 			require.EqualValues(t, 5, view.Threshold())
-			// proofOn is the proof of the light or the heavy members built on the certificate uc, for the shard round and epoch of tr
-			proofOn := func(heavy bool, tr certification.TechnicalRecord, uc *types.UnicityCertificate) *rctypes.IRChangeReq {
+			// proofOn is the proof of the light or the heavy members built on the reference time, for the shard round and epoch of tr
+			proofOn := func(heavy bool, tr certification.TechnicalRecord, reference uint64) *rctypes.IRChangeReq {
 				req := &rctypes.IRChangeReq{Partition: q3fixture.PartitionID, Shard: types.ShardID{}, CertReason: rctypes.Quorum}
 				for _, id := range view.Context().NodeIDs() {
 					w, err := view.SignerWeight(id)
@@ -225,16 +225,14 @@ func TestQ3InstallPreservesSelectedRequestHistory(t *testing.T) {
 						continue
 					}
 					bcr := &certification.BlockCertificationRequest{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}, NodeID: id, InputRecord: &types.InputRecord{
-						Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, PreviousHash: view.PreviousStateHash(), Hash: bytes.Repeat([]byte{0x81}, 32), BlockHash: bytes.Repeat([]byte{0x82}, 32), SummaryValue: []byte{3}, Timestamp: uc.UnicitySeal.Timestamp}}
+						Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, PreviousHash: view.PreviousStateHash(), Hash: bytes.Repeat([]byte{0x81}, 32), BlockHash: bytes.Repeat([]byte{0x82}, 32), SummaryValue: []byte{3}, Timestamp: reference}}
 					require.NoError(t, bcr.Sign(c.f.EVMSigners[id]))
 					req.Requests = append(req.Requests, bcr)
 				}
 				return req
 			}
 			proof := func(heavy bool) *rctypes.IRChangeReq {
-				uc, err := view.PreviousUC()
-				require.NoError(t, err)
-				return proofOn(heavy, view.ExpectedTR(), uc)
+				return proofOn(heavy, view.ExpectedTR(), view.Reference().Time)
 			}
 			lights, heavy := proof(false), proof(true)
 			_, err = r.manager.irReqVerifier.VerifyIRChangeReqView(view, lights)
@@ -249,7 +247,7 @@ func TestQ3InstallPreservesSelectedRequestHistory(t *testing.T) {
 			b7, err := parent.Extend(first, r.manager.irReqVerifier, r.orchestration, crypto.SHA256, r.manager.log, r.manager.blockStore().LeaderInputs())
 			require.NoError(t, err)
 			second := &rctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Payload: &rctypes.Payload{Version: 3},
-				Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: b7.RootHash}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}}}
+				Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, ParentRoundNumber: anchor.Slot, Epoch: 2, CurrentRootHash: b7.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, Epoch: 2}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}}}
 			b8, err := b7.Extend(second, r.manager.irReqVerifier, r.orchestration, crypto.SHA256, r.manager.log, r.manager.blockStore().LeaderInputs())
 			require.NoError(t, err)
 			qc8 := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 8, ParentRoundNumber: 7, Epoch: 2, CurrentRootHash: b8.RootHash},
@@ -257,24 +255,29 @@ func TestQ3InstallPreservesSelectedRequestHistory(t *testing.T) {
 			if persist {
 				_, err = r.manager.blockStore().Add(first, r.manager.irReqVerifier)
 				require.NoError(t, err)
+				_, err = r.manager.blockStore().ProcessQc(second.Qc)
+				require.NoError(t, err)
 				_, err = r.manager.blockStore().Add(second, r.manager.irReqVerifier)
 				require.NoError(t, err)
 				_, err = r.manager.blockStore().ProcessQc(qc8)
 				require.NoError(t, err)
 			}
-			// Block 9 carries qc8, which commits block 7; a node processes it before it executes block 9 (onProposalMsg). Block 7
-			// recertified the shard in root epoch 2, so the requests of block 9 build on that certificate: one built on the closed epoch's
-			// certificate is refused (#1036). The commit is applied here to the parent block 9 is executed on, as the store applies it.
-			shardKey := types.PartitionShardID{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}.Key()}
-			_, err = b8.Extend(&rctypes.BlockData{Version: 3, Epoch: 2, Round: 9, Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{heavy}}, Qc: qc8},
+			// Block 9 carries qc8, which commits block 7. Block 7 recertified the shard in root epoch 2, so the requests of block 9 build on
+			// that seal: in block 8 the shard is pending, and one built on the closed epoch's seal changes nothing.
+			_, err = b7.Extend(&rctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{heavy}}, Qc: second.Qc},
 				r.manager.irReqVerifier, r.orchestration, crypto.SHA256, r.manager.log, r.manager.blockStore().LeaderInputs())
-			require.ErrorIs(t, err, storage.ErrRequestBeforeActivation, "without the commit, the shard's certificate is the closed epoch's")
-			_, err = b7.GenerateCertificates(qc8)
+			require.ErrorIs(t, err, storage.ErrPendingChange)
+			shardKey := types.PartitionShardID{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}.Key()}
+			ignored, err := b8.Extend(&rctypes.BlockData{Version: 3, Epoch: 2, Round: 9, Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{heavy}}, Qc: qc8},
+				r.manager.irReqVerifier, r.orchestration, crypto.SHA256, r.manager.log, r.manager.blockStore().LeaderInputs())
+			require.NoError(t, err)
+			require.Equal(t, b8.ShardState.States[shardKey].IR, ignored.ShardState.States[shardKey].IR, "the request is built on the closed epoch's seal")
+			require.NotContains(t, ignored.ShardState.Changed, shardKey)
+			_, err = b7.GenerateCertificates(qc8, b7.ShardState.Changed)
 			require.NoError(t, err)
 			recert := b7.ShardState.States[shardKey].LastCR
 			require.EqualValues(t, 2, recert.UC.GetRootEpoch())
-			b8.ShardState.States[shardKey].LastCR = recert
-			lights, heavy = proofOn(false, recert.Technical, &recert.UC), proofOn(true, recert.Technical, &recert.UC)
+			lights, heavy = proofOn(false, recert.Technical, recert.UC.UnicitySeal.Timestamp), proofOn(true, recert.Technical, recert.UC.UnicitySeal.Timestamp)
 			block := func(req *rctypes.IRChangeReq) *rctypes.BlockData {
 				return &rctypes.BlockData{Version: 3, Epoch: 2, Round: 9, Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{req}}, Qc: qc8}
 			}

@@ -151,6 +151,35 @@ func TestAdapterV2AsymmetricDeliveryAgreesOnTheBlockBoundCertificate(t *testing.
 	require.NotEqual(t, envelope.ExecutionPayload.ExtraData, rePicked.Commitment[:], "and a different commitment")
 }
 
+// Before a validator signs, the block's certificate must be the one it holds itself, in every byte. The input record it signs carries only
+// the time of that certificate, so two certificates of one record whose seals fall in the same second would otherwise look alike, while the
+// blocks built on them take different root rounds into prevRandao and the root input. Members holding different ones sign different blocks.
+func TestAValidatorBindsOnlyTheBlockOfTheCertificateItHolds(t *testing.T) {
+	g := newPostGenesis(t)
+	older, newer := g.certifyAt(5), g.certifyAt(7)
+	require.Equal(t, older.UnicitySeal.Timestamp, newer.UnicitySeal.Timestamp, "premise: the same second")
+	require.Equal(t, older.InputRecord, newer.InputRecord, "premise: the same record")
+	a, _, _ := g.follower()
+	onOlder, onNewer := g.block(a, older, older), g.block(a, newer, newer)
+	const other = "companion authorization differs from held certificate"
+	require.ErrorContains(t, a.CheckBlockBinding(context.Background(), onOlder, g.params(newer)), other)
+	require.ErrorContains(t, a.CheckBlockBinding(context.Background(), onNewer, g.params(older)), other)
+	for _, held := range []struct {
+		uc    *types.UnicityCertificate
+		block shardnode.Block
+	}{{older, onOlder}, {newer, onNewer}} {
+		if err := a.CheckBlockBinding(context.Background(), held.block, g.params(held.uc)); err != nil {
+			require.NotContains(t, err.Error(), other)
+		}
+	}
+	first, err := DecodeBlock(onOlder)
+	require.NoError(t, err)
+	second, err := DecodeBlock(onNewer)
+	require.NoError(t, err)
+	require.NotEqual(t, first.ExecutionPayload.PrevRandao, second.ExecutionPayload.PrevRandao)
+	require.NotEqual(t, first.ExecutionPayload.ExtraData, second.ExecutionPayload.ExtraData)
+}
+
 // Replaces TestAdapter_Verify_ArbitraryLowCursorRemovesARefusal, TestCommittedCursorRefusesACertificateBehindIt
 // and the "certificate behind the committed cursor" case of TestAdapter_BuildKeepsRootInputRefusalClassesDistinct.
 // The v1 cursor was node configuration, so a low one could remove the refusal; in v2 it is the

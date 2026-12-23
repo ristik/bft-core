@@ -158,15 +158,15 @@ func checkSuccessorRequests(src SuccessorRequestHistory, tip ProjectedEpoch, old
 		if chain == nil || chain.network != src.Network() {
 			return fmt.Errorf("%w: the request chain of shard %s is not of network %d", quorumweight.ErrRequestContext, key, src.Network())
 		}
-		if parent.LastCR == nil {
+		if !parent.Reference.Known() {
 			continue
 		}
-		snap, err := NewRequestSnapshotOf(chain, hashAlg, parent, parentID, nil)
+		snap, err := NewRequestSnapshotOf(chain, hashAlg, parent, parentID)
 		if err != nil {
 			return fmt.Errorf("the request view of shard %s: %w", key, err)
 		}
 		q := RequestQuery{Network: src.Network(), Partition: key.PartitionID, Shard: shard, RootEpoch: tip.Epoch(), RootRound: round,
-			RootBodyID: bytes.Clone(tip.bodyID[:]), Version: src.Version(), ParentID: parentID, PrevUCDigest: snap.parent.ucDigest, Purpose: PurposeExecute}
+			RootBodyID: bytes.Clone(tip.bodyID[:]), Version: src.Version(), ParentID: parentID, RefDigest: snap.parent.refDigest, Purpose: PurposeExecute}
 		if _, err := ResolveRequestContext(q, snap); err != nil {
 			return fmt.Errorf("the request view of shard %s: %w", key, err)
 		}

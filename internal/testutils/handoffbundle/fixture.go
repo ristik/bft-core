@@ -124,13 +124,14 @@ func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.
 	control := handoffstate.ControlState{Network: record.Network, Epoch: 1, OrderedRound: 4,
 		PredecessorBodyID: oldID, Phase: "committed", RecordBytes: record.Bytes(),
 		PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Repeat([]byte{5}, 32), VR: bytes.Clone(vr)}
+	stamp := types.NewTimestamp()
+	state.Reference = rctypes.ShardReference{Round: 3, Time: stamp, Epoch: 1, Own: true}
 	key := types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Control: &control, Leader: ring}
 	tree, _, err := states.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	stamp := types.NewTimestamp()
 	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: 5, ParentRoundNumber: 4, Epoch: 1,
 		Timestamp: stamp, CurrentRootHash: tree.RootHash()}
 	voteHash, err := vote.Hash(crypto.SHA256)
@@ -154,7 +155,7 @@ func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.
 		ShardInfo: []abdrc.ShardInfo{{Partition: partition, Shard: shard, T2Timeout: state.T2Timeout,
 			RootHash: state.RootHash, PrevEpochStat: state.PrevEpochStat, Stat: state.Stat,
 			PrevEpochFees: state.PrevEpochFees, Fees: state.Fees, IR: state.IR, IRTR: state.TR,
-			ShardConfHash: state.ShardConfHash}}}
+			ShardConfHash: state.ShardConfHash, Reference: &state.Reference}}}
 	return Fixture{Proof: proof, Body: body, Snapshot: snapshot, Old: old, ConfHash: bytes.Clone(state.ShardConfHash), Partition: partition, Shard: shard, State: state, Nodes: nextNodes, OldNodes: oldNodes}
 }
 
@@ -193,13 +194,14 @@ func Next(t *testing.T, first Fixture, old *types.RootTrustBaseV1) Fixture {
 	control := handoffstate.ControlState{Network: record.Network, Epoch: 2, OrderedRound: 8,
 		PredecessorBodyID: priorID[:], Phase: "committed", RecordBytes: record.Bytes(),
 		PreviousDigest: bytes.Repeat([]byte{7}, 32), FrozenParent: bytes.Repeat([]byte{8}, 32)}
+	stamp := types.NewTimestamp()
+	state.Reference = rctypes.ShardReference{Round: 7, Time: stamp, Epoch: 2, Own: true}
 	key := types.PartitionShardID{PartitionID: first.Partition, ShardID: first.Shard.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: &state}, Control: &control}
 	tree, _, err := states.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	stamp := types.NewTimestamp()
 	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: 9, ParentRoundNumber: 8, Epoch: 2,
 		Timestamp: stamp, CurrentRootHash: tree.RootHash()}
 	voteHash, err := vote.Hash(crypto.SHA256)
@@ -223,7 +225,7 @@ func Next(t *testing.T, first Fixture, old *types.RootTrustBaseV1) Fixture {
 		ShardInfo: []abdrc.ShardInfo{{Partition: first.Partition, Shard: first.Shard, T2Timeout: state.T2Timeout,
 			RootHash: state.RootHash, PrevEpochStat: state.PrevEpochStat, Stat: state.Stat,
 			PrevEpochFees: state.PrevEpochFees, Fees: state.Fees, IR: state.IR, IRTR: state.TR,
-			ShardConfHash: state.ShardConfHash}}}
+			ShardConfHash: state.ShardConfHash, Reference: &state.Reference}}}
 	return Fixture{Proof: proof, Body: body, Snapshot: snapshot, Old: old, ConfHash: first.ConfHash,
 		Partition: first.Partition, Shard: first.Shard, State: &state, Nodes: nextNodes}
 }

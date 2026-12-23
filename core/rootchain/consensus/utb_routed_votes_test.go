@@ -433,7 +433,7 @@ func (r *utbRoot4) useStore(s *storage.BlockStore) {
 	var err error
 	r.cm.irReqVerifier, err = NewIRChangeReqVerifier(r.cm.params, s)
 	require.NoError(r.w.t, err)
-	r.cm.t2Timeouts, err = NewLucBasedT2TimeoutGenerator(r.cm.params, s)
+	r.cm.t2Timeouts, err = NewT2TimeoutGenerator(r.cm.params)
 	require.NoError(r.w.t, err)
 }
 
@@ -459,6 +459,7 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 	ir := *shard.IR
 	ir.BlockHash, ir.Hash = bytes.Repeat([]byte{5}, 32), bytes.Repeat([]byte{0x37}, 32)
 	shard.IR, shard.RootHash = &ir, bytes.Clone(ir.Hash)
+	shard.Reference = drctypes.ShardReference{Round: o.base - 1, Time: w.now, Epoch: 1}
 	state.States = map[types.PartitionShardID]*storage.ShardInfo{key: &shard}
 	bodyID := w.body.Identity()
 	freeze := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: o.freeze, ActivationRound: o.activation,
@@ -514,7 +515,7 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 		Qc: certify(o.base-1, bytes.Repeat([]byte{9}, 32), false), Payload: &drctypes.Payload{Version: 3}}
 	return &abdrc.CommittedBlock{Block: block, Qc: certify(o.base, tree.RootHash(), false), CommitQc: certify(o.base, tree.RootHash(), true), Control: state.Control,
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat, Stat: shard.Stat,
-			PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, AssignmentStart: shard.AssignmentStart, ShardConfHash: shard.ShardConfHash}}}
+			PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash, Reference: &shard.Reference, AssignmentStart: shard.AssignmentStart}}}
 }
 
 func (w *utbWorld4) envelope() uint64 {

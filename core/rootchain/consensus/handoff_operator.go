@@ -1408,6 +1408,12 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 			}
 		}
 	}
+	// The commit record waits for the chain to show the commit of the frozen EVM block. This root may know that commit from a certificate the
+	// branch does not carry; a root that does not know it refuses the record, and if its vote is needed no block is certified while the roots
+	// ahead keep proposing it (#1772). An ordinary block brings the commit about, on every root.
+	if control.Phase == "endorsed" && !x.frozenParentShown(parent, parentQC, control.FrozenParent) {
+		return nil, nil
+	}
 	// H of an endorsed parent, from whatever source it is built (an operator plan, a verified view certificate, the retained candidate or the
 	// authenticated state alone), executes only on a root holding the candidate the Freeze bound: the leader's own trial included. A leader
 	// that recovered past the Freeze fetches it (and the successor body) first, in every round it leads until it holds them (#1381 review).
@@ -1612,6 +1618,16 @@ func (x *ConsensusManager) readyHandoffAbort(target abdrc.HandoffAbortTarget) (m
 		signatures[signer] = bytes.Clone(signature)
 	}
 	return signatures, true
+}
+
+// frozenParentShown reports whether the chain up to parent, with the certificate for it that the next block carries, shows the commit of the
+// frozen EVM block. A parent that does not hold the frozen block is not judged here: frozenParentLoss names that case.
+func (x *ConsensusManager) frozenParentShown(parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert, frozen []byte) bool {
+	key, err := x.blockStore().CertifiedEVMShardAt(parent.GetRound(), frozen)
+	if err != nil {
+		return true
+	}
+	return !parent.ShardState.States[key].Reference.Next(parentQC).Inherited
 }
 
 // frozenParentLoss names why a prepared or endorsed handoff can no longer proceed on its frozen parent, or returns "" when it

@@ -1555,7 +1555,7 @@
      "kind": "go-test",
      "label": "IN-PROCESS",
      "package": "./core/rootchain/consensus",
-     "test": "TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsPreviousUC",
+     "test": "TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsReference",
      "scope": "Q2: authenticated view, stale-target refusal, pending/pipeline/control/no-UC exclusions, weights never enter"
     },
     {

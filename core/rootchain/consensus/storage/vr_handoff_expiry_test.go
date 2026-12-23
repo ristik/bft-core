@@ -359,6 +359,6 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 
 type expiryAckVerifier struct{ input *types.InputRecord }
 
-func (v *expiryAckVerifier) VerifyIRChangeReq(_, _ uint64, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
+func (v *expiryAckVerifier) VerifyIRChangeReq(_ uint64, _ *storage.ShardInfo, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
 	return v.input, nil
 }

@@ -219,13 +219,15 @@ func newSecondHandoff(t *testing.T, source *anchorReplica, signers map[string]ab
 	control := handoffstate.ControlState{Network: 5, Epoch: 2, OrderedRound: orderedRound, PredecessorBodyID: bytes.Clone(predecessor),
 		Phase: "committed", RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: parent}
 	shardKey := types.PartitionShardID{PartitionID: partitionID, ShardID: shardID.Key()}
+	timestamp := types.NewTimestamp()
+	// changed in the head itself, after an earlier certificate of the closing epoch
+	shardState.Reference = rctypes.ShardReference{Round: commitSealRound - 1, Time: timestamp, Epoch: 2, Own: true}
 	state := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{shardKey: shardState},
 		Changed: storage.ShardSet{shardKey: {}}, Control: &control}
 	tree, _, err := state.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	timestamp := types.NewTimestamp()
 	voteInfo := &rctypes.RoundInfo{Version: 1, RoundNumber: commitSealRound + 1, ParentRoundNumber: commitSealRound, Epoch: 2,
 		Timestamp: timestamp, CurrentRootHash: tree.RootHash()}
 	var qc *rctypes.QuorumCert
@@ -268,13 +270,13 @@ func newSecondHandoff(t *testing.T, source *anchorReplica, signers map[string]ab
 	_, err = handoff.VerifyOldCommitProofSigning(proof, old2, oldSigning)
 	require.NoError(t, err)
 	block := &storage.ExecutedBlock{HashAlgo: crypto.SHA256, RootHash: tree.RootHash(), ShardState: state}
-	_, err = block.GenerateCertificates(qc)
+	_, err = block.GenerateCertificates(qc, block.ShardState.Changed)
 	require.NoError(t, err)
 	shardInfo := abdrc.ShardInfo{Partition: shardState.PartitionID, Shard: shardState.ShardID,
 		T2Timeout: shardState.T2Timeout, RootHash: shardState.RootHash,
 		PrevEpochStat: shardState.PrevEpochStat, Stat: shardState.Stat,
 		PrevEpochFees: shardState.PrevEpochFees, Fees: shardState.Fees,
-		IR: shardState.IR, IRTR: shardState.TR, AssignmentStart: shardState.AssignmentStart, ShardConfHash: shardState.ShardConfHash,
+		IR: shardState.IR, IRTR: shardState.TR, ShardConfHash: shardState.ShardConfHash, Reference: &shardState.Reference, AssignmentStart: shardState.AssignmentStart,
 		UC: &shardState.LastCR.UC, TR: &shardState.LastCR.Technical}
 	head := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: 3, Epoch: 2, Round: commitSealRound, Timestamp: timestamp,
 		Payload: &rctypes.Payload{Version: 3}}, ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, CommitQc: qc}

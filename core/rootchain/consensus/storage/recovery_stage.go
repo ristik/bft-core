@@ -17,26 +17,204 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 )
 
-// CheckRecoveryHead fences a verified recovery reply against the installed
-// commit. Anchor replies are also checked by VerifyRecoveryAnchor.
-func (x *BlockStore) CheckRecoveryHead(head *abdrc.CommittedBlock) error {
-	current := x.tree().Root()
-	if head.GetRound() < current.GetRound() {
-		return fmt.Errorf("committed round %d is below the local commit %d", head.GetRound(), current.GetRound())
+// RecoveryReplay holds the blocks to stage and install from a verified
+// reply. First carries the proof for a head that must itself be executed
+// from the local checkpoint. It is never a snapshot to install.
+type RecoveryReplay struct {
+	State *abdrc.StateMsg
+	First *abdrc.CommittedBlock
+	// Own is the local high QC if the request was for an older branch.
+	Own      *rctypes.QuorumCert
+	retained []*ExecutedBlock
+}
+
+// PrepareRecovery keeps the local commit unless the reply supplies a
+// strictly newer checkpoint. A peer can be behind on commits and still
+// have the entire certified path we need above our own head.
+func (x *BlockStore) PrepareRecovery(state *abdrc.StateMsg, target uint64) (*RecoveryReplay, error) {
+	if state == nil || state.CommittedHead == nil || state.CommittedHead.Block == nil {
+		return nil, fmt.Errorf("%w: missing recovery head", abdrc.ErrRecoveryState)
 	}
-	if head.GetRound() == current.GetRound() && head.Anchor == nil {
-		if err := CheckQcOfBlock(head.Qc, current); err != nil {
-			return fmt.Errorf("committed identity differs at round %d: %w", current.GetRound(), err)
+	h := state.CommittedHead
+	current := x.tree().Root()
+	floor := current.GetRound()
+	if h.GetRound() < floor && target <= floor {
+		return nil, fmt.Errorf("committed round %d is below the local commit %d and no newer target was requested", h.GetRound(), floor)
+	}
+	if err := state.CanRecoverToRound(target); err != nil {
+		return nil, fmt.Errorf("state message not suitable for recovery: %w", err)
+	}
+	if h.GetRound() == floor && h.Anchor == nil {
+		if err := CheckQcOfBlock(h.Qc, current); err != nil {
+			return nil, fmt.Errorf("committed identity differs at round %d: %w", floor, err)
 		}
 	}
+	// Preserve legacy replay (including its tentative leaf) for replies
+	// it already accepted. A lower reply can only supply a certified path.
+	if x.profile == ProfileLegacy && h.GetRound() >= floor && x.GetHighQc().GetRound() <= target {
+		return &RecoveryReplay{State: &abdrc.StateMsg{CommittedHead: h, Pending: sortedPending(state.Pending)}}, nil
+	}
+	replay := &RecoveryReplay{State: &abdrc.StateMsg{CommittedHead: h}}
+	if h.GetRound() <= floor || h.Block.Anchor != nil {
+		local, err := x.GetState()
+		if err != nil {
+			return nil, err
+		}
+		replay.State.CommittedHead = local.CommittedHead
+		if h.GetRound() > floor {
+			if !local.CommittedHead.Anchor.Matches(h.Block.Anchor) {
+				return nil, abdrc.ErrRecoveryEpoch
+			}
+			replay.First = h
+		}
+	}
+	if err := replay.selectPath(state.Pending, target); err != nil {
+		return nil, err
+	}
+	if own := x.GetHighQc(); own.GetRound() > target {
+		// A checkpoint may already supply this QC without its child.
+		// If we also have the body, do not lose it to a head-only reply.
+		if own.GetRound() == replay.State.CommittedHead.CommitQc.GetRound() {
+			if _, err := x.Block(own.GetRound()); err != nil {
+				return replay, nil
+			}
+		}
+		if err := x.keepCertifiedBranch(replay, own); err != nil {
+			return nil, err
+		}
+	}
+	return replay, nil
+}
+
+// An earlier certificate can be on a sibling branch. Its holder may be
+// the only root able to answer us, while we alone hold the certificate
+// needed to time out at our lock. Replay both paths, retaining our copy
+// of their common ancestors. Never discard a higher QC on a missing link.
+func (x *BlockStore) keepCertifiedBranch(p *RecoveryReplay, own *rctypes.QuorumCert) error {
+	base := p.State.CommittedHead.GetRound()
+	positions := make(map[uint64]int, len(p.State.Pending))
+	for i, b := range p.State.Pending {
+		positions[b.Round] = i
+	}
+	for r, qc := own.GetRound(), own; r != base; {
+		b, err := x.Block(r)
+		if err != nil || b == nil || b.GetParentRound() < base || b.GetParentRound() >= r {
+			return fmt.Errorf("%w: local high certificate cannot reach round %d", abdrc.ErrRecoveryState, base)
+		}
+		if err := CheckQcOfBlock(qc, b); err != nil {
+			return fmt.Errorf("local recovery branch: %w", err)
+		}
+		copyBlock := *b
+		copyBlock.Qc = qc
+		p.retained = append(p.retained, &copyBlock)
+		if i, found := positions[r]; found {
+			p.State.Pending[i] = b.BlockData
+		} else {
+			p.State.Pending = append(p.State.Pending, b.BlockData)
+		}
+		r, qc = b.GetParentRound(), b.BlockData.Qc
+	}
+	p.State.Pending = sortedPending(p.State.Pending)
+	p.Own = own
 	return nil
 }
 
-// StageRecoveryResponse validates a reply and binds the executed target to the
-// independently verified trigger QC before the recovery replaces durable state.
-func (x *BlockStore) StageRecoveryResponse(state *abdrc.StateMsg, target *rctypes.QuorumCert, evidence StagedEvidence,
+// InstallReplay writes the replay base and any local certified branch in
+// the same transaction. The temporary store handle is used for this write
+// only. Subsequent commits use the ordinary retention policy.
+func (x *BlockStore) InstallReplay(p *RecoveryReplay, below uint64) (*BlockStore, error) {
+	db := x.storage
+	if len(p.retained) > 0 {
+		keeper, ok := db.(interface {
+			withRecoveryBranch([]*ExecutedBlock) PersistentStore
+		})
+		if !ok {
+			return nil, refusedBeforeWrite{ErrNoAtomicReplayCommit}
+		}
+		db = keeper.withRecoveryBranch(p.retained)
+	}
+	var store *BlockStore
+	var err error
+	if p.State.CommittedHead.Anchor != nil {
+		store, err = x.newFromAnchorState(p.State.CommittedHead, db, below)
+	} else {
+		store, err = newFromHead(x.hash, p.State.CommittedHead, db, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, x.profile)
+	}
+	if err != nil {
+		return nil, err
+	}
+	store.storage, store.tree().blocksDB = x.storage, x.storage
+	store.prefixSource = x.recordFetcher()
+	return store, nil
+}
+
+// Each retained body is certified by the trigger, a child's parent QC,
+// or the commit QC. Staging binds each link to local execution. In
+// particular, a peer's uncertified tip cannot displace the signed proposal.
+func (p *RecoveryReplay) selectPath(pending []*rctypes.BlockData, target uint64) error {
+	floor := p.State.CommittedHead.GetRound()
+	blocks := make(map[uint64]*rctypes.BlockData, len(pending))
+	for _, b := range pending {
+		if b.GetRound() <= floor {
+			continue
+		}
+		if old := blocks[b.Round]; old != nil {
+			a, err := old.Bytes()
+			if err != nil {
+				return err
+			}
+			other, err := b.Bytes()
+			if err != nil || !bytes.Equal(a, other) {
+				return fmt.Errorf("%w: conflicting recovery blocks at round %d", abdrc.ErrRecoveryState, b.Round)
+			}
+		}
+		blocks[b.Round] = b
+	}
+	if first := p.First; first != nil {
+		blocks[first.GetRound()] = first.Block
+		child := blocks[first.GetRound()+1]
+		if child == nil || child.GetParentRound() != first.GetRound() || first.CommitQc.GetRound() != child.Round {
+			return fmt.Errorf("%w: missing consecutive child of first successor", abdrc.ErrRecoveryState)
+		}
+	}
+	var path []*rctypes.BlockData
+	for r := target; r != floor; {
+		b := blocks[r]
+		if b == nil || b.GetParentRound() < floor || b.GetParentRound() >= r {
+			return fmt.Errorf("%w: round %d does not extend replay base %d", abdrc.ErrRecoveryState, r, floor)
+		}
+		path = append(path, b)
+		r = b.GetParentRound()
+	}
+	slices.Reverse(path)
+	// The QC that commits the head can certify a sibling of the
+	// target branch after a timeout, or the target may be the head itself.
+	if first := p.First; first != nil {
+		if len(path) == 0 || path[0].Round != first.GetRound() {
+			return fmt.Errorf("%w: target does not descend from first successor", abdrc.ErrRecoveryState)
+		}
+		if len(path) == 1 || path[1].Round != first.CommitQc.GetRound() {
+			path = slices.Insert(path, 1, blocks[first.CommitQc.GetRound()])
+		}
+	} else if target == floor && p.State.CommittedHead.CommitQc != nil {
+		if child := blocks[p.State.CommittedHead.CommitQc.GetRound()]; child != nil {
+			path = append(path, child)
+		}
+	}
+	p.State.Pending = path
+	return nil
+}
+
+func sortedPending(blocks []*rctypes.BlockData) []*rctypes.BlockData {
+	pending := slices.Clone(blocks)
+	slices.SortFunc(pending, func(a, b *rctypes.BlockData) int { return cmp.Compare(a.GetRound(), b.GetRound()) })
+	return pending
+}
+
+// StageReplay checks exactly the selected replay before the manager writes it.
+func (x *BlockStore) StageReplay(replay *RecoveryReplay, target *rctypes.QuorumCert, evidence StagedEvidence,
 	newVerifier func(*BlockStore) (IRChangeReqVerifier, error)) error {
-	return validateRecoveryState(x.hash, state, target.GetRound(), x.orchestration, evidence.Overlay(x.storage), newVerifier, x.log, x.genesis, x.profile, x, target)
+	return validateRecoveryState(x.hash, replay.State, target.GetRound(), x.orchestration, evidence.Overlay(x.storage), newVerifier, x.log, x.genesis, x.profile, x, target, replay)
 }
 
 /*
@@ -52,7 +230,7 @@ pending block in round order: process the QC it carries, execute the block) on a
     parent that QC certifies;
   - all blocks execute under the ordinary rules (verifier), and the block of the target round is there.
 
-A block without a QC (the tip) is not certified by anything in the message: it is only executed under the ordinary
+A tentative leaf (legacy replay or validation of a full state) is not certified by anything in the message: it is only executed under the ordinary
 rules; its Timestamp, like its Author, has not been authenticated by the recovery message. When the proposal of the
 tip's round arrives after the recovery the consensus manager compares the whole blocks (BlockStore.Add) and does not
 vote on a mismatch. A later QC must bind the tip's timestamp (CheckQcOfBlock, also on the live path) before it
@@ -80,11 +258,15 @@ func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 	if err != nil {
 		return err
 	}
-	return validateRecoveryState(hashAlg, state, toRound, orchestration, local, newVerifier, log, genesis, profile, nil, nil)
+	return validateRecoveryState(hashAlg, state, toRound, orchestration, local, newVerifier, log, genesis, profile, nil, nil, nil)
 }
 
 func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound uint64, orchestration Orchestration, local PersistentStore,
-	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, genesis GenesisPins, profile uint64, anchorStore *BlockStore, target *rctypes.QuorumCert) error {
+	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, genesis GenesisPins, profile uint64, anchorStore *BlockStore, target *rctypes.QuorumCert, replay *RecoveryReplay) error {
+	var first *abdrc.CommittedBlock
+	if replay != nil {
+		first = replay.First
+	}
 	if state == nil || state.CommittedHead == nil {
 		return errors.New("recovery state without a committed head")
 	}
@@ -134,8 +316,7 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 			return err
 		}
 	}
-	pending := slices.Clone(sm.Pending)
-	slices.SortFunc(pending, func(a, b *rctypes.BlockData) int { return cmp.Compare(a.GetRound(), b.GetRound()) })
+	pending := sortedPending(sm.Pending)
 	for i, b := range pending {
 		if b == nil || (b.Qc == nil && b.Anchor == nil) || (b.Qc != nil && b.Qc.VoteInfo == nil) {
 			return fmt.Errorf("pending block %d has no QC", i)
@@ -164,6 +345,22 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 		if _, err := staged.Add(b, verifier); err != nil {
 			return fmt.Errorf("pending block %d of round %d: %w", i, b.GetRound(), err)
 		}
+		if first != nil {
+			switch b.GetRound() {
+			case first.GetRound():
+				added, err := staged.Block(b.GetRound())
+				if err != nil {
+					return err
+				}
+				if err := validateRecoveredHead(first, added.RootHash, hashAlg, nil); err != nil {
+					return fmt.Errorf("first successor: %w", err)
+				}
+			case first.CommitQc.GetRound():
+				if _, err := staged.ProcessQc(first.CommitQc); err != nil {
+					return fmt.Errorf("first successor commit: %w", err)
+				}
+			}
+		}
 		isTarget := target != nil && b.GetRound() == toRound
 		isCommitChild := head.CommitQc != nil && b.GetRound() == head.CommitQc.GetRound()
 		if isTarget || isCommitChild {
@@ -181,6 +378,11 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 					return err
 				}
 			}
+		}
+	}
+	if replay != nil && replay.Own != nil {
+		if _, err := staged.ProcessQc(replay.Own); err != nil {
+			return fmt.Errorf("staging local high QC: %w", err)
 		}
 	}
 	if toRound > head.GetRound() {

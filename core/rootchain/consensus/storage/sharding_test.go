@@ -146,6 +146,8 @@ func Test_ShardInfo_ValidRequest(t *testing.T) {
 			Round:  si.LastCR.UC.InputRecord.RoundNumber + 1,
 			Leader: "1111",
 		}))
+	si.TR = si.LastCR.Technical
+	si.Reference = rctypes.ShardReference{Round: 1, Time: si.LastCR.UC.UnicitySeal.Timestamp}
 
 	// return BCR which is valid next request for "si" above (but not signed)
 	validBCR := func() *certification.BlockCertificationRequest {
