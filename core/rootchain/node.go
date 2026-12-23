@@ -394,9 +394,8 @@ func (v *Node) admitRequest(ctx context.Context, req *certification.BlockCertifi
 		return fmt.Errorf("acquiring shard %s - %s info: %w", req.PartitionID, req.ShardID, err)
 	}
 	// we got the shard info thus it's a valid partition/shard
-	if si.LastCR != nil {
-		v.traceRequest(ctx, req, "view", slog.Bool("replay", origin.replay),
-			slog.Uint64("expectedRound", si.LastCR.Technical.Round))
+	if si.Reference.Known() {
+		v.traceRequest(ctx, req, "view", slog.Bool("replay", origin.replay), slog.Uint64("expectedRound", si.TR.Round))
 	}
 	err = si.ValidRequest(req)
 	if err == nil {
@@ -406,8 +405,8 @@ func (v *Node) admitRequest(ctx context.Context, req *certification.BlockCertifi
 		if legacyNearFuture(si, req) {
 			herr := v.holdNearFuture(req, origin, snapshot, nil)
 			if herr == nil {
-				v.traceRequest(ctx, req, "held", slog.Uint64("expectedRound", si.LastCR.Technical.Round))
-				v.log.DebugContext(ctx, fmt.Sprintf("holding the request of round %d until the commit of round %d applies", req.IRRound(), si.LastCR.Technical.Round),
+				v.traceRequest(ctx, req, "held", slog.Uint64("expectedRound", si.TR.Round))
+				v.log.DebugContext(ctx, fmt.Sprintf("holding the request of round %d until the commit of round %d applies", req.IRRound(), si.TR.Round),
 					logger.Shard(req.PartitionID, req.ShardID))
 				return nil
 			}
@@ -490,7 +489,7 @@ func (v *Node) freshInRootEpoch(req *certification.BlockCertificationRequest, vi
 // legacyNearFuture reports whether a request refused under the committed ShardInfo is the authentic request of the round right after
 // the expected one: of this shard, signed by a member, one round ahead (#1032).
 func legacyNearFuture(si *storage.ShardInfo, req *certification.BlockCertificationRequest) bool {
-	if si == nil || si.LastCR == nil || req.PartitionID != si.PartitionID || !req.ShardID.Equal(si.ShardID) || req.IRRound() != si.LastCR.Technical.Round+1 {
+	if si == nil || !si.Reference.Known() || req.PartitionID != si.PartitionID || !req.ShardID.Equal(si.ShardID) || req.IRRound() != si.TR.Round+1 {
 		return false
 	}
 	return si.Verify(req.NodeID, func(ver abcrypto.Verifier) error { return req.IsValid(ver) }) == nil

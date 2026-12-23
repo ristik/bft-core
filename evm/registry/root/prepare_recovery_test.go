@@ -221,7 +221,7 @@ func certifyPrepareCheckpoint(t *testing.T, f *vrhandofffix.Fixture, seed vrhand
 		}
 		require.NoError(t, qc.VerifyScheme(seed.Trust, cfg))
 	}
-	_, err = block.GenerateCertificates(commit)
+	_, err = block.GenerateCertificates(commit, block.ShardState.Changed)
 	require.NoError(t, err)
 	require.NoError(t, seed.DB.WriteBlock(block, true))
 }

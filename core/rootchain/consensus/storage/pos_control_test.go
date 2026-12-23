@@ -624,15 +624,16 @@ func ackedEpochTwo(t *testing.T, evm *fakeEVM, stop uint64) (*BlockStore, *PosSe
 	if stop == h.genesis.Start {
 		return s, svc, b7
 	}
+	f.addSuccessorBlock(t, s, h.genesis.Start+1, nil) // its child is the first that sees the activation certified
 	pending := b7.ShardState.States[f.shard]
 	ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 		BlockHash: bytes.Repeat([]byte{0x77}, 32), PreviousHash: pending.IR.Hash, Hash: bytes.Repeat([]byte{0x78}, 32)}
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 1, Epoch: 2, Timestamp: 1_000,
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 2, Epoch: 2, Timestamp: 1_000,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start, Epoch: 2, CurrentRootHash: b7.RootHash}}},
+		Qc:      certOf(t, s, h.genesis.Start+1)},
 		mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 	require.NoError(t, err)
-	return s, svc, mustBlock(t, s, h.genesis.Start+1)
+	return s, svc, mustBlock(t, s, h.genesis.Start+2)
 }
 
 func retirementAt(svc *PosServices, parent *ExecutedBlock, round uint64, blockHash, root []byte) *rctypes.BlockData {
@@ -644,7 +645,7 @@ func retirementAt(svc *PosServices, parent *ExecutedBlock, round uint64, blockHa
 		Data: append(append(word(3), word(2)...), bytes.Repeat([]byte{0xc4}, 32)...), WitnessHash: sha256.Sum256([]byte("accounts"))}
 	return &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: 1_001,
 		Payload: &rctypes.Payload{Version: 3, PosControls: []rctypes.PosControl{ctl}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 2, CurrentRootHash: parent.RootHash}}}
+		Qc:      certOfBlock(parent)}
 }
 
 func retirable() RetirementFacts {

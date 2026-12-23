@@ -17,10 +17,7 @@ import (
 
 type (
 	MockState struct {
-		inProgress   []types.PartitionID
-		irInProgress *types.InputRecord
-		shardInfo    func(partition types.PartitionID, shard types.ShardID) *storage.ShardInfo
-		certificates []*types.UnicityCertificate
+		shardInfo func(partition types.PartitionID, shard types.ShardID) *storage.ShardInfo
 	}
 )
 
@@ -34,34 +31,11 @@ var irSysID1 = &types.InputRecord{
 	SumOfEarnedFees: 0,
 }
 
-func (s *MockState) GetCertificates() []*types.UnicityCertificate {
-	if s.certificates != nil {
-		return s.certificates
-	}
-	return []*types.UnicityCertificate{{
-		Version:                1,
-		InputRecord:            irSysID1,
-		UnicityTreeCertificate: &types.UnicityTreeCertificate{Partition: 1},
-		UnicitySeal: &types.UnicitySeal{
-			Version:              1,
-			RootChainRoundNumber: 1,
-		},
-	},
-	}
-}
-
 func TestHandoffProfileSkipsControlPartitionTimeout(t *testing.T) {
-	state := &MockState{certificates: []*types.UnicityCertificate{{
-		InputRecord:            &types.InputRecord{},
-		UnicityTreeCertificate: &types.UnicityTreeCertificate{Partition: abtypes.ControlPartition},
-		UnicitySeal:            &types.UnicitySeal{RootChainRoundNumber: 1},
-	}}, shardInfo: func(types.PartitionID, types.ShardID) *storage.ShardInfo {
-		t.Fatal("control shard was scheduled")
-		return nil
-	}}
-	generator, err := NewLucBasedT2TimeoutGenerator(&Parameters{NetworkProfileVersion: storage.ProfileHandoff, BlockRate: time.Second}, state)
+	generator, err := NewT2TimeoutGenerator(&Parameters{NetworkProfileVersion: storage.ProfileHandoff, BlockRate: time.Second})
 	require.NoError(t, err)
-	timedOut, err := generator.GetT2Timeouts(100, 0)
+	timedOut, err := generator.GetT2Timeouts(100, storage.NewRequestParents([]byte{1}, &storage.ShardInfo{
+		PartitionID: abtypes.ControlPartition, Reference: abtypes.ShardReference{Round: 1, Time: 1}}))
 	require.NoError(t, err)
 	require.Empty(t, timedOut)
 }
@@ -73,21 +47,12 @@ func TestProfile2VerifierRefusesControlPartition(t *testing.T) {
 			return nil
 		},
 	}}
-	_, err := verifier.VerifyIRChangeReq(3, 2, &abtypes.IRChangeReq{Partition: abtypes.ControlPartition})
+	_, err := verifier.VerifyIRChangeReq(3, nil, &abtypes.IRChangeReq{Partition: abtypes.ControlPartition})
 	require.ErrorIs(t, err, abtypes.ErrControlPartition)
 }
 
 func (s *MockState) ShardInfo(partition types.PartitionID, shard types.ShardID) *storage.ShardInfo {
 	return s.shardInfo(partition, shard)
-}
-
-func (s *MockState) IsChangeInProgress(_ uint64, id types.PartitionID, _ types.ShardID) *types.InputRecord {
-	for _, sysId := range s.inProgress {
-		if sysId == id {
-			return s.irInProgress
-		}
-	}
-	return nil
 }
 
 func TestIRChangeReqVerifier_VerifyIRChangeReq(t *testing.T) {
@@ -110,66 +75,46 @@ func TestIRChangeReqVerifier_VerifyIRChangeReq(t *testing.T) {
 	orchestration := testpartition.NewOrchestration(t, logger.New(t))
 	require.NoError(t, orchestration.AddShardConfig(shardConf))
 
-	stateProvider := func(partitionIDs []types.PartitionID, irs *types.InputRecord) *MockState {
-		return &MockState{
-			inProgress:   partitionIDs,
-			irInProgress: irs,
-			shardInfo: func(partitionID types.PartitionID, shard types.ShardID) *storage.ShardInfo {
-				if partitionID != shardConf.PartitionID {
-					return nil
-				}
-				si, err := storage.NewShardInfo(shardConf, crypto.SHA256)
-				si.LastCR = &certification.CertificationResponse{
-					UC: types.UnicityCertificate{
-						UnicitySeal: &types.UnicitySeal{
-							RootChainRoundNumber: 2,
-							Timestamp:            1,
-						},
-						InputRecord: &types.InputRecord{},
-					},
-					Technical: certification.TechnicalRecord{
-						Round: 2,
-					},
-				}
-				si.RootHash = irSysID1.Hash
-				require.NoError(t, err)
-				return si
-			},
+	// the shard was certified in root round 2; ref, when given, is its reference instead
+	parent := func(ref ...abtypes.ShardReference) *storage.ShardInfo {
+		si, err := storage.NewShardInfo(shardConf, crypto.SHA256)
+		require.NoError(t, err)
+		si.IR, si.TR.Round, si.RootHash = &types.InputRecord{Version: 1, RoundNumber: 1, Hash: irSysID1.Hash}, 2, irSysID1.Hash
+		si.Reference = abtypes.ShardReference{Round: 2, Time: 1}
+		if len(ref) > 0 {
+			si.Reference = ref[0]
 		}
+		return si
 	}
+	state := &MockState{shardInfo: func(partitionID types.PartitionID, shard types.ShardID) *storage.ShardInfo {
+		if partitionID != shardConf.PartitionID {
+			return nil
+		}
+		return parent()
+	}}
 
 	t.Run("ir change request nil", func(t *testing.T) {
 		ver := &IRChangeReqVerifier{
 			params: &Parameters{BlockRate: 500 * time.Millisecond},
-			state:  stateProvider([]types.PartitionID{partitionID1}, nil),
+			state:  state,
 		}
-		data, err := ver.VerifyIRChangeReq(2, 1, nil)
+		data, err := ver.VerifyIRChangeReq(2, parent(), nil)
 		require.Nil(t, data)
 		require.EqualError(t, err, "IR change request is nil")
 	})
 
-	// a shard recovered from a state message without UC/TR (or not certified yet) has no LastCR
-	t.Run("shard without certification response yet", func(t *testing.T) {
-		st := stateProvider(nil, nil)
-		realShardInfo := st.shardInfo
-		st.shardInfo = func(partitionID types.PartitionID, shard types.ShardID) *storage.ShardInfo {
-			si := realShardInfo(partitionID, shard)
-			si.LastCR = nil
-			return si
-		}
-		ver := &IRChangeReqVerifier{params: &Parameters{BlockRate: 500 * time.Millisecond}, state: st}
-		req := &abtypes.IRChangeReq{Partition: partitionID1, CertReason: abtypes.T2Timeout}
-		require.NotPanics(t, func() {
-			data, err := ver.VerifyIRChangeReq(2, 1, req)
-			require.Nil(t, data)
-			require.ErrorContains(t, err, "no certification response yet")
-		})
+	t.Run("shard without a certified record yet", func(t *testing.T) {
+		ver := &IRChangeReqVerifier{params: &Parameters{BlockRate: 500 * time.Millisecond}, state: state}
+		data, err := ver.VerifyIRChangeReq(2, parent(abtypes.ShardReference{}), &abtypes.IRChangeReq{Partition: partitionID1, CertReason: abtypes.T2Timeout})
+		require.Nil(t, data)
+		require.ErrorIs(t, err, ErrRequestStateUnavailable)
+		require.ErrorContains(t, err, "no certified record yet")
 	})
 
 	t.Run("error change in progress", func(t *testing.T) {
 		ver := &IRChangeReqVerifier{
 			params: &Parameters{BlockRate: 500 * time.Millisecond},
-			state:  stateProvider([]types.PartitionID{partitionID1}, &types.InputRecord{Version: 1}),
+			state:  state,
 		}
 		newIR := &types.InputRecord{
 			Version:         1,
@@ -192,15 +137,18 @@ func TestIRChangeReqVerifier_VerifyIRChangeReq(t *testing.T) {
 			CertReason: abtypes.Quorum,
 			Requests:   []*certification.BlockCertificationRequest{request},
 		}
-		data, err := ver.VerifyIRChangeReq(2, 1, irChReq)
+		data, err := ver.VerifyIRChangeReq(4, parent(abtypes.ShardReference{Round: 2, Time: 1, Inherited: true}), irChReq)
 		require.Nil(t, data)
-		require.EqualError(t, err, "shard 00000001- has pending changes in pipeline")
+		require.ErrorIs(t, err, storage.ErrPendingChange)
+		// so is a timeout of the shard, however long it is due
+		_, err = ver.VerifyIRChangeReq(1000, parent(abtypes.ShardReference{Round: 2, Time: 1, Inherited: true}), &abtypes.IRChangeReq{Partition: partitionID1, CertReason: abtypes.T2Timeout})
+		require.ErrorIs(t, err, storage.ErrPendingChange)
 	})
 
 	t.Run("invalid partition ID", func(t *testing.T) {
 		ver := &IRChangeReqVerifier{
 			params: &Parameters{BlockRate: 500 * time.Millisecond},
-			state:  stateProvider([]types.PartitionID{partitionID1}, &types.InputRecord{Version: 1}),
+			state:  state,
 		}
 		newIR := &types.InputRecord{
 			Version:         1,
@@ -223,51 +171,16 @@ func TestIRChangeReqVerifier_VerifyIRChangeReq(t *testing.T) {
 			CertReason: abtypes.Quorum,
 			Requests:   []*certification.BlockCertificationRequest{request},
 		}
-		data, err := ver.VerifyIRChangeReq(2, 1, irChReq)
+		data, err := ver.VerifyRequest(2, irChReq)
 		require.Nil(t, data)
 		require.ErrorIs(t, err, ErrRequestStateUnavailable)
 		require.ErrorContains(t, err, "missing shard info for partition 2 shard ")
 	})
 
-	t.Run("duplicate request", func(t *testing.T) {
-		newIR := &types.InputRecord{
-			Version:         1,
-			PreviousHash:    irSysID1.Hash,
-			Hash:            []byte{3, 3, 3},
-			BlockHash:       []byte{4, 4, 4},
-			SummaryValue:    []byte{5, 5, 5},
-			RoundNumber:     2,
-			SumOfEarnedFees: 1,
-			Timestamp:       1,
-		}
-		ver := &IRChangeReqVerifier{
-			params: &Parameters{BlockRate: 500 * time.Millisecond},
-			state:  stateProvider([]types.PartitionID{partitionID1}, newIR),
-		}
-		request := &certification.BlockCertificationRequest{
-			PartitionID: partitionID1,
-			NodeID:      tn.PeerConf.ID.String(),
-			InputRecord: newIR,
-		}
-		require.NoError(t, request.Sign(signer))
-		irChReq := &abtypes.IRChangeReq{
-			Partition:  partitionID1,
-			CertReason: abtypes.Quorum,
-			Requests:   []*certification.BlockCertificationRequest{request},
-		}
-		data, err := ver.VerifyIRChangeReq(1, 0, irChReq)
-		require.Nil(t, data)
-		require.ErrorIs(t, err, ErrDuplicateChangeReq)
-		// pending changes are not checked when only the request is verified
-		data, err = ver.VerifyRequest(2, irChReq)
-		require.NoError(t, err)
-		require.Equal(t, newIR, data)
-	})
-
-	t.Run("invalid root round, luc round is bigger", func(t *testing.T) {
+	t.Run("invalid root round, the reference round is bigger", func(t *testing.T) {
 		ver := &IRChangeReqVerifier{
 			params: &Parameters{BlockRate: 500 * time.Millisecond, HashAlgorithm: crypto.SHA256},
-			state:  stateProvider(nil, nil),
+			state:  state,
 		}
 		newIR := &types.InputRecord{
 			Version:         1,
@@ -290,15 +203,15 @@ func TestIRChangeReqVerifier_VerifyIRChangeReq(t *testing.T) {
 			CertReason: abtypes.Quorum,
 			Requests:   []*certification.BlockCertificationRequest{request},
 		}
-		data, err := ver.VerifyIRChangeReq(1, 0, irChReq)
+		data, err := ver.VerifyIRChangeReq(1, parent(), irChReq)
 		require.Nil(t, data)
-		require.EqualError(t, err, "current round 1 is in the past, LUC round 2")
+		require.EqualError(t, err, "current round 1 is in the past, the reference round is 2")
 	})
 
 	t.Run("ok", func(t *testing.T) {
 		ver := &IRChangeReqVerifier{
 			params: &Parameters{BlockRate: 500 * time.Millisecond, HashAlgorithm: crypto.SHA256},
-			state:  stateProvider(nil, nil),
+			state:  state,
 		}
 		newIR := &types.InputRecord{
 			Version:         1,
@@ -321,8 +234,11 @@ func TestIRChangeReqVerifier_VerifyIRChangeReq(t *testing.T) {
 			CertReason: abtypes.Quorum,
 			Requests:   []*certification.BlockCertificationRequest{request},
 		}
-		ir, err := ver.VerifyIRChangeReq(2, 1, irChReq)
+		ir, err := ver.VerifyIRChangeReq(4, parent(), irChReq)
 		require.NoError(t, err)
+		require.Equal(t, newIR, ir)
+		ir, err = ver.VerifyRequest(4, irChReq)
+		require.NoError(t, err, "collecting judges on the committed state")
 		require.Equal(t, newIR, ir)
 	})
 }
@@ -347,94 +263,68 @@ func TestNewIRChangeReqVerifier(t *testing.T) {
 	})
 }
 
-func TestNewLucBasedT2TimeoutGenerator(t *testing.T) {
-	t.Run("state monitor is nil", func(t *testing.T) {
-		tmoGen, err := NewLucBasedT2TimeoutGenerator(&Parameters{}, nil)
-		require.EqualError(t, err, "state monitor is nil")
-		require.Nil(t, tmoGen)
-	})
+func TestNewT2TimeoutGenerator(t *testing.T) {
+	tmoGen, err := NewT2TimeoutGenerator(nil)
+	require.EqualError(t, err, "consensus params is nil")
+	require.Nil(t, tmoGen)
 
-	t.Run("params is nil", func(t *testing.T) {
-		tmoGen, err := NewLucBasedT2TimeoutGenerator(nil, &MockState{})
-		require.EqualError(t, err, "consensus params is nil")
-		require.Nil(t, tmoGen)
-	})
-
-	t.Run("ok", func(t *testing.T) {
-		tmoGen, err := NewLucBasedT2TimeoutGenerator(&Parameters{}, &MockState{})
-		require.NoError(t, err)
-		require.NotNil(t, tmoGen)
-	})
+	tmoGen, err = NewT2TimeoutGenerator(&Parameters{})
+	require.NoError(t, err)
+	require.NotNil(t, tmoGen)
 }
 
 func TestPartitionTimeoutGenerator_GetT2Timeouts(t *testing.T) {
-	tn := testutils.NewTestNode(t)
-	shardConf := &types.PartitionDescriptionRecord{
-		Version:     1,
-		NetworkID:   5,
-		PartitionID: partitionID1,
-		T2Timeout:   2500 * time.Millisecond,
-		Validators:  []*types.NodeInfo{tn.NodeInfo(t)},
+	parents := func(ref abtypes.ShardReference) *storage.RequestParents {
+		return storage.NewRequestParents([]byte{1}, &storage.ShardInfo{PartitionID: partitionID1, T2Timeout: 2500 * time.Millisecond, Reference: ref})
 	}
-	state := &MockState{
-		shardInfo: func(partition types.PartitionID, shard types.ShardID) *storage.ShardInfo {
-			si, err := storage.NewShardInfo(shardConf, crypto.SHA256)
-			require.NoError(t, err)
-			return si
-		},
-	}
-	tmoGen := &PartitionTimeoutGenerator{
-		blockRate: 500 * time.Millisecond,
-		state:     state,
-	}
+	certified := parents(abtypes.ShardReference{Round: 1, Time: 1})
+	tmoGen := &PartitionTimeoutGenerator{blockRate: 500 * time.Millisecond}
 
-	// last certified round is 1 then 11 - 1 = 10 we have not heard from partition in 10 rounds ~ at minimum 2500 ms not yet timeout
-	tmos, err := tmoGen.GetT2Timeouts(11, 10)
+	// the reference round is 1 then 11 - 1 = 10 we have not heard from partition in 10 rounds ~ at minimum 2500 ms not yet timeout
+	tmos, err := tmoGen.GetT2Timeouts(11, certified)
 	require.NoError(t, err)
 	require.Empty(t, tmos)
-	// last certified round is 1 then 12 - 1 = 11 we have not heard from partition in 12 rounds ~ at minimum 2750 ms not yet timeout
-	tmos, err = tmoGen.GetT2Timeouts(12, 11)
+	// the reference round is 1 then 12 - 1 = 11 we have not heard from partition in 12 rounds ~ at minimum 2750 ms: timeout
+	tmos, err = tmoGen.GetT2Timeouts(12, certified)
 	require.NoError(t, err)
 	require.Len(t, tmos, 1)
-	require.EqualValues(t, tmos[0].GetPartitionID(), partitionID1)
-	// mock sysID1 has pending change in pipeline - no timeout will be generated
-	state.inProgress = append(state.inProgress, partitionID1)
-	state.irInProgress = irSysID1
-	tmos, err = tmoGen.GetT2Timeouts(12, 11)
-	require.NoError(t, err)
+	require.Equal(t, partitionID1, tmos[0].PartitionID)
+	// a shard to be skipped, with a pending change, or never certified gets none
+	for name, tc := range map[string]struct {
+		parents *storage.RequestParents
+		skip    []storage.ShardSet
+	}{
+		"skipped":         {certified, []storage.ShardSet{{types.PartitionShardID{PartitionID: partitionID1, ShardID: types.ShardID{}.Key()}: {}}}},
+		"pending":         {parents(abtypes.ShardReference{Round: 1, Time: 1, Inherited: true}), nil},
+		"never certified": {parents(abtypes.ShardReference{}), nil},
+		"no parent":       {nil, nil},
+	} {
+		tmos, err = tmoGen.GetT2Timeouts(12, tc.parents, tc.skip...)
+		require.NoError(t, err, name)
+		require.Empty(t, tmos, name)
+	}
+	// a round before the reference is an error, never a timeout
+	tmos, err = tmoGen.GetT2Timeouts(12, parents(abtypes.ShardReference{Round: 13, Time: 1}))
+	require.ErrorContains(t, err, "before the reference round 13")
 	require.Empty(t, tmos)
 }
 
 func TestPartitionTimeoutGenerator_IndependentShardT2(t *testing.T) {
 	shortID, longID := types.PartitionID(31), types.PartitionID(32)
-	shortConf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: shortID,
-		T2Timeout: time.Second, Validators: []*types.NodeInfo{testutils.NewTestNode(t).NodeInfo(t)}}
-	longConf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: longID,
-		T2Timeout: 5 * time.Second, Validators: []*types.NodeInfo{testutils.NewTestNode(t).NodeInfo(t)}}
-	configs := map[types.PartitionID]*types.PartitionDescriptionRecord{shortID: shortConf, longID: longConf}
-	state := &MockState{
-		certificates: []*types.UnicityCertificate{
-			{InputRecord: &types.InputRecord{}, UnicityTreeCertificate: &types.UnicityTreeCertificate{Partition: shortID},
-				UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 1}},
-			{InputRecord: &types.InputRecord{}, UnicityTreeCertificate: &types.UnicityTreeCertificate{Partition: longID},
-				UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 1}},
-		},
-		shardInfo: func(partition types.PartitionID, _ types.ShardID) *storage.ShardInfo {
-			si, err := storage.NewShardInfo(configs[partition], crypto.SHA256)
-			require.NoError(t, err)
-			return si
-		},
-	}
-	generator := &PartitionTimeoutGenerator{blockRate: time.Second, state: state}
+	ref := abtypes.ShardReference{Round: 1, Time: 1}
+	parents := storage.NewRequestParents([]byte{1},
+		&storage.ShardInfo{PartitionID: longID, T2Timeout: 5 * time.Second, Reference: ref},
+		&storage.ShardInfo{PartitionID: shortID, T2Timeout: time.Second, Reference: ref})
+	generator := &PartitionTimeoutGenerator{blockRate: time.Second}
 	// Root rounds are spaced at blockRate/2. At round 5 only the one second
 	// shard has reached its own T2; the five second shard remains live.
-	timedOut, err := generator.GetT2Timeouts(5, 0)
+	timedOut, err := generator.GetT2Timeouts(5, parents)
 	require.NoError(t, err)
 	require.Len(t, timedOut, 1)
-	require.Equal(t, shortID, timedOut[0].GetPartitionID())
-	timedOut, err = generator.GetT2Timeouts(13, 0)
+	require.Equal(t, shortID, timedOut[0].PartitionID)
+	timedOut, err = generator.GetT2Timeouts(13, parents)
 	require.NoError(t, err)
 	require.Len(t, timedOut, 2)
-	require.Equal(t, shortID, timedOut[0].GetPartitionID())
-	require.Equal(t, longID, timedOut[1].GetPartitionID())
+	require.Equal(t, shortID, timedOut[0].PartitionID)
+	require.Equal(t, longID, timedOut[1].PartitionID)
 }

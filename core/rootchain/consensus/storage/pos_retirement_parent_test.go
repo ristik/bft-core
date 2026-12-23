@@ -26,8 +26,18 @@ func certifyingBlock(t *testing.T, parent *ExecutedBlock, round uint64, quiet bo
 	}
 	return &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: 1_001,
 			Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}, PosControls: controls},
-			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 2, CurrentRootHash: parent.RootHash}}},
+			Qc:      certOfBlock(parent)},
 		mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return next, nil }}
+}
+
+// emptyChild adds the ordinary child of parent without requests or controls.
+func emptyChild(t *testing.T, s *BlockStore, parent *ExecutedBlock) *ExecutedBlock {
+	t.Helper()
+	round := parent.GetRound() + 1
+	_, err := s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: parent.BlockData.Epoch, Timestamp: parent.BlockData.Timestamp,
+		Payload: &rctypes.Payload{Version: 3}, Qc: certOfBlock(parent)}, nil)
+	require.NoError(t, err)
+	return mustBlock(t, s, round)
 }
 
 func controlOf(b *rctypes.BlockData) rctypes.PosControl { return b.Payload.PosControls[0] }
@@ -38,6 +48,7 @@ func TestRetirementParentIsTheTupleTheExecutorAccepts(t *testing.T) {
 	good, root := bytes.Repeat([]byte{0x77}, 32), bytes.Repeat([]byte{0x78}, 32)
 	evm := &fakeEVM{retire: retirable()}
 	s, svc, b8 := ackedEpochTwo(t, evm, profileActivationRound+1)
+	b8 = emptyChild(t, s, b8) // the next certification is possible in its child
 
 	parent, ok, err := s.RetirementParent(b8.GetRound(), b8.GetRound()+1)
 	require.NoError(t, err)
@@ -71,6 +82,7 @@ func TestRetirementParentIsTheTupleTheExecutorAccepts(t *testing.T) {
 func TestRetirementOfAnObsoleteTupleIsRefused(t *testing.T) {
 	evm := &fakeEVM{retire: retirable()}
 	s, svc, b8 := ackedEpochTwo(t, evm, profileActivationRound+1)
+	b8 = emptyChild(t, s, b8) // the next certification is possible in its child
 	old, ok, err := s.RetirementParent(b8.GetRound(), b8.GetRound()+1)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -99,6 +111,7 @@ func TestRetirementParentOfAQuietRoundKeepsTheRootAndHasNoBlockHash(t *testing.T
 	root := bytes.Repeat([]byte{0x78}, 32)
 	evm := &fakeEVM{retire: retirable()}
 	s, svc, b8 := ackedEpochTwo(t, evm, profileActivationRound+1)
+	b8 = emptyChild(t, s, b8) // the next certification is possible in its child
 	block, verifier := certifyingBlock(t, b8, b8.GetRound()+1, true)
 	_, err := s.Add(block, verifier)
 	require.NoError(t, err)

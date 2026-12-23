@@ -85,10 +85,10 @@ func progressRootLeaderHead(ctx context.Context, db storage.BoltDB, root *storag
 	state := storage.ShardStates{Control: b.Control, Leader: b.Leader, States: make(map[types.PartitionShardID]*storage.ShardInfo, len(b.ShardInfo))}
 	for _, s := range b.ShardInfo {
 		key := types.PartitionShardID{PartitionID: s.Partition, ShardID: s.Shard.Key()}
-		if _, ok := state.States[key]; ok || s.IR == nil || s.TR == nil {
+		if _, ok := state.States[key]; ok || s.IR == nil || s.TR == nil || s.Reference == nil {
 			return head, fmt.Errorf("invalid shard in checkpoint for epoch %d", e.Epoch)
 		}
-		state.States[key] = &storage.ShardInfo{PartitionID: s.Partition, ShardID: s.Shard, IR: s.IR, TR: *s.TR, ShardConfHash: s.ShardConfHash}
+		state.States[key] = &storage.ShardInfo{PartitionID: s.Partition, ShardID: s.Shard, IR: s.IR, TR: *s.TR, ShardConfHash: s.ShardConfHash, Reference: *s.Reference}
 	}
 	if err := verifyProgressRootState(b.GetRound(), b.CommitQc, state, e); err != nil {
 		return head, err

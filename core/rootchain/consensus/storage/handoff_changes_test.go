@@ -240,8 +240,7 @@ func signedRequest(t *testing.T, key types.PartitionShardID, signers ...evmKey) 
 	return &rctypes.IRChangeReq{Partition: key.PartitionID, Shard: types.ShardID{}, CertReason: rctypes.Quorum, Requests: reqs}
 }
 
-// acceptingVerifier judges the request the way the real verifier does in the activation block: against the committed (anchor)
-// state, which accepts it.
+// acceptingVerifier accepts every request the executor lets through.
 var acceptingVerifier = mockIRVerifier{verify: func(_ uint64, req *rctypes.IRChangeReq) (*types.InputRecord, error) {
 	return req.Requests[0].InputRecord, nil
 }}
@@ -259,8 +258,7 @@ func tryBlockWithRequests(s *BlockStore, t *testing.T, round uint64, anchor *rct
 	if anchor != nil {
 		block.Anchor = anchor
 	} else {
-		prior := mustBlock(t, s, round-1)
-		block.Qc = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 2, CurrentRootHash: prior.RootHash}}
+		block.Qc = certOf(t, s, round-1)
 	}
 	_, err := s.Add(block, acceptingVerifier)
 	return err
@@ -297,8 +295,9 @@ func TestRetiredKeyRequestIsNotCertifiedInTheActivationBlockOrTheNext(t *testing
 		require.EqualValues(t, 1, si.TR.Epoch, name)
 		activated[key] = si.TR.Round
 	}
+	addBlockWithRequests(t, s, h.genesis.Start+1, nil) // the next block is the first that sees the activation certified
 	// the block after it: the retired keys' requests are ignored; afterwards an ignored request changes nothing
-	block := addBlockWithRequests(t, s, h.genesis.Start+1, nil, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, retiredEVM...))
+	block := addBlockWithRequests(t, s, h.genesis.Start+2, nil, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, retiredEVM...))
 	for name, key := range map[string]types.PartitionShardID{"aggregator": a.key, "EVM": evm} {
 		si := block.ShardState.States[key]
 		require.NotContains(t, block.ShardState.Changed, key, "%s: a retired key's request is not certified", name)
@@ -308,7 +307,7 @@ func TestRetiredKeyRequestIsNotCertifiedInTheActivationBlockOrTheNext(t *testing
 		require.NotEqual(t, bytes.Repeat([]byte{0x42}, 32), []byte(si.IR.BlockHash), name)
 	}
 	t.Run("a request of the new members is still certified", func(t *testing.T) {
-		block := addBlockWithRequests(t, s, h.genesis.Start+2, nil, signedRequest(t, a.key, a.nextKey), signedRequest(t, evm, f.nextKeys[1:]...))
+		block := addBlockWithRequests(t, s, h.genesis.Start+3, nil, signedRequest(t, a.key, a.nextKey), signedRequest(t, evm, f.nextKeys[1:]...))
 		for name, key := range map[string]types.PartitionShardID{"aggregator": a.key, "EVM": evm} {
 			require.Contains(t, block.ShardState.Changed, key, "%s: the active members' request is processed", name)
 		}
@@ -344,15 +343,16 @@ func TestRotationKeepingTheNodeIDRefusesTheRetiredKey(t *testing.T) {
 	require.ErrorIs(t, tryBlockWithRequests(s, t, h.genesis.Start, anchor, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, f.oldKeys[0])), ErrShardSwitching,
 		"the activation block switches both shards: it carries no request of either")
 	addBlockWithRequests(t, s, h.genesis.Start, anchor)
+	addBlockWithRequests(t, s, h.genesis.Start+1, nil) // the next block is the first that sees the activation certified
 	{
-		block := addBlockWithRequests(t, s, h.genesis.Start+1, nil, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, f.oldKeys[0]))
+		block := addBlockWithRequests(t, s, h.genesis.Start+2, nil, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, f.oldKeys[0]))
 		for name, key := range map[string]types.PartitionShardID{"aggregator": a.key, "EVM": evm} {
 			si := block.ShardState.States[key]
 			require.NotEqual(t, bytes.Repeat([]byte{0x42}, 32), []byte(si.IR.BlockHash), "%s: the old key under the kept node id certified nothing", name)
 			require.EqualValues(t, 0, si.IR.Epoch, name)
 		}
 	}
-	block := addBlockWithRequests(t, s, h.genesis.Start+2, nil, signedRequest(t, a.key, rotatedAgg), signedRequest(t, evm, rotatedEVM))
+	block := addBlockWithRequests(t, s, h.genesis.Start+3, nil, signedRequest(t, a.key, rotatedAgg), signedRequest(t, evm, rotatedEVM))
 	for name, key := range map[string]types.PartitionShardID{"aggregator": a.key, "EVM": evm} {
 		require.Contains(t, block.ShardState.Changed, key, "%s: the new key under the kept node id is accepted", name)
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -165,6 +166,11 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	// a certified EVM block of a positive shard round, as a checkpoint descriptor (amended revision 4) requires
 	if ir.RoundNumber == 0 {
 		ir.RoundNumber, shard.TR.Round = shard.TR.Round, shard.TR.Round+1
+		confs, err := cm.orchestration.ShardConfigs(2)
+		require.NoError(t, err)
+		if ids, err := storage.IndependentEVMIdentities(confs[key]); err == nil && len(ids) > 1 {
+			shard.TR.Leader = identityfix.OrderLeader(confs[key], ids, shard.AssignmentStart, shard.TR.Round)
+		}
 		if ir.SummaryValue == nil {
 			ir.SummaryValue = []byte{}
 		}
@@ -173,13 +179,15 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 		}
 	}
 	shard.IR, shard.RootHash = &ir, bytes.Clone(ir.Hash)
+	// certified by the seal of the block before the head and not changed since
+	ts := types.NewTimestamp()
+	shard.Reference = rctypes.ShardReference{Round: head - 1, Time: ts, Epoch: 1}
 	state.States = map[types.PartitionShardID]*storage.ShardInfo{key: &shard}
 	if control != nil {
 		state.Control = control(&shard, state.Control)
 	}
 	tree, shardTrees, err := state.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	ts := types.NewTimestamp()
 	cfg, err := cm.trustBaseStore.SigningConfig(1)
 	require.NoError(t, err)
 	sign := func(vote *rctypes.RoundInfo, commit []byte, committedRound uint64) *rctypes.QuorumCert {
@@ -215,7 +223,7 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	uc.UnicitySeal.Signatures = commitQC.Signatures
 	checkpoint := &abdrc.CommittedBlock{Block: block, Qc: qc, CommitQc: commitQC, Control: state.Control,
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat,
-			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, UC: uc, TR: &shard.TR, IR: shard.IR, IRTR: shard.TR, AssignmentStart: shard.AssignmentStart, ShardConfHash: shard.ShardConfHash}}}
+			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, UC: uc, TR: &shard.TR, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash, Reference: &shard.Reference, AssignmentStart: shard.AssignmentStart}}}
 	return checkpoint, &shard
 }
 

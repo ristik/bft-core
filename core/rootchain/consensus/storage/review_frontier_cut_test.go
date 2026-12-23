@@ -46,7 +46,7 @@ func reviewCutTreeWithLeaves(t *testing.T, control *handoffstate.ControlState, r
 	root.CommitQc.LedgerCommitInfo.Epoch = 1
 	root.CommitQc.LedgerCommitInfo.RootChainRoundNumber = 4
 	root.CommitQc.LedgerCommitInfo.Hash = bytes.Clone(root.RootHash)
-	_, err := root.GenerateCertificates(root.CommitQc)
+	_, err := root.GenerateCertificates(root.CommitQc, root.ShardState.Changed)
 	require.NoError(t, err)
 	// The committed root advances without replacing the genuine shard LastCR.
 	root.BlockData.Round = 6

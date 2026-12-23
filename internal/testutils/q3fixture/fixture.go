@@ -85,6 +85,9 @@ type Options struct {
 	After *Fixture
 	// Frozen is the frozen EVM parent the checkpoint and the evidence name; default 32 bytes of 5.
 	Frozen []byte
+	// CertifiedBlock gives the frozen parent's record a positive shard round and a time, as every certified EVM block's has, so that its certificate
+	// authenticates as an observation. A Checkpoint chain always has it.
+	CertifiedBlock bool
 	// Chain makes this another activation of the same chain as the given fixture: the same genesis and old committee, so that the
 	// proofs of both authenticate under the same old keys and differ only in what the options change (the weights, say).
 	Chain *Fixture
@@ -104,6 +107,8 @@ type Options struct {
 	// ShardState and Installed supply the authenticated state and configuration for a successive coupled handoff.
 	ShardState *storage.ShardInfo
 	Installed  *types.PartitionDescriptionRecord
+	// InstalledIdentities are the staking identities of Installed, when they are not those After's candidate names.
+	InstalledIdentities []assignment.Identity
 	// Recovery makes this handoff the recovery of the unacknowledged primary After: the candidate is evmassign.DeriveRecovery of that
 	// primary (exactly K, no fresh proofs), the root committee is K's (the committee After replaced) and Installed must be the
 	// primary's configuration. The only replacement of a committed primary.
@@ -340,8 +345,14 @@ func (f *Fixture) certify(t *testing.T, cfg votesig.Config, epoch, round uint64,
 // either scheme, as live votes do.
 func (f *Fixture) CertifyBlock(t *testing.T, round, parent, stamp uint64, root []byte) *rctypes.QuorumCert {
 	t.Helper()
-	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: round, ParentRoundNumber: parent, Epoch: f.OldEpoch, Timestamp: stamp, CurrentRootHash: root}
-	seal := &types.UnicitySeal{Version: 1}
+	return f.signBlock(t, &rctypes.RoundInfo{Version: 1, RoundNumber: round, ParentRoundNumber: parent, Epoch: f.OldEpoch, Timestamp: stamp, CurrentRootHash: root},
+		&types.UnicitySeal{Version: 1})
+}
+
+// signBlock is the certificate of the vote by every member of the old committee. A seal that names a root round makes it a commit certificate.
+func (f *Fixture) signBlock(t *testing.T, vote *rctypes.RoundInfo, seal *types.UnicitySeal) *rctypes.QuorumCert {
+	t.Helper()
+	committing := seal.RootChainRoundNumber != 0
 	qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}}
 	switch {
 	case f.UTBFinal:
@@ -350,17 +361,25 @@ func (f *Fixture) CertifyBlock(t *testing.T, round, parent, stamp uint64, root [
 		qc.Envelope = votesig.EnvelopeUTB
 	}
 	if f.OldSigning.Scheme == votesig.SchemeDomainBound {
-		vi := votesig.VoteInfo{Epoch: vote.Epoch, Round: vote.RoundNumber, Parent: vote.ParentRoundNumber, Timestamp: stamp}
+		vi := votesig.VoteInfo{Epoch: vote.Epoch, Round: vote.RoundNumber, Parent: vote.ParentRoundNumber, Timestamp: vote.Timestamp}
 		copy(vi.Exec[:], vote.CurrentRootHash)
 		vh, err := f.OldSigning.VoteInfoHash(vi)
 		require.NoError(t, err)
 		seal.PreviousHash = vh[:]
-		pv, _, _, err := rctypes.DomainBoundStatement(f.OldSigning, vote, seal, false)
+		pv, sealBytes, _, err := rctypes.DomainBoundStatement(f.OldSigning, vote, seal, committing)
 		require.NoError(t, err)
 		qc.Scheme = votesig.SchemeDomainBound
+		if committing {
+			qc.SealSignatures = map[string]hex.Bytes{}
+		}
 		for _, n := range f.OldNodes {
-			qc.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(pv)
+			id := n.PeerConf.ID.String()
+			qc.Signatures[id], err = n.Signer.SignBytes(pv)
 			require.NoError(t, err)
+			if committing {
+				qc.SealSignatures[id], err = n.Signer.SignBytes(sealBytes)
+				require.NoError(t, err)
+			}
 		}
 		return qc
 	}
@@ -600,6 +619,9 @@ func New(t *testing.T, o Options) *Fixture {
 	if o.Installed != nil && o.After != nil {
 		orderIDs = o.After.Identities
 	}
+	if o.InstalledIdentities != nil {
+		orderIDs = o.InstalledIdentities
+	}
 	for prior := o.After; len(orderIDs) == 0 && prior != nil; prior = prior.Prev {
 		orderIDs = prior.Incumbent
 	}
@@ -619,7 +641,7 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	state.IR.BlockHash = bytes.Clone(o.Frozen)
 	state.IR.Hash = bytes.Repeat([]byte{0x37}, 32)
-	if f.Checkpoint && state.IR.RoundNumber == 0 { // a certified EVM block of a positive shard round, which a descriptor names
+	if (f.Checkpoint || o.CertifiedBlock) && state.IR.RoundNumber == 0 { // a certified EVM block of a positive shard round, which a descriptor names
 		state.IR.RoundNumber, state.TR.Round = state.TR.Round, state.TR.Round+1
 		if state.AssignmentStart != 0 {
 			state.TR.Leader = identityfix.OrderLeader(f.ShardConf, orderIDs, state.AssignmentStart, state.TR.Round)
@@ -729,11 +751,22 @@ func New(t *testing.T, o Options) *Fixture {
 		states.States[extraKey] = extra
 		states.Changed[extraKey] = struct{}{}
 	}
+	stamp := types.NewTimestamp() - o.Age
+	referenceTime := state.IR.Timestamp // of the earlier certificate the frozen record was built on
+	switch {
+	case referenceTime != 0:
+	case o.DeterministicSeed != 0:
+		referenceTime = 1 // the state root binds it, so it may not come from the clock
+	default:
+		referenceTime = stamp
+	}
+	for _, si := range states.States { // changed in the checkpoint's own block
+		si.Reference = rctypes.ShardReference{Round: o.CommitSealRound - 1, Time: referenceTime, Epoch: oldEpoch, Own: true}
+	}
 	tree, _, err := states.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	stamp := types.NewTimestamp() - o.Age
 	f.OldEpoch, f.OldSigning = oldEpoch, oldCfg
 	qc := f.certify(t, oldCfg, oldEpoch, o.CommitSealRound+1, o.SignedBy, stamp, tree.RootHash())
 	f.Proof = handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
@@ -774,19 +807,19 @@ func New(t *testing.T, o Options) *Fixture {
 	require.NoError(t, err)
 	// the old committee's certificates of the checkpoint: what the shard's last certified record becomes
 	oldBlock := &storage.ExecutedBlock{HashAlgo: crypto.SHA256, RootHash: tree.RootHash(), ShardState: states}
-	certificates, err := oldBlock.GenerateCertificates(qc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	certificates, err := oldBlock.GenerateCertificates(qc, states.Changed, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.NoError(t, err)
 	require.Len(t, certificates, 1+len(o.ExtraShards))
 	shardInfo := abdrc.ShardInfo{Partition: PartitionID, Shard: types.ShardID{}, T2Timeout: state.T2Timeout, RootHash: state.RootHash,
 		PrevEpochStat: state.PrevEpochStat, Stat: state.Stat, PrevEpochFees: state.PrevEpochFees, Fees: state.Fees, IR: state.IR, IRTR: state.TR,
-		ShardConfHash: state.ShardConfHash, UC: &state.LastCR.UC, TR: &state.LastCR.Technical, LastQualityPair: state.LastCR.QualityPair, AssignmentStart: state.AssignmentStart}
+		ShardConfHash: state.ShardConfHash, Reference: &state.Reference, AssignmentStart: state.AssignmentStart, UC: &state.LastCR.UC, TR: &state.LastCR.Technical, LastQualityPair: state.LastCR.QualityPair}
 	f.Snapshot = &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: oldEpoch, Round: o.CommitSealRound, Timestamp: stamp, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}},
 		ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, Leader: qualityLeader, CommitQc: qc}
 	for _, conf := range f.ExtraConfs {
 		si := states.States[types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}]
 		f.Snapshot.ShardInfo = append(f.Snapshot.ShardInfo, abdrc.ShardInfo{Partition: conf.PartitionID, Shard: conf.ShardID, T2Timeout: si.T2Timeout, RootHash: si.RootHash,
 			PrevEpochStat: si.PrevEpochStat, Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR,
-			ShardConfHash: si.ShardConfHash, UC: &si.LastCR.UC, TR: &si.LastCR.Technical, AssignmentStart: si.AssignmentStart})
+			ShardConfHash: si.ShardConfHash, Reference: &si.Reference, AssignmentStart: si.AssignmentStart, UC: &si.LastCR.UC, TR: &si.LastCR.Technical})
 	}
 
 	f.Link = q3format.Link{Body: body, Evidence: f.Evidence, Preimage: bytes.Clone(f.Candidate), Proof: f.ProofBytes, Receipts: f.Receipts}

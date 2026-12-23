@@ -128,7 +128,7 @@ func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
 			}
 			parent := child(genesis, 2, inputs)
 			qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 3, ParentRoundNumber: 2, Epoch: parent.BlockData.Epoch, CurrentRootHash: parent.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: 2, Epoch: parent.BlockData.Epoch, Timestamp: parent.BlockData.Timestamp, Hash: parent.RootHash}}
-			_, err = parent.GenerateCertificates(qc, log)
+			_, err = parent.GenerateCertificates(qc, parent.ShardState.Changed, log)
 			require.NoError(t, err)
 			parent.Qc, parent.CommitQc = qc, qc
 			missed, err := inputs.QualityLeader(root, parent.ShardState.Leader, 3)

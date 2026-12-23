@@ -6,10 +6,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
-	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // The pending-acknowledgement state that block execution itself produces (InstallEpochAnchor + nextBlock, including its fee/stat recompute
@@ -37,19 +36,14 @@ func TestProductionInstalledParentResolvesAcrossTimeoutsAndReopen(t *testing.T) 
 	require.NoError(t, err)
 	parentID := bytes.Repeat([]byte{0x9D}, 32)
 	resolve := func(si *ShardInfo, cache *RequestViewCache) (*RequestRoundView, error) {
-		if si.LastCR == nil {
-			// the fixture's shard has never certified: its last certified record is the predecessor epoch's, one round before the installed one
-			tr := certification.TechnicalRecord{Round: si.TR.Round - 1, Epoch: si.TR.Epoch - 1, Leader: si.TR.Leader}
-			ir := &types.InputRecord{Version: 1, RoundNumber: tr.Round, Epoch: tr.Epoch, PreviousHash: []byte{1}, Hash: si.RootHash, BlockHash: []byte{2}, Timestamp: fxTimestamp}
-			cp := *si
-			cp.LastCR = &certification.CertificationResponse{Partition: si.PartitionID, Shard: si.ShardID, Technical: tr, UC: types.UnicityCertificate{Version: 1, InputRecord: ir,
-				UnicitySeal: &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: h.genesis.Start - 1, Timestamp: fxTimestamp, Hash: []byte{4}}}}
-			si = &cp
-		}
-		snap, err := NewRequestSnapshot(5, crypto.SHA256, si, parentID, nil, genesisAnchor, activation)
+		// the shard's last certified record is the predecessor epoch's, sealed before the installation
+		cp := *si
+		cp.Reference = rctypes.ShardReference{Round: h.genesis.Start - 1, Time: fxTimestamp}
+		si = &cp
+		snap, err := NewRequestSnapshot(5, crypto.SHA256, si, parentID, genesisAnchor, activation)
 		require.NoError(t, err)
 		return cache.Resolve(RequestQuery{Network: 5, Partition: f.shard.PartitionID, Shard: si.ShardID, RootEpoch: h.genesis.Epoch, RootRound: h.genesis.Start + 3,
-			RootBodyID: body, Version: fxVersion, ParentID: parentID, PrevUCDigest: snap.parent.ucDigest, Purpose: PurposeExecute}, snap)
+			RootBodyID: body, Version: fxVersion, ParentID: parentID, RefDigest: snap.parent.refDigest, Purpose: PurposeExecute}, snap)
 	}
 
 	installed := mustBlock(t, s, h.genesis.Start+3).ShardState.States[f.shard]

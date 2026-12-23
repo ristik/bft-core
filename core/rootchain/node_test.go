@@ -680,6 +680,7 @@ func TestInvalidRSMTRootClaimsDoNotBlockAnotherShard(t *testing.T) {
 				si, err := storage.NewShardInfo(conf, crypto.SHA256)
 				require.NoError(t, err)
 				si.LastCR = &last
+				si.TR, si.Reference = last.Technical, rctypes.ShardReference{Round: 1, Time: stamp, Epoch: 1}
 				require.NoError(t, si.IsValid())
 				si.RootHash = append([]byte(nil), root...)
 				require.Equal(t, root, si.RootHash)
@@ -837,6 +838,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 	si, err := storage.NewShardInfo(shardConf, crypto.SHA256)
 	require.NoError(t, err)
 	si.LastCR = &certResp
+	si.TR, si.Reference = certResp.Technical, rctypes.ShardReference{Round: 1, Time: certResp.UC.UnicitySeal.Timestamp, Epoch: 1}
 	require.NoError(t, si.IsValid())
 
 	// certification request which is valid for the ShardInfo
@@ -1422,6 +1424,7 @@ func Test_aSupersededSetsValidatorIsRefusedByTheRootOnceTheRecoveryIsInstalled(t
 		}, crypto.SHA256)
 		require.NoError(t, err)
 		si.LastCR = &certResp
+		si.TR, si.Reference = certResp.Technical, rctypes.ShardReference{Round: 1, Time: certResp.UC.UnicitySeal.Timestamp, Epoch: 1}
 		return si
 	}
 	superseded := conf(2, &types.NodeInfo{NodeID: kept.String(), SigKey: pub(keptVerifier), Stake: 1},

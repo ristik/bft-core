@@ -197,7 +197,7 @@ func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
 
 	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 5, ParentRoundNumber: second.GetRound(), Epoch: 1},
 		LedgerCommitInfo: &types.UnicitySeal{RootChainRoundNumber: second.GetRound(), Hash: second.RootHash}}
-	_, err = s.tree().commit(qc, true)
+	_, err = commitChildless(s.tree(), qc, true)
 	require.NoError(t, err)
 	_, err = s.Block(first.GetRound())
 	require.Error(t, err, "the abandoned proposal was pruned")

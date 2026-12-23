@@ -144,7 +144,7 @@ func TestTheRequestHistoryServesTheActivatedWeightedAssignment(t *testing.T) {
 	require.NotNil(t, parent)
 	parentID := []byte("verified parent block")
 	t.Run("at the boundary the weighted context is in force", func(t *testing.T) {
-		view, err := storage.ResolveParentView(hist, nil, parent, parentID, 7, crypto.SHA256, storage.PurposeCertify, nil)
+		view, err := storage.ResolveParentView(hist, parent, parentID, 7, crypto.SHA256, storage.PurposeCertify, nil)
 		require.NoError(t, err)
 		ctx := view.Context()
 		require.EqualValues(t, 9, ctx.TotalWeight())
@@ -167,7 +167,7 @@ func TestTheRequestHistoryServesTheActivatedWeightedAssignment(t *testing.T) {
 		require.Equal(t, id[:], rootBody)
 	})
 	t.Run("before the boundary the retired unit assignment is the one certifying", func(t *testing.T) {
-		view, err := storage.ResolveParentView(hist, nil, parent, parentID, 6, crypto.SHA256, storage.PurposeCertify, nil)
+		view, err := storage.ResolveParentView(hist, parent, parentID, 6, crypto.SHA256, storage.PurposeCertify, nil)
 		require.NoError(t, err)
 		require.EqualValues(t, 4, view.Context().TotalWeight(), "the four unit validators of the anchor")
 		require.EqualValues(t, 3, view.Context().Threshold())

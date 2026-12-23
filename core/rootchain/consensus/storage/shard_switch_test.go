@@ -69,6 +69,7 @@ func (f *switchFixture) start() *ExecutedBlock {
 	b, err := g.Extend(&drctypes.BlockData{Round: 2, Timestamp: 12, Payload: &drctypes.Payload{}}, f.verifier, f.orch, crypto.SHA256, logger.New(f.t))
 	require.NoError(f.t, err)
 	require.Contains(f.t, b.ShardState.States, f.keyB, "B is introduced")
+	b.ShardState.States[f.keyB].Reference = drctypes.ShardReference{Round: 2} // and certified: these blocks carry no certificates
 	for node := range b.ShardState.States[f.keyA].Fees {
 		b.ShardState.States[f.keyA].Fees[node] = 7
 	}
