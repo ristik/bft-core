@@ -33,6 +33,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	trustactivation "github.com/unicitynetwork/bft-core/core/trustbase/activation"
@@ -95,7 +96,8 @@ func (r *checkpointVRRoot) open(t *testing.T, net *liveNet, genesis *types.RootT
 		return r.rt.BundleFor(link, head, candidate)
 	}
 	opts := []consensus.Option{consensus.WithConsensusParams(params), consensus.WithRecoveryProfile2(history), consensus.WithQ3(r.rt),
-		consensus.WithEpochSwitch(&consensus.Q3EpochSwitch{Runtime: r.rt, Bundle: own}), consensus.WithUTBStore(r.utb)}
+		consensus.WithEpochSwitch(&consensus.Q3EpochSwitch{Runtime: r.rt, Bundle: own}), consensus.WithUTBStore(r.utb),
+		consensus.WithWitnessFetcher(net.witness)}
 	if custody != nil {
 		opts = append(opts, consensus.WithCheckpointCustody(consensus.CheckpointCustody{Journal: custody}))
 	}
@@ -109,9 +111,38 @@ func (r *checkpointVRRoot) open(t *testing.T, net *liveNet, genesis *types.RootT
 		}})
 	require.NoError(t, err)
 	r.cm.SetSuccessorRequestHistory(requests)
+	r.cm.SetRecordFetcher(checkpointVRRecords{net: net, self: r.id})
 }
 
-func (r *checkpointVRRoot) run(t *testing.T) {
+// witness and checkpointVRRecords are what a root node fetches from the other running roots: the witnesses of a block's controls, and the
+// source-log records a recovered head commits.
+func (n *liveNet) witness(_ context.Context, hash [32]byte, peers []peer.ID, maxBytes int) ([]byte, error) {
+	for _, cm := range n.running("", peers...) {
+		if raw, err := cm.Witness(hash); err == nil && len(raw) > 0 && len(raw) <= maxBytes {
+			return raw, nil
+		}
+	}
+	return nil, fmt.Errorf("no running root holds the witness %x", hash)
+}
+
+type checkpointVRRecords struct {
+	net  *liveNet
+	self peer.ID
+}
+
+func (f checkpointVRRecords) Records(_ context.Context, from uint64, max int) ([]rootrecords.Record, error) {
+	var last error
+	for _, cm := range f.net.running(f.self) {
+		records, err := cm.Records(from, max)
+		if err == nil && len(records) > 0 {
+			return records, nil
+		}
+		last = err
+	}
+	return nil, last
+}
+
+func (r *checkpointVRRoot) run(t *testing.T, net *liveNet) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = r.cm.Run(ctx) })
@@ -124,7 +155,8 @@ func (r *checkpointVRRoot) run(t *testing.T) {
 			}
 		}
 	})
-	r.stop = sync.OnceFunc(func() { cancel(); wg.Wait() })
+	net.serve(r.id, r.cm)
+	r.stop = sync.OnceFunc(func() { net.serve(r.id, nil); cancel(); wg.Wait() })
 	t.Cleanup(r.stop)
 }
 
@@ -380,7 +412,7 @@ func newCheckpointVRFixture(t *testing.T) *checkpointVRFixture {
 	fx.hold.Store(true)
 	net.filter = func(_, _ peer.ID, msg any) bool { return fx.hold.Load() && consensusEpoch(msg) == 2 }
 	for _, r := range roots {
-		r.run(t)
+		r.run(t, net)
 	}
 	require.Eventually(t, func() bool {
 		for _, r := range roots {
@@ -573,8 +605,8 @@ func TestCheckpointCustodyVotesAtStagedVRSuccessorAnchor(t *testing.T) {
 	require.EqualValues(t, 1, query.Backoff.Epoch)
 	require.NoError(t, journal.SetGate(true, generation))
 
-	other.run(t)
-	fresh.run(t)
+	other.run(t, net)
+	fresh.run(t, net)
 	fx.hold.Store(false)
 	require.Eventually(t, successorTraffic.Load, 30*time.Second, 20*time.Millisecond)
 	require.EventuallyWithT(t, func(t *assert.CollectT) {
@@ -829,21 +861,25 @@ func TestACustodyFollowerOnARegistryChainFaultsOnItsKeysPassedOverVotes(t *testi
 		return cut.Load() && to == id
 	}
 	net.mu.Unlock()
+	_, anchor, _ := fresh.head()
 	fresh.observe(t)
-	fresh.run(t)
+	fresh.run(t, net)
 	fx.hold.Store(false)
 
 	control := func() string {
 		return fmt.Sprintf("%+v; %s", fresh.cm.CheckpointVoting(), fresh.cm.CheckpointDuties().Summary())
 	}
 	if !assert.Eventually(t, func() bool {
+		if _, head, _ := fresh.head(); head <= anchor {
+			return false
+		}
 		m, err := journal.Marks(2)
 		if err != nil || m.Voted == 0 {
 			return false
 		}
 		vote, _, err := journal.SignedDecision(signerjournal.DecisionVote, 2, m.Voted)
 		return err == nil && vote != nil && fresh.cm.CheckpointVoting().Voting
-	}, 60*time.Second, 20*time.Millisecond, "the follower votes") {
+	}, 60*time.Second, 20*time.Millisecond, "the follower commits and votes in epoch 2") {
 		t.Fatal(control())
 	}
 	_, _, committed := fresh.head()
