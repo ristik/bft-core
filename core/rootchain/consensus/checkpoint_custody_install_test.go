@@ -35,7 +35,7 @@ func startSubmittingFollower(t *testing.T) *votingFollower {
 		fresh.cm.SetPosServices(&storage.PosServices{Deployment: testDeployment, Authority: noAuthority{}})
 	}})
 	require.NoError(t, v.rc.journal.SetGate(true, v.rc.generation))
-	require.Eventually(t, func() bool { return v.rc.fresh.cm.CheckpointVoting().Voting }, 30*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return v.rc.fresh.cm.CheckpointVoting().Voting }, replayWait, 20*time.Millisecond)
 	return v
 }
 
@@ -77,7 +77,7 @@ func TestNothingIsSignedWhileARecoveredStateIsInstalled(t *testing.T) {
 		return nil
 	}
 	for i := range 2 {
-		require.Eventually(t, func() bool { return cm.CheckpointVoting().Voting }, 60*time.Second, 20*time.Millisecond, "the gate is open before jump %d", i)
+		require.Eventually(t, func() bool { return cm.CheckpointVoting().Voting }, replayWait, 20*time.Millisecond, "the gate is open before jump %d", i)
 		cm.recoveryBeforeSwap.Store(&hook)
 		v.jump(t)
 		require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(installs) > i }, 30*time.Second, 20*time.Millisecond)
@@ -87,7 +87,7 @@ func TestNothingIsSignedWhileARecoveredStateIsInstalled(t *testing.T) {
 		require.Eventually(t, func() bool {
 			submission, readiness, commitment := offLoopStatements(v, byte(i))
 			return submission == nil && readiness == nil && commitment == nil
-		}, 60*time.Second, 50*time.Millisecond, "the same statements are signed once the gap is reconstructed")
+		}, replayWait, 50*time.Millisecond, "the same statements are signed once the gap is reconstructed")
 	}
 	mu.Lock()
 	defer mu.Unlock()

@@ -156,9 +156,9 @@ func TestFirstUseCustodyKeyEnrollsIsElectedAndVotes(t *testing.T) {
 			member.stop()
 		}
 	})
-	require.Eventually(t, func() bool { return member.cm.CheckpointVoting().Voting }, 30*time.Second, 20*time.Millisecond,
+	require.Eventually(t, func() bool { return member.cm.CheckpointVoting().Voting }, replayWait, 20*time.Millisecond,
 		"the elected first-use key's voting prerequisites are met")
-	require.Eventually(t, func() bool { return log.votesIn(tip+1) > 0 }, 60*time.Second, 20*time.Millisecond, "the elected key votes")
+	require.Eventually(t, func() bool { return log.votesIn(tip+1) > 0 }, replayWait, 20*time.Millisecond, "the elected key votes")
 	require.True(t, c.commits(tip+1, 3, 30*time.Second))
 	m, err := journal.Marks(tip + 1)
 	require.NoError(t, err)

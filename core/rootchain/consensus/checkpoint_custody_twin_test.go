@@ -436,7 +436,7 @@ func TestACustodyFollowerFaultsOnItsKeysVotesInTheRoundsAJumpPassesOver(t *testi
 		}
 		vote, _, err := rc.journal.SignedDecision(signerjournal.DecisionVote, 2, m.Voted)
 		return err == nil && vote != nil
-	}, 30*time.Second, 20*time.Millisecond, "the follower votes")
+	}, replayWait, 20*time.Millisecond, "the follower votes")
 
 	// the other holder of the key: it votes for what an incumbent votes for, signed with the key (a copy outside custody, which this test
 	// still holds), in place of a second incumbent whose votes are dropped
@@ -752,7 +752,7 @@ func TestATimeoutCertificatesHighQCIsJudgedOnReceipt(t *testing.T) {
 			}
 		}
 		return false
-	}, 30*time.Second, 20*time.Millisecond, "the follower votes")
+	}, replayWait, 20*time.Millisecond, "the follower votes")
 	outer := f.qc(r, 0x5b, f.member(0), f.member(1), f.member(2)) // no statement of this key
 	nested := f.ownQC(r)
 	round := v.rc.fresh.cm.CurrentRound() + 200

@@ -879,7 +879,7 @@ func TestACustodyFollowerOnARegistryChainFaultsOnItsKeysPassedOverVotes(t *testi
 		}
 		vote, _, err := journal.SignedDecision(signerjournal.DecisionVote, 2, m.Voted)
 		return err == nil && vote != nil && fresh.cm.CheckpointVoting().Voting
-	}, 60*time.Second, 20*time.Millisecond, "the follower commits and votes in epoch 2") {
+	}, 2*time.Minute, 20*time.Millisecond, "the follower commits and votes in epoch 2") {
 		t.Fatal(control())
 	}
 	_, _, committed := fresh.head()

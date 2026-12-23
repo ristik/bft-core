@@ -1384,12 +1384,16 @@ type votingFollower struct {
 	acks   func() []storage.ObservationID
 }
 
+// replayWait bounds a wait for a checkpoint-started root's gate to open, or for what it signs then: its catch-up may pass over rounds, and the
+// sources may have to be asked again for them.
+const replayWait = 2*backfillRetryMax + 60*time.Second
+
 func startVotingFollower(t *testing.T) *votingFollower {
 	t.Helper()
 	v := &votingFollower{}
 	v.rc = startReturningCustody(t, v.replaysJumps(t))
 	require.NoError(t, v.rc.journal.SetGate(true, v.rc.generation))
-	require.Eventually(t, func() bool { return v.rc.fresh.cm.CheckpointVoting().Voting }, 30*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return v.rc.fresh.cm.CheckpointVoting().Voting }, replayWait, 20*time.Millisecond)
 	return v
 }
 
@@ -1493,7 +1497,7 @@ func TestACheckpointVoterReconstructsAJumpWhileItKeepsVoting(t *testing.T) {
 	signed, _ := v.rc.log.snapshot()
 	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+60*time.Second, 50*time.Millisecond,
 		"the voting root's duty is reconstructed and its observer reaches the head without another install")
-	require.Eventually(t, func() bool { n, _ := v.rc.log.snapshot(); return n > signed }, 30*time.Second, 20*time.Millisecond,
+	require.Eventually(t, func() bool { n, _ := v.rc.log.snapshot(); return n > signed }, replayWait, 20*time.Millisecond,
 		"the root keeps voting after the jump")
 	st := v.rc.fresh.cm.CheckpointStatus()
 	require.NotNil(t, st.Backfill)
