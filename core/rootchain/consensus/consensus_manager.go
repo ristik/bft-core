@@ -2,7 +2,6 @@ package consensus
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -2587,6 +2586,22 @@ func (x *ConsensusManager) onStateReq(ctx context.Context, req *abdrc.StateReque
 	return nil
 }
 
+// A reply can name an anchor we have already left. In that case the
+// checkpoint in the reply is discarded. Only the installed epoch identity
+// matters. A checkpoint that can become the replay base still has to pass
+// the full snapshot verification.
+type recoverySource struct{ manager *ConsensusManager }
+
+func (s recoverySource) RootAnchor() *drctypes.EpochAnchor { return s.manager.epochAnchor }
+
+func (s recoverySource) VerifyRecoveryAnchor(h *abdrc.CommittedBlock) error {
+	store := s.manager.blockStore()
+	if h.GetRound() < store.CommittedRound() && s.manager.matchesInstalledAnchor(h.Anchor) {
+		return nil
+	}
+	return store.VerifyRecoveryAnchor(h)
+}
+
 func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.StateMsg) (rErr error) {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onStateResponse")
 	defer span.End()
@@ -2604,7 +2619,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if x.recoveryHistory == nil {
 			return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrHistoricalTrustBase)
 		}
-		verifyErr = rsp.VerifyWithAnchorSigning(x.params.HashAlgorithm, x.trustBase.Load(), x.stateHistory(), x.blockStore(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
+		verifyErr = rsp.VerifyWithAnchorSigning(x.params.HashAlgorithm, x.trustBase.Load(), x.stateHistory(), recoverySource{x}, x.trustBaseStore, x.trustBaseStore.GenesisPin())
 	} else {
 		verifyErr = rsp.VerifySigning(x.params.HashAlgorithm, x.trustBase.Load(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
 	}
@@ -2616,31 +2631,13 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err := x.noteOwnState(rsp); err != nil {
 		return fmt.Errorf("recovery state held: %w", err)
 	}
-	if err := x.blockStore().CheckRecoveryHead(rsp.CommittedHead); err != nil {
+	// Verify and account for the complete reply above, but install only
+	// the replay selected against our own committed position.
+	replay, err := x.blockStore().PrepareRecovery(rsp, target.qc.GetRound())
+	if err != nil {
 		return fmt.Errorf("recovery head: %w", err)
 	}
-	if err := rsp.CanRecoverToRound(target.qc.GetRound()); err != nil {
-		return fmt.Errorf("state message not suitable for recovery: %w", err)
-	}
-	// sort blocks by round
-	slices.SortFunc(rsp.Pending, func(a, b *drctypes.BlockData) int {
-		return cmp.Compare(a.GetRound(), b.GetRound())
-	})
-	// Keep the signed head for staging. The install uses the same local
-	// anchor replay as staging, including the commit QC of the second block.
-	signed := rsp
-	var firstCommit *drctypes.QuorumCert
-	if h := rsp.CommittedHead; h.Anchor == nil && h.Block.Anchor != nil {
-		if !x.matchesInstalledAnchor(h.Block.Anchor) {
-			return abdrc.ErrRecoveryEpoch
-		}
-		firstCommit = h.CommitQc
-		var err error
-		rsp, err = x.blockStore().SuccessorReplay(signed)
-		if err != nil {
-			return err
-		}
-	}
+	rsp = replay.State
 	// the complete recovery is staged and validated in memory first: nothing is written, installed or advanced unless the head and every
 	// pending block are consistent with the QCs and with what executing them gives, including a suffix over a verified epoch anchor.
 	// The staging executes the pending blocks as the replay will, so the witnesses of their controls must be held when it does, exactly as the replay
@@ -2658,13 +2655,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if rsp.CommittedHead.Anchor == nil {
 		evidence = x.recoveryEvidenceFor(ctx, rsp)
 	}
-	stage := func(m *abdrc.StateMsg, qc *drctypes.QuorumCert) error {
-		return x.validateRecoveryState(m, qc, evidence)
-	}
 	if x.stageRecovery != nil {
-		stage = x.stageRecovery
+		err = x.stageRecovery(rsp, target.qc)
+	} else {
+		err = x.validateRecoveryState(replay, target.qc, evidence)
 	}
-	if err := stage(signed, target.qc); err != nil {
+	if err != nil {
 		return fmt.Errorf("recovery state validation failed: %w", err)
 	}
 	companion, err := x.fetchCheckpointFreeze(ctx, rsp.CommittedHead)
@@ -2775,11 +2771,11 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if _, err = blockStore.Add(block, reqVerifier); err != nil {
 			return fmt.Errorf("failed to add recovery block %d: %w", i, err)
 		}
-		if firstCommit != nil && i == 1 {
-			if _, err := blockStore.ProcessQc(firstCommit); err != nil {
+		if first := replay.First; first != nil && block.GetRound() == first.CommitQc.GetRound() {
+			if _, err := blockStore.ProcessQc(first.CommitQc); err != nil {
 				return fmt.Errorf("recovery, first successor commit: %w", err)
 			}
-			x.pacemaker.AdvanceRoundQC(ctx, firstCommit)
+			x.pacemaker.AdvanceRoundQC(ctx, first.CommitQc)
 			x.updateTrustBase()
 		}
 	}
@@ -3389,8 +3385,8 @@ func (x *ConsensusManager) utbSigningConfig() func(uint64) (votesig.Config, erro
 // validateRecoveryState stages the recovery in memory with the collaborators the real one installs (the handoff authority of the committee the
 // root runs in, the control services, the UTB binding without its durable retention): the head and every pending block must execute and be
 // certified as the state message says before anything is written.
-func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg, target *drctypes.QuorumCert, evidence storage.StagedEvidence) error {
-	return x.blockStore().StageRecoveryResponse(rsp, target, evidence,
+func (x *ConsensusManager) validateRecoveryState(replay *storage.RecoveryReplay, target *drctypes.QuorumCert, evidence storage.StagedEvidence) error {
+	return x.blockStore().StageReplay(replay, target, evidence,
 		func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
 			if x.params.NetworkProfileVersion == storage.ProfileHandoff {
 				if err := configureHandoffAuthorities(bs, x.trustBase.Load(), x.epochAnchor, x.q3, x.recoveryHistory); err != nil {
