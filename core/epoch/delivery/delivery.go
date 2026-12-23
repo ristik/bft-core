@@ -33,6 +33,9 @@ const Protocol = "/unicity/q3-activation-bundle/1.0.0"
 // ErrBundle is returned for a request or response that is not exactly one bounded, canonical frame, or a bundle that is not the one asked for.
 var ErrBundle = errors.New("q3delivery: invalid bundle exchange")
 
+// ErrNotYetCommitted marks a normal poll for an activation ahead of this root's committed handoffs.
+var ErrNotYetCommitted = errors.New("activation not yet committed")
+
 const (
 	maxRequestBytes  = 256
 	maxResponseBytes = 24 << 20
@@ -228,7 +231,11 @@ func (s *Server) refuse(ctx context.Context, what string, requester peer.ID, epo
 	if s.log == nil {
 		return
 	}
-	s.log.WarnContext(ctx, what, "epoch", epoch, "requester", requester.String(), "error", err)
+	level := slog.LevelWarn
+	if errors.Is(err, ErrNotYetCommitted) {
+		level = slog.LevelDebug
+	}
+	s.log.Log(ctx, level, what, "epoch", epoch, "requester", requester.String(), "error", err)
 }
 
 // Request fetches the activation bundle of the successor epoch from one root. The result is evidence only: it is as untrusted as any
