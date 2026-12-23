@@ -319,6 +319,18 @@ jobs:
             sudo cp -r /srv/tn-rehearsal-pos/network "$RUNNER_TEMP/evidence-pos/network" || true   # public material only: no key is ever in network/
             sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/evidence-pos" || true
           fi
+      - name: Preserve governed root and shard logs across the outage
+        if: always() && matrix.profile == 'governed'
+        run: |
+          # Keep raw output outside the artifact. Only the redacted consensus logs may enter it.
+          gen=/srv/tn-rehearsal-pos
+          raw=$(mktemp "$RUNNER_TEMP/governed.XXXXXXXX")
+          trap 'rm -f "$raw"' EXIT
+          sudo docker compose -f "$gen/compose.yaml" logs --no-color --timestamps root{1..5} shard{1..5} > "$raw" 2>&1
+          test -s "$raw"
+          sudo PYTHONDONTWRITEBYTECODE=1 python3 deploy/testnet/redact_evidence.py "$gen" "$raw"
+          if grep -q '^\[log withheld' "$raw"; then echo 'Governed log redaction failed' >&2; exit 1; fi
+          gzip -c "$raw" > "$RUNNER_TEMP/evidence-pos/governed-consensus.log.gz"
       - uses: actions/upload-artifact@v4
         if: always() && inputs.stages == '' && inputs.join_stages == ''
         with:
