@@ -851,7 +851,11 @@ class UtbProfile(unittest.TestCase):
         for wf, flag in (('testnet-rehearsal.yml','--no-utb'),('testnet-bridge.yml','--utb')):
             text=(Path(generate.__file__).resolve().parents[2]/'.github/workflows'/wf).read_text()
             for call in re.findall(r"deploy/testnet/generate\.py.*?(?=\n\s*- name:|\n\s*\n|\Z)",text,re.S):
-                self.assertIn(flag,call,wf)
+                if '--governed-genesis' in call:
+                    self.assertIn('--vr-pos --utb', call)
+                    self.assertNotIn('--no-utb', call)
+                else:
+                    self.assertIn(flag,call,wf)
     def test_the_aggregator_gets_the_pin_and_a_writable_store_of_its_own(self):
         agg=self.topo(4,self.PIN)['services']['aggregator']
         env=agg['environment']
@@ -1029,6 +1033,83 @@ class Aggregator(unittest.TestCase):
         self.assertNotIn('--partition-params',call)
         # aggregator-go refuses any other partition (api.AggregationPartitionID, a protocol constant)
         self.assertIn("'--partition-id','7'",call)
+
+class GovernedRemoval(unittest.TestCase):
+    def setUp(self):
+        import governed_rehearsal as stage
+        import rehearse
+        self.stage = stage
+        self.r = Mock()
+        self.r.expect.side_effect = lambda ok, what, detail='': self.assertTrue(ok, what)
+        self.r.n = 5
+        self.r.manifest = {'pos': {'profile': 'vr-pos16', 'registry': 'vr', 'cadence_rounds': 600, 'cadence_seconds': 1200},
+                           'utb': {'protocol_revision': 4, 'protocol_config_id': 'pin', 'quorum_profile': 'D3-checkpoint-quality-v1'}}
+        self.r.gen = Path('/srv/tn-rehearsal-pos')
+        self.assertTrue(callable(rehearse.Rehearsal.governed_removal))
+        self.before = dict(acknowledged=True, caughtUp=True, operational=True, rootEpoch=1, shardEpoch=1,
+                           assignmentId='old', assignmentDigest='digest', dueProgress='600', dueTime='1200',
+                           seats=[dict(id=i, weight=1) for i in range(1, 6)], profile=1,
+                           regular=stage.CADENCE, emergencyMinimum=stage.CADENCE, lastAssessment=None)
+        self.result = dict(mode='EmergencyRepair', resultId='0xab', assignmentId='old', assignmentDigest='digest',
+                           evaluatedSeats=5, samples=40, evaluatedAt=dict(progress=600, ucTime=1200))
+        self.after = dict(self.before, rootEpoch=2, shardEpoch=2, lastAssessment=self.result,
+                          seats=[s for s in self.before['seats'] if s['id'] != 2], now={})
+        self.assessment = [1, '0xab', [29, 2, 0, 2, 2, 2, 2], [0, 4, 0, 0, 0]]
+
+    def test_only_the_dedicated_private_profile_can_stop_services(self):
+        with patch.object(handoff_ops, 'compose_project', return_value=self.r.gen.name), \
+                patch.object(self.stage.checkpoint_live_gate, 'require_private_gateway') as guard:
+            self.stage.require_profile(self.r)
+            guard.assert_called_once_with(self.r.gen, self.r)
+            self.r.manifest['pos']['cadence_seconds'] = 60
+            with self.assertRaises(ValueError):
+                self.stage.run(self.r)
+            self.r.manifest['pos']['cadence_seconds'] = 1200
+            self.r.gen = Path('/srv/tn-public')
+            with self.assertRaises(ValueError):
+                self.stage.run(self.r)
+
+    def test_refuse_unrelated_early_or_voluntary_removal(self):
+        for bad in (dict(mode='Hold'), dict(assignmentId='another'), dict(samples=0), dict(resultId='0xcd'),
+                    dict(evaluatedAt=dict(progress=600, ucTime=1199)), dict(evaluatedAt=dict(progress=599, ucTime=1200))):
+            with self.subTest(bad=bad), self.assertRaises(AssertionError):
+                self.stage.check_removal(self.r, self.before, dict(self.after, lastAssessment=dict(self.result, **bad)),
+                                         2, '0xab', self.assessment)
+        for mask, reasons in ((16, [0, 4, 0, 0, 0]), (2, [0, 5, 0, 0, 0]), (2, [0, 4, 0, 0, 4])):
+            with self.subTest(mask=mask, reasons=reasons), self.assertRaises(AssertionError):
+                self.stage.check_removal(self.r, self.before, self.after, 2, '0xab', [1, '0xab', [29, 2, 0, mask], reasons])
+
+    def test_signed_vote_then_silence_then_certified_progress(self):
+        r = self.r
+        r.members.return_value = range(1, 6)
+        ids = [1, 5, 3, 4, 2]  # validator5 is second in the assessed roster
+        identities = [(ident, '', f'root{i}', f'evm{i}') for i, ident in enumerate(ids, 1)]
+        with tempfile.TemporaryDirectory() as work, patch.object(self.stage, 'require_profile'), \
+                patch.object(self.stage.vr_recover, 'genesis_identity', side_effect=identities), \
+                patch.object(self.stage.vr_recover, 'Recovery') as recovery, \
+                patch.object(self.stage.DepartureWatch, 'snapshot') as snapshot:
+            r.evh.return_value = Path(work)
+            r.wait.side_effect = lambda label, probe, *a, **k: next(v for _ in range(5) if (v := probe()))
+            r.exec_in.side_effect = [json.dumps({'quality': q}) for q in (self.before, self.after)]
+            rec = recovery.return_value
+            rec.gen = r.gen
+            parts = ('participant5', 'root5', 'shard5', 'ureth5')
+            rows = [dict(service=name, id=name, startedAt='start', restarts=0, project=r.gen.name,
+                         paused=False, restarting=False, running=True) for name in parts]
+            snapshot.side_effect = [rows] + [[dict(x, running=False) for x in rows]] * 2
+            def roster(prefix):
+                return [dict(nodeId=f'{prefix}{i}', stake=1) for i in range(1, 5)]
+            rec.fetch.side_effect = [json.dumps({'rootNodes': roster('root')}), json.dumps({'validators': roster('evm')})]
+            rec.verified_uc.side_effect = [dict(rootRound=3)] + [dict(rootRound=i, shardEpoch=2, blockHash=str(i)) for i in (10, 11, 12)]
+            rec.transport.post.side_effect = [(200, json.dumps(dict(epoch=2, quorum=True, round=i))) for i in (10, 10, 12)]
+            r.ureth.side_effect = [dict(number=hex(i)) for i in (10, 15, 16)] + ['0xab', 'encoded assessment']
+            r.cast_run.side_effect = ['selector1', 'selector2', json.dumps(dict(data=[True, self.assessment]))]
+            self.stage.run(r)
+            rec.verified_uc.assert_any_call(1, 1, signer='root5')
+            rec.dc.assert_called_once_with('stop', *parts, timeout=180)
+            proof = json.loads((Path(work) / 'removal.json').read_text())
+            self.assertEqual(16, proof['later']['height'])  # 15 had no root progress
+
 
 class ProofOfStake(unittest.TestCase):
     ID1='0x'+'11'*32

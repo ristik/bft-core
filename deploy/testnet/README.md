@@ -1020,11 +1020,21 @@ The sampler is `observe.py` (read-only: no key, credential or signing method): `
 
 For a generation made with `--pos`, `pos_sample.py` (same options, same read-only rule, reuses `observe.collect` and `observe.Watch`) adds the contracts' clock and books to every sample, read through the gateway: the registry's `progress()`, `ucTime()`, `recordCount()`, the custody's `recordCursor()`, the election's `thresholds()`, `openResult()`, `liveCount()`, and the reward pool's balance, `available()`, `totalCredits()`, `accounted()`, `nextStart()`. Extra alerts: registry progress stopped (`--stall`), the custody behind the registry's record count for more than `--lag` s, an election result open for more than `--open-limit` s (while one is open the pool closes the tail only up to the reservation progress, contracts#72), the pool holding less than it has accounted for, no funded balance left, an unreadable view. On a rehearsal runner use `--no-faucet`; the gateway needs the forwarded address, which the sampler sets. The rehearsal stage `pos-observe` runs it for two samples against the running package. It samples the package where it runs; it says nothing about a host unless it runs on that host.
 
-The hosted-runner rehearsal (`.github/workflows/testnet-rehearsal.yml`; over an hour, so opt-in: it runs on any PR labelled `rehearse`, or by workflow_dispatch) runs THREE generations in turn, each a fresh `generate.py` output on the same host ports (the previous one is stopped
-first): the PoA package (up, identity, first transaction, gateway limits, faucet guard, load, observation smoke, pod restart, backup/restore, reset); a PoS package (the 5a smoke, the
+The hosted rehearsal (`.github/workflows/testnet-rehearsal.yml`) builds the images once
+and runs fresh generations on separate runners. Manual dispatch selects from
+the PoA package (up, identity, first transaction, gateway limits, faucet guard, load, observation smoke, pod restart, backup/restore, reset); a PoS package (the 5a smoke, the
 reward pool, the election, the first handoff, Abort before and after H, restarts, stale credentials, the second handoff, recreate without the install flag, the resource smoke and the
 owner-key operations); and a PoS **join** package (a fifth entity registers, bonds and is delegated, the election has five members, the handoff takes it in, its signature is needed for
 the quorum, it restarts, and a weight-2 candidate yields no committee change: unequal weights are not reachable at D <= 1/2, nMax 6, owner decision §42). The opt-in crash stages (#843) and `pos_stages` dispatches run on the PoS package only.
+
+The `rehearse` PR label also runs **governed PoS** in parallel. The profile uses
+`vr-contracts`, UTB and five equal voters on a dedicated runner. After verifying
+a signed certificate, `governed-removal` stops validator 5's participant, root,
+shard and execution client while keeping its signing authority alive. The test
+waits for 600 progress rounds and 1,200 certified seconds. It checks the silent
+member's poor-service departure, the acknowledged four-seat repair and continued
+root and EVM certification. See `testnet-rehearsal-governed-evidence` for the
+assessment, service lifetimes and certificates.
 
 CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis
 ceremonies with fixture image IDs, Compose validation, Prometheus rule/config
@@ -1076,4 +1086,4 @@ required above. Local validation is deferred to PR CI for this revision.
 
 ### Signed trust-base history (UTB) profile
 
-`generate.py --utb` (ON by default since the VR/UTB work; `--no-utb` generates the package without the profile, as the hosted rehearsals still do) gives every root, shard node and the aggregator the signed-history profile with one pin (the genesis EntryID in `network/utb-genesis.id`, passed as its own argument). `--utb-aggregator integration` (default) is the integration aggregator (genesis entry file, own append-only store); `--utb-aggregator upstream` is the upstream-facing aggregator (a one-entry tagged bundle `network/utb-bundle.cbor`, `UTB_EXPECTED_NETWORK`, its history in its MongoDB). The images must be built with the matching `build-images.py --aggregator-variant` (pins `aggregator-go` / `aggregator-go-upstream`); `generate.py` refuses a mismatch. After the handoff stages, the rehearsal stage `utb-live` checks that the aggregator's history holds exactly the roots' epochs, each entry admitted once, nothing refused and no version 1 trust base consulted.
+`generate.py --utb` (ON by default since the VR/UTB work; `--no-utb` generates the package without the profile, as the hosted PoA and legacy PoS profiles do) gives every root, shard node and the aggregator the signed-history profile with one pin (the genesis EntryID in `network/utb-genesis.id`, passed as its own argument). `--utb-aggregator integration` (default) is the integration aggregator (genesis entry file, own append-only store); `--utb-aggregator upstream` is the upstream-facing aggregator (a one-entry tagged bundle `network/utb-bundle.cbor`, `UTB_EXPECTED_NETWORK`, its history in its MongoDB). The images must be built with the matching `build-images.py --aggregator-variant` (pins `aggregator-go` / `aggregator-go-upstream`); `generate.py` refuses a mismatch. After the handoff stages, the rehearsal stage `utb-live` checks that the aggregator's history holds exactly the roots' epochs, each entry admitted once, nothing refused and no version 1 trust base consulted.

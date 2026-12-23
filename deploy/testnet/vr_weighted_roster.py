@@ -70,9 +70,9 @@ class DepartureWatch:
                '"running":{{json .State.Running}},"paused":{{json .State.Paused}},"restarting":{{json .State.Restarting}},'
                '"startedAt":{{json .State.StartedAt}},"finishedAt":{{json .State.FinishedAt}},"restarts":{{json .RestartCount}}}')
 
-    def __init__(self, rec, index, evidence):
+    def __init__(self, rec, index, evidence, *, parts=joiner.PARTS):
         self.rec = rec
-        self.services = tuple(f'{part}{index}' for part in joiner.PARTS)
+        self.services = tuple(f'{part}{index}' for part in parts)
         self.evidence = evidence
         self.original = None
 

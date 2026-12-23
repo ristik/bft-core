@@ -2,16 +2,21 @@
 
 ## Regen13 governed execution
 
-The regen13 package pins ureth
+The regen13 tag pins ureth
 `4deacd8dc3fac2c89dc415ac67b32b2d83af75dc` and governed contracts
 `6504a1a722052d053cd96e7a2025d47522ed55e6`. The three VR measurements
 below identify the contracts revision that produced their fixtures,
 `c3962a906e79e7d3933e0c2acf5cd412f8e92f93`. Each recorded SHA-256
 matches the fixture in both release checkouts.
 
+After that tag, the package moved to ureth
+`33926ff1b7fd0f67c093a94aef5bb88abbb96ab3` for the restart CPU fix.
+The download change leaves the execution rules and measured fixtures
+unchanged. The forwarding test feature stays off in release builds.
+
 The separate 16-seat governed replay used contracts
 `bb454dce47cf2a0c0e023834eece72e1161e902c` and ureth
-`674d2143835ae182a70ed5e39b9ff78407bf4312`. The release preserves the
+`674d2143835ae182a70ed5e39b9ff78407bf4312`. The tag preserves the
 same production contract sources and the same ureth tree.
 The governed allocation verifies the queue and selection separately.
 Use the vr_hook_measurement command below on each build twice. Set
