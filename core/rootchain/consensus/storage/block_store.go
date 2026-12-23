@@ -41,6 +41,8 @@ type (
 		recordDutyTip atomic.Pointer[rootrecords.Record] // last verified link of this store's append-only record log
 		leaders       LeaderInputs                       // the epoch policy and committee the leader-state leaf is derived from (#886)
 		log           *slog.Logger
+		lockRound     func() (uint64, error)
+		notCommitted  uint64       // the round of the last certificate noteNotCommitted reported
 		utbBinding    UTBBinding   // nil unless the deployment has a UTB epoch; checked before a certificate is applied
 		utbRetain     UTBRetention // likewise; makes the endorsed entry durable before the certificate is applied
 		// successorRequests judges the successor's request authority at H (SetSuccessorRequestHistory); without it a root of protocol
@@ -568,6 +570,9 @@ func withTree(x *BlockStore, t *BlockTree) *BlockStore {
 	return x
 }
 
+// SetLockRound installs the reader of the persisted voting lock: no commit by a lower certificate removes the block of the lock.
+func (x *BlockStore) SetLockRound(f func() (uint64, error)) { x.lockRound = f }
+
 func (x *BlockStore) GetDB() PersistentStore {
 	return x.storage
 }
@@ -588,11 +593,44 @@ func (x *BlockStore) ProcessQc(qc *rctypes.QuorumCert) ([]*certification.Certifi
 			}
 		}
 	}
-	// if we have processed it already then skip (in case we are the next leader we have already handled the QC)
-	if x.GetHighQc().GetRound() >= qc.GetRound() {
-		// stale qc
+	if x.GetHighQc().GetRound() < qc.GetRound() {
+		return x.applyQc(qc)
+	}
+	// A certificate at or below the high QC is skipped, unless it commits a block that is not committed yet: after a timeout it can reach us
+	// later than the certificate of a higher round. What cannot be committed is skipped as well: it is no reason for a recovery.
+	if _, err := x.tree().FindBlock(qc.GetRound()); err != nil || qc.GetCommitRound() <= x.CommittedRound() {
 		return nil, nil
 	}
+	var lock uint64
+	var err error
+	if x.lockRound != nil {
+		lock, err = x.lockRound()
+	}
+	if err == nil {
+		err = x.tree().checkLowerCommit(qc, lock)
+	}
+	if err != nil {
+		x.noteNotCommitted(qc, err)
+		return nil, nil
+	}
+	ucs, err := x.applyQc(qc)
+	if err != nil { // no recovery: skipped lower certificates are nothing new, and a fault that lasts fails the next normal commit, which asks for one
+		x.noteNotCommitted(qc, err)
+		return nil, nil
+	}
+	return ucs, nil
+}
+
+// noteNotCommitted reports a certificate whose commit this root does not make, once for all the messages that carry it.
+func (x *BlockStore) noteNotCommitted(qc *rctypes.QuorumCert, err error) {
+	if qc.GetRound() > x.notCommitted {
+		x.notCommitted = qc.GetRound()
+		x.log.Error("a certificate commits a block, but this root does not commit it", "round", qc.GetRound(), "commits", qc.GetCommitRound(), "error", err)
+	}
+}
+
+// applyQc stores the certificate and makes the commit it shows.
+func (x *BlockStore) applyQc(qc *rctypes.QuorumCert) ([]*certification.CertificationResponse, error) {
 	// the execution context decides whether, and which, endorsement a certificate must carry: before anything is inserted, committed or published
 	alreadyCommitted := false
 	if x.utbBinding != nil {
