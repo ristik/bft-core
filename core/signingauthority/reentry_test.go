@@ -191,7 +191,7 @@ func electedAgain(t *testing.T, prev *q3fixture.Fixture, seat *assignment.Identi
 	t.Helper()
 	_, installed, err := activatedOf(prev)
 	require.NoError(t, err)
-	state, err := storage.NewShardInfo(installed, crypto.SHA256)
+	state, err := storage.NewShardInfo(installed, crypto.SHA256, prev.Identities)
 	require.NoError(t, err)
 	state.IR.Epoch = installed.Epoch
 	return q3fixture.New(t, q3fixture.Options{After: prev, Assignment: true, Weights: []uint64{2, 2, 2, 2}, SignedBy: 3, Installed: installed, ShardState: state, MutateCandidate: func(c *assignment.Candidate) {
