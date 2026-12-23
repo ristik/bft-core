@@ -345,8 +345,14 @@ func (f *Fixture) certify(t *testing.T, cfg votesig.Config, epoch, round uint64,
 // either scheme, as live votes do.
 func (f *Fixture) CertifyBlock(t *testing.T, round, parent, stamp uint64, root []byte) *rctypes.QuorumCert {
 	t.Helper()
-	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: round, ParentRoundNumber: parent, Epoch: f.OldEpoch, Timestamp: stamp, CurrentRootHash: root}
-	seal := &types.UnicitySeal{Version: 1}
+	return f.signBlock(t, &rctypes.RoundInfo{Version: 1, RoundNumber: round, ParentRoundNumber: parent, Epoch: f.OldEpoch, Timestamp: stamp, CurrentRootHash: root},
+		&types.UnicitySeal{Version: 1})
+}
+
+// signBlock is the certificate of the vote by every member of the old committee. A seal that names a root round makes it a commit certificate.
+func (f *Fixture) signBlock(t *testing.T, vote *rctypes.RoundInfo, seal *types.UnicitySeal) *rctypes.QuorumCert {
+	t.Helper()
+	committing := seal.RootChainRoundNumber != 0
 	qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}}
 	switch {
 	case f.UTBFinal:
@@ -355,17 +361,25 @@ func (f *Fixture) CertifyBlock(t *testing.T, round, parent, stamp uint64, root [
 		qc.Envelope = votesig.EnvelopeUTB
 	}
 	if f.OldSigning.Scheme == votesig.SchemeDomainBound {
-		vi := votesig.VoteInfo{Epoch: vote.Epoch, Round: vote.RoundNumber, Parent: vote.ParentRoundNumber, Timestamp: stamp}
+		vi := votesig.VoteInfo{Epoch: vote.Epoch, Round: vote.RoundNumber, Parent: vote.ParentRoundNumber, Timestamp: vote.Timestamp}
 		copy(vi.Exec[:], vote.CurrentRootHash)
 		vh, err := f.OldSigning.VoteInfoHash(vi)
 		require.NoError(t, err)
 		seal.PreviousHash = vh[:]
-		pv, _, _, err := rctypes.DomainBoundStatement(f.OldSigning, vote, seal, false)
+		pv, sealBytes, _, err := rctypes.DomainBoundStatement(f.OldSigning, vote, seal, committing)
 		require.NoError(t, err)
 		qc.Scheme = votesig.SchemeDomainBound
+		if committing {
+			qc.SealSignatures = map[string]hex.Bytes{}
+		}
 		for _, n := range f.OldNodes {
-			qc.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(pv)
+			id := n.PeerConf.ID.String()
+			qc.Signatures[id], err = n.Signer.SignBytes(pv)
 			require.NoError(t, err)
+			if committing {
+				qc.SealSignatures[id], err = n.Signer.SignBytes(sealBytes)
+				require.NoError(t, err)
+			}
 		}
 		return qc
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"math/big"
+	"slices"
 	"sync"
 	"testing"
 
@@ -17,6 +18,10 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	evmroot "github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -66,19 +71,45 @@ func loadPinGeneration(t *testing.T) *pinGeneration {
 	g.activation, err = q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
 	require.NoError(t, err)
 
-	// the parent, certified in epoch 2: its certificate and technical record authorize the pinned block
-	frozen := f.Snapshot.ShardInfo[0].IR
-	record := func(round, stamp uint64, previous, state, block []byte) types.InputRecord {
-		return types.InputRecord{Version: 1, RoundNumber: round, Epoch: f.Successor.Epoch, PreviousHash: previous, Hash: state, BlockHash: block, SummaryValue: []byte{}, Timestamp: stamp}
-	}
-	parentHash, parentState := bytes.Repeat([]byte{0x61}, 32), bytes.Repeat([]byte{0x62}, 32)
-	authorizing := f.SuccessorCertificate(t, entry.Start()+2, record(f.Snapshot.ShardInfo[0].IRTR.Round+1, f.Snapshot.Block.Timestamp, frozen.Hash, parentState, parentHash))
-
-	// the root input that a validator derives from that pair, with the history it followed from the genesis
 	conf, err := epochtrust.Activate(f.Successor, entry.Start())
 	require.NoError(t, err)
 	confHash, err := conf.Hash(crypto.SHA256)
 	require.NoError(t, err)
+	// Epoch 2 runs on a root: its first block certifies the frozen record again, and every block of the shard is built on the certificate the
+	// root handed out before it and certified by the shard's own validators.
+	chain := f.ExecuteSuccessor(t)
+	params := consensus.NewConsensusParams()
+	params.NetworkProfileVersion = storage.ProfileHandoff
+	verifier, err := consensus.NewIRChangeReqVerifier(params, chain.Store)
+	require.NoError(t, err)
+	verifier.SetRequestHistory(chain.RequestHistory(t))
+	handedOut := func(crs []*certification.CertificationResponse) *certification.CertificationResponse {
+		i := slices.IndexFunc(crs, func(cr *certification.CertificationResponse) bool { return cr.Partition == f.Successor.PartitionID })
+		require.GreaterOrEqual(t, i, 0, "the root certifies the shard")
+		require.NoError(t, crs[i].UC.Verify(entry.Projection(), crypto.SHA256, crs[i].Partition, crs[i].Shard, confHash))
+		return crs[i]
+	}
+	certify := func(last *certification.CertificationResponse, state, block []byte) *certification.CertificationResponse {
+		ir := &types.InputRecord{Version: 1, RoundNumber: last.Technical.Round, Epoch: last.Technical.Epoch, PreviousHash: last.UC.InputRecord.Hash, Hash: state,
+			BlockHash: block, SummaryValue: []byte{}, Timestamp: last.UC.UnicitySeal.Timestamp}
+		request := &rctypes.IRChangeReq{Partition: f.Successor.PartitionID, Shard: f.Successor.ShardID, CertReason: rctypes.Quorum}
+		for _, v := range f.Successor.Validators {
+			request.Requests = append(request.Requests, testutils.CreateBlockCertificationRequest(t, ir, f.Successor.PartitionID, f.ShardNodes[v.NodeID]))
+		}
+		require.Empty(t, chain.Block(t, verifier, request))
+		return handedOut(chain.Block(t, verifier))
+	}
+	require.Empty(t, chain.Block(t, verifier))
+	activation := handedOut(chain.Block(t, verifier))
+	require.Equal(t, entry.Start(), activation.UC.UnicitySeal.RootChainRoundNumber)
+	require.Greater(t, activation.UC.UnicitySeal.Timestamp, f.Snapshot.Block.Timestamp)
+	require.Equal(t, f.Snapshot.ShardInfo[0].IR, activation.UC.InputRecord)
+
+	// the parent: its certificate and technical record authorize the pinned block
+	parentHash, parentState := bytes.Repeat([]byte{0x61}, 32), bytes.Repeat([]byte{0x62}, 32)
+	authorizing := certify(activation, parentState, parentHash)
+
+	// the root input that a validator derives from that pair, with the history it followed from the genesis
 	observed, err := rootinput.AuthenticateHistoricalObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: f.Old.NetworkID,
 		PartitionID: conf.PartitionID, ShardID: conf.ShardID, ShardConfHash: confHash, RootEpoch: 2, TrustBases: staticTrustBases{entry.Projection()}},
 		&authorizing.UC, &authorizing.Technical)
@@ -107,7 +138,7 @@ func loadPinGeneration(t *testing.T) *pinGeneration {
 	g.evidence, err = (archive.BaseEvidence{Header: headerRaw, RootInput: rootInput, UC: encode(&authorizing.UC), TR: encode(&authorizing.Technical)}).Encode()
 	require.NoError(t, err)
 
-	certified := f.SuccessorCertificate(t, entry.Start()+4, record(tr.Round, authorizing.UC.UnicitySeal.Timestamp, parentState, state, hash[:]))
+	certified := certify(authorizing, state, hash[:])
 	g.uc, g.tr = encode(&certified.UC), encode(&certified.Technical)
 	pinGenerationOnce.made = g
 	return g
