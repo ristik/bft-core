@@ -1027,7 +1027,14 @@ reward pool, the election, the first handoff, Abort before and after H, restarts
 owner-key operations); and a PoS **join** package (a fifth entity registers, bonds and is delegated, the election has five members, the handoff takes it in, its signature is needed for
 the quorum, it restarts, and a weight-2 candidate yields no committee change: unequal weights are not reachable at D <= 1/2, nMax 6, owner decision §42). The opt-in crash stages (#843) and `pos_stages` dispatches run on the PoS package only.
 
-The `rehearse` PR label also runs **governed PoS** in parallel. The profile uses
+Use `rehearse` to test the packaged BFT revision or `rehearse-head` to test
+the PR’s exact BFT head. The latter takes precedence if both labels are present.
+It builds fresh, pairing the head with the VR contracts in its `xrepo/fixtures.json`.
+The release tool derives temporary pins and governed inputs for all runners.
+No pins are committed. The image job reports the mode and the full revision
+from the built ubft binary, including on package cache hits.
+
+Both PR labels also run **governed PoS** in parallel. The profile uses
 `vr-contracts`, UTB and five equal voters on a dedicated runner. After verifying
 a signed certificate, `governed-removal` stops validator 5's participant, root,
 shard and execution client while keeping its signing authority alive. The test
