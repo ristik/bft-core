@@ -147,7 +147,7 @@ type (
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
 		retained           map[types.PartitionShardID]*retainedRequest // the ingress copies of shard requests; owned by the manager loop
-		leaderCheckedRound uint64                                      // the last round timeoutUnknownLeader looked at; owned by the manager loop
+		leaderCheckedRound uint64                                      // the last round of request forwarding; owned by the manager loop
 		trustBase          atomic.Pointer[types.RootTrustBaseV1]       // valid in current round
 		trustBaseStore     *trustbase.TrustBaseStore
 		irReqBuffer        *IrReqBuffer
@@ -897,8 +897,8 @@ func (x *ConsensusManager) startAndLoop(ctx context.Context, started bool) error
 		}
 	}
 	x.beginContext(ctx)
-	// A restart can enter a recovery run before any network or timer event.
-	x.timeoutUnknownLeader(ctx)
+	// Forward any retained requests before the first network or timer event.
+	x.forwardOnRoundEntry(ctx)
 	return x.loop(ctx)
 }
 
@@ -936,7 +936,7 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 		return fmt.Errorf("failed to update leader from trust base: %w", err)
 	}
 
-	leader, err := x.leaderSelector.GetLeaderForRound(x.pacemaker.GetCurrentRound())
+	leader, err := x.proposalLeader(x.pacemaker.GetCurrentRound(), x.blockStore().GetHighQc())
 	if err != nil {
 		// start CM even if leader selection failed
 		x.log.WarnContext(ctx, "Failed to select leader when starting consensus manager", logger.Error(err))
@@ -1073,7 +1073,7 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 		case <-x.dutiesReady():
 			x.resumeSilenced(ctx)
 		}
-		x.timeoutUnknownLeader(ctx)
+		x.forwardOnRoundEntry(ctx)
 		x.profile.report(x.log, time.Now())
 		x.shadow.report(x.log, time.Now())
 		x.backoff.report(x.log, time.Now())
@@ -1081,24 +1081,13 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	}
 }
 
-// timeoutUnknownLeader checks once on entry to each round, including on restart.
-// If committed history cannot name the leader (#886 B1), or the recovery owner
-// is silent in the collection round or its four turns, send the ordinary timeout
-// immediately through the durable signing path. The timer still retransmits and
-// a TC still needs a quorum. Missing history alone starts no state recovery.
-// Forward retained requests to the next leader in every case.
-func (x *ConsensusManager) timeoutUnknownLeader(ctx context.Context) {
+// forwardOnRoundEntry retries held shard requests once per round, also after restart.
+func (x *ConsensusManager) forwardOnRoundEntry(ctx context.Context) {
 	round := x.pacemaker.GetCurrentRound()
 	if round == x.leaderCheckedRound {
 		return
 	}
 	x.leaderCheckedRound = round
-	if _, err := x.leaderSelector.GetLeaderForRound(round); errors.Is(err, drctypes.ErrHistoryUnavailable) {
-		x.log.DebugContext(ctx, "the round's leader is not known yet: timing the round out", "round", round)
-		x.sendTimeoutVote(ctx, "leader_history_unavailable")
-	} else if selector, ok := x.leaderSelector.(*leader.EpochReputation); err == nil && ok && selector.SilentRecoveryOwner(round) {
-		x.sendTimeoutVote(ctx, "silent_recovery_owner")
-	}
 	x.forwardRetained(ctx)
 }
 
@@ -1157,38 +1146,13 @@ func (x *ConsensusManager) handlePacemakerEvent(ctx context.Context, event paceM
 
 	switch event {
 	case pmsRoundMatured:
-		nextLeader, err := x.leaderAfter(currentRound)
-		if err != nil {
-			if !errors.Is(err, drctypes.ErrHistoryUnavailable) {
-				x.log.WarnContext(ctx, "could not determine next leader", logger.Error(err))
-			}
+		qc := x.pacemaker.RoundQC()
+		if qc == nil && currentRound != 2 {
 			return
 		}
-		x.log.DebugContext(ctx, fmt.Sprintf("round has lasted minimum required duration; next leader %s", nextLeader.ShortString()))
-		// round 2 is system bootstrap and is a special case - as there is no proposal no one is sending votes
-		// and thus leader won't achieve quorum and doesn't make next proposal (and the round would time out).
-		// So we just have the round 2 leader to trigger next round when it's mature (root genesis QC will be
-		// used as HighQc in the proposal).
-		isLeader := nextLeader == x.id
-		if !isLeader && currentRound == 2 {
-			round2Leader, err := x.leaderSelector.GetLeaderForRound(2)
-			if err != nil {
-				x.log.WarnContext(ctx, "could not determine leader for round 2", logger.Error(err))
-			} else if x.id == round2Leader {
-				isLeader = true
-			}
-		}
-
-		if isLeader {
-			if qc := x.pacemaker.RoundQC(); qc != nil || currentRound == 2 {
-				if err := x.processQC(ctx, qc); err != nil {
-					// no proposal on top of a QC which the local state does not match
-					x.log.WarnContext(ctx, "not proposing", logger.Error(err))
-					return
-				}
-				x.processNewRoundEvent(ctx)
-				x.updateQCMetrics(ctx, qc)
-			}
+		// Round 2 bootstraps from the genesis QC without collecting votes.
+		if err := x.finishCollection(ctx, qc); err != nil {
+			x.log.WarnContext(ctx, "not proposing", logger.Error(err))
 		}
 	case pmsRoundTimeout:
 		x.onLocalTimeout(ctx)
@@ -1542,7 +1506,7 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onVoteMsg", trace.WithAttributes(observability.Round(vote.VoteInfo.RoundNumber)))
 	defer span.End()
 
-	// the evidence tap sees the vote before the stale, epoch, leader and duplicate filters below: those decide what consensus uses, not what a
+	// the evidence tap sees the vote before the stale, epoch and duplicate filters below: those decide what consensus uses, not what a
 	// voter signed
 	x.evidence.Offer(vote)
 	if vote.VoteInfo.RoundNumber < x.pacemaker.GetCurrentRound() {
@@ -1618,28 +1582,28 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 		}
 	}
 
-	// Normal votes are only sent to the next leader (timeout votes are broadcast) is it us?
-	// NB! we assume vote.VoteInfo.RoundNumber == x.pacemaker.GetCurrentRound() but it also could be that VVR > CR+1
-	nextLeader, err := x.leaderAfter(vote.VoteInfo.RoundNumber)
-	if err != nil {
-		return fmt.Errorf("could not determine leader for the round after %d: %w", vote.VoteInfo.RoundNumber, err)
-	}
-	if nextLeader != x.id {
-		return fmt.Errorf("validator is not the leader for the round after %d", vote.VoteInfo.RoundNumber)
-	}
-
+	// Until the certificate forms, the collector may not have executed the
+	// proposal. Register verified votes by block identity, even before X arrives.
 	qc, mature, err := x.pacemaker.RegisterVote(vote, x.voteQuorumInfo())
 	if err != nil {
 		return fmt.Errorf("failed to register vote: %w", err)
 	}
 	x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("processed vote, quorum: %t, mature: %t", qc != nil, mature))
 	if qc != nil && mature {
-		if err := x.processQC(ctx, qc); err != nil {
-			return err
-		}
-		x.processNewRoundEvent(ctx)
-		x.updateQCMetrics(ctx, qc)
+		return x.finishCollection(ctx, qc)
 	}
+	return nil
+}
+
+// finishCollection handles immediate and timer-delayed quorum alike. Process
+// the QC even if we cannot propose. This also handles a missing X through
+// normal recovery. The leader check belongs to the resulting certified branch.
+func (x *ConsensusManager) finishCollection(ctx context.Context, qc *drctypes.QuorumCert) error {
+	if err := x.processQC(ctx, qc); err != nil {
+		return err
+	}
+	x.processNewRoundEvent(ctx)
+	x.updateQCMetrics(ctx, qc)
 	return nil
 }
 
@@ -1756,7 +1720,7 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 		// #1194: this root has entered a new round by a certificate it did not collect itself; as the leader of that round it proposes
 		// now, as it would had it collected the certificate: only the votes of a collector would otherwise end the round, and with
 		// exactly a quorum live and lossy links the leader's round only timed out
-		x.proposeIfLeader(ctx)
+		x.processNewRoundEvent(ctx)
 	}
 
 	// the register remembers the exact message once it is verified, counted and its weight accounted (before processTC below can end the round)
@@ -1778,25 +1742,9 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 	x.log.DebugContext(ctx, fmt.Sprintf("timeout quorum for round %d achieved", vote.Timeout.Round))
 	// process timeout certificate to advance to next the view/round; the leader of the new round proposes when it was entered by this certificate
 	if x.processTC(ctx, tc) {
-		x.proposeIfLeader(ctx)
+		x.processNewRoundEvent(ctx)
 	}
 	return nil
-}
-
-// proposeIfLeader issues the proposal of the current round when this root is its leader.
-func (x *ConsensusManager) proposeIfLeader(ctx context.Context) {
-	l, err := x.leaderSelector.GetLeaderForRound(x.pacemaker.GetCurrentRound())
-	if err != nil {
-		if !errors.Is(err, drctypes.ErrHistoryUnavailable) { // the loop's entry action times this round out
-			x.log.WarnContext(ctx, "could not determine leader for new round, waiting for proposal", logger.Error(err))
-		}
-		return
-	}
-	if l == x.id {
-		x.processNewRoundEvent(ctx)
-	} else {
-		x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("new leader is %s, waiting for proposal", l.String()))
-	}
 }
 
 /*
@@ -1866,7 +1814,7 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		}
 	}
 	// Is from valid leader
-	l, err := x.leaderSelector.GetLeaderForRound(proposal.Block.Round)
+	l, err := x.proposalLeader(proposal.Block.Round, proposal.Block.Qc)
 	if err != nil {
 		return fmt.Errorf("could not determine leader for round %d to verify proposal: %w", proposal.Block.Round, err)
 	}
@@ -1948,7 +1896,7 @@ func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockDa
 		return fmt.Errorf("vote not sent: storing it failed: %w", err)
 	}
 	x.pacemaker.SetVoted(voteMsg)
-	nextLeader, err := x.leaderAfter(x.pacemaker.GetCurrentRound())
+	nextLeader, err := x.voteCollector(voteMsg.VoteInfo)
 	if err != nil {
 		return fmt.Errorf("could not determine next leader to send vote: %w", err)
 	}
@@ -2224,21 +2172,76 @@ func (x *ConsensusManager) replayVoteBuffer(ctx context.Context) {
 	}
 }
 
-// processNewRoundEvent handled new view event, is called when either QC or TC is reached locally and
-// triggers a new round. If this node is the leader in the new view/round, then make a proposal otherwise
-// wait for a proposal from a leader in this round/view
 // errRoundOverflow is returned when the successor of a round does not exist in uint64.
 var errRoundOverflow = errors.New("round has no successor")
 
-// leaderAfter is the leader of the round after the given one. The successor is overflow-checked before the lookup, so a round at the top
-// of the space is refused instead of wrapping to round 0. The lookup itself is O(1), read-only and allocation-free (the weighted selector
-// is a period table), so it needs no further guard; the selector asked is always the current epoch's, which is built only from verified
-// context.
+// proposalLeader uses the proposal QC (or the installed epoch anchor). A
+// local proposal chooses its admissible HighQC before this lookup, also on TC.
+func (x *ConsensusManager) proposalLeader(round uint64, qc *drctypes.QuorumCert) (peer.ID, error) {
+	var parent *drctypes.RoundInfo
+	if qc != nil {
+		if qc.VoteInfo == nil {
+			return "", drctypes.ErrLeaderState
+		}
+		parent = qc.VoteInfo
+	}
+	return x.leaderOn(round, parent, false)
+}
+
+// voteCollector routes using X as the prospective certified parent, even
+// when its execution has made a newer consecutive pair than its own parent.
+func (x *ConsensusManager) voteCollector(v *drctypes.RoundInfo) (peer.ID, error) {
+	if v.RoundNumber == math.MaxUint64 {
+		return "", errRoundOverflow
+	}
+	return x.leaderOn(v.RoundNumber+1, v, false)
+}
+
+func (x *ConsensusManager) leaderOn(round uint64, parent *drctypes.RoundInfo, predict bool) (peer.ID, error) {
+	e, ok := x.leaderSelector.(*leader.EpochReputation)
+	if !ok {
+		return x.leaderSelector.GetLeaderForRound(round)
+	}
+	if parent == nil {
+		if x.epochAnchor == nil {
+			return "", ErrReputationProfile
+		}
+		return e.LeaderForParent(nil, round)
+	}
+	b, err := x.blockStore().Block(parent.RoundNumber)
+	if err != nil {
+		return "", err
+	}
+	if err = storage.CheckVoteOfBlock(parent, b); err != nil {
+		return "", err
+	}
+	// Governed genesis has a pinned QC but no ordinary history yet.
+	if b.ShardState.Leader == nil && (parent.RoundNumber != drctypes.GenesisRootRound || parent.Epoch != drctypes.GenesisRootEpoch) {
+		return "", drctypes.ErrLeaderState
+	}
+	if predict && (b.ShardState.Control == nil || b.ShardState.Control.Phase != "committed") {
+		return e.PredictCollector(b.ShardState.Leader, round)
+	}
+	return e.LeaderForParent(b.ShardState.Leader, round)
+}
+
+// A change of certified parent can change either ingress hint in place.
+func (x *ConsensusManager) hintParent() *drctypes.QuorumCert {
+	if _, ok := x.leaderSelector.(*leader.EpochReputation); ok {
+		return x.blockStore().GetHighQc()
+	}
+	return nil
+}
+
 func (x *ConsensusManager) leaderAfter(round uint64) (peer.ID, error) {
 	if round == math.MaxUint64 {
 		return "", errRoundOverflow
 	}
-	return x.leaderSelector.GetLeaderForRound(round + 1)
+	var parent *drctypes.RoundInfo
+	if qc := x.hintParent(); qc != nil {
+		parent = qc.VoteInfo
+	}
+	return x.leaderOn(round+1, parent, true)
 }
 
 // recoveryRunStart reports the first slot of a recovery run, for a selector that has them.
@@ -2247,19 +2250,17 @@ func (x *ConsensusManager) recoveryRunStart(round uint64) bool {
 	return ok && r.RecoveryRunStart(round)
 }
 
-// refreshProposers publishes, for the proposal ingress priority (#1113, EligibleProposer), the leaders of the pacemaker's round and of the
-// round after it, on every root: the loop calls it before each event. The publication is kept only while the round and the trust base
-// store are the same and both leaders are known: a leader the selector could not name yet (its committed history unavailable) is asked
-// again, a trust base stored meanwhile (the legacy selector reads the store by round) asks both again, and a recovery or an epoch switch
-// (resetVolatile) clears the publication, since either can change what the selector answers for the same round.
+// Ingress hints expire when the parent, round or trust base changes.
+// Recovery and epoch installation also clear them. Retry missing hints.
 func (x *ConsensusManager) refreshProposers() {
 	round, gen := x.pacemaker.GetCurrentRound(), x.trustBaseStore.VerifyGeneration() // the generation before the lookups that depend on it
-	if p := x.proposers.Load(); p != nil && p.round == round && p.storeGen == gen && p.ids[0] != "" && p.ids[1] != "" {
+	qc := x.hintParent()
+	if p := x.proposers.Load(); p != nil && p.parent == qc && p.round == round && p.storeGen == gen && p.ids[0] != "" && p.ids[1] != "" {
 		return
 	}
-	l, err := x.leaderSelector.GetLeaderForRound(round)
+	l, err := x.proposalLeader(round, qc)
 	next, nextErr := x.leaderAfter(round)
-	x.proposers.Store(&proposerSet{round: round, storeGen: gen, ids: [2]peer.ID{leaderIf(err == nil, l), leaderIf(nextErr == nil, next)}})
+	x.proposers.Store(&proposerSet{round: round, parent: qc, storeGen: gen, ids: [2]peer.ID{leaderIf(err == nil, l), leaderIf(nextErr == nil, next)}})
 }
 
 func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
@@ -2271,11 +2272,10 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	defer span.End()
 	round := x.pacemaker.GetCurrentRound()
 
-	l, err := x.leaderSelector.GetLeaderForRound(round)
+	highQc := x.blockStore().GetHighQc()
+	l, err := x.proposalLeader(round, highQc)
 	if err != nil {
-		if !errors.Is(err, drctypes.ErrHistoryUnavailable) {
-			x.log.WarnContext(ctx, "could not determine leader for new round, awaiting proposal", "round", round, logger.Error(err))
-		}
+		x.log.WarnContext(ctx, "cannot establish proposal parent or leader", logger.Error(err))
 		return
 	}
 	if l != x.id {
@@ -2298,8 +2298,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	x.leaderCnt.Add(ctx, 1)
 	// x.log.InfoContext(ctx, "new round start, node is leader")
 
-	// the proposal extends the block of the high QC (the epoch's anchor for its first block)
-	highQc := x.blockStore().GetHighQc()
+	// Extend the exact parent used for the leader check above.
 	var branch uint64
 	switch {
 	case highQc != nil:
@@ -2868,13 +2867,18 @@ func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any)
 		}
 		if x.processTC(ctx, tmo.LastTC) && parentKnown {
 			// the lagging leader of the round the certificate ended proposes now (#1210): a retransmission carries a stale certificate
-			x.proposeIfLeader(ctx)
+			x.processNewRoundEvent(ctx)
 		}
 	}
 	if qc, ok := triggerMsg.(*drctypes.QuorumCert); ok {
 		// the QC which failed to be processed, its block should be there now
 		if err := x.processQC(ctx, qc); err != nil {
 			return false, fmt.Errorf("QC after recovery: %w: %w", errTriggerQCNotAccepted, err)
+		}
+		// A collector may have received a quorum before executing X.
+		// Resume only its successor, never a later round reached by replay.
+		if qc.GetRound() != math.MaxUint64 && qc.GetRound()+1 == x.pacemaker.GetCurrentRound() {
+			x.processNewRoundEvent(ctx)
 		}
 	}
 	if vote, ok := triggerMsg.(*abdrc.VoteMsg); ok {
@@ -2919,13 +2923,6 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	if prop.Block.Round < x.pacemaker.GetCurrentRound() {
 		return admissionRefused(fmt.Errorf("stale proposal for round %d from %s after recovery", prop.Block.Round, prop.Block.Author))
 	}
-	l, err := x.leaderSelector.GetLeaderForRound(prop.Block.Round)
-	if err != nil {
-		return admissionRefused(fmt.Errorf("could not determine leader for round %d to verify the proposal after recovery: %w", prop.Block.Round, err))
-	}
-	if l.String() != prop.Block.Author {
-		return admissionRefused(fmt.Errorf("expected %s to be leader of the round %d but got proposal from %s, no vote after recovery", l, prop.Block.Round, prop.Block.Author))
-	}
 	// Authenticate the trigger QC against its executed parent before live time admission.
 	if prop.Block.Qc != nil {
 		if err := x.checkRecoveryNeeded(prop.Block.Qc); err != nil {
@@ -2936,6 +2933,13 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 			}
 			return admissionRefused(err)
 		}
+	}
+	l, err := x.proposalLeader(prop.Block.Round, prop.Block.Qc)
+	if err != nil {
+		return admissionRefused(fmt.Errorf("could not determine leader for round %d to verify the proposal after recovery: %w", prop.Block.Round, err))
+	}
+	if l.String() != prop.Block.Author {
+		return admissionRefused(fmt.Errorf("expected %s to be leader of the round %d but got proposal from %s, no vote after recovery", l, prop.Block.Round, prop.Block.Author))
 	}
 	// Recheck after recovery with the current store and current clock.
 	if err := x.safety.validateVoteTimestamp(prop.Block); err != nil {
@@ -2996,7 +3000,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	}
 	x.pacemaker.SetVoted(voteMsg)
 	// send vote to the next leader
-	nextLeader, err := x.leaderSelector.GetLeaderForRound(x.pacemaker.GetCurrentRound() + 1)
+	nextLeader, err := x.voteCollector(voteMsg.VoteInfo)
 	if err != nil {
 		return fmt.Errorf("could not determine next leader to send vote after recovery: %w", err)
 	}

@@ -686,7 +686,7 @@ func (r *utbRoot4) handle(msg any) {
 	if r.down {
 		return
 	}
-	r.cm.timeoutUnknownLeader(r.w.ctx)
+	r.cm.forwardOnRoundEntry(r.w.ctx)
 }
 
 // settle runs the root until it has nothing of its own left to do: its own messages, its pacemaker's events, and the minimum length of its round.
@@ -695,7 +695,7 @@ func (r *utbRoot4) settle() {
 		select {
 		case event := <-r.cm.pacemaker.StatusEvents():
 			r.cm.handlePacemakerEvent(r.w.ctx, event)
-			r.cm.timeoutUnknownLeader(r.w.ctx)
+			r.cm.forwardOnRoundEntry(r.w.ctx)
 			continue
 		default:
 		}

@@ -412,10 +412,18 @@ func checkRecoveryTarget(qc *rctypes.QuorumCert, block *ExecutedBlock) error {
 // author-only difference is not detected here (see the note on the Author in ValidateRecoveryState). Tuple equality
 // is not QC authentication either, signatures and quorum are verified where the QC enters the node.
 func CheckQcOfBlock(qc *rctypes.QuorumCert, b *ExecutedBlock) error {
-	if qc == nil || qc.VoteInfo == nil || b == nil || b.BlockData == nil {
+	if qc == nil {
 		return errors.New("QC or block missing")
 	}
-	vi := qc.VoteInfo
+	return CheckVoteOfBlock(qc.VoteInfo, b)
+}
+
+// CheckVoteOfBlock binds a vote to the executed block before routing it.
+// Its identity is exactly the one checked on receipt of a certificate.
+func CheckVoteOfBlock(vi *rctypes.RoundInfo, b *ExecutedBlock) error {
+	if vi == nil || b == nil || b.BlockData == nil {
+		return errors.New("QC or block missing")
+	}
 	switch {
 	case vi.RoundNumber != b.GetRound():
 		return fmt.Errorf("QC is of round %d", vi.RoundNumber)

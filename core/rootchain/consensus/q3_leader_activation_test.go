@@ -18,7 +18,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -161,7 +160,7 @@ func TestQ3ActivationRestartRebuildsTheScheduleFromAStar(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want[19], far.String())
 	_, err = r.manager.leaderSelector.GetLeaderForRound(start + 35)
-	require.ErrorIs(t, err, rctypes.ErrHistoryUnavailable, "past the bootstrap the committed head decides, and it has not reached that cutoff")
+	require.NoError(t, err, "an empty epoch still has its full schedule")
 	near, err := r.manager.leaderSelector.GetLeaderForRound(start)
 	require.NoError(t, err)
 	require.Equal(t, want[0], near.String(), "an earlier round is the zero-priority one")

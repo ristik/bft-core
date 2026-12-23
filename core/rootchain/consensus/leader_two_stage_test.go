@@ -22,12 +22,8 @@ import (
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
-// #886 gate 7, the shape that reaches the design's second covered stretch: exactly one certified block after the stop, the repeat, so no committed
-// record names the live set before the first live run. X times out with the others, which the rounds need, and until past the covered rounds its
-// votes count only for the last live pair's block. Outcomes, by id order and phase (TestTwoStageAllowanceOverEveryOrderAndPhase enumerates them): it certifies soon, or at the
-// end of the stretch (about 18 rounds), or the stretch ends with no three live leaders in a row and it waits for the next recovery run that is not
-// the dead member's (about 255 or 511 rounds). So stage two's limit is the same traversal as stage one's, not the design's D+1+4: see #886. Most of those
-// rounds pass at certificate speed, so at production timing the cost is in tau, not in timeouts. Takes 5 to 25 minutes: set BFT_GATE7_STRETCH=1.
+// A repeat is certified just before the stop. Measure how long a fresh
+// request takes, including any wait for a live recovery run.
 func TestRollingRestartOneCertifiedBlockAfterTheStop(t *testing.T) {
 	if os.Getenv("BFT_GATE7_STRETCH") == "" {
 		t.Skip("set BFT_GATE7_STRETCH=1: minutes of rounds at T = 2 s, and the outcome depends on the id order")
