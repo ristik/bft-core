@@ -28,8 +28,59 @@ type Pos struct {
 	ParkedUntil map[uint64]uint64
 	// Admitted counts the accepted admitDelegation transactions.
 	Admitted int
+	// Quality is the governed registry's waiting state per identity; nil: the registry has no quality policy.
+	Quality map[uint64]*Quality
 	// Order is the custody bonds and election admissions in the order they were mined ("bond", "admit") (#1323).
 	Order []string
+}
+
+// Quality is Quality.Waiting of one identity.
+type Quality struct {
+	Removals                       uint64
+	EligibleProgress, EligibleTime uint64
+	Cancelled, Applied             bool
+	// Unlisted: the registry never lists the identity as an applicant, whatever was accepted.
+	Unlisted bool
+}
+
+// refreshQuality is refreshOffer's result for id: a complete application needs a live consent and no cancellation.
+func (c *Chain) refreshQuality(id uint64) {
+	if q := c.Pos.Quality[id]; q != nil {
+		q.Applied = !q.Cancelled && !q.Unlisted && c.consentLive(id)
+	}
+}
+
+// quality serves qualityPolicy() (the profile only) and qualityOffer(id) of a governed registry.
+func (c *Chain) quality(data []byte) ([]byte, bool) {
+	if c.Pos == nil || c.Pos.Quality == nil {
+		return nil, false
+	}
+	policy, offer := vrword.Keccak([]byte("qualityPolicy()")), vrword.Keccak([]byte("qualityOffer(uint64)"))
+	switch {
+	case bytes.Equal(data, policy[:4]):
+		return append(append(make([]byte, 3*32), vrword.Encode(vrword.U64(1))...), make([]byte, 33*32)...), true
+	case len(data) == 36 && bytes.Equal(data[:4], offer[:4]):
+		id := new(big.Int).SetBytes(data[4:]).Uint64()
+		q, p := c.Pos.Quality[id], c.Pos.Positions[id]
+		if q == nil {
+			q = &Quality{Applied: c.consentLive(id)}
+		}
+		words := make([]vrword.Word, 17)
+		words[0], words[1] = vrword.U64(1), vrword.U64(id)
+		if p != nil {
+			words[2] = vrword.U64(p.Generation)
+			new(big.Int).Mul(big.NewInt(int64(p.OpenLots)), big.NewInt(1e18)).FillBytes(words[3][:])
+			if p.RetirementRequested {
+				words[10] = vrword.U64(1)
+			}
+		}
+		if q.Applied {
+			words[7], words[8], words[9] = vrword.U64(1), vrword.U64(1), vrword.U64(1)
+		}
+		words[13], words[14], words[15] = vrword.U64(q.Removals), vrword.U64(q.EligibleProgress), vrword.U64(q.EligibleTime)
+		return vrword.Encode(words...), true
+	}
+	return nil, false
 }
 
 // Position is custody's position of one identity; the owner is the VR identity's unless Owner is set.
@@ -174,7 +225,14 @@ func (c *Chain) election(from ethcommon.Address, data []byte, write bool) ([]byt
 		if !verifyPoP(r.Binding.EvmKey, d, in[2].([]byte)) {
 			return nil, &rpcError{Code: 3, Message: "execution reverted: BadEvmPossession"}
 		}
+		if q := c.Pos.Quality[r.Id]; q != nil && q.Cancelled && (c.Progress < q.EligibleProgress || c.UcTime < q.EligibleTime) {
+			return nil, &rpcError{Code: 3, Message: "execution reverted"} // refreshOffer's require has no reason
+		}
 		if write {
+			if q := c.Pos.Quality[r.Id]; q != nil {
+				q.Cancelled = false
+				c.refreshQuality(r.Id)
+			}
 			c.Pos.Delegations[key] = &Delegated{Binding: r.Binding, NextNonce: next + 1}
 			c.Pos.Admitted++
 			c.Pos.Order = append(c.Pos.Order, "admit")

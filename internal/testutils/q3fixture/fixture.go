@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
@@ -61,8 +62,11 @@ type Options struct {
 	// Checkpoint is Derived with the amended revision-4 tuple (q3format.Q3ConfigCheckpointConsent): the successor entry commits to the checkpoint
 	// descriptor of the handoff's state.
 	Checkpoint bool
-	// Governed selects a weighted genesis and the governed standing-consent profile.
+	// Governed selects a weighted genesis and the governed standing-consent profile. A handoff After a governed one is governed too: its
+	// incumbents are the acknowledged committee of that one, with the bindings it was elected with.
 	Governed bool
+	// Departed is the reason a Governed result gives for the seat it drops (zero: poor service).
+	Departed continuity.Departure
 	// Commitment, on a Checkpoint chain, is the state commitment the old committee endorses in place of the descriptor's hash: a correctly endorsed
 	// entry that a history accepts unopened and that does not open to the state at H.
 	Commitment []byte
@@ -403,9 +407,9 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	require.GreaterOrEqual(t, len(o.Weights), 4)
 	f := &Fixture{FrozenParent: bytes.Clone(o.Frozen), CommitSealRound: o.CommitSealRound, seed: o.DeterministicSeed}
-	f.Governed = o.Governed
+	f.Governed = o.Governed || (o.After != nil && o.After.Governed)
 	if f.Governed {
-		require.Nil(t, o.After, "the governed fixture builds the first handoff")
+		require.True(t, o.After == nil || (o.After.Governed && o.Installed != nil && !o.Recovery), "a governed fixture follows an installed governed one")
 		require.Nil(t, o.Chain, "the governed fixture builds its signed genesis")
 	}
 	f.Checkpoint = f.Governed || o.Checkpoint || (o.After != nil && o.After.Checkpoint) || (o.Chain != nil && o.Chain.Checkpoint)
@@ -539,7 +543,7 @@ func New(t *testing.T, o Options) *Fixture {
 		PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: t2, Validators: validators, Epoch: 0, EpochStart: 1,
 		PartitionParams: map[string]string{storage.ParamContinuityMaxDist: "2/1"}}
 	maps.Copy(shardConf.PartitionParams, o.Params)
-	if f.Governed {
+	if f.Governed && o.After == nil {
 		require.True(t, o.Assignment, "governed fixture requires the committed assignment")
 		shardConf.PartitionParams[assignment.QualityProfileParam] = "1"
 		shardConf.PartitionParams[assignment.QualityGenesisBondUnitParam] = "1"
@@ -841,6 +845,15 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 				continue
 			}
 		}
+		if o.After != nil && f.Governed {
+			if j := slices.IndexFunc(o.After.Identities, func(id assignment.Identity) bool { return id.RootNodeID == m.NodeID }); j >= 0 {
+				id := o.After.Identities[j]
+				keys[i] = evmKey{o.After.EVMSigners[id.EVMNodeID], &types.NodeInfo{NodeID: id.EVMNodeID, SigKey: bytes.Clone(id.EVMKey), Stake: weight}}
+				validators[i] = keys[i].info
+				f.EVMSigners[id.EVMNodeID] = keys[i].signer
+				continue
+			}
+		}
 		if o.PeerEVM {
 			node := f.newNode(t)
 			info := node.NodeInfo(t)
@@ -878,7 +891,16 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	require.NoError(t, err2)
 	// K is a fabricated incumbent committee bound to the installed validators; tests that run lifecycle checks record it as the
 	// shard's genesis baseline (Incumbent, BaseAssignment).
-	if o.After != nil { // K is the last acknowledged committee: the pending primary does not change it
+	if f.Governed && o.After != nil {
+		f.Incumbent = slices.Clone(o.After.Identities)
+		f.governedIdentities(t, o.After.Body.Epoch)
+		ctx.Identities, err2 = assignment.IdentitiesDigest(f.Identities)
+		require.NoError(t, err2)
+		incDigest, err2 := assignment.IdentitiesDigest(f.Incumbent)
+		require.NoError(t, err2)
+		f.BaseAssignment, err2 = assignment.AssignmentHash(f.ShardConf, incDigest)
+		require.NoError(t, err2)
+	} else if o.After != nil { // K is the last acknowledged committee: the pending primary does not change it
 		f.Incumbent, f.BaseAssignment = o.After.Incumbent, o.After.BaseAssignment
 	} else {
 		var incRoot []epochtrust.RootMember
@@ -894,7 +916,8 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 		}
 		f.Incumbent = identityfix.Identities(incRoot, f.ShardConf, incBindings)
 		if f.Governed {
-			f.governedIdentities(t)
+			f.governedIdentities(t, 0)
+			f.governedGenesis(t)
 			succ, err = epochtrust.NewSuccessor(f.ShardConf, validators)
 			require.NoError(t, err)
 			f.Successor = succ
@@ -909,6 +932,9 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	f.Authorization = identityfix.Authorization(Network, oldID, f.BaseAssignment, f.Incumbent)
 	var pops []assignment.PoP
 	for _, k := range keys {
+		if f.Governed {
+			break // governed candidates reference standing offers
+		}
 		pop, err := assignment.SignPoP(k.signer, ctx, succ, k.info.NodeID)
 		require.NoError(t, err)
 		pops = append(pops, pop)
@@ -931,7 +957,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 			refs[i] = assignment.StandingReference{Version: 1, Digest: sha256.Sum256(m.StakingID)}
 		}
 		if f.Governed {
-			f.governedResult(t, &c)
+			f.governedResult(t, &c, o.Departed)
 		}
 		f.Candidate, err = (assignment.StandingCandidate{Candidate: c, SourceRef: f.Authorization.ResultID, References: refs}).Encode()
 		require.NoError(t, err)

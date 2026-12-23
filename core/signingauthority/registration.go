@@ -153,7 +153,7 @@ func (a *Authority) SignRegistration(req RegistrationRequest) ([]byte, error) {
 	if a.registration == nil {
 		return nil, fmt.Errorf("%w: this authority was started without a registration policy", ErrRegistrationUnauthorized)
 	}
-	hs, pub, err := a.ethSigner()
+	hs, pub, err := a.ethSigner(false)
 	if err != nil {
 		return nil, err
 	}

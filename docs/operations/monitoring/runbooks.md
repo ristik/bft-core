@@ -275,7 +275,7 @@ Severity: warning.
 
 **Confirm.** `unicity_authority_retired == 1` after a committed exit or removal (`unicity_vr_identity_state` in 6 to 8).
 
-**Fix.** After an acknowledged exit, follow the validator retirement procedure. If an unacknowledged primary excluded the validator and a verified recovery K restores its original key, advance the authority with both activation proofs in order. For unexpected removal, use `ubft validator status` to identify the governance change.
+**Fix.** After an acknowledged exit, follow the validator retirement procedure. If an unacknowledged primary excluded the validator and a verified recovery K restores its original key, advance the authority with both activation proofs in order. For a removal for poor service, keep the authority process running: its key is needed for the return. `ubft validator status` says from when `ubft validator apply` can bring the validator back. For any other unexpected removal, use `ubft validator status` to identify the governance change.
 
 **Escalate when.** Escalate if it was not an exit you requested.
 

@@ -49,6 +49,7 @@ ENGINE = 'http://127.0.0.1:18553'
 RPC = 'http://127.0.0.1:18485'
 CHECKPOINT_DUTY = 'http://127.0.0.1:29453'
 CHECKPOINT_HEAD_LAG = 2
+BOND_UNIT = 100  # UCT (vr_genesis.POS_BOND_UNIT)
 UTB = ['--utb-genesis', RELEASE/'utb-genesis.cbor']
 MAX_RELEASE_FILE = 32 << 20
 FILES = frozenset({
@@ -311,7 +312,7 @@ def init(a, pins):
                 'rootEpoch':a.root_epoch, 'shardEpoch':a.shard_epoch,
             }).encode())
         info = read(CONFIG)
-        print(f"Payee {info['payee']}. Fund 100 UCT plus gas. One faucet claim pays 200 UCT.")
+        print(f"Payee {info['payee']}. Fund the bond ({BOND_UNIT} UCT unless join --bond says more) plus gas. One faucet claim pays 200 UCT.")
 
 
 def init_identity(a):
@@ -822,6 +823,10 @@ class RetiredCheckpointAuthority(Exception):
     """An excluded checkpoint validator must reopen its root as a fenced reader."""
 
 
+class ReturnedCheckpointAuthority(Exception):
+    """An excluded checkpoint validator was elected again with its key: the node restarts as a voter."""
+
+
 def ureth_command(n, k):
     """The execution client of slot k: its own data directory, key, listeners and JWT, then the release's chain-bound vector
     (ureth-flags.txt: the certified --unicity.* flags, the builder's gas limit and the persistence threshold the genesis ureths run with,
@@ -919,6 +924,9 @@ def run(a, pins):
         # A claim may have the transaction lock or an RPC in flight; its logs
         # and transaction recovery journal survive the short service outage.
         print('validator: checkpoint authority retired; restarting the node as a fenced reader', flush=True)
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+    except ReturnedCheckpointAuthority:
+        print('validator: elected again with the same key; restarting the node as a voter', flush=True)
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
@@ -1281,12 +1289,22 @@ def node(a, pins):
                             return
                         hinted_install = None
                     scope = checkpoint_scope(n)
+                    if scope and scope.get('member'):
+                        # The authority decides from the same installed proofs whether this is its own key's return.
+                        try:
+                            synced = sync_checkpoint_authority(n)
+                        except RuntimeError as error:
+                            print(f'validator: elected, but the authority did not follow: {error}', flush=True)
+                            return
+                        if synced and not synced['retired']:
+                            raise ReturnedCheckpointAuthority()
+                        return
                     if not scope or scope.get('member') is not False or scope['rootEpoch'] <= view['activeEpoch']:
                         return
                 except (OSError, ValueError, subprocess.SubprocessError):
                     return
-                # The retired authority is permanently fenced. Install the
-                # follower shard's verified newer epoch in the same root store,
+                # The retired authority is fenced until it is elected again. Install
+                # the follower shard's verified newer epoch in the same root store,
                 # keeping execution, the shard follower and operator RPC up for
                 # the maturity wait and claim.
                 hinted_install = scope['rootEpoch']
@@ -1520,9 +1538,11 @@ def show_status(_a, _pins):
             try:
                 chain = ubft('validator', 'status', '--rpc', RPC, '--sample', 0, '--no-keys', '--json', *quality_args,
                              output=True, check=False, timeout=20)
-                report['quality'] = json.loads(chain.stdout).get('quality') if chain.stdout else None
+                chain = json.loads(chain.stdout) if chain.stdout else {}
+                report['quality'], report['nextStep'] = chain.get('quality'), chain.get('nextStep')
             except (OSError, ValueError, subprocess.SubprocessError):
                 report['quality'] = None
+        container_step(report)
         append_governed_observations(report, generation)
         print(json.dumps(report, indent=2))
         return 0
@@ -1550,9 +1570,15 @@ def show_status(_a, _pins):
                            '--root-rpc', ROOT, '--signer', report['rootNodeId'], output=True, check=False)
         if observed.returncode == 0:
             report['lastSignedUC'] = json.loads(observed.stdout)
+    container_step(report)
     append_governed_observations(report, generation)
     print(json.dumps(report, indent=2))
     return result.returncode
+
+
+def container_step(report):
+    if report.get('nextStep'):
+        report['nextStep'] = report['nextStep'].replace('ubft validator apply', 'ubft-validator join --yes')
 
 
 def journal(path, phase, **data):
@@ -1593,7 +1619,7 @@ def participate(halted, *, execution=RPC, root=ROOT, member=None, retirement=Non
             said['retired_epoch'] = epoch
             if remaining_member is False:
                 once('retired', f'authority handoff: the verified activation of root epoch {epoch} retired this '
-                     'authority: the identity left the committee and signs nothing more')
+                     'authority: the identity left the committee and signs nothing more; `status` says when it can return')
                 if retirement is not None:
                     retirement.set()
                 return
@@ -1700,20 +1726,29 @@ def join(a, pins):
         if not cfg.get('evmAuthority'):
             raise ValueError('start the authority and node containers before joining')
         active = active_file()
+        given = getattr(a, 'bond', None)
         if active.exists():
+            if given:
+                raise ValueError('--bond is for a new identity: this one keeps the stake it has')
+            found = local_status().stdout
+            if found and json.loads(found).get('nextStep'):
+                come_back(a, certified)
+            if (HOME/RETURNING).exists():
+                wait_return(certified)
             show_status(a, pins)
             return 0
         progress = HOME/'join.json'
         if not progress.exists():
             journal(progress, 'waiting-funding')
         phase = read(progress)['phase']
-
-        def ready_checkpoint():
-            if not sync_checkpoint_authority(read(HOME/'network.json')) or not live_checkpoint_duty():
-                return False
-            binding = HOME/'checkpoint-root-signing-id'
-            root = root_status()
-            return root and binding.is_file() and root.get('signingStoreId') == binding.read_text().strip()
+        # the chosen bond is kept, so that a repeated join without --bond goes on with it; from 'applying' on it may be on-chain
+        recorded = read(progress).get('bond')
+        if given and phase != 'waiting-funding' and given != (recorded or BOND_UNIT):
+            raise ValueError(f'this join already bonds {recorded or BOND_UNIT} UCT: --bond can no longer change it')
+        bond = given or recorded
+        chosen = {'bond': bond} if bond else {}
+        if chosen and phase in ('waiting-funding', 'applying'):
+            journal(progress, phase, **chosen)
 
         if certified and phase in ('waiting-funding', 'applying'):
             wait_for('the admitted checkpoint validator', ready_checkpoint, limit=360)
@@ -1722,9 +1757,9 @@ def join(a, pins):
                 if certified and not ready_checkpoint():
                     return False
                 value = rpc(RPC, 'eth_getBalance', [cfg['payee'], 'latest'])
-                return int(value, 16) >= 101 * 10**18 or read(CONFIG).get('id')
+                return int(value, 16) >= ((bond or BOND_UNIT) + 1) * 10**18 or read(CONFIG).get('id')
             wait_for('funding', funded)
-            journal(progress, 'applying')
+            journal(progress, 'applying', **chosen)
         if read(progress)['phase'] == 'applying':
             if certified:
                 wait_for('live checkpoint eligibility after funding', ready_checkpoint, limit=360)
@@ -1732,10 +1767,8 @@ def join(a, pins):
             # delegation possession, and admits the delegation before the first bond (the bond puts the identity in the election's live
             # index). Before, a bonded identity without its delegation was passed over by an election reserved between two runs, and that
             # election's handoff moved the shard epoch this authority was started for. A resumed run pins the same policy again (a no-op).
-            template = auth_dir()/'pos-policy-template.json'
-            write(template, json.dumps(pos_policy_template()).encode())
-            command('handoff-ubft', 'validator', 'apply', '--pin-pos-policy', template, timeout=900)
-            journal(progress, 'electing', id=read(CONFIG)['id'])
+            command(*apply_command(), *(['--bond', bond * 10**18] if bond else []), timeout=900)
+            journal(progress, 'electing', id=read(CONFIG)['id'], **chosen)
         ident = read(CONFIG)['id']
         info = read(auth_dir()/'node-info.json')
         conf = auth_dir()/'activated-shard.json'
@@ -1765,15 +1798,62 @@ def join(a, pins):
             return None
 
         target = wait_for('activated root epoch naming this authority', elected)
-        journal(progress, 'activation', id=ident, rootEpoch=target)
+        journal(progress, 'activation', id=ident, rootEpoch=target, **chosen)
         if not certified:
             if not authority_status()['enrollmentComplete']:
                 authority('complete-enrollment', '--shard-conf', conf)
             advance(target)
-        journal(progress, 'activated', id=ident, rootEpoch=target)
+        journal(progress, 'activated', id=ident, rootEpoch=target, **chosen)
         wait_for('committee membership', lambda: json.loads(local_status().stdout).get('member'))
         show_status(a, pins)
         return 0
+
+
+def ready_checkpoint():
+    """Whether this checkpoint volume can vote: its authority has the current scope, the shard node admits duty and the root node runs on the
+    signing store bound to this volume."""
+    if not sync_checkpoint_authority(read(HOME/'network.json')) or not live_checkpoint_duty():
+        return False
+    binding = HOME/'checkpoint-root-signing-id'
+    root = root_status()
+    return root and binding.is_file() and root.get('signingStoreId') == binding.read_text().strip()
+
+
+def apply_command():
+    template = auth_dir()/'pos-policy-template.json'
+    write(template, json.dumps(pos_policy_template()).encode())
+    return ['handoff-ubft', 'validator', 'apply', '--pin-pos-policy', template]
+
+
+RETURNING = 'returning'     # a return was started, and the validator does not sign yet: a stopped join goes on waiting
+
+
+def come_back(a, certified):
+    """Apply again with the same identity and keys after a removal or a pause (#1741)."""
+    options = [*(['--resume-paused'] if getattr(a, 'resume_paused', False) else []), *(['--follower-until-elected'] if certified else [])]
+    with lock('.tx.lock', wait=True, waiting="validator: waiting for the node's election transaction to finish before applying"):
+        # before anything is sent, and kept when apply fails: its transactions can be mined all the same, and then no next step is left to
+        # tell the next join of the return
+        write(HOME/RETURNING, b'')
+        if command(*apply_command(), *options, check=False, timeout=900).returncode:
+            raise RuntimeError('the validator did not apply again; the reason is above')
+
+
+def wait_return(certified):
+    """Wait until the validator signs again. The node does the rest itself: it advances the authority through the activation that names it
+    again, and a checkpoint volume restarts as a voter."""
+    print('validator: waiting for the election. You can stop this command: the node goes on by itself.', flush=True)
+
+    def signs():
+        status = authority_status()
+        if status['retired'] or not status['sessionIssued'] or not json.loads(local_status().stdout)['member']:
+            return False
+        root = root_status()
+        if not root or root.get('follower') or root['activeEpoch'] != status['rootEpoch']:
+            return False
+        return ready_checkpoint() if certified else True
+    wait_for('election with the same authority', signs)
+    (HOME/RETURNING).unlink(missing_ok=True)
 
 
 def pos_policy_template():
@@ -1855,6 +1935,17 @@ def checked_recovery_view(scope, info, conf, *, check_registry=False):
     return view
 
 
+def refuse_waiting_period():
+    """A validator removed for poor service is elected at the earliest after its waiting period. A fresh authority is started for the next
+    shard epoch only, which the elections until then would use up, so none is prepared before (#1741)."""
+    report = json.loads(local_status().stdout or '{}')
+    offer = (report.get('quality') or {}).get('identityOffer') or {}
+    if offer.get('removals') and (report['progress'] < int(offer['eligibleProgress']) or report['ucTime'] < int(offer['eligibleTime'])):
+        raise ValueError(f'the identity was removed for poor service and can apply again from root progress {offer["eligibleProgress"]} and '
+                         f'certified time {offer["eligibleTime"]} (now {report["progress"]} and {report["ucTime"]}). Nothing was prepared or '
+                         'sent: run recover again after that')
+
+
 def prepare_recovery(a, pins, cfg):
     """Check the fail-stop evidence of the current slot's authority, then prepare a fresh slot: a new shard node key in an empty
     shard home (its UTB entry store loaded from the verified seed), and the scope its fresh authority starts at."""
@@ -1867,6 +1958,7 @@ def prepare_recovery(a, pins, cfg):
     if not authority_lost(old):
         raise ValueError(f'the authority in {old} still answers and holds its key: this is not an authority loss '
                          '(change keys with `ubft validator rotate`)')
+    refuse_waiting_period()
     recovery_election.wait_clear(lambda: recovery_blocking_result(cfg['id']), wait_for, recovery_status)
     n = next_slot()
     evm = evm_dir(n)
@@ -1997,6 +2089,7 @@ def leave(a, _pins):
     if not a.yes:
         raise ValueError('confirm retirement with exit --yes, or claim after maturity with exit --claim --yes')
     action = 'claim' if a.claim else 'exit'
+    (HOME/RETURNING).unlink(missing_ok=True)
     logs = HOME/'exit-logs'
     logs.mkdir(mode=0o700, exist_ok=True)
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
@@ -2068,6 +2161,8 @@ def main():
     p.add_argument('--root-epoch', type=int, help='override the initial root epoch hint')
     p.add_argument('--shard-epoch', type=int, help='override the successor shard epoch hint')
     p.add_argument('--yes', action='store_true')
+    p.add_argument('--bond', type=int, metavar='UCT', help=f'with join: the stake of a new identity, a multiple of {BOND_UNIT} UCT (default {BOND_UNIT})')
+    p.add_argument('--resume-paused', action='store_true', help='with join: apply again although this identity was paused on purpose')
     p.add_argument('--claim', action='store_true')
     p.add_argument('--check-stop', action='store_true', help='with exit: only check that the containers can be stopped')
     p.add_argument('--member-id', type=int)
@@ -2081,6 +2176,10 @@ def main():
         p.error('--seed-url selects checkpoint startup during init or follow')
     if a.new_checkpoint and (a.full_replay or a.action not in ('init', 'follow')):
         p.error('--new-checkpoint selects a snapshot during init or follow')
+    if (a.bond is not None or a.resume_paused) and a.action != 'join':
+        p.error('--bond and --resume-paused go with join')
+    if a.bond is not None and (a.bond <= 0 or a.bond % BOND_UNIT):
+        p.error(f'--bond is a positive multiple of {BOND_UNIT} UCT: stake counts in whole bond units')
     if a.max_pin_age is not None and a.max_pin_age <= 0:
         p.error('--max-pin-age requires a positive number of days')
     if a.max_snapshot_age is not None and a.max_snapshot_age <= 0:
