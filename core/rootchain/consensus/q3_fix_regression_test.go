@@ -243,10 +243,10 @@ func TestQ3InstallPreservesSelectedRequestHistory(t *testing.T) {
 			var parent *storage.ExecutedBlock
 			parent, err = r.manager.blockStore().Block(anchor.Slot)
 			require.NoError(t, err)
-			first := &rctypes.BlockData{Version: 3, Epoch: 2, Round: 7, Anchor: anchor, Payload: &rctypes.Payload{Version: 3}}
+			first := &rctypes.BlockData{Version: 3, Epoch: 2, Round: 7, Author: r.author(t, 7), Anchor: anchor, Payload: &rctypes.Payload{Version: 3}}
 			b7, err := parent.Extend(first, r.manager.irReqVerifier, r.orchestration, crypto.SHA256, r.manager.log, r.manager.blockStore().LeaderInputs())
 			require.NoError(t, err)
-			second := &rctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Payload: &rctypes.Payload{Version: 3},
+			second := &rctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Author: r.author(t, 8), Payload: &rctypes.Payload{Version: 3},
 				Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, ParentRoundNumber: anchor.Slot, Epoch: 2, CurrentRootHash: b7.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, Epoch: 2}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}}}
 			b8, err := b7.Extend(second, r.manager.irReqVerifier, r.orchestration, crypto.SHA256, r.manager.log, r.manager.blockStore().LeaderInputs())
 			require.NoError(t, err)
@@ -264,11 +264,11 @@ func TestQ3InstallPreservesSelectedRequestHistory(t *testing.T) {
 			}
 			// Block 9 carries qc8, which commits block 7. Block 7 recertified the shard in root epoch 2, so the requests of block 9 build on
 			// that seal: in block 8 the shard is pending, and one built on the closed epoch's seal changes nothing.
-			_, err = b7.Extend(&rctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{heavy}}, Qc: second.Qc},
+			_, err = b7.Extend(&rctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Author: r.author(t, 8), Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{heavy}}, Qc: second.Qc},
 				r.manager.irReqVerifier, r.orchestration, crypto.SHA256, r.manager.log, r.manager.blockStore().LeaderInputs())
 			require.ErrorIs(t, err, storage.ErrPendingChange)
 			shardKey := types.PartitionShardID{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}.Key()}
-			ignored, err := b8.Extend(&rctypes.BlockData{Version: 3, Epoch: 2, Round: 9, Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{heavy}}, Qc: qc8},
+			ignored, err := b8.Extend(&rctypes.BlockData{Version: 3, Epoch: 2, Round: 9, Author: r.author(t, 9), Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{heavy}}, Qc: qc8},
 				r.manager.irReqVerifier, r.orchestration, crypto.SHA256, r.manager.log, r.manager.blockStore().LeaderInputs())
 			require.NoError(t, err)
 			require.Equal(t, b8.ShardState.States[shardKey].IR, ignored.ShardState.States[shardKey].IR, "the request is built on the closed epoch's seal")
@@ -279,7 +279,7 @@ func TestQ3InstallPreservesSelectedRequestHistory(t *testing.T) {
 			require.EqualValues(t, 2, recert.UC.GetRootEpoch())
 			lights, heavy = proofOn(false, recert.Technical, recert.UC.UnicitySeal.Timestamp), proofOn(true, recert.Technical, recert.UC.UnicitySeal.Timestamp)
 			block := func(req *rctypes.IRChangeReq) *rctypes.BlockData {
-				return &rctypes.BlockData{Version: 3, Epoch: 2, Round: 9, Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{req}}, Qc: qc8}
+				return &rctypes.BlockData{Version: 3, Epoch: 2, Round: 9, Author: r.author(t, 9), Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{req}}, Qc: qc8}
 			}
 			_, err = b8.Extend(block(lights), r.manager.irReqVerifier, r.orchestration, crypto.SHA256, r.manager.log, r.manager.blockStore().LeaderInputs())
 			require.ErrorIs(t, err, quorumweight.ErrQuorumNotReached)

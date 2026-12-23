@@ -480,10 +480,10 @@ func frozenRetentionFixture(t *testing.T) (*ConsensusManager, *drctypes.IRChange
 	// two successor blocks and the QC of the second, as in TestQ3InstallPreservesSelectedRequestHistory: a high QC with a block, which the freeze check reads
 	parent, err := cm.blockStore().Block(anchor.Slot)
 	require.NoError(t, err)
-	first := &drctypes.BlockData{Version: 3, Epoch: 2, Round: 7, Anchor: anchor, Payload: &drctypes.Payload{Version: 3}}
+	first := &drctypes.BlockData{Version: 3, Epoch: 2, Round: 7, Author: r.author(t, 7), Anchor: anchor, Payload: &drctypes.Payload{Version: 3}}
 	b7, err := parent.Extend(first, cm.irReqVerifier, r.orchestration, crypto.SHA256, cm.log, cm.blockStore().LeaderInputs())
 	require.NoError(t, err)
-	second := &drctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Payload: &drctypes.Payload{Version: 3},
+	second := &drctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Author: r.author(t, 8), Payload: &drctypes.Payload{Version: 3},
 		Qc: &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 7, ParentRoundNumber: anchor.Slot, Epoch: 2, CurrentRootHash: b7.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, Epoch: 2}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}}}
 	b8, err := b7.Extend(second, cm.irReqVerifier, r.orchestration, crypto.SHA256, cm.log, cm.blockStore().LeaderInputs())
 	require.NoError(t, err)

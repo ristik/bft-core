@@ -52,7 +52,7 @@ func leaderQC(round, epoch uint64, signers ...string) *rctypes.QuorumCert {
 }
 
 func leaderBlock(s *BlockStore, round uint64, qc *rctypes.QuorumCert, records [][]byte) *rctypes.BlockData {
-	return &rctypes.BlockData{Version: 3, Round: round, Epoch: s.tree().Root().BlockData.Epoch, Payload: &rctypes.Payload{Version: 3, HandoffRecords: records}, Qc: qc}
+	return &rctypes.BlockData{Version: 3, Author: "d", Round: round, Epoch: s.tree().Root().BlockData.Epoch, Payload: &rctypes.Payload{Version: 3, HandoffRecords: records}, Qc: qc}
 }
 
 func TestLeaderRingAppendsTheCarriedQCsSigners(t *testing.T) {
@@ -63,28 +63,28 @@ func TestLeaderRingAppendsTheCarriedQCsSigners(t *testing.T) {
 	b := mustBlock(t, s, 2)
 	last := b.ShardState.Leader.Records[len(b.ShardState.Leader.Records)-1]
 	require.EqualValues(t, 2, last.Round)
+	require.EqualValues(t, 4, last.Collector, "author d did not vote")
 	require.Equal(t, []byte{0b0111}, last.Voters)
 	require.Equal(t, 1, len(s.tree().Root().ShardState.Leader.Records), "the parent's ring is not touched")
 }
 
-// The state root binds exactly the signer set of Signatures: two blocks that differ in another signer subset differ in the root, and
-// neither SealSignatures, nor the author changes it.
-func TestLeaderRingRootBindsOnlyTheSigners(t *testing.T) {
-	root := func(qc *rctypes.QuorumCert, author string) []byte {
+func TestLeaderRingRootBindsSignersAndConsecutiveCollector(t *testing.T) {
+	root := func(round uint64, qc *rctypes.QuorumCert, author string) []byte {
 		s := leaderStore(t)
-		block := leaderBlock(s, 2, qc, nil)
+		block := leaderBlock(s, round, qc, nil)
 		block.Author = author
 		_, err := s.Add(block, nil)
 		require.NoError(t, err)
-		return mustBlock(t, s, 2).RootHash
+		return mustBlock(t, s, round).RootHash
 	}
 	epoch := leaderStore(t).tree().Root().BlockData.Epoch
-	base := root(leaderQC(1, epoch, "a", "b", "c"), "a")
-	require.NotEqual(t, base, root(leaderQC(1, epoch, "a", "b", "d"), "a"), "another valid signer subset")
+	base := root(2, leaderQC(1, epoch, "a", "b", "c"), "a")
+	require.NotEqual(t, base, root(2, leaderQC(1, epoch, "a", "b", "d"), "a"), "another valid signer subset")
 	seal := leaderQC(1, epoch, "a", "b", "c")
 	seal.SealSignatures = map[string]hex.Bytes{"d": {2}}
-	require.Equal(t, base, root(seal, "a"), "SealSignatures are not an input")
-	require.Equal(t, base, root(leaderQC(1, epoch, "a", "b", "c"), "d"), "the author is not an input")
+	require.Equal(t, base, root(2, seal, "a"), "SealSignatures are not an input")
+	require.NotEqual(t, base, root(2, leaderQC(1, epoch, "a", "b", "c"), "d"))
+	require.Equal(t, root(3, seal, "a"), root(3, seal, "d"), "after a gap the author does not identify a collector")
 }
 
 func TestLeaderRingRefusals(t *testing.T) {
@@ -138,6 +138,7 @@ func TestLeaderRingIsFrozenInTheSuffix(t *testing.T) {
 	closing := add(4, [][]byte{record("commit", 4, profileActivationRound, frozen, body, tr)})
 	require.Equal(t, "committed", closing.ShardState.Control.Phase)
 	require.EqualValues(t, 4, closing.ShardState.Leader.Records[len(closing.ShardState.Leader.Records)-1].Round, "the closing carrier appended normally")
+	require.EqualValues(t, 4, closing.ShardState.Leader.Records[3].Collector)
 	want, err := closing.ShardState.Leader.Digest()
 	require.NoError(t, err)
 
@@ -205,12 +206,13 @@ func TestLeaderRingIsBoundByTheRestoredRoot(t *testing.T) {
 	require.Equal(t, b.ShardState.Leader, states.Leader)
 
 	for name, mutate := range map[string]func(*abdrc.CommittedBlock){
+		"collector":    func(h *abdrc.CommittedBlock) { h.Leader.Records[1].Collector = 1 },
 		"missing leaf": func(h *abdrc.CommittedBlock) { h.Leader = nil },
 		"voters": func(h *abdrc.CommittedBlock) {
 			h.Leader.Records[len(h.Leader.Records)-1].Voters = []byte{0b1011}
 		},
 		"genesis": func(h *abdrc.CommittedBlock) { h.Leader.Genesis[0] ^= 1 },
-		"floor":   func(h *abdrc.CommittedBlock) { h.Leader.Records[0].Round-- },
+		"floor":   func(h *abdrc.CommittedBlock) { h.Leader.Records[0].Round--; h.Leader.Records[1].Collector = 0 },
 	} {
 		h := leaderCheckpoint(t, b)
 		h.Leader = h.Leader.Clone()
