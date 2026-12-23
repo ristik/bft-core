@@ -20,7 +20,7 @@ import (
 
 const (
 	BlockRate = 900
-	// LocalTimeout is the local pacemaker deadline in milliseconds for every root profile.
+	// LocalTimeout is the initial pacemaker deadline in milliseconds for every root profile.
 	LocalTimeout  = 3000
 	HashAlgorithm = crypto.SHA256
 	// MaxClockSkew is the DEV live-voting tolerance for UC seal time.
@@ -88,8 +88,14 @@ func NewConsensusParams() *Parameters {
 	}
 }
 
-// witnessFetchBudget limits a fetch to half a round even before parameters are installed.
+// Recovery and asynchronous prefetch have no current round deadline.
+const outsideRoundFetchBudget = 5 * time.Second
+
+// witnessFetchBudget bounds live fetches by half the current round timeout.
 func (x *ConsensusManager) witnessFetchBudget() time.Duration {
+	if x.pacemaker != nil {
+		return x.pacemaker.roundTimeout() / 2
+	}
 	if x.params != nil && x.params.LocalTimeout > 0 {
 		return x.params.LocalTimeout / 2
 	}

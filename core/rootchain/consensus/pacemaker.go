@@ -26,8 +26,9 @@ next leader or votes sent if follower).
 type Pacemaker struct {
 	// minimum round duration, ie rounds shouldn't advance faster than that
 	minRoundLen time.Duration
-	// max round duration, after that round is considered to be timed out
-	maxRoundLen time.Duration
+	// Initial deadline. Only a round advanced by a TC counts towards backoff.
+	maxRoundLen   time.Duration
+	timeoutStreak int
 	// Last commit.
 	lastQcToCommitRound uint64
 	// Current round is max(highest QC, highest TC) + 1.
@@ -60,7 +61,7 @@ type Pacemaker struct {
 NewPacemaker initializes new Pacemaker instance (zero value is not usable).
 
   - minRoundLen is the minimum round duration, rounds shouldn't advance faster than that;
-  - maxRoundLen is maximum round duration, after that round is considered to be timed out;
+  - maxRoundLen is the initial timeout before consecutive timeout certificates extend it.
 
 The maxRoundLen must be greater than minRoundLen or the Pacemaker will crash at some point!
 */
@@ -79,7 +80,7 @@ func NewPacemaker(minRoundLen, maxRoundLen time.Duration, observe Observability)
 	// Most rounds finish close to minRoundLen. Use finer buckets near that end.
 	step := (25 * time.Millisecond).Seconds()
 	buckets := []float64{minRoundLen.Seconds()}
-	for i := 0; buckets[i] < 2*maxRoundLen.Seconds(); i++ {
+	for i := 0; buckets[i] < 2*max(maxRoundLen, maxRoundTimeout).Seconds(); i++ {
 		n := time.Duration((buckets[i] + step) * float64(time.Second)).Truncate(time.Millisecond)
 		buckets = append(buckets, n.Seconds())
 		step *= 2
@@ -110,6 +111,7 @@ func (x *Pacemaker) Reset(ctx context.Context, highQCRound uint64, lastTc *types
 	defer span.End()
 
 	x.lastRoundTC = nil
+	x.timeoutStreak = 0 // restart or recovery, even when restoring a TC
 	x.lastQcToCommitRound = highQCRound
 	lastRound := highQCRound
 	// If TC is from a more recent round then use it instead
@@ -143,6 +145,7 @@ func (x *Pacemaker) Quiesce() {
 	}
 	x.status.Store(uint32(pmsRoundNone))
 	x.lastQcToCommitRound = 0
+	x.timeoutStreak = 0
 	x.lastRoundTC = nil
 	x.currentQC = nil
 	x.voteSent = nil
@@ -252,6 +255,7 @@ func (x *Pacemaker) AdvanceRoundQC(ctx context.Context, qc *types.QuorumCert) bo
 	}
 
 	x.lastRoundTC = nil
+	x.timeoutStreak = 0
 	// only increment high committed round if QC commits a state
 	if qc.LedgerCommitInfo.RootChainRoundNumber != 0 {
 		x.lastQcToCommitRound = qc.VoteInfo.RoundNumber
@@ -272,9 +276,25 @@ func (x *Pacemaker) AdvanceRoundTC(ctx context.Context, tc *types.TimeoutCert) b
 	}
 
 	x.lastRoundTC = tc
+	if x.roundTimeout() < maxRoundTimeout {
+		x.timeoutStreak++
+	}
 	x.startNewRound(ctx, tc.Timeout.Round+1)
 	x.roundCnt.Add(ctx, 1, attrSetNextRoundTC)
 	return true
+}
+
+const maxRoundTimeout = 10 * time.Second
+
+// roundTimeout is local to the manager loop. The first six rounds use the
+// base deadline. Six consecutive TCs extend the seventh round, then each
+// further TC adds another half until the deadline reaches ten seconds.
+func (x *Pacemaker) roundTimeout() time.Duration {
+	d := x.maxRoundLen
+	for i := 6; i <= x.timeoutStreak; i++ {
+		d = min(maxRoundTimeout, d+d/2)
+	}
+	return d
 }
 
 /*
@@ -298,7 +318,7 @@ func (x *Pacemaker) startNewRound(ctx context.Context, round uint64) {
 	x.currentRound.Store(round)
 
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx)) // #nosec G118 cancel is called via x.stopRoundClock closure
-	stopped := x.startRoundClock(ctx, x.minRoundLen, x.maxRoundLen)
+	stopped := x.startRoundClock(ctx, x.minRoundLen, x.roundTimeout())
 	x.stopRoundClock = func() {
 		cancel()
 		<-stopped

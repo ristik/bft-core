@@ -1286,6 +1286,10 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 	// broadcast timeout vote
 	x.log.LogAttrs(ctx, logger.LevelTrace, "broadcasting timeout vote")
 	x.log.InfoContext(ctx, "broadcast timeout vote", "round", x.pacemaker.GetCurrentRound(), "messageID", timeoutMessageID(timeoutVoteMsg))
+	if x.backoff != nil {
+		// The optional rebroadcast model compares against this round's actual retry interval.
+		x.backoff.T = x.pacemaker.roundTimeout()
+	}
 	x.backoff.attempt(x.pacemaker.GetCurrentRound(), rebroadcast)
 	if err := x.net.Send(ctx, timeoutVoteMsg, x.Validators()...); err != nil {
 		x.log.WarnContext(ctx, "error on broadcasting timeout vote", logger.Error(err))
@@ -1890,7 +1894,7 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		return fmt.Errorf("proposal controls: %w", err)
 	}
 	// a handoff's evidence this root lacks: the candidate a Commit's endorsed parent binds, the body a committing vote derives its entry from (#1381)
-	_ = x.ensureBlockEvidence(ctx, x.blockStore(), proposal.Block) // logged; the executor refuses what still lacks its evidence
+	_ = x.ensureBlockEvidence(ctx, x.blockStore(), proposal.Block, x.witnessFetchBudget()) // logged; the executor refuses what still lacks its evidence
 	// execute proposed payload
 	start := time.Now()
 	execStateId, err := x.blockStore().Add(proposal.Block, x.irReqVerifier)
@@ -2640,7 +2644,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	// fetches them before each Add (witnesses are content-addressed and hash-checked: holding them early changes nothing else). Without this a root that
 	// lacks a witness would refuse a state it could recover from.
 	for i, block := range rsp.Pending {
-		if err := x.fetchWitnesses(ctx, x.blockStore(), block); err != nil {
+		if err := x.fetchWitnessesWithin(ctx, x.blockStore(), block, outsideRoundFetchBudget); err != nil {
 			return fmt.Errorf("recovery block %d controls: %w", i, err)
 		}
 	}
@@ -2758,7 +2762,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 			x.pacemaker.AdvanceRoundQC(ctx, block.Qc)
 			x.updateTrustBase()
 		}
-		if err = x.fetchWitnesses(ctx, blockStore, block); err != nil {
+		if err = x.fetchWitnessesWithin(ctx, blockStore, block, outsideRoundFetchBudget); err != nil {
 			return fmt.Errorf("recovery block %d controls: %w", i, err)
 		}
 		if _, err = blockStore.AddReplay(block, reqVerifier, replay.Own); err != nil {
@@ -2946,7 +2950,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	// A handoff's evidence this root lacks is fetched for the proposal, stored tip or not, and unavailable evidence refuses the proposal here,
 	// before anything is written (#1381 review): the candidate a Commit's endorsed parent binds, and the successor body a committing vote
 	// derives its entry from. The node waits for the timeout or the next proposal and asks again, never latching the frontier fault for it.
-	if err := x.ensureBlockEvidence(ctx, x.blockStore(), prop.Block); err != nil {
+	if err := x.ensureBlockEvidence(ctx, x.blockStore(), prop.Block, outsideRoundFetchBudget); err != nil {
 		return admissionRefused(fmt.Errorf("recovery proposal evidence: %w", err))
 	}
 	if err := x.safety.CommittingEntryReady(prop.Block); err != nil {
@@ -2965,7 +2969,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	// touched) and waits for the timeout or the next proposal, as the node cannot sign the proposal with a state it did not compute for it.
 	if _, berr := x.blockStore().Block(prop.Block.Round); berr != nil {
 		// not stored: the witnesses of its payload are fetched before it is executed
-		if err := x.fetchWitnesses(ctx, x.blockStore(), prop.Block); err != nil {
+		if err := x.fetchWitnessesWithin(ctx, x.blockStore(), prop.Block, outsideRoundFetchBudget); err != nil {
 			return fmt.Errorf("recovery failed to execute proposal: %w", err)
 		}
 	}
@@ -3274,10 +3278,14 @@ type witnessHolder interface {
 // position, a malformed item) is refused before anything is fetched or stored, so a Byzantine author cannot make voters retain bytes
 // for a block the executor would refuse anyway.
 func (x *ConsensusManager) fetchWitnesses(ctx context.Context, store witnessHolder, block *drctypes.BlockData) error {
+	return x.fetchWitnessesWithin(ctx, store, block, x.witnessFetchBudget())
+}
+
+func (x *ConsensusManager) fetchWitnessesWithin(ctx context.Context, store witnessHolder, block *drctypes.BlockData, budget time.Duration) error {
 	if x.witnesses == nil || block == nil || block.Payload == nil || len(block.Payload.PosControls) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, x.witnessFetchBudget())
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	var peers []peer.ID
 	for _, c := range block.Payload.PosControls {

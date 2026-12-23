@@ -32,7 +32,7 @@ func (x *ConsensusManager) fetchCheckpointFreeze(ctx context.Context, head *abdr
 	if x.witnesses == nil {
 		return nil, storage.ErrWitnessUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, x.witnessFetchBudget())
+	ctx, cancel := context.WithTimeout(ctx, outsideRoundFetchBudget)
 	defer cancel()
 	raw, err := x.fetchFromPeers(ctx, hash, x.witnessPeers(head.Block))
 	if err != nil || len(raw) == 0 || len(raw) > storage.MaxCandidateBytes || sha256.Sum256(raw) != hash {

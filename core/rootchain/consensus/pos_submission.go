@@ -218,7 +218,7 @@ func (x *ConsensusManager) onPosControlSubmission(_ context.Context, msg *abdrc.
 // prefetchPosWitness pulls the witness of a queued submission from its submitter (then the other root nodes), within the same bounds
 // as the voters' pull, and drops the submission when it cannot be had. It runs off the consensus loop.
 func (x *ConsensusManager) prefetchPosWitness(store *storage.BlockStore, s posSubmission, gen uint64) {
-	ctx, cancel := context.WithTimeout(context.Background(), x.witnessFetchBudget())
+	ctx, cancel := context.WithTimeout(context.Background(), outsideRoundFetchBudget)
 	defer cancel()
 	author := &drctypes.BlockData{Author: s.signer, Epoch: s.epoch}
 	data, err := x.witnesses(ctx, s.witness, x.witnessPeers(author), storage.WitnessBound(s.control.Op))
