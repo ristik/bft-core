@@ -184,10 +184,11 @@ func (f *Fixture) SuccessorQualityCertificate(t *testing.T) (*certification.Cert
 	entry := f.History.Tip()
 	pdr, err := epochtrust.Activate(f.Successor, entry.Start())
 	require.NoError(t, err)
-	current, err := storage.NewShardInfo(pdr, crypto.SHA256)
+	current, err := storage.NewShardInfo(pdr, crypto.SHA256, f.Identities)
 	require.NoError(t, err)
 	old := f.Snapshot.ShardInfo[0]
 	current.IR, current.RootHash, current.TR.Round = old.IR, old.RootHash, old.IRTR.Round+1
+	current.AssignmentStart = current.TR.Round
 	current.PrevEpochFees, err = types.Cbor.Marshal(old.Fees)
 	require.NoError(t, err)
 	fees, err := types.Cbor.Marshal(current.Fees)
@@ -234,7 +235,7 @@ func (f *Fixture) SuccessorQualityCertificate(t *testing.T) (*certification.Cert
 	require.NoError(t, err)
 	qc := next.certify(t, cfg, entry.Epoch(), entry.Start()+1, len(f.NewNodes), f.Snapshot.Block.Timestamp+1, tree.RootHash())
 	block := &storage.ExecutedBlock{HashAlgo: crypto.SHA256, RootHash: tree.RootHash(), ShardState: states}
-	crs, err := block.GenerateCertificates(qc, slog.New(slog.DiscardHandler))
+	crs, err := block.GenerateCertificates(qc, states.Changed, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	require.Len(t, crs, 1)
 	hash, err := pdr.Hash(crypto.SHA256)

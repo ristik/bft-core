@@ -212,6 +212,9 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 	genesis := parent.GetRound() == rctypes.GenesisRootRound && parent.BlockData.Epoch == rctypes.GenesisRootEpoch
 	reset := bootstrap || genesis
 	prior := parent.ShardState.States[key]
+	if err := checkEVMOrderStep(prior, next.States[key], configs[key], orchestration); err != nil {
+		return nil, err
+	}
 	ctx := parent.ShardState.qualityContext
 	if !genesis {
 		if prior == nil || prior.Stat.Summary == nil {
@@ -372,7 +375,14 @@ func (s *qualityStep) resolve(shard *ShardInfo, reason rctypes.IRChangeReason, r
 	default:
 		return errors.New("unknown quality resolution")
 	}
-	if err := s.state.ApplyEVMResolution(kind, s.evmIDs[shard.TR.Leader]); err != nil {
+	leader, err := shard.selectLeader(shard.TR.Round)
+	if err != nil {
+		return err
+	}
+	if shard.AssignmentStart == 0 || leader != shard.TR.Leader {
+		return quality.ErrMismatch
+	}
+	if err := s.state.ApplyEVMResolution(kind, s.evmIDs[leader]); err != nil {
 		return err
 	}
 	return s.snapshot(shard, round)

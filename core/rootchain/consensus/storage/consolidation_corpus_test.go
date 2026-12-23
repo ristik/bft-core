@@ -1,6 +1,8 @@
 package storage_test
 
 import (
+	"bytes"
+	"cmp"
 	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,7 +22,9 @@ import (
 )
 
 // The producer subset of the portable UC consolidation corpus (testdata/uc-consolidation/v1)
-// is copied verbatim from the aggregator-go corpus, which is its canonical home. These tests
+// comes from the aggregator-go corpus, which is its canonical home. The certified bytes were
+// regenerated here (UPDATE_UC_CORPUS=1) when the state root gained the shard references: the
+// unicity tree has one more leaf, the formats are the same. These tests
 // prove producer equivalence: the real block executor, driven with the recorded blocks, yields
 // the committed responses, partition views and unicity certificates byte for byte, and the
 // committed bytes are consumable (view -> every shard's UC, native verification).
@@ -83,6 +87,23 @@ func unhex(t *testing.T, s string) []byte {
 	b, err := hex.DecodeString(s)
 	require.NoError(t, err)
 	return b
+}
+
+// rewriteCorpusFile replaces a file of the corpus and its checksum in the manifest.
+func rewriteCorpusFile(t *testing.T, name string, content []byte) {
+	t.Helper()
+	path, manifest := filepath.Join(corpusDir, filepath.FromSlash(name)), filepath.Join(corpusDir, "manifest.json")
+	old, err := os.ReadFile(path)
+	require.NoError(t, err)
+	m, err := os.ReadFile(manifest)
+	require.NoError(t, err)
+	before, after := sha256.Sum256(old), sha256.Sum256(content)
+	entry := func(sum [sha256.Size]byte) []byte {
+		return []byte("\"" + name + "\": \"" + hex.EncodeToString(sum[:]) + "\"")
+	}
+	require.Contains(t, string(m), string(entry(before)))
+	require.NoError(t, os.WriteFile(path, content, 0o644))
+	require.NoError(t, os.WriteFile(manifest, bytes.Replace(m, entry(before), entry(after), 1), 0o644))
 }
 
 func TestCorpusSubsetChecksums(t *testing.T) {
@@ -158,10 +179,22 @@ func TestCorpusProducerEquivalence(t *testing.T) {
 			}
 			require.NotNil(t, final)
 
-			// the committed bytes are what the executor produced
-			require.Equal(t, get("partition-view.cbor"), final.View)
 			masterIdx := slices.Index(ctx.Shards, ctx.Master)
 			require.GreaterOrEqual(t, masterIdx, 0)
+			if os.Getenv("UPDATE_UC_CORPUS") != "" {
+				out := map[string][]byte{"partition-view.cbor": final.View, "response-v1.cbor": upstreamLegacy(t, final.Shards[masterIdx].ResponseV1),
+					"response-v2.cbor": upstreamV2(t, final.Shards[masterIdx].ResponseV2)}
+				for i, s := range ctx.Shards {
+					out["ucs/"+cmp.Or(s, "root")+".cbor"] = final.Shards[i].UCBytes
+				}
+				for f, b := range out {
+					rewriteCorpusFile(t, name+"/"+f, b)
+				}
+				return
+			}
+
+			// the committed bytes are what the executor produced
+			require.Equal(t, get("partition-view.cbor"), final.View)
 			// the corpus is in the upstream wire format: the legacy response of four elements. This chain's response has two more, status and message
 			// (OK and empty here), which the upstream form lacks; the corpus compares equal once they are taken away.
 			require.Equal(t, get("response-v1.cbor"), upstreamLegacy(t, final.Shards[masterIdx].ResponseV1))

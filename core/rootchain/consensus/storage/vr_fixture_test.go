@@ -461,8 +461,9 @@ func (f *vxFixture) freezeV5WithSupport(slot uint64, rule *vrword.Word, requireI
 // control state idle with the projection state and the VR root state at genesis.
 func (f *vxFixture) genesis() *storage.ExecutedBlock {
 	t := f.t
-	si, err := storage.NewShardInfo(f.current, crypto.SHA256)
+	si, err := storage.NewShardInfo(f.current, crypto.SHA256, f.k)
 	require.NoError(t, err)
+	si.Reference = rctypes.ShardReference{Round: 9, Time: 900, Epoch: 1}
 	root := f.stateRoot
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:], BlockHash: bytes.Clone(f.parentEV),
 		PreviousHash: bytes.Repeat([]byte{0x33}, 32), SummaryValue: []byte{}, Timestamp: 900}
@@ -476,6 +477,7 @@ func (f *vxFixture) genesis() *storage.ExecutedBlock {
 	for _, p := range f.extraShards {
 		x, err := storage.NewShardInfo(p, crypto.SHA256)
 		require.NoError(t, err)
+		x.Reference = si.Reference
 		x.IR = &types.InputRecord{Version: 1, RoundNumber: x.TR.Round - 1, Epoch: x.TR.Epoch, Hash: bytes.Repeat([]byte{0x44}, 32), BlockHash: bytes.Repeat([]byte{0x45}, 32),
 			PreviousHash: bytes.Repeat([]byte{0x46}, 32), SummaryValue: []byte{}, Timestamp: 900}
 		x.RootHash = bytes.Clone(x.IR.Hash)
@@ -491,7 +493,7 @@ func (f *vxFixture) genesis() *storage.ExecutedBlock {
 func (f *vxFixture) block(parent *storage.ExecutedBlock, round, ts uint64, records [][]byte, controls ...rctypes.PosControl) *rctypes.BlockData {
 	return &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: round, Epoch: 1, Timestamp: ts,
 		Payload: &rctypes.Payload{Version: rctypes.VersionHandoff, HandoffRecords: records, PosControls: controls},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+		Qc:      storage.CertOfBlockForTest(parent)}
 }
 
 func (f *vxFixture) exec(parent *storage.ExecutedBlock, b *rctypes.BlockData) (*storage.ExecutedBlock, error) {

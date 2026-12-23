@@ -2,6 +2,8 @@ package storage
 
 import (
 	"crypto"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,6 +17,7 @@ import (
 func orchestrationOf(pdr *types.PartitionDescriptionRecord) mockOrchestration {
 	key := types.PartitionShardID{PartitionID: pdr.PartitionID, ShardID: pdr.ShardID.Key()}
 	return mockOrchestration{
+		identities: func() ([]assignment.Identity, [32]byte) { return identityfix.Seats(pdr), [32]byte{} },
 		shardConfigs: func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
 			return map[types.PartitionShardID]*types.PartitionDescriptionRecord{key: pdr}, nil
 		},

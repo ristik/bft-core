@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"crypto"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -67,7 +68,7 @@ func (e *tsEnv) genesis() (*ExecutedBlock, []*certification.CertificationRespons
 		BlockData: &drctypes.BlockData{Author: "test", Round: drctypes.GenesisRootRound, Payload: &drctypes.Payload{}},
 		HashAlgo:  crypto.SHA256, RootHash: ut.RootHash(), ShardState: ss,
 	}
-	crs, err := b.GenerateCertificates(fxCommitQc(b), logger.New(e.t))
+	crs, err := b.GenerateCertificates(fxCommitQc(b), b.ShardState.Changed, logger.New(e.t))
 	require.NoError(e.t, err)
 	return b, crs
 }
@@ -115,16 +116,23 @@ func (e *tsEnv) step(parent *ExecutedBlock, orc mockOrchestration, reqs ...tsReq
 		}
 		payload.Requests = append(payload.Requests, ch)
 	}
-	verifier := mockIRVerifier2(func(round, _ uint64, ch *drctypes.IRChangeReq) (*types.InputRecord, error) {
+	verifier := mockIRVerifier2(func(_ uint64, _ *ShardInfo, ch *drctypes.IRChangeReq) (*types.InputRecord, error) {
 		if len(ch.Requests) > 0 {
 			return ch.Requests[0].InputRecord, nil
 		}
 		return repeat[ch.Partition], nil
 	})
 	bd := &drctypes.BlockData{Author: "test", Round: parent.GetRound() + 1, Payload: payload}
-	b, err := parent.Extend(bd, verifier, orc, crypto.SHA256, logger.New(e.t))
+	// every block is committed by its own certificate before the next one: its changes are certified
+	settled := *parent
+	settled.ShardState.States = maps.Clone(parent.ShardState.States)
+	seal := fxCommitQc(parent).LedgerCommitInfo
+	for ps := range parent.ShardState.Changed {
+		settled.ShardState.States[ps] = parent.ShardState.States[ps].withReference(drctypes.ShardReference{Round: seal.RootChainRoundNumber, Time: seal.Timestamp, Epoch: seal.Epoch})
+	}
+	b, err := settled.Extend(bd, verifier, orc, crypto.SHA256, logger.New(e.t))
 	require.NoError(e.t, err)
-	crs, err := b.GenerateCertificates(fxCommitQc(b), logger.New(e.t))
+	crs, err := b.GenerateCertificates(fxCommitQc(b), b.ShardState.Changed, logger.New(e.t))
 	require.NoError(e.t, err)
 	return b, crs
 }

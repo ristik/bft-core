@@ -125,7 +125,7 @@ func TestTheRequestHistoryServesAVRActivationsPartitionChanges(t *testing.T) {
 		for _, p := range []types.PartitionID{vrUpdated, vrReplaced} {
 			parent := r.manager.blockStore().ShardInfo(p, types.ShardID{})
 			require.NotNil(t, parent)
-			view, err := storage.ResolveParentView(hist, nil, parent, []byte("verified parent block"), 7, crypto.SHA256, storage.PurposeCertify, nil)
+			view, err := storage.ResolveParentView(hist, parent, []byte("verified parent block"), 7, crypto.SHA256, storage.PurposeCertify, nil)
 			require.NoError(t, err, "partition %d", p)
 			pdr, err := view.PDR()
 			require.NoError(t, err)
@@ -135,7 +135,7 @@ func TestTheRequestHistoryServesAVRActivationsPartitionChanges(t *testing.T) {
 			if p == vrUpdated {
 				require.Equal(t, 9*time.Second, view.T2Timeout(), "the reloaded T2 timeout")
 			}
-			before, err := storage.ResolveParentView(hist, nil, parent, []byte("verified parent block"), 6, crypto.SHA256, storage.PurposeCertify, nil)
+			before, err := storage.ResolveParentView(hist, parent, []byte("verified parent block"), 6, crypto.SHA256, storage.PurposeCertify, nil)
 			require.NoError(t, err)
 			old, err := before.PDR()
 			require.NoError(t, err)

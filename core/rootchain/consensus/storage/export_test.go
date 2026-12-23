@@ -17,6 +17,9 @@ import (
 // VerifyFreezeAssignmentForTest drives the EVM-state-dependent half of freeze admission from the external test package.
 var VerifyFreezeAssignmentForTest = verifyFreezeAssignment
 
+// CertOfBlockForTest is the certificate for a block as its child carries it.
+var CertOfBlockForTest = certOfBlock
+
 // TestVRAuthority is a handoff authority for the VR-mode executor tests of the external package: it names the predecessor body, the old
 // root committee and the successor-body link, and admits a recovery companion by answering FreezeParent (it records the calls).
 type TestVRAuthority struct {

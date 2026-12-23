@@ -18,7 +18,7 @@ import (
 
 func longest() checkpoint.Descriptor {
 	return checkpoint.Descriptor{Network: math.MaxUint16, PreviousEntryID: rep32(1), OldEpoch: math.MaxUint64 - 1, NextEpoch: math.MaxUint64,
-		OrderedRound: math.MaxUint64 - 3, ActivationRound: math.MaxUint64, RecordID: rep32(2), HandoffRoot: rep32(3), Partition: math.MaxUint32 - 2,
+		OrderedRound: math.MaxUint64 - 3, ActivationRound: math.MaxUint64, RecordID: rep32(2), HandoffRoot: rep32(3), Partition: math.MaxUint32 - 3,
 		ShardID: append(rep(0xff), 0x80), ShardConfHash: rep32(4), ShardRound: math.MaxUint64, BlockHash: rep32(5), StateRoot: rep32(6), Timestamp: math.MaxUint64}
 }
 

@@ -270,19 +270,6 @@ func (x *BlockStore) lastTCRound() (uint64, bool, error) {
 	return last.GetRound(), true, nil
 }
 
-/*
-IsChangeInProgress - return input record if shard has a pending IR change in the pipeline
-or nil if no change is currently in the pipeline.
-
-Only the uncommitted blocks of the branch ending with the block of the round "branch" are
-checked, ie the blocks which would get committed together with a block extending that round.
-Changes in the other branches of the block tree do not count, at most one of the branches
-ends up being committed.
-*/
-func (x *BlockStore) IsChangeInProgress(branch uint64, partition types.PartitionID, shard types.ShardID) *types.InputRecord {
-	return x.tree().ChangeInProgress(branch, types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()})
-}
-
 // ClosureControls are the CloseLiability controls a block proposed at round on the parent round's state must carry: one for every epoch
 // whose closure is outstanding after that block's own ordinary-round effect, oldest first. A chain without the closure duty needs none.
 func (x *BlockStore) ClosureControls(parentRound, epoch, round uint64) ([]rctypes.PosControl, error) {
@@ -969,30 +956,12 @@ func (x *BlockStore) GetCertificate(id types.PartitionID, shard types.ShardID) (
 	return nil, fmt.Errorf("no certificate found for shard %s - %s", id, shard)
 }
 
-func (x *BlockStore) GetCertificates() []*types.UnicityCertificate {
-	x.lock.RLock()
-	defer x.lock.RUnlock()
-
-	committedBlock := x.tree().Root()
-	ucs := make([]*types.UnicityCertificate, 0, len(committedBlock.ShardState.States))
-	for _, v := range committedBlock.ShardState.States {
-		if v.LastCR != nil {
-			ucs = append(ucs, &v.LastCR.UC)
-		}
-	}
-	return ucs
-}
-
+// ShardInfo is the shard's state in the committed root, with the reference its next request is collected against (committedShard). It is nil
+// for a shard the root does not hold.
 func (x *BlockStore) ShardInfo(partition types.PartitionID, shard types.ShardID) *ShardInfo {
 	x.lock.RLock()
 	defer x.lock.RUnlock()
-
-	committedBlock := x.tree().Root()
-	key := types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}
-	if si, ok := committedBlock.ShardState.States[key]; ok {
-		return si
-	}
-	return nil
+	return x.tree().Root().committedShard(types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()})
 }
 
 // committedRootID is the block hash of one committed root block.
@@ -1003,7 +972,7 @@ type committedRootID struct {
 
 // CommittedShardParent is the committed parent a shard's requests are collected against: the shard's state in the committed root
 // block and that block's identity, both from ONE read of the root (#1032), so a commit between two reads can never pair the state of
-// one block with the identity of another. A shard the root does not hold is a nil state. The identity is computed once per root.
+// one block with the identity of another. The state carries the reference of committedShard. A shard the root does not hold is a nil state. The identity is computed once per root.
 func (x *BlockStore) CommittedShardParent(partition types.PartitionID, shard types.ShardID) (*ShardInfo, []byte, error) {
 	x.lock.RLock()
 	defer x.lock.RUnlock()
@@ -1012,7 +981,7 @@ func (x *BlockStore) CommittedShardParent(partition types.PartitionID, shard typ
 	if err != nil {
 		return nil, nil, err
 	}
-	return root.ShardState.States[types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}], id, nil
+	return root.committedShard(types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}), id, nil
 }
 
 func (x *BlockStore) committedID(root *ExecutedBlock) ([]byte, error) {
@@ -1156,11 +1125,12 @@ func (x *BlockStore) FrozenShardForBlock(parentRound, blockRound uint64) (types.
 	return frozenShardOf(parent.ShardState, configs, control, blockRound)
 }
 
-// SwitchingShardsForBlock names the shards whose configuration switches in a block of blockRound built on parentRound's block: the
-// applied configuration of the parent's state is not the one in effect at blockRound (the shared plan of the executor, computed from the
-// exact proposal parent, never from a mutable latest view). A proposer excludes them, requests and timeouts alike, before it resolves any
-// view or selects any payload; the executor refuses a block that carries one (ErrShardSwitching). A parent that is a committed handoff's
-// terminal suffix executes nothing, so nothing switches.
+// SwitchingShardsForBlock names the shards that a block of blockRound built on parentRound's block certifies again by itself: those whose
+// configuration switches in it (the applied configuration of the parent's state is not the one in effect at blockRound; the shared plan of the
+// executor, computed from the exact proposal parent, never from a mutable latest view), and in the first block of a root epoch every imported
+// shard. A proposer excludes them, requests and timeouts alike, before it resolves any view or selects any payload; the executor refuses a
+// block that carries one (ErrShardSwitching, ErrRequestBeforeActivation). A parent that is a committed handoff's terminal suffix executes
+// nothing, so nothing switches.
 func (x *BlockStore) SwitchingShardsForBlock(parentRound, blockRound uint64) (ShardSet, error) {
 	parent, err := x.tree().FindBlock(parentRound)
 	if err != nil {
@@ -1176,6 +1146,11 @@ func (x *BlockStore) SwitchingShardsForBlock(parentRound, blockRound uint64) (Sh
 	switching, err := switchingShards(parent.ShardState, configs, x.hash)
 	if err != nil {
 		return nil, err
+	}
+	if isEpochAnchorRoot(parent) {
+		for key := range parent.ShardState.States {
+			switching[key] = struct{}{}
+		}
 	}
 	if isEpochAnchorRoot(parent) || parent.GetRound() == rctypes.GenesisRootRound {
 		key, profile, err := qualityConfig(configs)

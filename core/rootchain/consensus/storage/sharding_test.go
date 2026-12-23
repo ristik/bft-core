@@ -146,6 +146,8 @@ func Test_ShardInfo_ValidRequest(t *testing.T) {
 			Round:  si.LastCR.UC.InputRecord.RoundNumber + 1,
 			Leader: "1111",
 		}))
+	si.TR = si.LastCR.Technical
+	si.Reference = rctypes.ShardReference{Round: 1, Time: si.LastCR.UC.UnicitySeal.Timestamp}
 
 	// return BCR which is valid next request for "si" above (but not signed)
 	validBCR := func() *certification.BlockCertificationRequest {
@@ -604,10 +606,10 @@ func Test_shardStates_nextBlock(t *testing.T) {
 	})
 }
 
-func Test_ShardInfo_selectLeader(t *testing.T) {
+func TestAggregatorLeaderRule(t *testing.T) {
 	signer, _ := testsig.CreateSignerAndVerifier(t)
 	pdr := types.PartitionDescriptionRecord{
-		PartitionID: 8,
+		PartitionID: 9, PartitionTypeID: 9,
 	}
 	irEpoch1 := types.InputRecord{
 		RoundNumber: 100,
@@ -636,7 +638,8 @@ func Test_ShardInfo_selectLeader(t *testing.T) {
 			},
 			nodeIDs: []string{"A", "B", "C"},
 		}
-		expectedLeaderID := si.selectLeader(irEpoch1.RoundNumber)
+		expectedLeaderID, err := si.selectLeader(irEpoch1.RoundNumber)
+		require.NoError(t, err)
 		require.Equal(t, "B", expectedLeaderID)
 	})
 }

@@ -4,7 +4,8 @@ name: testnet-rehearsal
 # verifies hCaptcha, is not started). Manual: it builds ureth from source, which takes the better part of an hour.
 on:
   pull_request:
-    # Opt-in: it takes over an hour, so it runs only on a PR labelled `rehearse` (add the label to start it; later pushes rerun it while the label stays).
+    # Opt in with rehearse (package pins) or rehearse-head (PR node and its paired VR fixtures).
+    # If both labels are present, rehearse-head wins. Later pushes rerun the selected mode.
     # Use it when a PR changes what it runs: generate.py, compose/images, pins.json, rehearse.py, or the node code it boots (no paths filter, so any PR can
     # opt in). Tooling with unit tests (handoff_drive, remote_joiner, ...) is covered by testnet-package. Removing the label does not stop a run in progress:
     # cancel it by hand. Adding an unrelated label neither starts nor cancels a run (a run that does not rehearse takes a concurrency group of its own).
@@ -42,17 +43,22 @@ on:
         default: '24,16'
 permissions:
   contents: read
+env:
+  REHEARSE_HEAD: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'rehearse-head') && github.event.pull_request.head.sha || '' }}
 concurrency:
   # A newer push supersedes the PR run in progress (the whole run: the image build and every profile). A run that does not rehearse (an unrelated
   # label) takes a group of its own, so it never cancels a rehearsal. Dispatch runs (refs/heads/...) never share a group with a PR and are never cancelled.
-  group: testnet-rehearsal-${{ github.ref }}${{ !(github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'rehearse') && (github.event.action != 'labeled' || github.event.label.name == 'rehearse'))) && format('-idle-{0}', github.run_id) || '' }}
+  group: testnet-rehearsal-${{ github.ref }}${{ !(github.event_name != 'pull_request' || ((contains(github.event.pull_request.labels.*.name, 'rehearse') || contains(github.event.pull_request.labels.*.name, 'rehearse-head')) && (github.event.action != 'labeled' || github.event.label.name == 'rehearse' || github.event.label.name == 'rehearse-head'))) && format('-idle-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # The image build runs once; each profile then runs on its own runner from the same verified images and tools (the profile steps below are
   # the steps of the former single job, unchanged). `rehearse` is the one result the merge tooling reads.
   images:
     name: Build the images
-    if: ${{ github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'rehearse') && (github.event.action != 'labeled' || github.event.label.name == 'rehearse')) }}
+    if: >-
+      github.event_name != 'pull_request' ||
+      ((contains(github.event.pull_request.labels.*.name, 'rehearse') || contains(github.event.pull_request.labels.*.name, 'rehearse-head')) &&
+       (github.event.action != 'labeled' || github.event.label.name == 'rehearse' || github.event.label.name == 'rehearse-head'))
     # ubuntu-22.04 (glibc 2.35), not -latest (2.39): a binary needs a glibc no newer than the runtime image's (bookworm, 2.36). The first run built on 2.39 and
     # build-images.py's own --help check in the runtime image refused it, as the package README says (build on Debian 12 or older).
     runs-on: ubuntu-22.04
@@ -80,12 +86,13 @@ jobs:
             go.sum
       - name: The cache key of this build (pins.json, the Dockerfiles and their inputs, the build scripts, the toolchains, the runner image)
         id: key
+        if: env.REHEARSE_HEAD == ''
         run: python3 scripts/ci/rehearsal-bundle.py key | tee -a "$GITHUB_OUTPUT"
       # Pull requests restore the bundle a run built from exactly these inputs (exact key, no restore-keys); a PR's own cache writes stay in its own
       # scope. Trusted events (push, dispatch) never restore: they build with build-images.py and save.
       - name: Restore the build of these pins (pull requests only)
         id: cache
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' && env.REHEARSE_HEAD == '' }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/rehearsal-build-cache
@@ -99,7 +106,7 @@ jobs:
       - uses: actions/checkout@v4
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         with:
-          ref: ${{ steps.pins.outputs.bft }}
+          ref: ${{ env.REHEARSE_HEAD || steps.pins.outputs.bft }}
           path: pinned-bft
       - uses: actions/checkout@v4
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
@@ -113,6 +120,33 @@ jobs:
           repository: ristik/aggregator-go
           ref: ${{ steps.pins.outputs.aggregator_go }}
           path: pinned-aggregator-go
+      # Head runs build fresh and never read or write the release bundle cache.
+      - id: paired
+        if: env.REHEARSE_HEAD != ''
+        run: |
+          test "$(git -C pinned-bft rev-parse HEAD)" = "$REHEARSE_HEAD"
+          sha=$(jq -er .contracts.commit pinned-bft/xrepo/fixtures.json)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "contracts=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: env.REHEARSE_HEAD != ''
+        with:
+          repository: ristik/unicity-pos-contracts
+          ref: ${{ steps.paired.outputs.contracts }}
+          path: paired-contracts
+      - name: Derive the run's pins and governed inputs from the clean checkouts
+        if: env.REHEARSE_HEAD != ''
+        run: python3 deploy/testnet/repin_governed.py --bft pinned-bft --contracts paired-contracts --ureth pinned-ureth
+      - uses: actions/upload-artifact@v4
+        if: env.REHEARSE_HEAD != ''
+        with:
+          name: rehearsal-head-inputs
+          path: |
+            deploy/testnet/pins.json
+            deploy/testnet/governed-inputs.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
       - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libssl-dev pkg-config protobuf-compiler
       - uses: Swatinem/rust-cache@v2
@@ -133,11 +167,22 @@ jobs:
         run: |
           python3 scripts/ci/rehearsal-bundle.py pack "$RUNNER_TEMP/rehearsal-bundle.tar.zst" \
             ubft=pinned-bft/build/ubft keygen=/tmp/tn-keygen b1genesis=/tmp/tn-b1genesis h4pin=/tmp/tn-h4pin
+      - name: Report the BFT revision in the node image
+        run: |
+          bft=$(go version -m pinned-bft/build/ubft | awk -F= '/vcs[.]revision=/ {print $2}')
+          [[ "$bft" =~ ^[0-9a-f]{40}$ ]]
+          test "$bft" = "$(jq -er .sources.bft deploy/testnet/artifacts/images.json)"
+          test "$bft" = "$(jq -er .bft deploy/testnet/pins.json)"
+          mode="package pin"
+          if [[ -n "$REHEARSE_HEAD" ]]; then mode="PR head"; test "$bft" = "$REHEARSE_HEAD"; fi
+          vr=$(jq -er '.sources["vr-contracts"]' deploy/testnet/artifacts/images.json)
+          echo "### Rehearsal BFT ($mode) $bft" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Governed contracts $vr" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the bundle for the cache
-        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ env.REHEARSE_HEAD == '' && steps.cache.outputs.cache-hit != 'true' }}
         run: mkdir -p "$RUNNER_TEMP/rehearsal-build-cache" && cp "$RUNNER_TEMP/rehearsal-bundle.tar.zst" "$RUNNER_TEMP/rehearsal-build-cache/bundle.tar.zst"
       - name: Save the build of these pins
-        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ env.REHEARSE_HEAD == '' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/rehearsal-build-cache
@@ -153,7 +198,7 @@ jobs:
   rehearse-poa:
     name: Rehearse PoA
     needs: images
-    if: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'rehearse') && (github.event.action != 'labeled' || github.event.label.name == 'rehearse'))) && inputs.pos_stages == '' && inputs.join_stages == '' }}
+    if: ${{ github.event_name != 'push' && inputs.pos_stages == '' && inputs.join_stages == '' }}
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
     timeout-minutes: 240
@@ -163,6 +208,11 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
+      - uses: actions/download-artifact@v4
+        if: env.REHEARSE_HEAD != ''
+        with:
+          name: rehearsal-head-inputs
+          path: deploy/testnet
       - id: pins
         run: |
           python3 - <<'E' >> "$GITHUB_OUTPUT"
@@ -223,9 +273,14 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   rehearse-pos:
-    name: Rehearse PoS
+    name: ${{ matrix.profile == 'governed' && 'Rehearse governed PoS' || 'Rehearse PoS' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep manual dispatch on its original profiles. Only labelled PRs run the full governed clocks.
+        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pos","governed"]' || '["pos"]') }}
     needs: images
-    if: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'rehearse') && (github.event.action != 'labeled' || github.event.label.name == 'rehearse'))) && inputs.stages == '' && inputs.join_stages == '' }}
+    if: ${{ github.event_name != 'push' && inputs.stages == '' && inputs.join_stages == '' }}
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
     timeout-minutes: 240
@@ -235,12 +290,17 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
+      - uses: actions/download-artifact@v4
+        if: env.REHEARSE_HEAD != ''
+        with:
+          name: rehearsal-head-inputs
+          path: deploy/testnet
       - id: pins
         run: |
           python3 - <<'E' >> "$GITHUB_OUTPUT"
           import json
           p = json.load(open('deploy/testnet/pins.json'))
-          for k in ('bft', 'ureth', 'aggregator-go', 'contracts'):
+          for k in ('bft', 'ureth', 'aggregator-go', 'contracts', 'vr-contracts'):
               print(f"{k.replace('-', '_')}={p[k]}")
           E
       - uses: actions/setup-go@v5
@@ -250,7 +310,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ristik/unicity-pos-contracts
-          ref: ${{ steps.pins.outputs.contracts }}
+          ref: ${{ steps.pins.outputs[matrix.profile == 'governed' && 'vr_contracts' || 'contracts'] }}
           path: pinned-contracts
           submodules: recursive   # the PoS profile's genesis is built from a clean checkout at the pin (generate.py refuses any other)
       - uses: ./.github/actions/foundry   # Foundry v1.8.1 (digest-pinned archive): cast, offline signing of the rehearsal's transactions
@@ -268,8 +328,23 @@ jobs:
         run: |
           umask 077
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
-      - name: PoS profile, generation (the PoA generation is stopped first, the host ports are the same)
-        if: ${{ inputs.stages == '' && inputs.join_stages == '' }}
+      - name: Governed PoS genesis with the test election clocks
+        if: matrix.profile == 'governed'
+        run: |
+          sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/governed-captcha
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators 5 --chain-id 31337 \
+            --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
+            --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
+            --vr-pos --utb --governed-genesis --quality-profile 1 --quality-genesis-units 1,1,1,1,1 \
+            --pos-cadence-rounds 600 --pos-cadence-seconds 1200 --pos-contracts pinned-contracts \
+            --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
+      - name: Governed PoS, remove a silent voter and verify continued certification
+        if: matrix.profile == 'governed'
+        run: |
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+            --ubft pinned-bft/build/ubft --stages up,identity,first-tx,governed-removal
+      - name: PoS profile, generation
+        if: matrix.profile == 'pos'
         run: |
           for d in /srv/tn-rehearsal-2 /srv/tn-rehearsal-1-restored /srv/tn-rehearsal-1; do
             if sudo test -f "$d/compose.yaml"; then sudo docker compose -f "$d/compose.yaml" down; fi
@@ -280,7 +355,7 @@ jobs:
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/captcha-secret --no-utb \
             --pos --pos-contracts pinned-contracts
       - name: PoS profile, rehearse (first start, the 5a smoke, owner keys, the reward pool, the election, the handoff proposal)
-        if: ${{ inputs.stages == '' && inputs.join_stages == '' }}
+        if: matrix.profile == 'pos'
         env:
           POS_STAGES: ${{ inputs.pos_stages }}
         run: |
@@ -299,17 +374,29 @@ jobs:
             sudo cp -r /srv/tn-rehearsal-pos/network "$RUNNER_TEMP/evidence-pos/network" || true   # public material only: no key is ever in network/
             sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/evidence-pos" || true
           fi
+      - name: Preserve governed root and shard logs across the outage
+        if: always() && matrix.profile == 'governed'
+        run: |
+          # Keep raw output outside the artifact. Only the redacted consensus logs may enter it.
+          gen=/srv/tn-rehearsal-pos
+          raw=$(mktemp "$RUNNER_TEMP/governed.XXXXXXXX")
+          trap 'rm -f "$raw"' EXIT
+          sudo docker compose -f "$gen/compose.yaml" logs --no-color --timestamps root{1..5} shard{1..5} > "$raw" 2>&1
+          test -s "$raw"
+          sudo PYTHONDONTWRITEBYTECODE=1 python3 deploy/testnet/redact_evidence.py "$gen" "$raw"
+          if grep -q '^\[log withheld' "$raw"; then echo 'Governed log redaction failed' >&2; exit 1; fi
+          gzip -c "$raw" > "$RUNNER_TEMP/evidence-pos/governed-consensus.log.gz"
       - uses: actions/upload-artifact@v4
         if: always() && inputs.stages == '' && inputs.join_stages == ''
         with:
-          name: testnet-rehearsal-pos-evidence
+          name: testnet-rehearsal-${{ matrix.profile }}-evidence
           path: ${{ runner.temp }}/evidence-pos
           if-no-files-found: ignore
 
   rehearse-join:
     name: Rehearse PoS join
     needs: images
-    if: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'rehearse') && (github.event.action != 'labeled' || github.event.label.name == 'rehearse'))) && inputs.stages == '' && inputs.pos_stages == '' }}
+    if: ${{ github.event_name != 'push' && inputs.stages == '' && inputs.pos_stages == '' }}
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
     timeout-minutes: 240
@@ -319,6 +406,11 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
+      - uses: actions/download-artifact@v4
+        if: env.REHEARSE_HEAD != ''
+        with:
+          name: rehearsal-head-inputs
+          path: deploy/testnet
       - id: pins
         run: |
           python3 - <<'E' >> "$GITHUB_OUTPUT"
@@ -390,10 +482,10 @@ jobs:
           path: ${{ runner.temp }}/evidence-join
           if-no-files-found: ignore
 
-  # The check the merge tooling reads: passes only when the build and every profile this run selected passed (all three on a PR).
+  # The check the merge tooling reads: passes only when the build and every profile this run selected passed (including both PoS matrix entries on a labelled PR).
   rehearse:
     needs: [images, rehearse-poa, rehearse-pos, rehearse-join]
-    if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'rehearse') && (github.event.action != 'labeled' || github.event.label.name == 'rehearse'))) }}
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.images.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

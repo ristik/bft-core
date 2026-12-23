@@ -348,7 +348,7 @@ func TestIRChangeRequestFromRootValidator_RootTimeout(t *testing.T) {
 	// no changes in round 5, but...
 	require.True(t, lastProposalMsg.Block.Payload.IsEmpty())
 	// changes from round 3 are still in progress (uncommitted), since nothing gets committed with a timeout cert
-	require.Equal(t, irChReqMsg.IrChangeReq.Requests[0].InputRecord, cm.blockStore().IsChangeInProgress(cm.blockStore().GetHighQc().GetRound(), partitionID, shardID))
+	require.Equal(t, irChReqMsg.IrChangeReq.Requests[0].InputRecord, pendingChange(t, cm.blockStore(), cm.blockStore().GetHighQc(), partitionID, shardID))
 
 	// advance round
 	mockNet.WaitReceive(t, lastProposalMsg)
@@ -396,7 +396,7 @@ func TestIRChangeRequestFromRootValidator_RootTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, partitionID, result.UnicityTreeCertificate.Partition)
-	require.Nil(t, cm.blockStore().IsChangeInProgress(cm.blockStore().GetHighQc().GetRound(), partitionID, shardID))
+	require.Nil(t, pendingChange(t, cm.blockStore(), cm.blockStore().GetHighQc(), partitionID, shardID))
 
 	// verify certificates have been updated when recovery query is sent
 	mockNet.WaitReceive(t, getStateMsg)
@@ -1469,15 +1469,8 @@ func TestIsShardValidatorFollowsAWeightedAssignmentsInstall(t *testing.T) {
 	require.NoError(t, err)
 	weighted := executed.ShardState.States[key]
 	require.Nil(t, weighted.RequestContext(), "a weighted configuration has no unit request context")
-	committed, err := r.manager.ShardInfo(q3fixture.PartitionID, types.ShardID{})
-	require.NoError(t, err)
-	var root *storage.ExecutedBlock // the committed root: the block whose state the manager's ShardInfo is
-	for round := uint64(0); round <= anchor.Slot && root == nil; round++ {
-		if b, err := r.manager.blockStore().Block(round); err == nil && b.ShardState.States[key] == committed {
-			root = b
-		}
-	}
-	require.NotNil(t, root, "the committed root block")
+	require.Equal(t, anchor.Slot, r.manager.blockStore().CommittedRound())
+	root := parent // the committed root: the manager's ShardInfo is derived from its state
 	root.ShardState.States[key] = weighted
 
 	for id := range now {
@@ -1520,16 +1513,14 @@ func Test_ConsensusManager_tcForCertifiedBlock(t *testing.T) {
 
 	// B3 is still in the tree, ie the shard has change in progress and peers can recover to the round
 	require.EqualValues(t, 3, bs.GetHighQc().GetRound())
-	require.NotNil(t, bs.IsChangeInProgress(3, partitionID, shardID))
+	require.NotNil(t, pendingChange(t, bs, qc3, partitionID, shardID))
 	state, err := bs.GetState()
 	require.NoError(t, err)
 	require.NoError(t, state.CanRecoverToRound(3))
 
 	// as leader the node does not propose the change again and the proposal is accepted
 	require.NoError(t, cm.irReqBuffer.Add(4, req, cm.irReqVerifier))
-	payload := cm.irReqBuffer.GeneratePayload(5, nil, func(partition types.PartitionID, shard types.ShardID) *types.InputRecord {
-		return bs.IsChangeInProgress(3, partition, shard)
-	})
+	payload := payloadOn(t, cm, 5, qc3)
 	require.Empty(t, payload.Requests)
 	_, err = bs.Add(&drctypes.BlockData{Round: 5, Payload: payload, Qc: qc3}, cm.irReqVerifier)
 	require.NoError(t, err)
@@ -1549,11 +1540,6 @@ func Test_ConsensusManager_changeInTimeoutBlock(t *testing.T) {
 		CertReason: drctypes.Quorum,
 		Requests:   buildBlockCertificationRequest(t, shardNodes[0:2], bs.ShardInfo(partitionID, shardID).LastCR),
 	}
-	inProgress := func(branch uint64) InProgressFn {
-		return func(partition types.PartitionID, shard types.ShardID) *types.InputRecord {
-			return bs.IsChangeInProgress(branch, partition, shard)
-		}
-	}
 	// B1 (root) --> B2 --> B3, B3 changes the shard and the round gets TC
 	rh2, err := bs.Add(&drctypes.BlockData{Round: 2, Payload: &drctypes.Payload{}, Qc: bs.GetHighQc()}, cm.irReqVerifier)
 	require.NoError(t, err)
@@ -1566,23 +1552,25 @@ func Test_ConsensusManager_changeInTimeoutBlock(t *testing.T) {
 	require.EqualValues(t, 2, bs.GetHighQc().GetRound())
 
 	// the shard has not timed out yet but the change in B3 is not the reason
-	tmo, err := cm.t2Timeouts.GetT2Timeouts(4, 2)
+	parents, err := bs.RequestParents(2, qc2)
+	require.NoError(t, err)
+	tmo, err := cm.t2Timeouts.GetT2Timeouts(4, parents)
 	require.NoError(t, err)
 	require.Empty(t, tmo)
-	require.Nil(t, bs.IsChangeInProgress(2, partitionID, shardID))
+	require.Nil(t, pendingChange(t, bs, qc2, partitionID, shardID))
 
 	// leader of the round 4 extends B2 and can propose the change again
 	require.NoError(t, cm.irReqBuffer.Add(4, req, cm.irReqVerifier))
-	payload := cm.irReqBuffer.GeneratePayload(4, nil, inProgress(2))
+	payload := payloadOn(t, cm, 4, qc2)
 	require.Equal(t, []*drctypes.IRChangeReq{req}, payload.Requests)
 	// block which extends B3 (ie leader has QC for the round 3) can't contain the change...
 	qc3 := testQC(3, 2, rh3)
 	_, err = bs.Add(&drctypes.BlockData{Round: 4, Payload: payload, Qc: qc3}, cm.irReqVerifier)
-	require.ErrorIs(t, err, ErrDuplicateChangeReq)
+	require.ErrorIs(t, err, storage.ErrPendingChange)
 	// ...but the one which extends B2 can
 	rh4, err := bs.Add(&drctypes.BlockData{Round: 4, Payload: payload, Qc: qc2}, cm.irReqVerifier)
 	require.NoError(t, err)
-	require.NotNil(t, bs.IsChangeInProgress(4, partitionID, shardID))
+	require.NotNil(t, changeOnBranch(bs, 4, partitionID, shardID))
 
 	// a peer can recover from the state with both branches (what onStateResponse does with the state message)
 	state, err := bs.GetState()
@@ -1611,7 +1599,7 @@ func Test_ConsensusManager_changeInTimeoutBlock(t *testing.T) {
 		require.NoError(t, err, "adding block of the round %d", block.GetRound())
 	}
 	for _, round := range []uint64{3, 4} {
-		require.NotNil(t, peerStore.IsChangeInProgress(round, partitionID, shardID))
+		require.NotNil(t, changeOnBranch(peerStore, round, partitionID, shardID))
 	}
 
 	// B2 --> B3
@@ -1621,7 +1609,7 @@ func Test_ConsensusManager_changeInTimeoutBlock(t *testing.T) {
 	require.NoError(t, err)
 	// late copy of the request is buffered but not proposed again in this branch
 	require.NoError(t, cm.irReqBuffer.Add(5, req, cm.irReqVerifier))
-	payload = cm.irReqBuffer.GeneratePayload(5, nil, inProgress(4))
+	payload = payloadOn(t, cm, 5, qc4)
 	require.Empty(t, payload.Requests)
 	rh5, err := bs.Add(&drctypes.BlockData{Round: 5, Payload: payload, Qc: qc4}, cm.irReqVerifier)
 	require.NoError(t, err)
@@ -1682,9 +1670,7 @@ func Test_ConsensusManager_changeInCertifiedBlockOfOtherBranch(t *testing.T) {
 	require.NoError(t, err)
 
 	// leader of the round 6 proposes the buffered request on QC(5) and the block is accepted
-	payload := cm.irReqBuffer.GeneratePayload(6, nil, func(p types.PartitionID, s types.ShardID) *types.InputRecord {
-		return bs.IsChangeInProgress(bs.GetHighQc().GetRound(), p, s)
-	})
+	payload := payloadOn(t, cm, 6, bs.GetHighQc())
 	require.Equal(t, []*drctypes.IRChangeReq{req}, payload.Requests)
 	_, err = bs.Add(&drctypes.BlockData{Round: 6, Payload: payload, Qc: qc5}, cm.irReqVerifier)
 	require.NoError(t, err)
@@ -1822,9 +1808,7 @@ func Test_ConsensusManager_staleRequestInBuffer(t *testing.T) {
 			nextReq := &drctypes.IRChangeReq{Partition: partitionID, Shard: shardID, CertReason: drctypes.Quorum, Requests: bcrs}
 			require.NoError(t, cm.irReqBuffer.Add(4, nextReq, cm.irReqVerifier))
 
-			payload := cm.irReqBuffer.GeneratePayload(4, nil, func(p types.PartitionID, s types.ShardID) *types.InputRecord {
-				return bs.IsChangeInProgress(bs.GetHighQc().GetRound(), p, s)
-			})
+			payload := payloadOn(t, cm, 4, bs.GetHighQc())
 			require.Equal(t, []*drctypes.IRChangeReq{nextReq}, payload.Requests)
 			_, err = bs.Add(&drctypes.BlockData{Round: 4, Payload: payload, Qc: qc3}, cm.irReqVerifier)
 			require.NoError(t, err)
@@ -1939,6 +1923,38 @@ func Test_ConsensusManager_recoveryRestoresHighQc(t *testing.T) {
 		require.EqualValues(t, 4, cm.blockStore().GetHighQc().GetRound())
 		require.EqualValues(t, 5, cm.pacemaker.GetCurrentRound())
 	})
+}
+
+// pendingChange is the shard's last record when a block that extends the block of qc, and carries qc, sees its change as not certified yet.
+func pendingChange(t *testing.T, bs *storage.BlockStore, qc *drctypes.QuorumCert, partition types.PartitionID, shard types.ShardID) *types.InputRecord {
+	t.Helper()
+	parents, err := bs.RequestParents(qc.GetRound(), qc)
+	require.NoError(t, err)
+	if si, _ := parents.Shard(partition, shard); si != nil && si.Reference.Inherited {
+		return si.IR
+	}
+	return nil
+}
+
+// changeOnBranch is the shard's last record when the branch ending with the block of round changed it and does not show the change certified.
+func changeOnBranch(bs *storage.BlockStore, round uint64, partition types.PartitionID, shard types.ShardID) *types.InputRecord {
+	block, err := bs.Block(round)
+	if err != nil {
+		return nil
+	}
+	si := block.ShardState.States[types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}]
+	if si == nil || !si.Reference.Own && !si.Reference.Inherited {
+		return nil
+	}
+	return si.IR
+}
+
+// payloadOn is the payload the leader of round proposes on the block of qc from its buffered requests.
+func payloadOn(t *testing.T, cm *ConsensusManager, round uint64, qc *drctypes.QuorumCert) *drctypes.Payload {
+	t.Helper()
+	parents, err := cm.blockStore().RequestParents(qc.GetRound(), qc)
+	require.NoError(t, err)
+	return cm.irReqBuffer.GeneratePayload(nil, func(r *drctypes.IRChangeReq) error { return cm.requestStillValid(round, parents, r) })
 }
 
 func testQC(round, parent uint64, rootHash []byte) *drctypes.QuorumCert {

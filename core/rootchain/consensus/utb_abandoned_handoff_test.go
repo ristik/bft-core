@@ -79,9 +79,9 @@ func (w *utbWorld4) trace() {
 // never signs a conflicting consensus message: it holds its certificate back, and signs the abandoned entry.
 func TestUTBAbandonedOrderingGetsAQuorum(t *testing.T) {
 	eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
-		// The genesis selector draws from the certified head, which binds the
-		// successor tuple. This time keeps the same round-43 premise for both codecs.
-		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.now, o.final = 4102444826, final })
+		// The genesis selector draws from the certified head, which binds the shard's reference and the start
+		// of its EVM order. This time keeps the same round-43 premise for both codecs.
+		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.now, o.final = 4102444825, final })
 		w.play(utbAbandonedOrdering()[:1])
 		elected, err := w.roots[utbC].cm.leaderSelector.GetLeaderForRound(43)
 		require.NoError(t, err)
@@ -126,8 +126,12 @@ func requireAbandoned(t *testing.T, w *utbWorld4, collected bool) {
 // attempt with another body then commits, on the stores of the first, and the two entries have the same predecessor.
 func TestUTBAbortedHandoffGetsAQuorum(t *testing.T) {
 	eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
-		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.freeze, o.final = 20, final }) // it expires in round 45
-		w.play(utbAbandonedOrdering())
+		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.freeze, o.now, o.final = 20, 4102444819, final }) // it expires in round 45
+		w.play(utbAbandonedOrdering()[:1])
+		elected, err := w.roots[utbC].cm.leaderSelector.GetLeaderForRound(43)
+		require.NoError(t, err)
+		require.Equal(t, utbF, w.index(elected), "premise: C gives its vote for round 42 to F; the time above selects it for this state root")
+		w.playFrom(1, utbAbandonedOrdering())
 		require.True(t, w.settleHandoff())
 		w.trace()
 		require.Empty(t, w.committed, "the handoff is aborted")

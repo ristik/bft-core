@@ -50,9 +50,9 @@ type (
 	}
 
 	IRChangeReqVerifier interface {
-		// VerifyIRChangeReq verifies the change request for the block of the "round" which
-		// extends the block of the "parentRound".
-		VerifyIRChangeReq(round, parentRound uint64, irChReq *rctypes.IRChangeReq) (*types.InputRecord, error)
+		// VerifyIRChangeReq verifies the change request for the block of the "round" against parent, the shard's state that block is
+		// executed on, with the reference the block derives.
+		VerifyIRChangeReq(round uint64, parent *ShardInfo, irChReq *rctypes.IRChangeReq) (*types.InputRecord, error)
 	}
 )
 
@@ -133,6 +133,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		if d.IR == nil {
 			return nil, fmt.Errorf("recovered shard %s - %s: input record is missing", d.Partition, d.Shard)
 		}
+		if d.Reference == nil {
+			return nil, fmt.Errorf("recovered shard %s - %s: %w: it is missing", d.Partition, d.Shard, rctypes.ErrShardReference)
+		}
 		// These operational fields are derived from the input record and
 		// configuration even when the checkpoint uses an anchor instead of QCs.
 		if err := validateRecoveredFields(d, shardConf); err != nil {
@@ -140,17 +143,19 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		}
 
 		si := &ShardInfo{
-			PartitionID:   d.Partition,
-			ShardID:       d.Shard,
-			T2Timeout:     d.T2Timeout,
-			ShardConfHash: d.ShardConfHash,
-			RootHash:      d.RootHash,
-			PrevEpochStat: d.PrevEpochStat,
-			Stat:          d.Stat,
-			PrevEpochFees: d.PrevEpochFees,
-			Fees:          d.Fees,
-			IR:            d.IR,
-			TR:            d.IRTR,
+			PartitionID:     d.Partition,
+			ShardID:         d.Shard,
+			T2Timeout:       d.T2Timeout,
+			ShardConfHash:   d.ShardConfHash,
+			RootHash:        d.RootHash,
+			PrevEpochStat:   d.PrevEpochStat,
+			Stat:            d.Stat,
+			PrevEpochFees:   d.PrevEpochFees,
+			Fees:            d.Fees,
+			IR:              d.IR,
+			TR:              d.IRTR,
+			AssignmentStart: d.AssignmentStart,
+			Reference:       *d.Reference,
 			// The head carries no partition parameters: they are the local configuration's, whose hash was checked against the head's above.
 			// Without them a verifier with no request history takes the shard for one without a proof and accepts any proof (#941).
 			PartitionParams: maps.Clone(shardConf.PartitionParams),
@@ -175,6 +180,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		}
 		if err := si.resetTrustBase(shardConf, crypto.SHA256, shardConfHash); err != nil {
 			return nil, fmt.Errorf("initializing shard trustbase: %w", err)
+		}
+		if err := si.restoreEVMOrder(shardConf, orchestration); err != nil {
+			return nil, fmt.Errorf("restoring EVM leader order: %w", err)
 		}
 		shardState.States[shardKey] = si
 	}
@@ -292,7 +300,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if x.GetRound()+1 != record.ActivationRound || newBlock.Round < record.ActivationRound {
 			return nil, errors.Join(ErrControlCheckpoint, ErrActivationBoundary)
 		}
-		states, err := activateEVMAssignment(parentState.States, shardConfs, record, record.ActivationRound, hash, derivedShards)
+		states, err := activateEVMAssignment(parentState.States, shardConfs, record, record.ActivationRound, hash, derivedShards, orchestration)
 		if err != nil {
 			return nil, err
 		}
@@ -309,6 +317,13 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	for key, activated := range nextShardState.States {
 		if previous := x.ShardState.States[key]; bootstrapChild && previous != nil && !bytes.Equal(previous.ShardConfHash, activated.ShardConfHash) {
 			switched[key] = struct{}{}
+		}
+	}
+	for key, si := range nextShardState.States {
+		// the certificate this block carries, and nothing this root holds besides it, says what is certified before the block
+		si.Reference = rctypes.ShardReference{}
+		if parent := x.ShardState.States[key]; parent != nil {
+			si.Reference = parent.Reference.Next(newBlock.Qc)
 		}
 	}
 	if bootstrapChild {
@@ -552,15 +567,20 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if quality != nil && quality.key == shardKey && quality.reset {
 			return nil, ErrShardSwitching
 		}
+		// a change the chain does not show committed yet: decided before any record of the shard is read
+		if si.Reference.Inherited {
+			return nil, fmt.Errorf("verifying change request: %w: shard %s", ErrPendingChange, shardKey)
+		}
+		if !si.Reference.Known() {
+			return nil, fmt.Errorf("verifying change request: shard %s: %w", shardKey, errNoCertifiedRecord)
+		}
 		// a committed assignment handoff waits for this shard's certified acknowledgement: its IR epoch catches up with the installed one
 		awaiting := pos.pendingAck() && si.TR.Epoch != si.IR.Epoch
 
-		// the activation freshness rule, on every branch: no shard request of this root epoch is certified on a certificate of an earlier
-		// one (si.LastCR is the committed certificate, propagated to every descendant). A timeout carries no request and is not one.
-		if len(irChReq.Requests) > 0 {
-			if err := si.FreshInRootEpoch(newBlock.Epoch); err != nil {
-				return nil, fmt.Errorf("verifying change request: %w", err)
-			}
+		// the activation freshness rule, on every branch: nothing of this root epoch is certified on a certificate of an earlier one, neither
+		// a shard request nor a timeout, whose wait would otherwise count the rounds of the closed epoch
+		if err := si.FreshInRootEpoch(newBlock.Epoch); err != nil {
+			return nil, fmt.Errorf("verifying change request: %w", err)
 		}
 
 		if vv := viewDispatch(verifier); vv != nil {
@@ -570,7 +590,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			if err != nil {
 				return nil, fmt.Errorf("hashing parent block: %w", err)
 			}
-			view, err := resolveExecutionView(vv, si, parentID, x.GetRound(), newBlock.Round, hash)
+			view, err := resolveExecutionView(vv, si, parentID, newBlock.Round, hash)
 			if err != nil {
 				return nil, fmt.Errorf("resolving request context: %w", err)
 			}
@@ -587,15 +607,14 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			}
 			si.IR = res.IR
 		} else {
-			// The verifier judges the request against the last COMMITTED shard state, which in and just after the activation block is
-			// still the pre-activation anchor (old trust base). Every signer must also belong to the configuration ACTIVE for this
-			// block, the state executed here; a retired key's request is ignored, identically on every root, like a request for a
-			// removed shard. It depends on block content only, so proposal and validation cannot disagree.
+			// Every signer must belong to the configuration ACTIVE for this block, the state executed here; a retired key's request is
+			// ignored, identically on every root, like a request for a removed shard. It depends on block content only, so proposal and
+			// validation cannot disagree.
 			if member, memberErr := requestSignersAreActive(si, irChReq); !member {
 				log.Info(fmt.Sprintf("ignoring a request of shard %s signed outside its active configuration: %v", shardKey, memberErr))
 				continue
 			}
-			if si.IR, err = verifier.VerifyIRChangeReq(newBlock.Round, x.GetRound(), irChReq); err != nil {
+			if si.IR, err = verifier.VerifyIRChangeReq(newBlock.Round, si, irChReq); err != nil {
 				return nil, fmt.Errorf("verifying change request: %w", err)
 			}
 		}
@@ -682,6 +701,9 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if nextShardState.Leader, err = nextLeaderState(x, newBlock, bootstrapChild, leaders); err != nil {
 			return nil, err
 		}
+	}
+	for key, si := range nextShardState.States {
+		_, si.Reference.Own = nextShardState.Changed[key]
 	}
 	ut, _, err := nextShardState.UnicityTree(hash)
 	if err != nil {
@@ -1103,9 +1125,20 @@ func frozenShard(state ShardStates, configs map[types.PartitionShardID]*types.Pa
 	return selected, nil
 }
 
-func (x *ExecutedBlock) GenerateCertificates(commitQc *rctypes.QuorumCert, logs ...*slog.Logger) ([]*certification.CertificationResponse, error) {
-	log := loggerOr(logs, nil)
-	crs, rootHash, viewErrs, err := x.ShardState.certificationResponsesWithViews(x.HashAlgo)
+// GenerateCertificates generates the certificates of the given shards for the block, sealed by commitQc, and sets each as the shard's LastCR.
+func (x *ExecutedBlock) GenerateCertificates(commitQc *rctypes.QuorumCert, shards ShardSet, logs ...*slog.Logger) ([]*certification.CertificationResponse, error) {
+	crs, err := x.certificates(commitQc, shards, loggerOr(logs, nil))
+	if err != nil {
+		return nil, err
+	}
+	for _, cr := range crs {
+		x.ShardState.States[types.PartitionShardID{PartitionID: cr.Partition, ShardID: cr.Shard.Key()}].LastCR = cr
+	}
+	return crs, nil
+}
+
+func (x *ExecutedBlock) certificates(commitQc *rctypes.QuorumCert, shards ShardSet, log *slog.Logger) ([]*certification.CertificationResponse, error) {
+	crs, rootHash, viewErrs, err := x.ShardState.certificationResponsesWithViews(x.HashAlgo, shards)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate root hash: %w", err)
 	}
@@ -1157,7 +1190,6 @@ func (x *ExecutedBlock) GenerateCertificates(commitQc *rctypes.QuorumCert, logs 
 			}
 			cr.QualityPair = pair.Bytes()
 		}
-		shard.LastCR = cr
 	}
 	return crs, nil
 }

@@ -165,11 +165,20 @@ type ShardInfo struct {
 	IRTR            certification.TechnicalRecord
 	ShardConfHash   []byte
 	LastQualityPair []byte `cbor:"-"`
+	// Reference is the seal the shard is judged against. The state root binds it; an entry without it is refused, never read as "nothing pending".
+	Reference       *rctypes.ShardReference
+	AssignmentStart uint64 `cbor:"-"`
 }
 
 type nativeShardInfo ShardInfo
 
 func (si ShardInfo) MarshalCBOR() ([]byte, error) {
+	if si.AssignmentStart != 0 {
+		if si.AssignmentStart > si.IRTR.Round || (si.Stat.Summary == nil && si.LastQualityPair != nil) {
+			return nil, ErrRecoveryState
+		}
+		return types.Cbor.Marshal([]any{uint64(3), nativeShardInfo(si), si.LastQualityPair, si.AssignmentStart})
+	}
 	if si.Stat.Summary != nil {
 		return types.Cbor.Marshal([]any{uint64(2), nativeShardInfo(si), si.LastQualityPair})
 	}
@@ -181,7 +190,23 @@ func (si ShardInfo) MarshalCBOR() ([]byte, error) {
 
 func (si *ShardInfo) UnmarshalCBOR(raw []byte) error {
 	var native nativeShardInfo
-	if len(raw) != 0 && raw[0] == 0x83 {
+	if len(raw) != 0 && raw[0] == 0x84 {
+		var ordered struct {
+			_       struct{} `cbor:",toarray"`
+			Version uint64
+			Native  nativeShardInfo
+			Pair    []byte
+			Start   uint64
+		}
+		if err := types.Cbor.Unmarshal(raw, &ordered); err != nil {
+			return err
+		}
+		if ordered.Version != 3 || ordered.Start == 0 || (ordered.Native.Stat.Summary == nil && ordered.Pair != nil) {
+			return ErrRecoveryState
+		}
+		native = ordered.Native
+		native.LastQualityPair, native.AssignmentStart = ordered.Pair, ordered.Start
+	} else if len(raw) != 0 && raw[0] == 0x83 {
 		var governed struct {
 			_       struct{} `cbor:",toarray"`
 			Version uint64
@@ -551,6 +576,9 @@ func (r *CommittedBlock) IsValid() error {
 }
 
 func (si *ShardInfo) IsValid() error {
+	if si.AssignmentStart != 0 && (si.AssignmentStart > si.IRTR.Round) {
+		return ErrRecoveryState
+	}
 	if si.Partition == 0 {
 		return errors.New("missing partition id")
 	}

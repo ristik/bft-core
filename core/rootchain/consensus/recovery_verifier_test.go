@@ -108,7 +108,7 @@ func TestTheRecoveryVerifierExecutesAWeightedProofTheLegacyDispatchRefuses(t *te
 	require.NoError(t, err)
 	qc8 := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 8, ParentRoundNumber: 7, Epoch: 2, CurrentRootHash: empty.RootHash},
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, Epoch: 2, Timestamp: 99, RootChainRoundNumber: 7, Hash: switching.RootHash}}
-	_, err = switching.GenerateCertificates(qc8)
+	_, err = switching.GenerateCertificates(qc8, switching.ShardState.Changed)
 	require.NoError(t, err)
 	shardKey := types.PartitionShardID{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}.Key()}
 	recert := switching.ShardState.States[shardKey].LastCR

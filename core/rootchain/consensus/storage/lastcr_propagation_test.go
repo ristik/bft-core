@@ -13,6 +13,30 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
+// certOf is certOfBlock for the block of the round in the store.
+func certOf(t *testing.T, s *BlockStore, round uint64) *rctypes.QuorumCert {
+	t.Helper()
+	return certOfBlock(mustBlock(t, s, round))
+}
+
+// certOfBlock is the certificate for a block of a fixture as its child carries it: it commits the block's parent when the rounds are
+// consecutive, with the seal time 1000 + round. The first block of an epoch commits nothing, the genesis block commits itself.
+func certOfBlock(b *ExecutedBlock) *rctypes.QuorumCert {
+	round, parent, epoch := b.GetRound(), b.GetParentRound(), b.BlockData.Epoch
+	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round, ParentRoundNumber: parent, Epoch: epoch, CurrentRootHash: b.RootHash},
+		LedgerCommitInfo: &types.UnicitySeal{Version: 1}}
+	seal := func(round uint64, root []byte) *types.UnicitySeal {
+		return &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: round, Epoch: epoch, Timestamp: 1_000 + round, Hash: root}
+	}
+	switch {
+	case round == rctypes.GenesisRootRound:
+		qc.LedgerCommitInfo = seal(round, b.RootHash)
+	case b.BlockData.Anchor == nil && b.BlockData.Qc != nil && parent+1 == round:
+		qc.LedgerCommitInfo = seal(parent, b.BlockData.Qc.VoteInfo.CurrentRootHash)
+	}
+	return qc
+}
+
 func lastCRFixture(f *assignmentFixture, si *ShardInfo) {
 	si.IR.BlockHash = bytes.Clone(f.parent)
 	ir := &types.InputRecord{Version: 1, RoundNumber: si.TR.Round, Epoch: si.TR.Epoch, PreviousHash: []byte{1}, Hash: si.RootHash,
@@ -22,12 +46,12 @@ func lastCRFixture(f *assignmentFixture, si *ShardInfo) {
 		UC: types.UnicityCertificate{Version: 1, InputRecord: ir, TRHash: trHash,
 			UnicityTreeCertificate: &types.UnicityTreeCertificate{Version: 1, Partition: si.PartitionID},
 			UnicitySeal:            &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: 1, Timestamp: fxTimestamp, Hash: []byte{4}}}}
+	si.Reference = rctypes.ShardReference{Round: 1, Time: fxTimestamp}
 }
 
-// A pipeline executed BEFORE a T2 commit: the committed repeat UC replaces the LastCR pair of every surviving descendant, with the
-// state roots and block identities of the descendants untouched, and the next view resolved on a pre-existing tip uses the new pair
-// (another PrevUCDigest, another ViewKey), not the pair that was current when the tip was executed. A sibling of the committed block is
-// not rewritten.
+// A pipeline executed BEFORE a T2 commit: the committed repeat UC replaces the LastCR of every surviving descendant, so that a descendant
+// committed later delivers it, with the state roots and block identities of the descendants untouched. The view of a tip does not move
+// with the commit: the tip's reference named the repeat's seal already. A sibling of the committed block is not rewritten.
 func TestCommittedRepeatUCReachesTheExecutedDescendants(t *testing.T) {
 	// the store keeps the persisted blocks of a pruned fork above the new root; the reopen drops them (#474)
 	t.Run("with a sibling fork and a reopen", func(t *testing.T) { committedRepeatUCScenario(t, true) })
@@ -54,21 +78,24 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 	verifier := &viewVerifier{t: t, history: hist}
 	add := func(round, parent uint64, reqs ...*rctypes.IRChangeReq) *ExecutedBlock {
 		t.Helper()
-		p := mustBlock(t, s, parent)
 		_, err := s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: 1_000 + round, Payload: &rctypes.Payload{Version: 3, Requests: reqs},
-			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: parent, Epoch: 2, CurrentRootHash: p.RootHash}}}, verifier)
+			Qc: certOf(t, s, parent)}, verifier)
 		require.NoError(t, err)
 		return mustBlock(t, s, round)
 	}
 	timeout := &rctypes.IRChangeReq{Partition: f.current.PartitionID, CertReason: rctypes.T2Timeout}
 
-	start := h.genesis.Start
-	b8 := add(start+1, start, timeout)
+	// the activation of the first block is certified by the certificate the third one carries, the timeout counts from there
+	add(h.genesis.Start+1, h.genesis.Start)
+	add(h.genesis.Start+2, h.genesis.Start+1)
+	fork := h.genesis.Start + 2
+	start := fork + t2Rounds - 1
+	b8 := add(start+1, fork, timeout)
 	b9 := add(start+2, start+1)
 	b10 := add(start+3, start+2)
 	var sibling *ExecutedBlock
 	if withSibling {
-		sibling = add(start+4, start)
+		sibling = add(start+4, fork)
 	}
 	old := b10.ShardState.States[f.shard].LastCR
 	require.EqualValues(t, 1, old.UC.UnicitySeal.RootChainRoundNumber, "premise: the tip executed on the predecessor's record")
@@ -84,14 +111,16 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 		t.Helper()
 		id, err := tip.BlockData.Hash(crypto.SHA256)
 		require.NoError(t, err)
-		v, err := ResolveParentView(hist, nil, tip.ShardState.States[f.shard], id, tip.GetRound()+1, crypto.SHA256, PurposeExecute, nil)
+		parents, err := s.RequestParents(tip.GetRound(), certOf(t, s, tip.GetRound()))
+		require.NoError(t, err)
+		si, _ := parents.Shard(f.shard.PartitionID, types.ShardID{})
+		v, err := ResolveParentView(hist, si, id, tip.GetRound()+1, crypto.SHA256, PurposeExecute, nil)
 		require.NoError(t, err)
 		return v
 	}
 	viewBefore := resolve(b10)
 
-	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: start + 2, ParentRoundNumber: start + 1, Epoch: 2},
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: start + 1, Epoch: 2, Timestamp: 1_000 + b8.GetRound(), Hash: b8.RootHash}})
+	_, err = s.tree().Commit(certOf(t, s, start+2))
 	require.NoError(t, err)
 
 	fresh := b8.ShardState.States[f.shard].LastCR
@@ -116,13 +145,10 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 		require.NoError(t, err)
 	}
 
-	// a view resolved on the pre-existing tip is the view of the new pair
-	viewAfter := resolve(b10)
-	require.NotEqual(t, viewBefore.ViewKey(), viewAfter.ViewKey())
-	require.EqualValues(t, 1, viewBefore.prevUC.UnicitySeal.RootChainRoundNumber)
-	require.EqualValues(t, start+1, viewAfter.prevUC.UnicitySeal.RootChainRoundNumber)
-	require.Equal(t, viewAfter.prevUC.UnicitySeal.Timestamp, resolve(mustBlock(t, s, start+1)).prevUC.UnicitySeal.Timestamp,
-		"the descendants and the committed root agree on the previous UC")
+	// the view of the pre-existing tip named the certificate before this root generated it, and does not move with the commit
+	require.Equal(t, viewBefore.ViewKey(), resolve(b10).ViewKey())
+	seal := fresh.UC.UnicitySeal
+	require.Equal(t, rctypes.ShardReference{Round: seal.RootChainRoundNumber, Time: seal.Timestamp, Epoch: seal.Epoch}, viewBefore.Reference())
 
 	// a store reopened after the commit, whose persisted pending blocks still hold the old pair, normalises them from the persisted root
 	reopened, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)

@@ -68,11 +68,11 @@ func TestActivationRefusesAConfigurationThatDoesNotStartAtTheCommittedActivation
 	configs, err := f.orch.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	record := h.commit
-	_, err = activateEVMAssignment(root.ShardState.States, configs, record, record.ActivationRound, crypto.SHA256, nil)
+	_, err = activateEVMAssignment(root.ShardState.States, configs, record, record.ActivationRound, crypto.SHA256, nil, f.orch)
 	require.NoError(t, err, "the committed activation round is the start")
 	derived := map[types.PartitionShardID]struct{}{a.key: {}}
 	for _, other := range []uint64{record.ActivationRound - 1, record.ActivationRound + 1, record.ActivationRound + 3} {
-		_, err = activateEVMAssignment(root.ShardState.States, configs, record, other, crypto.SHA256, nil)
+		_, err = activateEVMAssignment(root.ShardState.States, configs, record, other, crypto.SHA256, nil, f.orch)
 		require.ErrorIs(t, err, ErrActivationBoundary, "EVM branch, activation %d", other)
 		require.ErrorIs(t, err, ErrControlCheckpoint)
 		// the aggregator replacement alone (its own branch), so the EVM branch cannot be the one that refuses

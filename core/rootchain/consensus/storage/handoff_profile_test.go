@@ -92,6 +92,7 @@ func installTestFrozenShardKeyed(t *testing.T, s *BlockStore, parent, key []byte
 	si, err := NewShardInfo(conf, crypto.SHA256)
 	require.NoError(t, err)
 	si.IR.BlockHash = bytes.Clone(parent)
+	si.Reference = rctypes.ShardReference{Round: 1, Epoch: 1}
 	shard := types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}
 	s.orchestration = mockOrchestration{shardConfigs: func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
 		return map[types.PartitionShardID]*types.PartitionDescriptionRecord{shard: conf}, nil
@@ -130,6 +131,7 @@ func installTestAggregatorShards(t *testing.T, s *BlockStore) [2]types.Partition
 		si, err := NewShardInfo(conf, crypto.SHA256)
 		require.NoError(t, err)
 		si.IR.BlockHash = bytes.Repeat([]byte{byte(i + 10)}, 32)
+		si.Reference = rctypes.ShardReference{Round: 1, Epoch: 1}
 		root.ShardState.States[key] = si
 		configs[key] = conf
 		keys[i] = key
@@ -202,7 +204,7 @@ func addProfileBlock(t *testing.T, s *BlockStore, round uint64, records [][]byte
 	parent, err := s.Block(round - 1)
 	require.NoError(t, err)
 	block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 1, Payload: &rctypes.Payload{Version: 3, HandoffRecords: records},
-		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+		Qc: certOfBlock(parent)}
 	_, err = s.Add(block, nil)
 	require.NoError(t, err)
 	added, err := s.Block(round)
@@ -221,6 +223,7 @@ func TestOrderedFreezeStopsOnlyFrozenShardAndAbortReopensIt(t *testing.T) {
 		Validators: []*types.NodeInfo{{NodeID: "n", SigKey: []byte{0x3, 0x24, 0x8b, 0x61, 0x68, 0x51, 0xac, 0x6e, 0x43, 0x7e, 0xc2, 0x4e, 0xcc, 0x21, 0x9e, 0x5b, 0x42, 0x43, 0xdf, 0xa5, 0xdb, 0xdb, 0x8, 0xce, 0xa6, 0x48, 0x3a, 0xc9, 0xe0, 0xdc, 0x6b, 0x55, 0xcd}, Stake: 1}}}
 	aggregatorState, err := NewShardInfo(conf, crypto.SHA256)
 	require.NoError(t, err)
+	aggregatorState.Reference = rctypes.ShardReference{Round: 1, Epoch: 1}
 	root.ShardState.States[aggregator] = aggregatorState
 	previousOrchestration := s.orchestration
 	s.orchestration = mockOrchestration{shardConfigs: func(round uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
@@ -241,7 +244,7 @@ func TestOrderedFreezeStopsOnlyFrozenShardAndAbortReopensIt(t *testing.T) {
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 1,
 			Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: partition}}, HandoffRecords: records},
-			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+			Qc:      certOfBlock(parent)}
 		_, err = s.Add(block, mockIRVerifier{verify: func(_ uint64, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
 			return &types.InputRecord{Version: 1, RoundNumber: round, BlockHash: bytes.Repeat([]byte{byte(round)}, 32)}, nil
 		}})
@@ -529,11 +532,9 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 	shardIDs[0], shardIDs[1] = (types.ShardID{}).Split()
 	assertAggregators := func(block *ExecutedBlock, round uint64) {
 		t.Helper()
-		for _, key := range aggregators {
-			require.Equal(t, bytes.Repeat([]byte{byte(round)}, 32), []byte(block.ShardState.States[key].IR.BlockHash))
-		}
+		require.Equal(t, bytes.Repeat([]byte{byte(round)}, 32), []byte(block.ShardState.States[aggregators[round%2]].IR.BlockHash))
 		certs, err := block.GenerateCertificates(&rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{
-			Version: 1, NetworkID: 5, RootChainRoundNumber: round, Epoch: block.BlockData.Epoch, Hash: block.RootHash}})
+			Version: 1, NetworkID: 5, RootChainRoundNumber: round, Epoch: block.BlockData.Epoch, Hash: block.RootHash}}, block.ShardState.Changed)
 		require.NoError(t, err)
 		certified := map[string]bool{}
 		for _, cert := range certs {
@@ -547,9 +548,7 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 			require.Equal(t, block.ShardState.States[key].TR.Leader, cert.Technical.Leader,
 				"root round/leader changes must not replace the shard TR authorizer")
 		}
-		for _, key := range aggregators {
-			require.True(t, certified[key.ShardID], "aggregator shard must receive a certificate")
-		}
+		require.True(t, certified[aggregators[round%2].ShardID], "aggregator shard must receive a certificate")
 	}
 	predecessor := make([]byte, 32)
 	var certifiedParent []byte // the EVM IR the freeze must name once the EVM has certified (nil: the installed one)
@@ -565,9 +564,8 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Epoch: epoch, Round: round,
 			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{record.Bytes()},
-				Requests: []*rctypes.IRChangeReq{{Partition: 9, Shard: shardIDs[0]}, {Partition: 9, Shard: shardIDs[1]}}},
-			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1,
-				Epoch: epoch, CurrentRootHash: prior.RootHash}}}
+				Requests: []*rctypes.IRChangeReq{{Partition: 9, Shard: shardIDs[round%2]}}}, // the other's change of the round before is pending
+			Qc: certOfBlock(prior)}
 		_, err = s.Add(block, mockIRVerifier{verify: func(_ uint64, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
 			return &types.InputRecord{Version: 1, RoundNumber: round, BlockHash: bytes.Repeat([]byte{byte(round)}, 32)}, nil
 		}})
@@ -583,8 +581,7 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Epoch: epoch, Round: round,
 			Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1,
-				Epoch: epoch, CurrentRootHash: prior.RootHash}}}
+			Qc:      certOfBlock(prior)}
 		_, err = s.Add(block, mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) {
 			return &types.InputRecord{Version: 1, BlockHash: bytes.Repeat([]byte{0x44}, 32)}, nil
 		}})
@@ -596,7 +593,7 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		require.NoError(t, err)
 		_, err = s.Add(&rctypes.BlockData{Version: 3, Epoch: 2, Round: round,
 			Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 2, CurrentRootHash: prior.RootHash}}},
+			Qc:      certOfBlock(prior)},
 			mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) {
 				return &types.InputRecord{Version: 1, RoundNumber: round, BlockHash: bytes.Repeat([]byte{0x77}, 32)}, nil
 			}})
@@ -604,7 +601,7 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		// a Commit must find the frozen parent in the COMMITTED root: commit the acknowledging block through an empty child
 		acked := mustBlock(t, s, round)
 		_, err = s.Add(&rctypes.BlockData{Version: 3, Epoch: 2, Round: round + 1, Payload: &rctypes.Payload{Version: 3},
-			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round, Epoch: 2, CurrentRootHash: acked.RootHash}}}, nil)
+			Qc: certOfBlock(acked)}, nil)
 		require.NoError(t, err)
 		_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round + 1, ParentRoundNumber: round, Epoch: 2},
 			LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: round, Epoch: 2, Hash: acked.RootHash}})
@@ -615,10 +612,14 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		if epoch == 2 {
 			// The first handoff was root-only: the EVM shard acknowledges it by certifying a block after the frozen parent, and only then may
 			// the next handoff be prepared (#604; TestSecondRootOnlyHandoffWaitsForTheEVMToAcknowledgeTheFirst).
-			ackEVM(profileActivationRound + 1)
+			first := mustBlock(t, s, profileActivationRound)
+			_, err := s.Add(&rctypes.BlockData{Version: 3, Epoch: 2, Round: profileActivationRound + 1, Payload: &rctypes.Payload{Version: 3},
+				Qc: certOfBlock(first)}, nil) // its child is the first that sees the activation certified
+			require.NoError(t, err)
+			ackEVM(profileActivationRound + 2)
 			certifiedParent = bytes.Repeat([]byte{0x77}, 32)
 			restart()
-			base = profileActivationRound + 3
+			base = profileActivationRound + 4
 		}
 		body := bodies[epoch-1]
 		frozen := bytes.Repeat([]byte{byte(epoch + 2)}, 32)
@@ -654,8 +655,7 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		// first ordinary block and the next changed committee's handoff.
 		prior := mustBlock(t, s, base+2)
 		_, err = s.Add(&rctypes.BlockData{Version: 3, Epoch: epoch, Round: base + 3,
-			Payload: &rctypes.Payload{Version: 3}, Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{
-				RoundNumber: base + 2, Epoch: epoch, CurrentRootHash: prior.RootHash}}}, nil)
+			Payload: &rctypes.Payload{Version: 3}, Qc: certOfBlock(prior)}, nil)
 		require.NoError(t, err)
 		suffix := mustBlock(t, s, base+3)
 		_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{
@@ -678,17 +678,14 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		predecessor = body
 		restart()
 		first, err := s.Add(&rctypes.BlockData{Version: 3, Epoch: epoch + 1, Round: genesis.Start,
-			Anchor: anchor, Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{
-				{Partition: 9, Shard: shardIDs[0]}, {Partition: 9, Shard: shardIDs[1]},
-			}}}, mockIRVerifier{verify: func(_ uint64, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
-			return &types.InputRecord{Version: 1, RoundNumber: genesis.Start,
-				BlockHash: bytes.Repeat([]byte{byte(genesis.Start)}, 32)}, nil
-		}})
+			Anchor: anchor, Payload: &rctypes.Payload{Version: 3}}, nil)
 		require.NoError(t, err)
 		require.NotEmpty(t, first)
 		restart()
 		require.Equal(t, "idle", mustBlock(t, s, genesis.Start).ShardState.Control.Phase)
-		assertAggregators(mustBlock(t, s, genesis.Start), genesis.Start)
+		for _, key := range aggregators {
+			require.Contains(t, mustBlock(t, s, genesis.Start).ShardState.Changed, key, "the first block certifies every shard again")
+		}
 	}
 }
 
@@ -742,7 +739,7 @@ func TestCommittedAbortReplayRetainsPhaseAndResumesEVMRequests(t *testing.T) {
 	abortBlock := &rctypes.BlockData{Version: 3, Round: 3, Epoch: 1,
 		Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{abort.Bytes(), proof},
 			Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 2, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+		Qc: certOfBlock(parent)}
 	_, err = s.Add(abortBlock, mockIRVerifier{verify: func(round uint64, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
 		return &types.InputRecord{Version: 1, RoundNumber: round, BlockHash: bytes.Repeat([]byte{3}, 32)}, nil
 	}})
@@ -759,9 +756,10 @@ func TestCommittedAbortReplayRetainsPhaseAndResumesEVMRequests(t *testing.T) {
 	require.NoError(t, err, "recovery after durable Abort retains the authenticated phase")
 	root := restarted.tree().Root()
 	require.Equal(t, "aborted", root.ShardState.Control.Phase)
-	block := &rctypes.BlockData{Version: 3, Round: 4, Epoch: 1,
+	require.Equal(t, aborted.RootHash, root.RootHash)
+	block := &rctypes.BlockData{Version: 3, Round: 5, Epoch: 1,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 3, Epoch: 1, CurrentRootHash: root.RootHash}}}
+		Qc:      certOfBlock(addProfileBlock(t, restarted, 4, nil))} // the Abort block's own certification is visible from here
 	_, err = restarted.Add(block, mockIRVerifier{verify: func(round uint64, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
 		return &types.InputRecord{Version: 1, RoundNumber: round, BlockHash: bytes.Repeat([]byte{4}, 32)}, nil
 	}})
@@ -801,15 +799,14 @@ func TestCommittedHandoffSuffixClearsPendingChanges(t *testing.T) {
 	recovered, err := NewFromState(crypto.SHA256, consistentHead(t, checkpoint, s.orchestration, ProfileHandoff), s.GetDB(), s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	suffix := addProfileBlock(t, recovered, 5, nil)
-	marker := types.PartitionShardID{PartitionID: 99}
-	recovered.tree().Root().ShardState.Changed[marker] = struct{}{}
-	suffix.ShardState.Changed[marker] = struct{}{}
+	for _, si := range suffix.ShardState.States {
+		require.False(t, si.Reference.Inherited)
+	}
 	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 6, ParentRoundNumber: 5, Epoch: 1},
 		LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}
-	ucs, err := recovered.tree().Commit(qc)
+	ucs, err := commitChildless(recovered.tree(), qc)
 	require.NoError(t, err)
 	require.Empty(t, ucs)
-	require.Empty(t, recovered.tree().Root().ShardState.Changed)
 }
 
 func TestProfileOffNonemptyByteIdentity(t *testing.T) {
@@ -835,10 +832,10 @@ func TestProfileOffNonemptyByteIdentity(t *testing.T) {
 		want string
 	}{
 		{"proposal", proposal, "48bac51b1dcafd07697880c90e6b579c2b760f1d0e021aadc1e046e7edb39f71"},
-		{"shard-state", state, "2b8230b5f566ee8e1b5dbcb3e14d5d8bd1caf69e19ed7d4746c5bc64240eebeb"},
-		{"tree-root", tree.RootHash(), "5377a9166bc43e6808b4eac7f4485c72796c37fe74c4963654c1fa33ed3955eb"},
-		{"executed", executed, "9bd438fa25ea7e142c707e07296bef16e13897a7a4d6385c4758adf125dedb56"},
-		{"committed", &committed, "0f8f05a198885b766c592c974bbd2f070bdb2fdf24445cc80ca0f5eb6518bd03"},
+		{"shard-state", state, "3b673848344d93ac32d62fd25d230db8aa4ff4a053cff162e7cd6d6bdc17ee94"},
+		{"tree-root", tree.RootHash(), "e2fee1d9179b05ef93cb7c356dba51f1e17b0d698c38c2eba8423208cd19ff15"},
+		{"executed", executed, "ca2bad6d040d29a0d77271b2a5bc3764118f02d7735cbba143048e57cfe088b2"},
+		{"committed", &committed, "a80306b6dfacb3043816b74d223dc77a3e87f5f5a5bbf544291d44b38d2293c5"},
 	}
 	for _, g := range goldens {
 		raw, err := types.Cbor.Marshal(g.v)
@@ -1125,7 +1122,7 @@ func evmRequestBlock(s *BlockStore, round uint64, records [][]byte, hash []byte)
 	}
 	block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 1,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}, HandoffRecords: records},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+		Qc:      certOfBlock(parent)}
 	_, err = s.Add(block, mockIRVerifier{verify: func(_ uint64, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
 		return &types.InputRecord{Version: 1, RoundNumber: round, BlockHash: bytes.Clone(hash)}, nil
 	}})
@@ -1171,7 +1168,7 @@ func TestPrepareFreezesTheEVMShardAndAbortLiftsItLikeFreeze(t *testing.T) {
 	require.NoError(t, evmRequestBlock(s, 6, nil, bytes.Repeat([]byte{0x52}, 32)), "the EVM certifies again after Abort")
 }
 
-// A busy EVM that certifies in every round can be handed off: Prepare freezes it, so the parent the leader checked when it ordered
+// A busy EVM that certifies without a pause can be handed off: Prepare freezes it, so the parent the leader checked when it ordered
 // Prepare is still the certified EVM IR when Freeze is ordered. A Freeze naming any other parent is refused.
 func TestBusyEVMCanBeHandedOffBecausePrepareFreezesIt(t *testing.T) {
 	s := profileStore(t)
@@ -1182,9 +1179,12 @@ func TestBusyEVMCanBeHandedOffBecausePrepareFreezesIt(t *testing.T) {
 	zero := make([]byte, 32)
 	body, frozenID := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
 
-	// The EVM certifies a new block in every round; the operator's plan names the latest one it saw.
+	// The EVM certifies a new block as soon as the one before is certified; the operator's plan names the latest one it saw.
 	var latest []byte
-	for round := uint64(2); round <= 6; round++ {
+	for round := uint64(2); round <= 6; round += 2 {
+		if round > 2 {
+			addProfileBlock(t, s, round-1, nil)
+		}
 		latest = bytes.Repeat([]byte{byte(0x50 + round)}, 32)
 		require.NoError(t, evmRequestBlock(s, round, nil, latest))
 	}
@@ -1250,7 +1250,7 @@ func TestUnendorsedPrepareLapsesAndRepeatedPreparesCannotFreezeContinuously(t *t
 		require.NoError(t, err)
 		_, err = s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 1,
 			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{recordAttempt("freeze", round, prepared+PrepareActivationFloorRounds, 0, bytes.Repeat([]byte{2}, 32), body, zero)}},
-			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}, nil)
+			Qc:      certOfBlock(parent)}, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)
 	})
 
@@ -1262,7 +1262,7 @@ func TestUnendorsedPrepareLapsesAndRepeatedPreparesCannotFreezeContinuously(t *t
 		require.NoError(t, err)
 		_, err = s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 1,
 			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{recordAttempt("prepare", round, round+PrepareActivationFloorRounds, attempt, zero, bytes.Repeat([]byte{byte(attempt + 5)}, 32), zero)}},
-			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}, nil)
+			Qc:      certOfBlock(parent)}, nil)
 		return err
 	}
 	cool := prepared + lapse + cooldown
@@ -1316,7 +1316,7 @@ func TestPrepareBindsTheFrozenParentAndFreezeMustNameIt(t *testing.T) {
 		require.NoError(t, err)
 		_, err = s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 1,
 			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{rec}},
-			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}, nil)
+			Qc:      certOfBlock(parent)}, nil)
 		return err
 	}
 
@@ -1416,7 +1416,7 @@ func TestPrepareActivationRoundIsFixedByBlockValidation(t *testing.T) {
 		require.NoError(t, err)
 		_, err = s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 1,
 			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{rec}},
-			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}, nil)
+			Qc:      certOfBlock(parent)}, nil)
 		return err
 	}
 	// the exact round passes the rule and goes on to the successor check, which this record without a companion fails
@@ -1458,7 +1458,7 @@ func TestHandoffWithExactActivationRoundsRestartsAndReplays(t *testing.T) {
 		}
 		parent := mustBlock(t, s, round-1)
 		return &rctypes.BlockData{Version: 3, Epoch: 1, Round: round, Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{record.Bytes()}},
-			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+			Qc: certOfBlock(parent)}
 	}
 	const activation = 2 + PrepareActivationFloorRounds
 	for i, kind := range []string{"prepare", "freeze", "commit"} {

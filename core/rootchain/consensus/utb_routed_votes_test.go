@@ -40,6 +40,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
 )
@@ -392,8 +393,10 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 		WithRecoveryProfile2(history), WithUTBStore(r.entry), WithQ3(authority))
 	require.NoError(t, err)
 	if !r.opened {
-		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second, Validators: w.pinned.RootNodes}))
+		conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second, Validators: w.pinned.RootNodes}
+		require.NoError(t, r.orch.InitGenesisShardConfigs(conf))
+		require.NoError(t, r.orch.SetGenesisIdentities(conf.PartitionID, conf.ShardID, identityfix.Seats(conf)))
 	}
 	r.opened = true
 	r.cm.safety.now = func() uint64 { return w.now } // the proposer takes max(wall clock, parent), so every timestamp is the head's
@@ -430,7 +433,7 @@ func (r *utbRoot4) useStore(s *storage.BlockStore) {
 	var err error
 	r.cm.irReqVerifier, err = NewIRChangeReqVerifier(r.cm.params, s)
 	require.NoError(r.w.t, err)
-	r.cm.t2Timeouts, err = NewLucBasedT2TimeoutGenerator(r.cm.params, s)
+	r.cm.t2Timeouts, err = NewT2TimeoutGenerator(r.cm.params)
 	require.NoError(r.w.t, err)
 }
 
@@ -456,6 +459,7 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 	ir := *shard.IR
 	ir.BlockHash, ir.Hash = bytes.Repeat([]byte{5}, 32), bytes.Repeat([]byte{0x37}, 32)
 	shard.IR, shard.RootHash = &ir, bytes.Clone(ir.Hash)
+	shard.Reference = drctypes.ShardReference{Round: o.base - 1, Time: w.now, Epoch: 1}
 	state.States = map[types.PartitionShardID]*storage.ShardInfo{key: &shard}
 	bodyID := w.body.Identity()
 	freeze := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: o.freeze, ActivationRound: o.activation,
@@ -511,7 +515,7 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 		Qc: certify(o.base-1, bytes.Repeat([]byte{9}, 32), false), Payload: &drctypes.Payload{Version: 3}}
 	return &abdrc.CommittedBlock{Block: block, Qc: certify(o.base, tree.RootHash(), false), CommitQc: certify(o.base, tree.RootHash(), true), Control: state.Control,
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat, Stat: shard.Stat,
-			PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
+			PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash, Reference: &shard.Reference, AssignmentStart: shard.AssignmentStart}}}
 }
 
 func (w *utbWorld4) envelope() uint64 {

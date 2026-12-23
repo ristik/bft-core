@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"crypto"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"testing"
 	"time"
 
@@ -34,10 +35,12 @@ func newProofFixture(t *testing.T) *proofFixture {
 	}
 	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 0x00FF0001, PartitionTypeID: EVMPartitionTypeID,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: time.Second, Validators: infos, Epoch: 1, EpochStart: 1}
-	shard, err := NewShardInfo(conf, crypto.SHA256)
+	shard, err := NewShardInfo(conf, crypto.SHA256, identityfix.Seats(conf))
 	require.NoError(t, err)
 	shard.IR.BlockHash, shard.IR.Hash = bytes.Repeat([]byte{0x11}, 32), bytes.Repeat([]byte{0x22}, 32)
 	shard.IR.RoundNumber, shard.TR.Round = shard.TR.Round+1, shard.TR.Round+1
+	shard.TR.Leader, err = shard.selectLeader(shard.TR.Round)
+	require.NoError(t, err)
 	shard.IR.Timestamp = uint64(time.Now().Unix()) - 10
 	shard.IR.SummaryValue = []byte{}
 	shard.IR.ETHash = bytes.Repeat([]byte{0x33}, 32)

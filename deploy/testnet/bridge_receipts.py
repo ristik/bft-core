@@ -56,6 +56,8 @@ RULE_URETH_RELEASES = {
     # Ureth #133 adds a log RPC history check. B1 execution and receipt rules stay the same.
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
     '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
+    # Ureth #155 disables unsupported peer downloads. The receipt rule and Cargo.lock are unchanged.
+    '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
 }
 
 VR = '0xff00000000000000000000000000000000000003'

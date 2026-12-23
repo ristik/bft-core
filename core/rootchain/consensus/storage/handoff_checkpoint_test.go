@@ -11,11 +11,27 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
+
+// commitChildless commits with a certificate whose block the fixture does not build: a bare child stands in for it, as every certificate a
+// root processes is for a block it holds.
+func commitChildless(bt *BlockTree, qc *rctypes.QuorumCert, quorumReadiness ...bool) ([]*certification.CertificationResponse, error) {
+	round := qc.GetRound()
+	if _, ok := bt.roundToNode[round]; !ok {
+		parent := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: qc.GetParentRound()}, LedgerCommitInfo: &types.UnicitySeal{Version: 1}}
+		if n, ok := bt.roundToNode[qc.GetParentRound()]; ok && n.data.Qc != nil {
+			parent = n.data.Qc
+		}
+		bt.roundToNode[round] = newNode(&ExecutedBlock{BlockData: &rctypes.BlockData{Round: round, Qc: parent, Payload: &rctypes.Payload{}}})
+		defer delete(bt.roundToNode, round)
+	}
+	return bt.commit(qc, len(quorumReadiness) > 0 && quorumReadiness[0])
+}
 
 // commitRound commits the block of `round` with a commit certificate for it: the same certificate for every root, as every honest root
 // sees the same one (only its signature subset may differ, which these tests do not model).
@@ -24,9 +40,8 @@ func commitRound(t *testing.T, s *BlockStore, round uint64) {
 	b, err := s.Block(round)
 	require.NoError(t, err)
 	// the committed block carries the QC that certified it, as a running root's does
-	b.Qc = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round, ParentRoundNumber: b.GetParentRound(), Epoch: 1, CurrentRootHash: b.RootHash},
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: round - 1, Epoch: 1}}
-	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round + 1, ParentRoundNumber: round, Epoch: 1},
+	b.Qc = certOfBlock(b)
+	_, err = commitChildless(s.tree(), &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round + 1, ParentRoundNumber: round, Epoch: 1},
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: round, Epoch: 1, Hash: b.RootHash}})
 	require.NoError(t, err)
 }

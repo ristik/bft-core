@@ -160,7 +160,7 @@ func TestRetainedRequestOutlivesTheProposalBuffer(t *testing.T) {
 	f.cm.leaderSelector = constLeader{leader: f.cm.id, nodes: f.cm.Validators()}
 	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
 	require.True(t, f.cm.irReqBuffer.IsChangeInBuffer(partitionID, types.ShardID{}))
-	payload := f.cm.irReqBuffer.GeneratePayload(f.cm.pacemaker.GetCurrentRound()+1, nil, func(types.PartitionID, types.ShardID) *types.InputRecord { return nil })
+	payload := f.cm.irReqBuffer.GeneratePayload(nil, eligible)
 	require.Len(t, payload.Requests, 1)
 	require.False(t, f.cm.irReqBuffer.IsChangeInBuffer(partitionID, types.ShardID{}), "the proposal cleared the buffer")
 	require.Contains(t, f.cm.retained, f.shard, "an uncommitted proposal is no reason to let go")
@@ -216,8 +216,7 @@ func TestRetainedRequestKeptOnTransientFailure(t *testing.T) {
 	require.Equal(t, retainedRefused, viewVerdict(fmt.Errorf("x: %w", quorumweight.ErrInvalidSignature)))
 	require.Equal(t, retainedRefused, viewVerdict(fmt.Errorf("x: %w", ErrProofInvalid)))
 	require.Equal(t, retainedRefused, viewVerdict(errors.New("anything else the verifier refuses")), "the default is refusal")
-	require.Equal(t, retainedUnknown, viewVerdict(storage.ErrDuplicateChangeReq), "its own change in an uncommitted proposal")
-	require.Equal(t, retainedUnknown, viewVerdict(fmt.Errorf("x: %w", storage.ErrPendingChange)))
+	require.Equal(t, retainedUnknown, viewVerdict(fmt.Errorf("x: %w", storage.ErrPendingChange)), "its own change in an uncommitted proposal")
 	require.Equal(t, retainedUnknown, viewVerdict(fmt.Errorf("x: %w", storage.ErrRequestNotActive)))
 
 	missing := &drctypes.IRChangeReq{Partition: partitionID + 1, CertReason: drctypes.Quorum}
@@ -228,6 +227,8 @@ func TestRetainedRequestKeptOnTransientFailure(t *testing.T) {
 }
 
 type failingResolver struct{ err error }
+
+func (r failingResolver) ForParent(ParentSource) ViewResolver { return r }
 
 func (r failingResolver) ResolveView(types.PartitionID, types.ShardID, uint64, storage.RequestPurpose) (*storage.RequestRoundView, error) {
 	return nil, r.err
@@ -271,6 +272,8 @@ type countingResolver struct {
 	n   *int
 	err error
 }
+
+func (r countingResolver) ForParent(ParentSource) ViewResolver { return r }
 
 func (r countingResolver) ResolveView(_ types.PartitionID, _ types.ShardID, _ uint64, purpose storage.RequestPurpose) (*storage.RequestRoundView, error) {
 	if purpose == storage.PurposeCertify {
@@ -481,10 +484,12 @@ func frozenRetentionFixture(t *testing.T) (*ConsensusManager, *drctypes.IRChange
 	b7, err := parent.Extend(first, cm.irReqVerifier, r.orchestration, crypto.SHA256, cm.log, cm.blockStore().LeaderInputs())
 	require.NoError(t, err)
 	second := &drctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Payload: &drctypes.Payload{Version: 3},
-		Qc: &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: b7.RootHash}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}}}
+		Qc: &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 7, ParentRoundNumber: anchor.Slot, Epoch: 2, CurrentRootHash: b7.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, Epoch: 2}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}}}
 	b8, err := b7.Extend(second, cm.irReqVerifier, r.orchestration, crypto.SHA256, cm.log, cm.blockStore().LeaderInputs())
 	require.NoError(t, err)
 	_, err = cm.blockStore().Add(first, cm.irReqVerifier)
+	require.NoError(t, err)
+	_, err = cm.blockStore().ProcessQc(second.Qc)
 	require.NoError(t, err)
 	_, err = cm.blockStore().Add(second, cm.irReqVerifier)
 	require.NoError(t, err)
@@ -495,13 +500,11 @@ func frozenRetentionFixture(t *testing.T) (*ConsensusManager, *drctypes.IRChange
 	require.NoError(t, err)
 	require.True(t, enabled)
 	tr := view.ExpectedTR()
-	uc, err := view.PreviousUC()
-	require.NoError(t, err)
 	req := &drctypes.IRChangeReq{Partition: q3fixture.PartitionID, Shard: types.ShardID{}, CertReason: drctypes.Quorum}
 	for _, id := range view.Context().NodeIDs() {
 		bcr := &certification.BlockCertificationRequest{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}, NodeID: id, InputRecord: &types.InputRecord{
 			Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, PreviousHash: view.PreviousStateHash(), Hash: bytes.Repeat([]byte{0x81}, 32), BlockHash: bytes.Repeat([]byte{0x82}, 32),
-			SummaryValue: []byte{3}, Timestamp: uc.UnicitySeal.Timestamp}}
+			SummaryValue: []byte{3}, Timestamp: view.Reference().Time}}
 		require.NoError(t, bcr.Sign(c.f.EVMSigners[id]))
 		req.Requests = append(req.Requests, bcr)
 	}

@@ -33,26 +33,27 @@ const otherPartition types.PartitionID = 0x00AB0001
 
 func bufferRequest(cm *ConsensusManager, partition types.PartitionID) types.PartitionShardID {
 	// the requests of these tests are bare: the verification of a buffered request is not what is under test
-	cm.proposalRequestCheck = func(uint64, uint64, *rctypes.IRChangeReq) error { return nil }
+	cm.proposalRequestCheck = func(uint64, *rctypes.IRChangeReq) error { return nil }
 	key := types.PartitionShardID{PartitionID: partition, ShardID: types.ShardID{}.Key()}
 	cm.irReqBuffer.irChgReqBuffer[key] = &irChange{Req: &rctypes.IRChangeReq{Partition: partition, CertReason: rctypes.Quorum}, InputRecord: &types.InputRecord{Version: 1}}
 	return key
 }
 
-// dueTimeouts replaces the manager's timeout generator by one over a state in which the given partitions are overdue (T2 passed long ago).
-func dueTimeouts(t *testing.T, cm *ConsensusManager, partitions ...types.PartitionID) {
+// dueTimeouts makes the given partitions overdue (T2 passed long ago) in the parent of the next proposal, the block of parentRound.
+func dueTimeouts(t *testing.T, cm *ConsensusManager, parentRound uint64, partitions ...types.PartitionID) {
 	t.Helper()
-	var ucs []*types.UnicityCertificate
-	for _, p := range partitions {
-		ucs = append(ucs, &types.UnicityCertificate{InputRecord: &types.InputRecord{}, UnicityTreeCertificate: &types.UnicityTreeCertificate{Partition: p},
-			UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 1}})
-	}
-	state := &MockState{certificates: ucs, shardInfo: func(types.PartitionID, types.ShardID) *storage.ShardInfo {
-		return &storage.ShardInfo{T2Timeout: time.Millisecond}
-	}}
-	gen, err := NewLucBasedT2TimeoutGenerator(&Parameters{BlockRate: 900 * time.Millisecond, NetworkProfileVersion: cm.params.NetworkProfileVersion}, state)
+	parent, err := cm.blockStore().Block(parentRound)
 	require.NoError(t, err)
-	cm.t2Timeouts = gen
+	for _, p := range partitions {
+		si := storage.ShardInfo{PartitionID: p}
+		key := types.PartitionShardID{PartitionID: p, ShardID: types.ShardID{}.Key()}
+		if held := parent.ShardState.States[key]; held != nil {
+			si = *held
+		}
+		si.T2Timeout = time.Millisecond
+		si.Reference = rctypes.ShardReference{Round: 1, Time: 1, Epoch: 1}
+		parent.ShardState.States[key] = &si
+	}
 }
 
 // withViewResolver installs the view resolver Q3 deployments run with: the steady shard's view says its T2 is long overdue; the switching shard has
@@ -61,7 +62,7 @@ func withViewResolver(t *testing.T, cm *ConsensusManager, steady types.Partition
 	t.Helper()
 	f := newFixture(t)
 	res := &partitionResolver{views: map[types.PartitionID]*storage.RequestRoundView{
-		steady: viewOf(t, f.infos, viewOpts{round: round, purpose: storage.PurposeTimeout, ucRound: 1, partition: steady})}}
+		steady: viewOf(t, f.infos, viewOpts{round: round, purpose: storage.PurposeTimeout, refRound: 1, partition: steady})}}
 	cm.SetViewResolver(res)
 	return res
 }
@@ -74,7 +75,7 @@ func requestedPartitions(p *rctypes.Payload) map[types.PartitionID]rctypes.IRCha
 	return out
 }
 
-// From an epoch-anchor parent: the first successor block switches the EVM shard (the assignment installs there).
+// From an epoch-anchor parent: the first successor block switches the EVM shard (the assignment installs there) and certifies every shard again.
 func TestLeaderFromTheEpochAnchorExcludesTheSwitchingShard(t *testing.T) {
 	evm := q3fixture.PartitionID
 	prepare := func(t *testing.T) (*q3Replica, *rctypes.EpochAnchor) {
@@ -97,24 +98,21 @@ func TestLeaderFromTheEpochAnchorExcludesTheSwitchingShard(t *testing.T) {
 		require.NotContains(t, got, evm, "the switching shard's request is not proposed")
 		require.Contains(t, got, otherPartition, "another shard's progress is")
 	})
+	// the first block of an epoch certifies every imported shard again, so none of them times out in it: not the one that switches, and not
+	// one whose configuration stays the same
 	t.Run("T2 timeouts", func(t *testing.T) {
-		leader, _ := prepare(t)
-		dueTimeouts(t, leader.manager, evm, otherPartition)
+		leader, anchor := prepare(t)
+		dueTimeouts(t, leader.manager, anchor.Slot, evm, otherPartition)
 		leader.manager.processNewRoundEvent(context.Background())
-		got := requestedPartitions(leader.net.WaitRootProposal(t).Block.Payload)
-		require.NotContains(t, got, evm, "the switching shard's timeout is not proposed")
-		require.Equal(t, rctypes.T2Timeout, got[otherPartition], "another shard's is")
+		require.Empty(t, leader.net.WaitRootProposal(t).Block.Payload.Requests, "no imported shard's timeout is proposed")
 	})
 	t.Run("T2 timeouts under a view resolver", func(t *testing.T) {
 		leader, anchor := prepare(t)
-		dueTimeouts(t, leader.manager, evm, otherPartition)
+		dueTimeouts(t, leader.manager, anchor.Slot, evm, otherPartition)
 		res := withViewResolver(t, leader.manager, otherPartition, anchor.Slot+1)
 		leader.manager.processNewRoundEvent(context.Background())
-		got := requestedPartitions(leader.net.WaitRootProposal(t).Block.Payload)
-		require.NotContains(t, got, evm, "the switching shard's timeout is not proposed")
-		require.Equal(t, rctypes.T2Timeout, got[otherPartition], "another shard's is")
-		require.NotContains(t, res.asked, evm, "no view of the switching shard is ever resolved")
-		require.Contains(t, res.asked, otherPartition)
+		require.Empty(t, leader.net.WaitRootProposal(t).Block.Payload.Requests, "no imported shard's timeout is proposed")
+		require.Empty(t, res.asked, "no view of an imported shard is ever resolved")
 	})
 }
 
@@ -155,7 +153,7 @@ func TestLeaderFromAQCParentExcludesTheSwitchingShard(t *testing.T) {
 			require.NoError(t, err)
 			states.States[types.PartitionShardID{PartitionID: c.PartitionID, ShardID: c.ShardID.Key()}] = si
 			infos = append(infos, abdrc.ShardInfo{Partition: si.PartitionID, Shard: si.ShardID, T2Timeout: si.T2Timeout, PrevEpochStat: si.PrevEpochStat,
-				Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR, ShardConfHash: si.ShardConfHash})
+				Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR, ShardConfHash: si.ShardConfHash, Reference: &rctypes.ShardReference{}, AssignmentStart: si.AssignmentStart})
 		}
 		tree, _, err := states.UnicityTree(crypto.SHA256)
 		require.NoError(t, err)
@@ -185,7 +183,7 @@ func TestLeaderFromAQCParentExcludesTheSwitchingShard(t *testing.T) {
 	})
 	t.Run("T2 timeouts", func(t *testing.T) {
 		cm, net, switching, steady := newLeader(t)
-		dueTimeouts(t, cm, switching, steady)
+		dueTimeouts(t, cm, 29, switching, steady)
 		cm.processNewRoundEvent(context.Background())
 		got := requestedPartitions(testutils.MockAwaitMessage[*abdrc.ProposalMsg](t, net, "/ab/root-proposal/0.0.1").Block.Payload)
 		require.NotContains(t, got, switching)
@@ -193,7 +191,7 @@ func TestLeaderFromAQCParentExcludesTheSwitchingShard(t *testing.T) {
 	})
 	t.Run("T2 timeouts under a view resolver", func(t *testing.T) {
 		cm, net, switching, steady := newLeader(t)
-		dueTimeouts(t, cm, switching, steady)
+		dueTimeouts(t, cm, 29, switching, steady)
 		res := withViewResolver(t, cm, steady, 30)
 		cm.processNewRoundEvent(context.Background())
 		got := requestedPartitions(testutils.MockAwaitMessage[*abdrc.ProposalMsg](t, net, "/ab/root-proposal/0.0.1").Block.Payload)

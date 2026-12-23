@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"io"
 	"log/slog"
 	"sort"
@@ -170,7 +171,7 @@ func newFixture(t *testing.T, o fxOpts) *fixture {
 		for _, v := range f.pdr.Validators {
 			cp.Validators = append(cp.Validators, &types.NodeInfo{NodeID: v.NodeID, SigKey: v.SigKey, Stake: 1})
 		}
-		si, err := storage.NewShardInfo(&cp, crypto.SHA256)
+		si, err := storage.NewShardInfo(&cp, crypto.SHA256, identityfix.Seats(&cp))
 		require.NoError(t, err)
 		si.LastCR = f.si.LastCR
 		f.cm.si = si
@@ -188,15 +189,20 @@ func (f *fixture) setParent(shardRound uint64, pdr *types.PartitionDescriptionRe
 	for _, v := range pdr.Validators {
 		unit.Validators = append(unit.Validators, &types.NodeInfo{NodeID: v.NodeID, SigKey: v.SigKey, Stake: 1})
 	}
-	si, err := storage.NewShardInfo(&unit, crypto.SHA256)
+	si, err := storage.NewShardInfo(&unit, crypto.SHA256, identityfix.Seats(&unit))
 	require.NoError(f.t, err)
 	hash, err := pdr.Hash(crypto.SHA256)
 	require.NoError(f.t, err)
 	si.ShardConfHash = hash
 	si.RootHash = bytes.Repeat([]byte{0x5C + byte(shardRound)}, 32)
 	si.TR.Round += shardRound
+	if si.AssignmentStart != 0 {
+		si.TR.Leader = identityfix.OrderLeader(&unit, identityfix.Seats(&unit), si.AssignmentStart, si.TR.Round)
+	}
 	ir := &types.InputRecord{Version: 1, RoundNumber: si.TR.Round, PreviousHash: []byte{1}, Hash: si.RootHash, BlockHash: []byte{2}, SummaryValue: []byte{3},
 		Timestamp: 1000, Epoch: si.TR.Epoch}
+	si.TR.Round++ // the record is certified
+	si.IR, si.Reference = ir, rctypes.ShardReference{Round: 10, Time: 1000, Epoch: fxRootEp}
 	si.LastCR = &certification.CertificationResponse{Partition: 1, Technical: si.TR, UC: types.UnicityCertificate{Version: 1, InputRecord: ir,
 		UnicityTreeCertificate: &types.UnicityTreeCertificate{Version: 1, Partition: 1},
 		UnicitySeal:            &types.UnicitySeal{Version: 1, NetworkID: fxNetwork, RootChainRoundNumber: 10, Epoch: fxRootEp, Timestamp: 1000, Hash: []byte{4}}}}
@@ -210,11 +216,11 @@ func (f *fixture) setParent(shardRound uint64, pdr *types.PartitionDescriptionRe
 		anchor, err = storage.NewRequestAnchor(pdr, crypto.SHA256, fxRootEp, fxBody, fxVersion)
 	}
 	require.NoError(f.t, err)
-	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, *types.InputRecord, error) {
+	parent := func(types.PartitionID, types.ShardID) (*storage.ShardInfo, []byte, error) {
 		if f.histErr != nil {
-			return nil, nil, nil, f.histErr
+			return nil, nil, f.histErr
 		}
-		return f.si, f.parentID, nil, nil
+		return f.si, f.parentID, nil
 	}
 	resolver, err := consensus.NewRequestViewResolver(fxHistory{anchor}, crypto.SHA256, parent, nil)
 	require.NoError(f.t, err)

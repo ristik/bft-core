@@ -111,6 +111,11 @@ func TestVRAcknowledgementBlockRefusesAViewOfTheAcknowledgedResult(t *testing.T)
 		return storage.ExtendVerifiedForTest(parent, b, f.orch, &authority, f.candidates, f.svc, verifier)
 	}
 
+	idle := child(first, 1)
+	idle.Payload.PosControls = nil
+	first, err = extend(first, idle, nil) // its child is the first that sees the activation certified
+	require.NoError(t, err)
+
 	// the EVM shard certifies its first block of the new configuration, and the same block carries a due HandoffView of R
 	input := *shard.IR
 	input.Epoch, input.RoundNumber = shard.TR.Epoch, shard.TR.Round

@@ -208,7 +208,7 @@ type (
 		// handoffSource, when set (tests), replaces handoffRecordsForRound as the source of the proposal's handoff records
 		handoffSource func(round uint64, parentQC *drctypes.QuorumCert) ([][]byte, error)
 		// proposalRequestCheck, when set (tests), replaces the verification requestStillValid applies
-		proposalRequestCheck func(round, parentRound uint64, r *drctypes.IRChangeReq) error
+		proposalRequestCheck func(round uint64, r *drctypes.IRChangeReq) error
 		posPrefetching       atomic.Int32
 		posQueue             posSubmissions   // submitted Retirement and RejectResult controls waiting for a leader
 		witnesses            WitnessFetcher   // nil: control witnesses are only what the store already holds
@@ -438,7 +438,7 @@ func NewConsensusManager(
 	if err != nil {
 		return nil, fmt.Errorf("block verifier construct error: %w", err)
 	}
-	t2TimeoutGen, err := NewLucBasedT2TimeoutGenerator(cParams, bStore)
+	t2TimeoutGen, err := NewT2TimeoutGenerator(cParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create T2 timeout generator: %w", err)
 	}
@@ -1358,9 +1358,8 @@ func (x *ConsensusManager) SelectRequestHistory(h storage.RequestHistory) error 
 	}
 	// the committed parent: the shard's state and the identity of its block from one read of the committed root (#1032), never two
 	// reads a commit can fall between
-	parent := func(p types.PartitionID, s types.ShardID) (*storage.ShardInfo, []byte, *types.InputRecord, error) {
-		si, id, err := x.blockStore().CommittedShardParent(p, s)
-		return si, id, nil, err
+	parent := func(p types.PartitionID, s types.ShardID) (*storage.ShardInfo, []byte, error) {
+		return x.blockStore().CommittedShardParent(p, s)
 	}
 	resolver, err := NewRequestViewResolver(h, crypto.SHA256, parent, nil)
 	if err != nil {
@@ -1514,10 +1513,6 @@ func (x *ConsensusManager) onIRChangeMsg(ctx context.Context, irChangeMsg *abdrc
 		return nil
 	}
 	if err := x.bufferIRChange(irChangeMsg.IrChangeReq); err != nil {
-		// if duplicate - the same is already in progress, then it is ok; this is just most likely a delayed request
-		if errors.Is(err, ErrDuplicateChangeReq) {
-			return nil
-		}
 		return fmt.Errorf("failed to add IR change request from %s into buffer: %w", irChangeMsg.Author, err)
 	}
 	x.log.DebugContext(ctx, fmt.Sprintf("IR change request from node %s buffered", irChangeMsg.Author), logger.Shard(irChangeMsg.IrChangeReq.Partition, irChangeMsg.IrChangeReq.Shard))
@@ -2303,8 +2298,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	x.leaderCnt.Add(ctx, 1)
 	// x.log.InfoContext(ctx, "new round start, node is leader")
 
-	// the proposal extends the block of the high QC (the epoch's anchor for its first block), only changes in that branch are in the way
-	// of new ones
+	// the proposal extends the block of the high QC (the epoch's anchor for its first block)
 	highQc := x.blockStore().GetHighQc()
 	var branch uint64
 	switch {
@@ -2313,17 +2307,14 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	case x.epochAnchor != nil:
 		branch = x.epochAnchor.Slot
 	}
-	inProgress := func(partition types.PartitionID, shard types.ShardID) *types.InputRecord {
-		return x.blockStore().IsChangeInProgress(branch, partition, shard)
-	}
 	// find shards with T2 timeouts
 	profile := x.params.NetworkProfileVersion
 	if profile == 0 {
 		profile = storage.ProfileLegacy
 	}
 	oldSuffix := false
-	if highQC := x.blockStore().GetHighQc(); profile == storage.ProfileHandoff && highQC != nil {
-		oldSuffix, err = x.blockStore().SuffixParent(highQC.GetRound(), x.trustBase.Load().Epoch)
+	if profile == storage.ProfileHandoff && highQc != nil {
+		oldSuffix, err = x.blockStore().SuffixParent(highQc.GetRound(), x.trustBase.Load().Epoch)
 		if err != nil {
 			x.log.WarnContext(ctx, "cannot establish parent control state", logger.Error(err))
 			return
@@ -2342,15 +2333,26 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 			x.irReqBuffer.Drop(switching)
 		}
 	}
-	var timedOutShards []*types.UnicityCertificate
+	// Requests and timeouts are selected on one snapshot: the exact parent and the certificate the proposal carries for it. Whatever this
+	// root has committed besides that does not enter.
+	parents, err := x.blockStore().RequestParents(branch, highQc)
+	if err != nil {
+		x.log.WarnContext(ctx, "cannot read the shard states of the proposal parent", logger.Error(err))
+		return
+	}
+	resolver := x.resolver()
+	if resolver != nil {
+		resolver = resolver.ForParent(ProposalParents(parents))
+	}
+	var timedOutShards []*storage.ShardInfo
 	// A recovery run's first proposal carries no T2 timeout requests (rev's binding note on #886): any stall has burned past T2, so it would
 	// time out every shard, and a retained request reaching this leader for the next slot would lose to that pending change and wait for
 	// the next live run. A leader-local choice of payload: validity does not change.
 	if !oldSuffix && !x.recoveryRunStart(round) {
-		if resolver := x.resolver(); resolver != nil {
-			timedOutShards, err = x.t2Timeouts.GetT2TimeoutsView(round, branch, resolver, switching)
+		if resolver != nil {
+			timedOutShards, err = x.t2Timeouts.GetT2TimeoutsView(round, parents, resolver, switching)
 		} else {
-			timedOutShards, err = x.t2Timeouts.GetT2Timeouts(round, branch, switching)
+			timedOutShards, err = x.t2Timeouts.GetT2Timeouts(round, parents, switching)
 		}
 	}
 	if err != nil {
@@ -2362,7 +2364,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	if profile == storage.ProfileHandoff {
 		payload.Version = profile
 	}
-	parentQC := x.blockStore().GetHighQc()
+	parentQC := highQc
 	var handoffRecords [][]byte
 	if profile == storage.ProfileHandoff && !oldSuffix {
 		source := func(round uint64, parentQC *drctypes.QuorumCert) ([][]byte, error) {
@@ -2452,7 +2454,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	}
 	if len(handoffRecords) == 0 && !oldSuffix {
 		var ok bool
-		if payload, ok = x.ordinaryPayload(ctx, round, branch, timedOutShards, inProgress, profile, parentQC); !ok {
+		if payload, ok = x.ordinaryPayload(ctx, round, parents, timedOutShards, resolver, profile, parentQC); !ok {
 			return
 		}
 		payload.PosControls = append(slices.Clone(closures), payload.PosControls...)
@@ -2524,26 +2526,19 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 
 // ordinaryPayload is the payload of a proposal that orders no handoff record: the buffered change requests and the T2 timeouts, without
 // the stale ones and, while the EVM is frozen, without the EVM shard's. False when it cannot be built (logged).
-func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round, branch uint64, timedOutShards []*types.UnicityCertificate,
-	inProgress func(types.PartitionID, types.ShardID) *types.InputRecord, profile uint64, parentQC *drctypes.QuorumCert) (*drctypes.Payload, bool) {
+func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round uint64, parents *storage.RequestParents, timedOutShards []*storage.ShardInfo,
+	resolver ViewResolver, profile uint64, parentQC *drctypes.QuorumCert) (*drctypes.Payload, bool) {
 	var payload *drctypes.Payload
-	if resolver := x.resolver(); resolver != nil {
+	if resolver != nil {
 		var perr error
-		if payload, perr = x.irReqBuffer.GeneratePayloadView(round, timedOutShards, inProgress, resolver, x.irReqVerifier); perr != nil {
+		if payload, perr = x.irReqBuffer.GeneratePayloadView(round, timedOutShards, resolver, x.irReqVerifier); perr != nil {
 			x.log.WarnContext(ctx, "cannot resolve the request views of the proposal", logger.Error(perr))
 			return nil, false
 		}
 	} else {
-		payload = x.irReqBuffer.GeneratePayload(round, timedOutShards, inProgress)
 		// buffered requests were verified against the state at the time they arrived, a commit since then can have made them
 		// stale - leave out the requests the validators (this node included) would reject
-		payload.Requests = slices.DeleteFunc(payload.Requests, func(r *drctypes.IRChangeReq) bool {
-			if err := x.requestStillValid(round, branch, r); err != nil {
-				x.log.WarnContext(ctx, "change request left out of the proposal", logger.Shard(r.Partition, r.Shard), logger.Error(err))
-				return true
-			}
-			return false
-		})
+		payload = x.irReqBuffer.GeneratePayload(timedOutShards, func(r *drctypes.IRChangeReq) error { return x.requestStillValid(round, parents, r) })
 	}
 	if profile == storage.ProfileHandoff {
 		payload.Version = profile
@@ -2781,7 +2776,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		}
 		x.pacemaker.AdvanceRoundQC(ctx, replay.Own)
 	}
-	t2TimeoutGen, err := NewLucBasedT2TimeoutGenerator(x.params, blockStore)
+	t2TimeoutGen, err := NewT2TimeoutGenerator(x.params)
 	if err != nil {
 		return fmt.Errorf("recovery T2 timeout generator init failed: %w", err)
 	}
@@ -2895,16 +2890,14 @@ func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any)
 // errTriggerQCNotAccepted marks a recovery whose state was installed but whose trigger QC was not accepted on top of it.
 var errTriggerQCNotAccepted = errors.New("the QC which triggered the recovery is not accepted")
 
-// requestStillValid is the verification a buffered request must still pass when a proposal on the branch ending with the block of round "branch" is
-// made: the one the validators will apply to the block. A timeout request is generated from that very state a moment before and is not re-judged.
-func (x *ConsensusManager) requestStillValid(round, branch uint64, r *drctypes.IRChangeReq) error {
-	if r.CertReason == drctypes.T2Timeout {
-		return nil
-	}
+// requestStillValid is the verification a buffered request must still pass when a proposal on the given parent is made: the one the validators
+// will apply to the block.
+func (x *ConsensusManager) requestStillValid(round uint64, parents *storage.RequestParents, r *drctypes.IRChangeReq) error {
 	if x.proposalRequestCheck != nil {
-		return x.proposalRequestCheck(round, branch, r)
+		return x.proposalRequestCheck(round, r)
 	}
-	_, err := x.irReqVerifier.VerifyIRChangeReq(round, branch, r)
+	si, _ := parents.Shard(r.Partition, r.Shard)
+	_, err := x.irReqVerifier.VerifyIRChangeReq(round, si, r)
 	return err
 }
 

@@ -2,9 +2,11 @@ package storage
 
 import (
 	"bytes"
+	"crypto"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
@@ -12,6 +14,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -44,7 +47,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	installTestFrozenShardKeyed(t, s, frozenParent, key)
 	evm := types.PartitionShardID{PartitionID: 8, ShardID: (types.ShardID{}).Key()}
 	// the shard's committed certificate is of the closing root epoch, as every certificate certified in it is
-	s.tree().Root().ShardState.States[evm].LastCR.UC.UnicitySeal.Epoch = 1
+	require.EqualValues(t, 1, s.tree().Root().ShardState.States[evm].Reference.Epoch)
 	predecessor := make([]byte, 32)
 	s.handoffAuth = testRecordAuthority{predecessor: predecessor}
 	body := bytes.Repeat([]byte{1}, 32)
@@ -54,7 +57,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 		if anchor == nil {
 			prior, err := s.Block(round - 1)
 			require.NoError(t, err)
-			b.Qc = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: epoch, CurrentRootHash: prior.RootHash}}
+			b.Qc = certOfBlock(prior)
 		}
 		return b
 	}
@@ -108,10 +111,10 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	// the request the shard built on its certificate of the closed epoch, delivered fresh after the activation: it matches the shard's
 	// committed context in everything a root-only activation leaves unchanged
 	si := s.tree().Root().ShardState.States[evm]
-	require.EqualValues(t, 1, si.LastCR.UC.GetRootEpoch())
+	require.EqualValues(t, 1, si.Reference.Epoch)
 	request := func(on *ShardInfo) *rctypes.IRChangeReq {
-		ir := &types.InputRecord{Version: 1, RoundNumber: on.LastCR.Technical.Round, Epoch: on.LastCR.Technical.Epoch, PreviousHash: bytes.Clone(on.RootHash),
-			Hash: bytes.Repeat([]byte{0x55}, 32), BlockHash: bytes.Repeat([]byte{0x66}, 32), SummaryValue: []byte{1}, Timestamp: on.LastCR.UC.UnicitySeal.Timestamp}
+		ir := &types.InputRecord{Version: 1, RoundNumber: on.TR.Round, Epoch: on.TR.Epoch, PreviousHash: bytes.Clone(on.RootHash),
+			Hash: bytes.Repeat([]byte{0x55}, 32), BlockHash: bytes.Repeat([]byte{0x66}, 32), SummaryValue: []byte{1}, Timestamp: on.Reference.Time}
 		req := &certification.BlockCertificationRequest{PartitionID: 8, NodeID: "n", InputRecord: ir}
 		require.NoError(t, req.Sign(signer))
 		return &rctypes.IRChangeReq{Partition: 8, CertReason: rctypes.Quorum, Requests: []*certification.BlockCertificationRequest{req}}
@@ -123,7 +126,15 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	require.ErrorIs(t, err, ErrStaleRequestContext)
 	require.Zero(t, verified, "refused before any verifier judges it")
 
-	// the first ordinary block without it recertifies the shard; until that is committed, the old request is refused in its children too
+	// nor may it time the shard out: the wait would count the rounds of the closed epoch. The leader selects nothing for an imported shard.
+	timeout := &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8, CertReason: rctypes.T2Timeout}}}
+	_, err = mustBlock(t, s, anchor.Slot).Extend(block(2, genesis.Start, timeout, anchor), chainVerifierT2{s, 1}, s.orchestration, crypto.SHA256, s.log)
+	require.ErrorIs(t, err, ErrRequestBeforeActivation, "a timeout on a certificate of the closed epoch")
+	excluded, err := s.SwitchingShardsForBlock(anchor.Slot, genesis.Start)
+	require.NoError(t, err)
+	require.Equal(t, ShardSet{evm: {}}, excluded, "the first block certifies the unchanged shard again")
+
+	// the first ordinary block without it recertifies the shard, which is pending in its child: that takes no request at all
 	_, err = s.Add(block(2, genesis.Start, &rctypes.Payload{Version: 3}, anchor), countingVerifier(&verified))
 	require.NoError(t, err)
 	first := mustBlock(t, s, genesis.Start)
@@ -131,7 +142,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	withOldRequest := block(2, genesis.Start+1, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{old}}, nil)
 	withOldRequest.Qc = target
 	_, err = s.Add(withOldRequest, countingVerifier(&verified))
-	require.ErrorIs(t, err, ErrRequestBeforeActivation)
+	require.ErrorIs(t, err, ErrPendingChange)
 
 	t.Run("anchored recovery agrees before the first successor commits", func(t *testing.T) {
 		state, err := s.GetState()
@@ -147,7 +158,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 		require.NoError(t, s.StageReplay(&RecoveryReplay{State: state}, target, StagedEvidence{}, configure))
 		withChild := *state
 		withChild.Pending = append(slices.Clone(state.Pending), withOldRequest)
-		require.ErrorIs(t, s.StageReplay(&RecoveryReplay{State: &withChild}, target, StagedEvidence{}, configure), ErrRequestBeforeActivation)
+		require.ErrorIs(t, s.StageReplay(&RecoveryReplay{State: &withChild}, target, StagedEvidence{}, configure), ErrPendingChange)
 
 		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "recovered.db"), WithNoSync())
 		require.NoError(t, err)
@@ -159,16 +170,40 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 		require.Equal(t, []byte(first.RootHash), root)
 		require.Equal(t, anchor.Slot, recovered.CommittedRound())
 		_, err = recovered.Add(withOldRequest, verifier)
-		require.ErrorIs(t, err, ErrRequestBeforeActivation)
+		require.ErrorIs(t, err, ErrPendingChange)
 		require.Zero(t, checks, "both recovery paths refuse before invoking the verifier")
 	})
 
 	add(2, genesis.Start+1, handoffstate.OrderedHandoffRecord{})
 	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: genesis.Start + 1, ParentRoundNumber: genesis.Start, Epoch: 2},
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: genesis.Start, Epoch: 2, Hash: first.RootHash}})
+		LedgerCommitInfo: certOf(t, s, genesis.Start+1).LedgerCommitInfo})
 	require.NoError(t, err)
-	recertified := s.tree().Root().ShardState.States[evm]
-	require.EqualValues(t, 2, recertified.LastCR.UC.GetRootEpoch(), "the first ordinary block recertified the shard in epoch 2")
+	parents, err := s.RequestParents(genesis.Start+1, certOf(t, s, genesis.Start+1))
+	require.NoError(t, err)
+	recertified, _ := parents.Shard(evm.PartitionID, types.ShardID{})
+	require.EqualValues(t, 2, recertified.Reference.Epoch, "the first ordinary block recertified the shard in epoch 2")
+	excluded, err = s.SwitchingShardsForBlock(genesis.Start+1, genesis.Start+2)
+	require.NoError(t, err)
+	require.Empty(t, excluded)
+	timedOut, err := mustBlock(t, s, genesis.Start+1).Extend(block(2, genesis.Start+2, timeout, nil), chainVerifierT2{s, 1}, s.orchestration, crypto.SHA256, s.log)
+	require.NoError(t, err, "from the third block on a timeout counts from the certificate of this epoch")
+	require.Equal(t, recertified.TR.Round+1, timedOut.ShardState.States[evm].TR.Round)
+
+	// The closed epoch's request is refused only by its time: a root-only activation certifies the shard again without a new shard round.
+	// When both seals fall in the same second nothing the root sees tells the two certificates apart, and the older one's request passes.
+	const oldSeal = 77
+	held := request(si.withReference(rctypes.ShardReference{Round: 1, Time: oldSeal, Epoch: 1}))
+	onto := func(seconds uint64) error {
+		b := block(2, genesis.Start+2, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{held}}, nil)
+		seal := *b.Qc.LedgerCommitInfo
+		seal.Timestamp = seconds
+		qc := *b.Qc
+		qc.LedgerCommitInfo, b.Qc = &seal, &qc
+		_, err := mustBlock(t, s, genesis.Start+1).Extend(b, chainVerifier{s}, s.orchestration, crypto.SHA256, s.log)
+		return err
+	}
+	require.ErrorIs(t, onto(oldSeal+1), rctypes.ErrInvalidRequest)
+	require.NoError(t, onto(oldSeal))
 
 	// a request built on the recertification is certified
 	_, err = s.Add(block(2, genesis.Start+2, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{request(recertified)}}, nil), countingVerifier(&verified))
@@ -178,11 +213,47 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 
 // The rule is void in the genesis root epoch: nothing precedes it, and a shard certified there (or carrying no seal epoch) is not stale.
 func TestTheActivationFreshnessRuleIsVoidInTheGenesisRootEpoch(t *testing.T) {
-	si := &ShardInfo{LastCR: &certification.CertificationResponse{UC: types.UnicityCertificate{UnicitySeal: &types.UnicitySeal{Epoch: 0}}}}
+	si := &ShardInfo{Reference: rctypes.ShardReference{Round: 1}}
 	require.NoError(t, si.FreshInRootEpoch(rctypes.GenesisRootEpoch))
 	require.NoError(t, si.FreshInRootEpoch(0), "a manager that names no root epoch")
 	require.ErrorIs(t, si.FreshInRootEpoch(2), ErrRequestBeforeActivation)
-	si.LastCR.UC.UnicitySeal.Epoch = 2
+	si.Reference.Epoch = 2
 	require.NoError(t, si.FreshInRootEpoch(2))
 	require.NoError(t, (*ShardInfo)(nil).FreshInRootEpoch(2))
+}
+
+// Two certificates of one record whose seals fall in the same second: a member signs for the block it built on the one it holds, and the two
+// blocks differ (engineapi: TestAValidatorBindsOnlyTheBlockOfTheCertificateItHolds). A mixture is no quorum for either; it certifies a repeat,
+// which starts a new shard round for everybody, and the members of one certificate reach the quorum by themselves. Across an epoch change the chain
+// has no such pair (EarliestChildTime); inside an epoch it takes a certificate that only one root saw.
+func TestRequestsOnTwoCertificatesOfOneSecondDoNotAddUp(t *testing.T) {
+	nodes, infos := testutils.CreateTestNodes(t, 4)
+	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
+		T2Timeout: 2500 * time.Millisecond, Validators: infos, EpochStart: 1}
+	require.NoError(t, AssignIndependentEVMIDs(conf))
+	si, err := NewShardInfo(conf, crypto.SHA256)
+	require.NoError(t, err)
+	si.IR = &types.InputRecord{Version: 1, RoundNumber: 1, Hash: []byte{1}, SummaryValue: []byte{1}}
+	si.RootHash, si.TR.Round, si.Reference = si.IR.Hash, 2, rctypes.ShardReference{Round: 41, Time: 77, Epoch: 2}
+	verify := func(reason rctypes.IRChangeReason, blocks ...byte) (*types.InputRecord, error) {
+		req := &rctypes.IRChangeReq{Partition: 8, CertReason: reason}
+		for i, b := range blocks {
+			ir := &types.InputRecord{Version: 1, RoundNumber: 2, PreviousHash: si.RootHash, Hash: []byte{b, 1}, BlockHash: []byte{b, 2}, SummaryValue: []byte{1}, Timestamp: 77}
+			r := &certification.BlockCertificationRequest{PartitionID: 8, NodeID: infos[i].NodeID, InputRecord: ir}
+			require.NoError(t, r.Sign(nodes[i].Signer))
+			req.Requests = append(req.Requests, r)
+		}
+		return req.VerifyAgainst(si, si.IR, si.Reference.Round, 45, 10)
+	}
+	const older, newer = 0xA, 0xB
+	for _, mixture := range [][]byte{{older, newer, newer}, {older, older, newer}, {older, older, newer, newer}} {
+		_, err := verify(rctypes.Quorum, mixture...)
+		require.ErrorIs(t, err, rctypes.ErrInvalidRequest, "%v", mixture)
+	}
+	repeat, err := verify(rctypes.QuorumNotPossible, older, older, newer, newer)
+	require.NoError(t, err)
+	require.Equal(t, si.IR.NewRepeatIR(), repeat)
+	ir, err := verify(rctypes.Quorum, newer, newer, newer)
+	require.NoError(t, err)
+	require.Equal(t, []byte{newer, 2}, []byte(ir.BlockHash))
 }
