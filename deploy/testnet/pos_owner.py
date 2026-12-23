@@ -13,7 +13,7 @@ Part 2, an exit declaration: a non-owner's `requestRetirement` is refused (NotOw
 holds no credit afterwards (nothing was released). A completed withdrawal needs the identity to leave the committee through a handoff and the retirement imported
 by the roots: NOT covered here.
 
-The module only uses what `Rehearsal` already provides (call, view, expect, relayer, funder_send, balance, cast_run, wait, rpc); nothing here changes those.
+The module uses the Rehearsal RPC and relayer helpers, including receipt-block state reads after a successful transaction.
 """
 import json
 import subprocess
@@ -28,17 +28,23 @@ def _ip(r):
     return sys.modules[type(r).__module__].PROXY_IPS[0] + '10'
 
 
-def revert_data(r, sender, to, signature, *args, value=0):
+def revert_data(r, sender, to, signature, *args, value=0, receipt=None):
     """The revert data (hex string, '' when the call would succeed) of an eth_call from `sender`: the error selector the contract names."""
     data = r.cast_run('calldata', signature, *map(str, args))
-    status, text = r.rpc({'jsonrpc': '2.0', 'id': 1, 'method': 'eth_call', 'params': [{'from': sender, 'to': to, 'value': hex(value), 'data': data}, 'latest']}, _ip(r))
+    opts = {'from': sender, 'to': to, 'value': hex(value), 'data': data}
+    if receipt is not None:
+        r.wait_receipt_block(receipt)
+        # A lagging peer's missing-header error could mask the actual revert through the relay.
+        response = r.inner_reply('http://ureth1:8545', 'eth_call', [opts, receipt['blockNumber']])
+        return str((response.get('error') or {}).get('data', ''))
+    status, text = r.rpc({'jsonrpc': '2.0', 'id': 1, 'method': 'eth_call', 'params': [opts, 'latest']}, _ip(r))
     r.expect(status == 200, f'eth_call {signature} answers', f'{status} {text[:120]}')
     return str((json.loads(text).get('error') or {}).get('data', ''))
 
 
-def expect_reverts(r, error, sender, to, signature, *args, value=0, what=''):
+def expect_reverts(r, error, sender, to, signature, *args, value=0, what='', receipt=None):
     selector = r.cast_run('sig', error)
-    got = revert_data(r, sender, to, signature, *args, value=value)
+    got = revert_data(r, sender, to, signature, *args, value=value, receipt=receipt)
     r.expect(got.startswith(selector), what or f'{signature} reverts with {error}', f'{got[:20]} (want {selector})')
 
 
@@ -79,7 +85,9 @@ def pos_owner(r):
     r.say(f'  before settle: registry progress {r.view(r.REGISTRY, "progress()(uint64)")[0]}, open election result {open_result}')
     status, out = r.relayer(keys / 'owner.key', 'reward', 'settle', '--max-steps', '64')
     r.expect(status == 0, 'reward settle (any key) succeeds against the chain with root records', out.strip()[-300:])
-    credit = r.view(pool, 'credits(address)(uint256)', payee)[0]
+    receipt = None if 'reward pool idle after 0 step(s)' in out else r.relayer_receipt(out, 'advance', 'close')
+    block = receipt['blockNumber'] if receipt else 'latest'
+    credit = r.view(pool, 'credits(address)(uint256)', payee, block=block)[0]
     r.say(f'  nextStart {r.view(pool, "nextStart()(uint64)")[0]}, available {r.view(pool, "available()(uint256)")[0]}, credit of payee {payee}: {credit}')
     r.expect(credit > 0, 'the payee of identity %s has reward credit from the closed intervals' % first['stakingId'], str(credit))
     pool_before = r.balance(pool)
@@ -88,17 +96,20 @@ def pos_owner(r):
     half = credit // 2
     status, out = r.relayer(keys / 'payee.key', 'reward', 'claim', '--amount-wei', str(half), '--to', DEAD)
     r.expect(status == 0, 'the payee claims half of its credit', out.strip()[-300:])
-    r.wait('the recipient received the first claim', lambda: r.balance(DEAD) == half, 120)
-    r.expect(r.balance(DEAD) == half and r.balance(pool) == pool_before - half, 'the recipient gets exactly the amount and the pool pays exactly it', f'{r.balance(DEAD)} / {r.balance(pool)}')
-    r.expect(r.view(pool, 'credits(address)(uint256)', payee)[0] == credit - half, 'the payee credit fell by the amount')
+    receipt = r.relayer_receipt(out, 'claim')
+    r.expect_receipt_balance(DEAD, receipt, half, 'the recipient gets exactly the amount')
+    r.expect_receipt_balance(pool, receipt, pool_before - half, 'the pool pays exactly the amount')
+    r.expect(r.view(pool, 'credits(address)(uint256)', payee, block=receipt['blockNumber'])[0] == credit - half, 'the payee credit fell by the amount')
     rest = credit - half
     status, out = r.relayer(keys / 'payee.key', 'reward', 'claim', '--amount-wei', str(rest), '--to', DEAD)
     r.expect(status == 0, 'the payee claims the rest', out.strip()[-300:])
-    r.wait('the recipient received the rest', lambda: r.balance(DEAD) == credit, 120)
-    r.expect(r.view(pool, 'credits(address)(uint256)', payee)[0] == 0 and r.balance(pool) == pool_before - credit, 'the credit is zero and the pool paid exactly the credit')
-    expect_reverts(r, 'InsufficientCredit()', payee, pool, 'claim(uint256,address)', 1, DEAD, what='a further claim of one wei is refused with InsufficientCredit')
-    expect_reverts(r, 'InsufficientCredit()', first['owner'], pool, 'claim(uint256,address)', 1, DEAD, what='a claim by a key without credit (the owner) is refused with InsufficientCredit')
-    r.expect(r.balance(DEAD) == credit, 'the refused claims moved nothing')
+    receipt = r.relayer_receipt(out, 'claim')
+    r.expect_receipt_balance(DEAD, receipt, credit, 'the recipient received the rest')
+    r.expect_receipt_balance(pool, receipt, pool_before - credit, 'the pool paid exactly the credit')
+    r.expect(r.view(pool, 'credits(address)(uint256)', payee, block=receipt['blockNumber'])[0] == 0, 'the credit is zero')
+    expect_reverts(r, 'InsufficientCredit()', payee, pool, 'claim(uint256,address)', 1, DEAD, what='a further claim of one wei is refused with InsufficientCredit', receipt=receipt)
+    expect_reverts(r, 'InsufficientCredit()', first['owner'], pool, 'claim(uint256,address)', 1, DEAD, what='a claim by a key without credit (the owner) is refused with InsufficientCredit', receipt=receipt)
+    r.expect(r.balance(DEAD, validator=1) == credit, 'the refused claims moved nothing')
 
     # --- part 2: an exit declaration ----------------------------------------------------------------------------------------------
     second = identities[1]
@@ -112,12 +123,12 @@ def pos_owner(r):
     r.expect(receipt['status'] == '0x1', 'the owner declares retirement', json.dumps(receipt)[:300])
     topic = r.cast_run('keccak', 'RetirementRequested(uint64,uint64)')
     r.expect(any(log['address'].lower() == custody.lower() and log['topics'][0].lower() == topic.lower() for log in receipt['logs']), 'the receipt carries RetirementRequested from the custody')
-    expect_reverts(r, 'RetirementAlreadyRequested()', second['owner'], custody, 'requestRetirement(uint64)', ident, what='a second request is refused with RetirementAlreadyRequested')
-    expect_reverts(r, 'GenerationClosing()', second['owner'], custody, 'bond(uint64)', ident, value=1, what='a new bond while the generation retires is refused with GenerationClosing')
+    expect_reverts(r, 'RetirementAlreadyRequested()', second['owner'], custody, 'requestRetirement(uint64)', ident, what='a second request is refused with RetirementAlreadyRequested', receipt=receipt)
+    expect_reverts(r, 'GenerationClosing()', second['owner'], custody, 'bond(uint64)', ident, value=1, what='a new bond while the generation retires is refused with GenerationClosing', receipt=receipt)
     gates = ('LotStillReferenced()', 'RetirementNotImported()', 'RecordsPending()', 'RoundGateNotMet()', 'TimeGateNotMet()', 'EvidenceHoldPending()')
-    got = revert_data(r, STRANGER, custody, 'mature(uint256[])', '[%d]' % lots[0])
+    got = revert_data(r, STRANGER, custody, 'mature(uint256[])', '[%d]' % lots[0], receipt=receipt)
     named = [g for g in gates if got.startswith(r.cast_run('sig', g))]
     r.say(f'  mature of lot {lots[0]} before any handoff: {got[:12]} = {named}')
     r.expect(bool(named), 'mature of the retiring lot is refused by one of the named gates', got[:40])
-    r.expect(r.view(custody, 'credit(address)(uint256)', second['withdrawal'])[0] == 0, 'nothing was released: the withdrawal address holds no credit')
-    expect_reverts(r, 'InsufficientCredit()', second['withdrawal'], custody, 'claim(uint256,address)', 1, DEAD, what='a withdrawal claim without credit is refused with InsufficientCredit')
+    r.expect(r.view(custody, 'credit(address)(uint256)', second['withdrawal'], block=receipt['blockNumber'])[0] == 0, 'nothing was released: the withdrawal address holds no credit')
+    expect_reverts(r, 'InsufficientCredit()', second['withdrawal'], custody, 'claim(uint256,address)', 1, DEAD, what='a withdrawal claim without credit is refused with InsufficientCredit', receipt=receipt)

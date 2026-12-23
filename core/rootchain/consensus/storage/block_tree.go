@@ -33,6 +33,7 @@ type (
 		root         *node
 		roundToNode  map[uint64]*node
 		highQc       *abdrc.QuorumCert
+		unsynced     []*abdrc.BlockData // committed since the synced head, oldest first (noteUnsynced)
 		blocksDB     PersistentStore
 		cuts         cutRing                                     // control cuts of recent commits, for the shards' authenticated record feed
 		log          *slog.Logger                                // optional: set by the BlockStore that owns the tree
@@ -311,8 +312,10 @@ func (bt *BlockTree) InsertQc(qc *abdrc.QuorumCert) error {
 	bt.m.Lock()
 	defer bt.m.Unlock()
 	b.Qc = qc
-	bt.highQc = qc
-	bt.statusHighQC.Store(qc)
+	if qc.GetRound() >= bt.highQc.GetRound() {
+		bt.highQc = qc
+		bt.statusHighQC.Store(qc)
+	}
 	return nil
 }
 
@@ -514,6 +517,7 @@ type pendingTreeCommit struct {
 	block   *ExecutedBlock
 	old     *ExecutedBlock
 	prune   []uint64
+	path    []*ExecutedBlock // the blocks it commits, newest first
 	certs   []*certification.CertificationResponse
 	records []rootrecords.Record
 	obs     []ObservationInput
@@ -533,6 +537,10 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 	if err := bt.persistCommit(pending); err != nil {
 		return nil, persistenceUncertain(err)
 	}
+	synced, err := bt.syncedRound()
+	if err != nil {
+		return nil, persistenceUncertain(err)
+	}
 
 	bt.m.Lock()
 	defer bt.m.Unlock()
@@ -548,6 +556,7 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 		shard.LastCR = pending.block.ShardState.States[key].LastCR
 	}
 	bt.root = pending.node
+	bt.noteUnsynced(pending.path, synced)
 	propagateLastCR(pending.node)
 	bt.publishCommitted()
 	return pending.certs, nil
@@ -615,9 +624,31 @@ func (bt *BlockTree) prepareCommit(commitQc *abdrc.QuorumCert, quorumReadiness b
 	if bt.observed != nil {
 		observed = bt.observed.Load()
 	}
-	pending.block, pending.prune, pending.certs = &block, prune, certs
+	pending.block, pending.prune, pending.path, pending.certs = &block, prune, path, certs
 	pending.records, pending.obs = committedRecords(path), observationsOf(path, observed, certified.data)
 	return pending, nil
+}
+
+// checkLowerCommit reports why a certificate below the highest one cannot commit its parent, before anything is changed. The caller has
+// compared the certificate with its own block; the seal must name exactly the parent of that block. The commit must not remove the block of
+// the highest certificate, or of the lock, if that is above the certificate: they contradict each other then, which takes more faulty weight
+// than the protocol tolerates. A block this root does not hold is no obstacle.
+func (bt *BlockTree) checkLowerCommit(qc *abdrc.QuorumCert, lock uint64) error {
+	bt.m.Lock()
+	defer bt.m.Unlock()
+	round, seal := qc.GetCommitRound(), qc.LedgerCommitInfo
+	n := bt.roundToNode[round]
+	if n == nil || qc.GetParentRound() != round || qc.GetRound() != round+1 || seal.Epoch != n.data.BlockData.Epoch ||
+		seal.Timestamp != n.data.BlockData.Timestamp || !bytes.Equal(seal.Hash, n.data.RootHash) {
+		return fmt.Errorf("the seal of round %d is not of the parent", round)
+	}
+	prune, err := bt.findBlocksToPrune(round)
+	for _, higher := range []uint64{bt.highQc.GetRound(), lock} {
+		if higher > qc.GetRound() && slices.Contains(prune, higher) {
+			return fmt.Errorf("the commit would remove the block of the higher certificate of round %d", higher)
+		}
+	}
+	return err
 }
 
 // certifyCommit is the certificates a commit of block makes due. path lists the blocks it commits, newest first; certified is block's child,
