@@ -42,6 +42,7 @@ second drive started meanwhile exits 5 (BUSY) and changes nothing. --funder DIR 
 account instead of the generation's funder account (funder-secrets/). Never from the faucet account: its nonces belong to the public faucet's signer (bft-core#1287).
 """
 import compose_guard
+import service_lifecycle
 import argparse
 import concurrent.futures
 import datetime
@@ -856,7 +857,7 @@ class Drive(rehearse.Rehearsal):
             switch = handoff.switched_in_process(lambda: self.q3_status(i), self.target, wait=wait) if wait is not None else None
         if switch is not None:
             return {'already': True, 'inProcess': True, 'switchMs': switch.get('tookMs')}
-        compose_guard.run(self.gen, 'stop', f'root{i}', extra_files=base, check=True)
+        service_lifecycle.compose_run(self.gen, 'stop', f'root{i}', extra_files=base, check=True)
         state, backup = self.gen / f'validator{i}' / 'root', self.gen / f'validator{i}' / f'root.pre-epoch-{self.target}'
         if not backup.exists():
             # copied under a temporary name and renamed when complete: an interrupted copy is never taken for the rollback copy
@@ -865,7 +866,7 @@ class Drive(rehearse.Rehearsal):
                 shutil.rmtree(partial)
             subprocess.run(['cp', '-a', str(state), str(partial)], check=True)
             os.rename(partial, backup)
-        run = compose_guard.run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
+        run = service_lifecycle.compose_run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
         self.expect(run.returncode == 0, f'root {i} recreated with the install flag', run.stderr.strip()[-400:])
         self.wait(f'root {i} listens again', lambda: self.root_listens(i, self.transport), 120, every=0.2)
         return {'backup': str(backup)}

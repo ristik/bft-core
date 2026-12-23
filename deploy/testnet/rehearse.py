@@ -35,6 +35,7 @@ import operator_rpc
 import recovery_election
 import compose_guard
 import start_generation
+import service_lifecycle
 import pos_crash
 import pos_join
 import pos_owner
@@ -196,6 +197,7 @@ class Rehearsal:
         self.evidence.mkdir(parents=True, exist_ok=True)
         self.log = (self.evidence / 'rehearsal.log').open('a')
         self.results = []
+        self.lifecycle = service_lifecycle.Watch(self)
         self.pods = ()
         self.manual_vr_publication = False
         self.reset_args = {}
@@ -328,15 +330,30 @@ class Rehearsal:
         self.say(f'== {name}')
         if name in POS_STAGE_NAMES and (state := self.election_state()):
             self.say(f'  election at the start of {name}: {state}')
+        watch = getattr(self, 'lifecycle', None)
+        token = service_lifecycle.active.set(watch)
         try:
+            if watch:
+                watch.check(f'before stage {name}')
             fn()
+            if watch:
+                watch.check(f'after stage {name}')
         except Exception as error:   # a failed stage is recorded as failed, then the run stops: later stages depend on it
+            if watch and not watch.failure_reported:
+                # A stage can fail on RPC before reaching its normal end.
+                # Preserve the lifecycle diagnosis as well as the original error.
+                try:
+                    watch.check(f'failure of stage {name}')
+                except Exception as lifecycle_error:
+                    self.say(f'  lifecycle at failure: {lifecycle_error}')
             if name in POS_STAGE_NAMES and (state := self.election_state()):
                 self.say(f'  election at the failure of {name}: {state}')
             self.rescan()   # a failure's text is printed after whatever the stage wrote
             self.say(f'FAIL {name}: {error}')
             self.results.append((name, 'FAIL', self.scrub(str(error))))   # result.json is uploaded with the evidence
             raise
+        finally:
+            service_lifecycle.active.reset(token)
         if name in POS_STAGE_NAMES and (state := self.election_state()):
             self.say(f'  election at the end of {name}: {state}')
         self.say(f'PASS {name}')
@@ -359,7 +376,7 @@ class Rehearsal:
         """This generation's Compose, through compose_guard (the project pinned, the environment cleared)."""
         if args and args[0] in ('up', 'start', 'restart'):
             self.check_compose_protocol()
-        return compose_guard.run(self.gen, *args, extra_files=handoff_ops.overrides(self.gen), check=check,
+        return service_lifecycle.compose_run(self.gen, *args, extra_files=handoff_ops.overrides(self.gen), check=check,
                                  timeout=timeout).stdout
 
     def services(self):
@@ -1509,12 +1526,12 @@ class Rehearsal:
                     raise ValueError(f'root{i}: expected an install entrypoint for epoch {self.target}')
         for i in restart:
             self.say(f'  installing epoch {self.target} in root {i}')
-            compose_guard.run(self.gen, 'stop', f'root{i}', extra_files=handoff_ops.overrides(self.gen), check=True)
+            service_lifecycle.compose_run(self.gen, 'stop', f'root{i}', extra_files=handoff_ops.overrides(self.gen), check=True)
             state = self.gen / f'validator{i}' / 'root'
             backup = self.gen / f'validator{i}' / f'root.pre-epoch-{self.target}'
             if not backup.exists():
                 subprocess.run(['cp', '-a', str(state), str(backup)], check=True)
-            run = compose_guard.run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
+            run = service_lifecycle.compose_run(self.gen, 'up', '-d', '--no-deps', '--force-recreate', f'root{i}', extra_files=files, check=False)
             self.expect(run.returncode == 0, f'root {i} recreated with the install flag', run.stderr.strip()[-400:])
             # only the listener: a root that has installed epoch 2 certifies nothing until the others are in it too (as in the lane's restart loop)
             self.wait(f'root {i} listens again', lambda i=i: self.root_listens(i, transport), 120)
@@ -1773,6 +1790,8 @@ class Rehearsal:
         restore_file = self.gen / handoff_ops.RESTORE_OVERRIDE
         try:
             restore_file.write_text(json.dumps({'services': {f'shard{i}': {'entrypoint': entry, **({'pids_limit': limit} if limit else {})}}}, indent=1) + '\n')
+            if probe and limit is not None:
+                self.lifecycle.next_probe = f'shard{i}'
             self.compose('up', '-d', '--no-deps', '--force-recreate', f'shard{i}')
             if probe:   # #905 repeats and controls: observe the start-up only; the next call empties the state again
                 record = self.observe_restore(i, tag)
@@ -2212,7 +2231,10 @@ class Rehearsal:
         self.expect(marker['status'] == '0x1', 'a transaction before the backup', marker['transactionHash'])
         sender = self.funder_address()
         nonce_before = int(self.call('eth_getTransactionCount', [sender, 'latest']), 16)
-        out = subprocess.run([sys.executable, str(backup), 'backup', str(self.gen), str(archive)], check=True, text=True, capture_output=True).stdout
+        stopped = [name for name in self.services() if not name.startswith('authority')]
+        out = self.lifecycle.transition('stop', stopped, lambda: subprocess.run(
+            [sys.executable, str(backup), 'backup', str(self.gen), str(archive)],
+            check=True, text=True, capture_output=True)).stdout
         self.say('  ' + out.strip())
         self.expect(archive.is_file() and archive.with_suffix('.gz.sha256').is_file(), 'the archive and its sha256 sidecar exist outside the generation')
         running = set(self.compose('ps', '--services', '--status', 'running').split())
@@ -2223,7 +2245,8 @@ class Rehearsal:
         self.say('  ' + out.strip())
         self.expect((self.gen / 'claims').stat().st_ino != old_claims, 'the claims directory was restored in place')
         self.check_compose_protocol()
-        start_generation.start_generation(self.gen, skip_signer=True)
+        self.lifecycle.transition('up', [s for s in stopped if s != 'signer'],
+                                  lambda: start_generation.start_generation(self.gen, skip_signer=True))
         self.wait('the public gateway is healthy from the restored generation', lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 600)
         self.identity()
         for i in range(1, self.n + 1):
@@ -2253,7 +2276,7 @@ class Rehearsal:
         a = self.reset_args
         reset_flags, inventory = self.reset_inventory_args(a)
         root = os.environ.get('CHECKPOINT_GENERATIONS_ROOT')
-        out = subprocess.run([sys.executable, str(Path(__file__).with_name('reset.py')), '--old', str(old), '--lose-all-assets', *reset_flags,
+        out = self.lifecycle.reset(lambda: subprocess.run([sys.executable, str(Path(__file__).with_name('reset.py')), '--old', str(old), '--lose-all-assets', *reset_flags,
                               *(['--generations-root', root] if root else []),
                               '--', '--out', str(new), *inventory,
                               '--validators', str(self.n), '--chain-id', str(self.chain_id), '--ubft', a['ubft'], '--b1genesis', a['b1genesis'], '--keygen', a['keygen'],
@@ -2261,12 +2284,13 @@ class Rehearsal:
                               # the replacement keeps the selected signed-history profile (generate.py's default is on)
                               *self.reset_utb_args(),
                               # the new network keeps the old one's block interval (bft-core#1167): a generation from before it has none, the cadence it ran at
-                              '--block-interval-ms', str(round(self.block_interval_s() * 1000))], check=True, text=True, capture_output=True).stdout
+                              '--block-interval-ms', str(round(self.block_interval_s() * 1000))], check=True, text=True, capture_output=True), new).stdout
         self.say('  ' + out.strip().splitlines()[-1])
         self.expect(not old.exists(), 'the old generation directory is gone')
         retired = old.with_suffix('.retired-manifest.json')
         self.expect(retired.is_file() and json.loads(retired.read_text())['genesis_hash'].lower() == old_genesis, 'the old public manifest was kept beside it')
         self.adopt(new)
+        self.lifecycle.check('new generation after reset')
         self.expect(self.genesis != old_genesis, 'the block-zero hash changed', f'{old_genesis[:12]}.. -> {self.genesis[:12]}..')
         self.expect(self.manifest['faucet_address'] != old_faucet and self.funder_address() != old_funder, 'the faucet and funder accounts are new ones')
         self.up()
@@ -2411,6 +2435,7 @@ def main():
         for name, method in ordered:
             if name in wanted:
                 r.stage(name, getattr(r, method))
+        r.stage('service-lifecycle', r.lifecycle.finish)
     except Exception:
         code = 1
     finally:
