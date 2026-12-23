@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,9 @@ const custodyStoreFile = "signer-custody-store.json"
 // ErrCustodyStoreBinding is a root store that is not the one a custody home is bound to, or a custody home that records no finished binding.
 var ErrCustodyStoreBinding = errors.New("the root store is not the one this custody home is bound to")
 
+// ErrCustodyNeedsRegistry is signer custody in a home whose chain has no validator registry in its genesis.
+var ErrCustodyNeedsRegistry = errors.New("signer custody needs a chain with a validator registry in its genesis")
+
 const (
 	// custodyStoreAdmitting is written before an admission creates custody: the admission has not finished. Nothing signs or exports through it.
 	// An admission that failed before the key fence took a key is run again; one interrupted after it needs the home re-provisioned.
@@ -37,6 +41,20 @@ type custodyStoreBinding struct {
 
 // custodyStoreLockWait bounds how long a custody command or a starting root waits for another one that holds the binding's lock.
 var custodyStoreLockWait = 5 * time.Second
+
+// requireRegistryChain checks that the chain of the root store has a validator registry: its committed state carries the registry's root state
+// from genesis on. Without one, nothing replays the rounds a catching-up root passes over, so the root cannot see that another holder of its key
+// signed there, and it must not vote. It can still follow without signer custody.
+func requireRegistryChain(db storage.BoltDB) error {
+	root, err := db.ReadCommittedRoot(context.Background())
+	if err != nil {
+		return fmt.Errorf("reading the root store's committed state: %w", err)
+	}
+	if root == nil || root.ShardState.Control == nil || len(root.ShardState.Control.VR) == 0 {
+		return fmt.Errorf("%w: this home can follow the chain without --signer-custody, but it cannot vote", ErrCustodyNeedsRegistry)
+	}
+	return nil
+}
 
 func signingStoreID(db storage.BoltDB) (string, error) {
 	id, err := db.SigningStoreID()

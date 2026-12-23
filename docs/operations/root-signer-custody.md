@@ -5,6 +5,10 @@ signing history live in two files of the root home, and the root signs only thro
 persistent voting gate of the generation is on. Production builds permit checkpoint-started voting in no generation; the gate cannot be turned on
 there.
 
+Signer custody needs a chain whose genesis has a validator registry. On any other chain `import`, `init-first-use` and `root-node run
+--signer-custody` refuse the home: nothing there replays the rounds a catching-up root passes over, so the root could not see that another holder
+of its key signed in them. Such a home can still follow the chain without `--signer-custody`.
+
 ## The two files
 
 - `signer-key.db`, the key fence, is the only place the consensus private key is kept. `keys.json` of a custody home holds the transport key only;

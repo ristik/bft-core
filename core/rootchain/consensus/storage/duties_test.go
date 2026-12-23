@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.etcd.io/bbolt"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -176,9 +178,36 @@ func TestVRDutyAccountsForTheCommittedState(t *testing.T) {
 	require.Equal(t, DutyReconstructed, got.State)
 	require.Contains(t, got.Detail, "no validator-registry source")
 
+	// without a registry the duty is still what reports the rounds a jump passed over: open until they are replayed and consumed
+	gap := &CheckpointReplayGap{BelowEpoch: 2, Below: 40, RoundEpoch: 2, Round: 44, Gaps: 1}
+	for _, backfill := range []*SuffixBackfillStatus{nil, {FromEpoch: 2, From: 41, ToEpoch: 2, To: 44, ReplayedEpoch: 2, Replayed: 44}} {
+		got = VRDuty(nil, &VRObservation{Gap: gap, Backfill: backfill})
+		require.Equal(t, DutyBackfilling, got.State)
+		require.Equal(t, &DutyRange{FromEpoch: 2, From: 41, ToEpoch: 2, To: 44}, got.Missing)
+		require.Contains(t, got.Detail, "reached over unexecuted blocks")
+	}
+	got = VRDuty(nil, &VRObservation{Gap: gap, Backfill: &SuffixBackfillStatus{FromEpoch: 2, From: 41, ToEpoch: 2, To: 44, ConsumedEpoch: 2, Consumed: 44}})
+	require.Equal(t, DutyReconstructed, got.State, got.Detail)
+	require.Nil(t, got.Missing)
+
 	got = VRDuty([]byte{0xff}, nil)
 	require.Equal(t, DutyMissing, got.State)
 	require.Contains(t, got.Detail, "does not decode")
+}
+
+// A gap record that cannot be read is not the absence of a gap: the report fails, and with it the voting gate.
+func TestDutiesFailOnAnUnreadableReplayGap(t *testing.T) {
+	db, store := epochGapStore(t, 2, 41, 60)
+	root := mockExecutedBlock(60, 59)
+	root.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: 2, Phase: "idle"}
+	store.orchestration = mockOrchestration{shardConfigs: func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) { return nil, nil }}
+	withTree(store, &BlockTree{root: newNode(&root)})
+	report, err := store.Duties(nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, DutyBackfilling, report.Duties[1].State)
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketSafety).Put(replayPositionKey, []byte{0xff}) }))
+	_, err = store.Duties(nil, nil)
+	require.ErrorContains(t, err, "checkpoint replay position")
 }
 
 func vrBackoffOf() backoff.HandoffBackoff {

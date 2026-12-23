@@ -238,7 +238,7 @@ func startReturningCustody(t *testing.T, hooks ...custodyHooks) *returningCustod
 // is off, votes once the gate opens (the chain then needs its vote: a second incumbent is stopped), stops signing when the gate is turned off,
 // and no two different statements are ever released under the identity by the two instances together.
 func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
-	rc := startReturningCustody(t)
+	rc := startReturningCustody(t, new(votingFollower).replaysJumps(t))
 	c, old, fresh, id, log, journal, generation := rc.c, rc.old, rc.fresh, rc.id, rc.log, rc.journal, rc.generation
 	entryID, bundle, genesis, state, binding, pub, dir := rc.entryID, rc.bundle, rc.genesis, rc.state, rc.binding, rc.pub, rc.dir
 	var err error
@@ -647,7 +647,7 @@ func (c *rulesCluster) planNext(signers map[string]abcrypto.Signer) abdrc.Handof
 // switch must not lock its gate: the successor's anchor carries the predecessor head's control and EVM state, so the duties derive there, the
 // gate opens in the new epoch, and the chain then needs the custody root's vote to commit (one incumbent stopped).
 func TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties(t *testing.T) {
-	rc := startReturningCustody(t)
+	rc := startReturningCustody(t, new(votingFollower).replaysJumps(t))
 	c, fresh, log := rc.c, rc.fresh, rc.log
 	require.Nil(t, fresh.custody.Duties, "the root's own reconstruction, not a stand-in")
 	require.NotNil(t, fresh.cm.duties)
@@ -688,7 +688,7 @@ func TestCheckpointCustodyVotesAcrossAnEpochSwitchWithRealDuties(t *testing.T) {
 // two incumbents could not form a timeout certificate without it. One crashed root out of four deadlocked the chain. Dropping every vote of
 // the new epoch makes the window deterministic.
 func TestCheckpointCustodyKeepsSigningAfterVotingOnAnEpochsFirstBlock(t *testing.T) {
-	rc := startReturningCustody(t)
+	rc := startReturningCustody(t, new(votingFollower).replaysJumps(t))
 	c, fresh, log := rc.c, rc.fresh, rc.log
 	require.NoError(t, rc.journal.SetGate(true, rc.generation))
 	require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, 10*time.Second, 20*time.Millisecond)
