@@ -658,12 +658,10 @@ func NewConsensusManager(
 	// Probably not the correct trust base, but we start with it and update as we discover current round
 	consensusManager.trustBase.Store(trustBase)
 	// what a manager that may switch epoch in process keeps of the next epoch's unverified messages is accounted to their authenticated
-	// senders (#1086 review); every received message's origin is then taken by the loop
-	if optional.EpochSwitch != nil || checkpointEntry != ([32]byte{}) {
-		if origins, ok := net.(MessageOrigins); ok {
-			origins.TrackOrigins()
-			consensusManager.origins = origins
-		}
+	// senders (#1086 review), and a state is an answer only from the root that was asked; the loop takes every received message's origin
+	if origins, ok := net.(MessageOrigins); ok {
+		origins.TrackOrigins()
+		consensusManager.origins = origins
 	}
 
 	// a root consensus network admits proposals only from the roots this manager names, and keeps part of its proposal budget for the
@@ -1021,13 +1019,15 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			x.msgSeq++
 			x.shadow.begin(msg, x.msgSeq, x.pacemaker.GetCurrentRound())
 			handled := time.Now()
-			var polledRecovery bool
+			var polledRecovery, used bool
 			var err error
 			if rsp, ok := msg.(*abdrc.StateMsg); ok {
 				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
-				polledRecovery, err = x.beginCheckpointRecovery(rsp, origin, now)
+				if polledRecovery, used, err = x.beginPolledRecovery(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {
+					return err
+				}
 			}
-			if err == nil {
+			if err == nil && !used {
 				err = x.handleRootNetMsg(ctx, msg)
 			}
 			if polledRecovery && err != nil {
@@ -1175,6 +1175,7 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onLocalTimeout")
 	defer span.End()
 	x.log.InfoContext(ctx, "local timeout", "round", x.pacemaker.GetCurrentRound(), monitoring.Event(monitoring.EvRootRoundTimeout))
+	x.askWhenStuck(ctx, time.Now())
 	x.noteRoundTimeout(x.pacemaker.GetCurrentRound())
 	x.sendTimeoutVote(ctx, "pacemaker")
 }
@@ -2773,7 +2774,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if a := blockStore.RootAnchor(); a != nil && recoveryRound < a.Slot {
 		recoveryRound = a.Slot
 	}
-	x.pacemaker.Reset(ctx, recoveryRound, nil, nil)
+	// A running root can already be in a later round, entered by a timeout certificate or the certificate of the round before. It stays there
+	// with the votes it has collected: it must not propose in a round it has left. The certificates of the replay below move it on. At a start,
+	// also that of the next epoch, it is in no round yet.
+	if x.pacemaker.GetCurrentRound() <= recoveryRound {
+		x.pacemaker.Reset(ctx, recoveryRound, nil, nil)
+	}
 
 	for i, block := range rsp.Pending {
 		// if received block has QC then process it first as with a block received normally

@@ -1998,6 +1998,7 @@ func Test_ConsensusManager_recoveryTipMustBeTheProposedBlock(t *testing.T) {
 		}()
 		// the durable vote state is monotonic: the node is set to the state it had before the vote of the setup
 		cm.safety.storage = &votedRoundStorage{SafetyStorage: cm.safety.storage, round: votedRound}
+		cm.pacemaker.Reset(ctx, cm.blockStore().GetHighQc().GetRound(), nil, nil) // it has not seen TC(3) either
 		mockNet.ResetSentMessages(network.ProtocolRootVote)
 		// round 4 extends QC(2), the proposal carries TC(3)
 		prop := &abdrc.ProposalMsg{Block: honest}

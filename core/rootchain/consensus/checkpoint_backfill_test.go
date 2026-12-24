@@ -1451,7 +1451,7 @@ func (v *votingFollower) cutAndRelease(t *testing.T) (uint64, uint64) {
 		head := reference.cm.blockStore().CommittedRound()
 		behind := fresh.cm.blockStore().CommittedRound()
 		return head >= max(cutRound, behind)+missedRounds
-	}, 2*missedRounds*reference.cm.params.LocalTimeout, 10*time.Millisecond,
+	}, replayWait, 10*time.Millisecond,
 		"three incumbents commit at least %d rounds beyond the cut at round %d and the isolated root", missedRounds, cutRound)
 
 	// Any install from an already queued response belongs to the pre-release state.
