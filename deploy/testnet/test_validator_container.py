@@ -2590,11 +2590,11 @@ class JoinInOneRun(unittest.TestCase):
         removed = {'member': False, 'nextStep': 'it can apply again now'}
         (args,) = self.rejoin(status=removed)
         self.assertEqual(args[:4], ('handoff-ubft', 'validator', 'apply', '--pin-pos-policy'))
-        self.assertEqual(args[5:], ())
+        self.assertEqual(args[5:], ('--root-rpc', validator.ROOT))
         (args,) = self.rejoin(status=removed, resume_paused=True)
-        self.assertEqual(args[5:], ('--resume-paused',))
+        self.assertEqual(args[5:], ('--root-rpc', validator.ROOT, '--resume-paused'))
         (args,) = self.rejoin(status=removed, certified=True)
-        self.assertEqual(args[5:], ('--follower-until-elected',))
+        self.assertEqual(args[5:], ('--root-rpc', validator.ROOT, '--follower-until-elected'))
         with self.assertRaisesRegex(RuntimeError, 'did not apply again'):
             self.rejoin(status=removed, returncode=1)
 

@@ -2361,7 +2361,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			return trustBases[0].GetEpoch()
 		})
 	}
-	registerShardMonitoring(ctx, flags, flags.observe.Logger(), peer, node, executor, func() []libp2ppeer.ID { return activePeers.Peers() }, nil)
+	shardLinks := registerShardMonitoring(ctx, flags, flags.observe.Logger(), peer, node, executor, func() []libp2ppeer.ID { return activePeers.Peers() }, nil)
 
 	if err := peer.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
 		return fmt.Errorf("bootstrap connect: %w", err)
@@ -2424,6 +2424,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		}
 		laneEndpoints = append(laneEndpoints, stage.register)
 	}
+	laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) { mux.HandleFunc("GET "+peersPath, peersHandler(shardLinks, peer.DialDirect)) })
 	g.Go(func() error { return serveShardNodeRPC(gctx, flags, node, readOperatorStatus, laneEndpoints...) })
 	if handoffFollower != nil {
 		g.Go(func() error { return handoffFollower.Run(gctx) })

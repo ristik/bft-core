@@ -31,6 +31,7 @@ import (
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
+	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
 func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
@@ -679,6 +680,13 @@ func TestGovernedRootCheckpointImport(t *testing.T) {
 	}, 10*time.Second, 100*time.Millisecond)
 	require.False(t, exited, "root start exited before serving its checkpoint: %v", startupErr)
 	require.GreaterOrEqual(t, info.RoundNumber, c.descriptor.OrderedRound)
+	peersResp, err := client.Get("http://" + addr + peersPath)
+	require.NoError(t, err)
+	defer peersResp.Body.Close()
+	var links []monitoring.NetworkPeers
+	require.NoError(t, json.NewDecoder(peersResp.Body).Decode(&links))
+	require.Len(t, links, 1)
+	require.Equal(t, "root", links[0].Network)
 	cancel()
 	select {
 	case err := <-done:

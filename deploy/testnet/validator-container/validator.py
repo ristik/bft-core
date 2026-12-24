@@ -1582,7 +1582,7 @@ def show_status(a, _pins):
         append_governed_observations(report, generation)
         print(json.dumps(report, indent=2))
         return 0
-    result = local_status(*quality_args)
+    result = local_status('--root-rpc', ROOT, *quality_args)
     report = json.loads(result.stdout)
     try:
         info = authority_status()
@@ -1860,7 +1860,7 @@ def ready_checkpoint():
 def apply_command():
     template = auth_dir()/'pos-policy-template.json'
     write(template, json.dumps(pos_policy_template()).encode())
-    return ['handoff-ubft', 'validator', 'apply', '--pin-pos-policy', template]
+    return ['handoff-ubft', 'validator', 'apply', '--pin-pos-policy', template, '--root-rpc', ROOT]
 
 
 RETURNING = 'returning'     # a return was started, and the validator does not sign yet: a stopped join goes on waiting

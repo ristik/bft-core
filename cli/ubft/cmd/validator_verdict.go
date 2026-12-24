@@ -125,6 +125,11 @@ func (r *validatorStatusReport) judge(t statusThresholds) {
 	if r.RecordCount > r.RecordCursor && r.RecordCount-r.RecordCursor > t.MaxRecordLag {
 		r.find("warning", "record_lag", "VR has applied %d of the %d imported root records (lag %d)", r.RecordCursor, r.RecordCount, r.RecordCount-r.RecordCursor)
 	}
+	if r.Links != nil {
+		for _, l := range r.Links.Missing {
+			r.find("warning", "peer_unreachable", "%s", l.message(time.Now()))
+		}
+	}
 	for _, u := range r.UpgradeRequired {
 		left := int64(u.RootEpoch) - int64(r.Epoch)
 		if left <= 2 {
