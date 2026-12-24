@@ -202,17 +202,19 @@ def raise_stake(r):
     r.expect(paid['stake']['live'] == str(new) and paid['stake']['reservedKnown'] and installed(paid) == (str(old), old_weight),
              'the raised stake is live at once and the installed weight is unchanged', str(paid['stake']))
 
-    reserved = []
+    reserved, early = [], []   # wait() swallows what a probe raises, so the probe records and the stage judges after it
+    genesis = {s['id']: s['weight'] for s in before['seats']}
 
     def boundary():
         report = status('waiting')
         stake, q = report['stake'], report['quality']
         principal, weight = installed(report)
         r.say(f"  epoch {q['rootEpoch']}, installed {principal} weight {weight}, reserved {stake.get('reserved')}: {stake['reason']}")
+        weights_now = {s['id']: s['weight'] for s in q['seats']}
+        if q['rootEpoch'] == before['rootEpoch'] and ((principal, weight) != (str(old), old_weight) or weights_now != genesis):
+            early.append(dict(stake=stake, weights=weights_now))
         if principal == str(new) and q['acknowledged'] and q['caughtUp']:
             return report
-        if q['rootEpoch'] == before['rootEpoch'] and (principal, weight) != (str(old), old_weight):
-            r.expect(False, 'the effective weight changed before the epoch boundary', str(stake))
         seat = stake.get('reserved')
         if seat and seat['principal'] == str(new) and weight == old_weight:
             if not reserved:
@@ -220,6 +222,7 @@ def raise_stake(r):
             reserved.append(seat)
 
     after = r.wait('the next election installs the raised stake', boundary, 3 * RAISE_CADENCE['ucSeconds'], every=5)
+    r.expect(not early, 'no effective weight changed before the epoch boundary', str(early[:1]))
     r.expect(reserved and reserved[0]['weight'] == old_weight + 1,
              'validator status showed the reserved stake and weight while the old weight was still installed', str(reserved[:1]))
     q = after['quality']

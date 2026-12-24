@@ -1307,6 +1307,49 @@ class GovernedRaise(unittest.TestCase):
             self.assertIn(f"{name}: ${{{{ matrix.profile == 'raise' && '{stage.RAISE_CADENCE[key]}' || '{stage.CADENCE[key]}' }}}}", workflow)
 
 
+class GovernedRaiseBoundary(unittest.TestCase):
+    def test_a_weight_that_changes_before_the_boundary_fails_the_stage(self):
+        import governed_rehearsal as stage
+        unit, bond = vr_genesis.QUALITY_VOTE_UNIT, vr_genesis.POS_BOND_UNIT
+        plan = {'pos': {'bondUnit': str(unit)}, 'identities': [dict(rootNodeID=f'root{i}', principal=str(bond)) for i in range(1, 6)]}
+        seats = [dict(id=i, weight=10) for i in range(1, 6)]
+        q = dict(acknowledged=True, caughtUp=True, profile=1, regular=stage.RAISE_CADENCE, rootEpoch=1, seats=seats)
+
+        def report(live, principal, weight, reserved=None, acknowledged=True):
+            return {'quality': dict(q, acknowledged=acknowledged, seats=[dict(seats[0], weight=weight), *seats[1:]]),
+                    'stake': dict(live=str(live), installed=dict(principal=str(principal), weight=weight), reserved=reserved,
+                                  reservedKnown=True, reason='')}
+
+        new = bond + unit
+        held = dict(principal=str(new), weight=11)
+        # the weight takes effect at the reservation instead of at the boundary, with the old or the new (unacknowledged) principal
+        for principal, acknowledged in ((bond, True), (new, False)):
+            with self.subTest(principal=principal), tempfile.TemporaryDirectory() as work:
+                def wait(_what, probe, _seconds, every=1):
+                    for _ in range(3):
+                        try:
+                            if value := probe():
+                                return value
+                        except Exception:   # as Rehearsal.wait: what a probe raises means "not yet"
+                            pass
+                    return report(new, new, 11)
+
+                def expect(ok, what, detail=''):
+                    self.assertTrue(ok, what)
+
+                r = Mock(members=lambda: range(1, 6), evh=lambda: Path(work), wait=wait, expect=expect, gen=Path(work))
+                rec = Mock()
+                rec.status.side_effect = [report(bond, bond, 10), report(new, bond, 10), report(new, bond, 10, held),
+                                          report(new, principal, 11, held, acknowledged), report(new, new, 11)]
+                rec.cli.side_effect = [Mock(stdout='dry run: nothing sent', stderr=''), Mock(stdout='sent: 0x1', stderr='')]
+                with patch.object(stage, 'require_profile'), patch.object(stage, 'quality', return_value=q), \
+                     patch.object(stage.vr_genesis, 'genesis_plan', return_value=plan), \
+                     patch.object(stage.vr_recover, 'Recovery', return_value=rec), patch.object(stage.vr_recover, 'authority_dir'), \
+                     patch.object(stage.vr_recover, 'genesis_identity', side_effect=lambda _gen, i: (i, 'payee', f'root{i}', f'evm{i}')):
+                    with self.assertRaisesRegex(AssertionError, 'before the epoch boundary'):
+                        stage.raise_stake(r)
+
+
 class RehearsalFinalLifecycle(unittest.TestCase):
     def test_main_checks_lifecycle_after_the_last_requested_stage(self):
         import rehearse

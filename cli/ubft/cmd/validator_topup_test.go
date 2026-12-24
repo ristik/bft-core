@@ -231,4 +231,18 @@ func TestStakeWaitingReasons(t *testing.T) {
 	require.Contains(t, s.reason(q, false), "quarter limit")
 	q.Seats = append(q.Seats, vrclient.QualityStatusSeat{ID: 5, Generation: 1, Principal: "100", Weight: 10, RawWeight: 10})
 	require.NotContains(t, s.reason(q, false), "quarter limit")
+
+	// stakes 200, 140, 100, 100, 100 install as 14, 14, 10, 10, 10; at 150 the next election counts the raise of the second (15, 15, ...),
+	// because the first seat's full stake is above the limit too
+	q.MaxVotingStake = "200"
+	q.Seats = nil
+	for id, seat := range []struct {
+		principal string
+		weight    uint64
+	}{{"200", 14}, {"140", 14}, {"100", 10}, {"100", 10}, {"100", 10}} {
+		q.Seats = append(q.Seats, vrclient.QualityStatusSeat{ID: uint64(id) + 1, Generation: 1, Principal: seat.principal, Weight: seat.weight, RawWeight: seat.weight})
+	}
+	s = identityStake(q, 2)
+	s.Live, o.Principal = "150", "150"
+	require.NotContains(t, s.reason(q, false), "quarter limit")
 }
