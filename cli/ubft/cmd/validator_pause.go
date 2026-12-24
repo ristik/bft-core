@@ -49,7 +49,7 @@ func (e *validatorExporter) search(ctx context.Context, head uint64, run vrclien
 		if err != nil {
 			return run, err
 		}
-		ch, err := v.dial(ctx)
+		ch, err := v.dialWith(ctx, false, true) // the responses are bounded, as the poll's are
 		if err != nil {
 			return run, err
 		}

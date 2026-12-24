@@ -246,3 +246,33 @@ func TestPauseSearchDoesNotDelayTheExporter(t *testing.T) {
 	poll()
 	require.EqualValues(t, 1, slow.queries.Load())
 }
+
+// TestPauseSearchBoundsTheAnswers: a log answer over the response limit ends the search, which leaves the lower bound and the rest of the
+// metrics as they are.
+func TestPauseSearchBoundsTheAnswers(t *testing.T) {
+	f, set := pausedFixture(t)
+	set(3)
+	e := &validatorExporter{log: slog.Default(), pauseSearched: true, // the searches are run by hand
+		flags: &validatorStatusFlags{validatorFlags: validatorFlags{baseFlags: &baseFlags{}, Config: filepath.Join(f.home, validatorConfigFile), ID: f.id}, QualityProfile: 1, NoKeys: true}}
+	ctx := context.Background()
+	e.poll(ctx)
+	// attempt 2 reserved a committee: a search that reads this log completes the run
+	answer := func(padding int) {
+		f.chain.With(func(c *vrfake.Chain) {
+			opened := ethcommon.Hash(vrword.Keccak([]byte("ElectionOpened(bytes32,uint64,bytes32,bytes32,bytes32)")))
+			c.NoLogs = false
+			c.ExtraLogs = []map[string]any{{"address": pauseElectionAddress, "topics": []ethcommon.Hash{opened, {}},
+				"data": hexutil.Bytes(vrword.Encode(vrword.U64(2))), "blockNumber": hexutil.Uint64(50), "padding": strings.Repeat("0", padding)}}
+		})
+	}
+
+	answer(5 << 20)
+	e.search(ctx, 100, *e.paused)
+	require.Equal(t, map[string]float64{"unicity_vr_elections_paused_in_a_row history=partial profile=testnet": 1}, pausedMetrics(t, e))
+	require.Equal(t, []float64{1}, gather(t, e)["unicity_vr_up"])
+	require.Contains(t, gather(t, e), "unicity_vr_committee_size")
+
+	answer(0) // the same answer within the limit
+	e.search(ctx, 100, *e.paused)
+	require.Equal(t, map[string]float64{"unicity_vr_elections_paused_in_a_row history=complete profile=testnet": 1}, pausedMetrics(t, e))
+}
