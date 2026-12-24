@@ -58,11 +58,11 @@ type Lineage struct {
 	parent   *Lineage          // the lineage this one extends; nil at the genesis
 }
 
-// NewLineage starts a lineage at the deployment's genesis root trust base (epoch 1). utb says the chain is a UTB chain, one of q3format.Q3ConfigUTB.
+// NewLineage starts a lineage at the deployment's genesis root trust base (epoch 1). utb says the chain is a UTB chain, one of q3format.Q3ConfigUTBFinal.
 func NewLineage(genesis *types.RootTrustBaseV1, utb bool) (*Lineage, error) {
 	tuple := q3format.Q3Config
 	if utb {
-		tuple = q3format.Q3ConfigUTB
+		tuple = q3format.Q3ConfigUTBFinal
 	}
 	cfg, err := q3format.ConfigOf(genesis, tuple)
 	if err != nil {

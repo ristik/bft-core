@@ -19,7 +19,6 @@ import (
 	"github.com/unicitynetwork/bft-go-base/util"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 )
 
@@ -131,8 +130,8 @@ func deriveUTBManifest(trustBasePath, outDir string, components map[string]strin
 	var genesis [32]byte
 	copy(genesis[:], rootID)
 	cfg, plain := tuple(uint64(tb.NetworkID), genesis), q3format.Q3Config(uint64(tb.NetworkID), genesis)
-	if archivedUTB(uint64(tb.NetworkID), genesis) != (cfg.VoteCodec == votesig.EnvelopeUTB) {
-		return nil, errors.New("the committing-vote protocol is reserved for its two archived UTB manifests")
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 	if cfg.GovernedGenesis() {
 		if _, err := q3format.NewHistoryWithProtocol(tb, cfg); err != nil {
@@ -204,9 +203,6 @@ func checkUTBManifest(manifestPath string) error {
 		return filepath.Join(filepath.Dir(manifestPath), p)
 	}
 	tuple := manifestTuple(m.Derived.ProtocolRevision == q3format.ConfigRevisionDerived, m.Derived.QuorumProfile == q3format.QuorumProfileGovernedGenesis)
-	if m.Derived.VoteCodec == votesig.EnvelopeUTB {
-		tuple = q3format.Q3ConfigUTB // derive checks the two archive identities before writing
-	}
 	again, err := deriveUTBManifest(resolve(m.Inputs.TrustBaseFile), tmp, m.Components, false, tuple)
 	if err != nil {
 		return err
@@ -302,7 +298,7 @@ func trustBaseUTBManifestCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&relative, "relative-paths", false, "name the trust base and the genesis entry relative to the manifest (a self-contained evidence pack)")
 	cmd.Flags().Bool("final-handoff-endorsement", true, "endorse after finality (mandatory, vote codec 4). Pin protocolConfigId with --utb-protocol-config-id on nodes and --lineage-protocol-config-id on signing authorities")
 	cmd.Flags().BoolVar(&derived, "successor-derivation", false, "the deployment runs protocol revision 4 (#1511): it includes --final-handoff-endorsement, and every validator derives what the next epoch is installed with before the handoff is committed. The nodes take the protocolConfigId the same way")
-	cmd.Flags().BoolVar(&governed, "governed-genesis", false, "fresh governed deployment: weighted, domain-bound signing and reputation v2 from genesis, including revision-4 successor rules")
+	cmd.Flags().BoolVar(&governed, "governed-genesis", false, "fresh governed deployment: weighted, domain-bound signing and root-reputation-v3 from genesis, including revision-4 successor rules")
 	cmd.MarkFlagsMutuallyExclusive("governed-genesis", "successor-derivation")
 	cmd.Flags().StringVar(&check, "check", "", "recompute and compare a manifest instead of generating one")
 	return cmd

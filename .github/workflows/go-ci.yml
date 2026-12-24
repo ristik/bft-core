@@ -372,9 +372,7 @@ jobs:
         if: needs.changes.outputs.go == 'true'
         run: |
           mapfile -t packages < packages.txt
-          # The regular test shards run these serial leader-schedule enumerations.
           go test "${packages[@]}" -race -json -count=1 -timeout 15m \
-            -skip '^(TestTwoStagesOfLargerStaleSets|TestTwoStageAllowanceOverEveryOrderAndPhase)$' \
             2>&1 | tee test-log.json
       - name: Test signer custody faults the journal could not record (custodyfaults build tag)
         if: needs.changes.outputs.go == 'true'

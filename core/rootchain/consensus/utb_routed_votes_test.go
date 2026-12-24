@@ -131,7 +131,6 @@ type utbWorldOptions struct {
 	disjoint   bool                      // the successor has no member of the old committee
 	selector   func(w *utbWorld4) Leader // nil: the manager's own (legacy policy, the one of a genesis epoch)
 	signing    votesig.Config            // scheme 0: the UTB profile of a genesis epoch (scheme 1)
-	final      bool                      // a root endorses the entry once the handoff is final (#1493), and not with the vote that commits it
 }
 
 // utbSigner is the root's key. It reports every entry it signs, whatever the code around it does with the signature.
@@ -222,7 +221,7 @@ func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
 	predecessor, err := w.trust.Hash(crypto.SHA256)
 	require.NoError(t, err)
 	if w.o.signing.Scheme == votesig.SchemeDomainBound {
-		w.o.signing.Genesis, w.o.signing.UTBFinal = [32]byte(predecessor), o.final
+		w.o.signing.Genesis, w.o.signing.UTBFinal = [32]byte(predecessor), true
 	}
 	for i, m := range w.members {
 		id, err := peer.Decode(m.ID)
@@ -249,10 +248,7 @@ func (w *utbWorld4) attempt(predecessor []byte) q3format.BodyV3 {
 	require.NoError(t, err)
 	link, err := q3format.Prior{Network: 5, Epoch: 1, BodyVersion: 1, Identity: pinned}.Hash()
 	require.NoError(t, err)
-	tuple := q3format.Q3ConfigUTB
-	if o.final {
-		tuple = q3format.Q3ConfigUTBFinal
-	}
+	tuple := q3format.Q3ConfigUTBFinal
 	body := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: o.activation, Members: weights, RootThreshold: 3, PredecessorHash: link,
 		StateSummary: bytes.Repeat([]byte{0x22}, 32), Config: tuple(5, [32]byte(pinned))}
 	candidate, err := handoffstate.D4OperatorCandidateDigest(body.Members)
@@ -373,10 +369,7 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 	if r.q3DB == nil {
 		r.q3DB = memorydb.New()
 	}
-	tuple := q3format.Q3ConfigUTB
-	if o.final {
-		tuple = q3format.Q3ConfigUTBFinal
-	}
+	tuple := q3format.Q3ConfigUTBFinal
 	protocol, err := q3format.ConfigOf(w.pinned, tuple)
 	require.NoError(t, err)
 	rt, err := q3active.New(q3active.Config{DB: r.q3DB, Genesis: w.pinned, Protocol: protocol})
@@ -481,7 +474,7 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 				break
 			}
 			info := &drctypes.RoundInfo{Version: 1, RoundNumber: round, ParentRoundNumber: round - 1, Epoch: 1, Timestamp: w.now, CurrentRootHash: root}
-			v := &abdrc.VoteMsg{VoteInfo: info, Author: m.ID, Envelope: w.envelope()}
+			v := &abdrc.VoteMsg{VoteInfo: info, Author: m.ID, Envelope: votesig.EnvelopeUTBFinal}
 			seal := func(hash []byte) {
 				v.LedgerCommitInfo = &types.UnicitySeal{Version: 1, PreviousHash: hash}
 				if commits {
@@ -501,7 +494,7 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 				seal(h)
 				require.NoError(t, v.Sign(m.Signer))
 			}
-			v.Envelope = w.envelope()
+			v.Envelope = votesig.EnvelopeUTBFinal
 			got, err := register.InsertVote(v, profile2QuorumInfo{w.trust})
 			require.NoError(t, err)
 			if got != nil {
@@ -518,21 +511,12 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 			PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash, Reference: &shard.Reference, AssignmentStart: shard.AssignmentStart}}}
 }
 
-func (w *utbWorld4) envelope() uint64 {
-	if w.o.final {
-		return votesig.EnvelopeUTBFinal
-	}
-	return votesig.EnvelopeUTB
-}
-
 // signed records an endorsement at the moment the key has made it. A root votes in the round it is in.
 func (r *utbRoot4) signed(entry []byte, sig hex.Bytes) {
 	round := r.round()
 	r.w.notef("round %d: root %d signs entry %s", round, r.i, r.w.name(entry))
 	if r.i != r.w.faulty {
-		if r.w.o.final {
-			r.requireFinalAncestor(round, entry)
-		}
+		r.requireFinalAncestor(round, entry)
 		r.w.signings = append(r.w.signings, utbSigning{r.i, round})
 		addShare(r.w.issued, entry, r.i, sig)
 	}
@@ -686,7 +670,7 @@ func (r *utbRoot4) handle(msg any) {
 	if r.down {
 		return
 	}
-	r.cm.timeoutUnknownLeader(r.w.ctx)
+	r.cm.forwardOnRoundEntry(r.w.ctx)
 }
 
 // settle runs the root until it has nothing of its own left to do: its own messages, its pacemaker's events, and the minimum length of its round.
@@ -695,7 +679,7 @@ func (r *utbRoot4) settle() {
 		select {
 		case event := <-r.cm.pacemaker.StatusEvents():
 			r.cm.handlePacemakerEvent(r.w.ctx, event)
-			r.cm.timeoutUnknownLeader(r.w.ctx)
+			r.cm.forwardOnRoundEntry(r.w.ctx)
 			continue
 		default:
 		}

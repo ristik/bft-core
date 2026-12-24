@@ -31,8 +31,6 @@ def release_pins(release, expected_sha256):
     genesis = checked_file('utb-genesis.id').decode('ascii').strip()
     if not re.fullmatch(r'0x[0-9a-f]{64}', genesis) or genesis != utb['genesis_id']:
         raise ValueError('utb-genesis.id differs from the release manifest or is invalid')
-    if utb_protocol.generation_rule(utb) is None:
-        return genesis, None
     checked_file(utb_protocol.MANIFEST)
     return genesis, utb_protocol.generation_pin(release, utb)
 

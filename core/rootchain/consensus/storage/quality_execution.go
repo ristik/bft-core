@@ -85,8 +85,8 @@ func ValidateQualityGenesis(orchestration Orchestration, leaders LeaderInputs) e
 	if err != nil {
 		return err
 	}
-	if root.Policy != q3format.LeaderPolicyReputationV2 {
-		return fmt.Errorf("%w: governed genesis requires reputation v2", ErrLeaderInputs)
+	if root.Policy != q3format.LeaderPolicyReputationV3 {
+		return fmt.Errorf("%w: governed genesis requires reputation v3", ErrLeaderInputs)
 	}
 	conf := configs[key]
 	history, ok := orchestration.(identityHistory)
@@ -332,20 +332,11 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 	if reset {
 		ring.Records = append(ring.Records, rctypes.LeaderRecord{Round: block.Round})
 	} else {
-		signers := make([]string, 0, len(block.Qc.Signatures))
-		for signer := range block.Qc.Signatures {
-			signers = append(signers, signer)
-		}
-		bitmap, err := rctypes.LeaderBitmap(ctx.committee, signers)
+		// A boundary preview has no author yet. Execution above requires
+		// the carrier to have exactly this scheduled author.
+		ring, err = appendLeaderQC(ring, block, ctx.committee, leader)
 		if err != nil {
 			return nil, err
-		}
-		ring, err = ring.Next(block.Round, bitmap)
-		if err != nil {
-			return nil, err
-		}
-		if ring == nil {
-			return nil, ErrLeaderInputs
 		}
 	}
 	next.Leader = ring

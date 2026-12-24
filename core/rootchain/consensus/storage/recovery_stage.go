@@ -119,19 +119,27 @@ func (x *BlockStore) keepCertifiedBranch(p *RecoveryReplay, own *rctypes.QuorumC
 	return nil
 }
 
+// RecoveryBranchStore supplies a temporary handle that writes the retained
+// branch atomically with the replay root. A wrapper returns nil if its
+// underlying store cannot provide this guarantee.
+type RecoveryBranchStore interface {
+	WithRecoveryBranch([]*ExecutedBlock) PersistentStore
+}
+
 // InstallReplay writes the replay base and any local certified branch in
 // the same transaction. The temporary store handle is used for this write
 // only. Subsequent commits use the ordinary retention policy.
 func (x *BlockStore) InstallReplay(p *RecoveryReplay, below uint64) (*BlockStore, error) {
 	db := x.storage
 	if len(p.retained) > 0 {
-		keeper, ok := db.(interface {
-			withRecoveryBranch([]*ExecutedBlock) PersistentStore
-		})
+		keeper, ok := db.(RecoveryBranchStore)
 		if !ok {
 			return nil, refusedBeforeWrite{ErrNoAtomicReplayCommit}
 		}
-		db = keeper.withRecoveryBranch(p.retained)
+		db = keeper.WithRecoveryBranch(p.retained)
+		if db == nil {
+			return nil, refusedBeforeWrite{ErrNoAtomicReplayCommit}
+		}
 	}
 	var store *BlockStore
 	var err error
@@ -412,10 +420,18 @@ func checkRecoveryTarget(qc *rctypes.QuorumCert, block *ExecutedBlock) error {
 // author-only difference is not detected here (see the note on the Author in ValidateRecoveryState). Tuple equality
 // is not QC authentication either, signatures and quorum are verified where the QC enters the node.
 func CheckQcOfBlock(qc *rctypes.QuorumCert, b *ExecutedBlock) error {
-	if qc == nil || qc.VoteInfo == nil || b == nil || b.BlockData == nil {
+	if qc == nil {
 		return errors.New("QC or block missing")
 	}
-	vi := qc.VoteInfo
+	return CheckVoteOfBlock(qc.VoteInfo, b)
+}
+
+// CheckVoteOfBlock binds a vote to the executed block before routing it.
+// Its identity is exactly the one checked on receipt of a certificate.
+func CheckVoteOfBlock(vi *rctypes.RoundInfo, b *ExecutedBlock) error {
+	if vi == nil || b == nil || b.BlockData == nil {
+		return errors.New("QC or block missing")
+	}
 	switch {
 	case vi.RoundNumber != b.GetRound():
 		return fmt.Errorf("QC is of round %d", vi.RoundNumber)

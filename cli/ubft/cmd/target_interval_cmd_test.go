@@ -17,12 +17,12 @@ func TestRootNodeRunChecksTheTargetBlockIntervalAtEntry(t *testing.T) {
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
 		return cmd.Execute()
 	}
-	for _, v := range []string{"0", "0s", "99ms", "5s"} {
+	for _, v := range []string{"0", "0s", "99ms", "1500ms", "5s"} {
 		err := run("--target-block-interval=" + v)
 		require.ErrorIs(t, err, consensus.ErrTargetBlockInterval, v)
 		require.ErrorContains(t, err, "--target-block-interval", v)
 	}
-	for _, args := range [][]string{nil, {"--target-block-interval=100ms"}, {"--target-block-interval=4999ms"}} {
+	for _, args := range [][]string{nil, {"--target-block-interval=100ms"}, {"--target-block-interval=1499ms"}} {
 		err := run(args...)
 		require.NotErrorIs(t, err, consensus.ErrTargetBlockInterval, args)
 		require.ErrorContains(t, err, "operator-allowed-sources", "the next entry check refuses: the target passed")

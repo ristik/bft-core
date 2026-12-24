@@ -240,6 +240,7 @@ class Rehearsal:
         self.manifest = json.loads((self.gen / 'manifest.json').read_text())
         self.n = self.manifest['validators']
         self.chain_id, self.genesis = self.manifest['chain_id'], self.manifest['genesis_hash'].lower()
+        self._last_funding_nonce = None
 
     @property
     def network_id(self):
@@ -801,10 +802,17 @@ class Rehearsal:
     def funder_send(self, to, wei):
         """A value transfer from the funder account through the public gateway (the PoS owners hold nothing at genesis)."""
         sender = self.funder_address()
-        nonce = int(self.call('eth_getTransactionCount', [sender, 'latest']), 16)
+        # A different peer may still report the nonce of the preceding mined transfer.
+        def next_nonce():
+            value = int(self.call('eth_getTransactionCount', [sender, 'latest']), 16)
+            return value if self._last_funding_nonce is None or value > self._last_funding_nonce else None
+        nonce = next_nonce()
+        if nonce is None:
+            nonce = self.wait('the funder nonce advanced', next_nonce, 120)
         sent = self.call('eth_sendRawTransaction', [self.raw_tx(to, nonce, int(self.call('eth_gasPrice'), 16), wei)])
         receipt = self.wait(f'the funding of {to} is mined', lambda: self.call('eth_getTransactionReceipt', [sent]), 180)
         self.expect(receipt['status'] == '0x1', f'{wei} wei reach {to}', sent)
+        self._last_funding_nonce = nonce
         return receipt
 
     def balance(self, address, *, validator=None):
@@ -928,13 +936,17 @@ class Rehearsal:
         self.say(f'  open result at the start: {before}')
         live = self.view(election, 'liveCount()(uint32)')[0]
         self.expect(live == self.n, 'the election\'s live index holds every genesis identity', str(live))
-        if self.balance(identity['owner']) < 10 ** 17:   # pos-rewards funds the owner; this stage must not depend on it
-            self.funder_send(identity['owner'], 10 ** 18)
         # a second lot for an existing identity: an eth_call from the owner (one wei is enough, the lot limit is checked after the zero-value check)
-        status, text = self.rpc({'jsonrpc': '2.0', 'id': 1, 'method': 'eth_call', 'params': [{
-            'from': identity['owner'], 'to': custody, 'value': '0x1', 'data': self.cast_run('calldata', 'bond(uint64)', str(identity['stakingId']))}, 'latest']},
-            PROXY_IPS[0] + '10')
-        error = json.loads(text).get('error', {}) if status == 200 else {}
+        bond = {'from': identity['owner'], 'to': custody, 'value': '0x1', 'data': self.cast_run('calldata', 'bond(uint64)', str(identity['stakingId']))}
+        if self.balance(identity['owner']) < 10 ** 17:   # pos-rewards funds the owner; this stage must not depend on it
+            funding = self.funder_send(identity['owner'], 10 ** 18)
+            self.wait_receipt_block(funding)
+            reply = self.inner_reply('http://ureth1:8545', 'eth_call', [bond, funding['blockNumber']])
+        else:
+            status, text = self.rpc({'jsonrpc': '2.0', 'id': 1, 'method': 'eth_call', 'params': [bond, 'latest']}, PROXY_IPS[0] + '10')
+            self.expect(status == 200, 'the bond call answers', str(status))
+            reply = json.loads(text)
+        error = reply.get('error', {})
         selector = self.cast_run('sig', 'LotCapacity()')
         self.say(f'  second bond by the owner of identity {identity["stakingId"]}: {error.get("message")} {str(error.get("data"))[:40]}')
         if str(error.get('data', '')).startswith(selector):
@@ -942,7 +954,7 @@ class Rehearsal:
         else:
             # --pos-lots above 1 (a rehearsal profile): the same call would create a second lot, which is pos-stake-change's step; here it only says so
             self.say('  lMax is above 1 in this generation: the seated stake change is the pos-stake-change stage')
-            self.expect('error' not in json.loads(text), 'the bond call is admissible at this profile\'s lMax (pos-stake-change makes it for real)', text[:200])
+            self.expect('result' in reply and 'error' not in reply, 'the bond call is admissible at this profile\'s lMax (pos-stake-change makes it for real)', str(reply)[:200])
         def clock():
             return ' '.join(f'{k}={self.view(to, sig)[0]}' for k, to, sig in (('progress', self.REGISTRY, 'progress()(uint64)'), ('ucTime', self.REGISTRY, 'ucTime()(uint64)'),
                                                                                 ('records', self.REGISTRY, 'recordCount()(uint64)'), ('cursor', custody, 'recordCursor()(uint64)')))
@@ -2283,7 +2295,8 @@ class Rehearsal:
         marker = json.loads(self.send_via_gateway('0x' + '44' * 20))
         self.expect(marker['status'] == '0x1', 'a transaction before the backup', marker['transactionHash'])
         sender = self.funder_address()
-        nonce_before = int(self.call('eth_getTransactionCount', [sender, 'latest']), 16)
+        self.wait_receipt_block(marker)
+        nonce_before = int(self.ureth(1, 'eth_getTransactionCount', [sender, marker['blockNumber']]), 16)
         stopped = [name for name in self.services() if not name.startswith('authority')]
         out = self.lifecycle.transition('stop', stopped, lambda: subprocess.run(
             [sys.executable, str(backup), 'backup', str(self.gen), str(archive)],

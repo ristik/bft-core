@@ -57,7 +57,7 @@ func recoveryFixture(t *testing.T, primary *q3fixture.Fixture, acknowledged bool
 
 func TestVerifiedRecoveryReentersAnExcludedAuthority(t *testing.T) {
 	ctx := context.Background()
-	primary := q3fixture.New(t, q3fixture.Options{Assignment: true, UTB: true})
+	primary := q3fixture.New(t, q3fixture.Options{Assignment: true, UTBFinal: true})
 	_, dropped := keptAndDropped(t, primary)
 	recovery := recoveryFixture(t, primary, false, nil)
 	a := proofAuthority(t, primary, dropped)

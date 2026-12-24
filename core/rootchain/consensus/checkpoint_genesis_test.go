@@ -52,20 +52,7 @@ func (c *rulesCluster) importFollowOnlyRoot(t *testing.T, oracle *rulesRoot, bun
 	follower.orch.EnableHandoffProfile()
 	require.NoError(t, follower.orch.InitGenesisShardConfigs(slices.Collect(maps.Values(genesis))...))
 	if c.followersAcquire {
-		roots := slices.Clone(c.roots)
-		follower.fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
-			for _, r := range roots {
-				if r.node.PeerConf.ID != from {
-					continue
-				}
-				b, ok, err := r.rt.StagedBundleAt(ctx, epoch)
-				if err != nil || !ok {
-					return q3active.Bundle{}, fmt.Errorf("root %s does not serve epoch %d yet: %v", from, epoch, err)
-				}
-				return b, nil
-			}
-			return q3active.Bundle{}, fmt.Errorf("unknown root %s", from)
-		}
+		follower.fetch = c.activationFromPeers()
 	}
 	c.open(follower)
 	for _, bundle := range bundles {
@@ -475,4 +462,23 @@ func dutyWanted(t *testing.T, pos []byte) storage.CustodyObligations {
 	want, err := storage.CustodyObligationsOf(pos)
 	require.NoError(t, err)
 	return want
+}
+
+// Serve only bundles actually staged by the requested peer. The receiving
+// root authenticates a fetched activation against its own history.
+func (c *rulesCluster) activationFromPeers() func(context.Context, peer.ID, uint64) (q3active.Bundle, error) {
+	roots := slices.Clone(c.roots)
+	return func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
+		for _, r := range roots {
+			if r.node.PeerConf.ID != from {
+				continue
+			}
+			b, ok, err := r.rt.StagedBundleAt(ctx, epoch)
+			if err != nil || !ok {
+				return q3active.Bundle{}, fmt.Errorf("root %s does not serve epoch %d yet: %v", from, epoch, err)
+			}
+			return b, nil
+		}
+		return q3active.Bundle{}, fmt.Errorf("unknown root %s", from)
+	}
 }

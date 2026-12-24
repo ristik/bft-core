@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"time"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -33,11 +32,7 @@ func (x *ConsensusManager) fetchCheckpointFreeze(ctx context.Context, head *abdr
 	if x.witnesses == nil {
 		return nil, storage.ErrWitnessUnavailable
 	}
-	budget := 5 * time.Second
-	if x.params != nil && x.params.LocalTimeout > 0 {
-		budget = x.params.LocalTimeout / 2
-	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := context.WithTimeout(ctx, outsideRoundFetchBudget)
 	defer cancel()
 	raw, err := x.fetchFromPeers(ctx, hash, x.witnessPeers(head.Block))
 	if err != nil || len(raw) == 0 || len(raw) > storage.MaxCandidateBytes || sha256.Sum256(raw) != hash {

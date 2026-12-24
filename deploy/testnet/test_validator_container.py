@@ -1246,15 +1246,17 @@ class ValidatorContainer(unittest.TestCase):
         """#1297/#1309: a release that lists retired-root-keys.json gets it into /data/release, where `ubft validator apply` and `rotate`
         read it by default (release/retired-root-keys.json under the validator home), as on a host install; a volume bootstrapped
         without it fetches the same authenticated file on its next start; a release without the list still bootstraps."""
-        genesis = '0x41af5cb5ff74d81617d72cb6e6dfa58575a56efa8cdf976cb015f55fd8b09256'
+        genesis = '0x' + 'ab' * 32
+        root = '0x' + 'cd' * 32
+        pin = utb_protocol.config_id(3, 3, root, 2, 4, None)
 
         def release(with_list):
             files = {name: f'{name} bytes'.encode() for name in validator.FILES}
-            files['manifest.json'] = json.dumps({'utb': {'genesis_id': genesis}}).encode()
+            files['manifest.json'] = json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': pin}}).encode()
             files[utb_protocol.MANIFEST] = json.dumps({'inputs': {'networkId': 3}, 'derived': {
-                'rootGenesisId': '0xdd8047c09553db1e74c9f5ee400e48425dca4348a938aa945d6f602f725227da',
-                'protocolRevision': 3, 'voteCodec': 3, 'signingScheme': 2,
-                'protocolConfigId': '0x59b774cd32b26a797af6afe109a4ad089d0b8313669dfd923eb32d4eb105088e',
+                'rootGenesisId': root,
+                'protocolRevision': 3, 'voteCodec': 4, 'signingScheme': 2,
+                'protocolConfigId': pin,
                 'utbGenesisEntryId': genesis}}).encode()
             files['seed/manifest.json'] = b'{}'
             if with_list:
@@ -1286,7 +1288,7 @@ class ValidatorContainer(unittest.TestCase):
                     patch.object(validator, 'BINARIES', {k: str(v) for k, v in paths.items()}), \
                     patch.object(validator, 'download', side_effect=download), patch.object(validator, 'ubft', side_effect=tool):
                 validator.bootstrap(SimpleNamespace(release_url='http://127.0.0.1:1/release'),
-                                    {'sha256sums': hashlib.sha256(sums).hexdigest(), 'utb_genesis_id': genesis})
+                                    {'sha256sums': hashlib.sha256(sums).hexdigest(), 'utb_genesis_id': genesis, 'utb_protocol_config_id': pin})
 
         bins = {'ubft': b'ubft', 'unicity-reth': b'reth'}
         with tempfile.TemporaryDirectory() as path:

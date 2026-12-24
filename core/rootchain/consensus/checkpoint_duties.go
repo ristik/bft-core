@@ -249,7 +249,6 @@ func (x *ConsensusManager) resumeSilenced(ctx context.Context) {
 	switch {
 	case x.pacemaker.GetTimeoutVote() != nil: // this root already gave the round up
 	case s.timeout:
-		// A silent recovery owner can trigger a timeout before the timer expires.
 		// We already chose to leave this round. Send only the timeout and
 		// discard any held vote or proposal rather than reopen the round.
 		x.sendTimeoutVote(ctx, "duties_ready")
