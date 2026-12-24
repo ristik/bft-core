@@ -362,6 +362,9 @@ func (s Sender) waitForReceipt(ctx context.Context, hashes []ethcommon.Hash) (et
 	defer cancel()
 	for {
 		hash, r, err := s.minedReceipt(bounded, hashes)
+		if r != nil && err == nil {
+			AwaitHead(ctx, s.RPC, uint64(r.BlockNumber), poll) // the next step reads after this transaction
+		}
 		if r != nil || (err != nil && bounded.Err() == nil) {
 			return hash, r, err
 		}

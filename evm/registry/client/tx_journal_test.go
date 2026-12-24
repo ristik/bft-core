@@ -66,6 +66,8 @@ func (s *retryRPC) CallContext(ctx context.Context, result any, method string, a
 				*result.(**Receipt) = r
 			}
 		}
+	case "eth_blockNumber": // the head has every mined block (see AwaitHead)
+		*result.(*hexutil.Uint64) = 1 << 62
 	case "eth_getBlockByNumber":
 		tag := args[0].(string)
 		if tag == "latest" {

@@ -19,6 +19,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 // The relayer's transactions. All of them are ordinary calls of the contracts' public entry points: the possession-proof submission and the
@@ -255,15 +256,24 @@ func (s Sender) broadcast(ctx context.Context, raw hexutil.Bytes) []error {
 	return bad
 }
 
+// RevertedError is a transaction that was mined and reverted.
+type RevertedError struct {
+	Hash  ethcommon.Hash
+	Block uint64
+}
+
+func (e *RevertedError) Error() string { return fmt.Sprintf("transaction %s reverted", e.Hash) }
+
+type sentReceipt struct {
+	Status      hexutil.Uint64 `json:"status"`
+	BlockNumber hexutil.Uint64 `json:"blockNumber"`
+}
+
 // receipt looks for the transaction's receipt on the first client and then on the others; a node that has not seen the block yet answers null and is not an error.
-func (s Sender) receipt(ctx context.Context, h ethcommon.Hash) (*struct {
-	Status hexutil.Uint64 `json:"status"`
-}, error) {
+func (s Sender) receipt(ctx context.Context, h ethcommon.Hash) (*sentReceipt, error) {
 	var first error
 	for i, c := range append([]*rpc.Client{s.Client}, s.Also...) {
-		var out *struct {
-			Status hexutil.Uint64 `json:"status"`
-		}
+		var out *sentReceipt
 		if err := c.CallContext(ctx, &out, "eth_getTransactionReceipt", h); err != nil {
 			if i == 0 {
 				first = err
@@ -304,16 +314,23 @@ func (s Sender) estimateGas(ctx context.Context, est map[string]any) (hexutil.Ui
 
 // Send signs and sends an EIP-1559 transaction, waits for its receipt and fails unless it succeeded.
 func (s Sender) Send(ctx context.Context, to [20]byte, value *big.Int, data []byte) (ethcommon.Hash, error) {
+	h, _, err := s.SendIncluded(ctx, to, value, data)
+	return h, err
+}
+
+// SendIncluded is Send that also returns the block of the receipt. The first client's head has reached it when it returns, so a read of
+// "latest" made next includes the transaction.
+func (s Sender) SendIncluded(ctx context.Context, to [20]byte, value *big.Int, data []byte) (ethcommon.Hash, uint64, error) {
 	from := ethcrypto.PubkeyToAddress(s.Key.PublicKey)
 	var nonce hexutil.Uint64
 	if err := s.Client.CallContext(ctx, &nonce, "eth_getTransactionCount", from, "pending"); err != nil {
-		return ethcommon.Hash{}, err
+		return ethcommon.Hash{}, 0, err
 	}
 	var head struct {
 		BaseFee *hexutil.Big `json:"baseFeePerGas"`
 	}
 	if err := s.Client.CallContext(ctx, &head, "eth_getBlockByNumber", "latest", false); err != nil {
-		return ethcommon.Hash{}, err
+		return ethcommon.Hash{}, 0, err
 	}
 	tip := big.NewInt(1_000_000_000)
 	feeCap := new(big.Int).Set(tip)
@@ -330,21 +347,21 @@ func (s Sender) Send(ctx context.Context, to [20]byte, value *big.Int, data []by
 		// the revert data (the contract's custom error) is what tells a revert apart from another: keep it in the message
 		var de rpc.DataError
 		if errors.As(err, &de) && de.ErrorData() != nil {
-			return ethcommon.Hash{}, fmt.Errorf("the transaction would revert or run out of gas: %w (data %v)", err, de.ErrorData())
+			return ethcommon.Hash{}, 0, fmt.Errorf("the transaction would revert or run out of gas: %w (data %v)", err, de.ErrorData())
 		}
-		return ethcommon.Hash{}, fmt.Errorf("the transaction would revert or run out of gas: %w", err)
+		return ethcommon.Hash{}, 0, fmt.Errorf("the transaction would revert or run out of gas: %w", err)
 	}
 	tx, err := types.SignNewTx(s.Key, types.LatestSignerForChainID(s.ChainID), &types.DynamicFeeTx{ChainID: s.ChainID, Nonce: uint64(nonce),
 		GasTipCap: tip, GasFeeCap: feeCap, Gas: uint64(gas) * 13 / 10, To: &toAddr, Value: value, Data: data})
 	if err != nil {
-		return ethcommon.Hash{}, err
+		return ethcommon.Hash{}, 0, err
 	}
 	raw, err := tx.MarshalBinary()
 	if err != nil {
-		return ethcommon.Hash{}, err
+		return ethcommon.Hash{}, 0, err
 	}
 	if err := s.Client.CallContext(ctx, nil, "eth_sendRawTransaction", hexutil.Bytes(raw)); err != nil {
-		return ethcommon.Hash{}, err
+		return ethcommon.Hash{}, 0, err
 	}
 	broadcastErrs := s.broadcast(ctx, raw)
 	wait := s.Wait
@@ -355,21 +372,22 @@ func (s Sender) Send(ctx context.Context, to [20]byte, value *big.Int, data []by
 	for time.Now().Before(deadline) {
 		out, err := s.receipt(ctx, tx.Hash())
 		if err != nil {
-			return tx.Hash(), err
+			return tx.Hash(), 0, err
 		}
 		if out != nil {
+			vrclient.AwaitHead(ctx, s.Client, uint64(out.BlockNumber), 500*time.Millisecond)
 			if out.Status != 1 {
-				return tx.Hash(), fmt.Errorf("transaction %s reverted", tx.Hash())
+				return tx.Hash(), uint64(out.BlockNumber), &RevertedError{Hash: tx.Hash(), Block: uint64(out.BlockNumber)}
 			}
-			return tx.Hash(), nil
+			return tx.Hash(), uint64(out.BlockNumber), nil
 		}
 		select {
 		case <-ctx.Done():
-			return tx.Hash(), ctx.Err()
+			return tx.Hash(), 0, ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	return tx.Hash(), fmt.Errorf("transaction %s was not mined within %s%s", tx.Hash(), wait, func() string {
+	return tx.Hash(), 0, fmt.Errorf("transaction %s was not mined within %s%s", tx.Hash(), wait, func() string {
 		if len(broadcastErrs) == 0 {
 			return ""
 		}

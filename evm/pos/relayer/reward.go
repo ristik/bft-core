@@ -104,6 +104,24 @@ func notNow(err error) (bool, error) {
 	return false, fmt.Errorf("posrelayer: the pool refused with %x (not NothingToDo or NotCaughtUp): %w", raw[:4], err)
 }
 
+// NotDue reports a refusal that only says the step is not due (NothingToDo or NotCaughtUp): what a transaction meets when someone else did
+// the pool's work first, or when the step was chosen on an older state.
+func NotDue(err error) bool {
+	notDue, _ := notNow(err)
+	return notDue
+}
+
+// Overtaken reports that a reward transaction failed only because its step was no longer due: refused before sending, or mined and reverted
+// while the same call at that block is refused that way.
+func Overtaken(ctx context.Context, rd RPCReader, pool [20]byte, data []byte, err error) bool {
+	var reverted *RevertedError
+	if errors.As(err, &reverted) {
+		rd.Block = hexutil.EncodeUint64(reverted.Block)
+		_, err = rd.Call(ctx, pool, data)
+	}
+	return NotDue(err)
+}
+
 // NextRewardStep asks the pool, by simulation, what it would accept now: first to read the next authenticated records (up to the per-call
 // bound), else to close the next interval. The order matters: the tail of the latest assignment closes only once the pool has read every record.
 func NextRewardStep(ctx context.Context, rd Reader, pool [20]byte) (RewardStep, error) {

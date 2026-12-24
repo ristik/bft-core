@@ -131,6 +131,8 @@ func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		var res any
 		switch req.Method {
+		case "eth_blockNumber": // the head has the block of every receipt
+			res = "0x1"
 		case "eth_getBlockByNumber":
 			f.mu.Lock()
 			res = map[string]any{"baseFeePerGas": "0x7", "number": "0x1", "hash": common.Hash{1}, "transactions": append([]common.Hash(nil), sentHashes...)}
