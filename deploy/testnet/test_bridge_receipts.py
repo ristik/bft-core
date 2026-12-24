@@ -181,7 +181,7 @@ class ERC20PriorActivationTest(unittest.TestCase):
         factory_args = next(args for args in encoded if args[0].startswith('f((uint16'))
         self.assertTrue(factory_args[0].endswith(',uint64))'))
         self.assertEqual(factory_args[1].split(',', 1)[0], '(5')
-        self.assertEqual(int(factory_args[1].removesuffix(')').rsplit(',', 1)[1]), (1 << 144) - 1)
+        self.assertEqual(int(factory_args[1].removesuffix(')').rsplit(',', 1)[1]), 10 ** 27)
         self.assertTrue(factory_args[2].endswith('),11)'))
 
 
