@@ -127,7 +127,9 @@ func (r *validatorStatusReport) judge(t statusThresholds) {
 	}
 	if r.Links != nil {
 		for _, l := range r.Links.Missing {
-			r.find("warning", "peer_unreachable", "%s", l.message(time.Now()))
+			if now := time.Now(); l.warns(now) {
+				r.find("warning", "peer_unreachable", "%s", l.message(now))
+			}
 		}
 	}
 	for _, u := range r.UpgradeRequired {

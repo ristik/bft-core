@@ -221,12 +221,12 @@ func linkChecks(v *loadedValidator, rootRPC string) []doctorCheck {
 	return []doctorCheck{{"direct links", func(ctx context.Context) (bool, string, string) {
 		ch, err := v.dial(ctx)
 		if err != nil {
-			return true, "not checked: " + err.Error(), "repeat when the public RPC answers"
+			return true, "not checked: the registry cannot be read", "repeat when the public RPC answers"
 		}
 		defer ch.close()
 		committee, err := ch.vr.Committee(ctx)
 		if err != nil {
-			return true, "not checked: " + err.Error(), "repeat when the public RPC answers"
+			return true, "not checked: the registry cannot be read", "repeat when the public RPC answers"
 		}
 		return linkVerdict(readLinks(ctx, src, ch.vr, committee))
 	}}}
@@ -234,11 +234,19 @@ func linkChecks(v *loadedValidator, rootRPC string) []doctorCheck {
 
 func linkVerdict(r *linkReport) (bool, string, string) {
 	if len(r.Missing) > 0 {
-		var lines []string
+		var lines, notes []string
 		for _, l := range r.Missing {
-			lines = append(lines, l.message(time.Now()))
+			if now := time.Now(); l.warns(now) {
+				lines = append(lines, l.message(now))
+			} else {
+				notes = append(notes, l.message(now))
+			}
 		}
-		return true, fmt.Sprintf("%d committee members not reachable from here", len(r.Missing)), strings.Join(lines, "\n       ")
+		detail := fmt.Sprintf("%d committee members not reachable from here", len(r.Missing))
+		if len(notes) > 0 {
+			detail += "\n       note: " + strings.Join(notes, "\n       note: ")
+		}
+		return true, detail, strings.Join(lines, "\n       ")
 	}
 	if len(r.Checked) == 0 {
 		return true, "not checked (" + strings.Join(r.NotChecked, "; ") + ")", "start the node services, then repeat"

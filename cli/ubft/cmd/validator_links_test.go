@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,13 +16,18 @@ import (
 // peerNodes serves the missing connections of a root node (under /root) and of a shard node (under /shard).
 func peerNodes(t *testing.T, root, shard []string) string {
 	t.Helper()
+	return peerNodesMissingFor(t, 12*time.Minute, root, shard)
+}
+
+func peerNodesMissingFor(t *testing.T, missingFor time.Duration, root, shard []string) string {
+	t.Helper()
 	mux := http.NewServeMux()
 	for network, missing := range map[string][]string{"root": root, "shard": shard} {
 		mux.HandleFunc("GET /"+network+peersPath, func(w http.ResponseWriter, r *http.Request) {
 			require.Equal(t, "1", r.URL.Query().Get("dial"))
 			set := monitoring.NetworkPeers{Network: network, Expected: 4}
 			for _, id := range missing {
-				set.Missing = append(set.Missing, monitoring.MissingPeer{PeerID: id, Since: time.Now().Add(-12 * time.Minute)})
+				set.Missing = append(set.Missing, monitoring.MissingPeer{PeerID: id, Since: time.Now().Add(-missingFor)})
 			}
 			_ = json.NewEncoder(w).Encode([]monitoring.NetworkPeers{set})
 		})
@@ -65,12 +71,40 @@ func TestValidatorNamesAnUnreachableCommitteeMember(t *testing.T) {
 	require.NoError(t, err, "a warning does not stop apply: %s", out)
 	require.Contains(t, out, "WARNING: validator 2")
 
+	// a member missing for less than the grace period is listed and is no warning: status (exit code 0), doctor and apply alike
+	young := peerNodesMissingFor(t, 2*time.Second, []string{"genesis-root-2"}, nil)
+	fresh := initHome(t, url, "--shard-rpc", young+"/shard")
+	out, err = runValidator(t, fresh, "status", "--sample", "0", "--exit-code", "--root-rpc", young+"/root")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "note: validator 2")
+	require.Contains(t, out, "verdict: ok")
+	out, _ = runValidator(t, fresh, "doctor", "--root-rpc", young+"/root")
+	require.Contains(t, out, "[PASS] direct links")
+	require.Contains(t, out, "note: validator 2")
+	out, err = runValidator(t, initHome(t, url), "apply", "--dry-run", "--root-rpc", young+"/root")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "note: validator 2")
+	require.NotContains(t, out, "WARNING")
+
+	// an own node that does not answer is named without its address
+	silent := httptest.NewServer(http.NotFoundHandler())
+	silent.Close()
+	for _, args := range [][]string{{"status", "--sample", "0"}, {"status", "--sample", "0", "--json"}, {"doctor"}} {
+		out, _ = runValidator(t, initHome(t, url, "--shard-rpc", silent.URL), args...)
+		require.Contains(t, out, "does not answer", args)
+		for _, line := range strings.Split(out, "\n") { // the lines of the connection check; older checks name their endpoint
+			if strings.Contains(line, "direct") || strings.Contains(line, "does not answer") {
+				require.NotContains(t, line, strings.TrimPrefix(silent.URL, "http://"), args)
+			}
+		}
+	}
+
 	// a node that does not answer, or predates the endpoint, is said to be unchecked and does not change the verdict
 	gone := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(gone.Close)
 	out, err = runValidator(t, initHome(t, url, "--shard-rpc", gone.URL), "status", "--sample", "0")
 	require.NoError(t, err, out)
-	require.Contains(t, out, "direct connections not checked, shard: answered 404")
+	require.Contains(t, out, "direct connections not checked, shard: the shard node has no connection check")
 	require.Contains(t, out, "verdict: ok")
 }
 
@@ -80,6 +114,16 @@ func TestMissingLinkSaysWhetherTheMemberRuns(t *testing.T) {
 		l.SignedRecently = &signed
 		require.Contains(t, l.message(time.Now()), want)
 	}
+}
+
+// A member that signs no recent certificate is information for everybody, not every operator's warning.
+func TestMissingLinkWarns(t *testing.T) {
+	yes, no, now := true, false, time.Now()
+	old := now.Add(-linkGrace)
+	require.True(t, missingLink{Since: old, SignedRecently: &yes}.warns(now))
+	require.True(t, missingLink{Since: old}.warns(now))
+	require.False(t, missingLink{Since: old, SignedRecently: &no}.warns(now))
+	require.False(t, missingLink{Since: old.Add(time.Second), SignedRecently: &yes}.warns(now))
 }
 
 func TestLinkVerdict(t *testing.T) {

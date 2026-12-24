@@ -427,7 +427,7 @@ func rememberRegistration(ctx context.Context, v *loadedValidator, s vrclient.Se
 func warnUnreachable(ctx context.Context, w io.Writer, src linkSources, ch *validatorChain) {
 	committee, err := ch.vr.Committee(ctx)
 	if err != nil {
-		fmt.Fprintf(w, "note: the connections to the committee were not tested: %v\n", err)
+		fmt.Fprintln(w, "note: the connections to the committee were not tested: the registry cannot be read")
 		return
 	}
 	r := readLinks(ctx, src, ch.vr, committee)
@@ -437,10 +437,17 @@ func warnUnreachable(ctx context.Context, w io.Writer, src linkSources, ch *vali
 	for _, n := range r.NotChecked {
 		fmt.Fprintf(w, "note: direct connections not tested, %s\n", n)
 	}
+	warned := false
 	for _, l := range r.Missing {
-		fmt.Fprintf(w, "WARNING: %s\n", l.message(time.Now()))
+		now := time.Now()
+		if !l.warns(now) {
+			fmt.Fprintf(w, "note: %s\n", l.message(now))
+			continue
+		}
+		warned = true
+		fmt.Fprintf(w, "WARNING: %s\n", l.message(now))
 	}
-	if len(r.Missing) > 0 {
+	if warned {
 		fmt.Fprintln(w, "WARNING: a validator that cannot reach a member directly slows the network down. Applying goes on; fix the connection "+
 			"(`ubft validator doctor` repeats the test)")
 	}

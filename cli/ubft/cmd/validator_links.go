@@ -8,19 +8,26 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
+// linkGrace is how long a member must have been missing before it is a warning: a restart, its own or this validator's, is not one.
+const linkGrace = time.Minute
+
 // linkTimeout bounds one node's answer: it dials the missing peers first (monitoring.Peers.Report).
 const linkTimeout = 8 * time.Second
+
+var errNoLinkCheck = errors.New("no connection check")
 
 type linkReport struct {
 	// Checked and NotChecked name the node services ("root", "shard") that answered and did not.
@@ -69,6 +76,9 @@ func nodePeers(ctx context.Context, base string) ([]monitoring.NetworkPeers, err
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errNoLinkCheck
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("answered %s", resp.Status)
 	}
@@ -88,18 +98,39 @@ func readLinks(ctx context.Context, src linkSources, vr *vrclient.Client, commit
 		peer    monitoring.MissingPeer
 	}
 	var missing []absent
-	for _, node := range []struct{ network, url string }{{"root", src.Root}, {"shard", src.Shard}} {
+	// Errors are not repeated: they would put the address of this validator's own node into output that people share.
+	nodes := []struct{ network, url, unset string }{
+		{"root", src.Root, "no address of this validator's root node (--root-rpc, or rootRpc in validator.json)"},
+		{"shard", src.Shard, "no address of this validator's shard node (shardRpc in validator.json)"},
+	}
+	answers := make([][]monitoring.NetworkPeers, len(nodes))
+	errs := make([]error, len(nodes))
+	var wg sync.WaitGroup
+	for i, node := range nodes {
 		if node.url == "" {
-			r.NotChecked = append(r.NotChecked, node.network+": no address of this validator's own node (--"+node.network+"-rpc)")
 			continue
 		}
-		sets, err := nodePeers(ctx, node.url)
-		if err != nil {
-			r.NotChecked = append(r.NotChecked, node.network+": "+err.Error())
+		wg.Add(1)
+		go func() { // both at once: each dials its missing peers first
+			defer wg.Done()
+			answers[i], errs[i] = nodePeers(ctx, node.url)
+		}()
+	}
+	wg.Wait()
+	for i, node := range nodes {
+		switch {
+		case node.url == "":
+			r.NotChecked = append(r.NotChecked, node.network+": "+node.unset)
+			continue
+		case errors.Is(errs[i], errNoLinkCheck):
+			r.NotChecked = append(r.NotChecked, node.network+": the "+node.network+" node has no connection check (an older release)")
+			continue
+		case errs[i] != nil:
+			r.NotChecked = append(r.NotChecked, node.network+": the "+node.network+" node does not answer")
 			continue
 		}
 		r.Checked = append(r.Checked, node.network)
-		for _, s := range sets {
+		for _, s := range answers[i] {
 			for _, p := range s.Missing {
 				missing = append(missing, absent{s.Network, p})
 			}
@@ -168,6 +199,12 @@ func (r *linkReport) readSignatures(ctx context.Context, src linkSources) {
 	}
 }
 
+// warns: the member has been missing longer than a restart takes, and nothing says that it is down for everybody. Otherwise it is
+// information only.
+func (l missingLink) warns(now time.Time) bool {
+	return now.Sub(l.Since) >= linkGrace && (l.SignedRecently == nil || *l.SignedRecently)
+}
+
 // message is one missing member, for an operator: what is known, and how to tell a member that is down from a broken path.
 func (l missingLink) message(now time.Time) string {
 	who := "peer " + strings.Join(l.PeerIDs, ", ")
@@ -181,8 +218,8 @@ func (l missingLink) message(now time.Time) string {
 		return msg + "A recent certificate carries its signature, so it is running: the direct path between your host and it is broken " +
 			"(validator handbook, \"Hosts in one provider subnet\")"
 	case l.SignedRecently != nil:
-		return msg + "No recent certificate carries its signature: it may be down for everybody. Ask its operator before looking for a fault " +
-			"on your side"
+		return msg + "No recent certificate carries its signature: it may be down for everybody (not proof, since a certificate holds only a " +
+			"quorum of signatures). Ask its operator before looking for a fault on your side"
 	}
 	signer := l.RootNodeID
 	if signer == "" {

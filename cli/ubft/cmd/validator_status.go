@@ -761,6 +761,11 @@ func (r *validatorStatusReport) text(w io.Writer) {
 		if len(l.Checked) > 0 {
 			fmt.Fprintf(w, "direct connections (%s): %d committee members not reachable from here\n", strings.Join(l.Checked, ", "), len(l.Missing))
 		}
+		for _, m := range l.Missing {
+			if now := time.Now(); !m.warns(now) { // a warning is listed with the findings below
+				fmt.Fprintf(w, "  note: %s\n", m.message(now))
+			}
+		}
 		for _, n := range l.NotChecked {
 			fmt.Fprintf(w, "direct connections not checked, %s\n", n)
 		}

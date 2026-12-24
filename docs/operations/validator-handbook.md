@@ -254,7 +254,7 @@ recovery phase.
 
 ## Direct connections between validators
 
-Votes and proposals go directly from one committee member to another. If two members cannot connect, the whole network slows down, although both look healthy to everybody else. `validator status` and `validator doctor` name the members this host cannot reach and since when, and `validator apply` (run by `join`) tests them before anything is bonded and warns. A warning does not stop the command.
+Votes and proposals go directly from one committee member to another. If two members cannot connect, the whole network slows down, although both look healthy to everybody else. `validator status` and `validator doctor` name the members this host cannot reach and since when, and `validator apply` (run by `join`) tests them before anything is bonded and warns. A member missing for less than a minute is only listed, as a restart takes that long. So is a member that signs no recent certificate: it is likely down for everybody. Neither is a warning, and a warning does not stop the command.
 
 With the container, `status` needs no extra flags; for `doctor` name the local root:
 
@@ -265,7 +265,7 @@ docker exec unicity-node handoff-ubft validator doctor --root-rpc http://127.0.0
 
 On a host installation give `--root-rpc` (or set `rootRpc` in `validator.json`) and `shardRpc`.
 
-A member that is down is unreachable from everywhere, and nothing is wrong on your side. The report says whether a recent certificate carries the member's root signature. If it does, the member is running and the path between your two hosts is broken. If it does not, ask its operator before changing anything.
+A member that is down is unreachable from everywhere, and nothing is wrong on your side. The report says whether a recent certificate carries the member's root signature. If it does, the member is running and the path between your two hosts is broken. If it does not, it may be down (a certificate holds only a quorum of signatures, so this is not proof): ask its operator before changing anything.
 
 ### Hosts in one provider subnet
 
@@ -286,7 +286,21 @@ Some providers block direct traffic between two of their customers' hosts in the
    sudo ip route add "$PEER_IP/32" via "$GATEWAY" dev "$IFACE"
    ```
 
-   Repeat the test. The route is lost at reboot: add it to your distribution's network configuration.
+   Check that the route is used; the answer must name the gateway (`via ...`):
+
+   ```bash
+   ip route get "$PEER_IP"
+   ```
+
+   Then repeat the test. To undo the change:
+
+   ```bash
+   sudo ip route del "$PEER_IP/32"
+   ```
+
+   The route is lost at reboot: add it to your distribution's network configuration.
+
+   A gateway may answer such traffic with ICMP redirects, which can send it back to the direct path. If `ip route get` shows the gateway but the test still fails, check whether the interface accepts redirects (`sysctl net.ipv4.conf.$IFACE.accept_redirects net.ipv4.conf.all.accept_redirects`).
 
 3. If it still fails, one of the two hosts needs to move to another subnet. Ask the provider, or order the host elsewhere.
 
