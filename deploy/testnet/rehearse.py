@@ -1300,7 +1300,7 @@ class Rehearsal:
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, output.append, intent_delay=1.5,
                                             readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
                 work, receipts, request, first_plan = self.pos_candidate(transport)
                 accepted = wrapper.propose(request, first_plan)
             output.append(f'submitted {accepted} root endorsements')
@@ -1351,7 +1351,7 @@ class Rehearsal:
         revision4 = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
                 _, _, request, first_plan = self.pos_candidate(transport)
                 plan = wrapper.hold(request, first_plan)
                 weights, threshold = wrapper.weights, wrapper.threshold
