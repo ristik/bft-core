@@ -153,8 +153,8 @@ type validatorStatusFlags struct {
 	Custody     string
 	RootMetrics string
 	Thresholds  statusThresholds
-	// pausePrior is the exporter's last answer about paused elections, so it keeps counting when the endpoint drops old state.
-	pausePrior *vrclient.PauseRun
+	// searchPause looks for earlier paused elections as part of the read (the status command; the exporter does it in the background).
+	searchPause bool
 	// StopCheck asks the leaving question (#1505); it reads the validator's own root (--root-rpc or the config's rootRpc) and execution
 	// (--execution or the config's executionRpc). ShardNode overrides the shard node id its check uses.
 	StopCheck bool
@@ -167,6 +167,7 @@ func validatorStatusCmd(base *baseFlags) *cobra.Command {
 		Use:   "status",
 		Short: "Show the validator's VR record, PoA state, the committee, epoch, next boundary and sync state (public RPC)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			f.searchPause = true
 			r, err := validatorStatus(cmd.Context(), f)
 			if r == nil {
 				if f.ExitCode && err != nil {
@@ -356,9 +357,8 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 			r.Unknown = append(r.Unknown, "validator quality: "+err.Error())
 		} else {
 			r.Quality = overview
-			if ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
-				r.readPause(ctx, vr, ch.module, f.pausePrior)
-			}
+			paused := vrclient.FollowPause(overview.LastAssessment, nil)
+			r.ElectionsPaused = &paused
 			if id != 0 && ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
 				overview.IdentityOffer, err = vr.QualityOffer(ctx, id)
 				if err != nil {
@@ -512,6 +512,13 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		}
 	}
 	r.Sync = buildSyncView(ctx, v, r, f.Sample)
+	if f.searchPause && unsearched(r.ElectionsPaused) { // last: it must cost no other read its time
+		sctx, cancel := context.WithTimeout(ctx, pauseStatusBudget)
+		defer cancel()
+		if run, err := searchPause(sctx, vr, ch.module, r.Block, *r.ElectionsPaused); err == nil {
+			r.ElectionsPaused = &run
+		}
+	}
 	r.judge(f.Thresholds)
 	if len(r.Unknown) > 0 {
 		return r, fmt.Errorf("%w: status is incomplete: %s", ErrValidator, strings.Join(r.Unknown, "; "))

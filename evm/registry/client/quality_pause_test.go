@@ -26,6 +26,7 @@ type pauseChain struct {
 	pruned uint64 // state below this block is gone
 	hidden uint64 // this attempt's log is not served
 	calls  int
+	after  func() // runs after each historical read
 }
 
 func (p *pauseChain) assessment(attempt uint64) []byte {
@@ -62,10 +63,6 @@ func (p *pauseChain) CallContext(_ context.Context, result any, method string, a
 	case "eth_call":
 		data := args[0].(map[string]any)["data"].(hexutil.Bytes)
 		switch hexutil.Encode(data[:4]) {
-		case selector("qualityPolicy()"):
-			words := make([]vrword.Word, vrclient.QualityPolicyWords)
-			words[4] = vrword.U64(8)
-			*result.(*hexutil.Bytes) = vrword.Encode(words...)
 		case selector("lastAssessment()"):
 			block, err := hexutil.DecodeUint64(args[1].(string))
 			if err != nil {
@@ -75,6 +72,9 @@ func (p *pauseChain) CallContext(_ context.Context, result any, method string, a
 				return errors.New("missing trie node")
 			}
 			*result.(*hexutil.Bytes) = p.assessment(block / 1000)
+			if p.after != nil {
+				p.after()
+			}
 		case selector("result(bytes32)"):
 			attempt := new(vrword.Word)
 			copy(attempt[:], data[4:])
@@ -95,60 +95,85 @@ func (p *pauseChain) CallContext(_ context.Context, result any, method string, a
 	return fmt.Errorf("unexpected %s", method)
 }
 
-func (p *pauseChain) run(prior *vrclient.PauseRun) vrclient.PauseRun {
+func (p *pauseChain) latest() *vrclient.QualityAssessmentStatus {
 	attempt := uint64(len(p.modes))
 	last := &vrclient.QualityAssessmentStatus{Attempt: attempt, Mode: "Routine", EvaluatedAt: vrclient.QualityClock{Progress: 10 * attempt, UCTime: 100 * attempt}}
 	if p.modes[attempt-1] == 0 {
 		last.Mode = "Hold"
 	}
-	return vrclient.New(p, vrclient.DefaultRegistry).PauseRun(context.Background(), pauseElection, pauseHead, last, prior)
+	return last
+}
+
+// run follows the latest assessment and then searches the past.
+func (p *pauseChain) run(ctx context.Context, prior *vrclient.PauseRun) vrclient.PauseRun {
+	return vrclient.New(p, vrclient.DefaultRegistry).SearchPause(ctx, pauseElection, pauseHead, vrclient.FollowPause(p.latest(), prior))
 }
 
 func clock(attempt uint64) *vrclient.QualityClock {
 	return &vrclient.QualityClock{Progress: 10 * attempt, UCTime: 100 * attempt}
 }
 
-func TestPauseRun(t *testing.T) {
+func TestFollowPause(t *testing.T) {
+	chain := func(modes ...uint64) *vrclient.QualityAssessmentStatus { return (&pauseChain{modes: modes}).latest() }
+	require.Equal(t, vrclient.PauseRun{Complete: true}, vrclient.FollowPause(nil, nil))
+	require.Equal(t, vrclient.PauseRun{Attempt: 2, Complete: true, LastUnpaused: clock(2)}, vrclient.FollowPause(chain(0, 1), nil))
+	require.Equal(t, vrclient.PauseRun{Attempt: 1, Elections: 1, Complete: true, Since: clock(1)}, vrclient.FollowPause(chain(0), nil))
+	alone := vrclient.PauseRun{Attempt: 3, Elections: 1, Since: clock(3)}
+	require.Equal(t, alone, vrclient.FollowPause(chain(1, 0, 0), nil))
+
+	unpaused := vrclient.FollowPause(chain(1), nil)
+	require.Equal(t, vrclient.PauseRun{Attempt: 2, Elections: 1, Complete: true, Since: clock(2), LastUnpaused: clock(1)},
+		vrclient.FollowPause(chain(1, 0), &unpaused))
+	partial := vrclient.PauseRun{Attempt: 2, Elections: 2, Since: clock(1)}
+	require.Equal(t, partial, vrclient.FollowPause(chain(0, 0), &partial))
+	require.Equal(t, vrclient.PauseRun{Attempt: 3, Elections: 3, Since: clock(1)}, vrclient.FollowPause(chain(0, 0, 0), &partial))
+	// an election was not seen: the earlier answer no longer counts
+	require.Equal(t, vrclient.PauseRun{Attempt: 4, Elections: 1, Since: clock(4)}, vrclient.FollowPause(chain(0, 0, 0, 0), &partial))
+
+	// a search that started two elections ago completes the run followed since
+	found := vrclient.PauseRun{Attempt: 3, Elections: 2, Complete: true, Since: clock(2), LastUnpaused: clock(1)}
+	followed := vrclient.PauseRun{Attempt: 5, Elections: 3, Since: clock(3)}
+	require.Equal(t, vrclient.PauseRun{Attempt: 5, Elections: 4, Complete: true, Since: clock(2), LastUnpaused: clock(1)}, followed.With(found))
+}
+
+func TestSearchPause(t *testing.T) {
+	ctx := context.Background()
 	// attempt 2 changed nothing without pausing; 3, 4 and 5 paused
 	history := []uint64{1, 1, 0, 0, 0}
+	whole := vrclient.PauseRun{Attempt: 5, Elections: 3, Complete: true, Since: clock(3), LastUnpaused: clock(2)}
 
-	t.Run("not paused", func(t *testing.T) {
+	t.Run("nothing to search", func(t *testing.T) {
 		p := &pauseChain{modes: []uint64{0, 1}}
-		require.Equal(t, vrclient.PauseRun{Attempt: 2, Complete: true, LastUnpaused: clock(2)}, p.run(nil))
+		require.True(t, p.run(ctx, nil).Complete)
 		require.Zero(t, p.calls, "no history is read without a pause")
 	})
-	t.Run("no election yet", func(t *testing.T) {
-		require.Equal(t, vrclient.PauseRun{Complete: true}, vrclient.New(&pauseChain{}, vrclient.DefaultRegistry).PauseRun(context.Background(), pauseElection, pauseHead, nil, nil))
-	})
 	t.Run("counts back to an election that did not pause", func(t *testing.T) {
-		p := &pauseChain{modes: history}
-		require.Equal(t, vrclient.PauseRun{Attempt: 5, Elections: 3, Complete: true, Since: clock(3), LastUnpaused: clock(2), Turns: 8}, p.run(nil))
+		require.Equal(t, whole, (&pauseChain{modes: history}).run(ctx, nil))
 	})
 	t.Run("a reservation ends the run without old state", func(t *testing.T) {
-		p := &pauseChain{modes: history, opened: map[uint64]bool{2: true}, pruned: 3000}
-		require.Equal(t, vrclient.PauseRun{Attempt: 5, Elections: 3, Complete: true, Since: clock(3), LastUnpaused: clock(2), Turns: 8}, p.run(nil))
+		require.Equal(t, whole, (&pauseChain{modes: history, opened: map[uint64]bool{2: true}, pruned: 3000}).run(ctx, nil))
 	})
 	t.Run("the first election paused", func(t *testing.T) {
-		p := &pauseChain{modes: []uint64{0, 0}}
-		require.Equal(t, vrclient.PauseRun{Attempt: 2, Elections: 2, Complete: true, Since: clock(1), Turns: 8}, p.run(nil))
+		require.Equal(t, vrclient.PauseRun{Attempt: 2, Elections: 2, Complete: true, Since: clock(1)}, (&pauseChain{modes: []uint64{0, 0}}).run(ctx, nil))
 	})
 	t.Run("dropped state leaves a lower bound", func(t *testing.T) {
-		p := &pauseChain{modes: history, pruned: 4000}
-		require.Equal(t, vrclient.PauseRun{Attempt: 5, Elections: 2, Since: clock(4), Turns: 8}, p.run(nil))
+		require.Equal(t, vrclient.PauseRun{Attempt: 5, Elections: 2, Since: clock(4)}, (&pauseChain{modes: history, pruned: 4000}).run(ctx, nil))
 	})
 	t.Run("a missing log leaves a lower bound", func(t *testing.T) {
-		p := &pauseChain{modes: history, hidden: 4}
-		require.Equal(t, vrclient.PauseRun{Attempt: 5, Elections: 1, Since: clock(5), Turns: 8}, p.run(nil))
+		require.Equal(t, vrclient.PauseRun{Attempt: 5, Elections: 1, Since: clock(5)}, (&pauseChain{modes: history, hidden: 4}).run(ctx, nil))
 	})
-	t.Run("an earlier answer replaces the old state", func(t *testing.T) {
-		p := &pauseChain{modes: history[:4]}
-		prior := p.run(nil)
-		p.modes, p.pruned = history, pauseHead
-		require.Equal(t, vrclient.PauseRun{Attempt: 5, Elections: 3, Complete: true, Since: clock(3), LastUnpaused: clock(2), Turns: 8}, p.run(&prior))
-
-		p = &pauseChain{modes: []uint64{1}}
-		prior = p.run(nil)
-		p.modes, p.pruned = []uint64{1, 0}, pauseHead
-		require.Equal(t, vrclient.PauseRun{Attempt: 2, Elections: 1, Complete: true, Since: clock(2), LastUnpaused: clock(1), Turns: 8}, p.run(&prior))
+	t.Run("the end of the time budget keeps what is proven", func(t *testing.T) {
+		bounded, cancel := context.WithCancel(ctx)
+		defer cancel()
+		p := &pauseChain{modes: []uint64{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}} // logs in two windows
+		p.after = cancel
+		got := p.run(bounded, nil)
+		require.False(t, got.Complete)
+		require.Greater(t, got.Elections, uint64(1))
+	})
+	t.Run("historical reads are limited", func(t *testing.T) {
+		got := (&pauseChain{modes: make([]uint64, 30)}).run(ctx, nil)
+		require.EqualValues(t, 17, got.Elections)
+		require.False(t, got.Complete)
 	})
 }

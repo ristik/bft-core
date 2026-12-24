@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/spf13/cobra"
 
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
@@ -35,6 +36,9 @@ type validatorExporter struct {
 	headMove  time.Time
 	localMax  uint64 // the highest local head seen: a stopped ureth's lag keeps growing against it
 	localSeen bool   // a local head was observed at least once (the lag is unknown before that)
+
+	paused        *vrclient.PauseRun // the latest known run of paused elections
+	pauseSearched bool               // the search of the past was started
 }
 
 func validatorExporterCmd(base *baseFlags) *cobra.Command {
@@ -115,6 +119,7 @@ func (e *validatorExporter) run(ctx context.Context, every time.Duration) {
 	}
 }
 
+// poll reads the status once; ctx is the exporter's lifetime, in which a search of the past outlives the poll.
 func (e *validatorExporter) poll(ctx context.Context) {
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -139,9 +144,7 @@ func (e *validatorExporter) poll(ctx context.Context) {
 		e.flags.ID = r.ID // the identity is found once (a log scan); later polls read it directly
 	}
 	e.rep = r
-	if r.ElectionsPaused != nil {
-		e.flags.pausePrior = r.ElectionsPaused
-	}
+	e.follow(ctx, r)
 	if r.LocalHead != nil && (!e.localSeen || *r.LocalHead > e.localMax) {
 		e.localMax, e.localSeen = *r.LocalHead, true
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"time"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -14,7 +15,7 @@ import (
 // one. The registry stores only the latest assessment and no counter, so the run is rebuilt from the election logs and the registry's
 // state at their blocks. A node that no longer serves that state leaves it incomplete.
 type PauseRun struct {
-	// Attempt is the latest assessment the run was derived from.
+	// Attempt is the latest assessment of the run.
 	Attempt uint64 `json:"attempt"`
 	// Elections paused in a row; 0 when the latest election did not pause. When not Complete it is a lower bound.
 	Elections uint64 `json:"elections"`
@@ -23,15 +24,45 @@ type PauseRun struct {
 	Since *QualityClock `json:"since,omitempty"`
 	// LastUnpaused is the last election that did not pause; nil when unknown or there was none.
 	LastUnpaused *QualityClock `json:"lastUnpaused,omitempty"`
-	// Turns is the policy's number of turns in a full observation window per member; 0 when not read.
-	Turns uint64 `json:"turns,omitempty"`
 }
 
-// The search back ends after pauseLogWindows windows: enough elections for test intervals, while for long intervals the endpoint usually
-// has dropped the old state anyway.
+// FollowPause derives the run ending at last from an earlier answer, without reading anything. Without one that reaches last, the run is
+// only last itself and incomplete.
+func FollowPause(last *QualityAssessmentStatus, prior *PauseRun) PauseRun {
+	if last == nil {
+		return PauseRun{Complete: true}
+	}
+	at := last.EvaluatedAt
+	if last.Mode != "Hold" {
+		return PauseRun{Attempt: last.Attempt, Complete: true, LastUnpaused: &at}
+	}
+	run := PauseRun{Attempt: last.Attempt, Elections: 1, Since: &at, Complete: last.Attempt == 1}
+	if prior != nil {
+		return run.With(*prior)
+	}
+	return run
+}
+
+// With extends an incomplete run by what is known about the run ending at an earlier or the same attempt, if the two meet.
+func (p PauseRun) With(older PauseRun) PauseRun {
+	if p.Complete || older.Attempt > p.Attempt || p.Attempt-older.Attempt > p.Elections {
+		return p
+	}
+	newer := p.Attempt - older.Attempt
+	if older.Elections == 0 { // older did not pause: the run is complete as it stands
+		p.Complete, p.LastUnpaused = older.Complete, older.LastUnpaused
+		return p
+	}
+	older.Attempt, older.Elections = p.Attempt, older.Elections+newer
+	return older
+}
+
+// One search reads at most pauseLogWindows log windows and the registry's state at pauseStateReads blocks: enough elections for test
+// intervals, while for long intervals the endpoint usually has dropped the old state anyway.
 const (
 	pauseLogWindow  = 10000
 	pauseLogWindows = 20
+	pauseStateReads = 16
 )
 
 var (
@@ -46,100 +77,73 @@ type electionLog struct {
 	BlockNumber hexutil.Uint64    `json:"blockNumber"`
 }
 
-// PauseRun derives the run ending at last, read at block head. prior is an earlier answer of this function (nil on a first read): the
-// search stops where it meets it, so a long-running reader needs no old state for elections it has already seen. A failed read is not an
-// error: the run is then incomplete.
-func (c *Client) PauseRun(ctx context.Context, election ethcommon.Address, head uint64, last *QualityAssessmentStatus, prior *PauseRun) PauseRun {
-	if last == nil {
-		return PauseRun{Complete: true}
+// SearchPause extends an incomplete run backwards from block head, one election at a time, until one that did not pause. It keeps what it
+// has proven when ctx ends, a read fails or a limit is reached.
+func (c *Client) SearchPause(ctx context.Context, election ethcommon.Address, head uint64, run PauseRun) PauseRun {
+	if run.Complete || run.Elections == 0 || run.Elections >= run.Attempt {
+		return run
 	}
-	if last.Mode != "Hold" {
-		at := last.EvaluatedAt
-		return PauseRun{Attempt: last.Attempt, Complete: true, LastUnpaused: &at}
-	}
-	if prior != nil && prior.Attempt == last.Attempt && prior.Elections > 0 {
-		return *prior
-	}
-	first := last.EvaluatedAt
-	run := PauseRun{Attempt: last.Attempt, Elections: 1, Since: &first}
-	if policy, err := c.qualityWords(ctx, "qualityPolicy()", QualityPolicyWords*32); err == nil && len(policy) == QualityPolicyWords*32 {
-		r := qualityWordReader{raw: policy}
-		run.Turns = r.uint(4, 8)
-	}
-	c.walkPauses(ctx, election, head, prior, &run)
-	return run
-}
-
-// walkPauses extends run backwards, one attempt at a time, until an election that did not pause.
-func (c *Client) walkPauses(ctx context.Context, election ethcommon.Address, head uint64, prior *PauseRun, run *PauseRun) {
-	want := run.Attempt - 1
-	// done reports that the run needs no older election: attempt want does not exist, or prior already covers it.
-	done := func() bool {
-		switch {
-		case want == 0:
-			run.Complete = true
-		case prior != nil && prior.Attempt == want:
-			if prior.Elections > 0 {
-				run.Elections += prior.Elections
-				run.Since = prior.Since
-			}
-			run.Complete, run.LastUnpaused = prior.Complete, prior.LastUnpaused
-		default:
-			return false
-		}
-		return true
-	}
-	if done() {
-		return
-	}
-	to := head
+	want := run.Attempt - run.Elections
+	to, reads := head, 0
 	for range pauseLogWindows {
 		from := to - min(to, pauseLogWindow-1)
 		var logs []electionLog
 		if err := c.RPC.CallContext(ctx, &logs, "eth_getLogs", map[string]any{"address": election, "fromBlock": hexutil.Uint64(from),
 			"toBlock": hexutil.Uint64(to), "topics": []any{[]ethcommon.Hash{electionOpenedTopic, noCandidateTopic}}}); err != nil {
-			return
+			return run
 		}
 		for i := len(logs) - 1; i >= 0; i-- {
 			l := logs[i]
 			if l.Address != election || len(l.Topics) != 2 || len(l.Data) < 32 {
-				return
+				return run
 			}
 			attempt := new(big.Int).SetBytes(l.Data[:32])
-			if attempt.IsUint64() && attempt.Uint64() >= run.Attempt {
-				continue
+			if !attempt.IsUint64() {
+				return run
 			}
-			if !attempt.IsUint64() || attempt.Uint64() != want {
-				return // an election is missing from the answer
+			if attempt.Uint64() > want {
+				continue // already counted
+			}
+			if attempt.Uint64() != want {
+				return run // an election is missing from the answer
 			}
 			if l.Topics[0] == electionOpenedTopic { // a reservation: that election did not pause
 				run.Complete = true
 				if r, err := c.Result(ctx, election, l.Topics[1]); err == nil {
 					run.LastUnpaused = &QualityClock{Progress: r.Progress, UCTime: r.UcTime}
 				}
-				return
+				return run
 			}
 			// NoCandidate does not say why: read the assessment as it was at that block.
+			if reads++; reads > pauseStateReads {
+				return run
+			}
 			a, err := c.assessmentAt(ctx, uint64(l.BlockNumber))
 			if err != nil || a == nil || a.Attempt != want {
-				return
+				return run
 			}
 			at := a.EvaluatedAt
 			if a.Mode != "Hold" {
 				run.Complete, run.LastUnpaused = true, &at
-				return
+				return run
 			}
 			run.Elections, run.Since = run.Elections+1, &at
-			want--
-			if done() {
-				return
+			if want--; want == 0 {
+				run.Complete = true
+				return run
 			}
 		}
 		if from == 0 {
-			return
+			return run
 		}
 		to = from - 1
+		select {
+		case <-ctx.Done():
+			return run
+		case <-time.After(standingLogPause):
+		}
 	}
+	return run
 }
 
 func (c *Client) assessmentAt(ctx context.Context, block uint64) (*QualityAssessmentStatus, error) {
