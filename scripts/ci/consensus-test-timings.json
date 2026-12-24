@@ -397,7 +397,7 @@
  "TestSubSecondRoundsNeverDriftPastTheVoterSkew": 0,
  "TestSubmitPosControlSignsRetainsTheWitnessAndQueues": 0.0,
  "TestSuccessiveCoupledSupersessionInstall": 0.2,
- "TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsReference": 0,
+ "TestT2TimeoutsUnderViewsUseBothClocksOfTheViewsReference": 0,
  "TestTauOfAnUnknownLeaderRound": 0,
  "TestTheAcknowledgedConfigurationIsTheOneAtTheCertifiedEpoch": 0.0,
  "TestTheActivationEvidenceOfACommittedHandoffIsTheLinkTheHistoryAuthenticates": 0.0,
