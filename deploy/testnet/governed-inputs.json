@@ -1,8 +1,8 @@
 {
   "commits": {
-    "bft": "d66087cfae7d7383480fb0f2f348e68f13ffdfcf",
+    "bft": "fcfb7d8039033095fca50f4e4567cad10d901d94",
     "ureth": "2cc22dd96bfc464f1994d07d9c8db434c761d71c",
-    "vr-contracts": "5c88f257952ba7cf3e18f5a6f0f621a378f2ba50"
+    "vr-contracts": "1145b7d4d719c76ee4ccd6f99dffa842125f785a"
   },
   "sha256": {
     "core/continuity/testdata/continuity-vectors.json": "accebe1de0920e82c765b6913ec6f2995386141e45e113a681ef7c4a8de91ac4",
