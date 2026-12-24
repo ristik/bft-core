@@ -3,6 +3,8 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"math/bits"
+	"strings"
 	"time"
 
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
@@ -105,5 +107,27 @@ func pauseReason(q *vrclient.QualityOverview) string {
 	if !a.Historical && total != 0 && a.CollectorWeight <= total/2 {
 		return fmt.Sprintf("not enough observations (vote collectors with enough samples hold %d of %d votes)", a.CollectorWeight, total)
 	}
-	return "the validators judged healthy hold no more than half of the votes"
+	return "the validators judged healthy hold no more than half of the votes, and no single group of vote collectors explains the failures"
+}
+
+// countedLine names the members the last election counted without one group of vote collectors, or is empty if it needed none.
+func countedLine(q *vrclient.QualityOverview) string {
+	a := q.LastAssessment
+	var names []string
+	for m := a.CountedMembers; m != 0; m &= m - 1 {
+		seat := bits.TrailingZeros64(m)
+		if !a.Historical && seat < len(q.Seats) {
+			names = append(names, fmt.Sprint(q.Seats[seat].ID))
+		} else {
+			names = append(names, fmt.Sprint(seat))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	where := "counted members " + strings.Join(names, ", ")
+	if a.Historical {
+		where = "counted members at seats " + strings.Join(names, ", ") + " of that committee"
+	}
+	return where + ": healthy without the turns that one group of vote collectors explains, so the election did not pause"
 }
