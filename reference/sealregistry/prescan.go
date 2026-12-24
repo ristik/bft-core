@@ -265,6 +265,7 @@ type plan struct {
 	occ           []occurrence
 	e, s, q, a, p uint64
 	charge        uint64
+	fresh         bool // the request carries FlagFresh
 	perUCItems    bool // the claims are decoded with the same per-UC item budget the scan used (Limits.PerUCItems)
 }
 
@@ -274,7 +275,7 @@ func scanBatch(in []byte, pl *plan, lim Limits) error {
 	if len(in) > lim.CallBytes {
 		return ErrInputTooLarge
 	}
-	k, err := header(in, certVersion)
+	flags, k, err := header(in, certVersion, lim.MaxFlags)
 	if err != nil {
 		return err
 	}
@@ -285,7 +286,7 @@ func scanBatch(in []byte, pl *plan, lim Limits) error {
 	if cap(occ) < int(k) {
 		occ = make([]occurrence, 0, k)
 	}
-	*pl = plan{c: uint64(len(in)), k: uint64(k), occ: occ[:k], perUCItems: lim.PerUCItems}
+	*pl = plan{c: uint64(len(in)), k: uint64(k), occ: occ[:k], fresh: flags == FlagFresh, perUCItems: lim.PerUCItems}
 	r := reader{b: in, pos: 4}
 	tokens := 0
 	var certSteps uint64
