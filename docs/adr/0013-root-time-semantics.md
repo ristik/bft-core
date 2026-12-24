@@ -58,8 +58,9 @@ validators reject equal-second proposals, even though #479 changes no wire encod
   even `t_cert - t_A >= d - sigma - (Delta + eps)`. Without bounded anchor staleness, neither
   a UC-time delay nor adding the 30-second tolerance proves a positive real-time hold.
 - **T2 is a root-consensus liveness parameter, not a wall-clock guarantee.** A shard's configured T2 duration is converted to a
-  threshold of root rounds (`BlockRate/2` per round) and evaluated by the root's own progress: a repeat UC is issued when the root has
-  advanced that many rounds without a certification request from the shard. Elapsed real seconds are neither measured nor promised;
+  threshold of root rounds (one per root round length, which the genesis configuration sets for all roots) and evaluated by the root's own
+  progress: a repeat UC is issued when the root has advanced that many rounds, and its certified time by at least T2, without a
+  certification request from the shard. The rounds are the lower bound that no single leader's timestamp can shorten. Elapsed real seconds are neither measured nor promised;
   if a deployment needs T2 to mean elapsed real time, that is a separate timing-rule change, and changing one constant is not a proof.
 - **The seal a shard is judged by comes from the chain.** T2 counts from the root round of that seal, and a shard's request must carry its
   time. Every root derives it from the parent's state and the certificate the block carries (`ShardReference.Next`) and binds it in the

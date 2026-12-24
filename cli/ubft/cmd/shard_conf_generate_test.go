@@ -10,6 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -133,6 +134,55 @@ func TestShardConfGenerateRevision4Cadence(t *testing.T) {
 			activation, ok := storage.PrepareActivationRoundForWindow(100, window)
 			require.True(t, ok)
 			require.Equal(t, 100+tc.window+8, activation)
+		})
+	}
+}
+
+func TestGovernedGenesisSetsTheRootRoundLength(t *testing.T) {
+	logF := testobserve.NewFactory(t)
+	var infos []string
+	for range 4 {
+		home := t.TempDir()
+		cmd := New(logF)
+		cmd.baseCmd.SetArgs([]string{"shard-node", "init", "--home", home, "--generate"})
+		require.NoError(t, cmd.Execute(t.Context()))
+		infos = append(infos, "--node-info", filepath.Join(home, nodeInfoFileName))
+	}
+	const governed = "validator_coupling=true,validator_quality_profile=2,validator_quality_bond_unit=1"
+	for _, tc := range []struct {
+		name, params, want string
+		t2, interval       string
+		window             uint64
+		refused            string
+	}{
+		{name: "default", params: governed, want: "800ms", t2: "18000", interval: "8s", window: 30},
+		{name: "chosen", params: governed + ",nominal_root_round_duration=1s", want: "1s", t2: "18000", interval: "8s", window: 24},
+		{name: "T2 too short", params: governed, t2: "10000", interval: "8s", refused: "cannot cover"},
+		// the roots start with 100 ms to less than half their timeout of 3 s
+		{name: "shortest", params: governed + ",nominal_root_round_duration=100ms", want: "100ms", t2: "18000", interval: "1s", window: 30},
+		{name: "too short", params: governed + ",nominal_root_round_duration=99ms", t2: "18000", interval: "1s", refused: "root round length"},
+		{name: "longest", params: governed + ",nominal_root_round_duration=1499ms", want: "1499ms", t2: "18000", interval: "8s", window: 24},
+		{name: "too long", params: governed + ",nominal_root_round_duration=1500ms", t2: "18000", interval: "8s", refused: "root round length"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cmd := New(logF)
+			cmd.baseCmd.SetArgs(append([]string{"shard-conf", "generate", "--governed-genesis", "--home", home, "--network-id", "5",
+				"--partition-id", "8", "--partition-type-id", "8", "--epoch-start", "1", "--t2-timeout", tc.t2,
+				"--min-certified-block-interval", tc.interval, "--validator-weights", "1000,1000,1000,1000", "--partition-params", tc.params}, infos...))
+			err := cmd.Execute(t.Context())
+			if tc.refused != "" {
+				require.ErrorContains(t, err, tc.refused)
+				require.NoFileExists(t, filepath.Join(home, "shard-conf-8_0.json"))
+				return
+			}
+			require.NoError(t, err)
+			conf, err := util.ReadJsonFile(filepath.Join(home, "shard-conf-8_0.json"), &types.PartitionDescriptionRecord{})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, conf.PartitionParams[certification.RootRoundLengthParam])
+			window, err := storage.ConfiguredPrepareFreezeWindow(conf)
+			require.NoError(t, err)
+			require.Equal(t, tc.window, window)
 		})
 	}
 }

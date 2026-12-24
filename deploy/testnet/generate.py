@@ -125,8 +125,8 @@ BLOCK_INTERVAL_MS = 10000
 GOVERNED_BLOCK_INTERVAL_MS = {1: 1000, 2: 8000}
 # The T2 of a shard without a block interval: what every lane and earlier generation used.
 BASE_T2_MS = 5000
-ROOT_BLOCK_RATE_MS = 900   # the roots' --block-rate default (consensus.BlockRate); the package does not change it
-# Election thresholds are independent of --block-rate and shard pacing.
+ROOT_BLOCK_RATE_MS = 1000  # consensus.ShardRootBlockRate with root rounds of 800 ms, which a governed genesis has; 900 without a configured length
+# Election thresholds are independent of the root round length and shard pacing.
 VR_POS_CADENCE_ROUNDS, VR_POS_CADENCE_SECONDS = vr_genesis.POS_CADENCE
 FOLLOWER_AWAIT_CAP_MS = 5000   # shardnode.DefaultAwaitTimeout, the cap of a follower's wait for its leader's block
 
