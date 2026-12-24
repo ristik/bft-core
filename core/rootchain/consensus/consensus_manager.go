@@ -658,12 +658,10 @@ func NewConsensusManager(
 	// Probably not the correct trust base, but we start with it and update as we discover current round
 	consensusManager.trustBase.Store(trustBase)
 	// what a manager that may switch epoch in process keeps of the next epoch's unverified messages is accounted to their authenticated
-	// senders (#1086 review); every received message's origin is then taken by the loop
-	if optional.EpochSwitch != nil || checkpointEntry != ([32]byte{}) {
-		if origins, ok := net.(MessageOrigins); ok {
-			origins.TrackOrigins()
-			consensusManager.origins = origins
-		}
+	// senders (#1086 review), and a state is an answer only from the root that was asked; the loop takes every received message's origin
+	if origins, ok := net.(MessageOrigins); ok {
+		origins.TrackOrigins()
+		consensusManager.origins = origins
 	}
 
 	// a root consensus network admits proposals only from the roots this manager names, and keeps part of its proposal budget for the
@@ -1025,7 +1023,9 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			var err error
 			if rsp, ok := msg.(*abdrc.StateMsg); ok {
 				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
-				polledRecovery, err = x.beginCheckpointRecovery(rsp, origin, now)
+				if polledRecovery, err = x.beginPolledRecovery(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {
+					return err
+				}
 			}
 			if err == nil {
 				err = x.handleRootNetMsg(ctx, msg)
@@ -1175,7 +1175,9 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onLocalTimeout")
 	defer span.End()
 	x.log.InfoContext(ctx, "local timeout", "round", x.pacemaker.GetCurrentRound(), monitoring.Event(monitoring.EvRootRoundTimeout))
-	x.noteRoundTimeout(x.pacemaker.GetCurrentRound())
+	round := x.pacemaker.GetCurrentRound()
+	x.askWhenStuck(ctx, round, time.Now())
+	x.noteRoundTimeout(round)
 	x.sendTimeoutVote(ctx, "pacemaker")
 }
 

@@ -11,6 +11,8 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
 const (
@@ -20,6 +22,7 @@ const (
 
 // checkpointFollow is owned by the consensus loop. A root outside the
 // committee may receive no proposals, so it asks for ordinary recovery state.
+// Any other root asks when its round stays open (askWhenStuck).
 type checkpointFollow struct {
 	activationPeers []peer.ID
 	cursor          uint64
@@ -83,29 +86,49 @@ func (x *ConsensusManager) checkpointStateTicker() (<-chan time.Time, func()) {
 }
 
 func (x *ConsensusManager) pollCheckpointState(ctx context.Context, now time.Time) {
+	x.askPeerState(ctx, now, checkpointStateInterval)
+}
+
+// askWhenStuck runs at every local timeout. When all roots stop hard at once, the certificate of the last commit can survive on a root that
+// signs nothing until the others have moved on. Nobody sends it to them, so a member whose round is still open one more deadline after its
+// first timeout asks one other root for its state, and the next one at each further timeout of the round.
+func (x *ConsensusManager) askWhenStuck(ctx context.Context, round uint64, now time.Time) {
+	if round != x.lastTimeoutRound || x.IsCheckpointFollower() || !x.isCommitteeMember() {
+		return
+	}
+	x.askPeerState(ctx, now, maxRoundTimeout)
+}
+
+// askPeerState asks the next root in turn. The turn starts after this root's own place in the committee, so that roots asking at the same
+// time ask different ones.
+func (x *ConsensusManager) askPeerState(ctx context.Context, now time.Time, wait time.Duration) {
 	if x.recovery.InRecovery() {
 		return
 	}
 	peers := x.Validators()
+	own := uint64(slices.Index(peers, x.id) + 1) /* #nosec G115 not negative */
 	for range peers {
-		p := peers[x.follow.cursor%uint64(len(peers))]
+		p := peers[(own+x.follow.cursor)%uint64(len(peers))]
 		x.follow.cursor++
 		if p == x.id {
 			continue
 		}
-		x.follow.requested, x.follow.until = p, now.Add(checkpointStateInterval)
+		x.follow.requested, x.follow.until = p, now.Add(wait)
 		if err := x.sendRecoveryBatch(ctx, []peer.ID{p}); err != nil {
-			x.log.DebugContext(ctx, "checkpoint follower could not ask for peer state", "peer", p, logger.Error(err))
+			x.log.DebugContext(ctx, "could not ask for peer state", "peer", p, logger.Error(err))
 		}
 		return
 	}
 }
 
-// beginCheckpointRecovery treats the commit QC of a solicited, newer peer
-// state as a recovery trigger. The normal response path verifies the entire
-// head and stages execution of its pending ancestry before it writes state.
-func (x *ConsensusManager) beginCheckpointRecovery(rsp *abdrc.StateMsg, origin messageOrigin, now time.Time) (bool, error) {
-	if !x.IsCheckpointFollower() || x.recovery.InRecovery() || !origin.known || origin.from != x.follow.requested || !now.Before(x.follow.until) ||
+// beginPolledRecovery uses the commit QC of a solicited, newer peer state.
+// If this root kept the blocks up to it with its votes, it replays them as it
+// does at the start; nothing else of the answer is used. For a checkpoint
+// follower without them the QC is a recovery trigger: the normal response path
+// verifies the entire head and stages execution of its pending ancestry before
+// it writes state. An error that wraps errRecoveryWrite ends the process.
+func (x *ConsensusManager) beginPolledRecovery(ctx context.Context, rsp *abdrc.StateMsg, origin messageOrigin, now time.Time) (bool, error) {
+	if x.recovery.InRecovery() || !origin.known || origin.from != x.follow.requested || !now.Before(x.follow.until) ||
 		rsp == nil || rsp.CommittedHead == nil || rsp.CommittedHead.Block == nil {
 		return false, nil
 	}
@@ -119,14 +142,39 @@ func (x *ConsensusManager) beginCheckpointRecovery(rsp *abdrc.StateMsg, origin m
 	if qc == nil || qc.VoteInfo == nil || qc.VoteInfo.Epoch != head.Block.Epoch || qc.GetRound() < store.GetHighQc().GetRound() {
 		return false, nil
 	}
+	if err := qc.VerifyWith(x.trustBaseStore); err != nil {
+		return false, fmt.Errorf("verify polled peer QC: %w", err)
+	}
+	if replayed, err := x.replayToPolled(ctx, qc); replayed || errors.Is(err, errRecoveryWrite) {
+		return false, err
+	} else if err != nil {
+		x.log.DebugContext(ctx, "the kept blocks do not lead to the polled certificate", "certificate", qc.GetRound(), logger.Error(err))
+	}
+	if !x.IsCheckpointFollower() {
+		return false, nil
+	}
 	if err := rsp.CanRecoverToRound(qc.GetRound()); err != nil {
 		return false, err
-	}
-	if err := qc.VerifyWith(x.trustBaseStore); err != nil {
-		return false, fmt.Errorf("verify checkpoint follower peer QC: %w", err)
 	}
 	return x.recovery.setTarget(recoveryTarget{qc: qc, trigger: qc}), nil
 }
 
-// A checkpoint follower, and any root that restores its lock at the start, must reopen its durable store after such a failure.
+// replayToPolled brings this root to a verified certificate above its highest one with the blocks it kept with its votes.
+func (x *ConsensusManager) replayToPolled(ctx context.Context, qc *drctypes.QuorumCert) (bool, error) {
+	kept, ok := x.blockStore().GetDB().(storage.VoteBlockStore)
+	if !ok || qc.GetRound() <= x.blockStore().GetHighQc().GetRound() {
+		return false, nil
+	}
+	blocks, err := kept.VoteBlocks(qc.VoteInfo.Epoch)
+	if err != nil {
+		return false, fmt.Errorf("reading the blocks kept with the votes: %w", err)
+	}
+	if err := x.replayVotedBlocks(ctx, blocks, qc); err != nil {
+		return false, err
+	}
+	x.log.InfoContext(ctx, "replayed the kept blocks to a certificate of another root", "certificate", qc.GetRound(), "committed", x.blockStore().CommittedRound())
+	return true, nil
+}
+
+// A checkpoint follower, and any root that replays the blocks it kept with its votes, must reopen its durable store after such a failure.
 var errRecoveryWrite = errors.New("recovery failed after a write")
