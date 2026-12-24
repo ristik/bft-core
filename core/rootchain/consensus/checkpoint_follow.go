@@ -90,10 +90,10 @@ func (x *ConsensusManager) pollCheckpointState(ctx context.Context, now time.Tim
 }
 
 // askWhenStuck runs at every local timeout. When all roots stop hard at once, the certificate of the last commit can survive on a root that
-// signs nothing until the others have moved on. Nobody sends it to them, so a member whose round is still open one more deadline after its
-// first timeout asks one other root for its state, and the next one at each further timeout of the round.
-func (x *ConsensusManager) askWhenStuck(ctx context.Context, round uint64, now time.Time) {
-	if round != x.lastTimeoutRound || x.IsCheckpointFollower() || !x.isCommitteeMember() {
+// signs nothing until the others have moved on. Nobody sends it to them, so a member whose round has been open for two deadlines asks one
+// other root for its state, and the next one at each further deadline of the round.
+func (x *ConsensusManager) askWhenStuck(ctx context.Context, now time.Time) {
+	if !x.pacemaker.overdue(now) || x.IsCheckpointFollower() || !x.isCommitteeMember() {
 		return
 	}
 	x.askPeerState(ctx, now, maxRoundTimeout)
@@ -139,7 +139,7 @@ func (x *ConsensusManager) beginPolledRecovery(ctx context.Context, rsp *abdrc.S
 		return false, nil
 	}
 	qc := head.CommitQc
-	if qc == nil || qc.VoteInfo == nil || qc.VoteInfo.Epoch != head.Block.Epoch || qc.GetRound() < store.GetHighQc().GetRound() {
+	if qc == nil || qc.VoteInfo == nil || qc.VoteInfo.Epoch != head.Block.Epoch || qc.GetCommitRound() != head.GetRound() || qc.GetRound() < store.GetHighQc().GetRound() {
 		return false, nil
 	}
 	if err := qc.VerifyWith(x.trustBaseStore); err != nil {
@@ -148,7 +148,7 @@ func (x *ConsensusManager) beginPolledRecovery(ctx context.Context, rsp *abdrc.S
 	if replayed, err := x.replayToPolled(ctx, qc); replayed || errors.Is(err, errRecoveryWrite) {
 		return false, err
 	} else if err != nil {
-		x.log.DebugContext(ctx, "the kept blocks do not lead to the polled certificate", "certificate", qc.GetRound(), logger.Error(err))
+		x.log.DebugContext(ctx, "the kept blocks do not bring this root to the polled certificate", "certificate", qc.GetRound(), logger.Error(err))
 	}
 	if !x.IsCheckpointFollower() {
 		return false, nil

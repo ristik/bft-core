@@ -15,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 )
@@ -23,45 +24,74 @@ import (
 type stuckRoot struct {
 	*ConsensusManager
 	replica   *anchorReplica
+	replicas  map[peer.ID]*anchorReplica
 	db        storage.BoltDB
 	transport *answeringNet
 	path      string
+	faults    storeFaults
 	reads     int // of the kept blocks
-	lost      uint64
 	collector peer.ID
 	answer    *abdrc.StateMsg // the collector's state
 }
 
-// readCounter counts the reads of the kept blocks, which lack the one of the lost round.
-type readCounter struct {
-	storage.BoltDB
-	reads *int
-	lost  *uint64
+type storeFaults struct {
+	lost        uint64 // the round of a kept block that is not there
+	certificate uint64 // the round of a block that cannot be stored with its certificate
+	commit      error
 }
 
-func (s readCounter) VoteBlocks(epoch uint64) (map[uint64]*drctypes.BlockData, error) {
-	*s.reads++
-	blocks, err := s.BoltDB.VoteBlocks(epoch)
-	delete(blocks, *s.lost)
+// stuckStore counts the reads of the kept blocks and fails as it is told.
+type stuckStore struct {
+	storage.BoltDB
+	s *stuckRoot
+}
+
+func (f stuckStore) VoteBlocks(epoch uint64) (map[uint64]*drctypes.BlockData, error) {
+	f.s.reads++
+	blocks, err := f.BoltDB.VoteBlocks(epoch)
+	delete(blocks, f.s.faults.lost)
 	return blocks, err
 }
 
-func newStuckRoot(t *testing.T) *stuckRoot {
+func (f stuckStore) WriteBlock(block *storage.ExecutedBlock, root bool) error {
+	if block.Qc != nil && block.GetRound() == f.s.faults.certificate {
+		return errors.New("injected")
+	}
+	return f.BoltDB.WriteBlock(block, root)
+}
+
+func (f stuckStore) CommitBlock(block *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry, obs []storage.ObservationInput) error {
+	if err := f.s.faults.commit; err != nil {
+		return err
+	}
+	return f.BoltDB.CommitBlock(block, recs, cut, obs)
+}
+
+func newStuckRoot(t *testing.T) *stuckRoot { return stuckRootOf(t, false) }
+
+// stuckRootOf is one of the voters, or the collector itself, which stops before it has the certificate and is asked by the test all the same.
+func stuckRootOf(t *testing.T, itself bool) *stuckRoot {
 	replicas, anchor, _ := newAnchorReplicasWith(t, anchorOptions{splitDB: true}, 4)
 	c := startAnchorCluster(t, replicas, anchor)
-	for range 6 {
+	for range 5 {
 		c.advance()
 	}
+	var voted string
+	c.voted = func(next *anchorReplica) { voted = lockImage(t, next.dbPath) }
+	c.advance()
 	last := c.proposals[len(c.proposals)-1].Block
-	s := &stuckRoot{collector: c.leader(last.Round), answer: clone(t, c.state())}
+	s := &stuckRoot{replicas: replicas, collector: c.leader(last.Round), answer: clone(t, c.state())}
 	require.Equal(t, last.Qc.GetRound(), s.answer.CommittedHead.CommitQc.GetRound())
 	for id, r := range replicas {
-		if id != s.collector {
+		if (id == s.collector) == itself {
 			s.replica = r
 		}
 	}
 	s.replica.manager.params.LocalTimeout = 500 * time.Millisecond
 	s.path = s.replica.dbPath
+	if itself {
+		s.path = voted
+	}
 	s.restart(t)
 	require.Equal(t, last.Qc.GetParentRound(), s.blockStore().GetHighQc().GetRound())
 	return s
@@ -75,7 +105,7 @@ func (s *stuckRoot) restart(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	old := s.replica.manager
 	s.db, s.transport = db, &answeringNet{MockNet: testnetwork.NewRootMockNetwork(), collector: s.collector}
-	s.ConsensusManager, err = NewConsensusManager(old.id, s.replica.store, old.orchestration, s.transport, old.safety.signer, readCounter{db, &s.reads, &s.lost},
+	s.ConsensusManager, err = NewConsensusManager(old.id, s.replica.store, old.orchestration, s.transport, old.safety.signer, stuckStore{db, s},
 		testobservability.Default(t), storage.GenesisPins{}, WithConsensusParams(*old.params), WithRecoveryProfile2(s.replica.history))
 	require.NoError(t, err)
 	t.Cleanup(s.pacemaker.Stop)
@@ -126,6 +156,7 @@ func TestStuckRoundAsksOneRootAtATime(t *testing.T) {
 	c.advance()
 	last := c.advance()
 	timeout := func(r *anchorReplica) (asked []peer.ID) {
+		r.manager.pacemaker.roundStart = r.manager.pacemaker.roundStart.Add(-r.manager.params.LocalTimeout) // one more deadline has passed
 		r.net.ResetSentMessages(network.ProtocolRootStateReq)
 		r.manager.onLocalTimeout(t.Context())
 		for _, m := range r.net.SentMessages(network.ProtocolRootStateReq) {
@@ -203,6 +234,7 @@ func TestStuckRoundIgnoresFalseAnswers(t *testing.T) {
 		{name: "no certificate", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.CommitQc = nil }},
 		{name: "empty certificate", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.CommitQc.VoteInfo = nil }},
 		{name: "old", spoil: func(m *abdrc.StateMsg) { *m = *clone(t, own) }},
+		{name: "a lower head than the certificate commits", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.CommitQc.LedgerCommitInfo.RootChainRoundNumber++ }},
 		{name: "old head with the certificate", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.Block.Round = committed }},
 		{name: "a certificate it has", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.CommitQc = highest }},
 		{name: "head of another epoch", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.Block.Epoch++ }},
@@ -257,7 +289,7 @@ func TestStuckRoundIgnoresFalseAnswers(t *testing.T) {
 // A certificate is of no use without the block, and an incumbent does not take the block from the answer.
 func TestStuckRoundWithoutTheBlock(t *testing.T) {
 	s := newStuckRoot(t)
-	s.lost = s.answer.CommittedHead.CommitQc.GetRound()
+	s.faults.lost = s.answer.CommittedHead.CommitQc.GetRound()
 	before, committed := s.files(t), s.blockStore().CommittedRound()
 	started, err := s.give(t, s.answer)
 	require.NoError(t, err)
@@ -308,13 +340,117 @@ func TestStuckRoundRequestsHaveAPause(t *testing.T) {
 	require.Len(t, slices.Compact(first), 3)
 }
 
+// The timeouts of others make this root's round time out early, and once more when the clock ticks next. Neither is a deadline.
+func TestStuckRoundCountsDeadlinesNotEarlyTimeouts(t *testing.T) {
+	s := newStuckRoot(t)
+	s.params.LocalTimeout, s.pacemaker.maxRoundLen = time.Second, time.Second
+	require.NoError(t, s.startContext(t.Context()))
+	round := s.pacemaker.GetCurrentRound()
+	var timeouts []*abdrc.TimeoutMsg
+	for id, r := range s.replicas {
+		if id != s.id && id != s.collector {
+			require.Equal(t, round, r.manager.pacemaker.GetCurrentRound())
+			r.net.ResetSentMessages(network.ProtocolRootTimeout)
+			r.manager.sendTimeoutVote(t.Context(), "pacemaker")
+			timeouts = append(timeouts, r.net.SentMessages(network.ProtocolRootTimeout)[0].Message.(*abdrc.TimeoutMsg))
+		}
+	}
+	require.Len(t, timeouts, 2)
+	untilAsked := func() time.Duration {
+		start := s.pacemaker.roundStart
+		s.transport.ResetSentMessages(network.ProtocolRootStateReq)
+		for len(s.asked()) == 0 {
+			s.handlePacemakerEvent(t.Context(), <-s.pacemaker.StatusEvents())
+		}
+		require.Len(t, s.asked(), 1)
+		return time.Since(start)
+	}
+	for _, m := range timeouts {
+		require.NoError(t, s.onTimeoutMsg(t.Context(), m))
+	}
+	require.False(t, s.pacemaker.timeoutBroadcast)
+	require.EqualValues(t, pmsRoundTimeout, s.pacemaker.status.Load(), "two timeouts of four end the round early")
+	require.GreaterOrEqual(t, untilAsked(), 2*s.params.LocalTimeout)
+
+	require.NoError(t, s.onTimeoutMsg(t.Context(), s.pacemaker.GetTimeoutVote()))
+	require.Equal(t, round+1, s.pacemaker.GetCurrentRound())
+	s.follow.until = time.Time{} // the first request has had its time
+	require.GreaterOrEqual(t, untilAsked(), 2*s.params.LocalTimeout, "a new round counts from its own start")
+}
+
+// The certificate comes when the root is already in a later round, entered by a timeout certificate. It commits the block and stays in that
+// round: this root would be the leader of the round after the certificate, which is over.
+func TestStuckRoundStaysInALaterRound(t *testing.T) {
+	s := stuckRootOf(t, true)
+	require.NoError(t, s.startContext(t.Context()))
+	ended := s.answer.CommittedHead.CommitQc.GetRound() + 1
+	leader, err := s.leaderSelector.GetLeaderForRound(ended)
+	require.NoError(t, err)
+	require.Equal(t, s.id, leader)
+	tc := &drctypes.TimeoutCert{Timeout: drctypes.NewTimeout(ended, s.trustBase.Load().Epoch, s.blockStore().GetHighQc())}
+	for range 7 { // the deadline grows only after several of them
+		tc.Timeout.Round = max(ended, s.pacemaker.GetCurrentRound())
+		require.True(t, s.pacemaker.AdvanceRoundTC(t.Context(), clone(t, tc)))
+	}
+	s.sendTimeoutVote(t.Context(), "pacemaker")
+	round, last, vote, deadline := s.pacemaker.GetCurrentRound(), s.pacemaker.LastRoundTC(), s.pacemaker.GetTimeoutVote(), s.pacemaker.roundTimeout()
+	require.NotNil(t, vote)
+	require.Greater(t, deadline, s.params.LocalTimeout)
+	started, err := s.give(t, s.answer)
+	require.NoError(t, err)
+	require.False(t, started)
+	s.requireRecovered(t)
+	require.Equal(t, round, s.pacemaker.GetCurrentRound())
+	require.Same(t, last, s.pacemaker.LastRoundTC())
+	require.Same(t, vote, s.pacemaker.GetTimeoutVote())
+	require.Equal(t, deadline, s.pacemaker.roundTimeout())
+	require.Empty(t, s.transport.SentMessages(network.ProtocolRootProposal))
+}
+
+// The replay can fail in a way that makes the root ask the others. That recovery goes on.
+func TestStuckRoundKeepsTheRecoveryItCauses(t *testing.T) {
+	s := newStuckRoot(t)
+	require.NoError(t, s.startContext(t.Context()))
+	s.faults.certificate = s.answer.CommittedHead.CommitQc.GetRound()
+	started, err := s.give(t, s.answer)
+	require.NoError(t, err)
+	require.False(t, started)
+	target := s.recovery.currentTarget()
+	require.Equal(t, s.answer.CommittedHead.CommitQc.GetRound(), target.qc.GetRound())
+	require.False(t, target.lock)
+	require.NotEmpty(t, s.asked())
+}
+
+// At the start the same failure asks for nothing: the first round has not begun.
+func TestStuckRoundFailureAtTheStart(t *testing.T) {
+	s := newStuckRoot(t)
+	lock := mustRound(t, s.db.GetHighestQcRound)
+	require.Equal(t, lock, s.blockStore().GetHighQc().GetRound())
+	s.path = s.replica.dbPath
+	s.faults.certificate = lock
+	s.restart(t)
+	require.Less(t, s.blockStore().GetHighQc().GetRound(), lock)
+	require.False(t, s.recovery.InRecovery())
+}
+
 // The replay writes as it does at the start: if it fails in the middle, the process ends, and the next one gets there from the same files.
 func TestStuckRoundFailedReplayEndsTheProcess(t *testing.T) {
-	s := newStuckRoot(t)
-	lock, voted := mustRound(t, s.db.GetHighestQcRound), mustRound(t, s.db.GetHighestVotedRound)
 	failure := errors.New("injected")
-	hook := func() error { return failure }
-	s.recoveryBeforeSwap.Store(&hook)
+	t.Run("before the new store is in place", func(t *testing.T) {
+		s := newStuckRoot(t)
+		hook := func() error { return failure }
+		s.recoveryBeforeSwap.Store(&hook)
+		s.endsAndRestarts(t, failure)
+	})
+	t.Run("in the commit by the certificate", func(t *testing.T) {
+		s := newStuckRoot(t)
+		s.faults.commit = failure
+		s.endsAndRestarts(t, failure)
+	})
+}
+
+func (s *stuckRoot) endsAndRestarts(t *testing.T, failure error) {
+	lock, voted := mustRound(t, s.db.GetHighestQcRound), mustRound(t, s.db.GetHighestVotedRound)
 	stop, ended := s.run(t, s.answer)
 	defer stop()
 	select {
@@ -326,6 +462,7 @@ func TestStuckRoundFailedReplayEndsTheProcess(t *testing.T) {
 	}
 	s.pacemaker.Stop()
 
+	s.faults = storeFaults{}
 	s.restart(t)
 	require.Equal(t, lock, mustRound(t, s.db.GetHighestQcRound))
 	require.Equal(t, voted, mustRound(t, s.db.GetHighestVotedRound))

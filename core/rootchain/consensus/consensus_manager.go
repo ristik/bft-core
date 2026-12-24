@@ -1175,9 +1175,8 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onLocalTimeout")
 	defer span.End()
 	x.log.InfoContext(ctx, "local timeout", "round", x.pacemaker.GetCurrentRound(), monitoring.Event(monitoring.EvRootRoundTimeout))
-	round := x.pacemaker.GetCurrentRound()
-	x.askWhenStuck(ctx, round, time.Now())
-	x.noteRoundTimeout(round)
+	x.askWhenStuck(ctx, time.Now())
+	x.noteRoundTimeout(x.pacemaker.GetCurrentRound())
 	x.sendTimeoutVote(ctx, "pacemaker")
 }
 
@@ -2775,7 +2774,11 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if a := blockStore.RootAnchor(); a != nil && recoveryRound < a.Slot {
 		recoveryRound = a.Slot
 	}
-	x.pacemaker.Reset(ctx, recoveryRound, nil, nil)
+	// A root on the way to the certificate of its lock can already be in a later round, entered by a timeout certificate. It stays there: it must
+	// not propose in a round it has left.
+	if !target.lock || x.pacemaker.GetCurrentRound() <= recoveryRound {
+		x.pacemaker.Reset(ctx, recoveryRound, nil, nil)
+	}
 
 	for i, block := range rsp.Pending {
 		// if received block has QC then process it first as with a block received normally

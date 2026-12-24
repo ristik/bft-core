@@ -33,6 +33,7 @@ type Pacemaker struct {
 	lastQcToCommitRound uint64
 	// Current round is max(highest QC, highest TC) + 1.
 	currentRound atomic.Uint64
+	roundStart   time.Time
 	// Collection of votes (when node is the next leader)
 	pendingVotes *VoteRegister
 	// Last round timeout certificate
@@ -297,6 +298,11 @@ func (x *Pacemaker) roundTimeout() time.Duration {
 	return d
 }
 
+// overdue reports that the round has been open for two deadlines. The timeout events do not tell: the timeouts of others cause them early.
+func (x *Pacemaker) overdue(now time.Time) bool {
+	return now.Sub(x.roundStart) >= 2*x.roundTimeout()
+}
+
 /*
 startNewRound - sets new current round number, resets all stores and
 starts round clock which produces events into StatusEvents channel.
@@ -307,6 +313,7 @@ func (x *Pacemaker) startNewRound(ctx context.Context, round uint64) {
 
 	x.stopRoundClock()
 	start := time.Now()
+	x.roundStart = start
 	if prev := x.currentRound.Load(); x.roundEnded != nil && prev != 0 && round > prev {
 		x.roundEnded(prev, x.voteSent != nil, x.timeoutVote != nil)
 	}
