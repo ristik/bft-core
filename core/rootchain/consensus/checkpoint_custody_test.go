@@ -38,6 +38,9 @@ import (
 // permitCheckpointVoting lets this test binary sign from a checkpoint start in the generation, as a qualification build's ldflags would.
 func permitCheckpointVoting(t *testing.T, generation [32]byte) {
 	t.Helper()
+	if CheckpointVotingPermitted(generation) {
+		return // roots that run already read it
+	}
 	prior := checkpointVotingGenerations
 	checkpointVotingGenerations = hex.EncodeToString(generation[:])
 	t.Cleanup(func() { checkpointVotingGenerations = prior })
