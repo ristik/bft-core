@@ -153,7 +153,7 @@ and return, then checks the second handoff and restarts at epoch 3.
 For manual setup or restore of a native v2 test-only wallet, pass
 `--release-sha256 HEX` to `init` or `resume`. Use the 64 lowercase hex
 characters published by the operator for the exact `nb2-release.json`.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/7d5262742dda2486e1997f2ebac8e9ae24c46b1f/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/e70a356ed69ce3895a071c3ad3f472b6d5a52ec2/docs/nb2-wallet-guide.md)
 
 ## Shared files
 

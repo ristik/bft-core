@@ -233,7 +233,8 @@ class NativeLiabilityCapTest(unittest.TestCase):
                 with self.subTest(network=network_id):
                     work = _Path(tmp) / str(network_id)
                     work.mkdir()
-                    deploy_nb2.deploy_graph(None, 'nb2-evidence', {'chain_id': 1, 'genesis_hash': genesis, 'utb': {'genesis_id': genesis}},
+                    utb = {'genesis_id': genesis, 'protocol_config_id': '0x' + 'cd' * 32}
+                    deploy_nb2.deploy_graph(None, 'nb2-evidence', {'chain_id': 1, 'genesis_hash': genesis, 'utb': utb},
                                             work, None, genesis, deploy_nb2.NATIVE_QMAX_DEFAULT, None, network_id=network_id)
 
         args = calls['f(bytes,address,bytes32,bytes32,uint64)']
