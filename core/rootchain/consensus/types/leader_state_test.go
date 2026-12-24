@@ -3,6 +3,7 @@ package types
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"math"
 	"testing"
 
@@ -45,28 +46,31 @@ func TestNewLeaderStateIsIndependentOfTheFirstChildRound(t *testing.T) {
 	}
 }
 
-func TestLeaderStateNextEvictsByRoundAndLeavesTheParent(t *testing.T) {
+func TestLeaderStateKeepsHistoryAcrossGapsAndLeavesTheParent(t *testing.T) {
 	s := testLeaderState(t, 4, 100, 100) // D = 20
 	parent := s.Clone()
-	child, err := s.Next(101, []byte{0b0111})
+	child, err := s.Next(101, []byte{0b0111}, 1)
 	require.NoError(t, err)
 	require.Equal(t, parent, s, "the parent's ring is what forks and the frozen suffix read")
 	require.Len(t, child.Records, 3)
 
-	// gaps in numeric rounds need no entries: a jump keeps the newest record at or below head-D and every newer one
-	far, err := child.Next(130, []byte{0b1011}) // 130-20 = 110: 101 is the newest at or below it
+	// Numeric gaps do not consume history slots or change selection coverage.
+	far, err := child.Next(130, []byte{0b1011}, 1) // 130-20 = 110: 101 is the newest at or below it
 	require.NoError(t, err)
-	require.Equal(t, []uint64{101, 130}, recordRounds(far))
+	require.Equal(t, []uint64{99, 100, 101, 130}, recordRounds(far))
 
-	exact, err := far.Next(150, []byte{0b1101}) // 150-20 = 130: exactly the record at 130 is the floor
+	exact, err := far.Next(150, []byte{0b1101}, 1) // 150-20 = 130: exactly the record at 130 is the floor
 	require.NoError(t, err)
-	require.Equal(t, []uint64{130, 150}, recordRounds(exact))
+	require.Equal(t, []uint64{99, 100, 101, 130, 150}, recordRounds(exact))
+	require.EqualValues(t, 130, exact.SelectionRecords()[0].Round)
+	_, err = exact.Select(129, 150, false)
+	require.ErrorIs(t, err, ErrHistoryRefused)
 
-	_, err = exact.Next(150, []byte{1})
+	_, err = exact.Next(150, []byte{1}, 1)
 	require.ErrorIs(t, err, ErrLeaderState, "a round not above the last")
-	_, err = exact.Next(151, []byte{0b10000})
+	_, err = exact.Next(151, []byte{0b10000}, 1)
 	require.ErrorIs(t, err, ErrLeaderState, "a bit above the committee")
-	_, err = exact.Next(151, []byte{1, 0})
+	_, err = exact.Next(151, []byte{1, 0}, 1)
 	require.ErrorIs(t, err, ErrLeaderState, "a bitmap of the wrong length")
 }
 
@@ -77,31 +81,74 @@ func recordRounds(s *LeaderState) (out []uint64) {
 	return out
 }
 
-func TestLeaderStateCapacityIsDPlusTwo(t *testing.T) {
-	s := testLeaderState(t, 4, 100, 100)
-	max := 0
-	var err error
-	for round := uint64(101); round < 300; round++ {
-		s, err = s.Next(round, []byte{0b0111})
-		require.NoError(t, err)
-		require.NoError(t, s.Valid())
-		max = len(s.Records)
-		require.LessOrEqual(t, uint64(max), s.Lag+2)
+func TestLeaderHistoryBoundAndSize(t *testing.T) {
+	for _, n := range []uint64{1, 4, 8, 16} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			limit := 39
+			if n == 16 {
+				limit = 71
+			}
+			const start = math.MaxUint64 - 200
+			s := testLeaderState(t, n, start, start)
+			bits := make([]byte, (n+7)/8)
+			for i := range n {
+				bits[i/8] |= 1 << (i % 8)
+			}
+			for i := 1; i <= 2*limit; i++ {
+				r := uint64(start) + uint64(i)
+				child, err := s.Next(r, bits, n)
+				require.NoError(t, err)
+				s = child
+				require.NoError(t, s.Valid())
+				require.Len(t, s.Records, min(limit, i+2))
+				require.Equal(t, r-uint64(len(s.Records)-1), s.Records[0].Round)
+				require.Equal(t, n, s.Records[len(s.Records)-1].Collector)
+				last, ok := s.History(s.Epoch).LastCommit()
+				require.True(t, ok)
+				require.Equal(t, r-1, last)
+			}
+			raw, err := types.Cbor.Marshal(s)
+			require.NoError(t, err)
+			t.Logf("%d members, %d records, %d bytes", n, len(s.Records), len(raw))
+			require.LessOrEqual(t, len(raw), 2048)
+			var restored LeaderState
+			require.NoError(t, types.Cbor.Unmarshal(raw, &restored))
+			require.Equal(t, *s, restored)
+			require.Len(t, restored.SelectionRecords(), int(s.Lag)+1)
+			// A gap can evict a sample but cannot erase the preceding commit.
+			child, err := restored.Next(start+uint64(2*limit)+3, bits, n)
+			require.NoError(t, err)
+			require.Zero(t, child.Records[limit-1].Collector)
+			require.Equal(t, bits, child.Records[limit-1].Voters)
+			last, ok := child.History(s.Epoch).LastCommit()
+			require.True(t, ok)
+			require.Equal(t, start+uint64(2*limit)-1, last)
+			require.Empty(t, child.History(s.Epoch+1))
+			_, ok = child.History(s.Epoch + 1).LastCommit()
+			require.False(t, ok)
+		})
 	}
-	require.EqualValues(t, s.Lag+1, max, "one record per round above head-D, and the newest at or below it")
 }
 
 func TestLeaderStateValidRefusals(t *testing.T) {
 	cases := map[string]func(*LeaderState){
-		"genesis":    func(s *LeaderState) { s.Genesis = s.Genesis[:31] },
-		"start":      func(s *LeaderState) { s.Start = 0 },
-		"lag":        func(s *LeaderState) { s.Lag++ },
-		"no records": func(s *LeaderState) { s.Records = nil },
-		"order":      func(s *LeaderState) { s.Records[1].Round = s.Records[0].Round },
-		"bitmap":     func(s *LeaderState) { s.Records[1].Voters = []byte{0xFF} },
+		"genesis":         func(s *LeaderState) { s.Genesis = s.Genesis[:31] },
+		"start":           func(s *LeaderState) { s.Start = 0 },
+		"lag":             func(s *LeaderState) { s.Lag++ },
+		"no records":      func(s *LeaderState) { s.Records = nil },
+		"order":           func(s *LeaderState) { s.Records[1].Round = s.Records[0].Round },
+		"bitmap":          func(s *LeaderState) { s.Records[1].Voters = []byte{0xFF} },
+		"empty collector": func(s *LeaderState) { s.Records[1].Collector = 1 },
+		"collector outside committee": func(s *LeaderState) {
+			s.Records = append(s.Records, LeaderRecord{Round: 101, Voters: []byte{7}, Collector: 5})
+		},
+		"collector across gap": func(s *LeaderState) {
+			s.Records = append(s.Records, LeaderRecord{Round: 102, Voters: []byte{7}, Collector: 1})
+		},
+		"missing collector": func(s *LeaderState) { s.Records = append(s.Records, LeaderRecord{Round: 101, Voters: []byte{7}}) },
 		"too long": func(s *LeaderState) {
 			s.Records = nil
-			for r := uint64(0); r < s.Lag+3; r++ {
+			for r := uint64(0); r < s.recordLimit()+1; r++ {
 				s.Records = append(s.Records, LeaderRecord{Round: r})
 			}
 		},
@@ -112,7 +159,7 @@ func TestLeaderStateValidRefusals(t *testing.T) {
 		require.ErrorIs(t, s.Valid(), ErrLeaderState, name)
 		_, err := s.Digest()
 		require.ErrorIs(t, err, ErrLeaderState, name)
-		_, err = s.Next(1000, nil)
+		_, err = s.Next(1000, nil, 1)
 		require.ErrorIs(t, err, ErrLeaderState, name)
 	}
 	var none *LeaderState
@@ -121,9 +168,9 @@ func TestLeaderStateValidRefusals(t *testing.T) {
 
 func TestLeaderStateSelect(t *testing.T) {
 	s := testLeaderState(t, 4, 100, 100) // records 99, 100, no samples
-	s, err := s.Next(105, []byte{0b0111})
+	s, err := s.Next(105, []byte{0b0111}, 1)
 	require.NoError(t, err)
-	s, err = s.Next(108, []byte{0b1011})
+	s, err = s.Next(108, []byte{0b1011}, 1)
 	require.NoError(t, err)
 
 	got, err := s.Select(99, 108, false)
@@ -165,7 +212,7 @@ func TestLeaderStateSelect(t *testing.T) {
 
 func TestLeaderStateDigestBindsEveryField(t *testing.T) {
 	base := func() *LeaderState {
-		s, err := testLeaderState(t, 4, 100, 100).Next(105, []byte{0b0111})
+		s, err := testLeaderState(t, 4, 100, 100).Next(105, []byte{0b0111}, 1)
 		require.NoError(t, err)
 		return s
 	}
@@ -191,13 +238,17 @@ func TestLeaderStateDigestBindsEveryField(t *testing.T) {
 // capacity and across an eviction.
 func TestLeaderStateSiblingsShareNothing(t *testing.T) {
 	parent := testLeaderState(t, 4, 100, 100)
-	parent, err := parent.Next(105, []byte{0b0111})
+	parent, err := parent.Next(105, []byte{0b0111}, 1)
 	require.NoError(t, err)
-	snapshot := parent.Clone()
-	for _, rounds := range [][2]uint64{{106, 107}, {300, 301}} { // the second pair evicts
-		a, err := parent.Next(rounds[0], []byte{0b0111})
+	for r := uint64(106); len(parent.Records) < 39; r++ {
+		parent, err = parent.Next(r, []byte{7}, 2)
 		require.NoError(t, err)
-		b, err := parent.Next(rounds[1], []byte{0b1011})
+	}
+	snapshot := parent.Clone()
+	for _, rounds := range [][2]uint64{{142, 143}, {300, 301}} { // the second pair follows a gap
+		a, err := parent.Next(rounds[0], []byte{0b0111}, 1)
+		require.NoError(t, err)
+		b, err := parent.Next(rounds[1], []byte{0b1011}, 1)
 		require.NoError(t, err)
 		require.Equal(t, rounds[0], a.Records[len(a.Records)-1].Round, "the sibling's append did not overwrite it")
 		require.Equal(t, []byte{0b0111}, a.Records[len(a.Records)-1].Voters)
@@ -218,18 +269,17 @@ func TestLeaderStateSiblingsShareNothing(t *testing.T) {
 	require.Equal(t, snapshot, parent)
 }
 
-// The leaf's encoding is consensus: this vector changes only with a new policy. It covers the domain, field order and an absent bitmap, nil
-// and empty being one encoding.
+// Pin the new record format, including both empty markers and a collector.
 func TestLeaderStateDigestVector(t *testing.T) {
-	s, err := testLeaderState(t, 4, 100, 100).Next(105, []byte{0b0111})
+	s, err := testLeaderState(t, 4, 100, 100).Next(101, []byte{0b0111}, 4)
 	require.NoError(t, err)
 	got, err := s.Digest()
 	require.NoError(t, err)
-	require.Equal(t, "e6e9182784431d92fa3b6522bf96fb3cf9c13ebf3377f465bbb73bed7b9f9afa", hex.EncodeToString(got))
+	require.Equal(t, "9f722444faf8f5681fd9039c710ceb4e4923730212a5d34c7cced54ae014307c", hex.EncodeToString(got))
 	empty := s.Clone()
 	empty.Records[0].Voters = []byte{}
 	require.ErrorIs(t, empty.Valid(), ErrLeaderState, "a record without a sample has one encoding")
-	_, err = s.Next(106, []byte{})
+	_, err = s.Next(106, []byte{}, 1)
 	require.ErrorIs(t, err, ErrLeaderState)
 	raw, err := types.Cbor.Marshal(s)
 	require.NoError(t, err)
@@ -239,6 +289,9 @@ func TestLeaderStateDigestVector(t *testing.T) {
 	again, err := decoded.Digest()
 	require.NoError(t, err)
 	require.Equal(t, got, again)
+	old, err := types.Cbor.Marshal([]any{s.Genesis, s.Epoch, s.Start, s.Lag, s.Members, []any{[]any{99, nil}, []any{100, nil}}})
+	require.NoError(t, err)
+	require.Error(t, types.Cbor.Unmarshal(old, &decoded), "two-field records belong to the previous genesis format")
 }
 
 func TestLeaderBitmap(t *testing.T) {

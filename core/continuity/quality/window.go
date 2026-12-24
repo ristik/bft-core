@@ -354,7 +354,7 @@ func (s *State) Encode() []byte {
 // LeaderDigest extends the already verified canonical six-field native
 // scheduler encoding by appending service inline, with the new leaf domain.
 // Scheduler ordering, bitmaps, quorum and head validation remain the native
-// scheduler's responsibility. The maximum legacy ring has 4n+6 records.
+// scheduler's responsibility. At 16 members the ring holds at most 71 records.
 func (s *State) LeaderDigest(scheduler []byte) ([32]byte, error) {
 	if len(scheduler) == 0 || len(scheduler) > 2048 || scheduler[0] != 0x86 {
 		return [32]byte{}, ErrCanonical

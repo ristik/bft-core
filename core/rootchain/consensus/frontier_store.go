@@ -3,6 +3,8 @@ package consensus
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -63,6 +65,7 @@ var _ interface {
 	storage.RecordStore
 	storage.CutStore
 	storage.BlockCommitter
+	storage.RecoveryBranchStore
 	storage.ObservationHistorySource
 	unverifiedReplayStore
 	replayProofStore
@@ -72,6 +75,7 @@ var _ interface {
 	storage.HandoffReplayCommitter
 	storage.FreezeEvidenceStore
 	storage.LastTCRounder
+	storage.VoteBlockStore
 	DecisionStorage
 	RoundsDecisionStorage
 	journalMirror
@@ -116,6 +120,28 @@ func (s *frontierPersistentStore) LastTCRound() (uint64, bool, error) {
 		return 0, false, err
 	}
 	return tc.GetRound(), true, nil
+}
+
+// The blocks kept with the votes. A store without them keeps none.
+func (s *frontierPersistentStore) StageVoteBlocks(branch storage.VoteBranch, lock uint64, log *slog.Logger) error {
+	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
+		return store.StageVoteBlocks(branch, lock, log)
+	}
+	return nil
+}
+
+func (s *frontierPersistentStore) VoteBlocks(epoch uint64) (map[uint64]*drctypes.BlockData, error) {
+	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
+		return store.VoteBlocks(epoch)
+	}
+	return nil, nil
+}
+
+func (s *frontierPersistentStore) SyncedRound() (uint64, error) {
+	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
+		return store.SyncedRound()
+	}
+	return math.MaxUint64, nil // nothing to keep
 }
 
 func (s *frontierPersistentStore) fault(err error) error {
@@ -256,6 +282,25 @@ func (s *frontierPersistentStore) CommitBlock(block *storage.ExecutedBlock, recs
 		}
 	}
 	return s.WriteBlock(block, true)
+}
+
+// Keep the sampler on the temporary replay handle without changing the live store.
+func (s *frontierPersistentStore) WithRecoveryBranch(branch []*storage.ExecutedBlock) storage.PersistentStore {
+	keeper, ok := s.PersistentStore.(storage.RecoveryBranchStore)
+	if !ok {
+		return nil
+	}
+	store, ok := keeper.WithRecoveryBranch(branch).(PersistentStore)
+	if !ok {
+		return nil
+	}
+	replay := *s
+	replay.PersistentStore = store
+	return &replay
+}
+
+func (s *frontierPersistentStore) WriteRootReplay(block *storage.ExecutedBlock, below uint64) error {
+	return s.fault(s.PersistentStore.WriteRootReplay(block, below))
 }
 
 // CommitBlockReplay preserves the atomic head and replay obligation through

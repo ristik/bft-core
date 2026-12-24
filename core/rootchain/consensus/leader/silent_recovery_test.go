@@ -34,6 +34,7 @@ func TestSilentRecoveryOwner(t *testing.T) {
 	// Enough samples, but the first retained record is one round too late.
 	cutoff := run - e.lag
 	head = history(run-3, 2*n+1)
+	head.State.Records = head.State.Records[1:]
 	head.State.Records[0].Round = cutoff + 1
 	_, err := head.State.Select(cutoff, head.Round, false)
 	require.ErrorIs(t, err, rctypes.ErrHistoryRefused)
@@ -80,10 +81,17 @@ func TestSilentRecoveryOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, e.members[rank], owner)
 
-	// A single appearance anywhere in the ring, even after the cutoff,
+	// Two extra records are now retained beyond the existing hint window.
+	head = history(run-3, 4*n+7)
+	head.State.Records[0].Voters[1] = 0xff
+	require.True(t, e.SilentRecoveryOwner(run), "older history must not change the hint")
+	head.State.Records[2].Voters[1] = 0xff
+	require.False(t, e.SilentRecoveryOwner(run), "the existing floor still counts")
+
+	// A single appearance anywhere in that window, even after the cutoff,
 	// cancels the hint. Two readers can differ in timing but agree on the leader.
 	head = history(run-3, 2*n+1)
-	for _, index := range []int{1, len(head.State.Records) - 1} {
+	for _, index := range []int{2, len(head.State.Records) - 1} {
 		other := LeaderHead{Round: head.Round, State: head.State.Clone()}
 		other.State.Records[index].Voters[1] = 0xff
 		peer := erSelector(t, nodes, start, 11, &other)
@@ -125,13 +133,13 @@ func TestSilentRecoveryOwnersReturnTogether(t *testing.T) {
 			ring := erRing(t, uint64(tc.n), start)
 			var err error
 			for at := r - uint64(2*tc.n) - 3; at <= r-4; at++ {
-				ring, err = ring.Next(at, tc.before)
+				ring, err = ring.Next(at, tc.before, 1)
 				require.NoError(t, err)
 			}
 			head = LeaderHead{Round: r - 4, State: ring}
 			require.True(t, e.SilentRecoveryOwner(r-1))
 			// The next QC includes all returners as an equal number leave.
-			head.State, err = ring.Next(r-3, tc.after)
+			head.State, err = ring.Next(r-3, tc.after, 1)
 			require.NoError(t, err)
 			head.Round = r - 3
 			require.False(t, e.SilentRecoveryOwner(r-1))

@@ -207,7 +207,7 @@ func TestReputationLeaderJudgesASampleByTheStakeThreshold(t *testing.T) {
 	lookup := func(voters []byte) (peer.ID, error) {
 		ring, err := rctypes.NewLeaderState(anchor.GenesisID, anchor.Epoch, anchor.Slot+1, 5, anchor.Slot+1)
 		require.NoError(t, err)
-		ring, err = ring.Next(round, voters)
+		ring, err = ring.Next(round, voters, 1)
 		require.NoError(t, err)
 		l, err := reputationLeader(storage.ProfileHandoff, anchor, trust, fakeSigning{cfg: votesig.Config{Scheme: votesig.SchemeDomainBound}},
 			func() leaderHeads { return fixedHead{round: round, ring: ring} })
@@ -300,7 +300,7 @@ func TestQualityScheduleUsesExistingBranchSelector(t *testing.T) {
 	for r := uint64(11); r < 40; r++ {
 		bitmap, err := rctypes.LeaderBitmap(names, names)
 		require.NoError(t, err)
-		ring, err = ring.Next(r, bitmap)
+		ring, err = ring.Next(r, bitmap, 1)
 		require.NoError(t, err)
 	}
 	inputs := trustLeaderInputs{quality: &qualityScheduleCache{}}

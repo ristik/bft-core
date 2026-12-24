@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -20,8 +21,7 @@ type LeaderInputs interface {
 
 // nextLeaderState is the leaf of newBlock, a child of parent (the frozen suffix does not come here). The epoch's first ordinary block
 // starts a new ring whatever its parent, the anchor, kept: an anchor retains the outgoing certified root and cannot reset a leaf in place.
-// Every later block appends the voters of the QC it carries. Only QC.Signatures count: SealSignatures, the author and the certificate that
-// commits the block are not inputs.
+// Every later block appends the voters of the QC it carries. Only QC.Signatures count as voters.
 func nextLeaderState(parent *ExecutedBlock, newBlock *rctypes.BlockData, bootstrapChild bool, leaders LeaderInputs) (*rctypes.LeaderState, error) {
 	if bootstrapChild {
 		if leaders == nil {
@@ -53,6 +53,16 @@ func nextLeaderState(parent *ExecutedBlock, newBlock *rctypes.BlockData, bootstr
 	if !reputation || uint64(len(committee)) != ring.Members {
 		return nil, fmt.Errorf("%w: a ring of %d members and a committee of %d, reputation %t", ErrLeaderInputs, ring.Members, len(committee), reputation)
 	}
+	return appendLeaderQC(ring, newBlock, committee, newBlock.Author)
+}
+
+// Both execution paths use the canonical node order for voters and collector.
+// A collector need not have voted in the certificate it carries.
+func appendLeaderQC(ring *rctypes.LeaderState, newBlock *rctypes.BlockData, committee []string, author string) (*rctypes.LeaderState, error) {
+	history := ring.History(newBlock.Epoch)
+	if len(history) == 0 || newBlock.Qc.GetRound() != history[len(history)-1].Round {
+		return nil, fmt.Errorf("%w: carried QC does not match the parent history", rctypes.ErrLeaderState)
+	}
 	signers := make([]string, 0, len(newBlock.Qc.Signatures))
 	for signer := range newBlock.Qc.Signatures {
 		signers = append(signers, signer)
@@ -61,7 +71,11 @@ func nextLeaderState(parent *ExecutedBlock, newBlock *rctypes.BlockData, bootstr
 	if err != nil {
 		return nil, err
 	}
-	return ring.Next(newBlock.Round, voters)
+	index, found := slices.BinarySearch(committee, author)
+	if !found {
+		return nil, fmt.Errorf("%w: unknown author %q", rctypes.ErrLeaderState, author)
+	}
+	return ring.Next(newBlock.Round, voters, uint64(index+1))
 }
 
 // validateLeaderState judges a restored head's leaf against the head itself, before the state root does: it belongs to the control state's

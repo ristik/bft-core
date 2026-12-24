@@ -38,7 +38,7 @@ func erRing(t *testing.T, n, start uint64, records ...rctypes.LeaderRecord) *rct
 	s, err := rctypes.NewLeaderState(erGenesis, 2, start, n, start)
 	require.NoError(t, err)
 	for _, r := range records {
-		s, err = s.Next(r.Round, r.Voters)
+		s, err = s.Next(r.Round, r.Voters, 1)
 		require.NoError(t, err)
 	}
 	return s
@@ -195,15 +195,15 @@ func TestEpochReputationARingOfAnotherEpochIsNotHistory(t *testing.T) {
 	start := uint64(100)
 	other, err := rctypes.NewLeaderState(bytes.Repeat([]byte{9}, 32), 1, 50, 5, 50)
 	require.NoError(t, err)
-	other, err = other.Next(99, []byte{0b01111})
+	other, err = other.Next(99, []byte{0b01111}, 1)
 	require.NoError(t, err)
 	sameEpoch, err := rctypes.NewLeaderState(bytes.Repeat([]byte{9}, 32), 2, 50, 5, 50)
 	require.NoError(t, err)
-	sameEpoch, err = sameEpoch.Next(99, []byte{0b01111})
+	sameEpoch, err = sameEpoch.Next(99, []byte{0b01111}, 1)
 	require.NoError(t, err)
 	sameGenesis, err := rctypes.NewLeaderState(erGenesis, 1, 50, 5, 50)
 	require.NoError(t, err)
-	sameGenesis, err = sameGenesis.Next(99, []byte{0b01111})
+	sameGenesis, err = sameGenesis.Next(99, []byte{0b01111}, 1)
 	require.NoError(t, err)
 	for name, ring := range map[string]*rctypes.LeaderState{"other epoch": other, "same epoch, other genesis": sameEpoch, "same genesis, other epoch": sameGenesis} {
 		// the installed anchor: its committed head keeps the outgoing root, ring and terminal control state; no child is committed
@@ -533,7 +533,7 @@ func TestEpochReputationADeadMemberAgesOutAfterDRounds(t *testing.T) {
 							visits++
 						}
 					}
-					state, err = state.Next(r, []byte{voters})
+					state, err = state.Next(r, []byte{voters}, 1)
 					require.NoError(t, err)
 				}
 				seen[visits] = true
