@@ -22,9 +22,11 @@ type IngressBudget struct {
 	general     int64
 	used        int64
 	usedGeneral int64
-	priority    atomic.Pointer[func(peer.ID) bool]
-	peers       map[peer.ID]int64
-	queued      map[any]ingressCharge
+	// small is the largest frame that may use the protected share whoever sends it
+	small    int64
+	priority atomic.Pointer[func(peer.ID) bool]
+	peers    map[peer.ID]int64
+	queued   map[any]ingressCharge
 }
 
 // ingressCharge is one reservation: its peer, its bytes and whether it was taken from the general share.
@@ -47,6 +49,14 @@ func NewProtectedIngressBudget(global, protected, perPeer int64) *IngressBudget 
 	return b
 }
 
+// NewSmallFramesIngressBudget is a budget whose protected share is for the frames of at most small bytes: large frames of some peers do not
+// keep the small ones of the others out.
+func NewSmallFramesIngressBudget(global, protected, perPeer, small int64) *IngressBudget {
+	b := NewProtectedIngressBudget(global, protected, perPeer)
+	b.small = small
+	return b
+}
+
 // SetPriority sets the peers a protected share is kept for (nil: none). It must be cheap and safe for concurrent use: it is asked for
 // every frame, before its payload is read.
 func (b *IngressBudget) SetPriority(f func(peer.ID) bool) {
@@ -64,7 +74,7 @@ func (b *IngressBudget) prioritized(p peer.ID) bool {
 
 // reserve reserves n bytes for a frame of p; ok is false (and nothing is reserved) when they do not fit.
 func (b *IngressBudget) reserve(p peer.ID, n int64) (c ingressCharge, ok bool) {
-	general := b.general < b.global && !b.prioritized(p) // outside the lock: the priority function may take its own
+	general := b.general < b.global && n > b.small && !b.prioritized(p) // outside the lock: the priority function may take its own
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if n < 0 || n > b.global-b.used || n > b.perPeer-b.peers[p] || (general && n > b.general-b.usedGeneral) {

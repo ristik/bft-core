@@ -81,7 +81,7 @@ func readFrameLength(src *bufio.Reader, maxLen uint64) (uint64, error) {
 		return 0, fmt.Errorf("unexpected data length zero")
 	}
 	if length > maxLen {
-		return 0, fmt.Errorf("data length %d exceeds the limit %d", length, maxLen)
+		return 0, fmt.Errorf("%w: data length %d exceeds the limit %d", ErrFrameTooLarge, length, maxLen)
 	}
 	return length, nil
 }

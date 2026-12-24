@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/network"
@@ -60,10 +61,30 @@ func TestCheckpointFollowerCatchesUpAndReopensWithoutSigning(t *testing.T) {
 	require.Nil(t, state.CommittedHead.Block.Anchor, "the voters committed past the epoch anchor")
 	now := time.Now()
 	m := follower.manager
-	m.follow.requested, m.follow.until = responder.id(), now.Add(time.Second)
-	targeted, _, err := m.beginPolledRecovery(t.Context(), state, messageOrigin{from: responder.id()}, now)
+	m.states.ask([]peer.ID{responder.id()}, now)
+	targeted, err := m.beginPolledRecovery(state, messageOrigin{from: responder.id()}, now)
 	require.NoError(t, err)
 	require.False(t, targeted, "an unauthenticated reply supplies no recovery trigger")
+
+	// the certificate alone makes a follower without the blocks ask for the state
+	require.NoError(t, responder.manager.onCommitCertReq(ctx, &abdrc.CommitCertRequestMsg{NodeId: follower.id().String()}))
+	cert := responder.net.SentMessages(network.ProtocolRootCommitCertResp)[0].Message.(*abdrc.CommitCertMsg)
+	require.Equal(t, state.CommittedHead.CommitQc, cert.CommitQc)
+	follower.net.ResetSentMessages(network.ProtocolRootStateReq)
+	m.states.answered(responder.id())
+	m.follow.requested, m.follow.until = responder.id(), now.Add(time.Second)
+	require.NoError(t, m.onCommitCert(ctx, cert, messageOrigin{from: responder.id(), known: true}, now))
+	require.False(t, m.recovery.InRecovery())
+	asked := follower.net.SentMessages(network.ProtocolRootStateReq)
+	require.Len(t, asked, 1)
+	require.Equal(t, responder.id(), asked[0].ID)
+	require.True(t, m.AwaitsState(responder.id()))
+	m.states.answered(responder.id())
+	require.False(t, m.AwaitsState(responder.id()))
+	targeted, err = m.beginPolledRecovery(state, messageOrigin{from: responder.id(), known: true}, now)
+	require.NoError(t, err)
+	require.False(t, targeted, "a state this root did not ask for")
+	m.states.ask([]peer.ID{responder.id()}, now)
 
 	bad := *state
 	head := *state.CommittedHead
@@ -72,7 +93,7 @@ func TestCheckpointFollowerCatchesUpAndReopensWithoutSigning(t *testing.T) {
 	head.CommitQc = &qc
 	bad.CommittedHead = &head
 	origin := messageOrigin{from: responder.id(), known: true}
-	targeted, _, err = m.beginPolledRecovery(t.Context(), &bad, origin, now)
+	targeted, err = m.beginPolledRecovery(&bad, origin, now)
 	require.ErrorContains(t, err, "verify polled peer QC")
 	require.False(t, targeted)
 	checkHeadAtAnchor := func() {
@@ -83,8 +104,8 @@ func TestCheckpointFollowerCatchesUpAndReopensWithoutSigning(t *testing.T) {
 	}
 	checkHeadAtAnchor()
 
-	m.follow.requested, m.follow.until = responder.id(), now.Add(time.Second)
-	targeted, _, err = m.beginPolledRecovery(t.Context(), state, origin, now)
+	m.states.ask([]peer.ID{responder.id()}, now)
+	targeted, err = m.beginPolledRecovery(state, origin, now)
 	require.NoError(t, err)
 	require.True(t, targeted)
 	require.NoError(t, m.onStateResponse(ctx, state))

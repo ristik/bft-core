@@ -519,3 +519,44 @@ func TestRecoveryRefusesHeadAheadOfTargetWithoutWriting(t *testing.T) {
 	require.Equal(t, vote, storedVote)
 	require.Equal(t, voteRound, mustRound(t, root.safety.storage.GetHighestVotedRound))
 }
+
+// While an answer arrives the root does not ask for more. A root that never finishes does not stop the others from being asked.
+func TestRecoveryPausesWhileAnAnswerArrives(t *testing.T) {
+	var s stateRequests
+	now := time.Now()
+	require.False(t, s.arrives("a", now), "not asked")
+	require.False(t, s.arriving(now))
+	s.ask([]peer.ID{"a", "b"}, now)
+	require.True(t, s.arrives("a", now))
+	require.True(t, s.arriving(now))
+	s.answered("a")
+	require.False(t, s.arriving(now), "it is here")
+	require.False(t, s.arrives("a", now), "one answer for one request")
+
+	paused, asked := 0, 0
+	for i := range 1000 { // b opens one stream after the other
+		at := now.Add(time.Duration(i) * 100 * time.Millisecond)
+		s.ask([]peer.ID{"b"}, at)
+		require.True(t, s.arrives("b", at))
+		if s.arriving(at) {
+			paused++
+		} else {
+			asked++
+		}
+	}
+	require.Equal(t, 4*asked, paused)
+	require.False(t, s.awaits("b", now.Add(time.Hour)))
+
+	rs := &recoveryState{}
+	rs.setTarget(recoveryTarget{qc: &rctypes.QuorumCert{}, lock: true})
+	first := rs.startRequests([]peer.ID{"a", "b", "c", "d"}, "d")
+	tick := rs.tick()
+	for range 5 {
+		rs.postpone(tick)
+	}
+	require.Equal(t, len(first), rs.asked, "a pause is not a request")
+	require.Equal(t, tick, rs.tick())
+	rs.Clear()
+	rs.postpone(tick)
+	require.Nil(t, rs.tick())
+}

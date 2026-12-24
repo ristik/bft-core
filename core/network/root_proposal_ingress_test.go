@@ -31,6 +31,8 @@ func (g *testGate) KnownRoot(id peer.ID) bool {
 	return g.known[id]
 }
 
+func (g *testGate) AwaitsState(id peer.ID) bool { return g.KnownRoot(id) }
+
 func (g *testGate) EligibleProposer(id peer.ID) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
