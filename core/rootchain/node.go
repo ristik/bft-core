@@ -244,6 +244,13 @@ func (v *Node) handlePartitionMsg(ctx context.Context, msg any) (rErr error) {
 	}
 }
 
+// lateCertificates is the consensus manager's say on whether a shard certificate may leave the root.
+type lateCertificates interface {
+	WithholdLateCertificate(context.Context, *certification.CertificationResponse) bool
+}
+
+var _ lateCertificates = (*consensus.ConsensusManager)(nil)
+
 func (v *Node) sendResponse(ctx context.Context, nodeID string, cr *certification.CertificationResponse) error {
 	ctx, span := v.tracer.Start(ctx, "node.sendResponse")
 	defer span.End()
@@ -255,6 +262,11 @@ func (v *Node) sendResponse(ctx context.Context, nodeID string, cr *certificatio
 
 	if err := cr.IsValid(); err != nil {
 		return fmt.Errorf("invalid certification response: %w", err)
+	}
+	// every answer to a shard carries the last certificate; one from past the end of its root epoch stays here, and the shard, subscribed by
+	// its handshake or request, gets the next one with the commit that makes it
+	if late, ok := v.consensusManager.(lateCertificates); ok && late.WithholdLateCertificate(ctx, cr) {
+		return nil
 	}
 	governed := v.qualityScope != nil && v.qualityScope(cr.Partition, cr.Shard)
 	cr, err = prepareResponseQuality(cr, governed, v.qualityLookup)

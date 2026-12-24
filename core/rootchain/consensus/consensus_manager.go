@@ -271,15 +271,16 @@ type (
 		log    *slog.Logger
 		tracer trace.Tracer
 
-		leaderCnt   metric.Int64Counter
-		execMsgCnt  metric.Int64Counter
-		execMsgDur  metric.Float64Histogram
-		voteCnt     metric.Int64Counter
-		proposedCR  metric.Int64Counter
-		qcSize      metric.Int64Counter
-		qcVoters    metric.Int64Counter
-		susVotes    metric.Int64Counter
-		recoveryReq metric.Int64Counter
+		leaderCnt     metric.Int64Counter
+		execMsgCnt    metric.Int64Counter
+		execMsgDur    metric.Float64Histogram
+		voteCnt       metric.Int64Counter
+		withheldCerts metric.Int64Counter // shard certificates held back, see late_certificates.go
+		proposedCR    metric.Int64Counter
+		qcSize        metric.Int64Counter
+		qcVoters      metric.Int64Counter
+		susVotes      metric.Int64Counter
+		recoveryReq   metric.Int64Counter
 		// frontierFault counts the latch of the frontier fault (once per process)
 		frontierFault metric.Int64Counter
 		addBlockDur   metric.Float64Histogram
@@ -755,6 +756,11 @@ func (x *ConsensusManager) initMetrics(observe Observability) (err error) {
 	x.frontierFault, err = m.Int64Counter("frontier.fault", metric.WithDescription("Latched frontier faults: 1 once the root refuses frontier replies until it restarts"))
 	if err != nil {
 		return fmt.Errorf("creating counter for frontier faults: %w", err)
+	}
+
+	x.withheldCerts, err = m.Int64Counter("shard.certificate.withheld", metric.WithDescription("Shard certificates not sent because their seal is at or after the start of the next root epoch"))
+	if err != nil {
+		return fmt.Errorf("creating counter for withheld shard certificates: %w", err)
 	}
 
 	x.initUnicityMetrics()
@@ -1998,6 +2004,7 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	x.observeVR() // the residence rule's clock starts when this root first holds a committed opening
 	// a checkpoint-started root that follows consensus names the rounds it owes from its own commits, not only from installs
 	x.continueBackfill(ctx)
+	certs = x.sendableCertificates(ctx, certs)
 	if shouldSendCertificateBatch(x.params.NetworkProfileVersion, certs) {
 		select {
 		case <-ctx.Done():
