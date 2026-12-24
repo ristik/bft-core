@@ -5,6 +5,7 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
@@ -110,6 +111,10 @@ func (s *validatorStake) reason(q *vrclient.QualityOverview, pending bool) strin
 		if units.Cmp(raw) == 0 && !open && seat.Principal == s.Live {
 			return "live stake installed"
 		}
+		if !open && units.Cmp(raw) > 0 && atQuarterLimit(q, seat, live, unit, ceiling) {
+			return "quarter limit reached at the stakes now installed (no validator holds more than a quarter of the voting weight): " +
+				"the raise counts once other validators raise their stake or one joins"
+		}
 		if open && units.Cmp(raw) > 0 {
 			if a := q.LastAssessment; a != nil && !a.Historical && a.ResultID == *s.ResultID && a.Mode == "EmergencyRepair" {
 				return "emergency repair retains the prior weight"
@@ -134,4 +139,31 @@ func (s *validatorStake) reason(q *vrclient.QualityOverview, pending bool) strin
 		return fmt.Sprintf("next regular assessment due at progress %s and UC time %s", q.DueProgress, q.DueTime)
 	}
 	return "unknown"
+}
+
+// atQuarterLimit reports whether the seat could not gain weight from its live
+// stake while every other seat keeps its installed stake: the quarter limit alone
+// holds it. The election starts from each seat's full stake up to the voting
+// ceiling, not from the weight already cut to the limit.
+func atQuarterLimit(q *vrclient.QualityOverview, seat *vrclient.QualityStatusSeat, live, unit, ceiling *big.Int) bool {
+	units := func(stake *big.Int) *big.Int {
+		if stake.Cmp(ceiling) > 0 {
+			stake = ceiling
+		}
+		return new(big.Int).Div(stake, unit)
+	}
+	at := -1
+	all := make([]uint64, len(q.Seats))
+	for i, other := range q.Seats {
+		stake, ok := new(big.Int).SetString(other.Principal, 10)
+		if other.ID == seat.ID {
+			at, stake, ok = i, live, true
+		}
+		if !ok || !units(stake).IsUint64() {
+			return false
+		}
+		all[i] = units(stake).Uint64()
+	}
+	capped, _, err := continuity.CappedVotes(all)
+	return err == nil && at >= 0 && capped[at] <= seat.RawWeight
 }

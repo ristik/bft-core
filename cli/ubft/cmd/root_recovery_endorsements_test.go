@@ -238,7 +238,7 @@ func TestVRRecoverySlowIntentsCannotDelayAvailableQuorum(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	accepted, err := proposeOnce(ctx, &http.Client{Timeout: requestTimeout}, endpoints, []byte(`{"vrRecovery":true}`), 5*time.Second, false, true)
+	accepted, err := proposeOnce(ctx, &http.Client{Timeout: requestTimeout}, endpoints, []byte(`{"vrRecovery":true}`), nil, 5*time.Second, false, true)
 	require.NoError(t, err)
 	require.Equal(t, 4, accepted)
 	require.EqualValues(t, 3, slowIntents.Load())
