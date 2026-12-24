@@ -11,9 +11,6 @@ other generation. The duties prerequisite is the root's own duty reconstruction 
                 `signer-custody import-prepare` there, the old root stopped, `signer-custody export` from its ordinary home, `import`, the gate
                 turned on, the new home started with --signer-custody. Passes when the incumbents' committed certificates carry the returning
                 signer's signature, in its epoch and after the next epoch change.
-  cp-returning-retry  cp-returning with the suffix sources unreachable at the replacement's first QC jump, then served: the vr duty has to
-                reconstruct the range the failed attempt owed. Instead of cp-returning, not with it. Expected to fail until #1591 retries a failed
-                first attempt (its suffixOwed fix).
   cp-twin       a whole-home copy of the running replacement started beside it with both gates on, after the original went on signing: records
                 the time to the copy's fault, the conflicting slots of the two journals, the leaders' "equivocating vote" lines and whether the
                 original faulted (a conflicting statement of the copy in a certificate the original verified). Passes when the copy faults or
@@ -46,36 +43,6 @@ from vr_recover import Recovery, utc
 
 STOP_SECONDS = 30
 FAULT_LINE = 'signer custody faulted'
-SUFFIX_PORT = 18002
-# The suffix source a checkpoint-started root reconstructs a QC jump's rounds from (--checkpoint-suffix-source): an incumbent's operator RPC
-# listens on its pod's loopback only, so a relay in that pod serves exactly one route of it, POST /api/v1/checkpoint/observations, on the
-# generation's internal network. Standard library only (the package's rpc image).
-SUFFIX_RELAY = r"""
-import http.server, sys, urllib.error, urllib.request
-ROUTE = '/api/v1/checkpoint/observations'
-class Relay(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        n = int(self.headers.get('Content-Length') or 0)
-        if self.path != ROUTE or n > 65536:
-            self.send_error(404 if self.path != ROUTE else 413)
-            return
-        request = urllib.request.Request('http://127.0.0.1:8002' + ROUTE, self.rfile.read(n), {'Content-Type': 'application/json'})
-        try:
-            with urllib.request.urlopen(request, timeout=120) as r:
-                code, data, kind = r.status, r.read(), r.headers.get('Content-Type', 'application/json')
-        except urllib.error.HTTPError as e:
-            code, data, kind = e.code, e.read(), e.headers.get('Content-Type', 'text/plain')
-        except OSError as e:
-            code, data, kind = 502, str(e).encode(), 'text/plain'
-        self.send_response(code)
-        self.send_header('Content-Type', kind)
-        self.send_header('Content-Length', str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-    def log_message(self, *a):
-        pass
-http.server.ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), Relay).serve_forever()
-"""
 # "equivocating vote" is logged at WARN with the error text only: `vote_register.go` renders it as `equivocating vote, previous %X, new %X`,
 # and its wrappers (`pacemaker.go: RegisterVote`, `consensus_manager.go: processing *abdrc.VoteMsg`) log it as the VoteMsg error without the
 # voter, so a line carries the two hashes and the *logging* root's own node id (`service.node.name`), never the equivocator's. Matching "the
@@ -255,24 +222,6 @@ TIMING_RATIO = 1.5                 # ... and the real test: against the incumben
 TIMING_MIN_SAMPLES = 6             # each sample is four container reads (~25 s), so a 300 s window holds about eleven
 TIMING_MIN_WINDOW = 120.0          # ... and the samples must cover the measured window, not be split across epochs (two runs of three are not a
 #                                    window: the rates come from the longest single-epoch run, and three samples 20 s apart qualify nothing)
-# the build under test is expected to lack --checkpoint-suffix-source (integration before the suffix-backfill work): the returning stage then
-# fails on the missing reconstruction, as the product gap, and a build that does have the flag fails the run as mislabelled.
-PRE_BACKFILL = os.environ.get('CHECKPOINT_LIVE_PRE_BACKFILL') == '1'
-
-
-def suffix_expectation(flag, pre_backfill=PRE_BACKFILL):
-    """(passes, detail) of the returning stage's check on the build's --checkpoint-suffix-source. It fails closed both ways: a run that is not
-    marked PRE_BACKFILL needs the flag (the reconstruction is the property under test), and a run that is marked must not have it (otherwise
-    the marker would excuse a stage that never exercised the flag)."""
-    if flag and not pre_backfill:
-        return True, "the shipped ubft's root-node run --help names it"
-    if pre_backfill and not flag:
-        return True, 'the build has no such flag (PRE_BACKFILL=1: the expected product gap)'
-    if flag:
-        return False, 'PRE_BACKFILL=1 but the build has the flag: this run is mislabelled'
-    return False, "the shipped ubft's root-node run --help names no --checkpoint-suffix-source"
-
-
 def reference_lag(sample):
     """(behind, ahead) of one cp-reference sample: rounds the replacement is behind the incumbents' position read before its own status, and
     ahead of the position read after it. None when a read failed or the epochs differ (the chain rotated between two reads)."""
@@ -749,52 +698,16 @@ class LiveGate:
                 skip = 1
         return out + ['--signer-custody']
 
-    def suffix_sources(self, start=True):
-        """The --checkpoint-suffix-source URLs: a relay of the observations route in each genesis entity's pod that this gate never replaces.
-        With start=False the URLs are named and nothing serves them yet (cp-returning-retry)."""
-        image = self.compose['services']['rpc']['image']
-        urls = []
-        for j in range(1, self.r.n):
-            if j == self.i:
-                continue
-            name = f'{self.project}-suffix-source{j}'
-            if start and subprocess.run(['docker', 'inspect', name], capture_output=True, timeout=60).returncode != 0:
-                subprocess.run(['docker', 'run', '-d', '--name', name, *docker_guard.label_args(self.project),
-                                '--network', f'container:{self.transport.holder(j)}', '--restart', 'no',
-                                '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-                                '--memory', '64m', '--entrypoint', 'python3', image, '-c', SUFFIX_RELAY, str(SUFFIX_PORT)],
-                               check=True, capture_output=True, timeout=120)
-            urls.append(f'http://root{j}:{SUFFIX_PORT}')
-        return urls
-
-    def suffix_flag(self):
-        """Whether the shipped ubft's `root-node run` takes --checkpoint-suffix-source (it arrives with the suffix-backfill work). The probe
-        fails closed: a help page that cannot be read, or exits non-zero, is not "no flag", and the decision is an expectation of the returning
-        stage (PRE_BACKFILL names a run that is *expected* to lack it), so a stage cannot pass without exercising the reconstruction."""
-        if getattr(self, '_suffix_flag', None) is None:
-            done = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'ubft', self.image, 'root-node', 'run', '--help'],
-                                  text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
-            if done.returncode:
-                raise RuntimeError(f'the shipped ubft\'s root-node run --help: exit {done.returncode}: '
-                                   f'{self.r.scrub((done.stdout + done.stderr).strip()[-400:])}')
-            self._suffix_flag = '--checkpoint-suffix-source' in (done.stdout + done.stderr)
-        return self._suffix_flag
-
-    def launch(self, role, home, sources=True, **kw):
+    def launch(self, role, home, **kw):
         member = kw.get('member', True)
         mounts = ['-v', f'{self.work}:/w', '-v', f'{self.gen / "network"}:/network:ro', '-v', f'{self.gen / f"validator{self.i}/jwt"}:/jwt:ro']
         if member:
             mounts += ['-v', f'{self.gen / f"validator{self.i}/auth/pop"}:/pop:ro']
-        suffix = []
-        if self.suffix_flag():
-            suffix = [a for url in self.suffix_sources(sources) for a in ('--checkpoint-suffix-source', url)]
-        else:
-            self.r.say('  this build takes no --checkpoint-suffix-source: a QC jump cannot be reconstructed from the incumbents (the backfill work)')
         command = ['docker', 'run', '-d', '--name', self.container(role), *docker_guard.label_args(self.project),
                    '--network', f'container:{self.transport.holder(self.i)}',
                    '--restart', 'no', '--user', '10001:10001', '--read-only', '--tmpfs', '/tmp:size=64m,mode=1777', '--cap-drop', 'ALL',
                    '--security-opt', 'no-new-privileges:true', '--memory', '2g', '--pids-limit', '128', *mounts,
-                   self.image, 'root-node', 'run', *self.run_args(home, **kw), *suffix]
+                   self.image, 'root-node', 'run', *self.run_args(home, **kw)]
         subprocess.run(command, check=True, capture_output=True, timeout=120)
         self.mark(f'{role}-started')
 
@@ -816,7 +729,7 @@ class LiveGate:
         self.mark('checkpoint-imported')
 
     # --- stages ---------------------------------------------------------------------------------------------------------------------------
-    def returning(self, hold_sources=False, boundary='fresh'):
+    def returning(self, boundary='fresh'):
         """`boundary` (BOUNDARY_MODES) is where the archive's boundary falls relative to the chain: `fresh` (the default) makes the first jump
         normally a few dozen rounds inside one epoch, `previous` crosses an epoch boundary on purpose (cp-returning-crossing)."""
         r = self.r
@@ -852,7 +765,7 @@ class LiveGate:
         r.expect(start is not None, 'an incumbent serves its committed certificate before the replacement starts')
         if start is None:   # the expectation fails the stage; the jump's shape cannot be stated against no head
             raise RuntimeError('no committed position to measure the first jump against')
-        self.launch('replacement', '/w/home', sources=not hold_sources)
+        self.launch('replacement', '/w/home')
 
         def caught_up():
             before, _ = self.chain_position()
@@ -885,29 +798,16 @@ class LiveGate:
         if boundary == 'previous':
             r.expect(crossed, 'a verified recovery jump crosses the archive boundary',
                      f'from epoch {self.boundary_epoch} into epoch {self.boundary_epoch + 1}')
-        if hold_sources:
-            # cp-returning-retry: the sources are named but unreachable at the first jump, then served. The duty must reconstruct the
-            # range that attempt owed (EXPECTED TO FAIL before #1591's fix of the retry of a failed first attempt).
-            r.expect(self.suffix_flag(), 'the build takes --checkpoint-suffix-source: this stage needs it to fail one attempt on purpose')
-            failed = r.wait('the first backfill attempt fails with no source reachable',
-                            lambda: (self.checkpoint_status(8002) or {}).get('backfillAttempt'), 900, every=3)
-            (self.ev / 'retry-first-attempt.json').write_text(json.dumps({'backfillAttempt': failed}, indent=1) + '\n')
-            self.mark('first-attempt-failed')
-            self.suffix_sources()
-            self.mark('sources-served')
-            r.say(f'  the first attempt failed ({r.scrub(str(failed))[-200:]}); the sources are served from now on')
-        else:
-            ok, detail = suffix_expectation(self.suffix_flag())
-            r.expect(ok, 'the build takes --checkpoint-suffix-source: a QC jump cannot be reconstructed without it', detail)
-        at = self.wait_signed('a committed certificate carries the returning signer\'s signature' +
-                              (' after a failed first backfill attempt (expected to fail before the #1591 retry fix)' if hold_sources else ''),
-                              900, after=start)
+        at = self.wait_signed('a committed certificate carries the returning signer\'s signature', 900, after=start)
         self.mark('first-signed-certificate')
         r.expect(True, 'the returning signer votes from the checkpoint-started home',
                  f'epoch {at[0]} round {at[1]}, {self.times["first-signed-certificate"] - self.times["replacement-started"]:.1f} s after start')
         status = self.wait_voting(VOTE_READY_SECONDS)
         (self.ev / 'replacement-status.json').write_text(json.dumps(status, indent=1) + '\n')
         r.expect(True, 'the replacement reports itself voting at the head', json.dumps(status['voting']))
+        sources = status.get('backfillSources') or {}
+        r.expect(sources.get('configured') == 0 and sources.get('connected', 0) > 0,
+                 'the replacement gets the rounds it missed from the other roots, without a list of addresses', json.dumps(sources))
         after = self.wait_epoch_after(at[0], 1500)
         self.mark('epoch-changed')
         signed = self.wait_signed(f'the returning signer signs in epoch {after[0]}', 600, after=(after[0], 0))
@@ -1468,10 +1368,6 @@ def cp_returning_crossing(r):
     """cp-returning with the archive's boundary one epoch back: the replacement's first jump crosses an epoch boundary on purpose, so the
     suffix backfill has to reconstruct a run that enters a new epoch (the product gap run 5 found; expected to fail until it is fixed)."""
     LiveGate(r).returning(boundary='previous')
-
-
-def cp_returning_retry(r):
-    LiveGate(r).returning(hold_sources=True)
 
 
 def cp_twin(r):

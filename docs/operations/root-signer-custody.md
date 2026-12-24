@@ -69,10 +69,11 @@ All commands take `--home`; run them while the root is stopped. A root started w
 | `root-node signer-custody gate --enable \| --disable --utb-genesis-id <id>` | Turn the generation's voting gate on or off. |
 | `root-node signer-custody status [--decisions]` | Print the fence and journal; `--decisions` lists every recorded decision with the SHA-256 of its statement. |
 
-Run the root with `root-node run --signer-custody --checkpoint-suffix-source <url>`. Both flags are required. The URL is the operator RPC of
-another root of the same chain; repeat the flag for more than one, so that voting does not depend on a single root. When the root falls behind
-and jumps to a newer block, it fetches the rounds it skipped from these roots and votes again only after it has verified them. Without a source
-it would stop voting at its first jump, so the start is refused.
+Run the root with `root-node run --signer-custody`. When the root falls behind and jumps to a newer block, it fetches the rounds it skipped
+from the other roots and votes again only after it has verified them. It asks the members of the committee it knows at that moment over their
+peer connections, so there is no list to keep up to date. `--checkpoint-suffix-source <url>` adds the operator RPC address of a root that is
+asked only when none of them can prove the rounds. `backfillSources` in the checkpoint status says how many roots there are to ask, how many
+are connected, and what is wrong when there is none.
 
 ### Enrolling a first-use key
 
@@ -162,7 +163,6 @@ The stages of `deploy/testnet/checkpoint_live_gate.py`, in the order the driver 
   `(epoch, round)` and verifies the replacement reaches the incumbents' epoch. The chain can change epochs again during recovery.
   - `cp-returning-crossing`: the same with the boundary one epoch back. The verified recovery has to cross an epoch boundary and the suffix
     backfill has to reconstruct the missing history across it.
-  - `cp-returning-retry`: the same with the suffix sources unreachable at the first QC jump and served after it.
 - `cp-reference`: the checkpoint-started replacement against the full-replay incumbents: the same committed position, every duty reconstructed
   there, and how it reached it (contiguous history or recovery jumps).
 - `cp-late-seat`: one seat late across two epoch changes, restarted from its own store with no newer archive.

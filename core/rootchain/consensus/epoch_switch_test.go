@@ -769,7 +769,7 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// keeps all of them. The worker runs under Run's context (backfillCtx), so it dies with the process, not with the epoch: a
 		// reconstruction in flight at a switch goes on (TestCheckpointFollowerBackfillInFlightSurvivesAnInProcessSwitch), and its item, gap
 		// and anchor are durable or fixed when named. backfillActivation is a test seam, nil in production.
-		"backfillMu", "backfillSources", "backfillErr", "backfillTries", "backfillNext", "backfillWork", "backfillCtx", "backfillRunning",
+		"backfillMu", "backfillSources", "backfillPeers", "backfillErr", "backfillTries", "backfillNext", "backfillWork", "backfillCtx", "backfillRunning",
 		"backfillActivation",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
 		// the durable signing-conflict fence (#1611) reads the operator's append-only record and nothing about the epoch: it is a binding of the

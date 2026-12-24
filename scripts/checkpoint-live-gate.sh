@@ -9,8 +9,6 @@
 #   EVIDENCE=<dir>  OWNER=<lock owner>  [SLOT=3] [NAME=tn-cp-live-<time>-<slot><pid>] [STAGES=up,...,cp-gate-off] [BUILDER=tn1-builder:bookworm]
 #   [RUN_SECONDS=14400: the stages' bound] [BUILD_SECONDS=7200: the package build's bound] [GENERATE_SECONDS=3600: the generation's]
 #   [KEEP=1: leave the generation up; the slot then stays claimed and the script prints the release command]
-#   [PRE_BACKFILL=1: the build is expected to lack --checkpoint-suffix-source (integration before the suffix-backfill work); a stage that needs
-#    it then fails as the product gap, and a build that has it fails as a mislabelled run]
 #   [GO_MOD=$HOME/go/pkg/mod: the module cache the builder container reuses (GOPROXY=off)]
 #   [CARGO_TARGET_DIR=<dir>: a cargo target directory to reuse for the reth build (warm across runs; mounted into the builder container)]
 #   scripts/checkpoint-live-gate.sh
@@ -44,8 +42,8 @@ for v in COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES CO
   fi
 done
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
-# run 5's order: the replacement first (every later stage runs on the root it leaves), the gate off last. cp-returning-retry replaces cp-returning
-# when the backfill retry is under test, cp-returning-crossing runs instead of it when the epoch-crossing backfill is (its first jump crosses a
+# run 5's order: the replacement first (every later stage runs on the root it leaves), the gate off last. cp-returning-crossing runs
+# instead of cp-returning when the epoch-crossing backfill is (its first jump crosses a
 # boundary on purpose), and cp-fresh-identity (a fifth entity through a real election) is opt-in on its own run.
 STAGES=${STAGES:-up,cp-returning,cp-reference,cp-late-seat,cp-activation-crash,cp-twin,cp-timing,cp-gate-off}
 BUILDER=${BUILDER:-tn1-builder:bookworm}; GO_MOD=${GO_MOD:-$HOME/go/pkg/mod}
@@ -158,7 +156,7 @@ cleanup() {
     # the generation stays up on the slot's ports, so the slot stays claimed: the next claimant would collide with it. Keep the hold
     # session named in the lock alive until this is torn down.
     echo "KEEP: generation $NAME is up and slot ${slot:-?} stays claimed by $OWNER (hold session $hold). Tear down and release with:"
-    echo "  python3 $TN/docker_guard.py --owner $NAME rm container $NAME-root4-replacement $NAME-root4-twin $NAME-root5-fresh $NAME-suffix-source{1,2,3}"
+    echo "  python3 $TN/docker_guard.py --owner $NAME rm container $NAME-root4-replacement $NAME-root4-twin $NAME-root5-fresh"
     echo "  python3 $TN/compose_guard.py --require-root $GEN -- down -v --remove-orphans; rm -rf $KEYS $PINOUT"
     echo "  sudo env HOME=$HOME $here/lane-slot.sh release ${slot:-?} --owner $OWNER --token ${token:-?}; tmux kill-session -t =$hold"
     echo "  (then: rm -rf $(printf '%s ' "${claimed[@]}"))"
@@ -178,7 +176,7 @@ cleanup() {
       if [ -n "$foreign" ]; then
         echo "WARNING: project $proj holds containers of another name ($foreign): leaving $GEN up" >&2; teardown_ok=0
       elif [ "$teardown_ok" = 1 ]; then
-        for c in "$NAME-root4-replacement" "$NAME-root4-twin" "$NAME-root5-fresh" "$NAME-suffix-source"{1,2,3}; do
+        for c in "$NAME-root4-replacement" "$NAME-root4-twin" "$NAME-root5-fresh"; do
           remove_standalone "$c" || teardown_ok=0
         done
         # the teardown is the same helper: the verified project, and nothing this run does not own
@@ -354,7 +352,7 @@ echo "compose project $proj verified (effective $effective), $(printf '%s\n' "$c
 # 4. the stages
 public=127.0.0.1:$((8545 + OFF))
 rc=0
-TN_PUBLIC_RPC=$public CHECKPOINT_LIVE_PRE_BACKFILL=${PRE_BACKFILL:-0} PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 timeout "${RUN_SECONDS:-14400}" python3 -B "$TN/rehearse.py" --generation "$GEN" \
+TN_PUBLIC_RPC=$public PYTHONPATH=$TN PYTHONDONTWRITEBYTECODE=1 timeout "${RUN_SECONDS:-14400}" python3 -B "$TN/rehearse.py" --generation "$GEN" \
   --evidence "$E/rehearsal" --ubft "$A/ubft" --checkpoint-evidence "$bin/checkpoint-evidence" \
   --checkpoint-archive "$bin/checkpoint-archive" --stages "$STAGES" || rc=$?
 date -u

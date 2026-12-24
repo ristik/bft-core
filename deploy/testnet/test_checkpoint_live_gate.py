@@ -85,70 +85,6 @@ class ReplacementCommand(unittest.TestCase):
         self.assertEqual(args[args.index('--address') + 1], '/ip4/0.0.0.0/tcp/8020')
         self.assertEqual(args[args.index('--rpc-server-address') + 1], '127.0.0.1:8022')
 
-    def test_the_suffix_sources_name_the_entities_this_gate_never_replaces(self):
-        import tempfile
-        g = gate(tempfile.mkdtemp())
-        g.r.n = 4
-        self.assertEqual(g.suffix_sources(start=False), [f'http://root{j}:{checkpoint_live_gate.SUFFIX_PORT}' for j in (1, 2, 3)])
-
-
-class SuffixSource(unittest.TestCase):
-    """--checkpoint-suffix-source arrives with the backfill work: a build without it must fail on the reconstruction, not on an unknown flag."""
-
-    def help_text(self, takes_flag):
-        text = 'Usage:\n  ubft root-node run [flags]\n\nFlags:\n      --home string\n'
-        return text + ('      --checkpoint-suffix-source strings\n' if takes_flag else '')
-
-    def launch_command(self, takes_flag):
-        import tempfile
-        g = gate(tempfile.mkdtemp())
-        done = mock.Mock(returncode=0, stdout=self.help_text(takes_flag), stderr='')
-        with mock.patch('subprocess.run', return_value=done) as run:
-            g.run_args = lambda home, **kw: []
-            g.launch('replacement', '/w/home')
-        return run.call_args.args[0]
-
-    def test_a_build_with_the_flag_gets_the_relay_urls(self):
-        command = self.launch_command(True)
-        self.assertIn('--checkpoint-suffix-source', command)
-        self.assertIn(f'http://root{1}:{checkpoint_live_gate.SUFFIX_PORT}', command)
-
-    def test_a_build_without_the_flag_is_not_given_it(self):
-        command = self.launch_command(False)
-        self.assertNotIn('--checkpoint-suffix-source', command)
-
-    def test_the_probe_asks_the_image_it_runs(self):
-        import tempfile
-        g = gate(tempfile.mkdtemp())
-        done = mock.Mock(returncode=0, stdout=self.help_text(True), stderr='')
-        with mock.patch('subprocess.run', return_value=done) as run:
-            self.assertTrue(g.suffix_flag())
-            self.assertTrue(g.suffix_flag())   # cached: one probe per stage, not one per launch
-        self.assertEqual(run.call_count, 1)
-        self.assertIn(g.image, run.call_args.args[0])
-
-    def test_a_flag_printed_on_stderr_is_still_found_and_a_failed_probe_fails_the_stage(self):
-        import tempfile
-        g = gate(tempfile.mkdtemp())
-        done = mock.Mock(returncode=0, stdout='', stderr=self.help_text(True))
-        with mock.patch('subprocess.run', return_value=done):
-            self.assertTrue(g.suffix_flag())
-        g = gate(tempfile.mkdtemp())
-        done = mock.Mock(returncode=1, stdout='', stderr='no such image')
-        with mock.patch('subprocess.run', return_value=done):
-            with self.assertRaisesRegex(RuntimeError, 'no such image'):
-                g.suffix_flag()
-
-    def test_the_marker_and_the_build_must_agree(self):
-        # fail closed both ways: an unmarked run needs the flag, and a marked run must not have it
-        cases = {(True, False): True, (False, True): True, (False, False): False, (True, True): False}
-        for (flag, marked), passes in cases.items():
-            with self.subTest(flag=flag, marked=marked):
-                ok, detail = checkpoint_live_gate.suffix_expectation(flag, marked)
-                self.assertEqual(ok, passes, detail)
-                self.assertTrue(detail)
-
-
 class ReferenceBracket(unittest.TestCase):
     """cp-reference brackets the status read between two incumbent reads: the chain commits a round a second and each read is a container run."""
 
@@ -418,11 +354,11 @@ class ReturningVotes(unittest.TestCase):
             g.chown = mock.Mock()
             g.chain_position = mock.Mock(return_value=((2, 480), False))
             g.launch = mock.Mock(side_effect=lambda *args, **kwargs: g.mark('replacement-started'))
-            g.suffix_flag = mock.Mock(return_value=True)
             g.wait_signed = mock.Mock(side_effect=[(2, 495), (3, 560)])
             g.wait_epoch_after = mock.Mock(return_value=(3, 550))
             replaying = {'epoch': 2, 'round': 496, 'voting': {'gate': True, 'voting': False, 'missing': 'duties'}}
-            ready = {'epoch': 2, 'round': 500, 'voting': {'gate': True, 'voting': True}}
+            ready = {'epoch': 2, 'round': 500, 'voting': {'gate': True, 'voting': True},
+                     'backfillSources': {'roots': 3, 'connected': 3, 'configured': 0}}
             g.checkpoint_status = mock.Mock(side_effect=[replaying, ready])
 
             with mock.patch.object(checkpoint_live_gate.shutil, 'copyfile'), \
@@ -563,8 +499,7 @@ class Boundary(unittest.TestCase):
                 calls.append(kw)
 
         for stage, expected in ((checkpoint_live_gate.cp_returning, {'boundary': checkpoint_live_gate.BOUNDARY}),
-                                (checkpoint_live_gate.cp_returning_crossing, {'boundary': 'previous'}),
-                                (checkpoint_live_gate.cp_returning_retry, {'hold_sources': True})):
+                                (checkpoint_live_gate.cp_returning_crossing, {'boundary': 'previous'})):
             calls.clear()
             with mock.patch.object(checkpoint_live_gate, 'LiveGate', lambda r: Recorder()):
                 stage(object())
@@ -714,7 +649,7 @@ class TheDispatchPreflight(unittest.TestCase):
 
     def test_rehearse_refuses_before_the_first_stage_runs(self):
         source = (HERE / 'rehearse.py').read_text()
-        body = source[source.index('checkpoint_stages = '):source.index("for instead in ('cp-returning-retry'")]
+        body = source[source.index('checkpoint_stages = '):source.index("if {'cp-returning', 'cp-returning-crossing'}")]
         self.assertIn('refuse_unless_private(r)', body)          # the whole guard, not just its reason
         self.assertNotIn('private_run_reason(r)', body)
         self.assertIn("p.error(", body)                          # and the refusal stops the run
