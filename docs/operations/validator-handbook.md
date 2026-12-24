@@ -254,7 +254,7 @@ recovery phase.
 
 ## Direct connections between validators
 
-Votes and proposals go directly from one committee member to another. If two members cannot connect, the whole network slows down, although both look healthy to everybody else. `validator status` and `validator doctor` name the members this host cannot reach and since when, and `validator apply` (run by `join`) tests them before anything is bonded and warns. A member missing for less than a minute is only listed, as a restart takes that long. So is a member that signs no recent certificate: it is likely down for everybody. Neither is a warning, and a warning does not stop the command.
+Votes and proposals go directly from one committee member to another. If two members cannot connect, the whole network slows down, although both look healthy to everybody else. `validator status` and `validator doctor` name the members this host cannot reach and since when, and `validator apply` (run by `join`) tests them before anything is bonded and warns. A member missing for less than a minute is only listed, as a restart takes that long; after that it is a warning. A member whose signature is on no recent certificate may be down for everybody (this is not proof, since a certificate holds only a quorum of signatures), so it is warned about only after ten minutes. A warning does not stop the command.
 
 With the container, `status` needs no extra flags; for `doctor` name the local root:
 
@@ -265,7 +265,7 @@ docker exec unicity-node handoff-ubft validator doctor --root-rpc http://127.0.0
 
 On a host installation give `--root-rpc` (or set `rootRpc` in `validator.json`) and `shardRpc`.
 
-A member that is down is unreachable from everywhere, and nothing is wrong on your side. The report says whether a recent certificate carries the member's root signature. If it does, the member is running and the path between your two hosts is broken. If it does not, it may be down (a certificate holds only a quorum of signatures, so this is not proof): ask its operator before changing anything.
+A member that is down is unreachable from everywhere, and nothing is wrong on your side. The report says whether a recent certificate carries the member's root signature. If it does, the member is running and the path between your two hosts is broken. If it does not, the member may be down for everybody (this is not proof, since a certificate holds only a quorum of signatures): ask its operator before changing anything. A root signature says nothing about the shard node: if only the shard connection is missing, the member's shard node may be down, or the path to its shard port blocked.
 
 ### Hosts in one provider subnet
 

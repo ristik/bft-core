@@ -21,8 +21,15 @@ import (
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
-// linkGrace is how long a member must have been missing before it is a warning: a restart, its own or this validator's, is not one.
-const linkGrace = time.Minute
+// linkGrace is how long a member must have been missing before it is a warning: a restart, its own or this validator's, is not one. A member
+// without a recent root signature may be down for everybody and gets longer; it is still warned about, since a certificate holds only a
+// quorum of signatures and a distant member can be left out of many in a row.
+const (
+	linkGrace         = time.Minute
+	linkGraceUnsigned = 10 * time.Minute
+	// linkSignatureBlocks is how many of the latest blocks are searched for a member's signature.
+	linkSignatureBlocks = 64
+)
 
 // linkTimeout bounds one node's answer: it dials the missing peers first (monitoring.Peers.Report).
 const linkTimeout = 8 * time.Second
@@ -182,14 +189,15 @@ func (r *linkReport) readSignatures(ctx context.Context, src linkSources) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second) // for all members together: status is polled
 	defer cancel()
 	find := func(signer string) (*signedUCView, error) {
-		return findLastSignedUC(ctx, ethExecution{url: src.Execution, client: &http.Client{Timeout: 3 * time.Second}}, src.Root, signer, 0, nil)
+		return findSignedUCWithin(ctx, ethExecution{url: src.Execution, client: &http.Client{Timeout: 3 * time.Second}}, src.Root, signer, 0, nil,
+			linkSignatureBlocks)
 	}
 	if uc, err := find(""); err != nil || uc == nil {
 		return
 	}
 	for i := range r.Missing {
 		l := &r.Missing[i]
-		if l.RootNodeID == "" {
+		if l.RootNodeID == "" || l.shardOnly() {
 			continue
 		}
 		if uc, err := find(l.RootNodeID); err == nil {
@@ -199,10 +207,17 @@ func (r *linkReport) readSignatures(ctx context.Context, src linkSources) {
 	}
 }
 
-// warns: the member has been missing longer than a restart takes, and nothing says that it is down for everybody. Otherwise it is
+// shardOnly: only the shard connection is missing, so a root signature says nothing about what cannot be reached.
+func (l missingLink) shardOnly() bool { return len(l.Networks) == 1 && l.Networks[0] == "shard" }
+
+// warns: the member has been missing longer than a restart takes, or, when it may be down for everybody, for ten minutes. Before that it is
 // information only.
 func (l missingLink) warns(now time.Time) bool {
-	return now.Sub(l.Since) >= linkGrace && (l.SignedRecently == nil || *l.SignedRecently)
+	grace := linkGrace
+	if !l.shardOnly() && l.SignedRecently != nil && !*l.SignedRecently {
+		grace = linkGraceUnsigned
+	}
+	return now.Sub(l.Since) >= grace
 }
 
 // message is one missing member, for an operator: what is known, and how to tell a member that is down from a broken path.
@@ -214,6 +229,9 @@ func (l missingLink) message(now time.Time) string {
 	msg := fmt.Sprintf("%s is not reachable from here on the %s network, for %s (since %s). ", who, strings.Join(l.Networks, " and "),
 		max(0, now.Sub(l.Since)).Round(time.Second), l.Since.UTC().Format(time.RFC3339))
 	switch {
+	case l.shardOnly():
+		return msg + "Only the shard connection is missing: its shard node may be down, or the path to its shard port blocked. Ask its operator " +
+			"whether the shard node runs, and test the port (validator handbook, \"Hosts in one provider subnet\")"
 	case l.SignedRecently != nil && *l.SignedRecently:
 		return msg + "A recent certificate carries its signature, so it is running: the direct path between your host and it is broken " +
 			"(validator handbook, \"Hosts in one provider subnet\")"

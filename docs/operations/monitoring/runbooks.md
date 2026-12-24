@@ -89,7 +89,7 @@ Severity: warning.
 
 **What it means.** The node reaches fewer peers than the committee (root) or the shard's validators (shard).
 
-**Confirm.** `unicity_peers_connected` against `unicity_peers_expected` per `network`; log `event=node.peers.low` names the counts. `ubft validator status` (finding `peer_unreachable`) and `ubft validator doctor` name the committee members and say since when (a warning after a minute, and not for a member that signs no recent certificate); give them `--root-rpc` to check the root as well. Check firewalls, the peers' own health, and DNS. Two hosts of one provider subnet: [validator handbook](../validator-handbook.md#hosts-in-one-provider-subnet).
+**Confirm.** `unicity_peers_connected` against `unicity_peers_expected` per `network`; log `event=node.peers.low` names the counts. `ubft validator status` (finding `peer_unreachable`) and `ubft validator doctor` name the committee members and say since when (a warning after a minute; after ten minutes for a member whose signature is on no recent certificate, which may be down for everybody); give them `--root-rpc` to check the root as well. Check firewalls, the peers' own health, and DNS. Two hosts of one provider subnet: [validator handbook](../validator-handbook.md#hosts-in-one-provider-subnet).
 
 **Fix.** Restore the connection to the missing peers (a restarted peer reconnects within a minute; a changed address needs the bootnode list updated). A committee change legitimately changes the expected count for a moment.
 

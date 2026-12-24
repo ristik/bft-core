@@ -116,14 +116,36 @@ func TestMissingLinkSaysWhetherTheMemberRuns(t *testing.T) {
 	}
 }
 
-// A member that signs no recent certificate is information for everybody, not every operator's warning.
+// A member that signs no recent certificate may be down for everybody, or only be left out of the quorum: it is warned about later.
 func TestMissingLinkWarns(t *testing.T) {
 	yes, no, now := true, false, time.Now()
-	old := now.Add(-linkGrace)
-	require.True(t, missingLink{Since: old, SignedRecently: &yes}.warns(now))
-	require.True(t, missingLink{Since: old}.warns(now))
-	require.False(t, missingLink{Since: old, SignedRecently: &no}.warns(now))
-	require.False(t, missingLink{Since: old.Add(time.Second), SignedRecently: &yes}.warns(now))
+	both := []string{"root", "shard"}
+	for _, tc := range []struct {
+		name     string
+		networks []string
+		signed   *bool
+		missing  time.Duration
+		warns    bool
+	}{
+		{"restart", both, &yes, linkGrace - time.Second, false},
+		{"running", both, &yes, linkGrace, true},
+		{"unknown", both, nil, linkGrace, true},
+		{"unsigned, shortly", both, &no, linkGraceUnsigned - time.Second, false},
+		{"unsigned, long", both, &no, linkGraceUnsigned, true},
+		{"shard only", []string{"shard"}, &no, linkGrace, true},
+	} {
+		l := missingLink{Networks: tc.networks, SignedRecently: tc.signed, Since: now.Add(-tc.missing)}
+		require.Equal(t, tc.warns, l.warns(now), tc.name)
+	}
+}
+
+// A root signature says nothing about a shard node.
+func TestMissingShardLinkDrawsNoConclusionFromTheRoot(t *testing.T) {
+	for _, signed := range []bool{true, false} {
+		msg := missingLink{Validator: 5, PeerIDs: []string{"p"}, Networks: []string{"shard"}, Since: time.Now(), SignedRecently: &signed}.message(time.Now())
+		require.Contains(t, msg, "shard node may be down, or the path to its shard port blocked")
+		require.NotContains(t, msg, "certificate")
+	}
 }
 
 func TestLinkVerdict(t *testing.T) {
