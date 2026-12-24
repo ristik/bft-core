@@ -286,6 +286,10 @@ type (
 	}
 )
 
+// ErrScheduledTrustBase refuses a root without the handoff profile that has the trust base of a later epoch: only a committed handoff changes
+// the root committee.
+var ErrScheduledTrustBase = errors.New("a root committee change needs the handoff profile")
+
 // NewConsensusManager creates new "Atomic Broadcast" protocol based distributed consensus manager
 func NewConsensusManager(
 	nodeID peer.ID,
@@ -448,6 +452,15 @@ func NewConsensusManager(
 	if err != nil {
 		return nil, err
 	}
+	if cParams.NetworkProfileVersion != storage.ProfileHandoff {
+		last, err := trustBaseStore.LoadLast()
+		if err != nil {
+			return nil, err
+		}
+		if last.Epoch != trustBase.Epoch {
+			return nil, fmt.Errorf("%w: trust bases of epochs %d to %d", ErrScheduledTrustBase, trustBase.Epoch, last.Epoch)
+		}
+	}
 	var installedAnchor *drctypes.EpochAnchor
 	if cParams.NetworkProfileVersion == storage.ProfileHandoff {
 		if durable, ok := store.(epochAnchorSafetyStore); ok {
@@ -479,21 +492,11 @@ func NewConsensusManager(
 		}
 	}
 	if _, err := store.ReadProposalRecord(); errors.Is(err, storage.ErrLegacyProposalStore) {
-		// Handoff roots sign only in the durably installed epoch. Roots
-		// driven by configured trust bases could have signed in any epoch
-		// in their local history, even if the recovered round is earlier.
-		legacyEpoch := trustBase.Epoch
-		if cParams.NetworkProfileVersion != storage.ProfileHandoff {
-			lastTrustBase, err := trustBaseStore.LoadLast()
-			if err != nil {
-				return nil, fmt.Errorf("finding last configured proposal epoch: %w", err)
-			}
-			legacyEpoch = lastTrustBase.Epoch
-		}
-		if err := store.FenceLegacyProposals(legacyEpoch); err != nil {
+		// A root signs only in its installed epoch.
+		if err := store.FenceLegacyProposals(trustBase.Epoch); err != nil {
 			return nil, fmt.Errorf("fencing legacy proposal slots: %w", err)
 		}
-		log.Warn("legacy proposal signing fenced until a successor epoch", "epoch", legacyEpoch)
+		log.Warn("legacy proposal signing fenced until a successor epoch", "epoch", trustBase.Epoch)
 	} else if err != nil {
 		return nil, fmt.Errorf("reading durable proposal record: %w", err)
 	}
@@ -932,9 +935,6 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 	logRecoveredVote(ctx, x.log, vote)
 	x.pacemaker.Reset(ctx, highRound, lastTC, vote)
 	x.resetLeaderActivity()
-
-	// Now that we have a better idea of current round, let's see if we need to update our trust base.
-	x.updateTrustBase()
 
 	err = x.leaderSelector.UpdateWithTrustBase(x.trustBase.Load(), x.pacemaker.GetCurrentRound())
 	if err != nil {
@@ -2010,9 +2010,6 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 		return nil
 	}
 
-	// Round was advanced, we could have a new trust base.
-	x.updateTrustBase()
-
 	// in the "DiemBFT v4" pseudocode the process_certificate_qc first calls
 	// leaderSelector.Update and after that pacemaker.AdvanceRound - we do it the
 	// other way around as otherwise current leader goes out of sync with peers...
@@ -2070,8 +2067,6 @@ func (x *ConsensusManager) processTC(ctx context.Context, tc *drctypes.TimeoutCe
 		x.log.WarnContext(ctx, "processing timeout certificate", logger.Error(err))
 	}
 	if x.pacemaker.AdvanceRoundTC(ctx, tc) {
-		// Round was advanced, we could have a new trust base.
-		x.updateTrustBase()
 		if !durable {
 			x.log.WarnContext(ctx, "not proposing on a round entered by a timeout certificate that was not stored", "round", x.pacemaker.GetCurrentRound())
 		}
@@ -2538,15 +2533,6 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	// the roots of the staged successor follow the committed chain from the intent's derivation on (a joiner derives the handoff intent from
 	// committed state itself, VT-09): they are sent the proposals too, and sign nothing
 	addAll(sendTo, x.stagedRootPeers())
-	if profile != storage.ProfileHandoff && round == x.trustBase.Load().EpochStart {
-		// New epoch was activated in this round. Also send the proposal to previous epoch
-		// validators so that they can generae UCs for the round they voted to commit.
-		prevTrustBase, err := x.trustBaseStore.GetByEpoch(x.trustBase.Load().Epoch - 1)
-		if err != nil {
-			x.log.WarnContext(ctx, "failed to get trust base for previous epoch", logger.Error(err))
-		}
-		addAll(sendTo, toIDSlice(prevTrustBase.RootNodes, x.log))
-	}
 	if err = x.net.Send(ctx, proposalMsg, slices.Collect(maps.Keys(sendTo))...); err != nil {
 		x.log.WarnContext(ctx, "error on broadcasting proposal message", logger.Error(err))
 	} else {
@@ -2792,7 +2778,6 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 				x.log.DebugContext(ctx, "processing QC from recovery block", logger.Error(err))
 			}
 			x.pacemaker.AdvanceRoundQC(ctx, block.Qc)
-			x.updateTrustBase()
 		}
 		if err = x.fetchWitnessesWithin(ctx, blockStore, block, outsideRoundFetchBudget); err != nil {
 			return fmt.Errorf("recovery block %d controls: %w", i, err)
@@ -2805,7 +2790,6 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 				return fmt.Errorf("recovery, first successor commit: %w", err)
 			}
 			x.pacemaker.AdvanceRoundQC(ctx, first.CommitQc)
-			x.updateTrustBase()
 		}
 	}
 	if replay.Own != nil {
@@ -3245,28 +3229,6 @@ func (x *ConsensusManager) Validators() peer.IDSlice {
 
 func (x *ConsensusManager) HandoffProfileEnabled() bool {
 	return x.params.NetworkProfileVersion == storage.ProfileHandoff
-}
-
-func (x *ConsensusManager) updateTrustBase() {
-	// Profile 2 keeps the old committee voting on an empty suffix until the
-	// typed epoch anchor path installs the successor committee.
-	if x.params.NetworkProfileVersion == storage.ProfileHandoff {
-		return
-	}
-	trustBase, err := x.trustBaseStore.GetByRound(x.pacemaker.GetCurrentRound())
-	if err != nil {
-		if x.frontier != nil {
-			x.frontier.latchFault(fmt.Errorf("trust base of round %d: %w", x.pacemaker.GetCurrentRound(), err))
-		}
-		x.log.Error("failed to update trust base", logger.Error(err))
-		return
-	}
-	if x.trustBase.Load().Epoch != trustBase.Epoch {
-		x.log.Info(fmt.Sprintf("Activated trust base epoch %d", trustBase.Epoch))
-		x.trustBase.Store(trustBase)
-		x.recovery.Clear()
-		x.retained = nil // no root queue crosses an epoch
-	}
 }
 
 // "constant" (ie without variable part) attribute sets for observability

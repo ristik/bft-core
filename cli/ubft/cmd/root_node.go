@@ -1018,7 +1018,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 		if !flags.CheckpointStopReader {
 			mux.HandleFunc("PUT /api/v1/configurations", configurationsHandler(flags.HandoffProfile, orchestration.AddShardConfig))
-			mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler(flags.HandoffProfile, trustBaseStore.Store))
+			mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler)
 		}
 		mux.HandleFunc("GET /api/v1/trustbases", getTrustBaseHandler(trustBaseStore, obs))
 		if trustBaseServer != nil {
@@ -1216,35 +1216,10 @@ func parseUint64WithDefault(q url.Values, key string, defaultValue uint64) (uint
 	return v, nil
 }
 
-// trustBasesPutHandler serves PUT /api/v1/trustbases. Under the unified (handoff) profile it refuses every write before it reads the body and is
-// not given the store's append at all: trust bases after genesis come only from the verified transition installer, so a valid-looking future epoch
-// cannot be pre-stored through the operator interface.
-func trustBasesPutHandler(handoffProfile bool, add func(types.RootTrustBase) error) http.HandlerFunc {
-	if handoffProfile {
-		return func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "trust bases change only through a committed root handoff", http.StatusForbidden)
-		}
-	}
-	return putTrustBaseHandler(add)
-}
-
-func putTrustBaseHandler(addTrustBaseFn func(trustBase types.RootTrustBase) error) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		trustBase, err := parseTrustBase(r.Body)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintf(w, "parsing request body: %v", err)
-			return
-		}
-
-		if err := addTrustBaseFn(trustBase); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprintf(w, "registering trust base: %v", err)
-			return
-		}
-
-		w.WriteHeader(http.StatusOK)
-	}
+// trustBasesPutHandler serves PUT /api/v1/trustbases. It refuses every write before it reads the body: trust bases after genesis come only from the
+// verified transition installer, so a valid-looking future epoch cannot be pre-stored through the operator interface.
+func trustBasesPutHandler(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "trust bases change only through a committed root handoff", http.StatusForbidden)
 }
 
 // configurationsHandler serves PUT /api/v1/configurations. Under the unified (handoff) profile it refuses every write:
@@ -1279,15 +1254,6 @@ func putShardConfigHandler(addShardConfFn func(shardConf *types.PartitionDescrip
 
 		w.WriteHeader(http.StatusOK)
 	}
-}
-
-func parseTrustBase(r io.ReadCloser) (types.RootTrustBase, error) {
-	defer r.Close()
-	var trustBase *types.RootTrustBaseV1
-	if err := json.NewDecoder(r).Decode(&trustBase); err != nil {
-		return nil, fmt.Errorf("decoding trust base json: %w", err)
-	}
-	return trustBase, nil
 }
 
 func parseShardConf(r io.ReadCloser) (*types.PartitionDescriptionRecord, error) {
