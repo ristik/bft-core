@@ -717,11 +717,6 @@ class Rehearsal:
         import checkpoint_live_gate
         checkpoint_live_gate.cp_returning_crossing(self)
 
-    def cp_returning_retry(self):
-        """Checkpoint live gate: cp-returning with the first backfill attempt failing (expected to fail until #1591's retry fix)."""
-        import checkpoint_live_gate
-        checkpoint_live_gate.cp_returning_retry(self)
-
     def cp_twin(self):
         """Checkpoint live gate: the original and a whole-home copy running with both gates on (checkpoint_live_gate.py)."""
         import checkpoint_live_gate

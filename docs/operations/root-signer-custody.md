@@ -72,7 +72,7 @@ All commands take `--home`; run them while the root is stopped. A root started w
 Run the root with `root-node run --signer-custody`. When the root falls behind and jumps to a newer block, it fetches the rounds it skipped
 from the other roots and votes again only after it has verified them. It asks the members of the committee it knows at that moment over their
 peer connections, so there is no list to keep up to date. `--checkpoint-suffix-source <url>` adds the operator RPC address of a root that is
-asked only when none of them can prove the rounds. `backfillSources` in the checkpoint status says how many roots there are to ask, how many
+asked before them. `backfillSources` in the checkpoint status says how many roots there are to ask, how many
 are connected, and what is wrong when there is none.
 
 ### Enrolling a first-use key

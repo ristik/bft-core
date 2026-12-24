@@ -1,9 +1,12 @@
 package suffixfeed
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -16,10 +19,14 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -58,10 +65,14 @@ func observations(t *testing.T, from, to uint64) storage.ReplayInputs {
 	return set
 }
 
-func serve(h testHost, export Export, member bool) *Server {
-	s := NewServer(export, func(peer.ID) bool { return member })
-	h.SetStreamHandler(ProtocolID, s.Handler)
+func newServer(t *testing.T, export Export, member func(peer.ID) bool) *Server {
+	s, err := NewServer(export, member, observability.Default(t))
+	require.NoError(t, err)
 	return s
+}
+
+func serve(t *testing.T, h testHost, export Export, member bool) {
+	h.SetStreamHandler(ProtocolID, newServer(t, export, func(peer.ID) bool { return member }).Handler)
 }
 
 func TestObservationsOfTheRootsOfTheMoment(t *testing.T) {
@@ -70,7 +81,7 @@ func TestObservationsOfTheRootsOfTheMoment(t *testing.T) {
 		asking.know(h)
 	}
 	var asked [4]uint64
-	serve(current, func(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	serve(t, current, func(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
 		asked = [4]uint64{fromEpoch, fromRound, toEpoch, toRound}
 		return observations(t, fromRound, toRound), nil
 	}, true)
@@ -103,7 +114,7 @@ func TestObservationsOfTheLargestRange(t *testing.T) {
 	asking, root := newHost(t), newHost(t)
 	asking.know(root)
 	set := observations(t, 1, storage.MaxReplayInputs)
-	serve(root, func(_, _, _, _ uint64) (storage.ReplayInputs, error) { return set, nil }, false)
+	serve(t, root, func(_, _, _, _ uint64) (storage.ReplayInputs, error) { return set, nil }, false)
 	got, err := source{host: asking, root: root.ID()}.SuffixObservations(t.Context(), 2, 1, 2, storage.MaxReplayInputs)
 	require.NoError(t, err)
 	require.Len(t, got.Inputs, storage.MaxReplayInputs)
@@ -114,18 +125,18 @@ func TestObservationsRefused(t *testing.T) {
 	asking.know(root)
 	unproved := observations(t, 10, 12)
 	unproved.Inputs[1].Proof = nil
-	ask := func(export Export) error {
-		serve(root, export, true)
+	refused := func(export Export) error {
+		serve(t, root, export, true)
 		_, err := source{host: asking, root: root.ID()}.SuffixObservations(t.Context(), 2, 10, 2, 12)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, consensus.ErrSuffixSourceUnreachable)
 		return err
 	}
-	require.ErrorIs(t, ask(func(_, _, _, _ uint64) (storage.ReplayInputs, error) { return unproved, nil }), storage.ErrObservationUnproven)
-	require.ErrorIs(t, ask(func(_, _, _, _ uint64) (storage.ReplayInputs, error) {
+	require.ErrorIs(t, refused(func(_, _, _, _ uint64) (storage.ReplayInputs, error) { return unproved, nil }), storage.ErrObservationUnproven)
+	require.ErrorIs(t, refused(func(_, _, _, _ uint64) (storage.ReplayInputs, error) {
 		return storage.ReplayInputs{Epoch: 2, Round: 12}, nil
 	}), storage.ErrReplayBounds)
-	err := ask(func(_, _, _, _ uint64) (storage.ReplayInputs, error) {
+	err := refused(func(_, _, _, _ uint64) (storage.ReplayInputs, error) {
 		return storage.ReplayInputs{}, errors.New("not\nhere " + strings.Repeat("x", 5000))
 	})
 	require.ErrorContains(t, err, "the root answers: not here xx")
@@ -140,51 +151,135 @@ func TestObservationsRefused(t *testing.T) {
 	require.ErrorContains(t, err, "the limit is")
 }
 
-// Any root is served, but the others do not take the room of the members, and one peer does not take all of it.
-func TestObservationsHaveRoomForMembers(t *testing.T) {
-	root, guest, other, member := newHost(t), newHost(t), newHost(t), newHost(t)
-	hold := make(chan struct{})
-	s := NewServer(func(_, _, _, _ uint64) (storage.ReplayInputs, error) {
-		<-hold
-		return observations(t, 10, 12), nil
-	}, func(id peer.ID) bool { return id == member.ID() })
-	root.SetStreamHandler(ProtocolID, s.Handler)
-	results := make(chan error, 16)
-	ask := func(h testHost) {
-		h.know(root)
-		go func() {
-			_, err := source{host: h, root: root.ID()}.SuffixObservations(t.Context(), 2, 10, 2, 12)
-			results <- err
-		}()
-	}
-	waiting := func(guests, members int) func() bool {
-		return func() bool { return len(s.guests) == guests && len(s.members) == members }
-	}
-	start := time.Now()
-	for range perPeer {
-		ask(guest)
-	}
-	require.Eventually(t, waiting(perPeer, 0), 10*time.Second, time.Millisecond)
-	ask(guest)
-	require.Error(t, <-results, "one peer has a share")
-	for range guestSlots - perPeer {
-		ask(other)
-	}
-	require.Eventually(t, waiting(guestSlots, 0), 10*time.Second, time.Millisecond)
-	late := newHost(t)
-	ask(late)
-	require.Error(t, <-results, "the guests' room is full")
-	ask(member)
-	require.Eventually(t, waiting(guestSlots, 1), 10*time.Second, time.Millisecond)
-	close(hold)
-	for range guestSlots + 1 {
-		require.NoError(t, <-results)
-	}
-	require.GreaterOrEqual(t, time.Since(start), guestPause)
-	require.Eventually(t, waiting(0, 0), 10*time.Second, time.Millisecond)
+// openWithoutRequest opens a stream to root and never completes the request.
+func openWithoutRequest(t *testing.T, from, root testHost) {
+	from.know(root)
+	st, err := from.CreateStream(t.Context(), root.ID(), ProtocolID)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Reset() })
+	_, err = st.Write([]byte{0})
+	require.NoError(t, err)
+}
+
+func (s *Server) serving() (all, guests int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	require.Empty(t, s.busy)
+	return len(s.busy), s.guests
+}
+
+func ask(t *testing.T, from, root testHost) error {
+	from.know(root)
+	_, err := source{host: from, root: root.ID()}.SuffixObservations(t.Context(), 2, 10, 2, 12)
+	return err
+}
+
+// Whatever the other members and the unknown peers do, a member has its place.
+func TestEveryMemberHasItsPlace(t *testing.T) {
+	root, member := newHost(t), newHost(t)
+	guests := map[peer.ID]bool{}
+	s := newServer(t, func(_, _, _, _ uint64) (storage.ReplayInputs, error) { return observations(t, 10, 12), nil },
+		func(id peer.ID) bool { return !guests[id] })
+	const others = 10
+	var silent []testHost
+	for i := range others + guestSlots {
+		h := newHost(t)
+		guests[h.ID()] = i >= others
+		silent = append(silent, h)
+	}
+	root.SetStreamHandler(ProtocolID, s.Handler)
+	start := time.Now()
+	for _, h := range silent {
+		openWithoutRequest(t, h, root)
+	}
+	require.Eventually(t, func() bool { all, n := s.serving(); return all == others+guestSlots && n == guestSlots }, requestDeadline, time.Millisecond)
+	require.NoError(t, ask(t, member, root))
+	require.Error(t, ask(t, silent[0], root), "one request at a time")
+	require.Eventually(t, func() bool { all, n := s.serving(); return all == 0 && n == 0 }, 2*requestDeadline, time.Millisecond)
+	require.Less(t, time.Since(start), 2*requestDeadline, "a stream without a request keeps its place for a short time")
+	require.NoError(t, ask(t, silent[0], root))
+}
+
+// Peers the server does not know share few places and are served slowly.
+func TestUnknownPeersShareFewPlaces(t *testing.T) {
+	root, late := newHost(t), newHost(t)
+	hold := make(chan struct{})
+	s := newServer(t, func(_, _, _, _ uint64) (storage.ReplayInputs, error) {
+		<-hold
+		return observations(t, 10, 12), nil
+	}, func(peer.ID) bool { return false })
+	root.SetStreamHandler(ProtocolID, s.Handler)
+	results := make(chan error, guestSlots)
+	for range guestSlots {
+		h := newHost(t)
+		go func() { results <- ask(t, h, root) }()
+	}
+	require.Eventually(t, func() bool { _, n := s.serving(); return n == guestSlots }, 10*time.Second, time.Millisecond)
+	require.Error(t, ask(t, late, root))
+	close(hold)
+	for range guestSlots {
+		require.NoError(t, <-results)
+	}
+	require.NoError(t, ask(t, late, root))
+
+	var sent bytes.Buffer
+	start := time.Now()
+	body := bytes.Repeat([]byte{7}, 3*guestPiece+1)
+	require.NoError(t, writeFrame(slowWriter{&sent}, body))
+	require.Equal(t, body, sent.Bytes()[4:])
+	require.GreaterOrEqual(t, time.Since(start), time.Duration(len(body))*time.Second/guestRate)
+	// the slowest answer is complete before the client gives up
+	require.Less(t, guestPause+maxResponseBytes*time.Second/guestRate, exchangeDeadline*3/4)
+}
+
+func TestARequestOverTheLimitIsRefused(t *testing.T) {
+	asking, root := newHost(t), newHost(t)
+	s := newServer(t, func(_, _, _, _ uint64) (storage.ReplayInputs, error) {
+		t.Error("served")
+		return storage.ReplayInputs{}, nil
+	}, func(peer.ID) bool { return true })
+	served := make(chan error, 1)
+	root.SetStreamHandler(ProtocolID, func(st libp2pnetwork.Stream) {
+		served <- s.serve(asking.ID(), true, st)
+		_ = st.Reset()
+	})
+	asking.know(root)
+	st, err := asking.CreateStream(t.Context(), root.ID(), ProtocolID)
+	require.NoError(t, err)
+	require.NoError(t, writeFrame(st, make([]byte, maxRequestBytes+1)))
+	require.ErrorContains(t, <-served, "the limit is")
+}
+
+// What is not served is counted, and logged once in a while.
+func TestRefusedRequestsAreReported(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	var logged bytes.Buffer
+	s, err := NewServer(nil, nil, testObservability{provider: sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), log: slog.New(slog.NewTextHandler(&logged, nil))})
+	require.NoError(t, err)
+	s.report("a", true, errOneAtATime)
+	s.report("b", false, errGuestsFull)
+	s.report("b", false, errGuestsFull)
+	s.report("c", false, errors.New("no request"))
+	var out metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &out))
+	got := map[string]int64{}
+	for _, p := range out.ScopeMetrics[0].Metrics[0].Data.(metricdata.Sum[int64]).DataPoints {
+		reason, _ := p.Attributes.Value("reason")
+		known, _ := p.Attributes.Value("known")
+		got[fmt.Sprint(reason.AsString(), known.AsBool())] = p.Value
+	}
+	require.Equal(t, map[string]int64{"busytrue": 1, "busyfalse": 2, "failedfalse": 1}, got)
+	require.Equal(t, 1, strings.Count(logged.String(), "was not served"))
+}
+
+type testObservability struct {
+	provider metric.MeterProvider
+	log      *slog.Logger
+}
+
+func (o testObservability) Logger() *slog.Logger { return o.log }
+
+func (o testObservability) Meter(name string, opts ...metric.MeterOption) metric.Meter {
+	return o.provider.Meter(name, opts...)
 }
 
 func TestSourcesAreAskedInRandomOrder(t *testing.T) {

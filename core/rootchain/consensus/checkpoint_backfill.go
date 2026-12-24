@@ -54,7 +54,7 @@ func (x *ConsensusManager) setBackfillAttempt(detail string) {
 }
 
 // SetSuffixPeers installs the other roots as sources. peers is called for every attempt and for the status: the committee changes while this
-// root is away. They are asked before the sources of SetSuffixSources.
+// root is away. They are asked after the sources of SetSuffixSources.
 func (x *ConsensusManager) SetSuffixPeers(peers func() []SuffixSource) {
 	x.backfillMu.Lock()
 	x.backfillPeers = peers
@@ -515,11 +515,12 @@ func (x *ConsensusManager) backfillWait(now time.Time) time.Duration {
 // than one attempt's time is continued where the record ends, by this worker or the next install, whichever comes first.
 func (x *ConsensusManager) stageBackfill(ctx context.Context, item backfillItem) error {
 	peers, configured := x.suffixSources()
-	sources := append(peers, configured...)
+	// the operator's addresses first: they are there for a case in which the roots do not help, and those can use up the attempt's time
+	sources := append(configured, peers...)
 	if len(sources) == 0 {
 		return errNoSuffixSource
 	}
-	var failures []string
+	var failures failureList
 	reached := false
 	for _, source := range sources {
 		err := x.stageFromSource(ctx, source, item)
@@ -533,6 +534,17 @@ func (x *ConsensusManager) stageBackfill(ctx context.Context, item backfillItem)
 		return fmt.Errorf("no source of the missed rounds is reachable: %v", failures)
 	}
 	return fmt.Errorf("%v", failures)
+}
+
+// failureList is what the sources of one attempt answered, the first few of them in full.
+type failureList []string
+
+func (f failureList) String() string {
+	const full = 4
+	if len(f) <= full {
+		return fmt.Sprint([]string(f))
+	}
+	return fmt.Sprintf("%v and %d more", []string(f[:full]), len(f)-full)
 }
 
 // stageFromSource stages one item's chunks from one source until the range is covered. Each chunk is judged against an authenticated end

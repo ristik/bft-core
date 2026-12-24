@@ -2000,6 +2000,19 @@ func (s committeeSource) SuffixObservations(ctx context.Context, fromEpoch, from
 	return s.suffixClusterSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
 }
 
+type suffixAddress struct{}
+
+func (suffixAddress) Name() string { return "the operator's address" }
+
+func (suffixAddress) SuffixObservations(context.Context, uint64, uint64, uint64, uint64) (storage.ReplayInputs, error) {
+	return storage.ReplayInputs{}, ErrSuffixSourceUnreachable
+}
+
+func TestFailureListIsShort(t *testing.T) {
+	require.Equal(t, "[a b]", failureList{"a", "b"}.String())
+	require.Equal(t, "[a b c d] and 2 more", failureList{"a", "b", "c", "d", "e", "f"}.String())
+}
+
 // All roots a follower knew at its start are gone. It says so, and asks the roots of the committee it knows by then (#1815).
 func TestCheckpointFollowerAsksTheRootsOfTheMoment(t *testing.T) {
 	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
@@ -2008,12 +2021,12 @@ func TestCheckpointFollowerAsksTheRootsOfTheMoment(t *testing.T) {
 	var roots atomic.Pointer[[]SuffixSource]
 	roots.Store(&[]SuffixSource{committeeSource{gone: true}, committeeSource{gone: true}})
 	run.follower.cm.SetSuffixPeers(func() []SuffixSource { return *roots.Load() })
-	run.follower.cm.SetSuffixSources(committeeSource{gone: true}) // an address of the operator's list, no longer in use either
+	run.follower.cm.SetSuffixSources(suffixAddress{}) // an address of the operator's list, no longer in use either
 
 	run.letTheChainRunPast(t, 8)
 	require.Eventually(t, func() bool {
-		return strings.Contains(run.follower.cm.CheckpointStatus().BackfillAttempt, "no source of the missed rounds is reachable")
-	}, 60*time.Second, 20*time.Millisecond)
+		return strings.Contains(run.follower.cm.CheckpointStatus().BackfillAttempt, "no source of the missed rounds is reachable: [the operator's address:")
+	}, 60*time.Second, 20*time.Millisecond, "the operator's address is asked first")
 	require.Equal(t, &SuffixSourcesStatus{Roots: 2, Configured: 1}, run.follower.cm.CheckpointStatus().BackfillSources)
 	run.follower.cm.SetSuffixSources()
 	require.NotEmpty(t, run.follower.cm.CheckpointStatus().BackfillSources.Problem)

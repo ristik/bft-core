@@ -112,7 +112,7 @@ type (
 		RecordsPublicReads     bool
 		CheckpointWitnessPeers []string
 		// CheckpointSuffixSources are operator RPC URLs of roots of the same chain that serve the duty replay export: a checkpoint follower
-		// reconstructs the rounds a peer's commit QC carried it over from the other roots, and from these if none of them can (--checkpoint-suffix-source)
+		// reconstructs the rounds a peer's commit QC carried it over from these addresses, if any, and from the other roots (--checkpoint-suffix-source)
 		CheckpointSuffixSources []string
 		Q3Lane                  bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
 		Q3JournalDBFile         string
@@ -230,10 +230,10 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&flags.RecordsPublicReads, "records-public-reads", true, "serve the retained source-log records (never the cuts) to any peer, under a bounded public budget: a root "+
 		"that is not a member of this root's committees (one that catches up several epochs behind) completes its checkpoints' record prefixes from it (--profile-3)")
 	cmd.Flags().StringSliceVar(&flags.CheckpointWitnessPeers, "checkpoint-witness-peer", nil,
-		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following")
+		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following; they also have a place of their own when they ask for the rounds they missed")
 	cmd.Flags().StringSliceVar(&flags.CheckpointSuffixSources, "checkpoint-suffix-source", nil,
 		"operator RPC URL of a root of the same chain (repeatable), rarely needed: a checkpoint-started root gets the rounds it missed from the other "+
-			"roots it is connected to, and asks these addresses only if none of them can prove the rounds")
+			"roots over its peer connections, and asks these addresses before them")
 	cmd.Flags().BoolVar(&flags.CheckpointPair, "checkpoint-pair", false, "the paired shard starts from a checkpoint and must report live eligibility for readiness")
 	cmd.Flags().BoolVar(&flags.CheckpointStopReader, "checkpoint-stop-reader", false, "serve safe-stop evidence on a retained checkpoint pair with all signing held")
 	cmd.Flags().StringVar(&flags.RetainedSigningStore, "retained-signing-store", "", "existing root signing-store identity; opens only its original, bound store")
@@ -810,7 +810,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		// every profile-3 root serves what the others fetch by hash: control witnesses and a handoff's successor body and candidate (#1381)
 		stopWitnesses := serveWitnesses(host, cm, checkpointWitnessPeers...)
 		defer stopWitnesses()
-		host.RegisterProtocolHandler(suffixfeed.ProtocolID, suffixfeed.NewServer(cm.CheckpointObservations, rootsAnd(cm, checkpointWitnessPeers)).Handler)
+		feed, err := suffixfeed.NewServer(cm.CheckpointObservations, rootsAnd(cm, checkpointWitnessPeers), obs)
+		if err != nil {
+			return err
+		}
+		host.RegisterProtocolHandler(suffixfeed.ProtocolID, feed.Handler)
 		defer host.RemoveProtocolHandler(suffixfeed.ProtocolID)
 	}
 	// VT-05b: the VR handoff root side of a VR-mode root (observer, intent, the staged protocol, the leader path), after its VR services

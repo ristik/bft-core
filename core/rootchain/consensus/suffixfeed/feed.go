@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -16,6 +17,8 @@ import (
 
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -30,15 +33,17 @@ const (
 	maxResponseBytes = storage.MaxReplayBytes + 1<<10
 	maxReasonBytes   = 200
 
-	// memberSlots and guestSlots are the requests served at once, of the roots the server knows and of any others. A peer has perPeer of
-	// them: it can ask again after it gave up a request the server still works on.
-	memberSlots, guestSlots, perPeer = 8, 4, 2
-	// guestRate is how many bytes per second each guest slot serves, guestPause the least time a guest request takes. A root that has been
-	// away for long is in no committee the others know, and is served all the same, but not at the members' expense.
-	guestRate  = 2 << 20
-	guestPause = 250 * time.Millisecond
+	// A peer is served one request at a time. Every root the server knows (the committee, a staged root, one its operator named) has that
+	// place to itself, so none can take another's; the answers in memory are at most one of maxResponseBytes for each of them. Any other peer
+	// shares guestSlots places, since anyone can take those: a root that was away for long is served there if they are free, and an operator who
+	// wants it to be served in any case names it (--checkpoint-witness-peer).
+	guestSlots = 2
+	// guestRate is how many bytes per second a guest is sent, in pieces of guestPiece, after a pause of guestPause.
+	guestRate  = 512 << 10
+	guestPiece = 128 << 10
+	guestPause = time.Second
 
-	requestDeadline  = 10 * time.Second
+	requestDeadline  = 2 * time.Second // from the opened stream to the complete request, which the client sends at once
 	dialDeadline     = 10 * time.Second
 	answerDeadline   = 30 * time.Second // until the answer begins
 	exchangeDeadline = 2 * time.Minute
@@ -62,34 +67,73 @@ type Export func(fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayI
 
 // Server answers with a root's own observations.
 type Server struct {
-	export          Export
-	member          func(peer.ID) bool
-	members, guests chan struct{}
+	export  Export
+	member  func(peer.ID) bool
+	log     *slog.Logger
+	refused metric.Int64Counter
 
-	mu   sync.Mutex
-	busy map[peer.ID]int
+	mu     sync.Mutex
+	busy   map[peer.ID]bool // the peers being served, true for a guest
+	guests int
+	logged time.Time
 }
 
-// NewServer serves export. member names the roots that get the members' slots; it is asked at each request.
-func NewServer(export Export, member func(peer.ID) bool) *Server {
-	return &Server{export: export, member: member, members: make(chan struct{}, memberSlots), guests: make(chan struct{}, guestSlots),
-		busy: map[peer.ID]int{}}
+// Observability is where the server reports the requests it did not serve.
+type Observability interface {
+	Logger() *slog.Logger
+	Meter(name string, opts ...metric.MeterOption) metric.Meter
+}
+
+// NewServer serves export. member names the roots that have a place of their own; it is asked at each request.
+func NewServer(export Export, member func(peer.ID) bool, obs Observability) (*Server, error) {
+	refused, err := obs.Meter("rootchain.observations").Int64Counter("refused.requests",
+		metric.WithDescription("Requests of other nodes for the observations of missed rounds that were not served"))
+	if err != nil {
+		return nil, fmt.Errorf("creating the counter of refused requests: %w", err)
+	}
+	return &Server{export: export, member: member, log: obs.Logger(), refused: refused, busy: map[peer.ID]bool{}}, nil
 }
 
 // Handler is the libp2p stream handler.
 func (s *Server) Handler(st libp2pnetwork.Stream) {
-	if err := s.serve(st.Conn().RemotePeer(), st); err != nil {
+	from := st.Conn().RemotePeer()
+	member := s.member(from)
+	if err := s.serve(from, member, st); err != nil {
 		_ = st.Reset()
+		s.report(from, member, err)
 		return
 	}
 	_ = st.Close()
 }
 
-func (s *Server) serve(from peer.ID, st libp2pnetwork.Stream) error {
-	member := s.member(from)
-	release, ok := s.admit(from, member)
-	if !ok {
-		return errors.New("busy")
+var (
+	errOneAtATime = errors.New("a request of this node is being served already")
+	errGuestsFull = errors.New("the places of nodes this root does not know are taken")
+)
+
+// report counts a request that was not served, and logs one in ten seconds: the other node decides how many there are.
+func (s *Server) report(from peer.ID, member bool, err error) {
+	reason := "failed"
+	if errors.Is(err, errOneAtATime) || errors.Is(err, errGuestsFull) {
+		reason = "busy"
+	}
+	s.refused.Add(context.Background(), 1, metric.WithAttributes(attribute.String("reason", reason), attribute.Bool("known", member)))
+	s.mu.Lock()
+	now := time.Now()
+	quiet := now.Sub(s.logged) < 10*time.Second
+	if !quiet {
+		s.logged = now
+	}
+	s.mu.Unlock()
+	if !quiet {
+		s.log.Warn("a request for the observations of missed rounds was not served", "peer", from.String(), "known", member, "error", err)
+	}
+}
+
+func (s *Server) serve(from peer.ID, member bool, st libp2pnetwork.Stream) error {
+	release, err := s.admit(from, member)
+	if err != nil {
+		return err
 	}
 	defer release()
 	if err := st.SetDeadline(time.Now().Add(requestDeadline)); err != nil {
@@ -103,7 +147,9 @@ func (s *Server) serve(from peer.ID, st libp2pnetwork.Stream) error {
 	if err := types.Cbor.Unmarshal(raw, &req); err != nil {
 		return err
 	}
-	start := time.Now()
+	if !member {
+		time.Sleep(guestPause)
+	}
 	var rsp response
 	if inputs, err := s.export(req.FromEpoch, req.FromRound, req.ToEpoch, req.ToRound); err != nil {
 		rsp.Reason = reason(err.Error())
@@ -113,39 +159,50 @@ func (s *Server) serve(from peer.ID, st libp2pnetwork.Stream) error {
 	if raw, err = types.Cbor.Marshal(rsp); err != nil {
 		return err
 	}
-	if !member { // the pause comes before the answer, so that a peer that gives up early gains nothing
-		time.Sleep(time.Until(start.Add(guestPause + time.Duration(len(raw))*time.Second/guestRate)))
-	}
 	if err := st.SetDeadline(time.Now().Add(exchangeDeadline)); err != nil {
 		return err
+	}
+	if !member {
+		return writeFrame(slowWriter{st}, raw)
 	}
 	return writeFrame(st, raw)
 }
 
-func (s *Server) admit(from peer.ID, member bool) (release func(), ok bool) {
-	slots := s.guests
-	if member {
-		slots = s.members
+// slowWriter writes at guestRate.
+type slowWriter struct{ w io.Writer }
+
+func (s slowWriter) Write(p []byte) (n int, err error) {
+	for piece := range slices.Chunk(p, guestPiece) {
+		m, err := s.w.Write(piece)
+		if n += m; err != nil {
+			return n, err
+		}
+		time.Sleep(time.Duration(len(piece)) * time.Second / guestRate)
 	}
+	return n, nil
+}
+
+func (s *Server) admit(from peer.ID, member bool) (release func(), err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.busy[from] >= perPeer {
-		return nil, false
+	if _, busy := s.busy[from]; busy {
+		return nil, errOneAtATime
 	}
-	select {
-	case slots <- struct{}{}:
-	default:
-		return nil, false
+	if !member {
+		if s.guests >= guestSlots {
+			return nil, errGuestsFull
+		}
+		s.guests++
 	}
-	s.busy[from]++
+	s.busy[from] = !member
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.busy[from]--; s.busy[from] == 0 {
-			delete(s.busy, from)
+		if s.busy[from] {
+			s.guests--
 		}
-		<-slots
-	}, true
+		delete(s.busy, from)
+	}, nil
 }
 
 // Host is the part of the node's libp2p host a client uses.
