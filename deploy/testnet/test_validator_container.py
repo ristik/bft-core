@@ -2524,6 +2524,24 @@ class JoinInOneRun(unittest.TestCase):
                 (args,) = calls
                 self.assertEqual(args[args.index('--bond') + 1] if '--bond' in args else None, amount and amount * 10**18)
 
+    def test_a_chosen_bond_follows_the_generations_vote_unit_and_minimum(self):
+        class Stop(Exception):
+            pass
+        release = self.home/'plan-release'
+        release.mkdir()
+        governed = {'pos': {'bondUnit': str(10 * 10**18), 'minBond': str(100 * 10**18)}}
+        for plan, bond, accepted in ((governed, 110, True), (governed, 105, False), (governed, 90, False),
+                                     (None, 200, True), (None, 110, False)):
+            with self.subTest(plan=bool(plan), bond=bond), patch.object(validator, 'RELEASE', release), \
+                    patch.object(validator, 'wait_for', side_effect=Stop):
+                (release/'vr-input.json').unlink(missing_ok=True)
+                if plan:
+                    (release/'vr-input.json').write_text(json.dumps(plan))
+                (self.home/'join.json').unlink(missing_ok=True)
+                with self.assertRaisesRegex(*((Stop, '') if accepted else (ValueError, '--bond is at least'))):
+                    validator.join(SimpleNamespace(yes=True, bond=bond), {})
+                self.assertEqual((self.home/'join.json').exists(), accepted, 'a refused bond records nothing')
+
     def test_the_bond_of_a_started_join_is_fixed(self):
         for phase in ('applying', 'electing', 'activation', 'activated'):
             for recorded in (None, 300):
