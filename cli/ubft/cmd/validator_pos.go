@@ -961,6 +961,10 @@ func anchorTerms(ctx context.Context, w io.Writer, ch *validatorChain, s vrclien
 			continue
 		}
 		h, r, err := s.Send(ctx, p)
+		var unconfirmed *vrclient.UnconfirmedError
+		if errors.As(err, &unconfirmed) {
+			return false, fmt.Errorf("%w: %s: %w. It is mined; run again to continue", ErrValidator, what, err)
+		}
 		if err != nil {
 			if done, cerr := ch.vr.TermAnchored(ctx, custody, t.AssignmentID); cerr == nil && done {
 				fmt.Fprintf(w, "  anchored meanwhile by another party\n")
@@ -997,7 +1001,7 @@ func claimStep(ctx context.Context, ch *validatorChain, custody common.Address, 
 	if err != nil {
 		return nil, err
 	}
-	return []step{{what: fmt.Sprintf("claim %s base units to %s", credit, s.From().Hex()), tx: vrclient.Tx{To: custody, Data: data}}}, nil
+	return []step{{what: fmt.Sprintf("claim %s base units to %s", credit, s.From().Hex()), tx: vrclient.Tx{To: custody, Data: data}, receiptOnly: true}}, nil
 }
 
 var _ = ethcrypto.Keccak256
