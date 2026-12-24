@@ -162,7 +162,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda',  # ureth #133 checks RPC log history without changing the execution rules
     '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc',
     '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3',
-    'd5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d',
+    '529f8002635e9c9f8c21bcc35c467cb8b0299f23',
 })
 
 
