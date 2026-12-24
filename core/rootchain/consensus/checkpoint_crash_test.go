@@ -200,9 +200,8 @@ func jumpToTheLeadersHead(t *testing.T, started int) {
 	}{
 		{name: "leader gone", leaderGone: true},
 		{name: "voter gone"},
-		// With a voter gone it would not get stuck: after the skipped round of the carried root, that root is also the one to collect the votes
-		// for the leader's next proposal. The leader knows it is silent and signs a timeout at once, which stores the certificate.
 		{name: "leader gone after a skipped round", skipped: true, leaderGone: true},
+		{name: "voter gone after a skipped round", skipped: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cc := newCrashCluster(t, started)
@@ -216,8 +215,12 @@ func jumpToTheLeadersHead(t *testing.T, started int) {
 			var mu sync.Mutex
 			var leader, asked peer.ID
 			var head uint64
+			var since time.Time
+			var settled bool
 			committee := lagging.cm.Validators()
-			asksNext := func(p peer.ID) bool { // soon enough: at its deadline the leader stores the certificate with its timeout
+			// Any timeout the leader signs stores the certificate. So the lagging root has to ask it next, before the round's deadline, and the
+			// votes for its proposal must not go to a root it knows to be silent, or it signs one at once.
+			asksNext := func(p peer.ID) bool {
 				i := slices.Index(committee, asked) + 1
 				if committee[i%4] == id {
 					i++
@@ -225,7 +228,6 @@ func jumpToTheLeadersHead(t *testing.T, started int) {
 				return asked != "" && committee[i%4] == p
 			}
 			parents := map[uint64]uint64{}
-			frozen := func() (peer.ID, uint64) { mu.Lock(); defer mu.Unlock(); return leader, head }
 			cc.net.setFilter(func(from, to peer.ID, msg any) bool {
 				mu.Lock()
 				defer mu.Unlock()
@@ -237,8 +239,11 @@ func jumpToTheLeadersHead(t *testing.T, started int) {
 					parents[p.Block.Round] = qc.RoundNumber
 					h := qc.ParentRoundNumber
 					if before, ok := parents[h]; ok && qc.RoundNumber+1 == p.Block.Round && h+1 == qc.RoundNumber && (before+1 != h) == test.skipped && asksNext(from) {
-						leader, head = from, h
+						leader, head, since = from, h, time.Now()
 					}
+				}
+				if _, ok := msg.(*abdrc.TimeoutMsg); ok && from == leader && !settled {
+					leader = "" // the next one
 				}
 				if leader != "" {
 					switch msg.(type) {
@@ -252,8 +257,13 @@ func jumpToTheLeadersHead(t *testing.T, started int) {
 				}
 				return filter(from, to, msg)
 			})
-			require.Eventually(t, func() bool { l, _ := frozen(); return l != "" }, 120*time.Second, time.Millisecond)
-			ahead, h := frozen()
+			require.Eventually(t, func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				settled = leader != "" && time.Since(since) > 200*time.Millisecond
+				return settled
+			}, 2*replayWait, time.Millisecond)
+			ahead, h := leader, head
 			v.rc.cut.Store(false)
 			require.Eventually(t, func() bool { return lagging.cm.blockStore().CommittedRound() == h }, 30*time.Second, 5*time.Millisecond)
 			var gone []*rulesRoot
