@@ -139,6 +139,9 @@ func (e *validatorExporter) poll(ctx context.Context) {
 		e.flags.ID = r.ID // the identity is found once (a log scan); later polls read it directly
 	}
 	e.rep = r
+	if r.ElectionsPaused != nil {
+		e.flags.pausePrior = r.ElectionsPaused
+	}
 	if r.LocalHead != nil && (!e.localSeen || *r.LocalHead > e.localMax) {
 		e.localMax, e.localSeen = *r.LocalHead, true
 	}
@@ -195,6 +198,8 @@ var (
 	dUpInfo   = prometheus.NewDesc("unicity_upgrade_rule_info", "A schedule rule this binary does not implement (value 1).", []string{"rule", "release", "activation_epoch", "state"}, nil)
 	dActs     = prometheus.NewDesc("unicity_vr_activations", "Entries in VR's activation schedule.", nil, nil)
 	dVerdict  = prometheus.NewDesc("unicity_vr_status_verdict", "validator status verdict: 0 ok, 1 warning, 2 critical, 3 unknown.", nil, nil)
+	dPaused   = prometheus.NewDesc("unicity_vr_elections_paused_in_a_row", "Governed elections in a row that paused committee changes (history=\"partial\": at least this many, earlier ones unknown); absent when not governed or not read.", []string{"profile", "history"}, nil)
+	dUnpaused = prometheus.NewDesc("unicity_vr_last_unpaused_election_age_seconds", "Certified time since the last election that did not pause committee changes; absent when unknown.", nil, nil)
 	dPubHead  = prometheus.NewDesc("unicity_evm_public_head_number", "Block number of the public RPC's head.", nil, nil)
 	dPubAge   = prometheus.NewDesc("unicity_evm_public_head_age_seconds", "Age of the public RPC's head block: the eligible-block cadence going wrong shows here.", nil, nil)
 	dLocalUp  = prometheus.NewDesc("unicity_evm_local_up", "1 when the local execution client answers (needs localRpc in the config).", nil, nil)
@@ -204,7 +209,7 @@ var (
 
 func (e *validatorExporter) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{dUp, dErrs, dLastOK, dHealth, dBlock, dEpoch, dCommit, dProgress, dToBound, dOutState, dOutLeft, dPending, dTarget, dImported, dVRCursor,
-		dCustody, dImpLag, dAppLag, dCustDiff, dIdKnown, dIdState, dIdInfo, dMember, dStaged, dActs, dTargetAt, dSchedule, dUpReq, dUpLeft, dUpInfo, dVerdict, dPubHead, dPubAge, dLocalUp, dLocalHd, dLocalLag} {
+		dCustody, dImpLag, dAppLag, dCustDiff, dIdKnown, dIdState, dIdInfo, dMember, dStaged, dActs, dTargetAt, dSchedule, dUpReq, dUpLeft, dUpInfo, dVerdict, dPaused, dUnpaused, dPubHead, dPubAge, dLocalUp, dLocalHd, dLocalLag} {
 		ch <- d
 	}
 }
@@ -286,6 +291,16 @@ func (e *validatorExporter) Collect(ch chan<- prometheus.Metric) {
 		g(dVerdict, 2)
 	default:
 		g(dVerdict, 3)
+	}
+	if p := r.ElectionsPaused; p != nil && r.Quality != nil {
+		history := "complete"
+		if !p.Complete {
+			history = "partial"
+		}
+		g(dPaused, float64(p.Elections), qualityProfileName(r.Quality.Profile), history)
+		if at := p.LastUnpaused; at != nil && at.UCTime <= r.Quality.Now.UCTime {
+			g(dUnpaused, float64(r.Quality.Now.UCTime-at.UCTime))
+		}
 	}
 	if r.PublicHead != nil {
 		g(dPubHead, float64(*r.PublicHead))

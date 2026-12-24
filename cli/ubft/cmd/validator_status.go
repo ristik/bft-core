@@ -102,6 +102,9 @@ type validatorStatusReport struct {
 	// RecordRootTargetAt is the unix time the root target was sampled: a separate observation of the root, not at the pinned EVM block.
 	RecordRootTargetAt int64 `json:"recordRootTargetAt,omitempty"`
 
+	// ElectionsPaused is how long governed elections have paused committee changes; nil when not governed or not read.
+	ElectionsPaused *vrclient.PauseRun `json:"electionsPaused,omitempty"`
+
 	// Verdict is the status as a script reads it: "ok", "warning", "critical" or "unknown" (some read failed), with the findings behind it.
 	// `status --exit-code` exits 0, 1, 2 or 3 accordingly.
 	Verdict  string    `json:"verdict"`
@@ -150,6 +153,8 @@ type validatorStatusFlags struct {
 	Custody     string
 	RootMetrics string
 	Thresholds  statusThresholds
+	// pausePrior is the exporter's last answer about paused elections, so it keeps counting when the endpoint drops old state.
+	pausePrior *vrclient.PauseRun
 	// StopCheck asks the leaving question (#1505); it reads the validator's own root (--root-rpc or the config's rootRpc) and execution
 	// (--execution or the config's executionRpc). ShardNode overrides the shard node id its check uses.
 	StopCheck bool
@@ -351,6 +356,9 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 			r.Unknown = append(r.Unknown, "validator quality: "+err.Error())
 		} else {
 			r.Quality = overview
+			if ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
+				r.readPause(ctx, vr, ch.module, f.pausePrior)
+			}
 			if id != 0 && ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
 				overview.IdentityOffer, err = vr.QualityOffer(ctx, id)
 				if err != nil {
@@ -683,6 +691,9 @@ func (r *validatorStatusReport) text(w io.Writer) {
 			fmt.Fprintf(w, "    root epoch %d, shard epoch %d, assignment %s, origin %s, observation round %d, assessment age %d progress / %d s, %d seats, %d samples, collector weight %d\n", a.RootEpoch, a.ShardEpoch, a.AssignmentDigest, a.Origin, a.ObservationRound, a.AgeProgress, a.AgeUCSeconds, a.EvaluatedSeats, a.Samples, a.CollectorWeight)
 		} else {
 			fmt.Fprintln(w, "  last assessment unavailable")
+		}
+		if line := r.pauseLine(); line != "" {
+			fmt.Fprintln(w, line)
 		}
 	}
 	fmt.Fprintf(w, "next boundary: %s\n", r.NextBoundary)

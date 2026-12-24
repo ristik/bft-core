@@ -113,6 +113,8 @@ One poll is one pinned EVM block, so the four record counters belong to the same
 | `unicity_vr_last_success_timestamp_seconds` | gauge | | unix time of the last complete read |
 | `unicity_vr_status_verdict` | gauge | | the `validator status` verdict: 0 ok, 1 warning, 2 critical, 3 unknown |
 | `unicity_vr_module_health` | gauge | | active module health: 0 Healthy, 1 Faulted, 2 Stalled, 3 Inconsistent |
+| `unicity_vr_elections_paused_in_a_row` | gauge | `profile`, `history` | governed elections in a row that paused committee changes, 0 after one that did not; `history="partial"`: at least this many, earlier ones unknown; absent when not governed or not read |
+| `unicity_vr_last_unpaused_election_age_seconds` | gauge | | certified seconds since the last election that did not pause; absent when unknown |
 | `unicity_vr_read_block` | gauge | | the EVM block the counters were read at |
 | `unicity_vr_root_epoch` | gauge | | the root epoch VR knows |
 | `unicity_vr_committee_size` | gauge | | members of VR's committee |

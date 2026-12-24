@@ -303,6 +303,18 @@ Severity: critical.
 
 **Escalate when.** Signing does not start or resume after the shard node restart.
 
+## UnicityElectionsPaused
+
+Severity: warning.
+
+**What it means.** A governed election pauses committee changes when the validators it judges healthy hold no more than half of the votes, or when it has too few observations to judge. Each election decides afresh and there is no fixed limit on a pause. While it lasts, the committee, its weights and its quorums stay the same and blocks continue; joins, exits, scheduled removals and weight raises wait. Module health stays Healthy. The alert fires after 2 paused elections in a row on production settings (about two weeks) and 6 on testnet settings (about two hours).
+
+**Confirm.** `ubft validator status` prints `committee changes PAUSED`, since when and why. `unicity_vr_elections_paused_in_a_row` counts the run and `unicity_vr_last_unpaused_election_age_seconds` the time since the last election that did not pause. The registry keeps only the latest assessment, so the earlier ones are read from the election's logs and the state at their blocks. A node that no longer has that state (a pruned node, over long election intervals) reports `history="partial"`: the count is a lower bound, the age is absent, and the status says "or earlier". A running exporter keeps counting from there; a restarted one starts again from what the node serves.
+
+**Fix.** Nothing lifts a pause by hand. "Not enough observations" is normal for a while after a committee change, until the windows fill; if it stays, check that the root commits consecutive rounds (UnicityRootRoundTimeouts). Otherwise find the validators that miss votes or turns and restore them: slow disks, network delay, stopped nodes.
+
+**Escalate when.** Escalate when the alert holds for another election interval after the network is healthy again.
+
 ## UnicityVRModuleUnhealthy
 
 Severity: critical.
