@@ -225,7 +225,7 @@ func TestStakeWaitingReasons(t *testing.T) {
 	for id := uint64(1); id <= 4; id++ {
 		q.Seats = append(q.Seats, vrclient.QualityStatusSeat{ID: id, Generation: 1, Principal: "100", Weight: 10, RawWeight: 10})
 	}
-	q.LastAssessment = &vrclient.QualityAssessmentStatus{Mode: "Routine", Reason: 3}
+	q.LastAssessment = &vrclient.QualityAssessmentStatus{Mode: "Routine", Reason: 2} // NoChange
 	s = identityStake(q, 1)
 	s.Live, o.Principal = "110", "110"
 	require.Contains(t, s.reason(q, false), "quarter limit")
