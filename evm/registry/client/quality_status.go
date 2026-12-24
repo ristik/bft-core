@@ -85,6 +85,7 @@ func (o *QualityOfferStatus) EligibleAt(progress, ucTime uint64) bool {
 
 type QualityOverview struct {
 	Profile          uint64                   `json:"profile"`
+	Turns            uint64                   `json:"turns"` // turns in a full observation window per member
 	Operational      bool                     `json:"operational"`
 	CaughtUp         bool                     `json:"caughtUp"`
 	Acknowledged     bool                     `json:"acknowledged"`
@@ -192,6 +193,7 @@ func (c *Client) QualityOverview(ctx context.Context, profile uint8) (*QualityOv
 	p := qualityWordReader{raw: policy}
 	r := qualityWordReader{raw: status}
 	out := &QualityOverview{Profile: p.uint(3, 8), PolicyID: r.uint(19, 32), PolicyDigest: r.hash(20), Health: r.uint(0, 8), Operational: r.boolean(1), CaughtUp: r.boolean(2), Acknowledged: r.boolean(3), AssignmentDigest: r.hash(4), Now: r.clock(7), LastAck: r.clock(9), LastAttempt: r.clock(11), DueProgress: r.decimal(13), DueTime: r.decimal(14), Regular: r.interval(15), EmergencyMinimum: r.interval(17)}
+	out.Turns = p.uint(4, 8)
 	if out.Profile != uint64(profile) || out.PolicyID != p.uint(0, 32) || out.Regular != p.interval(10) || out.EmergencyMinimum != p.interval(12) || r.err != nil || p.err != nil {
 		return nil, fmt.Errorf("quality status differs from the selected policy")
 	}

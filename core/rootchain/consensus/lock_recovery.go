@@ -108,6 +108,7 @@ func (x *ConsensusManager) restoreLock(ctx context.Context) error {
 			x.log.InfoContext(ctx, "restored the certificate of the lock", "lock", lock, "certificate", qc.GetRound(), "committed", x.blockStore().CommittedRound())
 			return nil
 		}
+		x.recovery.Clear() // a recovery the attempt began: before the first round nothing is asked for
 		if errors.Is(err, errRecoveryWrite) {
 			return fmt.Errorf("restoring the certificate of the lock %d: %w", lock, err)
 		}
@@ -122,8 +123,15 @@ func (x *ConsensusManager) replayVotedBlocks(ctx context.Context, blocks map[uin
 		return err
 	}
 	x.recovery.setTarget(recoveryTarget{qc: qc, trigger: qc, lock: true})
-	defer x.recovery.Clear()
+	defer func() {
+		if x.recovery.currentTarget().lock { // not a recovery that began meanwhile
+			x.recovery.Clear()
+		}
+	}()
 	if err := x.onStateResponse(ctx, state); err != nil {
+		if errors.Is(err, storage.ErrPersistenceUncertain) { // the commit by qc itself
+			err = errors.Join(errRecoveryWrite, err)
+		}
 		return err
 	}
 	if x.blockStore().GetHighQc().GetRound() < qc.GetRound() {

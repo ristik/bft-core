@@ -86,7 +86,7 @@ On a fresh VR generation, the genesis EVM shard configuration can supply
 `genesis_freeze_commit_expiry_release_digest` as a nonzero 32-byte release
 digest. Genesis commits the rule as a latched epoch-1 schedule entry. Use the
 same authenticated genesis configuration on all roots. For a fresh deployment
-package, pass `--vr-pos --vr-freeze-commit-release-digest DIGEST` to
+package, pass `--vr-pos --utb --governed-genesis --quality-profile 1 --vr-freeze-commit-release-digest DIGEST` to
 `deploy/testnet/generate.py` when generating the configuration.
 
 The generator refuses the opt-in until `deploy/testnet/pins.json` pins a ureth

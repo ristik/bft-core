@@ -55,7 +55,7 @@ The loader checks the archive and OCI platform before importing the image. Use t
 
 ### Optional operator builds
 
-Use an image with operator build support. Verify the base image as above. From the authenticated **release** `manifest.json`, check out the exact `artifacts.sources.ureth` or `artifacts.sources.bft` commit. Build for Linux amd64 on Debian 12 or with a compatible glibc. Use `cargo build --locked --release -p unicity-reth` for ureth. For `ubft`, reproduce the release's `make build` flags, including its checkpoint voting generations, and compare `ubft build-info --json` with the original.
+Use an image with operator build support. Verify the base image as above. From the authenticated **release** `manifest.json`, check out the exact `artifacts.sources.ureth` or `artifacts.sources.bft` commit. Build for Linux amd64 on Debian 12 or with a compatible glibc. For a portable release, use the compiler settings in [release_cpu.py](../../deploy/testnet/release_cpu.py). Use `cargo build --locked --release -p unicity-reth` for ureth. For `ubft`, reproduce the release's `make build` flags, including its checkpoint voting generations, and compare `ubft build-info --json` with the original.
 
 For example, put only your tested `unicity-reth` in an empty build directory. Run these commands there with `IMAGE` set by the loader.
 
@@ -803,6 +803,25 @@ New coverage goes first and still requires two verified replica copies. A normal
 If status reports that the audit sidecar is ahead of the restored execution journal, stop the shard node and remove the `.archive-audit` sidecar for that journal to begin a fresh audit at its verified coverage base. The sidecar holds audit progress only.
 
 ### Native bridge
+
+**Selecting the bridge.** Use the [package’s pinned wallet](../../deploy/testnet/bridge/pins.json)
+and obtain the UTB genesis EntryID and `nb2-release.json` SHA-256 from the
+operator’s authenticated announcement. Keep both pins. The release digest
+covers gas and return limits. The wallet verifies the bridge addresses through
+a certified execution header for EVM partition 8, shard `0x80`. It reconstructs
+the four storage slots at `0xff000000000000000000000000000000000000e1` from
+the count and the three roles (native vault, recovery and ERC20 factory).
+The account proof must match that storage root. The certified vault code must
+also contain the configuration’s SHA-256.
+
+**Operating a generation.** Leave the receipt rule enabled at genesis for
+a [bridge release](../../deploy/testnet/bridge/README.md). If the table is
+absent or the addresses differ, stop publication. Keep the existing generation’s
+wallet files and journals for returns. Keep `nb2-release.json` beside each
+issuer profile. Preserve the wallet’s `bridge-evidence-*.json` files for offline
+reopen. The wallet can rebuild damaged evidence online. Older wallets missing
+a release pin or the issuer’s native file can still finish existing returns.
+Broadcast and confirmation need connectivity.
 
 **Bridge receipt limit.** Regen12 enforces `bridge-receipt-limit-v2` from genesis. A receipt with a protected event must fit within 4,083 bytes, including extra logs. The rule covers native emitters and ERC20 vault and recovery emitters registered by the factory on activation. [Genesis configuration](https://github.com/ristik/bft-core/pull/1459) · [Execution enforcement](https://github.com/ristik/ureth/pull/129)
 

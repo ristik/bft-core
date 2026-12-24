@@ -15,6 +15,7 @@ from admission_envelopes import (MAX_FRAME, RETIRED_FIELDS, SCHEMA, checked_exec
                                  release_specifications, valid_bounds, valid_ingress, verify_block_profile, word)
 
 sys.path.insert(0, str(TESTNET))
+from bridge_receipts import require_wallet_release
 
 ISSUER_TEMPLATES = ('FixedSupplyToken', 'CappedMintToken')
 ISSUER_SCHEMA = 'unicity-nb2-issuer-network-v1'
@@ -81,6 +82,7 @@ def issuer_network(gen, native, calibration_bytes, calibration_sha256):
     if hashlib.sha256(calibration_bytes).hexdigest() != calibration_sha256:
         raise SystemExit('issuer calibration digest differs')
     package = json.loads((gen / 'manifest.json').read_bytes())
+    require_wallet_release(gen / 'network', package, native)
     graph = native['deployment']
     verified_native_vault(gen, package, graph)
     record = json.loads((gen / 'bridge/nb2/deployment.json').read_bytes())
@@ -182,6 +184,7 @@ def publish(gen, release, qualification):
     profile_bytes = (gen / 'network/b1-profile.json').read_bytes()
     profile = '0x' + hashlib.sha256(profile_bytes).hexdigest()
     verify_block_profile(profile_bytes, '0x' + package.get('config_sha256', {}).get('b1-profile.json', ''))
+    require_wallet_release(gen / 'network', package, release)
     graph = release['deployment']
     if graph.get('erc20') or 'erc20' in release['pins']:
         raise SystemExit('publish an issuer network profile for ERC20 deployments')

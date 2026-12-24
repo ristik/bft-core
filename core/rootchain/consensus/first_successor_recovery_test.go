@@ -132,7 +132,7 @@ func TestFirstSuccessorCheckpointPoll(t *testing.T) {
 	require.Equal(t, a.Slot+1, state.CommittedHead.GetRound())
 	now := time.Now()
 	m.follow.requested, m.follow.until = id, now.Add(time.Second)
-	ok, err := m.beginCheckpointRecovery(state, messageOrigin{from: id, known: true}, now)
+	ok, _, err := m.beginPolledRecovery(t.Context(), state, messageOrigin{from: id, known: true}, now)
 	require.NoError(t, err)
 	require.True(t, ok)
 	defer m.recovery.Clear()

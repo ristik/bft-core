@@ -144,6 +144,9 @@ class Trace:
         if epoch != self.epoch or child <= self.parent:
             raise ValueError("invalid ordinary event")
         leader, missed = int(event["leader"]), int(event["missedLeader"])
+        collector = int(event["nextLeader"])
+        if collector not in self.ids:
+            raise ValueError("unknown next leader")
         distance = child - self.parent
         if distance == 1 and self.parent_ordinary:
             voters = tuple(map(int, event["voters"]))
@@ -153,8 +156,10 @@ class Trace:
         # The independent model scores only the last miss within the gap
         # limit. Slots use the ordinary-round distance, not absolute rounds.
         new_slot = self.root_slot + distance
-        self.roots.extend(model.root_observations(self.root_slot, new_slot,
-                                                  {new_slot: leader, new_slot - 1: missed}, len(self.ids)))
+        # The model leaves the collector of a success open, since no count uses it.
+        self.roots.extend(replace(t, next_collector=collector) if t.success else t
+                          for t in model.root_observations(self.root_slot, new_slot,
+                                                           {new_slot: leader, new_slot - 1: missed}, len(self.ids)))
         self.root_slot, self.parent, self.parent_ordinary = new_slot, child, True
         if event["resolution"] in ("block", "timeout", "impossible"):
             self.evm_slot += 1
@@ -180,12 +185,17 @@ class Trace:
                 if identity in voters:
                     b[i // 8] |= 128 >> (i % 8)
             return bytes(b)
-        def turns(history, counter, identity, root):
-            entries = [t for t in history if t.member == identity and max(0, counter - 2*n*l) < t.slot <= counter][-l:]
-            return [[t.slot, int(t.success)] + ([self.ids.index(t.next_collector)] if root and not t.success else []) for t in entries]
+        def turns(history, counter, identity, limit):
+            return [t for t in history if t.member == identity and max(0, counter - 2*n*l) < t.slot <= counter][-limit:]
+        # Twice the counted root turns, four bytes each: age in slots, next collector, result.
+        def roots(identity):
+            return b"".join(struct.pack(">HBB", self.root_slot - t.slot, self.ids.index(t.next_collector), t.success)
+                            for t in turns(self.roots, self.root_slot, identity, 2*l))
+        def evms(identity):
+            return [[t.slot, int(t.success)] for t in turns(self.evms, self.evm_slot, identity, l)]
         samples = [[self.ids.index(s.collector), bitmap(s.voters)] for s in self.samples[-n*l:]]
         return cbor([self.epoch, h(self.preimage), self.root_slot, self.evm_slot, samples,
-                     [[turns(self.roots, self.root_slot, i, True), turns(self.evms, self.evm_slot, i, False)] for i in self.ids]])
+                     [[roots(i), evms(i)] for i in self.ids]])
 
 
 class Failure(Exception):
@@ -422,7 +432,7 @@ def fixtures(n, weights):
 
 
 def event(kind,round_,epoch=1,shard=1,leader=0,missed=0,voters=(),resolution="none",evm=0):
-    return dict(kind=kind,rootEpoch=str(epoch),shardEpoch=str(shard),round=str(round_),leader=str(leader),missedLeader=str(missed),voters=list(map(str,voters)),evmLeader=str(evm),resolution=resolution)
+    return dict(kind=kind,rootEpoch=str(epoch),shardEpoch=str(shard),round=str(round_),leader=str(leader),missedLeader=str(missed),nextLeader="0",voters=list(map(str,voters)),evmLeader=str(evm),resolution=resolution)
 
 
 def policy(network):
@@ -433,6 +443,12 @@ def policy(network):
 
 
 def source_case(id,network,seats,bindings,history,counters=None,previous=None):
+    # The trace names each ordinary round's next leader outright: a fixed function
+    # of the round, so it draws nothing from the random traces.
+    ids=[s["id"] for s in previous or seats]
+    for e in history:
+        if e["kind"]=="reset": ids=[s["id"] for s in seats]
+        if e["kind"]=="ordinary": e["nextLeader"]=ids[int(e["round"])%len(ids)]
     reset=next((x for x in reversed(history) if x["kind"] in ("genesis","reset")),None)
     start=int(reset["round"])+1;epoch=int(reset["rootEpoch"])
     last=next((x for x in reversed(history) if x["kind"] in ("ordinary","reset","genesis")),None)

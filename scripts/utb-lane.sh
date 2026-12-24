@@ -4,7 +4,7 @@
 # the aggregator of ristik/aggregator-go integration/enshrined-evm at a pinned commit (§11.3), an independent reference client and the JS SDK client.
 #
 # This lane exercises protocol revision 3 only (no --successor-derivation, no protocol pin, no standing VR build). Exact-K recovery on the amended
-# revision-4 (standing, v2) profile is the package stage vr-exactk-recover (deploy/testnet/vr_exactk.py; docs/ci-lanes.md, "Exact-K recovery on revision 4"),
+# governed revision-4 profile is the package stage vr-exactk-recover (deploy/testnet/vr_exactk.py; docs/ci-lanes.md, "Exact-K recovery on revision 4"),
 # with vr-exactk-member and vr-exactk-auto beside it (vr_exactk_member.py, vr_exactk_auto.py) and the healthy H-to-acknowledgement measurement
 # (vr_ack_progress.py).
 #

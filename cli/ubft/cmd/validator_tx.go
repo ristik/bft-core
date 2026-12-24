@@ -183,6 +183,8 @@ type step struct {
 	// guard, when set, is checked once more right before the step is sent: a rule that a contract does not enforce itself (a frozen result the
 	// replacement must not overwrite) is read again at the latest state the CLI can see, not only when the plan was made.
 	guard func(context.Context) error
+	// receiptOnly: what follows the step reads only its receipt and adds no steps, so an unconfirmed node state does not matter to it.
+	receiptOnly bool
 }
 
 // runSteps previews each step and, unless dry, sends it. after is called with each receipt (apply reads the new id from it) and may
@@ -222,10 +224,18 @@ func runStepsAs(ctx context.Context, base error, w io.Writer, s vrclient.Sender,
 			}
 		}
 		h, r, err := s.Send(ctx, p)
-		if err != nil {
+		var unconfirmed *vrclient.UnconfirmedError
+		if err != nil && !errors.As(err, &unconfirmed) {
 			return fmt.Errorf("%w: %s: %w", base, st.what, err)
 		}
 		fmt.Fprintf(w, "  sent: %s, included in block %d (gas used %d)\n", h.Hex(), r.BlockNumber, r.GasUsed)
+		if unconfirmed != nil {
+			// whatever follows reads the node's state: only a last step that nothing follows goes on
+			if i != len(steps)-1 || (after != nil && !st.receiptOnly) {
+				return fmt.Errorf("%w: %s: %w. It is mined; run again to continue", base, st.what, err)
+			}
+			fmt.Fprintf(w, "  warning: %v\n", unconfirmed)
+		}
 		if after != nil {
 			more, err := after(i, r)
 			if err != nil {

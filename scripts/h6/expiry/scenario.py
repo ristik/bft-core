@@ -17,7 +17,7 @@ import time
 from handoff_ops import Wrapper, plan_identity
 from rehearse import Rehearsal
 import compose_guard   # the one way this repository runs Compose (deploy/testnet/compose_guard.py; PYTHONPATH is the deploy/testnet directory)
-from vr_recover import OPERATOR, Recovery, genesis_identity
+from vr_recover import Recovery
 from vr_reject import OUT_CLOSED, OUT_PUBLISHED, decode_output, decode_record
 
 nodes = range(1, 5)
@@ -398,20 +398,7 @@ def fresh_primary(rec, freeze, abort):
         # A fresh election alone can select the same assignment. Stage a payee
         # change on a fixture identity while keeping the signing keys live.
         payee = "0x" + secrets.token_hex(20)
-        ident, owner, root_node, _ = genesis_identity(rec.gen, 1)
-        vr = json.loads((rec.gen / "network/vr-deployment.json").read_text())
-        root = json.loads((rec.gen / "validator1/root/node-info.json").read_text())
-        policy = {"network": vr["networkWord"], "chainId": vr["chainId"], "registry": registry,
-                  "authorized": [{"action": "binding", "owner": owner, "id": ident, "payee": payee,
-                                  "rootNodeId": root_node, "rootKey": root["sigKey"]}]}
-        policy_file = rec.gen / "validator1/auth/h6-payee-policy.json"
-        policy_file.write_text(json.dumps(policy) + "\n")
-        policy_file.chmod(0o644)
-        rec.exec("authority1", "ubft", "signing-authority", "registration-policy", *OPERATOR,
-                 "--policy", "/authority/" + policy_file.name)
-        operator = rec.home(1, "h6-payee-operator")
-        rotated = rec.cli(1, operator, "validator", "rotate", "--new-payee", payee, "--wait", "90s",
-                          mounts=[(rec.gen / "validator1/auth", "/home/authority")])
+        rotated = rec.rotate_genesis_payee(1, payee)
         rehearsal.keep_redacted(next_dir / "rotate-payee.log", rotated.stdout + rotated.stderr)
         _, successor = until("the new primary's committed Freeze", lambda: captured(cap, "freeze"), 740)
         assert successor["stagedResult"] != result and int(successor["stagedResult"], 16), successor

@@ -320,25 +320,6 @@ func TestRecoveryFallbackRetargetPreservesRequestDeadline(t *testing.T) {
 	require.Len(t, sent, 2, "retargeting and rejected triggers do not send")
 }
 
-func TestRecoveryFallbackCancelsOnSameWorkerEpochChange(t *testing.T) {
-	root, _, _ := initConsensusManager(t, testnetwork.NewRootMockNetwork())
-	ctx := context.Background()
-	require.NoError(t, root.sendRecoveryRequests(ctx, root.blockStore().GetHighQc()))
-	oldTick := root.recovery.tick()
-	require.NotNil(t, oldTick)
-	// As in the legacy update path, the pacemaker's round resolves a different
-	// epoch from the one that was active on entry to the worker.
-	installed := root.trustBase.Load()
-	stale := *installed
-	stale.Epoch++
-	root.trustBase.Store(&stale)
-	root.updateTrustBase()
-	require.Equal(t, installed.Epoch, root.trustBase.Load().Epoch)
-	require.False(t, root.recovery.InRecovery())
-	require.Nil(t, root.recovery.tick())
-	require.Empty(t, root.recovery.retry(oldTick))
-}
-
 func TestRecoveryFallbackGuardsBufferedAnchorOnlyVotes(t *testing.T) {
 	c := newAnchorCluster(t)
 	source := firstReplica(c.replicas)

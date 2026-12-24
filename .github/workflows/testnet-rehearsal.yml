@@ -17,7 +17,8 @@ on:
     paths: ['deploy/testnet/pins.json', 'deploy/testnet/build-images.py', 'deploy/testnet/ci_images.py', 'deploy/testnet/imagetag.py', 'deploy/testnet/Dockerfile.*', 'deploy/testnet/faucet/**',
             'deploy/testnet/gateway.py', 'deploy/testnet/public_relay.py', 'deploy/testnet/metrics_relay.py', 'deploy/testnet/.dockerignore', 'deploy/testnet/*.dockerignore',
             'deploy/testnet/liveness_watch.py', 'deploy/testnet/handoff_ops.py', 'deploy/testnet/compose_guard.py', 'deploy/testnet/operator_rpc.py',
-            'deploy/testnet/utb_protocol.py',
+            'deploy/testnet/utb_protocol.py', 'deploy/testnet/release_cpu.py', 'deploy/testnet/check_release_cpu.py',
+            'deploy/testnet/validator-container/build.py', 'scripts/ci/lane-pins.json',
             'scripts/ci/rehearsal-bundle.py', '.github/workflows/testnet-rehearsal.yml', 'go.mod']
   workflow_dispatch:
     inputs:
@@ -158,6 +159,28 @@ jobs:
       - name: Build the images from the pinned sources (build-images.py builds each binary and checks the source pin and a clean tree)
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: python3 deploy/testnet/build-images.py --bft-source pinned-bft --ureth-source pinned-ureth --aggregator-go-source pinned-aggregator-go
+      - uses: ./.github/actions/foundry
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      - name: Run the release binaries on an emulated Nehalem without AVX2, BMI2 or ADX
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        timeout-minutes: 12
+        run: |
+          # Jammy's QEMU 6.2 returns EOPNOTSUPP opening the reth database.
+          # Extract only the static emulator. Keep the Jammy build toolchain and libc.
+          qemu=$(mktemp -d "$RUNNER_TEMP/nehalem.XXXXXXXX")
+          (
+            cd "$qemu"
+            mkdir -p lists/partial
+            echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates universe' > noble.list
+            opts=(-o Dir::Etc::sourcelist="$qemu/noble.list" -o Dir::Etc::sourceparts=-
+                  -o Dir::State::lists="$qemu/lists" -o Dir::Cache="$qemu" -o Acquire::Languages=none)
+            apt-get "${opts[@]}" update
+            apt-get "${opts[@]}" download qemu-user-static
+            dpkg-deb -x qemu-user-static_*.deb .
+            usr/bin/qemu-x86_64-static --version
+          )
+          export PATH="$qemu/usr/bin:$PATH"
+          python3 deploy/testnet/check_release_cpu.py pinned-bft pinned-ureth
       - run: go build -o /tmp/tn-keygen ./deploy/testnet/keygen
       - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: go build -C pinned-bft -o /tmp/tn-b1genesis ./scripts/b1genesis

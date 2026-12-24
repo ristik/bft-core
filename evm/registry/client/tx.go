@@ -177,7 +177,16 @@ type Receipt struct {
 }
 
 // Send signs and sends a simulated plan as an EIP-1559 transaction and waits for its receipt; it fails unless the transaction succeeded.
+// A successful transaction is returned once the node's state includes it; otherwise it comes with an UnconfirmedError.
 func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, error) {
+	h, r, err := s.send(ctx, p)
+	if err == nil && r != nil {
+		err = AwaitHead(ctx, s.RPC, h, uint64(r.BlockNumber), cmp.Or(s.Poll, 500*time.Millisecond))
+	}
+	return h, r, err
+}
+
+func (s Sender) send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, error) {
 	if err := s.Reconcile(ctx); err != nil {
 		return ethcommon.Hash{}, nil, err
 	}
