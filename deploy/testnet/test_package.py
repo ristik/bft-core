@@ -148,6 +148,52 @@ class BlockInterval(unittest.TestCase):
         self.assertEqual(shard[shard.index('--target-block-interval')+1],'10000ms')
         self.assertIn(flag,shard)
 class ElectionParticipants(unittest.TestCase):
+    def test_only_the_disposable_bridge_changes_one_payee_per_handoff(self):
+        import governed_rehearsal as stage
+        import rehearse
+        r = object.__new__(rehearse.Rehearsal)
+        r.n, r.chain_id, r.target = 4, 31337, 2
+        r.manifest = {'pos': {'profile': 'vr-pos16'}, 'utb': {'protocol_revision': 4,
+                      'protocol_config_id': 'pin', 'quorum_profile': 'D3-checkpoint-quality-v1'}}
+        r.say, r.keep_redacted, r.check_compose_protocol = Mock(), Mock(), Mock()
+        r.evh = Mock(return_value=Path('fixture'))
+        status = {'profile': 1, 'rootEpoch': 1, 'acknowledged': True, 'caughtUp': True}
+        with patch.object(handoff_ops, 'compose_project', return_value='tn-bridge-pos'), \
+                patch.object(stage, 'quality', return_value=status), patch.object(stage.vr_recover, 'Recovery') as rec:
+            rotate = rec.return_value.rotate_genesis_payee
+            rotate.return_value = subprocess.CompletedProcess([], 0, 'rotated', '')
+            r.gen = Path('/srv/tn-public')
+            with self.assertRaisesRegex(ValueError, 'disposable'):
+                r.vr_bridge_rotate()
+            r.gen = Path('/srv/tn-bridge-pos')
+            status['profile'] = 2
+            with self.assertRaisesRegex(rehearse.Failure, 'previous bridge epoch'):
+                r.vr_bridge_rotate()
+            rotate.assert_not_called()
+            status['profile'] = 1
+            r.vr_bridge_rotate()
+            r.target = 3
+            with self.assertRaisesRegex(rehearse.Failure, 'previous bridge epoch'):
+                r.vr_bridge_rotate()
+            status['rootEpoch'] = 2
+            r.vr_bridge_rotate()
+            self.assertEqual([call.args[0] for call in rotate.call_args_list], [1, 2])
+
+    def test_governed_payee_change_mounts_the_transport_file_read_only(self):
+        import vr_recover
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = Path(tmp)
+            home = gen / 'operator'
+            home.mkdir()
+            (home / 'validator.json').write_text('{"id": 3}')
+            rec = object.__new__(vr_recover.Recovery)
+            rec.gen, rec.home, rec.cli = gen, Mock(return_value=home), Mock()
+            rec.rotate_genesis_payee(2, 'payee')
+            self.assertEqual(json.loads((home / 'validator.json').read_text()),
+                             {'id': 3, 'evmTransportKeys': 'evm-node/keys.json'})
+            rec.cli.assert_called_once_with(2, home, 'validator', 'rotate', '--new-payee', 'payee', '--wait', '90s',
+                mounts=[(gen/'validator2/auth', '/home/authority:ro'), (gen/'validator2/evm/keys.json', '/home/evm-node/keys.json:ro')])
+
     def test_bridge_rehearsal_waits_for_every_root_and_refuses_a_missed_epoch(self):
         import rehearse
         r = object.__new__(rehearse.Rehearsal)

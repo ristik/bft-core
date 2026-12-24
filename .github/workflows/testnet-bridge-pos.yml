@@ -6,7 +6,7 @@ on:
             'deploy/testnet/bridge/Dockerfile.tools',
             'deploy/testnet/bridge/pins.json', 'deploy/testnet/sdk-clients/**', 'scripts/dnb-tool/**', '.github/workflows/testnet-bridge-pos.yml',
             'deploy/testnet/bridge/ci_generation.py', 'deploy/testnet/utb_protocol.py', 'deploy/testnet/bridge_receipts.py',
-            'deploy/testnet/rehearse.py',
+            'deploy/testnet/rehearse.py', 'deploy/testnet/governed_rehearsal.py', 'deploy/testnet/vr_recover.py',
             'deploy/testnet/pins.json', 'deploy/testnet/generate.py']
   workflow_dispatch:
     inputs:
@@ -162,17 +162,17 @@ jobs:
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/deploy_nb2.py /srv/tn-bridge-pos --nb2-evidence /tmp/nb2-evidence
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/2-nb2-epoch1" --phase mint
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/2-minted" --stages vr-wait-epoch --vr-target-epoch 1
-      - name: 3. Wait for the elected VR committee to certify at epoch 2
+      - name: 3. Change the first validator's payee and wait for every root to certify at epoch 2
         if: steps.generation.outputs.generated == 'true'
-        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/3-handoff" --ubft pinned-bft/build/ubft --stages vr-wait-epoch --vr-target-epoch 2
+        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/3-handoff" --ubft pinned-bft/build/ubft --stages vr-bridge-rotate,vr-wait-epoch --vr-target-epoch 2
       - name: 4. Transfer, split and return across the epoch change
         if: steps.generation.outputs.generated == 'true'
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/4-nb2-return" --phase return
           sudo cp -R /srv/tn-bridge-pos/bridge/nb2/public "$RUNNER_TEMP/evidence/4-nb2-return/"
-      - name: 5. The second handoff (root epoch 2 -> 3)
+      - name: 5. Change the second validator's payee for the handoff from epoch 2 to 3
         if: steps.generation.outputs.generated == 'true'
-        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/5-handoff-2" --ubft pinned-bft/build/ubft --stages vr-wait-epoch --vr-target-epoch 3
+        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/5-handoff-2" --ubft pinned-bft/build/ubft --stages vr-bridge-rotate,vr-wait-epoch --vr-target-epoch 3
       - name: 6. The pods restarted at epoch 3 (each entity's execution client, root and shard node)
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/6-restart-2" --ubft pinned-bft/build/ubft --stages pod-restart,vr-wait-epoch --vr-target-epoch 3

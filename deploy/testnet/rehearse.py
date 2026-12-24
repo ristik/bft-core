@@ -639,6 +639,10 @@ class Rehearsal:
         bad = [line for line in logs.splitlines() if 'AssignmentNotActive' in line or 'revert' in line.lower()]
         self.expect(not bad, 'no revert or AssignmentNotActive in any root or shard log', f'{len(bad)} lines' + (': ' + bad[0][:200] if bad else ''))
 
+    def vr_bridge_rotate(self):
+        import governed_rehearsal
+        governed_rehearsal.bridge_rotation(self)
+
     def vr_wait_epoch(self):
         """Observe the automatic handoff without taking over from the VR participants."""
         pos = self.manifest.get('pos') or {}
@@ -2438,6 +2442,7 @@ def main():
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
     r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES})
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
+        ('vr-bridge-rotate', 'vr_bridge_rotate'),
         ('vr-wait-epoch', 'vr_wait_epoch'),
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
@@ -2478,7 +2483,7 @@ def main():
             p.error(f'legacy PoS stages are unavailable for VR: {sorted(unsupported)}')
     if {name for name, _ in VR_STANDING_STAGES} <= set(wanted):
         p.error('run the two standing-consent stages on separate fresh generations')
-    if 'vr-pos-advance' in wanted or 'vr-wait-epoch' in wanted:
+    if {'vr-pos-advance', 'vr-wait-epoch', 'vr-bridge-rotate'} & set(wanted):
         r.target = a.vr_target_epoch
     code = 0
     try:

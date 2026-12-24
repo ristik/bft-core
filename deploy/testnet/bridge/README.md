@@ -145,8 +145,10 @@ Keep the wallet's private journal under the disposable generation.
 The hosted rehearsal first runs `wallet/deployment.test.ts` offline in the
 pinned image. It exercises two genuine vaults under one trust pin, a false
 configuration, mismatched proofs, offline reopen and recovery from damaged
-evidence. The PoS job waits for all roots to certify epoch 2 between mint and
-return, then checks the second handoff and restarts.
+evidence. The governed election can leave a healthy, unchanged committee in
+the same epoch. The PoS job stages a payee change for a different test validator
+before each election. It waits for all roots to certify epoch 2 between mint
+and return, then checks the second handoff and restarts at epoch 3.
 
 For manual setup or restore of a native v2 test-only wallet, pass
 `--release-sha256 HEX` to `init` or `resume`. Use the 64 lowercase hex
