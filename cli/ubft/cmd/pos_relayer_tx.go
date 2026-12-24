@@ -19,6 +19,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
+	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 // joinerFile is a joiner's identity as the operator keeps it: three secp256k1 keys (hex), two addresses and two peer ids.
@@ -162,10 +163,16 @@ func (e *txEnv) sender(key *ecdsa.PrivateKey) posrelayer.Sender {
 
 func (e *txEnv) send(cmd *cobra.Command, key *ecdsa.PrivateKey, to [20]byte, value *big.Int, data []byte, what string) error {
 	_, err := e.sendIncluded(cmd, key, to, value, data, what)
+	var unconfirmed *vrclient.UnconfirmedError
+	if errors.As(err, &unconfirmed) { // nothing follows in this command
+		cmd.PrintErrf("warning: %s: %v\n", what, unconfirmed)
+		return nil
+	}
 	return err
 }
 
-// sendIncluded is send that returns the block of the receipt (the block of the reverted transaction, when that is the error).
+// sendIncluded is send for a command with further steps: it returns the block of the receipt, and a mined transaction the node did not
+// confirm is an error.
 func (e *txEnv) sendIncluded(cmd *cobra.Command, key *ecdsa.PrivateKey, to [20]byte, value *big.Int, data []byte, what string) (uint64, error) {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Minute)
 	defer cancel()
@@ -373,15 +380,16 @@ func settleRewards(cmd *cobra.Command, env *txEnv, key *ecdsa.PrivateKey, pool [
 			return nil
 		}
 		block, err := env.sendIncluded(cmd, key, pool, nil, step.Data, step.Kind)
+		var unconfirmed *vrclient.UnconfirmedError
+		if errors.As(err, &unconfirmed) {
+			return fmt.Errorf("%w. It is mined; run again to continue", err)
+		}
 		after = max(after, block)
 		if err == nil {
 			sent++
 			continue
 		}
-		ctx, cancel = context.WithTimeout(cmd.Context(), 30*time.Second)
-		overtaken := posrelayer.Overtaken(ctx, rd, pool, step.Data, err)
-		cancel()
-		if !overtaken {
+		if !posrelayer.NotDue(err) {
 			return err
 		}
 		cmd.PrintErrf("%s: no longer due, choosing again (%v)\n", step.Kind, err)

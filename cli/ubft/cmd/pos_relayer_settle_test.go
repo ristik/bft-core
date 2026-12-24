@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
+	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 const (
@@ -40,7 +42,9 @@ type poolNode struct {
 	// beforeEstimate and beforeMine are another party's settlement landing first, once.
 	beforeEstimate, beforeMine bool
 	refuse                     string // every estimate reverts with this
-	status                     map[string]map[string]any
+	// behind: the head is never reported past block 0
+	behind bool
+	status map[string]map[string]any
 }
 
 func (n *poolNode) settleElsewhere() {
@@ -89,6 +93,9 @@ func (n *poolNode) serve(t *testing.T) string {
 				n.staleHead = false
 				head--
 			}
+			if n.behind {
+				head = 0
+			}
 			resp["result"] = hexutil.Uint64(head)
 		case "eth_getTransactionCount":
 			resp["result"] = hexutil.Uint64(n.sent)
@@ -120,7 +127,9 @@ func (n *poolNode) serve(t *testing.T) string {
 				revert(n.refuse)
 				break
 			}
-			due(callData(), head)
+			if data := callData(); bytes.Equal(data[:4], advance[:4]) {
+				due(data, head)
+			}
 			if resp["error"] == nil {
 				resp["result"] = "0x5208"
 			}
@@ -163,6 +172,12 @@ func (n *poolNode) serve(t *testing.T) string {
 // settle runs `pos-relayer tx reward settle` against the node.
 func (n *poolNode) settle(t *testing.T, extra ...string) (string, error) {
 	t.Helper()
+	return n.reward(t, "settle", extra...)
+}
+
+// reward runs a `pos-relayer tx reward` command against the node.
+func (n *poolNode) reward(t *testing.T, command string, extra ...string) (string, error) {
+	t.Helper()
 	dir := t.TempDir()
 	word := func(b string, size int) string { return "0x" + strings.Repeat(b, size) }
 	deployment, err := json.Marshal(posDeploymentFile{NetworkWord: word("01", 32), ChainID: "31337", Custody: word("02", 20),
@@ -179,7 +194,7 @@ func (n *poolNode) settle(t *testing.T, extra ...string) (string, error) {
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
-	cmd.SetArgs(append([]string{"reward", "settle", "--eth-rpc", n.serve(t), "--pos-deployment", depPath, "--sender-key", keyPath}, extra...))
+	cmd.SetArgs(append([]string{"reward", command, "--eth-rpc", n.serve(t), "--pos-deployment", depPath, "--sender-key", keyPath}, extra...))
 	err = cmd.ExecuteContext(context.Background())
 	return out.String(), err
 }
@@ -195,18 +210,48 @@ func TestRewardSettle(t *testing.T) {
 		require.NotContains(t, out, "no longer due", "the step is chosen on the state of the receipt's block")
 		require.Zero(t, left(n))
 	})
-	for name, n := range map[string]*poolNode{
-		"someone else settles before the simulation": {records: []int{2}, beforeEstimate: true},
-		"someone else settles before the mining":     {records: []int{2}, beforeMine: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			out, err := n.settle(t)
-			require.NoError(t, err, out)
-			require.Contains(t, out, "advance: no longer due, choosing again")
-			require.Contains(t, out, "reward pool idle after")
-			require.Zero(t, left(n))
-		})
-	}
+	t.Run("someone else settles before the simulation", func(t *testing.T) {
+		n := &poolNode{records: []int{2}, beforeEstimate: true}
+		out, err := n.settle(t)
+		require.NoError(t, err, out)
+		require.Contains(t, out, "advance: no longer due, choosing again")
+		require.Contains(t, out, "reward pool idle after")
+		require.Zero(t, left(n))
+	})
+	t.Run("a mined failure ends the command", func(t *testing.T) {
+		// someone else's settlement lands first: ours is mined and reverts, although the pool now says NothingToDo
+		n := &poolNode{records: []int{2}, beforeMine: true}
+		out, err := n.settle(t)
+		require.ErrorContains(t, err, "reverted", out)
+		require.NotContains(t, out, "no longer due, choosing")
+		require.Equal(t, 1, n.sent, "nothing is paid for again")
+	})
+	t.Run("a head that does not reach the receipt stops the settlement", func(t *testing.T) {
+		defer func(d time.Duration) { vrclient.HeadWait = d }(vrclient.HeadWait)
+		vrclient.HeadWait = 20 * time.Millisecond
+		n := &poolNode{records: []int{4}, behind: true}
+		out, err := n.settle(t)
+		require.ErrorContains(t, err, "is mined in block 1", out)
+		require.ErrorContains(t, err, "run again to continue")
+		require.Equal(t, 1, n.sent)
+	})
+	t.Run("a single command warns about it", func(t *testing.T) {
+		defer func(d time.Duration) { vrclient.HeadWait = d }(vrclient.HeadWait)
+		vrclient.HeadWait = 20 * time.Millisecond
+		n := &poolNode{records: []int{4}, behind: true}
+		out, err := n.reward(t, "fund", "--value-wei", "1")
+		require.NoError(t, err, out)
+		require.Contains(t, out, "warning: fund: transaction ")
+		require.Contains(t, out, "is mined in block 1")
+		require.Equal(t, 1, n.sent)
+	})
+	t.Run("data after the four bytes is another refusal", func(t *testing.T) {
+		n := &poolNode{records: []int{2}, refuse: poolNothingToDo + "00"}
+		out, err := n.settle(t)
+		require.ErrorIs(t, err, ErrPosRelayer, out)
+		require.NotContains(t, out, "no longer due, choosing")
+		require.Zero(t, n.sent)
+	})
 	t.Run("refusals are bounded by --max-steps", func(t *testing.T) {
 		n := &poolNode{records: []int{2}, refuse: poolNothingToDo}
 		out, err := n.settle(t, "--max-steps", "3")

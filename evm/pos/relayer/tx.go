@@ -256,13 +256,14 @@ func (s Sender) broadcast(ctx context.Context, raw hexutil.Bytes) []error {
 	return bad
 }
 
-// RevertedError is a transaction that was mined and reverted.
-type RevertedError struct {
-	Hash  ethcommon.Hash
-	Block uint64
+// RefusedError is a transaction that was not sent: its simulation failed.
+type RefusedError struct{ Err error }
+
+func (e *RefusedError) Error() string {
+	return "the transaction would revert or run out of gas: " + e.Err.Error()
 }
 
-func (e *RevertedError) Error() string { return fmt.Sprintf("transaction %s reverted", e.Hash) }
+func (e *RefusedError) Unwrap() error { return e.Err }
 
 type sentReceipt struct {
 	Status      hexutil.Uint64 `json:"status"`
@@ -318,8 +319,9 @@ func (s Sender) Send(ctx context.Context, to [20]byte, value *big.Int, data []by
 	return h, err
 }
 
-// SendIncluded is Send that also returns the block of the receipt. The first client's head has reached it when it returns, so a read of
-// "latest" made next includes the transaction.
+// SendIncluded is Send that also returns the block of a successful receipt. The first client's head has reached it when it returns without
+// error, so a read of "latest" made next includes the transaction; a mined transaction the client did not confirm comes with a
+// vrclient.UnconfirmedError.
 func (s Sender) SendIncluded(ctx context.Context, to [20]byte, value *big.Int, data []byte) (ethcommon.Hash, uint64, error) {
 	from := ethcrypto.PubkeyToAddress(s.Key.PublicKey)
 	var nonce hexutil.Uint64
@@ -347,9 +349,9 @@ func (s Sender) SendIncluded(ctx context.Context, to [20]byte, value *big.Int, d
 		// the revert data (the contract's custom error) is what tells a revert apart from another: keep it in the message
 		var de rpc.DataError
 		if errors.As(err, &de) && de.ErrorData() != nil {
-			return ethcommon.Hash{}, 0, fmt.Errorf("the transaction would revert or run out of gas: %w (data %v)", err, de.ErrorData())
+			return ethcommon.Hash{}, 0, &RefusedError{fmt.Errorf("%w (data %v)", err, de.ErrorData())}
 		}
-		return ethcommon.Hash{}, 0, fmt.Errorf("the transaction would revert or run out of gas: %w", err)
+		return ethcommon.Hash{}, 0, &RefusedError{err}
 	}
 	tx, err := types.SignNewTx(s.Key, types.LatestSignerForChainID(s.ChainID), &types.DynamicFeeTx{ChainID: s.ChainID, Nonce: uint64(nonce),
 		GasTipCap: tip, GasFeeCap: feeCap, Gas: uint64(gas) * 13 / 10, To: &toAddr, Value: value, Data: data})
@@ -375,11 +377,11 @@ func (s Sender) SendIncluded(ctx context.Context, to [20]byte, value *big.Int, d
 			return tx.Hash(), 0, err
 		}
 		if out != nil {
-			vrclient.AwaitHead(ctx, s.Client, uint64(out.BlockNumber), 500*time.Millisecond)
 			if out.Status != 1 {
-				return tx.Hash(), uint64(out.BlockNumber), &RevertedError{Hash: tx.Hash(), Block: uint64(out.BlockNumber)}
+				return tx.Hash(), 0, fmt.Errorf("transaction %s reverted", tx.Hash())
 			}
-			return tx.Hash(), uint64(out.BlockNumber), nil
+			block := uint64(out.BlockNumber)
+			return tx.Hash(), block, vrclient.AwaitHead(ctx, s.Client, tx.Hash(), block, 500*time.Millisecond)
 		}
 		select {
 		case <-ctx.Done():

@@ -104,22 +104,21 @@ func notNow(err error) (bool, error) {
 	return false, fmt.Errorf("posrelayer: the pool refused with %x (not NothingToDo or NotCaughtUp): %w", raw[:4], err)
 }
 
-// NotDue reports a refusal that only says the step is not due (NothingToDo or NotCaughtUp): what a transaction meets when someone else did
-// the pool's work first, or when the step was chosen on an older state.
+// NotDue reports a transaction that was not sent because its step is not due: the simulation was refused with exactly NothingToDo or
+// NotCaughtUp. It is what a sender meets when someone else did the pool's work first. A mined failure is never that: the state after its
+// block does not tell why it failed.
 func NotDue(err error) bool {
-	notDue, _ := notNow(err)
-	return notDue
-}
-
-// Overtaken reports that a reward transaction failed only because its step was no longer due: refused before sending, or mined and reverted
-// while the same call at that block is refused that way.
-func Overtaken(ctx context.Context, rd RPCReader, pool [20]byte, data []byte, err error) bool {
-	var reverted *RevertedError
-	if errors.As(err, &reverted) {
-		rd.Block = hexutil.EncodeUint64(reverted.Block)
-		_, err = rd.Call(ctx, pool, data)
+	var refused *RefusedError
+	var de rpc.DataError
+	if !errors.As(err, &refused) || !errors.As(refused.Err, &de) {
+		return false
 	}
-	return NotDue(err)
+	if notDue, _ := notNow(refused.Err); !notDue {
+		return false
+	}
+	data, _ := de.ErrorData().(string)
+	raw, derr := hexutil.Decode(data)
+	return derr == nil && len(raw) == 4
 }
 
 // NextRewardStep asks the pool, by simulation, what it would accept now: first to read the next authenticated records (up to the per-call
