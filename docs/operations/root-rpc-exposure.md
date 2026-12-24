@@ -76,5 +76,5 @@ early/probing writes of *valid* data, and disclosure of operational metadata.
 
 ## If authentication is added later (#533 option)
 
-All write endpoints (`PUT /trustbases` and the loopback-guarded handoff and Q3 endpoints of both nodes) would take the same operator
+All write endpoints (the loopback-guarded handoff and Q3 endpoints of both nodes) would take the same operator
 credential check together; until then this page and the start-up warning are the control.

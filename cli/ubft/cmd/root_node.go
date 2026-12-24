@@ -277,6 +277,28 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	return cmd
 }
 
+// checkSingleCommittee refuses a root without the handoff profile that is given, or already holds, the trust base of an epoch after the first.
+// It runs before any given trust base is stored: a refused start must not leave one behind that also refuses the corrected start.
+func checkSingleCommittee(store *trustbase.TrustBaseStore, given []*types.RootTrustBaseV1, dbPath string) error {
+	const firstEpoch = 1 // the store takes a later epoch only after the one before it
+	_, err := store.GetByEpoch(firstEpoch + 1)
+	if err == nil {
+		return fmt.Errorf("%w: %s holds the trust base of epoch %d. If an earlier start only stored it and the committee never changed, "+
+			"delete this file and start again with --trust-base naming only the trust base of epoch %d",
+			consensus.ErrScheduledTrustBase, dbPath, firstEpoch+1, firstEpoch)
+	}
+	if !errors.Is(err, trustbase.ErrNotFound) {
+		return fmt.Errorf("reading the stored trust bases: %w", err)
+	}
+	for _, tb := range given {
+		if tb.Epoch > firstEpoch {
+			return fmt.Errorf("%w: --trust-base names a trust base of epoch %d, give only the one of epoch %d; nothing was stored",
+				consensus.ErrScheduledTrustBase, tb.Epoch, firstEpoch)
+		}
+	}
+	return nil
+}
+
 func getBootStrapNodes(bootNodesStr []string) ([]peer.AddrInfo, error) {
 	bootNodes := make([]peer.AddrInfo, len(bootNodesStr))
 	for i, str := range bootNodesStr {
@@ -470,6 +492,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		return err
 	}
 
+	if !flags.HandoffProfile {
+		if err := checkSingleCommittee(trustBaseStore, trustBases, flags.PathWithDefault(flags.TrustBaseDBFile, trustBaseDBFileName)); err != nil {
+			return err
+		}
+	}
 	for _, trustBase := range trustBases {
 		if err := trustBaseStore.Store(trustBase); err != nil {
 			if !errors.Is(err, trustbase.ErrAlreadyExists) {
