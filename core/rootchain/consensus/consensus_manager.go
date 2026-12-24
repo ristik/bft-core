@@ -186,8 +186,11 @@ type (
 		utbPrevious      func(epoch uint64) (*types.RootTrustBaseV2, error)
 		utbStore         *utbstore.Store
 		evidence         *rootevidence.Observer
-		utbConfig        func(epoch uint64) (votesig.Config, error) // test seam: the authenticated signing configuration the binding consults; nil is the trust base store's
-		recoveryHistory  *trusthistorystore.Store
+		// paceBranch and paceWaiting are the two reasons to end a round after the short length: a request on its way to its commit, and one
+		// waiting for this node's next proposal.
+		paceBranch, paceWaiting bool
+		utbConfig               func(epoch uint64) (votesig.Config, error) // test seam: the authenticated signing configuration the binding consults; nil is the trust base store's
+		recoveryHistory         *trusthistorystore.Store
 		// stageRecovery, when set (tests), replaces the staged validation of a recovery state
 		stageRecovery func(*abdrc.StateMsg, *drctypes.QuorumCert) error
 		lockCerts     []*drctypes.QuorumCert // the certificates for a lock whose block the start did not find, highest first (restoreLock)
@@ -1436,7 +1439,13 @@ func (x *ConsensusManager) bufferIRChange(req *drctypes.IRChangeReq) error {
 	if err != nil {
 		return fmt.Errorf("resolving the request view: %w", err)
 	}
-	return x.irReqBuffer.AddView(view, req, x.irReqVerifier)
+	if err := x.irReqBuffer.AddView(view, req, x.irReqVerifier); err != nil {
+		return err
+	}
+	if x.paceWaiting {
+		x.pacemaker.ShortenRound()
+	}
+	return nil
 }
 
 // stateHistory is the lineage a StateMsg's certificates are verified against: the verified Q3 history's view over the recovery
@@ -1878,6 +1887,9 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		// cannot send vote, so just return and wait for local timeout or new proposal (and try to recover then)
 		return fmt.Errorf("failed to execute proposal: %w", err)
 	}
+	if x.paceBranch && x.requestInFlight(proposal.Block) {
+		x.pacemaker.ShortenRound()
+	}
 	// the block is the candidate parent of the next proposal: collect the Retirement proofs against the EVM state it certified
 	x.prepareRetirements(ctx, proposal.Block)
 	x.prepareRejection(ctx, proposal.Block)
@@ -1902,6 +1914,25 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		x.log.DebugContext(ctx, "clearing recovery state on proposal")
 	}
 	return nil
+}
+
+// requestInFlight reports whether block or one of its ancestors that is not committed yet carries a shard request.
+func (x *ConsensusManager) requestInFlight(block *drctypes.BlockData) bool {
+	committed := x.blockStore().CommittedRound()
+	for block != nil && block.Round > committed {
+		if block.Payload != nil && len(block.Payload.Requests) > 0 {
+			return true
+		}
+		if block.Qc == nil {
+			return false
+		}
+		parent, err := x.blockStore().Block(block.Qc.GetRound())
+		if err != nil {
+			return false
+		}
+		block = parent.BlockData
+	}
+	return false
 }
 
 // castVote signs, stores and sends the vote for an executed proposal.
