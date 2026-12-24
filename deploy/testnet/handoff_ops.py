@@ -12,7 +12,7 @@ target entity's namespace by a one-shot helper container (`docker run --network 
     `propose` commands would each build their own attempt and are never run.
   * Prepare-bound endorsements: roots that hold the intent are asked to endorse in parallel; a refusal "before the handoff is prepared" is retried until --prepare-timeout; a
     lapsed Prepare ("the Prepare's freeze has lapsed") ends the attempt and re-plans, at most --max-attempts times (the typed outcome is `HandoffLapsed`).
-  * Revision 4 uses the incumbent trust base's weights and threshold and reports roots that do not answer. Older generations use their unit-weight quorum.
+  * The quorum is the incumbent trust base's weights and threshold, never a count of roots. Revision 4 also goes on past roots that do not answer, and reports them.
 
 Inputs (trust base, candidate, receipts, assignment) are files written by the host; outputs go to the generation directory's `handoff/` with a record of the
 SHA-256 of the request and of the plan and of every attempt (`handoff/log.jsonl`). No key and no authority credential passes through these files.
@@ -189,11 +189,11 @@ def incumbent_quorum(transport, entities, trust_base=None):
 
 class Wrapper:
     def __init__(self, transport, entities, log, prepare_timeout=60.0, max_attempts=3, sleep=time.sleep, now=time.monotonic, intent_delay=0.0,
-                 incumbent_trust_base=None):
+                 incumbent_trust_base=None, tolerate_unavailable=None):
         self.transport, self.entities, self.log = transport, list(entities), log
         self.prepare_timeout, self.max_attempts, self.sleep, self.now = prepare_timeout, max_attempts, sleep, now
         self.intent_delay = intent_delay   # a pause before each intent: slow delivery on purpose (the rehearsal reproduces #795 with it)
-        self.allow_unavailable = incumbent_trust_base is not None
+        self.allow_unavailable = incumbent_trust_base is not None if tolerate_unavailable is None else tolerate_unavailable
         self.weights, self.threshold = incumbent_quorum(transport, self.entities, incumbent_trust_base)
 
     def record(self, **row):
@@ -454,9 +454,7 @@ def incumbent_base(generation, epoch, old_trust_base):
     return path
 
 
-def revision4_incumbent_base(generation, next_trust_base, old_trust_base):
-    if not revision4_generation(generation):
-        return None
+def proposal_incumbent_base(generation, next_trust_base, old_trust_base):
     epoch = json.loads(next_trust_base.read_text())['epoch'] - 1
     return incumbent_base(generation, epoch, old_trust_base)
 
@@ -524,8 +522,7 @@ def main():
             entities = sorted(map(int, a.committee.split(','))) if a.committee else transport.entities
             if len(set(entities)) != len(entities) or not entities or not set(entities) <= set(transport.entities):
                 raise HandoffError('Abort requires distinct incumbent entities in the generation')
-            incumbent = (incumbent_base(a.generation, int(epochs[0]), a.old_trust_base)
-                         if a.committee or a.old_trust_base or revision4_generation(a.generation) else None)
+            incumbent = incumbent_base(a.generation, int(epochs[0]), a.old_trust_base)
             weights, threshold = incumbent_quorum(transport, entities, incumbent)
         except (HandoffError, OSError, ValueError, KeyError) as error:
             r.error(str(error))
@@ -533,21 +530,22 @@ def main():
         raise SystemExit(0 if record else 1)
     committee = getattr(a, 'committee', None)
     transport = proposal_transport(a.generation, map(int, committee.split(',')) if committee else None)
-    incumbent = revision4_incumbent_base(a.generation, a.next_trust_base, a.old_trust_base)
+    incumbent = proposal_incumbent_base(a.generation, a.next_trust_base, a.old_trust_base)
+    revision4 = revision4_generation(a.generation)   # only revision 4 goes on without a root that does not answer
     work = a.generation / 'handoff'
     work.mkdir(mode=0o700, exist_ok=True)
     request = build_request(a.ubft, work / f'plan-request-{int(time.time())}.json', a.next_trust_base, a.next_evm_assignment, a.readiness_receipts, a.q3)
     if a.action == 'hold':
-        old_epoch = json.loads((incumbent or a.old_trust_base or Path(a.generation, 'network', 'trust-base.json')).read_text())['epoch']
-        with logged_wrapper(a.generation, transport, prepare_timeout=a.prepare_timeout, readiness_grace=incumbent is not None,
-                            incumbent_trust_base=incumbent) as wrapper:
+        old_epoch = json.loads(incumbent.read_text())['epoch']
+        with logged_wrapper(a.generation, transport, prepare_timeout=a.prepare_timeout, readiness_grace=revision4,
+                            incumbent_trust_base=incumbent, tolerate_unavailable=revision4) as wrapper:
             context = abort_context(transport, transport.entities[0])
             plan = wrapper.hold(request)
         print(json.dumps(abort_target(context, plan, old_epoch), sort_keys=True))
         return
     with logged_wrapper(a.generation, transport, print, prepare_timeout=a.prepare_timeout,
-                        max_attempts=a.max_attempts, intent_delay=a.intent_delay, readiness_grace=incumbent is not None,
-                        incumbent_trust_base=incumbent) as wrapper:
+                        max_attempts=a.max_attempts, intent_delay=a.intent_delay, readiness_grace=revision4,
+                        incumbent_trust_base=incumbent, tolerate_unavailable=revision4) as wrapper:
         accepted = wrapper.propose(request)
     print(f'submitted {accepted} root endorsements')
 

@@ -2382,7 +2382,7 @@ class HandoffWrapper(unittest.TestCase):
                                     'quorumThreshold': threshold}))
         return base
 
-    def test_revision4_selects_the_preceding_trust_base_for_the_wrapper(self):
+    def test_a_proposal_selects_the_preceding_trust_base_for_the_wrapper(self):
         with tempfile.TemporaryDirectory() as tmp:
             generation = Path(tmp)
             (generation / 'manifest.json').write_text(json.dumps({'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}}))
@@ -2392,9 +2392,26 @@ class HandoffWrapper(unittest.TestCase):
             old.write_text('{"epoch":2}')
             next_base = network / 'handoff' / 'trust-base-epoch3.json'
             next_base.write_text('{"epoch":3}')
-            self.assertEqual(handoff_ops.revision4_incumbent_base(generation, next_base, None), old)
+            self.assertEqual(handoff_ops.proposal_incumbent_base(generation, next_base, None), old)
             with self.assertRaisesRegex(handoff_ops.HandoffError, 'does not name incumbent epoch 2'):
-                handoff_ops.revision4_incumbent_base(generation, next_base, next_base)
+                handoff_ops.proposal_incumbent_base(generation, next_base, next_base)
+
+    def test_the_quorum_is_the_incumbent_weight_not_a_count_of_roots(self):
+        refused = [(422, b'refused')]
+        for weights, threshold, refusing, accepted in (
+                ([2, 1, 1, 1], 4, [4], 3),      # the heavy root and two others
+                ([2, 1, 1, 1], 4, [1], None),   # three of four roots, weight 3: too light
+                ([1, 1, 1, 1], 3, [4], 3),
+                ([1, 1, 1, 1], 3, [3, 4], None),
+                ([6, 1, 1, 1], 7, [3, 4], 2)):  # two of four roots are a quorum
+            with self.subTest(weights=weights, refusing=refusing), tempfile.TemporaryDirectory() as tmp:
+                fake = self.Fake([1, 2, 3, 4], endorse_script={entity: refused for entity in refusing})
+                wrapper = self.wrapper(fake, [], incumbent_trust_base=self.incumbent_base(tmp, weights, threshold), tolerate_unavailable=False)
+                if accepted:
+                    self.assertEqual(wrapper.propose(b'REQUEST'), accepted)
+                else:
+                    with self.assertRaisesRegex(handoff_ops.HandoffError, f'need {threshold}'):
+                        wrapper.propose(b'REQUEST')
 
     def test_revision4_intents_must_cover_the_full_incumbent_weight_threshold(self):
         fake = self.Fake([1, 2, 3, 4])
