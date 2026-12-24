@@ -46,6 +46,8 @@ func NewRootMockNetwork() *MockNet {
 		{protocolID: network.ProtocolRootHandoffApproval, msgStruct: abdrc.HandoffApprovalMsg{}},
 		{protocolID: network.ProtocolRootHandoffAbort, msgStruct: abdrc.HandoffAbortApprovalMsg{}},
 		{protocolID: network.ProtocolRootPosControl, msgStruct: abdrc.PosControlSubmissionMsg{}},
+		{protocolID: network.ProtocolRootLinkReport, msgStruct: abdrc.LinkReportMsg{}},
+		{protocolID: network.ProtocolRootPassOnVote, msgStruct: abdrc.PassOnVoteMsg{}},
 	})
 	if err != nil {
 		panic(fmt.Errorf("failed to register protocols: %w", err))

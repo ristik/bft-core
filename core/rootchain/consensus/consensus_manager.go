@@ -149,6 +149,7 @@ type (
 		retained           map[types.PartitionShardID]*retainedRequest // the ingress copies of shard requests; owned by the manager loop
 		leaderCheckedRound uint64                                      // last round checked by the manager loop
 		activity           *leaderActivity
+		links              *links                                // which members hear each other, #1828; owned by the manager loop
 		trustBase          atomic.Pointer[types.RootTrustBaseV1] // valid in current round
 		trustBaseStore     *trustbase.TrustBaseStore
 		irReqBuffer        *IrReqBuffer
@@ -990,6 +991,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	defer stopCheckpointTick()
 	resumeTick, stopResumeTick := x.resumeTicker()
 	defer stopResumeTick()
+	linkTick, stopLinkTick := x.linkTicker()
+	defer stopLinkTick()
 	acquired := x.acquiredResults()
 	for {
 		// a committed activation this root switches into ends the context here, before anything else is handled in it (#1086)
@@ -1012,6 +1015,9 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			// switch unverified, within the bounds its authenticated sender has; it is handled by the successor's worker or dropped (#1086).
 			// Any later epoch's message from an authenticated root also tells a root that is behind to acquire the activation (PR 2).
 			origin, now := x.takeOrigin(msg), time.Now()
+			if x.passOn(ctx, msg, origin, now) {
+				continue
+			}
 			x.noteAhead(msg, origin, now)
 			if x.parkFuture(msg, origin, now) {
 				continue
@@ -1067,6 +1073,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 		case <-acquireTick:
 		case now := <-checkpointTick:
 			x.pollCheckpointState(ctx, now)
+		case now := <-linkTick:
+			x.checkLinks(ctx, now)
 		case now := <-resumeTick:
 			x.pollResumeState(ctx, now)
 		case <-recoveryTick:
@@ -1936,7 +1944,7 @@ func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockDa
 	}
 	x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("sending vote to next leader %s, round %d", nextLeader.String(), block.Round))
 	x.voteCnt.Add(ctx, 1, attrSetVoteForQC)
-	if err = x.net.Send(ctx, voteMsg, nextLeader); err != nil {
+	if err = x.sendVote(ctx, voteMsg, nextLeader); err != nil {
 		return fmt.Errorf("failed to send vote to next leader: %w", err)
 	}
 	x.replayVoteBuffer(ctx)
@@ -3032,7 +3040,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 		return fmt.Errorf("could not determine next leader to send vote after recovery: %w", err)
 	}
 	x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("sending block %d vote after recovery to next leader %s", prop.Block.Round, nextLeader.String()))
-	if err = x.net.Send(ctx, voteMsg, nextLeader); err != nil {
+	if err = x.sendVote(ctx, voteMsg, nextLeader); err != nil {
 		return fmt.Errorf("failed to send vote to next leader: %w", err)
 	}
 	return nil

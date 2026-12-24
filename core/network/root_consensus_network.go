@@ -19,6 +19,8 @@ const (
 	ProtocolRootHandoffApproval = "/ab/root-handoff-approval/1.0.0"
 	ProtocolRootHandoffAbort    = "/ab/root-handoff-abort/1.0.0"
 	ProtocolRootPosControl      = "/ab/root-pos-control/1.0.0"
+	ProtocolRootLinkReport      = "/ab/root-link-report/1.0.0"
+	ProtocolRootPassOnVote      = "/ab/root-pass-on-vote/1.0.0"
 )
 
 // MaxRootVoteFrame and MaxRootTimeoutFrame bound the wire frame of a received vote and timeout vote before anything is decoded (#1086 review):
@@ -26,6 +28,7 @@ const (
 const (
 	MaxRootVoteFrame    = 4 << 20
 	MaxRootTimeoutFrame = 4 << 20
+	maxLinkReportFrame  = 256
 )
 
 // The ingress of root proposals (#1113). A proposal frame is bounded by abdrc.MaxProposalFrame, a validity rule the leader keeps when it
@@ -96,6 +99,8 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 		{ProtocolID: ProtocolRootHandoffApproval, Timeout: approvalTimeout, MsgType: abdrc.HandoffApprovalMsg{}},
 		{ProtocolID: ProtocolRootHandoffAbort, Timeout: approvalTimeout, MsgType: abdrc.HandoffAbortApprovalMsg{}},
 		{ProtocolID: ProtocolRootPosControl, Timeout: approvalTimeout, MsgType: abdrc.PosControlSubmissionMsg{}},
+		{ProtocolID: ProtocolRootLinkReport, Timeout: sendTimeout, MsgType: abdrc.LinkReportMsg{}},
+		{ProtocolID: ProtocolRootPassOnVote, Timeout: sendTimeout, MsgType: abdrc.PassOnVoteMsg{}, Retries: consensusSendRetries},
 	}
 	if err = n.RegisterSendProtocols(sendProtocolDescriptions); err != nil {
 		return nil, err
@@ -142,6 +147,18 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 		{
 			ProtocolID: ProtocolRootPosControl,
 			TypeFn:     func() any { return &abdrc.PosControlSubmissionMsg{} },
+		},
+		{
+			ProtocolID:   ProtocolRootLinkReport,
+			TypeFn:       func() any { return &abdrc.LinkReportMsg{} },
+			AdmitPeer:    n.rootGate.knownRoot,
+			MaxFrameSize: maxLinkReportFrame,
+		},
+		{
+			ProtocolID:   ProtocolRootPassOnVote,
+			TypeFn:       func() any { return &abdrc.PassOnVoteMsg{} },
+			AdmitPeer:    n.rootGate.knownRoot,
+			MaxFrameSize: MaxRootVoteFrame + 256,
 		},
 	}
 	if err = n.RegisterReceiveProtocols(receiveProtocolDescriptions); err != nil {
